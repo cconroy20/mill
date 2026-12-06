@@ -1016,7 +1016,10 @@ export class AssemblyUI {
           // A large import arrives with the hardware hidden: the many small pieces are out of the way at once.
           if (bought.hardware) {
             const hw = this.membersOf(HARDWARE_SET);
-            if (hw.length > 200) for (const i of hw) i.hidden = true;
+            if (hw.length > 200) {
+              for (const i of hw) i.hidden = true;
+              this.show(); // the view drops the hidden pieces
+            }
           }
           this.renderTree();
           this.deps.viewer.fit();
