@@ -25,5 +25,7 @@ await page.screenshot({ path: "test/shots/assist-live.png" });
 assert.deepEqual(r.errors, {});
 assert.ok(r.n.includes("chamfer"));
 assert.ok(Math.abs(r.bbox.max[0] - r.bbox.min[0] - 50.8) < 1e-6);
+// The window asks before closing with changes that are not saved: the test answers Close.
+await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1; });
 await app.close();
 console.log("live Claude box test passed");

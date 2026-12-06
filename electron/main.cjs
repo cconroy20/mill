@@ -148,6 +148,8 @@ function buildMenu() {
 // message channel to the kernel. If the add-on is missing or will not load, the window is told so and uses the
 // WebAssembly kernel that is built into the page.
 let kernelHost = null;
+// Names of the tabs with changes that are not saved to a file, as the window last reported them.
+let unsavedTabs = [];
 // More kernel processes for the parts of an assembly, which are built side by side. The first process stays the
 // one that holds whole assemblies (overlap check, STEP export, drawings).
 let kernelHelpers = [];
@@ -236,8 +238,24 @@ function createWindow() {
       setTimeout(() => openPath(f), 300);
     }
   });
+  // A window with changes that are not saved to a file asks before closing (the close button, Quit, or a restart).
+  win.on("close", (ev) => {
+    const n = unsavedTabs.length;
+    if (!n) return;
+    const names = unsavedTabs.slice(0, 6).join(", ") + (n > 6 ? ` and ${n - 6} more` : "");
+    const choice = dialog.showMessageBoxSync(win, {
+      type: "warning",
+      buttons: ["Cancel", "Close"],
+      defaultId: 0,
+      cancelId: 0,
+      message: "Close Mill with changes that are not saved?",
+      detail: n === 1 ? `${names} has changes that are not saved to a file.` : `${n} tabs have changes that are not saved to a file: ${names}.`,
+    });
+    if (choice === 0) ev.preventDefault();
+  });
   win.on("closed", () => {
     win = null;
+    unsavedTabs = [];
   });
 }
 
@@ -339,8 +357,10 @@ ipcMain.handle("mill:claude", (_ev, { system, prompt }) => {
   });
 });
 
-ipcMain.handle("mill:set-title", (_ev, { title, filePath, edited }) => {
+ipcMain.handle("mill:set-title", (_ev, { title, filePath, edited, unsaved }) => {
   if (!win) return;
+  // The names of the tabs with changes that are not saved to a file, for the question asked when the window closes.
+  unsavedTabs = Array.isArray(unsaved) ? unsaved.map(String).slice(0, 50) : [];
   win.setTitle(title);
   if (process.platform === "darwin") {
     win.setRepresentedFilename(filePath || "");

@@ -70,6 +70,8 @@ assert.equal(JSON.parse(fs.readFileSync(outPath, "utf8")).features[1].distance, 
 assert.equal(await st(`${barPart}.path`), outPath);
 
 console.log(errors.length ? "console errors:\n" + errors.join("\n") : "console errors: none");
+// The window asks before closing with changes that are not saved: the test answers Close.
+await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1; });
 await app.close();
 fs.rmSync(dir, { recursive: true, force: true });
 if (errors.length) process.exit(1);

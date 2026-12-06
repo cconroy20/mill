@@ -80,5 +80,19 @@ if (process.env.MILL_SHOT) await page.screenshot({ path: process.env.MILL_SHOT }
 for (const want of ["New Part", "New Assembly", "Open…", "Save", "Export", "STEP…", "GLB (glTF)…", "Drawing…", "Drawing as DXF…", "Parts List of the Assembly (CSV)…", "Units", "Millimeters", "Inches", "Close Tab"]) assert.ok(fileMenu.includes(want), `menu entry ${want}`);
 console.log("console errors:", errors.length ? errors : "none");
 fs.rmSync(out); fs.rmSync(stepOut); fs.rmSync(pdfOut);
+// A window with changes that are not saved asks before closing. Cancel keeps the window; Close lets the window go.
+await page.evaluate(() => window.mill.setDocument({ ...window.mill.state.doc, name: "Desk test 2" }));
+await page.waitForFunction(() => document.title.startsWith("Desk test 2"), null, { timeout: 10000 });
+await page.waitForTimeout(300);
+await app.evaluate(({ dialog, BrowserWindow }) => {
+  globalThis.millAsked = [];
+  dialog.showMessageBoxSync = (_win, opts) => { globalThis.millAsked.push(`${opts.message} | ${opts.detail} | ${opts.buttons.join("/")}`); return 0; };
+  BrowserWindow.getAllWindows()[0].close();
+});
+await page.waitForTimeout(500);
+const asked = await app.evaluate(({ BrowserWindow }) => ({ asked: globalThis.millAsked, windows: BrowserWindow.getAllWindows().length }));
+assert.equal(asked.windows, 1, "Cancel keeps the window");
+assert.deepEqual(asked.asked, ["Close Mill with changes that are not saved? | Desk test 2 has changes that are not saved to a file. | Cancel/Close"]);
+await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1; });
 await app.close();
 console.log("desktop smoke test passed");

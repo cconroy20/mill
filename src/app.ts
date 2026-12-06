@@ -89,7 +89,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 /** Present when running inside the desktop app (see electron/preload.cjs). */
 interface NativeBridge {
   save(opts: { defaultName: string; data: string | ArrayBuffer; filters: { name: string; extensions: string[] }[]; filePath?: string }): Promise<string | null>;
-  setTitle(opts: { title: string; filePath?: string; edited?: boolean }): Promise<void>;
+  setTitle(opts: { title: string; filePath?: string; edited?: boolean; unsaved?: string[] }): Promise<void>;
   onCommand(fn: (command: string, arg: any) => void): void;
   claude?(opts: { system: string; prompt: string }): Promise<{ text?: string; error?: string }>;
   /** The text of a file by its full path, or null if the file cannot be read. */
@@ -280,13 +280,18 @@ function updateTitle(): void {
   if (asm.open) {
     const title = asm.editing ? asm.editTitle() : asm.asm!.name || "Assembly";
     document.title = `${title}${asm.edited && native ? " — edited" : ""} — Mill`;
-    void native?.setTitle({ title: `${title} — Mill`, filePath: asm.filePath ?? undefined, edited: asm.edited || tabs.some((t) => t.id !== activeTab && t.edited) });
+    void native?.setTitle({ title: `${title} — Mill`, filePath: asm.filePath ?? undefined, edited: asm.edited || tabs.some((t) => t.id !== activeTab && t.edited), unsaved: unsavedNames(asm.edited, title) });
     return;
   }
   const edited = JSON.stringify(state.doc) !== state.savedJson;
   const name = state.doc.name || "Untitled";
   document.title = `${name}${edited && native ? " — edited" : ""} — Mill`;
-  void native?.setTitle({ title: `${name} — Mill`, filePath: state.filePath ?? undefined, edited: edited || tabs.some((t) => t.id !== activeTab && t.edited) });
+  void native?.setTitle({ title: `${name} — Mill`, filePath: state.filePath ?? undefined, edited: edited || tabs.some((t) => t.id !== activeTab && t.edited), unsaved: unsavedNames(edited, name) });
+}
+
+/** The names of the tabs with changes that are not saved to a file: the tab in view (given here) and the tabs set aside. The desktop app asks before the window closes. */
+function unsavedNames(activeEdited: boolean, activeName: string): string[] {
+  return tabs.filter((t) => (t.id === activeTab ? activeEdited : t.edited)).map((t) => (t.id === activeTab ? activeName : t.name));
 }
 
 /** Write a file: a save dialog in the desktop app, a download in the browser. Returns false if cancelled. */

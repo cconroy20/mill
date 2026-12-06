@@ -103,7 +103,7 @@ Files from SolidWorks, Fusion and other CAD programs cannot be opened directly. 
 
 ## Saving and exporting
 
-- ⌘S saves a part as a `.mill` file and an assembly as a `.millasm` file. Both are plain JSON.
+- ⌘S saves a part as a `.mill` file and an assembly as a `.millasm` file. Both are plain JSON. The app asks before the window closes with changes that are not saved to a file.
 - File > Export writes STEP, STL, 3MF, OBJ, GLB or PLY. STEP keeps exact surfaces for other CAD programs and for machine shops. The other five are meshes for printing and display.
 - File > Export also writes DXF: the outline of a selected face, a profile, or a top, front or right view.
 - Export > Picture PNG saves the view with a transparent background, trimmed to the part. With Render on, the picture shows the finished part. The picture follows the Shadow button. A second entry, Picture PNG, no shadow, leaves out the shadow on the ground for one picture.
