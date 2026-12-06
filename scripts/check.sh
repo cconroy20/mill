@@ -36,6 +36,10 @@ if [ "$1" != "--no-dist" ]; then
   node test/electron-smoke.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-packaged.log 2>&1; rc=$?
   tail -1 /tmp/mill-electron-packaged.log
   note desktop-packaged-app $rc
+  # Large STEP files read from disk into the geometry cache, saved, reopened, recovered and shared.
+  node test/electron-geomcache.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-geomcache.log 2>&1; rc=$?
+  tail -1 /tmp/mill-electron-geomcache.log
+  note desktop-geometry-cache $rc
   # The built-in kernel still starts when the native one is switched off.
   MILL_KERNEL=wasm node test/electron-smoke.mjs > /tmp/mill-electron-wasm.log 2>&1; rc=$?
   tail -1 /tmp/mill-electron-wasm.log
