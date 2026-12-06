@@ -6,7 +6,7 @@ import { Engine } from "../src/engine.ts";
 import type { BuildResult } from "../src/engine.ts";
 import { checkMesh } from "../src/meshcheck.ts";
 import type { FaceSig, Feature, HoleFeature, HoleKind, V2 } from "../src/model.ts";
-import { defaultHole, drillPointLength, HOLE_STANDARDS, holeCallout, holeNotes, holeVolume, sizeOf } from "../src/holes.ts";
+import { defaultHole, drillPointLength, HOLE_STANDARDS, holeCallout, holeNotes, holeVolume, INSERT_SOURCE, INSERTS, insertOf, sizeOf } from "../src/holes.ts";
 import { layoutSheet } from "../src/drawing.ts";
 import { projectViews } from "../src/drawing.ts";
 
@@ -93,6 +93,23 @@ test("tapped holes are cut at the tap-drill diameter and carry the thread", () =
   close(run(h, "tapped"), BLOCK_V - 2 * each, 1e-7);
   assert.deepEqual(holeCallout(h), ["M6x1 X 12 DEEP", "Ø5 DRILL X 15 DEEP"]);
   assert.deepEqual(holeCallout({ ...h, throughAll: true }), ["M6x1 THRU"]);
+});
+
+test("a hole for a heat-set insert takes its size from the insert chart and has a flat bottom", () => {
+  const h = hole(TOP, [[-10, 0], [10, 0]], {}, "insert", "iso", "M3");
+  // M3: a 4.0 mm hole; inserts are 4 to 6 mm long, and the hole starts as deep as the longest.
+  assert.equal(h.diameter, 4);
+  assert.equal(h.depth, 6);
+  assert.equal(h.throughAll, false);
+  assert.deepEqual(insertOf("iso", "M3"), { id: "M3", label: "M3", nominal: 3, hole: 4, od: 4.6, length: [4, 6], boss: 6.5 });
+  // Printed, not drilled: no drill point.
+  close(run(h, "insert"), BLOCK_V - 2 * Math.PI * 4 * 6, 1e-7);
+  close(holeVolume(h, 20), Math.PI * 4 * 6);
+  assert.deepEqual(holeCallout(h), ["Ø4 X 6 DEEP", "FOR M3 HEAT-SET INSERT"]);
+  // The whole metric column of the chart, and one inch row turned into millimeters.
+  assert.deepEqual(INSERTS.iso.map((z) => [z.label, z.hole]), [["M2", 3.2], ["M2.5", 3.7], ["M3", 4], ["M4", 5.3], ["M5", 6.4], ["M6", 7.6], ["M8", 10.2]]);
+  close(insertOf("inch", "4-40").hole, 0.129 * 25.4, 1e-4);
+  assert.match(INSERT_SOURCE, /Albany County Fasteners/);
 });
 
 test("holes on the bottom face and on a side face run into the part", () => {

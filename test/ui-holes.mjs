@@ -148,6 +148,35 @@ await step("tapped holes use the tap drill and show the thread", async () => {
   assert.match(await page.locator("#inspector").textContent(), /Thread M6x1/);
 });
 
+await step("a hole for a heat-set insert: the size list of the inserts, the hole of the chart, and back to a screw size", async () => {
+  await seg("Insert"); await settle(400);
+  let f = await hole();
+  assert.equal(f.kind, "insert");
+  assert.equal(f.size, "M6");
+  assert.equal(f.diameter, 7.6);
+  assert.equal(f.depth, 12);
+  assert.equal(f.throughAll, false);
+  const sizes = await page.evaluate(() => [...document.querySelectorAll("#inspector select.matsel option")].map((o) => o.textContent));
+  assert.deepEqual(sizes, ["M2", "M2.5", "M3", "M4", "M5", "M6", "M8"]);
+  const text = await page.locator("#inspector").textContent();
+  assert.match(text, /Hole for a heat-set insert M6/);
+  assert.match(text, /Inserts of this thread are 8 to 12 mm long/);
+  assert.match(text, /boss of 11\.5 mm or more/);
+  assert.equal(await page.locator("#inspector .seg >> text=Close").count(), 0, "no fit choice for an insert");
+  const kind = await page.locator("#inspector .hole-kind .seg").boundingBox(), insp = await page.locator("#inspector").boundingBox();
+  assert.ok(kind.x + kind.width <= insp.x + insp.width + 1, "the five Kind buttons fit in the inspector");
+  await page.locator("#inspector select.matsel").selectOption("M2.5"); await settle(500);
+  f = await hole();
+  assert.equal(f.diameter, 3.7);
+  await shot("holes-3b-insert");
+  // M2.5 is no screw size of the Hole tool: a tapped hole takes the nearest size.
+  await seg("Tapped"); await settle(400);
+  f = await hole();
+  assert.equal(f.kind, "tapped");
+  assert.equal(f.size, "M3");
+  await page.locator("#inspector select.matsel").selectOption("M6"); await settle(500);
+});
+
 await step("positions: edit X, delete, add", async () => {
   await seg("Simple");
   await page.locator('#inspector label.check:has-text("Through all") input').check();

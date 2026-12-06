@@ -242,7 +242,7 @@ export interface PatternFeature extends FeatureBase {
 }
 
 // ---- Hole tool (types for src/holes.ts) ----
-export type HoleKind = "simple" | "counterbore" | "countersink" | "tapped";
+export type HoleKind = "simple" | "counterbore" | "countersink" | "tapped" | "insert";
 export type HoleFit = "close" | "normal" | "loose";
 
 /**

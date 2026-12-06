@@ -134,6 +134,47 @@ export const HOLE_STANDARDS: HoleStandard[] = [
   },
 ];
 
+/** A hole for a heat-set threaded insert, which is melted into a printed part with a soldering iron. */
+export interface InsertSize {
+  id: string;
+  label: string;
+  nominal: number; // major diameter of the screw thread, mm
+  hole: number; // diameter of the hole that takes the insert, mm
+  od: number; // outside diameter of the insert, mm
+  length: [number, number]; // shortest and longest insert of this thread, mm
+  boss: number; // smallest diameter of material around the hole, mm
+}
+
+export const INSERT_SOURCE =
+  "Albany County Fasteners, Heat-Set Insert Specifications, metric and inch tables: hole diameter, insert outside diameter, insert length and minimum boss diameter (albanycountyfasteners.com/media/64/3d/5a/1764619189/heat-set-insert-specs.pdf). A general chart: the insert of another maker may ask for a slightly different hole";
+
+const ins = (id: string, label: string, nominal: number, hole: number, od: number, l0: number, l1: number, boss: number, k = 1): InsertSize => ({ id, label, nominal: r4(nominal * k), hole: r4(hole * k), od: r4(od * k), length: [r4(l0 * k), r4(l1 * k)], boss: r4(boss * k) });
+export const INSERTS: Record<"iso" | "inch", InsertSize[]> = {
+  iso: [
+    ins("M2", "M2", 2, 3.2, 3.5, 3, 5, 5.0),
+    ins("M2.5", "M2.5", 2.5, 3.7, 4.0, 3.5, 6, 5.5),
+    ins("M3", "M3", 3, 4.0, 4.6, 4, 6, 6.5),
+    ins("M4", "M4", 4, 5.3, 6.0, 5, 8, 8.5),
+    ins("M5", "M5", 5, 6.4, 7.1, 6, 10, 10.0),
+    ins("M6", "M6", 6, 7.6, 8.4, 8, 12, 11.5),
+    ins("M8", "M8", 8, 10.2, 11.1, 10, 16, 15.0),
+  ],
+  // The inch table is in inches: every number is turned into millimeters here.
+  inch: [
+    ins("2-56", "#2-56", 0.086, 0.107, 0.125, 0.125, 0.187, 0.187, IN),
+    ins("4-40", "#4-40", 0.112, 0.129, 0.175, 0.187, 0.25, 0.25, IN),
+    ins("6-32", "#6-32", 0.138, 0.166, 0.218, 0.25, 0.312, 0.312, IN),
+    ins("8-32", "#8-32", 0.164, 0.196, 0.25, 0.25, 0.375, 0.375, IN),
+    ins("10-24", "#10-24", 0.19, 0.213, 0.281, 0.312, 0.437, 0.406, IN),
+    ins("10-32", "#10-32", 0.19, 0.213, 0.281, 0.312, 0.437, 0.406, IN),
+    ins("1/4-20", "1/4-20", 0.25, 0.323, 0.375, 0.375, 0.5, 0.531, IN),
+  ],
+};
+export const insertOf = (std: string, id: string): InsertSize => {
+  const list = INSERTS[std === "inch" ? "inch" : "iso"];
+  return list.find((z) => z.id === id) ?? list.find((z) => z.id === "M3" || z.id === "4-40")!;
+};
+
 export const standardOf = (id: string): HoleStandard => HOLE_STANDARDS.find((s) => s.id === id) ?? HOLE_STANDARDS[0];
 export const sizeOf = (std: string, id: string): HoleSize => {
   const s = standardOf(std);
@@ -147,6 +188,11 @@ export type HoleNumbers = Pick<HoleFeature, "diameter" | "throughAll" | "depth" 
 
 /** The numbers a standard size gives for a kind and fit; every one of them can be edited afterwards. */
 export function holeNumbers(kind: HoleKind, standard: string, size: string, fit: HoleFit, prev?: Pick<HoleFeature, "throughAll" | "depth">): HoleNumbers {
+  if (kind === "insert") {
+    // A blind hole as deep as the longest insert of the thread. The depth can be edited for a shorter insert.
+    const z = insertOf(standard, size);
+    return { diameter: z.hole, throughAll: false, depth: z.length[1], thread: `${z.label} HEAT-SET INSERT` };
+  }
   const st = standardOf(standard);
   const z = sizeOf(standard, size);
   const useFit: HoleFit = st.fits.includes(fit) ? fit : "normal";
@@ -224,7 +270,8 @@ export function holeToolProfile(f: HoleFeature, through: number): V2[] {
     pts.push([r, OVERSHOOT]);
   }
   pts.push([r, -d]);
-  if (!f.throughAll) pts.push([0, -d - drillPointLength(r)]);
+  // A hole for an insert is printed, not drilled: the bottom is flat.
+  if (!f.throughAll && f.kind !== "insert") pts.push([0, -d - drillPointLength(r)]);
   else pts.push([0, -d]);
   return pts;
 }
@@ -237,7 +284,7 @@ export function holeVolume(f: HoleFeature, through: number): number {
   const r = f.diameter / 2;
   const d = f.throughAll ? through : f.depth;
   let v = Math.PI * r * r * d;
-  if (!f.throughAll) v += (Math.PI * r * r * drillPointLength(r)) / 3;
+  if (!f.throughAll && f.kind !== "insert") v += (Math.PI * r * r * drillPointLength(r)) / 3;
   if (f.kind === "counterbore") {
     const R = (f.cboreDia ?? 0) / 2;
     v += Math.PI * (R * R - r * r) * (f.cboreDepth ?? 0);
@@ -279,6 +326,7 @@ export function holeCallout(f: HoleFeature): string[] {
     return lines;
   }
   lines.push(`${dia} ${depth}`);
+  if (f.kind === "insert") lines.push(`FOR ${f.thread ?? "HEAT-SET INSERT"}`);
   if (f.kind === "counterbore") lines.push(`CBORE Ø${num(f.cboreDia ?? 0)} X ${num(f.cboreDepth ?? 0)} DEEP`);
   if (f.kind === "countersink") lines.push(`CSK Ø${num(f.cskDia ?? 0)} X ${num(f.cskAngle ?? 0)} DEG`);
   return lines;

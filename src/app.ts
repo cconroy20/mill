@@ -70,7 +70,7 @@ import { applyParams, evalParams, hasExprs, nameProblem, paramUses, renameParam,
 import { MeasureTool } from "./measure.ts";
 import { openDrawingDialog } from "./drawingui.ts";
 import { canMove, moveFeature } from "./order.ts";
-import { applyHoleNumbers, chamferNotes, defaultHole, HOLE_STANDARDS, holeNotes, holeNumbers, sizeOf, standardOf } from "./holes.ts";
+import { applyHoleNumbers, chamferNotes, defaultHole, HOLE_STANDARDS, holeNotes, holeNumbers, INSERT_SOURCE, INSERTS, insertOf, sizeOf, standardOf } from "./holes.ts";
 
 /** What a new sketch turns into when it is finished. */
 type Then = "add" | "cut" | "revolve";
@@ -1116,12 +1116,14 @@ function holeInspector(el: HTMLElement, f: HoleFeature, m: Mode): void {
   const refill = (patch: Partial<HoleFeature>, reset = false) => {
     edit(() => {
       const wasTapped = f.kind === "tapped";
+      const wasInsert = f.kind === "insert";
+      const wasSize = f.size;
       Object.assign(f, patch);
-      if (patch.standard && patch.standard !== std.id) {
-        const to = standardOf(patch.standard);
-        f.size = to.sizes.reduce((best, z) => (Math.abs(z.nominal - size.nominal) < Math.abs(best.nominal - size.nominal) ? z : best)).id;
-      }
-      const keep = !reset && !wasTapped && f.kind !== "tapped" && !patch.size && !patch.standard ? { throughAll: f.throughAll, depth: f.depth } : undefined;
+      // The size list differs between the standards and between screws and inserts: keep the nearest thread.
+      const nominal = (wasInsert ? insertOf(std.id, wasSize) : size).nominal;
+      const nearest = <T extends { id: string; nominal: number }>(list: T[]): string => (list.find((z) => z.id === f.size && !patch.standard) ?? list.reduce((best, z) => (Math.abs(z.nominal - nominal) < Math.abs(best.nominal - nominal) ? z : best))).id;
+      if (!patch.size && (patch.standard || patch.kind)) f.size = f.kind === "insert" ? nearest(INSERTS[f.standard === "inch" ? "inch" : "iso"]) : nearest(standardOf(f.standard).sizes);
+      const keep = !reset && !wasTapped && !wasInsert && f.kind !== "tapped" && f.kind !== "insert" && !patch.size && !patch.standard ? { throughAll: f.throughAll, depth: f.depth } : undefined;
       applyHoleNumbers(f, holeNumbers(f.kind, f.standard, f.size, f.fit, keep));
       // The numbers follow the standard again, so the expressions behind the numbers go (a kept depth keeps its own).
       for (const k of ["diameter", "depth", "cboreDia", "cboreDepth", "cskDia", "cskAngle", "threadDepth"]) if (!(keep && k === "depth")) dropExpr(f, k);
@@ -1154,19 +1156,20 @@ function holeInspector(el: HTMLElement, f: HoleFeature, m: Mode): void {
   el.append(h("div", { class: "note" }, `${f.positions.length} hole${f.positions.length === 1 ? "" : "s"} on a flat face.`));
   el.append(
     h("div", { class: "hole-kind" },
-      segField<HoleKind>("Kind", [["simple", "Simple"], ["counterbore", "Cbore"], ["countersink", "Csink"], ["tapped", "Tapped"]], () => f.kind, (v) => refill({ kind: v }))),
+      segField<HoleKind>("Kind", [["simple", "Simple"], ["counterbore", "Cbore"], ["countersink", "Csink"], ["tapped", "Tapped"], ["insert", "Insert"]], () => f.kind, (v) => refill({ kind: v }))),
   );
   el.append(segField("Standard", HOLE_STANDARDS.map((s) => [s.id, s.id === "iso" ? "ISO" : "Inch"] as [string, string]), () => f.standard, (v) => refill({ standard: v as HoleFeature["standard"] })));
   const select = h("select", { class: "matsel", title: "Standard screw size" });
-  for (const z of std.sizes) select.append(h("option", { value: z.id, selected: z.id === f.size }, z.label));
+  const insert = f.kind === "insert" ? insertOf(f.standard, f.size) : null;
+  for (const z of insert ? INSERTS[std.id] : std.sizes) select.append(h("option", { value: z.id, selected: z.id === f.size }, z.label));
   select.addEventListener("change", () => refill({ size: select.value }));
   el.append(h("div", { class: "field" }, h("label", {}, "Size"), select));
-  if (f.kind !== "tapped") {
+  if (f.kind !== "tapped" && f.kind !== "insert") {
     const labels: Record<HoleFit, string> = { close: "Close", normal: "Normal", loose: "Loose" };
     el.append(segField<HoleFit>("Fit", std.fits.map((x) => [x, labels[x]] as [HoleFit, string]), () => (std.fits.includes(f.fit) ? f.fit : "normal"), (v) => refill({ fit: v })));
   }
   el.append(
-    h("div", { class: "note hole-std" }, f.custom ? "Edited numbers: these no longer follow the standard size." : `Numbers follow ${std.name} ${size.label}.`),
+    h("div", { class: "note hole-std", title: insert ? INSERT_SOURCE : "" }, f.custom ? "Edited numbers: these no longer follow the standard size." : insert ? `Hole for a heat-set insert ${insert.label}, from a general chart for such inserts.` : `Numbers follow ${std.name} ${size.label}.`),
   );
   if (f.custom) el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => refill({}, true) }, "Reset to standard")));
   el.append(num("diameter", f.kind === "tapped" ? "Tap drill" : "Diameter"));
@@ -1174,6 +1177,7 @@ function holeInspector(el: HTMLElement, f: HoleFeature, m: Mode): void {
   if (!f.throughAll) el.append(num("depth", f.kind === "tapped" ? "Drill depth" : "Depth"));
   if (f.kind === "counterbore") el.append(num("cboreDia", "Cbore diameter"), num("cboreDepth", "Cbore depth"));
   if (f.kind === "countersink") el.append(num("cskDia", "Csink diameter"), num("cskAngle", "Csink angle", { unit: "°", max: 179, step: 5 }));
+  if (insert) el.append(h("div", { class: "note" }, `Inserts of this thread are ${fmtLen(insert.length[0], 2)} to ${fmtLen(insert.length[1], 2)} ${getLengthUnit()} long: make the hole at least as deep as the insert. Leave a boss of ${fmtLen(insert.boss, 2)} ${getLengthUnit()} or more around the hole. The insert is melted in with a soldering iron after printing.`));
   if (f.kind === "tapped") {
     if (!f.throughAll) el.append(num("threadDepth", "Thread depth"));
     el.append(h("div", { class: "note" }, `Thread ${f.thread ?? ""}. The hole is modeled at the tap drill; threads are not modeled.`));
