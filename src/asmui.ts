@@ -955,7 +955,9 @@ export class AssemblyUI {
     if (!this.asm) return;
     this.undoStack.push(this.snap());
     this.dirty = true;
+    // At most 100 steps, and at most about 400 MB of them: one step of an assembly of half a million placed parts is about 90 MB.
     if (this.undoStack.length > 100) this.undoStack.shift();
+    while (this.undoStack.length > 1 && this.undoStack.reduce((n, t) => n + t.length, 0) > 4e8) this.undoStack.shift();
     this.redoStack = [];
     this.overlapsFound = null;
     if (this.explode > 0) {
