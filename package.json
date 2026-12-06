@@ -17,7 +17,10 @@
     "test:native": "MILL_KERNEL=native node --test test/*.test.ts"
   },
   "keywords": [],
-  "author": "",
+  "author": {
+    "name": "Charlie Conroy",
+    "email": "cconroy20@users.noreply.github.com"
+  },
   "license": "ISC",
   "type": "module",
   "dependencies": {},
@@ -79,7 +82,9 @@
           "from": "native/stage/kernel-libs",
           "to": "kernel-libs"
         }
-      ]
+      ],
+      "maintainer": "Charlie Conroy <cconroy20@users.noreply.github.com>",
+      "synopsis": "Parametric CAD for parts and assemblies"
     },
     "win": {
       "target": "nsis",
@@ -97,5 +102,6 @@
       "perMachine": false,
       "allowToChangeInstallationDirectory": true
     }
-  }
+  },
+  "homepage": "https://github.com/cconroy20/mill"
 }
