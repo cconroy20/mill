@@ -159,6 +159,10 @@ The Claude button in the view row opens a box for typed requests, such as "start
 - Drawings dimension the features visible in three views. A section is one full cut. Stepped and angled sections are not available.
 - The material values were gathered from datasheets. Check an entry before relying on a mass for critical work.
 
+## License
+
+Copyright © 2026 Charlie Conroy. Mill is free software under the GNU General Public License, version 3 or any later version. The full text is in [LICENSE](LICENSE). Anyone may use, study, change and share Mill. A changed version that is distributed must carry the same license and come with the source code.
+
 ## Acknowledgments
 
 Mill is built on [OpenCASCADE](https://dev.opencascade.org), [replicad](https://replicad.xyz), [three.js](https://threejs.org) and [Electron](https://www.electronjs.org). The app includes the OpenCASCADE libraries, which are distributed under the LGPL 2.1 with the Open CASCADE exception.

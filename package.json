@@ -21,7 +21,7 @@
     "name": "Charlie Conroy",
     "email": "cconroy20@users.noreply.github.com"
   },
-  "license": "ISC",
+  "license": "GPL-3.0-or-later",
   "type": "module",
   "dependencies": {},
   "devDependencies": {
