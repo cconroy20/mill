@@ -45,7 +45,7 @@ async function chooseAndOpen() {
     title: "Open part",
     properties: ["openFile"],
     filters: [
-      { name: "Parts, assemblies and STEP files", extensions: ["mill", "millasm", "json", "step", "stp"] },
+      { name: "Parts, assemblies, STEP files and drawings", extensions: ["mill", "millasm", "json", "step", "stp", "dxf", "svg"] },
     ],
   });
   if (!r.canceled && r.filePaths[0]) openPath(r.filePaths[0]);

@@ -34,6 +34,10 @@ done
 patchelf --set-rpath '$ORIGIN/kernel-libs' "$NODE"
 for f in "$LIBS"/*; do patchelf --set-rpath '$ORIGIN' "$f"; done
 echo "kernel libraries staged: $(ls "$LIBS" | wc -l) files, $(du -sh "$LIBS" | cut -f1)"
-# Nothing may still be found outside the staged folder (other than the C library).
-left=$(ldd "$NODE" | awk '/=> \// {print $3}' | grep -v "$(pwd)/$LIBS" | grep -v -E '/(libc|libm|libdl|librt|libpthread|libresolv|libutil|ld-linux[^/]*)\.so' || true)
-[ -z "$left" ] || { echo "still outside the app:"; echo "$left"; exit 1; }
+# Nothing may still be found outside the staged folder (other than the C library). The check is made on a copy of
+# the add-on that sits beside the folder, as the add-on does in the packaged app.
+cp "$NODE" native/stage/millkernel.node
+left=$(ldd native/stage/millkernel.node | awk '/=> \// {print $3}' | grep -v "/$LIBS/" | grep -v -E '/(libc|libm|libdl|librt|libpthread|libresolv|libutil|ld-linux[^/]*)\.so' || true)
+missing=$(ldd native/stage/millkernel.node | grep 'not found' || true)
+rm native/stage/millkernel.node
+[ -z "$left$missing" ] || { echo "not found in the staged folder:"; echo "$left"; echo "$missing"; exit 1; }

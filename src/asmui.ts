@@ -52,6 +52,7 @@ import type { Finish, PartDocument, V3 } from "./model.ts";
 import { evalLength, evalNumber, fmtLen, fmtNum, getLengthUnit, h, ICONS } from "./util.ts";
 import { COLORS } from "./viewer.ts";
 import { FINISHES, lookOf } from "./looks.ts";
+import { outlineKind } from "./outlines.ts";
 import { MATERIAL_LIBRARY, ALL_MATERIALS } from "./materials.ts";
 import type { PlacedItem, Viewer } from "./viewer.ts";
 
@@ -800,6 +801,8 @@ export class AssemblyUI {
    */
   async addFile(name: string, text: string, path?: string): Promise<void> {
     try {
+      // A flat drawing is not a part yet: File > Open makes a profile from the outlines, to extrude into a part.
+      if (outlineKind(name, text.slice(0, 4000))) return void this.deps.toast(`${name} holds flat outlines and no solid. Open the file with File > Open to make a part from the outlines, then add that part here`, 7000);
       const base = name.replace(/\.[^.]+$/, "");
       const stepPart = (label: string, data: string, format: "step" | "brep" = "step"): PartDocument => ({ ...emptyDocument(label), features: [{ id: newId("im"), type: "import", name: `Import ${label}`, format, data }] });
       if (/\.(step|stp)$/i.test(name) || text.trimStart().startsWith("ISO-10303-21")) {

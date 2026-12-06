@@ -78,6 +78,45 @@ if (!file) await step("cut a pocket in the imported part and save a round trip",
   await shot("import-3-cut");
 });
 
+await step("a DXF file opens as a profile of a new part, and extrudes into a plate with a hole", async () => {
+  const line = (a, b) => `0\nLINE\n8\n0\n10\n${a[0]}\n20\n${a[1]}\n11\n${b[0]}\n21\n${b[1]}\n`;
+  const dxf = `0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n${line([0, 0], [40, 0])}${line([40, 0], [40, 30])}${line([40, 30], [0, 30])}${line([0, 30], [0, 0])}0\nCIRCLE\n8\n0\n10\n20\n20\n15\n40\n5\n0\nTEXT\n8\n0\n10\n0\n20\n0\n40\n3\n1\nPLATE\n0\nENDSEC\n0\nEOF\n`;
+  // From an empty part: the drawing becomes the first profile of that part, named for the file.
+  await page.evaluate(() => window.mill.runCommand("new")); await settle(600);
+  await page.evaluate((text) => window.mill.runCommand("open-document", { name: "plate.dxf", text, path: null }), dxf);
+  await page.waitForFunction(() => window.mill.state.doc.name === "plate" && window.mill.state.doc.features.length === 1, null, { timeout: 20000 }); await settle(600);
+  const f = await page.evaluate(() => window.mill.state.doc.features[0]);
+  assert.equal(f.type, "sketch");
+  assert.equal(f.name, "Profile 1");
+  assert.deepEqual(f.profiles.map((p) => p.type).sort(), ["circle", "poly"]);
+  const toast = await page.textContent("#toast");
+  assert.match(toast, /Imported 2 closed outlines from plate\.dxf, with lengths in mm\. Left out: 1 TEXT\./);
+  assert.doesNotMatch(toast, /Sketch/);
+  await shot("import-5-dxf-profile");
+  // The profile is selected: Extrude makes the plate.
+  await page.evaluate(() => window.mill.actions.toolExtrude("add")); await settle(500);
+  const field = page.locator('#inspector input[data-key="distance"]');
+  await field.fill("4"); await field.press("Enter");
+  await page.waitForFunction(() => window.mill.state.result?.volume > 0, null, { timeout: 20000 }); await settle(400);
+  const v = await page.evaluate(() => window.mill.state.result.volume);
+  assert.ok(Math.abs(v - (1200 - Math.PI * 25) * 4) < 1e-3, `volume ${v}`);
+});
+
+await step("an SVG file joins the part in view as one more profile, in millimeters", async () => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3"/><path d="M2 2H8V8H2Z"/></svg>`;
+  const tabs = await page.evaluate(() => window.mill.tabs.list().length);
+  await page.keyboard.press("Escape"); await settle(200);
+  await page.evaluate((text) => window.mill.runCommand("open-document", { name: "mark.svg", text, path: null }), svg);
+  await page.waitForFunction(() => window.mill.state.doc.features.filter((q) => q.type === "sketch").length === 2, null, { timeout: 20000 }); await settle(500);
+  assert.equal(await page.evaluate(() => window.mill.tabs.list().length), tabs, "no new tab");
+  const f = await page.evaluate(() => window.mill.state.doc.features.filter((q) => q.type === "sketch")[1]);
+  assert.deepEqual(f.profiles.map((p) => p.type).sort(), ["circle", "poly"]);
+  // The circle sits 10 mm in from the left and 10 mm up from the bottom of the page.
+  const c = f.profiles.find((p) => p.type === "circle");
+  assert.ok(Math.abs(c.x - 10) < 1e-9 && Math.abs(c.y - 10) < 1e-9 && Math.abs(c.r - 3) < 1e-9);
+  assert.match(await page.textContent("#toast"), /Imported 2 closed outlines from mark\.svg, with lengths in mm\./);
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
 await browser.close(); await server.close();

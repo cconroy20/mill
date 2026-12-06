@@ -5,6 +5,7 @@ import type { AsmSession } from "./asmui.ts";
 import { emptyAssembly, isAssemblyText, parseAssembly } from "./assembly.ts";
 import { MATERIAL_LIBRARY, ALL_MATERIALS } from "./materials.ts";
 import { FINISHES, lookOf } from "./looks.ts";
+import { importOutlines, outlineKind } from "./outlines.ts";
 import { Kernel } from "./kernel.ts";
 import { Viewer, COLORS } from "./viewer.ts";
 import type { Sel, Section } from "./viewer.ts";
@@ -3921,6 +3922,28 @@ export function parseDocument(text: string): PartDocument {
   return doc as PartDocument;
 }
 
+/** Bring the outlines of a DXF or SVG file in as one profile on the XY plane: into the part in view, or into a new part if there is none. */
+function importDrawing(name: string, kind: "dxf" | "svg", text: string): void {
+  const r = importOutlines(kind, text);
+  if (!r.profiles.length) throw new Error(`No lines, arcs or circles were found in ${name}`);
+  const base = name.replace(/\.[^.]+$/, "");
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const parts = [r.closed ? count(r.closed, "closed outline", "closed outlines") : "", r.open ? count(r.open, "open chain", "open chains") : ""].filter(Boolean).join(" and ");
+  const left = Object.entries(r.skipped).map(([what, n]) => `${n} ${what}`).join(", ");
+  const say = `Imported ${parts} from ${name}, with lengths in ${r.units}.${left ? ` Left out: ${left}.` : ""}${r.closed ? " Extrude makes the profile a solid" : " Close the open chains to make a solid"}`;
+  const profile = (list: Feature[]): Feature => ({ id: newId("sk"), type: "sketch", name: nextName(list, "Profile"), plane: { kind: "base", name: "XY" }, profiles: r.profiles });
+  if (!asm.open && state.mode.kind === "idle" && features().length > 0) {
+    addFeature(profile(features()));
+    setTimeout(() => viewer.fit(), 400);
+    toast(say, 7000);
+  } else void inNewTab(() => setDocument({ ...emptyDocument(base), units: getLengthUnit(), features: [profile([])] })).then(() => {
+    state.selFeature = features()[0]?.id ?? null;
+    renderAll();
+    viewer.view("top");
+    toast(say, 7000);
+  });
+}
+
 /** True if a STEP file holds more than one solid, or places a solid more than once (looked up in the text, without the kernel). */
 function stepHasManySolids(text: string): boolean {
   const twice = (word: string) => {
@@ -3939,6 +3962,9 @@ function openText(name: string, text: string, filePath: string | null = null): v
       void inNewTab(() => asm.start(doc, { filePath })).then(() => toast(`Opened ${name}`));
       return;
     }
+    // A flat drawing (DXF or SVG) comes in as the shapes of one profile, ready to extrude.
+    const drawing = outlineKind(name, text.slice(0, 4000));
+    if (drawing) return importDrawing(name, drawing, text);
     if (/\.(step|stp)$/i.test(name) || text.trimStart().startsWith("ISO-10303-21")) {
       if (!kernel.native && text.length > 30e6) throw new Error("This STEP file is too large for the built-in kernel (limit 30 MB). The desktop app with the native kernel has no limit");
       const base = name.replace(/\.[^.]+$/, "");
