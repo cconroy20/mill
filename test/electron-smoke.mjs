@@ -15,7 +15,14 @@ const page = await app.firstWindow();
 const errors = [];
 page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
 page.on("pageerror", (e) => errors.push("PAGEERROR " + e.message));
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+// A slow test machine may need minutes for the first start. If the app never reports ready, say what the window knows.
+try {
+  await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 240000 });
+} catch (err) {
+  const seen = await page.evaluate(() => ({ mill: typeof window.mill, ready: window.mill?.state?.ready, native: window.mill?.kernel?.native, bridge: !!window.millNative, title: document.title, text: document.body?.innerText?.slice(0, 300) })).catch((e) => String(e));
+  console.log("the app did not report ready:", JSON.stringify(seen), "console errors:", JSON.stringify(errors).slice(0, 1500));
+  throw err;
+}
 assert.ok(await page.evaluate(() => !!window.millNative), "native bridge present");
 // The desktop app runs the native geometry kernel (unless MILL_KERNEL=wasm asks for the built-in one).
 const wantNative = process.env.MILL_KERNEL !== "wasm";

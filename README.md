@@ -4,19 +4,50 @@ Mill is a parametric CAD program for the Mac. A part is a list of features (prof
 
 ## Installation
 
-Mill runs on a Mac with Apple silicon.
+Each release has a download for four platforms.
 
-1. Download [Mill-mac-arm64.zip](https://github.com/cconroy20/mill/releases/latest/download/Mill-mac-arm64.zip).
-2. Open the zip file and drag `Mill.app` to the Applications folder.
-3. Open Mill. The app is not signed with an Apple developer certificate, so macOS blocks the first launch. Open System Settings, select Privacy & Security, scroll down to the message that names Mill, and click Open Anyway. Later launches need no extra step.
+| Platform | Download |
+| --- | --- |
+| Mac, Apple silicon | [Mill-mac-arm64.zip](https://github.com/cconroy20/mill/releases/latest/download/Mill-mac-arm64.zip) |
+| Mac, Intel | [Mill-mac-x64.zip](https://github.com/cconroy20/mill/releases/latest/download/Mill-mac-x64.zip) |
+| Windows | [Mill-windows-x64-setup.exe](https://github.com/cconroy20/mill/releases/latest/download/Mill-windows-x64-setup.exe) |
+| Linux | [Mill-linux-x86_64.AppImage](https://github.com/cconroy20/mill/releases/latest/download/Mill-linux-x86_64.AppImage) or [Mill-linux-amd64.deb](https://github.com/cconroy20/mill/releases/latest/download/Mill-linux-amd64.deb) |
 
-Step 3 can also be done in Terminal:
+The app contains the geometry kernel, and no other software is required. The apps are not signed with a developer certificate, so each system asks for a confirmation at the first launch.
+
+### Mac
+
+1. Open the zip file and drag `Mill.app` to the Applications folder.
+2. Open Mill. macOS blocks the first launch. Open System Settings, select Privacy & Security, scroll down to the message that names Mill, and click Open Anyway. Later launches need no extra step.
+
+Step 2 can also be done in Terminal:
 
 ```
 xattr -dr com.apple.quarantine /Applications/Mill.app
 ```
 
-The app contains the geometry kernel, and no other software is required. The Claude box, which changes a part from a typed description, is optional and uses the Claude Code sign-in on the Mac.
+### Windows
+
+Run the installer. If Windows shows "Windows protected your PC", click More info and then Run anyway.
+
+### Linux
+
+Install the package, or make the AppImage executable and run the file:
+
+```
+sudo apt install ./Mill-linux-amd64.deb
+```
+
+```
+chmod +x Mill-linux-x86_64.AppImage
+./Mill-linux-x86_64.AppImage
+```
+
+### Status of the builds
+
+The Mac build for Apple silicon is the build in daily use. The other three are built on GitHub for each release, where the engine tests run on both kernels and the packaged app is started and exercised by a script. These three have had little use on real machines.
+
+The Claude box, which changes a part from a typed description, is optional and uses the Claude Code sign-in on the computer.
 
 ## Parts
 
@@ -39,12 +70,12 @@ The app contains the geometry kernel, and no other software is required. The Cla
 ## Files
 
 - Part files (`.mill`) and assembly files (`.millasm`) are JSON.
-- Import: STEP.
+- Import: STEP for solids and assemblies, and DXF and SVG for flat outlines. The outlines of a drawing become one profile, ready to extrude. Lines, arcs and circles are kept exact, and other curves are fitted with arcs to 0.005 mm.
 - Export: STEP, STL, 3MF, OBJ, GLB and PLY, DXF outlines and projections, and a drawing sheet with three views, dimensions and a title block as PDF or DXF.
 
 ## Building from source
 
-The build requires Node.js (version 25 was used in development), and CMake and OpenCASCADE from Homebrew.
+On a Mac, the build requires Node.js (version 25 was used in development), and CMake and OpenCASCADE from Homebrew. The workflow file `.github/workflows/build.yml` holds the steps for Linux and Windows.
 
 ```
 brew install cmake opencascade
@@ -66,6 +97,8 @@ npm run test:native    # the same tests on the native kernel
 npm run test:ui        # interaction and rendering checks in a headless browser
 sh scripts/check.sh    # the three sets above, the app build and the desktop tests
 ```
+
+A push to GitHub runs the type check, the engine tests on both kernels, the packaging and a test of the packaged app on the four platforms (`.github/workflows/build.yml`). A version tag such as `v0.25` also publishes the downloads as a release.
 
 The engine tests compare volumes, areas and centers of mass with closed-form values, check that each solid is valid and each mesh closed, and read exported files back. Several tests can also run on a STEP file from another CAD program. The paths of such files are set in `scripts/local.env`, which is not part of the repository:
 
@@ -91,7 +124,7 @@ export MILL_TEST_STEP_PART=/path/to/a/part.step
 
 ## Limits
 
-- The packaged app is built for Apple silicon and is not signed.
+- The packaged apps are not signed.
 - A STEP file holds finished surfaces with no feature list. Holes in an imported solid can be found from the geometry and made editable. Other features of an imported solid cannot.
 - A face or edge chosen for a feature is found again after a rebuild by name and by geometry. When neither settles the choice, the feature reports an error and asks for a new pick.
 - Drawings dimension the features visible in three views. A section is one full cut. Stepped and angled sections are not available.
