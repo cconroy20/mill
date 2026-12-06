@@ -59,3 +59,8 @@ echo "kernel libraries in the app: $(ls "$LIBS" | wc -l | tr -d ' ') files, $(du
 # Nothing may still point outside the app.
 left=$(for f in "$LIBS"/*.dylib "$NODE"; do deps "$f"; done | grep -v 'millkernel.node$' | sort -u)
 [ -z "$left" ] || { echo "still outside the app:"; echo "$left"; exit 1; }
+# The libraries were added after the app was sealed, so the seal of the app no longer holds: on another Mac the
+# app would be reported as damaged. Sign the whole app again (ad hoc: there is no developer certificate) and check.
+codesign --force --deep --sign - "$APP" 2>/dev/null
+codesign --verify --deep --strict "$APP" || { echo "the signature of the app does not verify"; exit 1; }
+echo "app signed (ad hoc) and verified"
