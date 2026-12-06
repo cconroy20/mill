@@ -8,6 +8,7 @@ ipcRenderer.on("mill:kernel-port", (ev, info) => {
 });
 
 contextBridge.exposeInMainWorld("millNative", {
+  platform: process.platform,
   kernelConnect: () => ipcRenderer.send("mill:kernel-connect"),
   save: (opts) => ipcRenderer.invoke("mill:save", opts),
   setTitle: (opts) => ipcRenderer.invoke("mill:set-title", opts),

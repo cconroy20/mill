@@ -1,0 +1,128 @@
+# Builds Mill for the Mac (Apple silicon and Intel), Linux and Windows, runs the engine tests on each, and on a
+# version tag (v1.2) publishes the four downloads as a release. OpenCASCADE comes from conda-forge at one fixed
+# version, so that every platform has the same kernel.
+name: Build
+
+on:
+  push:
+    branches: [main, ci]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: mac-arm64, os: macos-15, packages: "" }
+          - { name: mac-x64, os: macos-15-intel, packages: "" }
+          - { name: linux-x64, os: ubuntu-24.04, packages: "cxx-compiler patchelf" }
+          - { name: windows-x64, os: windows-2022, packages: "" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: OpenCASCADE
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: occt
+          create-args: occt=7.9.3=novtk* cmake ninja ${{ matrix.packages }}
+          cache-environment: true
+          init-shell: none
+      - name: Paths of OpenCASCADE
+        run: node scripts/ci-env.mjs
+      - name: Compiler of Visual Studio
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Install
+        run: npm ci
+      - name: Type check
+        run: node scripts/ci-run.mjs "type check" npx tsc --noEmit
+      - name: Engine tests on the WebAssembly kernel
+        run: node scripts/ci-run.mjs "engine tests (WebAssembly)" node --test "test/*.test.ts"
+
+      - name: Configure the native kernel (Mac)
+        if: runner.os == 'macOS'
+        run: node scripts/ci-run.mjs "kernel configure" cmake -S native -B native/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$OCCT_CMAKE_PREFIX" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+      - name: Configure the native kernel (Linux)
+        if: runner.os == 'Linux'
+        run: node scripts/ci-run.mjs "kernel configure" cmake -S native -B native/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$OCCT_CMAKE_PREFIX" -DCMAKE_CXX_COMPILER="$OCCT_PREFIX/bin/x86_64-conda-linux-gnu-c++"
+      - name: Configure the native kernel (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          $v = (node -p "process.version")
+          New-Item -ItemType Directory -Force native/node | Out-Null
+          Invoke-WebRequest "https://nodejs.org/dist/$v/node-$v-headers.tar.gz" -OutFile native/node/headers.tar.gz
+          Invoke-WebRequest "https://nodejs.org/dist/$v/win-x64/node.lib" -OutFile native/node/node.lib
+          tar -xzf native/node/headers.tar.gz -C native/node
+          $inc = (Resolve-Path "native/node/node-$v/include/node").Path -replace '\\','/'
+          $lib = (Resolve-Path "native/node/node.lib").Path -replace '\\','/'
+          $occ = $env:OCCT_CMAKE_PREFIX -replace '\\','/'
+          node scripts/ci-run.mjs "kernel configure" cmake -S native -B native/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl "-DCMAKE_PREFIX_PATH=$occ" "-DNODE_INCLUDE_DIR=$inc" "-DNODE_LIB=$lib"
+      - name: Build the native kernel
+        run: node scripts/ci-run.mjs "kernel build" cmake --build native/build
+      - name: Engine tests on the native kernel
+        env:
+          MILL_KERNEL: native
+        run: node scripts/ci-run.mjs "engine tests (native)" node --test "test/*.test.ts"
+
+      - name: Build the interface
+        run: node scripts/ci-run.mjs "interface build" npx vite build
+      - name: Build the kernel host
+        run: node scripts/ci-run.mjs "kernel host build" npx vite build --config vite.host.config.mjs
+
+      - name: Package (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          arch=${{ matrix.name == 'mac-arm64' && 'arm64' || 'x64' }}
+          dir=${{ matrix.name == 'mac-arm64' && 'mac-arm64' || 'mac' }}
+          node scripts/ci-run.mjs "package" npx electron-builder --mac dir --$arch --publish never
+          node scripts/ci-run.mjs "kernel libraries" sh scripts/bundle-kernel.sh release/$dir/Mill.app
+          node scripts/ci-run.mjs "desktop test" node test/electron-smoke.mjs release/$dir/Mill.app/Contents/MacOS/Mill
+          mkdir -p out
+          ditto -c -k --sequesterRsrc --keepParent release/$dir/Mill.app out/Mill-${{ matrix.name }}.zip
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          node scripts/ci-run.mjs "kernel libraries" sh scripts/bundle-kernel-linux.sh "$OCCT_LIBS"
+          node scripts/ci-run.mjs "package" npx electron-builder --linux AppImage deb --x64 --publish never
+          node scripts/ci-run.mjs "desktop test" xvfb-run -a node test/electron-smoke.mjs "$(ls release/linux-unpacked/[Mm]ill | head -1)"
+          mkdir -p out
+          cp release/*.AppImage release/*.deb out/
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          node scripts/ci-run.mjs "kernel libraries" node scripts/bundle-kernel-win.mjs "$env:OCCT_LIBS"
+          node scripts/ci-run.mjs "package" npx electron-builder --win nsis --x64 --publish never
+          node scripts/ci-run.mjs "desktop test" node test/electron-smoke.mjs release/win-unpacked/Mill.exe
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item release/*.exe out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    name: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          generate_release_notes: true

@@ -97,6 +97,7 @@ interface NativeBridge {
 }
 const native: NativeBridge | undefined = (window as any).millNative;
 if (native) document.body.classList.add("native");
+if (native && (native as any).platform === "darwin") document.body.classList.add("mac"); // the window buttons sit over the row of tabs
 const AUTOSAVE_KEY = "mill.autosave.v1";
 /** Set while the file chooser was opened by Add Part of an assembly: the chosen file is added, not opened. */
 let addToAssembly = false;

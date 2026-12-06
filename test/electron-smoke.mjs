@@ -8,7 +8,9 @@ import path from "node:path";
 const appPath = process.argv[2]; // optional: path to a packaged executable
 // A profile folder of its own: the test must not read or overwrite the part that is open in the real app.
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "mill-smoke-profile-"));
-const app = await electron.launch(appPath ? { executablePath: appPath, args: [`--user-data-dir=${profile}`] } : { args: [".", `--user-data-dir=${profile}`] });
+// On Linux a test machine has no permission for the sandbox of the browser engine.
+const extra = process.platform === "linux" ? ["--no-sandbox"] : [];
+const app = await electron.launch(appPath ? { executablePath: appPath, args: [`--user-data-dir=${profile}`, ...extra] } : { args: [".", `--user-data-dir=${profile}`, ...extra] });
 const page = await app.firstWindow();
 const errors = [];
 page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });

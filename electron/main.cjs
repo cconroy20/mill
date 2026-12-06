@@ -194,8 +194,8 @@ function createWindow() {
     minHeight: 600,
     title: "Mill",
     backgroundColor: "#e9eef6",
-    titleBarStyle: "hiddenInset",
-    trafficLightPosition: { x: 18, y: 24 },
+    // The Mac window has no title bar: the row of tabs is the bar, with room for the three window buttons.
+    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 18, y: 24 } } : {}),
     webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false },
   });
   win.loadURL(DEV_URL || "app://mill/index.html");

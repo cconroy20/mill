@@ -19,7 +19,8 @@ where() {
   case "$2" in
     @rpath/*)
       name=${2#@rpath/}
-      for dir in "$(dirname "$1")" /opt/homebrew/lib /usr/local/lib; do [ -f "$dir/$name" ] && { echo "$dir/$name"; return; }; done
+      # MILL_LIB_DIR names one more folder to look in (the build on GitHub takes OpenCASCADE from there).
+      for dir in "$(dirname "$1")" $MILL_LIB_DIR /opt/homebrew/lib /usr/local/lib; do [ -f "$dir/$name" ] && { echo "$dir/$name"; return; }; done
       echo "cannot find $2 (needed by $1)" >&2; exit 1 ;;
     *) echo "$2" ;;
   esac

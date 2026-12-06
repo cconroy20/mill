@@ -75,7 +75,7 @@ button { font: inherit; color: inherit; }
 #topbar > .pill { display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 6px; border-radius: var(--radius); }
 #topbar > .pill.center { margin: 0 auto; }
 /* The desktop window keeps its close, minimize and zoom buttons at the top left: the bar starts clear of them. */
-body.native #tabs { padding-left: 84px; }
+body.native.mac #tabs { padding-left: 84px; }
 #topbar button, #topbar input { -webkit-app-region: no-drag; }
 /* The name of the part or assembly heads the left panel. */
 #docname {

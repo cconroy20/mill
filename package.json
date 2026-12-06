@@ -68,6 +68,34 @@
         "from": "native/build/millkernel.node",
         "to": "millkernel.node"
       }
-    ]
+    ],
+    "linux": {
+      "target": "AppImage",
+      "category": "Graphics",
+      "icon": "electron/icon.png",
+      "artifactName": "Mill-linux-${arch}.${ext}",
+      "extraResources": [
+        {
+          "from": "native/stage/kernel-libs",
+          "to": "kernel-libs"
+        }
+      ]
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "electron/icon.png",
+      "artifactName": "Mill-windows-${arch}-setup.${ext}",
+      "extraResources": [
+        {
+          "from": "native/stage/dlls",
+          "to": "."
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    }
   }
 }
