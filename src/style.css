@@ -606,3 +606,8 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 #help .helprow span { color: #475467; }
 #help .insp-close { position: absolute; right: 10px; top: 8px; }
 .row.group .chev { color: var(--muted); font-size: 11px; width: 12px; text-align: center; }
+
+/* The choice of components to leave out of a large import: a name that wraps, with the count beneath. */
+.check.leave { align-items: flex-start; flex-wrap: wrap; }
+.check.leave .leave-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.check.leave small { flex-basis: 100%; padding-left: 24px; color: var(--muted); }

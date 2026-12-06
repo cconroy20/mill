@@ -53,7 +53,7 @@ import { loadSettings } from "./printui.ts";
 import type { PlacedMesh } from "./meshexport.ts";
 import type { HardwareKind } from "./hardware.ts";
 import { groupSolids, nameSolids, stepSolids, stepTree } from "./stepnames.ts";
-import type { StepNode, StepSolid } from "./stepnames.ts";
+import type { SolidGroups, StepNode, StepSolid } from "./stepnames.ts";
 import { PURCHASE_DEFAULTS, parsePrefixes, purchasedKind } from "./purchased.ts";
 import type { PurchaseRules } from "./purchased.ts";
 import { emptyDocument, MISSING_GEOMETRY, newId } from "./model.ts";
@@ -145,6 +145,12 @@ const PREFIX_KEY = "mill-purchased-prefixes";
 /** The rules for purchased parts on this computer: the name prefixes the user gave, and the count and size of the fallback. */
 export function purchaseRules(): PurchaseRules {
   return { ...PURCHASE_DEFAULTS, prefixes: parsePrefixes(localStorage.getItem(PREFIX_KEY) ?? "") };
+}
+
+/** From this many solids on, an import asks which components to leave out before anything is placed (tests set fewer). */
+function chooseFrom(): number {
+  const n = Number(localStorage.getItem("mill-choose-from"));
+  return Number.isFinite(n) && n > 0 ? n : 20000;
 }
 
 /** A part of one imported solid: STEP text, the kernel's own text, or (format "ref") a solid in the geometry cache read from `source`. */
@@ -1072,6 +1078,86 @@ export class AssemblyUI {
     }
   }
 
+  /** The components offered at an import, while the user chooses which to leave out; null when no choice is open. */
+  private choosing: { file: string; total: number; rows: { name: string; solids: number; copies: number }[]; chosen: Set<string>; done: (chosen: Set<string> | null) => void } | null = null;
+
+  /**
+   * Asks which components of a large file to leave out, before anything is placed: the top-level sub-assemblies
+   * and the heaviest components, with the number of solids in each. The answer is kept for the next import of the
+   * same file. Resolves to the names left out, or null if the import was cancelled.
+   */
+  private chooseLeaveOut(file: string, total: number, sub: SolidGroups, key: string): Promise<Set<string> | null> {
+    // Solids in each group, counted up through the groups that hold the group.
+    const counts = sub.groups.map(() => 0);
+    for (const g of sub.of) for (let q = g; q !== null; q = sub.groups[q].parent) counts[q]++;
+    const byName = new Map<string, { name: string; solids: number; copies: number; top: boolean }>();
+    sub.groups.forEach((g, i) => {
+      const e = byName.get(g.name) ?? { name: g.name, solids: 0, copies: 0, top: false };
+      e.solids += counts[i];
+      e.copies++;
+      if (g.parent === null) e.top = true;
+      byName.set(g.name, e);
+    });
+    const all = [...byName.values()].sort((a, b) => b.solids - a.solids);
+    const heavy = all.filter((e) => !e.top && e.solids >= total * 0.005).slice(0, 12);
+    const rows = [...all.filter((e) => e.top), ...heavy].sort((a, b) => b.solids - a.solids);
+    const memory = `mill-leave-out:${key}`;
+    let kept: string[] = [];
+    try {
+      kept = JSON.parse(localStorage.getItem(memory) ?? "[]");
+    } catch {
+      /* nothing kept */
+    }
+    return new Promise((resolve) => {
+      this.choosing = {
+        file,
+        total,
+        rows,
+        chosen: new Set(kept.filter((n) => byName.has(n))),
+        done: (chosen) => {
+          this.choosing = null;
+          if (chosen) localStorage.setItem(memory, JSON.stringify([...chosen]));
+          this.renderInspector();
+          resolve(chosen);
+        },
+      };
+      this.deps.toast(`${file} places ${total.toLocaleString("en-US")} solids. Choose any components to leave out, in the panel on the right`, 600000);
+      this.renderInspector();
+    });
+  }
+
+  /** The panel of the choice of components to leave out of a large import (see chooseLeaveOut). */
+  private renderLeaveOut(el: HTMLElement): void {
+    const c = this.choosing!;
+    el.classList.add("show");
+    this.deps.viewer.rightInset = 272;
+    el.append(h("h3", { html: ICONS.pattern }, h("span", {}, "Large Assembly")));
+    el.append(h("div", { class: "note" }, `${c.file} places ${c.total.toLocaleString("en-US")} solids. A component that is ticked is left out: the solids inside are not placed.`));
+    const left = () => c.rows.filter((r) => c.chosen.has(r.name)).reduce((a, r) => a + r.solids, 0);
+    const sum = h("div", { class: "note", "data-key": "leave-sum" });
+    const tell = () => (sum.textContent = c.chosen.size ? `Left out: ${left().toLocaleString("en-US")} solids. Placed: ${(c.total - left()).toLocaleString("en-US")}.` : "Nothing is left out.");
+    for (const r of c.rows) {
+      const box = h("input", { type: "checkbox", "data-key": `leave-${r.name}` }) as HTMLInputElement;
+      box.checked = c.chosen.has(r.name);
+      box.addEventListener("change", () => {
+        if (box.checked) c.chosen.add(r.name);
+        else c.chosen.delete(r.name);
+        tell();
+      });
+      el.append(h("label", { class: "check leave", title: r.name }, box, h("span", { class: "leave-name" }, r.name), h("small", {}, `${r.solids.toLocaleString("en-US")} solids${r.copies > 1 ? `, ${r.copies.toLocaleString("en-US")} copies` : ""}`)));
+    }
+    tell();
+    el.append(sum);
+    el.append(
+      h(
+        "div",
+        { class: "btnrow" },
+        h("button", { class: "btn primary", "data-key": "leave-place", onclick: () => c.done(new Set(c.chosen)) }, "Place"),
+        h("button", { class: "btn", "data-key": "leave-cancel", onclick: () => c.done(null) }, "Cancel"),
+      ),
+    );
+  }
+
   /**
    * Reads a STEP file with `split`, with a message that stays up and counts the time while the kernel reads (a
    * large file takes minutes), and a clock for each stage of the import.
@@ -1139,17 +1225,32 @@ export class AssemblyUI {
       return shared.get(nm) === 1 || c === 1 ? nm : `${nm} (${c})`;
     });
     lap("names");
+    // A large file: components can be left out before anything is placed (cables, say, of which there are thousands).
+    let left: boolean[] = [];
+    if (sub && split.places.length >= chooseFrom()) {
+      const chosen = await this.chooseLeaveOut(name, split.places.length, sub, (split as SplitStep & { key?: string }).key ?? name);
+      if (this.asm !== asm) return;
+      if (!chosen) return void this.deps.toast(`Nothing added from ${name}`, 2400);
+      // A group is left out if the user chose its name, or if the group holding the group is left out (outermost groups come first).
+      sub.groups.forEach((g, i) => (left[i] = chosen.has(g.name) || (g.parent !== null && left[g.parent])));
+      lap("choice");
+    }
+    let leftOut = 0;
     const fresh = new Set<string>();
     this.edit(() => {
       // Sub-assemblies become groups. A file added to parts that are already there comes in as one group of its own.
-      const groups: AsmGroup[] = (sub?.groups ?? []).map((g) => ({ id: newId("g"), name: g.name }));
-      (sub?.groups ?? []).forEach((g, k) => g.parent !== null && (groups[k].parent = groups[g.parent].id));
+      // A group that is left out is not made (the groups inside are left out too).
+      const groups: (AsmGroup | undefined)[] = (sub?.groups ?? []).map((g, k) => (left[k] ? undefined : { id: newId("g"), name: g.name }));
+      (sub?.groups ?? []).forEach((g, k) => g.parent !== null && groups[k] && (groups[k]!.parent = groups[g.parent]!.id));
+      const made = groups.filter((g): g is AsmGroup => !!g);
       const whole: AsmGroup | null = asm.instances.length ? { id: newId("g"), name: base } : null;
-      if (whole) for (const g of groups) g.parent ??= whole.id;
-      if (whole || groups.length) asm.groups = [...(asm.groups ?? []), ...(whole ? [whole] : []), ...groups];
+      if (whole) for (const g of made) g.parent ??= whole.id;
+      if (whole || made.length) asm.groups = [...(asm.groups ?? []), ...(whole ? [whole] : []), ...made];
       const partIds: string[] = [];
       const placer = bulkPlacer(asm);
       split.places.forEach((pl, k) => {
+        const g = sub?.of[k] ?? null;
+        if (g !== null && left[g]) return void leftOut++;
         if (partIds[pl.part] === undefined) {
           partIds[pl.part] = placer.part(stepPart(names[pl.part] ?? `${base}-${String(pl.part + 1).padStart(wide, "0")}`, split.parts[pl.part], split.format, source), name).id;
           fresh.add(partIds[pl.part]);
@@ -1157,8 +1258,7 @@ export class AssemblyUI {
         const inst = placer.place(partIds[pl.part]);
         inst.pos = pl.pos;
         inst.quat = pl.quat;
-        const g = sub?.of[k] ?? null;
-        if (g !== null) inst.group = groups[g].id;
+        if (g !== null) inst.group = groups[g]!.id;
         else if (whole) inst.group = whole.id;
       });
     });
@@ -1183,7 +1283,8 @@ export class AssemblyUI {
     const hwPlaced = bought.hardware ? this.membersOf(HARDWARE_SET).length : 0;
     const nb = bought.hardware + bought.other;
     const hwNote = hwPlaced > 200 ? `. ${hwPlaced} pieces of hardware are hidden: the eye of Hardware in the parts list shows them` : bought.hardware ? `. ${bought.hardware} of the distinct parts ${bought.hardware === 1 ? "is" : "are"} hardware` : "";
-    this.deps.toast(`Added ${split.places.length} parts (${split.parts.length} distinct) from ${name}${total >= 5 ? ` in ${Math.round(total)} s` : ""}${hwNote}${surf ? `. ${surf} of the parts ${surf === 1 ? "is a surface body" : "are surface bodies"}, with no volume` : ""}`, surf || nb ? 7000 : 4200);
+    const note = leftOut ? `. ${leftOut.toLocaleString("en-US")} solids of the components you chose are left out` : "";
+    this.deps.toast(`Added ${(split.places.length - leftOut).toLocaleString("en-US")} parts (${fresh.size.toLocaleString("en-US")} distinct) from ${name}${total >= 5 ? ` in ${Math.round(total)} s` : ""}${note}${hwNote}${surf ? `. ${surf} of the parts ${surf === 1 ? "is a surface body" : "are surface bodies"}, with no volume` : ""}`, surf || nb ? 7000 : 4200);
   }
 
   /** After a new placement: build, move the part clear of the others, select it and bring everything into view. */
@@ -2594,6 +2695,7 @@ export class AssemblyUI {
     // Keep a field that is being typed in alive while a drag updates the others.
     const focus = document.activeElement instanceof HTMLInputElement && el.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
     el.innerHTML = "";
+    if (this.choosing) return this.renderLeaveOut(el);
     if (this.tool === "measure") {
       el.classList.add("show");
       this.deps.viewer.rightInset = 272;
