@@ -1966,11 +1966,8 @@ export class AssemblyUI {
                 class: `row group sub${open ? " open" : ""}${hidden ? " suppressed" : ""}${this.selectedGroup === g.id ? " selected" : ""}`,
                 "data-group": g.id,
                 title: `Sub-assembly ${g.name}: ${members.length} placed parts. Click to select the sub-assembly as a whole`,
-                onclick: () => {
-                  // A click selects the sub-assembly as a whole and opens the list of its parts. The arrow folds the list.
-                  this.openSubs.add(g.id);
-                  this.selectGroup(g.id);
-                },
+                // A click selects the sub-assembly as a whole. Only the arrow opens or folds the list of its parts.
+                onclick: () => this.selectGroup(g.id),
               },
               // The arrow that opens the sub-assembly: drawn large enough to see and to hit, and turned down when open.
               h("span", {

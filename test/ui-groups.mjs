@@ -33,11 +33,15 @@ await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 6000
 await page.evaluate((text) => window.mill.runCommand("open-document", { name: "rig.millasm", text, path: null }), JSON.stringify(rig));
 await built(5); await settle(500);
 
-await step("a sub-assembly is one line that opens; a sub-assembly inside it is a line of its own", async () => {
+await step("a sub-assembly is one line that opens by the arrow; a sub-assembly inside it is a line of its own", async () => {
   assert.deepEqual(await rows(), ["[Stage 3 parts]", "Post:3", "Plate:2"]);
-  await page.click('#tree .row[data-group="g1"]'); await settle(150);
+  // A click on the line selects the sub-assembly and leaves the list closed; the arrow opens the list.
+  await page.click('#tree .row[data-group="g1"] .name'); await settle(150);
+  assert.deepEqual(await rows(), ["[Stage 3 parts]", "Post:3", "Plate:2"]);
+  await page.keyboard.press("Escape"); await settle(150);
+  await page.click('#tree .row[data-group="g1"] .chev'); await settle(150);
   assert.deepEqual(await rows(), ["[Stage 3 parts]", "[Posts 2 parts]", "Plate:1", "Post:3", "Plate:2"]);
-  await page.click('#tree .row[data-group="g2"]'); await settle(150);
+  await page.click('#tree .row[data-group="g2"] .chev'); await settle(150);
   assert.deepEqual(await rows(), ["[Stage 3 parts]", "[Posts 2 parts]", "Post:1", "Post:2", "Plate:1", "Post:3", "Plate:2"]);
   // Rows inside stand in from the left, one step for each level.
   const left = (sel) => page.evaluate((sel) => document.querySelector(sel).getBoundingClientRect().left, sel);
