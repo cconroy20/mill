@@ -2291,7 +2291,7 @@ function renderParams(): void {
       inp?.select();
     }, 20);
   });
-  const head = h("div", { class: "pm-head", title: "Named values that any number field can use, for example 2 * t" },
+  const head = h("div", { class: "pm-head", title: "A parameter is a named number, such as t = 6. A number field of a feature can hold the name in place of a number (t, or 2 * t + 1). Change the value here and the features that use the name follow" },
     h("span", { class: `pm-caret${paramsOpen ? " open" : ""}`, html: ICONS.caret }),
     h("span", { class: "pm-title" }, "Parameters"),
     h("span", { class: "pm-count" }, list.length ? String(list.length) : ""),
@@ -2305,13 +2305,15 @@ function renderParams(): void {
   el.append(head);
   if (!paramsOpen) return;
   if (!list.length) {
-    el.append(h("div", { class: "pm-note" }, "Name a value here, then type the name in any number field."));
+    el.append(h("div", { class: "pm-note" }, "A parameter is a named number, such as t = 6. Type the name in a number field of a feature, in place of a number. A change of the value here then changes each feature that uses the name. Click + to add one."));
     return;
   }
   const body = h("div", { class: "pm-body" });
   list.forEach((p, i) => {
-    const name = h("input", { class: "pm-name", type: "text", value: p.name, spellcheck: false, "data-key": `pn${i}`, title: "Name" });
-    const expr = h("input", { class: "pm-expr", type: "text", value: p.expr, spellcheck: false, "data-key": `pe${i}`, title: "Value or expression" });
+    const uses = paramUses(state.doc, p.name);
+    const where = uses ? `used in ${uses} place${uses === 1 ? "" : "s"} of this part` : "not used yet: type the name in a number field of a feature";
+    const name = h("input", { class: "pm-name", type: "text", value: p.name, spellcheck: false, "data-key": `pn${i}`, title: `Name (${where})` });
+    const expr = h("input", { class: "pm-expr", type: "text", value: p.expr, spellcheck: false, "data-key": `pe${i}`, title: `Value or expression: a change here changes the features that use ${p.name} (${where})` });
     const val = h("span", { class: "pm-val" });
     const err = h("div", { class: "pm-err" });
     const paint = () => {
