@@ -3344,7 +3344,7 @@ function setupGizmo(): void {
     mk("Top", "Top view (2)", () => viewer.view("top")),
     mk("Right", "Right view (3)", () => viewer.view("right")),
     // Orient stands with the view buttons: the tool lays the part down on a face, as the views turn the eye.
-    h("button", { id: "orientbtn", "data-tool": "Orient", title: "Orient: click here, then a flat face. The face becomes the bottom, on the XY plane, and the part or the whole assembly is centered over the origin", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); asm.active ? asm.setTool(asm.tool === "orient" ? "move" : "orient") : toolOrient(); } }, "Orient"),
+    h("button", { id: "orientbtn", "data-tool": "Orient", title: "Orient: click here, then a flat face. The face becomes the bottom, on the XY plane. The part or the whole assembly is centered over the origin", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); asm.active ? asm.setTool(asm.tool === "orient" ? "move" : "orient") : toolOrient(); } }, "Orient"),
     h("span", { class: "vsep" }),
     h("button", { id: "sectionbtn", title: "Cut the view with a plane to see inside (the part is unchanged)", onclick: () => toggleSection() }, "Section"),
     h("button", { id: "measurebtn", title: "Measure distances, sizes and angles on the part (M)", onclick: () => toggleMeasure() }, "Measure"),

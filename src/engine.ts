@@ -667,7 +667,7 @@ export class Engine {
         }
       }
     } catch (err) {
-      throw err instanceof Error && !/WebAssembly|BindingError|Geometry kernel error/.test(String(err)) ? err : new Error("The sweep could not be built. Draw the cross-section where the path starts, on a plane that the path leaves squarely, and keep bends in the path wider than the cross-section");
+      throw err instanceof Error && !/WebAssembly|BindingError|Geometry kernel error/.test(String(err)) ? err : new Error("The sweep could not be built. Draw the cross-section where the path starts, on a plane that the path leaves squarely. Keep bends in the path wider than the cross-section");
     } finally {
       wire.delete?.();
     }

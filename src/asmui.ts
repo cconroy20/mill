@@ -1506,7 +1506,7 @@ export class AssemblyUI {
         : this.tool === "mate"
         ? this.firstPick
           ? "Now click the face on the other part that the first face should meet. Esc clears the first face"
-          : "Mate: click a face on the part that should move. Two flat faces come together, and two round faces (holes, pins) take one center line"
+          : "Mate: click a face on the part that should move. Two flat faces come together. Two round faces (holes, pins) take one center line"
         : this.asm!.instances.length
           ? "Click a part to select the part, then drag the handle to move or turn the part. Double-click a part to edit the part. Drag empty space to orbit"
           : "Add Part brings in a Mill part or a STEP file. New Part starts a part from nothing";
@@ -1541,7 +1541,7 @@ export class AssemblyUI {
       sep(),
       tb("move", "Move", "Move the selected part: drag an arrow of the handle, or a square to slide in a plane (G)", () => this.setTool("move"), { active: this.tool === "move" }),
       tb("turn", "Turn", "Turn the selected part: drag a ring of the handle, in steps of 15 degrees (R)", () => this.setTool("turn"), { active: this.tool === "turn" }),
-      tb("mate", "Mate", "Mate two parts: click a face on the part that should move, then a face on the other part. Flat faces come together, and round faces take one center line (A)", () => this.setTool(this.tool === "mate" ? "move" : "mate"), { active: this.tool === "mate", disabled: this.asm!.instances.length < 2 }),
+      tb("mate", "Mate", "Mate two parts: click a face on the part that should move, then a face on the other part. Flat faces come together. Round faces take one center line (A)", () => this.setTool(this.tool === "mate" ? "move" : "mate"), { active: this.tool === "mate", disabled: this.asm!.instances.length < 2 }),
       sep(),
       tb("pattern", "Copy", "Place one more of the selected part (D)", () => this.copySelected(), { disabled: !has }),
       tb("measure", "Measure", "Measure between two faces: the distance between flat faces or center lines, and the angle (M)", () => this.setTool(this.tool === "measure" ? "move" : "measure"), { active: this.tool === "measure", disabled: !this.asm!.instances.length }),
@@ -2182,7 +2182,7 @@ export class AssemblyUI {
       // The material and the finish belong to the part, so every placement of the part takes them.
       const mat = part.doc.material;
       const known = ALL_MATERIALS.find((q) => q.name === mat?.name);
-      const material = h("select", { class: "matsel", "data-key": "material", title: "Material of the part: sets the mass, and the look in the Render view" }) as HTMLSelectElement;
+      const material = h("select", { class: "matsel", "data-key": "material", title: "Material of the part: sets the mass and the look in the Render view" }) as HTMLSelectElement;
       material.append(h("option", { value: "" }, "No material"));
       for (const cat of MATERIAL_LIBRARY) {
         const group = h("optgroup", { label: cat.category });

@@ -223,7 +223,7 @@ export const HARDWARE: HardwareFamily[] = [
     source: "ISO 7380-1:2022, Table 1 (lengths: ISO 7380:1997, Table 1)",
     sizes: Object.keys(BHCS),
     lengths: BHCS_LENGTHS,
-    note: "Maximum head diameter and height. The dome is one circular arc from the rim to the top, and the socket depth is measured down from the top of the dome. The head sits on z = 0 and the length is measured from there. The thread is not modeled.",
+    note: "Maximum head diameter and height. The dome is one circular arc from the rim to the top. The socket depth is measured down from the top of the dome. The head sits on z = 0. The length is measured from there. The thread is not modeled.",
   },
   {
     kind: "fhcs",
@@ -233,7 +233,7 @@ export const HARDWARE: HardwareFamily[] = [
     source: "ISO 10642:1997, Table 1 (preferred sizes M3 to M20)",
     sizes: Object.keys(FHCS),
     lengths: [],
-    note: "Theoretical maximum head diameter with a 90 degree cone. The top face of the head is z = 0, and the length is measured from the top. Any length may be typed. The thread is not modeled.",
+    note: "Theoretical maximum head diameter with a 90 degree cone. The top face of the head is z = 0. The length is measured from the top. Any length may be typed. The thread is not modeled.",
   },
 ];
 
