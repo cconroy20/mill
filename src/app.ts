@@ -4006,13 +4006,25 @@ function closeMenu(): void {
   $("menu").hidden = true;
 }
 
-type ExportKind = "print" | "bom" | "step" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf";
+type ExportKind = "print" | "png" | "bom" | "step" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf";
 
 function exportAvailable(kind: ExportKind): boolean {
   const hasBody = !!state.result?.mesh && state.mode.kind === "idle";
   if (kind === "dxf-sketch") return featureById(state.selFeature)?.type === "sketch";
   if (kind === "dxf-face") return hasBody && selectedFaces().some((f) => f.planar);
   return hasBody;
+}
+
+/** Save a picture of the view: a PNG file with a transparent background, without the grid, the axes or the handles. */
+async function exportPicture(): Promise<void> {
+  try {
+    const blob = await viewer.picture();
+    if (!blob) return void toast(viewer.blind ? "A picture needs 3D graphics, which this computer could not start" : "There is nothing in view to make a picture of");
+    const base = asm.open ? (asm.asm!.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly" : safeName();
+    if (await saveAs(`${base}.png`, await blob.arrayBuffer(), "image/png", "PNG", "png")) toast(`Saved ${base}.png with a transparent background${viewer.quickRender ? "" : ". Render (in the view row) gives the look of the materials and a shadow"}`, 5200);
+  } catch (err: any) {
+    toast(String(err?.message ?? err), 4200);
+  }
 }
 
 /** The 3D Print panel, while open. */
@@ -4045,6 +4057,7 @@ function togglePrint(on = !printPanel): void {
 }
 
 async function exportFile(kind: ExportKind): Promise<void> {
+  if (kind === "png") return exportPicture();
   if (kind === "print" && asm.active) return asm.exportPrint();
   if (kind === "print") return togglePrint(true);
   if (asm.active) {
@@ -4142,6 +4155,7 @@ function openExportMenu(): void {
     const entry = (label: string, note: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label), h("small", {}, note));
     menu.append(
       entry("For 3D Printing", "printed parts on a plate", () => void asm.exportPrint()),
+      entry("Picture PNG", "the view, transparent background", () => void exportPicture()),
       h("hr"),
       entry("STEP", "each part a named solid", () => void asm.exportSTEP()),
       entry("GLB", "colored mesh for web, slides", () => void asm.exportGLB()),
@@ -4170,6 +4184,7 @@ function openExportMenu(): void {
     }, h("span", {}, label), h("small", {}, note));
   menu.append(
     item("For 3D Printing", "checks, bed face, fine mesh", "print"),
+    item("Picture PNG", "the view, transparent background", "png"),
     h("hr"),
     item("STEP", "solid, for CAD and machine shops", "step"),
     item("STL", "mesh, for 3D printing", "stl"),

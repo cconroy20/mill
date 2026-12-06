@@ -96,6 +96,48 @@ await step("the finish menu changes the sheen, is stored with the part, and can 
   assert.equal(await st("v.mesh.material.roughness"), machined);
 });
 
+await step("Picture PNG saves the rendered view with a transparent background, trimmed to the model", async () => {
+  await load({ material: { name: "Aluminum 6061-T6", density: 2.7 } });
+  await page.evaluate(() => window.mill.quickRender.toggle(true)); await settle(400);
+  const [dl] = await Promise.all([page.waitForEvent("download"), (async () => { await page.click('[data-tool="Export"]'); await page.click("#menu >> text=Picture PNG"); })()]);
+  assert.equal(dl.suggestedFilename(), "block.png");
+  const fs = await import("node:fs");
+  const png = fs.readFileSync(await dl.path());
+  assert.equal(png.subarray(1, 4).toString("latin1"), "PNG");
+  const [w, h] = [png.readUInt32BE(16), png.readUInt32BE(20)];
+  assert.ok(w > 1200 && h > 600, `picture ${w} x ${h}`);
+  assert.equal(png[25], 6, "color with alpha");
+  assert.match(await page.textContent("#toast"), /Saved block\.png with a transparent background$/);
+  // The picture itself: clear corners, the part in the middle, the soft shadow in between, and no grid.
+  const px = await page.evaluate(async () => {
+    const blob = await window.mill.viewer.picture(1600);
+    const img = await createImageBitmap(blob);
+    const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+    const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0);
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    const a = (x, y) => d[4 * (Math.round(y) * c.width + Math.round(x)) + 3];
+    let solid = 0, faint = 0, clear = 0;
+    for (let i = 3; i < d.length; i += 4) { if (d[i] > 250) solid++; else if (d[i] > 8) faint++; else clear++; }
+    return { w: c.width, h: c.height, corner: a(0, 0), corner2: a(c.width - 1, 0), middle: a(c.width / 2, c.height / 2), solid, faint, clear };
+  });
+  assert.equal(px.corner, 0);
+  assert.equal(px.corner2, 0);
+  assert.equal(px.middle, 255);
+  assert.ok(px.solid > 0.2 * px.w * px.h, "the part fills a good share of the trimmed picture");
+  assert.ok(px.faint > 0.01 * px.w * px.h, "the shadow is in the picture, partly clear");
+  assert.ok(px.clear > 0.05 * px.w * px.h);
+  // The view is as before: the same size, the grid still hidden only because Render is on.
+  assert.equal(await st("v.renderer.getPixelRatio()"), 2);
+  assert.equal(await st("m.quickRender.on() && !v.furniture.visible"), true);
+  await page.evaluate(() => window.mill.quickRender.toggle(false)); await settle(300);
+  assert.equal(await st("v.furniture.visible"), true);
+  // In the working view the picture has the part with its edge lines and no grid.
+  const work = await page.evaluate(async () => { const b = await window.mill.viewer.picture(1200); const img = await createImageBitmap(b); return [img.width, img.height]; });
+  assert.ok(work[0] > 600);
+  assert.equal(await st("v.furniture.visible"), true);
+  await page.evaluate(() => window.mill.quickRender.toggle(true)); await settle(300);
+});
+
 await step("a profile drawn while Render is on shows the working part, and the render returns after", async () => {
   // The second profile of a part: the body made before the profile stays on screen as a ghost.
   const two = part({ material: { name: "Aluminum 6061-T6", density: 2.7 } });

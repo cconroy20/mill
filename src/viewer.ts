@@ -951,6 +951,69 @@ export class Viewer {
     return { width: c.width, height: c.height, data: ctx.getImageData(0, 0, c.width, c.height).data };
   }
 
+  /**
+   * A picture of the view as a PNG file with a transparent background: the model (and the shadow of the Render view)
+   * with no grid, axes, planes or handles, drawn at about `width` pixels across and trimmed to the model with a
+   * small margin. Returns null if 3D graphics are not available or nothing is in view.
+   */
+  async picture(width = 3000): Promise<Blob | null> {
+    if (this.blind) return null;
+    const cssW = Math.max(1, this.dom.clientWidth);
+    const cssH = Math.max(1, this.dom.clientHeight);
+    // The drawing buffer is made larger for the picture and put back afterwards; the largest side stays under 4096.
+    const ratio = Math.max(1, Math.min(width / cssW, 4096 / Math.max(cssW, cssH)));
+    const was = { ratio: this.renderer.getPixelRatio(), furniture: this.furniture.visible, planes: this.planeGroup.visible, handle: this.gizmoHelper?.visible ?? false };
+    const hover = this.hover;
+    this.furniture.visible = false;
+    this.planeGroup.visible = false;
+    if (this.gizmoHelper) this.gizmoHelper.visible = false;
+    this.hover = null;
+    this.applyHighlights();
+    this.renderer.setPixelRatio(ratio);
+    this.renderer.setSize(cssW, cssH, false);
+    this.shadowStale = true;
+    this.draw();
+    const src = this.renderer.domElement;
+    const full = document.createElement("canvas");
+    full.width = src.width;
+    full.height = src.height;
+    const ctx = full.getContext("2d")!;
+    ctx.drawImage(src, 0, 0);
+    // Put the view back as it was.
+    this.renderer.setPixelRatio(was.ratio);
+    this.renderer.setSize(cssW, cssH, false);
+    this.furniture.visible = was.furniture;
+    this.planeGroup.visible = was.planes;
+    if (this.gizmoHelper) this.gizmoHelper.visible = was.handle;
+    this.hover = hover;
+    this.applyHighlights();
+    this.needsRender = true;
+    // Trim to what was drawn.
+    const data = ctx.getImageData(0, 0, full.width, full.height).data;
+    let x0 = full.width, y0 = full.height, x1 = -1, y1 = -1;
+    for (let y = 0; y < full.height; y++) {
+      for (let x = 0; x < full.width; x++) {
+        if (data[4 * (y * full.width + x) + 3] > 2) {
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+      }
+    }
+    if (x1 < 0) return null;
+    const pad = Math.round(0.03 * Math.max(x1 - x0, y1 - y0)) + 4;
+    x0 = Math.max(0, x0 - pad);
+    y0 = Math.max(0, y0 - pad);
+    x1 = Math.min(full.width - 1, x1 + pad);
+    y1 = Math.min(full.height - 1, y1 + pad);
+    const out = document.createElement("canvas");
+    out.width = x1 - x0 + 1;
+    out.height = y1 - y0 + 1;
+    out.getContext("2d")!.drawImage(full, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
+    return new Promise((resolve) => out.toBlob((b) => resolve(b), "image/png"));
+  }
+
   /** True while a camera transition is running. */
   get animating(): boolean {
     return this.tween !== null;
