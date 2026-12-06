@@ -137,7 +137,7 @@ await step("the finish menu changes the sheen, is stored with the part, and can 
 await step("Picture PNG saves the rendered view with a transparent background, trimmed to the model", async () => {
   await load({ material: { name: "Aluminum 6061-T6", density: 2.7 } });
   await page.evaluate(() => window.mill.quickRender.toggle(true)); await settle(400);
-  const [dl] = await Promise.all([page.waitForEvent("download"), (async () => { await page.click('[data-tool="Export"]'); await page.click("#menu >> text=Picture PNG"); })()]);
+  const [dl] = await Promise.all([page.waitForEvent("download"), (async () => { await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture PNG"'); })()]);
   assert.equal(dl.suggestedFilename(), "block.png");
   const fs = await import("node:fs");
   const png = fs.readFileSync(await dl.path());
@@ -164,10 +164,53 @@ await step("Picture PNG saves the rendered view with a transparent background, t
   assert.ok(px.solid > 0.2 * px.w * px.h, "the part fills a good share of the trimmed picture");
   assert.ok(px.faint > 0.01 * px.w * px.h, "the shadow is in the picture, partly clear");
   assert.ok(px.clear > 0.05 * px.w * px.h);
+  // The second entry of the Render view leaves out the shadow on the ground: the picture is the part, trimmed closer.
+  const [dl2] = await Promise.all([page.waitForEvent("download"), (async () => { await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture PNG, no shadow"'); })()]);
+  assert.equal(dl2.suggestedFilename(), "block.png");
+  assert.match(await page.textContent("#toast"), /transparent background, without the shadow on the ground$/);
+  const bare = await page.evaluate(async () => {
+    const img = await createImageBitmap(await window.mill.viewer.picture(1600, false));
+    const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+    const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0);
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let solid = 0, faint = 0;
+    for (let i = 3; i < d.length; i += 4) { if (d[i] > 250) solid++; else if (d[i] > 8) faint++; }
+    return { w: c.width, h: c.height, solid, faint };
+  });
+  assert.ok(bare.faint < 0.1 * px.faint, `partly clear pixels without the shadow ${bare.faint}, with ${px.faint}`);
+  assert.ok(Math.abs(bare.solid - px.solid) < 0.02 * px.solid, "the part is the same");
+  assert.ok(bare.w * bare.h < px.w * px.h, "trimmed to the part");
+  assert.equal(await st("v.ground.visible"), true);
+  // The Shadow button of the view row takes the shadow out of the view; the picture follows, and one Picture entry is left.
+  assert.equal(await page.locator("#shadowbtn.on:visible").count(), 1);
+  await page.click("#shadowbtn"); await settle(300);
+  assert.equal(await st("v.ground.visible"), false);
+  assert.equal(await st("v.mesh.castShadow"), true, "the part still shades itself");
+  assert.equal(await page.locator("#shadowbtn.on").count(), 0);
+  const off = await page.evaluate(async () => {
+    const img = await createImageBitmap(await window.mill.viewer.picture(1600));
+    const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+    const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0);
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let faint = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 8 && d[i] <= 250) faint++;
+    return { w: c.width, h: c.height, faint };
+  });
+  assert.deepEqual([off.w, off.h], [bare.w, bare.h]);
+  assert.ok(off.faint < 0.1 * px.faint);
+  await page.click('[data-tool="Export"]'); await settle(200);
+  assert.deepEqual(await page.locator("#menu button span", { hasText: "Picture" }).allTextContents(), ["Picture PNG"]);
+  await page.keyboard.press("Escape"); await settle(150);
+  // The choice is kept for the next session; the button puts the shadow back.
+  assert.equal(await page.evaluate(() => localStorage.getItem("mill-shadow")), "0");
+  await page.click("#shadowbtn"); await settle(300);
+  assert.equal(await st("v.ground.visible"), true);
+  assert.equal(await page.evaluate(() => localStorage.getItem("mill-shadow")), "1");
   // The view is as before: the same size, the grid still hidden only because Render is on.
   assert.equal(await st("v.renderer.getPixelRatio()"), 2);
   assert.equal(await st("m.quickRender.on() && !v.furniture.visible"), true);
   await page.evaluate(() => window.mill.quickRender.toggle(false)); await settle(300);
+  assert.equal(await page.locator("#shadowbtn:visible").count(), 0, "the Shadow button shows with Render only");
   assert.equal(await st("v.furniture.visible"), true);
   // In the working view the picture has the part with its edge lines and no grid.
   const work = await page.evaluate(async () => { const b = await window.mill.viewer.picture(1200); const img = await createImageBitmap(b); return [img.width, img.height]; });

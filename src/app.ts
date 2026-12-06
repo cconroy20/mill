@@ -123,6 +123,8 @@ const state = {
 
 const kernel = new Kernel();
 const viewer = new Viewer($("canvas"));
+// The shadow on the ground of the Render view, as left in the last session.
+if (localStorage.getItem("mill-shadow") === "0") viewer.setGroundShadow(false);
 const sketcher = new Sketcher(viewer, document.getElementById("ov-sketch") as unknown as SVGElement, {
   onChange: (committed) => {
     const m = state.mode;
@@ -3357,6 +3359,8 @@ function setupGizmo(): void {
     h("button", { id: "sectionbtn", title: "Cut the view with a plane to see inside (the part is unchanged)", onclick: () => toggleSection() }, "Section"),
     h("button", { id: "measurebtn", title: "Measure distances, sizes and angles on the part (M)", onclick: () => toggleMeasure() }, "Measure"),
     h("button", { id: "renderbtn", title: "Quick render: the finished model with no edge lines, each part in the look of the chosen material, over a soft shadow", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleQuickRender(); } }, "Render"),
+    // Shown with the Render view only: the shadow on the ground, on or off. A picture of the view follows the choice.
+    h("button", { id: "shadowbtn", class: viewer.groundShadowOn ? "on" : "", hidden: !viewer.quickRender, title: "The shadow on the ground in the Render view, on or off. A picture of the view follows the choice", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleShadow(); } }, "Shadow"),
     h("span", { class: "vsep" }),
     h("button", { id: "assistbtn", title: "Ask Claude to make or change the part from a description", onclick: () => toggleAssist() }, "Claude"),
     h("button", { id: "helpbtn", title: "Keyboard shortcuts (?)", onclick: () => toggleHelp() }, "?"),
@@ -3530,6 +3534,14 @@ function sectionRange(axis: Section["axis"]): [number, number] {
 function toggleQuickRender(on = !viewer.quickRender): void {
   viewer.setQuickRender(on);
   $("renderbtn").classList.toggle("on", on);
+  $("shadowbtn").hidden = !on;
+}
+
+/** The shadow on the ground in the Render view, on or off. The choice is kept for the next session. */
+function toggleShadow(on = !viewer.groundShadowOn): void {
+  viewer.setGroundShadow(on);
+  localStorage.setItem("mill-shadow", on ? "1" : "0");
+  $("shadowbtn").classList.toggle("on", on);
 }
 
 function toggleSection(on = !section): void {
@@ -3687,7 +3699,7 @@ function openPartMenu(instId: string, x: number, y: number): void {
     entry("Edit Here", "the other parts stay in view", () => void asm.editPart(instId)),
     h("hr"),
     inst.hidden ? entry("Show", "", () => asm.setHidden(instId, false)) : entry("Hide", "", () => asm.setHidden(instId, true)),
-    entry("Show by Itself", "hides the other parts", () => { asm.select(instId); asm.isolateSelected(); }),
+    asm.shownAlone(instId) ? entry("Show All", "brings the other parts back", () => asm.showAll()) : entry("Show by Itself", "hides the other parts", () => { asm.select(instId); asm.isolateSelected(); }),
     h("hr"),
     entry("Delete", "", () => { asm.select(instId); asm.deleteSelected(); }),
   );
@@ -4010,7 +4022,7 @@ function closeMenu(): void {
   $("menu").hidden = true;
 }
 
-type ExportKind = "print" | "png" | "bom" | "step" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf";
+type ExportKind = "print" | "png" | "png-noshadow" | "bom" | "step" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf";
 
 function exportAvailable(kind: ExportKind): boolean {
   const hasBody = !!state.result?.mesh && state.mode.kind === "idle";
@@ -4020,12 +4032,14 @@ function exportAvailable(kind: ExportKind): boolean {
 }
 
 /** Save a picture of the view: a PNG file with a transparent background, without the grid, the axes or the handles. */
-async function exportPicture(): Promise<void> {
+/** Save the view as a PNG picture with a transparent background. With `shadow` false the Render view leaves out the shadow on the ground. */
+async function exportPicture(shadow = true): Promise<void> {
   try {
-    const blob = await viewer.picture();
+    const blob = await viewer.picture(3000, shadow);
     if (!blob) return void toast(viewer.blind ? "A picture needs 3D graphics, which this computer could not start" : "There is nothing in view to make a picture of");
     const base = asm.open ? (asm.asm!.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly" : safeName();
-    if (await saveAs(`${base}.png`, await blob.arrayBuffer(), "image/png", "PNG", "png")) toast(`Saved ${base}.png with a transparent background${viewer.quickRender ? "" : ". Render (in the view row) gives the look of the materials and a shadow"}`, 5200);
+    const tail = !viewer.quickRender ? ". Render (in the view row) gives the look of the materials and a shadow" : shadow && viewer.groundShadowOn ? "" : ", without the shadow on the ground";
+    if (await saveAs(`${base}.png`, await blob.arrayBuffer(), "image/png", "PNG", "png")) toast(`Saved ${base}.png with a transparent background${tail}`, 5200);
   } catch (err: any) {
     toast(String(err?.message ?? err), 4200);
   }
@@ -4062,6 +4076,7 @@ function togglePrint(on = !printPanel): void {
 
 async function exportFile(kind: ExportKind): Promise<void> {
   if (kind === "png") return exportPicture();
+  if (kind === "png-noshadow") return exportPicture(false);
   if (kind === "print" && asm.active) return asm.exportPrint();
   if (kind === "print") return togglePrint(true);
   if (asm.active) {
@@ -4160,6 +4175,8 @@ function openExportMenu(): void {
     menu.append(
       entry("For 3D Printing", "printed parts on a plate", () => void asm.exportPrint()),
       entry("Picture PNG", "the view, transparent background", () => void exportPicture()),
+      // The Render view draws a shadow on the ground: a second entry leaves the shadow out.
+      ...(viewer.quickRender && viewer.groundShadowOn ? [entry("Picture PNG, no shadow", "without the shadow on the ground", () => void exportPicture(false))] : []),
       h("hr"),
       entry("STEP", "each part a named solid", () => void asm.exportSTEP()),
       entry("GLB", "colored mesh for web, slides", () => void asm.exportGLB()),
@@ -4189,6 +4206,7 @@ function openExportMenu(): void {
   menu.append(
     item("For 3D Printing", "checks, bed face, fine mesh", "print"),
     item("Picture PNG", "the view, transparent background", "png"),
+    ...(viewer.quickRender && viewer.groundShadowOn ? [item("Picture PNG, no shadow", "without the shadow on the ground", "png-noshadow")] : []),
     h("hr"),
     item("STEP", "solid, for CAD and machine shops", "step"),
     item("STL", "mesh, for 3D printing", "stl"),
@@ -4275,6 +4293,7 @@ function runCommand(command: string, arg: any): void {
     case "view":
       if (arg === "params") toggleParams();
       else if (arg === "render") toggleQuickRender();
+      else if (arg === "shadow") toggleShadow();
       else if (arg === "fit") viewer.fit();
       else viewer.view(arg);
       break;
@@ -4616,7 +4635,7 @@ const asm = new AssemblyUI({
   exportFile,
   drawing: { open: openDrawing },
   section: { toggle: toggleSection, set: setSection, get: () => section },
-  quickRender: { toggle: toggleQuickRender, on: () => viewer.quickRender },
+  quickRender: { toggle: toggleQuickRender, on: () => viewer.quickRender, shadow: toggleShadow },
   print: { toggle: togglePrint, open: () => !!printPanel },
   params: { toggle: toggleParams, shown: () => paramsShown },
   measure: {

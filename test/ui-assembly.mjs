@@ -153,6 +153,24 @@ await step("Show Alone hides the other parts, and Show all brings the parts back
   await page.locator("#tree .row.showall").click(); await quiet();
   assert.deepEqual(await st("a.asm.instances.map((i) => !!i.hidden)"), [false, false, false]);
   assert.equal(await page.locator("#tree .row.showall").count(), 0);
+  // The button of the panel does both: Show Alone, and then Show All in the same place.
+  const btn = page.locator('#inspector [data-key="isolate"]');
+  assert.equal(await btn.textContent(), "Show Alone");
+  await btn.click(); await quiet();
+  assert.deepEqual(await st("a.asm.instances.map((i) => !!i.hidden)"), [true, false, true]);
+  assert.equal(await btn.textContent(), "Show All");
+  await btn.click(); await quiet();
+  assert.deepEqual(await st("a.asm.instances.map((i) => !!i.hidden)"), [false, false, false]);
+  assert.equal(await btn.textContent(), "Show Alone");
+  assert.equal(await page.textContent('#inspector [data-key="opentab"]'), "Open");
+  // Hide, in the same row, takes the part out of view as the eye of the parts list does; undo brings the part back.
+  const id = await st("a.selected");
+  await page.click('#inspector [data-key="hide"]'); await quiet();
+  assert.deepEqual(await st("a.asm.instances.map((i) => !!i.hidden)"), [false, true, false]);
+  assert.equal(await st("a.selected"), null);
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.deepEqual(await st("a.asm.instances.map((i) => !!i.hidden)"), [false, false, false]);
+  await page.evaluate((id) => window.mill.asm.select(id), id); await settle(200);
 });
 
 await step("Repeat places a row of the selected part as one undo step", async () => {

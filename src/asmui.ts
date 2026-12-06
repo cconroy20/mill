@@ -133,6 +133,8 @@ export class AssemblyUI {
   /** The placed part whose part document is open in the part tools, if any. */
   editing: string | null = null;
   selected: string | null = null;
+  /** A sub-assembly selected as a whole (a click on its row in the parts list): its panel sets the material and the finish of the parts inside. */
+  selectedGroup: string | null = null;
   tool: Tool = "move";
   /** The last measurement between two faces (Measure tool). */
   measured: { a: { inst: string; face: FaceMeta }; b: { inst: string; face: FaceMeta }; result: FaceMeasure } | null = null;
@@ -470,7 +472,7 @@ export class AssemblyUI {
   private applySelection(): void {
     const v = this.deps.viewer;
     const inst = this.selectedInstance();
-    v.setPlacedHighlight(null, inst ? [inst.id] : []);
+    v.setPlacedHighlight(null, this.selectedIds());
     const step = getLengthUnit() === "in" ? 2.54 : 1; // 0.1 in or 1 mm per step
     // A fixed part has no handle: its place is set by the typed numbers.
     const handle = inst && !inst.hidden && !inst.fixed && this.tool !== "mate" && this.tool !== "measure" && !(this.explode > 0);
@@ -585,6 +587,7 @@ export class AssemblyUI {
     this.selectedMate = id;
     if (id) {
       this.selected = null;
+      this.selectedGroup = null;
       this.showBom = false;
       this.showHardware = false;
       this.showShapes = false;
@@ -703,8 +706,52 @@ export class AssemblyUI {
     return this.asm?.instances.find((i) => i.id === this.selected);
   }
 
+  /** The placed parts drawn as selected: the selected part, or the parts of the selected sub-assembly. */
+  private selectedIds(): string[] {
+    if (this.selected) return [this.selected];
+    return this.selectedGroup && this.asm ? groupInstances(this.asm, this.selectedGroup).filter((i) => !i.hidden).map((i) => i.id) : [];
+  }
+
+  /** Select a sub-assembly as a whole, or none. */
+  selectGroup(id: string | null): void {
+    this.selectedGroup = id && this.asm?.groups?.some((g) => g.id === id) ? id : null;
+    if (this.selectedGroup) {
+      this.selected = null;
+      this.selectedMate = null;
+      this.showBom = false;
+      this.showHardware = false;
+      this.showShapes = false;
+    }
+    this.applySelection();
+    this.render();
+  }
+
+  /**
+   * Give every part of a sub-assembly one material or one finish, as one undo step. Both belong to the part, so a
+   * placement of the same part outside the sub-assembly changes too.
+   */
+  setGroupLook(groupId: string, change: { material?: { name: string; density: number } | null; finish?: Finish }): void {
+    const asm = this.asm;
+    if (!asm) return;
+    const parts = new Set(groupInstances(asm, groupId).map((i) => i.part));
+    if (!parts.size) return;
+    this.edit(() => {
+      for (const part of asm.parts) {
+        if (!parts.has(part.id)) continue;
+        // A part document is replaced, never changed in place: the undo steps hold the documents by reference.
+        const doc = { ...part.doc };
+        if (change.material !== undefined) doc.material = change.material ?? undefined;
+        if (change.finish !== undefined) doc.finish = change.finish === "machined" ? undefined : change.finish;
+        part.doc = doc;
+      }
+    });
+    this.show();
+    this.render();
+  }
+
   select(id: string | null): void {
     this.selected = id;
+    this.selectedGroup = null;
     if (id) {
       this.selectedMate = null;
       this.showBom = false;
@@ -747,6 +794,7 @@ export class AssemblyUI {
     this.dirty = true;
     this.asm = this.unsnap(from.pop()!);
     if (!this.selectedInstance()) this.selected = null;
+    if (!this.asm!.groups?.some((g) => g.id === this.selectedGroup)) this.selectedGroup = null;
     if (!this.asm!.mates?.some((m) => m.id === this.selectedMate)) this.selectedMate = null;
     this.deps.changed();
     void this.rebuild();
@@ -930,7 +978,13 @@ export class AssemblyUI {
     void this.place(made);
   }
 
-  /** Hide every placed part but the selected one, to work on that part alone. */
+  /** True when the placed part is in view and every other placed part is hidden. */
+  shownAlone(instId: string): boolean {
+    const list = this.asm?.instances ?? [];
+    return list.length > 1 && list.every((q) => (q.id === instId ? !q.hidden : !!q.hidden));
+  }
+
+  /** Hide every placed part but the selected one, to work on that part by itself. */
   isolateSelected(): void {
     const asm = this.asm;
     const inst = this.selectedInstance();
@@ -968,7 +1022,10 @@ export class AssemblyUI {
     if (!members.length) return;
     const name = asm.groups?.find((g) => g.id === groupId)?.name ?? "sub-assembly";
     if (members.some((i) => i.id === this.selected)) this.selected = null;
-    for (const id of groupTree(asm, groupId)) this.openSubs.delete(id);
+    for (const id of groupTree(asm, groupId)) {
+      this.openSubs.delete(id);
+      if (this.selectedGroup === id) this.selectedGroup = null;
+    }
     this.edit(() => removeGroup(asm, groupId));
     this.deps.toast(`Deleted ${name}: ${members.length} placed part${members.length === 1 ? "" : "s"}. Undo brings the parts back`, 4200);
     void this.rebuild();
@@ -1511,7 +1568,7 @@ export class AssemblyUI {
       return;
     }
     const p = v.handleBusy ? null : v.pickPlaced(ev.clientX, ev.clientY);
-    v.setPlacedHighlight(p?.id ?? null, this.selected ? [this.selected] : []);
+    v.setPlacedHighlight(p?.id ?? null, this.selectedIds());
     v.dom.style.cursor = p ? "pointer" : "";
   }
 
@@ -1528,7 +1585,7 @@ export class AssemblyUI {
     else if (k === "g") this.setTool("move");
     else if (k === "r") this.setTool("turn");
     else if (k === "d") this.copySelected();
-    else if (k === "i") this.selectedInstance() && this.asm!.instances.every((q) => q.hidden || q.id === this.selected) ? this.showAll() : this.isolateSelected();
+    else if (k === "i") this.selected && this.shownAlone(this.selected) ? this.showAll() : this.isolateSelected();
     else if (ev.key === "Enter" && this.selected) this.editPart(this.selected);
     else if (ev.key === " ") this.deps.viewer.fit();
     else return false;
@@ -1767,10 +1824,22 @@ export class AssemblyUI {
             h(
               "div",
               {
-                class: `row group sub${open ? " open" : ""}${hidden ? " suppressed" : ""}`,
+                class: `row group sub${open ? " open" : ""}${hidden ? " suppressed" : ""}${this.selectedGroup === g.id ? " selected" : ""}`,
                 "data-group": g.id,
-                title: `Sub-assembly ${g.name}: ${members.length} placed parts. Click to ${open ? "fold" : "open"}`,
+                title: `Sub-assembly ${g.name}: ${members.length} placed parts. Click to select the sub-assembly as a whole`,
                 onclick: () => {
+                  // A click selects the sub-assembly as a whole and opens the list of its parts. The arrow folds the list.
+                  this.openSubs.add(g.id);
+                  this.selectGroup(g.id);
+                },
+              },
+              // The arrow that opens the sub-assembly: drawn large enough to see and to hit, and turned down when open.
+              h("span", {
+                class: "chev",
+                title: open ? "Fold" : "Open",
+                html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>',
+                onclick: (ev: Event) => {
+                  ev.stopPropagation();
                   if (open) {
                     this.openSubs.delete(g.id);
                     if (members.some((i) => i.id === this.selected)) this.selected = null;
@@ -1778,9 +1847,7 @@ export class AssemblyUI {
                   } else this.openSubs.add(g.id);
                   this.render();
                 },
-              },
-              // The arrow that opens the sub-assembly: drawn large enough to see and to hit, and turned down when open.
-              h("span", { class: "chev", html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>' }),
+              }),
               h("span", { class: "name" }, g.name),
               h("span", { class: "tag" }, `${members.length} parts`),
               h("button", { class: "rowbtn eye", title: hidden ? "Show the parts of the sub-assembly" : "Hide the parts of the sub-assembly", html: ICONS[hidden ? "eyeoff" : "eye"], onclick: (ev: Event) => { ev.stopPropagation(); this.setGroupHidden(g.id, !hidden); } }),
@@ -1890,6 +1957,72 @@ export class AssemblyUI {
       // Inside the group the name of the hardware is not repeated: "Axis 3: piece 2 to Plate:1".
       if (open) for (const q of group) el.append(mateRow(q, `${q.name}: piece ${nameOf(q.a.inst).split(":").pop()} to ${nameOf(q.b.inst)}`, true));
     }
+  }
+
+  /** The panel of a sub-assembly selected as a whole: one material and one finish for the parts inside. */
+  private renderGroupInspector(el: HTMLElement, group: AsmGroup): void {
+    const asm = this.asm!;
+    el.classList.add("show");
+    this.deps.viewer.rightInset = 272;
+    el.append(h("h3", { html: ICONS.pattern }, h("span", {}, "Sub-assembly")));
+    el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.selectGroup(null) }, "✕"));
+    const name = h("input", { type: "text", class: "wide", value: group.name, spellcheck: false, "data-key": "group-name" });
+    name.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Enter") name.blur();
+    });
+    name.addEventListener("change", () => {
+      const v = name.value.trim();
+      if (v && v !== group.name) {
+        this.edit(() => (group.name = v));
+        this.render();
+      }
+    });
+    el.append(h("div", { class: "field" }, h("label", {}, "Name"), name));
+    const members = groupInstances(asm, group.id);
+    const ids = new Set(members.map((i) => i.part));
+    const parts = asm.parts.filter((q) => ids.has(q.id));
+    el.append(h("div", { class: "note", "data-key": "group-count" }, `${members.length} placed part${members.length === 1 ? "" : "s"}, ${parts.length} distinct`));
+    // One material and one finish for every part inside. The menus show the present value when the parts agree.
+    const mats = new Set(parts.map((q) => q.doc.material?.name ?? ""));
+    const fins = new Set(parts.map((q) => q.doc.finish ?? "machined"));
+    const material = h("select", { class: "matsel", "data-key": "group-material", title: "Material of every part of the sub-assembly: sets the mass and the look in the Render view" }) as HTMLSelectElement;
+    if (mats.size > 1) material.append(h("option", { value: "*", selected: true, disabled: true }, `${mats.size} materials`));
+    material.append(h("option", { value: "", selected: mats.size === 1 && mats.has("") }, "No material"));
+    for (const cat of MATERIAL_LIBRARY) {
+      const og = h("optgroup", { label: cat.category });
+      for (const q of cat.materials) og.append(h("option", { value: q.name, selected: mats.size === 1 && mats.has(q.name) }, q.name));
+      material.append(og);
+    }
+    const custom = mats.size === 1 ? parts[0]?.doc.material : undefined;
+    if (custom && !ALL_MATERIALS.some((q) => q.name === custom.name)) material.append(h("option", { value: custom.name, selected: true }, custom.name));
+    const finish = h("select", { class: "matsel", "data-key": "group-finish", title: "Surface finish of every part of the sub-assembly, shown in the Render view" }) as HTMLSelectElement;
+    if (fins.size > 1) finish.append(h("option", { value: "*", selected: true, disabled: true }, `${fins.size} finishes`));
+    for (const f of FINISHES) finish.append(h("option", { value: f.id, selected: fins.size === 1 && fins.has(f.id), title: f.note }, `${f.label} finish`));
+    material.addEventListener("change", () => {
+      const q = ALL_MATERIALS.find((x) => x.name === material.value);
+      if (material.value === "" || q) this.setGroupLook(group.id, { material: q ? { name: q.name, density: q.density } : null });
+    });
+    finish.addEventListener("change", () => this.setGroupLook(group.id, { finish: finish.value as Finish }));
+    el.append(h("div", { class: "field" }, h("label", {}, "Material"), material), h("div", { class: "field" }, h("label", {}, "Finish"), finish));
+    // The mass of the parts inside, from the materials set so far.
+    const rows = billOfMaterials({ ...asm, instances: members }, (id) => this.built.get(id)?.result.volume);
+    const known = rows.filter((r) => r.total !== null);
+    if (known.length) {
+      const bare = rows.filter((r) => r.total === null).reduce((n, r) => n + r.count, 0);
+      el.append(h("div", { class: "field", "data-key": "group-mass" }, h("label", {}, "Mass"), h("b", {}, fmtMass(known.reduce((sum, r) => sum + r.total!, 0)))));
+      if (bare) el.append(h("div", { class: "note" }, `${bare} placed part${bare === 1 ? " has" : "s have"} no material and ${bare === 1 ? "is" : "are"} left out of the mass.`));
+    }
+    // A part is one document: a placement of the same part outside the sub-assembly takes the change too.
+    const inside = new Set(members.map((i) => i.id));
+    const outside = asm.instances.filter((i) => ids.has(i.part) && !inside.has(i.id)).length;
+    if (outside) el.append(h("div", { class: "note", "data-key": "group-outside" }, `${outside} placement${outside === 1 ? "" : "s"} of the same parts outside the sub-assembly take${outside === 1 ? "s" : ""} the same material and finish.`));
+    const hidden = members.every((i) => i.hidden);
+    el.append(
+      h("div", { class: "btnrow" },
+        h("button", { class: "btn", "data-key": "group-hide", onclick: () => this.setGroupHidden(group.id, !hidden) }, hidden ? "Show" : "Hide"),
+        h("button", { class: "btn danger", "data-key": "group-delete", onclick: () => this.deleteGroup(group.id) }, "Delete")),
+    );
   }
 
   private renderBom(el: HTMLElement): void {
@@ -2204,6 +2337,8 @@ export class AssemblyUI {
       if (focus) el.querySelector<HTMLInputElement>(`input[data-key="${focus}"]`)?.focus();
       return;
     }
+    const group = asm.groups?.find((g) => g.id === this.selectedGroup);
+    if (group && !inst) return this.renderGroupInspector(el, group);
     if (!inst || !part) {
       el.classList.remove("show");
       this.deps.viewer.rightInset = 0;
@@ -2239,8 +2374,6 @@ export class AssemblyUI {
       return h("div", { class: "field" }, h("label", {}, label), input, h("span", { class: "unit" }, unit));
     };
     el.append(text("name", "Name", inst.name, (v) => v && v !== inst.name && (this.edit(() => (inst.name = v)), this.render())));
-    const count = instancesOf(asm, part.id).length;
-    el.append(h("div", { class: "note" }, `Part: ${part.name}${count > 1 ? `, placed ${count} times` : ""}${part.source && !part.path ? `. From ${part.source}` : ""}`));
     {
       // The material and the finish belong to the part, so every placement of the part takes them.
       const mat = part.doc.material;
@@ -2345,13 +2478,18 @@ export class AssemblyUI {
     el.append(
       h("div", { class: "btnrow" },
         h("button", { class: "btn primary", title: "Edit the part here, with the other parts in view", onclick: () => this.editPart(inst.id) }, "Edit Part"),
-        h("button", { class: "btn", "data-key": "opentab", title: "Open the part in a tab of its own. Changes made there come back to the assembly", onclick: () => this.deps.openPartTab(part.id) }, "Open in Tab"),
+        h("button", { class: "btn", "data-key": "opentab", title: "Open the part in a tab of its own. Changes made there come back to the assembly", onclick: () => this.deps.openPartTab(part.id) }, "Open"),
         h("button", { class: "btn", onclick: () => this.copySelected() }, "Copy")),
       h("div", { class: "btnrow" },
         h("button", { class: "btn", title: "Put the part back at the origin with no turn", onclick: () => { this.edit(() => { inst.pos = [0, 0, 0]; inst.quat = [0, 0, 0, 1]; }); moved(); } }, "Reset Place"),
         h("button", { class: "btn danger", onclick: () => this.deleteSelected() }, "Delete")),
       h("div", { class: "btnrow" },
-        h("button", { class: "btn", "data-key": "isolate", title: "Hide the other parts (I). Show all, at the top of the parts list, brings the parts back", onclick: () => this.isolateSelected() }, "Show Alone"),
+        // Once the part is shown by itself, the same button brings the other parts back.
+        this.shownAlone(inst.id)
+          ? h("button", { class: "btn", "data-key": "isolate", title: "Show the hidden parts again (I)", onclick: () => this.showAll() }, "Show All")
+          : h("button", { class: "btn", "data-key": "isolate", title: "Hide the other parts (I). The same button then brings the parts back", onclick: () => this.isolateSelected() }, "Show Alone"),
+        // The eye of the parts list, as a button: hide the part, or show a hidden part that was picked from the list.
+        h("button", { class: "btn", "data-key": "hide", title: inst.hidden ? "Show the part again" : "Hide the part. The eye beside the part in the parts list, or Show all at the top of the list, brings the part back", onclick: () => this.setHidden(inst.id, !inst.hidden) }, inst.hidden ? "Show" : "Hide"),
         h("button", { class: "btn", "data-key": "savepart", title: "Write this part to a separate Mill part file. In the desktop app the part then stays linked to the file", onclick: () => void this.savePartFile(inst.id) }, "Save to File")),
     );
     if (focus) el.querySelector<HTMLInputElement>(`input[data-key="${focus}"]`)?.focus();

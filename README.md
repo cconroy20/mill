@@ -73,7 +73,7 @@ More features follow the same pattern. Double-click a flat face to draw the next
 - Section cuts the view with a plane to show the inside. The part is unchanged.
 - Measure (M) reports distances, sizes and angles between faces, edges and corners.
 - Orient lays the part on a chosen flat face, centered over the origin.
-- Render shows the finished part with no edge lines, in the look of the chosen material and finish, over a soft shadow. A machined metal shows fine tool marks.
+- Render shows the finished part with no edge lines, in the look of the chosen material and finish, over a soft shadow. A machined metal shows fine tool marks. Shadow, beside Render, turns the shadow on the ground on and off.
 - View > Units switches between millimeters and inches.
 
 ## Materials
@@ -90,7 +90,7 @@ File > New Assembly starts an assembly with the part that is open.
 - In the Hardware panel, Insert in Holes seats a screw in a hole with one click and mates the screw there.
 - Double-click a part to edit the part in place. Right-click a part and choose Open in a New Tab to edit the part by itself. The changes go back to the assembly.
 - The Explode slider draws the parts apart. Check lists the pairs of parts that overlap. Parts List gives each distinct part with count, material and mass.
-- A STEP assembly from another program keeps the sub-assemblies of the file as groups in the parts list. The eye and trash buttons of a group hide, show or delete the parts inside together.
+- A STEP assembly from another program keeps the sub-assemblies of the file as groups in the parts list. The eye and trash buttons of a group hide, show or delete the parts inside together. A click on the name of a group selects the sub-assembly as a whole. The panel then sets one material and one finish for the parts inside.
 
 ## Files from other programs
 
@@ -106,7 +106,7 @@ Files from SolidWorks, Fusion and other CAD programs cannot be opened directly. 
 - ⌘S saves a part as a `.mill` file and an assembly as a `.millasm` file. Both are plain JSON.
 - File > Export writes STEP, STL, 3MF, OBJ, GLB or PLY. STEP keeps exact surfaces for other CAD programs and for machine shops. The other five are meshes for printing and display.
 - File > Export also writes DXF: the outline of a selected face, a profile, or a top, front or right view.
-- Export > Picture PNG saves the view with a transparent background, trimmed to the part. With Render on, the picture shows the finished part.
+- Export > Picture PNG saves the view with a transparent background, trimmed to the part. With Render on, the picture shows the finished part. The picture follows the Shadow button. A second entry, Picture PNG, no shadow, leaves out the shadow on the ground for one picture.
 - Export > Drawing makes a sheet with three views, an isometric view, dimensions, hole callouts and a title block, as PDF or DXF. An assembly drawing adds a parts list with balloons.
 
 ## 3D printing

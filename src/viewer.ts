@@ -275,6 +275,8 @@ export class Viewer {
   private lamps: THREE.DirectionalLight[] = [];
   private keyLight = new THREE.DirectionalLight(0xffffff, 1.5);
   private ground: THREE.Mesh;
+  /** The Render view draws the shadow on the ground unless switched off (the Shadow button). */
+  private groundShadow = true;
   // Print preview: surfaces that need support and faces with thin walls are tinted, and the print bed is drawn under the part.
   private printView: { down: THREE.Vector3; limit: number; thin: Set<number> } | null = null;
   private printGroup = new THREE.Group();
@@ -1107,20 +1109,22 @@ export class Viewer {
   /**
    * A picture of the view as a PNG file with a transparent background: the model (and the shadow of the Render view)
    * with no grid, axes, planes or handles, drawn at about `width` pixels across and trimmed to the model with a
-   * small margin. Returns null if 3D graphics are not available or nothing is in view.
+   * small margin. With `shadow` false the shadow on the ground is left out (the part still shades itself).
+   * Returns null if 3D graphics are not available or nothing is in view.
    */
-  async picture(width = 3000): Promise<Blob | null> {
+  async picture(width = 3000, shadow = true): Promise<Blob | null> {
     if (this.blind) return null;
     const cssW = Math.max(1, this.dom.clientWidth);
     const cssH = Math.max(1, this.dom.clientHeight);
     // The drawing buffer is made larger for the picture and put back afterwards; the largest side stays under 4096.
     const ratio = Math.max(1, Math.min(width / cssW, 4096 / Math.max(cssW, cssH)));
-    const was = { ratio: this.renderer.getPixelRatio(), furniture: this.furniture.visible, planes: this.planeGroup.visible, handle: this.gizmoHelper?.visible ?? false };
+    const was = { ratio: this.renderer.getPixelRatio(), furniture: this.furniture.visible, planes: this.planeGroup.visible, handle: this.gizmoHelper?.visible ?? false, ground: this.ground.visible };
     const hover = this.hover;
     this.furniture.visible = false;
     this.planeGroup.visible = false;
     if (this.gizmoHelper) this.gizmoHelper.visible = false;
     this.hover = null;
+    if (!shadow) this.ground.visible = false;
     this.applyHighlights();
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(cssW, cssH, false);
@@ -1138,6 +1142,7 @@ export class Viewer {
     this.furniture.visible = was.furniture;
     this.planeGroup.visible = was.planes;
     if (this.gizmoHelper) this.gizmoHelper.visible = was.handle;
+    this.ground.visible = was.ground;
     this.hover = hover;
     this.applyHighlights();
     this.needsRender = true;
@@ -1264,6 +1269,18 @@ export class Viewer {
     this.needsRender = true;
   }
 
+  /** Show or leave out the shadow on the ground in the Render view. Pictures follow the view. */
+  setGroundShadow(on: boolean): void {
+    if (on === this.groundShadow) return;
+    this.groundShadow = on;
+    this.applyLighting();
+    this.needsRender = true;
+  }
+
+  get groundShadowOn(): boolean {
+    return this.groundShadow;
+  }
+
   get quickRender(): boolean {
     return this.quick;
   }
@@ -1280,7 +1297,7 @@ export class Viewer {
     const showy = this.quick && !(this.ghost && !this.asmGroup.visible);
     this.furniture.visible = !showy && !this.printView;
     this.keyLight.visible = showy;
-    this.ground.visible = showy;
+    this.ground.visible = showy && this.groundShadow;
     // The lamps beside the eye dim to a fill, so that the lamp fixed in the scene shapes the part and the shadow reads.
     this.lamps.forEach((l, k) => (l.intensity = LAMPS[k] * (showy ? 0.3 : 1)));
     this.hemi.intensity = showy ? 0.55 : SKY;

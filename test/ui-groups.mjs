@@ -65,6 +65,51 @@ await step("the eye of a sub-assembly hides and shows every part inside, as one 
   assert.equal(await st("v.placed.size"), 5);
 });
 
+await step("a click on a sub-assembly selects every part inside, and the panel gives the parts one material and one finish", async () => {
+  await page.click('#tree .row[data-group="g2"] .name'); await settle(250);
+  assert.equal(await st("a.selectedGroup"), "g2");
+  assert.equal(await st("a.selected"), null);
+  assert.deepEqual(await st("[...v.asmSelected].sort()"), ["b", "c"]);
+  assert.match(await page.getAttribute('#tree .row[data-group="g2"]', "class"), /selected/);
+  assert.equal(await page.textContent("#inspector h3"), "Sub-assembly");
+  assert.match(await page.textContent('#inspector [data-key="group-count"]'), /2 placed parts, 1 distinct/);
+  // The post is also placed once outside the sub-assembly: the panel says that this placement follows.
+  assert.match(await page.textContent('#inspector [data-key="group-outside"]'), /^1 placement of the same parts outside/);
+  await page.selectOption('#inspector [data-key="group-material"]', "Aluminum 6061-T6"); await built(5); await settle(300);
+  assert.deepEqual(await st("a.asm.parts.map((q) => q.doc.material?.name ?? null)"), [null, "Aluminum 6061-T6"]);
+  assert.equal(await page.inputValue('#inspector [data-key="group-material"]'), "Aluminum 6061-T6");
+  // Two posts of 6 x 6 x 20 mm at 2.7 g/cm^3.
+  assert.match(await page.textContent('#inspector [data-key="group-mass"]'), /3\.89 g/);
+  await page.selectOption('#inspector [data-key="group-finish"]', "polished"); await built(5); await settle(300);
+  assert.deepEqual(await st("a.asm.parts.map((q) => q.doc.finish ?? null)"), [null, "polished"]);
+  assert.equal(await st("a.selectedGroup"), "g2");
+  // The outer sub-assembly holds two parts that now differ: the menus say so, and one choice sets both.
+  await page.click('#tree .row[data-group="g1"] .name'); await settle(250);
+  assert.deepEqual(await st("[...v.asmSelected].sort()"), ["a", "b", "c"]);
+  assert.equal(await page.inputValue('#inspector [data-key="group-material"]'), "*");
+  assert.match(await page.textContent('#inspector [data-key="group-material"] option:checked'), /2 materials/);
+  await page.selectOption('#inspector [data-key="group-material"]', "Brass 360"); await built(5); await settle(300);
+  assert.deepEqual(await st("a.asm.parts.map((q) => q.doc.material?.name)"), ["Brass 360", "Brass 360"]);
+  // Each choice is one undo step.
+  await page.keyboard.press("Meta+z"); await built(5); await settle(300);
+  assert.deepEqual(await st("a.asm.parts.map((q) => q.doc.material?.name ?? null)"), [null, "Aluminum 6061-T6"]);
+  await page.keyboard.press("Meta+z"); await page.keyboard.press("Meta+z"); await built(5); await settle(300);
+  assert.deepEqual(await st("a.asm.parts.map((q) => [q.doc.material?.name ?? null, q.doc.finish ?? null])"), [[null, null], [null, null]]);
+  // The arrow folds the list and leaves the selection; a click on a part, or Esc, ends the selection of the sub-assembly.
+  await page.click('#tree .row[data-group="g2"] .chev'); await settle(200);
+  assert.equal(await page.locator('#tree .row[data-id="b"]').count(), 0);
+  assert.equal(await st("a.selectedGroup"), "g1");
+  await page.click('#tree .row[data-group="g2"] .chev'); await settle(200);
+  await page.click('#tree .row[data-id="b"]'); await settle(200);
+  assert.equal(await st("a.selectedGroup"), null);
+  assert.equal(await st("a.selected"), "b");
+  await page.click('#tree .row[data-group="g2"] .name'); await settle(200);
+  await page.keyboard.press("Escape"); await settle(200);
+  assert.equal(await st("a.selectedGroup"), null);
+  assert.equal(await st("v.asmSelected.size"), 0);
+  assert.equal(await page.locator("#inspector.show").count(), 0);
+});
+
 await step("deleting a sub-assembly takes every part inside; undo brings the parts and the group back", async () => {
   await rowBtn("g2", "Delete"); await built(3); await settle(300);
   assert.deepEqual(await st("a.asm.instances.map((i) => i.id)"), ["a", "d", "e"]);

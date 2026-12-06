@@ -77,6 +77,7 @@ function buildMenu() {
           submenu: [
             cmd("For 3D Printing…", "export", undefined, "print"),
             cmd("Picture (PNG)…", "export", undefined, "png"),
+            cmd("Picture without Shadow (PNG)…", "export", undefined, "png-noshadow"),
             { type: "separator" },
             cmd("STEP…", "export", "CmdOrCtrl+E", "step"),
             cmd("STL…", "export", undefined, "stl"),
@@ -122,6 +123,7 @@ function buildMenu() {
         cmd("Right", "view", undefined, "right"),
         { type: "separator" },
         cmd("Quick Render", "view", undefined, "render"),
+        cmd("Ground Shadow in Render", "view", undefined, "shadow"),
         cmd("Parameters", "view", undefined, "params"),
         { type: "separator" },
         { label: "Units", submenu: [
