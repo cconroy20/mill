@@ -122,6 +122,7 @@ function buildMenu() {
         cmd("Right", "view", undefined, "right"),
         { type: "separator" },
         cmd("Quick Render", "view", undefined, "render"),
+        cmd("Parameters", "view", undefined, "params"),
         { type: "separator" },
         { label: "Units", submenu: [
           { id: "units-mm", label: "Millimeters", type: "radio", checked: true, click: () => send("units", "mm") },

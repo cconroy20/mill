@@ -26,6 +26,22 @@ await page.evaluate((d) => { window.__r = window.mill.state.result; window.mill.
 await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__r, null, { timeout: 30000 });
 await waitBuild();
 
+await step("the Parameters panel is a panel of its own: closed at first, opened from the View menu, and says what a parameter is", async () => {
+  assert.equal(await page.isVisible("#params"), false);
+  assert.equal(await page.locator("#left #params").count(), 0, "no longer in the left panel");
+  await page.evaluate(() => window.mill.runCommand("view", "params")); await settle(200);
+  assert.equal(await page.isVisible("#params"), true);
+  assert.match(await page.textContent("#params"), /A parameter is a named number, such as t = 6/);
+  // The close button puts the panel away; the menu brings the panel back, and the choice outlives a restart.
+  await page.click('#params [data-key="params-close"]'); await settle(150);
+  assert.equal(await page.isVisible("#params"), false);
+  await page.evaluate(() => window.mill.runCommand("view", "params")); await settle(200);
+  assert.equal(await page.isVisible("#params"), true);
+  assert.equal(await page.evaluate(() => localStorage.getItem("mill-params")), "1");
+  const box = await page.locator("#params").boundingBox(), left = await page.locator("#left").boundingBox();
+  assert.ok(box.x >= left.x + left.width, "the panel stands in the view, clear of the left panel");
+});
+
 await step("add two parameters, one built from the other", async () => {
   await page.locator("#params .pm-add").click(); await settle(150);
   await page.keyboard.type("t"); await page.keyboard.press("Enter"); await settle(150);

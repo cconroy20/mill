@@ -64,7 +64,7 @@ More features follow the same pattern. Double-click a flat face to draw the next
 - Click a face of the part to open the feature that made the face, with the numbers ready to edit. The list on the left holds the same features in order.
 - A change to an early feature rebuilds the features after that one.
 - Drag a feature in the list to reorder. Drag the bar below the list upward to see the part as of an earlier step.
-- The Parameters panel under the list holds named values, such as `t = 6`. A number field accepts a name or an expression (`2 * t + 1`). The part follows when the value changes.
+- View > Parameters opens a panel of named values, such as `t = 6`. A number field accepts a name or an expression (`2 * t + 1`). The part follows when the value changes.
 - ⌘Z and ⇧⌘Z undo and redo. On Windows and Linux, Ctrl takes the place of ⌘ throughout.
 
 ## Views

@@ -36,6 +36,7 @@ await step("a shape goes into the empty tab; each tab keeps its part, its undo s
   await page.click('#inspector [data-key="shape-make"]'); await quiet();
   assert.deepEqual(await tabsNow(), ["part:Sample Plate", "*part:Cylinder"]);
   // Change the cylinder (one undo step), and look at the part from the front.
+  await page.evaluate(() => window.mill.params.toggle(true)); await settle(150); // the Parameters panel (View > Parameters)
   const f = page.locator("#params input").nth(1);
   await f.fill("40"); await f.press("Enter");
   await page.waitForFunction(() => Math.abs(window.mill.state.result.volume - Math.PI * 400 * 30) < 1, null, { timeout: 30000 });

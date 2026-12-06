@@ -2260,13 +2260,22 @@ function dropExpr(obj: { exprs?: Record<string, string> }, key: string): void {
 
 // ---------- parameters panel ----------
 
-let paramsOpen = true;
+/** The Parameters panel is a panel of its own, opened from View > Parameters; the choice is kept between sessions. */
+let paramsShown = localStorage.getItem("mill-params") === "1";
 let paramPaint: (() => void)[] = [];
 let paramCount = -1;
 
+function toggleParams(on = !paramsShown): void {
+  paramsShown = on;
+  localStorage.setItem("mill-params", on ? "1" : "0");
+  paramCount = -1;
+  renderParams();
+}
+
 function renderParams(): void {
-  if (asm.active) return;
   const el = $("params");
+  el.hidden = !paramsShown || (asm.active && !asm.editing);
+  if (el.hidden || asm.active && !asm.editing) return;
   const list = state.doc.params ?? [];
   const idle = state.mode.kind === "idle";
   el.classList.toggle("off", !idle);
@@ -2281,7 +2290,6 @@ function renderParams(): void {
   const add = h("button", { class: "pm-add", title: "Add a parameter", html: ICONS.plus });
   add.addEventListener("click", (ev) => {
     ev.stopPropagation();
-    paramsOpen = true;
     let n = 1;
     while (list.some((p) => p.name.toLowerCase() === `p${n}`)) n++;
     edit(() => (state.doc.params = [...list, { name: `p${n}`, expr: "10" }]));
@@ -2292,18 +2300,12 @@ function renderParams(): void {
     }, 20);
   });
   const head = h("div", { class: "pm-head", title: "A parameter is a named number, such as t = 6. A number field of a feature can hold the name in place of a number (t, or 2 * t + 1). Change the value here and the features that use the name follow" },
-    h("span", { class: `pm-caret${paramsOpen ? " open" : ""}`, html: ICONS.caret }),
     h("span", { class: "pm-title" }, "Parameters"),
     h("span", { class: "pm-count" }, list.length ? String(list.length) : ""),
     add,
+    h("button", { class: "pm-close", "data-key": "params-close", title: "Close (View > Parameters opens the panel again)", "aria-label": "Close", onclick: () => toggleParams(false) }, "✕"),
   );
-  head.addEventListener("click", () => {
-    paramsOpen = !paramsOpen;
-    paramCount = -1;
-    renderParams();
-  });
   el.append(head);
-  if (!paramsOpen) return;
   if (!list.length) {
     el.append(h("div", { class: "pm-note" }, "A parameter is a named number, such as t = 6. Type the name in a number field of a feature, in place of a number. A change of the value here then changes each feature that uses the name. Click + to add one."));
     return;
@@ -4271,7 +4273,8 @@ function runCommand(command: string, arg: any): void {
       setUnits(arg === "in" ? "in" : "mm");
       break;
     case "view":
-      if (arg === "render") toggleQuickRender();
+      if (arg === "params") toggleParams();
+      else if (arg === "render") toggleQuickRender();
       else if (arg === "fit") viewer.fit();
       else viewer.view(arg);
       break;
@@ -4615,6 +4618,7 @@ const asm = new AssemblyUI({
   section: { toggle: toggleSection, set: setSection, get: () => section },
   quickRender: { toggle: toggleQuickRender, on: () => viewer.quickRender },
   print: { toggle: togglePrint, open: () => !!printPanel },
+  params: { toggle: toggleParams, shown: () => paramsShown },
   measure: {
     toggle: toggleMeasure,
     active: () => measure.active,

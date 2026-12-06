@@ -38,6 +38,7 @@ await step("a cylinder of typed sizes becomes a new part with parameters", async
   assert.equal(await st("s.doc.features.length"), 2);
   // The panel has closed, and the parameter changes the part.
   assert.equal(await page.locator('#inspector select[data-key="shape-kind"]').count(), 0);
+  await page.evaluate(() => window.mill.params.toggle(true)); await settle(150); // the Parameters panel (View > Parameters)
   const f = page.locator("#params input").nth(1);
   await f.fill("20"); await f.press("Enter");
   await page.waitForFunction(() => Math.abs(window.mill.state.result.volume - Math.PI * 100 * 50) < 1, null, { timeout: 30000 });
