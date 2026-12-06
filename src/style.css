@@ -55,6 +55,8 @@ button { font: inherit; color: inherit; }
 #tabs .tabdot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
 #tabs .tabclose { border: 0; background: transparent; color: var(--muted); width: 18px; height: 18px; border-radius: 5px; cursor: pointer; font-size: 10px; line-height: 1; padding: 0; flex: none; opacity: 0; }
 #tabs .tab:hover .tabclose, #tabs .tab.active .tabclose { opacity: 1; }
+/* A part of an assembly, open in a tab of its own. */
+#tabs .tab.linked .tabname { font-style: italic; }
 #tabs .tabclose:hover { background: var(--hover); color: var(--text); }
 #tabs .tabadd { border: 0; background: transparent; color: var(--muted); width: 26px; height: 26px; margin-bottom: 1px; border-radius: 8px; cursor: pointer; font-size: 17px; line-height: 1; flex: none; }
 #tabs .tabadd:hover { background: var(--hover); color: var(--text); }

@@ -1469,9 +1469,22 @@ function setupViewportEvents(): void {
     });
   });
   dom.addEventListener("pointerleave", () => viewer.setHover(null));
+  // Control-click on a Mac is a right-click: the menu of the placed part under the pointer.
+  dom.addEventListener("contextmenu", (ev) => {
+    if (!ev.ctrlKey || !asm.active) return;
+    const id = asm.instanceAt(ev.clientX, ev.clientY);
+    if (id) openPartMenu(id, ev.clientX, ev.clientY);
+  });
 
   dom.addEventListener("pointerup", (ev) => {
     viewer.controls.enabled = true;
+    // A right-click that did not drag (a drag pans the view) opens the menu of the placed part under the pointer.
+    if (ev.button === 2 && down && asm.active && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) <= 4) {
+      down = null;
+      const id = asm.instanceAt(ev.clientX, ev.clientY);
+      if (id) openPartMenu(id, ev.clientX, ev.clientY);
+      return;
+    }
     if (sketcher.active || !down || ev.button !== 0) return;
     const moved = Math.hypot(ev.clientX - down.x, ev.clientY - down.y);
     down = null;
@@ -3597,14 +3610,78 @@ interface Tab {
   edited: boolean;
   part?: PartSession;
   asm?: AsmSession;
+  /** A part tab that shows a part of an assembly in another tab: changes made here go back to that assembly. */
+  link?: { tab: string; part: string };
+  /** An assembly tab: part documents changed in linked part tabs, taken in when the assembly comes back into view. */
+  pending?: Map<string, PartDocument>;
 }
 const tabs: Tab[] = [{ id: newId("tab"), kind: "part", name: "Untitled", edited: false }];
 let activeTab = tabs[0].id;
 /** A switch of tabs is under way: a second click waits for the first. */
 let switching: Promise<void> = Promise.resolve();
 
-/** True if the part in view holds work that a file does not: something was changed here since the part was opened, saved or made. */
-const partEdited = (): boolean => state.undo.length > 0 && features().length > 0 && JSON.stringify(state.doc) !== state.savedJson;
+/** The link of the tab in view to an assembly in another tab, if the tab shows a part of that assembly. */
+const linkInView = (): Tab["link"] => tabs.find((q) => q.id === activeTab)?.link;
+/**
+ * True if the part in view holds work that a file does not: something was changed here since the part was opened,
+ * saved or made. A part of an assembly, open in a tab of its own, keeps its changes in the assembly.
+ */
+const partEdited = (): boolean => !linkInView() && state.undo.length > 0 && features().length > 0 && JSON.stringify(state.doc) !== state.savedJson;
+
+/** Hand the part in view to the assembly the part belongs to (a linked tab that is being left or closed). */
+function sendLinked(t: Tab): void {
+  if (!t.link) return;
+  const owner = tabs.find((q) => q.id === t.link!.tab);
+  if (!owner?.asm?.asm.parts.some((p) => p.id === t.link!.part)) return void delete t.link; // the assembly is closed, or the part is gone from the assembly
+  (owner.pending ??= new Map()).set(t.link.part, JSON.parse(JSON.stringify(state.doc)) as PartDocument);
+}
+
+/** Open a part of the assembly in view in a tab of its own. Changes made there come back to the assembly. */
+function openPartTab(partId: string): Promise<void> {
+  switching = switching.then(async () => {
+    if (!asm.open) return;
+    await settleInView();
+    const owner = activeTab;
+    const have = tabs.find((t) => t.link?.tab === owner && t.link.part === partId);
+    const part = asm.asm?.parts.find((p) => p.id === partId);
+    if (!part) return;
+    const home = asm.asm!.name || "Assembly";
+    stashInView();
+    if (have) return showTab(have);
+    const doc = JSON.parse(JSON.stringify(part.doc)) as PartDocument;
+    const t: Tab = { id: newId("tab"), kind: "part", name: part.name, edited: false, link: { tab: owner, part: partId } };
+    tabs.splice(tabs.findIndex((q) => q.id === owner) + 1, 0, t);
+    activeTab = t.id;
+    Object.assign(state, { doc: emptyDocument(), undo: [], redo: [], filePath: null, savedJson: "", sel: [], selFeature: null, mode: { kind: "idle" } });
+    setDocument(doc, { session: { undo: [], redo: [], savedJson: JSON.stringify(doc), view: null } });
+    renderTabs();
+    toast(`${part.name} is open in a new tab. Changes made here go back to ${home}`, 4200);
+  });
+  return switching;
+}
+
+/** The menu of a placed part (right-click on the part or on its line in the list). */
+function openPartMenu(instId: string, x: number, y: number): void {
+  const inst = asm.asm?.instances.find((i) => i.id === instId);
+  if (!asm.active || !inst) return;
+  if (!inst.hidden) asm.select(instId);
+  const menu = $("menu");
+  menu.innerHTML = "";
+  const entry = (label: string, note: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label), h("small", {}, note));
+  menu.append(
+    entry("Open in a New Tab", "changes come back here", () => void openPartTab(inst.part)),
+    entry("Edit Here", "the other parts stay in view", () => void asm.editPart(instId)),
+    h("hr"),
+    inst.hidden ? entry("Show", "", () => asm.setHidden(instId, false)) : entry("Hide", "", () => asm.setHidden(instId, true)),
+    entry("Show by Itself", "hides the other parts", () => { asm.select(instId); asm.isolateSelected(); }),
+    h("hr"),
+    entry("Delete", "", () => { asm.select(instId); asm.deleteSelected(); }),
+  );
+  menu.hidden = false;
+  // The menu opens at the pointer and stays inside the window.
+  menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8))}px`;
+}
 /** A part tab that holds nothing yet: a new document goes into such a tab, not beside it. */
 const blankInView = (): boolean => !asm.open && features().length === 0 && !state.filePath && state.undo.length === 0 && state.redo.length === 0;
 
@@ -3630,6 +3707,7 @@ function stashInView(): void {
     t.kind = "part";
     t.name = state.doc.name || "Untitled";
     t.edited = partEdited();
+    sendLinked(t);
     t.part = { doc: state.doc, undo: state.undo, redo: state.redo, filePath: state.filePath, savedJson: state.savedJson, view: viewer.getView() };
     t.asm = undefined;
   }
@@ -3646,9 +3724,31 @@ async function showTab(t: Tab): Promise<void> {
     await asm.resume(s);
     setLengthUnit(s.asm.units);
     renderFileButtons();
+    // Parts that were changed in tabs of their own: one undo step in the assembly.
+    const pending = t.pending;
+    t.pending = undefined;
+    if (pending?.size) {
+      const names = await asm.adoptParts([...pending].map(([part, doc]) => ({ part, doc })));
+      if (names.length) toast(`${names.length === 1 ? names[0] : `${names.length} parts`} updated from ${names.length === 1 ? "the part tab" : "the part tabs"}`, 3200);
+    }
   } else {
     const p = t.part ?? { doc: { ...emptyDocument(), units: getLengthUnit() }, undo: [], redo: [], filePath: null, savedJson: "", view: null };
     t.part = undefined;
+    if (t.link) {
+      // A part of an assembly: if the assembly changed the part since this tab was left, the tab follows the assembly.
+      const owner = tabs.find((q) => q.id === t.link!.tab);
+      const theirs = owner?.asm?.asm.parts.find((q) => q.id === t.link!.part);
+      if (!theirs) {
+        delete t.link;
+        toast(`${p.doc.name || "The part"} is no longer in the assembly. The part is now a part of its own`, 4200);
+      } else if (!owner!.pending?.has(t.link.part) && JSON.stringify({ ...p.doc, name: theirs.name }) !== JSON.stringify(theirs.doc)) {
+        p.doc = JSON.parse(JSON.stringify(theirs.doc)) as PartDocument;
+        p.undo = [];
+        p.redo = [];
+        p.savedJson = JSON.stringify(p.doc);
+        toast(`${theirs.name} was changed in the assembly. This tab shows the part as the assembly has the part now`, 4200);
+      }
+    }
     setDocument(p.doc, { filePath: p.filePath, session: { undo: p.undo, redo: p.redo, savedJson: p.savedJson, view: p.view } });
   }
   renderTabs();
@@ -3696,6 +3796,14 @@ function closeTab(id: string = activeTab): Promise<void> {
     const edited = inView ? (asm.open ? asm.edited && asm.asm!.instances.length > 0 : partEdited()) : tabs[k].edited;
     const name = inView ? (asm.open ? asm.asm!.name || "Assembly" : state.doc.name || "Untitled") : tabs[k].name;
     if (edited && !confirm(`Close ${name}? The changes are kept only if the file was saved.`)) return;
+    // A part of an assembly goes back to the assembly. Part tabs of an assembly that closes become parts of their own.
+    if (inView && !asm.open) sendLinked(tabs[k]);
+    const freed = tabs.filter((q) => q.link?.tab === id);
+    for (const q of freed) {
+      delete q.link;
+      q.edited = true;
+    }
+    if (freed.length) toast(`${freed.length === 1 ? `${freed[0].name} is` : `${freed.length} parts are`} no longer tied to the assembly`, 4200);
     tabs.splice(k, 1);
     if (!inView) return renderTabs();
     asm.close();
@@ -3721,7 +3829,12 @@ function renderTabs(): void {
     el.append(
       h(
         "div",
-        { class: `tab${inView ? " active" : ""}`, "data-tab": t.id, title: `${kind === "assembly" ? "Assembly" : "Part"}: ${name}${edited ? " (changes not saved)" : ""}`, onclick: () => void switchTab(t.id) },
+        {
+          class: `tab${inView ? " active" : ""}${t.link ? " linked" : ""}`,
+          "data-tab": t.id,
+          title: t.link ? `Part of the assembly ${tabs.find((q) => q.id === t.link!.tab)?.name ?? ""}: ${name}. Changes made in this tab go back to the assembly` : `${kind === "assembly" ? "Assembly" : "Part"}: ${name}${edited ? " (changes not saved)" : ""}`,
+          onclick: () => void switchTab(t.id),
+        },
         h("span", { class: "tabicon", html: ICONS[kind === "assembly" ? "assembly" : "file"] }),
         h("span", { class: "tabname" }, name),
         edited ? h("span", { class: "tabdot", title: "Changes not saved" }) : null,
@@ -3772,6 +3885,9 @@ function newDocument(): void {
 
 async function saveDocument(forceDialog = false): Promise<void> {
   if (asm.open) return asm.save(forceDialog);
+  // A part of an assembly is kept by the assembly. Save As still writes the part to a file of its own.
+  const link = linkInView();
+  if (link && !forceDialog) return toast(`This part belongs to ${tabs.find((q) => q.id === link.tab)?.name ?? "an assembly"} and is saved with that assembly. Save As writes a separate part file`, 5200);
   const text = JSON.stringify(state.doc, null, 2);
   if (native) {
     const path = await native.save({
@@ -4342,6 +4458,8 @@ const asm = new AssemblyUI({
   tb,
   currentPart: () => state.doc,
   loadPart: (doc) => setDocument(doc, { inAssembly: true }),
+  openPartTab: (partId) => void openPartTab(partId),
+  partMenu: openPartMenu,
   settlePart: () => {
     if (state.mode.kind === "sketch") finishSketch(true);
     else if (state.mode.kind !== "idle") cancelMode();
@@ -4383,6 +4501,9 @@ const asm = new AssemblyUI({
     list: () => tabs.map((t) => ({ id: t.id, kind: t.id === activeTab ? (asm.open ? "assembly" : "part") : t.kind, name: t.id === activeTab ? (asm.open ? asm.asm!.name : state.doc.name) : t.name, active: t.id === activeTab })),
     show: switchTab,
     close: closeTab,
+    openPart: openPartTab,
+    partMenu: openPartMenu,
+    links: () => tabs.map((t) => (t.link ? { tab: t.id, part: t.link.part, owner: t.link.tab } : null)),
     settled: () => switching,
   },
   store: { settled },

@@ -90,6 +90,10 @@ export interface AsmDeps {
   currentPart(): PartDocument;
   /** Hand a part document to the part tools (edit in place). */
   loadPart(doc: PartDocument): void;
+  /** Open a part of the assembly in a tab of its own; changes made there come back to the assembly. */
+  openPartTab(partId: string): void;
+  /** Show the menu of a placed part at a point of the window (right-click). */
+  partMenu(instId: string, x: number, y: number): void;
   /** Leave any part tool that is still open (a profile being drawn), keeping its work. */
   settlePart(): void;
   /** Redraw the whole interface (the app decides which workspace draws). */
@@ -1332,6 +1336,45 @@ export class AssemblyUI {
     if (name && name !== part.name) renamePart(this.asm, part.id, name);
   }
 
+  /**
+   * Take part documents that were changed in tabs of their own: one undo step for all, then the changed parts are
+   * built again. Returns the names of the parts that changed.
+   */
+  async adoptParts(changes: { part: string; doc: PartDocument }[]): Promise<string[]> {
+    const asm = this.asm;
+    if (!asm) return [];
+    const todo = changes
+      .map((c) => ({ part: asm.parts.find((p) => p.id === c.part), doc: c.doc }))
+      .filter((c): c is { part: AsmPart; doc: PartDocument } => !!c.part && JSON.stringify({ ...c.doc, name: c.part.name }) !== JSON.stringify(c.part.doc));
+    if (!todo.length) return [];
+    this.edit(() => {
+      for (const c of todo) {
+        // A part document is replaced, never changed in place: the undo steps hold the documents by reference.
+        const name = c.doc.name;
+        c.part.doc = { ...(JSON.parse(JSON.stringify(c.doc)) as PartDocument), name: c.part.name };
+        if (name && name !== c.part.name) renamePart(asm, c.part.id, name);
+      }
+    });
+    await this.rebuild();
+    this.renderHistory();
+    return todo.map((c) => c.part.name);
+  }
+
+  /** Hide or show one placed part. */
+  setHidden(instId: string, hidden: boolean): void {
+    const inst = this.asm?.instances.find((i) => i.id === instId);
+    if (!inst || !!inst.hidden === hidden) return;
+    this.edit(() => (hidden ? (inst.hidden = true) : delete inst.hidden));
+    if (hidden && this.selected === instId) this.selected = null;
+    this.show();
+    this.render();
+  }
+
+  /** The placed part under a point of the view (for the right-click menu), or null. */
+  instanceAt(clientX: number, clientY: number): string | null {
+    return this.active ? (this.deps.viewer.pickPlaced(clientX, clientY)?.id ?? null) : null;
+  }
+
   /** Back to the assembly: the part keeps its changes, and every placement of the part shows them. */
   async finishEdit(): Promise<void> {
     if (!this.asm || !this.editing) return;
@@ -1516,6 +1559,10 @@ export class AssemblyUI {
           title: err ? "This part has features with errors. Edit the part to see the errors" : shown(inst) !== inst.name ? inst.name : "",
           onclick: () => this.select(inst.id === this.selected ? null : inst.id),
           ondblclick: () => this.editPart(inst.id),
+          oncontextmenu: (ev: MouseEvent) => {
+            ev.preventDefault();
+            this.deps.partMenu(inst.id, ev.clientX, ev.clientY);
+          },
         },
         h("span", { class: "swatch", style: `background:${inst.color ?? PART_COLORS[0]}` }),
         h("span", { class: "name" }, shown(inst)),
@@ -2215,7 +2262,8 @@ export class AssemblyUI {
     }
     el.append(
       h("div", { class: "btnrow" },
-        h("button", { class: "btn primary", onclick: () => this.editPart(inst.id) }, "Edit Part"),
+        h("button", { class: "btn primary", title: "Edit the part here, with the other parts in view", onclick: () => this.editPart(inst.id) }, "Edit Part"),
+        h("button", { class: "btn", "data-key": "opentab", title: "Open the part in a tab of its own. Changes made there come back to the assembly", onclick: () => this.deps.openPartTab(part.id) }, "Open in Tab"),
         h("button", { class: "btn", onclick: () => this.copySelected() }, "Copy")),
       h("div", { class: "btnrow" },
         h("button", { class: "btn", title: "Put the part back at the origin with no turn", onclick: () => { this.edit(() => { inst.pos = [0, 0, 0]; inst.quat = [0, 0, 0, 1]; }); moved(); } }, "Reset Place"),
