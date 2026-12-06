@@ -1716,7 +1716,8 @@ export class AssemblyUI {
                   this.render();
                 },
               },
-              h("span", { class: "chev" }, open ? "▾" : "▸"),
+              // The arrow that opens the sub-assembly: drawn large enough to see and to hit, and turned down when open.
+              h("span", { class: "chev", html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>' }),
               h("span", { class: "name" }, g.name),
               h("span", { class: "tag" }, `${members.length} parts`),
               h("button", { class: "rowbtn eye", title: hidden ? "Show the parts of the sub-assembly" : "Hide the parts of the sub-assembly", html: ICONS[hidden ? "eyeoff" : "eye"], onclick: (ev: Event) => { ev.stopPropagation(); this.setGroupHidden(g.id, !hidden); } }),

@@ -120,7 +120,9 @@ body.native.mac #tabs { padding-left: 84px; }
 /* Rows inside a sub-assembly stand in from the left, one step for each level. */
 #tree .row { margin-left: calc(var(--depth, 0) * 12px); }
 .row.group.sub .name { font-weight: 600; }
-.row.group.sub .chev { order: -1; font-size: 13px; }
+.row.group.sub .chev { order: -1; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; color: var(--text); transition: transform var(--ease); }
+.row.group.sub .chev svg { width: 18px; height: 18px; color: inherit; }
+.row.group.sub.open .chev { transform: rotate(90deg); }
 /* On hover the two buttons need the room: the count steps aside so that the name stays readable. */
 .row.group.sub:hover .tag { display: none; }
 .row.error .name { color: var(--danger); }
