@@ -3804,6 +3804,8 @@ function closeTab(id: string = activeTab): Promise<void> {
       q.edited = true;
     }
     if (freed.length) toast(`${freed.length === 1 ? `${freed[0].name} is` : `${freed.length} parts are`} no longer tied to the assembly`, 4200);
+    // An assembly closed while put aside: the kernel lets go of its parts.
+    if (!inView && tabs[k].asm) void kernel.forgetParts(tabs[k].asm!.asm.parts.map((p) => p.id));
     tabs.splice(k, 1);
     if (!inView) return renderTabs();
     asm.close();

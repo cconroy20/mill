@@ -183,6 +183,12 @@ export class Kernel {
   splitSTEP(text: string): Promise<SplitStep> {
     return this.call("splitSTEP", { text });
   }
+  /** Free the build caches of the listed assembly parts (an assembly was closed; the parts of other open assemblies stay). */
+  forgetParts(keys: string[]): Promise<boolean> {
+    for (const key of keys) this.home.delete(key);
+    for (let k = 0; k < this.helpers.length; k++) void this.call("forgetParts", { keys }, k);
+    return this.call("forgetParts", { keys });
+  }
   /** Free the build caches of assembly parts other than the listed ones. */
   dropParts(keep: string[]): Promise<boolean> {
     for (const key of [...this.home.keys()]) if (!keep.includes(key)) this.home.delete(key);

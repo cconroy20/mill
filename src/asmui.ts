@@ -66,6 +66,15 @@ export interface AsmSession {
   redo: string[];
   pool: Map<number, PartDocument>;
   view: { dir: V3; target: V3; zoom: number };
+  /** The parts as built, kept while the assembly is put aside, so that coming back builds nothing again. */
+  built: Map<string, BuiltPart>;
+}
+
+/** One part of an assembly as built: the stamp of the feature list the result was built from, and the result. */
+interface BuiltPart {
+  json: string;
+  stamp: number;
+  result: BuildResult;
 }
 
 /** The rotation that takes the unit vector `a` to the unit vector `b` the short way. */
@@ -166,7 +175,7 @@ export class AssemblyUI {
   private stampSeq = 0;
   private undoStack: string[] = [];
   private redoStack: string[] = [];
-  private built = new Map<string, { json: string; stamp: number; result: BuildResult }>();
+  private built = new Map<string, BuiltPart>();
   private stamp = 0;
   private dragStart: string | null = null;
   private savedView: ReturnType<Viewer["getView"]> | null = null;
@@ -193,8 +202,10 @@ export class AssemblyUI {
   suspend(): AsmSession | null {
     if (!this.asm) return null;
     this.syncEditedPart();
-    const s: AsmSession = { asm: this.asm, filePath: this.filePath, dirty: this.dirty, undo: this.undoStack, redo: this.redoStack, pool: new Map(this.docPool), view: this.deps.viewer.getView() };
-    this.close();
+    const s: AsmSession = { asm: this.asm, filePath: this.filePath, dirty: this.dirty, undo: this.undoStack, redo: this.redoStack, pool: new Map(this.docPool), built: this.built, view: this.deps.viewer.getView() };
+    // The built parts go with the session, and the kernel keeps its caches of the parts: coming back builds nothing again.
+    this.built = new Map();
+    this.close(true);
     return s;
   }
 
@@ -228,7 +239,7 @@ export class AssemblyUI {
       this.undoStack = opts.session.undo;
       this.redoStack = opts.session.redo;
     }
-    this.built.clear();
+    this.built = opts.session?.built ?? new Map();
     document.body.classList.add("asm");
     this.deps.viewer.showBasePlanes(false); // the planes of an empty part have no place in an assembly
     this.deps.viewer.setContext(null);
@@ -252,9 +263,13 @@ export class AssemblyUI {
     this.deps.viewer.fit(false);
   }
 
-  /** Put the assembly away without asking (the caller has decided). The part tools take over again. */
-  close(): void {
+  /**
+   * Put the assembly away without asking (the caller has decided). The part tools take over again. With
+   * `aside` the assembly will come back (another tab is shown meanwhile), so the kernel keeps the parts.
+   */
+  close(aside = false): void {
     if (!this.asm) return;
+    const partIds = this.asm.parts.map((p) => p.id);
     this.asm = null;
     this.editing = null;
     this.selected = null;
@@ -263,7 +278,7 @@ export class AssemblyUI {
     this.deps.viewer.setPlacedHandle(null);
     this.deps.viewer.setAssembly(null);
     this.deps.viewer.setContext(null);
-    void this.deps.kernel.dropParts([]);
+    if (!aside) void this.deps.kernel.forgetParts(partIds);
   }
 
   /** The box around the shown parts (for the range of the section view). */

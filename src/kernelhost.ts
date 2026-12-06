@@ -90,6 +90,15 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
       case "splitSTEP":
         result = await splitSTEP(payload.text);
         break;
+      case "forgetParts": {
+        for (const key of payload.keys as string[]) {
+          partEngines.get(key)?.dispose();
+          partEngines.delete(key);
+        }
+        if (!partEngines.size) forgetSharedImports();
+        result = true;
+        break;
+      }
       case "dropParts": {
         for (const [key, pe] of partEngines) {
           if ((payload.keep as string[]).includes(key)) continue;

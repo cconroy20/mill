@@ -97,6 +97,28 @@ await step("an assembly keeps its parts, mates of undo and view across a switch;
   assert.equal(await st("a.active"), false);
 });
 
+await step("coming back to an assembly builds no part again; a part changed meanwhile is the only one built", async () => {
+  // Count the parts handed to the kernel from here on.
+  await page.evaluate(() => { const k = window.mill.kernel; window.builds = []; const real = k.buildPart.bind(k); k.buildPart = (key, features) => { window.builds.push(key); return real(key, features); }; });
+  await page.click("#tabs .tab >> nth=1"); await quiet();
+  await page.waitForFunction(() => window.mill.asm.active && window.mill.viewer.placed.size === window.mill.asm.asm.instances.length, null, { timeout: 30000 });
+  assert.deepEqual(await page.evaluate(() => window.builds), [], "nothing is built on the way back");
+  assert.equal(await st("a.asm.instances.length"), 2);
+  assert.ok(await st("[...a.built.values()].every((b) => b.result.mesh)"));
+  // Away and back once more, then a change to one part: that part alone is built.
+  await page.click("#tabs .tab >> nth=0"); await quiet();
+  await page.click("#tabs .tab >> nth=1"); await quiet();
+  await page.waitForFunction(() => window.mill.asm.active && window.mill.viewer.placed.size === 2, null, { timeout: 30000 });
+  assert.deepEqual(await page.evaluate(() => window.builds), []);
+  const second = await st("a.asm.instances[1].part");
+  await st("a.editPart(a.asm.instances[1].id)"); await quiet();
+  await page.evaluate(() => window.mill.edit(() => { const f = window.mill.state.doc.features.find((q) => q.type === "extrude"); f.name += " changed"; })); await quiet();
+  await st("a.finishEdit()"); await quiet();
+  assert.deepEqual(await page.evaluate(() => [...new Set(window.builds)]), [second]);
+  await page.keyboard.press("Meta+z"); await quiet();
+  await page.click("#tabs .tab >> nth=0"); await quiet();
+});
+
 await step("Ctrl+Tab goes round the tabs; closing asks only where changes would be lost; the last tab leaves an empty part", async () => {
   await page.keyboard.press("Control+Tab"); await quiet();
   assert.equal((await tabsNow()).findIndex((t) => t.startsWith("*")), 1);
