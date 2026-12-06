@@ -98,7 +98,8 @@ File > New Assembly starts an assembly with the part that is open.
 
 File > Open reads three kinds of file from other programs.
 
-- STEP (`.step`, `.stp`). A file with one solid opens as a part. A file with several solids opens as an assembly. An imported solid has no feature list. Features can be added to the solid, and Find holes makes the round holes editable. A large assembly takes minutes to read: a 370 MB file with 5500 solids took four minutes. A part stored in the file as surfaces, not as a solid, comes in as a surface body: drawn, with no volume or mass. The native kernel first joins surfaces that close into a solid. A file above about 500 MB cannot be opened. Export the sub-assemblies of such a file as separate STEP files.
+- STEP (`.step`, `.stp`). A file with one solid opens as a part. A file with several solids opens as an assembly. An imported solid has no feature list. Features can be added to the solid, and Find holes makes the round holes editable. A large assembly takes minutes to read: a 370 MB file with 5500 solids took four minutes. A part stored in the file as surfaces, not as a solid, comes in as a surface body: drawn, with no volume or mass. The native kernel first joins surfaces that close into a solid.
+- Large STEP files. The desktop app reads a STEP file of 50 MB or more straight from disk, with no limit on size. The geometry of the parts goes to a cache on the computer. A saved assembly holds references to the cached geometry, so the file stays small: the 370 MB file above saves as an assembly of 2 MB that opens again in about one second. On a computer that lacks the geometry, Mill reads the STEP file again, or asks for the new place of a file that moved. A second import of the same STEP file also comes from the cache.
 - DXF and SVG. The outlines of the drawing become one profile, ready to extrude, which suits laser-cut and waterjet parts. Lines, arcs and circles are kept exact. Other curves are fitted with arcs to 0.005 mm. Lengths in a DXF file follow the unit named in the file, and lengths in an SVG file follow the page size.
 
 Files from SolidWorks, Fusion and other CAD programs cannot be opened directly. Export STEP from those programs.
@@ -106,6 +107,7 @@ Files from SolidWorks, Fusion and other CAD programs cannot be opened directly. 
 ## Saving and exporting
 
 - ⌘S saves a part as a `.mill` file and an assembly as a `.millasm` file. Both are plain JSON. The app asks before the window closes with changes that are not saved to a file.
+- File > Save a Copy for Sharing writes one `.millasm` file with the geometry of the parts inside, for an assembly made from a large STEP file. The copy opens on any computer, with no STEP file needed.
 - File > Export writes STEP, STL, 3MF, OBJ, GLB or PLY. STEP keeps exact surfaces for other CAD programs and for machine shops. The other five are meshes for printing and display.
 - File > Export also writes DXF: the outline of a selected face, a profile, or a top, front or right view.
 - Export > Picture PNG saves the view with a transparent background, trimmed to the part. With Render on, the picture shows the finished part. The picture follows the Shadow button. A second entry, Picture PNG, no shadow, leaves out the shadow on the ground for one picture.
@@ -158,6 +160,7 @@ The Claude button in the view row opens a box for typed requests, such as "start
 - A face or edge chosen for a feature is found again after a rebuild by name and by geometry. When neither settles the choice, the feature reports an error and asks for a new pick.
 - Drawings dimension the features visible in three views. A section is one full cut. Stepped and angled sections are not available.
 - The material values were gathered from datasheets. Check an entry before relying on a mass for critical work.
+- Mill keeps the parts of large STEP files in the cache until the folder `geometry` in the application data of Mill is deleted (on a Mac, `~/Library/Application Support/Mill/geometry`). The meshes kept for display are trimmed to 4 GB.
 
 ## License
 

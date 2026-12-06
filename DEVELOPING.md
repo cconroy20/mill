@@ -48,5 +48,6 @@ export MILL_TEST_STEP_PART=/path/to/a/part.step
 | `src/app.ts` | The part interface: tools, feature list, panels, files and tabs. |
 | `src/hardware.ts`, `src/holes.ts`, `src/materials.ts` | Tables of standard hardware, hole sizes and materials, each with the source of the numbers. |
 | `src/drawing.ts`, `src/dxf.ts`, `src/pdf.ts`, `src/meshexport.ts` | Drawing sheets and the export formats. |
+| `src/geomcache.ts`, `electron/shared-copy.cjs` | The geometry cache of the desktop app (parts of large STEP files and meshes for display) and the copy of an assembly for sharing. |
 | `electron/` | The desktop shell: window, menus, file dialogs and the kernel processes. |
 | `test/` | Engine tests (`*.test.ts`) and interface tests (`ui-*.mjs`). |
