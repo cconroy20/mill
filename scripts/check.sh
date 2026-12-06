@@ -1,0 +1,45 @@
+#!/bin/sh
+# The full check before a rebuild of the app: types, engine tests, every UI suite (one at a time), the app build
+# and the desktop smoke test. Prints one line per step with its real exit code, then a summary, and exits with
+# the number of failed steps. Usage: sh scripts/check.sh [--no-dist]
+cd "$(dirname "$0")/.." || exit 99
+# Optional local settings, such as the paths of private STEP files for the tests on real files (see README.md).
+[ -f scripts/local.env ] && . scripts/local.env
+fail=0
+note() { echo "$1 $2"; [ "$2" -ne 0 ] && fail=$((fail + 1)); }
+npx tsc --noEmit; note tsc $?
+npm test > /tmp/mill-npmtest.log 2>&1; rc=$?
+grep -E "^ℹ (pass|fail)|^✖" /tmp/mill-npmtest.log | sort -u
+note engine-tests $rc
+# The native kernel: built from native/src, then the same engine tests run on it.
+npm run build:kernel > /tmp/mill-kernel-build.log 2>&1; note native-kernel-build $?
+npm run test:native > /tmp/mill-npmtest-native.log 2>&1; rc=$?
+grep -E "^ℹ (pass|fail)|^✖" /tmp/mill-npmtest-native.log | sort -u
+note engine-tests-native $rc
+for t in $(grep -o "test/ui-[a-z0-9]*\.mjs" package.json | sort -u); do
+  name=$(basename "$t" .mjs)
+  node "$t" > "/tmp/mill-$name.log" 2>&1; rc=$?
+  # A suite must exit 0 and must not print a failed step.
+  if [ $rc -eq 0 ] && grep -q "^FAIL" "/tmp/mill-$name.log"; then rc=1; fi
+  note "$name" $rc
+done
+if [ "$1" != "--no-dist" ]; then
+  npm run dist > /tmp/mill-dist.log 2>&1; note dist $?
+  touch release/mac-arm64/Mill.app
+  node test/electron-smoke.mjs > /tmp/mill-electron-smoke.log 2>&1; rc=$?
+  tail -2 /tmp/mill-electron-smoke.log
+  note desktop-smoke $rc
+  node test/electron-linked.mjs > /tmp/mill-electron-linked.log 2>&1; rc=$?
+  tail -1 /tmp/mill-electron-linked.log
+  note desktop-linked-parts $rc
+  # The packaged app, which carries the kernel and its libraries inside itself.
+  node test/electron-smoke.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-packaged.log 2>&1; rc=$?
+  tail -1 /tmp/mill-electron-packaged.log
+  note desktop-packaged-app $rc
+  # The built-in kernel still starts when the native one is switched off.
+  MILL_KERNEL=wasm node test/electron-smoke.mjs > /tmp/mill-electron-wasm.log 2>&1; rc=$?
+  tail -1 /tmp/mill-electron-wasm.log
+  note desktop-builtin-kernel $rc
+fi
+echo "FAILED STEPS: $fail"
+exit $fail

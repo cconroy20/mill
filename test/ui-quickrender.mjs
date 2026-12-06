@@ -1,0 +1,150 @@
+// The quick render: no edge lines, grid or axes; the look of the material and of the finish; a shadow on the floor; parts of an assembly.
+import assert from "node:assert/strict";
+import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+
+const results = [];
+const step = async (name, fn) => {
+  try { await fn(); results.push(`ok   ${name}`); }
+  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail-quickrender-${name.replace(/\W+/g, "_")}`); }
+};
+const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; const v = m.viewer; const a = m.asm; return ${expr}; })()`);
+const quiet = async () => { await page.waitForFunction(() => window.mill.state.result && !window.mill.viewer.animating, null, { timeout: 20000 }); await settle(500); };
+const XY = { kind: "base", name: "XY" };
+const part = (extra = {}) => ({ format: "mill-part", version: 1, name: "block", units: "mm", ...extra, features: [
+  { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w: 80, h: 50 }] },
+  { id: "e", type: "extrude", name: "e", sketch: "s", distance: 30, op: "add" },
+] });
+const load = async (extra) => { await page.evaluate((d) => window.mill.setDocument(d), part(extra)); await quiet(); };
+// Mean color of the top face of the block, and the number of faint pixels (a shadow on the floor) in the picture.
+const look = () => page.evaluate(() => {
+  const v = window.mill.viewer; const { width, data } = v.readPixels(); const dpr = width / v.dom.clientWidth;
+  const p = v.project([0, 0, 30]); const cx = Math.round(p[0] * dpr), cy = Math.round(p[1] * dpr);
+  const m = [0, 0, 0]; let n = 0;
+  for (let y = cy - 8; y <= cy + 8; y++) for (let x = cx - 8; x <= cx + 8; x++) { const i = (y * width + x) * 4; m[0] += data[i]; m[1] += data[i + 1]; m[2] += data[i + 2]; n++; }
+  let faint = 0, solid = 0;
+  for (let i = 3; i < data.length; i += 4) { if (data[i] > 200) solid++; else if (data[i] > 20) faint++; }
+  return { rgb: m.map((c) => c / n), faint, solid };
+});
+
+await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
+await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+
+await step("Render takes the edge lines, the grid and the axes away, and the button brings them back", async () => {
+  await load();
+  assert.equal(await st("!!v.edgeLines && v.furniture.visible && !v.ground.visible"), true);
+  await page.click("#renderbtn"); await settle(300);
+  assert.equal(await st("m.quickRender.on()"), true);
+  assert.equal(await st("v.edgeLines"), null);
+  assert.equal(await st("v.furniture.visible"), false);
+  assert.equal(await st("v.ground.visible && v.keyLight.visible && v.mesh.castShadow"), true);
+  assert.match(await page.getAttribute("#renderbtn", "class"), /\bon\b/);
+  assert.doesNotMatch(await page.getAttribute("#renderbtn", "title"), /Sketch/);
+  await shot("quickrender-plain");
+  await page.click("#renderbtn"); await settle(300);
+  assert.equal(await st("!!v.edgeLines && v.furniture.visible && !v.ground.visible && !v.keyLight.visible"), true);
+});
+
+await step("the model casts a shadow on the floor in the Render view only", async () => {
+  await page.evaluate(() => window.mill.viewer.view("iso", false)); await settle(200);
+  await page.evaluate(() => window.mill.viewer.setFurniture(false));
+  const work = await look();
+  await page.evaluate(() => window.mill.quickRender.toggle(true)); await settle(300);
+  const render = await look();
+  assert.ok(work.faint < 0.02 * work.solid, `faint pixels in the working view: ${work.faint}`);
+  assert.ok(render.faint > 0.1 * render.solid, `shadow pixels ${render.faint} against ${render.solid} of the part`);
+  await page.evaluate(() => window.mill.viewer.setFurniture(true));
+});
+
+await step("the material sets the color and the sheen", async () => {
+  await load({ material: { name: "Brass 360", density: 8.5 } });
+  const brass = await look();
+  assert.ok(brass.rgb[0] > brass.rgb[2] + 40, `brass is yellow: ${brass.rgb.map(Math.round)}`);
+  assert.ok(await st("v.mesh.material.metalness") > 0.7);
+  await load({ material: { name: "Acetal homopolymer (Delrin 150)", density: 1.42 } });
+  const delrin = await look();
+  assert.ok(Math.min(...delrin.rgb) > 200, `Delrin is white: ${delrin.rgb.map(Math.round)}`);
+  assert.equal(await st("v.mesh.material.metalness"), 0);
+  await load({ material: { name: "N-BK7", density: 2.51 } });
+  assert.ok(await st("v.mesh.material.transparent && v.mesh.material.opacity") < 0.6, "glass is clear");
+  assert.equal(await st("v.mesh.castShadow"), false);
+  // A material outside the library is matched by its name.
+  await load({ material: { name: "Aluminum 6101", density: 2.7 } });
+  assert.ok(await st("v.mesh.material.metalness") > 0.7);
+  await shot("quickrender-aluminum");
+});
+
+await step("the finish menu changes the sheen, is stored with the part, and can be undone", async () => {
+  await load({ material: { name: "Aluminum 6061-T6", density: 2.7 } });
+  const machined = await st("v.mesh.material.roughness");
+  await page.evaluate(() => window.mill.quickRender.toggle(false));
+  await page.selectOption('select[data-key="finish"]', "polished"); await quiet();
+  assert.equal(await st("s.doc.finish"), "polished");
+  assert.equal(await st("m.quickRender.on()"), true, "choosing a finish opens the Render view");
+  assert.ok(await st("v.mesh.material.roughness") < 0.15);
+  await page.selectOption('select[data-key="finish"]', "matte"); await quiet();
+  // A matte metal is still a metal: fully metallic, with the reflections blurred.
+  assert.ok(await st("v.mesh.material.roughness") >= 0.6);
+  assert.equal(await st("v.mesh.material.metalness"), 1);
+  await page.selectOption('select[data-key="finish"]', "black"); await quiet();
+  const black = await look();
+  assert.ok(Math.max(...black.rgb) < 110, `black anodized: ${black.rgb.map(Math.round)}`);
+  await shot("quickrender-black");
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.equal(await st("s.doc.finish"), "matte");
+  await page.selectOption('select[data-key="finish"]', "machined"); await quiet();
+  assert.equal(await st("s.doc.finish"), undefined);
+  assert.equal(await st("v.mesh.material.roughness"), machined);
+});
+
+await step("a profile drawn while Render is on shows the working part, and the render returns after", async () => {
+  // The second profile of a part: the body made before the profile stays on screen as a ghost.
+  const two = part({ material: { name: "Aluminum 6061-T6", density: 2.7 } });
+  two.features.push({ id: "s2", type: "sketch", name: "s2", plane: XY, profiles: [{ type: "circle", x: 0, y: 0, r: 10 }] }, { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 50, op: "add" });
+  await page.evaluate((d) => window.mill.setDocument(d), two); await quiet();
+  await page.evaluate(() => window.mill.actions.editSketch("s2")); await settle(800);
+  assert.equal(await st("s.mode.kind"), "sketch");
+  assert.deepEqual(await st("[!!v.edgeLines, v.keyLight.visible, v.ghost]"), [true, false, true]);
+  await page.keyboard.press("Enter"); await quiet();
+  assert.equal(await st("s.mode.kind"), "idle");
+  assert.deepEqual(await st("[v.edgeLines === null, v.keyLight.visible, v.ghost]"), [true, true, false]);
+});
+
+await step("in an assembly the colors of the render come from the materials, which can be set from the Placed Part panel", async () => {
+  await page.evaluate(() => window.mill.runCommand("new-assembly"));
+  await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.instances.length === 1, null, { timeout: 30000 });
+  await page.evaluate((d) => window.mill.asm.addDocument(d), { ...part(), name: "plain" });
+  await page.waitForFunction(() => window.mill.asm.asm.instances.length === 2 && window.mill.viewer.placed.size === 2, null, { timeout: 30000 });
+  await settle(700);
+  assert.equal(await st("m.quickRender.on()"), true);
+  const placed = await st("[...v.placed.values()].map((o) => ({ lines: !!o.lines, color: '#' + o.color.getHexString(), metal: o.mesh.material.metalness, shadow: o.mesh.castShadow }))");
+  assert.equal(placed.every((p) => !p.lines && p.shadow), true);
+  const colors = await st("a.asm.instances.map((i) => i.color)");
+  assert.notEqual(placed[0].color, colors[0], "the aluminum part is drawn as aluminum");
+  assert.ok(placed[0].metal > 0.7);
+  // The palette colors are for the working view: a part with no material is drawn plain in the render.
+  assert.equal(placed[1].color, "#c3cad3");
+  assert.notEqual(placed[1].color, colors[1]);
+  await shot("quickrender-assembly");
+  // The material of a part is set from the Placed Part panel, with no need to open the part.
+  await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances[1].id); }); await settle(300);
+  await page.selectOption('#inspector select[data-key="material"]', "Brass 360"); await settle(500);
+  assert.equal(await st("a.asm.parts[1].doc.material.name"), "Brass 360");
+  assert.equal(await st("'#' + [...v.placed.values()][1].color.getHexString()"), "#c9a64f");
+  await page.selectOption('#inspector select[data-key="finish"]', "black"); await settle(500);
+  assert.equal(await st("a.asm.parts[1].doc.finish"), "black");
+  assert.equal(await st("'#' + [...v.placed.values()][1].color.getHexString()"), "#1d1e21");
+  await page.keyboard.press("Meta+z"); await settle(500);
+  await page.keyboard.press("Meta+z"); await settle(500);
+  assert.equal(await st("a.asm.parts[1].doc.material"), undefined);
+  assert.equal(await st("'#' + [...v.placed.values()][1].color.getHexString()"), "#c3cad3");
+  await page.evaluate(() => window.mill.asm.select(null)); await settle(200);
+  await page.click("#renderbtn"); await settle(400);
+  const back = await st("[...v.placed.values()].map((o) => ({ lines: !!o.lines, color: '#' + o.color.getHexString() }))");
+  assert.equal(back.every((p) => p.lines), true);
+  assert.deepEqual(back.map((p) => p.color), colors);
+});
+
+console.log(results.join("\n"));
+console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
+await browser.close(); await server.close();
+process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);

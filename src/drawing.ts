@@ -1,0 +1,1704 @@
+// Drawing sheet: orthographic views in third-angle projection (optionally a full section), automatic
+// dimensions, diameter and radius callouts, border and title block. Produces a neutral list of sheet
+// primitives (millimeters on paper) that the DXF writer, the PDF writer and the preview all consume.
+import { R } from "./kernel/index.ts";
+import type { Prim, SheetPrim, TextPrim } from "./dxf.ts";
+import { primSegments, projectionPrims, writeDXF } from "./dxf.ts";
+import type { DimOverride, DrawingSettings, SheetSize, V2, V3 } from "./model.ts";
+import { drawingOf, SCALES, SHEETS } from "./model.ts";
+import type { ChamferNote, HoleNote } from "./holes.ts";
+import { textWidth, writePDF } from "./pdf.ts";
+
+export interface PartMeta {
+  name: string;
+  material?: { name: string; density: number }; // density in g/cm3
+  volumeMm3?: number;
+  date?: string; // ISO; defaults to today
+  /** Callouts of hole features (src/holes.ts); a circle of matching diameter gets the standard callout. */
+  holes?: HoleNote[];
+  /** Chamfer features: distance (both legs, 45 degrees) and the number of edges chamfered with it. */
+  chamfers?: ChamferNote[];
+  /** An assembly drawing: the title block reads ASSEMBLY, and the sheet carries a parts list and balloons. */
+  assembly?: AsmSheetInfo;
+}
+
+/** One row of the parts list of an assembly drawing. */
+export interface AsmRow {
+  item: number;
+  name: string;
+  qty: number;
+  material: string;
+}
+
+export interface AsmSheetInfo {
+  rows: AsmRow[];
+  /** Item number of each part id (assemblySheet reads it to find the balloon targets). */
+  itemOf?: Record<string, number>;
+  /** One balloon per item: the point on a visible edge of the part, in the coordinates of the isometric projection. */
+  balloons?: { item: number; p: V2 }[];
+}
+
+export type { ChamferNote };
+
+/**
+ * Full section of the part and the half that is kept. A plane normal to y is seen from the front (the kept half
+ * is behind the plane); a plane normal to x is seen from the right (the kept half is left of the plane).
+ */
+export interface SectionData {
+  axis: "x" | "y";
+  /** Visible lines of the kept half in the coordinates of the view it replaces (front for y, right for x). */
+  front: Prim[];
+  boundary: V2[][]; // polylines around the cut face in the same coordinates, for the hatching
+  cut: number; // coordinate of the cutting plane along its axis (y or x)
+  /** The bounding box range of the axis, for the offset limit. */
+  lo: number;
+  hi: number;
+}
+
+export interface ViewPrims {
+  top: Prim[];
+  front: Prim[];
+  right: Prim[];
+  iso?: Prim[];
+  section?: SectionData;
+}
+
+export type { SheetSize };
+
+/** One dimension on the sheet (or hidden from it), for the dialog. */
+export interface DimInfo {
+  key: string;
+  desc: string; // what the dimension measures, in words
+  text: string; // value as drawn
+}
+
+export interface Sheet {
+  size: SheetSize;
+  w: number; // mm
+  h: number;
+  scale: number; // paper / model
+  scaleLabel: string;
+  prims: SheetPrim[];
+  dims: DimInfo[]; // dimensions drawn
+  hiddenDims: DimInfo[]; // automatic dimensions the user has hidden
+  fits: boolean; // false when a fixed sheet and scale leave the views outside the border
+  /** The section as drawn: its axis, the offset after clamping, and the largest offset the part allows (mm). */
+  section?: { axis: "x" | "y"; offset: number; limit: number };
+}
+
+export { SHEETS, SCALES };
+
+// Sizes on paper, millimeters. They do not change with the drawing scale.
+const MARGIN = 10; // sheet edge to border
+const PAD = 8; // border to content
+const TEXT_H = 3.5;
+const TOL_H = 2.4; // stacked limit tolerances
+const LABEL_H = 2;
+const ARROW_L = 3;
+const ARROW_W = 0.5; // half width
+const DIM_OFF0 = 10; // view edge to the first dimension line
+const SP = 7; // between stacked dimension lines
+const EXT_GAP = 1;
+const EXT_OVER = 2;
+const GAP_X = 12; // clearance between the dimensions of the front view and of the right view
+const GAP_Y = 14; // clearance between the front and top views beyond their dimensions
+const CENTER_ARM = 1.5; // center marks reach this far beyond a circle
+const TB_W = 130;
+
+export const scaleLabel = (s: number): string => (s >= 1 ? `${s}:1` : `1:${Math.round(1 / s)}`);
+
+/** Number format of the drawing: up to 2 decimals, trailing zeros dropped. */
+export function fmtDim(v: number): string {
+  const s = Number(v.toFixed(2)).toString();
+  return s === "-0" ? "0" : s;
+}
+
+const trimNum = (v: number, dp: number): string => {
+  const s = Number(v.toFixed(dp)).toString();
+  return s === "-0" ? "0" : s;
+};
+
+// ---------- geometry helpers ----------
+
+interface Box {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+function primBox(p: Prim): Box {
+  const pts: V2[] = [];
+  if (p.t === "line") pts.push(p.a, p.b);
+  else if (p.t === "poly") pts.push(...p.pts);
+  else if (p.t === "circle") pts.push([p.c[0] - p.r, p.c[1] - p.r], [p.c[0] + p.r, p.c[1] + p.r]);
+  else {
+    const rad = Math.PI / 180;
+    const at = (d: number): V2 => [p.c[0] + p.r * Math.cos(d * rad), p.c[1] + p.r * Math.sin(d * rad)];
+    let sweep = (((p.a1 - p.a0) % 360) + 360) % 360;
+    if (sweep === 0) sweep = 360;
+    pts.push(at(p.a0), at(p.a0 + sweep));
+    for (let q = Math.ceil(p.a0 / 90) * 90; q < p.a0 + sweep; q += 90) pts.push(at(q));
+  }
+  return {
+    x0: Math.min(...pts.map((q) => q[0])),
+    y0: Math.min(...pts.map((q) => q[1])),
+    x1: Math.max(...pts.map((q) => q[0])),
+    y1: Math.max(...pts.map((q) => q[1])),
+  };
+}
+
+function boxOf(prims: Prim[]): Box {
+  const bs = prims.map(primBox);
+  if (!bs.length) return { x0: 0, y0: 0, x1: 0, y1: 0 };
+  return {
+    x0: Math.min(...bs.map((b) => b.x0)),
+    y0: Math.min(...bs.map((b) => b.y0)),
+    x1: Math.max(...bs.map((b) => b.x1)),
+    y1: Math.max(...bs.map((b) => b.y1)),
+  };
+}
+
+/** Scale by s about the reference corner and move that corner to (ox, oy). */
+function place(p: Prim, b: { x0: number; y0: number }, s: number, ox: number, oy: number): Prim {
+  const pt = (q: V2): V2 => [(q[0] - b.x0) * s + ox, (q[1] - b.y0) * s + oy];
+  switch (p.t) {
+    case "line":
+      return { ...p, a: pt(p.a), b: pt(p.b) };
+    case "poly":
+      return { ...p, pts: p.pts.map(pt) };
+    case "circle":
+      return { ...p, c: pt(p.c), r: p.r * s };
+    case "arc":
+      return { ...p, c: pt(p.c), r: p.r * s };
+  }
+}
+
+/** Rename the projection layers and drop duplicate lines (HLR reports shared edges twice). */
+function clean(prims: Prim[], seams: { p: number; r: number }[] = []): Prim[] {
+  const seen = new Set<string>();
+  const out: Prim[] = [];
+  const key = (p: Prim) => {
+    if (p.t !== "line") return "";
+    const f = (q: V2) => `${q[0].toFixed(5)},${q[1].toFixed(5)}`;
+    const a = f(p.a);
+    const b = f(p.b);
+    return `${p.layer}|${a < b ? a + ">" + b : b + ">" + a}`;
+  };
+  for (const p of prims) {
+    const q = { ...p, layer: p.layer === "HIDDEN" ? "HIDDEN" : "VISIBLE" } as Prim;
+    const k = key(q);
+    if (k) {
+      if (seen.has(k)) continue;
+      seen.add(k);
+    }
+    out.push(q);
+  }
+  return dropSeams(out, seams);
+}
+
+/**
+ * A cylinder wall seen edge-on in the right view shows its seam as a hidden line at the hole center, between the
+ * two silhouette lines. Drop hidden vertical lines at the given centers (`p`) that have both silhouettes (p +- r).
+ */
+function dropSeams(prims: Prim[], seams: { p: number; r: number }[]): Prim[] {
+  const vert = prims.filter((q): q is Extract<Prim, { t: "line" }> => q.t === "line" && q.layer === "HIDDEN" && Math.abs(q.a[0] - q.b[0]) < 1e-6 * Math.max(1, Math.abs(q.a[0])));
+  const tol = 1e-4 * Math.max(1, ...vert.map((l) => Math.abs(l.b[1] - l.a[1])));
+  const has = (x: number) => vert.some((l) => Math.abs(l.a[0] - x) < tol);
+  const drop = new Set<Prim>();
+  for (const l of vert) if (seams.some((sm) => Math.abs(l.a[0] - sm.p) < tol && has(sm.p - sm.r) && has(sm.p + sm.r))) drop.add(l);
+  return drop.size ? prims.filter((q) => !drop.has(q)) : prims;
+}
+
+type Seg = [V2, V2];
+
+const segsOf = (p: SheetPrim): Seg[] => (p.t === "text" || p.t === "tri" ? [] : primSegments(p));
+
+export function textBox(t: TextPrim): Box {
+  const w = textWidth(t.s, t.h);
+  const sx = t.align === "c" ? -w / 2 : t.align === "r" ? -w : 0;
+  const rot = ((t.rot ?? 0) * Math.PI) / 180;
+  const co = Math.cos(rot);
+  const si = Math.sin(rot);
+  const cs: V2[] = [
+    [sx, -0.25 * t.h],
+    [sx + w, -0.25 * t.h],
+    [sx + w, 0.85 * t.h],
+    [sx, 0.85 * t.h],
+  ].map(([u, v]) => [t.p[0] + u * co - v * si, t.p[1] + u * si + v * co] as V2);
+  return { x0: Math.min(...cs.map((c) => c[0])), x1: Math.max(...cs.map((c) => c[0])), y0: Math.min(...cs.map((c) => c[1])), y1: Math.max(...cs.map((c) => c[1])) };
+}
+
+const inflate = (b: Box, d: number): Box => ({ x0: b.x0 - d, y0: b.y0 - d, x1: b.x1 + d, y1: b.y1 + d });
+const boxesHit = (a: Box, b: Box) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+
+/** Does the segment touch the box (Liang-Barsky clip)? */
+function segHitsBox(a: V2, b: V2, r: Box): boolean {
+  let t0 = 0;
+  let t1 = 1;
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const clip = (p: number, q: number): boolean => {
+    if (Math.abs(p) < 1e-12) return q >= 0;
+    const t = q / p;
+    if (p < 0) {
+      if (t > t1) return false;
+      if (t > t0) t0 = t;
+    } else {
+      if (t < t0) return false;
+      if (t < t1) t1 = t;
+    }
+    return true;
+  };
+  return clip(-dx, a[0] - r.x0) && clip(dx, r.x1 - a[0]) && clip(-dy, a[1] - r.y0) && clip(dy, r.y1 - a[1]);
+}
+
+function segsCross(a: Seg, b: Seg): boolean {
+  const o = (p: V2, q: V2, r: V2) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  const d1 = o(b[0], b[1], a[0]);
+  const d2 = o(b[0], b[1], a[1]);
+  const d3 = o(a[0], a[1], b[0]);
+  const d4 = o(a[0], a[1], b[1]);
+  return d1 * d2 < 0 && d3 * d4 < 0;
+}
+
+/** Hatch lines at 45 degrees inside the region bounded by the segments (even-odd rule). */
+function hatchLines(segs: Seg[], spacing: number): Seg[] {
+  if (!segs.length) return [];
+  const d: V2 = [Math.SQRT1_2, Math.SQRT1_2];
+  const n: V2 = [-Math.SQRT1_2, Math.SQRT1_2];
+  const qOf = (p: V2) => p[0] * n[0] + p[1] * n[1];
+  const pOf = (p: V2) => p[0] * d[0] + p[1] * d[1];
+  let qmin = Infinity;
+  let qmax = -Infinity;
+  for (const [a, b] of segs) for (const q of [qOf(a), qOf(b)]) (qmin = Math.min(qmin, q)), (qmax = Math.max(qmax, q));
+  const out: Seg[] = [];
+  for (let q0 = Math.ceil(qmin / spacing) * spacing + spacing / 2; q0 < qmax; q0 += spacing) {
+    const ps: number[] = [];
+    for (const [a, b] of segs) {
+      const qa = qOf(a);
+      const qb = qOf(b);
+      if (qa <= q0 !== qb <= q0) ps.push(pOf(a) + ((q0 - qa) / (qb - qa)) * (pOf(b) - pOf(a)));
+    }
+    ps.sort((x, y) => x - y);
+    for (let i = 0; i + 1 < ps.length; i += 2) {
+      if (ps[i + 1] - ps[i] < 0.4) continue;
+      out.push([
+        [d[0] * ps[i] + n[0] * q0, d[1] * ps[i] + n[1] * q0],
+        [d[0] * ps[i + 1] + n[0] * q0, d[1] * ps[i + 1] + n[1] * q0],
+      ]);
+    }
+  }
+  return out;
+}
+
+// ---------- dimension text ----------
+
+/** A dimension label: the main text and, for limit tolerances, two small stacked lines. */
+interface Label {
+  main: string;
+  upper?: string;
+  lower?: string;
+}
+
+const signed = (v: number, dp: number): string => (v > 0 ? "+" : v < 0 ? "-" : "") + trimNum(Math.abs(v), dp);
+
+/** Text of a dimension of `mm` millimeters in the chosen units, with the override applied. */
+function labelOf(mm: number, ov: DimOverride | undefined, st: DrawingSettings): Label {
+  const inch = st.units === "inch";
+  const conv = (v: number) => (inch ? v / 25.4 : v);
+  let main = (ov?.prefix ?? "") + trimNum(conv(mm), st.decimals);
+  const label: Label = { main };
+  const tol = ov?.tol;
+  if (tol && "sym" in tol) main += ` ±${trimNum(conv(Math.abs(tol.sym)), 4)}`;
+  if (inch) main += ` [${trimNum(mm, st.decimals)}]`;
+  main += ov?.suffix ?? "";
+  label.main = main;
+  if (tol && "upper" in tol) {
+    label.upper = signed(conv(tol.upper), 4);
+    label.lower = signed(conv(tol.lower), 4);
+  }
+  return label;
+}
+
+const labelWidth = (l: Label): number =>
+  textWidth(l.main, TEXT_H) + (l.upper !== undefined ? 0.8 + Math.max(textWidth(l.upper, TOL_H), textWidth(l.lower ?? "", TOL_H)) : 0);
+
+const labelPlain = (l: Label): string => (l.upper !== undefined ? `${l.main} ${l.upper}/${l.lower}` : l.main);
+
+/** Convert the millimeter numbers of a hole callout to the chosen units, with the override applied. */
+function calloutLines(lines: string[], ov: DimOverride | undefined, st: DrawingSettings): string[] {
+  const inch = st.units === "inch";
+  const out = lines.map((t) =>
+    inch
+      ? t.replace(/(Ø|R|X )(\d+(?:\.\d+)?)(?![\d.])(?! DEG)/g, (_m, p: string, v: string) => `${p}${trimNum(Number(v) / 25.4, st.decimals)} [${v}]`)
+      : t,
+  );
+  const tol = ov?.tol;
+  if (tol) {
+    const conv = (v: number) => (inch ? v / 25.4 : v);
+    const add = "sym" in tol ? ` ±${trimNum(conv(Math.abs(tol.sym)), 4)}` : ` ${signed(conv(tol.upper), 4)}/${signed(conv(tol.lower), 4)}`;
+    out[0] = out[0].replace(/((?:Ø|R)\d+(?:\.\d+)?(?: \[[\d.]+\])?)/, `$1${add}`);
+  }
+  if (ov?.prefix) out[0] = ov.prefix + out[0];
+  if (ov?.suffix) out[out.length - 1] += ov.suffix;
+  return out;
+}
+
+// ---------- callout targets and regions ----------
+
+/** Where a leader starts (on the feature) and which way it first runs. */
+interface Cand {
+  p0: V2;
+  d: V2;
+  inward?: boolean; // runs into the concave side of an arc
+}
+interface Target {
+  own: Seg[]; // the feature's own lines, which the leader may touch
+  cands: Cand[];
+}
+type CircleP = Extract<Prim, { t: "circle" }>;
+type ArcP = Extract<Prim, { t: "arc" }>;
+
+const dirAt = (deg: number): V2 => [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
+
+function circleTarget(p: CircleP): Target {
+  const out: Cand[] = [];
+  const first = [45, 135, -45, -135];
+  const rest: number[] = [];
+  for (let a = -180; a < 180; a += 15) if (!first.includes(a)) rest.push(a);
+  for (const a of [...first, ...rest]) {
+    const d = dirAt(a);
+    out.push({ p0: [p.c[0] + p.r * d[0], p.c[1] + p.r * d[1]], d });
+  }
+  return { own: segsOf(p), cands: out };
+}
+
+function arcTarget(p: ArcP): Target {
+  let sweep = (((p.a1 - p.a0) % 360) + 360) % 360;
+  if (sweep === 0) sweep = 360;
+  const out: Cand[] = [];
+  for (const f of [0.5, 0.35, 0.65, 0.2, 0.8]) {
+    const a = p.a0 + sweep * f;
+    const d = dirAt(a);
+    const p0: V2 = [p.c[0] + p.r * d[0], p.c[1] + p.r * d[1]];
+    out.push({ p0, d });
+    out.push({ p0, d: [-d[0], -d[1]], inward: true });
+  }
+  return { own: segsOf(p), cands: out };
+}
+
+function lineTarget(a: V2, b: V2): Target {
+  const mid: V2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const ang = (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI;
+  const out: Cand[] = [];
+  for (const off of [90, -90, 60, -60, 120, -120, 30, -30, 150, -150]) out.push({ p0: mid, d: dirAt(ang + off) });
+  return { own: [[a, b]], cands: out };
+}
+
+/** Closed regions of a view: the outline of the part and the holes, slots and pockets inside it. */
+interface Loops {
+  where(q: V2): "out" | "part" | "pocket" | "void";
+}
+
+function loopsOf(prims: Prim[]): Loops {
+  interface Loop {
+    pts: V2[];
+    area: number;
+    arcs: boolean;
+  }
+  const loops: Loop[] = [];
+  const area = (pts: V2[]) => {
+    let a = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const q = pts[(i + 1) % pts.length];
+      a += pts[i][0] * q[1] - q[0] * pts[i][1];
+    }
+    return Math.abs(a) / 2;
+  };
+  const segs: { a: V2; b: V2; arc: boolean }[] = [];
+  for (const p of prims) {
+    if (p.t === "circle") {
+      const pts: V2[] = [];
+      for (let i = 0; i < 32; i++) pts.push([p.c[0] + p.r * Math.cos((i * Math.PI) / 16), p.c[1] + p.r * Math.sin((i * Math.PI) / 16)]);
+      loops.push({ pts, area: area(pts), arcs: true });
+    } else if (p.t === "poly" && p.closed) loops.push({ pts: p.pts, area: area(p.pts), arcs: p.pts.length > 8 });
+    else for (const [a, b] of primSegments(p)) segs.push({ a, b, arc: p.t !== "line" });
+  }
+  const nk = (q: V2) => `${Math.round(q[0] * 200)},${Math.round(q[1] * 200)}`;
+  const adj = new Map<string, number[]>();
+  segs.forEach((sg, i) => {
+    for (const q of [sg.a, sg.b]) {
+      const k = nk(q);
+      adj.set(k, [...(adj.get(k) ?? []), i]);
+    }
+  });
+  const used = new Set<number>();
+  for (let i = 0; i < segs.length; i++) {
+    if (used.has(i)) continue;
+    used.add(i);
+    const start = nk(segs[i].a);
+    const pts: V2[] = [segs[i].a];
+    let arcs = segs[i].arc;
+    let at = nk(segs[i].b);
+    let q = segs[i].b;
+    let closed = at === start;
+    while (!closed) {
+      pts.push(q);
+      const next = (adj.get(at) ?? []).find((j) => !used.has(j));
+      if (next === undefined) break;
+      used.add(next);
+      const sg = segs[next];
+      arcs ||= sg.arc;
+      const fwd = nk(sg.a) === at;
+      q = fwd ? sg.b : sg.a;
+      at = nk(q);
+      closed = at === start;
+    }
+    if (closed && pts.length > 2) loops.push({ pts, area: area(pts), arcs });
+  }
+  loops.sort((x, y) => y.area - x.area);
+  const outer = loops[0];
+  const inner = loops.filter((l) => outer && l.area < 0.98 * outer.area && l.area > 0.01);
+  const inside = (q: V2, pts: V2[]) => {
+    let c = false;
+    for (let i = 0, k = pts.length - 1; i < pts.length; k = i++) {
+      const [xi, yi] = pts[i];
+      const [xk, yk] = pts[k];
+      if (yi > q[1] !== yk > q[1] && q[0] < ((xk - xi) * (q[1] - yi)) / (yk - yi) + xi) c = !c;
+    }
+    return c;
+  };
+  return {
+    where(q) {
+      if (!outer || !inside(q, outer.pts)) return "out";
+      let w: "part" | "pocket" | "void" = "part";
+      for (const l of inner) {
+        if (!inside(q, l.pts)) continue;
+        if (l.arcs) return "void";
+        w = "pocket";
+      }
+      return w;
+    },
+  };
+}
+
+/** Text of a chamfer callout in the form "4X 2 X 45°": count, size and the 45 degree angle. */
+function chamferLines(distance: number, count: number, ov: DimOverride | undefined, st: DrawingSettings): string[] {
+  const inch = st.units === "inch";
+  const conv = (v: number) => (inch ? v / 25.4 : v);
+  let t = `${count > 1 ? `${count}X ` : ""}${trimNum(conv(distance), st.decimals)}`;
+  if (inch) t += ` [${trimNum(distance, st.decimals)}]`;
+  const tol = ov?.tol;
+  if (tol) t += "sym" in tol ? ` ±${trimNum(conv(Math.abs(tol.sym)), 4)}` : ` ${signed(conv(tol.upper), 4)}/${signed(conv(tol.lower), 4)}`;
+  return [(ov?.prefix ?? "") + t + " X 45°" + (ov?.suffix ?? "")];
+}
+
+// ---------- dimension model ----------
+
+type ViewName = "front" | "top" | "right";
+type Side = "left" | "right" | "top" | "bottom";
+type Kind = "overall" | "pos" | "step" | "pocket";
+const SIDES: Side[] = ["left", "right", "top", "bottom"];
+const VIEWS: ViewName[] = ["front", "top", "right"];
+const AXES: Record<ViewName, [string, string]> = { front: ["x", "z"], top: ["x", "y"], right: ["y", "z"] };
+
+/** Part extents in model coordinates. */
+interface Ext {
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+  z0: number;
+  z1: number;
+}
+/** Range of the horizontal (u) and vertical (v) axis of a view. */
+function rangeOf(view: ViewName, e: Ext): { u: [number, number]; v: [number, number] } {
+  if (view === "front") return { u: [e.x0, e.x1], v: [e.z0, e.z1] };
+  if (view === "top") return { u: [e.x0, e.x1], v: [e.y0, e.y1] };
+  return { u: [e.y0, e.y1], v: [e.z0, e.z1] };
+}
+
+/** A dimension to draw along one side of a view; coordinates are model millimeters in the view's own axes. */
+interface Item {
+  key?: string; // absent for the datum "0" of an ordinate set
+  kind: Kind;
+  desc: string;
+  a: number; // span along the dimension axis, a <= b
+  b: number;
+  value: number; // millimeters
+  ea: number | null; // across the axis, where the extension line at a starts (null: the view edge)
+  eb: number | null;
+  pad?: number; // paper millimeters of extra clearance at the b end (center marks)
+}
+
+const r2 = (v: number): number => Math.round(v * 100) / 100 || 0;
+const kn = (v: number): string => String(r2(v));
+
+interface Feature {
+  c: V2;
+  r: number;
+}
+
+/** Circles and the full-round arcs (slot ends) of a view: the features whose centers get positions. */
+function circleFeatures(vis: Prim[], rangeU: number, rangeV: number): Feature[] {
+  const seen = new Set<string>();
+  const out: Feature[] = [];
+  const add = (c: V2, r: number) => {
+    const k = `${kn(c[0])},${kn(c[1])},${kn(r)}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    // The outer circle of a round part is already covered by the overall size.
+    if (Math.abs(2 * r - rangeU) < 0.02 && Math.abs(2 * r - rangeV) < 0.02) return;
+    out.push({ c, r });
+  };
+  for (const p of vis) {
+    if (p.t === "circle") add(p.c, p.r);
+    else if (p.t === "arc") {
+      const sweep = (((p.a1 - p.a0) % 360) + 360) % 360;
+      if (sweep >= 179) add(p.c, p.r);
+    }
+  }
+  return out;
+}
+
+interface Extracted {
+  stacks: Record<ViewName, Record<Side, Item[]>>;
+  radii: Map<string, { view: ViewName; count: number; r: number }>;
+}
+
+/** Choose the automatic dimensions of the shown views. Nothing is dimensioned twice. */
+function extract(vw: Partial<Record<ViewName, { vis: Prim[]; hid: Prim[] }>>, ext: Ext, st: DrawingSettings, holeDias: Set<string>): Extracted {
+  const stacks = Object.fromEntries(VIEWS.map((v) => [v, { left: [], right: [], top: [], bottom: [] }])) as unknown as Extracted["stacks"];
+  const diag = Math.hypot(ext.x1 - ext.x0, ext.y1 - ext.y0, ext.z1 - ext.z0) || 1;
+  const tol = 1e-4 * diag;
+  const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+
+  // Overall size: width under the front view, height beside it, depth beside the top view.
+  const overall = (view: ViewName, side: Side, axis: "x" | "y" | "z") => {
+    const rg = rangeOf(view, ext);
+    const horizontal = side === "top" || side === "bottom";
+    const [a, b] = horizontal ? rg.u : rg.v;
+    const name = axis === "x" ? "width" : axis === "y" ? "depth" : "height";
+    stacks[view][side].push({ key: `overall:${axis}`, kind: "overall", desc: `Overall ${name}`, a, b, value: b - a, ea: null, eb: null });
+  };
+  if (vw.front) overall("front", "bottom", "x");
+  else if (vw.top) overall("top", "top", "x");
+  if (vw.front) overall("front", "right", "z");
+  else if (vw.right) overall("right", "right", "z");
+  if (vw.top) overall("top", "right", "y");
+  else if (vw.right) overall("right", "bottom", "y");
+
+  // Circle centers: one dimension per distinct coordinate and view.
+  const feats: Partial<Record<ViewName, Feature[]>> = {};
+  for (const view of VIEWS) {
+    const data = vw[view];
+    if (!data) continue;
+    const rg = rangeOf(view, ext);
+    feats[view] = circleFeatures(data.vis, rg.u[1] - rg.u[0], rg.v[1] - rg.v[0]);
+    const [au, av] = AXES[view];
+    const uSide: Side = view === "front" ? "bottom" : "top";
+    const vSide: Side = view === "right" ? "right" : "left";
+    const byU = new Map<string, { u: number; lo: number; hi: number }>();
+    const byV = new Map<string, { v: number; lo: number; hi: number }>();
+    for (const f of feats[view]!) {
+      const ku = kn(f.c[0]);
+      const e = byU.get(ku) ?? { u: f.c[0], lo: Infinity, hi: -Infinity };
+      e.lo = Math.min(e.lo, f.c[1] - f.r);
+      e.hi = Math.max(e.hi, f.c[1] + f.r);
+      byU.set(ku, e);
+      const kv = kn(f.c[1]);
+      const g = byV.get(kv) ?? { v: f.c[1], lo: Infinity, hi: -Infinity };
+      g.lo = Math.min(g.lo, f.c[0] - f.r);
+      g.hi = Math.max(g.hi, f.c[0] + f.r);
+      byV.set(kv, g);
+    }
+    for (const [k, e] of byU) {
+      const value = e.u - rg.u[0];
+      if (value < 0.005) continue;
+      stacks[view][uSide].push({ key: `pos:${view}:${au}:${k}`, kind: "pos", desc: `${cap(view)} view: ${au.toUpperCase()} position of a circle center`, a: rg.u[0], b: e.u, value, ea: null, eb: uSide === "bottom" ? e.lo : e.hi, pad: CENTER_ARM });
+    }
+    for (const [k, e] of byV) {
+      const value = e.v - rg.v[0];
+      if (value < 0.005) continue;
+      stacks[view][vSide].push({ key: `pos:${view}:${av}:${k}`, kind: "pos", desc: `${cap(view)} view: ${av.toUpperCase()} position of a circle center`, a: rg.v[0], b: e.v, value, ea: null, eb: vSide === "left" ? e.lo : e.hi, pad: CENTER_ARM });
+    }
+  }
+
+  // Step heights (visible levels) and pocket depths (hidden levels) in the front and right views.
+  const levelsSeen = new Set<string>();
+  for (const view of ["front", "right"] as const) {
+    const data = vw[view];
+    if (!data) continue;
+    const rg = rangeOf(view, ext);
+    // Holes drawn in another view have their walls here as horizontal lines; the hole callout covers them.
+    const ranges: [number, number][] = [];
+    for (const f of (feats.top ?? []).filter((q) => holeDias.has(fmtDim(2 * q.r)))) ranges.push(view === "front" ? [f.c[0] - f.r, f.c[0] + f.r] : [f.c[1] - f.r, f.c[1] + f.r]);
+    const zRanges: [number, number][] = [];
+    for (const f of feats[view === "front" ? "right" : "front"] ?? []) zRanges.push([f.c[1] - f.r, f.c[1] + f.r]);
+    const ends: V2[] = [];
+    for (const p of data.vis) {
+      if (p.t === "arc") {
+        const rad = Math.PI / 180;
+        ends.push([p.c[0] + p.r * Math.cos(p.a0 * rad), p.c[1] + p.r * Math.sin(p.a0 * rad)], [p.c[0] + p.r * Math.cos(p.a1 * rad), p.c[1] + p.r * Math.sin(p.a1 * rad)]);
+      } else if (p.t === "line" && Math.abs(p.a[0] - p.b[0]) > tol && Math.abs(p.a[1] - p.b[1]) > tol) ends.push(p.a, p.b);
+    }
+    const touches = (q: V2) => ends.some((e) => Math.hypot(e[0] - q[0], e[1] - q[1]) < 10 * tol);
+    const mid = (rg.u[0] + rg.u[1]) / 2;
+    for (const hidden of [false, true]) {
+      for (const p of hidden ? data.hid : data.vis) {
+        if (p.t !== "line" || Math.abs(p.a[1] - p.b[1]) > tol) continue;
+        const L = p.a[1];
+        const ua = Math.min(p.a[0], p.b[0]);
+        const ub = Math.max(p.a[0], p.b[0]);
+        if (ub - ua < 0.5 || L < rg.v[0] + 10 * tol || L > rg.v[1] - 10 * tol) continue;
+        if (touches(p.a) || touches(p.b)) continue;
+        if (ranges.some(([lo, hi]) => ua >= lo - 10 * tol && ub <= hi + 10 * tol)) continue;
+        if (zRanges.some(([lo, hi]) => L >= lo - 10 * tol && L <= hi + 10 * tol)) continue;
+        const kind: Kind = hidden ? "pocket" : "step";
+        const key = `${kind}:z:${kn(L)}`;
+        const other = `${hidden ? "step" : "pocket"}:z:${kn(L)}`;
+        if (levelsSeen.has(key) || levelsSeen.has(other)) continue;
+        levelsSeen.add(key);
+        const side: Side = view === "right" ? "right" : (ua + ub) / 2 < mid ? "left" : "right";
+        const eEnd = side === "left" ? ua : ub;
+        if (hidden) {
+          // Depth is measured from the surface around the pocket: the lowest visible level above the floor that spans it.
+          const um = (ua + ub) / 2;
+          let topRef = rg.v[1];
+          for (const q of data.vis) {
+            if (q.t !== "line" || Math.abs(q.a[1] - q.b[1]) > tol) continue;
+            if (q.a[1] > L + 10 * tol && q.a[1] < topRef && um >= Math.min(q.a[0], q.b[0]) - tol && um <= Math.max(q.a[0], q.b[0]) + tol) topRef = q.a[1];
+          }
+          stacks[view][side].push({ key, kind, desc: "Pocket depth", a: L, b: topRef, value: topRef - L, ea: eEnd, eb: null });
+        }
+        else stacks[view][side].push({ key, kind, desc: "Step height", a: rg.v[0], b: L, value: L - rg.v[0], ea: null, eb: eEnd });
+      }
+    }
+  }
+
+  // Radii: one callout per distinct radius, in the view that shows the most arcs of that radius.
+  const radii: Extracted["radii"] = new Map();
+  for (const view of ["top", "front", "right"] as const) {
+    const data = vw[view];
+    if (!data) continue;
+    const counts = new Map<string, { n: number; r: number; seen: Set<string> }>();
+    for (const p of data.vis) {
+      if (p.t !== "arc") continue;
+      const k = kn(p.r);
+      const e = counts.get(k) ?? { n: 0, r: p.r, seen: new Set() };
+      const id = `${kn(p.c[0])},${kn(p.c[1])},${kn(p.a0)}`;
+      if (!e.seen.has(id)) (e.seen.add(id), e.n++);
+      counts.set(k, e);
+    }
+    for (const [k, e] of counts) {
+      const cur = radii.get(k);
+      if (!cur || e.n > cur.count) radii.set(k, { view, count: e.n, r: e.r });
+    }
+  }
+  return { stacks, radii };
+}
+
+// ---------- stacks of dimensions along the sides of a view ----------
+
+interface OrdinatePlan {
+  L: number; // longest label
+  levels: Map<Item, number>;
+  depth: number;
+}
+
+/** Ordinate labels sit at the ends of extension lines; labels closer than the text height step to a second level. */
+function ordinatePlan(pos: Item[], st: DrawingSettings, s: number): OrdinatePlan {
+  const sorted = [...pos].sort((p, q) => p.b - q.b);
+  let L = textWidth("0", TEXT_H);
+  for (const p of sorted) L = Math.max(L, textWidth(labelOf(p.value, st.overrides[p.key ?? ""], st).main, TEXT_H));
+  const levels = new Map<Item, number>();
+  const last: number[] = [];
+  for (const p of sorted) {
+    let k = 0;
+    while (last[k] !== undefined && (p.b - last[k]) * s < 4.6) k++;
+    last[k] = p.b;
+    levels.set(p, k);
+  }
+  const n = Math.max(1, last.length);
+  return { L, levels, depth: 5 + (n - 1) * (L + 2) + 1 + L + 2 };
+}
+
+/** The datum "0" is part of an ordinate set. It sits on the first level. */
+function withDatum(pos: Item[], datum: number): Item[] {
+  return [{ kind: "pos", desc: "Datum", a: datum, b: datum, value: 0, ea: null, eb: null }, ...pos];
+}
+
+function rowsOf(items: Item[], style: DrawingSettings["dimStyle"]): Item[] {
+  const datumBased = items.filter((i) => i.kind === "step" || (style === "baseline" && i.kind === "pos")).sort((p, q) => p.b - q.b);
+  const topBased = items.filter((i) => i.kind === "pocket").sort((p, q) => q.a - p.a);
+  const overall = items.filter((i) => i.kind === "overall");
+  return [...datumBased, ...topBased, ...overall];
+}
+
+function sideDepth(items: Item[], datum: number, st: DrawingSettings, s: number): number {
+  if (!items.length) return 0;
+  const pos = st.dimStyle === "ordinate" ? items.filter((i) => i.kind === "pos") : [];
+  const rows = rowsOf(items, st.dimStyle);
+  let start = DIM_OFF0;
+  if (pos.length) start = ordinatePlan(withDatum(pos, datum), st, s).depth + 2;
+  return rows.length ? start + (rows.length - 1) * SP + 5 : start - 2;
+}
+
+// ---------- drawing context ----------
+
+/** A line of the sheet that callouts keep clear of, with how bad it is for text or a leader to meet the line. */
+interface Obstacle {
+  seg: Seg;
+  id: string;
+  text: number; // cost of a callout text box touching the line
+  leader: number; // cost of a leader crossing the line
+}
+interface TextObstacle {
+  box: Box;
+  key?: string;
+}
+
+interface Ctx {
+  out: SheetPrim[];
+  obstacles: Obstacle[];
+  texts: TextObstacle[];
+  dims: DimInfo[];
+  hidden: DimInfo[];
+  add(p: SheetPrim, obstacle?: boolean, key?: string): void;
+}
+
+/** Cost of meeting a line of this layer: [text box on it, leader across it]. */
+const LAYER_COST: Record<string, [number, number]> = {
+  DIMENSIONS: [4, 3],
+  CUTTING: [4, 3],
+  VISIBLE: [4, 0.15],
+  HIDDEN: [2.5, 0.05],
+  CENTER: [2, 0.3],
+};
+
+const dimLayer = "DIMENSIONS";
+
+function arrow(c: Ctx, tip: V2, dir: V2, key?: string): void {
+  // Filled triangle with its tip at `tip`, base ARROW_L back along -dir.
+  const bx = tip[0] - dir[0] * ARROW_L;
+  const by = tip[1] - dir[1] * ARROW_L;
+  c.add({ t: "tri", pts: [tip, [bx - dir[1] * ARROW_W, by + dir[0] * ARROW_W], [bx + dir[1] * ARROW_W, by - dir[0] * ARROW_W]], layer: dimLayer }, false, key);
+}
+const dline = (c: Ctx, a: V2, b: V2, key?: string) => c.add({ t: "line", a, b, layer: dimLayer }, true, key);
+
+/** Text of a label along a dimension. `along`/`cross` are paper coordinates of the text origin; `center` centers it on `along`. */
+function putLabel(c: Ctx, o: "h" | "v", label: Label, along: number, cross: number, center: boolean, key?: string): void {
+  const rot = o === "v" ? 90 : 0;
+  const P = (al: number, cr: number): V2 => (o === "h" ? [al, cr] : [cr, al]);
+  const dir = o === "h" ? 1 : -1; // glyphs rise away from the baseline: up for h, left for v
+  if (label.upper === undefined) {
+    c.add({ t: "text", p: P(along, cross), h: TEXT_H, s: label.main, rot, align: center ? "c" : "l", layer: dimLayer }, true, key);
+    return;
+  }
+  const mw = textWidth(label.main, TEXT_H);
+  const start = center ? along - labelWidth(label) / 2 : along;
+  c.add({ t: "text", p: P(start, cross), h: TEXT_H, s: label.main, rot, align: "l", layer: dimLayer }, true, key);
+  const tx = start + mw + 0.8;
+  c.add({ t: "text", p: P(tx, cross + dir * 1.85), h: TOL_H, s: label.upper, rot, align: "l", layer: dimLayer }, true, key);
+  c.add({ t: "text", p: P(tx, cross), h: TOL_H, s: label.lower ?? "", rot, align: "l", layer: dimLayer }, true, key);
+}
+
+/**
+ * One linear dimension. `o` is the axis it measures; a < b are paper coordinates along it, `line` is where the
+ * dimension line sits across it, and ea and eb are where the extension lines at a and b start.
+ */
+function dimLine(c: Ctx, o: "h" | "v", a: number, b: number, line: number, ea: number, eb: number, label: Label, key?: string): void {
+  const P = (al: number, cr: number): V2 => (o === "h" ? [al, cr] : [cr, al]);
+  const U: V2 = o === "h" ? [1, 0] : [0, 1];
+  const sa = line >= ea ? 1 : -1;
+  const sb = line >= eb ? 1 : -1;
+  dline(c, P(a, ea + sa * EXT_GAP), P(a, line + sa * EXT_OVER), key);
+  dline(c, P(b, eb + sb * EXT_GAP), P(b, line + sb * EXT_OVER), key);
+  const narrow = b - a < labelWidth(label) + 2 * ARROW_L + 2;
+  const cross = o === "h" ? line + 1 : line - 1;
+  if (narrow) {
+    dline(c, P(a - 4, line), P(b + 4, line), key);
+    arrow(c, P(a, line), U, key);
+    arrow(c, P(b, line), [-U[0], -U[1]], key);
+    putLabel(c, o, label, b + 5, cross, false, key);
+  } else {
+    dline(c, P(a, line), P(b, line), key);
+    arrow(c, P(a, line), [-U[0], -U[1]], key);
+    arrow(c, P(b, line), U, key);
+    putLabel(c, o, label, (a + b) / 2, cross, true, key);
+  }
+}
+
+/** Where a view sits on the sheet: model-to-paper maps for its two axes and its paper box. */
+interface Placed {
+  name: ViewName;
+  tu: (u: number) => number;
+  tv: (v: number) => number;
+  pb: Box;
+  prims: Prim[]; // paper coordinates
+}
+
+function emitSide(c: Ctx, pv: Placed, side: Side, items: Item[], st: DrawingSettings, s: number, ext: Ext): void {
+  if (!items.length) return;
+  const horizontal = side === "top" || side === "bottom";
+  const sg = side === "bottom" || side === "left" ? -1 : 1;
+  const edge = side === "bottom" ? pv.pb.y0 : side === "top" ? pv.pb.y1 : side === "left" ? pv.pb.x0 : pv.pb.x1;
+  const along = (m: number) => (horizontal ? pv.tu(m) : pv.tv(m));
+  const across = (m: number) => (horizontal ? pv.tv(m) : pv.tu(m));
+  const o: "h" | "v" = horizontal ? "h" : "v";
+  const rg = rangeOf(pv.name, ext);
+  const datum = (horizontal ? rg.u : rg.v)[0];
+  const ov = (it: Item) => (it.key ? st.overrides[it.key] : undefined);
+  const pos = st.dimStyle === "ordinate" ? items.filter((i) => i.kind === "pos") : [];
+  let start = DIM_OFF0;
+  if (pos.length) {
+    const set = withDatum(pos, datum);
+    const plan = ordinatePlan(set, st, s);
+    start = plan.depth + 2;
+    for (const it of set) {
+      const lvl = plan.levels.get(it) ?? 0;
+      const endOff = 5 + lvl * (plan.L + 2);
+      const lineAt = edge + sg * endOff;
+      const p = along(it.b);
+      const from = it.eb === null ? edge : across(it.eb) + sg * (it.pad ?? 0);
+      const label = labelOf(it.value, ov(it), st);
+      const key = it.key;
+      c.add({ t: "line", a: horizontal ? [p, from + sg * EXT_GAP] : [from + sg * EXT_GAP, p], b: horizontal ? [p, lineAt] : [lineAt, p], layer: dimLayer }, true, key);
+      if (horizontal) {
+        if (sg < 0) c.add({ t: "text", p: [p + 1.25, lineAt - 1], h: TEXT_H, s: label.main, rot: 90, align: "r", layer: dimLayer }, true, key);
+        else c.add({ t: "text", p: [p + 1.25, lineAt + 1], h: TEXT_H, s: label.main, rot: 90, align: "l", layer: dimLayer }, true, key);
+      } else if (sg < 0) c.add({ t: "text", p: [lineAt - 1, p - 1.25], h: TEXT_H, s: label.main, align: "r", layer: dimLayer }, true, key);
+      else c.add({ t: "text", p: [lineAt + 1, p - 1.25], h: TEXT_H, s: label.main, align: "l", layer: dimLayer }, true, key);
+      if (key) c.dims.push({ key, desc: it.desc, text: labelPlain(label) });
+    }
+  }
+  const rows = rowsOf(items, st.dimStyle);
+  rows.forEach((it, k) => {
+    const line = edge + sg * (start + k * SP);
+    const a = along(it.a);
+    const b = along(it.b);
+    const ea = it.ea === null ? edge : across(it.ea);
+    const eb = it.eb === null ? edge : across(it.eb) + sg * (it.pad ?? 0);
+    const label = labelOf(it.value, ov(it), st);
+    dimLine(c, o, Math.min(a, b), Math.max(a, b), line, a <= b ? ea : eb, a <= b ? eb : ea, label, it.key);
+    if (it.key) c.dims.push({ key: it.key, desc: it.desc, text: labelPlain(label) });
+  });
+}
+
+// ---------- layout ----------
+
+interface Geo {
+  W: number;
+  D: number;
+  H: number;
+}
+
+type Depths = Record<ViewName, Record<Side, number>>;
+
+interface Plan {
+  X0: number; // paper x of the part's left edge in the front and top views
+  Y0: number; // paper y of the part's bottom edge in the front and right views
+  XR: number; // paper x of the right view's left edge
+  YT: number; // paper y of the top view's lower edge
+  sheet: { size: SheetSize; w: number; h: number };
+  scale: number;
+  fits: boolean;
+}
+
+function titleBlockHeight(meta: PartMeta, st: DrawingSettings): number {
+  return 14 + (meta.material ? 11 : 0) + 11 + 11 + (st.tolerance.trim() ? 11 : 0);
+}
+
+const LIST_ROW = 5.5; // height of a row of the parts list
+const LIST_MAX = 12; // the rows of the list, the header and the row that counts the rest not included
+const LIST_GAP = 7; // the list stands this far above the title block, clear of its THIRD ANGLE PROJECTION label
+
+/** The rows the parts list shows: all of them, or the first rows and one that counts the rest. */
+function listLines(meta: PartMeta): { rows: AsmRow[]; more: number } | null {
+  const rows = meta.assembly?.rows;
+  if (!rows?.length) return null;
+  if (rows.length <= LIST_MAX) return { rows, more: 0 };
+  return { rows: rows.slice(0, LIST_MAX - 1), more: rows.length - (LIST_MAX - 1) };
+}
+
+/** Height of the parts list with its header, or 0 for a part drawing. */
+function listHeight(meta: PartMeta): number {
+  const l = listLines(meta);
+  return l ? LIST_ROW * (1 + l.rows.length + (l.more ? 1 : 0)) : 0;
+}
+
+/** Arrange the shown views for one sheet and scale; null when they do not fit outside the title block. */
+function arrange(sh: { size: SheetSize; w: number; h: number }, s: number, geo: Geo, dp: Depths, shown: Record<ViewName, boolean>, tbH: number, loose: boolean, secLabel: boolean): Plan | null {
+  const W = geo.W * s;
+  const D = geo.D * s;
+  const H = geo.H * s;
+  const area: Box = { x0: MARGIN + PAD, y0: MARGIN + PAD, x1: sh.w - MARGIN - PAD, y1: sh.h - MARGIN - PAD };
+  const lower = shown.front || shown.right;
+  const colL = Math.max(dp.front.left, dp.top.left, 0);
+  const bottom = Math.max(dp.front.bottom, dp.right.bottom, 0);
+  const frontTop = Math.max(dp.front.top, secLabel && shown.front ? 9 : 0, dp.right.top);
+  const gapX = shown.front && shown.right ? Math.max(dp.front.right + dp.right.left + GAP_X, 20) : 0;
+  // Offsets from the group origin (lower left of the whole arrangement).
+  const X0 = colL;
+  const Y0 = lower ? bottom : 0;
+  const XR = X0 + (shown.front ? W : 0) + gapX;
+  const lowerTop = Y0 + (lower ? H : 0);
+  const YT = shown.top ? (lower ? lowerTop + frontTop + dp.top.bottom + GAP_Y : dp.top.bottom) : 0;
+  const parts: Box[] = [];
+  if (shown.front) parts.push({ x0: X0 - dp.front.left, y0: Y0 - dp.front.bottom, x1: X0 + W + dp.front.right, y1: lowerTop + frontTop });
+  if (shown.right) parts.push({ x0: XR - dp.right.left, y0: Y0 - dp.right.bottom, x1: XR + D + dp.right.right, y1: lowerTop + dp.right.top });
+  if (shown.top) parts.push({ x0: X0 - dp.top.left, y0: YT - dp.top.bottom, x1: X0 + W + dp.top.right, y1: YT + D + dp.top.top });
+  const gw = Math.max(...parts.map((p) => p.x1));
+  const gh = Math.max(...parts.map((p) => p.y1));
+  const tb: Box = inflate({ x0: sh.w - MARGIN - TB_W, y0: MARGIN, x1: sh.w - MARGIN, y1: MARGIN + tbH }, 5);
+  const fitsArea = gw <= area.x1 - area.x0 && gh <= area.y1 - area.y0;
+  if (!fitsArea && !loose) return null;
+  // Center the views in the free sheet area; when that runs into the title block, slide them left, then up or down.
+  // Room is kept to the right of the top view for the isometric view when the views leave enough of it.
+  const free = area.x1 - area.x0 - gw;
+  const isoRoom = Math.min(free, Math.max(0, 60 - (dp.top.right + 8)));
+  const xs = [(area.x0 + area.x1 - gw) / 2 - isoRoom / 2, area.x0, area.x1 - gw].map((x) => Math.max(area.x0, x));
+  const ys = [(area.y0 + area.y1 - gh) / 2, area.y1 - gh, area.y0];
+  for (const y of ys) {
+    for (const x of xs) {
+      const moved = parts.map((p) => ({ x0: p.x0 + x, y0: p.y0 + y, x1: p.x1 + x, y1: p.y1 + y }));
+      if (!moved.some((p) => boxesHit(p, tb)) || (loose && x === xs[0] && y === ys[0])) {
+        return { X0: X0 + x, Y0: Y0 + y, XR: XR + x, YT: YT + y, sheet: sh, scale: s, fits: fitsArea && !moved.some((p) => boxesHit(p, tb)) };
+      }
+    }
+  }
+  return null;
+}
+
+function fmtMass(g: number): string {
+  const t = (v: number, dp: number) => Number(v.toFixed(dp)).toString();
+  return g >= 1000 ? `${t(g / 1000, 3)} kg` : `${t(g, g < 10 ? 2 : 1)} g`;
+}
+
+function isoDate(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+const BALLOON_R = 3.2; // radius of an item balloon on the sheet
+
+/**
+ * Item balloons around the isometric view: a circle with the item number, joined by a leader to a dot on the part.
+ * `toPaper` maps a point of the projection to the sheet. The circles stand on a rectangle around the view, in the
+ * order of their direction from the center of the view, and are spread so that no two touch.
+ */
+function drawBalloons(c: Ctx, balloons: { item: number; p: V2 }[], view: Box, toPaper: (q: V2) => V2): void {
+  const m = BALLOON_R + 3;
+  const cx = (view.x0 + view.x1) / 2;
+  const cy = (view.y0 + view.y1) / 2;
+  const hw = (view.x1 - view.x0) / 2 + m;
+  const hh = (view.y1 - view.y0) / 2 + m;
+  const per = 4 * (hw + hh);
+  // Position along the rectangle, from the middle of the right side, counterclockwise.
+  const at = (u: number): V2 => {
+    let t = ((u % per) + per) % per;
+    if (t <= hh) return [cx + hw, cy + t];
+    t -= hh;
+    if (t <= 2 * hw) return [cx + hw - t, cy + hh];
+    t -= 2 * hw;
+    if (t <= 2 * hh) return [cx - hw, cy + hh - t];
+    t -= 2 * hh;
+    if (t <= 2 * hw) return [cx - hw + t, cy - hh];
+    t -= 2 * hw;
+    return [cx + hw, cy - hh + t];
+  };
+  const along = (d: V2): number => {
+    // Where the ray from the center along d leaves the rectangle.
+    const k = Math.min(Math.abs(d[0]) > 1e-9 ? hw / Math.abs(d[0]) : Infinity, Math.abs(d[1]) > 1e-9 ? hh / Math.abs(d[1]) : Infinity);
+    const x = d[0] * k;
+    const y = d[1] * k;
+    if (Math.abs(x - hw) < 1e-9) return y >= 0 ? y : per + y;
+    if (Math.abs(y - hh) < 1e-9) return hh + (hw - x);
+    if (Math.abs(x + hw) < 1e-9) return hh + 2 * hw + (hh - y);
+    return hh + 2 * hw + 2 * hh + (x + hw);
+  };
+  const items = balloons.map((b) => {
+    const a = toPaper(b.p);
+    const dx = a[0] - cx;
+    const dy = a[1] - cy;
+    const n = Math.hypot(dx, dy) || 1;
+    return { item: b.item, a, u: along([dx / n || 1, dy / n]) };
+  });
+  items.sort((x, y) => x.u - y.u);
+  const gap = 2 * BALLOON_R + 2;
+  for (let i = 1; i < items.length; i++) items[i].u = Math.max(items[i].u, items[i - 1].u + gap);
+  // If the last ones ran past the start of the first, shift the whole run back.
+  const over = items.length ? items[items.length - 1].u + gap - (items[0].u + per) : 0;
+  if (over > 0) for (let i = items.length - 1, k = 0; i >= 0 && k < items.length; i--, k++) items[i].u -= over;
+  for (const b of items) {
+    const P = at(b.u);
+    const dx = b.a[0] - P[0];
+    const dy = b.a[1] - P[1];
+    const n = Math.hypot(dx, dy) || 1;
+    c.add({ t: "line", a: [P[0] + (dx / n) * BALLOON_R, P[1] + (dy / n) * BALLOON_R], b: b.a, layer: "VISIBLE" }, false);
+    c.add({ t: "circle", c: b.a, r: 0.5, layer: "VISIBLE" }, false);
+    c.add({ t: "circle", c: P, r: BALLOON_R, layer: "VISIBLE" }, false);
+    const label = String(b.item);
+    const h = label.length > 2 ? 2 : 2.8;
+    c.add({ t: "text", p: [P[0], P[1] - 0.35 * h], h, s: label, align: "c", layer: "TITLE" }, false);
+  }
+}
+
+const isFull = (p: Prim): p is Extract<Prim, { t: "circle" }> => p.t === "circle";
+
+/** Lay out the sheet from the projected views. `opts` are the drawing settings (missing fields take the defaults). */
+export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSettings>): Sheet {
+  const st = drawingOf(opts);
+  const top = clean(views.top);
+  const frontFull = clean(views.front);
+  // Holes along z: their seam lines show in the right view at the hole centers (y).
+  const rightFull = clean(views.right, circleFeatures(top.filter((p) => p.layer === "VISIBLE"), Infinity, Infinity).map((f) => ({ p: f.c[1], r: f.r })));
+  const vis = (ps: Prim[]) => ps.filter((p) => p.layer === "VISIBLE");
+  const bF = boxOf(vis(frontFull));
+  const bT = boxOf(vis(top));
+  const bR = boxOf(vis(rightFull));
+  const ext: Ext = {
+    x0: Math.min(bF.x0, bT.x0),
+    x1: Math.max(bF.x1, bT.x1),
+    y0: Math.min(bT.y0, bR.x0),
+    y1: Math.max(bT.y1, bR.x1),
+    z0: Math.min(bF.y0, bR.y0),
+    z1: Math.max(bF.y1, bR.y1),
+  };
+  const geo: Geo = { W: ext.x1 - ext.x0, D: ext.y1 - ext.y0, H: ext.z1 - ext.z0 };
+
+  // A section normal to y replaces the front view; one normal to x replaces the right view.
+  const sec = st.section ? views.section : undefined;
+  const secPrims = sec
+    ? clean(sec.front).filter((p) => p.layer === "VISIBLE" && !(p.t === "poly" && (primBox(p).x1 - primBox(p).x0 < 1e-6 || primBox(p).y1 - primBox(p).y0 < 1e-6)))
+    : [];
+  const front = sec && sec.axis === "y" ? secPrims : frontFull;
+  const right = sec && sec.axis === "x" ? secPrims : rightFull;
+
+  const shown: Record<ViewName, boolean> = { front: st.views.front, top: st.views.top, right: st.views.right };
+  const anyOrtho = shown.front || shown.top || shown.right;
+  const fitShown = anyOrtho ? shown : { front: true, top: true, right: true };
+  const data: Partial<Record<ViewName, { vis: Prim[]; hid: Prim[] }>> = {};
+  if (shown.front) data.front = { vis: vis(front), hid: front.filter((p) => p.layer === "HIDDEN") };
+  if (shown.top) data.top = { vis: vis(top), hid: top.filter((p) => p.layer === "HIDDEN") };
+  if (shown.right) data.right = { vis: vis(right), hid: right.filter((p) => p.layer === "HIDDEN") };
+
+  // Automatic dimensions, minus the ones the user hid.
+  const noteKey = (d: number) => fmtDim(d);
+  const holeDias = new Set((meta.holes ?? []).flatMap((n) => [noteKey(n.dia), ...n.aux.map(noteKey)]));
+  const all = extract(data, ext, st, holeDias);
+  const hiddenDims: DimInfo[] = [];
+  const stacks = all.stacks;
+  for (const v of VIEWS) {
+    for (const sd of SIDES) {
+      stacks[v][sd] = stacks[v][sd].filter((it) => {
+        if (!it.key || !st.overrides[it.key]?.hidden) return true;
+        hiddenDims.push({ key: it.key, desc: it.desc, text: labelPlain(labelOf(it.value, undefined, st)) });
+        return false;
+      });
+    }
+  }
+  const depthsAt = (s: number): Depths => {
+    const out = {} as Depths;
+    for (const v of VIEWS) {
+      out[v] = {} as Record<Side, number>;
+      const rg = rangeOf(v, ext);
+      for (const sd of SIDES) out[v][sd] = sideDepth(stacks[v][sd], (sd === "top" || sd === "bottom" ? rg.u : rg.v)[0], st, s);
+    }
+    return out;
+  };
+
+  const tbH = titleBlockHeight(meta, st);
+  // The views keep clear of the title block and of the parts list above it.
+  const lstH = listHeight(meta);
+  const reserveH = tbH + (lstH ? lstH + LIST_GAP : 0);
+  const secLabel = !!sec;
+  const tryAt = (sh: (typeof SHEETS)[number], s: number, loose = false) => arrange(sh, s, geo, depthsAt(s), fitShown, reserveH, loose, secLabel);
+  const ansi = SHEETS.slice(0, 4);
+  const scales = st.scale === "auto" ? SCALES : [st.scale];
+  let plan: Plan | null = null;
+  if (st.sheet === "auto") {
+    outer: for (const group of [ansi.slice(0, 2), ansi.slice(2, 3), ansi.slice(3)]) {
+      for (const s of scales) {
+        for (const sh of group) {
+          plan = tryAt(sh, s);
+          if (plan) break outer;
+        }
+      }
+    }
+    if (!plan) {
+      if (st.scale === "auto") throw new Error("The part is too large for a drawing sheet");
+      plan = tryAt(ansi[3], st.scale as number, true);
+    }
+  } else {
+    const sh = SHEETS.find((q) => q.size === st.sheet) ?? SHEETS[0];
+    for (const s of scales) {
+      plan = tryAt(sh, s);
+      if (plan) break;
+    }
+    if (!plan) plan = tryAt(sh, scales[scales.length - 1], true);
+  }
+  if (!plan) throw new Error("The part is too large for a drawing sheet");
+  const { scale: s, sheet } = plan;
+  const dp = depthsAt(s);
+
+  const c: Ctx = {
+    out: [],
+    obstacles: [],
+    texts: [],
+    dims: [],
+    hidden: [],
+    add(p, obstacle = true, key) {
+      const q = key ? ({ ...p, key } as SheetPrim) : p;
+      c.out.push(q);
+      if (obstacle) {
+        const [text, leader] = LAYER_COST[p.layer ?? "VISIBLE"] ?? LAYER_COST.VISIBLE;
+        for (const seg of segsOf(p)) c.obstacles.push({ seg, id: seg.toString(), text, leader });
+      }
+      if (p.t === "text" && obstacle) c.texts.push({ box: textBox(p), key });
+    },
+  };
+
+  // Views.
+  const placed: Placed[] = [];
+  const mk = (name: ViewName, ps: Prim[], refU: number, refV: number, ox: number, oy: number): void => {
+    const moved = ps.map((p) => place(p, { x0: refU, y0: refV }, s, ox, oy));
+    const rg = rangeOf(name, ext);
+    const tu = (u: number) => (u - refU) * s + ox;
+    const tv = (v: number) => (v - refV) * s + oy;
+    const pv: Placed = { name, tu, tv, pb: { x0: tu(rg.u[0]), x1: tu(rg.u[1]), y0: tv(rg.v[0]), y1: tv(rg.v[1]) }, prims: moved };
+    placed.push(pv);
+    moved.forEach((p) => c.add(p));
+  };
+  if (shown.front) mk("front", front, ext.x0, ext.z0, plan.X0, plan.Y0);
+  if (shown.top) mk("top", top, ext.x0, ext.y0, plan.X0, plan.YT);
+  if (shown.right) mk("right", right, ext.y0, ext.z0, plan.XR, plan.Y0);
+  const pvOf = (n: ViewName) => placed.find((p) => p.name === n);
+
+  // Center marks of circles (not counted as obstacles).
+  for (const pv of placed) {
+    const rg = rangeOf(pv.name, ext);
+    for (const f of circleFeatures(vis(pv.name === "front" ? front : pv.name === "top" ? top : right), rg.u[1] - rg.u[0], rg.v[1] - rg.v[0])) {
+      const cx = pv.tu(f.c[0]);
+      const cy = pv.tv(f.c[1]);
+      const arm = f.r * s + CENTER_ARM;
+      c.add({ t: "line", a: [cx - arm, cy], b: [cx + arm, cy], layer: "CENTER" });
+      c.add({ t: "line", a: [cx, cy - arm], b: [cx, cy + arm], layer: "CENTER" });
+    }
+  }
+
+  // Section: hatching, the label above the section view, and the cutting line in a view that shows the plane edge-on.
+  const secView = sec ? pvOf(sec.axis === "y" ? "front" : "right") : undefined;
+  if (sec && secView) {
+    const pf = secView;
+    const segs: Seg[] = [];
+    for (const poly of sec.boundary) for (let i = 0; i + 1 < poly.length; i++) segs.push([[pf.tu(poly[i][0]), pf.tv(poly[i][1])], [pf.tu(poly[i + 1][0]), pf.tv(poly[i + 1][1])]]);
+    for (const [a, b] of hatchLines(segs, 3)) c.add({ t: "line", a, b, layer: "HATCH" }, false);
+    c.add({ t: "text", p: [(pf.pb.x0 + pf.pb.x1) / 2, pf.pb.y1 + 4], h: TEXT_H, s: "SECTION A-A", align: "c", layer: "TITLE" });
+    // The plane is a horizontal line in the top view for a cut normal to y and a vertical line there for a cut normal
+    // to x. The right view shows a y cut as a vertical line, the front view an x cut. Arrows point the way the
+    // section is viewed: toward +y for the front view, toward -x for the right view.
+    const host =
+      sec.axis === "y"
+        ? pvOf("top")
+          ? { pv: pvOf("top")!, horizontal: true, along: 1, at: pvOf("top")!.tv(sec.cut) }
+          : pvOf("right")
+            ? { pv: pvOf("right")!, horizontal: false, along: 1, at: pvOf("right")!.tu(sec.cut) }
+            : null
+        : pvOf("top")
+          ? { pv: pvOf("top")!, horizontal: false, along: -1, at: pvOf("top")!.tu(sec.cut) }
+          : pvOf("front")
+            ? { pv: pvOf("front")!, horizontal: false, along: -1, at: pvOf("front")!.tu(sec.cut) }
+            : null;
+    if (host) {
+      const P = (al: number, cr: number): V2 => (host.horizontal ? [al, cr] : [cr, al]);
+      const lo = host.horizontal ? host.pv.pb.x0 - 4 : host.pv.pb.y0 - 4;
+      const hi = host.horizontal ? host.pv.pb.x1 + 4 : host.pv.pb.y1 + 4;
+      const at = host.at;
+      // Chain line: long dash, gap, short dash, gap.
+      let x = lo;
+      let k = 0;
+      while (x < hi - 1e-6) {
+        const len = k % 2 === 0 ? 8 : 1.5;
+        const e = Math.min(hi, x + len);
+        c.add({ t: "line", a: P(x, at), b: P(e, at), layer: "CUTTING" });
+        x = e + 1.5;
+        k++;
+      }
+      // Arrows at both ends, pointing along `along` on the cross axis (up or right for +, down or left for -).
+      // The horizontal cut in the top view puts the arrows above (+y); a vertical cut puts them to the side.
+      const sgn = host.along;
+      for (const xe of [lo, hi]) {
+        const base = at + sgn * 6;
+        const tip = at + sgn * 9;
+        c.add({ t: "line", a: P(xe, at), b: P(xe, base) , layer: "CUTTING" });
+        c.add({ t: "tri", pts: [P(xe, tip), P(xe - 1.2, base), P(xe + 1.2, base)], layer: "CUTTING" }, false);
+        const lab = P(xe, at + sgn * 10.5);
+        // The letter sits beyond the arrow; for a vertical line pointing left it is right-aligned.
+        if (host.horizontal) c.add({ t: "text", p: [lab[0], lab[1]], h: TEXT_H, s: "A", align: "c", layer: "CUTTING" });
+        else c.add({ t: "text", p: [lab[0] + (sgn < 0 ? -1 : 1) * 0.5, lab[1] - TEXT_H * 0.35], h: TEXT_H, s: "A", align: sgn < 0 ? "r" : "l", layer: "CUTTING" });
+      }
+    }
+  }
+
+  // Dimension stacks.
+  void dp;
+  for (const pv of placed) for (const sd of SIDES) emitSide(c, pv, sd, stacks[pv.name][sd], st, s, ext);
+
+  // Isometric view in the free corner, visible lines only.
+  const isoVis = st.views.iso && views.iso ? vis(clean(views.iso)) : [];
+  if (isoVis.length) {
+    const bI = boxOf(isoVis);
+    const tbBox: Box = { x0: sheet.w - MARGIN - TB_W, y0: MARGIN, x1: sheet.w - MARGIN, y1: MARGIN + reserveH };
+    const area: Box = { x0: MARGIN + PAD, y0: MARGIN + PAD, x1: sheet.w - MARGIN - PAD, y1: sheet.h - MARGIN - PAD };
+    let rx0 = area.x0;
+    let ry0 = area.y0;
+    if (anyOrtho) {
+      const ptop = pvOf("top");
+      const pr = pvOf("right");
+      const pf = pvOf("front");
+      // Right of the top view and its dimensions, above the right view and its dimensions.
+      rx0 = ptop ? ptop.pb.x1 + dp.top.right + 8 : (pf ? pf.pb.x1 + dp.front.right : area.x0) + 8;
+      const lowerTop = Math.max(pf?.pb.y1 ?? -Infinity, pr?.pb.y1 ?? -Infinity);
+      ry0 = Number.isFinite(lowerTop) ? lowerTop + Math.max(dp.right.top, dp.front.top, 0) + 8 : area.y0;
+      if (!ptop && !pr) rx0 = (pf ? pf.pb.x1 + dp.front.right : area.x0) + 8;
+    }
+    const rx1 = area.x1;
+    if (rx1 > tbBox.x0 && ry0 < tbBox.y1 + 12) ry0 = tbBox.y1 + 12;
+    const ry1 = area.y1;
+    const rw = rx1 - rx0;
+    const rh = ry1 - ry0 - 6;
+    if (rw >= 40 && rh >= 40) {
+      // Balloons stand in a ring around the view, so the view takes less of the free corner.
+      const balloons = meta.assembly?.balloons ?? [];
+      const fill = balloons.length ? 0.62 : 0.9;
+      const si = Math.min(s, (fill * rw) / (bI.x1 - bI.x0), (fill * rh) / (bI.y1 - bI.y0));
+      const iw = (bI.x1 - bI.x0) * si;
+      const ih = (bI.y1 - bI.y0) * si;
+      const ox = rx0 + (rw - iw) / 2;
+      const oy = ry0 + 6 + (rh - ih) / 2;
+      isoVis.forEach((p) => c.add(place(p, bI, si, ox, oy)));
+      const capY = balloons.length ? oy - 6 - 2 * BALLOON_R - 2 : oy - 6;
+      c.add({ t: "text", p: [ox + iw / 2, capY], h: 2.5, s: si < s - 1e-9 ? "ISOMETRIC, NOT TO SCALE" : "ISOMETRIC", align: "c", layer: "TITLE" });
+      if (balloons.length) drawBalloons(c, balloons, { x0: ox, y0: oy, x1: ox + iw, y1: oy + ih }, (q) => [(q[0] - bI.x0) * si + ox, (q[1] - bI.y0) * si + oy]);
+    }
+  }
+
+  // Callouts (diameter, radius, chamfer): one per view and diameter, one per radius, one per chamfer size; "4X"
+  // when several share it. A circle that matches a hole feature gets that feature's callout lines; its
+  // counterbore or countersink circle does not get a callout of its own.
+  const noteBy = new Map((meta.holes ?? []).map((n) => [noteKey(n.dia), n] as const));
+  const noteAux = new Set((meta.holes ?? []).flatMap((n) => n.aux.map(noteKey)));
+  const TB_BOX: Box = inflate({ x0: sheet.w - MARGIN - TB_W, y0: MARGIN, x1: sheet.w - MARGIN, y1: MARGIN + reserveH }, 1);
+  const CALL_AREA: Box = { x0: MARGIN + 3, y0: MARGIN + 3, x1: sheet.w - MARGIN - 3, y1: sheet.h - MARGIN - 3 };
+  const callout = (targets: Target[], lines: string[], key: string, desc: string, voids: Loops): void => {
+    const lineGap = TEXT_H * 1.35;
+    const lineBoxes = (tp: V2, side: number) => lines.map((t, i) => textBox({ t: "text", p: [tp[0], tp[1] - i * lineGap], h: TEXT_H, s: t, align: side > 0 ? "l" : "r" }));
+    const LENS = [4, 6, 8, 11, 14, 18, 23, 29, 36, 45];
+    let best: { cost: number; cand: Cand; len: number; side: number } | null = null;
+    targets.forEach((t, ti) => {
+      const own = new Set(t.own.map((sg) => sg.toString()));
+      const others = c.obstacles.filter((o) => !own.has(o.id));
+      t.cands.forEach((cand, ci) => {
+        const sides = Math.abs(cand.d[0]) > 0.25 ? [cand.d[0] >= 0 ? 1 : -1] : [1, -1];
+        for (const len of LENS) {
+          for (const side of sides) {
+            const p1: V2 = [cand.p0[0] + cand.d[0] * len, cand.p0[1] + cand.d[1] * len];
+            const p2: V2 = [p1[0] + side * 4, p1[1]];
+            const tp: V2 = [p2[0] + side * 1, p2[1] - TEXT_H * 0.35];
+            const boxes = lineBoxes(tp, side);
+            const tbx: Box = {
+              x0: Math.min(...boxes.map((b) => b.x0)),
+              y0: Math.min(...boxes.map((b) => b.y0)),
+              x1: Math.max(...boxes.map((b) => b.x1)),
+              y1: Math.max(...boxes.map((b) => b.y1)),
+            };
+            let cost = len * 0.02 + ti * 0.002 + ci * 0.0005 + (cand.inward ? 0.3 : 0);
+            if (tbx.x0 < CALL_AREA.x0 || tbx.x1 > CALL_AREA.x1 || tbx.y0 < CALL_AREA.y0 || tbx.y1 > CALL_AREA.y1) cost += 100;
+            if (boxesHit(tbx, TB_BOX)) cost += 100;
+            if (best && cost >= best.cost) continue;
+            const hitBox = inflate(tbx, 0.8);
+            const textHit = inflate(tbx, 0.5);
+            for (const o of others) {
+              if (segHitsBox(o.seg[0], o.seg[1], hitBox)) cost += o.text;
+              if (segsCross(o.seg, [cand.p0, p1]) || segsCross(o.seg, [p1, p2])) cost += o.leader;
+              if (best && cost >= best.cost) break;
+            }
+            if (best && cost >= best.cost) continue;
+            for (const o of c.texts) {
+              if (boxesHit(textHit, o.box)) cost += 10;
+              else if (segHitsBox(cand.p0, p1, inflate(o.box, 0.4)) || segHitsBox(p1, p2, inflate(o.box, 0.4))) cost += 6;
+            }
+            // Text inside a hole, slot or pocket is worse than text over the plain part, which is worse than text outside.
+            const pts: V2[] = [[(tbx.x0 + tbx.x1) / 2, (tbx.y0 + tbx.y1) / 2], [tbx.x0, tbx.y0], [tbx.x1, tbx.y0], [tbx.x0, tbx.y1], [tbx.x1, tbx.y1]];
+            let inside = 0;
+            for (const q of pts) {
+              const where = voids.where(q);
+              if (where === "void") cost += 8;
+              else if (where === "pocket") cost += 1;
+              else if (where === "part") inside++;
+            }
+            if (inside) cost += 0.8;
+            const mid: V2 = [(cand.p0[0] + p1[0]) / 2, (cand.p0[1] + p1[1]) / 2];
+            if (voids.where(mid) === "void" || voids.where(p1) === "void") cost += 2;
+            if (!best || cost < best.cost) best = { cost, cand, len, side };
+          }
+        }
+      });
+    });
+    if (!best) return;
+    const { cand, len, side } = best as { cand: Cand; len: number; side: number };
+    const p1: V2 = [cand.p0[0] + cand.d[0] * len, cand.p0[1] + cand.d[1] * len];
+    const p2: V2 = [p1[0] + side * 4, p1[1]];
+    dline(c, cand.p0, p1, key);
+    dline(c, p1, p2, key);
+    arrow(c, cand.p0, [-cand.d[0], -cand.d[1]], key);
+    lines.forEach((t, i) => c.add({ t: "text", p: [p2[0] + side * 1, p2[1] - TEXT_H * 0.35 - i * lineGap], h: TEXT_H, s: t, align: side > 0 ? "l" : "r", layer: dimLayer }, true, key));
+    c.dims.push({ key, desc, text: lines[0] });
+  };
+  const wantHide = (key: string, desc: string, text: string): boolean => {
+    if (!st.overrides[key]?.hidden) return false;
+    hiddenDims.push({ key, desc, text });
+    return true;
+  };
+  for (const v of placed) {
+    const circles = v.prims.filter((p): p is Extract<Prim, { t: "circle" }> => isFull(p) && p.layer === "VISIBLE");
+    const groups = new Map<string, typeof circles>();
+    for (const q of circles) {
+      const k = fmtDim((2 * q.r) / s);
+      groups.set(k, [...(groups.get(k) ?? []), q]);
+    }
+    for (const [k, cs] of groups) {
+      if (!noteBy.has(k) && noteAux.has(k)) continue;
+      const count = cs.length > 1 ? `${cs.length}X ` : "";
+      const base = noteBy.has(k) ? noteBy.get(k)!.lines.map((t, i) => (i === 0 ? count + t : t)) : [`${count}Ø${k}`];
+      const key = `dia:${v.name}:${k}`;
+      const desc = `${v.name[0].toUpperCase() + v.name.slice(1)} view: diameter ${k}`;
+      if (wantHide(key, desc, calloutLines(base, undefined, st)[0])) continue;
+      callout(cs.map(circleTarget), calloutLines(base, st.overrides[key], st), key, desc, loopsOf(v.prims.filter((p) => p.layer === "VISIBLE")));
+    }
+  }
+  for (const [k, e] of all.radii) {
+    const v = pvOf(e.view);
+    if (!v) continue;
+    const arcs = v.prims.filter((p): p is Extract<Prim, { t: "arc" }> => p.t === "arc" && p.layer === "VISIBLE" && kn(p.r / s) === k);
+    if (!arcs.length) continue;
+    const base = [`${e.count > 1 ? `${e.count}X ` : ""}R${k}`];
+    const key = `rad:${k}`;
+    const desc = `Radius R${k}`;
+    if (wantHide(key, desc, calloutLines(base, undefined, st)[0])) continue;
+    callout(arcs.map(arcTarget), calloutLines(base, st.overrides[key], st), key, desc, loopsOf(v.prims.filter((p) => p.layer === "VISIBLE")));
+  }
+
+  // Chamfers: one callout per distinct size, aimed at a 45 degree line of that leg length in the view that shows most of them.
+  for (const ch of meta.chamfers ?? []) {
+    const k = kn(ch.distance);
+    const key = `chamfer:${k}`;
+    const desc = `Chamfer ${k} X 45\u00b0`;
+    const want = ch.distance * s * Math.SQRT2;
+    let found: { v: Placed; lines: Seg[] } | null = null;
+    for (const v of placed) {
+      const lines: Seg[] = [];
+      for (const p of v.prims) {
+        if (p.t !== "line" || p.layer !== "VISIBLE") continue;
+        const dx = Math.abs(p.a[0] - p.b[0]);
+        const dy = Math.abs(p.a[1] - p.b[1]);
+        if (Math.abs(dx - dy) > 0.02 * Math.max(dx, dy) + 0.01 || Math.abs(Math.hypot(dx, dy) - want) > 0.03 * want + 0.05) continue;
+        lines.push([p.a, p.b]);
+      }
+      if (lines.length && (!found || lines.length > found.lines.length)) found = { v, lines };
+    }
+    if (!found) continue;
+    const base = chamferLines(ch.distance, ch.count, undefined, st);
+    if (wantHide(key, desc, base[0])) continue;
+    callout(found.lines.map(([a, b]) => lineTarget(a, b)), chamferLines(ch.distance, ch.count, st.overrides[key], st), key, desc, loopsOf(found.v.prims.filter((p) => p.layer === "VISIBLE")));
+  }
+
+  // Border and title block.
+  const bx0 = MARGIN;
+  const by0 = MARGIN;
+  const bx1 = sheet.w - MARGIN;
+  const by1 = sheet.h - MARGIN;
+  const rect = (x0_: number, y0_: number, x1_: number, y1_: number, layer: string) => {
+    c.add({ t: "line", a: [x0_, y0_], b: [x1_, y0_], layer }, false);
+    c.add({ t: "line", a: [x1_, y0_], b: [x1_, y1_], layer }, false);
+    c.add({ t: "line", a: [x1_, y1_], b: [x0_, y1_], layer }, false);
+    c.add({ t: "line", a: [x0_, y1_], b: [x0_, y0_], layer }, false);
+  };
+  rect(bx0, by0, bx1, by1, "BORDER");
+
+  const tx0 = bx1 - TB_W;
+  const rows: { h: number; cells: { w: number; label: string; value: string }[] }[] = [];
+  const date = meta.date ?? isoDate();
+  rows.push({ h: 14, cells: [{ w: TB_W, label: meta.assembly ? "ASSEMBLY" : "PART", value: meta.name || "Untitled" }] });
+  if (meta.material) {
+    const mass = meta.volumeMm3 !== undefined ? fmtMass((meta.volumeMm3 / 1000) * meta.material.density) : "";
+    rows.push({ h: 11, cells: [{ w: 80, label: "MATERIAL", value: meta.material.name }, { w: 50, label: "MASS", value: mass }] });
+  }
+  rows.push({
+    h: 11,
+    cells: [
+      { w: 30, label: "SCALE", value: scaleLabel(s) },
+      { w: 30, label: "UNITS", value: st.units === "inch" ? "IN [MM]" : "mm" },
+      { w: 40, label: "DATE", value: date },
+      { w: 30, label: "SIZE", value: sheet.size },
+    ],
+  });
+  rows.push({
+    h: 11,
+    cells: [
+      { w: 50, label: "DRAWN BY", value: st.drawnBy },
+      { w: 50, label: "DRAWING NUMBER", value: st.number },
+      { w: 30, label: "REV", value: st.revision },
+    ],
+  });
+  if (st.tolerance.trim()) rows.push({ h: 11, cells: [{ w: TB_W, label: "GENERAL TOLERANCE", value: st.tolerance }] });
+  rect(tx0, by0, bx1, by0 + tbH, "TITLE");
+  let ytop = by0 + tbH;
+  rows.forEach((row, ri) => {
+    const ybot = ytop - row.h;
+    if (ri > 0) c.add({ t: "line", a: [tx0, ytop], b: [bx1, ytop], layer: "TITLE" }, false);
+    let cx = tx0;
+    row.cells.forEach((cell, ci) => {
+      if (ci > 0) c.add({ t: "line", a: [cx, ytop], b: [cx, ybot], layer: "TITLE" }, false);
+      c.add({ t: "text", p: [cx + 1.5, ytop - 3.2], h: LABEL_H, s: cell.label, layer: "TITLE" }, false);
+      let h = ri === 0 ? 5.5 : TEXT_H;
+      while (h > 2.2 && textWidth(cell.value, h) > cell.w - 3) h -= 0.25;
+      let value = cell.value;
+      while (value.length > 1 && textWidth(value, h) > cell.w - 3) value = value.slice(0, -2) + "~";
+      c.add({ t: "text", p: [cx + 1.5, ybot + 2.6], h, s: value, layer: "TITLE" }, false);
+      cx += cell.w;
+    });
+    ytop = ybot;
+  });
+  c.add({ t: "text", p: [bx1 - 1.5, by0 + tbH + 2], h: LABEL_H, s: "THIRD ANGLE PROJECTION", align: "r", layer: "TITLE" }, false);
+  const lst = listLines(meta);
+  if (lst) {
+    const cols = [{ w: 14, head: "ITEM" }, { w: 72, head: "PART" }, { w: 12, head: "QTY" }, { w: TB_W - 98, head: "MATERIAL" }];
+    const lines: string[][] = [cols.map((k) => k.head), ...lst.rows.map((r) => [String(r.item), r.name, String(r.qty), r.material])];
+    if (lst.more) lines.push(["", `and ${lst.more} more part${lst.more === 1 ? "" : "s"} (see the CSV parts list)`, "", ""]);
+    const ltop = by0 + tbH + LIST_GAP + lstH;
+    rect(tx0, ltop - lstH, bx1, ltop, "TITLE");
+    lines.forEach((cells, ri) => {
+      const ytop_ = ltop - ri * LIST_ROW;
+      if (ri > 0) c.add({ t: "line", a: [tx0, ytop_], b: [bx1, ytop_], layer: "TITLE" }, false);
+      let cx = tx0;
+      const last = !!lst.more && ri === lines.length - 1;
+      cells.forEach((value, ci) => {
+        if (ci > 0 && !(last && ci > 1)) c.add({ t: "line", a: [cx, ytop_], b: [cx, ytop_ - LIST_ROW], layer: "TITLE" }, false);
+        // The note that counts the rest runs across the Part column and the ones after it.
+        const w = last && ci === 1 ? TB_W - cols[0].w : cols[ci].w;
+        let h = ri === 0 ? LABEL_H + 0.3 : 2.6;
+        while (h > 1.8 && textWidth(value, h) > w - 3) h -= 0.2;
+        let text = value;
+        while (text.length > 1 && textWidth(text, h) > w - 3) text = text.slice(0, -2) + "~";
+        if (text) c.add({ t: "text", p: [cx + 1.5, ytop_ - LIST_ROW + 1.8], h, s: text, layer: "TITLE" }, false);
+        cx += cols[ci].w;
+      });
+    });
+  }
+
+  return { size: sheet.size, w: sheet.w, h: sheet.h, scale: s, scaleLabel: scaleLabel(s), prims: c.out, dims: c.dims, hiddenDims, fits: plan.fits, section: sec ? { axis: sec.axis, offset: sec.cut - (sec.lo + sec.hi) / 2, limit: Math.max(0, (sec.hi - sec.lo) / 2 - Math.max(0.01, 1e-4 * (sec.hi - sec.lo))) } : undefined };
+}
+
+// ---------- engine-facing entry points ----------
+
+/**
+ * Drop the wall lines that show through holes in the isometric view (cylinder seams and silhouettes):
+ * straight edges lying inside a closed curve made only of curved edges, i.e. a hole outline.
+ */
+function dropIsoSeams(prims: Prim[]): Prim[] {
+  const box = boxOf(prims);
+  const tol = 1e-5 * Math.max(1, box.x1 - box.x0, box.y1 - box.y0);
+  const near = (a: V2, b: V2) => Math.hypot(a[0] - b[0], a[1] - b[1]) < tol;
+  // Join curved pieces end to end; keep the chains that close.
+  const chains: V2[][] = prims.filter((p): p is Extract<Prim, { t: "poly" }> => p.t === "poly").map((p) => [...p.pts]);
+  let merged = true;
+  while (merged) {
+    merged = false;
+    outer: for (let i = 0; i < chains.length; i++) {
+      for (let j = 0; j < chains.length; j++) {
+        if (i === j) continue;
+        const a = chains[i];
+        const b = chains[j];
+        let joined: V2[] | null = null;
+        if (near(a[a.length - 1], b[0])) joined = [...a, ...b.slice(1)];
+        else if (near(a[a.length - 1], b[b.length - 1])) joined = [...a, ...b.slice(0, -1).reverse()];
+        else if (near(a[0], b[0])) joined = [...a.slice(1).reverse(), ...b];
+        if (joined) {
+          chains.splice(Math.max(i, j), 1);
+          chains.splice(Math.min(i, j), 1, joined);
+          merged = true;
+          break outer;
+        }
+      }
+    }
+  }
+  const loops = chains.filter((c) => c.length > 3 && near(c[0], c[c.length - 1]));
+  const inside = (q: V2, loop: V2[]) => {
+    let c = false;
+    for (let i = 0, k = loop.length - 1; i < loop.length; k = i++) {
+      const [xi, yi] = loop[i];
+      const [xk, yk] = loop[k];
+      if (yi > q[1] !== yk > q[1] && q[0] < ((xk - xi) * (q[1] - yi)) / (yk - yi) + xi) c = !c;
+    }
+    return c;
+  };
+  return prims.filter((p) => {
+    if (p.t !== "line") return true;
+    // Wall lines of a hole run along z, which is vertical on the screen; edges of a slot or pocket do not.
+    if (Math.abs(p.a[0] - p.b[0]) > 1e-3 * Math.abs(p.a[1] - p.b[1])) return true;
+    const m: V2 = [(p.a[0] + p.b[0]) / 2, (p.a[1] + p.b[1]) / 2];
+    return !loops.some((l) => inside(m, l));
+  });
+}
+
+const vec = (v: any): [number, number, number] => {
+  const out: [number, number, number] = [v.x, v.y, v.z];
+  v.delete?.();
+  return out;
+};
+
+/** Clamp the section offset to the inside of the bounding box range [lo, hi]. */
+function sectionPlane(lo: number, hi: number, offset: number): { at: number; offset: number; limit: number } {
+  const mid = (lo + hi) / 2;
+  const limit = Math.max(0, (hi - lo) / 2 - Math.max(0.01, 1e-4 * (hi - lo)));
+  const off = Math.min(limit, Math.max(-limit, Number.isFinite(offset) ? offset : 0));
+  return { at: mid + off, offset: off, limit };
+}
+
+/**
+ * Full section normal to `axis` at `offset` mm from the middle of the bounding box. A cut normal to y keeps the
+ * half behind the plane (y above it) and is seen from the front; a cut normal to x keeps the half left of the plane
+ * and is seen from the right. Returns null when the cut leaves no flat face to hatch.
+ */
+function sectionData(body: any, axis: "x" | "y", offset: number): SectionData | null {
+  const [bmin, bmax] = body.boundingBox.bounds as [number[], number[]];
+  const k = axis === "y" ? 1 : 0;
+  const plane = sectionPlane(bmin[k], bmax[k], offset);
+  const pad = 10 + Math.hypot(bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]);
+  const lo: number[] = [bmin[0] - pad, bmin[1] - pad, bmin[2] - pad];
+  const hi: number[] = [bmax[0] + pad, bmax[1] + pad, bmax[2] + pad];
+  if (axis === "y") hi[1] = plane.at;
+  else lo[0] = plane.at;
+  const tool = R.makeBox(lo as V3, hi as V3);
+  let half: any = null;
+  try {
+    half = body.cut(tool);
+    const boundary: V2[][] = [];
+    for (const f of half.faces) {
+      if (f.geomType !== "PLANE") continue;
+      const n = vec(f.normalAt());
+      const c = vec(f.center);
+      if (Math.abs(n[k] - (axis === "y" ? -1 : 1)) > 1e-6 || Math.abs(c[k] - plane.at) > 1e-6) continue;
+      for (const e of f.edges) {
+        const pts: V2[] = [];
+        const steps = e.geomType === "LINE" ? 1 : 32;
+        for (let i = 0; i <= steps; i++) {
+          const q = vec(e.pointAt(i / steps));
+          pts.push(axis === "y" ? [q[0], q[2]] : [q[1], q[2]]);
+        }
+        boundary.push(pts);
+      }
+    }
+    if (!boundary.length) return null;
+    return { axis, front: projectionPrims(half, axis === "y" ? "front" : "left"), boundary, cut: plane.at, lo: bmin[k], hi: bmax[k] };
+  } finally {
+    try {
+      tool.delete?.();
+      half?.delete?.();
+    } catch {
+      /* memory is reclaimed with the worker */
+    }
+  }
+}
+
+const viewCache = new WeakMap<object, ViewPrims>();
+const sectionCache = new WeakMap<object, Map<string, SectionData | null>>();
+
+/** Projected views of the solid: top, front and right (visible and hidden) plus an isometric view, and the section on request. */
+export function projectViews(body: any, opts: { section?: boolean; axis?: "x" | "y"; offset?: number } = {}): ViewPrims {
+  if (!body) throw new Error("Nothing to export");
+  let v = viewCache.get(body);
+  if (!v) {
+    // replicad names its top/bottom and left/right planes from the other side, so the true
+    // third-angle top view is its "bottom" plane and the right view is its "left" plane.
+    const iso = isoCamera();
+    v = {
+      top: projectionPrims(body, "bottom"),
+      front: projectionPrims(body, "front"),
+      right: projectionPrims(body, "left"),
+      iso: dropIsoSeams(projectionPrims(body, iso).filter((p) => p.layer !== "HIDDEN")),
+    };
+    viewCache.set(body, v);
+  }
+  if (!opts.section) return v;
+  const axis = opts.axis ?? "y";
+  const k = axis === "y" ? 1 : 0;
+  const [bmin, bmax] = body.boundingBox.bounds as [number[], number[]];
+  const at = sectionPlane(bmin[k], bmax[k], opts.offset ?? 0).at;
+  const cache = sectionCache.get(body) ?? new Map<string, SectionData | null>();
+  sectionCache.set(body, cache);
+  const key = `${axis}:${at.toFixed(4)}`;
+  if (!cache.has(key)) cache.set(key, sectionData(body, axis, opts.offset ?? 0));
+  return { ...v, section: cache.get(key) ?? undefined };
+}
+
+const isoCamera = () => new R.ProjectionCamera([0, 0, 0], [1, -1, 1], [1, 1, 0]);
+
+/**
+ * Where each balloon of an assembly drawing points: a point on a visible edge of the first shown instance of the
+ * part, in the coordinates of the isometric projection of `whole`. `shapes` are the placed solids. A point counts
+ * only if (1) it lies on an edge of that instance seen alone, (2) the whole assembly shows an edge there, so the
+ * point is not hidden behind another part, and (3) no instance of a different part has an edge there, so the
+ * point cannot belong to another part. A part with no such point gets no balloon.
+ */
+export function isoAnchors(whole: any, shapes: { part: string; item: number; shape: any }[]): { item: number; p: V2 }[] {
+  const wholeSegs = (projectViews(whole).iso ?? []).filter((p) => p.layer !== "HIDDEN").flatMap((p) => primSegments(p));
+  const lineSegs = (prims: Prim[]) => prims.filter((p) => p.layer !== "HIDDEN").flatMap((p) => primSegments(p));
+  const proj = shapes.map((x) => ({ ...x, segs: lineSegs(dropIsoSeams(projectionPrims(x.shape, isoCamera()).filter((p) => p.layer !== "HIDDEN"))) }));
+  const all = wholeSegs.flatMap((sg) => [sg[0], sg[1]]);
+  const diag = all.length ? Math.hypot(Math.max(...all.map((q) => q[0])) - Math.min(...all.map((q) => q[0])), Math.max(...all.map((q) => q[1])) - Math.min(...all.map((q) => q[1]))) : 1;
+  const tol = 1e-3 * diag;
+  const onAny = (q: V2, segs: Seg[]) => segs.some(([a, b]) => distToSeg(q, a, b) < tol);
+  const out: { item: number; p: V2 }[] = [];
+  const done = new Set<string>();
+  for (const x of proj) {
+    if (done.has(x.part)) continue;
+    done.add(x.part);
+    if (!x.segs.length) continue;
+    const pts = x.segs.flatMap(([a, b]) => (Math.hypot(b[0] - a[0], b[1] - a[1]) < 8 * tol ? [] : [0.5, 0.3, 0.7].map((t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t] as V2)));
+    const bb = boxOf(x.segs.map((sg) => ({ t: "line", a: sg[0], b: sg[1] }) as Prim));
+    const mid: V2 = [(bb.x0 + bb.x1) / 2, (bb.y0 + bb.y1) / 2];
+    pts.sort((p, q) => Math.hypot(p[0] - mid[0], p[1] - mid[1]) - Math.hypot(q[0] - mid[0], q[1] - mid[1]));
+    const others = proj.filter((y) => y.part !== x.part);
+    const hit = pts.find((q) => onAny(q, wholeSegs) && !others.some((y) => onAny(q, y.segs)));
+    if (hit) out.push({ item: x.item, p: hit });
+  }
+  return out;
+}
+
+function distToSeg(q: V2, a: V2, b: V2): number {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const L = dx * dx + dy * dy;
+  const t = L ? Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / L)) : 0;
+  return Math.hypot(q[0] - (a[0] + t * dx), q[1] - (a[1] + t * dy));
+}
+
+export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<DrawingSettings>): Sheet {
+  const m = { ...meta };
+  if (m.volumeMm3 === undefined && body) {
+    try {
+      m.volumeMm3 = R.measureVolume(body);
+    } catch {
+      /* mass is left out */
+    }
+  }
+  const st = drawingOf(settings);
+  return layoutSheet(projectViews(body, { section: st.section, axis: st.sectionAxis, offset: st.sectionOffset }), m, settings);
+}
+
+export const sheetToDXF = (sheet: Sheet): string => writeDXF(sheet.prims, { noDefaultLayer: true });
+export const sheetToPDF = (sheet: Sheet, title = "Drawing"): Uint8Array => writePDF(sheet.prims, sheet.w, sheet.h, title);

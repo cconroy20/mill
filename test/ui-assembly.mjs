@@ -1,0 +1,240 @@
+// Assemblies, stage 1: several parts placed in one scene; move, turn, copy, hide, delete; edit a part in place.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+
+const results = [];
+const step = async (name, fn) => {
+  try { await fn(); results.push(`ok   ${name}`); }
+  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-assembly-${name.replace(/\W+/g, "_")}`); }
+};
+const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; const a = m.asm; return ${expr}; })()`);
+const quiet = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
+const bar = { format: "mill-part", version: 1, name: "Bar", units: "mm", material: { name: "Aluminum 6061-T6", density: 2.7 }, features: [
+  { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 30, h: 10 }] },
+  { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 8, op: "add" },
+] };
+// The middle of a placed part on screen.
+const at = (name) => page.evaluate((name) => {
+  const m = window.mill; const i = m.asm.asm.instances.find((q) => q.name === name);
+  const p = m.viewer.project([i.pos[0], i.pos[1], i.pos[2] + 4]); const r = m.viewer.dom.getBoundingClientRect();
+  return [r.left + p[0], r.top + p[1]];
+}, name);
+
+await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
+await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await page.evaluate((text) => window.mill.setDocument(JSON.parse(text)), fs.readFileSync(new URL("../public/default-part.mill", import.meta.url), "utf8"));
+await quiet();
+
+await step("New Assembly starts with the open part", async () => {
+  await page.click('#filebtns [data-tool^="New assembly"]');
+  await page.waitForFunction(() => window.mill.asm.active && document.querySelectorAll("#tree .row").length === 1, null, { timeout: 30000 }); await quiet();
+  assert.equal(await st("a.asm.instances[0].name"), "Sample Plate:1");
+  assert.ok(await page.evaluate(() => document.body.classList.contains("asm")));
+  assert.equal(await page.textContent("#left .panel-title"), "Parts");
+  assert.equal(await page.inputValue("#docname"), "Assembly");
+  assert.match(await page.textContent("#partinfo"), /1 placed part, 1 distinct/);
+  assert.ok(await page.locator('#tools [data-tool="Add Part"]').count());
+  assert.equal(await page.locator('#tools [data-tool="Extrude"]').count(), 0);
+  assert.ok(await page.locator("#measurebtn").isHidden());
+});
+
+await step("a second part lands beside the first, and a copy shares its part and color", async () => {
+  await page.evaluate((d) => window.mill.asm.addFile("bar.mill", JSON.stringify(d)), bar);
+  await page.waitForFunction(() => window.mill.asm.asm.instances.length === 2 && document.querySelectorAll("#tree .row").length === 2, null, { timeout: 30000 }); await quiet();
+  assert.equal(await st("a.selected === a.asm.instances[1].id"), true);
+  assert.ok((await st("a.asm.instances[1].pos[0]")) > 30 + 15, "clear of the plate, which reaches x = 30");
+  await page.keyboard.press("d");
+  await page.waitForFunction(() => window.mill.asm.asm.instances.length === 3, null, { timeout: 30000 }); await quiet();
+  assert.deepEqual(await st("a.asm.instances.map((i) => i.name)"), ["Sample Plate:1", "Bar:1", "Bar:2"]);
+  assert.equal(await st("a.asm.parts.length"), 2);
+  assert.equal(await st("a.asm.instances[1].color === a.asm.instances[2].color && a.asm.instances[0].color !== a.asm.instances[1].color"), true);
+  assert.ok((await st("a.asm.instances[2].pos[0]")) > (await st("a.asm.instances[1].pos[0]")) + 30);
+  assert.match(await page.textContent("#partinfo"), /3 placed parts, 2 distinct/);
+  assert.match(await page.textContent("#partinfo"), /Mass.*g.*1 part with no material left out/);
+  await shot("assembly-1-three-parts");
+});
+
+await step("the ? key shows the shortcuts of the assembly", async () => {
+  await page.keyboard.press("?"); await settle(200);
+  assert.match(await page.textContent("#help"), /Mate two faces/);
+  assert.ok(!/Push\/Pull/.test(await page.textContent("#help")));
+  await page.keyboard.press("Escape"); await settle(200);
+  assert.equal(await page.locator("#help").count(), 0);
+});
+
+await step("the Explode slider draws the parts apart without changing the assembly", async () => {
+  const before = await st("JSON.stringify(a.asm)");
+  const drawn = () => st("a.asm.instances.map((i) => m.viewer.placedPosition(i.id))");
+  const d0 = await drawn();
+  await page.locator("#explode").fill("100"); await settle(300);
+  const d1 = await drawn();
+  assert.ok(d1[2][0] - d1[0][0] > (d0[2][0] - d0[0][0]) * 1.5, `drawn farther apart: ${d0.map((p) => p[0])} -> ${d1.map((p) => p[0])}`);
+  assert.equal(await st("JSON.stringify(a.asm)"), before);
+  await shot("assembly-1b-exploded");
+  await page.locator("#explode").fill("0"); await settle(300);
+  assert.deepEqual(await drawn(), d0);
+});
+
+await step("a click selects a part; typed position and turn move the part; undo steps back", async () => {
+  const p = await at("Bar:1");
+  await page.mouse.click(p[0], p[1]); await settle(300);
+  assert.equal(await st("a.selectedInstance()?.name"), "Bar:1");
+  assert.match(await page.textContent("#inspector h3"), /Placed Part/);
+  const z = page.locator('#inspector input[data-key="p2"]');
+  await z.fill("25"); await z.press("Enter"); await settle(300);
+  assert.equal(await st("a.asm.instances[1].pos[2]"), 25);
+  const t = page.locator('#inspector input[data-key="a2"]');
+  await t.fill("90"); await t.press("Enter"); await settle(300);
+  assert.ok(Math.abs((await st("a.asm.instances[1].quat[2]")) - Math.SQRT1_2) < 1e-9);
+  assert.equal(await page.inputValue('#inspector input[data-key="a2"]'), "90");
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.deepEqual(await st("a.asm.instances[1].quat"), [0, 0, 0, 1]);
+  assert.equal(await st("a.asm.instances[1].pos[2]"), 25);
+});
+
+await step("the handle drags a part along one axis, as one undo step", async () => {
+  const before = await st("a.asm.instances[1].pos.slice()");
+  // The X arrow of the handle starts at the origin of the part and runs along +X on screen.
+  const g = await page.evaluate(() => {
+    const m = window.mill; const i = m.asm.selectedInstance(); const r = m.viewer.dom.getBoundingClientRect();
+    const o = m.viewer.project(i.pos); const x = m.viewer.project([i.pos[0] + 10, i.pos[1], i.pos[2]]);
+    const len = Math.hypot(x[0] - o[0], x[1] - o[1]);
+    return { o: [r.left + o[0], r.top + o[1]], u: [(x[0] - o[0]) / len, (x[1] - o[1]) / len], perMm: len / 10 };
+  });
+  let grabbed = null;
+  for (const d of [40, 55, 70, 85, 30, 100]) {
+    await page.mouse.move(g.o[0] + g.u[0] * d, g.o[1] + g.u[1] * d); await settle(120);
+    if (await st("m.viewer.handleBusy")) { grabbed = d; break; }
+  }
+  assert.ok(grabbed, "the cursor found the X arrow of the handle");
+  await page.mouse.down();
+  for (let k = 1; k <= 10; k++) { await page.mouse.move(g.o[0] + g.u[0] * (grabbed + k * 10), g.o[1] + g.u[1] * (grabbed + k * 10)); await settle(30); }
+  await page.mouse.up(); await settle(400);
+  const after = await st("a.asm.instances[1].pos.slice()");
+  const moved = after[0] - before[0];
+  assert.ok(moved > 0.5 * (100 / g.perMm) && Math.abs(after[1] - before[1]) < 1e-6 && Math.abs(after[2] - before[2]) < 1e-6, `moved ${moved} along x only: ${before} -> ${after}`);
+  assert.equal(moved, Math.round(moved), "whole millimeters");
+  assert.equal(await st("a.selectedInstance()?.name"), "Bar:1");
+  await shot("assembly-2-handle");
+  await page.mouse.move(g.o[0] - 300, g.o[1] - 200);
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.deepEqual(await st("a.asm.instances[1].pos"), before);
+});
+
+await step("a double-click opens the part for editing among the others, and the change reaches every copy", async () => {
+  await page.locator("#tree .row", { hasText: "Bar:1" }).dblclick();
+  await page.waitForFunction(() => window.mill.asm.editing && window.mill.state.doc.name === "Bar" && window.mill.state.result?.volume > 0, null, { timeout: 30000 }); await quiet();
+  assert.ok(await page.evaluate(() => document.body.classList.contains("asm-edit")));
+  assert.equal(await page.textContent("#left .panel-title"), "Features");
+  assert.ok(await page.locator('#tools [data-tool="Assembly"]').count());
+  assert.ok(await page.locator('#tools [data-tool="Extrude"]').count());
+  assert.equal(await page.locator("#tree .row").count(), 2);
+  await shot("assembly-3-edit-in-place");
+  await page.locator("#tree .row", { hasText: "Extrude 1" }).click(); await settle(200);
+  const f = page.locator('#inspector input[data-key="distance"]');
+  await f.fill("20"); await f.press("Enter"); await quiet();
+  await page.click('#tools [data-tool="Assembly"]');
+  await page.waitForFunction(() => window.mill.asm.active && document.querySelectorAll("#tree .row").length === 3, null, { timeout: 30000 }); await quiet();
+  assert.equal(await st("a.asm.parts[1].doc.features[1].distance"), 20);
+  assert.match(await page.textContent("#partinfo"), /× 4[05]\b|× 45\b|× 20\b/);
+  const zmax = await st("(() => { const b = a.built.get(a.asm.parts[1].id).result.bbox; return b.max[2]; })()");
+  assert.equal(zmax, 20);
+  // Undo in the assembly takes the part change back.
+  await page.keyboard.press("Meta+z"); await quiet(); await settle(800);
+  assert.equal(await st("a.asm.parts[1].doc.features[1].distance"), 8);
+});
+
+await step("Show Alone hides the other parts, and Show all brings the parts back", async () => {
+  await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances[1].id); }); await settle(200);
+  await page.keyboard.press("i"); await quiet();
+  assert.deepEqual(await st("a.asm.instances.map((i) => !!i.hidden)"), [true, false, true]);
+  assert.match(await page.textContent("#tree .row.showall"), /Show all \(2 hidden\)/);
+  await page.locator("#tree .row.showall").click(); await quiet();
+  assert.deepEqual(await st("a.asm.instances.map((i) => !!i.hidden)"), [false, false, false]);
+  assert.equal(await page.locator("#tree .row.showall").count(), 0);
+});
+
+await step("Repeat places a row of the selected part as one undo step", async () => {
+  await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances[2].id); }); await settle(200);
+  const from = await st("a.asm.instances[2].pos.slice()");
+  await page.locator('#inspector button[data-key="repeat"]').click(); await settle(150);
+  const count = page.locator('#inspector input[data-key="rcount"]');
+  await count.fill("4"); await count.press("Enter"); await settle(150);
+  await page.click('#rep-axis [data-v="y"]'); await settle(150);
+  const sp = page.locator('#inspector input[data-key="rspace"]');
+  await sp.fill("15"); await sp.press("Enter"); await settle(150);
+  await page.locator('#inspector button[data-key="repeat-go"]').click(); await quiet();
+  assert.equal(await st("a.asm.instances.length"), 6);
+  assert.deepEqual(await st("a.asm.instances.slice(3).map((i) => i.pos)"), [1, 2, 3].map((k) => [from[0], from[1] + 15 * k, from[2]]));
+  assert.deepEqual(await st("a.asm.instances.slice(3).map((i) => i.name)"), ["Bar:3", "Bar:4", "Bar:5"]);
+  // Five placements of one part fold into one line of the list; the line with the selected part is open.
+  assert.equal(await page.locator("#tree .row.group").count(), 1);
+  assert.match(await page.textContent("#tree .row.group"), /Bar\s*× 5/);
+  assert.equal(await page.locator("#tree .row.child").count(), 5);
+  await page.locator("#tree .row.group").click(); await settle(200);
+  assert.equal(await page.locator("#tree .row.child").count(), 0);
+  assert.equal(await st("a.selected"), null);
+  await page.locator("#tree .row.group").click(); await settle(200);
+  assert.equal(await page.locator("#tree .row.child").count(), 5);
+  await shot("assembly-4-repeat");
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.equal(await st("a.asm.instances.length"), 3);
+});
+
+await step("the Colors choice recolors the parts by position, in one undo step", async () => {
+  assert.equal(await page.inputValue("#palette"), "Pastel");
+  const before = await st("a.asm.instances.map((i) => i.color)");
+  await page.selectOption("#palette", "Jungle"); await settle(300);
+  const after = await st("a.asm.instances.map((i) => i.color)");
+  assert.equal(await st("a.asm.palette"), "Jungle");
+  assert.ok(after.every((c, k) => c !== before[k]), "every part has a new color");
+  // Parts that shared a color still share one.
+  assert.equal(new Set(after).size, new Set(before).size);
+  assert.equal(await page.locator("#partinfo .palchips i").count(), 8);
+  const fits = await page.evaluate(() => document.querySelector("#partinfo .palchips").getBoundingClientRect().right <= document.getElementById("left").getBoundingClientRect().right - 4);
+  assert.ok(fits, "the color chips run past the panel");
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.deepEqual(await st("a.asm.instances.map((i) => i.color)"), before);
+  assert.equal(await page.inputValue("#palette"), "Pastel");
+});
+
+await step("hide, delete, and the file round trip", async () => {
+  await page.locator("#tree .row", { hasText: "Bar:2" }).hover();
+  await page.locator("#tree .row", { hasText: "Bar:2" }).locator(".rowbtn.eye").click(); await settle(300);
+  assert.equal(await st("a.asm.instances[2].hidden"), true);
+  const text = await st("a.text()");
+  await page.evaluate(() => window.mill.asm.select(null));
+  await page.locator("#tree .row", { hasText: "Bar:1" }).click(); await settle(200);
+  assert.equal(await st("a.selectedInstance()?.name"), "Bar:1");
+  await page.keyboard.press("Delete"); await quiet();
+  assert.deepEqual(await st("a.asm.instances.map((i) => i.name)"), ["Sample Plate:1", "Bar:2"]);
+  // A file opens in a tab of its own: the assembly with the unsaved change stays open beside the file, and nothing is asked.
+  const before = await st("m.tabs.list().length");
+  await page.evaluate((text) => window.mill.runCommand("open-document", { name: "rig.millasm", text, path: null }), text);
+  await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.instances.length === 3 && document.querySelectorAll("#tree .row[data-id]").length === 3, null, { timeout: 30000 }); await quiet();
+  assert.equal(await st("m.tabs.list().length"), before + 1);
+  // The tab that was left still has its two parts.
+  const from = await st("m.tabs.list().findIndex((t) => t.active) - 1");
+  await page.locator("#tabs .tab").nth(from).click();
+  await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.instances.length === 2, null, { timeout: 30000 }); await quiet();
+  await page.locator("#tabs .tab").nth(from + 1).click();
+  await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.instances.length === 3 && document.querySelectorAll("#tree .row[data-id]").length === 3, null, { timeout: 30000 }); await quiet();
+  assert.equal(await st("a.asm.instances[2].hidden"), true);
+  assert.equal(await page.locator("#tree .row.suppressed").count(), 1);
+});
+
+await step("opening a part by itself puts the assembly away", async () => {
+  await page.evaluate((d) => window.mill.setDocument(d), bar); await quiet();
+  assert.equal(await st("a.open"), false);
+  assert.ok(!(await page.evaluate(() => document.body.classList.contains("asm"))));
+  assert.equal(await page.textContent("#left .panel-title"), "Features");
+  assert.ok(await page.locator('#tools [data-tool="Extrude"]').count());
+  assert.equal(await st("+s.result.volume.toFixed(3)"), 2400);
+  assert.ok(await page.locator("#measurebtn").isVisible());
+});
+
+console.log(results.join("\n"));
+console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
+await browser.close(); await server.close();
+process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);

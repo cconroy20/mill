@@ -1,0 +1,75 @@
+// One Extrude tool: the two-way arrow adds material when dragged away from the part and cuts when dragged into the part.
+import assert from "node:assert/strict";
+import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+
+const results = [];
+const step = async (name, fn) => {
+  try { await fn(); results.push(`ok   ${name}`); }
+  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 4).join(" | ")}`); await shot(`fail-extrude-${name.replace(/\W+/g, "_")}`); }
+};
+const XY = { kind: "base", name: "XY" };
+// Block 40 x 40 x 20 (vol 32000) with a 10 x 10 pad, 5 high, on top (vol 500).
+const doc = [
+  { id: "s1", type: "sketch", name: "Sketch 1", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w: 40, h: 40 }] },
+  { id: "e1", type: "extrude", name: "Extrude 1", sketch: "s1", distance: 20, op: "add" },
+  { id: "s2", type: "sketch", name: "Sketch 2", plane: { kind: "base", name: "XY", offset: 20 }, profiles: [{ type: "rect", x: 0, y: 0, w: 10, h: 10 }] },
+  { id: "e2", type: "extrude", name: "Extrude 2", sketch: "s2", distance: 5, op: "add" },
+];
+const feat = (id) => page.evaluate((id) => { const f = window.mill.state.doc.features.find((g) => g.id === id); return { op: f.op, distance: f.distance, name: f.name }; }, id);
+const vol = () => page.evaluate(() => window.mill.state.result.volume);
+const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
+const knob = async () => { const b = await page.locator("#extrude-knob").boundingBox(); assert.ok(b, "handle is shown"); return [b.x + b.width / 2, b.y + b.height / 2]; };
+const drag = async (dy) => { const c = await knob(); await page.mouse.move(c[0], c[1]); await page.mouse.down(); await page.mouse.move(c[0], c[1] + dy, { steps: 10 }); await page.mouse.up(); await waitBuild(); };
+
+await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
+await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await page.evaluate((features) => { window.__r = window.mill.state.result; window.mill.setDocument({ format: "mill-part", version: 1, name: "extrude", units: "mm", features }); }, doc);
+await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__r, null, { timeout: 30000 });
+await waitBuild();
+
+await step("the toolbar has one Extrude tool and no Cut tool", async () => {
+  assert.equal(await page.locator('#tools [data-tool="Extrude"]').count(), 1);
+  assert.equal(await page.locator('#tools [data-tool="Cut"]').count(), 0);
+});
+
+await step("dragging the arrow into the part turns the pad into a cut", async () => {
+  await page.evaluate(() => window.mill.actions.selectFeature("e2")); await waitBuild();
+  await shot("extrude-1-add");
+  await drag(160);
+  const f = await feat("e2");
+  assert.equal(f.op, "cut");
+  assert.equal(f.name, "Cut 1");
+  assert.ok(f.distance > 0);
+  assert.ok(Math.abs(await vol() - (32000 - 100 * f.distance)) < 1, "volume is the block less the pocket");
+  assert.equal(await page.locator("#inspector .seg .on, #inspector .seg button.on").first().textContent(), "Cut", "the inspector shows the cut");
+  await shot("extrude-2-cut");
+});
+
+await step("one undo restores the pad", async () => {
+  await page.evaluate(() => window.mill.actions.undo()); await waitBuild();
+  const f = await feat("e2");
+  assert.deepEqual(f, { op: "add", distance: 5, name: "Extrude 2" });
+});
+
+await step("dragging back out returns to added material", async () => {
+  await drag(160);
+  assert.equal((await feat("e2")).op, "cut");
+  await drag(-260);
+  const f = await feat("e2");
+  assert.equal(f.op, "add");
+  assert.equal(f.name, "Extrude 2");
+  assert.ok(Math.abs(await vol() - (32000 + 100 * f.distance)) < 1);
+});
+
+await step("the first extrude cannot become a cut", async () => {
+  await page.evaluate(() => window.mill.actions.selectFeature("e1")); await waitBuild();
+  await drag(400);
+  const f = await feat("e1");
+  assert.equal(f.op, "add");
+  assert.ok(f.distance > 0);
+});
+
+console.log(results.join("\n"));
+console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
+await browser.close(); await server.close();
+process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);

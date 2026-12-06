@@ -1,0 +1,84 @@
+// Opens a STEP file through the file input, then edits the imported part.
+// Usage: node test/ui-import.mjs [file.step]   (default: a small part written by the engine)
+import assert from "node:assert/strict";
+import { readFileSync, existsSync } from "node:fs";
+import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+
+const file = process.argv[2];
+const results = [];
+const step = async (name, fn) => {
+  try { await fn(); results.push(`ok   ${name}`); }
+  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 4).join(" | ")}`); await shot(`fail-import-${name.replace(/\W+/g, "_")}`); }
+};
+const idle = () => page.waitForFunction(() => window.mill.state.result && !window.mill.viewer.animating, null, { timeout: 120000 });
+
+await page.goto(url);
+await page.waitForFunction(() => window.mill && window.mill.state.ready, null, { timeout: 60000 });
+
+let stepText;
+if (file) stepText = readFileSync(file, "utf8");
+else {
+  // Build a plate with a hole, export it as STEP, and use that text as the import.
+  await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "src", units: "mm", features: [
+    { id: "s1", name: "Sketch 1", type: "sketch", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 80, h: 50 }, { type: "circle", x: 10, y: 5, r: 8 }] },
+    { id: "e1", name: "Extrude 1", type: "extrude", sketch: "s1", distance: 12, op: "add" } ] }));
+  await idle();
+  stepText = await page.evaluate(async () => new TextDecoder().decode(await window.mill.kernel.exportSTEP()));
+}
+
+await step("open a STEP file", async () => {
+  await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "Untitled", units: "mm", features: [] }));
+  await settle(500);
+  await page.evaluate(() => { window.__rc = window.mill.state.result; });
+  await page.setInputFiles("#fileinput", { name: "part.step", mimeType: "model/step", buffer: Buffer.from(stepText) });
+  await page.waitForFunction(() => window.mill.state.doc.features[0]?.type === "import", null, { timeout: 30000 });
+  await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__rc && window.mill.state.doc.features.length === 1, null, { timeout: 120000 });
+  await idle(); await settle(600);
+  const r = await page.evaluate(() => { const r = window.mill.state.result; return { errors: r.errors, volume: r.volume, faces: r.faces.length, valid: r.valid, ms: r.ms, tris: r.mesh.indices.length / 3 }; });
+  console.log("import", JSON.stringify(r));
+  assert.deepEqual(Object.keys(r.errors ?? {}), []);
+  assert.ok(r.volume > 0 && r.faces > 0);
+  if (!file) assert.ok(Math.abs(r.volume - (80 * 50 * 12 - Math.PI * 64 * 12)) < 1);
+  await shot("import-1-opened");
+});
+
+await step("views of the imported part", async () => {
+  for (const v of ["front", "top", "right", "iso"]) {
+    await page.evaluate((n) => window.mill.viewer.view(n, false), v); await settle(300);
+    const cov = await page.evaluate(() => { const { data } = window.mill.viewer.readPixels(); let c = 0; for (let i = 3; i < data.length; i += 4) if (data[i] > 127) c++; return c / (data.length / 4); });
+    assert.ok(cov > 0.02, `${v} view coverage ${cov}`);
+    await shot(`import-2-${v}`);
+  }
+});
+
+await step("hover picks a face of the imported part", async () => {
+  const box = await page.locator("#canvas").boundingBox();
+  let hit = null;
+  for (const [fx, fy] of [[0.45, 0.5], [0.4, 0.45], [0.5, 0.55], [0.35, 0.5], [0.45, 0.4]]) {
+    await page.mouse.move(box.x + box.width * fx, box.y + box.height * fy); await settle(120);
+    hit = await page.evaluate(([x, y]) => window.mill.viewer.pick(x, y, { faces: true, edges: true }) ?? null, [box.x + box.width * fx, box.y + box.height * fy]);
+    if (hit) break;
+  }
+  assert.ok(hit, "no face or edge under the pointer");
+});
+
+if (!file) await step("cut a pocket in the imported part and save a round trip", async () => {
+  await page.evaluate(() => {
+    const d = structuredClone(window.mill.state.doc);
+    d.features.push({ id: "s2", name: "Sketch 1", type: "sketch", plane: { kind: "base", name: "XY", offset: 12 }, profiles: [{ type: "rect", x: -20, y: 0, w: 20, h: 20 }] });
+    d.features.push({ id: "c2", name: "Cut 1", type: "extrude", sketch: "s2", distance: 5, op: "cut" });
+    window.__rc = window.mill.state.result;
+    window.mill.setDocument(d);
+  });
+  await page.waitForFunction(() => window.mill.state.result !== window.__rc, null, { timeout: 60000 });
+  await idle();
+  const r = await page.evaluate(() => ({ v: window.mill.state.result.volume, e: window.mill.state.result.errors }));
+  console.log("after cut", JSON.stringify(r));
+  assert.ok(Math.abs(r.v - (80 * 50 * 12 - Math.PI * 64 * 12 - 20 * 20 * 5)) < 1, `volume ${r.v}`);
+  await shot("import-3-cut");
+});
+
+console.log(results.join("\n"));
+console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
+await browser.close(); await server.close();
+process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);

@@ -1,0 +1,73 @@
+{
+  "name": "mill",
+  "version": "1.0.0",
+  "description": "Mill: a parametric CAD program",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "app": "vite build && npm run build:host && electron .",
+    "app:dev": "MILL_DEV_URL=http://localhost:5199 electron .",
+    "test:ui": "node test/ui-flow.mjs && node test/ui-flow2.mjs && node test/ui-render.mjs && node test/ui-import.mjs && node test/ui-section.mjs && node test/ui-order.mjs && node test/ui-dims.mjs && node test/ui-constraints.mjs && node test/ui-panel.mjs && node test/ui-extrude.mjs && node test/ui-lines.mjs && node test/ui-measure.mjs && node test/ui-holes.mjs && node test/ui-params.mjs && node test/ui-drawing.mjs && node test/ui-construction.mjs && node test/ui-assist.mjs && node test/ui-units.mjs && node test/ui-paths.mjs && node test/ui-project.mjs && node test/ui-orient.mjs && node test/ui-pushpull.mjs && node test/ui-faceclick.mjs && node test/ui-assembly.mjs && node test/ui-mates.mjs && node test/ui-asmcheck.mjs && node test/ui-hardware.mjs && node test/ui-toolbar.mjs && node test/ui-quickrender.mjs && node test/ui-groups.mjs && node test/ui-shapes.mjs && node test/ui-tabs.mjs && node test/ui-sweep.mjs && node test/ui-store.mjs && node test/ui-foundholes.mjs && node test/ui-default.mjs",
+    "dist": "vite build && npm run build:host && electron-builder --mac --dir && sh scripts/bundle-kernel.sh release/mac-arm64/Mill.app",
+    "build:kernel": "cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/opencascade && cmake --build native/build -j 8",
+    "build:host": "vite build --config vite.host.config.mjs",
+    "test:native": "MILL_KERNEL=native node --test test/*.test.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/three": "^0.187.0",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "playwright": "^1.65.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "replicad": "^1.2.1",
+    "replicad-opencascadejs": "^1.2.1",
+    "three": "^0.187.0"
+  },
+  "productName": "Mill",
+  "build": {
+    "appId": "org.conroy.mill",
+    "productName": "Mill",
+    "files": [
+      "dist/**",
+      "electron/**",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.graphics-design",
+      "target": "dir",
+      "identity": null,
+      "icon": "electron/icon.icns"
+    },
+    "fileAssociations": [
+      {
+        "ext": "mill",
+        "name": "Mill Part",
+        "role": "Editor"
+      },
+      {
+        "ext": "millasm",
+        "name": "Mill Assembly",
+        "role": "Editor"
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "extraResources": [
+      {
+        "from": "native/build/millkernel.node",
+        "to": "millkernel.node"
+      }
+    ]
+  }
+}

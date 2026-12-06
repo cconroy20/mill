@@ -1,0 +1,135 @@
+// Tabs: several parts and assemblies open at once, each with its own undo history, file and view.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+
+const results = [];
+const step = async (name, fn) => {
+  try { await fn(); results.push(`ok   ${name}`); }
+  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-tabs-${name.replace(/\W+/g, "_")}`); }
+};
+const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; const a = m.asm; return ${expr}; })()`);
+const quiet = async () => { await page.evaluate(() => window.mill.tabs.settled()); await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
+const tabsNow = () => st("m.tabs.list().map((t) => (t.active ? '*' : '') + t.kind + ':' + t.name)");
+const near = (a, b, tol = 2e-3) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+let asked = 0;
+page.on("dialog", (d) => { asked++; void d.accept(); });
+
+await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
+await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+const plate = fs.readFileSync(new URL("../public/default-part.mill", import.meta.url), "utf8");
+
+await step("one tab at the start; a file opens into the empty tab, a second part opens beside", async () => {
+  assert.deepEqual(await tabsNow(), ["*part:Untitled"]);
+  assert.equal(await page.locator("#tabs .tab").count(), 1);
+  await page.evaluate((text) => window.mill.runCommand("open-document", { name: "plate.mill", text, path: null }), plate); await quiet();
+  assert.deepEqual(await tabsNow(), ["*part:Sample Plate"]); // the empty tab was used
+  await page.click("#tabs .tabadd"); await quiet();
+  assert.deepEqual(await tabsNow(), ["part:Sample Plate", "*part:Untitled"]);
+  assert.equal(await st("s.doc.features.length"), 0);
+  assert.equal(asked, 0); // no question: nothing is replaced
+});
+
+await step("a shape goes into the empty tab; each tab keeps its part, its undo steps and its view", async () => {
+  await page.click('#tools [data-tool="Shapes"]'); await settle(200);
+  await page.selectOption('#inspector select[data-key="shape-kind"]', "cylinder"); await settle(150);
+  await page.click('#inspector [data-key="shape-make"]'); await quiet();
+  assert.deepEqual(await tabsNow(), ["part:Sample Plate", "*part:Cylinder"]);
+  // Change the cylinder (one undo step), and look at the part from the front.
+  const f = page.locator("#params input").nth(1);
+  await f.fill("40"); await f.press("Enter");
+  await page.waitForFunction(() => Math.abs(window.mill.state.result.volume - Math.PI * 400 * 30) < 1, null, { timeout: 30000 });
+  await page.click("#viewbtns >> text=Front"); await quiet();
+  assert.equal(await st("s.undo.length"), 1);
+  // Over to the plate: the plate is whole, with no undo steps, in its own view.
+  await page.click("#tabs .tab >> nth=0"); await quiet();
+  assert.deepEqual(await tabsNow(), ["*part:Sample Plate", "part:Cylinder"]);
+  assert.equal(await page.inputValue("#docname"), "Sample Plate");
+  assert.equal(await st("s.doc.features.length"), 13);
+  assert.equal(await st("s.undo.length"), 0);
+  near(await st("s.result.volume"), 18713.5, 1e-3);
+  const plateView = await st("m.viewer.getView().dir");
+  // Back to the cylinder: the change, the undo step and the front view are all there.
+  await page.click("#tabs .tab >> nth=1"); await quiet();
+  near(await st("s.result.volume"), Math.PI * 400 * 30);
+  assert.equal(await st("s.undo.length"), 1);
+  const cylView = await st("m.viewer.getView().dir");
+  assert.ok(Math.abs(cylView[0] - plateView[0]) + Math.abs(cylView[1] - plateView[1]) > 0.2, "each tab keeps its own view");
+  await page.keyboard.press("Meta+z");
+  await page.waitForFunction(() => Math.abs(window.mill.state.result.volume - Math.PI * 100 * 30) < 1, null, { timeout: 30000 });
+  await page.keyboard.press("Meta+Shift+z");
+  await page.waitForFunction(() => Math.abs(window.mill.state.result.volume - Math.PI * 400 * 30) < 1, null, { timeout: 30000 });
+  await shot("tabs-1-two-parts");
+});
+
+await step("a new assembly opens in a third tab with a copy of the part; Add Part offers the parts in the other tabs", async () => {
+  await page.click("#tabs .tab >> nth=0"); await quiet();
+  await page.evaluate(() => window.mill.runCommand("new-assembly"));
+  await page.waitForFunction(() => window.mill.asm.active && document.querySelectorAll("#tree .row").length === 1, null, { timeout: 30000 }); await quiet();
+  assert.deepEqual(await tabsNow(), ["part:Sample Plate", "*assembly:Assembly", "part:Cylinder"]);
+  await page.click('#tools [data-tool="Add Part"]'); await settle(200);
+  const items = await page.$$eval("#menu button span", (b) => b.map((x) => x.textContent));
+  assert.deepEqual(items, ["From a file…", "Sample Plate", "Cylinder"]);
+  await page.click('#menu button:has-text("Cylinder")');
+  await page.waitForFunction(() => window.mill.asm.asm?.instances.length === 2, null, { timeout: 30000 }); await quiet();
+  assert.equal(await st("a.asm.parts[1].name"), "Cylinder");
+  // The copy in the assembly has the changed diameter of the tab.
+  near(await st("a.built.get(a.asm.instances[1].part).result.volume"), Math.PI * 400 * 30);
+  await shot("tabs-2-assembly");
+});
+
+await step("an assembly keeps its parts, mates of undo and view across a switch; the part tab is untouched by the assembly", async () => {
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.equal(await st("a.asm.instances.length"), 1);
+  await page.click("#tabs .tab >> nth=2"); await quiet();
+  assert.equal(await st("a.active"), false);
+  assert.equal(await page.textContent("#left .panel-title"), "Features");
+  near(await st("s.result.volume"), Math.PI * 400 * 30);
+  await page.click("#tabs .tab >> nth=1"); await quiet();
+  await page.waitForFunction(() => window.mill.asm.active && document.querySelectorAll("#tree .row").length === 1, null, { timeout: 30000 });
+  assert.equal(await st("a.asm.instances.length"), 1);
+  await page.keyboard.press("Meta+Shift+z"); await quiet();
+  assert.equal(await st("a.asm.instances.length"), 2); // the undo history came back with the tab
+  // A part edited inside the assembly is settled before the tab is left.
+  await st("a.editPart(a.asm.instances[1].id)"); await quiet();
+  await page.click("#tabs .tab >> nth=0"); await quiet();
+  assert.equal(await page.inputValue("#docname"), "Sample Plate");
+  assert.equal(await st("a.active"), false);
+});
+
+await step("Ctrl+Tab goes round the tabs; closing asks only where changes would be lost; the last tab leaves an empty part", async () => {
+  await page.keyboard.press("Control+Tab"); await quiet();
+  assert.equal((await tabsNow()).findIndex((t) => t.startsWith("*")), 1);
+  await page.keyboard.press("Control+Shift+Tab"); await quiet();
+  assert.equal((await tabsNow()).findIndex((t) => t.startsWith("*")), 0);
+  // The plate has no changes: no question.
+  asked = 0;
+  await page.click("#tabs .tab.active .tabclose"); await quiet();
+  assert.equal(asked, 0);
+  assert.deepEqual(await tabsNow(), ["*assembly:Assembly", "part:Cylinder"]);
+  // The assembly has changes: one question.
+  await page.click("#tabs .tab.active .tabclose"); await quiet();
+  assert.equal(asked, 1);
+  assert.deepEqual(await tabsNow(), ["*part:Cylinder"]);
+  assert.equal(await st("a.active"), false);
+  near(await st("s.result.volume"), Math.PI * 400 * 30);
+  // The changed cylinder asks too; then one empty part is left.
+  await page.click("#tabs .tab.active .tabclose"); await quiet();
+  assert.equal(asked, 2);
+  assert.deepEqual(await tabsNow(), ["*part:Untitled"]);
+  assert.equal(await st("s.doc.features.length"), 0);
+});
+
+await step("a tab that is not in view closes without coming into view", async () => {
+  await page.evaluate((text) => window.mill.runCommand("open-document", { name: "plate.mill", text, path: null }), plate); await quiet();
+  await page.click("#tabs .tabadd"); await quiet();
+  assert.deepEqual(await tabsNow(), ["part:Sample Plate", "*part:Untitled"]);
+  await page.hover("#tabs .tab >> nth=0");
+  await page.click("#tabs .tab >> nth=0 >> .tabclose"); await quiet();
+  assert.deepEqual(await tabsNow(), ["*part:Untitled"]);
+});
+
+console.log(results.join("\n"));
+console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
+await browser.close(); await server.close();
+process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);

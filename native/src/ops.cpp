@@ -1,0 +1,381 @@
+// Building and changing solids: wires and faces from points, prisms, revolutions, lofts, pipes, booleans,
+// fillets, chamfers, shells, and the record of which face became which.
+#include "common.h"
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeShape.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepFilletAPI_MakeChamfer.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepOffsetAPI_MakePipe.hxx>
+#include <BRepOffsetAPI_MakeThickSolid.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
+#include <BRepTools.hxx>
+#include <BRep_Builder.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <Geom_Circle.hxx>
+#include <ShapeFix_Solid.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
+#include <TopTools_ListOfShape.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
+#include <gp_Ax1.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Trsf.hxx>
+#include <cmath>
+#include <memory>
+
+// ---------- the record of an operation ----------
+
+/** Keeps the builder of an operation alive, so that JavaScript can ask what became of each input face. */
+class HistoryObj : public Napi::ObjectWrap<HistoryObj> {
+ public:
+  static Napi::FunctionReference ctor;
+  static void Init(Napi::Env env) {
+    ctor = Napi::Persistent(DefineClass(env, "History", {}));
+    ctor.SuppressDestruct();
+  }
+  static Napi::Object Make(Napi::Env, std::shared_ptr<BRepBuilderAPI_MakeShape> b) {
+    Napi::Object o = ctor.New({});
+    Unwrap(o)->builder = std::move(b);
+    return o;
+  }
+  static BRepBuilderAPI_MakeShape& Of(const Napi::Value& v) {
+    if (!v.IsObject() || !v.As<Napi::Object>().InstanceOf(ctor.Value())) throw Napi::TypeError::New(v.Env(), "The record of an operation was expected");
+    return *Unwrap(v.As<Napi::Object>())->builder;
+  }
+  explicit HistoryObj(const Napi::CallbackInfo& info) : Napi::ObjectWrap<HistoryObj>(info) {}
+  std::shared_ptr<BRepBuilderAPI_MakeShape> builder;
+};
+Napi::FunctionReference HistoryObj::ctor;
+
+static Napi::Array hashesOf(Napi::Env env, const TopTools_ListOfShape& list) {
+  Napi::Array out = Napi::Array::New(env);
+  uint32_t n = 0;
+  for (TopTools_ListOfShape::Iterator it(list); it.More(); it.Next()) out.Set(n++, shapeHash(it.Value()));
+  return out;
+}
+
+static Napi::Object withHistory(Napi::Env env, std::shared_ptr<BRepBuilderAPI_MakeShape> b) {
+  Napi::Object out = Napi::Object::New(env);
+  out.Set("shape", ShapeObj::Make(env, b->Shape()));
+  out.Set("history", HistoryObj::Make(env, b));
+  return out;
+}
+
+// historyDeleted(history, shape), historyModified(history, shape), historyGenerated(history, shape)
+static Napi::Value HistoryDeleted(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value { return Napi::Boolean::New(info.Env(), HistoryObj::Of(info[0]).IsDeleted(ShapeObj::Of(info[1]))); });
+}
+static Napi::Value HistoryModified(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value { return hashesOf(info.Env(), HistoryObj::Of(info[0]).Modified(ShapeObj::Of(info[1]))); });
+}
+static Napi::Value HistoryGenerated(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value { return hashesOf(info.Env(), HistoryObj::Of(info[0]).Generated(ShapeObj::Of(info[1]))); });
+}
+
+// ---------- wires and faces ----------
+
+// wire(segments): segments are ["l", a, b] (line), ["a", a, mid, b] (arc through three points) or
+// ["c", center, normal, radius] (whole circle). The segments must join end to end.
+static Napi::Value Wire(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    Napi::Env env = info.Env();
+    Napi::Array segs = info[0].As<Napi::Array>();
+    BRepBuilderAPI_MakeWire mk;
+    for (uint32_t i = 0; i < segs.Length(); i++) {
+      Napi::Array s = segs.Get(i).As<Napi::Array>();
+      const std::string t = s.Get(0u).As<Napi::String>().Utf8Value();
+      TopoDS_Edge edge;
+      if (t == "l") {
+        edge = BRepBuilderAPI_MakeEdge(toPnt(s.Get(1u)), toPnt(s.Get(2u))).Edge();
+      } else if (t == "a") {
+        GC_MakeArcOfCircle arc(toPnt(s.Get(1u)), toPnt(s.Get(2u)), toPnt(s.Get(3u)));
+        if (!arc.IsDone()) throw Napi::Error::New(env, "An arc could not be drawn through its three points");
+        edge = BRepBuilderAPI_MakeEdge(arc.Value()).Edge();
+      } else if (t == "c") {
+        gp_Circ circ(gp_Ax2(toPnt(s.Get(1u)), toDir(s.Get(2u))), s.Get(3u).As<Napi::Number>().DoubleValue());
+        if (s.Length() > 4) circ = gp_Circ(gp_Ax2(toPnt(s.Get(1u)), toDir(s.Get(2u)), toDir(s.Get(4u))), s.Get(3u).As<Napi::Number>().DoubleValue());
+        edge = BRepBuilderAPI_MakeEdge(circ).Edge();
+      } else {
+        throw Napi::TypeError::New(env, "Unknown segment: " + t);
+      }
+      mk.Add(edge);
+      if (!mk.IsDone()) throw Napi::Error::New(env, "The outline does not join up into one line");
+    }
+    return ShapeObj::Make(env, mk.Wire());
+  });
+}
+
+// wireOf(edges): edges (or wires) joined into one wire.
+static Napi::Value WireOf(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    Napi::Array parts = info[0].As<Napi::Array>();
+    BRepBuilderAPI_MakeWire mk;
+    for (uint32_t i = 0; i < parts.Length(); i++) {
+      const TopoDS_Shape& s = ShapeObj::Of(parts.Get(i));
+      if (s.ShapeType() == TopAbs_EDGE) mk.Add(TopoDS::Edge(s));
+      else mk.Add(TopoDS::Wire(s));
+    }
+    if (!mk.IsDone()) throw Napi::Error::New(info.Env(), "The edges do not join up into one line");
+    return ShapeObj::Make(info.Env(), mk.Wire());
+  });
+}
+
+// face(wire, holes?): the flat face inside a closed wire, less the holes.
+static Napi::Value Face(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    Napi::Env env = info.Env();
+    BRepBuilderAPI_MakeFace mk(TopoDS::Wire(ShapeObj::Of(info[0])), true);
+    if (!mk.IsDone()) throw Napi::Error::New(env, "The outline does not lie in one plane, or does not close");
+    if (info.Length() > 1 && info[1].IsArray()) {
+      Napi::Array holes = info[1].As<Napi::Array>();
+      for (uint32_t i = 0; i < holes.Length(); i++) mk.Add(TopoDS::Wire(ShapeObj::Of(holes.Get(i)).Reversed()));
+    }
+    return ShapeObj::Make(env, mk.Face());
+  });
+}
+
+// vertex(point)
+static Napi::Value Vertex(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value { return ShapeObj::Make(info.Env(), BRepBuilderAPI_MakeVertex(toPnt(info[0])).Vertex()); });
+}
+
+// outerWire(face): the outside boundary of a face.
+static Napi::Value OuterWire(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value { return ShapeObj::Make(info.Env(), BRepTools::OuterWire(TopoDS::Face(ShapeObj::Of(info[0])))); });
+}
+
+// ---------- copies and motions ----------
+
+// copy(shape): a copy with geometry of its own.
+static Napi::Value Copy(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    BRepBuilderAPI_Copy mk(ShapeObj::Of(info[0]), true, false);
+    return ShapeObj::Make(info.Env(), mk.Shape());
+  });
+}
+
+// transform(shape, m): m is the 3 x 4 matrix of a motion, mirror or even scaling, row by row. Always a copy.
+static Napi::Value Transform(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    Napi::Array m = info[1].As<Napi::Array>();
+    double v[12];
+    for (uint32_t i = 0; i < 12; i++) v[i] = m.Get(i).As<Napi::Number>().DoubleValue();
+    gp_Trsf t;
+    t.SetValues(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
+    BRepBuilderAPI_Transform mk(ShapeObj::Of(info[0]), t, true);
+    return ShapeObj::Make(info.Env(), mk.Shape());
+  });
+}
+
+// located(shape, m): the same geometry at another place (no copy; the placement is multiplied on).
+static Napi::Value Located(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    Napi::Array m = info[1].As<Napi::Array>();
+    double v[12];
+    for (uint32_t i = 0; i < 12; i++) v[i] = m.Get(i).As<Napi::Number>().DoubleValue();
+    gp_Trsf t;
+    t.SetValues(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
+    return ShapeObj::Make(info.Env(), ShapeObj::Of(info[0]).Moved(TopLoc_Location(t)));
+  });
+}
+
+// ---------- solids from profiles ----------
+
+// prism(shape, vector)
+static Napi::Value Prism(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    BRepPrimAPI_MakePrism mk(ShapeObj::Of(info[0]), toVec(info[1]), false, true);
+    return ShapeObj::Make(info.Env(), mk.Shape());
+  });
+}
+
+// revolve(shape, origin, axis, degrees)
+static Napi::Value Revolve(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    const gp_Ax1 axis(toPnt(info[1]), toDir(info[2]));
+    const double deg = info[3].As<Napi::Number>().DoubleValue();
+    if (std::abs(std::abs(deg) - 360.0) < 1e-9) {
+      BRepPrimAPI_MakeRevol mk(ShapeObj::Of(info[0]), axis, false);
+      return ShapeObj::Make(info.Env(), mk.Shape());
+    }
+    BRepPrimAPI_MakeRevol mk(ShapeObj::Of(info[0]), axis, deg * M_PI / 180.0, false);
+    return ShapeObj::Make(info.Env(), mk.Shape());
+  });
+}
+
+// loft(wires, ruled): a solid through the wires, in order.
+static Napi::Value Loft(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    Napi::Array wires = info[0].As<Napi::Array>();
+    BRepOffsetAPI_ThruSections mk(true, info[1].ToBoolean().Value(), 1e-6);
+    for (uint32_t i = 0; i < wires.Length(); i++) mk.AddWire(TopoDS::Wire(ShapeObj::Of(wires.Get(i))));
+    mk.Build();
+    if (!mk.IsDone()) throw Napi::Error::New(info.Env(), "The loft could not be built");
+    return ShapeObj::Make(info.Env(), mk.Shape());
+  });
+}
+
+// pipe(wire, profile): the profile carried along the wire.
+static Napi::Value Pipe(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    BRepOffsetAPI_MakePipe mk(TopoDS::Wire(ShapeObj::Of(info[0])), ShapeObj::Of(info[1]));
+    return ShapeObj::Make(info.Env(), mk.Shape());
+  });
+}
+
+// ---------- booleans ----------
+
+static std::shared_ptr<BRepAlgoAPI_BooleanOperation> booleanOf(const Napi::CallbackInfo& info) {
+  const TopoDS_Shape& a = ShapeObj::Of(info[0]);
+  const TopoDS_Shape& b = ShapeObj::Of(info[1]);
+  const std::string op = info[2].As<Napi::String>().Utf8Value();
+  std::shared_ptr<BRepAlgoAPI_BooleanOperation> mk;
+  if (op == "fuse") mk = std::make_shared<BRepAlgoAPI_Fuse>(a, b);
+  else if (op == "cut") mk = std::make_shared<BRepAlgoAPI_Cut>(a, b);
+  else if (op == "common") mk = std::make_shared<BRepAlgoAPI_Common>(a, b);
+  else throw Napi::TypeError::New(info.Env(), "Unknown boolean: " + op);
+  mk->Build();
+  if (!mk->IsDone() || mk->HasErrors()) throw Napi::Error::New(info.Env(), "The solids could not be combined");
+  if (info.Length() > 3 && info[3].ToBoolean().Value()) mk->SimplifyResult(true, true, 0.001);
+  return mk;
+}
+
+// boolean(a, b, "fuse" | "cut" | "common", simplify): the result alone.
+static Napi::Value Boolean(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value { return ShapeObj::Make(info.Env(), booleanOf(info)->Shape()); });
+}
+// booleanWithHistory(a, b, op, simplify): { shape, history }.
+static Napi::Value BooleanWithHistory(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value { return withHistory(info.Env(), booleanOf(info)); });
+}
+
+// unify(shape): faces on one surface merged, and their edges.
+static Napi::Value Unify(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    ShapeUpgrade_UnifySameDomain u(ShapeObj::Of(info[0]), true, true, false);
+    u.Build();
+    return ShapeObj::Make(info.Env(), u.Shape());
+  });
+}
+
+// ---------- edges and walls ----------
+
+// fillet(shape, edges, radius) and chamfer(shape, edges, distance): { shape, history }.
+static Napi::Value Fillet(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    auto mk = std::make_shared<BRepFilletAPI_MakeFillet>(ShapeObj::Of(info[0]), ChFi3d_Rational);
+    Napi::Array edges = info[1].As<Napi::Array>();
+    const double r = info[2].As<Napi::Number>().DoubleValue();
+    for (uint32_t i = 0; i < edges.Length(); i++) mk->Add(r, TopoDS::Edge(ShapeObj::Of(edges.Get(i))));
+    mk->Build();
+    if (!mk->IsDone()) {
+      std::string why = "The fillet could not be built";
+      why += " (contours " + std::to_string(mk->NbContours()) + ", faulty " + std::to_string(mk->NbFaultyContours()) + ", faulty vertices " + std::to_string(mk->NbFaultyVertices()) + ")";
+      throw Napi::Error::New(info.Env(), why);
+    }
+    return withHistory(info.Env(), mk);
+  });
+}
+static Napi::Value Chamfer(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    auto mk = std::make_shared<BRepFilletAPI_MakeChamfer>(ShapeObj::Of(info[0]));
+    Napi::Array edges = info[1].As<Napi::Array>();
+    const double d = info[2].As<Napi::Number>().DoubleValue();
+    for (uint32_t i = 0; i < edges.Length(); i++) mk->Add(d, TopoDS::Edge(ShapeObj::Of(edges.Get(i))));
+    mk->Build();
+    if (!mk->IsDone()) throw Napi::Error::New(info.Env(), "The chamfer could not be built");
+    return withHistory(info.Env(), mk);
+  });
+}
+
+// thicken(shape, openFaces, offset, tolerance, "arc" | "intersection"): the hollowed solid, { shape, history }.
+static Napi::Value Thicken(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    TopTools_ListOfShape open;
+    Napi::Array faces = info[1].As<Napi::Array>();
+    for (uint32_t i = 0; i < faces.Length(); i++) open.Append(ShapeObj::Of(faces.Get(i)));
+    const bool arc = info[4].As<Napi::String>().Utf8Value() == "arc";
+    auto mk = std::make_shared<BRepOffsetAPI_MakeThickSolid>();
+    mk->MakeThickSolidByJoin(ShapeObj::Of(info[0]), open, info[2].As<Napi::Number>().DoubleValue(), info[3].As<Napi::Number>().DoubleValue(), BRepOffset_Skin, false, false, arc ? GeomAbs_Arc : GeomAbs_Intersection, false);
+    if (!mk->IsDone()) throw Napi::Error::New(info.Env(), "The shell could not be built");
+    return withHistory(info.Env(), mk);
+  });
+}
+
+// ---------- gathering ----------
+
+// compound(shapes)
+static Napi::Value Compound(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    Napi::Array parts = info[0].As<Napi::Array>();
+    BRep_Builder b;
+    TopoDS_Compound c;
+    b.MakeCompound(c);
+    for (uint32_t i = 0; i < parts.Length(); i++) b.Add(c, ShapeObj::Of(parts.Get(i)));
+    return ShapeObj::Make(info.Env(), c);
+  });
+}
+
+// solidOf(faces): the faces sewn into a closed skin, as a solid.
+static Napi::Value SolidOf(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    Napi::Array faces = info[0].As<Napi::Array>();
+    BRepBuilderAPI_Sewing sew(1e-6, true, true, true, false);
+    for (uint32_t i = 0; i < faces.Length(); i++) sew.Add(ShapeObj::Of(faces.Get(i)));
+    sew.Perform();
+    TopoDS_Shape sewn = sew.SewedShape();
+    if (sewn.IsNull() || sewn.ShapeType() != TopAbs_SHELL) throw Napi::Error::New(info.Env(), "The faces do not close into one skin");
+    ShapeFix_Solid fix;
+    TopoDS_Solid solid = fix.SolidFromShell(TopoDS::Shell(sewn));
+    return ShapeObj::Make(info.Env(), solid);
+  });
+}
+
+// isValid(shape)
+static Napi::Value IsValid(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    BRepCheck_Analyzer a(ShapeObj::Of(info[0]), true, false);
+    return Napi::Boolean::New(info.Env(), a.IsValid());
+  });
+}
+
+void initOps(Napi::Env env, Napi::Object exports) {
+  HistoryObj::Init(env);
+  addFn(env, exports, "historyDeleted", HistoryDeleted);
+  addFn(env, exports, "historyModified", HistoryModified);
+  addFn(env, exports, "historyGenerated", HistoryGenerated);
+  addFn(env, exports, "wire", Wire);
+  addFn(env, exports, "wireOf", WireOf);
+  addFn(env, exports, "face", Face);
+  addFn(env, exports, "outerWire", OuterWire);
+  addFn(env, exports, "vertex", Vertex);
+  addFn(env, exports, "copy", Copy);
+  addFn(env, exports, "transform", Transform);
+  addFn(env, exports, "located", Located);
+  addFn(env, exports, "prism", Prism);
+  addFn(env, exports, "revolve", Revolve);
+  addFn(env, exports, "loft", Loft);
+  addFn(env, exports, "pipe", Pipe);
+  addFn(env, exports, "boolean", Boolean);
+  addFn(env, exports, "booleanWithHistory", BooleanWithHistory);
+  addFn(env, exports, "unify", Unify);
+  addFn(env, exports, "fillet", Fillet);
+  addFn(env, exports, "chamfer", Chamfer);
+  addFn(env, exports, "thicken", Thicken);
+  addFn(env, exports, "compound", Compound);
+  addFn(env, exports, "solidOf", SolidOf);
+  addFn(env, exports, "isValid", IsValid);
+}

@@ -1,0 +1,615 @@
+// Drawing sheet checks (DXF and PDF). Run with: npm test
+import { test, before } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { initKernel } from "./setup.ts";
+import { Engine } from "../src/engine.ts";
+import { parseDXFSheet } from "../src/dxf.ts";
+import type { Prim, SheetPrim } from "../src/dxf.ts";
+import { holeNotes, chamferNotes } from "../src/holes.ts";
+import { drawingSheet, fmtDim, layoutSheet, sheetToDXF, sheetToPDF, textBox } from "../src/drawing.ts";
+import { sheetToSVG } from "../src/drawingui.ts";
+import { drawingOf } from "../src/model.ts";
+import type { Sheet } from "../src/drawing.ts";
+import { textWidth } from "../src/pdf.ts";
+
+before(async () => {
+  await initKernel();
+});
+
+const rectProfile = (w: number, h: number) => ({ type: "rect" as const, x: w / 2, y: h / 2, w, h });
+
+function block(w: number, d: number, h: number, holes = false): Engine {
+  const eng = new Engine();
+  const profiles: any[] = [rectProfile(w, d)];
+  if (holes) {
+    for (const [x, y] of [[10, 10], [70, 10], [10, 40], [70, 40]]) profiles.push({ type: "circle", x, y, r: 3 });
+    profiles.push({ type: "circle", x: 40, y: 25, r: 6 });
+  }
+  const r = eng.rebuild([
+    { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: h, op: "add" },
+  ] as any);
+  assert.deepEqual(r.errors, {});
+  return eng;
+}
+
+interface B {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+function box(prims: SheetPrim[]): B {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const p of prims) {
+    if (p.t === "line") xs.push(p.a[0], p.b[0]), ys.push(p.a[1], p.b[1]);
+    else if (p.t === "circle") xs.push(p.c[0] - p.r, p.c[0] + p.r), ys.push(p.c[1] - p.r, p.c[1] + p.r);
+    else if (p.t === "arc") xs.push(p.c[0] - p.r, p.c[0] + p.r), ys.push(p.c[1] - p.r, p.c[1] + p.r);
+    else if (p.t === "poly") p.pts.forEach((q) => (xs.push(q[0]), ys.push(q[1])));
+    else if (p.t === "tri") p.pts.forEach((q) => (xs.push(q[0]), ys.push(q[1])));
+    else xs.push(p.p[0]), ys.push(p.p[1]);
+  }
+  return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+}
+
+/** Cluster the visible geometry into views by overlapping boxes. */
+function views(prims: SheetPrim[]): B[] {
+  const vis = prims.filter((p) => p.layer === "VISIBLE");
+  const clusters: { b: B; n: number }[] = [];
+  for (const p of vis) {
+    const b = box([p]);
+    const hit = clusters.filter((c) => c.b.x0 <= b.x1 + 0.01 && b.x0 <= c.b.x1 + 0.01 && c.b.y0 <= b.y1 + 0.01 && b.y0 <= c.b.y1 + 0.01);
+    const merged = hit.reduce((a, c) => ({ x0: Math.min(a.x0, c.b.x0), y0: Math.min(a.y0, c.b.y0), x1: Math.max(a.x1, c.b.x1), y1: Math.max(a.y1, c.b.y1) }), b);
+    for (const c of hit) clusters.splice(clusters.indexOf(c), 1);
+    clusters.push({ b: merged, n: 1 });
+  }
+  return clusters.map((c) => c.b);
+}
+
+const near = (a: number, b: number, tol = 0.02) => assert.ok(Math.abs(a - b) < tol, `expected ${b}, got ${a}`);
+const w = (b: B) => b.x1 - b.x0;
+const h = (b: B) => b.y1 - b.y0;
+const texts = (prims: SheetPrim[], layer?: string) => prims.filter((p) => p.t === "text" && (!layer || p.layer === layer)).map((p: any) => p.s as string);
+
+let example: { sheet: Sheet; dxf: string };
+
+test("drawing DXF: block with holes", () => {
+  const eng = block(80, 50, 12, true);
+  const sheet = drawingSheet(eng.body, { name: "Mounting block", material: { name: "6061-T6 aluminum", density: 2.7 }, date: "2026-12-04" });
+  const dxf = sheetToDXF(sheet);
+  example = { sheet, dxf };
+  const prims = parseDXFSheet(dxf);
+  assert.equal(prims.length, sheet.prims.length);
+
+  // Sheet and scale: an 80 mm part fits B at 2:1 (A needs 1:1).
+  assert.equal(sheet.size, "B");
+  assert.equal(sheet.scale, 2);
+  assert.equal(sheet.scaleLabel, "2:1");
+
+  // Three views, aligned in third-angle projection.
+  const vs = views(prims).sort((a, b) => w(b) * h(b) - w(a) * h(a));
+  const s = sheet.scale;
+  const find = (bw: number, bh: number) => vs.find((v) => Math.abs(w(v) - bw * s) < 0.05 && Math.abs(h(v) - bh * s) < 0.05)!;
+  const top = find(80, 50);
+  const front = find(80, 12);
+  const right = find(50, 12);
+  assert.ok(top && front && right, "found the three views");
+  near(front.x0, top.x0);
+  near(front.x1, top.x1);
+  near(front.y0, right.y0);
+  near(front.y1, right.y1);
+  assert.ok(top.y0 > front.y1, "top view above front");
+  assert.ok(right.x0 > front.x1, "right view right of front");
+  assert.equal(vs.length, 4, "three views and the isometric");
+
+  // Dimensions and callouts.
+  const dim = texts(prims, "DIMENSIONS");
+  for (const v of ["80", "50", "12"]) assert.ok(dim.includes(v), `dimension ${v}`);
+  assert.ok(dim.includes("4X DIA 6"), dim.join("|"));
+  assert.ok(dim.includes("DIA 12"), dim.join("|"));
+  assert.equal(dim.filter((t) => t.includes("DIA")).length, 2, "one callout per diameter in the top view");
+  assert.ok(prims.some((p) => p.t === "tri" && p.layer === "DIMENSIONS"), "arrowheads");
+
+  // Hidden lines are on their own dashed layer; visible lines are not.
+  const hidden = prims.filter((p) => p.layer === "HIDDEN");
+  assert.ok(hidden.length >= 8, "hole walls are hidden in the front and right views");
+  assert.ok(hidden.every((p) => p.t === "line" || p.t === "arc" || p.t === "poly"));
+  assert.match(dxf, /\nLTYPE\n[\s\S]*\nHIDDEN\n/);
+  // Holes in the top view are true circles.
+  assert.equal(prims.filter((p) => p.t === "circle" && p.layer === "VISIBLE").length, 5);
+
+  // Everything lies inside the border, and the title block carries the metadata.
+  const bd = box(prims.filter((p) => p.layer === "BORDER"));
+  near(bd.x0, 10);
+  near(bd.x1, sheet.w - 10);
+  near(bd.y1, sheet.h - 10);
+  for (const p of prims.filter((q) => q.layer !== "BORDER")) {
+    const b = box([p]);
+    assert.ok(b.x0 >= bd.x0 - 1e-6 && b.x1 <= bd.x1 + 1e-6 && b.y0 >= bd.y0 - 1e-6 && b.y1 <= bd.y1 + 1e-6, `${p.t} inside border`);
+  }
+  const title = texts(prims, "TITLE");
+  for (const t of ["Mounting block", "6061-T6 aluminum", "2:1", "mm", "2026-12-04", "B", "122.3 g"]) assert.ok(title.includes(t), `title block has ${t}`);
+
+  // Text stays at a constant size on paper.
+  const sizes = new Set(prims.filter((p) => p.t === "text" && p.layer === "DIMENSIONS").map((p: any) => p.h));
+  assert.deepEqual([...sizes], [3.5]);
+
+  // Save one example for a look.
+  mkdirSync("test/shots", { recursive: true });
+  writeFileSync("test/shots/drawing-example.dxf", dxf);
+  writeFileSync("test/shots/drawing-example.pdf", sheetToPDF(sheet, "Mounting block"));
+  eng.dispose();
+});
+
+test("drawing: no material leaves out material and mass", () => {
+  const eng = block(40, 30, 10);
+  const sheet = drawingSheet(eng.body, { name: "Plain", date: "2026-01-02" });
+  const t = texts(sheet.prims, "TITLE");
+  assert.ok(!t.includes("MATERIAL") && !t.includes("MASS"));
+  assert.ok(t.includes("Plain"));
+  eng.dispose();
+});
+
+test("drawing: sheet and scale for a meter-long part", () => {
+  const eng = block(1000, 600, 400);
+  const sheet = drawingSheet(eng.body, { name: "Big", date: "2026-01-02" });
+  // 1:5 does not fit on A or B (the right view runs into the title block); 1:10 fits A.
+  assert.equal(sheet.scaleLabel, "1:10");
+  assert.equal(sheet.size, "A");
+  const dim = texts(sheet.prims, "DIMENSIONS");
+  for (const v of ["1000", "400", "600"]) assert.ok(dim.includes(v), `dimension ${v}`);
+  const vs = views(sheet.prims);
+  const bd = box(sheet.prims.filter((p) => p.layer === "BORDER"));
+  for (const v of vs) assert.ok(v.x0 > bd.x0 && v.x1 < bd.x1 && v.y0 > bd.y0 && v.y1 < bd.y1);
+  eng.dispose();
+});
+
+test("drawing: sheet choice from synthetic views", () => {
+  const rect = (wd: number, ht: number): Prim[] => [{ t: "poly", pts: [[0, 0], [wd, 0], [wd, ht], [0, ht]], closed: true, layer: "OUTLINE" }];
+  const mk = (a: number, b: number, c: number) => ({ top: rect(a, b), front: rect(a, c), right: rect(b, c) });
+  assert.equal(layoutSheet(mk(8, 5, 2), { name: "t", date: "x" }).scaleLabel, "10:1");
+  assert.equal(layoutSheet(mk(20, 20, 20), { name: "t", date: "x" }).scaleLabel, "5:1");
+  // Too big for A and B at 1:20 falls to C, then D.
+  const big = layoutSheet(mk(7000, 3000, 2000), { name: "t", date: "x" });
+  assert.ok(["C", "D"].includes(big.size));
+  assert.equal(big.scaleLabel, "1:20");
+  assert.throws(() => layoutSheet(mk(60000, 30000, 20000), { name: "t", date: "x" }), /too large/);
+});
+
+test("number format", () => {
+  assert.equal(fmtDim(80), "80");
+  assert.equal(fmtDim(12.5), "12.5");
+  assert.equal(fmtDim(6.349999), "6.35");
+  assert.equal(fmtDim(25.4001), "25.4");
+});
+
+test("drawing PDF: structure, page size and text", () => {
+  const { sheet } = example;
+  const bytes = sheetToPDF(sheet, "Mounting block");
+  const text = Buffer.from(bytes).toString("latin1");
+  assert.ok(text.startsWith("%PDF-"));
+  assert.ok(text.trimEnd().endsWith("%%EOF"));
+  assert.match(text, /\/MediaBox \[0 0 1224 792\]/);
+  assert.match(text, /\/BaseFont \/Helvetica/);
+  // Cross-reference table: every offset points at "n 0 obj".
+  const xref = parseInt(/startxref\n(\d+)/.exec(text)![1], 10);
+  assert.ok(text.startsWith("xref\n", xref));
+  const m = /xref\n0 (\d+)\n/.exec(text.slice(xref))!;
+  const count = parseInt(m[1], 10);
+  const entries = text.slice(xref + m[0].length).split("\n").slice(0, count);
+  assert.equal(entries[0], "0000000000 65535 f ");
+  for (let i = 1; i < count; i++) {
+    const off = parseInt(entries[i].slice(0, 10), 10);
+    assert.ok(text.startsWith(`${i} 0 obj`, off), `object ${i} at ${off}`);
+  }
+  assert.match(text, /\/Size 7/);
+  // Stream length matches.
+  const len = parseInt(/\/Length (\d+)/.exec(text)![1], 10);
+  const s0 = text.indexOf("stream\n") + 7;
+  assert.equal(text.indexOf("endstream") - s0, len);
+  // Dimension strings, with the diameter symbol as WinAnsi 0xD8 (octal 330).
+  for (const t of ["(80)", "(50)", "(12)", "(4X \\3306)", "(\\33012)", "(Mounting block)"]) assert.ok(text.includes(t), `PDF has ${t}`);
+  assert.ok(text.includes("[") && text.includes("] 0 d"), "dash pattern for hidden lines");
+  assert.ok(/ c\n/.test(text), "circles as Beziers");
+  near(textWidth("80", 3.5), 3.5 * 1.112, 1e-9);
+});
+
+// ---------- dimensions, sections and settings ----------
+
+const XY = { kind: "base", name: "XY" };
+/** 80 x 50 x 12 block; four 6 mm holes at (10,10) (70,10) (10,40) (70,40) and a 12 mm hole at (40,25). */
+const holeFeatures = (height = 12) => [
+  { id: "s", type: "sketch", name: "s", plane: XY, profiles: [rectProfile(80, 50), ...[[10, 10], [70, 10], [10, 40], [70, 40]].map(([x, y]) => ({ type: "circle", x, y, r: 3 })), { type: "circle", x: 40, y: 25, r: 6 }] },
+  { id: "e", type: "extrude", name: "e", sketch: "s", distance: height, op: "add" },
+];
+function build(features: any[]): Engine {
+  const eng = new Engine();
+  assert.deepEqual(eng.rebuild(features as any).errors, {});
+  return eng;
+}
+const textsOf = (prims: SheetPrim[], layer = "DIMENSIONS") => prims.filter((p): p is Extract<SheetPrim, { t: "text" }> => p.t === "text" && p.layer === layer);
+const keys = (sheet: Sheet) => sheet.dims.map((d) => d.key).sort();
+
+test("hole positions are dimensioned from two datum edges, baseline and ordinate", () => {
+  const eng = build(holeFeatures());
+  for (const style of ["baseline", "ordinate"] as const) {
+    const sheet = drawingSheet(eng.body, { name: "b", date: "x" }, { dimStyle: style });
+    const byKey = new Map(sheet.dims.map((d) => [d.key, d.text]));
+    // Distinct x and y of the five holes, measured from the left and bottom edges of the top view.
+    for (const [axis, vals] of [["x", [10, 40, 70]], ["y", [10, 25, 40]]] as const) {
+      for (const v of vals) assert.equal(byKey.get(`pos:top:${axis}:${v}`), String(v), `${style} ${axis}=${v}`);
+    }
+    assert.equal([...byKey.keys()].filter((k) => k.startsWith("pos:")).length, 6, "one dimension per distinct coordinate");
+    // The extension line of each x dimension sits at the paper x of a hole center.
+    const circles = sheet.prims.filter((p): p is Extract<Prim, { t: "circle" }> => p.t === "circle" && p.layer === "VISIBLE");
+    const top = circles.map((c) => c.c);
+    for (const v of [10, 40, 70]) {
+      const lines = sheet.prims.filter((p): p is Extract<Prim, { t: "line" }> => p.t === "line" && p.key === `pos:top:x:${v}` && Math.abs(p.a[0] - p.b[0]) < 1e-9);
+      assert.ok(lines.length > 0, `${style}: vertical extension line for x=${v}`);
+      assert.ok(top.some((c) => lines.some((l) => Math.abs(l.a[0] - c[0]) < 1e-6)), `${style}: extension line of x=${v} passes through a hole center`);
+    }
+    // Baseline dimensions carry two arrowheads each; ordinate dimensions carry none.
+    const tris = (k: string) => sheet.prims.filter((p) => p.t === "tri" && p.key === k).length;
+    for (const k of byKey.keys()) if (k.startsWith("pos:")) assert.equal(tris(k), style === "baseline" ? 2 : 0, `${style} arrowheads of ${k}`);
+    if (style === "ordinate") assert.ok(textsOf(sheet.prims).some((t) => t.s === "0"), "datum zero");
+  }
+  eng.dispose();
+});
+
+test("no dimension is drawn twice, and no two dimension texts overlap", () => {
+  const stepped = [
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "rect", x: 50, y: 30, w: 100, h: 60, cr: 6 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 10, op: "add" },
+    { id: "s2", type: "sketch", name: "s2", plane: { kind: "base", name: "XY", offset: 10 }, profiles: [rectProfile(60, 60)].map((r) => ({ ...r, x: 35, y: 30 })) },
+    { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 15, op: "add" },
+    { id: "s3", type: "sketch", name: "s3", plane: { kind: "base", name: "XY", offset: 10 }, profiles: [{ type: "rect", x: 75, y: 30, w: 30, h: 30 }] },
+    { id: "e3", type: "extrude", name: "e3", sketch: "s3", distance: 6, op: "cut" },
+  ];
+  for (const [name, feats] of [["holes", holeFeatures()], ["stepped", stepped]] as const) {
+    const eng = build(feats as any[]);
+    for (const opts of [{}, { dimStyle: "ordinate" as const }, { section: true }]) {
+      const sheet = drawingSheet(eng.body, { name, date: "x" }, opts);
+      assert.equal(new Set(sheet.dims.map((d) => d.key)).size, sheet.dims.length, `${name}: keys are unique`);
+      const dimTexts = textsOf(sheet.prims);
+      const boxes = dimTexts.map((t) => textBox(t));
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          const a = boxes[i];
+          const b = boxes[j];
+          assert.ok(!(a.x0 < b.x1 - 0.05 && b.x0 < a.x1 - 0.05 && a.y0 < b.y1 - 0.05 && b.y0 < a.y1 - 0.05), `${name} ${JSON.stringify(opts)}: "${dimTexts[i].s}" overlaps "${dimTexts[j].s}"`);
+        }
+      }
+    }
+    eng.dispose();
+  }
+  // A step shows in the front and right views but is dimensioned once; a radius once for all four corners.
+  const eng = build(stepped as any[]);
+  const sheet = drawingSheet(eng.body, { name: "s", date: "x" });
+  assert.equal(sheet.dims.filter((d) => d.key === "step:z:10").length, 1);
+  assert.deepEqual(sheet.dims.filter((d) => d.key.startsWith("rad:")).map((d) => d.text), ["4X R6"]);
+  assert.ok(sheet.dims.some((d) => d.key.startsWith("pocket:z:") || d.key.startsWith("step:z:4")), "pocket depth");
+  eng.dispose();
+});
+
+test("pocket depth is measured from the surface around the pocket", () => {
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "rect", x: 50, y: 30, w: 100, h: 60 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 20, op: "add" },
+    { id: "s2", type: "sketch", name: "s2", plane: { kind: "base", name: "XY", offset: 20 }, profiles: [{ type: "rect", x: 50, y: 30, w: 30, h: 20 }] },
+    { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 8, op: "cut" },
+  ]);
+  const sheet = drawingSheet(eng.body, { name: "p", date: "x" });
+  assert.equal(sheet.dims.find((d) => d.key === "pocket:z:12")?.text, "8");
+  eng.dispose();
+});
+
+test("hidden, toleranced and annotated dimensions follow the overrides", () => {
+  const eng = build(holeFeatures());
+  const base = drawingSheet(eng.body, { name: "o", date: "x" });
+  assert.ok(base.dims.some((d) => d.key === "overall:x"));
+  const sheet = drawingSheet(eng.body, { name: "o", date: "x" }, {
+    overrides: {
+      "overall:x": { hidden: true },
+      "pos:top:x:40": { tol: { sym: 0.05 } },
+      "pos:top:x:70": { tol: { upper: 0.2, lower: -0.1 }, prefix: "REF " },
+      "pos:top:y:25": { suffix: " TYP" },
+    },
+  });
+  assert.ok(!sheet.dims.some((d) => d.key === "overall:x"), "hidden dimension is not drawn");
+  assert.deepEqual(sheet.hiddenDims.map((d) => d.key), ["overall:x"]);
+  assert.ok(!sheet.prims.some((p) => p.key === "overall:x"), "no primitive of the hidden dimension");
+  const t = (k: string) => textsOf(sheet.prims.filter((p) => p.key === k)).map((x) => x.s);
+  assert.deepEqual(t("pos:top:x:40"), ["40 \u00b10.05"]);
+  assert.deepEqual(t("pos:top:x:70"), ["REF 70", "+0.2", "-0.1"]);
+  assert.deepEqual(t("pos:top:y:25"), ["25 TYP"]);
+  assert.ok(textsOf(sheet.prims).filter((x) => x.s === "+0.2")[0].h < 3.5, "limits are set smaller");
+  // The files carry the same texts.
+  const dxf = parseDXFSheet(sheetToDXF(sheet));
+  assert.ok(texts(dxf, "DIMENSIONS").includes("40 +/-0.05"));
+  const pdf = Buffer.from(sheetToPDF(sheet)).toString("latin1");
+  assert.ok(pdf.includes("(40 \\2610.05)"));
+  // Hiding a callout.
+  const hid = drawingSheet(eng.body, { name: "o", date: "x" }, { overrides: { "dia:top:12": { hidden: true } } });
+  assert.ok(!texts(hid.prims, "DIMENSIONS").includes("\u00d812"));
+  assert.ok(hid.hiddenDims.some((d) => d.key === "dia:top:12"));
+  eng.dispose();
+});
+
+test("section view: hatched cut through the middle of a block with a through hole", () => {
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [rectProfile(80, 50), { type: "circle", x: 40, y: 25, r: 6 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 12, op: "add" },
+  ]);
+  const sheet = drawingSheet(eng.body, { name: "sec", date: "x" }, { section: true });
+  const s = sheet.scale;
+  const hatch = sheet.prims.filter((p): p is Extract<Prim, { t: "line" }> => p.t === "line" && p.layer === "HATCH");
+  assert.ok(hatch.length > 10, `hatch lines: ${hatch.length}`);
+  // Two solid strips (34 mm either side of the 12 mm hole), each 12 mm tall.
+  const vs = views(sheet.prims).filter((b) => Math.abs(h(b) - 12 * s) < 0.05 && Math.abs(w(b) - 34 * s) < 0.05).sort((a, b) => a.x0 - b.x0);
+  assert.equal(vs.length, 2, "two strips of the section outline");
+  near(vs[1].x0 - vs[0].x1, 12 * s);
+  near(vs[0].y0, vs[1].y0);
+  const inside = (p: Prim, b: B) => { const q = box([p]); return q.x0 >= b.x0 - 1e-6 && q.x1 <= b.x1 + 1e-6 && q.y0 >= b.y0 - 1e-6 && q.y1 <= b.y1 + 1e-6; };
+  for (const l of hatch) assert.ok(vs.some((b) => inside(l, b)), "every hatch line lies inside a solid strip, none across the hole");
+  assert.ok(vs.every((b) => hatch.filter((l) => inside(l, b)).length > 4), "both strips are hatched");
+  // 45 degree lines.
+  for (const l of hatch) near(Math.abs((l.b[1] - l.a[1]) / (l.b[0] - l.a[0])), 1, 1e-6);
+  // Label, cutting line in the top view at mid depth, with its two A marks.
+  const title = texts(sheet.prims, "TITLE");
+  assert.ok(title.includes("SECTION A-A"));
+  const cutting = sheet.prims.filter((p): p is Extract<Prim, { t: "line" }> => p.t === "line" && p.layer === "CUTTING");
+  assert.ok(cutting.length > 3);
+  const topView = views(sheet.prims).find((b) => Math.abs(w(b) - 80 * s) < 0.05 && Math.abs(h(b) - 50 * s) < 0.05)!;
+  const cutY = cutting.filter((l) => Math.abs(l.a[1] - l.b[1]) < 1e-9).map((l) => l.a[1]);
+  near(cutY[0], topView.y0 + 25 * s);
+  assert.equal(texts(sheet.prims, "CUTTING").filter((t) => t === "A").length, 2);
+  // Without the section toggle the front view is the plain view with hidden lines and no hatching.
+  const plain = drawingSheet(eng.body, { name: "sec", date: "x" });
+  assert.equal(plain.prims.filter((p) => p.layer === "HATCH").length, 0);
+  assert.ok(plain.prims.some((p) => p.layer === "HIDDEN"));
+  const svg = sheetToSVG(sheet);
+  assert.ok(svg.startsWith("<svg") && svg.includes("SECTION A-A"));
+  eng.dispose();
+});
+
+test("inch units show the millimeter value in brackets", () => {
+  const eng = build(holeFeatures());
+  const sheet = drawingSheet(eng.body, { name: "i", date: "x", holes: [{ dia: 6, aux: [], lines: ["\u00d86 THRU"] }] }, { units: "inch", decimals: 3 });
+  const byKey = new Map(sheet.dims.map((d) => [d.key, d.text]));
+  assert.equal(byKey.get("overall:x"), "3.15 [80]");
+  assert.equal(byKey.get("overall:z"), "0.472 [12]");
+  assert.equal(byKey.get("pos:top:x:10"), "0.394 [10]");
+  assert.equal(byKey.get("dia:top:6"), "4X \u00d80.236 [6] THRU");
+  assert.equal(byKey.get("dia:top:12"), "\u00d80.472 [12]");
+  assert.ok(texts(sheet.prims, "TITLE").includes("IN [MM]"));
+  const d0 = drawingSheet(eng.body, { name: "i", date: "x" }, { decimals: 0 });
+  assert.equal(d0.dims.find((d) => d.key === "overall:x")?.text, "80");
+  eng.dispose();
+});
+
+test("keys are stable when an unrelated feature changes", () => {
+  const a = build(holeFeatures());
+  const keysA = keys(drawingSheet(a.body, { name: "k", date: "x" }));
+  a.dispose();
+  // A taller part and an added boss: the hole dimensions keep their keys.
+  const feats = [...holeFeatures(20),
+    { id: "s2", type: "sketch", name: "s2", plane: { kind: "base", name: "XY", offset: 20 }, profiles: [{ type: "rect", x: 25, y: 25, w: 14, h: 14 }] },
+    { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 5, op: "add" }];
+  const b = build(feats);
+  const keysB = keys(drawingSheet(b.body, { name: "k", date: "x" }));
+  b.dispose();
+  for (const k of keysA) assert.ok(keysB.includes(k), `${k} survives`);
+  assert.ok(keysB.length > keysA.length, "the boss adds dimensions of its own");
+  // An override made on the first part still applies to the second.
+  const c = build(feats);
+  const ov = drawingSheet(c.body, { name: "k", date: "x" }, { overrides: { "pos:top:x:40": { hidden: true } } });
+  assert.ok(!ov.dims.some((d) => d.key === "pos:top:x:40") && ov.hiddenDims.some((d) => d.key === "pos:top:x:40"));
+  c.dispose();
+});
+
+test("sheet sizes: ISO A3, fixed scale, and a fixed sheet that is too small", () => {
+  const eng = build(holeFeatures());
+  const a3 = drawingSheet(eng.body, { name: "z", date: "x" }, { sheet: "A3" });
+  assert.equal(a3.size, "A3");
+  near(a3.w, 420, 1e-9);
+  assert.ok(a3.fits);
+  const s1 = drawingSheet(eng.body, { name: "z", date: "x" }, { scale: 1 });
+  assert.equal(s1.scaleLabel, "1:1");
+  assert.equal(s1.size, "A");
+  const tiny = drawingSheet(eng.body, { name: "z", date: "x" }, { sheet: "A4", scale: 10 });
+  assert.equal(tiny.fits, false);
+  assert.equal(drawingOf({ views: { front: false } as any }).views.top, true);
+  eng.dispose();
+});
+
+// ---------- callout placement, chamfers, threads and the section plane ----------
+
+/** Stepped part: filleted base, boss, pocket, four blind tapped holes and two blind holes. */
+const steppedFull = () => [
+  { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "rect", x: 50, y: 30, w: 100, h: 60, cr: 6 }] },
+  { id: "e", type: "extrude", name: "e", sketch: "s", distance: 10, op: "add" },
+  { id: "s2", type: "sketch", name: "s2", plane: { kind: "base", name: "XY", offset: 10 }, profiles: [{ type: "rect", x: 35, y: 30, w: 60, h: 60 }] },
+  { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 15, op: "add" },
+  { id: "s3", type: "sketch", name: "s3", plane: { kind: "base", name: "XY", offset: 10 }, profiles: [{ type: "rect", x: 75, y: 30, w: 30, h: 30 }] },
+  { id: "e3", type: "extrude", name: "e3", sketch: "s3", distance: 6, op: "cut" },
+  { id: "s4", type: "sketch", name: "s4", plane: { kind: "base", name: "XY", offset: 25 }, profiles: [[20, 15], [20, 45], [45, 15], [45, 45]].map(([x, y]) => ({ type: "circle", x, y, r: 3 })) },
+  { id: "e4", type: "extrude", name: "e4", sketch: "s4", distance: 12, op: "cut" },
+  { id: "s5", type: "sketch", name: "s5", plane: { kind: "base", name: "XY", offset: 10 }, profiles: [{ type: "circle", x: 90, y: 10, r: 2.5 }, { type: "circle", x: 90, y: 50, r: 2.5 }] },
+  { id: "e5", type: "extrude", name: "e5", sketch: "s5", distance: 6, op: "cut" },
+];
+const discFeatures = () => [
+  { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "circle", x: 0, y: 0, r: 40 }] },
+  { id: "e", type: "extrude", name: "e", sketch: "s", distance: 10, op: "add" },
+  { id: "s2", type: "sketch", name: "s2", plane: { kind: "base", name: "XY", offset: 10 }, profiles: [{ type: "slot", x1: -15, y1: 0, x2: 15, y2: 0, r: 4 }, { type: "circle", x: 0, y: 28, r: 5 }, { type: "circle", x: 0, y: -28, r: 5 }] },
+  { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 10, op: "cut" },
+];
+/** Chamfer the four top edges of the boss (z = 25) of the stepped part; returns the feature list. */
+function withChamfer(eng: Engine, feats: any[], distance: number): any[] {
+  const r = eng.rebuild(feats as any);
+  const top = r.edges.filter((e: any) => !e.seam && e.type === "LINE" && Math.abs(e.m[2] - 25) < 1e-6);
+  assert.equal(top.length, 4);
+  const sig = (e: any) => ({ m: e.m, d: e.d, type: e.type, len: e.len, adj: e.adj, name: e.name });
+  return [...feats, { id: "c", type: "chamfer", name: "c", distance, edges: top.map(sig) }];
+}
+
+type Sg = [[number, number], [number, number]];
+function segsOfPrims(prims: SheetPrim[]): Sg[] {
+  const out: Sg[] = [];
+  for (const p of prims) if (p.t === "line") out.push([p.a, p.b]);
+  return out;
+}
+/** Samples along a segment lie inside the box (touching counts). */
+function segInBox(sg: Sg, b: { x0: number; y0: number; x1: number; y1: number }): boolean {
+  for (let i = 0; i <= 40; i++) {
+    const t = i / 40;
+    const x = sg[0][0] + (sg[1][0] - sg[0][0]) * t;
+    const y = sg[0][1] + (sg[1][1] - sg[0][1]) * t;
+    if (x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1) return true;
+  }
+  return false;
+}
+const crossSeg = (a: Sg, b: Sg) => {
+  const o = (p: number[], q: number[], r: number[]) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  return o(b[0], b[1], a[0]) * o(b[0], b[1], a[1]) < -1e-9 && o(a[0], a[1], b[0]) * o(a[0], a[1], b[1]) < -1e-9;
+};
+
+test("callouts stay clear of dimension lines, dimension texts, other callouts and voids", () => {
+  const holesMeta = { holes: [{ dia: 6, aux: [], lines: ["M6x1 X 12 DEEP", "Ø5 DRILL X 14 DEEP"] }] };
+  const cases: [string, any[], any, boolean][] = [
+    ["block", holeFeatures(), {}, false],
+    ["stepped", steppedFull(), holesMeta, true],
+    ["disc", discFeatures(), {}, false],
+  ];
+  for (const [name, feats, extra, chamfer] of cases) {
+    const eng = new Engine();
+    const list = chamfer ? withChamfer(eng, feats, 1.5) : feats;
+    assert.deepEqual(eng.rebuild(list as any).errors, {});
+    for (const opts of [{}, { dimStyle: "ordinate" as const }, { section: true, sectionAxis: "x" as const, sectionOffset: 7 }]) {
+      const sheet = drawingSheet(eng.body, { name, date: "x", ...extra, chamfers: chamfer ? [{ distance: 1.5, count: 4 }] : undefined }, opts);
+      const isCall = (k?: string) => !!k && /^(dia|rad|chamfer):/.test(k);
+      const callKeys = [...new Set(sheet.prims.map((p) => p.key).filter(isCall))] as string[];
+      assert.ok(callKeys.length >= 2, `${name}: callouts present`);
+      for (const k of callKeys) {
+        const mine = sheet.prims.filter((p) => p.key === k);
+        const myTexts = textsOf(mine).map(textBox);
+        const others = sheet.prims.filter((p) => p.key !== k && p.layer === "DIMENSIONS");
+        const label = `${name} ${JSON.stringify(opts)} ${k}`;
+        for (const sg of segsOfPrims(others)) for (const b of myTexts) assert.ok(!segInBox(sg, b), `${label}: text on a dimension or extension line`);
+        for (const t of textsOf(others)) for (const b of myTexts) {
+          const o = textBox(t);
+          assert.ok(!(b.x0 < o.x1 - 0.05 && o.x0 < b.x1 - 0.05 && b.y0 < o.y1 - 0.05 && o.y0 < b.y1 - 0.05), `${label}: text overlaps "${t.s}"`);
+        }
+        // A leader from a hole inside the part may cross an extension line on its way out; more than two is a defect.
+        let crossings = 0;
+        for (const sg of segsOfPrims(mine)) for (const o of segsOfPrims(others)) if (crossSeg(sg, o)) crossings++;
+        assert.ok(crossings <= 2, `${label}: leader crosses ${crossings} dimension lines`);
+        for (const t of textsOf(others)) for (const sg of segsOfPrims(mine)) assert.ok(!segInBox(sg, textBox(t)), `${label}: leader runs through "${t.s}"`);
+        // Text stays out of holes and slots: its center is not inside any visible circle or slot end.
+        const vis = sheet.prims.filter((p) => p.layer === "VISIBLE");
+        for (const b of myTexts) {
+          const cx = (b.x0 + b.x1) / 2;
+          const cy = (b.y0 + b.y1) / 2;
+          for (const p of vis) {
+            if (p.t === "circle" || p.t === "arc") assert.ok(Math.hypot(cx - p.c[0], cy - p.c[1]) > p.r, `${label}: text inside a circle`);
+          }
+        }
+      }
+    }
+    // The slot callout stays outside the slot: no text center falls between the slot arcs.
+    if (name === "disc") {
+      const sheet = drawingSheet(eng.body, { name, date: "x" });
+      const arcs = sheet.prims.filter((p): p is Extract<Prim, { t: "arc" }> => p.t === "arc" && p.layer === "VISIBLE" && Math.abs(p.r - 4 * sheet.scale) < 1e-6);
+      assert.equal(arcs.length, 2);
+      const xs = arcs.map((a) => a.c[0]);
+      const slot = { x0: Math.min(...xs) - 4 * sheet.scale, x1: Math.max(...xs) + 4 * sheet.scale, y0: arcs[0].c[1] - 4 * sheet.scale, y1: arcs[0].c[1] + 4 * sheet.scale };
+      for (const t of textsOf(sheet.prims.filter((p) => p.key === "rad:4"))) {
+        const b = textBox(t);
+        assert.ok(!(b.x0 < slot.x1 && slot.x0 < b.x1 && b.y0 < slot.y1 && slot.y0 < b.y1), "R4 text outside the slot");
+      }
+    }
+    eng.dispose();
+  }
+});
+
+test("chamfer callout: one per size with a count, stable key, overrides", () => {
+  const eng = new Engine();
+  const list = withChamfer(eng, steppedFull(), 1.5);
+  assert.deepEqual(eng.rebuild(list as any).errors, {});
+  const chamfers = chamferNotes(list as any);
+  assert.deepEqual(chamfers, [{ distance: 1.5, count: 4 }]);
+  const sheet = drawingSheet(eng.body, { name: "c", date: "x", chamfers });
+  assert.deepEqual(sheet.dims.filter((d) => d.key.startsWith("chamfer:")).map((d) => [d.key, d.text]), [["chamfer:1.5", "4X 1.5 X 45°"]]);
+  const pdf = Buffer.from(sheetToPDF(sheet)).toString("latin1");
+  assert.ok(pdf.includes("(4X 1.5 X 45\\260)"), "degree sign in the PDF");
+  const inch = drawingSheet(eng.body, { name: "c", date: "x", chamfers }, { units: "inch", decimals: 3 });
+  assert.equal(inch.dims.find((d) => d.key === "chamfer:1.5")?.text, "4X 0.059 [1.5] X 45°");
+  const ov = drawingSheet(eng.body, { name: "c", date: "x", chamfers }, { overrides: { "chamfer:1.5": { tol: { sym: 0.1 }, suffix: " TYP" } } });
+  assert.equal(ov.dims.find((d) => d.key === "chamfer:1.5")?.text, "4X 1.5 ±0.1 X 45° TYP");
+  const hid = drawingSheet(eng.body, { name: "c", date: "x", chamfers }, { overrides: { "chamfer:1.5": { hidden: true } } });
+  assert.ok(!hid.dims.some((d) => d.key === "chamfer:1.5") && hid.hiddenDims.some((d) => d.key === "chamfer:1.5"));
+  // A chamfer size with no 45 degree line in any view gets no callout; nothing is drawn for a suppressed feature.
+  assert.deepEqual(chamferNotes([{ type: "chamfer", suppressed: true, distance: 2, edges: [1] } as any]), []);
+  eng.dispose();
+});
+
+test("tapped hole callout carries the thread designation and depth", () => {
+  const eng = build(steppedFull());
+  const notes = holeNotes([{ id: "h", type: "hole", kind: "tapped", positions: [[20, 15]], diameter: 6, thread: "M8x1.25", threadDepth: 10, depth: 12, throughAll: false } as any]);
+  const sheet = drawingSheet(eng.body, { name: "t", date: "x", holes: notes });
+  assert.equal(sheet.dims.find((d) => d.key === "dia:top:6")?.text, "4X M8x1.25 X 10 DEEP");
+  assert.ok(textsOf(sheet.prims).some((t) => t.s === "Ø6 DRILL X 12 DEEP"));
+  eng.dispose();
+});
+
+test("section plane: axis and offset choose the replaced view, the cut and the cutting line", () => {
+  assert.equal(drawingOf({}).sectionAxis, "y");
+  assert.equal(drawingOf({}).sectionOffset, 0);
+  const eng = build(steppedFull());
+  const cuttingOf = (sheet: Sheet) => sheet.prims.filter((p): p is Extract<Prim, { t: "line" }> => p.t === "line" && p.layer === "CUTTING");
+  // Reference: the top view box, to place model coordinates on paper.
+  for (const [axis, offset, model] of [["y", 0, 30], ["y", 15, 45], ["x", 0, 50], ["x", -10, 40]] as const) {
+    const sheet = drawingSheet(eng.body, { name: "s", date: "x" }, { section: true, sectionAxis: axis, sectionOffset: offset });
+    assert.equal(sheet.section?.axis, axis);
+    near(sheet.section!.offset, offset);
+    const s = sheet.scale;
+    const topBox = views(sheet.prims).find((b) => Math.abs(w(b) - 100 * s) < 0.05 && Math.abs(h(b) - 60 * s) < 0.05)!;
+    const cut = cuttingOf(sheet);
+    const long = cut.filter((l) => (axis === "y" ? Math.abs(l.a[1] - l.b[1]) < 1e-9 && Math.abs(l.a[0] - l.b[0]) > 1 : Math.abs(l.a[0] - l.b[0]) < 1e-9 && Math.abs(l.a[1] - l.b[1]) > 1));
+    assert.ok(long.length > 2, `${axis}${offset}: chain line`);
+    // The chain line sits at the model coordinate of the plane in the top view.
+    near(axis === "y" ? long[0].a[1] : long[0].a[0], axis === "y" ? topBox.y0 + model * s : topBox.x0 + model * s);
+    // Arrows: toward +y (up) for a y cut, toward -x (left) for an x cut; two A marks.
+    const tris = sheet.prims.filter((p): p is Extract<SheetPrim, { t: "tri" }> => p.t === "tri" && p.layer === "CUTTING");
+    assert.equal(tris.length, 2);
+    for (const t of tris) {
+      const [tip, b1, b2] = t.pts;
+      const bm: [number, number] = [(b1[0] + b2[0]) / 2, (b1[1] + b2[1]) / 2];
+      if (axis === "y") assert.ok(tip[1] > bm[1] + 1);
+      else assert.ok(tip[0] < bm[0] - 1);
+    }
+    assert.equal(texts(sheet.prims, "CUTTING").filter((t) => t === "A").length, 2);
+    assert.ok(texts(sheet.prims, "TITLE").includes("SECTION A-A"));
+    assert.ok(sheet.prims.filter((p) => p.layer === "HATCH").length > 10, "hatching");
+    // The section label sits above the replaced view: the front view for y, the right view for x.
+    const lab = sheet.prims.find((p) => p.t === "text" && p.s === "SECTION A-A") as Extract<SheetPrim, { t: "text" }>;
+    const hatch = box(sheet.prims.filter((p) => p.layer === "HATCH"));
+    assert.ok(Math.abs(lab.p[0] - (hatch.x0 + hatch.x1) / 2) < 0.5, `${axis}: label centered over the section view`);
+    assert.ok(lab.p[1] > hatch.y1, "label above the section view");
+  }
+  // The section content differs: at y = 45 the blind holes show as cut; at x = 40 the boss is solid.
+  const sy = drawingSheet(eng.body, { name: "s", date: "x" }, { section: true, sectionAxis: "y", sectionOffset: 15 });
+  const sx = drawingSheet(eng.body, { name: "s", date: "x" }, { section: true, sectionAxis: "x", sectionOffset: -10 });
+  assert.ok(sy.prims.filter((p) => p.layer === "HATCH").length !== sx.prims.filter((p) => p.layer === "HATCH").length);
+  // Offsets beyond the part are clamped inside the bounding box.
+  const far = drawingSheet(eng.body, { name: "s", date: "x" }, { section: true, sectionAxis: "x", sectionOffset: 500 });
+  assert.ok(far.section!.offset < 50 && far.section!.offset > 49, `clamped ${far.section!.offset}`);
+  near(far.section!.limit, far.section!.offset, 1e-9);
+  assert.ok(far.prims.some((p) => p.layer === "HATCH"));
+  // With the replaced view hidden there is no section drawing and no failure.
+  const none = drawingSheet(eng.body, { name: "s", date: "x" }, { section: true, sectionAxis: "x", views: { right: false } as any });
+  assert.equal(none.prims.filter((p) => p.layer === "HATCH").length, 0);
+  eng.dispose();
+});

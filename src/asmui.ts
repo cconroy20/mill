@@ -1,0 +1,2222 @@
+// The assembly workspace: several parts placed in one scene. Shows the parts list, the tools to add, copy, move,
+// turn and delete placed parts, and the placement of the selected part. A double-click opens a part for editing
+// with the ordinary part tools, and the rest of the assembly is shown faintly around the part.
+import {
+  addInstance,
+  addPart,
+  applyMat,
+  axisQuat,
+  matrixOf,
+  mulQuat,
+  normQuat,
+  rotate,
+  anglesFromQuat,
+  assemblyBox,
+  placedBox,
+  duplicateInstance,
+  emptyAssembly,
+  groupInstances,
+  groupTree,
+  removeGroup,
+  freeSpot,
+  instancesOf,
+  linkedWrites,
+  refreshLinked,
+  partOf,
+  PALETTES,
+  PART_COLORS,
+  paletteOf,
+  setPalette,
+  quatFromAngles,
+  relativePlacement,
+  repeatInstance,
+  removeInstance,
+  renamePart,
+} from "./assembly.ts";
+import type { AsmGroup, AsmInstance, AsmPart, AssemblyDocument, Box, Quat, Repeat } from "./assembly.ts";
+import type { BuildResult, FaceMeta } from "./engine.ts";
+import { findMateFace, measureFaces, solveMates } from "./mates.ts";
+import type { FaceMeasure, Mate, MateEnd, MateGeom } from "./mates.ts";
+import type { Kernel, PlacedRef } from "./kernel.ts";
+import type { Overlap } from "./asmkernel.ts";
+import { billOfMaterials, bomCSV } from "./bom.ts";
+import { HARDWARE, hardwareDims, hardwareDoc, hardwareFamily, hardwareSeat, hardwareShortName, sizeForBore } from "./hardware.ts";
+import { holesLike, seatInHole } from "./insert.ts";
+import { newShapesState, renderShapesPanel } from "./shapesui.ts";
+import { toAssemblyGLB } from "./meshexport.ts";
+import type { PlacedMesh } from "./meshexport.ts";
+import type { HardwareKind } from "./hardware.ts";
+import { groupSolids, nameSolids, stepSolids, stepTree } from "./stepnames.ts";
+import { emptyDocument, newId } from "./model.ts";
+import type { Finish, PartDocument, V3 } from "./model.ts";
+import { evalLength, evalNumber, fmtLen, fmtNum, getLengthUnit, h, ICONS } from "./util.ts";
+import { COLORS } from "./viewer.ts";
+import { FINISHES, lookOf } from "./looks.ts";
+import { MATERIAL_LIBRARY, ALL_MATERIALS } from "./materials.ts";
+import type { PlacedItem, Viewer } from "./viewer.ts";
+
+type Tool = "move" | "turn" | "mate" | "measure" | "insert" | "orient";
+
+/** An assembly put aside while another tab is in view: the document, its file, and its undo history. */
+export interface AsmSession {
+  asm: AssemblyDocument;
+  filePath: string | null;
+  dirty: boolean;
+  undo: string[];
+  redo: string[];
+  pool: Map<number, PartDocument>;
+  view: { dir: V3; target: V3; zoom: number };
+}
+
+/** The rotation that takes the unit vector `a` to the unit vector `b` the short way. */
+function quatFromTo(a: V3, b: V3): Quat {
+  const c = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  if (c < -1 + 1e-12) {
+    // Opposite: a half turn about any line square to a.
+    const o: V3 = Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const x: V3 = [a[1] * o[2] - a[2] * o[1], a[2] * o[0] - a[0] * o[2], a[0] * o[1] - a[1] * o[0]];
+    const n = Math.hypot(...x);
+    return [x[0] / n, x[1] / n, x[2] / n, 0];
+  }
+  return normQuat([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0], 1 + c]);
+}
+
+export interface AsmDeps {
+  viewer: Viewer;
+  kernel: Kernel;
+  toast(msg: string, ms?: number): void;
+  tb(icon: string, label: string, title: string, onClick: () => void, opts?: { active?: boolean; primary?: boolean; disabled?: boolean; iconOnly?: boolean }): HTMLButtonElement;
+  /** The part document the part tools are working on. */
+  currentPart(): PartDocument;
+  /** Hand a part document to the part tools (edit in place). */
+  loadPart(doc: PartDocument): void;
+  /** Leave any part tool that is still open (a profile being drawn), keeping its work. */
+  settlePart(): void;
+  /** Redraw the whole interface (the app decides which workspace draws). */
+  refresh(): void;
+  /** The assembly changed: keep the autosave and the window title in step. */
+  changed(): void;
+  /** Ask the user for part files to add. */
+  chooseFiles(): void;
+  /** Desktop app only: read a file by its full path (null if the file cannot be read), and write one. */
+  readFile?(path: string): Promise<string | null>;
+  writeFile?(path: string, text: string): Promise<boolean>;
+  /** Save an exported file (a save dialog in the desktop app, a download in the browser). False if cancelled. */
+  saveAs(name: string, data: string | ArrayBuffer, mime: string, kind: string, ext: string): Promise<boolean>;
+  /** Write a file: returns the path (desktop app), "" for a browser download, or null if cancelled. */
+  write(defaultName: string, text: string, filePath: string | null, kind?: { name: string; ext: string }): Promise<string | null>;
+}
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const fmtMass = (g: number) => (g >= 1000 ? `${fmtNum(g / 1000, 3)} kg` : `${fmtNum(g, g < 10 ? 2 : 1)} g`);
+
+export class AssemblyUI {
+  asm: AssemblyDocument | null = null;
+  /** The placed part whose part document is open in the part tools, if any. */
+  editing: string | null = null;
+  selected: string | null = null;
+  tool: Tool = "move";
+  /** The last measurement between two faces (Measure tool). */
+  measured: { a: { inst: string; face: FaceMeta }; b: { inst: string; face: FaceMeta }; result: FaceMeasure } | null = null;
+  /** The mate shown in the panel, if any (then no part is selected). */
+  selectedMate: string | null = null;
+  /** Mates that are not met, with the reason. */
+  mateErrors: Record<string, string> = {};
+  /** While a mate is being made: the first face picked (on the part that will move). */
+  /** The result of the last overlap check, or null if none is shown. Any change to the assembly clears it. */
+  overlapsFound: Overlap[] | null = null;
+  /** Exploded view, from 0 (assembled) to 1: the parts are shown pushed apart from the middle. Display only. */
+  explode = 0;
+  /** The Repeat form in the panel of a placed part: what the next Make Copies will do. */
+  repeat: Repeat = { kind: "line", axis: "x", count: 3, spacing: 20 };
+  private repeatOpen = false;
+  /** Parts whose many placements are listed one by one in the parts list. */
+  private openGroups = new Set<string>();
+  /** The sub-assemblies whose lines are open in the list. */
+  private openSubs = new Set<string>();
+  /** The parts list is shown in the side panel. */
+  showBom = false;
+  /** The hardware panel, and the choice the panel shows. */
+  showHardware = false;
+  /** Seconds the last drawing of the whole assembly took. */
+  showSeconds = 0;
+  /** Seconds spent in each stage of the last import of an assembly file. */
+  importTimes: Record<string, number> | null = null;
+  /** The Shapes panel: ready-made shapes added as parts. */
+  showShapes = false;
+  private shapes = newShapesState();
+  private inserting = false;
+  /** Hardware parts whose mates are listed in full in the Mates list. */
+  private openMateGroups = new Set<string>();
+  private hw: { kind: HardwareKind; size: string; length: number; fromHole: boolean; everyHole: boolean; washer: boolean } = { kind: "shcs", size: "M6", length: 20, fromHole: true, everyHole: false, washer: false };
+  private checking = false;
+  private firstPick: { inst: string; face: FaceMeta } | null = null;
+  private hoverFace: { inst: string; face: FaceMeta } | null = null;
+  filePath: string | null = null;
+  /** The assembly has changes that are not in its file. */
+  private dirty = false;
+  // Part documents are kept by reference in undo steps and in the build cache: a document is never changed in
+  // place, so one number stands for one state of a part. (A part can hold megabytes of STEP text.)
+  private docStamp = new WeakMap<object, number>();
+  private docPool = new Map<number, PartDocument>();
+  private stampSeq = 0;
+  private undoStack: string[] = [];
+  private redoStack: string[] = [];
+  private built = new Map<string, { json: string; stamp: number; result: BuildResult }>();
+  private stamp = 0;
+  private dragStart: string | null = null;
+  private savedView: ReturnType<Viewer["getView"]> | null = null;
+  private building = 0;
+  private deps: AsmDeps;
+
+  constructor(deps: AsmDeps) {
+    this.deps = deps;
+    deps.viewer.onPlacedChange = (id, pos, quat, done) => this.dragged(id, pos, quat, done);
+  }
+
+  /** An assembly is open (shown, or behind a part that is being edited). */
+  get open(): boolean {
+    return !!this.asm;
+  }
+  /** The assembly itself is on screen: the part tools are put away. */
+  get active(): boolean {
+    return !!this.asm && !this.editing;
+  }
+
+  // ---------- opening and closing ----------
+
+  /** Put the open assembly aside (another tab comes into view). Returns what `resume` needs to bring the assembly back. */
+  suspend(): AsmSession | null {
+    if (!this.asm) return null;
+    this.syncEditedPart();
+    const s: AsmSession = { asm: this.asm, filePath: this.filePath, dirty: this.dirty, undo: this.undoStack, redo: this.redoStack, pool: new Map(this.docPool), view: this.deps.viewer.getView() };
+    this.close();
+    return s;
+  }
+
+  /** Bring back an assembly that was put aside, with its undo history and its view. */
+  async resume(s: AsmSession): Promise<void> {
+    await this.start(s.asm, { filePath: s.filePath, session: s });
+  }
+
+  async start(asm: AssemblyDocument, opts: { filePath?: string | null; saved?: boolean; session?: AsmSession } = {}): Promise<void> {
+    this.deps.settlePart();
+    this.asm = asm;
+    this.editing = null;
+    this.selected = null;
+    this.selectedMate = null;
+    this.mateErrors = {};
+    this.overlapsFound = null;
+    this.showBom = false;
+    this.showHardware = false;
+    this.showShapes = false;
+    this.explode = 0;
+    this.firstPick = this.hoverFace = null;
+    this.tool = "move";
+    this.filePath = opts.filePath ?? null;
+    this.dirty = !(opts.filePath || opts.saved);
+    this.docPool.clear();
+    this.undoStack = [];
+    this.redoStack = [];
+    if (opts.session) {
+      this.dirty = opts.session.dirty;
+      this.docPool = new Map(opts.session.pool);
+      this.undoStack = opts.session.undo;
+      this.redoStack = opts.session.redo;
+    }
+    this.built.clear();
+    document.body.classList.add("asm");
+    this.deps.viewer.showBasePlanes(false); // the planes of an empty part have no place in an assembly
+    this.deps.viewer.setContext(null);
+    this.deps.viewer.setAssembly([]);
+    this.deps.changed();
+    this.deps.refresh();
+    // Linked parts are brought up to date from their files before anything is built.
+    if (!opts.session && this.deps.readFile && asm.parts.some((p) => p.path)) {
+      const changed = await refreshLinked(asm, this.deps.readFile);
+      if (this.asm !== asm) return;
+      if (changed.length) {
+        this.dirty = true;
+        this.deps.changed();
+        this.deps.toast(`Updated from ${changed.length === 1 ? "the linked file" : "the linked files"}: ${changed.slice(0, 4).join(", ")}${changed.length > 4 ? ` and ${changed.length - 4} more` : ""}`, 5000);
+      }
+    }
+    await this.rebuild();
+    if (this.asm !== asm) return;
+    if (opts.session) return void this.deps.viewer.setView(opts.session.view, false);
+    this.deps.viewer.view("iso", false);
+    this.deps.viewer.fit(false);
+  }
+
+  /** Put the assembly away without asking (the caller has decided). The part tools take over again. */
+  close(): void {
+    if (!this.asm) return;
+    this.asm = null;
+    this.editing = null;
+    this.selected = null;
+    this.built.clear();
+    document.body.classList.remove("asm", "asm-edit");
+    this.deps.viewer.setPlacedHandle(null);
+    this.deps.viewer.setAssembly(null);
+    this.deps.viewer.setContext(null);
+    void this.deps.kernel.dropParts([]);
+  }
+
+  /** The box around the shown parts (for the range of the section view). */
+  box(): Box | null {
+    return this.asm ? assemblyBox(this.asm, this.boxOf) : null;
+  }
+
+  /** The amount of imported STEP text in the assembly, in characters (a measure of how heavy the document is). */
+  weight(): number {
+    let n = 0;
+    for (const p of this.asm?.parts ?? []) for (const f of p.doc.features) if (f.type === "import") n += f.data.length;
+    return n;
+  }
+
+  /** The assembly as text, with the part that is being edited brought up to date. */
+  text(pretty = false): string {
+    if (!this.asm) return "";
+    this.syncEditedPart();
+    return pretty ? JSON.stringify(this.asm, null, 1) : JSON.stringify(this.asm);
+  }
+
+  get edited(): boolean {
+    if (!this.asm) return false;
+    if (this.dirty) return true;
+    // A part open in the part tools counts once it differs from the copy in the assembly.
+    const part = this.editedPart();
+    return !!part && JSON.stringify({ ...this.deps.currentPart(), name: part.name }) !== JSON.stringify(part.doc);
+  }
+
+  private stampOf(obj: object): number {
+    let k = this.docStamp.get(obj);
+    if (k === undefined) {
+      k = ++this.stampSeq;
+      this.docStamp.set(obj, k);
+    }
+    return k;
+  }
+
+  /** The assembly as a small text for undo: every part document is a number that stands for the document. */
+  private snap(): string {
+    const asm = this.asm!;
+    return JSON.stringify({
+      ...asm,
+      parts: asm.parts.map((p) => {
+        const k = this.stampOf(p.doc);
+        this.docPool.set(k, p.doc);
+        return { ...p, doc: k };
+      }),
+    });
+  }
+
+  private unsnap(text: string): AssemblyDocument {
+    const a = JSON.parse(text);
+    for (const p of a.parts) p.doc = this.docPool.get(p.doc);
+    return a as AssemblyDocument;
+  }
+
+  async save(forceDialog = false): Promise<void> {
+    if (!this.asm) return;
+    const name = (this.asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
+    const path = await this.deps.write(`${name}.millasm`, this.text(true), forceDialog ? null : this.filePath);
+    if (path === null) return;
+    if (path) this.filePath = path;
+    this.dirty = false;
+    this.deps.changed();
+    // Linked Mill part files follow the assembly, so that the files and the assembly agree after a save.
+    let wrote = 0;
+    if (this.deps.readFile && this.deps.writeFile) {
+      for (const w of await linkedWrites(this.asm, this.deps.readFile)) if (await this.deps.writeFile(w.path, w.text)) wrote++;
+    }
+    this.deps.toast(`Saved ${path ? path.split(/[\\/]/).pop() : `${name}.millasm`}${wrote ? ` and ${wrote} linked part file${wrote === 1 ? "" : "s"}` : ""}`);
+  }
+
+  // ---------- building and showing ----------
+
+  private boxOf = (partId: string): Box | null => this.built.get(partId)?.result.bbox ?? null;
+
+  /** Build the parts that changed, then show every placed part. */
+  async rebuild(): Promise<void> {
+    const asm = this.asm;
+    if (!asm) return;
+    const run = ++this.building;
+    const keyOf = (p: AsmPart): string => String(this.stampOf(p.doc.features)); // the features list of a part is replaced, never changed in place
+    const todo = asm.parts.filter((p) => this.built.get(p.id)?.json !== keyOf(p)).length;
+    let done = 0;
+    // The desktop app builds several parts at a time, each on a kernel of its own.
+    const queue = asm.parts.filter((p) => this.built.get(p.id)?.json !== keyOf(p));
+    let stale = false;
+    const lane = async (): Promise<void> => {
+      for (;;) {
+        const part = queue.shift();
+        if (!part || stale) return;
+        const json = keyOf(part);
+        // A large assembly takes a while: say how far the build is.
+        if (todo > 3) this.deps.toast(`Building part ${++done} of ${todo}`, 60000);
+        let result: BuildResult;
+        try {
+          result = await this.deps.kernel.buildPart(part.id, part.doc.features);
+        } catch (err: any) {
+          // One part that cannot be built must not take the assembly down: the part is shown as missing, with a mark.
+          result = { mesh: null, faces: [], edges: [], errors: { build: String(err?.message ?? err) }, frames: {}, volume: 0, area: 0, bbox: null, centerOfMass: null, valid: false, ms: 0, rebuiltFrom: 0 };
+          this.deps.toast(`${part.name} could not be built: ${String(err?.message ?? err)}`, 5000);
+        }
+        if (this.asm !== asm || run !== this.building) {
+          stale = true; // replaced while building
+          return;
+        }
+        this.built.set(part.id, { json, stamp: ++this.stamp, result });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(this.deps.kernel.lanes, queue.length)) }, lane));
+    if (stale) return;
+    for (const id of [...this.built.keys()]) if (!asm.parts.some((p) => p.id === id)) this.built.delete(id);
+    if (todo > 3) this.deps.toast(`Built ${todo} parts`, 1800);
+    const t0 = performance.now();
+    this.show();
+    this.showSeconds = +((performance.now() - t0) / 1000).toFixed(1);
+  }
+
+  /** The box of the assembled parts, kept for the exploded view (undefined: not worked out yet). */
+  private wholeBox: Box | null | undefined;
+
+  /** Where a placed part is drawn: its place, or pushed out from the middle of the assembly in an exploded view. */
+  private shownPos(inst: AsmInstance): V3 {
+    if (!(this.explode > 0) || !this.asm) return inst.pos;
+    // The box of the whole assembly is the same for every part: worked out once and kept until the assembly changes.
+    if (this.wholeBox === undefined) this.wholeBox = assemblyBox(this.asm, this.boxOf);
+    const all = this.wholeBox;
+    const own = this.boxOf(inst.part);
+    if (!all || !own) return inst.pos;
+    const pb = placedBox(own, inst);
+    const k = 1.5 * this.explode;
+    return inst.pos.map((v, a) => v + k * ((pb.min[a] + pb.max[a]) / 2 - (all.min[a] + all.max[a]) / 2)) as V3;
+  }
+
+  /** Set the exploded view (0 to 1). Nothing in the assembly changes: the parts are only drawn apart. */
+  setExplode(v: number): void {
+    const was = this.explode;
+    if (!(was > 0)) this.wholeBox = undefined; // parts may have moved since the last exploded view
+    this.explode = Math.max(0, Math.min(1, v));
+    for (const i of this.asm?.instances ?? []) this.deps.viewer.movePlaced(i.id, this.shownPos(i), i.quat);
+    // The handle and the face marks change only when the exploded view opens or closes, not at every step of the slider.
+    if (was > 0 !== this.explode > 0) this.applySelection();
+  }
+
+  /** The material name and the finish of each part, for the quick render. Read again whenever the assembly is shown. */
+  private materials: Map<string, { material?: string; finish?: Finish }> | null = null;
+  private materialOf(): Map<string, { material?: string; finish?: Finish }> {
+    this.materials ??= new Map((this.asm?.parts ?? []).map((p) => [p.id, { material: p.doc.material?.name, finish: p.doc.finish }]));
+    return this.materials;
+  }
+
+  private item(inst: AsmInstance, pos: V3 = this.shownPos(inst), quat: Quat = inst.quat): PlacedItem | null {
+    const b = this.built.get(inst.part);
+    if (!b?.result.mesh || inst.hidden) return null;
+    const m = this.materialOf().get(inst.part);
+    // The quick render draws a part in the look of its material and finish; a part with neither is drawn plain. The palette colors are for the working view.
+    const look = m?.material || m?.finish ? lookOf(m.material, m.finish) : undefined;
+    return { id: inst.id, key: `${inst.part}:${b.stamp}`, mesh: b.result.mesh, edges: b.result.edges, pos, quat, color: inst.color ?? PART_COLORS[0], look };
+  }
+
+  private show(): void {
+    const asm = this.asm;
+    if (!asm) return;
+    this.materials = null;
+    this.wholeBox = undefined;
+    const v = this.deps.viewer;
+    if (this.editing) {
+      const home = asm.instances.find((i) => i.id === this.editing);
+      const others = home ? asm.instances.filter((i) => i.id !== home.id) : [];
+      v.setAssembly(null);
+      v.setContext(others.map((i) => { const r = relativePlacement(home!, i); return this.item(i, r.pos, r.quat); }).filter((x): x is PlacedItem => !!x));
+      return;
+    }
+    v.setContext(null);
+    this.solve(false);
+    v.setAssembly(asm.instances.map((i) => this.item(i)).filter((x): x is PlacedItem => !!x));
+    this.applySelection();
+    this.render();
+  }
+
+  private applySelection(): void {
+    const v = this.deps.viewer;
+    const inst = this.selectedInstance();
+    v.setPlacedHighlight(null, inst ? [inst.id] : []);
+    const step = getLengthUnit() === "in" ? 2.54 : 1; // 0.1 in or 1 mm per step
+    // A fixed part has no handle: its place is set by the typed numbers.
+    const handle = inst && !inst.hidden && !inst.fixed && this.tool !== "mate" && this.tool !== "measure" && !(this.explode > 0);
+    v.setPlacedHandle(handle ? inst.id : null, this.tool === "turn" ? "rotate" : "translate", step, 15);
+    this.paintFaces();
+  }
+
+  // ---------- mates ----------
+
+  private facesOf(instId: string): FaceMeta[] {
+    const inst = this.asm?.instances.find((i) => i.id === instId);
+    return (inst && this.built.get(inst.part)?.result.faces) || [];
+  }
+
+  private geomOf = (end: MateEnd, kind: Mate["kind"]): MateGeom | null => {
+    const f = findMateFace(this.facesOf(end.inst), end.face);
+    if (!f) return null;
+    void kind; // the face decides: a flat face is a plane, a round face a center line with its radius
+    if (f.planar) return { kind: "plane", p: f.c, n: f.n };
+    return f.axis ? { kind: "axis", p: f.axis.p, d: f.axis.d, r: f.axis.r } : null;
+  };
+
+  /** Bring the parts to where the mates want them. With `paint` the view and the panels follow at once. */
+  /** Solve the mates. With paint "live" the parts move on screen but the panels are left alone (a slider is being dragged). */
+  private solve(paint: boolean | "live" = true): void {
+    const asm = this.asm;
+    if (!asm) return;
+    const box = assemblyBox(asm, this.boxOf);
+    const scale = box ? Math.max(10, Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]) / 2) : 50;
+    const r = solveMates(asm.instances, asm.mates ?? [], this.geomOf, scale);
+    this.mateErrors = r.errors;
+    if (!paint) return;
+    for (const id of r.moved) {
+      const i = asm.instances.find((q) => q.id === id)!;
+      this.deps.viewer.movePlaced(id, i.pos, i.quat);
+    }
+    if (paint === "live") return;
+    this.renderTree();
+    this.renderInspector();
+    this.renderInfo();
+  }
+
+  /** The face range of a face in the triangle list of its part, for tinting. */
+  private mark(instId: string, face: FaceMeta | null | undefined, color: number): { id: string; start: number; count: number; color: number }[] {
+    const inst = this.asm?.instances.find((i) => i.id === instId);
+    const g = face && inst ? this.built.get(inst.part)?.result.mesh?.faceGroups.find((q) => q.faceId === face.id) : undefined;
+    return g ? [{ id: instId, start: g.start, count: g.count, color }] : [];
+  }
+
+  private paintFaces(): void {
+    const marks: { id: string; start: number; count: number; color: number }[] = [];
+    const m = this.asm?.mates?.find((q) => q.id === this.selectedMate);
+    if (m) for (const end of [m.a, m.b]) marks.push(...this.mark(end.inst, findMateFace(this.facesOf(end.inst), end.face), COLORS.select));
+    if (this.tool === "insert" && this.hoverFace) {
+      // Every hole that one click would fill is shown.
+      const faces = this.facesOf(this.hoverFace.inst);
+      for (const f of this.hw.everyHole ? holesLike(faces, this.hoverFace.face) : [this.hoverFace.face]) marks.push(...this.mark(this.hoverFace.inst, f, COLORS.hover));
+    }
+    if (this.tool === "orient" && this.hoverFace) marks.push(...this.mark(this.hoverFace.inst, this.hoverFace.face, COLORS.hover));
+    if (this.tool === "mate" || this.tool === "measure") {
+      if (this.tool === "measure" && this.measured && !this.firstPick) for (const end of [this.measured.a, this.measured.b]) marks.push(...this.mark(end.inst, end.face, COLORS.select));
+      if (this.firstPick) marks.push(...this.mark(this.firstPick.inst, this.firstPick.face, COLORS.select));
+      // A mate needs its second face on another part; a measurement may stay on one part.
+      if (this.hoverFace && !(this.tool === "mate" && this.firstPick && this.hoverFace.inst === this.firstPick.inst)) marks.push(...this.mark(this.hoverFace.inst, this.hoverFace.face, COLORS.hover));
+    }
+    this.deps.viewer.setPlacedFaces(marks);
+  }
+
+  /** The face of a placed part under the cursor. */
+  private faceAt(ev: { clientX: number; clientY: number }): { inst: string; face: FaceMeta } | null {
+    const p = this.deps.viewer.pickPlaced(ev.clientX, ev.clientY);
+    const inst = p && this.asm?.instances.find((i) => i.id === p.id);
+    const res = inst ? this.built.get(inst.part)?.result : undefined;
+    if (!p || !res?.mesh || p.tri < 0) return null;
+    const g = res.mesh.faceGroups.find((q) => p.tri * 3 >= q.start && p.tri * 3 < q.start + q.count);
+    const face = g && res.faces.find((f) => f.id === g.faceId);
+    return face ? { inst: p.id, face } : null;
+  }
+
+  /**
+   * Mate a face of one placed part (the part that moves) to a face of another: two flat faces come together in
+   * one plane, two round faces share a center line. Returns a message if the pair cannot be mated.
+   */
+  addMate(aInst: string, aFace: FaceMeta, bInst: string, bFace: FaceMeta): string | null {
+    const asm = this.asm;
+    if (!asm) return "No assembly is open";
+    if (aInst === bInst) return "Pick the second face on a different part";
+    const round = (f: FaceMeta) => !!f.axis;
+    let kind: Mate["kind"];
+    if (aFace.planar && bFace.planar) kind = "flat";
+    else if (round(aFace) && round(bFace)) kind = "axis";
+    else if ((aFace.planar && round(bFace)) || (round(aFace) && bFace.planar)) kind = "tangent";
+    else return "A mate needs flat faces or round faces (holes, pins, rods)";
+    const end = (inst: string, f: FaceMeta): MateEnd => ({ inst, face: { name: f.name, type: f.type, c: f.c, n: f.n } });
+    const used = new Set((asm.mates ?? []).map((m) => m.name));
+    const base = kind === "flat" ? "Flat" : kind === "axis" ? "Axis" : "Tangent";
+    let n = 1;
+    while (used.has(`${base} ${n}`)) n++;
+    const mate: Mate = { id: newId("mt"), name: `${base} ${n}`, kind, a: end(aInst, aFace), b: end(bInst, bFace) };
+    this.edit(() => (asm.mates ??= []).push(mate));
+    this.selected = null;
+    this.selectedMate = mate.id;
+    this.solve();
+    this.applySelection();
+    this.render();
+    // The part has jumped to its mate: the view follows, so that the assembly is not left off to one side.
+    this.deps.viewer.fit();
+    return this.mateErrors[mate.id] ?? null;
+  }
+
+  selectMate(id: string | null): void {
+    this.selectedMate = id;
+    if (id) {
+      this.selected = null;
+      this.showBom = false;
+      this.showHardware = false;
+      this.showShapes = false;
+    }
+    this.applySelection();
+    this.render();
+  }
+
+  private deleteMate(id: string): void {
+    const asm = this.asm;
+    if (!asm?.mates) return;
+    this.edit(() => (asm.mates = asm.mates!.filter((m) => m.id !== id)));
+    if (this.selectedMate === id) this.selectedMate = null;
+    this.solve();
+    this.applySelection();
+    this.render();
+  }
+
+  /** Measure tool: the first click takes a face, the second gives the distance and angle between the two. */
+  private measureClick(ev: PointerEvent | MouseEvent): void {
+    const hit = this.faceAt(ev);
+    if (!hit) return;
+    if (!hit.face.planar && !hit.face.axis) return void this.deps.toast("Pick a flat face, or a round face such as a hole or a pin");
+    if (!this.firstPick) {
+      this.firstPick = hit;
+      this.measured = null;
+    } else {
+      const first = this.firstPick;
+      this.firstPick = null;
+      const result = this.measureBetween(first.inst, first.face, hit.inst, hit.face);
+      if (result) this.measured = { a: first, b: hit, result };
+    }
+    this.paintFaces();
+    this.renderStatus();
+    this.renderInspector();
+  }
+
+  /** Distance and angle between two faces of placed parts (flat faces, or the center lines of round faces). */
+  measureBetween(aInst: string, aFace: FaceMeta, bInst: string, bFace: FaceMeta): FaceMeasure | null {
+    const ia = this.asm?.instances.find((i) => i.id === aInst);
+    const ib = this.asm?.instances.find((i) => i.id === bInst);
+    const geom = (f: FaceMeta): MateGeom | null => (f.planar ? { kind: "plane", p: f.c, n: f.n } : f.axis ? { kind: "axis", p: f.axis.p, d: f.axis.d, r: f.axis.r } : null);
+    const ga = geom(aFace);
+    const gb = geom(bFace);
+    return ia && ib && ga && gb ? measureFaces(ga, gb, ia, ib) : null;
+  }
+
+  private orientClick(ev: PointerEvent | MouseEvent): void {
+    const hit = this.faceAt(ev);
+    if (!hit) return;
+    if (!hit.face.planar) return void this.deps.toast("Pick a flat face");
+    this.orientOn(hit.inst, hit.face);
+    this.setTool("move");
+  }
+
+  /**
+   * Lay the whole assembly on a flat face of one placed part: the face becomes the bottom, on the XY plane, the
+   * assembly is centered over the origin, and the longer side runs along X. Every placed part takes the same turn
+   * and the same shift, so the parts keep their places against each other and every mate still holds.
+   */
+  orientOn(instId: string, face: FaceMeta): void {
+    const asm = this.asm;
+    const home = asm?.instances.find((i) => i.id === instId);
+    if (!asm || !home || !face.planar) return;
+    const n = rotate(home.quat, face.n as V3);
+    const down: V3 = [0, 0, -1];
+    const dot = n[0] * down[0] + n[1] * down[1] + n[2] * down[2];
+    const cross: V3 = [n[1] * down[2] - n[2] * down[1], n[2] * down[0] - n[0] * down[2], n[0] * down[1] - n[1] * down[0]];
+    // The turn that takes the outward normal of the face to straight down (half a turn about X if the face looks straight up).
+    let turn: Quat = dot > 1 - 1e-12 ? [0, 0, 0, 1] : dot < -1 + 1e-12 ? axisQuat([1, 0, 0], 180) : axisQuat(cross, (Math.acos(Math.max(-1, Math.min(1, dot))) * 180) / Math.PI);
+    const turned = (q: Quat) => asm.instances.map((i) => ({ ...i, pos: rotate(q, i.pos), quat: normQuat(mulQuat(q, i.quat)) }));
+    const boxAfter = (q: Quat) => assemblyBox({ ...asm, instances: turned(q) }, this.boxOf);
+    let box = boxAfter(turn);
+    // The longer side along X.
+    if (box && box.max[1] - box.min[1] > (box.max[0] - box.min[0]) * 1.001) {
+      turn = normQuat(mulQuat(axisQuat([0, 0, 1], 90), turn));
+      box = boxAfter(turn);
+    }
+    const onFace = rotate(turn, [0, 1, 2].map((a) => rotate(home.quat, face.c as V3)[a] + home.pos[a]) as V3);
+    const shift: V3 = [box ? -(box.min[0] + box.max[0]) / 2 : 0, box ? -(box.min[1] + box.max[1]) / 2 : 0, -onFace[2]];
+    const placed = turned(turn);
+    this.edit(() => {
+      asm.instances.forEach((i, k) => {
+        i.pos = [placed[k].pos[0] + shift[0], placed[k].pos[1] + shift[1], placed[k].pos[2] + shift[2]];
+        i.quat = placed[k].quat;
+      });
+    });
+    this.solve(false);
+    this.show();
+    this.renderHistory();
+    this.deps.viewer.fit();
+    this.deps.toast("The assembly lies on the face that was clicked");
+  }
+
+  private mateClick(ev: PointerEvent | MouseEvent): void {
+    const hit = this.faceAt(ev);
+    if (!hit) return;
+    if (!hit.face.planar && !hit.face.axis) return void this.deps.toast("Pick a flat face, or a round face such as a hole or a pin");
+    if (!this.firstPick) {
+      const inst = this.asm!.instances.find((i) => i.id === hit.inst)!;
+      this.firstPick = hit;
+      this.paintFaces();
+      this.renderStatus();
+      if (inst.fixed) this.deps.toast(`${inst.name} is fixed in place, so the other part will move`, 3200);
+      return;
+    }
+    const first = this.firstPick;
+    const why = first.inst === hit.inst ? "Pick the second face on a different part" : null;
+    if (why) return void this.deps.toast(why);
+    this.firstPick = this.hoverFace = null;
+    const problem = this.addMate(first.inst, first.face, hit.inst, hit.face);
+    if (problem) this.deps.toast(problem, 4200);
+  }
+
+  selectedInstance(): AsmInstance | undefined {
+    return this.asm?.instances.find((i) => i.id === this.selected);
+  }
+
+  select(id: string | null): void {
+    this.selected = id;
+    if (id) {
+      this.selectedMate = null;
+      this.showBom = false;
+      this.showHardware = false;
+      this.showShapes = false;
+    }
+    this.applySelection();
+    this.render();
+  }
+
+  // ---------- edits and undo ----------
+
+  private edit(fn: () => void): void {
+    if (!this.asm) return;
+    this.undoStack.push(this.snap());
+    this.dirty = true;
+    if (this.undoStack.length > 100) this.undoStack.shift();
+    this.redoStack = [];
+    this.overlapsFound = null;
+    if (this.explode > 0) {
+      // A change is made on the assembled parts: the exploded view closes first.
+      this.explode = 0;
+      for (const i of this.asm.instances) this.deps.viewer.movePlaced(i.id, i.pos, i.quat);
+    }
+    fn();
+    this.deps.changed();
+  }
+
+  get canUndo(): boolean {
+    return this.undoStack.length > 0;
+  }
+  get canRedo(): boolean {
+    return this.redoStack.length > 0;
+  }
+
+  private restore(from: string[], to: string[]): void {
+    if (!this.asm || !from.length) return;
+    to.push(this.snap());
+    this.overlapsFound = null;
+    this.dirty = true;
+    this.asm = this.unsnap(from.pop()!);
+    if (!this.selectedInstance()) this.selected = null;
+    if (!this.asm!.mates?.some((m) => m.id === this.selectedMate)) this.selectedMate = null;
+    this.deps.changed();
+    void this.rebuild();
+  }
+  undo(): void {
+    this.restore(this.undoStack, this.redoStack);
+  }
+  redo(): void {
+    this.restore(this.redoStack, this.undoStack);
+  }
+
+  /** The move or turn handle was dragged: one undo step for the whole drag. */
+  private dragged(id: string, pos: V3, quat: Quat, done: boolean): void {
+    const inst = this.asm?.instances.find((i) => i.id === id);
+    if (!inst || !this.asm) return;
+    if (this.dragStart === null) this.dragStart = this.snap();
+    this.overlapsFound = null;
+    inst.pos = pos.map((v) => +v.toFixed(6)) as V3;
+    inst.quat = quat;
+    if (!done && this.asm.mates?.length) {
+      // While the part is dragged the mates are solved at every step, so mated parts are seen to hold together.
+      this.solve(false);
+      for (const i of this.asm.instances) this.deps.viewer.movePlaced(i.id, i.pos, i.quat);
+    }
+    if (done) {
+      // The mates pull the part back where the drag broke them; the free motion of the drag stays.
+      this.solve(false);
+      for (const i of this.asm.instances) this.deps.viewer.movePlaced(i.id, i.pos, i.quat);
+      this.renderTree();
+      if (this.snap() !== this.dragStart) {
+        this.dirty = true;
+        this.undoStack.push(this.dragStart);
+        this.redoStack = [];
+        this.deps.changed();
+      }
+      this.dragStart = null;
+    }
+    this.renderInspector();
+    this.renderInfo();
+    if (done) this.renderHistory();
+  }
+
+  // ---------- tools ----------
+
+  /** Add a part document, placed beside what is already there, and select the new part. */
+  async addDocument(doc: PartDocument, source?: string, path?: string): Promise<void> {
+    const asm = this.asm;
+    if (!asm) return;
+    let inst!: AsmInstance;
+    this.edit(() => (inst = addPart(asm, doc, { source, path })));
+    await this.place(inst);
+  }
+
+  /**
+   * Add a file the user chose: a Mill part, or a STEP file. A STEP file with one solid becomes one part; a STEP
+   * file with several solids (an assembly from another program) becomes one part per solid, each in its place.
+   */
+  async addFile(name: string, text: string, path?: string): Promise<void> {
+    try {
+      const base = name.replace(/\.[^.]+$/, "");
+      const stepPart = (label: string, data: string, format: "step" | "brep" = "step"): PartDocument => ({ ...emptyDocument(label), features: [{ id: newId("im"), type: "import", name: `Import ${label}`, format, data }] });
+      if (/\.(step|stp)$/i.test(name) || text.trimStart().startsWith("ISO-10303-21")) {
+        // The WebAssembly kernel has 4 GB of memory in all; the native kernel of the desktop app has no such ceiling.
+        if (!this.deps.kernel.native && text.length > 30e6) throw new Error("This STEP file is too large for the built-in kernel (limit 30 MB). The desktop app with the native kernel has no limit");
+        this.deps.toast(`Reading ${name}`, 60000);
+        // How long each stage of a large import takes, in seconds (kept for a look afterwards).
+        const times: Record<string, number> = {};
+        let mark = performance.now();
+        const lap = (stage: string) => {
+          times[stage] = +((performance.now() - mark) / 1000).toFixed(1);
+          mark = performance.now();
+        };
+        const split = await this.deps.kernel.splitSTEP(text);
+        lap("read");
+        const asm = this.asm;
+        if (!asm) return;
+        if (split.places.length > 1) {
+          // Each distinct solid becomes one part; a solid used many times (a screw) is one part placed many times.
+          // Every placement keeps the place it has in the file, so the assembly arrives assembled.
+          const wide = String(split.parts.length).length;
+          // Part names come from the product records of the file where a solid can be matched to one product.
+          const guessed = nameSolids(stepSolids(text), split.parts.map((_p, k) => ({ faces: split.faces[k], uses: split.places.filter((pl) => pl.part === k).length })));
+          // The sub-assemblies of the file, and the product of each solid, where the kernel reports how the solids nest.
+          const sub = split.nesting ? groupSolids(split.nesting, stepTree(text), split.places.map((pl) => split.faces[pl.part])) : null;
+          // The name of each distinct solid: the product the solid was matched to, numbered where several distinct solids share one name.
+          const matched: (string | null)[] = split.parts.map((_p, k) => (sub ? sub.names[split.places.findIndex((pl) => pl.part === k)] : null));
+          const shared = new Map<string, number>();
+          for (const nm of matched) if (nm) shared.set(nm, (shared.get(nm) ?? 0) + 1);
+          const nth = new Map<string, number>();
+          const names: (string | null)[] = matched.map((nm, k) => {
+            if (!nm) return guessed[k];
+            const c = (nth.get(nm) ?? 0) + 1;
+            nth.set(nm, c);
+            return shared.get(nm) === 1 || c === 1 ? nm : `${nm} (${c})`;
+          });
+          lap("names");
+          this.edit(() => {
+            // Sub-assemblies become groups. A file added to parts that are already there comes in as one group of its own.
+            const groups: AsmGroup[] = (sub?.groups ?? []).map((g) => ({ id: newId("g"), name: g.name }));
+            (sub?.groups ?? []).forEach((g, k) => g.parent !== null && (groups[k].parent = groups[g.parent].id));
+            const whole: AsmGroup | null = asm.instances.length ? { id: newId("g"), name: base } : null;
+            if (whole) for (const g of groups) g.parent ??= whole.id;
+            if (whole || groups.length) asm.groups = [...(asm.groups ?? []), ...(whole ? [whole] : []), ...groups];
+            const partIds: string[] = [];
+            split.places.forEach((pl, k) => {
+              let inst: AsmInstance;
+              if (partIds[pl.part] === undefined) {
+                inst = addPart(asm, stepPart(names[pl.part] ?? `${base}-${String(pl.part + 1).padStart(wide, "0")}`, split.parts[pl.part], split.format), { source: name });
+                partIds[pl.part] = inst.part;
+              } else inst = addInstance(asm, partIds[pl.part]);
+              inst.pos = pl.pos;
+              inst.quat = pl.quat;
+              const g = sub?.of[k] ?? null;
+              if (g !== null) inst.group = groups[g].id;
+              else if (whole) inst.group = whole.id;
+            });
+          });
+          lap("place");
+          await this.rebuild();
+          lap("build");
+          this.deps.viewer.fit();
+          this.importTimes = times;
+          const total = Object.values(times).reduce((a, b) => a + b, 0);
+          this.deps.toast(`Added ${split.places.length} parts (${split.parts.length} distinct) from ${name}${total >= 5 ? ` in ${Math.round(total)} s` : ""}`, 4200);
+          return;
+        }
+        await this.addDocument(stepPart(base, text), name, path);
+      } else {
+        const doc = JSON.parse(text);
+        if (doc?.format === "mill-assembly") throw new Error("An assembly cannot be added to an assembly yet. Add the parts one by one");
+        if (!doc || doc.format !== "mill-part" || !Array.isArray(doc.features)) throw new Error(`${name} is not a Mill part or a STEP file`);
+        await this.addDocument(doc as PartDocument, name, path);
+      }
+      this.deps.toast(`Added ${name}`);
+    } catch (err: any) {
+      this.deps.toast(String(err?.message ?? err), 4200);
+    }
+  }
+
+  /** After a new placement: build, move the part clear of the others, select it and bring everything into view. */
+  private async place(inst: AsmInstance): Promise<void> {
+    const asm = this.asm;
+    if (!asm) return;
+    await this.rebuild();
+    if (this.asm !== asm) return;
+    const others: AssemblyDocument = { ...asm, instances: asm.instances.filter((i) => i.id !== inst.id) };
+    inst.pos = freeSpot(others, this.boxOf, this.boxOf(inst.part)).map((v) => Math.round(v)) as V3;
+    this.selected = inst.id;
+    this.show();
+    this.deps.changed();
+    this.deps.viewer.fit();
+  }
+
+  /** One more of the selected part, beside the first. */
+  copySelected(): void {
+    const asm = this.asm;
+    const src = this.selectedInstance();
+    if (!asm || !src) return void this.deps.toast("Select a part to copy");
+    let inst: AsmInstance | null = null;
+    this.edit(() => (inst = addInstance(asm, src.part)));
+    if (!inst) return;
+    const made: AsmInstance = inst;
+    made.quat = [...src.quat] as Quat;
+    if (src.group !== undefined) made.group = src.group; // a copy stays in the sub-assembly of the original
+    void this.place(made);
+  }
+
+  /** Hide every placed part but the selected one, to work on that part alone. */
+  isolateSelected(): void {
+    const asm = this.asm;
+    const inst = this.selectedInstance();
+    if (!asm || !inst) return void this.deps.toast("Select a part to show alone");
+    this.edit(() => asm.instances.forEach((i) => (i.hidden = i.id === inst.id ? undefined : true)));
+    this.show();
+    this.deps.viewer.fit();
+  }
+
+  showAll(): void {
+    const asm = this.asm;
+    if (!asm || !asm.instances.some((i) => i.hidden)) return;
+    this.edit(() => asm.instances.forEach((i) => delete i.hidden));
+    this.show();
+    this.deps.viewer.fit();
+  }
+
+  /** Hide or show every part of a sub-assembly, at any depth, as one undo step. */
+  setGroupHidden(groupId: string, hidden: boolean): void {
+    const asm = this.asm;
+    if (!asm) return;
+    const members = groupInstances(asm, groupId);
+    if (!members.length) return;
+    this.edit(() => members.forEach((i) => (hidden ? (i.hidden = true) : delete i.hidden)));
+    if (hidden && members.some((i) => i.id === this.selected)) this.selected = null;
+    this.show();
+    this.render();
+  }
+
+  /** Delete a sub-assembly: every part inside, with the mates of those parts, as one undo step. */
+  deleteGroup(groupId: string): void {
+    const asm = this.asm;
+    if (!asm) return;
+    const members = groupInstances(asm, groupId);
+    if (!members.length) return;
+    const name = asm.groups?.find((g) => g.id === groupId)?.name ?? "sub-assembly";
+    if (members.some((i) => i.id === this.selected)) this.selected = null;
+    for (const id of groupTree(asm, groupId)) this.openSubs.delete(id);
+    this.edit(() => removeGroup(asm, groupId));
+    this.deps.toast(`Deleted ${name}: ${members.length} placed part${members.length === 1 ? "" : "s"}. Undo brings the parts back`, 4200);
+    void this.rebuild();
+  }
+
+  /** More placements of the selected part, in a row or around a circle, as one undo step. */
+  repeatSelected(r: Repeat = this.repeat): void {
+    const asm = this.asm;
+    const src = this.selectedInstance();
+    if (!asm || !src) return void this.deps.toast("Select a part to repeat");
+    let made: AsmInstance[] = [];
+    this.edit(() => (made = repeatInstance(asm, src.id, r)));
+    if (!made.length) return void this.deps.toast("Count must be between 2 and 500");
+    this.show();
+    this.deps.viewer.fit();
+    this.deps.toast(`${made.length} more of ${partOf(asm, src)?.name ?? "the part"}`);
+  }
+
+  deleteSelected(): void {
+    if (this.selectedMate) return this.deleteMate(this.selectedMate);
+    const asm = this.asm;
+    const inst = this.selectedInstance();
+    if (!asm || !inst) return;
+    this.edit(() => removeInstance(asm, inst.id));
+    this.selected = null;
+    void this.rebuild();
+  }
+
+  setTool(tool: Tool): void {
+    this.tool = tool;
+    this.firstPick = this.hoverFace = null;
+    this.measured = null;
+    if (tool === "measure") {
+      this.selected = null;
+      this.selectedMate = null;
+      this.showBom = false;
+      this.showHardware = false;
+      this.showShapes = false;
+    }
+    if (tool === "insert") {
+      this.selected = null;
+      this.selectedMate = null;
+      this.showBom = false;
+      this.showHardware = true;
+    }
+    if (tool === "orient") {
+      this.selected = null;
+      this.selectedMate = null;
+    }
+    document.getElementById("orientbtn")?.classList.toggle("on", tool === "orient");
+    this.applySelection();
+    this.renderToolbar();
+    this.renderStatus();
+    this.renderTree();
+    this.renderInspector();
+  }
+
+  /**
+   * Write the part of a placement to a Mill part file of its own. In the desktop app the part is then linked to
+   * that file, so the file and the assembly stay in step.
+   */
+  async savePartFile(instId: string): Promise<void> {
+    const asm = this.asm;
+    const inst = asm?.instances.find((i) => i.id === instId);
+    const part = asm && inst ? partOf(asm, inst) : undefined;
+    if (!asm || !part) return;
+    const name = (part.name || "part").replace(/[^\w\-. ]+/g, "_").trim() || "part";
+    const path = await this.deps.write(`${name}.mill`, JSON.stringify(part.doc, null, 2), null, { name: "Mill part", ext: "mill" });
+    if (path === null) return;
+    if (path) {
+      this.edit(() => {
+        part.path = path;
+        part.source = path.split(/[\\/]/).pop();
+      });
+      this.render();
+    }
+    this.deps.toast(path ? `Saved ${path.split(/[\\/]/).pop()}. The part is now linked to that file` : `Saved ${name}.mill`, 4200);
+  }
+
+  /** A new, empty part, opened at once for drawing. */
+  newPart(): void {
+    const asm = this.asm;
+    if (!asm) return;
+    const used = new Set(asm.parts.map((p) => p.name));
+    let n = 1;
+    while (used.has(`Part ${n}`)) n++;
+    let inst!: AsmInstance;
+    this.edit(() => (inst = addPart(asm, { ...emptyDocument(`Part ${n}`), units: asm.units })));
+    const all = assemblyBox({ ...asm, instances: asm.instances.filter((i) => i.id !== inst.id) }, this.boxOf);
+    if (all) inst.pos = [Math.round(all.max[0] + Math.max(10, 0.3 * (all.max[0] - all.min[0]))), Math.round((all.min[1] + all.max[1]) / 2), Math.round(all.min[2])];
+    this.editPart(inst.id);
+  }
+
+  // ---------- checks and output ----------
+
+  /** Every shown part with a solid, as the worker needs it. The parts are built first if their caches were dropped. */
+  private async placedRefs(): Promise<PlacedRef[]> {
+    const asm = this.asm!;
+    const shown = asm.instances.filter((i) => !i.hidden && this.built.get(i.part)?.result.mesh);
+    for (const id of new Set(shown.map((i) => i.part))) await this.deps.kernel.buildPartMain(id, asm.parts.find((p) => p.id === id)!.doc.features);
+    return shown.map((i) => ({ id: i.id, name: i.name, key: i.part, pos: i.pos, quat: i.quat, color: i.color }));
+  }
+
+  /** Look for placed parts that share volume, and list the pairs. */
+  async checkOverlaps(): Promise<void> {
+    const asm = this.asm;
+    if (!asm || this.checking) return;
+    this.checking = true;
+    this.deps.toast("Checking the parts for overlap", 60000);
+    try {
+      const found = await this.deps.kernel.asmOverlaps(await this.placedRefs());
+      if (this.asm !== asm) return;
+      this.overlapsFound = found;
+      this.deps.toast(found.length ? `${found.length} pair${found.length === 1 ? "" : "s"} of parts overlap` : "No parts overlap", 3600);
+      this.render();
+    } catch (err: any) {
+      this.deps.toast(String(err?.message ?? err), 4200);
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  /** The whole assembly as one STEP file: each placed part a named solid in its place. */
+  async exportSTEP(): Promise<void> {
+    const asm = this.asm;
+    if (!asm) return;
+    try {
+      const refs = await this.placedRefs();
+      if (!refs.length) return void this.deps.toast("The assembly has no parts to export");
+      const data = await this.deps.kernel.asmSTEP(refs);
+      const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
+      if (await this.deps.saveAs(`${name}.step`, data, "application/step", "STEP", "step")) this.deps.toast(`Exported ${name}.step with ${refs.length} part${refs.length === 1 ? "" : "s"}`);
+    } catch (err: any) {
+      this.deps.toast(String(err?.message ?? err), 4200);
+    }
+  }
+
+  /** The assembly as one GLB file (glTF binary): every shown part in its place and its color, for web pages, slides and viewers. */
+  async exportGLB(): Promise<void> {
+    const asm = this.asm;
+    if (!asm) return;
+    try {
+      const placed: PlacedMesh[] = [];
+      for (const i of asm.instances) {
+        const mesh = i.hidden ? null : this.built.get(i.part)?.result.mesh;
+        if (mesh?.indices.length) placed.push({ name: i.name, key: i.part, mesh, pos: i.pos, quat: i.quat, color: i.color });
+      }
+      if (!placed.length) return void this.deps.toast("The assembly has no parts to export");
+      const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
+      if (await this.deps.saveAs(`${name}.glb`, toAssemblyGLB(placed, asm.name || "Assembly"), "model/gltf-binary", "GLB", "glb")) this.deps.toast(`Exported ${name}.glb with ${placed.length} part${placed.length === 1 ? "" : "s"}`);
+    } catch (err: any) {
+      this.deps.toast(String(err?.message ?? err), 4200);
+    }
+  }
+
+  /** A drawing of the assembly as placed: three views with overall sizes, as a PDF or a DXF file. */
+  async exportDrawing(format: "pdf" | "dxf"): Promise<void> {
+    const asm = this.asm;
+    if (!asm) return;
+    try {
+      const refs = await this.placedRefs();
+      if (!refs.length) return void this.deps.toast("The assembly has no parts to draw");
+      this.deps.toast("Drawing the assembly", 60000);
+      let volume = 0;
+      for (const r of refs) volume += this.built.get(r.key)?.result.volume ?? 0;
+      // The parts list of the sheet is the parts list of the assembly, with the same item numbers on the balloons.
+      const bom = this.bomRows();
+      const assembly = { rows: bom.map((r, k) => ({ item: k + 1, name: r.name, qty: r.count, material: r.material })), itemOf: Object.fromEntries(bom.map((r, k) => [r.part, k + 1])) };
+      const data = await this.deps.kernel.asmDrawing(refs, { name: asm.name || "Assembly", volumeMm3: volume, assembly }, format);
+      const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
+      const ok = format === "pdf" ? await this.deps.saveAs(`${name}.pdf`, data, "application/pdf", "PDF", "pdf") : await this.deps.saveAs(`${name}.dxf`, data, "application/dxf", "DXF", "dxf");
+      this.deps.toast(ok ? `Saved the drawing of ${asm.name || "the assembly"}` : "", ok ? 2600 : 1);
+    } catch (err: any) {
+      this.deps.toast(String(err?.message ?? err), 4200);
+    }
+  }
+
+  bomRows() {
+    return this.asm ? billOfMaterials(this.asm, (id) => this.built.get(id)?.result.volume) : [];
+  }
+
+  async exportBom(): Promise<void> {
+    const asm = this.asm;
+    if (!asm) return;
+    const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
+    if (await this.deps.saveAs(`${name} parts.csv`, bomCSV(this.bomRows()), "text/csv", "CSV", "csv")) this.deps.toast(`Saved ${name} parts.csv`);
+  }
+
+  toggleBom(): void {
+    this.showBom = !this.showBom;
+    this.showHardware = false;
+    this.showShapes = false;
+    if (this.showBom) {
+      this.selected = null;
+      this.selectedMate = null;
+      this.applySelection();
+    }
+    this.render();
+  }
+
+  toggleShapes(): void {
+    this.showShapes = !this.showShapes;
+    this.showBom = false;
+    this.showHardware = false;
+    if (this.tool === "insert") this.tool = "move";
+    if (this.showShapes) {
+      this.selected = null;
+      this.selectedMate = null;
+      this.applySelection();
+    }
+    this.render();
+  }
+
+  toggleHardware(): void {
+    this.showHardware = !this.showHardware;
+    this.showBom = false;
+    this.showShapes = false;
+    if (!this.showHardware && this.tool === "insert") this.tool = "move";
+    if (this.showHardware) {
+      this.selected = null;
+      this.selectedMate = null;
+      this.applySelection();
+    }
+    this.render();
+  }
+
+  /** Place the chosen piece of hardware. The panel stays open, so that more pieces can follow. */
+  async addHardware(): Promise<void> {
+    const { kind, size, length } = this.hw;
+    const family = hardwareFamily(kind);
+    try {
+      const doc = hardwareDoc(kind, size, family.lengths ? length : undefined);
+      await this.addDocument(doc, family.standard);
+      this.showHardware = true;
+      this.render();
+      this.deps.toast(`Added ${doc.name}`);
+    } catch (err) {
+      this.deps.toast(String((err as Error).message ?? err), 4200);
+    }
+  }
+
+  private insertClick(ev: PointerEvent | MouseEvent): void {
+    const hit = this.faceAt(ev);
+    if (!hit) return;
+    if (!hit.face.axis) return void this.deps.toast("Click the round wall of a hole");
+    // The hardware comes in from the side that is looked at.
+    const cam = this.deps.viewer.camera;
+    cam.updateMatrixWorld();
+    const e = cam.matrixWorld.elements; // the third column is the way back from the scene to the eye
+    void this.insertHardware(hit.inst, hit.face, [e[8], e[9], e[10]]);
+  }
+
+  /**
+   * Put the chosen hardware into the hole of a round face of a placed part, seated and mated: the round face of
+   * the hardware on the center line of the hole, and the bearing face on the flat face around the hole (a pin
+   * ends level with that face). `toEye` points from the hole toward the side the hardware comes from. With
+   * "every hole" the same piece goes into each hole like the one given. Returns the number of pieces placed.
+   */
+  async insertHardware(hostId: string, picked: FaceMeta, toEye: V3): Promise<number> {
+    const asm = this.asm;
+    const host = asm?.instances.find((i) => i.id === hostId);
+    if (!asm || !host || !picked.axis || this.inserting) return 0;
+    const faces = this.facesOf(hostId);
+    const q = host.quat;
+    const local = rotate([-q[0], -q[1], -q[2], q[3]], toEye);
+    const { kind, length } = this.hw;
+    const family = hardwareFamily(kind);
+    let size = this.hw.size;
+    if (this.hw.fromHole) {
+      // A tapped hole names its thread; any other hole takes the largest size that passes through the bore.
+      const made = partOf(asm, host)?.doc.features.find((f) => f.type === "hole" && !!picked.name?.startsWith(f.id + "."));
+      const tapped = made && made.type === "hole" && made.kind === "tapped" && family.sizes.includes(made.size) ? made.size : null;
+      const open = seatInHole(faces, picked, local, 0);
+      const fit = tapped ?? (open ? sizeForBore(kind, open.diameter) : null);
+      if (!fit) return this.deps.toast(`No ${family.label.toLowerCase()} in the library is small enough for this hole`, 4200), 0;
+      size = this.hw.size = fit;
+    }
+    let doc: PartDocument;
+    try {
+      doc = hardwareDoc(kind, size, family.lengths ? length : undefined);
+    } catch (err) {
+      return this.deps.toast(String((err as Error).message ?? err), 4200), 0;
+    }
+    const hs = hardwareSeat(kind, size, family.lengths ? length : undefined);
+    // A screw may take a plain washer of its size under the head: the washer rests on the part and the head on the washer.
+    const washers = (kind === "shcs" || kind === "bhcs") && this.hw.washer && hardwareFamily("washer").sizes.includes(size);
+    const ws = washers ? hardwareSeat("washer", size) : null;
+    const wdoc = washers ? hardwareDoc("washer", size) : null;
+    const bearing = ws ? Math.max(hs.head, ws.head) : hs.head;
+    // With "every hole", a hole that already holds a piece is passed over; the hole that was clicked is always filled.
+    const taken = new Set((asm.mates ?? []).filter((m) => m.kind === "axis" && m.b.inst === hostId).map((m) => findMateFace(faces, m.b.face)?.id));
+    const seats = (this.hw.everyHole ? holesLike(faces, picked) : [picked])
+      .map((f) => ({ f, seat: seatInHole(faces, f, local, bearing) }))
+      .filter((z) => !!z.seat && (z.f === picked || !taken.has(z.seat.bore.id)))
+      .map((z) => z.seat!);
+    if (!seats.length) return this.deps.toast("There is no flat face around this hole for the hardware to rest on", 4200), 0;
+    this.inserting = true;
+    try {
+      const placed: AsmInstance[] = [];
+      const under: AsmInstance[] = [];
+      this.edit(() => {
+        for (let k = 0; k < seats.length; k++) placed.push(k === 0 ? addPart(asm, doc, { source: family.standard }) : addInstance(asm, placed[0].part));
+        if (wdoc) for (let k = 0; k < seats.length; k++) under.push(k === 0 ? addPart(asm, wdoc, { source: hardwareFamily("washer").standard }) : addInstance(asm, under[0].part));
+      });
+      await this.rebuild();
+      if (this.asm !== asm) return 0;
+      // The two faces of the hardware that the mates hold: the bearing face and the round face about the Z axis.
+      const own = this.facesOf(placed[0].id);
+      const flat = own.filter((f) => f.planar && f.n[2] * hs.plane.n[2] > 0.999 && Math.abs(f.c[2] - hs.plane.p[2]) < 1e-6).sort((a, b) => b.area - a.area)[0];
+      const round = own.filter((f) => f.axis && Math.abs(f.axis.r - hs.round) < 1e-6 && Math.abs(f.axis.d[2]) > 0.999).sort((a, b) => b.area - a.area)[0];
+      const end = (inst: string, f: FaceMeta): MateEnd => ({ inst, face: { name: f.name, type: f.type, c: f.c, n: f.n } });
+      // The washer: its underside, its bore, and the top face that the head of the screw comes down on.
+      const wown = under.length ? this.facesOf(under[0].id) : [];
+      const wflat = ws && wown.filter((f) => f.planar && f.n[2] < -0.999 && Math.abs(f.c[2]) < 1e-6).sort((a, b) => b.area - a.area)[0];
+      const wround = ws && wown.filter((f) => f.axis && Math.abs(f.axis.r - ws.round) < 1e-6).sort((a, b) => b.area - a.area)[0];
+      const wtop = ws && wown.filter((f) => f.planar && f.n[2] > 0.999).sort((a, b) => b.c[2] - a.c[2] || b.area - a.area)[0];
+      const lift = wtop ? wtop.c[2] : 0;
+      const M = matrixOf(host.pos, host.quat);
+      asm.mates ??= [];
+      const used = new Set(asm.mates.map((m) => m.name));
+      const name = (base: string) => {
+        let n = 1;
+        while (used.has(`${base} ${n}`)) n++;
+        used.add(`${base} ${n}`);
+        return `${base} ${n}`;
+      };
+      seats.forEach((seat, k) => {
+        const inst = placed[k];
+        // Placed at once where the mates want the piece, so that the solver has nothing left to move.
+        inst.quat = quatFromTo([0, 0, 1], rotate(host.quat, seat.out));
+        const at = applyMat(M, seat.point);
+        const up = rotate(host.quat, seat.out);
+        const back = rotate(inst.quat, hs.plane.p);
+        inst.pos = [at[0] - back[0] + up[0] * lift, at[1] - back[1] + up[1] * lift, at[2] - back[2] + up[2] * lift];
+        if (round) asm.mates!.push({ id: newId("mt"), name: name("Axis"), kind: "axis", a: end(inst.id, round), b: end(hostId, seat.bore) });
+        const w = under[k];
+        if (w && wtop) {
+          w.quat = [...inst.quat] as Quat;
+          w.pos = [at[0], at[1], at[2]];
+          if (wround) asm.mates!.push({ id: newId("mt"), name: name("Axis"), kind: "axis", a: end(w.id, wround), b: end(hostId, seat.bore) });
+          if (wflat) asm.mates!.push({ id: newId("mt"), name: name("Flat"), kind: "flat", a: end(w.id, wflat), b: end(hostId, seat.face) });
+          if (flat) asm.mates!.push({ id: newId("mt"), name: name("Flat"), kind: "flat", a: end(inst.id, flat), b: end(w.id, wtop) });
+        } else if (flat) asm.mates!.push({ id: newId("mt"), name: name("Flat"), kind: "flat", a: end(inst.id, flat), b: end(hostId, seat.face), ...(hs.flush ? { flip: true } : {}) });
+      });
+      this.solve(false);
+      this.selected = null;
+      this.showHardware = true;
+      this.show();
+      this.deps.changed();
+      const what = wdoc ? `${doc.name} with a washer` : doc.name;
+      this.deps.toast(seats.length > 1 ? `Placed ${seats.length} of ${what}` : `Placed ${what}`);
+      return seats.length;
+    } finally {
+      this.inserting = false;
+    }
+  }
+
+  // ---------- editing one part in place ----------
+
+  editPart(id: string): void {
+    const asm = this.asm;
+    const inst = asm?.instances.find((i) => i.id === id);
+    const part = asm && inst ? partOf(asm, inst) : undefined;
+    if (!asm || !inst || !part) return;
+    this.savedView = this.deps.viewer.getView();
+    this.editing = id;
+    this.selected = id;
+    document.body.classList.add("asm-edit");
+    this.deps.viewer.setPlacedHandle(null);
+    this.show();
+    this.deps.loadPart(JSON.parse(JSON.stringify(part.doc)));
+  }
+
+  private editedPart(): AsmPart | undefined {
+    const inst = this.asm?.instances.find((i) => i.id === this.editing);
+    return this.asm && inst ? partOf(this.asm, inst) : undefined;
+  }
+
+  /** Copy the part document from the part tools back into the assembly. */
+  private syncEditedPart(): void {
+    const part = this.editedPart();
+    if (!this.asm || !part) return;
+    const doc = this.deps.currentPart();
+    if (JSON.stringify(doc) === JSON.stringify(part.doc)) return;
+    const name = doc.name;
+    part.doc = JSON.parse(JSON.stringify(doc));
+    part.doc.name = part.name;
+    if (name && name !== part.name) renamePart(this.asm, part.id, name);
+  }
+
+  /** Back to the assembly: the part keeps its changes, and every placement of the part shows them. */
+  async finishEdit(): Promise<void> {
+    if (!this.asm || !this.editing) return;
+    this.deps.settlePart();
+    const before = this.snap();
+    this.syncEditedPart();
+    if (this.snap() !== before) {
+      this.dirty = true;
+      this.undoStack.push(before);
+      this.redoStack = [];
+    }
+    this.editing = null;
+    document.body.classList.remove("asm-edit");
+    this.deps.changed();
+    this.deps.refresh();
+    await this.rebuild();
+    if (this.savedView) this.deps.viewer.setView(this.savedView);
+    this.savedView = null;
+  }
+
+  /** The name shown while a part is edited in place: "Rig › Plate". */
+  editTitle(): string {
+    return `${this.asm?.name ?? ""} › ${this.editedPart()?.name ?? ""}`;
+  }
+
+  // ---------- pointer and keyboard ----------
+
+  click(ev: PointerEvent | MouseEvent): void {
+    if (this.tool === "mate") return this.mateClick(ev);
+    if (this.tool === "insert") return this.insertClick(ev);
+    if (this.tool === "measure") return this.measureClick(ev);
+    if (this.tool === "orient") return this.orientClick(ev);
+    if (this.deps.viewer.handleBusy) return;
+    const p = this.deps.viewer.pickPlaced(ev.clientX, ev.clientY);
+    this.select(p && p.id !== this.selected ? p.id : p ? this.selected : null);
+  }
+
+  doubleClick(ev: MouseEvent): void {
+    if (this.deps.viewer.handleBusy || this.tool === "mate" || this.tool === "measure" || this.tool === "insert" || this.tool === "orient") return;
+    const p = this.deps.viewer.pickPlaced(ev.clientX, ev.clientY);
+    if (p) this.editPart(p.id);
+  }
+
+  hover(ev: PointerEvent): void {
+    const v = this.deps.viewer;
+    if (this.tool === "mate" || this.tool === "measure" || this.tool === "insert" || this.tool === "orient") {
+      const hit = this.faceAt(ev);
+      // Orient takes flat faces only; Insert takes round faces only; Mate and Measure take both.
+      this.hoverFace = hit && (this.tool === "orient" ? hit.face.planar : hit.face.axis || (hit.face.planar && this.tool !== "insert")) ? hit : null;
+      v.setPlacedHighlight(null, []);
+      v.dom.style.cursor = this.hoverFace ? "pointer" : "";
+      this.paintFaces();
+      return;
+    }
+    const p = v.handleBusy ? null : v.pickPlaced(ev.clientX, ev.clientY);
+    v.setPlacedHighlight(p?.id ?? null, this.selected ? [this.selected] : []);
+    v.dom.style.cursor = p ? "pointer" : "";
+  }
+
+  /** Returns true if the key was used. */
+  key(ev: KeyboardEvent): boolean {
+    const k = ev.key.toLowerCase();
+    if (ev.key === "Escape" && (this.tool === "measure" || this.tool === "insert" || this.tool === "orient")) this.setTool("move");
+    else if (k === "m") this.setTool(this.tool === "measure" ? "move" : "measure");
+    else if (ev.key === "Escape" && this.tool === "mate") this.firstPick ? ((this.firstPick = null), this.paintFaces(), this.renderStatus()) : this.setTool("move");
+    else if (ev.key === "Escape" && this.showShapes) this.toggleShapes();
+    else if (ev.key === "Escape") this.selectedMate ? this.selectMate(null) : this.select(null);
+    else if (k === "a") this.setTool(this.tool === "mate" ? "move" : "mate");
+    else if (ev.key === "Delete" || ev.key === "Backspace") this.deleteSelected();
+    else if (k === "g") this.setTool("move");
+    else if (k === "r") this.setTool("turn");
+    else if (k === "d") this.copySelected();
+    else if (k === "i") this.selectedInstance() && this.asm!.instances.every((q) => q.hidden || q.id === this.selected) ? this.showAll() : this.isolateSelected();
+    else if (ev.key === "Enter" && this.selected) this.editPart(this.selected);
+    else if (ev.key === " ") this.deps.viewer.fit();
+    else return false;
+    ev.preventDefault();
+    return true;
+  }
+
+  // ---------- drawing the panels ----------
+
+  render(): void {
+    if (!this.active) return;
+    this.renderToolbar();
+    this.renderHistory();
+    this.renderTree();
+    this.renderInfo();
+    this.renderInspector();
+    $("params").innerHTML = "";
+    $("banner").innerHTML = "";
+    $("banner").classList.remove("show");
+    for (const id of ["ov-static", "ov-handle"]) $(id).innerHTML = "";
+    const name = $<HTMLInputElement>("docname");
+    if (document.activeElement !== name) name.value = this.asm!.name;
+    document.querySelector("#left .panel-title")!.textContent = "Parts";
+    this.renderStatus();
+  }
+
+  private renderStatus(): void {
+    if (!this.active) return;
+    $("hint").textContent =
+      this.tool === "measure"
+        ? this.firstPick
+          ? "Now click the second face"
+          : "Measure: click two faces, on one part or on two. Two flat faces give the distance between the faces; round faces are measured from the center lines"
+        : this.tool === "orient"
+        ? "Orient: click the flat face that should be the bottom. The whole assembly turns as one piece. Esc ends"
+        : this.tool === "insert"
+        ? `Insert: click a hole to put ${this.hw.everyHole ? "the hardware into every hole of that kind" : "the hardware into the hole"}. The hardware comes in from the side in view. Esc ends`
+        : this.tool === "mate"
+        ? this.firstPick
+          ? "Now click the face on the other part that the first face should meet. Esc starts over"
+          : "Mate: click a face on the part that should move. Two flat faces come together; two round faces (holes, pins) line up"
+        : this.asm!.instances.length
+          ? "Click a part to select the part, then drag the handle to move or turn the part. Double-click a part to edit the part. Drag empty space to orbit"
+          : "Add Part brings in a Mill part or a STEP file. New Part starts a part from nothing";
+    $("selinfo").textContent = "";
+  }
+
+  rename(name: string): void {
+    if (!this.asm || !name.trim() || name === this.asm.name) return;
+    this.edit(() => (this.asm!.name = name.trim()));
+  }
+
+  private renderHistory(): void {
+    const el = $("history");
+    el.innerHTML = "";
+    el.append(
+      this.deps.tb("undo", "", "Undo (⌘Z)", () => this.undo(), { iconOnly: true, disabled: !this.canUndo }),
+      this.deps.tb("redo", "", "Redo (⇧⌘Z)", () => this.redo(), { iconOnly: true, disabled: !this.canRedo }),
+    );
+  }
+
+  private renderToolbar(): void {
+    const el = $("tools");
+    el.innerHTML = "";
+    const has = !!this.selectedInstance();
+    const sep = () => h("div", { class: "sep" });
+    const tb = this.deps.tb;
+    el.append(
+      tb("open", "Add Part", "Add a Mill part or a STEP file to the assembly", () => this.deps.chooseFiles()),
+      tb("file", "New Part", "Start a new part inside the assembly", () => this.newPart()),
+      tb("shapes", "Shapes", "Add a ready-made shape as a part: block, cylinder, sphere, cone, tube, bar sections", () => this.toggleShapes(), { active: this.showShapes }),
+      tb("hardware", "Hardware", "Standard hardware: socket head cap screws, hex nuts, plain washers and dowel pins in ISO sizes", () => this.toggleHardware(), { active: this.showHardware }),
+      sep(),
+      tb("move", "Move", "Move the selected part: drag an arrow of the handle, or a square to slide in a plane (G)", () => this.setTool("move"), { active: this.tool === "move" }),
+      tb("turn", "Turn", "Turn the selected part: drag a ring of the handle, in steps of 15 degrees (R)", () => this.setTool("turn"), { active: this.tool === "turn" }),
+      tb("mate", "Mate", "Mate two parts: click a face on the part that should move, then a face on the other part. Flat faces come together; round faces line up (A)", () => this.setTool(this.tool === "mate" ? "move" : "mate"), { active: this.tool === "mate", disabled: this.asm!.instances.length < 2 }),
+      sep(),
+      tb("pattern", "Copy", "Place one more of the selected part (D)", () => this.copySelected(), { disabled: !has }),
+      tb("measure", "Measure", "Measure between two faces: the distance between flat faces or center lines, and the angle (M)", () => this.setTool(this.tool === "measure" ? "move" : "measure"), { active: this.tool === "measure", disabled: !this.asm!.instances.length }),
+      tb("check", "Check", "Check the parts for overlap: lists every pair of parts that share volume", () => void this.checkOverlaps(), { disabled: this.asm!.instances.length < 2 }),
+      tb("list", "Parts List", "The parts list: each distinct part with count, material and mass, and a CSV file of the list", () => this.toggleBom(), { active: this.showBom, disabled: !this.asm!.instances.length }),
+      sep(),
+      tb("sketch", "Edit Part", "Open the selected part with the part tools; the other parts stay in view (double-click, or Enter)", () => this.selected && this.editPart(this.selected), { disabled: !has }),
+    );
+  }
+
+  private renderTree(): void {
+    const asm = this.asm!;
+    const el = $("tree");
+    el.innerHTML = "";
+    if (!asm.instances.length) {
+      el.append(h("div", { class: "empty", html: "No parts yet.<br>Click <b>Add Part</b> to bring in a part file, or <b>New Part</b> to draw one here." }));
+      return;
+    }
+    // Hardware goes by a short name in the narrow lists ("Cap screw M4 x 12:2"); the full name is the tip.
+    const shortPart = (part: AsmPart | undefined): string | null => (part ? hardwareShortName(part.name, part.source) : null);
+    const shown = (inst: AsmInstance): string => {
+      const part = partOf(asm, inst);
+      const short = shortPart(part);
+      return short && part && inst.name.startsWith(part.name) ? short + inst.name.slice(part.name.length) : inst.name;
+    };
+    const rowOf = (inst: AsmInstance, child: boolean): HTMLElement => {
+      const err = Object.keys(this.built.get(inst.part)?.result.errors ?? {}).length;
+      const row = h(
+        "div",
+        {
+          class: `row${inst.id === this.selected ? " selected" : ""}${inst.hidden ? " suppressed" : ""}${err ? " error" : ""}`,
+          "data-id": inst.id,
+          title: err ? "This part has features with errors. Edit the part to see the errors" : shown(inst) !== inst.name ? inst.name : "",
+          onclick: () => this.select(inst.id === this.selected ? null : inst.id),
+          ondblclick: () => this.editPart(inst.id),
+        },
+        h("span", { class: "swatch", style: `background:${inst.color ?? PART_COLORS[0]}` }),
+        h("span", { class: "name" }, shown(inst)),
+        inst.fixed ? h("span", { class: "tag", title: "Fixed in place: mates move the other parts" }, "fixed") : null,
+        err ? h("span", { class: "badge", html: "!" }) : null,
+        h("button", {
+          class: "rowbtn eye",
+          title: inst.hidden ? "Show" : "Hide",
+          html: ICONS[inst.hidden ? "eyeoff" : "eye"],
+          onclick: (ev: Event) => {
+            ev.stopPropagation();
+            this.edit(() => (inst.hidden = !inst.hidden || undefined));
+            this.show();
+          },
+        }),
+        h("button", {
+          class: "rowbtn",
+          title: "Delete",
+          html: ICONS.trash,
+          onclick: (ev: Event) => {
+            ev.stopPropagation();
+            this.selected = inst.id;
+            this.deleteSelected();
+          },
+        }),
+      );
+      if (child) row.classList.add("child");
+      return row;
+    };
+    const hiddenCount = asm.instances.filter((i) => i.hidden).length;
+    if (hiddenCount) {
+      el.append(h("div", { class: "row showall", title: "Show every part again", onclick: () => this.showAll() }, h("span", { html: ICONS.eye.replace("<svg", '<svg class="ficon"') }), h("span", { class: "name" }, `Show all (${hiddenCount} hidden)`)));
+    }
+    // Rows inside a sub-assembly stand in from the left, one step for each level.
+    const inset = (row: HTMLElement, depth: number): HTMLElement => {
+      if (depth) row.style.setProperty("--depth", String(depth));
+      return row;
+    };
+    // The placements of one level. A part placed many times there (screws, inserts) is listed as one line that opens: "Insert × 49".
+    const listLevel = (insts: AsmInstance[], scope: string, depth: number): void => {
+      const byPart = new Map<string, AsmInstance[]>();
+      for (const i of insts) {
+        const list = byPart.get(i.part);
+        if (list) list.push(i);
+        else byPart.set(i.part, [i]);
+      }
+      const done = new Set<string>();
+      for (const inst of insts) {
+        if (done.has(inst.part)) continue;
+        const same = byPart.get(inst.part)!;
+        if (same.length <= 3) {
+          el.append(inset(rowOf(inst, false), depth));
+          continue; // its other placements follow in their own turn
+        }
+        done.add(inst.part);
+        const key = scope + inst.part;
+        const part = partOf(asm, inst);
+        const open = this.openGroups.has(key) || same.some((i) => i.id === this.selected);
+        el.append(
+          inset(
+            h(
+              "div",
+              {
+                class: `row group${open ? " open" : ""}`,
+                "data-part": inst.part,
+                title: open ? "Click to fold the list of placements" : "Click to list every placement",
+                onclick: () => {
+                  if (open) {
+                    this.openGroups.delete(key);
+                    if (same.some((i) => i.id === this.selected)) this.selected = null;
+                    this.applySelection();
+                  } else this.openGroups.add(key);
+                  this.render();
+                },
+              },
+              h("span", { class: "swatch", style: `background:${inst.color ?? PART_COLORS[0]}` }),
+              h("span", { class: "name" }, shortPart(part) ?? part?.name ?? inst.name),
+              h("span", { class: "tag" }, `× ${same.length}`),
+              h("span", { class: "chev" }, open ? "▾" : "▸"),
+            ),
+            depth,
+          ),
+        );
+        if (open) for (const i of same) el.append(inset(rowOf(i, true), depth));
+      }
+    };
+    // Sub-assemblies first, each a line that opens, with one button to hide or show and one to delete everything inside.
+    const groups = asm.groups ?? [];
+    const directly = new Map<string, AsmInstance[]>();
+    for (const i of asm.instances) {
+      const k = i.group ?? "";
+      const list = directly.get(k);
+      if (list) list.push(i);
+      else directly.set(k, [i]);
+    }
+    const kids = new Map<string, AsmGroup[]>();
+    for (const g of groups) {
+      const k = g.parent ?? "";
+      const list = kids.get(k);
+      if (list) list.push(g);
+      else kids.set(k, [g]);
+    }
+    const inside = new Map<string, AsmInstance[]>();
+    const allIn = (g: AsmGroup): AsmInstance[] => {
+      let list = inside.get(g.id);
+      if (!list) {
+        list = [...(directly.get(g.id) ?? [])];
+        for (const c of kids.get(g.id) ?? []) list.push(...allIn(c));
+        inside.set(g.id, list);
+      }
+      return list;
+    };
+    const listGroups = (parent: string, depth: number): void => {
+      for (const g of kids.get(parent) ?? []) {
+        const members = allIn(g);
+        if (!members.length) continue;
+        const hidden = members.every((i) => i.hidden);
+        const open = this.openSubs.has(g.id) || members.some((i) => i.id === this.selected);
+        el.append(
+          inset(
+            h(
+              "div",
+              {
+                class: `row group sub${open ? " open" : ""}${hidden ? " suppressed" : ""}`,
+                "data-group": g.id,
+                title: `Sub-assembly ${g.name}: ${members.length} placed parts. Click to ${open ? "fold" : "open"}`,
+                onclick: () => {
+                  if (open) {
+                    this.openSubs.delete(g.id);
+                    if (members.some((i) => i.id === this.selected)) this.selected = null;
+                    this.applySelection();
+                  } else this.openSubs.add(g.id);
+                  this.render();
+                },
+              },
+              h("span", { class: "chev" }, open ? "▾" : "▸"),
+              h("span", { class: "name" }, g.name),
+              h("span", { class: "tag" }, `${members.length} parts`),
+              h("button", { class: "rowbtn eye", title: hidden ? "Show every part of the sub-assembly" : "Hide every part of the sub-assembly", html: ICONS[hidden ? "eyeoff" : "eye"], onclick: (ev: Event) => { ev.stopPropagation(); this.setGroupHidden(g.id, !hidden); } }),
+              h("button", { class: "rowbtn", title: "Delete the sub-assembly: every part inside", html: ICONS.trash, onclick: (ev: Event) => { ev.stopPropagation(); this.deleteGroup(g.id); } }),
+            ),
+            depth,
+          ),
+        );
+        if (open) {
+          listGroups(g.id, depth + 1);
+          listLevel(directly.get(g.id) ?? [], `${g.id}:`, depth + 1);
+        }
+      }
+    };
+    listGroups("", 0);
+    listLevel(directly.get("") ?? [], "", 0);
+    const nameOf = (id: string) => asm.instances.find((i) => i.id === id)?.name ?? "a missing part";
+    if (this.overlapsFound) {
+      el.append(h("div", { class: "panel-title sub" }, "Overlaps"));
+      if (!this.overlapsFound.length) el.append(h("div", { class: "empty" }, "No parts overlap."));
+      for (const o of this.overlapsFound) {
+        el.append(
+          h(
+            "div",
+            {
+              class: "row overlap error",
+              title: "These two parts share volume. Click to show both",
+              onclick: () => {
+                this.selected = null;
+                this.selectedMate = null;
+                this.deps.viewer.setPlacedHandle(null);
+                this.deps.viewer.setPlacedHighlight(null, [o.a, o.b]);
+              },
+            },
+            h("span", { class: "badge", html: "!" }),
+            h("span", { class: "name" }, `${nameOf(o.a)} and ${nameOf(o.b)}`),
+            h("span", { class: "tag" }, `${fmtNum(o.volume, o.volume < 10 ? 2 : 0)} mm³`),
+          ),
+        );
+      }
+    }
+    const mates = asm.mates ?? [];
+    if (!mates.length) return;
+    el.append(h("div", { class: "panel-title sub" }, "Mates"));
+    const mateRow = (m: Mate, label: string, child: boolean): HTMLElement => {
+      const err = this.mateErrors[m.id];
+      const row = h(
+        "div",
+        {
+          class: `row mate${m.id === this.selectedMate ? " selected" : ""}${err ? " error" : ""}`,
+          "data-mate": m.id,
+          title: err ?? `${nameOf(m.a.inst)} to ${nameOf(m.b.inst)}`,
+          onclick: () => this.selectMate(m.id === this.selectedMate ? null : m.id),
+        },
+        h("span", { html: ICONS.mate.replace("<svg", '<svg class="ficon"') }),
+        h("span", { class: "name" }, label),
+        err ? h("span", { class: "badge", html: "!" }) : null,
+        h("button", { class: "rowbtn", title: "Delete", html: ICONS.trash, onclick: (ev: Event) => { ev.stopPropagation(); this.deleteMate(m.id); } }),
+      );
+      if (child) row.classList.add("child");
+      return row;
+    };
+    // The mates that hold hardware (two for each screw put into a hole) are listed as one line for each kind of
+    // hardware, and the line opens: "M4 x 12 screw, 10 mates".
+    const hardwarePart = (m: Mate): AsmPart | undefined => {
+      const inst = asm.instances.find((i) => i.id === m.a.inst);
+      const part = inst && partOf(asm, inst);
+      return part && HARDWARE.some((f) => f.standard === part.source) ? part : undefined;
+    };
+    const short = (part: AsmPart): string => shortPart(part) ?? part.name;
+    const listed = new Set<string>();
+    for (const m of mates) {
+      const part = hardwarePart(m);
+      if (!part) {
+        el.append(mateRow(m, `${m.name}: ${nameOf(m.a.inst)} to ${nameOf(m.b.inst)}`, false));
+        continue;
+      }
+      if (listed.has(part.id)) continue;
+      listed.add(part.id);
+      const group = mates.filter((q) => hardwarePart(q)?.id === part.id);
+      const bad = group.filter((q) => this.mateErrors[q.id]).length;
+      // A group opens by a click, and stays open while one of its mates is selected or is not met.
+      const open = this.openMateGroups.has(part.id) || group.some((q) => q.id === this.selectedMate) || bad > 0;
+      el.append(
+        h(
+          "div",
+          {
+            class: `row group mategroup${open ? " open" : ""}${bad ? " error" : ""}`,
+            "data-mategroup": part.id,
+            title: `${part.name}. ${open ? "Click to fold the mates of this hardware" : "Click to list the mates of this hardware"}`,
+            onclick: () => {
+              if (open) {
+                this.openMateGroups.delete(part.id);
+                if (group.some((q) => q.id === this.selectedMate)) this.selectedMate = null;
+                this.applySelection();
+              } else this.openMateGroups.add(part.id);
+              this.render();
+            },
+          },
+          h("span", { html: ICONS.mate.replace("<svg", '<svg class="ficon"') }),
+          h("span", { class: "name" }, short(part)),
+          bad ? h("span", { class: "badge", html: "!" }) : null,
+          h("span", { class: "tag" }, `${group.length} ${group.length === 1 ? "mate" : "mates"}`),
+          h("span", { class: "chev" }, open ? "▾" : "▸"),
+        ),
+      );
+      // Inside the group the name of the hardware is not repeated: "Axis 3: piece 2 to Plate:1".
+      if (open) for (const q of group) el.append(mateRow(q, `${q.name}: piece ${nameOf(q.a.inst).split(":").pop()} to ${nameOf(q.b.inst)}`, true));
+    }
+  }
+
+  private renderBom(el: HTMLElement): void {
+    el.classList.add("show");
+    this.deps.viewer.rightInset = 272;
+    el.append(h("h3", { html: ICONS.list }, h("span", {}, "Parts List")));
+    el.append(h("button", { class: "insp-close", title: "Close", "aria-label": "Close", onclick: () => this.toggleBom() }, "✕"));
+    const rows = this.bomRows();
+    const table = h("table", { class: "bom" });
+    table.append(h("tr", {}, h("th", {}, "Part"), h("th", { class: "num" }, "Qty"), h("th", { class: "num" }, "Mass")));
+    for (const r of rows) {
+      table.append(h("tr", { title: r.material || "No material set: open the part and choose a material to get the mass" }, h("td", {}, r.name), h("td", { class: "num" }, String(r.count)), h("td", { class: "num" }, r.total === null ? "" : fmtMass(r.total))));
+    }
+    const known = rows.filter((r) => r.total !== null);
+    table.append(h("tr", { class: "total" }, h("td", {}, "Total"), h("td", { class: "num" }, String(rows.reduce((s, r) => s + r.count, 0))), h("td", { class: "num" }, known.length ? fmtMass(known.reduce((s, r) => s + r.total!, 0)) : "")));
+    el.append(table);
+    if (known.length < rows.length) el.append(h("div", { class: "note" }, "Parts with no material are left out of the mass."));
+    el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void this.exportBom() }, "Save CSV")));
+  }
+
+  private renderHardware(el: HTMLElement): void {
+    el.classList.add("show");
+    this.deps.viewer.rightInset = 272;
+    el.append(h("h3", { html: ICONS.hardware }, h("span", {}, "Hardware")));
+    el.append(h("button", { class: "insp-close", title: "Close", "aria-label": "Close", onclick: () => this.toggleHardware() }, "✕"));
+    const family = hardwareFamily(this.hw.kind);
+    if (!family.sizes.includes(this.hw.size)) {
+      // A change of type keeps the diameter where the new type has that diameter: an M4 screw, then a 4 mm pin.
+      const bare = this.hw.size.replace(/^M/, "");
+      this.hw.size = [bare, `M${bare}`, "M6", "6"].find((z) => family.sizes.includes(z)) ?? family.sizes[0];
+    }
+    const choice = (key: string, label: string, options: [string, string, string?][], value: string, set: (v: string) => void) => {
+      const opt = ([v, text]: [string, string, string?]) => h("option", { value: v }, text);
+      const groups = [...new Set(options.map((o) => o[2]).filter(Boolean))] as string[];
+      const sel = h("select", { class: "wide", "data-key": key }, ...(groups.length ? groups.map((g) => h("optgroup", { label: g }, ...options.filter((o) => o[2] === g).map(opt))) : options.map(opt))) as HTMLSelectElement;
+      sel.value = value;
+      sel.addEventListener("change", () => {
+        set(sel.value);
+        this.render();
+      });
+      return h("div", { class: "field" }, h("label", {}, label), sel);
+    };
+    el.append(choice("hw-kind", "Type", HARDWARE.map((f) => [f.kind, f.label, f.group] as [string, string, string]), this.hw.kind, (v) => {
+      // A change between a metric and an inch family restarts the length in that family's unit.
+      const next = hardwareFamily(v as HardwareKind);
+      if (!!next.inch !== !!family.inch && next.lengths) this.hw.length = next.inch ? next.defaultLength ?? 25.4 : 20;
+      this.hw.kind = v as HardwareKind;
+    }));
+    el.append(choice("hw-size", family.kind === "pin" ? "Diameter" : "Size", family.sizes.map((z) => [z, family.kind === "pin" ? `${z} mm` : z]), this.hw.size, (v) => (this.hw.size = v)));
+    // The part always stores millimeters; an inch family shows and takes the length in inches.
+    const unitMm = family.inch ? 25.4 : 1;
+    if (family.lengths) {
+      const input = h("input", { type: "text", value: String(+(this.hw.length / unitMm).toFixed(4)), spellcheck: false, "data-key": "hw-length", list: "hw-lengths" });
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") {
+          input.blur();
+          if (!input.classList.contains("bad")) void this.addHardware();
+        }
+      });
+      input.addEventListener("change", () => {
+        const v = Number(input.value);
+        input.classList.toggle("bad", !(isFinite(v) && v > 0 && v <= 1000));
+        if (!input.classList.contains("bad")) this.hw.length = v * unitMm;
+      });
+      el.append(h("div", { class: "field" }, h("label", {}, "Length"), input, h("span", { class: "unit" }, family.inch ? "in" : "mm")));
+      el.append(h("datalist", { id: "hw-lengths" }, ...family.lengths.map((l) => h("option", { value: String(+(l / unitMm).toFixed(4)) }))));
+    }
+    const table = h("table", { class: "bom" });
+    for (const [label, v] of hardwareDims(family.kind, this.hw.size)) table.append(h("tr", {}, h("td", {}, label), h("td", { class: "num" }, family.inch ? `${+(v / 25.4).toFixed(4)} in` : `${v} mm`)));
+    el.append(table);
+    // Where the numbers come from, then what the model leaves out; both in small type under the table.
+    el.append(h("div", { class: "note source", "data-key": "hw-source" }, `Dimensions from ${family.source}.`));
+    el.append(h("div", { class: "note source" }, family.note));
+    const check = (key: string, label: string, on: boolean, set: (v: boolean) => void) => {
+      const box = h("input", { type: "checkbox", checked: on, "data-key": key });
+      box.addEventListener("change", () => {
+        set(box.checked);
+        this.renderStatus();
+      });
+      return h("label", { class: "check" }, box, label);
+    };
+    const inserting = this.tool === "insert";
+    el.append(
+      h(
+        "div",
+        { class: "btnrow" },
+        h("button", { class: `btn${inserting ? " primary" : ""}`, "data-key": "hw-insert", title: "Click a hole: the piece is seated in the hole and mated there. The piece comes in from the side in view", disabled: !this.asm!.instances.length, onclick: () => this.setTool(inserting ? "move" : "insert") }, inserting ? "Stop Inserting" : "Insert in Holes"),
+        h("button", { class: `btn${inserting ? "" : " primary"}`, "data-key": "hw-add", title: "Place the piece next to the assembly, to be moved or mated by hand", onclick: () => void this.addHardware() }, "Add Beside"),
+      ),
+    );
+    el.append(check("hw-fromhole", "Size from the hole", this.hw.fromHole, (v) => (this.hw.fromHole = v)));
+    el.append(check("hw-every", "Every matching hole", this.hw.everyHole, (v) => (this.hw.everyHole = v)));
+    if (family.kind === "shcs" || family.kind === "bhcs") el.append(check("hw-washer", "Washer under the head", this.hw.washer, (v) => (this.hw.washer = v)));
+
+  }
+
+  private renderMateInspector(el: HTMLElement, m: Mate): void {
+    const asm = this.asm!;
+    const nameOf = (id: string) => asm.instances.find((i) => i.id === id)?.name ?? "a missing part";
+    el.classList.add("show");
+    this.deps.viewer.rightInset = 272;
+    const TITLE: Record<Mate["kind"], string> = { flat: "Flat Mate", parallel: "Parallel Mate", angle: "Angle Mate", axis: "Axis Mate", tangent: "Tangent Mate" };
+    el.append(h("h3", { html: ICONS.mate }, h("span", {}, TITLE[m.kind])));
+    el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.selectMate(null) }, "✕"));
+    const err = this.mateErrors[m.id];
+    if (err) el.append(h("div", { class: "error-box" }, err));
+    const A = nameOf(m.a.inst);
+    const B = nameOf(m.b.inst);
+    const NOTE: Record<Mate["kind"], string> = {
+      flat: `A flat face of ${A} lies in the plane of a flat face of ${B}.`,
+      parallel: `A flat face of ${A} stays parallel to a flat face of ${B}, at any distance.`,
+      angle: `A flat face of ${A} stands at a set angle to a flat face of ${B}.`,
+      axis: m.offset ? `The center line of a round face of ${A} runs parallel to the center line of a round face of ${B}, a set distance away.` : `A round face of ${A} shares the center line of a round face of ${B}.`,
+      tangent: `A round face rests on a flat face: ${A} and ${B} touch along a line.`,
+    };
+    el.append(h("div", { class: "note" }, NOTE[m.kind]));
+    const change = (fn: () => void) => {
+      this.edit(fn);
+      this.solve();
+      this.renderInspector();
+      this.renderHistory();
+    };
+    // A slider under a number field: drag for a live view of the parts moving, let go to keep the value (one undo step).
+    const withSlider = (row: HTMLElement, input: HTMLInputElement, lo: number, hi: number, value: number, show: (v: number) => string, set: (v: number) => void): HTMLElement => {
+      const raw = (hi - lo) / 200;
+      const mag = 10 ** Math.floor(Math.log10(raw));
+      const step = [1, 2, 5, 10].map((k) => k * mag).find((k) => k >= raw) ?? raw;
+      const sl = h("input", { type: "range", class: "slide", min: String(lo), max: String(hi), step: String(step), value: String(value), "data-key": `${input.dataset.key}-slider`, tabindex: "-1", title: "Drag to change, with a live view" }) as HTMLInputElement;
+      const fill = () => sl.style.setProperty("--p", `${Math.max(0, Math.min(100, ((Number(sl.value) - lo) / (hi - lo || 1)) * 100))}%`);
+      fill();
+      let live = false;
+      sl.addEventListener("input", () => {
+        const v = Number(sl.value);
+        if (live) set(v);
+        else this.edit(() => set(v)); // the first move of a drag is the undo step
+        live = true;
+        this.solve("live");
+        input.classList.remove("bad");
+        input.value = show(v);
+        fill();
+      });
+      sl.addEventListener("change", () => {
+        live = false;
+        sl.blur(); // the keys go back to the app
+        this.deps.changed();
+        this.solve();
+        this.renderHistory();
+      });
+      return h("div", { class: "fieldslide" }, row, sl);
+    };
+    // The end of a distance slider: a round number that covers the value and half the size of the assembly.
+    const box = assemblyBox(asm, this.boxOf);
+    const reach = box ? Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]) / 2 : 50;
+    const roundUp = (v: number) => {
+      const mag = 10 ** Math.floor(Math.log10(Math.max(v, 1e-9)));
+      return [1, 2, 5, 10].map((k) => k * mag).find((k) => k >= v - 1e-12) ?? v;
+    };
+    const farthest = (v: number) => roundUp(Math.max(Math.abs(v) * 2, reach, 1));
+    const flatFamily = m.kind === "flat" || m.kind === "parallel" || m.kind === "angle";
+    if (flatFamily) {
+      // The same two flat faces can be held three ways.
+      const seg = h("div", { class: "seg", id: "matekind" });
+      for (const [kind, label] of [["flat", "Together"], ["parallel", "Parallel"], ["angle", "Angle"]] as [Mate["kind"], string][]) {
+        seg.append(h("button", { class: m.kind === kind ? "on" : "", "data-kind": kind, onclick: () => m.kind !== kind && change(() => { m.kind = kind; if (kind === "angle" && m.angle === undefined) m.angle = 90; }) }, label));
+      }
+      el.append(h("div", { class: "field" }, h("label", {}, "Hold"), seg));
+    }
+    if (m.kind === "angle") {
+      const input = h("input", { type: "text", value: fmtNum(m.angle ?? 0, 3), spellcheck: false, "data-key": "angle" });
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") input.blur();
+      });
+      input.addEventListener("change", () => {
+        const v = evalNumber(input.value);
+        if (v === null || !isFinite(v)) return void input.classList.add("bad");
+        change(() => (m.angle = v));
+      });
+      el.append(withSlider(h("div", { class: "field" }, h("label", {}, "Angle"), input, h("span", { class: "unit" }, "°")), input as HTMLInputElement, -180, 180, m.angle ?? 0, (v) => fmtNum(v, 3), (v) => (m.angle = v)));
+      el.append(h("div", { class: "note" }, "0° lays the faces on each other; 90° stands the faces square."));
+    }
+    if (m.kind === "flat" || m.kind === "tangent") {
+      const input = h("input", { type: "text", value: fmtLen(m.offset ?? 0, 4), spellcheck: false, "data-key": "offset" });
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") input.blur();
+      });
+      input.addEventListener("change", () => {
+        const v = evalLength(input.value);
+        if (v === null || !isFinite(v)) return void input.classList.add("bad");
+        change(() => (m.offset = v || undefined));
+      });
+      const far = farthest(m.offset ?? 0);
+      el.append(withSlider(h("div", { class: "field" }, h("label", {}, "Distance"), input, h("span", { class: "unit" }, getLengthUnit())), input as HTMLInputElement, -far, far, m.offset ?? 0, (v) => fmtLen(v, 4), (v) => (m.offset = v || undefined)));
+    }
+    if (m.kind === "flat" || m.kind === "parallel") {
+      const box = h("input", { type: "checkbox", checked: !!m.flip, "data-key": "flip" });
+      box.addEventListener("change", () => change(() => (m.flip = box.checked || undefined)));
+      el.append(h("label", { class: "check" }, box, "Flush: the two faces look the same way"));
+    } else if (m.kind === "axis") {
+      // A center distance turns one shared line into two parallel lines (two shafts, a pin beside a hole).
+      const input = h("input", { type: "text", value: fmtLen(m.offset ?? 0, 4), spellcheck: false, "data-key": "distance" });
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") input.blur();
+      });
+      input.addEventListener("change", () => {
+        const v = evalLength(input.value);
+        if (v === null || !isFinite(v) || v < 0) return void input.classList.add("bad");
+        change(() => (m.offset = v || undefined));
+      });
+      el.append(withSlider(h("div", { class: "field" }, h("label", {}, "Distance"), input, h("span", { class: "unit" }, getLengthUnit())), input as HTMLInputElement, 0, farthest(m.offset ?? 0), m.offset ?? 0, (v) => fmtLen(v, 4), (v) => (m.offset = v || undefined)));
+      el.append(h("div", { class: "note" }, m.offset ? "The two center lines run parallel, this distance apart." : "0 puts the two round faces on one center line. A distance holds the two center lines parallel and apart."));
+      el.append(h("div", { class: "note" }, "The part may sit either way round on the line. To turn the part end for end, use Turn."));
+    }
+    el.append(h("div", { class: "btnrow" }, h("button", { class: "btn danger", onclick: () => this.deleteMate(m.id) }, "Delete")));
+  }
+
+  private renderInfo(): void {
+    const asm = this.asm!;
+    const el = $("partinfo");
+    const box = assemblyBox(asm, this.boxOf);
+    if (!box) {
+      el.innerHTML = "";
+      return;
+    }
+    const d = box.max.map((v, k) => v - box.min[k]);
+    // Mass: volume times density for the parts that have a material.
+    let grams = 0;
+    let without = 0;
+    for (const inst of asm.instances) {
+      const part = partOf(asm, inst);
+      const vol = this.built.get(inst.part)?.result.volume ?? 0;
+      if (part?.doc.material) grams += (vol / 1000) * part.doc.material.density;
+      else without++;
+    }
+    const n = asm.instances.length;
+    el.innerHTML =
+      `<div><b>${n}</b> placed part${n === 1 ? "" : "s"}, <b>${asm.parts.length}</b> distinct</div>` +
+      `<div><b>${fmtLen(d[0], 2)} × ${fmtLen(d[1], 2)} × ${fmtLen(d[2], 2)}</b> ${getLengthUnit()}</div>` +
+      (grams > 0 ? `<div>Mass <b>${fmtMass(grams)}</b>${without ? ` (${without} part${without === 1 ? "" : "s"} with no material left out)` : ""}</div>` : "");
+    if (n > 1) {
+      const slider = h("input", { type: "range", min: "0", max: "100", step: "1", value: String(Math.round(this.explode * 100)), id: "explode", title: "Exploded view: the parts are drawn apart so that each one can be seen. The assembly itself does not change" });
+      slider.addEventListener("input", () => this.setExplode(Number(slider.value) / 100));
+      el.append(h("label", { class: "explode" }, h("span", {}, "Explode"), slider));
+    }
+    // The palette of the part colors: each part keeps its position in the palette when the palette changes.
+    const pick = h("select", { id: "palette", title: "The colors of the parts. Every palette keeps the parts apart for red/green color blindness" }, ...Object.keys(PALETTES).map((name) => h("option", { value: name }, name))) as HTMLSelectElement;
+    pick.value = PALETTES[asm.palette ?? ""] ? asm.palette! : "Pastel";
+    pick.addEventListener("change", () => {
+      this.edit(() => setPalette(asm, pick.value));
+      this.show();
+    });
+    const chips = h("span", { class: "palchips" }, ...paletteOf(asm).map((c) => h("i", { style: `background:${c}` })));
+    el.append(h("label", { class: "explode palette" }, h("span", {}, "Colors"), pick, chips));
+  }
+
+  private renderInspector(): void {
+    if (this.tool === "insert" && !this.showHardware) {
+      // The hardware panel was closed by a selection: the insert tool ends with the panel.
+      this.tool = "move";
+      this.hoverFace = null;
+      this.renderStatus();
+    }
+    const el = $("inspector");
+    const asm = this.asm!;
+    const inst = this.selectedInstance();
+    const part = inst ? partOf(asm, inst) : undefined;
+    // Keep a field that is being typed in alive while a drag updates the others.
+    const focus = document.activeElement instanceof HTMLInputElement && el.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
+    el.innerHTML = "";
+    if (this.tool === "measure") {
+      el.classList.add("show");
+      this.deps.viewer.rightInset = 272;
+      el.append(h("h3", { html: ICONS.measure }, h("span", {}, "Measure")));
+      el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.setTool("move") }, "✕"));
+      const m = this.measured;
+      if (!m) el.append(h("div", { class: "note" }, this.firstPick ? "Click the second face." : "Click two faces."));
+      else {
+        const nameOf = (id: string) => asm.instances.find((i) => i.id === id)?.name ?? "";
+        el.append(h("div", { class: "note" }, m.a.inst === m.b.inst ? `Two faces of ${nameOf(m.a.inst)}` : `${nameOf(m.a.inst)} to ${nameOf(m.b.inst)}`));
+        el.append(h("div", { class: "field" }, h("label", {}, m.result.relation)));
+        if (m.result.distance !== undefined) el.append(h("div", { class: "field", "data-key": "m-distance" }, h("label", {}, "Distance"), h("b", {}, `${fmtLen(m.result.distance, 4)} ${getLengthUnit()}`)));
+        if (m.result.angle > 1e-9 || m.result.distance === undefined) el.append(h("div", { class: "field", "data-key": "m-angle" }, h("label", {}, "Angle"), h("b", {}, `${fmtNum(m.result.angle, 3)}°`)));
+      }
+      return;
+    }
+    if (this.showBom) return this.renderBom(el);
+    if (this.showHardware) return this.renderHardware(el);
+    if (this.showShapes) {
+      el.classList.add("show");
+      this.deps.viewer.rightInset = 272;
+      return renderShapesPanel(el, this.shapes, {
+        button: "Add to Assembly",
+        note: "",
+        make: (doc) => {
+          void this.addDocument(doc).then(() => {
+            // The panel stays open, so that more shapes can follow.
+            this.showShapes = true;
+            this.render();
+            this.deps.toast(`Added ${doc.name}`);
+          });
+        },
+        close: () => this.toggleShapes(),
+        render: () => this.renderInspector(),
+      });
+    }
+    const mate = asm.mates?.find((m) => m.id === this.selectedMate);
+    if (mate) {
+      this.renderMateInspector(el, mate);
+      if (focus) el.querySelector<HTMLInputElement>(`input[data-key="${focus}"]`)?.focus();
+      return;
+    }
+    if (!inst || !part) {
+      el.classList.remove("show");
+      this.deps.viewer.rightInset = 0;
+      return;
+    }
+    el.classList.add("show");
+    this.deps.viewer.rightInset = 272;
+    el.append(h("h3", { html: ICONS.pattern }, h("span", {}, "Placed Part")));
+    el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.select(null) }, "✕"));
+    const text = (key: string, label: string, value: string, set: (v: string) => void) => {
+      const input = h("input", { type: "text", class: "wide", value, spellcheck: false, "data-key": key });
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") input.blur();
+      });
+      input.addEventListener("change", () => set(input.value.trim()));
+      return h("div", { class: "field" }, h("label", {}, label), input);
+    };
+    const num = (key: string, label: string, value: number, unit: string, parse: (t: string) => number | null, show: (v: number) => string, set: (v: number) => void) => {
+      const input = h("input", { type: "text", value: show(value), spellcheck: false, "data-key": key });
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") input.blur();
+      });
+      input.addEventListener("change", () => {
+        const v = parse(input.value);
+        if (v === null || !isFinite(v)) {
+          input.classList.add("bad");
+          return;
+        }
+        set(v);
+      });
+      return h("div", { class: "field" }, h("label", {}, label), input, h("span", { class: "unit" }, unit));
+    };
+    el.append(text("name", "Name", inst.name, (v) => v && v !== inst.name && (this.edit(() => (inst.name = v)), this.render())));
+    const count = instancesOf(asm, part.id).length;
+    el.append(h("div", { class: "note" }, `Part: ${part.name}${count > 1 ? `, placed ${count} times` : ""}${part.source && !part.path ? `. From ${part.source}` : ""}`));
+    {
+      // The material and the finish belong to the part, so every placement of the part takes them.
+      const mat = part.doc.material;
+      const known = ALL_MATERIALS.find((q) => q.name === mat?.name);
+      const material = h("select", { class: "matsel", "data-key": "material", title: "Material of the part: sets the mass, and the look in the Render view" }) as HTMLSelectElement;
+      material.append(h("option", { value: "" }, "No material"));
+      for (const cat of MATERIAL_LIBRARY) {
+        const group = h("optgroup", { label: cat.category });
+        for (const q of cat.materials) group.append(h("option", { value: q.name, selected: mat?.name === q.name }, q.name));
+        material.append(group);
+      }
+      if (mat && !known) material.append(h("option", { value: mat.name, selected: true }, mat.name));
+      const finish = h("select", { class: "matsel", "data-key": "finish", title: "Surface finish, shown in the Render view" }) as HTMLSelectElement;
+      for (const f of FINISHES) finish.append(h("option", { value: f.id, selected: (part.doc.finish ?? "machined") === f.id, title: f.note }, `${f.label} finish`));
+      const apply = (fn: () => void) => {
+        this.edit(fn);
+        this.show();
+        this.render();
+      };
+      material.addEventListener("change", () => {
+        const q = ALL_MATERIALS.find((x) => x.name === material.value);
+        // A part document is replaced, never changed in place: the undo steps hold the documents by reference.
+        if (material.value === "" || q) apply(() => (part.doc = { ...part.doc, material: q ? { name: q.name, density: q.density } : undefined }));
+      });
+      finish.addEventListener("change", () => {
+        const v = finish.value as Finish;
+        apply(() => (part.doc = { ...part.doc, finish: v === "machined" ? undefined : v }));
+      });
+      el.append(h("div", { class: "field" }, h("label", {}, "Material"), material), h("div", { class: "field" }, h("label", {}, "Finish"), finish));
+    }
+    if (part.path) {
+      const linked = h("input", { type: "checkbox", checked: true, "data-key": "linked" });
+      linked.addEventListener("change", () => {
+        this.edit(() => delete part.path);
+        this.render();
+      });
+      el.append(h("label", { class: "check", title: `${part.path}\nThe part is read again from this file when the assembly is opened. Saving the assembly writes changes to the part back to the file (Mill part files only). Clear the box to keep the part only inside the assembly.` }, linked, `Linked to ${part.path.split(/[\\/]/).pop()}`));
+    }
+    const moved = () => {
+      this.solve(false); // parts mated to this one follow, or this one is pulled back onto its mates
+      for (const i of asm.instances) this.deps.viewer.movePlaced(i.id, i.pos, i.quat);
+      this.renderTree();
+      this.renderInspector();
+      this.renderInfo();
+      this.renderHistory();
+    };
+    (["X", "Y", "Z"] as const).forEach((ax, k) =>
+      el.append(num(`p${k}`, `${ax}`, inst.pos[k], getLengthUnit(), (t) => evalLength(t), (v) => fmtLen(v, 4), (v) => {
+        this.edit(() => (inst.pos[k] = v));
+        moved();
+      })),
+    );
+    const ang = anglesFromQuat(inst.quat);
+    (["X", "Y", "Z"] as const).forEach((ax, k) =>
+      el.append(num(`a${k}`, `Turn ${ax}`, ang[k], "°", (t) => evalNumber(t), (v) => fmtNum(v, 3), (v) => {
+        const next = [...ang] as V3;
+        next[k] = v;
+        this.edit(() => (inst.quat = quatFromAngles(next)));
+        moved();
+      })),
+    );
+    const colors = h("div", { class: "swatches" });
+    for (const c of paletteOf(asm)) {
+      colors.append(h("button", {
+        class: `swatch${(inst.color ?? PART_COLORS[0]) === c ? " on" : ""}`,
+        style: `background:${c}`,
+        title: "Color of every placement of this part",
+        "data-color": c,
+        onclick: () => {
+          this.edit(() => instancesOf(asm, part.id).forEach((i) => (i.color = c)));
+          this.show();
+        },
+      }));
+    }
+    el.append(h("div", { class: "field" }, h("label", {}, "Color"), colors));
+    const fixed = h("input", { type: "checkbox", checked: !!inst.fixed, "data-key": "fixed" });
+    fixed.addEventListener("change", () => {
+      this.edit(() => (inst.fixed = fixed.checked || undefined));
+      this.solve();
+      this.applySelection();
+      this.render();
+    });
+    el.append(h("label", { class: "check", title: "A fixed part stays in place; mates move the other parts to meet the fixed part" }, fixed, "Fixed in place"));
+    // Repeat: a row or a circle of the same part.
+    const rp = this.repeat;
+    const head = h("button", { class: "btn fold", "data-key": "repeat", onclick: () => { this.repeatOpen = !this.repeatOpen; this.renderInspector(); } }, this.repeatOpen ? "Repeat ▾" : "Repeat ▸");
+    el.append(h("div", { class: "btnrow" }, head));
+    if (this.repeatOpen) {
+      const seg = (id: string, opts: [string, string][], get: () => string, set: (v: string) => void) => {
+        const box = h("div", { class: "seg", id });
+        for (const [v, label] of opts) box.append(h("button", { class: get() === v ? "on" : "", "data-v": v, onclick: () => { set(v); this.renderInspector(); } }, label));
+        return box;
+      };
+      el.append(h("div", { class: "field" }, h("label", {}, "Shape"), seg("rep-kind", [["line", "Row"], ["circle", "Circle"]], () => rp.kind, (v) => (this.repeat = v === "line" ? { kind: "line", axis: rp.axis, count: rp.count, spacing: 20 } : { kind: "circle", axis: "z", count: rp.count, angle: 360 }))));
+      el.append(h("div", { class: "field" }, h("label", {}, rp.kind === "line" ? "Along" : "Around"), seg("rep-axis", [["x", "X"], ["y", "Y"], ["z", "Z"]], () => rp.axis, (v) => (rp.axis = v as Repeat["axis"]))));
+      el.append(num("rcount", "Count", rp.count, "", (t) => evalNumber(t), (v) => fmtNum(v, 0), (v) => { rp.count = Math.max(2, Math.min(500, Math.round(v))); this.renderInspector(); }));
+      if (rp.kind === "line") el.append(num("rspace", "Spacing", rp.spacing, getLengthUnit(), (t) => evalLength(t), (v) => fmtLen(v, 4), (v) => { rp.spacing = v; this.renderInspector(); }));
+      else el.append(num("rangle", "Total angle", rp.angle, "°", (t) => evalNumber(t), (v) => fmtNum(v, 3), (v) => { rp.angle = v; this.renderInspector(); }));
+      el.append(h("div", { class: "note" }, rp.kind === "line" ? "The count includes this part." : "The circle runs about the axis through the origin of the assembly. The count includes this part."));
+      el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "repeat-go", onclick: () => this.repeatSelected() }, "Make Copies")));
+    }
+    el.append(
+      h("div", { class: "btnrow" },
+        h("button", { class: "btn primary", onclick: () => this.editPart(inst.id) }, "Edit Part"),
+        h("button", { class: "btn", onclick: () => this.copySelected() }, "Copy")),
+      h("div", { class: "btnrow" },
+        h("button", { class: "btn", title: "Put the part back at the origin with no turn", onclick: () => { this.edit(() => { inst.pos = [0, 0, 0]; inst.quat = [0, 0, 0, 1]; }); moved(); } }, "Reset Place"),
+        h("button", { class: "btn danger", onclick: () => this.deleteSelected() }, "Delete")),
+      h("div", { class: "btnrow" },
+        h("button", { class: "btn", "data-key": "isolate", title: "Hide every other part (I). Show all, at the top of the parts list, brings the parts back", onclick: () => this.isolateSelected() }, "Show Alone"),
+        h("button", { class: "btn", "data-key": "savepart", title: "Write this part to a separate Mill part file. In the desktop app the part then stays linked to the file", onclick: () => void this.savePartFile(inst.id) }, "Save to File")),
+    );
+    if (focus) el.querySelector<HTMLInputElement>(`input[data-key="${focus}"]`)?.focus();
+  }
+}
+
+/** A new assembly, holding the given part if the part has any features. */
+export function assemblyFromPart(doc: PartDocument): AssemblyDocument {
+  const asm = emptyAssembly("Assembly");
+  asm.units = doc.units === "in" ? "in" : "mm";
+  if (doc.features.length) addPart(asm, doc);
+  return asm;
+}

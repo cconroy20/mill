@@ -1,0 +1,224 @@
+// Main-thread client for the engine worker.
+import type { RecognizedHole } from "./recognized.ts";
+import type { Overlap, SplitStep } from "./asmkernel.ts";
+
+/** A placed part as the worker needs it: which built part, and where. */
+export interface PlacedRef {
+  id: string;
+  name: string;
+  key: string;
+  pos: [number, number, number];
+  quat: [number, number, number, number];
+  color?: string;
+}
+import type { BuildResult } from "./engine.ts";
+import type { MeasureReply, Ref } from "./measure.ts";
+import type { Feature, Profile } from "./model.ts";
+import type { PartMeta, Sheet } from "./drawing.ts";
+import type { DrawingSettings } from "./model.ts";
+
+/** Where the requests go: the native kernel of the desktop app, or the WebAssembly kernel in a web worker. */
+interface Link {
+  post(msg: unknown): void;
+  native: boolean;
+}
+
+export class Kernel {
+  private link: Promise<Link>;
+  /** Helper kernels of the desktop app: the parts of an assembly are built on them side by side. */
+  private helpers: Link[] = [];
+  /** Which helper builds which part, and how many requests each helper has in hand. */
+  private home = new Map<string, number>();
+  private load: number[] = [];
+  /** How many parts of an assembly can be built at one time. */
+  get lanes(): number {
+    return Math.max(1, this.helpers.length);
+  }
+  /** True once the native kernel is known to be in use. */
+  native = false;
+  private seq = 0;
+  private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+  // Rebuild requests are coalesced: while one runs, only the most recent waits.
+  private busy = false;
+  private queued: { features: Feature[]; upTo?: number; resolve: (r: BuildResult | null) => void } | null = null;
+
+  constructor() {
+    this.link = this.connect();
+  }
+
+  private settle = (data: any): void => {
+    const { id, ok, result, error } = data;
+    const p = this.pending.get(id);
+    if (!p) return;
+    this.pending.delete(id);
+    if (ok) p.resolve(result);
+    else p.reject(new Error(error));
+  };
+
+  private useWorker(): Link {
+    const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+    worker.onmessage = (ev) => this.settle(ev.data);
+    return { post: (msg) => worker.postMessage(msg), native: false };
+  }
+
+  /**
+   * The desktop app offers the native kernel through a message port. The port is tried with one request; with
+   * no desktop app, no native kernel, or a kernel that does not answer, the WebAssembly worker is used.
+   */
+  private connect(): Promise<Link> {
+    const bridge = (window as any).millNative as { kernelConnect?: () => void } | undefined;
+    if (!bridge?.kernelConnect) return Promise.resolve(this.useWorker());
+    return new Promise<Link>((resolve) => {
+      let done = false;
+      const fallback = () => {
+        if (done) return;
+        done = true;
+        resolve(this.useWorker());
+      };
+      const timer = setTimeout(fallback, 8000);
+      const onPort = (ev: MessageEvent) => {
+        if (!ev.data?.millKernel) return;
+        window.removeEventListener("message", onPort);
+        const port = ev.ports[0];
+        if (!ev.data.native || !port) {
+          clearTimeout(timer);
+          return fallback();
+        }
+        // One request proves the kernel loaded; the answer to that request is not passed on.
+        port.onmessage = (m) => {
+          if (m.data?.id !== 0) return;
+          clearTimeout(timer);
+          if (done) return;
+          if (!m.data.ok) return fallback();
+          done = true;
+          port.onmessage = (q) => this.settle(q.data);
+          this.native = true;
+          this.load = [...ev.ports].slice(1).map(() => 0);
+          this.helpers = [...ev.ports].slice(1).map((hp) => {
+            hp.onmessage = (q) => this.settle(q.data);
+            return { post: (msg: unknown) => hp.postMessage(msg), native: true };
+          });
+          resolve({ post: (msg) => port.postMessage(msg), native: true });
+        };
+        port.postMessage({ id: 0, type: "init" });
+      };
+      window.addEventListener("message", onPort);
+      bridge.kernelConnect!();
+    });
+  }
+
+  /** `lane` picks a helper kernel (by any number); without one the request goes to the main kernel. */
+  private call<T>(type: string, payload?: any, lane?: number): Promise<T> {
+    const id = ++this.seq;
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      void this.link.then((l) => (lane !== undefined && this.helpers.length ? this.helpers[lane % this.helpers.length] : l).post({ id, type, payload }));
+    });
+  }
+
+  init(): Promise<boolean> {
+    return this.call("init");
+  }
+
+  /** Resolves with the build result, or null if a newer request replaced this one. */
+  rebuild(features: Feature[], upTo?: number): Promise<BuildResult | null> {
+    return new Promise((resolve) => {
+      if (this.busy) {
+        this.queued?.resolve(null);
+        this.queued = { features, upTo, resolve };
+        return;
+      }
+      this.run(features, upTo, resolve);
+    });
+  }
+
+  private run(features: Feature[], upTo: number | undefined, resolve: (r: BuildResult | null) => void): void {
+    this.busy = true;
+    this.call<BuildResult>("rebuild", { features, upTo })
+      .then(resolve, (err) => {
+        console.error(err);
+        resolve(null);
+      })
+      .finally(() => {
+        this.busy = false;
+        const q = this.queued;
+        this.queued = null;
+        if (q) this.run(q.features, q.upTo, q.resolve);
+      });
+  }
+
+  /** Build one part of an assembly. Each key has its own build cache in the worker, apart from the part being edited. */
+  buildPart(key: string, features: Feature[]): Promise<BuildResult> {
+    if (!this.helpers.length) return this.call("buildPart", { key, features });
+    // A part goes to the helper with the least to do when the part is first built, and to that same helper
+    // afterwards, which keeps the build cache of the part. (A fixed share-out by name left most helpers idle
+    // behind one that was busy with a large part.)
+    let lane = this.home.get(key);
+    if (lane === undefined) {
+      lane = 0;
+      for (let k = 1; k < this.helpers.length; k++) if (this.load[k] < this.load[lane]) lane = k;
+      this.home.set(key, lane);
+    }
+    const at = lane;
+    this.load[at]++;
+    return this.call<BuildResult>("buildPart", { key, features }, at).finally(() => this.load[at]--);
+  }
+  /** Build a part in the main kernel, where whole assemblies are checked, exported and drawn. */
+  buildPartMain(key: string, features: Feature[]): Promise<BuildResult> {
+    return this.call("buildPart", { key, features });
+  }
+  /** Pairs of placed parts that share volume. `key` names the part as given to buildPart. */
+  asmOverlaps(items: PlacedRef[]): Promise<Overlap[]> {
+    return this.call("asmOverlaps", { items });
+  }
+  /** One STEP file with every placed part in its place. */
+  asmSTEP(items: PlacedRef[]): Promise<ArrayBuffer> {
+    return this.call("asmSTEP", { items });
+  }
+  /** A drawing of the whole assembly (three views and overall sizes), as a PDF file or as DXF text. */
+  asmDrawing(items: PlacedRef[], meta: PartMeta, format: "pdf" | "dxf"): Promise<ArrayBuffer | string> {
+    return this.call("asmDrawing", { items, meta, format });
+  }
+  /** The solids of a STEP file, each as its own STEP text. */
+  splitSTEP(text: string): Promise<SplitStep> {
+    return this.call("splitSTEP", { text });
+  }
+  /** Free the build caches of assembly parts other than the listed ones. */
+  dropParts(keep: string[]): Promise<boolean> {
+    for (const key of [...this.home.keys()]) if (!keep.includes(key)) this.home.delete(key);
+    for (let k = 0; k < this.helpers.length; k++) void this.call("dropParts", { keep }, k);
+    return this.call("dropParts", { keep });
+  }
+
+  /** Round holes in the solid as last built, found from its geometry. */
+  recognizeHoles(): Promise<RecognizedHole[]> {
+    return this.call("recognizeHoles");
+  }
+  measure(refs: Ref[]): Promise<MeasureReply> {
+    return this.call("measure", { refs });
+  }
+  exportSTEP(): Promise<ArrayBuffer> {
+    return this.call("exportSTEP");
+  }
+  exportSTL(): Promise<ArrayBuffer> {
+    return this.call("exportSTL");
+  }
+  dxfFace(faceId: number): Promise<string> {
+    return this.call("dxfFace", { faceId });
+  }
+  dxfSketch(profiles: Profile[]): Promise<string> {
+    return this.call("dxfSketch", { profiles });
+  }
+  dxfProjection(view: string): Promise<string> {
+    return this.call("dxfProjection", { view });
+  }
+  drawingSheet(meta: PartMeta, settings?: Partial<DrawingSettings>): Promise<Sheet> {
+    return this.call("drawingSheet", { meta, settings });
+  }
+  drawingDXF(meta: PartMeta, settings?: Partial<DrawingSettings>): Promise<string> {
+    return this.call("drawingDXF", { meta, settings });
+  }
+  drawingPDF(meta: PartMeta, settings?: Partial<DrawingSettings>): Promise<ArrayBuffer> {
+    return this.call("drawingPDF", { meta, settings });
+  }
+}

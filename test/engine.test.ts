@@ -1,0 +1,496 @@
+// Headless geometry checks. Run with: npm test
+import { test, before } from "node:test";
+import assert from "node:assert/strict";
+import { R } from "../src/kernel/index.ts";
+import { initKernel } from "./setup.ts";
+import { Engine } from "../src/engine.ts";
+import type { BuildResult, EdgeMeta, FaceMeta } from "../src/engine.ts";
+import { checkMesh } from "../src/meshcheck.ts";
+import type { EdgeSig, Feature, FaceSig, Profile, PlaneRef } from "../src/model.ts";
+
+before(async () => {
+  await initKernel();
+});
+
+const XY: PlaneRef = { kind: "base", name: "XY" };
+const sig = (e: EdgeMeta): EdgeSig => ({ m: e.m, d: e.d, type: e.type, len: e.len, adj: e.adj });
+const fsig = (f: FaceMeta): FaceSig => ({ c: f.c, n: f.n });
+const sketch = (id: string, plane: PlaneRef, profiles: Profile[]): Feature => ({
+  id,
+  type: "sketch",
+  name: id,
+  plane,
+  profiles,
+});
+const extrude = (id: string, sk: string, distance: number, op: "add" | "cut" = "add", extra = {}): Feature => ({
+  id,
+  type: "extrude",
+  name: id,
+  sketch: sk,
+  distance,
+  op,
+  ...extra,
+});
+const box = (w = 40, h = 20, d = 10): Feature[] => [
+  sketch("s1", XY, [{ type: "rect", x: 0, y: 0, w, h }]),
+  extrude("e1", "s1", d),
+];
+
+function close(actual: number, expected: number, rel = 1e-9, label = ""): void {
+  const err = Math.abs(actual - expected) / Math.max(1, Math.abs(expected));
+  assert.ok(err < rel, `${label} expected ${expected}, got ${actual} (rel err ${err.toExponential(2)})`);
+}
+
+/** Checks applied to every build: valid solid, no errors, closed and correctly wound mesh. */
+function healthy(r: BuildResult, label = ""): void {
+  assert.deepEqual(r.errors, {}, `${label} build errors`);
+  assert.ok(r.valid, `${label} solid fails the kernel validity check`);
+  assert.ok(r.mesh, `${label} no mesh`);
+  const m = checkMesh(r.mesh!);
+  assert.equal(m.hasNaN, false, `${label} NaN in mesh`);
+  assert.equal(m.indexOutOfRange, false, `${label} index out of range`);
+  assert.equal(m.openEdges, 0, `${label} mesh is not watertight`);
+  assert.equal(m.inconsistentEdges, 0, `${label} inconsistent winding`);
+  assert.equal(m.degenerateTriangles, 0, `${label} degenerate triangles`);
+  assert.equal(m.nonUnitNormals, 0, `${label} non-unit normals`);
+  assert.ok(m.maxNormalDeviationDeg < 30, `${label} normals deviate ${m.maxNormalDeviationDeg.toFixed(1)} deg`);
+  // The faceted mesh encloses the exact volume to within the tessellation tolerance.
+  close(m.volume, r.volume, 5e-3, `${label} mesh volume`);
+  close(m.area, r.area, 5e-3, `${label} mesh area`);
+  // Each face and edge of the solid appears in the mesh under the same id.
+  const faceIds = new Set(r.faces.map((f) => f.id));
+  for (const g of r.mesh!.faceGroups) assert.ok(faceIds.has(g.faceId), `${label} mesh face id unknown`);
+  assert.equal(r.mesh!.faceGroups.length, r.faces.length, `${label} face count`);
+  const edgeIds = new Set(r.edges.map((e) => e.id));
+  for (const g of r.mesh!.edgeGroups) assert.ok(edgeIds.has(g.edgeId), `${label} mesh edge id unknown`);
+}
+
+test("box: volume, area, bounding box, center of mass", () => {
+  const eng = new Engine();
+  const r = eng.rebuild(box());
+  healthy(r);
+  close(r.volume, 8000);
+  close(r.area, 2 * (800 + 400 + 200));
+  assert.deepEqual(r.bbox!.min.map((v) => +v.toFixed(6)), [-20, -10, 0]);
+  assert.deepEqual(r.bbox!.max.map((v) => +v.toFixed(6)), [20, 10, 10]);
+  close(r.centerOfMass![2], 5);
+  assert.equal(r.faces.length, 6);
+  assert.equal(r.edges.length, 12);
+  assert.equal(r.edges.filter((e) => e.seam).length, 0);
+  eng.dispose();
+});
+
+test("cylinder: volume and area", () => {
+  const eng = new Engine();
+  const r = eng.rebuild([sketch("s", XY, [{ type: "circle", x: 3, y: -2, r: 7 }]), extrude("e", "s", 25)]);
+  healthy(r);
+  close(r.volume, Math.PI * 49 * 25);
+  close(r.area, 2 * Math.PI * 49 + 2 * Math.PI * 7 * 25);
+  // Two circular rims plus the seam of the cylinder, which is not a pickable edge.
+  assert.equal(r.edges.length, 3);
+  assert.equal(r.edges.filter((e) => e.seam).length, 1);
+  eng.dispose();
+});
+
+test("base planes: XZ and YZ extrude along their normals", () => {
+  const eng = new Engine();
+  let r = eng.rebuild([
+    sketch("s", { kind: "base", name: "XZ" }, [{ type: "rect", x: 0, y: 5, w: 10, h: 10 }]),
+    extrude("e", "s", 4),
+  ]);
+  healthy(r);
+  assert.deepEqual(r.bbox!.min.map((v) => +v.toFixed(6)), [-5, -4, 0]);
+  assert.deepEqual(r.bbox!.max.map((v) => +v.toFixed(6)), [5, 0, 10]);
+  r = eng.rebuild([
+    sketch("s", { kind: "base", name: "YZ" }, [{ type: "rect", x: 0, y: 5, w: 10, h: 10 }]),
+    extrude("e", "s", 4, "add", { symmetric: true }),
+  ]);
+  healthy(r);
+  assert.deepEqual(r.bbox!.min.map((v) => +v.toFixed(6)), [-2, -5, 0]);
+  assert.deepEqual(r.bbox!.max.map((v) => +v.toFixed(6)), [2, 5, 10]);
+  eng.dispose();
+});
+
+test("nested profiles become holes; islands are kept", () => {
+  const eng = new Engine();
+  const r = eng.rebuild([
+    sketch("s", XY, [
+      { type: "rect", x: 0, y: 0, w: 60, h: 40 },
+      { type: "circle", x: 0, y: 0, r: 15 },
+      { type: "rect", x: 0, y: 0, w: 6, h: 6 },
+      { type: "circle", x: 24, y: 14, r: 3 },
+    ]),
+    extrude("e", "s", 5),
+  ]);
+  healthy(r);
+  close(r.volume, (2400 - Math.PI * 225 + 36 - Math.PI * 9) * 5);
+  eng.dispose();
+});
+
+test("polygon and slot profiles", () => {
+  const eng = new Engine();
+  let r = eng.rebuild([
+    sketch("s", XY, [{ type: "poly", pts: [[0, 0], [30, 0], [30, 10], [10, 10], [10, 25], [0, 25]] }]),
+    extrude("e", "s", 8),
+  ]);
+  healthy(r);
+  close(r.volume, (300 + 150) * 8);
+  r = eng.rebuild([
+    sketch("s", XY, [{ type: "slot", x1: -10, y1: 0, x2: 10, y2: 5, r: 4 }]),
+    extrude("e", "s", 3),
+  ]);
+  healthy(r);
+  close(r.volume, (Math.PI * 16 + 8 * Math.hypot(20, 5)) * 3);
+  r = eng.rebuild([
+    sketch("s", XY, [{ type: "rect", x: 0, y: 0, w: 20, h: 10, rot: 30 }]),
+    extrude("e", "s", 3),
+  ]);
+  healthy(r);
+  close(r.volume, 600);
+  const ex = (20 * Math.cos(Math.PI / 6) + 10 * Math.sin(Math.PI / 6)) / 2;
+  close(r.bbox!.max[0], ex, 1e-6);
+  // Rounded rectangle, also rotated.
+  r = eng.rebuild([
+    sketch("s", XY, [{ type: "rect", x: 5, y: 0, w: 30, h: 20, cr: 4, rot: 20 }]),
+    extrude("e", "s", 3),
+  ]);
+  healthy(r);
+  close(r.volume, (600 - (4 - Math.PI) * 16) * 3);
+  assert.equal(r.faces.filter((f) => f.type === "CYLINDRE").length, 4);
+  eng.dispose();
+});
+
+test("blind and through cuts on a face", () => {
+  const eng = new Engine();
+  const feats = box();
+  let r = eng.rebuild(feats);
+  const top = r.faces.find((f) => f.n[2] > 0.9)!;
+  feats.push(sketch("s2", { kind: "face", sig: fsig(top) }, [{ type: "circle", x: 5, y: 2, r: 4 }]));
+  feats.push(extrude("c", "s2", 3, "cut"));
+  r = eng.rebuild(feats);
+  healthy(r, "blind");
+  close(r.volume, 8000 - Math.PI * 16 * 3);
+  (feats[3] as any).throughAll = true;
+  r = eng.rebuild(feats);
+  healthy(r, "through");
+  close(r.volume, 8000 - Math.PI * 16 * 10);
+  // Cylinder axis sits at the sketch position.
+  const cyl = r.faces.find((f) => f.type === "CYLINDRE")!;
+  assert.ok(cyl, "cylindrical face present");
+  eng.dispose();
+});
+
+test("boss on a side face; sketch frame is upright", () => {
+  const eng = new Engine();
+  const feats = box();
+  let r = eng.rebuild(feats);
+  const right = r.faces.find((f) => f.n[0] > 0.9)!;
+  feats.push(sketch("s2", { kind: "face", sig: fsig(right) }, [{ type: "rect", x: 0, y: 5, w: 6, h: 4 }]));
+  feats.push(extrude("b", "s2", 7));
+  r = eng.rebuild(feats);
+  healthy(r);
+  close(r.volume, 8000 + 6 * 4 * 7);
+  close(r.bbox!.max[0], 27);
+  const fr = r.frames["s2"];
+  close(fr.y[2], 1); // sketch y is world z on a vertical face
+  close(fr.o[0], 20);
+  // The boss spans z = 3..7 and y = -3..3.
+  const bossTop = r.faces.find((f) => f.n[0] > 0.9 && Math.abs(f.c[0] - 27) < 1e-6)!;
+  close(bossTop.c[2], 5);
+  close(bossTop.c[1], 0);
+  eng.dispose();
+});
+
+test("fillet and chamfer: exact volumes", () => {
+  const eng = new Engine();
+  const feats = box();
+  let r = eng.rebuild(feats);
+  const vertical = r.edges.filter((e) => !e.seam && e.type === "LINE" && Math.abs(e.d[2]) > 0.9);
+  assert.equal(vertical.length, 4);
+  feats.push({ id: "f", type: "fillet", name: "f", radius: 3, edges: vertical.map(sig) });
+  r = eng.rebuild(feats);
+  healthy(r, "fillet");
+  close(r.volume, 8000 - (4 - Math.PI) * 9 * 10);
+  assert.equal(r.faces.filter((f) => f.type === "CYLINDRE").length, 4);
+
+  feats.pop();
+  feats.push({ id: "c", type: "chamfer", name: "c", distance: 2, edges: vertical.map(sig) });
+  r = eng.rebuild(feats);
+  healthy(r, "chamfer");
+  close(r.volume, 8000 - 4 * 0.5 * 2 * 2 * 10);
+  eng.dispose();
+});
+
+test("fillet of all top edges (chain with corners)", () => {
+  const eng = new Engine();
+  const feats = box();
+  let r = eng.rebuild(feats);
+  const topEdges = r.edges.filter((e) => Math.abs(e.m[2] - 10) < 1e-6);
+  assert.equal(topEdges.length, 4);
+  feats.push({ id: "f", type: "fillet", name: "f", radius: 2, edges: topEdges.map(sig) });
+  r = eng.rebuild(feats);
+  healthy(r);
+  assert.ok(r.volume < 8000 && r.volume > 7900);
+  eng.dispose();
+});
+
+test("shell with an open top", () => {
+  const eng = new Engine();
+  const feats = box(40, 20, 10);
+  let r = eng.rebuild(feats);
+  const top = r.faces.find((f) => f.n[2] > 0.9)!;
+  feats.push({ id: "sh", type: "shell", name: "sh", thickness: 2, faces: [fsig(top)] });
+  r = eng.rebuild(feats);
+  healthy(r);
+  close(r.volume, 8000 - 36 * 16 * 8, 1e-6);
+  eng.dispose();
+});
+
+test("revolve: full and partial", () => {
+  const eng = new Engine();
+  const feats: Feature[] = [
+    sketch("s", { kind: "base", name: "XZ" }, [{ type: "rect", x: 15, y: 5, w: 10, h: 10 }]),
+    { id: "r", type: "revolve", name: "r", sketch: "s", axis: "y", angle: 360, op: "add" },
+  ];
+  let r = eng.rebuild(feats);
+  healthy(r, "full");
+  close(r.volume, Math.PI * (400 - 100) * 10);
+  (feats[1] as any).angle = 90;
+  r = eng.rebuild(feats);
+  healthy(r, "quarter");
+  close(r.volume, (Math.PI * (400 - 100) * 10) / 4);
+  eng.dispose();
+});
+
+test("linear and circular patterns of a cut", () => {
+  const eng = new Engine();
+  const feats: Feature[] = [
+    sketch("s1", XY, [{ type: "rect", x: 0, y: 0, w: 100, h: 100 }]),
+    extrude("e1", "s1", 5),
+    sketch("s2", XY, [{ type: "circle", x: 30, y: 0, r: 4 }]),
+    extrude("c", "s2", 5, "add"),
+  ];
+  // Cut upward from the XY plane through the plate: use an "add" tool flipped into a cut.
+  feats[3] = { id: "c", type: "extrude", name: "c", sketch: "s2", distance: 5, op: "cut", flip: true };
+  let r = eng.rebuild(feats);
+  healthy(r, "one hole");
+  close(r.volume, 50000 - Math.PI * 16 * 5);
+  feats.push({ id: "p", type: "pattern", name: "p", source: "c", kind: "circular", axis: "z", count: 6, spacing: 360 });
+  r = eng.rebuild(feats);
+  healthy(r, "circular");
+  close(r.volume, 50000 - 6 * Math.PI * 16 * 5);
+  assert.equal(r.faces.filter((f) => f.type === "CYLINDRE").length, 6);
+  feats[4] = { id: "p", type: "pattern", name: "p", source: "c", kind: "linear", axis: "x", count: 4, spacing: -20 };
+  r = eng.rebuild(feats);
+  healthy(r, "linear");
+  close(r.volume, 50000 - 4 * Math.PI * 16 * 5);
+  eng.dispose();
+});
+
+test("mirror about a base plane", () => {
+  const eng = new Engine();
+  const feats: Feature[] = [
+    sketch("s", XY, [{ type: "rect", x: 10, y: 0, w: 20, h: 10 }]),
+    extrude("e", "s", 5),
+    sketch("s2", XY, [{ type: "circle", x: 15, y: 0, r: 2 }]),
+    { id: "c", type: "extrude", name: "c", sketch: "s2", distance: 5, op: "cut", flip: true },
+    { id: "m", type: "mirror", name: "m", plane: "YZ" },
+  ];
+  const r = eng.rebuild(feats);
+  healthy(r);
+  close(r.volume, 2 * (1000 - Math.PI * 4 * 5));
+  close(r.bbox!.min[0], -20);
+  eng.dispose();
+});
+
+test("upstream edits: downstream references are found again", () => {
+  const eng = new Engine();
+  const feats = box();
+  let r = eng.rebuild(feats);
+  const top = r.faces.find((f) => f.n[2] > 0.9)!;
+  feats.push(sketch("s2", { kind: "face", sig: fsig(top) }, [{ type: "circle", x: 0, y: 0, r: 4 }]));
+  feats.push(extrude("boss", "s2", 6));
+  r = eng.rebuild(feats);
+  const vertical = r.edges.filter((e) => !e.seam && e.type === "LINE" && Math.abs(e.d[2]) > 0.9);
+  feats.push({ id: "f", type: "fillet", name: "f", radius: 2, edges: vertical.map(sig) });
+  r = eng.rebuild(feats);
+  healthy(r, "before edit");
+  const expected = (w: number, h: number, d: number) => w * h * d - (4 - Math.PI) * 4 * d + Math.PI * 16 * 6;
+  close(r.volume, expected(40, 20, 10));
+  // Make the plate taller and wider: the boss stays on the top face, the fillets on the corners.
+  (feats[1] as any).distance = 14;
+  (feats[0] as any).profiles[0].w = 50;
+  r = eng.rebuild(feats);
+  healthy(r, "after edit");
+  close(r.volume, expected(50, 20, 14));
+  close(r.bbox!.max[2], 20);
+  eng.dispose();
+});
+
+test("corner fillets are not captured by nearby edges of the same length", () => {
+  // A slot close to a corner has vertical tangent edges as long as the corner edge.
+  // After the plate is widened the old corner position is nearer to the slot than to the new corner.
+  const eng = new Engine();
+  const feats: Feature[] = [
+    sketch("s", XY, [
+      { type: "rect", x: 0, y: 0, w: 100, h: 24 },
+      { type: "slot", x1: 30, y1: -4, x2: 42, y2: -4, r: 4 },
+    ]),
+    extrude("e", "s", 10),
+  ];
+  let r = eng.rebuild(feats);
+  const corners = r.edges.filter((e) => !e.seam && e.type === "LINE" && Math.abs(e.d[2]) > 0.9 && Math.abs(Math.abs(e.m[0]) - 50) < 1e-6);
+  assert.equal(corners.length, 4);
+  feats.push({ id: "f", type: "fillet", name: "f", radius: 3, edges: corners.map(sig) });
+  const slotArea = Math.PI * 16 + 8 * 12;
+  const vol = (w: number) => (w * 24 - slotArea) * 10 - (4 - Math.PI) * 9 * 10;
+  r = eng.rebuild(feats);
+  healthy(r, "before");
+  close(r.volume, vol(100));
+  (feats[0] as any).profiles[0].w = 160;
+  r = eng.rebuild(feats);
+  healthy(r, "after");
+  close(r.volume, vol(160));
+  // Documents saved before edges carried their adjacent faces still resolve by position.
+  (feats[0] as any).profiles[0].w = 100;
+  (feats[2] as any).edges = corners.map((e) => ({ m: e.m, d: e.d, type: e.type, len: e.len }));
+  r = eng.rebuild(feats);
+  healthy(r, "legacy");
+  close(r.volume, vol(100));
+  // A fillet whose edge has disappeared reports an error instead of moving to another edge.
+  (feats[2] as any).edges = [{ ...sig(corners[0]), adj: [{ t: "PLANE", n: [0.6, 0.8, 0] }, { t: "PLANE", n: [0, 0, 1] }] }];
+  r = eng.rebuild(feats);
+  assert.match(r.errors["f"] ?? "", /no longer exists/);
+  eng.dispose();
+});
+
+test("incremental rebuild equals a rebuild from scratch", () => {
+  const feats = box();
+  const a = new Engine();
+  let r = a.rebuild(feats);
+  const top = r.faces.find((f) => f.n[2] > 0.9)!;
+  feats.push(sketch("s2", { kind: "face", sig: fsig(top) }, [{ type: "slot", x1: -8, y1: 0, x2: 8, y2: 0, r: 3 }]));
+  feats.push(extrude("c", "s2", 4, "cut"));
+  a.rebuild(feats);
+  (feats[3] as any).distance = 6;
+  r = a.rebuild(feats);
+  assert.equal(r.rebuiltFrom, 3);
+  const b = new Engine();
+  const r2 = b.rebuild(feats);
+  assert.equal(r2.rebuiltFrom, 0);
+  close(r.volume, r2.volume, 1e-12);
+  close(r.area, r2.area, 1e-12);
+  assert.equal(r.faces.length, r2.faces.length);
+  a.dispose();
+  b.dispose();
+});
+
+test("errors are reported per feature and the part survives", () => {
+  const eng = new Engine();
+  const feats = box();
+  let r = eng.rebuild(feats);
+  const vertical = r.edges.filter((e) => !e.seam && e.type === "LINE" && Math.abs(e.d[2]) > 0.9);
+  feats.push({ id: "f", type: "fillet", name: "f", radius: 50, edges: vertical.map(sig) });
+  r = eng.rebuild(feats);
+  assert.ok(r.errors["f"], "oversized fillet reports an error");
+  close(r.volume, 8000);
+  assert.ok(r.mesh, "previous geometry is still shown");
+  // A cut that removes everything is refused.
+  feats[2] = sketch("s2", XY, [{ type: "rect", x: 0, y: 0, w: 100, h: 100 }]);
+  feats.push({ id: "c", type: "extrude", name: "c", sketch: "s2", distance: 20, op: "cut", flip: true });
+  r = eng.rebuild(feats);
+  assert.ok(r.errors["c"], "cut that leaves nothing reports an error");
+  close(r.volume, 8000);
+  // Suppressed features are skipped.
+  r = eng.rebuild([...box(), { ...(feats[3] as any), suppressed: true }]);
+  assert.deepEqual(r.errors, {});
+  // Missing sketch reference.
+  r = eng.rebuild([extrude("e", "nope", 5)]);
+  assert.ok(r.errors["e"]);
+  assert.equal(r.mesh, null);
+  // Bad dimensions.
+  r = eng.rebuild([sketch("s", XY, [{ type: "rect", x: 0, y: 0, w: 0, h: 5 }]), extrude("e", "s", 5)]);
+  assert.ok(r.errors["e"]);
+  r = eng.rebuild([sketch("s", XY, [{ type: "rect", x: 0, y: 0, w: 5, h: 5 }]), extrude("e", "s", -1)]);
+  assert.ok(r.errors["e"]);
+  eng.dispose();
+});
+
+test("STEP export round trip preserves the solid", async () => {
+  const eng = new Engine();
+  const feats = box();
+  let r = eng.rebuild(feats);
+  const top = r.faces.find((f) => f.n[2] > 0.9)!;
+  feats.push(sketch("s2", { kind: "face", sig: fsig(top) }, [{ type: "circle", x: 5, y: 2, r: 4 }]));
+  feats.push(extrude("c", "s2", 3, "cut", { throughAll: true }));
+  r = eng.rebuild(feats);
+  const blob = eng.exportSTEP();
+  const text = await blob.text();
+  assert.ok(text.startsWith("ISO-10303-21"));
+  assert.ok(text.includes("MANIFOLD_SOLID_BREP"), "STEP holds a solid, not loose surfaces");
+  const back: any = await R.importSTEP(blob);
+  close(R.measureVolume(back), r.volume, 1e-9);
+  close(R.measureArea(back), r.area, 1e-9);
+  eng.dispose();
+});
+
+test("STL export is binary and has the right triangle count header", async () => {
+  const eng = new Engine();
+  eng.rebuild(box());
+  const buf = new Uint8Array(await eng.exportSTL().arrayBuffer());
+  const n = new DataView(buf.buffer).getUint32(80, true);
+  assert.equal(n, 12);
+  assert.equal(buf.length, 84 + 50 * n);
+  eng.dispose();
+});
+
+test("STEP import as a base solid, then edited", async () => {
+  // Make a STEP file with one engine, import it into another, and keep modeling.
+  const src = new Engine();
+  src.rebuild(box(50, 30, 12));
+  const step = await src.exportSTEP().text();
+  src.dispose();
+
+  const eng = new Engine();
+  const feats: Feature[] = [{ id: "im", type: "import", name: "Import", format: "step", data: step }];
+  await eng.prepare(feats);
+  let r = eng.rebuild(feats);
+  healthy(r, "imported");
+  close(r.volume, 50 * 30 * 12);
+  assert.equal(r.faces.length, 6);
+  const top = r.faces.find((f) => f.n[2] > 0.9)!;
+  feats.push(sketch("s", { kind: "face", sig: fsig(top) }, [{ type: "circle", x: 0, y: 0, r: 5 }]));
+  feats.push(extrude("c", "s", 5, "cut", { throughAll: true }));
+  r = eng.rebuild(feats);
+  const corners = r.edges.filter((e) => !e.seam && e.type === "LINE" && Math.abs(e.d[2]) > 0.9);
+  assert.equal(corners.length, 4);
+  feats.push({ id: "f", type: "fillet", name: "f", radius: 4, edges: corners.map(sig) });
+  await eng.prepare(feats);
+  r = eng.rebuild(feats);
+  healthy(r, "edited import");
+  close(r.volume, (1500 - Math.PI * 25 - (4 - Math.PI) * 16) * 12);
+  assert.equal(r.rebuiltFrom, 3, "the import itself is reused from the cache");
+
+  // Bad files give a clear error and leave the engine usable.
+  const bad: Feature[] = [{ id: "x", type: "import", name: "x", format: "step", data: "not a step file" }];
+  await eng.prepare(bad);
+  r = eng.rebuild(bad);
+  assert.match(r.errors["x"], /not a STEP file/);
+  eng.dispose();
+});
+
+test("a triangle limit gives a lighter mesh of the same solid", () => {
+  const eng = new Engine();
+  const feats: Feature[] = [
+    sketch("s", { kind: "base", name: "XY" }, [{ type: "circle", x: 0, y: 0, r: 20 }, ...Array.from({ length: 30 }, (_v, k) => ({ type: "circle" as const, x: 14 * Math.cos((k * Math.PI) / 15), y: 14 * Math.sin((k * Math.PI) / 15), r: 1 }))]),
+    extrude("e", "s", 10),
+  ];
+  const fine = eng.rebuild(feats);
+  const light = new Engine().rebuild(feats, { maxTriangles: 1500 });
+  const tris = (r: typeof fine) => r.mesh!.indices.length / 3;
+  assert.ok(tris(fine) > 1500, `the fine mesh has ${tris(fine)} triangles`);
+  assert.ok(tris(light) < tris(fine) * 0.7, `lighter: ${tris(light)} against ${tris(fine)}`);
+  close(light.volume, fine.volume);
+  assert.equal(light.faces.length, fine.faces.length);
+  assert.equal(new Engine().rebuild(feats, { maxTriangles: 1e9 }).mesh!.indices.length, fine.mesh!.indices.length);
+});

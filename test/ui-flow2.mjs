@@ -1,0 +1,166 @@
+// Second interaction test: shell, pattern, mirror, revolve, errors, suppress, delete.
+import assert from "node:assert/strict";
+import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+const results = [];
+const step = async (name, fn) => {
+  try { await fn(); results.push(`ok   ${name}`); }
+  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail2-${name.replace(/\W+/g, "_")}`); }
+};
+const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
+const idle = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(120); };
+const worldPt = async (w) => page.evaluate((w) => { const m = window.mill; const p = m.viewer.project(w); const r = m.viewer.dom.getBoundingClientRect(); return [r.left + p[0], r.top + p[1]]; }, w);
+const skPt = async (x, y) => page.evaluate(([x, y]) => { const m = window.mill; const f = m.sketcher.frame; const w = [f.o[0] + f.x[0] * x + f.y[0] * y, f.o[1] + f.x[1] * x + f.y[1] * y, f.o[2] + f.x[2] * x + f.y[2] * y]; const p = m.viewer.project(w); const r = m.viewer.dom.getBoundingClientRect(); return [r.left + p[0], r.top + p[1]]; }, [x, y]);
+const click = async (p) => { await page.mouse.move(p[0], p[1]); await page.mouse.click(p[0], p[1]); await settle(120); };
+const waitBuild = async () => { const n = await st("m.rebuildCount()"); await page.waitForFunction((n) => window.mill.rebuildCount() > n, n, { timeout: 15000 }).catch(() => {}); await settle(150); };
+const near = (a, b, tol = 1e-6) => assert.ok(Math.abs(a - b) < tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const load = async (features) => { await page.evaluate((features) => window.mill.setDocument({ format: "mill-part", version: 1, name: "flow2", units: "mm", features }), features); await page.waitForFunction(() => window.mill.state.result && !window.mill.viewer.animating, null, { timeout: 20000 }); await settle(400); };
+const typeField = async (key, text) => { await page.click(`input[data-key="${key}"]`); await page.keyboard.press("Meta+a"); await page.keyboard.type(text); await page.keyboard.press("Enter"); await waitBuild(); };
+const XY = { kind: "base", name: "XY" };
+const block = [
+  { id: "s", type: "sketch", name: "Sketch 1", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w: 60, h: 40 }] },
+  { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 20, op: "add" },
+];
+
+await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
+await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+
+await step("shell: select the top face, click Shell, set the wall", async () => {
+  await load(block);
+  await click(await worldPt([10, 5, 20]));
+  await page.click('[data-tool="Shell"]'); await waitBuild();
+  assert.equal(await st("s.doc.features[2].type"), "shell");
+  assert.equal(await st("s.doc.features[2].faces.length"), 1);
+  await typeField("thickness", "3");
+  assert.deepEqual(await st("s.result.errors"), {});
+  near(await st("s.result.volume"), 60 * 40 * 20 - 54 * 34 * 17, 1e-6);
+  await settle(300); await shot("50-shell");
+});
+
+await step("shell with nothing selected enters face picking", async () => {
+  await load(block);
+  await page.click('[data-tool="Shell"]'); await waitBuild();
+  assert.equal(await st("s.mode.kind"), "pickRefs");
+  assert.ok(await st("s.result.errors[s.doc.features[2].id] === undefined"), "no error shown while rolled back");
+  await click(await worldPt([10, 5, 20])); await waitBuild();
+  assert.equal(await st("s.doc.features[2].faces.length"), 1);
+  await page.keyboard.press("Enter"); await waitBuild();
+  assert.equal(await st("s.mode.kind"), "idle");
+  near(await st("s.result.volume"), 60 * 40 * 20 - 56 * 36 * 18, 1e-6);
+});
+
+await step("pattern a cut: linear then circular", async () => {
+  await load([
+    { id: "s", type: "sketch", name: "Sketch 1", plane: XY, profiles: [{ type: "circle", x: 0, y: 0, r: 40 }] },
+    { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 8, op: "add" },
+    { id: "s2", type: "sketch", name: "Sketch 2", plane: { kind: "face", sig: { c: [0, 0, 8], n: [0, 0, 1] } }, profiles: [{ type: "circle", x: 28, y: 0, r: 4 }] },
+    { id: "c", type: "extrude", name: "Cut 1", sketch: "s2", distance: 8, op: "cut", throughAll: true },
+  ]);
+  near(await st("s.result.volume"), (Math.PI * 1600 - Math.PI * 16) * 8, 1e-6);
+  await page.click('.row[data-id="c"]');
+  await page.click('[data-tool="Pattern"]'); await waitBuild();
+  assert.equal(await st("s.doc.features[4].type"), "pattern");
+  assert.equal(await st("s.doc.features[4].source"), "c");
+  await page.click(".seg >> text=Circular"); await waitBuild();
+  await typeField("count", "6");
+  assert.deepEqual(await st("s.result.errors"), {});
+  near(await st("s.result.volume"), (Math.PI * 1600 - 6 * Math.PI * 16) * 8, 1e-6);
+  await settle(300); await shot("51-pattern");
+});
+
+await step("mirror", async () => {
+  await load([
+    { id: "s", type: "sketch", name: "Sketch 1", plane: XY, profiles: [{ type: "rect", x: 20, y: 0, w: 40, h: 30 }, { type: "circle", x: 28, y: 0, r: 6 }] },
+    { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 10, op: "add" },
+  ]);
+  await page.click('[data-tool="Mirror"]'); await waitBuild();
+  near(await st("s.result.volume"), 2 * (1200 - Math.PI * 36) * 10, 1e-6);
+  near(await st("s.result.bbox.min[0]"), -40);
+});
+
+await step("revolve from the toolbar: pick plane, draw, finish", async () => {
+  await load([]);
+  await page.click('[data-tool="Revolve"]');
+  assert.equal(await st("s.mode.kind"), "pickPlane");
+  await click(await worldPt([-30, 0, 30])); // the XZ (front) plane
+  assert.equal(await st("s.mode.kind"), "sketch");
+  assert.equal(await st("s.mode.plane.name"), "XZ");
+  await idle();
+  await click(await skPt(10, 0)); await click(await skPt(25, 30));
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("Enter"); await waitBuild(); await idle();
+  assert.deepEqual(await st("s.doc.features.map(f => f.type)"), ["sketch", "revolve"]);
+  assert.deepEqual(await st("s.result.errors"), {});
+  near(await st("s.result.volume"), Math.PI * (625 - 100) * 30, 1e-6);
+  await typeField("angle", "180");
+  near(await st("s.result.volume"), Math.PI * (625 - 100) * 30 / 2, 1e-6);
+  await settle(500); await shot("52-revolve");
+});
+
+await step("errors show in the tree and inspector; the part stays visible", async () => {
+  await load(block);
+  await click(await worldPt([30, -20, 10]));
+  assert.equal(await st("s.sel[0].kind"), "edge");
+  await page.keyboard.press("f"); await waitBuild();
+  await page.waitForFunction(() => document.activeElement?.getAttribute("data-key") === "radius", null, { timeout: 3000 });
+  await page.keyboard.type("500"); await page.keyboard.press("Enter"); await waitBuild();
+  assert.ok(await st("!!s.result.errors[s.doc.features[2].id]"));
+  assert.ok(await page.locator(".row.error").count() === 1);
+  assert.ok((await page.textContent("#insp-error")).length > 5);
+  near(await st("s.result.volume"), 48000);
+  await shot("53-error");
+  await typeField("radius", "4");
+  assert.deepEqual(await st("s.result.errors"), {});
+  assert.equal(await page.locator(".row.error").count(), 0);
+});
+
+await step("suppress, unsuppress, rename and delete from the interface", async () => {
+  const v = await st("s.result.volume");
+  await page.click("text=Suppress"); await waitBuild();
+  near(await st("s.result.volume"), 48000);
+  await page.click("text=Unsuppress"); await waitBuild();
+  near(await st("s.result.volume"), v);
+  await page.fill('#inspector input.wide', "Edge round"); await page.keyboard.press("Enter");
+  assert.equal(await st("s.doc.features[2].name"), "Edge round");
+  assert.match(await page.textContent("#tree"), /Edge round/);
+  await page.click("#inspector >> text=Delete"); await waitBuild();
+  assert.equal(await st("s.doc.features.length"), 2);
+  // Deleting an extrude keeps its sketch for reuse.
+  await page.click('.row[data-id="e"]'); await page.keyboard.press("Backspace"); await waitBuild();
+  assert.deepEqual(await st("s.doc.features.map(f => f.type)"), ["sketch"]);
+  // Deleting a sketch removes the features built on it.
+  await page.keyboard.press("Meta+z"); await waitBuild();
+  await page.click('.row[data-id="s"]'); await page.keyboard.press("Backspace"); await waitBuild();
+  assert.equal(await st("s.doc.features.length"), 0);
+});
+
+await step("standard views and fit", async () => {
+  await load(block);
+  for (const [key, dir] of [["1", [0, -1, 0]], ["2", [0, 0, 1]], ["3", [1, 0, 0]], ["0", null]]) {
+    await page.keyboard.press(key); await settle(200); await idle();
+    if (dir) { const d = await st("m.viewer.getView().dir"); assert.ok(d[0] * dir[0] + d[1] * dir[1] + d[2] * dir[2] > 0.999, `view ${key}: ${d}`); }
+  }
+  // Fit: the part spans a sensible fraction of the viewport.
+  const span = await page.evaluate(() => { const v = window.mill.viewer; const a = v.project([-30, -20, 0]); const b = v.project([30, 20, 20]); return Math.hypot(a[0] - b[0], a[1] - b[1]) / v.dom.clientWidth; });
+  assert.ok(span > 0.25 && span < 0.9, `span ${span}`);
+});
+
+await step("a part saved without reference names gains the names when opened", async () => {
+  await page.evaluate(() => {
+    const m = window.mill; const r = m.state.result;
+    const e = r.edges.find((q) => !q.seam && q.type === "LINE" && Math.abs(q.d[2]) > 0.99);
+    const d = JSON.parse(JSON.stringify(m.state.doc));
+    d.features = d.features.filter((f) => f.type === "sketch" || f.type === "extrude").slice(0, 2);
+    window.__old = { m: e.m, d: e.d, type: e.type, len: e.len, adj: e.adj };
+    d.features.push({ id: "fold", type: "fillet", name: "Fillet old", radius: 1, edges: [window.__old] });
+    m.setDocument(d);
+  });
+  await page.waitForFunction(() => window.mill.state.doc.features.find((f) => f.id === "fold")?.edges[0].name, null, { timeout: 20000 });
+  const st = await page.evaluate(() => ({ name: window.mill.state.doc.features.find((f) => f.id === "fold").edges[0].name, errors: window.mill.state.result.errors, saved: JSON.parse(localStorage.getItem("mill.autosave.v1")).features.find((f) => f.id === "fold").edges[0].name }));
+  assert.match(st.name, /\|/);
+  assert.equal(st.saved, st.name, "the upgraded reference is saved");
+});
+
+console.log(results.join("\n"));
+console.log("console errors:", errors.length ? errors : "none");
+await browser.close(); await server.close();
+process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);

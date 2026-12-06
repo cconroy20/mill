@@ -1,0 +1,928 @@
+// Document model for Mill: a part is an ordered list of features.
+// This file has no dependencies so that the UI, the engine and the tests share it.
+
+export type V3 = [number, number, number];
+export type V2 = [number, number];
+
+/** A coordinate frame for a sketch plane: origin, in-plane axes x and y, and normal n. */
+export interface Frame {
+  o: V3;
+  x: V3;
+  y: V3;
+  n: V3;
+}
+
+/** Geometric signature of a planar face, used to find the face again after a rebuild. */
+export interface FaceSig {
+  c: V3; // center
+  n: V3; // outward normal
+  /** Persistent name from the feature that made the face (see naming.ts). Documents saved before names have none. */
+  name?: string;
+}
+
+/** One of the two faces that meet at an edge: its surface type and, if flat, its normal. */
+export interface AdjFace {
+  t: string;
+  n?: V3;
+}
+
+/** Geometric signature of an edge. */
+export interface EdgeSig {
+  m: V3; // midpoint
+  d: V3; // unit tangent at the midpoint
+  type: string; // LINE, CIRCLE, ...
+  len: number;
+  /** The faces that meet at the edge. They identify an edge far better than its position does. */
+  adj?: AdjFace[];
+  /** Persistent name: the two faces that meet at the edge (see naming.ts). Absent in older documents. */
+  name?: string;
+}
+
+export type BasePlane = "XY" | "XZ" | "YZ";
+export type PlaneRef = { kind: "base"; name: BasePlane; offset?: number } | { kind: "face"; sig: FaceSig };
+
+/** Expressions behind the numbers of a shape, by field name ("w": "2 * t"); the field holds the resolved number. */
+type ShapeExprs = {
+  exprs?: Record<string, string>;
+  /** A construction shape guides dimensions and constraints and is not built into the solid. */
+  construction?: boolean;
+  /**
+   * A projected edge: this shape copies an edge of the part as built before the profile. The engine finds the
+   * edge again on every rebuild and rewrites the shape, so dimensions to the shape follow the part.
+   */
+  external?: EdgeSig;
+};
+
+export type Profile = ShapeExprs & ProfileShape;
+type ProfileShape =
+  | { type: "rect"; x: number; y: number; w: number; h: number; rot?: number; cr?: number } // center, width, height, rotation (deg), corner radius
+  | { type: "circle"; x: number; y: number; r: number }
+  /**
+   * Closed outline of lines and arcs. Edge k runs from vertex k to vertex k + 1 (the last edge closes the outline).
+   * bulge[k] bends edge k into an arc: the tangent of a quarter of the included angle, positive for a
+   * counterclockwise arc (0 or missing: a straight line). fillet[k] rounds the corner at vertex k with that radius
+   * where two straight edges meet; the vertex stays the sharp corner the two lines would make.
+   */
+  | { type: "poly"; pts: V2[]; bulge?: number[]; fillet?: number[] }
+  | { type: "slot"; x1: number; y1: number; x2: number; y2: number; r: number } // rounded slot between two centers
+  /**
+   * Free lines and arcs. Each segment runs between two points, named by id; segments that meet share a point.
+   * Ids are permanent, so a trim or a split never renumbers what dimensions, constraints and face names refer to.
+   * A path may hold several chains. Closed chains are built into the solid; an open end is reported.
+   */
+  | { type: "path"; pts: PathPoint[]; segs: PathSegment[]; next: number };
+
+export interface PathPoint {
+  id: number;
+  x: number;
+  y: number;
+}
+/** A line from point a to point b, or an arc with the given bulge (as for an outline edge). */
+export interface PathSegment {
+  id: number;
+  a: number;
+  b: number;
+  bulge?: number;
+}
+export type PathProfile = Extract<Profile, { type: "path" }>;
+
+interface FeatureBase {
+  id: string;
+  name: string;
+  suppressed?: boolean;
+  /** Expressions behind number fields of this feature, by field name ("distance": "2 * t"). The field itself holds the resolved number. */
+  exprs?: Record<string, string>;
+}
+
+/**
+ * A point on a sketch shape that a dimension or constraint can refer to.
+ *   center            center of a rectangle or circle, midpoint of a slot, centroid of a polygon
+ *   left right top bottom   middle of the bounding edge on that side (any shape)
+ *   p1 p2             the two centers of a slot
+ *   c0..c3            rectangle corners, counterclockwise from the lower left (in the rectangle's own frame)
+ *   e0..e3            midpoints of the rectangle edges: bottom, right, top, left
+ *   v0..vN            polygon vertices
+ *   m0..mN            midpoints of the polygon edges (edge k runs from vertex k to vertex k + 1)
+ */
+export type AnchorAt = "center" | "left" | "right" | "top" | "bottom" | "p1" | "p2" | `c${number}` | `e${number}` | `v${number}` | `m${number}`;
+export type Anchor = { kind: "origin" } | { kind: "profile"; index: number; at: AnchorAt };
+
+/** A straight line on a shape: rectangle edge 0..3 (bottom, right, top, left), polygon edge k, or the axis of a slot (edge 0). */
+export interface LineRef {
+  index: number;
+  edge: number;
+}
+
+/** A size of a shape: radius of a circle or slot, width or height of a rectangle, center distance of a slot. */
+export interface SizeRef {
+  index: number;
+  prop: "r" | "w" | "h" | "len";
+}
+
+export type DimKind =
+  | "dx" // (x of b) - (x of a) = value, signed
+  | "dy" // (y of b) - (y of a) = value, signed
+  | "dist" // distance from a to b = value
+  | "pline" // perpendicular distance from point b to line la = value
+  | "online" // point b lies on line la (extended as far as needed)
+  | "angle" // angle of line la from the sketch x axis = value (degrees), or from la to lb if lb is given
+  | "coincident" // b sits on a
+  | "horizontal" // a and b share a y coordinate
+  | "vertical" // a and b share an x coordinate
+  | "parallel" // lb is parallel to la
+  | "perpendicular" // lb is perpendicular to la
+  | "tangent" // the circle or slot end that b belongs to touches line la
+  | "cocircular" // arc segments la and lb of a path lie on one circle (the two parts of a split arc)
+  | "equal" // size sb equals size sa
+  | "symmetric" // a and b mirror each other across the sketch y axis (axis "x") or x axis (axis "y"), or across line la if given
+  | "fix"; // the shape that a belongs to does not move
+
+/**
+ * A dimension or constraint in a sketch. The reference side is a / la / sa and the follower side is
+ * b / lb / sb: where there is a choice, the solver moves the follower and leaves the reference alone.
+ * Every shape keeps its own numbers (size, rotation); those change only when a constraint needs them to.
+ * With no `kind` this is a horizontal or vertical distance chosen by `axis` (the original form).
+ * Fields a constraint does not use hold placeholders: a and b the origin, value 0.
+ */
+export interface SketchDim {
+  id: string;
+  kind?: DimKind;
+  a: Anchor;
+  b: Anchor;
+  axis: "x" | "y";
+  value: number;
+  la?: LineRef;
+  lb?: LineRef;
+  sa?: SizeRef;
+  sb?: SizeRef;
+  /** The expression behind `value`, if the value was typed with a parameter name ("2 * t"). */
+  expr?: string;
+  /** A driven (reference) dimension is measured and shown but constrains nothing. */
+  driven?: boolean;
+  name?: string;
+  /** Where the label sits, as an offset in sketch units from the default position. */
+  offset?: V2;
+}
+
+export interface SketchFeature extends FeatureBase {
+  type: "sketch";
+  plane: PlaneRef;
+  /** Stored with the dimensions already applied; the engine solves again at build time. */
+  profiles: Profile[];
+  dims?: SketchDim[];
+}
+
+export interface ExtrudeFeature extends FeatureBase {
+  type: "extrude";
+  sketch: string;
+  distance: number;
+  op: "add" | "cut";
+  flip?: boolean;
+  throughAll?: boolean; // cuts only
+  symmetric?: boolean; // extrude half the distance to each side of the plane
+}
+
+export interface RevolveFeature extends FeatureBase {
+  type: "revolve";
+  sketch: string;
+  axis: "x" | "y"; // sketch axis through the sketch origin
+  angle: number; // degrees
+  op: "add" | "cut";
+}
+
+/**
+ * A profile carried along a path. `sketch` holds the closed cross-section and `path` the line the cross-section
+ * follows: an open chain of lines and arcs, a closed loop of them, or a circle. The cross-section should be drawn
+ * where the path starts, on a plane the path leaves squarely.
+ */
+export interface SweepFeature extends FeatureBase {
+  type: "sweep";
+  sketch: string;
+  path: string;
+  op: "add" | "cut";
+}
+
+/**
+ * A solid stretched through two or more profiles on different planes, in the order listed. Each profile holds one
+ * closed shape. With `ruled` the sides between neighboring profiles are straight; otherwise one smooth skin.
+ */
+export interface LoftFeature extends FeatureBase {
+  type: "loft";
+  sketches: string[];
+  op: "add" | "cut";
+  ruled?: boolean;
+}
+
+export interface FilletFeature extends FeatureBase {
+  type: "fillet";
+  radius: number;
+  edges: EdgeSig[];
+}
+
+export interface ChamferFeature extends FeatureBase {
+  type: "chamfer";
+  distance: number;
+  edges: EdgeSig[];
+}
+
+export interface ShellFeature extends FeatureBase {
+  type: "shell";
+  thickness: number;
+  faces: FaceSig[]; // faces removed to open the shell
+}
+
+export interface PatternFeature extends FeatureBase {
+  type: "pattern";
+  /** Features (extrudes, revolves or holes) whose tool bodies are repeated. */
+  source: string;
+  kind: "linear" | "circular";
+  axis: "x" | "y" | "z";
+  count: number;
+  spacing: number; // mm for linear; total degrees for circular
+}
+
+// ---- Hole tool (types for src/holes.ts) ----
+export type HoleKind = "simple" | "counterbore" | "countersink" | "tapped";
+export type HoleFit = "close" | "normal" | "loose";
+
+/**
+ * Holes on one flat face. Positions are in the face frame (faceFrame of the face signature) and the holes
+ * run into the part, against the outward normal. Choosing a standard size fills in the numbers; an edit
+ * to any number then sets `custom`. Threads of a tapped hole are not modeled: the bore is the tap drill.
+ */
+export interface HoleFeature extends FeatureBase {
+  type: "hole";
+  face: FaceSig;
+  positions: V2[];
+  kind: HoleKind;
+  standard: "iso" | "inch";
+  size: string; // id of a size in holes.ts
+  fit: HoleFit; // clearance fit for simple, counterbore and countersink holes
+  diameter: number; // bore; for a tapped hole the tap drill
+  throughAll: boolean;
+  depth: number; // full-diameter depth from the face (blind holes; the 118 degree drill point is extra)
+  cboreDia?: number;
+  cboreDepth?: number;
+  cskDia?: number;
+  cskAngle?: number; // included angle, degrees
+  threadDepth?: number; // tapped holes
+  thread?: string; // designation shown on the drawing, e.g. "M4x0.7"
+  custom?: boolean; // a number was edited away from the standard
+}
+
+export interface MirrorFeature extends FeatureBase {
+  type: "mirror";
+  plane: BasePlane;
+}
+
+/**
+ * Turn and move the whole body: the chosen flat face becomes the bottom, lying on the XY plane (or the top, with
+ * `up`), the body is turned by `spin` degrees about z, and its middle is put over the origin. With no face the
+ * body is only turned and set down on the XY plane.
+ */
+export interface OrientFeature extends FeatureBase {
+  type: "orient";
+  face?: FaceSig;
+  up?: boolean;
+  spin: number;
+}
+
+/**
+ * Move a flat face along its normal: a positive distance adds material in front of the face, a negative distance
+ * removes material behind the face. The bevels, rounds and other faces that lean toward the same side and touch
+ * the face move with the face, so a chamfered or filleted edge keeps its size; with `alone` only the face moves.
+ */
+export interface PushPullFeature extends FeatureBase {
+  type: "pushpull";
+  face: FaceSig;
+  distance: number;
+  alone?: boolean;
+}
+
+/** A solid brought in from a STEP file; later features cut, fillet and add to it. */
+export interface ImportFeature extends FeatureBase {
+  type: "import";
+  /** "step": the text of a STEP file. "brep": the solid in the kernel's own text form, which reads back many times faster (the pieces of a large assembly file are kept this way). */
+  format: "step" | "brep";
+  data: string;
+}
+
+export type Feature =
+  | ImportFeature
+  | SketchFeature
+  | ExtrudeFeature
+  | RevolveFeature
+  | SweepFeature
+  | LoftFeature
+  | FilletFeature
+  | ChamferFeature
+  | ShellFeature
+  | PatternFeature
+  | HoleFeature
+  | MirrorFeature
+  | OrientFeature
+  | PushPullFeature;
+
+export type Finish = "machined" | "polished" | "matte" | "black";
+
+export interface Material {
+  name: string;
+  density: number; // g/cm^3
+}
+
+/** A named value: the expression may use numbers, units, functions and other parameters. */
+export interface Param {
+  name: string;
+  expr: string;
+  note?: string;
+}
+
+export interface PartDocument {
+  format: "mill-part";
+  version: 1;
+  name: string;
+  /** Display unit for lengths. The numbers of the part are millimeters either way. */
+  units: "mm" | "in";
+  features: Feature[];
+  material?: Material;
+  /** The surface finish, for the quick render only: nothing about the shape or the mass. Machined if absent. */
+  finish?: Finish;
+  /** Named values that expressions in feature fields and sketch dimensions can use. */
+  params?: Param[];
+  /** Drawing sheet choices (Export > Drawing); missing fields take the defaults of drawingOf. */
+  drawing?: Partial<DrawingSettings>;
+}
+
+// ---------- drawing sheet settings ----------
+
+export type SheetSize = "A" | "B" | "C" | "D" | "A4" | "A3" | "A2" | "A1";
+export type DrawingSheetName = "auto" | SheetSize;
+/** ANSI A to D and ISO A4 to A1, landscape, in millimeters. */
+export const SHEETS: { size: SheetSize; w: number; h: number; label: string }[] = [
+  { size: "A", w: 11 * 25.4, h: 8.5 * 25.4, label: "ANSI A (11 x 8.5 in)" },
+  { size: "B", w: 17 * 25.4, h: 11 * 25.4, label: "ANSI B (17 x 11 in)" },
+  { size: "C", w: 22 * 25.4, h: 17 * 25.4, label: "ANSI C (22 x 17 in)" },
+  { size: "D", w: 34 * 25.4, h: 22 * 25.4, label: "ANSI D (34 x 22 in)" },
+  { size: "A4", w: 297, h: 210, label: "ISO A4 (297 x 210 mm)" },
+  { size: "A3", w: 420, h: 297, label: "ISO A3 (420 x 297 mm)" },
+  { size: "A2", w: 594, h: 420, label: "ISO A2 (594 x 420 mm)" },
+  { size: "A1", w: 841, h: 594, label: "ISO A1 (841 x 594 mm)" },
+];
+/** Standard drawing scales, paper / model. */
+export const SCALES = [10, 5, 2, 1, 0.5, 0.25, 0.2, 0.1, 0.05];
+/** Changes to one automatic dimension of the drawing, keyed by what the dimension measures. */
+export interface DimOverride {
+  hidden?: boolean;
+  tol?: { sym: number } | { upper: number; lower: number }; // mm
+  prefix?: string;
+  suffix?: string;
+}
+export interface DrawingSettings {
+  sheet: DrawingSheetName;
+  scale: "auto" | number; // paper / model
+  views: { front: boolean; top: boolean; right: boolean; iso: boolean };
+  section: boolean;
+  /** Axis the section plane is normal to: y replaces the front view, x replaces the right view. */
+  sectionAxis: "x" | "y";
+  /** Distance of the section plane from the middle of the bounding box, mm (clamped inside the box). */
+  sectionOffset: number;
+  dimStyle: "baseline" | "ordinate";
+  decimals: number; // 0 to 4
+  units: "mm" | "inch"; // inch shows the millimeter value in brackets
+  tolerance: string; // general tolerance note of the title block
+  drawnBy: string;
+  number: string;
+  revision: string;
+  overrides: Record<string, DimOverride>;
+}
+
+export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
+  sheet: "auto",
+  scale: "auto",
+  section: false,
+  sectionAxis: "y",
+  sectionOffset: 0,
+  dimStyle: "baseline",
+  decimals: 2,
+  units: "mm",
+  tolerance: "\u00b10.1 unless noted",
+  drawnBy: "",
+  number: "",
+  revision: "",
+  ...d,
+  views: { front: true, top: true, right: true, iso: true, ...d?.views },
+  overrides: { ...d?.overrides },
+});
+
+/** Corner radius of a rectangle, limited to what fits. */
+export function cornerRadius(p: { w: number; h: number; cr?: number }): number {
+  return Math.max(0, Math.min(p.cr ?? 0, Math.min(p.w, p.h) / 2 - 1e-6));
+}
+
+export function emptyDocument(name = "Untitled"): PartDocument {
+  return { format: "mill-part", version: 1, name, units: "mm", features: [] };
+}
+
+// ---------- vector helpers ----------
+
+export const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+export const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+export const scale = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
+export const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+export const cross = (a: V3, b: V3): V3 => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+export const norm = (a: V3): number => Math.hypot(a[0], a[1], a[2]);
+export const unit = (a: V3): V3 => {
+  const l = norm(a) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+};
+export const dist = (a: V3, b: V3): number => norm(sub(a, b));
+
+// ---------- sketch frames ----------
+
+export function baseFrame(name: BasePlane, offset = 0): Frame {
+  switch (name) {
+    case "XY":
+      return { o: [0, 0, offset], x: [1, 0, 0], y: [0, 1, 0], n: [0, 0, 1] };
+    case "XZ":
+      // Front view: x to the right, z up, normal toward the viewer (-y).
+      return { o: [0, -offset, 0], x: [1, 0, 0], y: [0, 0, 1], n: [0, -1, 0] };
+    case "YZ":
+      return { o: [offset, 0, 0], x: [0, 1, 0], y: [0, 0, 1], n: [1, 0, 0] };
+  }
+}
+
+/**
+ * Frame on a planar face. The origin is the projection of the world origin onto the
+ * face plane, so sketch coordinates do not shift when the face is resized.
+ * The y axis points as far up (+z) as the plane allows.
+ */
+export function faceFrame(sig: FaceSig): Frame {
+  const n = unit(sig.n);
+  const o = scale(n, dot(n, sig.c));
+  let x: V3;
+  if (Math.abs(n[2]) > 0.999) {
+    x = [1, 0, 0];
+  } else {
+    x = unit(cross([0, 0, 1], n));
+  }
+  const y = unit(cross(n, x));
+  return { o, x, y, n };
+}
+
+export function frameOf(plane: PlaneRef): Frame {
+  return plane.kind === "base" ? baseFrame(plane.name, plane.offset ?? 0) : faceFrame(plane.sig);
+}
+
+export function toWorld(f: Frame, p: V2): V3 {
+  return add(f.o, add(scale(f.x, p[0]), scale(f.y, p[1])));
+}
+
+export function toLocal(f: Frame, p: V3): V2 {
+  const d = sub(p, f.o);
+  return [dot(d, f.x), dot(d, f.y)];
+}
+
+// ---------- profile helpers ----------
+
+/** One piece of a line-and-arc outline: a straight line (bulge 0) or an arc from a to b. */
+export interface PathSeg {
+  a: V2;
+  b: V2;
+  bulge: number;
+  /** The edge of the outline this piece belongs to, or -1 for a corner fillet. */
+  edge: number;
+  /** For a corner fillet, the vertex the fillet rounds. */
+  corner?: number;
+}
+
+/** Center, radius, start angle and signed sweep (radians, positive counterclockwise) of the arc from a to b with the given bulge. */
+export function bulgeArc(a: V2, b: V2, bulge: number): { c: V2; r: number; a0: number; sweep: number } {
+  const cx = b[0] - a[0];
+  const cy = b[1] - a[1];
+  const l = Math.hypot(cx, cy) || 1e-12;
+  const d = (l * (1 - bulge * bulge)) / (4 * bulge);
+  const c: V2 = [(a[0] + b[0]) / 2 - (cy / l) * d, (a[1] + b[1]) / 2 + (cx / l) * d];
+  return { c, r: (l * (1 + bulge * bulge)) / (4 * Math.abs(bulge)), a0: Math.atan2(a[1] - c[1], a[0] - c[0]), sweep: 4 * Math.atan(bulge) };
+}
+
+/** The middle point of the arc from a to b with the given bulge (the middle of the chord for a straight line). */
+export function bulgeMid(a: V2, b: V2, bulge: number): V2 {
+  return [(a[0] + b[0]) / 2 + ((b[1] - a[1]) * bulge) / 2, (a[1] + b[1]) / 2 - ((b[0] - a[0]) * bulge) / 2];
+}
+
+/** The bulge of the arc from a to b that passes through the point m. */
+export function bulgeThrough(a: V2, b: V2, m: V2): number {
+  const cx = b[0] - a[0];
+  const cy = b[1] - a[1];
+  const l2 = cx * cx + cy * cy || 1e-12;
+  // Angle subtended at m by the chord: the included angle of the arc is 2 * (pi - that angle).
+  const ux = a[0] - m[0], uy = a[1] - m[1];
+  const vx = b[0] - m[0], vy = b[1] - m[1];
+  const cross = ux * vy - uy * vx;
+  const dot = ux * vx + uy * vy;
+  if (Math.abs(cross) < 1e-12 * l2) return 0;
+  const sub = Math.atan2(Math.abs(cross), dot);
+  const side = cx * (m[1] - a[1]) - cy * (m[0] - a[0]); // > 0: m is left of the chord, so the arc runs clockwise
+  return (side > 0 ? -1 : 1) * Math.tan((Math.PI - sub) / 2);
+}
+
+/** The lines and arcs of a polygon outline in order, with the corner fillets worked in. */
+export function polySegments(p: Extract<Profile, { type: "poly" }>): PathSeg[] {
+  const n = p.pts.length;
+  const bulge = (k: number) => p.bulge?.[((k % n) + n) % n] || 0;
+  // Where each edge starts and ends once the fillets trim the corners.
+  const enter: V2[] = p.pts.map((q) => [q[0], q[1]] as V2); // end of the edge that arrives at vertex k
+  const leave: V2[] = p.pts.map((q) => [q[0], q[1]] as V2); // start of the edge that departs from vertex k
+  const arcs: (number | null)[] = new Array(n).fill(null);
+  for (let k = 0; k < n; k++) {
+    const r = p.fillet?.[k] || 0;
+    if (!(r > 0) || n < 3 || bulge(k - 1) || bulge(k)) continue;
+    const v = p.pts[k];
+    const prev = p.pts[(k - 1 + n) % n];
+    const next = p.pts[(k + 1) % n];
+    const l1 = Math.hypot(prev[0] - v[0], prev[1] - v[1]);
+    const l2 = Math.hypot(next[0] - v[0], next[1] - v[1]);
+    if (l1 < 1e-9 || l2 < 1e-9) continue;
+    const d1: V2 = [(prev[0] - v[0]) / l1, (prev[1] - v[1]) / l1];
+    const d2: V2 = [(next[0] - v[0]) / l2, (next[1] - v[1]) / l2];
+    const phi = Math.acos(Math.max(-1, Math.min(1, d1[0] * d2[0] + d1[1] * d2[1]))); // angle inside the corner
+    if (phi < 1e-3 || phi > Math.PI - 1e-3) continue;
+    // A fillet may use at most half of each edge, so two fillets on one edge never overlap.
+    const t = Math.min(r / Math.tan(phi / 2), l1 / 2, l2 / 2);
+    enter[k] = [v[0] + d1[0] * t, v[1] + d1[1] * t];
+    leave[k] = [v[0] + d2[0] * t, v[1] + d2[1] * t];
+    const turn = -d1[0] * d2[1] + d1[1] * d2[0]; // > 0: the outline turns left at this corner
+    arcs[k] = (turn > 0 ? 1 : -1) * Math.tan((Math.PI - phi) / 4);
+  }
+  const out: PathSeg[] = [];
+  for (let k = 0; k < n; k++) {
+    const j = (k + 1) % n;
+    out.push({ a: leave[k], b: enter[j], bulge: bulge(k), edge: k });
+    if (arcs[j] !== null) out.push({ a: enter[j], b: leave[j], bulge: arcs[j]!, edge: -1, corner: j });
+  }
+  return out;
+}
+
+/** Outline of a profile as a closed polyline in sketch coordinates (for display and DXF). */
+export function profileOutline(p: Profile, segments = 64): V2[] {
+  switch (p.type) {
+    case "rect": {
+      const c = Math.cos(((p.rot ?? 0) * Math.PI) / 180);
+      const s = Math.sin(((p.rot ?? 0) * Math.PI) / 180);
+      const hw = p.w / 2;
+      const hh = p.h / 2;
+      const r = cornerRadius(p);
+      let corners: V2[] = [
+        [-hw, -hh],
+        [hw, -hh],
+        [hw, hh],
+        [-hw, hh],
+      ];
+      if (r > 0) {
+        // Quarter arcs at the four corners, counterclockwise from the lower right.
+        const centers: [number, number, number][] = [
+          [hw - r, -hh + r, -90],
+          [hw - r, hh - r, 0],
+          [-hw + r, hh - r, 90],
+          [-hw + r, -hh + r, 180],
+        ];
+        const n = Math.max(4, Math.floor(segments / 8));
+        corners = [];
+        for (const [cx, cy, a0] of centers) {
+          for (let i = 0; i <= n; i++) {
+            const a = ((a0 + (90 * i) / n) * Math.PI) / 180;
+            corners.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+          }
+        }
+      }
+      return corners.map(([u, v]) => [p.x + u * c - v * s, p.y + u * s + v * c] as V2);
+    }
+    case "circle": {
+      const out: V2[] = [];
+      for (let i = 0; i < segments; i++) {
+        const a = (2 * Math.PI * i) / segments;
+        out.push([p.x + p.r * Math.cos(a), p.y + p.r * Math.sin(a)]);
+      }
+      return out;
+    }
+    case "poly": {
+      if (!p.bulge?.some(Boolean) && !p.fillet?.some(Boolean)) return p.pts.map((q) => [q[0], q[1]] as V2);
+      const out: V2[] = [];
+      for (const sg of polySegments(p)) {
+        out.push([sg.a[0], sg.a[1]]);
+        if (!sg.bulge) continue;
+        const arc = bulgeArc(sg.a, sg.b, sg.bulge);
+        const n = Math.max(2, Math.ceil((Math.abs(arc.sweep) / (2 * Math.PI)) * segments));
+        for (let i = 1; i < n; i++) {
+          const a = arc.a0 + (arc.sweep * i) / n;
+          out.push([arc.c[0] + arc.r * Math.cos(a), arc.c[1] + arc.r * Math.sin(a)]);
+        }
+      }
+      return out;
+    }
+    case "path": {
+      // Every segment sampled in turn: a cloud of points for fitting and hit tests, not one closed outline.
+      const out: V2[] = [];
+      const at = new Map(p.pts.map((q) => [q.id, [q.x, q.y] as V2]));
+      for (const sg of p.segs) {
+        const a = at.get(sg.a);
+        const b = at.get(sg.b);
+        if (!a || !b) continue;
+        out.push(...segmentPoints(a, b, sg.bulge || 0, segments));
+      }
+      return out.length ? out : p.pts.map((q) => [q.x, q.y] as V2);
+    }
+    case "slot": {
+      const out: V2[] = [];
+      const a0 = Math.atan2(p.y2 - p.y1, p.x2 - p.x1);
+      const half = Math.max(8, Math.floor(segments / 2));
+      for (let i = 0; i <= half; i++) {
+        const a = a0 - Math.PI / 2 + (Math.PI * i) / half;
+        out.push([p.x2 + p.r * Math.cos(a), p.y2 + p.r * Math.sin(a)]);
+      }
+      for (let i = 0; i <= half; i++) {
+        const a = a0 + Math.PI / 2 + (Math.PI * i) / half;
+        out.push([p.x1 + p.r * Math.cos(a), p.y1 + p.r * Math.sin(a)]);
+      }
+      return out;
+    }
+  }
+}
+
+export function profileArea(p: Profile): number {
+  switch (p.type) {
+    case "rect": {
+      const r = cornerRadius(p);
+      return Math.abs(p.w * p.h) - (4 - Math.PI) * r * r;
+    }
+    case "circle":
+      return Math.PI * p.r * p.r;
+    case "poly": {
+      // Shoelace sum over the chords, plus the circular segment between each arc and its chord.
+      let a = 0;
+      for (const sg of polySegments(p)) {
+        a += (sg.a[0] * sg.b[1] - sg.b[0] * sg.a[1]) / 2;
+        if (sg.bulge) {
+          const arc = bulgeArc(sg.a, sg.b, sg.bulge);
+          a += (arc.r * arc.r * (arc.sweep - Math.sin(arc.sweep))) / 2;
+        }
+      }
+      return Math.abs(a);
+    }
+    case "slot":
+      return Math.PI * p.r * p.r + 2 * p.r * Math.hypot(p.x2 - p.x1, p.y2 - p.y1);
+    case "path":
+      return Math.max(0, ...pathChains(p).loops.map((l) => profileArea(l.poly)));
+  }
+}
+
+/** True if the point lies inside the profile. */
+export function profileContains(p: Profile, q: V2): boolean {
+  switch (p.type) {
+    case "circle":
+      return Math.hypot(q[0] - p.x, q[1] - p.y) < p.r;
+    case "slot": {
+      const dx = p.x2 - p.x1;
+      const dy = p.y2 - p.y1;
+      const l2 = dx * dx + dy * dy || 1;
+      let t = ((q[0] - p.x1) * dx + (q[1] - p.y1) * dy) / l2;
+      t = Math.max(0, Math.min(1, t));
+      return Math.hypot(q[0] - (p.x1 + t * dx), q[1] - (p.y1 + t * dy)) < p.r;
+    }
+    case "path":
+      // Inside an odd number of loops (a loop within a loop is a hole).
+      return pathChains(p).loops.filter((l) => profileContains(l.poly, q)).length % 2 === 1;
+    default: {
+      const pts = profileOutline(p);
+      let inside = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const [xi, yi] = pts[i];
+        const [xj, yj] = pts[j];
+        if (yi > q[1] !== yj > q[1] && q[0] < ((xj - xi) * (q[1] - yi)) / (yj - yi) + xi) inside = !inside;
+      }
+      return inside;
+    }
+  }
+}
+
+/** A point on the boundary of a profile. */
+export function profileSample(p: Profile): V2 {
+  return profileOutline(p, 16)[0];
+}
+
+/**
+ * Nesting depth of each profile: 0 for an outer boundary, 1 for a hole inside it,
+ * 2 for an island inside the hole, and so on.
+ */
+/** True if an edge lies in the plane of a frame (both ends and the middle), within tol. */
+export function edgeInPlane(e: { a: V3; b: V3; m: V3 }, f: Frame, tol: number): boolean {
+  return [e.a, e.b, e.m].every((p) => Math.abs(dot(sub(p, f.o), f.n)) < tol);
+}
+
+/**
+ * An edge of the part drawn in a sketch frame, as a guide shape: a line, an arc through the middle of the edge,
+ * or a circle. Null for an edge that is none of these.
+ */
+export function projectEdge(e: { type: string; a: V3; b: V3; m: V3; len: number }, f: Frame): Profile | null {
+  const a = toLocal(f, e.a);
+  const b = toLocal(f, e.b);
+  const m = toLocal(f, e.m);
+  const closed = Math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-7 * Math.max(1, e.len);
+  if (e.type === "LINE" && !closed) return { type: "poly", pts: [a, b], construction: true };
+  if (e.type === "CIRCLE" && closed) return { type: "circle", x: (a[0] + m[0]) / 2, y: (a[1] + m[1]) / 2, r: e.len / (2 * Math.PI), construction: true };
+  if (e.type === "CIRCLE") return { type: "poly", pts: [a, b], bulge: [bulgeThrough(a, b, m), 0], construction: true };
+  return null;
+}
+
+/** The shapes of a sketch that are built into the solid (construction shapes left out). */
+export const builtProfiles = (profiles: Profile[]): Profile[] => profiles.filter((p) => !p.construction);
+
+/** Points along a line or arc from a to b, both ends included. */
+export function segmentPoints(a: V2, b: V2, bulge: number, segments = 64): V2[] {
+  if (!bulge) return [[a[0], a[1]], [b[0], b[1]]];
+  const arc = bulgeArc(a, b, bulge);
+  const n = Math.max(2, Math.ceil((Math.abs(arc.sweep) / (2 * Math.PI)) * segments));
+  const out: V2[] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = arc.a0 + (arc.sweep * i) / n;
+    out.push([arc.c[0] + arc.r * Math.cos(t), arc.c[1] + arc.r * Math.sin(t)]);
+  }
+  return out;
+}
+
+/** One closed chain of a path, as a counterclockwise outline. segIds[k] is the path segment behind edge k. */
+export interface PathLoop {
+  poly: Extract<Profile, { type: "poly" }>;
+  segIds: number[];
+  ptIds: number[];
+}
+
+/**
+ * Sort the segments of a path into chains. A point with two segments continues a chain; a point with one
+ * segment is an open end; a point with three or more is a branch. Only chains that close are loops.
+ */
+export function pathChains(p: PathProfile): { loops: PathLoop[]; openEnds: number[]; branches: number[]; loose: number[] } {
+  const at = new Map(p.pts.map((q) => [q.id, q]));
+  const segs = p.segs.filter((s) => at.has(s.a) && at.has(s.b) && s.a !== s.b);
+  const uses = new Map<number, PathSegment[]>();
+  for (const s of segs) for (const id of [s.a, s.b]) uses.set(id, [...(uses.get(id) ?? []), s]);
+  const openEnds = [...uses].filter(([, u]) => u.length === 1).map(([id]) => id);
+  const branches = [...uses].filter(([, u]) => u.length > 2).map(([id]) => id);
+  const done = new Set<number>();
+  const loops: PathLoop[] = [];
+  const loose: number[] = []; // segments that are not part of a loop
+  for (const start of segs) {
+    if (done.has(start.id)) continue;
+    const chain: { seg: PathSegment; from: number }[] = [];
+    let seg: PathSegment | undefined = start;
+    let from = start.a;
+    let closed = false;
+    while (seg && !done.has(seg.id)) {
+      done.add(seg.id);
+      chain.push({ seg, from });
+      const to: number = seg.a === from ? seg.b : seg.a;
+      const u: PathSegment[] = uses.get(to) ?? [];
+      if (u.length !== 2) break; // an open end or a branch stops the chain
+      if (to === start.a) {
+        closed = true;
+        break;
+      }
+      const cur: PathSegment = seg;
+      seg = u.find((s) => s.id !== cur.id);
+      from = to;
+    }
+    if (!closed || chain.length < 2) {
+      // A chain that stopped may continue backward from the start; those segments are not in a loop either way.
+      loose.push(...chain.map((c) => c.seg.id));
+      continue;
+    }
+    let pts = chain.map((c) => [at.get(c.from)!.x, at.get(c.from)!.y] as V2);
+    // Walking a segment from b to a turns its arc the other way.
+    let bulge = chain.map((c) => (c.seg.bulge || 0) * (c.seg.a === c.from ? 1 : -1));
+    let segIds = chain.map((c) => c.seg.id);
+    let ptIds = chain.map((c) => c.from);
+    const poly = (): Extract<Profile, { type: "poly" }> => (bulge.some(Boolean) ? { type: "poly", pts, bulge } : { type: "poly", pts });
+    if (signedArea(poly()) < 0) {
+      // Reverse to counterclockwise: edge k of the reversed outline is old edge n - 1 - k, walked backward.
+      const n = pts.length;
+      const rp = pts.map((_, k) => pts[(n - k) % n]);
+      const rid = ptIds.map((_, k) => ptIds[(n - k) % n]);
+      const rb = bulge.map((_, k) => -bulge[(((n - 1 - k) % n) + n) % n]);
+      const rs = segIds.map((_, k) => segIds[(((n - 1 - k) % n) + n) % n]);
+      pts = rp; ptIds = rid; bulge = rb; segIds = rs;
+    }
+    loops.push({ poly: poly(), segIds, ptIds });
+  }
+  // A segment visited on a walk that began in the middle of an open chain leaves its other half for a later walk;
+  // both halves are loose, so the list is complete.
+  return { loops, openEnds, branches, loose };
+}
+
+function signedArea(p: Extract<Profile, { type: "poly" }>): number {
+  let a = 0;
+  for (const sg of polySegments(p)) {
+    a += (sg.a[0] * sg.b[1] - sg.b[0] * sg.a[1]) / 2;
+    if (sg.bulge) {
+      const arc = bulgeArc(sg.a, sg.b, sg.bulge);
+      a += (arc.r * arc.r * (arc.sweep - Math.sin(arc.sweep))) / 2;
+    }
+  }
+  return a;
+}
+
+/** A closed shape as the engine builds it: one of the four closed shapes, or one loop of a path. */
+export interface BuiltShape {
+  profile: Exclude<Profile, { type: "path" }>;
+  /** Position of the source shape in the list of the sketch. */
+  index: number;
+  /** For a loop of a path: the id of the path segment behind each edge of the outline. */
+  segIds?: number[];
+}
+
+/** The closed shapes a sketch builds, with paths taken apart into their loops, and what keeps a path from building. */
+export function builtShapes(profiles: Profile[]): { shapes: BuiltShape[]; problems: string[] } {
+  const shapes: BuiltShape[] = [];
+  const problems: string[] = [];
+  profiles.forEach((p, index) => {
+    if (p.construction) return;
+    if (p.type !== "path") {
+      shapes.push({ profile: p, index });
+      return;
+    }
+    const c = pathChains(p);
+    if (c.branches.length) problems.push(`${c.branches.length} point${c.branches.length === 1 ? "" : "s"} where three or more segments meet`);
+    if (c.openEnds.length) problems.push(`${c.openEnds.length} open end${c.openEnds.length === 1 ? "" : "s"}`);
+    for (const l of c.loops) shapes.push({ profile: l.poly, index, segIds: l.segIds });
+  });
+  return { shapes, problems };
+}
+
+export function profileDepths(profiles: Profile[]): number[] {
+  return profiles.map((p, i) => {
+    const s = profileSample(p);
+    let depth = 0;
+    profiles.forEach((q, j) => {
+      if (i !== j && profileArea(q) > profileArea(p) && profileContains(q, s)) depth++;
+    });
+    return depth;
+  });
+}
+
+let idCounter = 0;
+export function newId(prefix: string): string {
+  idCounter++;
+  return `${prefix}_${Date.now().toString(36)}${idCounter.toString(36)}`;
+}
+
+export function nextName(features: Feature[], base: string): string {
+  let n = 1;
+  const names = new Set(features.map((f) => f.name));
+  while (names.has(`${base} ${n}`)) n++;
+  return `${base} ${n}`;
+}
+
+/**
+ * The path of a sweep, from the shapes of its sketch: the first open chain of lines and arcs, or else the first
+ * closed loop or circle. Points are in sketch coordinates; bulge[k] bends the segment from point k to the next.
+ * Returns a message if the sketch holds no usable path.
+ */
+export function sweepSpine(profiles: Profile[]): { pts: V2[]; bulge: number[]; closed: boolean } | string {
+  const live = profiles.filter((p) => !p.construction && !p.external);
+  for (const p of live) {
+    if (p.type !== "path") continue;
+    const chains = pathChains(p);
+    if (chains.branches.length) return "The path of a sweep cannot branch: three or more lines meet at one point";
+    if (chains.openEnds.length === 2) {
+      // Walk from one open end to the other.
+      const at = new Map(p.pts.map((q) => [q.id, q]));
+      const pts: V2[] = [];
+      const bulge: number[] = [];
+      let from = chains.openEnds[0];
+      let prev = -1;
+      for (let guard = 0; guard <= p.segs.length; guard++) {
+        const seg = p.segs.find((sg) => sg.id !== prev && (sg.a === from || sg.b === from) && sg.a !== sg.b && at.has(sg.a) && at.has(sg.b));
+        const q = at.get(from)!;
+        pts.push([q.x, q.y]);
+        if (!seg) break;
+        bulge.push((seg.bulge || 0) * (seg.a === from ? 1 : -1));
+        prev = seg.id;
+        from = seg.a === from ? seg.b : seg.a;
+      }
+      if (pts.length >= 2 && bulge.length === pts.length - 1) return { pts, bulge, closed: false };
+    }
+    if (chains.openEnds.length > 2) return "The path of a sweep must be one chain: this profile has more than one open chain";
+    if (chains.loops.length) {
+      const poly = chains.loops[0].poly;
+      return { pts: poly.pts, bulge: poly.pts.map((_q, k) => poly.bulge?.[k] ?? 0), closed: true };
+    }
+  }
+  for (const p of live) {
+    if (p.type === "circle") return { pts: [[p.x + p.r, p.y], [p.x - p.r, p.y]], bulge: [1, 1], closed: true };
+    if (p.type === "poly") return { pts: p.pts, bulge: p.pts.map((_q, k) => p.bulge?.[k] ?? 0), closed: true };
+  }
+  return "The path profile needs an open chain of lines and arcs (end the chain with Shift+Enter), a closed loop, or a circle";
+}

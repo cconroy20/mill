@@ -1,0 +1,1346 @@
+// Mill geometry engine: turns a feature list into a solid, a display mesh and metadata.
+// Pure module (no DOM); it runs in a web worker in the app and directly in Node for tests.
+// The caller must have initialized OpenCASCADE and called replicad's setOC() first.
+
+import { solvedProfiles } from "./sketchdims.ts";
+import { refKey } from "./refkey.ts";
+import { pointInMesh, recognizeHoles } from "./recognize.ts";
+import type { RecognizedHole } from "./recognize.ts";
+import { K, R } from "./kernel/index.ts";
+import type {
+  AdjFace,
+  EdgeSig,
+  ExtrudeFeature,
+  FaceSig,
+  Feature,
+  Frame,
+  HoleFeature,
+  LoftFeature,
+  PatternFeature,
+  Profile,
+  PushPullFeature,
+  RevolveFeature,
+  SketchFeature,
+  SweepFeature,
+  V2,
+  V3,
+} from "./model.ts";
+import { add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, cornerRadius, cross, dist, frameOf, norm, polySegments, profileDepths, scale, sub, unit } from "./model.ts";
+import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef } from "./match.ts";
+import type { Hit } from "./match.ts";
+import { holeToolProfile } from "./holes.ts";
+import { carryNames, edgeNameList, nameExtrusion, nameRevolution, nameRevolvedFaces, polylineSegs, uniqueNames } from "./naming.ts";
+import type { Names, RevSection, Source } from "./naming.ts";
+
+export interface FaceMeta {
+  id: number;
+  c: V3;
+  n: V3;
+  planar: boolean;
+  type: string;
+  area: number;
+  /** A round (cylindrical) face: a point on its center line, the direction of the line, and the radius. */
+  axis?: { p: V3; d: V3; r: number };
+  /** Persistent name (naming.ts). Store it in a reference so the face is found again by provenance. */
+  name?: string;
+}
+
+export interface EdgeMeta {
+  id: number;
+  m: V3;
+  d: V3;
+  type: string;
+  len: number;
+  a: V3;
+  b: V3;
+  /** Seam of a closed surface (e.g., the line where a cylinder closes); not a real edge of the part. */
+  seam: boolean;
+  /** The faces that meet at this edge. */
+  adj: AdjFace[];
+  /** Persistent name: the two faces that meet here (naming.ts). Absent next to a face of an imported solid. */
+  name?: string;
+}
+
+export interface MeshData {
+  positions: Float32Array;
+  normals: Float32Array;
+  indices: Uint32Array;
+  faceGroups: { start: number; count: number; faceId: number }[];
+  lines: Float32Array;
+  edgeGroups: { start: number; count: number; edgeId: number }[];
+}
+
+export interface BuildResult {
+  mesh: MeshData | null;
+  faces: FaceMeta[];
+  edges: EdgeMeta[];
+  errors: Record<string, string>;
+  frames: Record<string, Frame>;
+  volume: number;
+  area: number;
+  bbox: { min: V3; max: V3 } | null;
+  centerOfMass: V3 | null;
+  valid: boolean;
+  ms: number;
+  rebuiltFrom: number;
+  /** Names for stored references that had none, by refKey of the reference. */
+  names?: Record<string, string>;
+  /** Projected edges that moved: the new guide shape, by sketch id and position in the shape list. */
+  externals?: Record<string, Record<number, Profile>>;
+}
+
+interface CacheEntry {
+  key: string;
+  body: any | null;
+  /** Face names of `body`. */
+  names: Names;
+  tool?: { shape: any; op: "add" | "cut"; names: Names };
+  frame?: Frame;
+  /** For a sketch with projected edges: its shapes with those edges redrawn from the body. */
+  profiles?: Profile[];
+  error?: string;
+}
+
+/** A solid with the names of its faces. */
+interface Named {
+  shape: any;
+  names: Names;
+}
+
+const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+const vec = (v: any): V3 => {
+  const out: V3 = [v.x, v.y, v.z];
+  v.delete?.();
+  return out;
+};
+
+function makePlane(f: Frame): any {
+  return new R.Plane(f.o, f.x, f.n);
+}
+
+function profileDrawing(p: Profile): any {
+  switch (p.type) {
+    case "path":
+      throw new Error("A path is built loop by loop"); // builtShapes hands over the loops as outlines
+    case "rect": {
+      if (!(p.w > 0 && p.h > 0)) throw new Error("Rectangle needs a positive width and height");
+      const cr = cornerRadius(p);
+      let d: any = cr > 1e-9 ? R.drawRoundedRectangle(p.w, p.h, cr) : R.drawRectangle(p.w, p.h);
+      if (p.rot) d = d.rotate(p.rot);
+      return d.translate(p.x, p.y);
+    }
+    case "circle":
+      if (!(p.r > 0)) throw new Error("Circle needs a positive radius");
+      return R.drawCircle(p.r).translate(p.x, p.y);
+    case "poly": {
+      if (p.pts.length < 3 && !(p.pts.length === 2 && p.bulge?.some(Boolean))) throw new Error("An outline needs at least three points, or two points and an arc");
+      const segs = polySegments(p).filter((sg) => Math.hypot(sg.b[0] - sg.a[0], sg.b[1] - sg.a[1]) > 1e-9);
+      let pen: any = R.draw(segs[0].a);
+      segs.forEach((sg, i) => {
+        // The last straight piece is left to close(), which draws the closing line.
+        if (i === segs.length - 1 && !sg.bulge) return;
+        pen = sg.bulge ? pen.threePointsArcTo(sg.b, bulgeMid(sg.a, sg.b, sg.bulge)) : pen.lineTo(sg.b);
+      });
+      return pen.close();
+    }
+    case "slot": {
+      if (!(p.r > 0)) throw new Error("Slot needs a positive radius");
+      const dx = p.x2 - p.x1;
+      const dy = p.y2 - p.y1;
+      const l = Math.hypot(dx, dy);
+      if (l < 1e-9) return R.drawCircle(p.r).translate(p.x1, p.y1);
+      const u = [dx / l, dy / l];
+      const v = [-u[1], u[0]];
+      const a: [number, number] = [p.x1 - v[0] * p.r, p.y1 - v[1] * p.r];
+      const b: [number, number] = [p.x2 - v[0] * p.r, p.y2 - v[1] * p.r];
+      const c: [number, number] = [p.x2 + v[0] * p.r, p.y2 + v[1] * p.r];
+      const d: [number, number] = [p.x1 + v[0] * p.r, p.y1 + v[1] * p.r];
+      return R.draw(a)
+        .lineTo(b)
+        .threePointsArcTo(c, [p.x2 + u[0] * p.r, p.y2 + u[1] * p.r])
+        .lineTo(d)
+        .threePointsArcTo(a, [p.x1 - u[0] * p.r, p.y1 - u[1] * p.r])
+        .close();
+    }
+  }
+}
+
+/** Combine the profiles of a sketch into one drawing; nested profiles become holes. */
+export function sketchDrawing(all: Profile[]): any {
+  const built = builtShapes(all);
+  // A path that does not close would silently lose material, so the open ends are an error.
+  if (built.problems.length) throw new Error(`The profile has ${built.problems.join(" and ")}. Close or trim the path`);
+  const profiles: Profile[] = built.shapes.map((b) => b.profile);
+  if (profiles.length === 0) throw new Error(all.length ? "The profile holds construction shapes only, so there is no outline to build" : "The profile is empty");
+  const depths = profileDepths(profiles);
+  const order = profiles.map((_, i) => i).sort((i, j) => depths[i] - depths[j]);
+  let result: any = null;
+  for (const i of order) {
+    const d = profileDrawing(profiles[i]);
+    if (result === null) result = d;
+    else if (depths[i] % 2 === 0) result = result.fuse(d);
+    else result = result.cut(d);
+  }
+  return result;
+}
+
+/** Face metadata from face objects; the area is the slow part and is skipped for tool solids. */
+function faceMetaOf(faces: any[], withArea: boolean): FaceMeta[] {
+  const out: FaceMeta[] = [];
+  for (const f of faces) {
+    const type = f.geomType as string;
+    let n: V3 = [0, 0, 1];
+    let c: V3 = [0, 0, 0];
+    // A tool solid only needs the center and normal of its flat faces (the caps).
+    if (withArea || type === "PLANE") {
+      try {
+        c = vec(f.center);
+        n = unit(vec(f.normalAt()));
+      } catch {
+        /* degenerate face: keep defaults */
+      }
+    }
+    const meta: FaceMeta = { id: f.hashCode, c, n, planar: type === "PLANE", type, area: withArea ? R.measureArea(f) : 0 };
+    if (withArea && type === "CYLINDRE") {
+      // No axis means the face cannot take an axis mate.
+      const ax = K.cylinderAxis(f);
+      if (ax) meta.axis = { p: ax.p, d: unit(ax.d), r: ax.r };
+    }
+    out.push(meta);
+  }
+  return out;
+}
+
+/**
+ * The faces and edges of a solid with their metadata, each worked out the first time it is asked for and kept
+ * for the life of the solid (an intermediate solid in the cache needs only its faces and hash codes).
+ */
+class Topo {
+  private _faces?: any[];
+  private _hashes?: number[];
+  private _fmeta?: FaceMeta[];
+  private _edges?: any[];
+  private _faceOfEdge?: number[][];
+  private _emeta?: EdgeMeta[];
+  readonly shape: any;
+  constructor(shape: any) {
+    this.shape = shape;
+  }
+
+  get faces(): any[] {
+    return (this._faces ??= this.shape.faces as any[]);
+  }
+  get hashes(): number[] {
+    return (this._hashes ??= this.faces.map((f) => f.hashCode as number));
+  }
+  get fmeta(): FaceMeta[] {
+    return (this._fmeta ??= faceMetaOf(this.faces, true));
+  }
+  /** Distinct edges, in the order of edgeMeta. */
+  get edges(): any[] {
+    if (!this._edges) this.buildEdges();
+    return this._edges!;
+  }
+  /** For each edge, the indices of the faces that contain it. */
+  get faceOfEdge(): number[][] {
+    if (!this._faceOfEdge) this.buildEdges();
+    return this._faceOfEdge!;
+  }
+  get emeta(): EdgeMeta[] {
+    if (this._emeta) return this._emeta;
+    const fmeta = this.fmeta;
+    const adjOf = (fi: number): AdjFace => {
+      const m = fmeta[fi];
+      return m.type === "PLANE" ? { t: m.type, n: m.n } : { t: m.type };
+    };
+    // In a closed solid a real edge borders two faces; a seam (e.g., the line where a cylinder closes on
+    // itself) borders only one, and is flagged.
+    return (this._emeta = this.edges.map((e, ei) => {
+      const a = vec(e.startPoint);
+      const b = vec(e.endPoint);
+      let m: V3;
+      let d: V3;
+      try {
+        m = vec(e.pointAt(0.5));
+        d = unit(vec(e.tangentAt(0.5)));
+      } catch {
+        m = scale(add(a, b), 0.5);
+        d = unit(sub(b, a));
+      }
+      const adj = this.faceOfEdge[ei].map(adjOf);
+      return { id: e.hashCode, m, d, type: e.geomType, len: e.length, a, b, seam: adj.length < 2, adj };
+    }));
+  }
+  /** Center of one face, for putting faces that share a name in order. */
+  centerOf(i: number): V3 {
+    return this._fmeta ? this._fmeta[i].c : vec(this.faces[i].center);
+  }
+  private buildEdges(): void {
+    const edges: any[] = [];
+    const edgeIndex = new Map<number, number>();
+    for (const e of this.shape.edges) {
+      const id = e.hashCode;
+      if (edgeIndex.has(id)) continue;
+      edgeIndex.set(id, edges.length);
+      edges.push(e);
+    }
+    const faceOfEdge: number[][] = edges.map(() => []);
+    this.faces.forEach((f, fi) => {
+      const own = new Set<number>();
+      for (const e of f.edges) own.add(e.hashCode);
+      own.forEach((id) => {
+        const ei = edgeIndex.get(id);
+        if (ei !== undefined) faceOfEdge[ei].push(fi);
+      });
+    });
+    this._edges = edges;
+    this._faceOfEdge = faceOfEdge;
+  }
+}
+
+const topoCache = new WeakMap<object, Topo>();
+
+function topoOf(shape: any): Topo {
+  let t = topoCache.get(shape);
+  if (!t) {
+    t = new Topo(shape);
+    topoCache.set(shape, t);
+  }
+  return t;
+}
+
+export function faceMeta(shape: any): FaceMeta[] {
+  return topoOf(shape).fmeta;
+}
+
+/** Edge metadata. */
+export function edgeMeta(shape: any): EdgeMeta[] {
+  return topoOf(shape).emeta;
+}
+
+/** Face and edge metadata with the persistent names filled in. */
+function namedTopo(shape: any, names: Names): { topo: Topo; faces: FaceMeta[]; edges: EdgeMeta[] } {
+  const topo = topoOf(shape);
+  const faceNames = topo.hashes.map((h) => names.get(h));
+  const faces = topo.fmeta.map((m, i) => (faceNames[i] === undefined ? m : { ...m, name: faceNames[i] }));
+  const en = edgeNameList(topo.faceOfEdge, faceNames, (e) => topo.emeta[e].m);
+  const edges = topo.emeta.map((m, i) => (en[i] === undefined || m.seam ? m : { ...m, name: en[i] }));
+  return { topo, faces, edges };
+}
+
+function refError(what: string, hit: Hit, again: string): Error {
+  return new Error(
+    hit.how === "ambiguous" ? `${what} now matches more than one candidate. ${again}` : `${what} no longer exists. ${again}`,
+  );
+}
+
+/** Find the planar face of `shape` that a reference names or matches; null if there is none or the choice is not clear. */
+export function resolveFace(shape: any, sig: FaceSig, names: Names = new Map()): { face: any; meta: FaceMeta } | null {
+  const hit = locateFace(shape, sig, names);
+  return hit.how === "name" || hit.how === "signature" ? hit.found! : null;
+}
+
+/**
+ * Names found for references that were stored without one (parts saved before names existed), by the key of the
+ * stored reference. The application writes the names into the document, so the references become robust.
+ */
+let nameLog: Record<string, string> = {};
+/** Projected edges whose guide shape changed in this rebuild, by sketch id and position in the shape list. */
+let externalLog: Record<string, Record<number, Profile>> = {};
+
+function locateFace(shape: any, sig: FaceSig, names: Names): Hit & { found?: { face: any; meta: FaceMeta } } {
+  const { topo, faces } = namedTopo(shape, names);
+  const [bmin, bmax] = shape.boundingBox.bounds as [V3, V3];
+  const hit = resolveFaceRef(faces, sig, dist(bmin, bmax) || 1);
+  if (hit.index >= 0 && !sig.name && faces[hit.index].name) nameLog[refKey(sig)] = faces[hit.index].name!;
+  return hit.index < 0 ? hit : { ...hit, found: { face: topo.faces[hit.index], meta: topo.fmeta[hit.index] } };
+}
+
+/** Find the edges of `shape` that match stored references. Throws if one cannot be found or the choice is not clear. */
+export function resolveEdges(shape: any, sigs: EdgeSig[], names: Names = new Map(), adjective = "selected"): any[] {
+  const { topo, edges } = namedTopo(shape, names);
+  const [bmin, bmax] = shape.boundingBox.bounds as [V3, V3];
+  const hits = resolveEdgeRefs(edges, sigs, dist(bmin, bmax) || 1);
+  const bad = hits.find((h) => h.index < 0);
+  if (bad) {
+    const which = sigs.length > 1 ? `One of the ${adjective} edges` : `The ${adjective} edge`;
+    throw refError(which, bad, "Pick the edges again.");
+  }
+  hits.forEach((h, k) => {
+    if (!sigs[k].name && edges[h.index].name) nameLog[refKey(sigs[k])] = edges[h.index].name!;
+  });
+  return hits.map((h) => topo.edges[h.index]);
+}
+
+/** A point turned about an axis through the origin by an angle in degrees (right-hand rule). */
+function rotateAbout(p: V3, axis: V3, deg: number): V3 {
+  const t = (deg * Math.PI) / 180;
+  const c = Math.cos(t);
+  const s = Math.sin(t);
+  const k = unit(axis);
+  const kxp = cross(k, p);
+  const kp = k[0] * p[0] + k[1] * p[1] + k[2] * p[2];
+  return [p[0] * c + kxp[0] * s + k[0] * kp * (1 - c), p[1] * c + kxp[1] * s + k[1] * kp * (1 - c), p[2] * c + kxp[2] * s + k[2] * kp * (1 - c)];
+}
+
+/** Merge faces that share a surface (e.g., the two halves of a drawn circle) and their edges. */
+function unify(shape: any): any {
+  try {
+    const out = shape.simplify();
+    if (out === shape) return out;
+    // Merging the two halves of a whole ring (a circle turned a full turn) leaves one face that closes on itself
+    // both ways, and the kernel cannot triangulate such a face: the solid would be there but nothing would be
+    // drawn. A merged ring face that gives no triangles means the shape is kept as it was.
+    let blank = false;
+    for (const f of out.faces as any[]) {
+      if (!blank && f.geomType === "TORUS") {
+        try {
+          blank = f.mesh({ tolerance: 1, angularTolerance: 0.8 }).triangles.length === 0;
+        } catch {
+          blank = true;
+        }
+      }
+      f.delete();
+    }
+    if (blank) {
+      out.delete();
+      return shape;
+    }
+    shape.delete();
+    return out;
+  } catch {
+    return shape;
+  }
+}
+
+/** Names of a solid's faces by position in its face list, so that a copy of the solid can inherit them. */
+function namesByIndex(shape: any, names: Names): (string | undefined)[] {
+  return topoOf(shape).hashes.map((h) => names.get(h));
+}
+
+/** Names for a copy of a solid made by clone or a rigid motion, which keeps the order of the faces. */
+function namesFromIndex(copy: any, byIndex: (string | undefined)[], tag?: (name: string) => string): Names {
+  const out: Names = new Map();
+  const hashes = topoOf(copy).hashes;
+  if (hashes.length !== byIndex.length) return out;
+  hashes.forEach((h, i) => {
+    const n = byIndex[i];
+    if (n !== undefined) out.set(h, tag ? tag(n) : n);
+  });
+  return out;
+}
+
+/** Fuse or cut two solids; faces keep their names through the operation. The inputs are not consumed. */
+function boolean(a: Named, b: Named, op: "add" | "cut"): Named {
+  const { shape, history } = K.boolean(a.shape, b.shape, op);
+  try {
+    if (!R.isShape3D(shape)) throw new Error(op === "add" ? "Could not fuse as a 3d shape" : "Could not cut as a 3d shape");
+    const ta = topoOf(a.shape);
+    const tb = topoOf(b.shape);
+    const sources: Source[] = [
+      { faces: ta.faces, hashes: ta.hashes, names: a.names },
+      { faces: tb.faces, hashes: tb.hashes, names: b.names },
+    ];
+    return { shape, names: finishNames(carryNames(history, sources, topoOf(shape)), shape) };
+  } finally {
+    history.dispose();
+  }
+}
+
+/** Make the names of a freshly built solid unique (a face that split in two gets #0 and #1). */
+function finishNames(names: Names, shape: any): Names {
+  const topo = topoOf(shape);
+  uniqueNames(names, topo.hashes, (i) => topo.centerOf(i));
+  return names;
+}
+
+function applyOp(body: Named | null, tool: Named, op: "add" | "cut"): Named {
+  if (!body) {
+    if (op === "cut") throw new Error("Nothing to cut from");
+    const shape = tool.shape.clone();
+    return { shape, names: namesFromIndex(shape, namesByIndex(tool.shape, tool.names)) };
+  }
+  return boolean(body, tool, op);
+}
+
+function checkSolid(shape: any, what: string): void {
+  if (!shape) throw new Error(`${what} produced no geometry`);
+  let v = 0;
+  try {
+    v = R.measureVolume(shape);
+  } catch {
+    throw new Error(`${what} produced an invalid solid`);
+  }
+  if (!(v > 1e-9)) throw new Error(`${what} left no material`);
+}
+
+function hashText(text: string): string {
+  // FNV-1a over the characters; enough to tell two imported files apart.
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return `${text.length}:${(h >>> 0).toString(16)}`;
+}
+
+/** Cache key of a feature. Imported files are keyed by a hash, not by their full text. */
+function featureKey(f: Feature): string {
+  if (f.type === "import") return JSON.stringify({ ...f, data: hashText(f.data) });
+  return JSON.stringify(f);
+}
+
+export class Engine {
+  private cache: CacheEntry[] = [];
+  /** Solids read from STEP files, by content hash. Reading is asynchronous, so it happens in prepare(). */
+  private imports = new Map<string, { shape?: any; error?: string }>();
+
+  /** Read any imported STEP files that have not been read yet. Call before rebuild(). */
+  async prepare(features: Feature[]): Promise<void> {
+    // (A solid that the kernel already holds from splitting an assembly file is not read a second time.)
+    const wanted = new Set<string>();
+    for (const f of features) {
+      if (f.type !== "import") continue;
+      const key = hashText(f.data);
+      wanted.add(key);
+      if (this.imports.has(key)) continue;
+      try {
+        let shape: any = sharedImports.get(key);
+        if (!shape && f.format === "brep") shape = R.deserializeShape(f.data);
+        else if (!shape) {
+          if (!f.data.trimStart().startsWith("ISO-10303-21")) throw new Error("This is not a STEP file");
+          shape = await R.importSTEP(new Blob([f.data]));
+        }
+        let volume = 0;
+        try {
+          volume = R.measureVolume(shape);
+        } catch {
+          volume = 0;
+        }
+        if (!(volume > 1e-9)) throw new Error("The STEP file contains no solid (surfaces only)");
+        this.imports.set(key, { shape });
+      } catch (err: any) {
+        this.imports.set(key, { error: cleanError(err) });
+      }
+    }
+    // Forget files that are no longer in the document.
+    for (const [key, entry] of this.imports) {
+      if (wanted.has(key)) continue;
+      this.imports.delete(key);
+      void entry;
+    }
+  }
+
+  /** The current solid (after the last rebuild), or null. */
+  get body(): any | null {
+    return this.cache.length ? this.cache[this.cache.length - 1].body : null;
+  }
+
+  private invalidateFrom(i: number): void {
+    const keep = new Set<any>();
+    for (let k = 0; k < i; k++) {
+      if (this.cache[k].body) keep.add(this.cache[k].body);
+      if (this.cache[k].tool) keep.add(this.cache[k].tool!.shape);
+    }
+    const dead = new Set<any>();
+    for (let k = i; k < this.cache.length; k++) {
+      const e = this.cache[k];
+      if (e.body && !keep.has(e.body)) dead.add(e.body);
+      if (e.tool && !keep.has(e.tool.shape)) dead.add(e.tool.shape);
+    }
+    dead.forEach((s) => {
+      try {
+        s.delete();
+      } catch {
+        /* already freed */
+      }
+    });
+    this.cache.length = i;
+  }
+
+  private bodyDiag(body: any | null): number {
+    if (!body) return 100;
+    const [a, b] = body.boundingBox.bounds as [V3, V3];
+    return dist(a, b) || 100;
+  }
+
+  /** The prism of a sketch, with the numbers that name its faces. */
+  private buildSketchSolid(f: ExtrudeFeature, sk: SketchFeature, frame: Frame, body: any | null): { shape: any; origin: V3; height: number } {
+    const sign = (f.op === "cut" ? -1 : 1) * (f.flip ? -1 : 1);
+    let d = f.distance;
+    let origin = frame.o;
+    if (f.op === "cut" && f.throughAll) {
+      const diag = this.bodyDiag(body);
+      if (f.symmetric) {
+        d = 2 * diag + 2;
+      } else {
+        d = diag + 1;
+      }
+    }
+    if (!(d > 0)) throw new Error("Distance must be positive");
+    if (f.symmetric) origin = add(frame.o, scale(frame.n, (-sign * d) / 2));
+    const plane = makePlane({ ...frame, o: origin });
+    const drawing = sketchDrawing(solvedProfiles(sk));
+    const sketch = drawing.sketchOnPlane(plane);
+    return { shape: unify(sketch.extrude(sign * d)), origin, height: sign * d };
+  }
+
+  private buildRevolveSolid(f: RevolveFeature, sk: SketchFeature, frame: Frame): any {
+    const angle = Math.max(-360, Math.min(360, f.angle));
+    if (Math.abs(angle) < 1e-6) throw new Error("Angle must not be zero");
+    const drawing = sketchDrawing(solvedProfiles(sk));
+    const sketch = drawing.sketchOnPlane(makePlane(frame));
+    const axis = f.axis === "x" ? frame.x : frame.y;
+    return unify(sketch.revolve(axis, { origin: frame.o, angle }));
+  }
+
+  /** The solid stretched through one closed shape in each of two or more sketches. */
+  private buildLoftSolid(f: LoftFeature, sections: { sk: SketchFeature; frame: Frame }[]): any {
+    if (sections.length < 2) throw new Error("A loft needs at least two profiles");
+    if (new Set(f.sketches).size !== f.sketches.length) throw new Error("A loft cannot use one profile twice");
+    const wires: any[] = [];
+    try {
+      for (const { sk, frame } of sections) {
+        const shapes = builtShapes(solvedProfiles(sk)).shapes;
+        if (shapes.length !== 1) throw new Error(`${sk.name} must hold exactly one closed shape to be part of a loft (found ${shapes.length})`);
+        const drawn: any = sketchDrawing(solvedProfiles(sk)).sketchOnPlane(makePlane(frame));
+        const one: any = Array.isArray(drawn?.sketches) ? drawn.sketches[0] : drawn;
+        wires.push(one.wire.clone());
+      }
+      let shape: any;
+      try {
+        shape = R.loft(wires, { ruled: !!f.ruled });
+      } catch {
+        throw new Error("The loft could not be built. Put the profiles on different planes, in the order the solid passes through them");
+      }
+      let v = 0;
+      try {
+        v = R.measureVolume(shape);
+      } catch {
+        v = 0;
+      }
+      if (!R.isShape3D(shape) || !(Math.abs(v) > 1e-9)) throw new Error("The loft has no volume. Put the profiles on different planes, in the order the solid passes through them");
+      return shape;
+    } finally {
+      for (const w of wires) w.delete?.();
+    }
+  }
+
+  /** The solid swept by the closed shapes of one sketch along the path drawn in another. */
+  private buildSweepSolid(f: SweepFeature, section: { sk: SketchFeature; frame: Frame }, path: { sk: SketchFeature; frame: Frame }): any {
+    if (f.sketch === f.path) throw new Error("The cross-section and the path of a sweep must be two different profiles");
+    const spine = sweepSpine(solvedProfiles(path.sk));
+    if (typeof spine === "string") throw new Error(spine);
+    // The path as a wire in space.
+    const n = spine.pts.length;
+    const edges: any[] = [];
+    const count = spine.closed ? n : n - 1;
+    for (let k = 0; k < count; k++) {
+      const a = spine.pts[k];
+      const b = spine.pts[(k + 1) % n];
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-9) continue;
+      const A = toWorld(path.frame, a);
+      const B = toWorld(path.frame, b);
+      const bulge = spine.bulge[k] || 0;
+      edges.push(bulge ? R.makeThreePointArc(A, toWorld(path.frame, bulgeMid(a, b, bulge)), B) : R.makeLine(A, B));
+    }
+    if (!edges.length) throw new Error("The path of the sweep has no length");
+    const wire: any = R.assembleWire(edges);
+    // The cross-section as flat faces (a shape drawn inside another is a hole in that face).
+    const drawn: any = sketchDrawing(solvedProfiles(section.sk)).sketchOnPlane(makePlane(section.frame));
+    const sketches: any[] = Array.isArray(drawn?.sketches) ? drawn.sketches : [drawn];
+    let out: any = null;
+    try {
+      for (const sk of sketches) {
+        const face: any = sk.face();
+        try {
+          const piece: any = K.pipe(wire, face);
+          if (!R.isShape3D(piece)) throw new Error("The sweep did not make a solid");
+          if (!out) out = piece;
+          else {
+            const joined = out.fuse(piece);
+            out = joined;
+          }
+        } finally {
+          face.delete?.();
+        }
+      }
+    } catch (err) {
+      throw err instanceof Error && !/WebAssembly|BindingError|Geometry kernel error/.test(String(err)) ? err : new Error("The sweep could not be built. Draw the cross-section where the path starts, on a plane that the path leaves squarely, and keep bends in the path wider than the cross-section");
+    } finally {
+      wire.delete?.();
+    }
+    if (!out) throw new Error("The cross-section profile of the sweep has no closed shape");
+    let v = 0;
+    try {
+      v = R.measureVolume(out);
+    } catch {
+      v = 0;
+    }
+    if (!(Math.abs(v) > 1e-9)) throw new Error("The sweep has no volume. Draw the cross-section on a plane that the path leaves squarely, not on the plane of the path");
+    return unify(out);
+  }
+
+  /** The drill tool for every position of a hole feature, as one solid, and the frame the holes sit in. */
+  private buildHoleTool(f: HoleFeature, body: any, names: Names): { shape: any; frame: Frame; pts: V2[] } {
+    const hit = locateFace(body, f.face, names).found;
+    if (!hit) throw refError("The face for the holes", locateFace(body, f.face, names), "Pick the face again.");
+    const frame = frameOf({ kind: "face", sig: { c: hit.meta.c, n: hit.meta.n } });
+    const pts = holeToolProfile(f, this.bodyDiag(body) + 1);
+    let tool: any = null;
+    for (const [u, v] of f.positions) {
+      const center = add(frame.o, add(scale(frame.x, u), scale(frame.y, v)));
+      // Local plane: x along the face x axis, y along the outward normal, so (radius, height) maps straight in.
+      const plane = new R.Plane(center, frame.x, scale(frame.y, -1));
+      let pen: any = R.draw(pts[0]);
+      for (let i = 1; i < pts.length; i++) pen = pen.lineTo(pts[i]);
+      const one = pen.close().sketchOnPlane(plane).revolve(frame.n, { origin: center, angle: 360 });
+      if (!tool) tool = one;
+      else {
+        const next = tool.fuse(one);
+        tool.delete();
+        one.delete();
+        tool = next;
+      }
+    }
+    return { shape: unify(tool), frame, pts };
+  }
+
+  /** Name the faces of a tool made by an extrude, revolve or hole. */
+  private nameTool(shape: any, name: (faces: any[], hashes: number[], info: FaceMeta[], scale: number) => Names): Names {
+    const topo = topoOf(shape);
+    const info = faceMetaOf(topo.faces, false);
+    const names = name(topo.faces, topo.hashes, info, this.bodyDiag(shape));
+    uniqueNames(names, topo.hashes, (i) => topo.centerOf(i));
+    return names;
+  }
+
+  private buildOne(f: Feature, features: Feature[], index: number, prev: CacheEntry | null): CacheEntry {
+    const body: any | null = prev?.body ?? null;
+    const names: Names = prev?.names ?? new Map();
+    const entry: CacheEntry = { key: "", body, names };
+    const named = (): Named | null => (body ? { shape: body, names } : null);
+    const take = (n: Named): void => {
+      entry.body = n.shape;
+      entry.names = n.names;
+    };
+    const findSketch = (id: string): { sk: SketchFeature; frame: Frame } => {
+      const j = features.findIndex((g) => g.id === id);
+      if (j < 0 || j >= index) throw new Error("The profile for this feature is missing");
+      const stored = features[j] as SketchFeature;
+      const frame = this.cache[j]?.frame;
+      if (!frame) throw new Error(this.cache[j]?.error ?? "The profile plane could not be found");
+      // With projected edges, the shapes are the stored ones with the edges redrawn from the body.
+      const fresh = this.cache[j]?.profiles;
+      const sk = fresh ? { ...stored, profiles: fresh } : stored;
+      return { sk, frame };
+    };
+
+    switch (f.type) {
+      case "import": {
+        const got = this.imports.get(hashText(f.data));
+        if (!got) throw new Error("The imported file has not been read yet");
+        if (got.error || !got.shape) throw new Error(got.error ?? "The imported file could not be read");
+        // Faces of an imported solid carry no names; references to them use the geometric signature.
+        const tool: Named = { shape: got.shape.clone(), names: new Map() };
+        entry.tool = { ...tool, op: "add" };
+        take(applyOp(named(), tool, "add"));
+        checkSolid(entry.body, "The import");
+        break;
+      }
+      case "sketch": {
+        if (f.plane.kind === "base") {
+          entry.frame = frameOf(f.plane);
+        } else {
+          if (!body) throw new Error("The profile face no longer exists. Pick the face again.");
+          const hit = locateFace(body, f.plane.sig, names);
+          if (!hit.found) throw refError("The profile face", hit, "Pick the face again.");
+          entry.frame = frameOf({ kind: "face", sig: { c: hit.found.meta.c, n: hit.found.meta.n } });
+        }
+        // Projected edges: find each edge on the body as built so far and redraw its guide shape.
+        if (f.profiles.some((p) => p.external)) {
+          if (!body) throw new Error("A projected edge no longer exists, because the profile now comes before any body. Edit the profile and delete the projected edges");
+          const { edges } = namedTopo(body, names);
+          const [bmin, bmax] = body.boundingBox.bounds as [V3, V3];
+          const which = f.profiles.map((p, k) => (p.external ? k : -1)).filter((k) => k >= 0);
+          const hits = resolveEdgeRefs(edges, which.map((k) => f.profiles[k].external!), dist(bmin, bmax) || 1);
+          const next = f.profiles.slice();
+          const changed: Record<number, Profile> = {};
+          hits.forEach((h, n) => {
+            const k = which[n];
+            if (h.index < 0) throw refError(which.length > 1 ? "One of the projected edges" : "The projected edge", h, "Edit the profile, delete that edge and project the edge again.");
+            const e = edges[h.index];
+            const shape = projectEdge(e, entry.frame!);
+            if (!shape) throw new Error("A projected edge is no longer a line, an arc or a circle");
+            const old = f.profiles[k];
+            const fresh = { ...shape, external: { m: e.m, d: e.d, type: e.type, len: e.len, adj: e.adj, name: e.name ?? old.external!.name } } as Profile;
+            next[k] = fresh;
+            if (JSON.stringify(fresh) !== JSON.stringify(old)) changed[k] = fresh;
+          });
+          entry.profiles = next;
+          if (Object.keys(changed).length) externalLog[f.id] = changed;
+        }
+        break;
+      }
+      case "extrude": {
+        const { sk, frame } = findSketch(f.sketch);
+        const made = this.buildSketchSolid(f, sk, frame, body);
+        const profiles = solvedProfiles(sk);
+        const toolNames = this.nameTool(made.shape, (faces, hashes, info, size) =>
+          nameExtrusion(faces, hashes, info, f.id, frame, made.origin, made.height, profiles, size),
+        );
+        const tool: Named = { shape: made.shape, names: toolNames };
+        entry.tool = { ...tool, op: f.op };
+        take(applyOp(named(), tool, f.op));
+        checkSolid(entry.body, f.op === "cut" ? "The cut" : "The extrusion");
+        break;
+      }
+      case "revolve": {
+        const { sk, frame } = findSketch(f.sketch);
+        const shape = this.buildRevolveSolid(f, sk, frame);
+        const profiles = solvedProfiles(sk);
+        const axis = f.axis === "x" ? frame.x : frame.y;
+        const toolNames = this.nameTool(shape, (faces, hashes, info, size) => nameRevolution(faces, hashes, info, f.id, frame, axis, profiles, size));
+        const tool: Named = { shape, names: toolNames };
+        entry.tool = { ...tool, op: f.op };
+        take(applyOp(named(), tool, f.op));
+        checkSolid(entry.body, "The revolve");
+        break;
+      }
+      case "loft": {
+        const shape = this.buildLoftSolid(f, f.sketches.map((id) => findSketch(id)));
+        // The faces carry the id of the feature, so that a click on one of them opens the loft.
+        const tool: Named = { shape, names: new Map(topoOf(shape).hashes.map((hsh, k) => [hsh, `${f.id}.skin${k}`])) };
+        entry.tool = { ...tool, op: f.op };
+        take(applyOp(named(), tool, f.op));
+        checkSolid(entry.body, "The loft");
+        break;
+      }
+      case "sweep": {
+        const shape = this.buildSweepSolid(f, findSketch(f.sketch), findSketch(f.path));
+        // The faces carry the id of the feature, so that a click on one of them opens the sweep.
+        const tool: Named = { shape, names: new Map(topoOf(shape).hashes.map((hsh, k) => [hsh, `${f.id}.skin${k}`])) };
+        entry.tool = { ...tool, op: f.op };
+        take(applyOp(named(), tool, f.op));
+        checkSolid(entry.body, "The sweep");
+        break;
+      }
+      case "fillet":
+      case "chamfer": {
+        if (!body) throw new Error(f.type === "fillet" ? "Nothing to fillet" : "Nothing to chamfer");
+        const size = f.type === "fillet" ? f.radius : f.distance;
+        if (!(size > 0)) throw new Error(f.type === "fillet" ? "Radius must be positive" : "Distance must be positive");
+        const adjective = f.type === "fillet" ? "filleted" : "chamfered";
+        const targets = resolveEdges(body, f.edges, names, adjective);
+        if (!targets.length) throw new Error("Select at least one edge");
+        const noun = f.type === "fillet" ? "The fillet" : "The chamfer";
+        let made: Named;
+        try {
+          made = this.edgeFeature(f.id, f.type, size, { shape: body, names }, targets);
+        } catch (err) {
+          // The kernel gives no reason here; an edge blend nearly always fails because the size does not fit.
+          throw err instanceof Error && !/WebAssembly/.test(String(err)) ? err : new Error(`${noun} could not be built. The ${f.type === "fillet" ? "radius" : "distance"} is probably too large for the edges or the faces next to the edges`);
+        }
+        // A size that does not fit can also come back as a broken solid that spills outside the body.
+        const [a0, a1] = body.boundingBox.bounds as [V3, V3];
+        const [b0, b1] = made.shape.boundingBox.bounds as [V3, V3];
+        const slack = 1e-6 * (this.bodyDiag(body) + 1);
+        if ([0, 1, 2].some((k) => b0[k] < a0[k] - slack || b1[k] > a1[k] + slack)) throw new Error(`${noun} is too large for the edges or the faces next to the edges`);
+        take(made);
+        checkSolid(entry.body, noun);
+        break;
+      }
+      case "shell": {
+        if (!body) throw new Error("Nothing to shell");
+        if (!(f.thickness > 0)) throw new Error("Thickness must be positive");
+        const open = f.faces.map((s) => {
+          const hit = locateFace(body, s, names);
+          if (!hit.found) throw refError("A face to open", hit, "Pick the faces again.");
+          return hit.found.face;
+        });
+        if (!open.length) throw new Error("Select at least one face to open");
+        take(this.shellFeature(f.id, f.thickness, { shape: body, names }, open));
+        checkSolid(entry.body, "The shell");
+        break;
+      }
+      case "hole": {
+        if (!body) throw new Error("Nothing to drill");
+        if (!f.positions.length) break; // no holes placed yet: the part is unchanged
+        const made = this.buildHoleTool(f, body, names);
+        const sections: RevSection[] = f.positions.map(([u, v], j) => ({
+          frame: {
+            o: add(made.frame.o, add(scale(made.frame.x, u), scale(made.frame.y, v))),
+            x: made.frame.x,
+            y: made.frame.n,
+            n: scale(made.frame.y, -1),
+          },
+          segs: polylineSegs(made.pts),
+          prefix: `h${j}.`,
+          axis2: [0, 1],
+        }));
+        const toolNames = this.nameTool(made.shape, (faces, hashes, info, size) => {
+          const out: Names = new Map();
+          nameRevolvedFaces(faces, hashes, info, () => false, sections, size, out, f.id);
+          return out;
+        });
+        const tool: Named = { shape: made.shape, names: toolNames };
+        entry.tool = { ...tool, op: "cut" };
+        take(applyOp(named(), tool, "cut"));
+        checkSolid(entry.body, "The hole");
+        break;
+      }
+      case "pattern": {
+        take(this.buildPattern(f, features, index, named()));
+        checkSolid(entry.body, "The pattern");
+        break;
+      }
+      case "orient": {
+        if (!body) throw new Error("Nothing to orient");
+        const byIndex = namesByIndex(body, names);
+        let shape: any = body.clone();
+        // The point of the face that must end on the XY plane, carried through the same turns as the body.
+        let anchor: V3 | null = null;
+        if (f.face) {
+          const hit = locateFace(body, f.face, names);
+          if (!hit.found) throw refError("The face chosen as the bottom", hit, "Delete this feature and choose the face again.");
+          const n = unit(hit.found.meta.n);
+          const to: V3 = [0, 0, f.up ? 1 : -1];
+          let axis = cross(n, to);
+          const c = Math.max(-1, Math.min(1, n[0] * to[0] + n[1] * to[1] + n[2] * to[2]));
+          let angle = (Math.acos(c) * 180) / Math.PI;
+          if (norm(axis) < 1e-9) axis = [1, 0, 0]; // already along z: nothing to do, or a half turn about x
+          else axis = unit(axis);
+          anchor = hit.found.meta.c;
+          if (angle > 1e-9) {
+            const turned = shape.rotate(angle, [0, 0, 0], axis);
+            shape = turned;
+            anchor = rotateAbout(anchor, axis, angle);
+          }
+        }
+        if (f.spin) {
+          shape = shape.rotate(f.spin, [0, 0, 0], [0, 0, 1]);
+          if (anchor) anchor = rotateAbout(anchor, [0, 0, 1], f.spin);
+        }
+        const [lo, hi] = shape.boundingBox.bounds as [V3, V3];
+        const dz = anchor ? -anchor[2] : -lo[2];
+        shape = shape.translate(-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, dz);
+        take({ shape, names: namesFromIndex(shape, byIndex) });
+        checkSolid(entry.body, "The orientation");
+        break;
+      }
+      case "pushpull": {
+        if (!body) throw new Error("Nothing to push or pull");
+        if (Math.abs(f.distance) < 1e-9) break; // no distance yet: the part is unchanged
+        take(this.pushPull(f, { shape: body, names }));
+        checkSolid(entry.body, "The push/pull");
+        break;
+      }
+      case "mirror": {
+        if (!body) throw new Error("Nothing to mirror");
+        const plane = frameOf({ kind: "base", name: f.plane });
+        const byIndex = namesByIndex(body, names);
+        const copy = body.clone().mirror(makePlane(plane), plane.o);
+        const mirrored: Named = { shape: copy, names: namesFromIndex(copy, byIndex, (n) => `${n}~m`) };
+        take(boolean({ shape: body, names }, mirrored, "add"));
+        copy.delete();
+        checkSolid(entry.body, "The mirror");
+        break;
+      }
+    }
+    return entry;
+  }
+
+  /**
+   * The faces that move with a pushed or pulled face: the face itself and, spreading out from the face through
+   * shared corners, every face that leans toward the same side (bevels, rounds, countersinks). A wall that
+   * stands square to the face stops the spread.
+   */
+  private facesFacing(topo: Topo, start: number, n: V3, size: number): number[] {
+    const key = (p: V3): string => p.map((v) => Math.round(v / (1e-6 * size))).join(",");
+    const atCorner = new Map<string, Set<number>>();
+    const corners: string[][] = topo.faces.map(() => []);
+    topo.emeta.forEach((e, ei) => {
+      for (const p of [e.a, e.b]) {
+        const k = key(p);
+        let set = atCorner.get(k);
+        if (!set) atCorner.set(k, (set = new Set()));
+        for (const fi of topo.faceOfEdge[ei]) {
+          set.add(fi);
+          corners[fi].push(k);
+        }
+      }
+    });
+    const leans = (fi: number): boolean => {
+      const m = topo.fmeta[fi];
+      if (m.planar) return dot(m.n, n) > 1e-3;
+      // A curved face: its normal is sampled at the middle of each of its edges.
+      const g = topo.faces[fi];
+      let lo = Infinity;
+      let hi = -Infinity;
+      topo.faceOfEdge.forEach((fs, ei) => {
+        if (!fs.includes(fi)) return;
+        try {
+          const c = dot(unit(vec(g.normalAt(topo.emeta[ei].m))), n);
+          lo = Math.min(lo, c);
+          hi = Math.max(hi, c);
+        } catch {
+          lo = -1;
+        }
+      });
+      return lo > -1e-3 && hi > 1e-3;
+    };
+    const seen = new Set<number>([start]);
+    const out = [start];
+    for (let q = 0; q < out.length; q++) {
+      for (const k of corners[out[q]]) {
+        for (const fi of atCorner.get(k)!) {
+          if (seen.has(fi)) continue;
+          seen.add(fi);
+          if (leans(fi)) out.push(fi);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Move a flat face along its normal by sweeping the face, and the faces that move with it, through the distance. */
+  private pushPull(f: PushPullFeature, body: Named): Named {
+    const hit = locateFace(body.shape, f.face, body.names);
+    if (!hit.found) throw refError("The face to push or pull", hit, "Delete this feature and choose the face again.");
+    if (!hit.found.meta.planar) throw new Error("Push/Pull needs a flat face");
+    const n = unit(hit.found.meta.n);
+    const topo = topoOf(body.shape);
+    const start = topo.faces.findIndex((g) => g.isSame(hit.found!.face));
+    if (start < 0) throw new Error("The face to push or pull could not be found");
+    const size = this.bodyDiag(body.shape) || 1;
+    const moved = f.alone ? [start] : this.facesFacing(topo, start, n, size);
+    const step = scale(n, f.distance);
+    const op = f.distance > 0 ? "add" : "cut";
+    const tool = this.sweptTool(topo, body.names, moved, step, size);
+    const before = R.measureVolume(body.shape);
+    let out: Named;
+    try {
+      out = boolean(body, tool, op);
+    } catch {
+      throw new Error("The face could not be moved by this distance");
+    } finally {
+      tool.shape.delete();
+    }
+    const after = R.measureVolume(out.shape);
+    const tiny = 1e-9 * (before + 1);
+    if (op === "add" ? after < before + tiny : after > before - tiny) throw new Error("The face could not be moved: the part did not change");
+    return out;
+  }
+
+  /**
+   * The solid swept by a set of faces of a body moving through `step`. The far end of the sweep of each face is
+   * that face in its new place and keeps the name.
+   */
+  private sweptTool(topo: Topo, bodyNames: Names, moved: number[], step: V3, size: number): Named {
+    const named = (shape: any): Named => {
+      const names: Names = new Map();
+      const t = topoOf(shape);
+      for (const fi of moved) {
+        const name = bodyNames.get(topo.hashes[fi]);
+        if (name === undefined) continue;
+        const end = add(topo.fmeta[fi].c, step);
+        let best = -1;
+        let bestD = 1e-6 * size;
+        t.faces.forEach((_g, k) => {
+          const d = dist(t.centerOf(k), end);
+          if (d < bestD) {
+            bestD = d;
+            best = k;
+          }
+        });
+        if (best >= 0) names.set(t.hashes[best], name);
+      }
+      return { shape, names };
+    };
+    const sweep = (shape: any): any => K.prism(shape, step);
+    if (moved.length === 1) return named(sweep(topo.faces[moved[0]]));
+    // Faces that share an edge give blocks that share a wall. Sweeping all the faces at once makes each shared
+    // wall one face, used by two blocks; the faces used once are the skin of the whole swept solid.
+    try {
+      const cells = sweep(R.makeCompound(moved.map((fi) => topo.faces[fi].clone())));
+      // Count the blocks that use each face: a wall between two blocks is used twice.
+      const uses = new Map<number, number>();
+      const all = cells.faces as any[];
+      for (const cell of R.iterTopo(cells.wrapped, "solid")) {
+        for (const g of (R.cast(cell) as any).faces as any[]) uses.set(g.hashCode, (uses.get(g.hashCode) ?? 0) + 1);
+      }
+      const solid: any = R.makeSolid(all.filter((g) => uses.get(g.hashCode) === 1));
+      let want = 0;
+      for (const fi of moved) want += norm(step) * topo.fmeta[fi].area;
+      const got = R.measureVolume(solid);
+      // A face sweeps at most its area times the travel, so the total is a bound from above.
+      if (isValidShape(solid) && got > 0 && got < want * (1 + 1e-6) + 1e-12) return named(solid);
+    } catch {
+      /* fall through to the slow way */
+    }
+    // The slow way: one block per face, joined one at a time.
+    let tool: Named | null = null;
+    for (const fi of moved) {
+      const block = named(sweep(topo.faces[fi]));
+      if (!tool) tool = block;
+      else {
+        const joined: Named = boolean(tool, block, "add");
+        tool.shape.delete();
+        block.shape.delete();
+        tool = joined;
+      }
+    }
+    return tool!;
+  }
+
+  /** Fillet or chamfer the given edges. The faces made along the edges are named after the edges. */
+  private edgeFeature(id: string, type: "fillet" | "chamfer", size: number, body: Named, targets: any[]): Named {
+    const topo = topoOf(body.shape);
+    const { edges } = namedTopo(body.shape, body.names);
+    const nameOf = (t: any): string | undefined => {
+      const i = topo.edges.indexOf(t); // the targets are the edge objects of this topology
+      return i < 0 ? undefined : edges[i].name;
+    };
+    const { shape, history } = K.edgeFeature(type, body.shape, targets, size);
+    try {
+      if (!R.isShape3D(shape)) throw new Error(`Could not ${type} as a 3d shape`);
+      const names = carryNames(history, [{ faces: topo.faces, hashes: topo.hashes, names: body.names }], topoOf(shape), (cand) => {
+        for (const t of targets) {
+          const en = nameOf(t);
+          if (en === undefined) continue;
+          for (const h of history.generated(t)) cand.add(h, `${id}.f:${en}`, 0);
+        }
+      });
+      return { shape, names: finishNames(names, shape) };
+    } finally {
+      history.dispose();
+    }
+  }
+
+  /** Hollow the solid, opening the given faces. Inner walls are named after the outer faces they sit behind. */
+  private shellFeature(id: string, thickness: number, body: Named, open: any[]): Named {
+    const topo = topoOf(body.shape);
+    const before = R.measureVolume(body.shape);
+    // The kernel can hand back the body unchanged when the offset fails (chamfered corners, thin regions),
+    // so each join type is tried and the result must hold less material than the body.
+    for (const join of ["arc", "intersection"] as const) {
+      let made: ReturnType<typeof K.thicken> | null = null;
+      try {
+        made = K.thicken(body.shape, open, thickness, join);
+        const { shape, history } = made;
+        if (!R.isShape3D(shape)) continue;
+        const after = R.measureVolume(shape);
+        if (!(after > 0) || after > before * (1 - 1e-6)) continue;
+        const names = carryNames(history, [{ faces: topo.faces, hashes: topo.hashes, names: body.names }], topoOf(shape), (cand) => {
+          topo.faces.forEach((f, k) => {
+            const n = body.names.get(topo.hashes[k]);
+            if (n === undefined || open.some((o) => o.isSame(f))) return;
+            for (const h of history.generated(f)) cand.add(h, `${id}.in:${n}`, 0);
+          });
+        });
+        return { shape, names: finishNames(names, shape) };
+      } catch {
+        // try the next join type
+      } finally {
+        made?.history.dispose();
+      }
+    }
+    throw new Error("The shell could not be made at this wall thickness. Try a thinner wall, or shell the body before the fillets and chamfers");
+  }
+
+  private buildPattern(f: PatternFeature, features: Feature[], index: number, body: Named | null): Named {
+    const j = features.findIndex((g) => g.id === f.source);
+    if (j < 0 || j >= index) throw new Error("The patterned feature is missing");
+    const src = this.cache[j]?.tool;
+    if (!src) throw new Error("The patterned feature has no geometry");
+    const count = Math.round(f.count);
+    if (!(count >= 2)) throw new Error("Count must be at least 2");
+    if (count > 200) throw new Error("Count is limited to 200");
+    const ax: V3 = f.axis === "x" ? [1, 0, 0] : f.axis === "y" ? [0, 1, 0] : [0, 0, 1];
+    const byIndex = namesByIndex(src.shape, src.names);
+    let out = body;
+    for (let k = 1; k < count; k++) {
+      let copy = src.shape.clone();
+      if (f.kind === "linear") {
+        const t = scale(ax, f.spacing * k);
+        copy = copy.translate(t[0], t[1], t[2]);
+      } else {
+        // Evenly spaced over the total angle; a full circle does not repeat the first copy.
+        const full = Math.abs(Math.abs(f.spacing) - 360) < 1e-9;
+        const step = full ? f.spacing / count : f.spacing / (count - 1);
+        copy = copy.rotate(step * k, [0, 0, 0], ax);
+      }
+      const next = applyOp(out, { shape: copy, names: namesFromIndex(copy, byIndex, (n) => `${n}@${k}`) }, src.op);
+      copy.delete();
+      if (out && out !== body) out.shape.delete();
+      out = next;
+    }
+    return out!;
+  }
+
+  /** Rebuild the part. Features unchanged since the last call are reused from the cache. */
+  rebuild(features: Feature[], opts: { mesh?: boolean; upTo?: number; maxTriangles?: number } = {}): BuildResult {
+    const t0 = performance.now();
+    nameLog = {};
+    externalLog = {};
+    const list = opts.upTo === undefined ? features : features.slice(0, opts.upTo);
+    const keys = list.map(featureKey);
+    let first = 0;
+    while (first < list.length && first < this.cache.length && this.cache[first].key === keys[first]) first++;
+    this.invalidateFrom(first);
+
+    for (let i = first; i < list.length; i++) {
+      const f = list[i];
+      const prev = i > 0 ? this.cache[i - 1] : null;
+      const body = prev?.body ?? null;
+      const names = prev?.names ?? new Map<number, string>();
+      let entry: CacheEntry = { key: keys[i], body, names };
+      if (!f.suppressed) {
+        try {
+          entry = this.buildOne(f, list, i, prev);
+          entry.key = keys[i];
+        } catch (err: any) {
+          entry = { key: keys[i], body, names, error: cleanError(err) };
+        }
+      }
+      this.cache.push(entry);
+    }
+
+    const errors: Record<string, string> = {};
+    const frames: Record<string, Frame> = {};
+    list.forEach((f, i) => {
+      const e = this.cache[i];
+      if (e.error) errors[f.id] = e.error;
+      if (e.frame) frames[f.id] = e.frame;
+    });
+
+    const body = this.body;
+    const result: BuildResult = {
+      mesh: null,
+      faces: [],
+      edges: [],
+      errors,
+      frames,
+      volume: 0,
+      area: 0,
+      bbox: null,
+      centerOfMass: null,
+      valid: true,
+      ms: 0,
+      rebuiltFrom: first,
+    };
+    if (Object.keys(nameLog).length) result.names = nameLog;
+    if (Object.keys(externalLog).length) result.externals = externalLog;
+    if (body) {
+      // A part that is only an imported solid (one of many in an assembly) takes the quick box of the native
+      // kernel: the exact box of free-form faces costs more than everything else in the build.
+      const importOnly = features.length > 0 && features.every((g) => g.type === "import");
+      const [bmin, bmax] = ((importOnly && body.quickBox) || body.boundingBox).bounds as [V3, V3];
+      result.bbox = { min: [...bmin] as V3, max: [...bmax] as V3 };
+      const named = namedTopo(body, this.cache[this.cache.length - 1].names);
+      result.volume = R.measureVolume(body);
+      // The area of the solid is the sum of the areas of its faces, which the face list already holds.
+      result.area = named.faces.reduce((sum, f) => sum + f.area, 0);
+      try {
+        const props = R.measureShapeVolumeProperties(body);
+        result.centerOfMass = props.centerOfMass;
+        props.delete?.();
+      } catch {
+        result.centerOfMass = null;
+      }
+      result.valid = isValidShape(body);
+      result.faces = named.faces;
+      result.edges = named.edges;
+      if (opts.mesh !== false) {
+        const diag = dist(bmin, bmax);
+        if (!opts.maxTriangles) result.mesh = tessellate(body, diag);
+        else {
+          // With a limit (a part among many in an assembly) the coarsest mesh comes first, because a mesh that
+          // is thrown away costs as much as one that is kept: a screw with a modeled thread takes ten seconds
+          // at each setting and stays over the limit at all of them. The count of the coarse mesh then says
+          // whether a finer one will fit, and at most one finer mesh is made.
+          result.mesh = tessellate(body, diag, 5);
+          const n = result.mesh.indices.length / 3;
+          const finer = n * 4 <= opts.maxTriangles ? 1 : n * 2 <= opts.maxTriangles ? 2.5 : 0;
+          if (finer) {
+            const mesh = tessellate(body, diag, finer);
+            if (mesh.indices.length / 3 <= opts.maxTriangles) result.mesh = mesh;
+          }
+        }
+      }
+    }
+    result.ms = performance.now() - t0;
+    return result;
+  }
+
+  /** Round holes found in the current body from its geometry (see recognize.ts). */
+  recognizeHoles(): RecognizedHole[] {
+    if (!this.body) return [];
+    const mesh = tessellate(this.body, this.bodyDiag(this.body));
+    return recognizeHoles(this.body, (q) => pointInMesh(mesh.positions, mesh.indices, q));
+  }
+
+  exportSTEP(): Blob {
+    if (!this.body) throw new Error("Nothing to export");
+    return this.body.blobSTEP();
+  }
+
+  exportSTL(): Blob {
+    if (!this.body) throw new Error("Nothing to export");
+    const diag = this.bodyDiag(this.body);
+    return this.body.blobSTL({ binary: true, tolerance: diag * 2e-4, angularTolerance: 0.1 });
+  }
+
+  dispose(): void {
+    this.invalidateFrom(0);
+  }
+}
+
+/**
+ * Solids already read from STEP text, by the hash of the text (native kernel only, where a solid is not freed
+ * by hand). Splitting an assembly file reads every solid once; the parts made from the pieces find their solid
+ * here and are not read again from their text.
+ */
+const sharedImports = new Map<string, any>();
+export function shareImport(text: string, shape: any): void {
+  if (K.native) sharedImports.set(hashText(text), shape);
+}
+export function forgetSharedImports(): void {
+  sharedImports.clear();
+}
+
+export function isValidShape(shape: any): boolean {
+  try {
+    return K.isValid(shape);
+  } catch {
+    return true; // checker unavailable in this build
+  }
+}
+
+export function tessellate(shape: any, diag: number, coarse = 1): MeshData {
+  // `coarse` above 1 gives a lighter mesh (for a detailed part shown small among many in an assembly).
+  const tolerance = Math.max(diag * 2e-4, 1e-4) * coarse;
+  const opts = { tolerance, angularTolerance: Math.min(0.1 * coarse, 0.6) };
+  const m = shape.mesh(opts);
+  const e = shape.meshEdges(opts);
+  return {
+    positions: new Float32Array(m.vertices),
+    normals: new Float32Array(m.normals),
+    indices: new Uint32Array(m.triangles),
+    faceGroups: m.faceGroups,
+    lines: new Float32Array(e.lines),
+    edgeGroups: e.edgeGroups,
+  };
+}
+
+function cleanError(err: any): string {
+  if (typeof err === "number") {
+    const msg = K.failureMessage(err);
+    return msg ? `Geometry kernel error: ${msg}` : "The geometry kernel could not build this feature";
+  }
+  const msg = String(err?.message ?? err);
+  return msg.length > 200 ? msg.slice(0, 200) + "…" : msg;
+}
+
+export { cross, norm };

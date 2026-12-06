@@ -1,0 +1,463 @@
+// Measure tool: the entities a user picks, the numbers derived from them, and the panel and
+// annotation that show the numbers. Exact values come from the kernel (measurekernel.ts, in
+// the worker); this file holds the types, the vector algebra on the kernel's answers, and the
+// interface, and has no dependency on the geometry library.
+import type { EdgeMeta } from "./engine.ts";
+import type { V3 } from "./model.ts";
+import { dist, dot, sub } from "./model.ts";
+import { fmtLen, fmtLenUnit, fmtNum, getLengthUnit, h } from "./util.ts";
+import type { Viewer } from "./viewer.ts";
+
+export type Ref = { kind: "face"; id: number } | { kind: "edge"; id: number } | { kind: "vertex"; p: V3 };
+
+/** What the kernel reports about one entity. */
+export interface Geo {
+  kind: "face" | "edge" | "vertex";
+  type: "plane" | "cylinder" | "cone" | "sphere" | "torus" | "other" | "line" | "circle" | "curve" | "point";
+  area?: number;
+  length?: number;
+  normal?: V3; // flat face, unit
+  radius?: number; // cylinder, sphere, circular edge
+  axis?: { p: V3; d: V3 }; // cylinder axis, or the axis through the center of a circular edge
+  center?: V3; // circular edge, sphere
+  dir?: V3; // straight edge, unit
+  point?: V3; // vertex
+  full?: boolean; // a closed circle, as opposed to an arc
+  a?: V3;
+  b?: V3;
+}
+
+export interface MeasureReply {
+  geos: Geo[];
+  distance?: number;
+  p1?: V3;
+  p2?: V3;
+}
+
+export interface Row {
+  label: string;
+  value?: number;
+  unit?: "mm" | "mm²" | "°";
+  text?: string;
+}
+
+export interface Annotation {
+  a: V3;
+  b: V3;
+  label: string;
+  dashed?: boolean;
+}
+
+export interface Computed {
+  title: string;
+  rows: Row[];
+  lines: Annotation[];
+}
+
+const ANGLE_TOL = 0.01; // degrees: "parallel" and "perpendicular" are stated within this
+const LEN_TOL = 1e-6;
+
+const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const add3 = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const mul3 = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
+const norm3 = (a: V3): number => Math.hypot(a[0], a[1], a[2]);
+const deg = (r: number): number => (r * 180) / Math.PI;
+
+export const MINUS = "−";
+
+/** Display text of a row's value: true minus sign, units after the number. */
+export function rowText(r: Row): string {
+  if (r.text !== undefined) return r.text.replace(/-/g, MINUS);
+  // Rows hold millimeters; lengths and areas are shown in the display unit.
+  const inch = getLengthUnit() === "in";
+  if (r.unit === "mm") return fmtLenUnit(r.value ?? 0, 3).replace("-", MINUS);
+  if (r.unit === "mm²" && inch) return `${fmtNum((r.value ?? 0) / 25.4 ** 2, 4)} in²`;
+  const v = fmtNum(r.value ?? 0, 3).replace("-", MINUS);
+  return r.unit === "°" ? `${v}°` : r.unit ? `${v} ${r.unit}` : v;
+}
+
+/** What goes on the clipboard: the bare number with an ASCII minus, so it pastes into a field. */
+export function rowCopy(r: Row): string {
+  if (r.text !== undefined) return r.text;
+  if (r.unit === "mm") return fmtLen(r.value ?? 0, 4);
+  return fmtNum(r.unit === "mm²" && getLengthUnit() === "in" ? (r.value ?? 0) / 25.4 ** 2 : r.value ?? 0, 4);
+}
+
+/** An axis or edge direction has no sign; show the one whose first nonzero component is positive. */
+const canon = (v: V3): V3 => {
+  const k = v.findIndex((x) => Math.abs(x) > 1e-9);
+  return k >= 0 && v[k] < 0 ? [-v[0] || 0, -v[1] || 0, -v[2] || 0] : v;
+};
+const triple = (v: V3): string => `(${v.map((x) => fmtNum(x, 3)).join(", ")})`;
+
+const KIND_NAME: Record<string, string> = {
+  plane: "Flat face",
+  cylinder: "Cylindrical face",
+  cone: "Conical face",
+  sphere: "Spherical face",
+  torus: "Toroidal face",
+  other: "Curved face",
+  line: "Straight edge",
+  circle: "Circular edge",
+  curve: "Curved edge",
+  point: "Vertex",
+};
+export const geoName = (g: Geo): string => {
+  if (g.type === "circle" && !g.full) return "Circular arc";
+  return KIND_NAME[g.type] ?? "Entity";
+};
+
+/** The numbers that belong to one entity alone. */
+export function describeOne(g: Geo): Computed {
+  const rows: Row[] = [];
+  if (g.kind === "vertex") {
+    const p = g.point!;
+    rows.push({ label: "X", value: p[0], unit: "mm" }, { label: "Y", value: p[1], unit: "mm" }, { label: "Z", value: p[2], unit: "mm" });
+  } else if (g.kind === "face") {
+    rows.push({ label: "area", value: g.area, unit: "mm²" });
+    if (g.type === "plane") rows.push({ label: "normal", text: triple(g.normal!) });
+    if (g.radius !== undefined) {
+      rows.push({ label: "radius", value: g.radius, unit: "mm" }, { label: "diameter", value: 2 * g.radius, unit: "mm" });
+    }
+    if (g.type === "cylinder") rows.push({ label: "axis", text: triple(canon(g.axis!.d)) });
+  } else {
+    rows.push({ label: "length", value: g.length, unit: "mm" });
+    if (g.type === "circle") {
+      rows.push({ label: "radius", value: g.radius, unit: "mm" }, { label: "diameter", value: 2 * g.radius!, unit: "mm" });
+      rows.push({ label: "center", text: triple(g.center!) });
+    }
+    if (g.type === "line") rows.push({ label: "direction", text: triple(canon(g.dir!)) });
+  }
+  return { title: geoName(g), rows, lines: [] };
+}
+
+type Center = { pt: V3 } | { pt?: undefined; p: V3; d: V3 };
+
+function centerOf(g: Geo): Center | null {
+  if (g.type === "circle" && g.center) return { pt: g.center };
+  if (g.type === "sphere" && g.center) return { pt: g.center };
+  if (g.type === "cylinder" && g.axis) return { p: g.axis.p, d: g.axis.d };
+  return null;
+}
+
+const footOnLine = (pt: V3, p: V3, d: V3): V3 => add3(p, mul3(d, dot(sub(pt, p), d)));
+
+/** Closest pair of points between two centers (a point or an axis line). */
+function closest(a: Center, b: Center): [V3, V3] {
+  if (a.pt && b.pt) return [a.pt, b.pt];
+  if (a.pt && !b.pt) return [a.pt, footOnLine(a.pt, b.p, b.d)];
+  if (!a.pt && b.pt) return [footOnLine(b.pt, a.p, a.d), b.pt];
+  const l1 = a as { p: V3; d: V3 };
+  const l2 = b as { p: V3; d: V3 };
+  const n = cross(l1.d, l2.d);
+  if (norm3(n) < 1e-9) return [l1.p, footOnLine(l1.p, l2.p, l2.d)];
+  const w = sub(l2.p, l1.p);
+  const nn = dot(n, n);
+  const t = dot(cross(w, l2.d), n) / nn;
+  const s = dot(cross(w, l1.d), n) / nn;
+  return [add3(l1.p, mul3(l1.d, t)), add3(l2.p, mul3(l2.d, s))];
+}
+
+const lineDir = (g: Geo): V3 | null => (g.type === "plane" ? g.normal! : g.type === "line" ? g.dir! : null);
+
+/** Angle in degrees between two flat faces, two straight edges, or a face and an edge; else null. */
+export function angleBetween(a: Geo, b: Geo): number | null {
+  const u = lineDir(a);
+  const v = lineDir(b);
+  if (!u || !v) return null;
+  const c = Math.min(1, Math.abs(dot(u, v)));
+  const between = deg(Math.acos(c));
+  return a.type !== b.type ? 90 - between : between;
+}
+
+/** All the numbers for two picked entities. */
+export function describePair(a: Geo, b: Geo, reply: MeasureReply): Computed {
+  const rows: Row[] = [];
+  const lines: Annotation[] = [];
+  const p1 = reply.p1 ?? [0, 0, 0];
+  const p2 = reply.p2 ?? [0, 0, 0];
+  const minDist = reply.distance ?? dist(p1, p2);
+  const mm = (label: string, value: number): Row => ({ label, value, unit: "mm" });
+  const ang = angleBetween(a, b);
+  const parallelFaces = a.type === "plane" && b.type === "plane" && ang !== null && ang < ANGLE_TOL;
+
+  if (parallelFaces) {
+    // The gap between two parallel planes is measured along the normal, so it is exact however the faces overlap.
+    const n = a.normal!;
+    const s = dot(n, sub(p2, p1));
+    const gap = Math.abs(s);
+    rows.push(mm("distance", gap));
+    if (minDist > gap + LEN_TOL) rows.push(mm("closest distance", minDist));
+    const sep = mul3(n, s);
+    rows.push(mm("ΔX", sep[0]), mm("ΔY", sep[1]), mm("ΔZ", sep[2]));
+    lines.push({ a: p1, b: add3(p1, sep), label: `${fmtLenUnit(gap, 3)}` });
+  } else {
+    rows.push(mm("minimum distance", minDist));
+    const sep = sub(p2, p1);
+    rows.push(mm("ΔX", sep[0]), mm("ΔY", sep[1]), mm("ΔZ", sep[2]));
+    lines.push({ a: p1, b: p2, label: `${fmtLenUnit(minDist, 3)}` });
+  }
+
+  const ca = centerOf(a);
+  const cb = centerOf(b);
+  if (ca && cb) {
+    const [q1, q2] = closest(ca, cb);
+    const d = sub(q2, q1);
+    rows.push(mm("center distance", norm3(d)), mm("center ΔX", d[0]), mm("center ΔY", d[1]), mm("center ΔZ", d[2]));
+    lines.push({ a: q1, b: q2, label: `${fmtLenUnit(norm3(d), 3)}`, dashed: true });
+  }
+
+  if (ang !== null) {
+    rows.push({ label: "angle", value: ang, unit: "°" });
+    const bothSame = a.type === b.type;
+    if (bothSame && ang > ANGLE_TOL && ang < 90 - ANGLE_TOL) rows.push({ label: "supplement", value: 180 - ang, unit: "°" });
+    if (ang < ANGLE_TOL) rows.push({ label: "relation", text: "parallel" });
+    else if (Math.abs(ang - 90) < ANGLE_TOL) rows.push({ label: "relation", text: "perpendicular" });
+  }
+  return { title: `${geoName(a)} and ${geoName(b).toLowerCase()}`, rows, lines };
+}
+
+export function compute(reply: MeasureReply): Computed {
+  return reply.geos.length === 2 ? describePair(reply.geos[0], reply.geos[1], reply) : describeOne(reply.geos[0]);
+}
+
+// ---------- interface ----------
+
+export interface MeasureDeps {
+  viewer: Viewer;
+  host: HTMLElement; // the viewport: panel and overlay are children
+  kernel: { measure(refs: Ref[]): Promise<MeasureReply> };
+  edges: () => EdgeMeta[];
+  onChange: () => void; // mode switched on or off, for the toolbar and status line
+}
+
+const SVGNS = "http://www.w3.org/2000/svg";
+const VERTEX_PX = 7;
+
+export class MeasureTool {
+  active = false;
+  picks: Ref[] = [];
+  computed: Computed | null = null;
+  error = "";
+  private hoverVertex: V3 | null = null;
+  private svg: SVGSVGElement;
+  private panel: HTMLElement | null = null;
+  private seq = 0;
+
+  private d: MeasureDeps;
+
+  constructor(deps: MeasureDeps) {
+    this.d = deps;
+    this.svg = document.createElementNS(SVGNS, "svg") as SVGSVGElement;
+    this.svg.id = "measure-overlay";
+    deps.host.append(this.svg);
+  }
+
+  start(): void {
+    if (this.active) return;
+    this.active = true;
+    this.render();
+    this.d.onChange();
+  }
+
+  stop(): void {
+    if (!this.active) return;
+    this.active = false;
+    this.clear();
+    this.d.viewer.setHover(null);
+    this.render();
+    this.d.onChange();
+  }
+
+  toggle(): void {
+    if (this.active) this.stop();
+    else this.start();
+  }
+
+  clear(): void {
+    this.picks = [];
+    this.computed = null;
+    this.error = "";
+    this.seq++;
+    this.hoverVertex = null;
+    this.d.viewer.setSelection([]);
+    this.render();
+  }
+
+  /** The solid was rebuilt: face and edge ids may have changed, so the picks are dropped. */
+  onRebuild(): void {
+    if (this.active && this.picks.length) this.clear();
+  }
+
+  /** The vertex (edge endpoint) within a few pixels of the pointer, if it is not hidden behind the part. */
+  vertexAt(cx: number, cy: number): V3 | null {
+    const v = this.d.viewer;
+    const r = v.dom.getBoundingClientRect();
+    const cands: { p: V3; d: number }[] = [];
+    for (const e of this.d.edges()) {
+      if (e.seam) continue;
+      for (const p of [e.a, e.b]) {
+        const s = v.project(p);
+        const d = Math.hypot(r.left + s[0] - cx, r.top + s[1] - cy);
+        if (d <= VERTEX_PX) cands.push({ p, d });
+      }
+    }
+    cands.sort((a, b) => a.d - b.d);
+    const toCam = v.viewDirection();
+    const tol = 4 / v.pixelsPerUnit();
+    for (const c of cands) {
+      if (v.isClipped(c.p)) continue;
+      const s = v.project(c.p);
+      const hit = v.pick(r.left + s[0], r.top + s[1], { faces: true });
+      if (hit && hit.kind === "face" && dot(sub(c.p, hit.point), toCam) < -tol) continue;
+      return c.p;
+    }
+    return null;
+  }
+
+  refAt(cx: number, cy: number): Ref | null {
+    const vp = this.vertexAt(cx, cy);
+    if (vp) return { kind: "vertex", p: vp };
+    const p = this.d.viewer.pick(cx, cy, { faces: true, edges: true });
+    if (p && (p.kind === "face" || p.kind === "edge")) return { kind: p.kind, id: p.id };
+    return null;
+  }
+
+  hover(cx: number, cy: number): void {
+    const ref = this.refAt(cx, cy);
+    const v = this.d.viewer;
+    this.hoverVertex = ref?.kind === "vertex" ? ref.p : null;
+    v.setHover(ref && ref.kind !== "vertex" ? { kind: ref.kind, id: ref.id } : null);
+    v.dom.style.cursor = ref ? "pointer" : "";
+    this.drawOverlay();
+  }
+
+  async clickAt(cx: number, cy: number): Promise<void> {
+    const ref = this.refAt(cx, cy);
+    if (!ref) {
+      if (this.picks.length) this.clear();
+      return;
+    }
+    await this.pick(ref);
+  }
+
+  /** Add a pick. A third pick starts over with the new entity. */
+  async pick(ref: Ref): Promise<void> {
+    if (!this.active) this.start();
+    if (this.picks.length >= 2) this.picks = [];
+    this.picks.push(ref);
+    this.computed = null;
+    this.error = "";
+    const my = ++this.seq;
+    this.highlight();
+    this.render();
+    try {
+      const reply = await this.d.kernel.measure(this.picks);
+      if (my !== this.seq) return;
+      this.computed = compute(reply);
+    } catch (err: any) {
+      if (my !== this.seq) return;
+      this.error = String(err?.message ?? err);
+    }
+    this.render();
+  }
+
+  private highlight(): void {
+    this.d.viewer.setSelection(this.picks.flatMap((r) => (r.kind === "vertex" ? [] : [{ kind: r.kind, id: r.id }])));
+  }
+
+  /** What the tests read: the picks, the rows as displayed, and the annotation. */
+  result(): { picks: Ref[]; title: string; rows: { label: string; text: string; copy: string }[]; lines: Annotation[]; error: string } {
+    const c = this.computed;
+    return {
+      picks: this.picks.slice(),
+      title: c?.title ?? "",
+      rows: (c?.rows ?? []).map((r) => ({ label: r.label, text: rowText(r), copy: rowCopy(r) })),
+      lines: c?.lines ?? [],
+      error: this.error,
+    };
+  }
+
+  // ---------- drawing ----------
+
+  render(): void {
+    this.renderPanel();
+    this.drawOverlay();
+  }
+
+  redraw(): void {
+    if (this.active) this.drawOverlay();
+  }
+
+  private renderPanel(): void {
+    if (!this.active) {
+      this.panel?.remove();
+      this.panel = null;
+      return;
+    }
+    if (!this.panel) {
+      this.panel = h("div", { id: "measurepanel" });
+      this.d.host.append(this.panel);
+    }
+    const head = h(
+      "div",
+      { class: "mhead" },
+      h("span", { class: "mtitle" }, this.computed?.title ?? "Measure"),
+      h("button", { title: "Leave measure mode (Esc)", onclick: () => this.stop() }, "✕"),
+    );
+    const body: HTMLElement[] = [];
+    if (this.error) body.push(h("div", { class: "mnote" }, this.error));
+    else if (!this.picks.length) body.push(h("div", { class: "mnote" }, "Click a face, an edge or a corner."));
+    else if (!this.computed) body.push(h("div", { class: "mnote" }, "Measuring"));
+    else {
+      for (const r of this.computed.rows) {
+        const val = h("button", { class: "mval", title: "Copy the value", "data-label": r.label }, rowText(r));
+        val.addEventListener("click", () => {
+          void navigator.clipboard?.writeText(rowCopy(r)).catch(() => {});
+          val.classList.add("copied");
+          window.setTimeout(() => val.classList.remove("copied"), 700);
+        });
+        body.push(h("div", { class: "mrow" }, h("span", { class: "mlab" }, `${r.label} =`), val));
+      }
+      if (this.picks.length === 1) body.push(h("div", { class: "mnote" }, "Click a second face, edge or corner to measure between the two."));
+    }
+    this.panel.replaceChildren(head, ...body);
+  }
+
+  private drawOverlay(): void {
+    const svg = this.svg;
+    svg.replaceChildren();
+    if (!this.active) return;
+    const v = this.d.viewer;
+    const mk = (tag: string, attrs: Record<string, string | number>): SVGElement => {
+      const el = document.createElementNS(SVGNS, tag);
+      for (const [k, val] of Object.entries(attrs)) el.setAttribute(k, String(val));
+      svg.append(el);
+      return el;
+    };
+    const dot = (p: V3, cls: string) => {
+      const s = v.project(p);
+      mk("circle", { cx: s[0], cy: s[1], r: 5, class: cls });
+    };
+    if (this.hoverVertex) dot(this.hoverVertex, "mdot hover");
+    for (const r of this.picks) if (r.kind === "vertex") dot(r.p, "mdot pick");
+    // Every line first, then the labels, so no line crosses a label.
+    for (const l of this.computed?.lines ?? []) {
+      const a = v.project(l.a);
+      const b = v.project(l.b);
+      mk("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], class: l.dashed ? "mline dashed" : "mline" });
+      for (const s of [a, b]) mk("circle", { cx: s[0], cy: s[1], r: 3.5, class: l.dashed ? "mend dashed" : "mend" });
+    }
+    for (const l of this.computed?.lines ?? []) {
+      const a = v.project(l.a);
+      const b = v.project(l.b);
+      const mx = (a[0] + b[0]) / 2;
+      // The center-to-center label sits below the line so it never covers the closest-point label.
+      const my = (a[1] + b[1]) / 2 + (l.dashed ? 24 : 0);
+      const w = l.label.length * 6.6 + 12;
+      mk("rect", { x: mx - w / 2, y: my - 10, width: w, height: 20, rx: 6, class: l.dashed ? "mchip dashed" : "mchip" });
+      const t = mk("text", { x: mx, y: my + 4, class: "mtext", "text-anchor": "middle" });
+      t.textContent = l.label.replace(/-/g, MINUS);
+    }
+  }
+}

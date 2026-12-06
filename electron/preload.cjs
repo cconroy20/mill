@@ -1,0 +1,25 @@
+// Bridge between the Mill web app and the desktop shell.
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
+
+// The channel to the native kernel is handed to the page as a message with a port: a port cannot cross the
+// bridge as an ordinary value.
+ipcRenderer.on("mill:kernel-port", (ev, info) => {
+  window.postMessage({ millKernel: true, native: !!(info && info.native) }, "*", ev.ports || []);
+});
+
+contextBridge.exposeInMainWorld("millNative", {
+  kernelConnect: () => ipcRenderer.send("mill:kernel-connect"),
+  save: (opts) => ipcRenderer.invoke("mill:save", opts),
+  setTitle: (opts) => ipcRenderer.invoke("mill:set-title", opts),
+  setUnits: (u) => ipcRenderer.send("mill:units", u),
+  claude: (opts) => ipcRenderer.invoke("mill:claude", opts),
+  read: (path) => ipcRenderer.invoke("mill:read", path),
+  pathOf: (file) => {
+    try {
+      return webUtils.getPathForFile(file) || "";
+    } catch {
+      return "";
+    }
+  },
+  onCommand: (fn) => ipcRenderer.on("mill:command", (_ev, command, arg) => fn(command, arg)),
+});

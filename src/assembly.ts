@@ -1,0 +1,484 @@
+// Assemblies: several parts in one scene. An assembly lists parts (each a whole Mill part document, stored inside
+// the assembly file) and instances (one placement of a part: a position and a rotation). One part can be placed
+// many times. Pure module: no DOM, no kernel.
+import { newId } from "./model.ts";
+import type { PartDocument, V3 } from "./model.ts";
+import type { Mate } from "./mates.ts";
+
+/** A rotation as a unit quaternion [x, y, z, w]. */
+export type Quat = [number, number, number, number];
+/** A 4 x 4 matrix in column order (the order three.js uses). */
+export type Mat4 = number[];
+export type Box = { min: V3; max: V3 };
+
+export interface AsmPart {
+  id: string;
+  name: string;
+  doc: PartDocument;
+  /** The file the part came from, for display. */
+  source?: string;
+  /**
+   * Desktop app: the full path of the file the part is linked to. The part is brought up to date from the file
+   * when the assembly is opened, and a Mill part file is written again when the assembly is saved with changes
+   * to the part. Without a path the part lives only inside the assembly file.
+   */
+  path?: string;
+}
+
+export interface AsmInstance {
+  id: string;
+  part: string;
+  name: string;
+  pos: V3;
+  quat: Quat;
+  color?: string;
+  hidden?: boolean;
+  /** A fixed part does not move when mates are solved. The first part placed in an assembly starts fixed. */
+  fixed?: boolean;
+  /** The sub-assembly that holds the placement (the id of a group), if any. */
+  group?: string;
+}
+
+/** A sub-assembly: a named set of placed parts, which may sit inside another. Groups come in with a STEP assembly. */
+export interface AsmGroup {
+  id: string;
+  name: string;
+  /** The group that holds this group; absent at the top. */
+  parent?: string;
+}
+
+export interface AssemblyDocument {
+  format: "mill-assembly";
+  version: 1;
+  name: string;
+  units: "mm" | "in";
+  parts: AsmPart[];
+  instances: AsmInstance[];
+  /** Rules that hold placed parts together (mates.ts). */
+  mates?: Mate[];
+  /** The name of the color palette of the parts (PALETTES); Pastel if absent. */
+  palette?: string;
+  /** Sub-assemblies (see AsmGroup). */
+  groups?: AsmGroup[];
+}
+
+/** Part colors: light, and told apart by lightness as well as hue (safe for red/green color blindness). */
+/**
+ * Palettes for the colors of the parts. Every palette has eight colors, and in every palette each pair of
+ * colors stays apart for red/green color blindness as well as for normal vision (the smallest difference of
+ * any pair, simulated for protan and deutan vision, is 8.6 CIELAB units: test/palettes.test.ts checks this).
+ * Lightness varies within a palette, so that two parts are told apart by more than hue.
+ */
+export const PALETTES: Record<string, string[]> = {
+  Pastel: ["#d3dae2", "#8fb5ea", "#f3c27a", "#8d76cc", "#5cc0c8", "#f6ecb0", "#c9709f", "#c88c78"],
+  Jungle: ["#2f7d4f", "#a8d08d", "#f0d77b", "#a8693a", "#3d8fb3", "#f08a24", "#e6a3d6", "#e4ecd9"],
+  Space: ["#4a50a8", "#9c7fe0", "#e06aa9", "#45c4dc", "#f2c14e", "#1f7a8c", "#c4623a", "#eef2f8"],
+  Muted: ["#62758a", "#b4bfa3", "#a3705a", "#e6dcb8", "#bcaecf", "#eef1f4", "#3f6f9f", "#d39c78"],
+  Metal: ["#c9ced4", "#7f8b99", "#d0a84a", "#b5683f", "#4f5661", "#3f79c4", "#8f86b3", "#eadfc4"],
+  Ocean: ["#1f5f8b", "#2aa198", "#8fd6dd", "#e6f4f1", "#f08a6b", "#ecd9a0", "#5c7482", "#b9a0d6"],
+  Ember: ["#5f4391", "#b8477f", "#e4572e", "#f29e4c", "#f6d06f", "#fbeec1", "#8d5b4c", "#c9b7d8"],
+  Blueprint: ["#eef3f9", "#d2deec", "#b3c6de", "#92acd0", "#7090bd", "#5475a6", "#3d5b8a", "#2b426b"],
+};
+export const DEFAULT_PALETTE = "Pastel";
+/** The colors of the first version of the Pastel palette, by position: files made then still hold them. */
+const FIRST_PASTEL = ["#d3dae2", "#8fb5ea", "#f3c27a", "#b9a6e6", "#86d3d8", "#f0e190", "#e9aacb", "#9aa7b6"];
+export const PART_COLORS = PALETTES[DEFAULT_PALETTE];
+
+/** The colors of the palette an assembly uses. */
+export const paletteOf = (asm: { palette?: string }): string[] => PALETTES[asm.palette ?? ""] ?? PALETTES[DEFAULT_PALETTE];
+
+/**
+ * Change the palette of an assembly. A part whose color is a color of the palette in use takes the color at
+ * the same position of the new palette; a color from somewhere else is left as it is.
+ */
+export function setPalette(asm: AssemblyDocument, name: string): void {
+  const to = PALETTES[name];
+  if (!to) return;
+  const from = paletteOf(asm);
+  for (const i of asm.instances) {
+    if (!i.color) continue;
+    let k = from.indexOf(i.color);
+    if (k < 0) k = FIRST_PASTEL.indexOf(i.color);
+    if (k >= 0) i.color = to[k];
+  }
+  asm.palette = name;
+}
+
+export function emptyAssembly(name = "Assembly"): AssemblyDocument {
+  return { format: "mill-assembly", version: 1, name, units: "mm", parts: [], instances: [] };
+}
+
+export const isAssemblyText = (text: string): boolean => /"format"\s*:\s*"mill-assembly"/.test(text.slice(0, 400));
+
+export function parseAssembly(text: string): AssemblyDocument {
+  const a = JSON.parse(text);
+  if (!a || a.format !== "mill-assembly" || !Array.isArray(a.parts) || !Array.isArray(a.instances)) throw new Error("This is not a Mill assembly file");
+  const ids = new Set(a.parts.map((p: AsmPart) => p.id));
+  for (const p of a.parts) if (!p.doc || p.doc.format !== "mill-part" || !Array.isArray(p.doc.features)) throw new Error(`The part "${p.name}" in this assembly cannot be read`);
+  a.instances = a.instances.filter((i: AsmInstance) => ids.has(i.part));
+  for (const i of a.instances as AsmInstance[]) {
+    if (!Array.isArray(i.pos) || i.pos.length !== 3) i.pos = [0, 0, 0];
+    i.quat = Array.isArray(i.quat) && i.quat.length === 4 ? normQuat(i.quat) : [0, 0, 0, 1];
+  }
+  if (a.units !== "in") a.units = "mm";
+  if (a.palette !== undefined && !PALETTES[a.palette]) delete a.palette;
+  // Sub-assemblies: a group must have an id and a name; a parent or a membership that names no group is dropped.
+  const groups: AsmGroup[] = (Array.isArray(a.groups) ? a.groups : []).filter((g: AsmGroup) => g && typeof g.id === "string" && typeof g.name === "string");
+  const groupIds = new Set(groups.map((g) => g.id));
+  for (const g of groups) if (g.parent !== undefined && (!groupIds.has(g.parent) || g.parent === g.id)) delete g.parent;
+  for (const i of a.instances as AsmInstance[]) if (i.group !== undefined && !groupIds.has(i.group)) delete i.group;
+  if (groups.length) a.groups = groups;
+  else delete a.groups;
+  const placed = new Set(a.instances.map((i: AsmInstance) => i.id));
+  a.mates = (Array.isArray(a.mates) ? a.mates : []).filter((m: Mate) => m && m.a && m.b && placed.has(m.a.inst) && placed.has(m.b.inst));
+  return a as AssemblyDocument;
+}
+
+// ---------- rotations and matrices ----------
+
+export function normQuat(q: Quat): Quat {
+  const n = Math.hypot(q[0], q[1], q[2], q[3]);
+  return n > 1e-12 ? [q[0] / n, q[1] / n, q[2] / n, q[3] / n] : [0, 0, 0, 1];
+}
+
+/** a then b: the rotation that turns by b first and by a second (a * b). */
+export function mulQuat(a: Quat, b: Quat): Quat {
+  const [ax, ay, az, aw] = a;
+  const [bx, by, bz, bw] = b;
+  return [aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz];
+}
+
+export function axisQuat(axis: V3, deg: number): Quat {
+  const n = Math.hypot(axis[0], axis[1], axis[2]) || 1;
+  const t = (deg * Math.PI) / 360;
+  const s = Math.sin(t) / n;
+  return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(t)];
+}
+
+export function rotate(q: Quat, v: V3): V3 {
+  const [x, y, z, w] = q;
+  // v + 2 w (u x v) + 2 u x (u x v), with u = (x, y, z)
+  const cx = y * v[2] - z * v[1];
+  const cy = z * v[0] - x * v[2];
+  const cz = x * v[1] - y * v[0];
+  return [v[0] + 2 * (w * cx + y * cz - z * cy), v[1] + 2 * (w * cy + z * cx - x * cz), v[2] + 2 * (w * cz + x * cy - y * cx)];
+}
+
+/**
+ * Turns about the fixed world axes, in degrees: first about X, then about Y, then about Z. These are the three
+ * angles shown for a placed part.
+ */
+export function quatFromAngles(deg: V3): Quat {
+  return normQuat(mulQuat(axisQuat([0, 0, 1], deg[2]), mulQuat(axisQuat([0, 1, 0], deg[1]), axisQuat([1, 0, 0], deg[0]))));
+}
+
+export function anglesFromQuat(q: Quat): V3 {
+  const [x, y, z, w] = q;
+  // Rotation matrix R = Rz Ry Rx.
+  const r20 = 2 * (x * z - w * y);
+  const d = (v: number) => (v * 180) / Math.PI;
+  const clean = (v: number) => (Math.abs(v) < 1e-9 ? 0 : v);
+  if (Math.abs(r20) > 1 - 1e-12) {
+    // Looking straight along the Y turn: the X and Z turns act about one line, so Z is taken as zero.
+    const r01 = 2 * (x * y - w * z);
+    const r11 = 1 - 2 * (x * x + z * z);
+    return [clean(d(Math.atan2(r01 * Math.sign(-r20), r11))), -90 * Math.sign(r20), 0];
+  }
+  const r21 = 2 * (y * z + w * x);
+  const r22 = 1 - 2 * (x * x + y * y);
+  const r10 = 2 * (x * y + w * z);
+  const r00 = 1 - 2 * (y * y + z * z);
+  return [clean(d(Math.atan2(r21, r22))), clean(d(Math.asin(-r20))), clean(d(Math.atan2(r10, r00)))];
+}
+
+export function matrixOf(pos: V3, q: Quat): Mat4 {
+  const [x, y, z, w] = q;
+  return [
+    1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y), 0,
+    2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x), 0,
+    2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y), 0,
+    pos[0], pos[1], pos[2], 1,
+  ];
+}
+
+export const applyMat = (m: Mat4, p: V3): V3 => [m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13], m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]];
+
+/** Where instance `other` sits as seen from the frame of instance `home` (used to show the rest of the assembly around a part that is being edited). */
+export function relativePlacement(home: AsmInstance, other: AsmInstance): { pos: V3; quat: Quat } {
+  const inv: Quat = [-home.quat[0], -home.quat[1], -home.quat[2], home.quat[3]];
+  const d: V3 = [other.pos[0] - home.pos[0], other.pos[1] - home.pos[1], other.pos[2] - home.pos[2]];
+  return { pos: rotate(inv, d), quat: normQuat(mulQuat(inv, other.quat)) };
+}
+
+/** The box around a placed part, from the box of the part itself. */
+export function placedBox(box: Box, inst: AsmInstance): Box {
+  const m = matrixOf(inst.pos, inst.quat);
+  const min: V3 = [Infinity, Infinity, Infinity];
+  const max: V3 = [-Infinity, -Infinity, -Infinity];
+  for (const x of [box.min[0], box.max[0]]) for (const y of [box.min[1], box.max[1]]) for (const z of [box.min[2], box.max[2]]) {
+    const p = applyMat(m, [x, y, z]);
+    for (let k = 0; k < 3; k++) {
+      min[k] = Math.min(min[k], p[k]);
+      max[k] = Math.max(max[k], p[k]);
+    }
+  }
+  return { min, max };
+}
+
+export function assemblyBox(asm: AssemblyDocument, boxOf: (partId: string) => Box | null | undefined): Box | null {
+  let out: Box | null = null;
+  for (const i of asm.instances) {
+    if (i.hidden) continue;
+    const b = boxOf(i.part);
+    if (!b) continue;
+    const p = placedBox(b, i);
+    out = out ? { min: out.min.map((v, k) => Math.min(v, p.min[k])) as V3, max: out.max.map((v, k) => Math.max(v, p.max[k])) as V3 } : p;
+  }
+  return out;
+}
+
+// ---------- editing ----------
+
+export const partOf = (asm: AssemblyDocument, inst: AsmInstance): AsmPart | undefined => asm.parts.find((p) => p.id === inst.part);
+export const instancesOf = (asm: AssemblyDocument, partId: string): AsmInstance[] => asm.instances.filter((i) => i.part === partId);
+
+/** "Plate:1", "Plate:2": the part name and the next free number. */
+function instanceName(asm: AssemblyDocument, part: AsmPart): string {
+  const used = new Set(asm.instances.map((i) => i.name));
+  for (let n = 1; ; n++) if (!used.has(`${part.name}:${n}`)) return `${part.name}:${n}`;
+}
+
+function nextColor(asm: AssemblyDocument): string {
+  const colors = paletteOf(asm);
+  const count = new Map(colors.map((c) => [c, 0]));
+  for (const i of asm.instances) if (i.color && count.has(i.color)) count.set(i.color, count.get(i.color)! + 1);
+  return colors.reduce((best, c) => (count.get(c)! < count.get(best)! ? c : best), colors[0]);
+}
+
+/** The length of a part document as text. A document is never changed in place, so the length is worked out once. */
+const lengths = new WeakMap<object, number>();
+function textLength(doc: PartDocument): number {
+  let n = lengths.get(doc);
+  if (n === undefined) lengths.set(doc, (n = JSON.stringify(doc).length));
+  return n;
+}
+
+/**
+ * Add a part document to the assembly and place it once. A document identical to a part already in the assembly
+ * is not stored twice: the new instance uses the part that is there.
+ */
+export function addPart(asm: AssemblyDocument, doc: PartDocument, opts: { source?: string; pos?: V3; path?: string } = {}): AsmInstance {
+  const text = JSON.stringify(doc);
+  // Most parts differ in the length of their text already; only a part of the same length is compared in full.
+  // (Comparing every part in full, for every part added, took most of a minute on an assembly of 900 parts.)
+  let part = asm.parts.find((p) => textLength(p.doc) === text.length && JSON.stringify(p.doc) === text);
+  if (!part) {
+    const names = new Set(asm.parts.map((p) => p.name));
+    let name = doc.name || "Part";
+    for (let n = 2; names.has(name); n++) name = `${doc.name || "Part"} (${n})`;
+    part = { id: newId("pt"), name, doc: JSON.parse(text), source: opts.source };
+    lengths.set(part.doc, text.length);
+    if (opts.path) part.path = opts.path;
+    asm.parts.push(part);
+  }
+  return addInstance(asm, part.id, opts.pos);
+}
+
+export function addInstance(asm: AssemblyDocument, partId: string, pos: V3 = [0, 0, 0]): AsmInstance {
+  const part = asm.parts.find((p) => p.id === partId);
+  if (!part) throw new Error("The part is not in this assembly");
+  // Every placement of one part shares the color of the first, so that equal parts look equal.
+  const first = asm.instances.find((i) => i.part === partId);
+  const inst: AsmInstance = { id: newId("in"), part: partId, name: instanceName(asm, part), pos: [...pos] as V3, quat: [0, 0, 0, 1], color: first?.color ?? nextColor(asm) };
+  if (!asm.instances.length) inst.fixed = true; // the first part is the one the others are mated to
+  asm.instances.push(inst);
+  return inst;
+}
+
+export function duplicateInstance(asm: AssemblyDocument, id: string, offset: V3): AsmInstance | null {
+  const src = asm.instances.find((i) => i.id === id);
+  if (!src) return null;
+  const inst = addInstance(asm, src.part, [src.pos[0] + offset[0], src.pos[1] + offset[1], src.pos[2] + offset[2]]);
+  inst.quat = [...src.quat] as Quat;
+  inst.color = src.color;
+  if (src.group !== undefined) inst.group = src.group; // a copy stays in the sub-assembly of the original
+  return inst;
+}
+
+export type Repeat =
+  | { kind: "line"; axis: "x" | "y" | "z"; count: number; spacing: number }
+  /** Around a world axis through the origin of the assembly; `angle` is the whole angle covered (360 = a full circle). */
+  | { kind: "circle"; axis: "x" | "y" | "z"; count: number; angle: number };
+
+/**
+ * More placements of the part of one placement, in a row or around a circle. `count` includes the one that is
+ * there, so count - 1 placements are added. A full circle does not put a copy on top of the first.
+ */
+export function repeatInstance(asm: AssemblyDocument, id: string, r: Repeat): AsmInstance[] {
+  const src = asm.instances.find((i) => i.id === id);
+  const count = Math.round(r.count);
+  if (!src || !(count >= 2) || count > 500) return [];
+  const ax: V3 = r.axis === "x" ? [1, 0, 0] : r.axis === "y" ? [0, 1, 0] : [0, 0, 1];
+  const out: AsmInstance[] = [];
+  for (let k = 1; k < count; k++) {
+    const inst = addInstance(asm, src.part);
+    inst.color = src.color;
+    if (src.group !== undefined) inst.group = src.group;
+    if (r.kind === "line") {
+      inst.pos = [src.pos[0] + ax[0] * r.spacing * k, src.pos[1] + ax[1] * r.spacing * k, src.pos[2] + ax[2] * r.spacing * k];
+      inst.quat = [...src.quat] as Quat;
+    } else {
+      const full = Math.abs(Math.abs(r.angle) - 360) < 1e-9;
+      const q = axisQuat(ax, ((full ? r.angle / count : r.angle / (count - 1)) * k));
+      inst.pos = rotate(q, src.pos).map((v) => +v.toFixed(9)) as V3;
+      inst.quat = normQuat(mulQuat(q, src.quat));
+    }
+    out.push(inst);
+  }
+  return out;
+}
+
+/** Remove a placement. A part with no placement left is dropped from the assembly. */
+export function removeInstance(asm: AssemblyDocument, id: string): void {
+  removeInstances(asm, new Set([id]));
+}
+
+/** Take several placements out at once, with their mates, the parts no longer placed, and the groups left empty. */
+export function removeInstances(asm: AssemblyDocument, ids: Set<string>): void {
+  asm.instances = asm.instances.filter((i) => !ids.has(i.id));
+  if (asm.mates) asm.mates = asm.mates.filter((m) => !ids.has(m.a.inst) && !ids.has(m.b.inst));
+  const used = new Set(asm.instances.map((i) => i.part));
+  asm.parts = asm.parts.filter((p) => used.has(p.id));
+  pruneGroups(asm);
+}
+
+// ---------- sub-assemblies ----------
+
+/** The ids of a group and of every group inside it. */
+export function groupTree(asm: AssemblyDocument, groupId: string): Set<string> {
+  const out = new Set([groupId]);
+  // A group lists after its parent in most files, but not by rule: sweep until nothing is added.
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const g of asm.groups ?? []) if (g.parent !== undefined && out.has(g.parent) && !out.has(g.id)) grew = !!out.add(g.id);
+  }
+  return out;
+}
+
+/** Every placement in a group, at any depth. */
+export function groupInstances(asm: AssemblyDocument, groupId: string): AsmInstance[] {
+  const ids = groupTree(asm, groupId);
+  return asm.instances.filter((i) => i.group !== undefined && ids.has(i.group));
+}
+
+/** Drop the groups that hold no placement at any depth. */
+export function pruneGroups(asm: AssemblyDocument): void {
+  if (!asm.groups) return;
+  const byId = new Map(asm.groups.map((g) => [g.id, g]));
+  const live = new Set<string>();
+  for (const i of asm.instances) for (let g = i.group !== undefined ? byId.get(i.group) : undefined; g && !live.has(g.id); g = g.parent !== undefined ? byId.get(g.parent) : undefined) live.add(g.id);
+  asm.groups = asm.groups.filter((g) => live.has(g.id));
+  if (!asm.groups.length) delete asm.groups;
+}
+
+/** Delete a sub-assembly: every placement inside it, at any depth. */
+export function removeGroup(asm: AssemblyDocument, groupId: string): void {
+  removeInstances(asm, new Set(groupInstances(asm, groupId).map((i) => i.id)));
+}
+
+/** Rename a part; placements that still carry the default name ("Old:2") follow. */
+export function renamePart(asm: AssemblyDocument, partId: string, name: string): void {
+  const part = asm.parts.find((p) => p.id === partId);
+  if (!part || !name.trim() || name === part.name) return;
+  const old = part.name;
+  part.name = name.trim();
+  part.doc = { ...part.doc, name: part.name }; // a new object: part documents are never changed in place (undo keeps them by reference)
+  for (const i of instancesOf(asm, partId)) {
+    const m = /^(.*):(\d+)$/.exec(i.name);
+    if (m && m[1] === old) i.name = `${part.name}:${m[2]}`;
+  }
+}
+
+/** A spot for a new part: beside the parts already placed, along +X, with a gap. */
+export function freeSpot(asm: AssemblyDocument, boxOf: (partId: string) => Box | null | undefined, incoming: Box | null): V3 {
+  const all = assemblyBox(asm, boxOf);
+  if (!all || !incoming) return [0, 0, 0];
+  const gap = Math.max(5, 0.15 * Math.max(all.max[0] - all.min[0], incoming.max[0] - incoming.min[0]));
+  return [all.max[0] + gap - incoming.min[0], (all.min[1] + all.max[1]) / 2 - (incoming.min[1] + incoming.max[1]) / 2, all.min[2] - incoming.min[2]];
+}
+
+// ---------- linked part files ----------
+
+const isStepPath = (path: string): boolean => /\.(step|stp)$/i.test(path);
+
+/**
+ * Bring every linked part up to date from its file. `read` gives the text of a file, or null if the file cannot
+ * be read (then the copy inside the assembly is kept). Returns the names of the parts that changed.
+ */
+export async function refreshLinked(asm: AssemblyDocument, read: (path: string) => Promise<string | null>): Promise<string[]> {
+  const changed: string[] = [];
+  for (const part of asm.parts) {
+    if (!part.path) continue;
+    let text: string | null = null;
+    try {
+      text = await read(part.path);
+    } catch {
+      text = null;
+    }
+    if (text === null) continue;
+    if (isStepPath(part.path)) {
+      // A STEP link feeds the import feature; features added on top of the import inside Mill are kept.
+      const imp = part.doc.features.find((f) => f.type === "import");
+      if (imp && imp.type === "import" && imp.data !== text) {
+        part.doc = { ...part.doc, features: part.doc.features.map((f) => (f === imp ? { ...imp, data: text! } : f)) };
+        changed.push(part.name);
+      }
+      continue;
+    }
+    let doc: PartDocument;
+    try {
+      doc = JSON.parse(text);
+    } catch {
+      continue;
+    }
+    if (!doc || doc.format !== "mill-part" || !Array.isArray(doc.features)) continue;
+    if (JSON.stringify(doc) === JSON.stringify(part.doc)) continue;
+    const name = doc.name;
+    part.doc = doc;
+    if (name && name !== part.name) renamePart(asm, part.id, name);
+    part.doc.name = part.name;
+    changed.push(part.name);
+  }
+  return changed;
+}
+
+/**
+ * The linked Mill part files that differ from the parts in the assembly: what a save of the assembly must write
+ * so that the files and the assembly agree. Only an existing Mill part file is written again; a missing file is
+ * not made, and STEP files are never written.
+ */
+export async function linkedWrites(asm: AssemblyDocument, read: (path: string) => Promise<string | null>): Promise<{ path: string; text: string; name: string }[]> {
+  const out: { path: string; text: string; name: string }[] = [];
+  for (const part of asm.parts) {
+    if (!part.path || isStepPath(part.path)) continue;
+    let now: string | null = null;
+    try {
+      now = await read(part.path);
+    } catch {
+      now = null;
+    }
+    // Only a file that is there and is a Mill part is written over: a path in an assembly file from elsewhere
+    // must never be able to create or replace any other kind of file.
+    if (now === null || !/\.mill$/i.test(part.path)) continue;
+    let same = false;
+    try {
+      const onDisk = JSON.parse(now);
+      if (!onDisk || onDisk.format !== "mill-part" || !Array.isArray(onDisk.features)) continue;
+      same = JSON.stringify(onDisk) === JSON.stringify(part.doc);
+    } catch {
+      continue;
+    }
+    if (!same) out.push({ path: part.path, text: JSON.stringify(part.doc, null, 2), name: part.name });
+  }
+  return out;
+}

@@ -1,0 +1,143 @@
+// The requests the geometry kernel answers, whichever kernel is behind them: the WebAssembly kernel in a web
+// worker (worker.ts) or the native kernel in a process of its own (nativehost.ts).
+import { Engine, forgetSharedImports } from "./engine.ts";
+import { K } from "./kernel/index.ts";
+import { measureRefs } from "./measurekernel.ts";
+import { assemblySheet, assemblySTEP, overlaps, splitSTEP } from "./asmkernel.ts";
+import type { PlacedBody } from "./asmkernel.ts";
+import { faceToDXF, sketchToDXF, projectionToDXF } from "./dxf.ts";
+import { drawingSheet, sheetToDXF, sheetToPDF } from "./drawing.ts";
+
+let engine: Engine | null = null;
+// One engine per part of an assembly, by part id, so that each part keeps its own build cache. Oldest go first.
+const partEngines = new Map<string, Engine>();
+// The WebAssembly kernel has 4 GB in all; the native kernel has the memory of the machine.
+const maxPartEngines = (): number => (K.native ? 20000 : 400);
+
+/** The placed solids of an assembly, from the parts built last. A part with no solid is left out. */
+function placedBodies(items: { id: string; name: string; key: string; pos: any; quat: any; color?: string }[]): PlacedBody[] {
+  const out: PlacedBody[] = [];
+  for (const i of items) {
+    const body = partEngines.get(i.key)?.body;
+    if (body) out.push({ id: i.id, name: i.name, body, pos: i.pos, quat: i.quat, color: i.color, part: i.key });
+  }
+  return out;
+}
+
+export interface HostReply {
+  reply: { id: number; ok: boolean; result?: any; error?: string };
+  /** Buffers of the reply that can be handed over without a copy. */
+  transfer: ArrayBuffer[];
+}
+
+/** Answer one request. `ready` resolves when the kernel is loaded. */
+export async function answer(ready: Promise<void>, msg: { id: number; type: string; payload?: any }): Promise<HostReply> {
+  const { id, type, payload } = msg;
+  try {
+    await ready;
+    const eng = (engine ??= new Engine());
+    let result: any;
+    const transfer: ArrayBuffer[] = [];
+    switch (type) {
+      case "init":
+        result = true;
+        break;
+      case "rebuild": {
+        await eng.prepare(payload.features);
+        result = eng.rebuild(payload.features, { upTo: payload.upTo, mesh: true });
+        if (result.mesh) {
+          transfer.push(
+            result.mesh.positions.buffer,
+            result.mesh.normals.buffer,
+            result.mesh.indices.buffer,
+            result.mesh.lines.buffer,
+          );
+        }
+        break;
+      }
+      case "buildPart": {
+        let pe = partEngines.get(payload.key);
+        if (pe) partEngines.delete(payload.key);
+        else pe = new Engine();
+        partEngines.set(payload.key, pe); // most recently used last
+        while (partEngines.size > maxPartEngines()) {
+          const [oldest, old] = partEngines.entries().next().value!;
+          old.dispose();
+          partEngines.delete(oldest);
+        }
+        await pe.prepare(payload.features);
+        // In an assembly a part is one of many on screen: a part with very fine detail gets a lighter mesh.
+        result = pe.rebuild(payload.features, { mesh: true, maxTriangles: 40000 });
+        if (result.mesh) transfer.push(result.mesh.positions.buffer, result.mesh.normals.buffer, result.mesh.indices.buffer, result.mesh.lines.buffer);
+        break;
+      }
+      case "asmOverlaps":
+        result = overlaps(placedBodies(payload.items));
+        break;
+      case "asmSTEP":
+        result = await assemblySTEP(placedBodies(payload.items)).arrayBuffer();
+        transfer.push(result);
+        break;
+      case "asmDrawing": {
+        // Three views of the assembly as placed, on the same sheet as a part drawing.
+        const sheet = assemblySheet(placedBodies(payload.items), payload.meta, payload.settings);
+        if (payload.format === "pdf") {
+          result = sheetToPDF(sheet, payload.meta.name).buffer;
+          transfer.push(result);
+        } else result = sheetToDXF(sheet);
+        break;
+      }
+      case "splitSTEP":
+        result = await splitSTEP(payload.text);
+        break;
+      case "dropParts": {
+        for (const [key, pe] of partEngines) {
+          if ((payload.keep as string[]).includes(key)) continue;
+          pe.dispose();
+          partEngines.delete(key);
+        }
+        if (!(payload.keep as string[]).length) forgetSharedImports();
+        result = true;
+        break;
+      }
+      case "exportSTEP":
+        result = await eng.exportSTEP().arrayBuffer();
+        transfer.push(result);
+        break;
+      case "exportSTL":
+        result = await eng.exportSTL().arrayBuffer();
+        transfer.push(result);
+        break;
+      case "recognizeHoles":
+        result = eng.recognizeHoles();
+        break;
+      case "measure":
+        result = measureRefs(eng.body, payload.refs);
+        break;
+      case "dxfFace":
+        result = faceToDXF(eng.body, payload.faceId);
+        break;
+      case "dxfSketch":
+        result = sketchToDXF(payload.profiles);
+        break;
+      case "dxfProjection":
+        result = projectionToDXF(eng.body, payload.view);
+        break;
+      case "drawingSheet":
+        result = drawingSheet(eng.body, payload.meta, payload.settings);
+        break;
+      case "drawingDXF":
+        result = sheetToDXF(drawingSheet(eng.body, payload.meta, payload.settings));
+        break;
+      case "drawingPDF":
+        result = sheetToPDF(drawingSheet(eng.body, payload.meta, payload.settings), payload.meta.name).buffer;
+        transfer.push(result);
+        break;
+      default:
+        throw new Error(`Unknown request ${type}`);
+    }
+    return { reply: { id, ok: true, result }, transfer };
+  } catch (err: any) {
+    return { reply: { id, ok: false, error: String(err?.message ?? err) }, transfer: [] };
+  }
+}

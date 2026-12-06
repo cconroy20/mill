@@ -1,0 +1,352 @@
+// Mill desktop shell: a native window, menus and file dialogs around the web app in dist/.
+const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, net, shell, screen, utilityProcess, MessageChannelMain } = require("electron");
+const path = require("node:path");
+const fs = require("node:fs");
+const { pathToFileURL } = require("node:url");
+
+const DIST = path.join(__dirname, "..", "dist");
+const DEV_URL = process.env.MILL_DEV_URL || "";
+let win = null;
+let pendingOpen = null; // file passed on the command line or by double-click before the window exists
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
+]);
+
+function send(command, arg) {
+  if (win && !win.isDestroyed()) win.webContents.send("mill:command", command, arg);
+}
+
+/** Put a part or assembly under File > Open Recent. Files in the temporary folder (tests, scratch saves) are left out. */
+function remember(file) {
+  try {
+    const os = require("node:os");
+    const real = fs.realpathSync(file);
+    const tmp = fs.realpathSync(os.tmpdir());
+    if (real.startsWith(tmp) || real.startsWith("/tmp/") || real.startsWith("/private/tmp/")) return;
+    if (/\.(mill|millasm|step|stp)$/i.test(real)) app.addRecentDocument(real);
+  } catch {
+    /* a file that cannot be resolved is not remembered */
+  }
+}
+
+function openPath(file) {
+  try {
+    const text = fs.readFileSync(file, "utf8");
+    send("open-document", { path: file, name: path.basename(file), text });
+    remember(file);
+  } catch (err) {
+    dialog.showErrorBox("Could not open the file", String(err.message || err));
+  }
+}
+
+async function chooseAndOpen() {
+  const r = await dialog.showOpenDialog(win, {
+    title: "Open part",
+    properties: ["openFile"],
+    filters: [
+      { name: "Parts, assemblies and STEP files", extensions: ["mill", "millasm", "json", "step", "stp"] },
+    ],
+  });
+  if (!r.canceled && r.filePaths[0]) openPath(r.filePaths[0]);
+}
+
+function buildMenu() {
+  const isMac = process.platform === "darwin";
+  const cmd = (label, command, accelerator, arg) => ({ label, accelerator, click: () => send(command, arg) });
+  const template = [
+    ...(isMac ? [{ role: "appMenu" }] : []),
+    {
+      label: "File",
+      submenu: [
+        cmd("New Part", "new", "CmdOrCtrl+N"),
+        cmd("New Assembly", "new-assembly", "Shift+CmdOrCtrl+N"),
+        { label: "Open…", accelerator: "CmdOrCtrl+O", click: chooseAndOpen },
+        { label: "Open Recent", role: "recentDocuments", submenu: [{ label: "Clear Menu", role: "clearRecentDocuments" }] },
+        cmd("Reopen Last Session", "last-session"),
+        { type: "separator" },
+        cmd("Close Tab", "close-tab", "CmdOrCtrl+W"),
+        cmd("Next Tab", "next-tab", "Ctrl+Tab"),
+        cmd("Previous Tab", "previous-tab", "Ctrl+Shift+Tab"),
+        { type: "separator" },
+        cmd("Save", "save", "CmdOrCtrl+S"),
+        cmd("Save As…", "save-as", "Shift+CmdOrCtrl+S"),
+        { type: "separator" },
+        {
+          label: "Export",
+          submenu: [
+            cmd("STEP…", "export", "CmdOrCtrl+E", "step"),
+            cmd("STL…", "export", undefined, "stl"),
+            cmd("3MF…", "export", undefined, "3mf"),
+            cmd("OBJ…", "export", undefined, "obj"),
+            cmd("GLB (glTF)…", "export", undefined, "glb"),
+            cmd("PLY…", "export", undefined, "ply"),
+            { type: "separator" },
+            cmd("DXF of Selected Face…", "export", undefined, "dxf-face"),
+            cmd("DXF of Selected Profile…", "export", undefined, "dxf-sketch"),
+            cmd("DXF Top View…", "export", undefined, "dxf-top"),
+            cmd("DXF Front View…", "export", undefined, "dxf-front"),
+            cmd("DXF Right View…", "export", undefined, "dxf-right"),
+            { type: "separator" },
+            cmd("Drawing…", "export", undefined, "drawing"),
+            cmd("Drawing as DXF…", "export", undefined, "drawing-dxf"),
+            { type: "separator" },
+            cmd("Parts List of the Assembly (CSV)…", "export", undefined, "bom"),
+          ],
+        },
+        ...(isMac ? [] : [{ type: "separator" }, { role: "quit" }]),
+      ],
+    },
+    {
+      label: "Edit",
+      submenu: [
+        cmd("Undo", "undo", "CmdOrCtrl+Z"),
+        cmd("Redo", "redo", "Shift+CmdOrCtrl+Z"),
+        { type: "separator" },
+        { role: "cut" },
+        { role: "copy" },
+        { role: "paste" },
+        { role: "selectAll" },
+      ],
+    },
+    {
+      label: "View",
+      submenu: [
+        cmd("Fit", "view", undefined, "fit"),
+        cmd("Isometric", "view", undefined, "iso"),
+        cmd("Front", "view", undefined, "front"),
+        cmd("Top", "view", undefined, "top"),
+        cmd("Right", "view", undefined, "right"),
+        { type: "separator" },
+        cmd("Quick Render", "view", undefined, "render"),
+        { type: "separator" },
+        { label: "Units", submenu: [
+          { id: "units-mm", label: "Millimeters", type: "radio", checked: true, click: () => send("units", "mm") },
+          { id: "units-in", label: "Inches", type: "radio", click: () => send("units", "in") },
+        ] },
+        { type: "separator" },
+        { role: "togglefullscreen" },
+        { role: "reload" },
+        { role: "toggleDevTools" },
+      ],
+    },
+    // Not the stock window menu: its Close Window would take Cmd+W, which closes a tab here.
+    { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }, ...(isMac ? [{ type: "separator" }, { role: "front" }] : [])] },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+// ---------- the native geometry kernel ----------
+// The kernel (OpenCASCADE as a native add-on) runs in a utility process of its own, so that heavy geometry never
+// blocks the window and has the memory of the machine, not of a browser tab. The window gets one end of a
+// message channel to the kernel. If the add-on is missing or will not load, the window is told so and uses the
+// WebAssembly kernel that is built into the page.
+let kernelHost = null;
+// More kernel processes for the parts of an assembly, which are built side by side. The first process stays the
+// one that holds whole assemblies (overlap check, STEP export, drawings).
+let kernelHelpers = [];
+const HELPERS = Math.max(0, Math.min(6, require("node:os").cpus().length - 3));
+function kernelAddonPath() {
+  const packed = path.join(process.resourcesPath || "", "millkernel.node");
+  const local = path.join(__dirname, "..", "native", "build", "millkernel.node");
+  return fs.existsSync(packed) ? packed : fs.existsSync(local) ? local : null;
+}
+function startKernelHost(helper = false) {
+  const addon = process.env.MILL_KERNEL === "wasm" ? null : kernelAddonPath();
+  const script = path.join(__dirname, "host", "kernel-host.cjs");
+  if (!addon || !fs.existsSync(script)) return null;
+  try {
+    const child = utilityProcess.fork(script, [], { serviceName: "Mill geometry kernel", env: { ...process.env, MILL_KERNEL_ADDON: addon, ...(helper ? { MILL_KERNEL_HELPER: "1" } : {}) } });
+    child.on("exit", () => {
+      if (kernelHost === child) kernelHost = null;
+    });
+    return child;
+  } catch {
+    return null;
+  }
+}
+ipcMain.on("mill:kernel-connect", (ev) => {
+  if (!kernelHost) kernelHost = startKernelHost();
+  if (!kernelHost) return void ev.sender.postMessage("mill:kernel-port", { native: false });
+  kernelHelpers = kernelHelpers.filter((h) => h.pid);
+  while (kernelHelpers.length < HELPERS) {
+    const h = startKernelHost(true);
+    if (!h) break;
+    h.on("exit", () => (kernelHelpers = kernelHelpers.filter((q) => q !== h)));
+    kernelHelpers.push(h);
+  }
+  // The first port is the main kernel; the others are the helpers.
+  const ports = [kernelHost, ...kernelHelpers].map((host) => {
+    const { port1, port2 } = new MessageChannelMain();
+    host.postMessage({ type: "port" }, [port1]);
+    return port2;
+  });
+  ev.sender.postMessage("mill:kernel-port", { native: true }, ports);
+});
+
+function createWindow() {
+  // The window opens wide enough for the tool labels (about 1500 px) where the screen has the room.
+  const area = screen.getPrimaryDisplay().workAreaSize;
+  win = new BrowserWindow({
+    width: Math.min(area.width, 1600),
+    height: Math.min(area.height, 960),
+    minWidth: 1000,
+    minHeight: 600,
+    title: "Mill",
+    backgroundColor: "#e9eef6",
+    titleBarStyle: "hiddenInset",
+    trafficLightPosition: { x: 18, y: 24 },
+    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false },
+  });
+  win.loadURL(DEV_URL || "app://mill/index.html");
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url);
+    return { action: "deny" };
+  });
+  win.webContents.on("did-finish-load", () => {
+    if (pendingOpen) {
+      const f = pendingOpen;
+      pendingOpen = null;
+      // Give the page a moment to install its command listener.
+      setTimeout(() => openPath(f), 300);
+    }
+  });
+  win.on("closed", () => {
+    win = null;
+  });
+}
+
+ipcMain.handle("mill:save", async (_ev, { defaultName, data, filters, filePath }) => {
+  let target = filePath;
+  if (!target) {
+    const r = await dialog.showSaveDialog(win, { title: "Save", defaultPath: defaultName, filters });
+    if (r.canceled || !r.filePath) return null;
+    target = r.filePath;
+  }
+  fs.writeFileSync(target, typeof data === "string" ? data : Buffer.from(data));
+  // Parts and assemblies saved here show up under File > Open Recent (and in the Dock menu).
+  if (/\.(mill|millasm)$/i.test(target)) remember(target);
+  return target;
+});
+
+// Linked part files of an assembly: the text of a part or STEP file, or null if the file is gone or too large.
+ipcMain.handle("mill:read", async (_ev, filePath) => {
+  try {
+    if (typeof filePath !== "string" || !/\.(mill|json|step|stp)$/i.test(filePath)) return null;
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size > 1.5e9) return null;
+    return fs.readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.on("mill:units", (_ev, u) => {
+  const item = Menu.getApplicationMenu()?.getMenuItemById(u === "in" ? "units-in" : "units-mm");
+  if (item) item.checked = true;
+});
+
+// ---------- Claude box ----------
+// Requests go through the Claude Code command on this Mac, so they use the Claude sign-in already there.
+
+function findClaude() {
+  const home = require("node:os").homedir();
+  const { execFileSync } = require("node:child_process");
+  const tried = [];
+  if (process.env.MILL_CLAUDE) tried.push(process.env.MILL_CLAUDE);
+  for (const dir of [path.join(home, ".local", "bin"), path.join(home, ".claude", "local"), "/opt/homebrew/bin", "/usr/local/bin"]) tried.push(path.join(dir, "claude"));
+  for (const p of tried) if (fs.existsSync(p)) return p;
+  // An app started from the Finder has a short PATH: ask the login shell.
+  try {
+    const out = execFileSync(process.env.SHELL || "/bin/zsh", ["-lc", "command -v claude || which claude"], { encoding: "utf8", timeout: 5000 }).trim().split("\n").pop();
+    if (out && fs.existsSync(out)) return out;
+  } catch {}
+  // The binary that ships inside the Claude Code extension of VS Code (newest version first).
+  for (const ext of [".vscode", ".vscode-insiders", ".cursor"]) {
+    const root = path.join(home, ext, "extensions");
+    if (!fs.existsSync(root)) continue;
+    const dirs = fs.readdirSync(root).filter((d) => d.startsWith("anthropic.claude-code-")).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    for (const d of dirs) {
+      const p = path.join(root, d, "resources", "native-binary", "claude");
+      if (fs.existsSync(p)) return p;
+    }
+  }
+  return null;
+}
+
+ipcMain.handle("mill:claude", (_ev, { system, prompt }) => {
+  const bin = findClaude();
+  if (!bin) return { error: "Claude Code was not found on this Mac. Install Claude Code and sign in, then try again." };
+  const { spawn } = require("node:child_process");
+  return new Promise((resolve) => {
+    const env = { ...process.env };
+    delete env.CLAUDECODE;
+    delete env.CLAUDE_CODE_ENTRYPOINT;
+    // No tools, no project settings, no saved session: one question, one answer.
+    const args = ["-p", "--output-format", "json", "--system-prompt", system, "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"];
+    let out = "";
+    let err = "";
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    const child = spawn(bin, args, { env, cwd: app.getPath("temp") });
+    const timer = setTimeout(() => {
+      child.kill();
+      finish({ error: "Claude did not answer within five minutes." });
+    }, 300000);
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (err += d));
+    child.on("error", (e) => finish({ error: `Claude Code could not start: ${e.message}` }));
+    child.on("close", () => {
+      try {
+        const j = JSON.parse(out);
+        if (j.is_error) finish({ error: String(j.result || "Claude returned an error.") });
+        else finish({ text: String(j.result ?? "") });
+      } catch {
+        finish({ error: (err || out || "Claude Code gave no answer.").trim().slice(0, 400) });
+      }
+    });
+    child.stdin.end(prompt);
+  });
+});
+
+ipcMain.handle("mill:set-title", (_ev, { title, filePath, edited }) => {
+  if (!win) return;
+  win.setTitle(title);
+  if (process.platform === "darwin") {
+    win.setRepresentedFilename(filePath || "");
+    win.setDocumentEdited(!!edited);
+  }
+});
+
+app.on("open-file", (ev, file) => {
+  ev.preventDefault();
+  if (win) openPath(file);
+  else pendingOpen = file;
+});
+
+app.whenReady().then(() => {
+  protocol.handle("app", (request) => {
+    const url = new URL(request.url);
+    let rel = decodeURIComponent(url.pathname);
+    if (rel === "/" || rel === "") rel = "/index.html";
+    const file = path.normalize(path.join(DIST, rel));
+    if (!file.startsWith(DIST)) return new Response("Forbidden", { status: 403 });
+    return net.fetch(pathToFileURL(file).toString());
+  });
+  const arg = process.argv.slice(1).find((a) => /\.(mill|json|step|stp)$/i.test(a) && fs.existsSync(a));
+  if (arg) pendingOpen = path.resolve(arg);
+  buildMenu();
+  createWindow();
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});

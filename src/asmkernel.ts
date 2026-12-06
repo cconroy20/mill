@@ -1,0 +1,207 @@
+// Kernel work on a whole assembly: placed solids checked for overlap, written to one STEP file, and a STEP file
+// with several solids split into its solids. Runs in the worker (and directly in Node for tests).
+import { K, R } from "./kernel/index.ts";
+import { shareImport } from "./engine.ts";
+import type { Quat } from "./assembly.ts";
+import type { V3, DrawingSettings } from "./model.ts";
+import { drawingSheet, isoAnchors } from "./drawing.ts";
+import type { PartMeta, Sheet } from "./drawing.ts";
+
+export interface PlacedBody {
+  id: string;
+  name: string;
+  /** The solid of the part, in part coordinates. Not consumed. */
+  body: any;
+  pos: V3;
+  quat: Quat;
+  color?: string;
+  /** The part this is an instance of; instances of one part share a balloon on an assembly drawing. */
+  part?: string;
+}
+
+export interface Overlap {
+  a: string;
+  b: string;
+  /** Volume shared by the two parts, mm^3. */
+  volume: number;
+  /** The box around the shared volume. */
+  box: { min: V3; max: V3 };
+}
+
+/** A copy of a solid moved to its place in the assembly. The caller deletes the copy. */
+export function placed(body: any, pos: V3, quat: Quat): any {
+  let shape = body.clone();
+  const [x, y, z, w] = quat;
+  const s = Math.hypot(x, y, z);
+  if (s > 1e-12) {
+    const angle = (2 * Math.atan2(s, w) * 180) / Math.PI;
+    shape = shape.rotate(angle, [0, 0, 0], [x / s, y / s, z / s]);
+  }
+  if (pos[0] || pos[1] || pos[2]) shape = shape.translate(pos[0], pos[1], pos[2]);
+  return shape;
+}
+
+/**
+ * Pairs of placed parts that share volume. Parts that only touch (a face on a face) share none. A shared volume
+ * below one millionth of the smaller part is taken as touching.
+ */
+export function overlaps(items: PlacedBody[]): Overlap[] {
+  const shapes = items.map((i) => placed(i.body, i.pos, i.quat));
+  const boxes = shapes.map((s) => s.boundingBox.bounds as [V3, V3]);
+  const vols = shapes.map((s) => R.measureVolume(s) as number);
+  const out: Overlap[] = [];
+  try {
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        const [a0, a1] = boxes[i];
+        const [b0, b1] = boxes[j];
+        if ([0, 1, 2].some((k) => a1[k] <= b0[k] || b1[k] <= a0[k])) continue; // the boxes do not overlap
+        let common: any = null;
+        try {
+          common = shapes[i].clone().intersect(shapes[j].clone());
+          const volume = common ? (R.measureVolume(common) as number) : 0;
+          if (volume > 1e-6 * Math.min(vols[i], vols[j]) && volume > 1e-9) {
+            const [lo, hi] = common.boundingBox.bounds as [V3, V3];
+            out.push({ a: items[i].id, b: items[j].id, volume, box: { min: [...lo] as V3, max: [...hi] as V3 } });
+          }
+        } catch {
+          /* no common solid: the parts do not overlap */
+        } finally {
+          common?.delete?.();
+        }
+      }
+    }
+  } finally {
+    for (const s of shapes) s.delete?.();
+  }
+  return out;
+}
+
+/** Every placed part in its place, as one shape (for a drawing of the assembly). The caller deletes the shape. */
+export function assemblyShape(items: PlacedBody[]): any {
+  if (!items.length) throw new Error("The assembly has no parts to draw");
+  return R.makeCompound(items.map((i) => placed(i.body, i.pos, i.quat)));
+}
+
+/**
+ * The drawing sheet of an assembly: the views of the whole, the parts list from `meta.assembly`, and one balloon
+ * for each part that has an item number in `meta.assembly.itemOf`, aimed at the first instance in `items`.
+ */
+export function assemblySheet(items: PlacedBody[], meta: PartMeta, settings?: Partial<DrawingSettings>): Sheet {
+  const whole = assemblyShape(items);
+  const shapes: any[] = [];
+  try {
+    let m = meta;
+    const asm = meta.assembly;
+    if (asm?.itemOf) {
+      const targets = items.flatMap((i) => (i.part !== undefined && asm.itemOf![i.part] !== undefined ? [{ part: i.part, item: asm.itemOf![i.part], shape: placed(i.body, i.pos, i.quat) }] : []));
+      shapes.push(...targets.map((t) => t.shape));
+      m = { ...meta, assembly: { ...asm, balloons: isoAnchors(whole, targets) } };
+    }
+    return drawingSheet(whole, m, settings);
+  } finally {
+    for (const sh of shapes) sh.delete?.();
+    whole.delete?.();
+  }
+}
+
+/** One STEP file with every placed part as a named, colored solid in its place. */
+export function assemblySTEP(items: PlacedBody[]): Blob {
+  if (!items.length) throw new Error("The assembly has no parts to export");
+  const shapes = items.map((i) => placed(i.body, i.pos, i.quat));
+  try {
+    return R.exportSTEP(items.map((i, k) => ({ shape: shapes[k], name: i.name, color: i.color })), { unit: "MM", modelUnit: "MM" } as any);
+  } finally {
+    for (const s of shapes) s.delete?.();
+  }
+}
+
+export interface SplitStep {
+  /** The distinct solids, each as text: STEP, or the kernel's own form (see `format`). */
+  parts: string[];
+  /** The form of the texts in `parts`. */
+  format: "step" | "brep";
+  /** The number of faces of each distinct solid (used to match the part names in the file). */
+  faces: number[];
+  /** Every solid of the file: which distinct solid, and where the solid sits. */
+  places: { part: number; pos: V3; quat: Quat }[];
+  /** How the solids nest in sub-assemblies (stepnames.ts, Nesting), in the order of `places`; absent if the kernel cannot tell. */
+  nesting?: { parents: number[]; members: number[][] };
+}
+
+/** A rotation matrix (rows) as a unit quaternion. */
+function quatOfMatrix(m: number[][]): Quat {
+  const t = m[0][0] + m[1][1] + m[2][2];
+  let q: Quat;
+  if (t > 0) {
+    const s = Math.sqrt(t + 1) * 2;
+    q = [(m[2][1] - m[1][2]) / s, (m[0][2] - m[2][0]) / s, (m[1][0] - m[0][1]) / s, s / 4];
+  } else if (m[0][0] > m[1][1] && m[0][0] > m[2][2]) {
+    const s = Math.sqrt(1 + m[0][0] - m[1][1] - m[2][2]) * 2;
+    q = [s / 4, (m[0][1] + m[1][0]) / s, (m[0][2] + m[2][0]) / s, (m[2][1] - m[1][2]) / s];
+  } else if (m[1][1] > m[2][2]) {
+    const s = Math.sqrt(1 + m[1][1] - m[0][0] - m[2][2]) * 2;
+    q = [(m[0][1] + m[1][0]) / s, s / 4, (m[1][2] + m[2][1]) / s, (m[0][2] - m[2][0]) / s];
+  } else {
+    const s = Math.sqrt(1 + m[2][2] - m[0][0] - m[1][1]) * 2;
+    q = [(m[0][2] + m[2][0]) / s, (m[1][2] + m[2][1]) / s, s / 4, (m[1][0] - m[0][1]) / s];
+  }
+  const n = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+  return [q[0] / n, q[1] / n, q[2] / n, q[3] / n];
+}
+
+/**
+ * The solids of a STEP file. A file from another CAD program stores a part that is used many times (a screw)
+ * as one shape with many placements; those come back as one distinct solid and its placements. A solid that is
+ * stored only once keeps its place in its own geometry (position zero, no turn).
+ */
+export async function splitSTEP(text: string): Promise<SplitStep> {
+  const shape: any = await R.importSTEP(new Blob([text]));
+  try {
+    const solids: any[] = [];
+    for (const s of R.iterTopo(shape.wrapped, "solid")) solids.push(s);
+    if (solids.length <= 1) return { parts: [text], format: "step", faces: [solids.length ? (R.cast(solids[0]) as any).faces.length : 0], places: [{ part: 0, pos: [0, 0, 0], quat: [0, 0, 0, 1] }] };
+    // Group the solids that are one shape placed several times.
+    const groups: { first: any; members: number[] }[] = [];
+    solids.forEach((s, k) => {
+      const g = groups.find((q) => K.partner(q.first, s));
+      if (g) g.members.push(k);
+      else groups.push({ first: s, members: [k] });
+    });
+    // The native kernel hands each solid over in its own text form, which is written and read back many times
+    // faster than STEP; the WebAssembly kernel keeps to STEP.
+    const format: "step" | "brep" = K.native ? "brep" : "step";
+    const out: SplitStep = { parts: [], format, faces: [], places: solids.map(() => ({ part: 0, pos: [0, 0, 0] as V3, quat: [0, 0, 0, 1] as Quat })) };
+    const nesting = K.nesting(shape.wrapped);
+    if (nesting) out.nesting = nesting;
+    const stepOf = async (wrapped: any): Promise<string> => {
+      const solid: any = R.cast(wrapped);
+      const text: string = format === "brep" ? solid.serialize() : await (solid.blobSTEP() as Blob).text();
+      shareImport(text, solid); // the part made from this text need not read the text again
+      return text;
+    };
+    for (const g of groups) {
+      // The placement of each member, as a rigid motion. Anything else (a mirror, a scale) is kept in the geometry.
+      const motions = g.members.map((k) => {
+        const { m, pos, scale } = K.placement(solids[k]);
+        const det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        const rigid = Math.abs(det - 1) < 1e-6 && Math.abs(scale - 1) < 1e-9;
+        return rigid ? { pos, quat: quatOfMatrix(m) } : null;
+      });
+      if (g.members.length > 1 && motions.every((m) => m)) {
+        const base = K.unplaced(g.first);
+        const index = out.parts.push(await stepOf(base)) - 1;
+        out.faces.push((R.cast(base) as any).faces.length);
+        g.members.forEach((k, j) => (out.places[k] = { part: index, ...motions[j]! }));
+      } else {
+        for (const k of g.members) {
+          out.places[k] = { part: out.parts.push(await stepOf(solids[k])) - 1, pos: [0, 0, 0], quat: [0, 0, 0, 1] };
+          out.faces.push((R.cast(solids[k]) as any).faces.length);
+        }
+      }
+    }
+    return out;
+  } finally {
+    shape.delete?.();
+  }
+}

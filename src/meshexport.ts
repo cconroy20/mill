@@ -1,0 +1,329 @@
+// Mesh file formats written from the triangle mesh of the part: OBJ, PLY, glTF binary (GLB) and 3MF.
+// Lengths are millimeters, except GLB, where the glTF rule of meters applies.
+
+export interface TriMesh {
+  positions: Float32Array; // x, y, z per vertex
+  normals: Float32Array;
+  indices: Uint32Array; // three per triangle
+}
+
+const enc = new TextEncoder();
+
+export function toOBJ(m: TriMesh, name = "part"): string {
+  const out: string[] = [`# ${name}, millimeters`, `o ${name}`];
+  for (let i = 0; i < m.positions.length; i += 3) out.push(`v ${m.positions[i]} ${m.positions[i + 1]} ${m.positions[i + 2]}`);
+  for (let i = 0; i < m.normals.length; i += 3) out.push(`vn ${m.normals[i]} ${m.normals[i + 1]} ${m.normals[i + 2]}`);
+  for (let i = 0; i < m.indices.length; i += 3) {
+    const [a, b, c] = [m.indices[i] + 1, m.indices[i + 1] + 1, m.indices[i + 2] + 1];
+    out.push(`f ${a}//${a} ${b}//${b} ${c}//${c}`);
+  }
+  return out.join("\n") + "\n";
+}
+
+/** Binary little-endian PLY with vertex normals. */
+export function toPLY(m: TriMesh): ArrayBuffer {
+  const nv = m.positions.length / 3;
+  const nf = m.indices.length / 3;
+  const head = enc.encode(
+    `ply\nformat binary_little_endian 1.0\ncomment millimeters\nelement vertex ${nv}\nproperty float x\nproperty float y\nproperty float z\nproperty float nx\nproperty float ny\nproperty float nz\nelement face ${nf}\nproperty list uchar int vertex_indices\nend_header\n`,
+  );
+  const buf = new ArrayBuffer(head.length + nv * 24 + nf * 13);
+  new Uint8Array(buf).set(head);
+  const v = new DataView(buf);
+  let o = head.length;
+  for (let i = 0; i < nv; i++) {
+    for (let k = 0; k < 3; k++) v.setFloat32(o + 4 * k, m.positions[3 * i + k], true);
+    for (let k = 0; k < 3; k++) v.setFloat32(o + 12 + 4 * k, m.normals[3 * i + k], true);
+    o += 24;
+  }
+  for (let i = 0; i < nf; i++) {
+    v.setUint8(o, 3);
+    for (let k = 0; k < 3; k++) v.setInt32(o + 1 + 4 * k, m.indices[3 * i + k], true);
+    o += 13;
+  }
+  return buf;
+}
+
+/** glTF 2.0 binary. glTF lengths are meters and +Y is up, so the part is scaled by 0.001 and Z-up is turned to Y-up by the node. */
+export function toGLB(m: TriMesh, name = "part"): ArrayBuffer {
+  const nv = m.positions.length / 3;
+  const pos = new Float32Array(m.positions.length);
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < pos.length; i++) {
+    pos[i] = m.positions[i] * 0.001;
+    min[i % 3] = Math.min(min[i % 3], pos[i]);
+    max[i % 3] = Math.max(max[i % 3], pos[i]);
+  }
+  const bin = new Uint8Array(pos.byteLength + m.normals.byteLength + m.indices.byteLength);
+  bin.set(new Uint8Array(pos.buffer), 0);
+  bin.set(new Uint8Array(m.normals.buffer, m.normals.byteOffset, m.normals.byteLength), pos.byteLength);
+  bin.set(new Uint8Array(m.indices.buffer, m.indices.byteOffset, m.indices.byteLength), pos.byteLength + m.normals.byteLength);
+  const json = {
+    asset: { version: "2.0", generator: "Mill" },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ name, mesh: 0, rotation: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2] }],
+    meshes: [{ name, primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2, material: 0 }] }],
+    materials: [{ pbrMetallicRoughness: { baseColorFactor: [0.72, 0.75, 0.8, 1], metallicFactor: 0.6, roughnessFactor: 0.45 } }],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: nv, type: "VEC3", min, max },
+      { bufferView: 1, componentType: 5126, count: nv, type: "VEC3" },
+      { bufferView: 2, componentType: 5125, count: m.indices.length, type: "SCALAR" },
+    ],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: pos.byteLength, target: 34962 },
+      { buffer: 0, byteOffset: pos.byteLength, byteLength: m.normals.byteLength, target: 34962 },
+      { buffer: 0, byteOffset: pos.byteLength + m.normals.byteLength, byteLength: m.indices.byteLength, target: 34963 },
+    ],
+    buffers: [{ byteLength: bin.byteLength }],
+  };
+  let jb = enc.encode(JSON.stringify(json));
+  const pad = (4 - (jb.length % 4)) % 4;
+  if (pad) {
+    const p = new Uint8Array(jb.length + pad).fill(0x20);
+    p.set(jb);
+    jb = p;
+  }
+  const total = 12 + 8 + jb.length + 8 + bin.length;
+  const buf = new ArrayBuffer(total);
+  const v = new DataView(buf);
+  v.setUint32(0, 0x46546c67, true); // "glTF"
+  v.setUint32(4, 2, true);
+  v.setUint32(8, total, true);
+  v.setUint32(12, jb.length, true);
+  v.setUint32(16, 0x4e4f534a, true); // "JSON"
+  new Uint8Array(buf, 20, jb.length).set(jb);
+  const o = 20 + jb.length;
+  v.setUint32(o, bin.length, true);
+  v.setUint32(o + 4, 0x004e4942, true); // "BIN"
+  new Uint8Array(buf, o + 8, bin.length).set(bin);
+  return buf;
+}
+
+/** One placement of a part in an assembly, for the GLB of the whole assembly. */
+export interface PlacedMesh {
+  name: string;
+  /** Placements with the same key share one mesh in the file. */
+  key: string;
+  mesh: TriMesh;
+  pos: [number, number, number];
+  /** Rotation as a unit quaternion [x, y, z, w]. */
+  quat: [number, number, number, number];
+  /** "#rrggbb" */
+  color?: string;
+}
+
+/**
+ * glTF 2.0 binary of an assembly: one node for each placed part, in its place and its color. A part that is
+ * placed many times is stored once and used by every one of its nodes. Lengths are meters and +Y is up, as in
+ * toGLB: the meshes are scaled by 0.001, and one node above the parts turns Z-up to Y-up.
+ */
+export function toAssemblyGLB(placed: PlacedMesh[], name = "assembly"): ArrayBuffer {
+  const chunks: Uint8Array[] = [];
+  let offset = 0;
+  const bufferViews: any[] = [];
+  const accessors: any[] = [];
+  const view = (data: Uint8Array, target: number): number => {
+    bufferViews.push({ buffer: 0, byteOffset: offset, byteLength: data.byteLength, target });
+    chunks.push(data);
+    offset += data.byteLength;
+    // Every view starts on a multiple of four bytes.
+    const pad = (4 - (offset % 4)) % 4;
+    if (pad) {
+      chunks.push(new Uint8Array(pad));
+      offset += pad;
+    }
+    return bufferViews.length - 1;
+  };
+  // Display colors are sRGB; glTF wants linear color.
+  const linear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const materials: any[] = [];
+  const materialOf = new Map<string, number>();
+  const material = (hex: string | undefined): number => {
+    const m = /^#([0-9a-f]{6})$/i.exec(hex ?? "");
+    const key = m ? m[1].toLowerCase() : "b8bfcc";
+    let k = materialOf.get(key);
+    if (k === undefined) {
+      const rgb = [0, 2, 4].map((i) => +linear(parseInt(key.slice(i, i + 2), 16) / 255).toFixed(4));
+      k = materials.push({ name: `#${key}`, pbrMetallicRoughness: { baseColorFactor: [...rgb, 1], metallicFactor: 0.5, roughnessFactor: 0.5 } }) - 1;
+      materialOf.set(key, k);
+    }
+    return k;
+  };
+  // The triangles of a part are written once; a mesh entry joins them to a material.
+  const geometry = new Map<string, { POSITION: number; NORMAL: number; indices: number }>();
+  const meshes: any[] = [];
+  const meshOf = new Map<string, number>();
+  const nodes: any[] = [{ name, rotation: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2], children: [] as number[] }];
+  for (const p of placed) {
+    if (!p.mesh.indices.length) continue;
+    let g = geometry.get(p.key);
+    if (!g) {
+      const nv = p.mesh.positions.length / 3;
+      const pos = new Float32Array(p.mesh.positions.length);
+      const min = [Infinity, Infinity, Infinity];
+      const max = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < pos.length; i++) {
+        pos[i] = p.mesh.positions[i] * 0.001;
+        min[i % 3] = Math.min(min[i % 3], pos[i]);
+        max[i % 3] = Math.max(max[i % 3], pos[i]);
+      }
+      const nrm = new Float32Array(p.mesh.normals);
+      const idx = new Uint32Array(p.mesh.indices);
+      accessors.push({ bufferView: view(new Uint8Array(pos.buffer), 34962), componentType: 5126, count: nv, type: "VEC3", min, max });
+      accessors.push({ bufferView: view(new Uint8Array(nrm.buffer), 34962), componentType: 5126, count: nv, type: "VEC3" });
+      accessors.push({ bufferView: view(new Uint8Array(idx.buffer), 34963), componentType: 5125, count: idx.length, type: "SCALAR" });
+      g = { POSITION: accessors.length - 3, NORMAL: accessors.length - 2, indices: accessors.length - 1 };
+      geometry.set(p.key, g);
+    }
+    const mat = material(p.color);
+    const mk = `${p.key}|${mat}`;
+    let mesh = meshOf.get(mk);
+    if (mesh === undefined) {
+      mesh = meshes.push({ name: p.name.replace(/:\d+$/, ""), primitives: [{ attributes: { POSITION: g.POSITION, NORMAL: g.NORMAL }, indices: g.indices, material: mat }] }) - 1;
+      meshOf.set(mk, mesh);
+    }
+    nodes[0].children.push(nodes.push({ name: p.name, mesh, translation: p.pos.map((v) => v * 0.001), rotation: [...p.quat] }) - 1);
+  }
+  const bin = new Uint8Array(offset);
+  let at = 0;
+  for (const c of chunks) {
+    bin.set(c, at);
+    at += c.byteLength;
+  }
+  const json = { asset: { version: "2.0", generator: "Mill" }, scene: 0, scenes: [{ name, nodes: [0] }], nodes, meshes, materials, accessors, bufferViews, buffers: [{ byteLength: bin.byteLength }] };
+  let jb = enc.encode(JSON.stringify(json));
+  const pad = (4 - (jb.length % 4)) % 4;
+  if (pad) {
+    const q = new Uint8Array(jb.length + pad).fill(0x20);
+    q.set(jb);
+    jb = q;
+  }
+  const total = 12 + 8 + jb.length + 8 + bin.length;
+  const buf = new ArrayBuffer(total);
+  const v = new DataView(buf);
+  v.setUint32(0, 0x46546c67, true); // "glTF"
+  v.setUint32(4, 2, true);
+  v.setUint32(8, total, true);
+  v.setUint32(12, jb.length, true);
+  v.setUint32(16, 0x4e4f534a, true); // "JSON"
+  new Uint8Array(buf, 20, jb.length).set(jb);
+  const o = 20 + jb.length;
+  v.setUint32(o, bin.length, true);
+  v.setUint32(o + 4, 0x004e4942, true); // "BIN"
+  new Uint8Array(buf, o + 8, bin.length).set(bin);
+  return buf;
+}
+
+// ---- 3MF: a zip archive (stored, no compression) with the model as XML ----
+
+const CRC = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+export function crc32(data: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < data.length; i++) c = CRC[(c ^ data[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** A zip archive with every file stored uncompressed. */
+export function zipStored(files: { name: string; data: Uint8Array }[]): ArrayBuffer {
+  const parts: Uint8Array[] = [];
+  const central: Uint8Array[] = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name);
+    const crc = crc32(f.data);
+    const local = new Uint8Array(30 + name.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, f.data.length, true);
+    lv.setUint32(22, f.data.length, true);
+    lv.setUint16(26, name.length, true);
+    local.set(name, 30);
+    const cen = new Uint8Array(46 + name.length);
+    const cv = new DataView(cen.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, f.data.length, true);
+    cv.setUint32(24, f.data.length, true);
+    cv.setUint16(28, name.length, true);
+    cv.setUint32(42, offset, true);
+    cen.set(name, 46);
+    parts.push(local, f.data);
+    central.push(cen);
+    offset += local.length + f.data.length;
+  }
+  const csize = central.reduce((s, c) => s + c.length, 0);
+  const end = new Uint8Array(22);
+  const ev = new DataView(end.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, files.length, true);
+  ev.setUint16(10, files.length, true);
+  ev.setUint32(12, csize, true);
+  ev.setUint32(16, offset, true);
+  const out = new Uint8Array(offset + csize + 22);
+  let o = 0;
+  for (const p of [...parts, ...central, end]) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out.buffer;
+}
+
+/** Vertices that share a position become one vertex, so the 3MF mesh is closed where the solid is. */
+export function weld(m: TriMesh): { verts: number[]; tris: number[] } {
+  const map = new Map<string, number>();
+  const verts: number[] = [];
+  const remap = new Uint32Array(m.positions.length / 3);
+  for (let i = 0; i < remap.length; i++) {
+    const x = m.positions[3 * i], y = m.positions[3 * i + 1], z = m.positions[3 * i + 2];
+    const key = `${Math.round(x * 1e5)},${Math.round(y * 1e5)},${Math.round(z * 1e5)}`;
+    let j = map.get(key);
+    if (j === undefined) {
+      j = verts.length / 3;
+      map.set(key, j);
+      verts.push(x, y, z);
+    }
+    remap[i] = j;
+  }
+  const tris: number[] = [];
+  for (let i = 0; i < m.indices.length; i += 3) {
+    const a = remap[m.indices[i]], b = remap[m.indices[i + 1]], c = remap[m.indices[i + 2]];
+    if (a !== b && b !== c && a !== c) tris.push(a, b, c);
+  }
+  return { verts, tris };
+}
+
+export function to3MF(m: TriMesh, name = "part"): ArrayBuffer {
+  const { verts, tris } = weld(m);
+  const x: string[] = [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">`,
+    `<metadata name="Title">${name.replace(/[<>&"]/g, "")}</metadata><metadata name="Application">Mill</metadata>`,
+    `<resources><object id="1" type="model"><mesh><vertices>`,
+  ];
+  for (let i = 0; i < verts.length; i += 3) x.push(`<vertex x="${+verts[i].toFixed(5)}" y="${+verts[i + 1].toFixed(5)}" z="${+verts[i + 2].toFixed(5)}"/>`);
+  x.push(`</vertices><triangles>`);
+  for (let i = 0; i < tris.length; i += 3) x.push(`<triangle v1="${tris[i]}" v2="${tris[i + 1]}" v3="${tris[i + 2]}"/>`);
+  x.push(`</triangles></mesh></object></resources><build><item objectid="1"/></build></model>`);
+  const types = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>`;
+  const rels = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>`;
+  return zipStored([
+    { name: "[Content_Types].xml", data: enc.encode(types) },
+    { name: "_rels/.rels", data: enc.encode(rels) },
+    { name: "3D/3dmodel.model", data: enc.encode(x.join("\n")) },
+  ]);
+}

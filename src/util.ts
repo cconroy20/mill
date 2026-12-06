@@ -1,0 +1,212 @@
+// Small helpers shared by the interface.
+
+const UNITS: Record<string, number> = { mm: 1, cm: 10, m: 1000, in: 25.4, '"': 25.4, ft: 304.8, "'": 304.8, mil: 0.0254, thou: 0.0254, um: 0.001, "µm": 0.001 };
+const RAD = Math.PI / 180;
+/** Functions an expression may call. Angles are in degrees, as everywhere else in the program. */
+const FUNCS: Record<string, (...a: number[]) => number> = {
+  sqrt: Math.sqrt,
+  abs: Math.abs,
+  min: Math.min,
+  max: Math.max,
+  round: Math.round,
+  floor: Math.floor,
+  ceil: Math.ceil,
+  sin: (a) => Math.sin(a * RAD),
+  cos: (a) => Math.cos(a * RAD),
+  tan: (a) => Math.tan(a * RAD),
+  asin: (v) => Math.asin(v) / RAD,
+  acos: (v) => Math.acos(v) / RAD,
+  atan: (v) => Math.atan(v) / RAD,
+};
+/** Names a parameter cannot take: units, functions and constants. */
+export const RESERVED = new Set([...Object.keys(UNITS), ...Object.keys(FUNCS), "pi", "e"]);
+const IDENT = /[a-z_][a-z0-9_]*/g;
+
+/** The names an expression refers to, lowercased, without units, functions and constants. */
+export function exprNames(text: string): string[] {
+  const t = text.toLowerCase().replace(/(\d*\.?\d+(?:e[+-]?\d+)?)\s*(mm|cm|mil|thou|um|µm|in|ft|m)\b/g, "0");
+  return [...new Set((t.match(IDENT) ?? []).filter((n) => !RESERVED.has(n)))];
+}
+
+/**
+ * Evaluate a typed dimension: plain numbers, arithmetic ("25.4*2", "(10+5)/2"), units ("1in", "2.5 cm"),
+ * functions (sqrt, sin and others, angles in degrees), pi, and named values passed in `vars` (names are
+ * matched without regard to case). Returns millimeters (or a bare number), or null if invalid.
+ */
+export function evalNumber(text: string, vars: Record<string, number> = {}): number | null {
+  let t = text.trim().toLowerCase();
+  if (!t) return null;
+  if (t.startsWith("=")) t = t.slice(1);
+  t = t.replace(/(\d*\.?\d+(?:e[+-]?\d+)?)\s*(mm|cm|mil|thou|um|µm|in|ft|m|"|')(?![a-z0-9_])/g, (_, num, u) => `(${num}*${UNITS[u]})`);
+  t = t.replace(/\^/g, "**");
+  // Names become entries of the argument arrays, so the text that is run holds only numbers, operators and v[i] or f[i].
+  const lower: Record<string, number> = {};
+  for (const [k, v] of Object.entries(vars)) lower[k.toLowerCase()] = v;
+  const values: number[] = [];
+  const funcs: ((...a: number[]) => number)[] = [];
+  let bad = false;
+  t = t.replace(/(\d*\.?\d+(?:e[+-]?\d+)?)|([a-z_][a-z0-9_]*)/g, (m, num, name) => {
+    if (num !== undefined) return m;
+    if (name === "pi") return `(${Math.PI})`;
+    if (name in lower) {
+      values.push(lower[name]);
+      return `v[${values.length - 1}]`;
+    }
+    if (name in FUNCS) {
+      funcs.push(FUNCS[name]);
+      return `f[${funcs.length - 1}]`;
+    }
+    bad = true;
+    return m;
+  });
+  if (bad) return null;
+  if (!/^(?:[0-9+\-*/().,\se]|[vf]\[\d+\])*$/.test(t)) return null;
+  if (/\*\*\s*\*|\/\//.test(t)) return null;
+  try {
+    const v = Function("v", "f", `"use strict"; return (${t});`)(values, funcs);
+    return typeof v === "number" && Number.isFinite(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------- display units ----------
+// A part is stored in millimeters. The display unit decides how lengths are shown and how a bare number typed
+// into a length field is read.
+
+export type LengthUnit = "mm" | "in";
+let lengthUnit: LengthUnit = "mm";
+export const setLengthUnit = (u: LengthUnit): void => void (lengthUnit = u);
+export const getLengthUnit = (): LengthUnit => lengthUnit;
+/** Millimeters per display unit. */
+export const unitScale = (): number => (lengthUnit === "in" ? 25.4 : 1);
+
+/** A length in millimeters as a number in the display unit (one more decimal for inches). */
+export function fmtLen(mm: number, digits = 3): string {
+  return lengthUnit === "in" ? fmtNum(mm / 25.4, digits + 1) : fmtNum(mm, digits);
+}
+/** The same with the unit after the number: "50.8 mm", "2 in". */
+export const fmtLenUnit = (mm: number, digits = 3): string => `${fmtLen(mm, digits)} ${lengthUnit}`;
+
+const HAS_UNIT = new RegExp(`(?<![a-z_])(${Object.keys(UNITS).sort((a, b) => b.length - a.length).map((u) => u.replace(/[^a-z]/g, "\\$&")).join("|")})(?![a-z0-9_])`, "i");
+
+/**
+ * A typed length, in millimeters. A plain number or plain arithmetic ("2", "1/2 + 0.25") is read in the display
+ * unit. Text with a unit ("2 in", "12 mm") or with a parameter name ("2 * t") is taken as written, in millimeters.
+ */
+export function evalLength(text: string, vars: Record<string, number> = {}): number | null {
+  const v = evalNumber(text, vars);
+  if (v === null || lengthUnit === "mm") return v;
+  const t = text.trim().replace(/^=\s*/, "");
+  return exprNames(t).length || HAS_UNIT.test(t) ? v : v * 25.4;
+}
+
+/** How a plain number typed in the display unit is written so that its meaning never changes: "2" becomes "2 in". */
+export function pinUnit(text: string): string {
+  const t = text.trim();
+  return lengthUnit === "in" && /^[-+]?[0-9.]+(e[-+]?\d+)?$/i.test(t) ? `${t} in` : t;
+}
+
+export function fmtNum(v: number, digits = 3): string {
+  const s = (Math.abs(v) < 0.5 * Math.pow(10, -digits) ? 0 : v).toFixed(digits);
+  return s.includes(".") ? s.replace(/\.?0+$/, "") || "0" : s;
+}
+
+export function download(name: string, data: BlobPart, mime: string): void {
+  const blob = new Blob([data], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+export function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, any> = {},
+  ...children: (Node | string | null | undefined | false)[]
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k === "html") el.innerHTML = v;
+    else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k in el && k !== "list") (el as any)[k] = v;
+    else el.setAttribute(k, String(v));
+  }
+  for (const c of children) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c);
+  }
+  return el;
+}
+
+const P = (d: string, extra = "") =>
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
+
+export const ICONS: Record<string, string> = {
+  shapes: P('<path d="M3.5 11.5V5l5-2 5 2v6.5l-5 2z"/><path d="M3.5 5l5 2 5-2M8.500 7v6.500"/><circle cx="16" cy="16.500" r="4.500"/>'),
+  hardware: P('<path d="M7 3h10l2 3.5-2 3.5H7L5 6.5z"/><path d="M9.5 10v11M14.5 10v11M9.5 21h5"/><path d="M9.5 13.5l5 1.5M9.5 16.5l5 1.5"/>'),
+  sketch: P('<path d="M4 20h4l11-11-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>'),
+  extrude: P('<path d="M5 14l7 3.5 7-3.5-7-3.5z"/><path d="M5 14v3l7 3.5 7-3.5v-3"/><path d="M12 10V3M9 6l3-3 3 3"/>'),
+  cut: P('<path d="M5 8l7 3.5L19 8l-7-3.5z"/><path d="M5 8v8l7 3.5 7-3.5V8"/><path d="M12 12v6M9.5 15.5L12 18l2.5-2.5"/>'),
+  revolve: P('<path d="M12 3v18" stroke-dasharray="3 3"/><path d="M15 6c3 .6 5 1.7 5 3s-3.6 3-8 3"/><path d="M15 9.5L12 12l3 2.5"/><path d="M15 16c3 .6 5 1.2 5 2.2"/>'),
+  fillet: P('<path d="M4 20V11a7 7 0 0 1 7-7h9"/><path d="M4 20h16V4" stroke-dasharray="2.5 3" opacity=".55"/>'),
+  chamfer: P('<path d="M4 20v-9l7-7h9"/><path d="M4 20h16V4" stroke-dasharray="2.5 3" opacity=".55"/>'),
+  shell: P('<path d="M4 6h16v13H4z"/><path d="M7.5 6v9.5h9V6"/>'),
+  hole: P('<circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="12" r="7.5" opacity=".55"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3" opacity=".55"/>'),
+  pattern: P('<rect x="3.5" y="3.5" width="6" height="6" rx="1"/><rect x="14.5" y="3.5" width="6" height="6" rx="1" opacity=".55"/><rect x="3.5" y="14.5" width="6" height="6" rx="1" opacity=".55"/><rect x="14.5" y="14.5" width="6" height="6" rx="1" opacity=".55"/>'),
+  mirror: P('<path d="M12 3v18" stroke-dasharray="3 3"/><path d="M9 7L4 17h5z"/><path d="M15 7l5 10h-5z" opacity=".55"/>'),
+  select: P('<path d="M6 3l12 9-5.5 1.2L16 20l-2.5 1-3.2-6.6L6 18z"/>'),
+  rect: P('<rect x="4" y="6" width="16" height="12" rx="1"/>'),
+  crect: P('<rect x="4" y="6" width="16" height="12" rx="1"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/>'),
+  circle: P('<circle cx="12" cy="12" r="8"/>'),
+  dim: P('<path d="M4 8v8M20 8v8M4 12h16M7 9.5L4 12l3 2.5M17 9.5L20 12l-3 2.5"/>'),
+  constrain: P('<rect x="3" y="8.5" width="7.5" height="7" rx="1.4"/><rect x="13.5" y="8.5" width="7.5" height="7" rx="1.4"/><path d="M10.5 12h3"/>'),
+  coincident: P('<path d="M3.5 18.5L20.5 5.5"/><circle cx="12" cy="12" r="2.8" fill="currentColor"/>'),
+  horizontal: P('<path d="M3 12h18"/><path d="M3 8.5v7M21 8.5v7"/>'),
+  vertical: P('<path d="M12 3v18"/><path d="M8.5 3h7M8.5 21h7"/>'),
+  parallel: P('<path d="M7 20L13 4M13 20l6-16"/>'),
+  perpendicular: P('<path d="M4 20h16M12 20V5"/><path d="M12 15.5h4.5V20"/>'),
+  tangent: P('<circle cx="12" cy="9.5" r="5.5"/><path d="M3 15h18"/>'),
+  equal: P('<path d="M5 9h14M5 15h14"/>'),
+  symmetric: P('<path d="M12 3v18" stroke-dasharray="3 3"/><path d="M9 6.5L4 12l5 5.5z"/><path d="M15 6.5l5 5.5-5 5.5z"/>'),
+  fix: P('<rect x="6" y="11" width="12" height="9" rx="1.6"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/>'),
+  slot: P('<rect x="3" y="8" width="18" height="8" rx="4"/>'),
+  construction: P('<path d="M4 20L20 4" stroke-dasharray="6 3 1.5 3"/><circle cx="4" cy="20" r="1.6"/><circle cx="20" cy="4" r="1.6"/>'),
+  path: P('<path d="M4 18l5-11 6 8 5-9"/><circle cx="4" cy="18" r="1.5"/><circle cx="20" cy="6" r="1.5"/>'),
+  trim: P('<path d="M4 20L20 4"/><path d="M4 9l11 11" stroke-dasharray="2.5 3"/><circle cx="9.5" cy="14.5" r="1.6"/>'),
+  extend: P('<path d="M4 18L13 9"/><path d="M13 9l5-5" stroke-dasharray="2.5 3"/><path d="M15 20L21 2" opacity=".55"/>'),
+  split: P('<path d="M3 17L21 7"/><circle cx="12" cy="12" r="2.4" fill="currentColor" stroke="none"/>'),
+  project: P('<path d="M5 5h9l5 4v10H5z" opacity=".45"/><path d="M5 19h14" stroke-width="2.4"/><path d="M12 9v6M9.5 12.5L12 15l2.5-2.5"/>'),
+  move: P('<path d="M12 3v18M3 12h18"/><path d="M9.5 5.500L12 3l2.5 2.500M9.5 18.500L12 21l2.5-2.500M5.5 9.500L3 12l2.5 2.500M18.5 9.500L21 12l-2.5 2.5"/>'),
+  turn: P('<path d="M19.5 12a7.5 7.5 0 1 1-2.6-5.7"/><path d="M17.5 2.500v4h-4"/>'),
+  assembly: P('<rect x="3.5" y="12" width="8" height="8" rx="1"/><rect x="12.5" y="4" width="8" height="8" rx="1" opacity=".55"/><path d="M7.5 12V8h5"/>'),
+  back: P('<path d="M10 6l-6 6 6 6"/><path d="M4 12h16"/>'),
+  list: P('<path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01" stroke-width="2.4"/>'),
+  mate: P('<rect x="3.5" y="8" width="7" height="8" rx="1"/><rect x="13.5" y="8" width="7" height="8" rx="1" opacity=".55"/><path d="M10.5 12h3M9 4.5l3 2.5 3-2.5M9 19.5l3-2.5 3 2.5"/>'),
+  loft: P('<ellipse cx="12" cy="18" rx="8" ry="2.5"/><ellipse cx="12" cy="6" rx="4" ry="1.6"/><path d="M4 18L8 6M20 18L16 6" opacity=".55"/>'),
+  sweep: P('<path d="M4 18c5 0 5-10 10-10h4" opacity=".55"/><circle cx="4.5" cy="18" r="2.5"/><circle cx="18.5" cy="8" r="2.5"/>'),
+  measure: P('<path d="M3 16l13-13 5 5-13 13z"/><path d="M7.5 11.5l2 2M10.5 8.5l2 2M13.5 5.5l2 2"/>'),
+  pushpull: P('<path d="M4 20h16" opacity=".55"/><rect x="6" y="12" width="12" height="5" rx="1"/><path d="M12 12V3M8.5 6.5L12 3l3.5 3.5"/>'),
+  orient: P('<path d="M3 19h18"/><path d="M7 19V9l7-4 4 3v11" opacity=".55"/><path d="M16 4a7 7 0 0 1 4 5M20 9l.6-3.4M20 9l-3.3-.8"/>'),
+  poly: P('<path d="M5 19L4 8l8-4 8 6-3 9z"/>'),
+  undo: P('<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>'),
+  redo: P('<path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>'),
+  eye: P('<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
+  eyeoff: P('<path d="M3 3l18 18"/><path d="M10.6 5.1A10.9 10.9 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.5 6.6C3.6 8.5 2 12 2 12s3.6 7 10 7c1.7 0 3.2-.5 4.5-1.200"/>'),
+  trash: P('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
+  check: P('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
+  close: P('<path d="M6 6l12 12M18 6L6 18"/>'),
+  plus: P('<path d="M12 5v14M5 12h14"/>'),
+  caret: P('<path d="M9 6l6 6-6 6"/>'),
+  export: P('<path d="M12 3v12M8 7l4-4 4 4"/><path d="M5 14v6h14v-6"/>'),
+  open: P('<path d="M3 7v12h18V9h-9l-2-2z"/>'),
+  save: P('<path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/>'),
+  file: P('<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>'),
+  warn: P('<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/>'),
+};

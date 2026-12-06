@@ -1,0 +1,69 @@
+// Launches the desktop app, checks that the kernel starts, a part builds, and native save works.
+import { _electron as electron } from "playwright";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const appPath = process.argv[2]; // optional: path to a packaged executable
+// A profile folder of its own: the test must not read or overwrite the part that is open in the real app.
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), "mill-smoke-profile-"));
+const app = await electron.launch(appPath ? { executablePath: appPath, args: [`--user-data-dir=${profile}`] } : { args: [".", `--user-data-dir=${profile}`] });
+const page = await app.firstWindow();
+const errors = [];
+page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+page.on("pageerror", (e) => errors.push("PAGEERROR " + e.message));
+await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+assert.ok(await page.evaluate(() => !!window.millNative), "native bridge present");
+// The desktop app runs the native geometry kernel (unless MILL_KERNEL=wasm asks for the built-in one).
+const wantNative = process.env.MILL_KERNEL !== "wasm";
+await page.evaluate(() => window.mill.kernel.init());
+assert.equal(await page.evaluate(() => window.mill.kernel.native), wantNative, "kernel in use");
+await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "Desk test", units: "mm", features: [
+  { id: "s1", type: "sketch", name: "Sketch 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 60, h: 40 }, { type: "circle", x: 0, y: 0, r: 9 }] },
+  { id: "e1", type: "extrude", name: "Extrude 1", sketch: "s1", distance: 15, op: "add" } ] }));
+// The app starts with the default part: wait for the build of the test part, not for any solid.
+await page.evaluate(() => window.mill.rebuild());
+await page.waitForFunction(() => window.mill.state.doc.name === "Desk test" && window.mill.state.result?.faces.length === 7, null, { timeout: 20000 });
+const vol = await page.evaluate(() => window.mill.state.result.volume);
+assert.ok(Math.abs(vol - (2400 - Math.PI * 81) * 15) < 1e-6, "volume " + vol);
+
+// Native save: bypass the dialog by stubbing it in the main process.
+const out = path.join(os.tmpdir(), `mill-smoke-${Date.now()}.mill`);
+await app.evaluate(({ dialog }, out) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: out }); }, out);
+await page.evaluate(() => window.mill.runCommand("save"));
+await page.waitForTimeout(500);
+const saved = JSON.parse(fs.readFileSync(out, "utf8"));
+assert.equal(saved.format, "mill-part"); assert.equal(saved.features.length, 2);
+// STEP export through the same path.
+const stepOut = out.replace(/\.mill$/, ".step");
+await app.evaluate(({ dialog }, out) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: out }); }, stepOut);
+await page.evaluate(() => window.mill.exportFile("step"));
+await page.waitForTimeout(1500);
+assert.ok(fs.readFileSync(stepOut, "utf8").startsWith("ISO-10303-21"));
+// Drawing sheet as PDF through the same path.
+const pdfOut = out.replace(/\.mill$/, ".pdf");
+await app.evaluate(({ dialog }, out) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: out }); }, pdfOut);
+await page.evaluate(() => window.mill.exportFile("drawing-pdf"));
+await page.waitForTimeout(2500);
+assert.ok(fs.readFileSync(pdfOut).subarray(0, 5).toString() === "%PDF-", "drawing PDF written");
+// Re-open through the menu command path.
+await page.evaluate((text) => window.mill.runCommand("open-document", { path: "/tmp/x.mill", name: "x.mill", text }), fs.readFileSync(out, "utf8"));
+await page.waitForTimeout(800);
+assert.equal(await page.evaluate(() => window.mill.state.filePath), "/tmp/x.mill");
+await page.waitForTimeout(600);
+await page.screenshot({ path: "test/shots/30-desktop.png" });
+const menu = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.map((i) => i.label));
+console.log("menus:", menu.join(", "));
+// The desktop app shows no upper-right group: new, open, save, export and the units are in the menu bar.
+assert.ok(await page.evaluate(() => document.getElementById("filebtns").parentElement.hidden && document.getElementById("filebtns").children.length === 0), "the upper-right group is hidden");
+const fileMenu = await app.evaluate(({ Menu }) => {
+  const flat = (items) => items.flatMap((i) => [i.label, ...(i.submenu ? flat(i.submenu.items) : [])]);
+  return flat(Menu.getApplicationMenu().items);
+});
+if (process.env.MILL_SHOT) await page.screenshot({ path: process.env.MILL_SHOT });
+for (const want of ["New Part", "New Assembly", "Open…", "Save", "Export", "STEP…", "GLB (glTF)…", "Drawing…", "Drawing as DXF…", "Parts List of the Assembly (CSV)…", "Units", "Millimeters", "Inches", "Close Tab"]) assert.ok(fileMenu.includes(want), `menu entry ${want}`);
+console.log("console errors:", errors.length ? errors : "none");
+fs.rmSync(out); fs.rmSync(stepOut); fs.rmSync(pdfOut);
+await app.close();
+console.log("desktop smoke test passed");

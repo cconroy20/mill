@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mill</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <nav id="tabs" aria-label="Open parts and assemblies"></nav>
+      <header id="topbar">
+        <div class="pill center"><div class="group" id="history"></div><div class="sep"></div><div id="tools"></div></div>
+        <div class="pill"><div class="group" id="filebtns"></div></div>
+      </header>
+      <aside id="left">
+        <input id="docname" spellcheck="false" aria-label="Part name" title="The name of the part. Click to rename" />
+        <div class="panel-title">Features</div>
+        <div id="tree"></div>
+        <div id="params"></div>
+        <div id="partinfo"></div>
+      </aside>
+      <main id="viewport">
+        <div id="canvas"></div>
+        <svg id="overlay" xmlns="http://www.w3.org/2000/svg">
+          <g id="ov-static"></g>
+          <g id="ov-sketch"></g>
+          <g id="ov-handle"></g>
+        </svg>
+        <div id="banner"></div>
+        <div id="gizmo"></div>
+        <div id="assist" hidden></div>
+        <div id="viewbtns"></div>
+        <aside id="inspector"></aside>
+        <div id="toast"></div>
+        <div id="loading"><div class="spinner"></div><span>Starting the geometry kernel…</span></div>
+      </main>
+      <footer id="status"><span id="hint"></span><span id="selinfo"></span><span id="stats"></span></footer>
+    </div>
+    <div id="menu" hidden></div>
+    <input type="file" id="fileinput" accept=".mill,.millasm,.json,.step,.stp,.STEP,.STP" hidden />
+    <script type="module" src="/src/app.ts"></script>
+  </body>
+</html>

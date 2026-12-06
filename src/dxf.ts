@@ -1,0 +1,510 @@
+// DXF export (R12 ASCII, millimeters): sketches, planar faces, and projected views.
+import { K, R } from "./kernel/index.ts";
+import type { Frame, Profile, V2, V3 } from "./model.ts";
+import { bulgeArc, cornerRadius, dot, faceFrame, polySegments, profileOutline, sub, unit } from "./model.ts";
+
+/** `key` names the drawing dimension a primitive belongs to (the preview uses it for selection; files ignore it). */
+export type Prim =
+  | { t: "line"; a: V2; b: V2; layer?: string; key?: string }
+  | { t: "circle"; c: V2; r: number; layer?: string; key?: string }
+  | { t: "arc"; c: V2; r: number; a0: number; a1: number; layer?: string; key?: string } // degrees, counterclockwise from a0 to a1
+  | { t: "poly"; pts: V2[]; closed: boolean; layer?: string; key?: string };
+
+/** Text on a drawing sheet. `p` is the baseline anchor; `h` is the cap height-ish text height. */
+export interface TextPrim {
+  t: "text";
+  p: V2;
+  h: number;
+  s: string;
+  rot?: number; // degrees, counterclockwise
+  align?: "l" | "c" | "r";
+  layer?: string;
+  key?: string;
+}
+/** Filled triangle (arrowheads). */
+export interface TriPrim {
+  t: "tri";
+  pts: [V2, V2, V2];
+  layer?: string;
+  key?: string;
+}
+/** Everything a drawing sheet can hold. */
+export type SheetPrim = Prim | TextPrim | TriPrim;
+
+const n = (v: number): string => {
+  const s = (Math.abs(v) < 1e-9 ? 0 : v).toFixed(6);
+  return s.replace(/\.?0+$/, "") || "0";
+};
+
+/** Serialize primitives to a DXF R12 file. */
+export function writeDXF(prims: SheetPrim[], opts: { noDefaultLayer?: boolean } = {}): string {
+  const out: string[] = [];
+  const g = (code: number, value: string | number) => {
+    out.push(String(code), String(value));
+  };
+  const layers = Array.from(new Set(prims.map((p) => p.layer ?? "OUTLINE")));
+  if (!layers.includes("OUTLINE") && !opts.noDefaultLayer) layers.unshift("OUTLINE");
+
+  g(0, "SECTION");
+  g(2, "HEADER");
+  g(9, "$ACADVER");
+  g(1, "AC1009");
+  g(9, "$INSUNITS");
+  g(70, 4); // millimeters
+  g(9, "$MEASUREMENT");
+  g(70, 1); // metric
+  g(0, "ENDSEC");
+
+  g(0, "SECTION");
+  g(2, "TABLES");
+  g(0, "TABLE");
+  g(2, "LTYPE");
+  g(70, 2);
+  g(0, "LTYPE");
+  g(2, "CONTINUOUS");
+  g(70, 0);
+  g(3, "Solid line");
+  g(72, 65);
+  g(73, 0);
+  g(40, 0);
+  g(0, "LTYPE");
+  g(2, "HIDDEN");
+  g(70, 0);
+  g(3, "Hidden __ __ __");
+  g(72, 65);
+  g(73, 2);
+  g(40, 3);
+  g(49, 2);
+  g(49, -1);
+  g(0, "ENDTAB");
+  g(0, "TABLE");
+  g(2, "LAYER");
+  g(70, layers.length);
+  for (const l of layers) {
+    g(0, "LAYER");
+    g(2, l);
+    g(70, 0);
+    g(62, l === "HIDDEN" ? 8 : l === "DIMENSIONS" ? 3 : 7);
+    g(6, l === "HIDDEN" ? "HIDDEN" : "CONTINUOUS");
+  }
+  g(0, "ENDTAB");
+  g(0, "ENDSEC");
+
+  g(0, "SECTION");
+  g(2, "ENTITIES");
+  for (const p of prims) {
+    const layer = p.layer ?? "OUTLINE";
+    switch (p.t) {
+      case "line":
+        g(0, "LINE");
+        g(8, layer);
+        g(10, n(p.a[0]));
+        g(20, n(p.a[1]));
+        g(30, 0);
+        g(11, n(p.b[0]));
+        g(21, n(p.b[1]));
+        g(31, 0);
+        break;
+      case "circle":
+        g(0, "CIRCLE");
+        g(8, layer);
+        g(10, n(p.c[0]));
+        g(20, n(p.c[1]));
+        g(30, 0);
+        g(40, n(p.r));
+        break;
+      case "arc":
+        g(0, "ARC");
+        g(8, layer);
+        g(10, n(p.c[0]));
+        g(20, n(p.c[1]));
+        g(30, 0);
+        g(40, n(p.r));
+        g(50, n(((p.a0 % 360) + 360) % 360));
+        g(51, n(((p.a1 % 360) + 360) % 360));
+        break;
+      case "text": {
+        const ascii = p.s.replace(/\u00d8/g, "DIA ").replace(/\u00b1/g, "+/-").replace(/[^\x20-\x7e]/g, "?");
+        const al = p.align === "c" ? 1 : p.align === "r" ? 2 : 0;
+        g(0, "TEXT");
+        g(8, layer);
+        g(10, n(p.p[0]));
+        g(20, n(p.p[1]));
+        g(30, 0);
+        g(40, n(p.h));
+        g(1, ascii);
+        if (p.rot) g(50, n(((p.rot % 360) + 360) % 360));
+        if (al) {
+          g(72, al);
+          g(11, n(p.p[0]));
+          g(21, n(p.p[1]));
+          g(31, 0);
+        }
+        break;
+      }
+      case "tri":
+        g(0, "SOLID");
+        g(8, layer);
+        for (const [k, q] of [p.pts[0], p.pts[1], p.pts[2], p.pts[2]].entries()) {
+          g(10 + k, n(q[0]));
+          g(20 + k, n(q[1]));
+          g(30 + k, 0);
+        }
+        break;
+      case "poly":
+        g(0, "POLYLINE");
+        g(8, layer);
+        g(66, 1);
+        g(70, p.closed ? 1 : 0);
+        for (const q of p.pts) {
+          g(0, "VERTEX");
+          g(8, layer);
+          g(10, n(q[0]));
+          g(20, n(q[1]));
+          g(30, 0);
+        }
+        g(0, "SEQEND");
+        break;
+    }
+  }
+  g(0, "ENDSEC");
+  g(0, "EOF");
+  return out.join("\n") + "\n";
+}
+
+/** Read back the entities of a DXF written by writeDXF (used by the tests). */
+export function parseDXF(text: string): Prim[] {
+  return parseDXFSheet(text).filter((p): p is Prim => p.t !== "text" && p.t !== "tri");
+}
+
+/** Like parseDXF, and also reads the TEXT and SOLID entities of a drawing sheet. */
+export function parseDXFSheet(text: string): SheetPrim[] {
+  const lines = text.split(/\r?\n/);
+  const pairs: [number, string][] = [];
+  for (let i = 0; i + 1 < lines.length; i += 2) pairs.push([parseInt(lines[i].trim(), 10), lines[i + 1].trim()]);
+  const prims: SheetPrim[] = [];
+  let i = pairs.findIndex((p, k) => p[0] === 2 && p[1] === "ENTITIES" && pairs[k - 1]?.[1] === "SECTION");
+  if (i < 0) return prims;
+  i++;
+  const readEntity = (start: number): { fields: Map<number, string>; next: number } => {
+    const fields = new Map<number, string>();
+    let k = start + 1;
+    while (k < pairs.length && pairs[k][0] !== 0) {
+      fields.set(pairs[k][0], pairs[k][1]);
+      k++;
+    }
+    return { fields, next: k };
+  };
+  const num = (f: Map<number, string>, c: number) => parseFloat(f.get(c) ?? "0");
+  while (i < pairs.length) {
+    const kind = pairs[i][1];
+    if (pairs[i][0] !== 0 || kind === "ENDSEC") break;
+    const { fields: f, next } = readEntity(i);
+    const layer = f.get(8);
+    if (kind === "LINE") prims.push({ t: "line", a: [num(f, 10), num(f, 20)], b: [num(f, 11), num(f, 21)], layer });
+    else if (kind === "CIRCLE") prims.push({ t: "circle", c: [num(f, 10), num(f, 20)], r: num(f, 40), layer });
+    else if (kind === "ARC")
+      prims.push({ t: "arc", c: [num(f, 10), num(f, 20)], r: num(f, 40), a0: num(f, 50), a1: num(f, 51), layer });
+    else if (kind === "TEXT") {
+      const al = num(f, 72);
+      const at: V2 = f.has(11) ? [num(f, 11), num(f, 21)] : [num(f, 10), num(f, 20)];
+      prims.push({ t: "text", p: at, h: num(f, 40), s: f.get(1) ?? "", rot: num(f, 50), align: al === 1 ? "c" : al === 2 ? "r" : "l", layer });
+    } else if (kind === "SOLID")
+      prims.push({ t: "tri", pts: [[num(f, 10), num(f, 20)], [num(f, 11), num(f, 21)], [num(f, 12), num(f, 22)]], layer });
+    else if (kind === "POLYLINE") {
+      const closed = (num(f, 70) & 1) === 1;
+      const pts: V2[] = [];
+      let k = next;
+      while (k < pairs.length && pairs[k][1] === "VERTEX") {
+        const v = readEntity(k);
+        pts.push([num(v.fields, 10), num(v.fields, 20)]);
+        k = v.next;
+      }
+      prims.push({ t: "poly", pts, closed, layer });
+      i = readEntity(k).next; // skip SEQEND
+      continue;
+    }
+    i = next;
+  }
+  return prims;
+}
+
+// ---------- sketches ----------
+
+export function profilePrims(p: Profile): Prim[] {
+  switch (p.type) {
+    case "path": {
+      // Every segment, open chains included: a line, or a true arc.
+      const at = new Map(p.pts.map((q) => [q.id, [q.x, q.y] as V2]));
+      const out: Prim[] = [];
+      for (const sg of p.segs) {
+        const a = at.get(sg.a);
+        const b = at.get(sg.b);
+        if (!a || !b) continue;
+        if (!sg.bulge) out.push({ t: "line", a, b });
+        else {
+          const arc = bulgeArc(a, b, sg.bulge);
+          const d0 = (arc.a0 * 180) / Math.PI;
+          const d1 = ((arc.a0 + arc.sweep) * 180) / Math.PI;
+          out.push({ t: "arc", c: arc.c, r: arc.r, a0: arc.sweep > 0 ? d0 : d1, a1: arc.sweep > 0 ? d1 : d0 });
+        }
+      }
+      return out;
+    }
+    case "circle":
+      return [{ t: "circle", c: [p.x, p.y], r: p.r }];
+    case "slot": {
+      const dx = p.x2 - p.x1;
+      const dy = p.y2 - p.y1;
+      const l = Math.hypot(dx, dy);
+      if (l < 1e-9) return [{ t: "circle", c: [p.x1, p.y1], r: p.r }];
+      const a = (Math.atan2(dy, dx) * 180) / Math.PI;
+      const v: V2 = [(-dy / l) * p.r, (dx / l) * p.r];
+      return [
+        { t: "line", a: [p.x1 - v[0], p.y1 - v[1]], b: [p.x2 - v[0], p.y2 - v[1]] },
+        { t: "arc", c: [p.x2, p.y2], r: p.r, a0: a - 90, a1: a + 90 },
+        { t: "line", a: [p.x2 + v[0], p.y2 + v[1]], b: [p.x1 + v[0], p.y1 + v[1]] },
+        { t: "arc", c: [p.x1, p.y1], r: p.r, a0: a + 90, a1: a + 270 },
+      ];
+    }
+    case "rect": {
+      const r = cornerRadius(p);
+      if (r <= 0) return [{ t: "poly", pts: profileOutline(p), closed: true }];
+      // Rounded rectangle: four lines and four true arcs, rotated with the rectangle.
+      const rot = p.rot ?? 0;
+      const c = Math.cos((rot * Math.PI) / 180);
+      const s = Math.sin((rot * Math.PI) / 180);
+      const T = (u: number, v: number): V2 => [p.x + u * c - v * s, p.y + u * s + v * c];
+      const hw = p.w / 2;
+      const hh = p.h / 2;
+      return [
+        { t: "line", a: T(-hw + r, -hh), b: T(hw - r, -hh) },
+        { t: "arc", c: T(hw - r, -hh + r), r, a0: rot - 90, a1: rot },
+        { t: "line", a: T(hw, -hh + r), b: T(hw, hh - r) },
+        { t: "arc", c: T(hw - r, hh - r), r, a0: rot, a1: rot + 90 },
+        { t: "line", a: T(hw - r, hh), b: T(-hw + r, hh) },
+        { t: "arc", c: T(-hw + r, hh - r), r, a0: rot + 90, a1: rot + 180 },
+        { t: "line", a: T(-hw, hh - r), b: T(-hw, -hh + r) },
+        { t: "arc", c: T(-hw + r, -hh + r), r, a0: rot + 180, a1: rot + 270 },
+      ];
+    }
+    case "poly": {
+      if (!p.bulge?.some(Boolean) && !p.fillet?.some(Boolean)) return [{ t: "poly", pts: profileOutline(p), closed: true }];
+      // Lines and true arcs. A DXF arc runs counterclockwise from a0 to a1.
+      const deg = 180 / Math.PI;
+      return polySegments(p).map((sg) => {
+        if (!sg.bulge) return { t: "line", a: sg.a, b: sg.b } as Prim;
+        const arc = bulgeArc(sg.a, sg.b, sg.bulge);
+        const a0 = arc.a0 * deg;
+        const a1 = (arc.a0 + arc.sweep) * deg;
+        return (arc.sweep > 0 ? { t: "arc", c: arc.c, r: arc.r, a0, a1 } : { t: "arc", c: arc.c, r: arc.r, a0: a1, a1: a0 }) as Prim;
+      });
+    }
+    default:
+      return [{ t: "poly", pts: profileOutline(p), closed: true }];
+  }
+}
+
+export function sketchToDXF(profiles: Profile[]): string {
+  return writeDXF(profiles.filter((p) => !p.construction).flatMap(profilePrims));
+}
+
+// ---------- faces of the solid ----------
+
+const tuple = (v: any): V3 => {
+  const out: V3 = [v.x, v.y, v.z];
+  v.delete?.();
+  return out;
+};
+
+function edgePrim(e: any, frame: Frame): Prim {
+  const loc = (p: V3): V2 => {
+    const d = sub(p, frame.o);
+    return [dot(d, frame.x), dot(d, frame.y)];
+  };
+  const a = tuple(e.startPoint);
+  const b = tuple(e.endPoint);
+  const type = e.geomType as string;
+  if (type === "LINE") return { t: "line", a: loc(a), b: loc(b) };
+  if (type === "CIRCLE") {
+    const circ = K.curve(e);
+    const c3 = circ.p!;
+    const r = circ.r!;
+    const axis = circ.d!;
+    // Only circles lying in the face plane map to DXF circles and arcs.
+    if (Math.abs(Math.abs(dot(unit(axis), frame.n)) - 1) < 1e-6) {
+      const c = loc(c3);
+      const closed = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-7;
+      if (closed) return { t: "circle", c, r };
+      const ang = (p: V3) => {
+        const q = loc(p);
+        return (Math.atan2(q[1] - c[1], q[0] - c[0]) * 180) / Math.PI;
+      };
+      const norm360 = (x: number) => ((x % 360) + 360) % 360;
+      const a0 = ang(a);
+      const a1 = ang(b);
+      const am = ang(tuple(e.pointAt(0.5)));
+      // Counterclockwise from a0 to a1 if the midpoint lies on that sweep.
+      const ccw = norm360(am - a0) < norm360(a1 - a0);
+      return ccw ? { t: "arc", c, r, a0, a1 } : { t: "arc", c, r, a0: a1, a1: a0 };
+    }
+  }
+  const pts: V2[] = [];
+  const steps = 48;
+  for (let i = 0; i <= steps; i++) pts.push(loc(tuple(e.pointAt(i / steps))));
+  return { t: "poly", pts, closed: false };
+}
+
+/** Outline of a planar face (outer boundary and holes) in the face's own 2D frame. */
+export function facePrims(body: any, faceId: number): Prim[] {
+  if (!body) throw new Error("Nothing to export");
+  const face = body.faces.find((f: any) => f.hashCode === faceId);
+  if (!face) throw new Error("Face not found");
+  if (face.geomType !== "PLANE") throw new Error("Select a flat face to export as DXF");
+  const frame = faceFrame({ c: tuple(face.center), n: unit(tuple(face.normalAt())) });
+  const seen = new Set<number>();
+  const prims: Prim[] = [];
+  for (const e of face.edges) {
+    if (seen.has(e.hashCode)) continue;
+    seen.add(e.hashCode);
+    prims.push(edgePrim(e, frame));
+  }
+  return prims;
+}
+
+export function faceToDXF(body: any, faceId: number): string {
+  return writeDXF(facePrims(body, faceId));
+}
+
+// ---------- projected views with hidden lines ----------
+
+/** Arc or full circle through the start, middle and end points of a circular curve. */
+function arcThrough(a: V2, m: V2, b: V2, quarter: V2, layer: string): Prim | null {
+  const closed = Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-7;
+  if (closed) {
+    const c: V2 = [(a[0] + m[0]) / 2, (a[1] + m[1]) / 2];
+    const r = Math.hypot(a[0] - c[0], a[1] - c[1]);
+    // Guard against a curve that is not a circle after projection.
+    if (Math.abs(Math.hypot(quarter[0] - c[0], quarter[1] - c[1]) - r) > 1e-6 * Math.max(1, r)) return null;
+    return { t: "circle", c, r, layer };
+  }
+  // Circumcenter of the three points.
+  const d = 2 * (a[0] * (m[1] - b[1]) + m[0] * (b[1] - a[1]) + b[0] * (a[1] - m[1]));
+  if (Math.abs(d) < 1e-12) return null;
+  const a2 = a[0] * a[0] + a[1] * a[1];
+  const m2 = m[0] * m[0] + m[1] * m[1];
+  const b2 = b[0] * b[0] + b[1] * b[1];
+  const c: V2 = [
+    (a2 * (m[1] - b[1]) + m2 * (b[1] - a[1]) + b2 * (a[1] - m[1])) / d,
+    (a2 * (b[0] - m[0]) + m2 * (a[0] - b[0]) + b2 * (m[0] - a[0])) / d,
+  ];
+  const r = Math.hypot(a[0] - c[0], a[1] - c[1]);
+  if (Math.abs(Math.hypot(quarter[0] - c[0], quarter[1] - c[1]) - r) > 1e-6 * Math.max(1, r)) return null;
+  const ang = (p: V2) => (Math.atan2(p[1] - c[1], p[0] - c[0]) * 180) / Math.PI;
+  const n360 = (x: number) => ((x % 360) + 360) % 360;
+  const a0 = ang(a);
+  const a1 = ang(b);
+  const ccw = n360(ang(m) - a0) < n360(a1 - a0);
+  return ccw ? { t: "arc", c, r, a0, a1, layer } : { t: "arc", c, r, a0: a1, a1: a0, layer };
+}
+
+function drawingPrims(drawing: any, layer: string): Prim[] {
+  const prims: Prim[] = [];
+  const collect = (bp: any) => {
+    if (!bp) return;
+    if (bp.blueprints) {
+      bp.blueprints.forEach(collect);
+      return;
+    }
+    for (const c of bp.curves ?? []) {
+      const a = c.firstPoint as V2;
+      const b = c.lastPoint as V2;
+      if (c.geomType === "LINE") {
+        prims.push({ t: "line", a: [a[0], a[1]], b: [b[0], b[1]], layer });
+        continue;
+      }
+      const t0 = c.firstParameter;
+      const t1 = c.lastParameter;
+      const at = (f: number): V2 => {
+        const q = c.value(t0 + (t1 - t0) * f);
+        return [q[0], q[1]];
+      };
+      if (c.geomType === "CIRCLE") {
+        const arc = arcThrough(at(0), at(0.5), at(1), at(0.25), layer);
+        if (arc) {
+          prims.push(arc);
+          continue;
+        }
+      }
+      const pts: V2[] = [];
+      const steps = 32;
+      for (let i = 0; i <= steps; i++) pts.push(at(i / steps));
+      prims.push({ t: "poly", pts, closed: false, layer });
+    }
+  };
+  collect(drawing.innerShape ?? drawing.blueprint ?? drawing);
+  return prims;
+}
+
+function distToSegment(p: V2, a: V2, b: V2): number {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const l2 = dx * dx + dy * dy;
+  let t = l2 > 0 ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+}
+
+export function primSegments(p: Prim): [V2, V2][] {
+  if (p.t === "line") return [[p.a, p.b]];
+  if (p.t === "poly") {
+    const segs: [V2, V2][] = [];
+    const m = p.closed ? p.pts.length : p.pts.length - 1;
+    for (let i = 0; i < m; i++) segs.push([p.pts[i], p.pts[(i + 1) % p.pts.length]]);
+    return segs;
+  }
+  // Circles and arcs: approximate by short chords.
+  const a0 = p.t === "arc" ? p.a0 : 0;
+  let sweep = p.t === "arc" ? (((p.a1 - p.a0) % 360) + 360) % 360 : 360;
+  if (sweep === 0) sweep = 360;
+  const steps = Math.max(8, Math.ceil(sweep / 3));
+  const pt = (deg: number): V2 => [p.c[0] + p.r * Math.cos((deg * Math.PI) / 180), p.c[1] + p.r * Math.sin((deg * Math.PI) / 180)];
+  const segs: [V2, V2][] = [];
+  for (let i = 0; i < steps; i++) segs.push([pt(a0 + (sweep * i) / steps), pt(a0 + (sweep * (i + 1)) / steps)]);
+  return segs;
+}
+
+/** Drop hidden lines that lie directly behind a visible line, as a drafter would. */
+function dropCoveredHidden(visible: Prim[], hidden: Prim[], tol: number): Prim[] {
+  const segs = visible.flatMap(primSegments);
+  const covered = (q: V2) => segs.some(([a, b]) => distToSegment(q, a, b) < tol);
+  return hidden.filter((h) => {
+    const samples: V2[] = [];
+    for (const [a, b] of primSegments(h)) {
+      for (const t of [0.02, 0.25, 0.5, 0.75, 0.98]) samples.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+    return samples.length === 0 || !samples.every(covered);
+  });
+}
+
+/** `view` is a replicad projection plane name or a ProjectionCamera. */
+export function projectionPrims(body: any, view: any): Prim[] {
+  if (!body) throw new Error("Nothing to export");
+  const { visible, hidden } = R.drawProjection(body, view);
+  const vis = drawingPrims(visible, "OUTLINE");
+  const [bmin, bmax] = body.boundingBox.bounds as [V3, V3];
+  const diag = Math.hypot(bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]) || 1;
+  const hid = dropCoveredHidden(vis, drawingPrims(hidden, "HIDDEN"), diag * 1e-3);
+  return [...vis, ...hid];
+}
+
+/**
+ * replicad names its top/bottom and right/left projection planes from the far side:
+ * its "top" is the view from below and its "right" the view from the left.
+ * This maps a true view name to the plane that produces that view.
+ */
+const TRUE_VIEW: Record<string, string> = { top: "bottom", bottom: "top", right: "left", left: "right" };
+
+export function projectionToDXF(body: any, view: string): string {
+  return writeDXF(projectionPrims(body, TRUE_VIEW[view] ?? view));
+}

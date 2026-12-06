@@ -1,0 +1,27 @@
+// The native geometry kernel in a process of its own (an Electron utility process). The desktop app hands this
+// process one end of a message channel; the window holds the other end and sends the same requests a web worker
+// would get (kernelhost.ts).
+import { createRequire } from "node:module";
+import { useNativeKernel } from "./kernel/index.ts";
+import { setMeshInParallel } from "./kernel/native.ts";
+import { answer } from "./kernelhost.ts";
+
+const ready = (async () => {
+  const addon = process.env.MILL_KERNEL_ADDON;
+  if (!addon) throw new Error("The native kernel was not found");
+  useNativeKernel(createRequire(__filename)(addon));
+  if (process.env.MILL_KERNEL_HELPER) setMeshInParallel(false);
+})();
+// A kernel that cannot load is reported with the first request; the window then falls back to the WebAssembly kernel.
+ready.catch(() => {});
+
+const parent: any = (process as any).parentPort;
+parent.on("message", (ev: any) => {
+  const [port] = ev.ports;
+  if (!port) return;
+  port.on("message", async (m: any) => {
+    const { reply } = await answer(ready, m.data);
+    port.postMessage(reply);
+  });
+  port.start();
+});

@@ -1,0 +1,174 @@
+// The assembly model: parts, placements, rotations and boxes.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { linkedWrites, refreshLinked, repeatInstance, addInstance, addPart, anglesFromQuat, applyMat, assemblyBox, axisQuat, duplicateInstance, emptyAssembly, freeSpot, isAssemblyText, matrixOf, mulQuat, parseAssembly, placedBox, quatFromAngles, relativePlacement, removeInstance, renamePart, rotate } from "../src/assembly.ts";
+import type { Quat } from "../src/assembly.ts";
+import { emptyDocument } from "../src/model.ts";
+import type { PartDocument, V3 } from "../src/model.ts";
+
+const close = (a: number[], b: number[], tol = 1e-9) => assert.ok(a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < tol), `expected ${b}, got ${a}`);
+const plate = (name: string, w = 20): PartDocument => ({ ...emptyDocument(name), features: [
+  { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w, h: 10 }] },
+  { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 5, op: "add" },
+] });
+
+test("rotations: axis turns, the three shown angles and the matrix agree", () => {
+  close(rotate(axisQuat([0, 0, 1], 90), [1, 0, 0]), [0, 1, 0]);
+  close(rotate(axisQuat([1, 0, 0], 90), [0, 1, 0]), [0, 0, 1]);
+  // X first, then Y, then Z, about the fixed axes.
+  const q = quatFromAngles([90, 0, 90]);
+  close(rotate(q, [0, 1, 0]), [0, 0, 1]); // y -> z by the X turn; z stays under the Z turn
+  close(rotate(q, [1, 0, 0]), [0, 1, 0]);
+  for (const a of [[0, 0, 0], [30, 0, 0], [0, 45, 0], [0, 0, -120], [20, 35, 50], [-170, 80, 10], [10, 90, 0], [25, -90, 0]] as V3[]) {
+    const back = quatFromAngles(anglesFromQuat(quatFromAngles(a)));
+    const p: V3 = [1, 2, 3];
+    close(rotate(back, p), rotate(quatFromAngles(a), p), 1e-6);
+  }
+  close(anglesFromQuat(quatFromAngles([20, 35, 50])), [20, 35, 50], 1e-9);
+  const m = matrixOf([5, 6, 7], axisQuat([0, 0, 1], 90));
+  close(applyMat(m, [1, 0, 0]), [5, 7, 7]);
+  // mulQuat(a, b) turns by b first.
+  const ab = mulQuat(axisQuat([0, 0, 1], 90), axisQuat([1, 0, 0], 90));
+  close(rotate(ab, [0, 1, 0]), [0, 0, 1]);
+});
+
+test("parts and placements: a part is stored once, names count up, a part with no placement goes away", () => {
+  const asm = emptyAssembly("Rig");
+  const a1 = addPart(asm, plate("Plate"));
+  const a2 = addPart(asm, plate("Plate"));
+  const b1 = addPart(asm, plate("Bar", 40), { pos: [50, 0, 0] });
+  assert.equal(asm.parts.length, 2);
+  assert.deepEqual(asm.instances.map((i) => i.name), ["Plate:1", "Plate:2", "Bar:1"]);
+  assert.equal(a1.part, a2.part);
+  assert.equal(a1.color, a2.color);
+  assert.notEqual(a1.color, b1.color);
+  // A different part with a name already in use gets a marked name.
+  addPart(asm, plate("Plate", 30));
+  assert.deepEqual(asm.parts.map((p) => p.name), ["Plate", "Bar", "Plate (2)"]);
+  const copy = duplicateInstance(asm, b1.id, [0, 20, 0])!;
+  assert.equal(copy.name, "Bar:2");
+  assert.deepEqual(copy.pos, [50, 20, 0]);
+  renamePart(asm, b1.part, "Rail");
+  assert.deepEqual(asm.instances.filter((i) => i.part === b1.part).map((i) => i.name), ["Rail:1", "Rail:2"]);
+  removeInstance(asm, a1.id);
+  assert.equal(asm.parts.length, 3);
+  removeInstance(asm, a2.id);
+  assert.deepEqual(asm.parts.map((p) => p.name), ["Rail", "Plate (2)"]);
+  assert.equal(addInstance(asm, b1.part).name, "Rail:3");
+});
+
+test("boxes: a placed part, the whole assembly, and a free spot beside it", () => {
+  const asm = emptyAssembly();
+  const box = { min: [-10, -5, 0] as V3, max: [10, 5, 5] as V3 };
+  const a = addPart(asm, plate("Plate"));
+  a.pos = [100, 0, 0];
+  a.quat = axisQuat([0, 0, 1], 90);
+  const pb = placedBox(box, a);
+  close(pb.min, [95, -10, 0]);
+  close(pb.max, [105, 10, 5]);
+  const spot = freeSpot(asm, () => box, box);
+  const b = addInstance(asm, a.part, spot);
+  const all = assemblyBox(asm, () => box)!;
+  assert.ok(placedBox(box, b).min[0] > pb.max[0], "the new part does not overlap");
+  close([all.min[0], all.min[2]], [95, 0]);
+  b.hidden = true;
+  close(assemblyBox(asm, () => box)!.max, [105, 10, 5]);
+});
+
+test("the rest of the assembly as seen from one part", () => {
+  const asm = emptyAssembly();
+  const home = addPart(asm, plate("A"));
+  const other = addPart(asm, plate("B", 30));
+  home.pos = [10, 0, 0];
+  home.quat = axisQuat([0, 0, 1], 90);
+  other.pos = [10, 20, 0];
+  other.quat = axisQuat([0, 0, 1], 90);
+  const rel = relativePlacement(home, other);
+  close(rel.pos, [20, 0, 0]); // 20 along world y is 20 along the x of a part turned a quarter turn
+  close(rel.quat as number[], [0, 0, 0, 1]);
+  // A point of the other part, placed in the world and then brought into the frame of home, agrees.
+  const p: V3 = [3, 4, 5];
+  const world = applyMat(matrixOf(other.pos, other.quat), p);
+  const inv: Quat = [-home.quat[0], -home.quat[1], -home.quat[2], home.quat[3]];
+  close(applyMat(matrixOf(rel.pos, rel.quat), p), rotate(inv, [world[0] - 10, world[1], world[2]]));
+});
+
+test("files: an assembly round-trips, and bad files are refused", () => {
+  const asm = emptyAssembly("Rig");
+  addPart(asm, plate("Plate"));
+  const text = JSON.stringify(asm);
+  assert.ok(isAssemblyText(text));
+  assert.ok(!isAssemblyText(JSON.stringify(plate("x"))));
+  assert.deepEqual(parseAssembly(text), { ...JSON.parse(text), mates: [] });
+  assert.equal(asm.instances[0].fixed, true, "the first part placed is fixed");
+  assert.throws(() => parseAssembly(JSON.stringify(plate("x"))), /not a Mill assembly/);
+  // A placement of a part that is missing is dropped, and a bad rotation becomes no rotation.
+  const broken = JSON.parse(text);
+  broken.instances.push({ id: "zz", part: "missing", name: "Ghost:1", pos: [0, 0, 0], quat: [0, 0, 0, 1] });
+  broken.instances[0].quat = "x";
+  const back = parseAssembly(JSON.stringify(broken));
+  assert.equal(back.instances.length, 1);
+  assert.deepEqual(back.instances[0].quat, [0, 0, 0, 1]);
+});
+
+test("a placement repeated in a row and around a circle", () => {
+  const asm = emptyAssembly();
+  addPart(asm, plate("Plate"));
+  const screw = addPart(asm, plate("Screw", 4), { pos: [30, 0, 5] });
+  const row = repeatInstance(asm, screw.id, { kind: "line", axis: "y", count: 3, spacing: 12 });
+  assert.deepEqual(row.map((i) => i.pos), [[30, 12, 5], [30, 24, 5]]);
+  assert.deepEqual(row.map((i) => i.name), ["Screw:2", "Screw:3"]);
+  assert.ok(row.every((i) => i.part === screw.part && i.color === screw.color));
+  // Six on a full circle about Z: 60 degrees apart, each turned with its place, none on top of the first.
+  const ring = repeatInstance(asm, screw.id, { kind: "circle", axis: "z", count: 6, angle: 360 });
+  assert.equal(ring.length, 5);
+  close(ring[0].pos, [15, 30 * Math.sin(Math.PI / 3), 5], 1e-8);
+  close(ring[2].pos, [-30, 0, 5], 1e-8);
+  close(rotate(ring[2].quat, [1, 0, 0]), [-1, 0, 0], 1e-9);
+  // Three over a quarter circle: at 0, 45 and 90 degrees.
+  const arc = repeatInstance(asm, screw.id, { kind: "circle", axis: "z", count: 3, angle: 90 });
+  close(arc[1].pos, [0, 30, 5], 1e-8);
+  assert.deepEqual(repeatInstance(asm, screw.id, { kind: "line", axis: "x", count: 1, spacing: 5 }), []);
+  assert.deepEqual(repeatInstance(asm, "nope", { kind: "line", axis: "x", count: 3, spacing: 5 }), []);
+});
+
+test("linked part files: the assembly follows the files when opened, and the files follow the assembly when saved", async () => {
+  const asm = emptyAssembly("Rig");
+  const disk = new Map<string, string>();
+  const read = async (path: string) => disk.get(path) ?? null;
+  disk.set("/parts/plate.mill", JSON.stringify(plate("Plate")));
+  disk.set("/parts/pin.step", "ISO-10303-21; first");
+  const a = addPart(asm, plate("Plate"), { source: "plate.mill", path: "/parts/plate.mill" });
+  addPart(asm, { ...emptyDocument("Pin"), features: [{ id: "i", type: "import", name: "Import", format: "step", data: "ISO-10303-21; first" }] }, { source: "pin.step", path: "/parts/pin.step" });
+  addPart(asm, plate("Loose", 33)); // not linked
+  // Nothing differs yet.
+  assert.deepEqual(await refreshLinked(asm, read), []);
+  assert.deepEqual(await linkedWrites(asm, read), []);
+  // The files change on disk: a wider, renamed plate and a new STEP file.
+  disk.set("/parts/plate.mill", JSON.stringify(plate("Base Plate", 50)));
+  disk.set("/parts/pin.step", "ISO-10303-21; second");
+  assert.deepEqual(await refreshLinked(asm, read), ["Base Plate", "Pin"]);
+  const part = asm.parts.find((p) => p.id === a.part)!;
+  assert.equal((part.doc.features[0] as any).profiles[0].w, 50);
+  assert.equal(asm.instances[0].name, "Base Plate:1");
+  assert.equal((asm.parts[1].doc.features[0] as any).data, "ISO-10303-21; second");
+  // The part is edited inside the assembly: the save writes the Mill file again, and never the STEP file.
+  (part.doc.features[1] as any).distance = 9;
+  (asm.parts[1].doc.features as any[]).push({ id: "x", type: "mirror", name: "Mirror", plane: "XY" });
+  const writes = await linkedWrites(asm, read);
+  assert.deepEqual(writes.map((w) => w.path), ["/parts/plate.mill"]);
+  assert.equal(JSON.parse(writes[0].text).features[1].distance, 9);
+  // A missing or broken file leaves the copy in the assembly alone, and a save neither makes nor replaces such a file.
+  disk.delete("/parts/plate.mill");
+  disk.set("/parts/pin.step", "ISO-10303-21; third");
+  assert.deepEqual(await refreshLinked(asm, read), ["Pin"]);
+  assert.equal(asm.parts[1].doc.features.length, 2, "features added on top of the import are kept");
+  assert.deepEqual(await linkedWrites(asm, read), []);
+  disk.set("/parts/plate.mill", "not json");
+  assert.deepEqual(await refreshLinked(asm, read), []);
+  assert.deepEqual(await linkedWrites(asm, read), []);
+  // A path that does not end in .mill is never written, whatever the file holds.
+  part.path = "/etc/important.json";
+  disk.set("/etc/important.json", JSON.stringify(plate("x")));
+  assert.deepEqual(await linkedWrites(asm, read), []);
+});

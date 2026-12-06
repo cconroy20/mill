@@ -1,0 +1,196 @@
+// Assemblies, stage 3 and 4: overlap check, parts list, STEP export of the assembly, and a STEP assembly brought in as separate parts.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+
+const results = [];
+const step = async (name, fn) => {
+  try { await fn(); results.push(`ok   ${name}`); }
+  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-asmcheck-${name.replace(/\W+/g, "_")}`); }
+};
+const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; const a = m.asm; return ${expr}; })()`);
+const quiet = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
+const bar = { format: "mill-part", version: 1, name: "Bar", units: "mm", material: { name: "Aluminum 6061-T6", density: 2.7 }, features: [
+  { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 30, h: 10 }] },
+  { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 8, op: "add" },
+] };
+const place = async (name, pos) => {
+  await page.evaluate((name) => { const a = window.mill.asm; a.select(a.asm.instances.find((i) => i.name === name).id); }, name); await settle(150);
+  for (let k = 0; k < 3; k++) { const f = page.locator(`#inspector input[data-key="p${k}"]`); await f.fill(String(pos[k])); await f.press("Enter"); await settle(150); }
+};
+
+await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
+await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await page.evaluate((text) => window.mill.setDocument(JSON.parse(text)), fs.readFileSync(new URL("../public/default-part.mill", import.meta.url), "utf8"));
+await quiet();
+await page.evaluate(() => window.mill.runCommand("new-assembly"));
+await page.waitForFunction(() => window.mill.asm.active && document.querySelectorAll("#tree .row").length === 1, null, { timeout: 30000 });
+await page.evaluate((d) => window.mill.asm.addFile("bar.mill", JSON.stringify(d)), bar);
+await page.waitForFunction(() => window.mill.asm.asm.instances.length === 2 && document.querySelectorAll("#tree .row").length === 2, null, { timeout: 30000 }); await quiet();
+await page.keyboard.press("d");
+await page.waitForFunction(() => window.mill.asm.asm.instances.length === 3, null, { timeout: 30000 }); await quiet();
+
+await step("Check finds the pair that shares volume, and a change clears the list", async () => {
+  await page.click('#tools [data-tool="Check"]');
+  await page.waitForFunction(() => window.mill.asm.overlapsFound !== null, null, { timeout: 60000 }); await settle(300);
+  assert.deepEqual(await st("a.overlapsFound"), []);
+  assert.match(await page.textContent("#tree"), /No parts overlap/);
+  // Sink the first bar 3 mm into a clear corner region of the plate top (z from 5 to 13; the plate top is at 8).
+  await place("Bar:1", [0, -16.5, 5]);
+  assert.equal(await st("a.overlapsFound"), null);
+  await page.click('#tools [data-tool="Check"]');
+  await page.waitForFunction(() => window.mill.asm.overlapsFound !== null, null, { timeout: 60000 }); await settle(300);
+  assert.equal(await st("a.overlapsFound.length"), 1);
+  const vol = await st("a.overlapsFound[0].volume");
+  // The bar hangs 1.5 over the plate edge and stays clear of the round at the foot of the boss: 30 x 8.5 x 3.
+  assert.ok(Math.abs(vol - 765) < 1e-3, `shared volume: ${vol} at ${await st("JSON.stringify(a.asm.instances.map((i) => i.pos))")}`);
+  assert.ok(await page.locator("#tree .row.overlap", { hasText: "Sample Plate:1 and Bar:1" }).count());
+  await page.locator("#tree .row.overlap").click(); await settle(200);
+  await shot("asmcheck-1-overlap");
+  await place("Bar:1", [0, -16.5, 8]); // resting on the plate: touching is not overlap
+  await page.click('#tools [data-tool="Check"]');
+  await page.waitForFunction(() => window.mill.asm.overlapsFound !== null, null, { timeout: 60000 }); await settle(300);
+  assert.deepEqual(await st("a.overlapsFound"), []);
+});
+
+await step("the parts list counts each distinct part and adds up the mass", async () => {
+  await page.click('#tools [data-tool="Parts List"]'); await settle(300);
+  assert.match(await page.textContent("#inspector h3"), /Parts List/);
+  const rows = await page.locator("#inspector table.bom tr").allTextContents();
+  assert.equal(rows.length, 4);
+  assert.match(rows[1], /Sample Plate\s*1/);
+  assert.match(rows[2], /Bar\s*2\s*13 g/); // 2 x 2.4 cm3 x 2.7 g/cm3
+  assert.match(rows[3], /Total\s*3\s*13 g/);
+  assert.match(await page.textContent("#inspector"), /Parts with no material are left out/);
+  const [dl] = await Promise.all([page.waitForEvent("download"), page.locator("#inspector button", { hasText: "Save CSV" }).click()]);
+  const csv = fs.readFileSync(await dl.path(), "utf8");
+  assert.match(csv, /^Item,Part,Quantity,Material/);
+  assert.match(csv, /2,Bar,2,Aluminum 6061-T6,6\.48,12\.96,bar\.mill/);
+  await shot("asmcheck-2-parts-list");
+  await page.click('#tools [data-tool="Parts List"]'); await settle(200);
+});
+
+await step("Section cuts the assembly view, and a click passes through the part that is cut away", async () => {
+  await page.click("#sectionbtn"); await settle(500);
+  assert.ok(await st("!!m.section.get()"));
+  assert.equal(await st("m.section.get().axis"), "x");
+  await shot("asmcheck-2b-section");
+  // Cut at x = -10, keeping the low side: the copy of the bar far along +x is hidden, and cannot be picked.
+  await page.evaluate(() => window.mill.section.set({ offset: -10, flip: false })); await settle(400);
+  const far = await page.evaluate(() => { const m = window.mill; const i = m.asm.asm.instances[2]; const p = m.viewer.project([i.pos[0], i.pos[1], i.pos[2] + 4]); const r = m.viewer.dom.getBoundingClientRect(); return { x: r.left + p[0], y: r.top + p[1], id: i.id, kept: !m.viewer.isClipped([i.pos[0], i.pos[1], i.pos[2] + 4]) }; });
+  if (!far.kept) assert.notEqual((await page.evaluate((f) => window.mill.viewer.pickPlaced(f.x, f.y)?.id ?? null, far)), far.id);
+  else { await page.evaluate(() => window.mill.section.set({ flip: true })); await settle(300); assert.notEqual((await page.evaluate((f) => window.mill.viewer.pickPlaced(f.x, f.y)?.id ?? null, far)), far.id); }
+  await page.click("#sectionbtn"); await settle(300);
+  assert.equal(await st("m.section.get()"), null);
+  assert.equal(await page.evaluate((f) => window.mill.viewer.pickPlaced(f.x, f.y)?.id ?? null, far), far.id);
+});
+
+await step("Measure gives the distance between faces of two parts", async () => {
+  await place("Bar:1", [0, -16.5, 20]); // 12 above the plate top
+  await page.click('#tools [data-tool="Measure"]'); await settle(200);
+  assert.equal(await st("a.tool"), "measure");
+  assert.match(await page.textContent("#inspector"), /Click two faces/);
+  // Bottom of the bar to top of the plate, through the tool's own entry point.
+  const res = await st(`(() => {
+    const bar = a.asm.instances[1], plate = a.asm.instances[0];
+    const fb = a.built.get(bar.part).result.faces.find((f) => f.planar && f.n[2] < -0.99);
+    const fp = a.built.get(plate.part).result.faces.find((f) => f.planar && f.n[2] > 0.99 && Math.abs(f.c[2] - 8) < 1e-6);
+    return a.measureBetween(bar.id, fb, plate.id, fp);
+  })()`);
+  assert.equal(res.relation, "Parallel faces");
+  assert.ok(Math.abs(res.distance - 12) < 1e-9);
+  // By clicks: the top of the bar, then the top of the plate (8 + 12 + 8 = 28 down to 8: 20 apart).
+  const pt = (name, p) => page.evaluate(([name, p]) => { const m = window.mill; const i = m.asm.asm.instances.find((q) => q.name === name); const s = m.viewer.project([i.pos[0] + p[0], i.pos[1] + p[1], i.pos[2] + p[2]]); const r = m.viewer.dom.getBoundingClientRect(); return [r.left + s[0], r.top + s[1]]; }, [name, p]);
+  const a1 = await pt("Bar:1", [-8, 0, 8]);
+  await page.mouse.click(a1[0], a1[1]); await settle(250);
+  assert.match(await page.textContent("#hint"), /second face/);
+  const a2 = await pt("Sample Plate:1", [24, 2, 8]);
+  await page.mouse.click(a2[0], a2[1]); await settle(300);
+  assert.match(await page.textContent("#inspector"), /Bar:1 to Sample Plate:1/);
+  assert.match(await page.textContent('#inspector [data-key="m-distance"]'), /Distance\s*20 mm/);
+  await shot("asmcheck-2c-measure");
+  await page.keyboard.press("Escape"); await settle(200);
+  assert.equal(await st("a.tool"), "move");
+});
+
+let stepText = "";
+await step("Export writes the whole assembly as one STEP file", async () => {
+  await page.click('#filebtns [data-tool="Export"]'); await settle(200);
+  assert.deepEqual(await page.locator("#menu button span").allTextContents(), ["STEP", "GLB", "Drawing PDF", "Drawing DXF", "Parts list CSV"]);
+  const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.locator("#menu button", { hasText: "STEP" }).click()]);
+  assert.equal(dl.suggestedFilename(), "Assembly.step");
+  stepText = fs.readFileSync(await dl.path(), "utf8");
+  assert.ok(stepText.startsWith("ISO-10303-21"));
+  for (const name of ["Sample Plate:1", "Bar:1", "Bar:2"]) assert.ok(stepText.includes(name), `${name} is named in the file`);
+});
+
+await step("Export writes the whole assembly as one GLB file, the parts in their places and colors", async () => {
+  await page.click('#filebtns [data-tool="Export"]'); await settle(200);
+  const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.locator("#menu button", { hasText: "GLB" }).click()]);
+  assert.equal(dl.suggestedFilename(), "Assembly.glb");
+  const bytes = fs.readFileSync(await dl.path());
+  fs.writeFileSync(new URL("./shots/asmcheck-assembly.glb", import.meta.url), bytes);
+  assert.equal(bytes.readUInt32LE(0), 0x46546c67);
+  assert.equal(bytes.readUInt32LE(8), bytes.length);
+  const json = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)).toString("utf8"));
+  assert.deepEqual(json.nodes.slice(1).map((n) => n.name), ["Sample Plate:1", "Bar:1", "Bar:2"]);
+  assert.equal(json.meshes.length, 2); // the two bars share one mesh
+  assert.equal(json.nodes[2].mesh, json.nodes[3].mesh);
+  // The places in the file are the places in the assembly, in meters.
+  const want = await st("a.asm.instances.map((i) => i.pos.map((v) => +(v / 1000).toFixed(6)))");
+  assert.deepEqual(json.nodes.slice(1).map((n) => n.translation.map((v) => +v.toFixed(6))), want);
+  assert.equal(json.materials.length, 2);
+});
+
+await step("the drawing of the assembly saves as PDF and as DXF", async () => {
+  await page.click('#filebtns [data-tool="Export"]'); await settle(200);
+  const [pdf] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.locator("#menu button", { hasText: "Drawing PDF" }).click()]);
+  assert.equal(pdf.suggestedFilename(), "Assembly.pdf");
+  const bytes = fs.readFileSync(await pdf.path());
+  assert.equal(bytes.subarray(0, 5).toString(), "%PDF-");
+  assert.ok(bytes.length > 3000, `a real drawing: ${bytes.length} bytes`);
+  fs.writeFileSync(new URL("./shots/asmcheck-assembly-drawing.pdf", import.meta.url), bytes);
+  // The title block reads ASSEMBLY; the parts list names each part with its quantity; the balloons carry the item numbers.
+  const pdfText = bytes.toString("latin1");
+  for (const want of ["ASSEMBLY", "ITEM", "QTY", "Sample Plate", "Bar", "1", "2"]) assert.ok(pdfText.includes(`(${want}) Tj`), `the PDF shows ${want}`);
+  assert.ok((pdfText.match(/\(2\) Tj/g) ?? []).length >= 2, "the quantity 2 of the bars and the balloon of item 2");
+  await page.click('#filebtns [data-tool="Export"]'); await settle(200);
+  const [dxf] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.locator("#menu button", { hasText: "Drawing DXF" }).click()]);
+  const text = fs.readFileSync(await dxf.path(), "utf8");
+  assert.match(text, /SECTION/);
+  assert.match(text, /ENTITIES/);
+  for (const want of ["ASSEMBLY", "Sample Plate", "Bar", "QTY"]) assert.ok(text.includes(want), `the DXF shows ${want}`);
+});
+
+await step("a STEP file with several solids comes in as separate parts, each in its place", async () => {
+  const size = await st("(() => { const t = document.querySelector('#partinfo').textContent; return t.match(/[\\d.]+ × [\\d.]+ × [\\d.]+/)[0]; })()");
+  page.once("dialog", (d) => d.accept());
+  await page.evaluate(() => window.mill.runCommand("new-assembly"));
+  await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.instances.length === 0, null, { timeout: 30000 });
+  await page.evaluate((text) => window.mill.asm.addFile("rig.step", text), stepText);
+  await page.waitForFunction(() => window.mill.asm.asm.instances.length === 3 && document.querySelectorAll("#tree .row").length === 3, null, { timeout: 120000 }); await quiet();
+  // The plate is the only solid with its face count, so the plate takes its name from the file; the two bars cannot be told apart by the file.
+  assert.deepEqual(await st("a.asm.instances.map((i) => i.name)"), ["Sample Plate:1", "rig-2:1", "rig-3:1"]);
+  assert.equal(await st("a.asm.parts.length"), 3);
+  assert.match(await page.textContent("#partinfo"), new RegExp(size.replace(/[.×]/g, (c) => (c === "." ? "\\." : c))));
+  // One undo takes all three back out.
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.equal(await st("a.asm.instances.length"), 0);
+  await page.keyboard.press("Meta+Shift+z"); await quiet(); await settle(1500);
+  assert.equal(await st("a.asm.instances.length"), 3);
+  await shot("asmcheck-3-step-assembly");
+});
+
+await step("File > Open on a STEP file with several solids opens an assembly in a new tab", async () => {
+  const tabs = await st("m.tabs.list().length");
+  await page.evaluate((text) => window.mill.runCommand("open-document", { name: "rig.step", text, path: null }), stepText);
+  await page.waitForFunction((n) => window.mill.tabs.list().length === n + 1 && window.mill.asm.active && window.mill.asm.asm.instances.length === 3, tabs, { timeout: 120000 }); await quiet();
+  assert.equal(await st("a.asm.name"), "rig");
+  assert.equal(await st("a.asm.parts.length"), 3);
+  assert.equal(await st("m.tabs.list().find((t) => t.active).kind"), "assembly");
+});
+
+console.log(results.join("\n"));
+console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
+await browser.close(); await server.close();
+process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);

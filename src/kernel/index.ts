@@ -1,0 +1,390 @@
+// The geometry kernel behind the engine. Two kernels offer the same calls: OpenCASCADE compiled to WebAssembly
+// (the replicad library), and the native add-on (native/src), which has no memory ceiling and is faster. `R` is
+// the kernel in use, and `K` holds the operations that reach past replicad into the kernel itself, written once
+// for each kernel.
+import * as replicad from "replicad";
+import { makeNative } from "./native.ts";
+import type { Addon } from "./native.ts";
+import type { V3 } from "../model.ts";
+
+/** The replicad calls of the kernel in use. */
+export let R: any = replicad;
+
+/** What became of the faces of the inputs of an operation. */
+export interface History {
+  isDeleted(shape: any): boolean;
+  /** Hash codes of the faces a face turned into. */
+  modified(shape: any): number[];
+  /** Hash codes of the faces made from a face or an edge. */
+  generated(shape: any): number[];
+  dispose(): void;
+}
+
+export interface KernelOps {
+  native: boolean;
+  /** Center line and radius of a cylindrical face, or null. */
+  cylinderAxis(face: any): { p: V3; d: V3; r: number } | null;
+  /** Fuse or cut two solids, with faces on one surface merged. */
+  boolean(a: any, b: any, op: "add" | "cut"): { shape: any; history: History };
+  /** A shape pushed along a vector. */
+  prism(shape: any, step: V3): any;
+  /** A flat face carried along a wire. */
+  pipe(wire: any, face: any): any;
+  edgeFeature(type: "fillet" | "chamfer", body: any, edges: any[], size: number): { shape: any; history: History };
+  /** The body hollowed to a wall thickness, the given faces left open. Throws if the kernel cannot. */
+  thicken(body: any, open: any[], thickness: number, join: "arc" | "intersection"): { shape: any; history: History };
+  isValid(shape: any): boolean;
+  /** The message of a kernel failure that was thrown as a bare number (WebAssembly only). */
+  failureMessage(err: unknown): string | null;
+  /** The kind of surface of a face, with the numbers of a simple one: a point, an axis or normal, a radius. */
+  surface(face: any): SurfaceData;
+  /** The kind of curve of an edge, with the center, axis and radius of a circle. */
+  curve(edge: any): CurveData;
+  /** The smallest distance between two shapes and the two points that are that close. */
+  distance(a: any, b: any): { distance: number; a: V3; b: V3 } | null;
+  vertex(p: V3): any;
+  /** The stretch of its surface that a round face covers (hole recognition). `dispose` when done. */
+  surfaceRange(face: any): { type: "cylinder" | "cone" | "other"; u0: number; u1: number; v0: number; v1: number; cylinder?: { p: V3; d: V3; r: number }; value(u: number, v: number): V3; dispose(): void };
+  /** Raw solids from R.iterTopo: the same geometry, placed (perhaps) elsewhere. */
+  partner(a: any, b: any): boolean;
+  /** Where a raw solid is placed: the rotation (rows), the shift and the scale factor. */
+  placement(raw: any): { m: number[][]; pos: V3; scale: number };
+  /** A raw solid with its placement taken off. */
+  unplaced(raw: any): any;
+  /** How the compounds of a shape read from a file nest (stepnames.ts, Nesting), or null if the kernel cannot tell. */
+  nesting(raw: any): { parents: number[]; members: number[][] } | null;
+}
+
+export interface SurfaceData {
+  type: "plane" | "cylinder" | "cone" | "sphere" | "torus" | "other";
+  p?: V3;
+  d?: V3;
+  r?: number;
+}
+export interface CurveData {
+  type: "line" | "circle" | "other";
+  p?: V3;
+  d?: V3;
+  r?: number;
+}
+
+const HASH_MAX = 2147483647;
+
+/** Hash codes of the shapes in a kernel list (WebAssembly; a copy of the list is drained, the builder's own is untouched). */
+function wasmListHashes(oc: any, list: any): number[] {
+  const copy = new oc.NCollection_List_TopoDS_Shape(list);
+  const out: number[] = [];
+  while (copy.Size() > 0) {
+    const s = copy.First();
+    out.push(oc.ReplicadShapeHasher.HashCode(s, HASH_MAX));
+    s.delete?.();
+    copy.RemoveFirst();
+  }
+  copy.delete();
+  return out;
+}
+
+function wasmHistory(oc: any, builder: any, extra: { delete(): void }[] = []): History {
+  return {
+    isDeleted: (s) => builder.IsDeleted(s.wrapped),
+    modified: (s) => wasmListHashes(oc, builder.Modified(s.wrapped)),
+    generated: (s) => wasmListHashes(oc, builder.Generated(s.wrapped)),
+    dispose: () => {
+      builder.delete();
+      for (const e of extra) e.delete();
+    },
+  };
+}
+
+const wasmOps: KernelOps = {
+  native: false,
+  cylinderAxis(face) {
+    const oc: any = replicad.getOC();
+    const s = new oc.BRepAdaptor_Surface(face.wrapped, true);
+    try {
+      const cyl = s.Cylinder();
+      const ax = cyl.Axis();
+      const loc = cyl.Location();
+      const dir = ax.Direction();
+      const out = { p: [loc.X(), loc.Y(), loc.Z()] as V3, d: [dir.X(), dir.Y(), dir.Z()] as V3, r: cyl.Radius() as number };
+      loc.delete?.();
+      dir.delete?.();
+      ax.delete?.();
+      cyl.delete?.();
+      return out;
+    } catch {
+      return null;
+    } finally {
+      s.delete();
+    }
+  },
+  boolean(a, b, op) {
+    const oc: any = replicad.getOC();
+    const builder = new (op === "add" ? oc.BRepAlgoAPI_Fuse : oc.BRepAlgoAPI_Cut)(a.wrapped, b.wrapped);
+    try {
+      builder.Build();
+      builder.SimplifyResult(true, true, 0.001);
+      return { shape: replicad.cast(builder.Shape()), history: wasmHistory(oc, builder) };
+    } catch (err) {
+      builder.delete();
+      throw err;
+    }
+  },
+  prism(shape, step) {
+    const oc: any = replicad.getOC();
+    const dir = new replicad.Vector(step);
+    const builder = new oc.BRepPrimAPI_MakePrism(shape.wrapped, dir.wrapped, false, true);
+    try {
+      return replicad.cast(builder.Shape());
+    } finally {
+      builder.delete();
+      dir.delete();
+    }
+  },
+  pipe(wire, face) {
+    const oc: any = replicad.getOC();
+    const builder = new oc.BRepOffsetAPI_MakePipe(wire.wrapped, face.wrapped);
+    try {
+      return replicad.cast(builder.Shape());
+    } finally {
+      builder.delete();
+    }
+  },
+  edgeFeature(type, body, edges, size) {
+    const oc: any = replicad.getOC();
+    const builder = type === "fillet" ? new oc.BRepFilletAPI_MakeFillet(body.wrapped, oc.ChFi3d_FilletShape.ChFi3d_Rational) : new oc.BRepFilletAPI_MakeChamfer(body.wrapped);
+    try {
+      for (const t of edges) builder.Add(size, t.wrapped);
+      return { shape: replicad.cast(builder.Shape()), history: wasmHistory(oc, builder) };
+    } catch (err) {
+      builder.delete();
+      throw err;
+    }
+  },
+  thicken(body, open, thickness, join) {
+    const oc: any = replicad.getOC();
+    const list = new oc.NCollection_List_TopoDS_Shape();
+    const builder = new oc.BRepOffsetAPI_MakeThickSolid();
+    try {
+      for (const o of open) list.Append(o.wrapped);
+      builder.MakeThickSolidByJoin(body.wrapped, list, -thickness, 0.001, oc.BRepOffset_Mode.BRepOffset_Skin, false, false, join === "arc" ? oc.GeomAbs_JoinType.GeomAbs_Arc : oc.GeomAbs_JoinType.GeomAbs_Intersection, false);
+      return { shape: replicad.cast(builder.Shape()), history: wasmHistory(oc, builder, [list]) };
+    } catch (err) {
+      builder.delete();
+      list.delete();
+      throw err;
+    }
+  },
+  isValid(shape) {
+    const oc: any = replicad.getOC();
+    const analyzer = new oc.BRepCheck_Analyzer(shape.wrapped, true, false);
+    const ok = analyzer.IsValid_2();
+    analyzer.delete();
+    return !!ok;
+  },
+  failureMessage(err) {
+    if (typeof err !== "number") return null;
+    try {
+      const oc: any = replicad.getOC();
+      return String(oc.OCJS.getStandard_FailureData(err).GetMessageString());
+    } catch {
+      return null;
+    }
+  },
+  surface(face) {
+    const oc: any = replicad.getOC();
+    const s = new oc.BRepAdaptor_Surface(face.wrapped, true);
+    const T = oc.GeomAbs_SurfaceType;
+    try {
+      const t = s.GetType();
+      if (t === T.GeomAbs_Plane) return { type: "plane" };
+      if (t === T.GeomAbs_Cylinder) {
+        const c = s.Cylinder();
+        const ax = c.Axis();
+        const out: SurfaceData = { type: "cylinder", r: c.Radius(), p: wasmPnt(c.Location()), d: wasmDir(ax) };
+        ax.delete?.();
+        c.delete?.();
+        return out;
+      }
+      if (t === T.GeomAbs_Sphere) {
+        const c = s.Sphere();
+        const out: SurfaceData = { type: "sphere", r: c.Radius(), p: wasmPnt(c.Location()) };
+        c.delete?.();
+        return out;
+      }
+      if (t === T.GeomAbs_Cone) return { type: "cone" };
+      if (t === T.GeomAbs_Torus) return { type: "torus" };
+      return { type: "other" };
+    } finally {
+      s.delete?.();
+    }
+  },
+  curve(edge) {
+    const oc: any = replicad.getOC();
+    const cv = new oc.BRepAdaptor_Curve(edge.wrapped);
+    const T = oc.GeomAbs_CurveType;
+    try {
+      const t = cv.GetType();
+      if (t === T.GeomAbs_Line) return { type: "line" };
+      if (t === T.GeomAbs_Circle) {
+        const c = cv.Circle();
+        const ax = c.Axis();
+        const out: CurveData = { type: "circle", r: c.Radius(), p: wasmPnt(c.Location()), d: wasmDir(ax) };
+        ax.delete?.();
+        c.delete?.();
+        return out;
+      }
+      return { type: "other" };
+    } finally {
+      cv.delete?.();
+    }
+  },
+  distance(a, b) {
+    const oc: any = replicad.getOC();
+    const d = new oc.BRepExtrema_DistShapeShape();
+    try {
+      d.LoadS1(a.wrapped);
+      d.LoadS2(b.wrapped);
+      if (!d.Perform() || !d.IsDone()) return null;
+      return { distance: d.Value(), a: wasmPnt(d.PointOnShape1(1)), b: wasmPnt(d.PointOnShape2(1)) };
+    } finally {
+      d.delete?.();
+    }
+  },
+  vertex: (p) => replicad.makeVertex(p),
+  surfaceRange(face) {
+    const oc: any = replicad.getOC();
+    const T = oc.GeomAbs_SurfaceType;
+    const s = new oc.BRepAdaptor_Surface(face.wrapped, true);
+    const t = s.GetType();
+    const out = {
+      type: (t === T.GeomAbs_Cylinder ? "cylinder" : t === T.GeomAbs_Cone ? "cone" : "other") as "cylinder" | "cone" | "other",
+      u0: 0,
+      u1: 0,
+      v0: 0,
+      v1: 0,
+      cylinder: undefined as { p: V3; d: V3; r: number } | undefined,
+      value: (u: number, v: number): V3 => wasmPnt(s.Value(u, v)),
+      dispose: () => s.delete?.(),
+    };
+    if (out.type === "other") return out;
+    out.v0 = s.FirstVParameter();
+    out.v1 = s.LastVParameter();
+    out.u0 = s.FirstUParameter();
+    out.u1 = s.LastUParameter();
+    if (out.type === "cylinder") {
+      const c = s.Cylinder();
+      const ax = c.Axis();
+      out.cylinder = { d: wasmPnt(ax.Direction()), p: wasmPnt(c.Location()), r: c.Radius() };
+      ax.delete?.();
+      c.delete?.();
+    }
+    return out;
+  },
+  partner: (a, b) => a.IsPartner(b),
+  placement(raw) {
+    const loc = raw.Location();
+    const t = loc.Transformation();
+    const m = [1, 2, 3].map((r) => [1, 2, 3].map((c) => t.Value(r, c) as number));
+    const pos: V3 = [t.Value(1, 4), t.Value(2, 4), t.Value(3, 4)];
+    const scale = t.ScaleFactor() as number;
+    t.delete?.();
+    loc.delete?.();
+    return { m, pos, scale };
+  },
+  unplaced(raw) {
+    const oc: any = replicad.getOC();
+    const none = new oc.TopLoc_Location();
+    const base = raw.Located(none, false);
+    none.delete?.();
+    return base;
+  },
+  // The WebAssembly build has no iterator over the members of a compound: the sub-assemblies of a file are not read.
+  nesting: () => null,
+};
+
+const wasmPnt = (p: any): V3 => {
+  const out: V3 = [p.X(), p.Y(), p.Z()];
+  p.delete?.();
+  return out;
+};
+const wasmDir = (a: any): V3 => {
+  const d = a.Direction();
+  const out: V3 = [d.X(), d.Y(), d.Z()];
+  d.delete?.();
+  return out;
+};
+
+function nativeOps(k: Addon): KernelOps {
+  const history = (h: object): History => ({
+    isDeleted: (s) => k.historyDeleted(h, s.wrapped),
+    modified: (s) => k.historyModified(h, s.wrapped),
+    generated: (s) => k.historyGenerated(h, s.wrapped),
+    dispose: () => {},
+  });
+  const withHistory = (r: { shape: object; history: object }) => ({ shape: R.cast(r.shape), history: history(r.history) });
+  return {
+    native: true,
+    cylinderAxis(face) {
+      if (k.surfaceType(face.wrapped) !== "CYLINDRE") return null;
+      const d = k.surfaceData(face.wrapped);
+      return d ? { p: d.p, d: d.d, r: d.r } : null;
+    },
+    boolean: (a, b, op) => withHistory(k.booleanWithHistory(a.wrapped, b.wrapped, op === "add" ? "fuse" : "cut", true)),
+    prism: (shape, step) => R.cast(k.prism(shape.wrapped, step)),
+    pipe: (wire, face) => R.cast(k.pipe(wire.wrapped, face.wrapped)),
+    edgeFeature: (type, body, edges, size) => withHistory(k[type](body.wrapped, edges.map((e: any) => e.wrapped), size)),
+    thicken: (body, open, thickness, join) => withHistory(k.thicken(body.wrapped, open.map((o: any) => o.wrapped), -thickness, 0.001, join)),
+    isValid: (shape) => k.isValid(shape.wrapped),
+    failureMessage: () => null,
+    surface(face) {
+      const names: Record<string, SurfaceData["type"]> = { PLANE: "plane", CYLINDRE: "cylinder", CONE: "cone", SPHERE: "sphere", TORUS: "torus" };
+      const type = names[k.surfaceType(face.wrapped)] ?? "other";
+      const d = type === "cylinder" || type === "sphere" ? k.surfaceData(face.wrapped) : null;
+      return d ? { type, p: d.p, d: d.d, r: d.r } : { type };
+    },
+    curve(edge) {
+      const t = k.curveType(edge.wrapped);
+      if (t === "LINE") return { type: "line" };
+      if (t !== "CIRCLE") return { type: "other" };
+      const d = k.curveData(edge.wrapped);
+      return { type: "circle", p: d.p, d: d.d, r: d.r };
+    },
+    distance: (a, b) => k.distance(a.wrapped, b.wrapped),
+    vertex: (p) => R.cast(k.vertex(p)),
+    surfaceRange(face) {
+      const t = k.surfaceType(face.wrapped);
+      const type = t === "CYLINDRE" ? "cylinder" : t === "CONE" ? "cone" : "other";
+      const none = { type: "other" as const, u0: 0, u1: 0, v0: 0, v1: 0, value: (): V3 => [0, 0, 0], dispose: () => {} };
+      if (type === "other") return none;
+      const [u0, u1, v0, v1] = k.surfaceBounds(face.wrapped);
+      const d = type === "cylinder" ? k.surfaceData(face.wrapped) : null;
+      return { type, u0, u1, v0, v1, cylinder: d ? { p: d.p, d: d.d, r: d.r } : undefined, value: (u, v) => k.surfaceValue(face.wrapped, u, v), dispose: () => {} };
+    },
+    partner: (a, b) => k.partner(a, b),
+    placement(raw) {
+      const t = k.placement(raw) as number[];
+      const m = [0, 1, 2].map((r) => [t[4 * r], t[4 * r + 1], t[4 * r + 2]]);
+      const det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+      const scale = Math.sign(det) * Math.cbrt(Math.abs(det));
+      return { m: scale === 1 ? m : m.map((row) => row.map((v) => v / (scale || 1))), pos: [t[3], t[7], t[11]], scale };
+    },
+    unplaced: (raw) => k.unplaced(raw),
+    nesting: (raw) => k.nesting(raw),
+  };
+}
+
+/** The operations of the kernel in use. */
+export let K: KernelOps = wasmOps;
+
+/** Switch the engine to the native kernel. `addon` is the loaded add-on (native/build/millkernel.node). */
+export function useNativeKernel(addon: Addon): void {
+  R = makeNative(addon);
+  K = nativeOps(addon);
+}
+
+/** Back to the WebAssembly kernel (tests run both). */
+export function useWasmKernel(): void {
+  R = replicad;
+  K = wasmOps;
+}

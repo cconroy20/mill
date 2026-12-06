@@ -1,0 +1,397 @@
+// The Claude box: a typed request ("a 2 inch cube with chamfered edges") becomes a new or changed feature list.
+// Claude answers with the whole part as JSON. Faces and edges are named by selectors ("the top face", "the
+// vertical edges"), which this module turns into the stored references by building the part step by step.
+import type { EdgeSig, FaceSig, Feature, HoleFeature, Param, PartDocument, V3 } from "./model.ts";
+import type { BuildResult, EdgeMeta, FaceMeta } from "./engine.ts";
+import { defaultHole, HOLE_STANDARDS } from "./holes.ts";
+import { ALL_MATERIALS } from "./materials.ts";
+
+export interface AssistReply {
+  note: string;
+  name?: string;
+  params?: Param[];
+  /** A name from the material library, a custom {name, density}, or null for no material. Absent: unchanged. */
+  material?: string | { name: string; density: number } | null;
+  /** The display unit for lengths. Absent: unchanged. */
+  units?: "mm" | "in";
+  features: any[];
+}
+
+export interface AssistDeps {
+  /** Send one request to Claude and return the text of the answer. */
+  ask(system: string, prompt: string): Promise<string>;
+  /** Build a feature list and return the result (errors by feature id, faces, edges, size). */
+  build(features: Feature[]): Promise<BuildResult | null>;
+  /** Progress for the user ("Asking Claude", "Building the part"). */
+  status?(text: string): void;
+}
+
+export interface AssistOutcome {
+  ok: boolean;
+  note: string;
+  doc?: PartDocument;
+  /** How many requests went to Claude. */
+  rounds: number;
+}
+
+const AXES: Record<string, V3> = { "+x": [1, 0, 0], "-x": [-1, 0, 0], "+y": [0, 1, 0], "-y": [0, -1, 0], "+z": [0, 0, 1], "-z": [0, 0, -1] };
+const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const dist = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+export const SYSTEM = `You write and edit parts for Mill, a parametric CAD program. A part is an ordered list of features; each feature builds on the body made by the features before. Units are millimeters and degrees (1 inch = 25.4 mm). World axes: x to the right, y to the back, z up.
+
+Answer with one JSON object in a \`\`\`json fence and nothing else:
+{"note": "one or two plain sentences for the user: what was made or changed, with the key sizes",
+ "name": "optional part name",
+ "params": [{"name": "t", "expr": "6"}],
+ "material": "optional: a name from the material list below, or {\"name\": \"...\", \"density\": g/cm^3} for any other material, or null for no material",
+ "units": "optional: \"mm\" or \"in\", the unit the program shows lengths in",
+ "features": [ ...the complete ordered feature list of the part after the change... ]}
+
+Always return the complete feature list. To change a part, return its features with only the needed edits and keep every other feature, id and field exactly as given. If the request cannot be done with the features below, return the features unchanged and say why in "note".
+
+Features (every feature needs a unique "id" and a "name" such as "Profile 1", "Extrude 1"):
+
+sketch: {"id","name","type":"sketch","plane":PLANE,"profiles":[PROFILE...]}
+  PLANE is {"kind":"base","name":"XY"|"XZ"|"YZ","offset":0} or {"kind":"face","pick":FACE}.
+  Sketch axes: on XY, sketch x = world x and sketch y = world y, normal +z. On XZ, sketch x = world x, sketch y = world z, normal -y (offset moves the plane toward -y). On YZ, sketch x = world y, sketch y = world z, normal +x. On a face, the sketch origin is the world origin projected onto the face, the normal is the outward normal of the face, sketch y points as far toward +z as the face allows (on a face with normal +z or -z, sketch x = world x), and sketch x = z cross normal otherwise.
+  PROFILE is one closed shape:
+    {"type":"rect","x":cx,"y":cy,"w":width,"h":height,"rot":degrees,"cr":cornerRadius}  (x, y is the center; rot and cr optional)
+    {"type":"circle","x":cx,"y":cy,"r":radius}
+    {"type":"slot","x1","y1","x2","y2","r"}  (rounded slot between two centers)
+    {"type":"poly","pts":[[x,y],...],"bulge":[...],"fillet":[...]}  (closed outline, counterclockwise; edge k runs from point k to point k+1; bulge[k] bends edge k into an arc and equals tan(included angle / 4), positive for a counterclockwise arc, 0 for a line; fillet[k] rounds the corner at point k; both optional)
+    {"type":"path","pts":[{"id":1,"x":0,"y":0},...],"segs":[{"id":10,"a":1,"b":2,"bulge":0},...],"next":50}  (free lines and arcs that share points by id; every point must join exactly two segments so that the segments form closed loops (the path sketch of a sweep is the one exception: there the segments form one open chain); "next" is larger than every id; keep the ids of a path you are given)
+  A shape drawn inside another shape of the same sketch is a hole in that shape. Add "construction": true to a shape that is only a guide.
+
+extrude: {"id","name","type":"extrude","sketch":sketchId,"distance":mm,"op":"add"|"cut"}
+  "add" grows along the sketch normal; "cut" removes material against the normal (into the part below a sketch on a face). Optional: "symmetric": true (half to each side), "throughAll": true (cuts only), "flip": true (reverse direction). Each extrude needs its own sketch.
+
+revolve: {"id","name","type":"revolve","sketch":sketchId,"axis":"x"|"y","angle":360,"op":"add"|"cut"}
+  Turns the sketch about the sketch x or y axis through the sketch origin. The profile must lie on one side of the axis.
+
+loft: {"id","name","type":"loft","sketches":[sketchId,...],"op":"add"|"cut"}
+  A solid stretched through two or more sketches in the order listed (cones, funnels, tapered or transition shapes). Each sketch holds exactly one closed shape, and the sketches lie on different parallel planes: use {"kind":"base","name":"XY","offset":z} with a different offset for each. Add "ruled": true for straight sides between neighboring sketches.
+sweep: {"id","name","type":"sweep","sketch":sectionSketchId,"path":pathSketchId,"op":"add"|"cut"}
+  Carries the closed shapes of the section sketch along the path drawn in the path sketch (tubes, handles, grooves, rings). The path sketch holds one "path" profile whose segments form one open chain of lines and arcs, or one circle for a full ring. Draw the section where the path starts, on a plane the path leaves squarely: for a path on XY that starts at the origin along +x, put the section on YZ (sketch x = world y, sketch y = world z) centered on the origin. Keep every bend radius of the path larger than the half-width of the section.
+
+fillet: {"id","name","type":"fillet","radius":mm,"edges":EDGES}
+chamfer: {"id","name","type":"chamfer","distance":mm,"edges":EDGES}
+shell: {"id","name","type":"shell","thickness":mm,"faces":[FACE...]}  (hollows the body; the listed faces are removed to open it)
+hole: {"id","name","type":"hole","face":FACE,"positions":[[x,y],...],"kind":"simple"|"counterbore"|"countersink"|"tapped","standard":"iso"|"inch","size":SIZE,"fit":"close"|"normal"|"loose","throughAll":true|false,"depth":mm}
+  Positions are in the sketch axes of the face (see above). SIZE for iso: ${HOLE_STANDARDS.find((s) => s.id === "iso")!.sizes.map((z) => z.id).join(", ")}. SIZE for inch: ${HOLE_STANDARDS.find((s) => s.id === "inch")!.sizes.map((z) => z.id).join(", ")}. The diameters follow the size; for another diameter add "diameter": mm and "custom": true. For a plain round hole of arbitrary diameter, a sketch circle with a cut extrude also works.
+pattern: {"id","name","type":"pattern","source":featureId,"kind":"linear"|"circular","axis":"x"|"y"|"z","count":n,"spacing":mm or total degrees}  (repeats an extrude, revolve or hole; count includes the original; circular turns about the world axis)
+orient: {"id","name","type":"orient","face":FACE,"spin":0}  (turns the whole body so that the face lies on the XY plane as the bottom, then turns the body by spin degrees about z and centers the body over the origin; "up": true puts the face on top)
+pushpull: {"id","name","type":"pushpull","face":FACE,"distance":mm}  (moves a flat face along its outward normal: a positive distance adds material in front of the face, a negative distance removes material behind the face; chamfers and fillets around the face move with the face. Use this to make an imported or finished body longer, shorter, thicker or thinner; "alone": true moves only the flat face)
+mirror: {"id","name","type":"mirror","plane":"XY"|"XZ"|"YZ"}  (mirrors the whole body across a world plane and unites the two halves)
+
+FACE selects one flat face of the body as built so far: {"normal":"+z"} is the flat face with that outward normal lying farthest along that direction (allowed: +x -x +y -y +z -z); add "near":[x,y,z] to take instead the face with that normal whose center is nearest the point; {"near":[x,y,z]} alone takes the nearest flat face.
+EDGES selects edges of the body as built so far: "all" for every edge, or a list of selectors; each selector is an object whose conditions must all hold:
+  "parallel":"x"|"y"|"z"  straight edges along that axis
+  "on":FACE               edges that lie in the plane of that face (the outline of the face and of holes in the face)
+  "type":"line"|"circle"  straight edges or circular edges
+  "near":[x,y,z]          only the single matching edge whose midpoint is nearest the point
+Examples: all vertical edges [{"parallel":"z"}]; the rim of the top face [{"on":{"normal":"+z"}}]; one edge [{"near":[25,0,10]}].
+A reference written as {"keep":"..."} in the part you are given stands for a face or edge the user already picked: copy the object unchanged to keep the reference, or replace the object with a selector.
+
+Number fields may carry expressions with parameter names: add "exprs": {"distance": "2 * t"} beside the number, and list the parameters in "params". Use parameters only when the user asks for them.
+Material: the part has one material, which sets its mass (the density) and nothing about its shape. Leave "material" out unless the user asks for a material or a density. Use the exact name from this list when the wanted material is on the list; the program then fills in the density: ${ALL_MATERIALS.map((m) => m.name).join("; ")}. For a material that is not on the list give {"name", "density"} with the density in g/cm^3. A request that only changes the material or the units returns the features unchanged.
+Units: all numbers in the features stay in millimeters whatever "units" says; "units" only sets what the program shows.
+
+Fillet and chamfer sizes must be smaller than the faces they cut into. Keep parts simple and exact: prefer few features, center the first sketch on the origin unless told otherwise.`;
+
+// ---------- selectors ----------
+
+function pickFace(faces: FaceMeta[], sel: any): FaceMeta | string {
+  if (!sel || typeof sel !== "object") return "A face selector must be an object";
+  let cand = faces.filter((f) => f.planar);
+  let dir: V3 | null = null;
+  if (sel.normal !== undefined) {
+    dir = AXES[String(sel.normal)] ?? null;
+    if (!dir) return `Unknown face normal "${sel.normal}"`;
+    cand = cand.filter((f) => dot(f.n, dir!) > 0.999);
+    if (!cand.length) return `The body has no flat face with normal ${sel.normal}`;
+  }
+  if (Array.isArray(sel.near) && sel.near.length === 3) {
+    return cand.reduce((best, f) => (dist(f.c, sel.near) < dist(best.c, sel.near) ? f : best), cand[0]) ?? "The body has no flat face";
+  }
+  if (!dir) return "A face selector needs \"normal\" or \"near\"";
+  const far = Math.max(...cand.map((f) => dot(f.c, dir!)));
+  const top = cand.filter((f) => dot(f.c, dir!) > far - 1e-6);
+  return top.reduce((best, f) => (f.area > best.area ? f : best), top[0]);
+}
+
+function pickEdges(res: BuildResult, sel: any): EdgeMeta[] | string {
+  const real = res.edges.filter((e) => !e.seam);
+  if (sel === "all") return real;
+  if (!Array.isArray(sel)) return "\"edges\" must be \"all\" or a list of selectors";
+  const out = new Map<number, EdgeMeta>();
+  for (const s of sel) {
+    if (!s || typeof s !== "object") return "An edge selector must be an object";
+    let cand = real;
+    if (s.parallel !== undefined) {
+      const d = AXES[`+${s.parallel}`];
+      if (!d) return `Unknown axis "${s.parallel}"`;
+      cand = cand.filter((e) => e.type === "LINE" && Math.abs(dot(e.d, d)) > 0.999);
+    }
+    if (s.type !== undefined) {
+      const t = String(s.type).toUpperCase();
+      cand = cand.filter((e) => e.type === t);
+    }
+    if (s.on !== undefined) {
+      const f = pickFace(res.faces, s.on);
+      if (typeof f === "string") return f;
+      const tol = 1e-4 * Math.max(1, res.bbox ? dist(res.bbox.min, res.bbox.max) : 1);
+      const inPlane = (p: V3) => Math.abs(dot([p[0] - f.c[0], p[1] - f.c[1], p[2] - f.c[2]], f.n)) < tol;
+      cand = cand.filter((e) => inPlane(e.a) && inPlane(e.b) && inPlane(e.m));
+    }
+    if (Array.isArray(s.near) && s.near.length === 3) {
+      if (cand.length) cand = [cand.reduce((best, e) => (dist(e.m, s.near) < dist(best.m, s.near) ? e : best), cand[0])];
+    } else if (s.parallel === undefined && s.type === undefined && s.on === undefined) return "An edge selector needs at least one condition";
+    if (!cand.length) return `No edge matches ${JSON.stringify(s)}`;
+    for (const e of cand) out.set(e.id, e);
+  }
+  return [...out.values()];
+}
+
+const edgeSig = (e: EdgeMeta): EdgeSig => ({ m: e.m, d: e.d, type: e.type, len: e.len, adj: e.adj, name: e.name });
+const faceSig = (f: FaceMeta): FaceSig => ({ c: f.c, n: f.n, name: f.name });
+
+// ---------- the part as Claude sees it ----------
+
+/** The document with stored face and edge references replaced by short "keep" tokens. */
+export function describeDoc(doc: PartDocument): { text: string; kept: Map<string, unknown> } {
+  const kept = new Map<string, unknown>();
+  const keep = (id: string, k: number, v: unknown) => {
+    const token = `${id}:${k}`;
+    kept.set(token, v);
+    return { keep: token };
+  };
+  const features = doc.features.map((f) => {
+    if (f.type === "import") return { ...f, data: "(STEP file text, left out; keep this feature unchanged)" };
+    if (f.type === "fillet" || f.type === "chamfer") return { ...f, edges: f.edges.map((e, k) => keep(f.id, k, e)) };
+    if (f.type === "shell") return { ...f, faces: f.faces.map((s, k) => keep(f.id, k, s)) };
+    if (f.type === "hole") return { ...f, face: keep(f.id, 0, f.face) };
+    if (f.type === "orient" && f.face) return { ...f, face: keep(f.id, 0, f.face) };
+    if (f.type === "pushpull") return { ...f, face: keep(f.id, 0, f.face) };
+    if (f.type === "sketch" && f.plane.kind === "face") return { ...f, plane: { kind: "face", pick: keep(f.id, 0, f.plane.sig) } };
+    return f;
+  });
+  return { text: JSON.stringify({ name: doc.name, units: doc.units ?? "mm", material: doc.material?.name ?? null, params: doc.params ?? [], features }), kept };
+}
+
+/** The JSON object in Claude's answer. */
+export function parseReply(text: string): AssistReply | string {
+  const fence = /```(?:json)?\s*([\s\S]*?)```/.exec(text);
+  let raw = fence ? fence[1] : text;
+  const a = raw.indexOf("{");
+  const b = raw.lastIndexOf("}");
+  if (a < 0 || b <= a) return "The answer holds no JSON object";
+  raw = raw.slice(a, b + 1);
+  let obj: any;
+  try {
+    obj = JSON.parse(raw);
+  } catch (err: any) {
+    return `The JSON does not parse: ${err.message}`;
+  }
+  if (!Array.isArray(obj.features)) return "The answer has no \"features\" list";
+  const ids = new Set<string>();
+  for (const f of obj.features) {
+    if (!f || typeof f.id !== "string" || typeof f.type !== "string") return "Every feature needs an \"id\" and a \"type\"";
+    if (ids.has(f.id)) return `Two features share the id "${f.id}"`;
+    ids.add(f.id);
+    if (typeof f.name !== "string" || !f.name) f.name = f.type[0].toUpperCase() + f.type.slice(1);
+  }
+  const reply: AssistReply = { note: typeof obj.note === "string" ? obj.note : "", name: typeof obj.name === "string" ? obj.name : undefined, params: Array.isArray(obj.params) ? obj.params : undefined, features: obj.features };
+  if (obj.material === null || typeof obj.material === "string" || (obj.material && typeof obj.material === "object")) reply.material = obj.material;
+  if (obj.units === "mm" || obj.units === "in") reply.units = obj.units;
+  return reply;
+}
+
+/** The stored material for what an answer asks for, or a message that says what is wrong. Undefined means none. */
+export function resolveMaterial(want: NonNullable<AssistReply["material"]>): { name: string; density: number } | string {
+  const name = typeof want === "string" ? want : String(want.name ?? "");
+  const known = ALL_MATERIALS.find((m) => m.name.toLowerCase() === name.trim().toLowerCase());
+  if (known) return { name: known.name, density: known.density };
+  if (typeof want === "object" && typeof want.density === "number" && want.density > 0 && name.trim()) return { name: name.trim(), density: want.density };
+  return `The material "${name}" is not on the list; give {"name", "density"} with the density in g/cm^3, or use an exact name from the list`;
+}
+
+const TYPES = new Set(["orient", "pushpull", "sweep", "loft", "import", "sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "pattern", "hole", "mirror"]);
+
+/**
+ * Turn the features of an answer into stored features: selectors become references, taken from the body
+ * as built by the features before. Returns the features, or a message that says what is wrong.
+ */
+export async function resolveFeatures(raw: any[], old: PartDocument, kept: Map<string, unknown>, build: AssistDeps["build"]): Promise<Feature[] | string> {
+  const out: Feature[] = [];
+  let body: BuildResult | null = null;
+  let builtCount = -1;
+  const bodyNow = async (): Promise<BuildResult | string> => {
+    if (builtCount !== out.length) {
+      body = out.length ? await build(out.slice()) : null;
+      builtCount = out.length;
+    }
+    if (!body || !body.mesh) return "There is no body yet for this feature to refer to";
+    const bad = Object.entries(body.errors)[0];
+    if (bad) return `Feature "${bad[0]}" fails: ${bad[1]}`;
+    return body;
+  };
+  const face = async (sel: any, what: string): Promise<FaceSig | string> => {
+    if (sel && typeof sel.keep === "string") {
+      const v = kept.get(sel.keep);
+      return v ? (v as FaceSig) : `${what}: "${sel.keep}" is not a reference of the given part`;
+    }
+    if (sel && Array.isArray(sel.c) && Array.isArray(sel.n)) return sel as FaceSig; // already a stored reference
+    const b = await bodyNow();
+    if (typeof b === "string") return `${what}: ${b}`;
+    const f = pickFace(b.faces, sel);
+    return typeof f === "string" ? `${what}: ${f}` : faceSig(f);
+  };
+  for (const r of raw) {
+    if (!TYPES.has(r.type)) return `Unknown feature type "${r.type}"`;
+    const f: any = { ...r };
+    if (f.type === "import") {
+      const prev = old.features.find((g) => g.id === f.id && g.type === "import");
+      if (!prev) return "An import feature can only be kept, not made";
+      out.push(prev);
+      continue;
+    }
+    if (f.type === "sketch") {
+      if (!Array.isArray(f.profiles)) return `Sketch "${f.id}" has no profiles`;
+      if (f.plane?.kind === "face") {
+        const s = await face(f.plane.pick ?? f.plane.sig, `Sketch "${f.id}"`);
+        if (typeof s === "string") return s;
+        f.plane = { kind: "face", sig: s };
+      } else if (!(f.plane?.kind === "base" && ["XY", "XZ", "YZ"].includes(f.plane.name))) return `Sketch "${f.id}" has no valid plane`;
+    } else if (f.type === "fillet" || f.type === "chamfer") {
+      const list = f.edges;
+      const sigs: EdgeSig[] = [];
+      const sels: any[] = [];
+      if (Array.isArray(list)) {
+        for (const e of list) {
+          if (e && typeof e.keep === "string") {
+            const v = kept.get(e.keep);
+            if (!v) return `Feature "${f.id}": "${e.keep}" is not a reference of the given part`;
+            sigs.push(v as EdgeSig);
+          } else if (e && Array.isArray(e.m) && Array.isArray(e.d)) sigs.push(e as EdgeSig);
+          else sels.push(e);
+        }
+      }
+      if (list === "all" || sels.length) {
+        const b = await bodyNow();
+        if (typeof b === "string") return `Feature "${f.id}": ${b}`;
+        const es = pickEdges(b, list === "all" ? "all" : sels);
+        if (typeof es === "string") return `Feature "${f.id}": ${es}`;
+        sigs.push(...es.map(edgeSig));
+      }
+      if (!sigs.length) return `Feature "${f.id}" selects no edges`;
+      f.edges = sigs;
+    } else if (f.type === "pushpull") {
+      const s = await face(f.face, `Push/Pull "${f.id}"`);
+      if (typeof s === "string") return s;
+      f.face = s;
+      if (typeof f.distance !== "number") return `Push/Pull "${f.id}" needs a "distance"`;
+    } else if (f.type === "orient") {
+      if (f.face !== undefined) {
+        const s = await face(f.face, `Orient "${f.id}"`);
+        if (typeof s === "string") return s;
+        f.face = s;
+      }
+      if (typeof f.spin !== "number") f.spin = 0;
+    } else if (f.type === "shell") {
+      if (!Array.isArray(f.faces)) return `Shell "${f.id}" needs a "faces" list`;
+      const sigs: FaceSig[] = [];
+      for (const s of f.faces) {
+        const v = await face(s, `Shell "${f.id}"`);
+        if (typeof v === "string") return v;
+        sigs.push(v);
+      }
+      f.faces = sigs;
+    } else if (f.type === "hole") {
+      const s = await face(f.face, `Hole "${f.id}"`);
+      if (typeof s === "string") return s;
+      const std = f.standard === "inch" ? "inch" : "iso";
+      const sizes = HOLE_STANDARDS.find((x) => x.id === std)!.sizes;
+      if (!sizes.some((z) => z.id === f.size)) return `Hole "${f.id}": "${f.size}" is not a ${std} size (${sizes.map((z) => z.id).join(", ")})`;
+      const kind = ["simple", "counterbore", "countersink", "tapped"].includes(f.kind) ? f.kind : "simple";
+      const fit = ["close", "normal", "loose"].includes(f.fit) ? f.fit : "normal";
+      const base = defaultHole(kind, std, f.size, fit);
+      const h: HoleFeature = { ...base, ...f, kind, standard: std, fit, face: s } as HoleFeature;
+      if (!Array.isArray(h.positions) || !h.positions.length) return `Hole "${f.id}" needs positions`;
+      if (typeof f.throughAll !== "boolean") h.throughAll = !(typeof f.depth === "number");
+      out.push(h);
+      continue;
+    }
+    out.push(f as Feature);
+  }
+  return out;
+}
+
+/** One line that tells Claude (and the user) what the built part is. */
+export function describeResult(r: BuildResult): string {
+  if (!r.bbox) return "The part has no body.";
+  const s = r.bbox.max.map((v, i) => +(v - r.bbox!.min[i]).toFixed(3));
+  return `Size ${s[0]} x ${s[1]} x ${s[2]} mm, volume ${+r.volume.toFixed(2)} mm^3, ${r.faces.length} faces.`;
+}
+
+/**
+ * Ask Claude for the part, build the answer, and send build errors back for a correction (three rounds at most).
+ * Nothing is applied here: the caller receives the new document.
+ */
+export async function runAssist(request: string, doc: PartDocument, deps: AssistDeps, maxRounds = 3): Promise<AssistOutcome> {
+  const { text, kept } = describeDoc(doc);
+  const empty = doc.features.length === 0;
+  let prompt = `${empty ? "The part is empty." : `The part now:\n${text}`}\n\nRequest: ${request}`;
+  let last = "";
+  for (let round = 1; round <= maxRounds; round++) {
+    deps.status?.(round === 1 ? "Asking Claude" : `Asking Claude again (try ${round} of ${maxRounds})`);
+    const answer = await deps.ask(SYSTEM, prompt);
+    const retry = (problem: string) => {
+      last = problem;
+      prompt = `${empty ? "The part is empty." : `The part before the request:\n${text}`}\n\nRequest: ${request}\n\nYour last answer was:\n${answer.slice(0, 20000)}\n\nThat answer does not work: ${problem}\nReturn a corrected complete answer.`;
+    };
+    const reply = parseReply(answer);
+    if (typeof reply === "string") {
+      retry(reply);
+      continue;
+    }
+    let material: PartDocument["material"] | null | undefined;
+    if (reply.material === null) material = null;
+    else if (typeof reply.material === "string" && doc.material && reply.material.trim().toLowerCase() === doc.material.name.toLowerCase()) material = undefined; // the current material, named again
+    else if (reply.material !== undefined) {
+      const m = resolveMaterial(reply.material);
+      if (typeof m === "string") {
+        retry(m);
+        continue;
+      }
+      material = m;
+    }
+    deps.status?.("Building the part");
+    const features = await resolveFeatures(reply.features, doc, kept, deps.build);
+    if (typeof features === "string") {
+      retry(features);
+      continue;
+    }
+    const built = features.length ? await deps.build(features) : null;
+    const errs = built ? Object.entries(built.errors) : [];
+    if (features.length && !built) {
+      retry("The part could not be built");
+      continue;
+    }
+    if (errs.length) {
+      retry(errs.map(([id, msg]) => `feature "${id}": ${msg}`).join("; "));
+      continue;
+    }
+    if (built && !built.valid) {
+      retry("The solid is not valid");
+      continue;
+    }
+    const next: PartDocument = { ...doc, features, name: reply.name && (empty || doc.name === "Untitled") ? reply.name : doc.name };
+    if (reply.params) next.params = reply.params.filter((p) => p && typeof p.name === "string" && typeof p.expr === "string");
+    if (material === null) delete next.material;
+    else if (material) next.material = material;
+    if (reply.units) next.units = reply.units;
+    return { ok: true, note: reply.note || (built ? describeResult(built) : "Done."), doc: next, rounds: round };
+  }
+  return { ok: false, note: `Claude could not make a part that builds. Last problem: ${last}`, rounds: maxRounds };
+}

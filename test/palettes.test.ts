@@ -1,0 +1,73 @@
+// The part palettes of an assembly: every pair of colors in a palette stays apart for normal vision and for
+// red/green color blindness, and a change of palette keeps each part at its position in the palette.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DEFAULT_PALETTE, PALETTES, addPart, emptyAssembly, paletteOf, parseAssembly, setPalette } from "../src/assembly.ts";
+import { emptyDocument } from "../src/model.ts";
+import type { Feature } from "../src/model.ts";
+
+const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const rgb = (h: string) => [1, 3, 5].map((i) => lin(parseInt(h.slice(i, i + 2), 16) / 255));
+// Machado, Oliveira & Fernandes (2009), IEEE TVCG 15, 1291: full protanopia and deuteranopia, in linear RGB.
+const VISION: Record<string, number[][]> = {
+  normal: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+  protan: [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
+  deutan: [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.01182, 0.04294, 0.968881]],
+};
+const seen = (m: number[][], v: number[]) => m.map((r) => Math.max(0, Math.min(1, r[0] * v[0] + r[1] * v[1] + r[2] * v[2])));
+function lab([r, g, b]: number[]): number[] {
+  const X = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047, Y = 0.2126 * r + 0.7152 * g + 0.0722 * b, Z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883;
+  const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  return [116 * f(Y) - 16, 500 * (f(X) - f(Y)), 200 * (f(Y) - f(Z))];
+}
+
+test("every palette has eight colors that stay apart, also for red/green color blindness", () => {
+  assert.ok(Object.keys(PALETTES).length >= 6);
+  assert.ok(PALETTES[DEFAULT_PALETTE]);
+  for (const [name, colors] of Object.entries(PALETTES)) {
+    assert.equal(colors.length, 8, name);
+    for (const c of colors) assert.match(c, /^#[0-9a-f]{6}$/, `${name} ${c}`);
+    for (const [vision, m] of Object.entries(VISION)) {
+      const L = colors.map((c) => lab(seen(m, rgb(c))));
+      let worst = Infinity;
+      let pair = "";
+      for (let i = 0; i < 8; i++) for (let j = i + 1; j < 8; j++) {
+        const d = Math.hypot(L[i][0] - L[j][0], L[i][1] - L[j][1], L[i][2] - L[j][2]);
+        if (d < worst) [worst, pair] = [d, `${colors[i]} and ${colors[j]}`];
+      }
+      assert.ok(worst >= 8, `${name}, ${vision} vision: ${pair} are only ${worst.toFixed(1)} apart`);
+    }
+    // No color so dark that the black edge lines of a part would be lost on the color.
+    for (const c of colors) assert.ok(lab(rgb(c))[0] >= 25, `${name} ${c} is too dark`);
+  }
+});
+
+test("a change of palette keeps each part at its position; other colors are left alone", () => {
+  const block = (w: number): Feature[] => [
+    { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w, h: 10 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 5, op: "add" },
+  ];
+  const asm = emptyAssembly();
+  const made = [10, 20, 30].map((w) => addPart(asm, { ...emptyDocument(`P${w}`), features: block(w) }));
+  assert.deepEqual(made.map((i) => i.color), PALETTES.Pastel.slice(0, 3));
+  made[2].color = "#123456"; // a color of the user's own
+  setPalette(asm, "Jungle");
+  assert.equal(asm.palette, "Jungle");
+  assert.deepEqual(asm.instances.map((i) => i.color), [PALETTES.Jungle[0], PALETTES.Jungle[1], "#123456"]);
+  // The next part takes a color of the palette in use that no part has yet.
+  const next = addPart(asm, { ...emptyDocument("P40"), features: block(40) });
+  assert.ok(PALETTES.Jungle.includes(next.color!) && next.color !== PALETTES.Jungle[0] && next.color !== PALETTES.Jungle[1]);
+  setPalette(asm, "Space");
+  assert.deepEqual(asm.instances.slice(0, 2).map((i) => i.color), PALETTES.Space.slice(0, 2));
+  assert.deepEqual(paletteOf(asm), PALETTES.Space);
+  // The palette is kept in the file; a name that no longer exists falls back to the default.
+  assert.equal(parseAssembly(JSON.stringify(asm)).palette, "Space");
+  assert.equal(parseAssembly(JSON.stringify({ ...asm, palette: "Nope" })).palette, undefined);
+  setPalette(asm, "Nope");
+  assert.equal(asm.palette, "Space");
+  // A file from before the palettes: its colors are the first Pastel set, and they move by position too.
+  const old = emptyAssembly();
+  addPart(old, { ...emptyDocument("A"), features: block(10) }).color = "#b9a6e6"; // the fourth color then
+  setPalette(old, "Metal");
+  assert.equal(old.instances[0].color, PALETTES.Metal[3]);
+});
