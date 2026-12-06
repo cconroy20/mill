@@ -1012,7 +1012,13 @@ export class Viewer {
       const plate = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0x5b6b7f, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }));
       plate.renderOrder = -1;
       const edge = new THREE.LineLoop(new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(pts, 3)), new THREE.LineBasicMaterial({ color: 0x3b4756, transparent: true, opacity: 0.8 }));
-      this.printGroup.add(plate, edge);
+      // Lines every 20 mm give the bed a scale.
+      const lines: number[] = [];
+      for (let u = 20; u < size[0] - 1e-6; u += 20) lines.push(u, 0, drop, u, size[1], drop);
+      for (let v = 20; v < size[1] - 1e-6; v += 20) lines.push(0, v, drop, size[0], v, drop);
+      const grid = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(lines, 3)), new THREE.LineBasicMaterial({ color: 0x3b4756, transparent: true, opacity: 0.22, depthWrite: false }));
+      grid.renderOrder = -1;
+      this.printGroup.add(plate, grid, edge);
     } else {
       this.partGroup.matrix.identity();
       this.partGroup.matrixAutoUpdate = true;

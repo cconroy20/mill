@@ -60,7 +60,7 @@ await step("the panel opens from Export, suggests the face for the bed, and repo
   assert.doesNotMatch(await page.textContent("#printpanel"), /Sketch/);
   // The grid gives way to the bed.
   assert.equal(await st("v.furniture.visible"), false);
-  assert.equal(await st("v.printGroup.children.length"), 2);
+  assert.equal(await st("v.printGroup.children.length"), 3); // the plate, its grid and its outline
   await shot("print-1-panel");
 });
 
