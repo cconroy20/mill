@@ -36,6 +36,8 @@ export class Kernel {
   }
   /** True once the native kernel is known to be in use. */
   native = false;
+  /** Why the native kernel of the desktop app is not in use, if it was offered and failed (shown in the status line and by the tests). */
+  nativeProblem = "";
   private seq = 0;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   // Rebuild requests are coalesced: while one runs, only the most recent waits.
@@ -70,12 +72,13 @@ export class Kernel {
     if (!bridge?.kernelConnect) return Promise.resolve(this.useWorker());
     return new Promise<Link>((resolve) => {
       let done = false;
-      const fallback = () => {
+      const fallback = (why = "") => {
         if (done) return;
         done = true;
+        this.nativeProblem = why;
         resolve(this.useWorker());
       };
-      const timer = setTimeout(fallback, 8000);
+      const timer = setTimeout(() => fallback("the native kernel did not answer in 8 seconds"), 8000);
       const onPort = (ev: MessageEvent) => {
         if (!ev.data?.millKernel) return;
         window.removeEventListener("message", onPort);
@@ -89,7 +92,7 @@ export class Kernel {
           if (m.data?.id !== 0) return;
           clearTimeout(timer);
           if (done) return;
-          if (!m.data.ok) return fallback();
+          if (!m.data.ok) return fallback(String(m.data.error ?? "the native kernel could not be loaded"));
           done = true;
           port.onmessage = (q) => this.settle(q.data);
           this.native = true;

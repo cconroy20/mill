@@ -31,7 +31,9 @@ console.log("3D graphics:", (await page.evaluate(() => window.mill.viewer.blind)
 // The desktop app runs the native geometry kernel (unless MILL_KERNEL=wasm asks for the built-in one).
 const wantNative = process.env.MILL_KERNEL !== "wasm";
 await page.evaluate(() => window.mill.kernel.init());
-assert.equal(await page.evaluate(() => window.mill.kernel.native), wantNative, "kernel in use");
+const problem = await page.evaluate(() => window.mill.kernel.nativeProblem);
+if (problem) console.log("the native kernel is not in use:", problem);
+assert.equal(await page.evaluate(() => window.mill.kernel.native), wantNative, `kernel in use${problem ? ` (${problem})` : ""}`);
 await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "Desk test", units: "mm", features: [
   { id: "s1", type: "sketch", name: "Sketch 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 60, h: 40 }, { type: "circle", x: 0, y: 0, r: 9 }] },
   { id: "e1", type: "extrude", name: "Extrude 1", sketch: "s1", distance: 15, op: "add" } ] }));
