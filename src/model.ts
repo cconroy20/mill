@@ -302,9 +302,15 @@ export interface PushPullFeature extends FeatureBase {
 /** A solid brought in from a STEP file; later features cut, fillet and add to it. */
 export interface ImportFeature extends FeatureBase {
   type: "import";
-  /** "step": the text of a STEP file. "brep": the solid in the kernel's own text form, which reads back many times faster (the pieces of a large assembly file are kept this way). */
-  format: "step" | "brep";
+  /**
+   * "step": the text of a STEP file. "brep": the solid in the kernel's own text form, which reads back many times
+   * faster (the pieces of a large assembly file are kept this way). "ref": the name of the solid in the geometry
+   * cache of the desktop app, for parts of a large STEP file; the document then holds no geometry.
+   */
+  format: "step" | "brep" | "ref";
   data: string;
+  /** With format "ref": the STEP file the solid came from, read again where the cache of the computer lacks the solid. */
+  source?: string;
 }
 
 export type Feature =

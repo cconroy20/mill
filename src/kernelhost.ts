@@ -1,6 +1,7 @@
 // The requests the geometry kernel answers, whichever kernel is behind them: the WebAssembly kernel in a web
 // worker (worker.ts) or the native kernel in a process of its own (nativehost.ts).
 import { Engine, forgetSharedImports } from "./engine.ts";
+import type { BuildResult } from "./engine.ts";
 import { withHoleClearance } from "./printcheck.ts";
 import { K } from "./kernel/index.ts";
 import { measureRefs } from "./measurekernel.ts";
@@ -26,6 +27,20 @@ function placedBodies(items: { id: string; name: string; key: string; pos: any; 
   }
   return out;
 }
+
+/** What the desktop app adds to the kernel: the geometry cache on disk (geomcache.ts). Absent in the browser. */
+export interface DiskCache {
+  splitSTEPFile(path: string): Promise<unknown>;
+  meshGet(features: any[], opts: object): BuildResult | null;
+  meshPut(features: any[], opts: object, result: BuildResult): void;
+}
+let disk: DiskCache | null = null;
+export function useDiskCache(d: DiskCache): void {
+  disk = d;
+}
+
+/** Builds of parts for display, as an assembly asks for them (a part with very fine detail gets a lighter mesh). */
+const PART_MESH = { mesh: true, maxTriangles: 40000 } as const;
 
 export interface HostReply {
   reply: { id: number; ok: boolean; result?: any; error?: string };
@@ -59,6 +74,16 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         break;
       }
       case "buildPart": {
+        // A part whose build is in the cache on disk is drawn from there. The solid is built later, and only if a
+        // tool asks for the solid (`body`: a check for overlaps, a drawing, an export).
+        if (disk && !payload.body) {
+          const kept = disk.meshGet(payload.features, PART_MESH);
+          if (kept) {
+            result = kept;
+            if (result.mesh) transfer.push(result.mesh.positions.buffer, result.mesh.normals.buffer, result.mesh.indices.buffer, result.mesh.lines.buffer);
+            break;
+          }
+        }
         let pe = partEngines.get(payload.key);
         if (pe) partEngines.delete(payload.key);
         else pe = new Engine();
@@ -70,7 +95,9 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         }
         await pe.prepare(payload.features);
         // In an assembly a part is one of many on screen: a part with very fine detail gets a lighter mesh.
-        result = pe.rebuild(payload.features, { mesh: true, maxTriangles: 40000 });
+        result = pe.rebuild(payload.features, payload.body ? { mesh: false } : PART_MESH);
+        // A build that took a while, or of an imported solid, is kept on disk for the next time the part is opened.
+        if (disk && !payload.body && (result.ms >= 100 || payload.features.some((f: any) => f.type === "import"))) disk.meshPut(payload.features, PART_MESH, result);
         if (result.mesh) transfer.push(result.mesh.positions.buffer, result.mesh.normals.buffer, result.mesh.indices.buffer, result.mesh.lines.buffer);
         break;
       }
@@ -92,6 +119,10 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
       }
       case "splitSTEP":
         result = await splitSTEP(payload.text);
+        break;
+      case "splitSTEPFile":
+        if (!disk) throw new Error("A STEP file is read from disk only by the desktop app");
+        result = await disk.splitSTEPFile(payload.path);
         break;
       case "forgetParts": {
         for (const key of payload.keys as string[]) {

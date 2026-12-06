@@ -174,9 +174,9 @@ export class Kernel {
     this.load[at]++;
     return this.call<BuildResult>("buildPart", { key, features }, at).finally(() => this.load[at]--);
   }
-  /** Build a part in the main kernel, where whole assemblies are checked, exported and drawn. */
+  /** Build the solid of a part in the main kernel, where whole assemblies are checked, exported and drawn. The result has no mesh. */
   buildPartMain(key: string, features: Feature[]): Promise<BuildResult> {
-    return this.call("buildPart", { key, features });
+    return this.call("buildPart", { key, features, body: true });
   }
   /** Pairs of placed parts that share volume. `key` names the part as given to buildPart. */
   asmOverlaps(items: PlacedRef[]): Promise<Overlap[]> {
@@ -193,6 +193,10 @@ export class Kernel {
   /** The solids of a STEP file, each as its own STEP text. */
   splitSTEP(text: string): Promise<SplitStep> {
     return this.call("splitSTEP", { text });
+  }
+  /** As splitSTEP, for a STEP file that the kernel reads from disk (desktop app only). The solids go to the geometry cache. */
+  splitSTEPFile(path: string): Promise<SplitStep & { key: string }> {
+    return this.call("splitSTEPFile", { path });
   }
   /** Free the build caches of the listed assembly parts (an assembly was closed; the parts of other open assemblies stay). */
   forgetParts(keys: string[]): Promise<boolean> {

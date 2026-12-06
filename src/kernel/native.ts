@@ -382,6 +382,10 @@ export function makeNative(k: Addon) {
     },
     loft: (wires: Shape[], config: { ruled?: boolean } = {}): Shape => new Shape(k.loft(wires.map((w) => w.wrapped), !!config.ruled)),
     importSTEP: async (blob: Blob): Promise<Shape> => new Shape(k.readStep(await blob.text())),
+    // The desktop app reads a STEP file of any size from disk, and keeps part geometry in a cache of binary files.
+    importSTEPFile: (path: string): Shape => new Shape(k.readStepFile(path)),
+    readShapeFile: (path: string): Shape => new Shape(k.readShapeFile(path)),
+    writeShapeFile: (s: Shape, path: string): void => k.writeShapeFile(s.wrapped, path),
     exportSTEP: (items: { shape: Shape; name?: string; color?: string }[]): Blob => new Blob([k.writeStepNamed(items.map((i) => ({ shape: i.shape.wrapped, name: i.name, color: i.color })))], { type: "application/STEP" }),
     ProjectionCamera,
     drawProjection,

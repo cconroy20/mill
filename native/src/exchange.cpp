@@ -1,6 +1,7 @@
 // STEP files in and out.
 #include "common.h"
 #include <BRepTools.hxx>
+#include <BinTools.hxx>
 #include <BRep_Builder.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <TopTools_FormatVersion.hxx>
@@ -265,9 +266,32 @@ static Napi::Value ReadBrep(const Napi::CallbackInfo& info) {
   });
 }
 
+// writeShapeFile(shape, path): the shape in the kernel's binary form, written to a file. Used for the geometry
+// cache of the desktop app: no text passes through the program, so a part of any size can be stored.
+static Napi::Value WriteShapeFile(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    const std::string path = info[1].As<Napi::String>().Utf8Value();
+    if (!BinTools::Write(ShapeObj::Of(info[0]), path.c_str(), Standard_False, Standard_False, BinTools_FormatVersion_CURRENT))
+      throw Napi::Error::New(info.Env(), "The geometry could not be written to the cache");
+    return info.Env().Undefined();
+  });
+}
+
+// readShapeFile(path): the shape in a file written by writeShapeFile.
+static Napi::Value ReadShapeFile(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    const std::string path = info[0].As<Napi::String>().Utf8Value();
+    TopoDS_Shape shape;
+    if (!BinTools::Read(shape, path.c_str()) || shape.IsNull()) throw Napi::Error::New(info.Env(), "The geometry could not be read from the cache");
+    return ShapeObj::Make(info.Env(), shape);
+  });
+}
+
 void initExchange(Napi::Env env, Napi::Object exports) {
   addFn(env, exports, "writeBrep", WriteBrep);
   addFn(env, exports, "readBrep", ReadBrep);
+  addFn(env, exports, "writeShapeFile", WriteShapeFile);
+  addFn(env, exports, "readShapeFile", ReadShapeFile);
   addFn(env, exports, "readStep", ReadStep);
   addFn(env, exports, "readStepFile", ReadStepFile);
   addFn(env, exports, "writeStep", WriteStep);

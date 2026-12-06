@@ -39,7 +39,7 @@ import type { BuildResult, FaceMeta } from "./engine.ts";
 import { findMateFace, measureFaces, solveMates } from "./mates.ts";
 import type { FaceMeasure, Mate, MateEnd, MateGeom } from "./mates.ts";
 import type { Kernel, PlacedRef } from "./kernel.ts";
-import type { Overlap } from "./asmkernel.ts";
+import type { Overlap, SplitStep } from "./asmkernel.ts";
 import { billOfMaterials, bomCSV } from "./bom.ts";
 import { HARDWARE, hardwareDims, hardwareDoc, hardwareFamily, hardwareSeat, hardwareShortName, sizeForBore } from "./hardware.ts";
 import { holesLike, seatInHole } from "./insert.ts";
@@ -52,6 +52,7 @@ import { loadSettings } from "./printui.ts";
 import type { PlacedMesh } from "./meshexport.ts";
 import type { HardwareKind } from "./hardware.ts";
 import { groupSolids, nameSolids, stepSolids, stepTree } from "./stepnames.ts";
+import type { StepNode, StepSolid } from "./stepnames.ts";
 import { PURCHASE_DEFAULTS, parsePrefixes, purchasedKind } from "./purchased.ts";
 import type { PurchaseRules } from "./purchased.ts";
 import { emptyDocument, newId } from "./model.ts";
@@ -140,6 +141,12 @@ const PREFIX_KEY = "mill-purchased-prefixes";
 export function purchaseRules(): PurchaseRules {
   return { ...PURCHASE_DEFAULTS, prefixes: parsePrefixes(localStorage.getItem(PREFIX_KEY) ?? "") };
 }
+
+/** A part of one imported solid: STEP text, the kernel's own text, or (format "ref") a solid in the geometry cache read from `source`. */
+const stepPart = (label: string, data: string, format: "step" | "brep" | "ref" = "step", source?: string): PartDocument => ({
+  ...emptyDocument(label),
+  features: [{ id: newId("im"), type: "import", name: `Import ${label}`, format, data, ...(source ? { source } : {}) }],
+});
 
 export class AssemblyUI {
   asm: AssemblyDocument | null = null;
@@ -935,103 +942,12 @@ export class AssemblyUI {
       // A flat drawing is not a part yet: File > Open makes a profile from the outlines, to extrude into a part.
       if (outlineKind(name, text.slice(0, 4000))) return void this.deps.toast(`${name} holds flat outlines and no solid. Open the file with File > Open to make a part from the outlines, then add that part here`, 7000);
       const base = name.replace(/\.[^.]+$/, "");
-      const stepPart = (label: string, data: string, format: "step" | "brep" = "step"): PartDocument => ({ ...emptyDocument(label), features: [{ id: newId("im"), type: "import", name: `Import ${label}`, format, data }] });
       if (/\.(step|stp)$/i.test(name) || text.trimStart().startsWith("ISO-10303-21")) {
         // The WebAssembly kernel has 4 GB of memory in all; the native kernel of the desktop app has no such ceiling.
         if (!this.deps.kernel.native && text.length > 30e6) throw new Error("This STEP file is too large for the built-in kernel (limit 30 MB). The desktop app with the native kernel has no limit");
-        // A large file takes minutes to read: the message stays up and counts the time, so that the app is seen to be at work.
-        const megabytes = text.length / 1e6;
-        const size = megabytes >= 1 ? ` (${megabytes.toFixed(0)} MB)` : "";
-        const began = performance.now();
-        const reading = () => {
-          const sec = Math.round((performance.now() - began) / 1000);
-          this.deps.toast(`Reading ${name}${size}${sec >= 3 ? `, ${sec} s so far` : ""}${megabytes > 100 ? ". A file of this size takes a few minutes" : ""}`, 600000);
-        };
-        reading();
-        const ticker = window.setInterval(reading, 1000);
-        // How long each stage of a large import takes, in seconds (kept for a look afterwards).
-        const times: Record<string, number> = {};
-        let mark = performance.now();
-        const lap = (stage: string) => {
-          times[stage] = +((performance.now() - mark) / 1000).toFixed(1);
-          mark = performance.now();
-        };
-        let split: Awaited<ReturnType<Kernel["splitSTEP"]>>;
-        try {
-          split = await this.deps.kernel.splitSTEP(text);
-        } finally {
-          window.clearInterval(ticker);
-        }
-        lap("read");
-        const asm = this.asm;
-        if (!asm) return;
-        if (split.places.length > 1) {
-          // Each distinct solid becomes one part; a solid used many times (a screw) is one part placed many times.
-          // Every placement keeps the place it has in the file, so the assembly arrives assembled.
-          const wide = String(split.parts.length).length;
-          // Part names come from the product records of the file where a solid can be matched to one product.
-          const guessed = nameSolids(stepSolids(text), split.parts.map((_p, k) => ({ faces: split.faces[k], uses: split.places.filter((pl) => pl.part === k).length })));
-          // The sub-assemblies of the file, and the product of each solid, where the kernel reports how the solids nest.
-          const sub = split.nesting ? groupSolids(split.nesting, stepTree(text), split.places.map((pl) => split.faces[pl.part])) : null;
-          // The name of each distinct solid: the product the solid was matched to, numbered where several distinct solids share one name.
-          const matched: (string | null)[] = split.parts.map((_p, k) => (sub ? sub.names[split.places.findIndex((pl) => pl.part === k)] : null));
-          const shared = new Map<string, number>();
-          for (const nm of matched) if (nm) shared.set(nm, (shared.get(nm) ?? 0) + 1);
-          const nth = new Map<string, number>();
-          const names: (string | null)[] = matched.map((nm, k) => {
-            if (!nm) return guessed[k];
-            const c = (nth.get(nm) ?? 0) + 1;
-            nth.set(nm, c);
-            return shared.get(nm) === 1 || c === 1 ? nm : `${nm} (${c})`;
-          });
-          lap("names");
-          const fresh = new Set<string>();
-          this.edit(() => {
-            // Sub-assemblies become groups. A file added to parts that are already there comes in as one group of its own.
-            const groups: AsmGroup[] = (sub?.groups ?? []).map((g) => ({ id: newId("g"), name: g.name }));
-            (sub?.groups ?? []).forEach((g, k) => g.parent !== null && (groups[k].parent = groups[g.parent].id));
-            const whole: AsmGroup | null = asm.instances.length ? { id: newId("g"), name: base } : null;
-            if (whole) for (const g of groups) g.parent ??= whole.id;
-            if (whole || groups.length) asm.groups = [...(asm.groups ?? []), ...(whole ? [whole] : []), ...groups];
-            const partIds: string[] = [];
-            split.places.forEach((pl, k) => {
-              let inst: AsmInstance;
-              if (partIds[pl.part] === undefined) {
-                inst = addPart(asm, stepPart(names[pl.part] ?? `${base}-${String(pl.part + 1).padStart(wide, "0")}`, split.parts[pl.part], split.format), { source: name });
-                partIds[pl.part] = inst.part;
-                fresh.add(inst.part);
-              } else inst = addInstance(asm, partIds[pl.part]);
-              inst.pos = pl.pos;
-              inst.quat = pl.quat;
-              const g = sub?.of[k] ?? null;
-              if (g !== null) inst.group = groups[g].id;
-              else if (whole) inst.group = whole.id;
-            });
-          });
-          lap("place");
-          await this.rebuild();
-          lap("build");
-          // Screws, inserts and other bought parts, by name and else by count and size (needs the built sizes).
-          const bought = this.findPurchased(fresh);
-          // A large import arrives with the hardware hidden: the many small pieces are out of the way at once.
-          if (bought.hardware) {
-            const hw = this.membersOf(HARDWARE_SET);
-            if (hw.length > 200) {
-              for (const i of hw) i.hidden = true;
-              this.show(); // the view drops the hidden pieces
-            }
-          }
-          this.renderTree();
-          this.deps.viewer.fit();
-          this.importTimes = times;
-          const total = Object.values(times).reduce((a, b) => a + b, 0);
-          const surf = split.surfaces ?? 0;
-          const hwPlaced = bought.hardware ? this.membersOf(HARDWARE_SET).length : 0;
-          const nb = bought.hardware + bought.other;
-          const hwNote = hwPlaced > 200 ? `. ${hwPlaced} pieces of hardware are hidden: the eye of Hardware in the parts list shows them` : bought.hardware ? `. ${bought.hardware} of the distinct parts ${bought.hardware === 1 ? "is" : "are"} hardware` : "";
-          this.deps.toast(`Added ${split.places.length} parts (${split.parts.length} distinct) from ${name}${total >= 5 ? ` in ${Math.round(total)} s` : ""}${hwNote}${surf ? `. ${surf} of the parts ${surf === 1 ? "is a surface body" : "are surface bodies"}, with no volume` : ""}`, surf || nb ? 7000 : 4200);
-          return;
-        }
+        const read = await this.readStep(name, text.length, () => this.deps.kernel.splitSTEP(text));
+        if (!read || !this.asm) return;
+        if (read.split.places.length > 1) return void (await this.placeSplit(name, read.split, stepSolids(text), stepTree(text), read.lap));
         await this.addDocument(stepPart(base, text), name, path);
       } else {
         const doc = JSON.parse(text);
@@ -1043,6 +959,128 @@ export class AssemblyUI {
     } catch (err: any) {
       this.deps.toast(String(err?.message ?? err), 4200);
     }
+  }
+
+  /**
+   * Add a STEP file that the kernel reads from disk (desktop app). A file of any size can be read this way. The
+   * geometry of the parts goes to the geometry cache of the computer, and the parts name the geometry there.
+   */
+  async addStepFile(name: string, path: string, bytes: number): Promise<void> {
+    try {
+      const read = await this.readStep(name, bytes, () => this.deps.kernel.splitSTEPFile(path));
+      if (!read || !this.asm) return;
+      const split = read.split as SplitStep;
+      await this.placeSplit(name, split, split.names?.solids ?? [], split.names?.tree ?? null, read.lap, path);
+    } catch (err: any) {
+      this.deps.toast(String(err?.message ?? err), 6000);
+    }
+  }
+
+  /**
+   * Reads a STEP file with `split`, with a message that stays up and counts the time while the kernel reads (a
+   * large file takes minutes), and a clock for each stage of the import.
+   */
+  private async readStep(name: string, bytes: number, split: () => Promise<SplitStep>): Promise<{ split: SplitStep; lap: (stage: string) => void } | null> {
+    const megabytes = bytes / 1e6;
+    const size = megabytes >= 1 ? ` (${megabytes.toFixed(0)} MB)` : "";
+    const began = performance.now();
+    const reading = () => {
+      const sec = Math.round((performance.now() - began) / 1000);
+      this.deps.toast(`Reading ${name}${size}${sec >= 3 ? `, ${sec} s so far` : ""}${megabytes > 100 ? ". A file of this size takes a few minutes" : ""}`, 600000);
+    };
+    reading();
+    const ticker = window.setInterval(reading, 1000);
+    // How long each stage of a large import takes, in seconds (kept for a look afterwards).
+    const times: Record<string, number> = {};
+    this.importTimes = times;
+    let mark = performance.now();
+    const lap = (stage: string) => {
+      times[stage] = +((performance.now() - mark) / 1000).toFixed(1);
+      mark = performance.now();
+    };
+    let got: SplitStep;
+    try {
+      got = await split();
+    } finally {
+      window.clearInterval(ticker);
+    }
+    lap("read");
+    return { split: got, lap };
+  }
+
+  /**
+   * Places the solids of a STEP file in the assembly. Each distinct solid becomes one part; a solid used many
+   * times (a screw) is one part placed many times. Every placement keeps the place it has in the file, so the
+   * assembly arrives assembled. `solids` and `tree` are the product records of the file, for the names.
+   * `source` is the STEP file on disk, for parts whose geometry is in the cache.
+   */
+  private async placeSplit(name: string, split: SplitStep, solids: StepSolid[], tree: StepNode | null, lap: (stage: string) => void, source?: string): Promise<void> {
+    const asm = this.asm;
+    if (!asm) return;
+    const base = name.replace(/\.[^.]+$/, "");
+    const times = this.importTimes ?? {};
+    const wide = String(split.parts.length).length;
+    // Part names come from the product records of the file where a solid can be matched to one product.
+    const guessed = nameSolids(solids, split.parts.map((_p, k) => ({ faces: split.faces[k], uses: split.places.filter((pl) => pl.part === k).length })));
+    // The sub-assemblies of the file, and the product of each solid, where the kernel reports how the solids nest.
+    const sub = split.nesting ? groupSolids(split.nesting, tree, split.places.map((pl) => split.faces[pl.part])) : null;
+    // The name of each distinct solid: the product the solid was matched to, numbered where several distinct solids share one name.
+    const matched: (string | null)[] = split.parts.map((_p, k) => (sub ? sub.names[split.places.findIndex((pl) => pl.part === k)] : null));
+    const shared = new Map<string, number>();
+    for (const nm of matched) if (nm) shared.set(nm, (shared.get(nm) ?? 0) + 1);
+    const nth = new Map<string, number>();
+    const names: (string | null)[] = matched.map((nm, k) => {
+      if (!nm) return guessed[k];
+      const c = (nth.get(nm) ?? 0) + 1;
+      nth.set(nm, c);
+      return shared.get(nm) === 1 || c === 1 ? nm : `${nm} (${c})`;
+    });
+    lap("names");
+    const fresh = new Set<string>();
+    this.edit(() => {
+      // Sub-assemblies become groups. A file added to parts that are already there comes in as one group of its own.
+      const groups: AsmGroup[] = (sub?.groups ?? []).map((g) => ({ id: newId("g"), name: g.name }));
+      (sub?.groups ?? []).forEach((g, k) => g.parent !== null && (groups[k].parent = groups[g.parent].id));
+      const whole: AsmGroup | null = asm.instances.length ? { id: newId("g"), name: base } : null;
+      if (whole) for (const g of groups) g.parent ??= whole.id;
+      if (whole || groups.length) asm.groups = [...(asm.groups ?? []), ...(whole ? [whole] : []), ...groups];
+      const partIds: string[] = [];
+      split.places.forEach((pl, k) => {
+        let inst: AsmInstance;
+        if (partIds[pl.part] === undefined) {
+          inst = addPart(asm, stepPart(names[pl.part] ?? `${base}-${String(pl.part + 1).padStart(wide, "0")}`, split.parts[pl.part], split.format, source), { source: name });
+          partIds[pl.part] = inst.part;
+          fresh.add(inst.part);
+        } else inst = addInstance(asm, partIds[pl.part]);
+        inst.pos = pl.pos;
+        inst.quat = pl.quat;
+        const g = sub?.of[k] ?? null;
+        if (g !== null) inst.group = groups[g].id;
+        else if (whole) inst.group = whole.id;
+      });
+    });
+    lap("place");
+    await this.rebuild();
+    lap("build");
+    // Screws, inserts and other bought parts, by name and else by count and size (needs the built sizes).
+    const bought = this.findPurchased(fresh);
+    // A large import arrives with the hardware hidden: the many small pieces are out of the way at once.
+    if (bought.hardware) {
+      const hw = this.membersOf(HARDWARE_SET);
+      if (hw.length > 200) {
+        for (const i of hw) i.hidden = true;
+        this.show(); // the view drops the hidden pieces
+      }
+    }
+    this.renderTree();
+    this.deps.viewer.fit();
+    this.importTimes = times;
+    const total = Object.values(times).reduce((a, b) => a + b, 0);
+    const surf = split.surfaces ?? 0;
+    const hwPlaced = bought.hardware ? this.membersOf(HARDWARE_SET).length : 0;
+    const nb = bought.hardware + bought.other;
+    const hwNote = hwPlaced > 200 ? `. ${hwPlaced} pieces of hardware are hidden: the eye of Hardware in the parts list shows them` : bought.hardware ? `. ${bought.hardware} of the distinct parts ${bought.hardware === 1 ? "is" : "are"} hardware` : "";
+    this.deps.toast(`Added ${split.places.length} parts (${split.parts.length} distinct) from ${name}${total >= 5 ? ` in ${Math.round(total)} s` : ""}${hwNote}${surf ? `. ${surf} of the parts ${surf === 1 ? "is a surface body" : "are surface bodies"}, with no volume` : ""}`, surf || nb ? 7000 : 4200);
   }
 
   /** After a new placement: build, move the part clear of the others, select it and bring everything into view. */

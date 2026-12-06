@@ -33,15 +33,23 @@ function remember(file) {
 // A file is handed to the window as one text, and a text holds at most 536,870,888 characters (a limit of the
 // JavaScript engine). A larger file is turned away with the reason.
 const LARGEST_FILE = 536870888;
+// A STEP file at least this large is read from disk by the kernel (the window gets the path alone), and the geometry
+// of the parts goes to the geometry cache. Such a file can be of any size. (Tests set a lower size.)
+const LARGE_STEP = (Number(process.env.MILL_LARGE_STEP_MB) || 50) * 1e6;
 function openPath(file) {
   try {
     const size = fs.statSync(file).size;
+    if (/\.(step|stp)$/i.test(file) && size >= LARGE_STEP) {
+      send("open-document", { path: file, name: path.basename(file), text: null, size });
+      remember(file);
+      return;
+    }
     if (size > LARGEST_FILE) {
       const gb = size / 1e9;
       return void dialog.showMessageBox(win, {
         type: "info",
         message: `${path.basename(file)} is too large to open`,
-        detail: `The file is ${gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(size / 1e6)} MB`}. Mill opens files up to about 500 MB. A sub-assembly exported by itself as a smaller STEP file can be opened.`,
+        detail: `The file is ${gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(size / 1e6)} MB`}. Mill opens parts and assemblies up to about 500 MB. STEP files have no such limit.`,
       });
     }
     const text = fs.readFileSync(file, "utf8");
@@ -172,12 +180,37 @@ function kernelAddonPath() {
   const local = path.join(__dirname, "..", "native", "build", "millkernel.node");
   return fs.existsSync(packed) ? packed : fs.existsSync(local) ? local : null;
 }
+/** The geometry cache (src/geomcache.ts): parts of large STEP files and the builds of parts for display. */
+function geometryCache() {
+  return process.env.MILL_CACHE_DIR || path.join(app.getPath("userData"), "geometry");
+}
+
+// The builds kept for display can be made again at any time: the least recently used go once the folder passes 4 GB.
+// (The parts of STEP files stay: an assembly saved with references to them needs them, or the STEP file.)
+function trimMeshCache(limit = 4e9) {
+  try {
+    const dir = path.join(geometryCache(), "meshes");
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith(".bin")).map((f) => {
+      const st = fs.statSync(path.join(dir, f));
+      return { file: path.join(dir, f), size: st.size, used: st.mtimeMs };
+    });
+    let total = files.reduce((a, f) => a + f.size, 0);
+    for (const f of files.sort((a, b) => a.used - b.used)) {
+      if (total <= limit) break;
+      fs.rmSync(f.file, { force: true });
+      total -= f.size;
+    }
+  } catch {
+    // no cache yet
+  }
+}
+
 function startKernelHost(helper = false) {
   const addon = process.env.MILL_KERNEL === "wasm" ? null : kernelAddonPath();
   const script = path.join(__dirname, "host", "kernel-host.cjs");
   if (!addon || !fs.existsSync(script)) return null;
   try {
-    const child = utilityProcess.fork(script, [], { serviceName: "Mill geometry kernel", stdio: ["ignore", "inherit", "pipe"], env: { ...process.env, MILL_KERNEL_ADDON: addon, ...(helper ? { MILL_KERNEL_HELPER: "1" } : {}) } });
+    const child = utilityProcess.fork(script, [], { serviceName: "Mill geometry kernel", stdio: ["ignore", "inherit", "pipe"], env: { ...process.env, MILL_KERNEL_ADDON: addon, MILL_CACHE_DIR: geometryCache(), ...(helper ? { MILL_KERNEL_HELPER: "1" } : {}) } });
     // The last lines the process wrote before a stop, for the message below.
     let last = "";
     child.stderr?.on("data", (d) => {
@@ -388,6 +421,7 @@ app.on("open-file", (ev, file) => {
 });
 
 app.whenReady().then(() => {
+  setTimeout(() => trimMeshCache(), 20000); // after the start, out of the way of the first window
   protocol.handle("app", (request) => {
     const url = new URL(request.url);
     let rel = decodeURIComponent(url.pathname);

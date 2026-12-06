@@ -4,13 +4,20 @@
 import { createRequire } from "node:module";
 import { useNativeKernel } from "./kernel/index.ts";
 import { setMeshInParallel } from "./kernel/native.ts";
-import { answer } from "./kernelhost.ts";
+import { answer, useDiskCache } from "./kernelhost.ts";
+import { setRefLoader } from "./engine.ts";
+import { loadRef, meshGet, meshPut, splitSTEPFile } from "./geomcache.ts";
 
 const ready = (async () => {
   const addon = process.env.MILL_KERNEL_ADDON;
   if (!addon) throw new Error("The native kernel was not found");
   useNativeKernel(createRequire(__filename)(addon));
   if (process.env.MILL_KERNEL_HELPER) setMeshInParallel(false);
+  // The geometry cache on disk: parts of large STEP files, and the builds of parts for display.
+  if (process.env.MILL_CACHE_DIR) {
+    setRefLoader(loadRef);
+    useDiskCache({ splitSTEPFile, meshGet, meshPut });
+  }
 })();
 // A kernel that cannot load is reported with the first request; the window then falls back to the WebAssembly kernel.
 ready.catch(() => {});

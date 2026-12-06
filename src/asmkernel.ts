@@ -6,6 +6,7 @@ import type { Quat } from "./assembly.ts";
 import type { V3, DrawingSettings } from "./model.ts";
 import { drawingSheet, isoAnchors } from "./drawing.ts";
 import type { PartMeta, Sheet } from "./drawing.ts";
+import type { StepNode, StepSolid } from "./stepnames.ts";
 
 export interface PlacedBody {
   id: string;
@@ -126,10 +127,10 @@ export function assemblySTEP(items: PlacedBody[]): Blob {
 }
 
 export interface SplitStep {
-  /** The distinct solids, each as text: STEP, or the kernel's own form (see `format`). */
+  /** The distinct solids, each as text: STEP, or the kernel's own form; or, with format "ref", the name of the solid in the geometry cache of the desktop app (see `format`). */
   parts: string[];
-  /** The form of the texts in `parts`. */
-  format: "step" | "brep";
+  /** The form of the entries of `parts`. */
+  format: "step" | "brep" | "ref";
   /** The number of faces of each distinct solid (used to match the part names in the file). */
   faces: number[];
   /** Every solid of the file: which distinct solid, and where the solid sits. */
@@ -138,6 +139,8 @@ export interface SplitStep {
   nesting?: { parents: number[]; members: number[][] };
   /** How many of the parts are surface parts (skins that enclose no volume), which come last in `parts` and `places`. */
   surfaces?: number;
+  /** For a file read from disk (format "ref"): the names of the products of the file, which the window would otherwise read from the text (stepnames.ts). */
+  names?: { solids: StepSolid[]; tree: StepNode | null };
 }
 
 /** A rotation matrix (rows) as a unit quaternion. */
@@ -169,11 +172,33 @@ function quatOfMatrix(m: number[][]): Quat {
 export async function splitSTEP(text: string): Promise<SplitStep> {
   const shape: any = await R.importSTEP(new Blob([text]));
   try {
+    // The native kernel hands each solid over in its own text form, which is written and read back many times
+    // faster than STEP; the WebAssembly kernel keeps to STEP.
+    const format: "step" | "brep" = K.native ? "brep" : "step";
+    return await splitShape(shape, format, async (wrapped) => {
+      const solid: any = R.cast(wrapped);
+      const out: string = format === "brep" ? solid.serialize() : await (solid.blobSTEP() as Blob).text();
+      shareImport(out, solid); // the part made from this text need not read the text again
+      return out;
+    }, text);
+  } finally {
+    shape.delete?.();
+  }
+}
+
+/**
+ * The solids of a shape read from a STEP file, grouped and placed as in `splitSTEP`. `emit` turns each distinct
+ * solid into the entry of `parts`: a text, or the name under which the solid was stored. `whole` is the text of
+ * the file, for a file of one solid (null when the file was read from disk).
+ */
+export async function splitShape(shape: any, format: SplitStep["format"], emit: (wrapped: any, index: number) => Promise<string>, whole: string | null): Promise<SplitStep> {
+  {
     const solids: any[] = [];
     for (const s of R.iterTopo(shape.wrapped, "solid")) solids.push(s);
     // Surface parts: skins and faces that enclose no volume (a vendor model that is not a solid). Each comes in as a part for display.
     const loose: any[] = K.looseSurfaces(shape.wrapped);
-    if (solids.length + loose.length <= 1) return { parts: [text], format: "step", faces: [solids.length ? (R.cast(solids[0]) as any).faces.length : 0], places: [{ part: 0, pos: [0, 0, 0], quat: [0, 0, 0, 1] }] };
+    if (solids.length + loose.length <= 1 && whole !== null) return { parts: [whole], format: "step", faces: [solids.length ? (R.cast(solids[0]) as any).faces.length : 0], places: [{ part: 0, pos: [0, 0, 0], quat: [0, 0, 0, 1] }] };
+    if (!solids.length && !loose.length) throw new Error("The STEP file contains no solid and no surface");
     // Group the solids that are one shape placed several times.
     const groups: { first: any; members: number[] }[] = [];
     solids.forEach((s, k) => {
@@ -181,18 +206,10 @@ export async function splitSTEP(text: string): Promise<SplitStep> {
       if (g) g.members.push(k);
       else groups.push({ first: s, members: [k] });
     });
-    // The native kernel hands each solid over in its own text form, which is written and read back many times
-    // faster than STEP; the WebAssembly kernel keeps to STEP.
-    const format: "step" | "brep" = K.native ? "brep" : "step";
     const out: SplitStep = { parts: [], format, faces: [], places: solids.map(() => ({ part: 0, pos: [0, 0, 0] as V3, quat: [0, 0, 0, 1] as Quat })) };
     const nesting = K.nesting(shape.wrapped);
     if (nesting) out.nesting = nesting;
-    const stepOf = async (wrapped: any): Promise<string> => {
-      const solid: any = R.cast(wrapped);
-      const text: string = format === "brep" ? solid.serialize() : await (solid.blobSTEP() as Blob).text();
-      shareImport(text, solid); // the part made from this text need not read the text again
-      return text;
-    };
+    const stepOf = (wrapped: any): Promise<string> => emit(wrapped, out.parts.length);
     for (const g of groups) {
       // The placement of each member, as a rigid motion. Anything else (a mirror, a scale) is kept in the geometry.
       const motions = g.members.map((k) => {
@@ -219,7 +236,5 @@ export async function splitSTEP(text: string): Promise<SplitStep> {
     }
     if (loose.length) out.surfaces = loose.length;
     return out;
-  } finally {
-    shape.delete?.();
   }
 }

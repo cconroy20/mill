@@ -47,7 +47,17 @@ const WANTED = new Set([
 
 /** The records of the wanted kinds, by id. Strings are kept apart from the references while scanning. */
 function records(text: string): Map<number, Rec> {
-  const out = new Map<number, Rec>();
+  return stepRecords(text, new Map());
+}
+
+/** The records of the kinds wanted for names, from the file as one text or from one piece at a time. */
+export type StepRecords = Map<number, Rec>;
+
+/**
+ * Adds the wanted records in `text` to `out`. A file too large for one text is read in pieces that each end at
+ * the end of a record (see `recordPieces`), with the same map passed each time.
+ */
+export function stepRecords(text: string, out: StepRecords): StepRecords {
   const re = /#(\d+)\s*=\s*([A-Z0-9_]+)\s*\(/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) {
@@ -77,8 +87,8 @@ function records(text: string): Map<number, Rec> {
 }
 
 /** Every solid of a STEP file with the name of its product. Returns [] for a file without product records. */
-export function stepSolids(text: string): StepSolid[] {
-  const recs = records(text);
+export function stepSolids(text: string | StepRecords): StepSolid[] {
+  const recs = typeof text === "string" ? records(text) : text;
   const of = (id: number | undefined, ...types: string[]): Rec | undefined => {
     const r = id === undefined ? undefined : recs.get(id);
     return r && types.includes(r.type) ? r : undefined;
@@ -159,8 +169,8 @@ export interface StepNode {
 }
 
 /** The product tree of a STEP file: the top assembly with its components, each of which may be an assembly again. Null if the file has no assembly records. */
-export function stepTree(text: string): StepNode | null {
-  const recs = records(text);
+export function stepTree(text: string | StepRecords): StepNode | null {
+  const recs = typeof text === "string" ? records(text) : text;
   const of = (id: number | undefined, ...types: string[]): Rec | undefined => {
     const r = id === undefined ? undefined : recs.get(id);
     return r && types.includes(r.type) ? r : undefined;

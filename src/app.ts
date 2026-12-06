@@ -4020,7 +4020,32 @@ function openText(name: string, text: string, filePath: string | null = null): v
 }
 
 async function openFile(file: File): Promise<void> {
+  const path = largeStepPath(file);
+  if (path) return openStepPath(file.name, path, file.size);
   openText(file.name, await file.text());
+}
+
+/**
+ * A STEP file at least this large is read from disk by the kernel of the desktop app, and the geometry of the
+ * parts goes to the geometry cache: the document then holds no geometry. Smaller files keep the geometry in the
+ * document, which stays one file. (Tests set a lower size through localStorage.)
+ */
+function largeStepBytes(): number {
+  const mb = Number(localStorage.getItem("mill-large-step-mb"));
+  return (Number.isFinite(mb) && mb > 0 ? mb : 50) * 1e6;
+}
+
+/** The path of a file the user chose, if the file is a large STEP file that the native kernel can read from disk. */
+function largeStepPath(file: File): string | null {
+  if (!native || !kernel.native || !/\.(step|stp)$/i.test(file.name) || file.size < largeStepBytes()) return null;
+  return native.pathOf?.(file) || null;
+}
+
+/** Opens a STEP file that the kernel reads from disk, as an assembly in a tab of its own. */
+function openStepPath(name: string, path: string, bytes: number): void {
+  if (!kernel.native) return void toast(`${name} is too large for the built-in kernel. The desktop app with the native kernel reads files of any size`, 6000);
+  const base = name.replace(/\.[^.]+$/, "");
+  void inNewTab(() => asm.start(emptyAssembly(base))).then(() => asm.addStepFile(name, path, bytes));
 }
 
 function closeMenu(): void {
@@ -4256,7 +4281,9 @@ function runCommand(command: string, arg: any): void {
       newAssembly();
       break;
     case "open-document":
-      openText(arg.name, arg.text, arg.path);
+      // A large STEP file comes by path alone: the kernel reads the file from disk.
+      if (arg.text === null && arg.path) openStepPath(arg.name, arg.path, arg.size ?? 0);
+      else openText(arg.name, arg.text, arg.path);
       break;
     case "save":
       void saveDocument();
@@ -4497,7 +4524,9 @@ async function main(): Promise<void> {
     const file = input.files?.[0];
     const add = addToAssembly && asm.active;
     addToAssembly = false;
-    if (file && add) void file.text().then((text) => asm.addFile(file.name, text, native?.pathOf?.(file) || undefined));
+    const big = file ? largeStepPath(file) : null;
+    if (file && add && big) void asm.addStepFile(file.name, big, file.size);
+    else if (file && add) void file.text().then((text) => asm.addFile(file.name, text, native?.pathOf?.(file) || undefined));
     else if (file) void openFile(file);
     input.value = "";
   });
@@ -4511,7 +4540,9 @@ async function main(): Promise<void> {
     ev.preventDefault();
     const file = ev.dataTransfer?.files?.[0];
     // A part or STEP file dropped on an assembly is added to the assembly; an assembly file is opened.
-    if (file && asm.active) void file.text().then((text) => (isAssemblyText(text) ? openText(file.name, text) : void asm.addFile(file.name, text, native?.pathOf?.(file) || undefined)));
+    const big = file ? largeStepPath(file) : null;
+    if (file && asm.active && big) void asm.addStepFile(file.name, big, file.size);
+    else if (file && asm.active) void file.text().then((text) => (isAssemblyText(text) ? openText(file.name, text) : void asm.addFile(file.name, text, native?.pathOf?.(file) || undefined)));
     else if (file) void openFile(file);
   });
 

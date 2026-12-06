@@ -477,6 +477,18 @@ function checkSolid(shape: any, what: string): void {
   if (!(v > 1e-9)) throw new Error(`${what} left no material`);
 }
 
+/**
+ * The start of the error for a part whose geometry is held in the cache of the desktop app but is not in the
+ * cache of this computer (another computer, or a cleared cache). The window then reads the STEP file again.
+ */
+export const MISSING_GEOMETRY = "The geometry of this part is not in the cache of this computer";
+
+/** Reads a solid from the geometry cache by name (set by the desktop app), or throws an error that begins with MISSING_GEOMETRY. */
+let refLoader: ((ref: string) => any) | null = null;
+export function setRefLoader(load: ((ref: string) => any) | null): void {
+  refLoader = load;
+}
+
 function hashText(text: string): string {
   // FNV-1a over the characters; enough to tell two imported files apart.
   let h = 0x811c9dc5;
@@ -509,7 +521,10 @@ export class Engine {
       if (this.imports.has(key)) continue;
       try {
         let shape: any = sharedImports.get(key);
-        if (!shape && f.format === "brep") shape = R.deserializeShape(f.data);
+        if (!shape && f.format === "ref") {
+          if (!refLoader) throw new Error(MISSING_GEOMETRY);
+          shape = refLoader(f.data);
+        } else if (!shape && f.format === "brep") shape = R.deserializeShape(f.data);
         else if (!shape) {
           if (!f.data.trimStart().startsWith("ISO-10303-21")) throw new Error("This is not a STEP file");
           shape = await R.importSTEP(new Blob([f.data]));
