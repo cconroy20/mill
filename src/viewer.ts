@@ -75,9 +75,32 @@ export interface Section {
   flip: boolean;
 }
 
+/** A stand-in for the renderer on a computer with no 3D graphics: the same calls, and nothing drawn. */
+function blindRenderer(): THREE.WebGLRenderer {
+  const canvas = document.createElement("canvas");
+  const none = () => {};
+  return {
+    domElement: canvas,
+    localClippingEnabled: true,
+    toneMapping: THREE.NoToneMapping,
+    shadowMap: { enabled: false, type: THREE.PCFShadowMap, autoUpdate: false, needsUpdate: false },
+    setPixelRatio: none,
+    setClearColor: none,
+    setSize: (w: number, h: number) => {
+      canvas.width = Math.max(1, w);
+      canvas.height = Math.max(1, h);
+    },
+    render: none,
+    clearStencil: none,
+    dispose: none,
+  } as unknown as THREE.WebGLRenderer;
+}
+
 export class Viewer {
   readonly dom: HTMLElement;
   readonly renderer: THREE.WebGLRenderer;
+  /** True if 3D graphics could not be started: nothing is drawn, and everything else works. */
+  blind = false;
   readonly scene = new THREE.Scene();
   readonly camera: THREE.OrthographicCamera;
   readonly controls: OrbitControls;
@@ -148,7 +171,15 @@ export class Viewer {
 
   constructor(dom: HTMLElement) {
     this.dom = dom;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true, stencil: true });
+    try {
+      this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true, stencil: true });
+    } catch {
+      // A computer that cannot start 3D graphics (WebGL): the program still runs, with an empty view and a note.
+      // Parts are built, measured, saved and exported as usual.
+      this.renderer = blindRenderer();
+      this.blind = true;
+      dom.appendChild(Object.assign(document.createElement("div"), { id: "noglnote", textContent: "This computer could not start 3D graphics (WebGL), so the view stays empty. Parts are still built, saved and exported." }));
+    }
     this.renderer.localClippingEnabled = true;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setClearColor(0x000000, 0);
@@ -174,10 +205,12 @@ export class Viewer {
     // Lighting: soft sky light plus two lamps that travel with the camera,
     // so that faces at different angles always read as different shades.
     // A soft studio environment gives the part faint reflections, so curved faces read as machined metal.
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.3;
-    pmrem.dispose();
+    if (!this.blind) {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      this.scene.environmentIntensity = 0.3;
+      pmrem.dispose();
+    }
     this.hemi = new THREE.HemisphereLight(0xffffff, 0xb4bcc7, 0.7);
     this.hemi.position.set(0, 0, 1); // z is up
     this.scene.add(this.hemi);

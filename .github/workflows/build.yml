@@ -28,7 +28,7 @@ jobs:
           - { name: mac-arm64, os: macos-15, packages: "" }
           # The Intel test machine has no graphics hardware: the desktop test draws in software there.
           - { name: mac-x64, os: macos-15-intel, packages: "", softgl: "1" }
-          - { name: linux-x64, os: ubuntu-24.04, packages: "cxx-compiler patchelf" }
+          - { name: linux-x64, os: ubuntu-24.04, packages: "cxx-compiler patchelf", softgl: "1" }
           - { name: windows-x64, os: windows-2022, packages: "" }
     steps:
       - uses: actions/checkout@v4
@@ -98,6 +98,8 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent release/$dir/Mill.app out/Mill-${{ matrix.name }}.zip
       - name: Package (Linux)
         if: runner.os == 'Linux'
+        env:
+          MILL_SOFT_GL: ${{ matrix.softgl }}
         run: |
           node scripts/ci-run.mjs "kernel libraries" sh scripts/bundle-kernel-linux.sh "$OCCT_LIBS"
           node scripts/ci-run.mjs "package" npx electron-builder --linux AppImage deb --x64 --publish never

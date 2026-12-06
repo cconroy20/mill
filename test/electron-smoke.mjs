@@ -26,6 +26,8 @@ try {
   throw err;
 }
 assert.ok(await page.evaluate(() => !!window.millNative), "native bridge present");
+// A test machine may have no 3D graphics: the app then runs with an empty view, and the rest of this test still holds.
+console.log("3D graphics:", (await page.evaluate(() => window.mill.viewer.blind)) ? "not available on this machine (the app ran with an empty view)" : "yes");
 // The desktop app runs the native geometry kernel (unless MILL_KERNEL=wasm asks for the built-in one).
 const wantNative = process.env.MILL_KERNEL !== "wasm";
 await page.evaluate(() => window.mill.kernel.init());

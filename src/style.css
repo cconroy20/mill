@@ -139,6 +139,7 @@ body.native.mac #tabs { padding-left: 84px; }
 #viewport { grid-area: view; position: relative; min-width: 0; min-height: 0; background: transparent; overflow: hidden; }
 #canvas { position: absolute; inset: 0; touch-action: none; }
 #canvas canvas { display: block; outline: none; }
+#noglnote { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%); max-width: 420px; text-align: center; color: var(--muted); line-height: 1.5; pointer-events: none; }
 #overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; }
 #overlay .clickable, #overlay .grab { pointer-events: auto; cursor: pointer; }
 #overlay .grab { cursor: grab; }
