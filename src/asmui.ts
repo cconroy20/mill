@@ -125,6 +125,8 @@ export interface AsmDeps {
   writeFile?(path: string, text: string): Promise<boolean>;
   /** Desktop app only: the path of a STEP file the user picks, or null. */
   chooseStep?(title: string): Promise<string | null>;
+  /** Desktop app only: save a copy for sharing (the assembly text with the solids `refs` from the cache): the path and size, or null if cancelled. */
+  writeShared?(defaultName: string, text: string, refs: string[]): Promise<{ path: string; bytes: number } | null>;
   /** Save an exported file (a save dialog in the desktop app, a download in the browser). False if cancelled. */
   saveAs(name: string, data: string | ArrayBuffer, mime: string, kind: string, ext: string): Promise<boolean>;
   /** Write a file: returns the path (desktop app), "" for a browser download, or null if cancelled. */
@@ -380,6 +382,26 @@ export class AssemblyUI {
       for (const w of await linkedWrites(this.asm, this.deps.readFile)) if (await this.deps.writeFile(w.path, w.text)) wrote++;
     }
     this.deps.toast(`Saved ${path ? path.split(/[\\/]/).pop() : `${name}.millasm`}${wrote ? ` and ${wrote} linked part file${wrote === 1 ? "" : "s"}` : ""}`);
+  }
+
+  /**
+   * Save a copy of the assembly for sharing: one file with the geometry of the parts inside, also the geometry
+   * that the assembly names in the cache of this computer. The assembly in the tab stays as it was.
+   */
+  async saveShared(): Promise<void> {
+    if (!this.asm) return;
+    const name = (this.asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
+    const refs = [...new Set(this.asm.parts.flatMap((p) => p.doc.features.flatMap((f) => (f.type === "import" && f.format === "ref" ? [f.data] : []))))];
+    if (!this.deps.writeShared) return void this.deps.toast("A copy for sharing is made in the desktop app. Save the assembly: the file holds the whole assembly", 5000);
+    try {
+      this.deps.toast(`Saving a copy of ${name} for sharing`, 600000);
+      const done = await this.deps.writeShared(`${name} (shared).millasm`, this.text(true), refs);
+      if (!done) return void this.deps.toast("Not saved", 1500);
+      const mb = done.bytes / 1e6;
+      this.deps.toast(`Saved ${done.path.split(/[\\/]/).pop()} (${mb >= 1 ? `${mb.toFixed(0)} MB` : `${Math.ceil(done.bytes / 1e3)} kB`}), with the geometry of the parts inside`, 5000);
+    } catch (err: any) {
+      this.deps.toast(String(err?.message ?? err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""), 8000);
+    }
   }
 
   // ---------- building and showing ----------

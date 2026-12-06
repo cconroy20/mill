@@ -1,5 +1,6 @@
 // Mill desktop shell: a native window, menus and file dialogs around the web app in dist/.
 const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, net, shell, screen, utilityProcess, MessageChannelMain } = require("electron");
+const { isShared, readShared, writeShared } = require("./shared-copy.cjs");
 const path = require("node:path");
 const fs = require("node:fs");
 const { pathToFileURL } = require("node:url");
@@ -38,6 +39,14 @@ const LARGEST_FILE = 536870888;
 const LARGE_STEP = (Number(process.env.MILL_LARGE_STEP_MB) || 50) * 1e6;
 function openPath(file) {
   try {
+    // A copy for sharing: the geometry inside goes to the cache, and the assembly opens with no file behind the
+    // tab, so that Save asks where to save and the copy itself stays whole.
+    if (/\.millasm$/i.test(file) && isShared(file)) {
+      remember(file);
+      return void readShared(file, geometryCache())
+        .then((text) => send("open-document", { path: null, name: path.basename(file), text }))
+        .catch((err) => dialog.showErrorBox("Could not open the file", String(err.message || err)));
+    }
     const size = fs.statSync(file).size;
     if (/\.(step|stp)$/i.test(file) && size >= LARGE_STEP) {
       send("open-document", { path: file, name: path.basename(file), text: null, size });
@@ -91,6 +100,7 @@ function buildMenu() {
         { type: "separator" },
         cmd("Save", "save", "CmdOrCtrl+S"),
         cmd("Save As…", "save-as", "Shift+CmdOrCtrl+S"),
+        cmd("Save a Copy for Sharing…", "save-shared"),
         { type: "separator" },
         {
           label: "Export",
@@ -328,6 +338,19 @@ ipcMain.handle("mill:read", async (_ev, filePath) => {
   } catch {
     return null;
   }
+});
+
+// A copy of an assembly for sharing, with the geometry of the parts inside (shared-copy.cjs): the path and the size, or null.
+ipcMain.handle("mill:save-shared", async (_ev, { defaultName, text, refs }) => {
+  const r = await dialog.showSaveDialog(win, { title: "Save a Copy for Sharing", defaultPath: defaultName, filters: [{ name: "Mill assembly", extensions: ["millasm"] }] });
+  if (r.canceled || !r.filePath) return null;
+  const bytes = await writeShared(r.filePath, String(text), Array.isArray(refs) ? refs.map(String) : [], geometryCache());
+  return { path: r.filePath, bytes };
+});
+
+// A file the window was given (dropped, or chosen in the page), opened as File > Open would open the file.
+ipcMain.on("mill:open-path", (_ev, file) => {
+  if (typeof file === "string" && /\.(mill|millasm|json|step|stp|dxf|svg)$/i.test(file) && fs.existsSync(file)) openPath(file);
 });
 
 // A STEP file the user picks (the source of parts whose geometry must be read again): the path, or null.

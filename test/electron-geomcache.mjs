@@ -94,6 +94,22 @@ await step("a tool that needs the solids builds them from the cached geometry", 
   assert.match(await st("document.querySelector('#toast').textContent"), /No parts overlap/);
 });
 
+const sharedPath = path.join(dir, "blocks (shared).millasm");
+await step("a copy for sharing holds the assembly and the geometry of the parts", async () => {
+  const { app, page, st } = run2;
+  await app.evaluate(({ dialog }, f) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: f }); }, sharedPath);
+  await page.evaluate(() => window.mill.runCommand("save-shared"));
+  await page.waitForFunction(() => /with the geometry of the parts inside/.test(document.querySelector("#toast")?.textContent ?? ""), null, { timeout: 30000 });
+  const head = fs.readFileSync(sharedPath).subarray(0, 14).toString("latin1");
+  assert.equal(head, "MILL-SHARED 1\n");
+  const key = (await st("a.asm.parts[0].doc.features[0].data")).split("/")[0];
+  const solids = fs.readdirSync(path.join(cacheDir, "parts", key)).filter((f) => f.endsWith(".bin")).reduce((n, f) => n + fs.statSync(path.join(cacheDir, "parts", key, f)).size, 0);
+  assert.ok(fs.statSync(sharedPath).size > solids, "the solids are inside");
+  // The assembly in the tab keeps its own file.
+  assert.equal(await st("a.filePath"), asmPath);
+});
+await run2.close();
+
 // Another computer, or a cleared cache: an empty profile.
 const other = fs.mkdtempSync(path.join(os.tmpdir(), "mill-geomcache-other-"));
 const run3 = await launch(other);
@@ -121,8 +137,27 @@ await step("a STEP file that moved is found with the user, and the parts take th
 await run4.close();
 fs.rmSync(moved, { recursive: true, force: true });
 
+// A computer that has neither the cache nor the STEP file: the copy for sharing is enough.
+const third = fs.mkdtempSync(path.join(os.tmpdir(), "mill-geomcache-third-"));
+const run5 = await launch(third);
+await step("a copy for sharing opens on another computer without the STEP file", async () => {
+  const { app, page, st } = run5;
+  await app.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] }); }, sharedPath);
+  await app.evaluate(({ Menu }) => {
+    const find = (items) => { for (const i of items) { if (i.label === "Open…") return i; const s = i.submenu && find(i.submenu.items); if (s) return s; } return null; };
+    find(Menu.getApplicationMenu().items).click();
+  });
+  await page.waitForFunction(() => { const a = window.mill.asm; return a.active && a.built.size === 3 && [...a.built.values()].every((b) => !Object.keys(b.result.errors).length); }, null, { timeout: 60000 });
+  assert.doesNotMatch(await st("document.querySelector('#toast').textContent"), /again/);
+  assert.equal(await st("m.viewer.placed.size"), 3);
+  // The tab has no file behind it: Save asks where, and the copy for sharing stays whole.
+  assert.equal(await st("a.filePath"), null);
+});
+await run5.close();
+fs.rmSync(third, { recursive: true, force: true });
+
 await step("no errors in the console", async () => {
-  assert.deepEqual([...run1.errors, ...run2.errors, ...run3.errors, ...run4.errors], []);
+  assert.deepEqual([...run1.errors, ...run2.errors, ...run3.errors, ...run4.errors, ...run5.errors], []);
 });
 
 fs.rmSync(profile, { recursive: true, force: true });

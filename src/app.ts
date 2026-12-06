@@ -96,6 +96,10 @@ interface NativeBridge {
   read?(path: string): Promise<string | null>;
   /** The path of a STEP file the user picks, or null. */
   chooseStep?(title: string): Promise<string | null>;
+  /** Saves a copy of an assembly for sharing, with the geometry of the parts in the cache inside: the path and size, or null if cancelled. */
+  saveShared?(opts: { defaultName: string; text: string; refs: string[] }): Promise<{ path: string; bytes: number } | null>;
+  /** Opens a file by path, as File > Open does. */
+  openPath?(path: string): void;
   /** The full path of a file the user chose or dropped. */
   pathOf?(file: File): string;
   setUnits?(u: string): void;
@@ -4022,6 +4026,9 @@ function openText(name: string, text: string, filePath: string | null = null): v
 }
 
 async function openFile(file: File): Promise<void> {
+  // The desktop app opens an assembly file by path: a copy for sharing holds geometry that the main process unpacks.
+  const at = /\.millasm$/i.test(file.name) && native?.openPath ? native.pathOf?.(file) : "";
+  if (at) return native!.openPath!(at);
   const path = largeStepPath(file);
   if (path) return openStepPath(file.name, path, file.size);
   openText(file.name, await file.text());
@@ -4293,6 +4300,10 @@ function runCommand(command: string, arg: any): void {
     case "save-as":
       void saveDocument(true);
       break;
+    case "save-shared":
+      if (asm.open) void asm.saveShared();
+      else toast("A copy for sharing is made of an assembly. A part file holds the whole part already", 5000);
+      break;
     case "export":
       void exportFile(arg);
       break;
@@ -4543,7 +4554,8 @@ async function main(): Promise<void> {
     const file = ev.dataTransfer?.files?.[0];
     // A part or STEP file dropped on an assembly is added to the assembly; an assembly file is opened.
     const big = file ? largeStepPath(file) : null;
-    if (file && asm.active && big) void asm.addStepFile(file.name, big, file.size);
+    if (file && /\.millasm$/i.test(file.name)) void openFile(file);
+    else if (file && asm.active && big) void asm.addStepFile(file.name, big, file.size);
     else if (file && asm.active) void file.text().then((text) => (isAssemblyText(text) ? openText(file.name, text) : void asm.addFile(file.name, text, native?.pathOf?.(file) || undefined)));
     else if (file) void openFile(file);
   });
@@ -4630,6 +4642,7 @@ const asm = new AssemblyUI({
   readFile: native?.read ? (path) => native.read!(path) : undefined,
   writeFile: native?.read ? async (path, text) => (await native.save({ defaultName: path, data: text, filters: [], filePath: path })) !== null : undefined,
   chooseStep: native?.chooseStep ? (title) => native.chooseStep!(title) : undefined,
+  writeShared: native?.saveShared ? (defaultName, text, refs) => native.saveShared!({ defaultName, text, refs }) : undefined,
   chooseFiles: () => {
     const fromFile = () => {
       addToAssembly = true;
