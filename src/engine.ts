@@ -89,6 +89,8 @@ export interface BuildResult {
   names?: Record<string, string>;
   /** Projected edges that moved: the new guide shape, by sketch id and position in the shape list. */
   externals?: Record<string, Record<number, Profile>>;
+  /** True for a build read from the geometry cache of the desktop app, with no build in the kernel. */
+  cached?: boolean;
 }
 
 interface CacheEntry {

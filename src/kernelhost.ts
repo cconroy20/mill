@@ -79,7 +79,7 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         if (disk && !payload.body) {
           const kept = disk.meshGet(payload.features, PART_MESH);
           if (kept) {
-            result = kept;
+            result = { ...kept, cached: true };
             if (result.mesh) transfer.push(result.mesh.positions.buffer, result.mesh.normals.buffer, result.mesh.indices.buffer, result.mesh.lines.buffer);
             break;
           }
