@@ -30,8 +30,20 @@ function remember(file) {
   }
 }
 
+// A file is handed to the window as one text, and a text holds at most 536,870,888 characters (a limit of the
+// JavaScript engine). A larger file is turned away with the reason.
+const LARGEST_FILE = 536870888;
 function openPath(file) {
   try {
+    const size = fs.statSync(file).size;
+    if (size > LARGEST_FILE) {
+      const gb = size / 1e9;
+      return void dialog.showMessageBox(win, {
+        type: "info",
+        message: `${path.basename(file)} is too large to open`,
+        detail: `The file is ${gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(size / 1e6)} MB`}. Mill opens files up to about 500 MB. A sub-assembly exported by itself as a smaller STEP file can be opened.`,
+      });
+    }
     const text = fs.readFileSync(file, "utf8");
     send("open-document", { path: file, name: path.basename(file), text });
     remember(file);
