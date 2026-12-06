@@ -1,7 +1,7 @@
 // The Claude box: a typed request ("a 2 inch cube with chamfered edges") becomes a new or changed feature list.
 // Claude answers with the whole part as JSON. Faces and edges are named by selectors ("the top face", "the
 // vertical edges"), which this module turns into the stored references by building the part step by step.
-import type { EdgeSig, FaceSig, Feature, HoleFeature, Param, PartDocument, V3 } from "./model.ts";
+import type { EdgeSig, FaceSig, Feature, Finish, HoleFeature, Param, PartDocument, V3 } from "./model.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "./engine.ts";
 import { defaultHole, HOLE_STANDARDS } from "./holes.ts";
 import { ALL_MATERIALS } from "./materials.ts";
@@ -12,6 +12,8 @@ export interface AssistReply {
   params?: Param[];
   /** A name from the material library, a custom {name, density}, or null for no material. Absent: unchanged. */
   material?: string | { name: string; density: number } | null;
+  /** The surface finish of the Render view. Absent: unchanged. */
+  finish?: Finish;
   /** The display unit for lengths. Absent: unchanged. */
   units?: "mm" | "in";
   features: any[];
@@ -45,6 +47,7 @@ Answer with one JSON object in a \`\`\`json fence and nothing else:
  "name": "optional part name",
  "params": [{"name": "t", "expr": "6"}],
  "material": "optional: a name from the material list below, or {\"name\": \"...\", \"density\": g/cm^3} for any other material, or null for no material",
+ "finish": "optional: \"machined\", \"polished\", \"matte\" or \"black\" (black anodized)",
  "units": "optional: \"mm\" or \"in\", the unit the program shows lengths in",
  "features": [ ...the complete ordered feature list of the part after the change... ]}
 
@@ -94,7 +97,7 @@ Examples: all vertical edges [{"parallel":"z"}]; the rim of the top face [{"on":
 A reference written as {"keep":"..."} in the part you are given stands for a face or edge the user already picked: copy the object unchanged to keep the reference, or replace the object with a selector.
 
 Number fields may carry expressions with parameter names: add "exprs": {"distance": "2 * t"} beside the number, and list the parameters in "params". Use parameters only when the user asks for them.
-Material: the part has one material, which sets its mass (the density) and nothing about its shape. Leave "material" out unless the user asks for a material or a density. Use the exact name from this list when the wanted material is on the list; the program then fills in the density: ${ALL_MATERIALS.map((m) => m.name).join("; ")}. For a material that is not on the list give {"name", "density"} with the density in g/cm^3. A request that only changes the material or the units returns the features unchanged.
+Material: the part has one material, which sets its mass (the density) and nothing about its shape. Leave "material" out unless the user asks for a material or a density. Use the exact name from this list when the wanted material is on the list; the program then fills in the density: ${ALL_MATERIALS.map((m) => m.name).join("; ")}. For a material that is not on the list give {"name", "density"} with the density in g/cm^3. The finish (machined, polished, matte, or black for black anodized) is how the Render view draws the surface and changes nothing else; leave "finish" out unless the user asks for a finish. A request that only changes the material, the finish or the units returns the features unchanged.
 Units: all numbers in the features stay in millimeters whatever "units" says; "units" only sets what the program shows.
 
 Fillet and chamfer sizes must be smaller than the faces they cut into. Keep parts simple and exact: prefer few features, center the first sketch on the origin unless told otherwise.`;
@@ -176,7 +179,7 @@ export function describeDoc(doc: PartDocument): { text: string; kept: Map<string
     if (f.type === "sketch" && f.plane.kind === "face") return { ...f, plane: { kind: "face", pick: keep(f.id, 0, f.plane.sig) } };
     return f;
   });
-  return { text: JSON.stringify({ name: doc.name, units: doc.units ?? "mm", material: doc.material?.name ?? null, params: doc.params ?? [], features }), kept };
+  return { text: JSON.stringify({ name: doc.name, units: doc.units ?? "mm", material: doc.material?.name ?? null, finish: doc.finish ?? "machined", params: doc.params ?? [], features }), kept };
 }
 
 /** The JSON object in Claude's answer. */
@@ -203,6 +206,7 @@ export function parseReply(text: string): AssistReply | string {
   }
   const reply: AssistReply = { note: typeof obj.note === "string" ? obj.note : "", name: typeof obj.name === "string" ? obj.name : undefined, params: Array.isArray(obj.params) ? obj.params : undefined, features: obj.features };
   if (obj.material === null || typeof obj.material === "string" || (obj.material && typeof obj.material === "object")) reply.material = obj.material;
+  if (obj.finish === "machined" || obj.finish === "polished" || obj.finish === "matte" || obj.finish === "black") reply.finish = obj.finish;
   if (obj.units === "mm" || obj.units === "in") reply.units = obj.units;
   return reply;
 }
@@ -390,6 +394,9 @@ export async function runAssist(request: string, doc: PartDocument, deps: Assist
     if (reply.params) next.params = reply.params.filter((p) => p && typeof p.name === "string" && typeof p.expr === "string");
     if (material === null) delete next.material;
     else if (material) next.material = material;
+    // Machined is the finish of a part that names none.
+    if (reply.finish === "machined") delete next.finish;
+    else if (reply.finish) next.finish = reply.finish;
     if (reply.units) next.units = reply.units;
     return { ok: true, note: reply.note || (built ? describeResult(built) : "Done."), doc: next, rounds: round };
   }

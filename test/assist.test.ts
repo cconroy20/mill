@@ -123,6 +123,15 @@ test("the material and the display unit can be set, with the features left alone
   r = await runAssist("taller", r.doc!, deps([{ note: "", material: "Balsa", features: cube }]));
   assert.equal(r.rounds, 1);
   assert.deepEqual(r.doc!.material, { name: "Balsa", density: 0.16 });
+  // The finish of the Render view: set by name, kept when an answer leaves the finish out, and machined is stored as none.
+  r = await runAssist("polish it", r.doc!, deps([{ note: "", finish: "polished", features: cube }]));
+  assert.equal(r.doc!.finish, "polished");
+  const said: string[] = [];
+  r = await runAssist("taller", r.doc!, deps([{ note: "", features: cube }], said));
+  assert.equal(r.doc!.finish, "polished");
+  assert.match(said[0], /"finish":"polished"/);
+  r = await runAssist("as machined", r.doc!, deps([{ note: "", finish: "machined", features: cube }]));
+  assert.equal(r.doc!.finish, undefined);
   r = await runAssist("no material", r.doc!, deps([{ note: "", material: null, features: cube }]));
   assert.equal(r.doc!.material, undefined);
 });
