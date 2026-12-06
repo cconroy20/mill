@@ -3,6 +3,7 @@
 // with the ordinary part tools, and the rest of the assembly is shown faintly around the part.
 import {
   addInstance,
+  bulkPlacer,
   addPart,
   applyMat,
   axisQuat,
@@ -1116,11 +1117,18 @@ export class AssemblyUI {
     const times = this.importTimes ?? {};
     const wide = String(split.parts.length).length;
     // Part names come from the product records of the file where a solid can be matched to one product.
-    const guessed = nameSolids(solids, split.parts.map((_p, k) => ({ faces: split.faces[k], uses: split.places.filter((pl) => pl.part === k).length })));
+    // How often each solid is placed, and where each is placed first (counted once: a file can hold half a million placements).
+    const uses = split.parts.map(() => 0);
+    const firstPlace = split.parts.map(() => -1);
+    split.places.forEach((pl, k) => {
+      uses[pl.part]++;
+      if (firstPlace[pl.part] < 0) firstPlace[pl.part] = k;
+    });
+    const guessed = nameSolids(solids, split.parts.map((_p, k) => ({ faces: split.faces[k], uses: uses[k] })));
     // The sub-assemblies of the file, and the product of each solid, where the kernel reports how the solids nest.
     const sub = split.nesting ? groupSolids(split.nesting, tree, split.places.map((pl) => split.faces[pl.part])) : null;
     // The name of each distinct solid: the product the solid was matched to, numbered where several distinct solids share one name.
-    const matched: (string | null)[] = split.parts.map((_p, k) => (sub ? sub.names[split.places.findIndex((pl) => pl.part === k)] : null));
+    const matched: (string | null)[] = split.parts.map((_p, k) => (sub ? sub.names[firstPlace[k]] : null));
     const shared = new Map<string, number>();
     for (const nm of matched) if (nm) shared.set(nm, (shared.get(nm) ?? 0) + 1);
     const nth = new Map<string, number>();
@@ -1140,13 +1148,13 @@ export class AssemblyUI {
       if (whole) for (const g of groups) g.parent ??= whole.id;
       if (whole || groups.length) asm.groups = [...(asm.groups ?? []), ...(whole ? [whole] : []), ...groups];
       const partIds: string[] = [];
+      const placer = bulkPlacer(asm);
       split.places.forEach((pl, k) => {
-        let inst: AsmInstance;
         if (partIds[pl.part] === undefined) {
-          inst = addPart(asm, stepPart(names[pl.part] ?? `${base}-${String(pl.part + 1).padStart(wide, "0")}`, split.parts[pl.part], split.format, source), { source: name });
-          partIds[pl.part] = inst.part;
-          fresh.add(inst.part);
-        } else inst = addInstance(asm, partIds[pl.part]);
+          partIds[pl.part] = placer.part(stepPart(names[pl.part] ?? `${base}-${String(pl.part + 1).padStart(wide, "0")}`, split.parts[pl.part], split.format, source), name).id;
+          fresh.add(partIds[pl.part]);
+        }
+        const inst = placer.place(partIds[pl.part]);
         inst.pos = pl.pos;
         inst.quat = pl.quat;
         const g = sub?.of[k] ?? null;

@@ -302,6 +302,54 @@ export function addInstance(asm: AssemblyDocument, partId: string, pos: V3 = [0,
   return inst;
 }
 
+/**
+ * Places many parts at once, as addPart and addInstance do one at a time: an assembly read from another program
+ * can have half a million placements. The names in use and the colors are counted once and then kept up to date,
+ * so each placement takes the same short time however many came before. Each document given to `part` becomes a
+ * part of its own (the solids of one file are distinct).
+ */
+export function bulkPlacer(asm: AssemblyDocument): { part(doc: PartDocument, source?: string): AsmPart; place(partId: string): AsmInstance } {
+  const partNames = new Set(asm.parts.map((p) => p.name));
+  const instNames = new Set(asm.instances.map((i) => i.name));
+  const nextNumber = new Map<string, number>();
+  const colorOfPart = new Map<string, string>();
+  for (const i of asm.instances) if (i.color && !colorOfPart.has(i.part)) colorOfPart.set(i.part, i.color);
+  const colors = paletteOf(asm);
+  const count = new Map(colors.map((c) => [c, 0]));
+  for (const i of asm.instances) if (i.color && count.has(i.color)) count.set(i.color, count.get(i.color)! + 1);
+  const parts = new Map(asm.parts.map((p) => [p.id, p]));
+  return {
+    part(doc, source) {
+      let name = doc.name || "Part";
+      for (let n = 2; partNames.has(name); n++) name = `${doc.name || "Part"} (${n})`;
+      partNames.add(name);
+      const part: AsmPart = { id: newId("pt"), name, doc, source };
+      asm.parts.push(part);
+      parts.set(part.id, part);
+      return part;
+    },
+    place(partId) {
+      const part = parts.get(partId);
+      if (!part) throw new Error("The part is not in this assembly");
+      let n = nextNumber.get(partId) ?? 1;
+      while (instNames.has(`${part.name}:${n}`)) n++;
+      nextNumber.set(partId, n + 1);
+      const name = `${part.name}:${n}`;
+      instNames.add(name);
+      let color = colorOfPart.get(partId);
+      if (!color) {
+        color = colors.reduce((best, c) => (count.get(c)! < count.get(best)! ? c : best), colors[0]);
+        colorOfPart.set(partId, color);
+      }
+      if (count.has(color)) count.set(color, count.get(color)! + 1);
+      const inst: AsmInstance = { id: newId("in"), part: partId, name, pos: [0, 0, 0], quat: [0, 0, 0, 1], color };
+      if (!asm.instances.length) inst.fixed = true; // the first part is the one the others are mated to
+      asm.instances.push(inst);
+      return inst;
+    },
+  };
+}
+
 export function duplicateInstance(asm: AssemblyDocument, id: string, offset: V3): AsmInstance | null {
   const src = asm.instances.find((i) => i.id === id);
   if (!src) return null;

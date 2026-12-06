@@ -68,7 +68,40 @@ interface PlacedObject {
   mesh: THREE.Mesh;
   lines: LineSegments2 | null;
   color: THREE.Color;
+  batch?: undefined;
 }
+
+/**
+ * The copies of one part in a large assembly, drawn together as one instanced mesh: half a million separate
+ * objects would neither fit in memory nor draw at a usable speed. The copies have no edge lines.
+ */
+interface Batch {
+  mesh: THREE.InstancedMesh;
+  /** The stencil passes of the section view, on the same instance matrices. */
+  stencils: THREE.InstancedMesh[];
+  /** The placed part of each instance. */
+  ids: string[];
+}
+
+/** A placed part drawn as one instance of a batch. */
+interface BatchedObject {
+  batch: Batch;
+  index: number;
+  color: THREE.Color;
+  pos: V3;
+  quat: [number, number, number, number];
+}
+
+type ShownObject = PlacedObject | BatchedObject;
+
+/** From this many placed parts on, the copies of a part placed more than once are drawn as batches (tests set fewer). */
+function batchFrom(): number {
+  const n = Number(globalThis.localStorage?.getItem("mill-batch-from"));
+  return Number.isFinite(n) && n > 0 ? n : 20000;
+}
+
+const matrixOf = (pos: V3, quat: [number, number, number, number]): THREE.Matrix4 =>
+  new THREE.Matrix4().compose(new THREE.Vector3(pos[0], pos[1], pos[2]), new THREE.Quaternion(quat[0], quat[1], quat[2], quat[3]), new THREE.Vector3(1, 1, 1));
 
 /** A display-only cut through the part: the plane is normal to an axis at the given offset. */
 export interface Section {
@@ -291,7 +324,11 @@ export class Viewer {
   // Assembly display: placed parts (asmGroup), or faint parts around a part that is being edited (contextGroup).
   private asmGroup = new THREE.Group();
   private contextGroup = new THREE.Group();
-  private placed = new Map<string, PlacedObject>();
+  private placed = new Map<string, ShownObject>();
+  /** Placed parts in batches that are drawn tinted now (selected or under the cursor), to undo the tint. */
+  private tinted = new Set<string>();
+  /** The stand-in that the move handle holds when the handle is on a part drawn in a batch. */
+  private proxy: THREE.Group | null = null;
   private placedGeoms = new Map<string, { geom: THREE.BufferGeometry; lines: LineSegmentsGeometry | null }>();
   private asmHover: string | null = null;
   private asmSelected = new Set<string>();
@@ -1364,32 +1401,89 @@ export class Viewer {
     return g;
   }
 
-  private fillPlaced(group: THREE.Group, items: PlacedItem[], ghost: boolean, into?: Map<string, PlacedObject>): void {
+  /** The material of a placed part, in the working view, the quick render, or faint (ghost). */
+  private placedMaterial(item: PlacedItem, geom: THREE.BufferGeometry, ghost: boolean): { mat: THREE.MeshStandardMaterial; color: THREE.Color; showy: boolean; seeThrough: boolean; cut: boolean } {
+    // In the quick render the color comes from the material alone: a part with no material is drawn plain, not in its palette color.
+    const showy = this.quick && !ghost;
+    const look = showy ? (item.look ?? PLAIN_LOOK) : null;
+    const color = new THREE.Color(look ? look.color : item.color);
+    const seeThrough = ghost || (look?.opacity ?? 1) < 1;
+    const marked = !!look?.marks && !!item.faces;
+    if (marked) addMarks(geom, item.mesh, item.faces!);
+    const mat = (marked ? machinedMaterial : (p: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial(p))({
+      color,
+      metalness: look?.metalness ?? WORK_FINISH.metalness,
+      roughness: look?.roughness ?? WORK_FINISH.roughness,
+      polygonOffset: true,
+      polygonOffsetFactor: 1.5,
+      polygonOffsetUnits: 1.5,
+      side: THREE.DoubleSide,
+      transparent: seeThrough,
+      opacity: ghost ? 0.22 : (look?.opacity ?? 1),
+      depthWrite: !ghost,
+    });
+    const cut = !ghost && !!this.section;
+    if (cut) mat.clippingPlanes = [this.clipPlane];
+    mat.clipShadows = true;
+    return { mat, color, showy, seeThrough, cut };
+  }
+
+  /** The two stencil materials of the section view, which find where the cutting plane is inside a solid. */
+  private stencilMaterials(): THREE.MeshBasicMaterial[] {
+    return ([[THREE.BackSide, THREE.IncrementWrapStencilOp], [THREE.FrontSide, THREE.DecrementWrapStencilOp]] as const).map(([side, op]) => {
+      const sm = new THREE.MeshBasicMaterial({ side, colorWrite: false, depthWrite: false, depthTest: false });
+      sm.clippingPlanes = [this.clipPlane];
+      sm.stencilWrite = true;
+      sm.stencilFunc = THREE.AlwaysStencilFunc;
+      sm.stencilFail = sm.stencilZFail = sm.stencilZPass = op;
+      return sm;
+    });
+  }
+
+  private fillPlaced(group: THREE.Group, items: PlacedItem[], ghost: boolean, into?: Map<string, ShownObject>): void {
     group.clear();
-    for (const item of items) {
-      const { geom, lines } = this.placedGeometry(item);
-      // In the quick render the color comes from the material alone: a part with no material is drawn plain, not in its palette color.
-      const showy = this.quick && !ghost;
-      const look = showy ? (item.look ?? PLAIN_LOOK) : null;
-      const color = new THREE.Color(look ? look.color : item.color);
-      const seeThrough = ghost || (look?.opacity ?? 1) < 1;
-      const marked = !!look?.marks && !!item.faces;
-      if (marked) addMarks(geom, item.mesh, item.faces!);
-      const mat = (marked ? machinedMaterial : (p: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial(p))({
-        color,
-        metalness: look?.metalness ?? WORK_FINISH.metalness,
-        roughness: look?.roughness ?? WORK_FINISH.roughness,
-        polygonOffset: true,
-        polygonOffsetFactor: 1.5,
-        polygonOffsetUnits: 1.5,
-        side: THREE.DoubleSide,
-        transparent: seeThrough,
-        opacity: ghost ? 0.22 : (look?.opacity ?? 1),
-        depthWrite: !ghost,
+    // A large assembly: the copies of each part placed more than once go into one batch.
+    const copies = new Map<string, PlacedItem[]>();
+    if (items.length >= batchFrom()) {
+      for (const item of items) {
+        const list = copies.get(item.key);
+        if (list) list.push(item);
+        else copies.set(item.key, [item]);
+      }
+      for (const [key, list] of copies) if (list.length < 2) copies.delete(key);
+    }
+    for (const [, list] of copies) {
+      const { geom } = this.placedGeometry(list[0]);
+      const { mat, showy, seeThrough, cut } = this.placedMaterial(list[0], geom, ghost);
+      mat.color.set(0xffffff); // each copy has a color of its own
+      const mesh = new THREE.InstancedMesh(geom, mat, list.length);
+      const batch: Batch = { mesh, stencils: [], ids: list.map((i) => i.id) };
+      list.forEach((item, k) => {
+        mesh.setMatrixAt(k, matrixOf(item.pos, item.quat));
+        const color = new THREE.Color(showy ? (item.look ?? PLAIN_LOOK).color : item.color);
+        mesh.setColorAt(k, color);
+        into?.set(item.id, { batch, index: k, color, pos: [...item.pos] as V3, quat: [...item.quat] as [number, number, number, number] });
       });
-      const cut = !ghost && !!this.section;
-      if (cut) mat.clippingPlanes = [this.clipPlane];
-      mat.clipShadows = true;
+      mesh.castShadow = showy && !seeThrough;
+      mesh.receiveShadow = showy;
+      mesh.userData.batch = batch;
+      mesh.computeBoundingSphere();
+      group.add(mesh);
+      if (cut) {
+        for (const sm of this.stencilMaterials()) {
+          const st = new THREE.InstancedMesh(geom, sm, list.length);
+          st.instanceMatrix = mesh.instanceMatrix;
+          st.renderOrder = 1;
+          st.computeBoundingSphere();
+          batch.stencils.push(st);
+          group.add(st);
+        }
+      }
+    }
+    for (const item of items) {
+      if (copies.has(item.key)) continue;
+      const { geom, lines } = this.placedGeometry(item);
+      const { mat, color, showy, seeThrough, cut } = this.placedMaterial(item, geom, ghost);
       const mesh = new THREE.Mesh(geom, mat);
       mesh.castShadow = showy && !seeThrough;
       mesh.receiveShadow = showy;
@@ -1412,12 +1506,7 @@ export class Viewer {
       }
       if (cut) {
         // Stencil passes for the cut face, as for a single part: the cap is drawn where the plane is inside a solid.
-        for (const [side, op] of [[THREE.BackSide, THREE.IncrementWrapStencilOp], [THREE.FrontSide, THREE.DecrementWrapStencilOp]] as const) {
-          const sm = new THREE.MeshBasicMaterial({ side, colorWrite: false, depthWrite: false, depthTest: false });
-          sm.clippingPlanes = [this.clipPlane];
-          sm.stencilWrite = true;
-          sm.stencilFunc = THREE.AlwaysStencilFunc;
-          sm.stencilFail = sm.stencilZFail = sm.stencilZPass = op;
+        for (const sm of this.stencilMaterials()) {
           const stencil = new THREE.Mesh(geom, sm);
           stencil.renderOrder = 1;
           g.add(stencil);
@@ -1475,7 +1564,8 @@ export class Viewer {
     if (this.asmHover && !this.placed.has(this.asmHover)) this.asmHover = null;
     for (const id of [...this.asmSelected]) if (!this.placed.has(id)) this.asmSelected.delete(id);
     this.paintPlaced();
-    if (target && this.placed.has(target) && this.gizmo) this.gizmo.attach(this.placed.get(target)!.group);
+    this.tinted.clear(); // the batches are new, with the colors of the parts
+    if (target && this.placed.has(target) && this.gizmo) this.gizmo.attach(this.handleObject(target)!);
     else this.gizmoTarget = null;
     if (this.gizmoHelper) this.gizmoHelper.visible = !!this.gizmoTarget;
     this.needsRender = true;
@@ -1490,15 +1580,36 @@ export class Viewer {
 
   private placedBox(): THREE.Box3 | null {
     const box = new THREE.Box3();
+    const m = new THREE.Matrix4();
+    const one = new THREE.Box3();
     for (const o of this.placed.values()) {
+      if (o.batch) {
+        o.batch.mesh.getMatrixAt(o.index, m);
+        box.union(one.copy(o.batch.mesh.geometry.boundingBox!).applyMatrix4(m));
+        continue;
+      }
       o.group.updateMatrixWorld(true);
-      box.union(new THREE.Box3().copy(o.mesh.geometry.boundingBox!).applyMatrix4(o.group.matrixWorld));
+      box.union(one.copy(o.mesh.geometry.boundingBox!).applyMatrix4(o.group.matrixWorld));
     }
     return box.isEmpty() ? null : box;
   }
 
   private paintPlaced(): void {
+    // Parts in batches: only the copies whose tint changes are painted again (a batch can hold many thousands).
+    const tint = new Set<string>([...this.asmSelected, ...(this.asmHover ? [this.asmHover] : [])]);
+    const touched = new Set<Batch>();
+    for (const id of new Set([...this.tinted, ...tint])) {
+      const o = this.placed.get(id);
+      if (!o?.batch) continue;
+      const sel = this.asmSelected.has(id);
+      const hov = this.asmHover === id;
+      o.batch.mesh.setColorAt(o.index, sel ? o.color.clone().lerp(new THREE.Color(COLORS.select), 0.45) : hov ? o.color.clone().lerp(new THREE.Color(COLORS.hover), 0.3) : o.color);
+      touched.add(o.batch);
+    }
+    for (const b of touched) if (b.mesh.instanceColor) b.mesh.instanceColor.needsUpdate = true;
+    this.tinted = new Set([...tint].filter((id) => this.placed.get(id)?.batch));
     for (const [id, o] of this.placed) {
+      if (o.batch) continue;
       const mat = o.mesh.material as THREE.MeshStandardMaterial;
       const sel = this.asmSelected.has(id);
       const hov = this.asmHover === id;
@@ -1523,9 +1634,13 @@ export class Viewer {
     if (!this.asmGroup.visible) return null;
     this.camera.updateMatrixWorld();
     this.raycaster.setFromCamera(this.ndc(clientX, clientY), this.camera);
-    const hits = this.raycaster.intersectObjects([...this.placed.values()].map((o) => o.mesh), false);
+    const targets: THREE.Object3D[] = this.asmGroup.children.flatMap((o): THREE.Object3D[] => (o instanceof THREE.InstancedMesh ? (o.userData.batch ? [o] : []) : o.children.filter((c) => c.userData.placedId)));
+    const hits = this.raycaster.intersectObjects(targets, false);
     const hit = hits.find((q) => !this.clipped(q.point)); // not a point that the section view has cut away
-    return hit ? { id: hit.object.userData.placedId as string, point: [hit.point.x, hit.point.y, hit.point.z], tri: hit.faceIndex ?? -1 } : null;
+    if (!hit) return null;
+    const batch = hit.object.userData.batch as Batch | undefined;
+    const id = batch ? batch.ids[hit.instanceId ?? -1] : (hit.object.userData.placedId as string);
+    return id ? { id, point: [hit.point.x, hit.point.y, hit.point.z], tri: hit.faceIndex ?? -1 } : null;
   }
 
   /**
@@ -1544,14 +1659,19 @@ export class Viewer {
     for (const mark of marks) {
       const o = this.placed.get(mark.id);
       if (!o) continue;
-      const src = o.mesh.geometry;
+      const src = o.batch ? o.batch.mesh.geometry : o.mesh.geometry;
       const geom = new THREE.BufferGeometry();
       geom.setAttribute("position", src.getAttribute("position"));
       geom.setAttribute("normal", src.getAttribute("normal"));
       geom.setIndex(new THREE.BufferAttribute((src.getIndex()!.array as Uint32Array).subarray(mark.start, mark.start + mark.count), 1));
       const mat = new THREE.MeshBasicMaterial({ color: mark.color, transparent: true, opacity: 0.6, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, depthWrite: false });
       const mesh = new THREE.Mesh(geom, mat);
-      o.group.add(mesh);
+      if (o.batch) {
+        // A part in a batch has no object of its own: the mark is placed where the part is.
+        mesh.position.set(o.pos[0], o.pos[1], o.pos[2]);
+        mesh.quaternion.set(o.quat[0], o.quat[1], o.quat[2], o.quat[3]);
+        this.asmGroup.add(mesh);
+      } else o.group.add(mesh);
       this.faceMarks.push(mesh);
     }
     this.needsRender = true;
@@ -1559,7 +1679,9 @@ export class Viewer {
 
   /** Where a placed part is drawn now (tests, and the exploded view). */
   placedPosition(id: string): V3 | null {
-    const p = this.placed.get(id)?.group.position;
+    const o = this.placed.get(id);
+    if (o?.batch) return [...o.pos] as V3;
+    const p = o?.group.position;
     return p ? [p.x, p.y, p.z] : null;
   }
 
@@ -1567,9 +1689,35 @@ export class Viewer {
   movePlaced(id: string, pos: V3, quat: [number, number, number, number]): void {
     const o = this.placed.get(id);
     if (!o) return;
-    o.group.position.set(pos[0], pos[1], pos[2]);
-    o.group.quaternion.set(quat[0], quat[1], quat[2], quat[3]);
+    if (o.batch) {
+      o.pos = [...pos] as V3;
+      o.quat = [...quat] as [number, number, number, number];
+      o.batch.mesh.setMatrixAt(o.index, matrixOf(pos, quat));
+      o.batch.mesh.instanceMatrix.needsUpdate = true;
+      if (this.gizmoTarget === id && this.proxy) {
+        this.proxy.position.set(pos[0], pos[1], pos[2]);
+        this.proxy.quaternion.set(quat[0], quat[1], quat[2], quat[3]);
+      }
+    } else {
+      o.group.position.set(pos[0], pos[1], pos[2]);
+      o.group.quaternion.set(quat[0], quat[1], quat[2], quat[3]);
+    }
     this.needsRender = true;
+  }
+
+  /**
+   * The object that the move handle holds for a placed part: the group of the part, or for a part drawn in a
+   * batch a stand-in at the place of the part (the batch follows the stand-in, see reportPlaced).
+   */
+  private handleObject(id: string): THREE.Object3D | null {
+    const o = this.placed.get(id);
+    if (!o) return null;
+    if (!o.batch) return o.group;
+    this.proxy ??= new THREE.Group();
+    this.proxy.position.set(o.pos[0], o.pos[1], o.pos[2]);
+    this.proxy.quaternion.set(o.quat[0], o.quat[1], o.quat[2], o.quat[3]);
+    if (this.proxy.parent !== this.asmGroup) this.asmGroup.add(this.proxy);
+    return this.proxy;
   }
 
   /** Put the move or turn handle on a placed part, or take the handle away (id null). Steps are in mm and degrees; 0 moves freely. */
@@ -1610,7 +1758,7 @@ export class Viewer {
       this.gizmo.setMode(mode);
       this.gizmo.setTranslationSnap(step > 0 ? step : null);
       this.gizmo.setRotationSnap(turnStep > 0 ? (turnStep * Math.PI) / 180 : null);
-      this.gizmo.attach(o.group);
+      this.gizmo.attach(this.handleObject(id!)!);
       this.gizmoTarget = id;
     }
     this.needsRender = true;
@@ -1619,8 +1767,10 @@ export class Viewer {
   private reportPlaced(done: boolean): void {
     const o = this.gizmoTarget ? this.placed.get(this.gizmoTarget) : undefined;
     if (!o) return;
-    const p = o.group.position;
-    const q = o.group.quaternion;
+    const held = o.batch ? this.proxy! : o.group;
+    const p = held.position;
+    const q = held.quaternion;
+    if (o.batch) this.movePlaced(this.gizmoTarget!, [p.x, p.y, p.z], [q.x, q.y, q.z, q.w]); // the batch follows the stand-in
     this.onPlacedChange?.(this.gizmoTarget!, [p.x, p.y, p.z], [q.x, q.y, q.z, q.w], done);
   }
 

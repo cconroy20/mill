@@ -1,0 +1,107 @@
+// Large assemblies: the copies of a part placed more than once are drawn as one batch (an instanced mesh). The
+// size from which an assembly counts as large is lowered for the test. Picking, selection, moves, the exploded
+// view, hiding, the quick render and the section view work on parts in a batch as on any part.
+import assert from "node:assert/strict";
+import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+
+const results = [];
+const step = async (name, fn) => {
+  try { await fn(); results.push(`ok   ${name}`); }
+  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail-batch-${name.replace(/\W+/g, "_")}`); }
+};
+const st = (expr) => page.evaluate(`(() => { const m = window.mill; const v = m.viewer; const a = m.asm; return ${expr}; })()`);
+const shown = (n) => page.waitForFunction((n) => window.mill.asm.active && window.mill.viewer.placed.size === n, n, { timeout: 60000 });
+const XY = { kind: "base", name: "XY" };
+const block = (name, w, d, hgt) => ({ format: "mill-part", version: 1, name, units: "mm", features: [
+  { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w, h: d }] },
+  { id: "e", type: "extrude", name: "e", sketch: "s", distance: hgt, op: "add" },
+] });
+const Q = [0, 0, 0, 1];
+// Six posts in a row and one plate.
+const rig = { format: "mill-assembly", version: 1, name: "row", units: "mm",
+  parts: [{ id: "pA", name: "Plate", doc: block("Plate", 120, 30, 5) }, { id: "pB", name: "Post", doc: block("Post", 6, 6, 20) }],
+  instances: [
+    { id: "a", part: "pA", name: "Plate:1", pos: [0, 0, 0], quat: Q, fixed: true },
+    ...[0, 1, 2, 3, 4, 5].map((k) => ({ id: `p${k}`, part: "pB", name: `Post:${k + 1}`, pos: [5 + 20 * k, 12, 5], quat: Q })),
+  ] };
+// The middle of the top of a placed part on screen.
+const at = (id) => page.evaluate((id) => {
+  const m = window.mill; const pos = m.viewer.placedPosition(id);
+  const p = m.viewer.project([pos[0], pos[1], pos[2] + 20]); const r = m.viewer.dom.getBoundingClientRect(); // a rectangle profile is centered on its point
+  return [r.left + p[0], r.top + p[1]];
+}, id);
+const batches = () => st("v.asmGroup.children.filter((o) => o.isInstancedMesh && o.userData.batch).map((o) => o.count)");
+const tintOf = (id) => st(`(() => { const o = v.placed.get(${JSON.stringify(id)}); const c = new o.color.constructor(); o.batch.mesh.getColorAt(o.index, c); return c.getHexString(); })()`);
+
+await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
+await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await page.evaluate(() => localStorage.setItem("mill-batch-from", "4"));
+await page.evaluate((text) => window.mill.runCommand("open-document", { name: "row.millasm", text, path: null }), JSON.stringify(rig));
+await shown(7); await settle(500);
+
+await step("the six posts are one batch; the plate, placed once, is drawn as before", async () => {
+  assert.deepEqual(await batches(), [6]);
+  assert.equal(await st("v.placed.get('a').batch"), undefined);
+  assert.equal(await st("!!v.placed.get('p0').batch"), true);
+  assert.deepEqual(await st("v.placedPosition('p3')"), [65, 12, 5]);
+  await shot("batch-1");
+});
+
+await step("a click picks the post under the cursor and tints that post alone", async () => {
+  const [x, y] = await at("p2");
+  await page.mouse.click(x, y); await settle(300);
+  assert.equal(await st("a.selected"), "p2");
+  assert.notEqual(await tintOf("p2"), await tintOf("p1"));
+  assert.equal(await tintOf("p1"), await tintOf("p4"));
+  await page.keyboard.press("Escape"); await settle(200);
+  assert.equal(await tintOf("p2"), await tintOf("p1"));
+});
+
+await step("a typed position moves one post of the batch", async () => {
+  await page.evaluate(() => window.mill.asm.select("p4")); await settle(300);
+  await page.evaluate(() => { const a = window.mill.asm; const i = a.asm.instances.find((q) => q.id === "p4"); a.edit(() => (i.pos = [85, 40, 5])); a.select("p4"); });
+  await settle(300);
+  await page.evaluate(() => window.mill.viewer.movePlaced("p4", [85, 40, 5], [0, 0, 0, 1]));
+  assert.deepEqual(await st("v.placedPosition('p4')"), [85, 40, 5]);
+  const m = await st("(() => { const o = v.placed.get('p4'); const mm = new v.camera.matrix.constructor(); o.batch.mesh.getMatrixAt(o.index, mm); return mm.elements.slice(12, 15); })()");
+  assert.deepEqual(m, [85, 40, 5]);
+});
+
+await step("the move handle holds a stand-in, and the post follows the handle", async () => {
+  await page.evaluate(() => window.mill.viewer.setPlacedHandle("p1"));
+  assert.equal(await st("v.gizmo.object === v.proxy"), true);
+  assert.deepEqual(await st("v.proxy.position.toArray()"), [25, 12, 5]);
+  await page.evaluate(() => { const v = window.mill.viewer; v.proxy.position.x += 7; v.reportPlaced(true); });
+  assert.deepEqual(await st("v.placedPosition('p1')"), [32, 12, 5]);
+  await page.evaluate(() => window.mill.viewer.setPlacedHandle(null));
+});
+
+await step("the exploded view moves the posts of the batch", async () => {
+  const d0 = await st("['p0', 'p5'].map((id) => v.placedPosition(id))");
+  await page.locator("#explode").fill("100"); await settle(300);
+  const d1 = await st("['p0', 'p5'].map((id) => v.placedPosition(id))");
+  assert.ok(d1[1][0] - d1[0][0] > d0[1][0] - d0[0][0], `apart: ${JSON.stringify(d0)} -> ${JSON.stringify(d1)}`);
+  await page.locator("#explode").fill("0"); await settle(300);
+});
+
+await step("a hidden post leaves the batch", async () => {
+  await page.evaluate(() => window.mill.asm.setHidden("p0", true));
+  await shown(6); await settle(300);
+  assert.deepEqual(await batches(), [5]);
+});
+
+await step("quick render and section view draw the batch with no errors", async () => {
+  await page.evaluate(() => window.mill.runCommand("view", "render")); await settle(600);
+  assert.deepEqual(await batches(), [5]);
+  await shot("batch-2-render");
+  await page.evaluate(() => window.mill.runCommand("view", "render")); await settle(300);
+  await page.evaluate(() => window.mill.viewer.setSection({ axis: "y", offset: 12 })); await settle(400);
+  assert.equal(await st("v.asmGroup.children.filter((o) => o.isInstancedMesh).length"), 3); // the batch and two stencil passes
+  await shot("batch-3-section");
+  await page.evaluate(() => window.mill.viewer.setSection(null)); await settle(300);
+});
+
+console.log(results.join("\n"));
+console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
+await browser.close(); await server.close();
+process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
