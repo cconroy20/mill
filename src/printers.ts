@@ -11,8 +11,8 @@ export interface Printer {
 /**
  * Bambu Lab printers. Build volumes are the printable_area and printable_height of the machine profiles that
  * ship with Bambu Studio (github.com/bambulab/BambuStudio, resources/profiles/BBL/machine, profile version
- * 02.09.00.89, read December 2026). The H2D prints the full width only with both nozzles in turn: each nozzle
- * alone reaches 325 mm of the 350 mm (extruder_printable_area of the same profile).
+ * 02.09.00.89, read December 2026). The H2D prints the full width only with both nozzles in turn: a single
+ * nozzle reaches 325 mm of the 350 mm (extruder_printable_area of the same profile).
  */
 export const PRINTERS: Printer[] = [
   { id: "p1s", name: "Bambu Lab P1S", bed: [256, 256, 250] },
@@ -23,7 +23,7 @@ export const PRINTERS: Printer[] = [
   { id: "a1", name: "Bambu Lab A1", bed: [256, 256, 256] },
   { id: "a1mini", name: "Bambu Lab A1 mini", bed: [180, 180, 180] },
   { id: "h2s", name: "Bambu Lab H2S", bed: [340, 320, 340] },
-  { id: "h2d", name: "Bambu Lab H2D", bed: [350, 320, 325], note: "One nozzle alone reaches 325 mm of the 350 mm width" },
+  { id: "h2d", name: "Bambu Lab H2D", bed: [350, 320, 325], note: "A single nozzle reaches 325 mm of the 350 mm width" },
   { id: "h2c", name: "Bambu Lab H2C", bed: [330, 320, 325] },
 ];
 

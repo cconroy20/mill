@@ -73,7 +73,7 @@ More features follow the same pattern. Double-click a flat face to draw the next
 - Section cuts the view with a plane to show the inside. The part is unchanged.
 - Measure (M) reports distances, sizes and angles between faces, edges and corners.
 - Orient lays the part on a chosen flat face, centered over the origin.
-- Render shows the finished part with no edge lines, in the look of the chosen material and finish, over a soft shadow.
+- Render shows the finished part with no edge lines, in the look of the chosen material and finish, over a soft shadow. A machined metal shows fine tool marks.
 - View > Units switches between millimeters and inches.
 
 ## Materials
@@ -106,7 +106,20 @@ Files from SolidWorks, Fusion and other CAD programs cannot be opened directly. 
 - ⌘S saves a part as a `.mill` file and an assembly as a `.millasm` file. Both are plain JSON.
 - File > Export writes STEP, STL, 3MF, OBJ, GLB or PLY. STEP keeps exact surfaces for other CAD programs and for machine shops. The other five are meshes for printing and display.
 - File > Export also writes DXF: the outline of a selected face, a profile, or a top, front or right view.
+- Export > Picture PNG saves the view with a transparent background, trimmed to the part. With Render on, the picture shows the finished part.
 - Export > Drawing makes a sheet with three views, an isometric view, dimensions, hole callouts and a title block, as PDF or DXF. An assembly drawing adds a parts list with balloons.
+
+## 3D printing
+
+File > Export > For 3D Printing opens a panel that prepares one part for a printer.
+
+- Printer sets the size of the bed. The list holds the Bambu Lab printers: P1S, P1P, X1 Carbon, X1E, P2S, A1, A1 mini, H2S, H2D and H2C.
+- On the bed sets the side of the part that lies on the bed. The first choice needs the least support. The view shows the part as laid on the bed.
+- The report compares the size of the part with the bed. The report also gives the area of surface that needs support (drawn in orange), the thinnest wall (thin walls are drawn in blue) and the smallest round hole.
+- Hole clearance widens each hole made with the Hole tool, in the exported file only. Printed holes come out smaller than drawn.
+- Export for Printing writes a 3MF or STL file with a fine mesh on curved faces. Supports, infill and layers are set in the slicer.
+
+The Hole tool has a kind for heat-set inserts, with the hole size for metric threads from M2 to M8 and for inch threads. From an assembly, Export > For 3D Printing lays the parts out on plates in one 3MF file. Hardware from the library is left out.
 
 ## Keys
 
