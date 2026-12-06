@@ -1250,6 +1250,16 @@ export class AssemblyUI {
       for (const c of n.children) walk(c);
     };
     walk(tree);
+    // A product with no components of its own that the kernel reads as a group of solids is one part of several
+    // bodies too: the bodies are the solids directly in the group.
+    const leaves = new Set([...seen].filter((n) => !n.children.length).map((n) => n.name));
+    const direct = (sub?.groups ?? []).map(() => 0);
+    for (const g of sub?.of ?? []) if (g !== null) direct[g]++;
+    const bodiesAt = (k: number): number | undefined => {
+      const g = sub?.of[k] ?? null;
+      if (g !== null && leaves.has(sub!.groups[g].name)) return direct[g];
+      return bodiesOf.get(sub?.names[k] ?? "");
+    };
     const fresh = new Set<string>();
     this.edit(() => {
       // Sub-assemblies become groups. A file added to parts that are already there comes in as one group of its own.
@@ -1267,7 +1277,7 @@ export class AssemblyUI {
         if (g !== null && left[g]) return void leftOut++;
         if (partIds[pl.part] === undefined) {
           const part = placer.part(stepPart(names[pl.part] ?? `${base}-${String(pl.part + 1).padStart(wide, "0")}`, split.parts[pl.part], split.format, source), name);
-          const bodies = sub ? bodiesOf.get(sub.names[k] ?? "") : undefined;
+          const bodies = bodiesAt(k);
           if (bodies && bodies > 1) part.bodies = bodies;
           partIds[pl.part] = part.id;
           fresh.add(part.id);
