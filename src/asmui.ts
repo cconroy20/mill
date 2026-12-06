@@ -2191,7 +2191,8 @@ export class AssemblyUI {
       let list = inside.get(g.id);
       if (!list) {
         list = [...(directly.get(g.id) ?? [])];
-        for (const c of kids.get(g.id) ?? []) list.push(...allIn(c));
+        // One push at a time: a sub-assembly can hold half a million parts, too many to pass to one call.
+        for (const c of kids.get(g.id) ?? []) for (const i of allIn(c)) list.push(i);
         inside.set(g.id, list);
       }
       return list;

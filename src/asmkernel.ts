@@ -105,7 +105,7 @@ export function assemblySheet(items: PlacedBody[], meta: PartMeta, settings?: Pa
     const asm = meta.assembly;
     if (asm?.itemOf) {
       const targets = items.flatMap((i) => (i.part !== undefined && asm.itemOf![i.part] !== undefined ? [{ part: i.part, item: asm.itemOf![i.part], shape: placed(i.body, i.pos, i.quat) }] : []));
-      shapes.push(...targets.map((t) => t.shape));
+      for (const t of targets) shapes.push(t.shape); // one at a time: an assembly can have half a million
       m = { ...meta, assembly: { ...asm, balloons: isoAnchors(whole, targets) } };
     }
     return drawingSheet(whole, m, settings);
