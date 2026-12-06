@@ -248,7 +248,7 @@ function createWindow() {
       buttons: ["Cancel", "Close"],
       defaultId: 0,
       cancelId: 0,
-      message: "Close Mill with changes that are not saved?",
+      message: "Close Mill with unsaved changes?",
       detail: n === 1 ? `${names} has changes that are not saved to a file.` : `${n} tabs have changes that are not saved to a file: ${names}.`,
     });
     if (choice === 0) ev.preventDefault();

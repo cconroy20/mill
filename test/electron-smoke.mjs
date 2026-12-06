@@ -92,7 +92,7 @@ await app.evaluate(({ dialog, BrowserWindow }) => {
 await page.waitForTimeout(500);
 const asked = await app.evaluate(({ BrowserWindow }) => ({ asked: globalThis.millAsked, windows: BrowserWindow.getAllWindows().length }));
 assert.equal(asked.windows, 1, "Cancel keeps the window");
-assert.deepEqual(asked.asked, ["Close Mill with changes that are not saved? | Desk test 2 has changes that are not saved to a file. | Cancel/Close"]);
+assert.deepEqual(asked.asked, ["Close Mill with unsaved changes? | Desk test 2 has changes that are not saved to a file. | Cancel/Close"]);
 await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1; });
 await app.close();
 console.log("desktop smoke test passed");
