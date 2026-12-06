@@ -124,6 +124,38 @@ await step("hole clearance makes the holes of the Hole tool larger in the file, 
   await c.fill("0"); await c.press("Enter"); await settle(200);
 });
 
+await step("an assembly exports its printed parts on a plate, each copy placed, with library hardware left out", async () => {
+  await page.keyboard.press("Escape"); await settle(200);
+  const Q = [0, 0, 0, 1];
+  const block = { format: "mill-part", version: 1, name: "Block", units: "mm", features: [
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w: 30, h: 20 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 10, op: "add" } ] };
+  const pin = { format: "mill-part", version: 1, name: "Screw", units: "mm", features: [
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "circle", x: 0, y: 0, r: 2 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 12, op: "add" } ] };
+  const rig = { format: "mill-assembly", version: 1, name: "rig", units: "mm",
+    parts: [{ id: "pA", name: "Tee", doc: { ...tee, name: "Tee" } }, { id: "pB", name: "Block", doc: block }, { id: "pC", name: "Screw", doc: pin, source: "ISO 4762" }],
+    instances: [
+      { id: "a", part: "pA", name: "Tee:1", pos: [0, 0, 0], quat: Q, fixed: true },
+      { id: "b", part: "pB", name: "Block:1", pos: [60, 0, 0], quat: Q },
+      { id: "c", part: "pB", name: "Block:2", pos: [60, 40, 0], quat: Q },
+      { id: "d", part: "pC", name: "Screw:1", pos: [0, 60, 0], quat: Q },
+    ] };
+  await page.evaluate((text) => window.mill.runCommand("open-document", { name: "rig.millasm", text, path: null }), JSON.stringify(rig));
+  await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.instances.length === 4 && window.mill.viewer.placed.size === 4, null, { timeout: 60000 }); await settle(500);
+  const [dl] = await Promise.all([page.waitForEvent("download"), (async () => { await page.click('[data-tool="Export"]'); await page.click("#menu >> text=For 3D Printing"); })()]);
+  assert.equal(dl.suggestedFilename(), "rig-print.3mf");
+  const text = fs.readFileSync(await dl.path()).toString("latin1");
+  assert.deepEqual([...text.matchAll(/<object id="\d+" type="model" name="([^"]+)"/g)].map((m) => m[1]), ["Tee", "Block"]);
+  const items = [...text.matchAll(/<item objectid="(\d+)" transform="([^"]+)"/g)].map((m) => [Number(m[1]), m[2].split(" ").map(Number)]);
+  assert.deepEqual(items.map((i) => i[0]).sort(), [1, 2, 2]);
+  // Each copy has its own place on the bed, inside the 256 mm plate.
+  const spots = items.map((i) => `${i[1][9]},${i[1][10]}`);
+  assert.equal(new Set(spots).size, 3);
+  for (const [, m] of items) assert.ok(m[9] >= 6 && m[9] <= 250 && m[10] >= 6 && m[10] <= 250 && m[11] === 0);
+  assert.match(await page.textContent("#toast"), /Saved rig-print\.3mf for the Bambu Lab P1S: 3 printed parts \(2 distinct\) on 1 plate\. Left out: 1 piece of hardware\./);
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
 await browser.close(); await server.close();

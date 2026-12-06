@@ -27,7 +27,7 @@ export interface PrintHost {
   closed(): void;
 }
 
-interface Settings {
+export interface Settings {
   printer: string;
   angle: number;
   minWall: number;
@@ -37,7 +37,8 @@ interface Settings {
 }
 const KEY = "mill-print";
 
-function loadSettings(): Settings {
+/** The print settings last used (printer, limits, hole clearance, file type), or the defaults. */
+export function loadSettings(): Settings {
   const d: Settings = { printer: PRINTERS[0].id, angle: PRINT_DEFAULTS.supportAngle, minWall: PRINT_DEFAULTS.minWall, minHole: PRINT_DEFAULTS.minHole, clearance: PRINT_DEFAULTS.holeClearance, format: "3mf" };
   try {
     const s = JSON.parse(localStorage.getItem(KEY) ?? "{}");

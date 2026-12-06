@@ -248,3 +248,55 @@ export function withHoleClearance(features: Feature[], clearance: number): Featu
     return g;
   });
 }
+
+export interface Placed {
+  /** The plate (0 for the first), the corner of the piece on that plate, and whether the piece was turned a quarter to fit. */
+  plate: number;
+  x: number;
+  y: number;
+  turned: boolean;
+  /** True if the piece is larger than the bed either way round. */
+  tooLarge: boolean;
+}
+
+/**
+ * Lay rectangular pieces on plates of the size of the bed, in rows, with a gap between pieces and to the edge.
+ * The pieces are placed tallest first; the answer is in the order the pieces were given. A piece larger than the
+ * bed gets a plate of its own.
+ */
+export function packPlates(sizes: [number, number][], bed: [number, number], gap = 6): Placed[] {
+  const out: Placed[] = sizes.map(() => ({ plate: 0, x: 0, y: 0, turned: false, tooLarge: false }));
+  const fit = (w: number, d: number) => w <= bed[0] - 2 * gap + 1e-9 && d <= bed[1] - 2 * gap + 1e-9;
+  // Each piece with its long side along X if that fits, else turned.
+  const items = sizes.map(([w, d], k) => {
+    const turned = !fit(w, d) && fit(d, w);
+    return { k, w: turned ? d : w, d: turned ? w : d, turned, tooLarge: !fit(w, d) && !fit(d, w) };
+  });
+  const order = [...items].sort((a, b) => b.d - a.d || b.w - a.w);
+  let plate = 0;
+  let x = gap;
+  let y = gap;
+  let row = 0; // the depth of the row being filled
+  let used = false;
+  for (const it of order) {
+    if (it.tooLarge) continue;
+    if (x + it.w > bed[0] - gap + 1e-9) {
+      x = gap;
+      y += row + gap;
+      row = 0;
+    }
+    if (y + it.d > bed[1] - gap + 1e-9) {
+      plate++;
+      x = gap;
+      y = gap;
+      row = 0;
+    }
+    out[it.k] = { plate, x, y, turned: it.turned, tooLarge: false };
+    x += it.w + gap;
+    row = Math.max(row, it.d);
+    used = true;
+  }
+  // Oversize pieces follow, one to a plate.
+  for (const it of items) if (it.tooLarge) out[it.k] = { plate: (used ? plate + 1 : 0) + items.filter((q) => q.tooLarge && q.k < it.k).length, x: gap, y: gap, turned: false, tooLarge: true };
+  return out;
+}

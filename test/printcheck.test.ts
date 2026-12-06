@@ -3,7 +3,8 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
-import { bedChoices, bedFrame, fitsBed, onBed, overhangArea, wallCheck, withHoleClearance } from "../src/printcheck.ts";
+import { bedChoices, bedFrame, fitsBed, onBed, overhangArea, packPlates, wallCheck, withHoleClearance } from "../src/printcheck.ts";
+import { to3MFPlate } from "../src/meshexport.ts";
 import { PRINTERS, PRINT_DEFAULTS } from "../src/printers.ts";
 import type { Feature } from "../src/model.ts";
 
@@ -117,4 +118,43 @@ test("hole clearance grows the holes of the Hole tool and nothing else", () => {
   assert.equal(h.custom, true);
   assert.deepEqual(h.exprs, { depth: "t" });
   assert.equal((features[1] as any).diameter, 4.5, "the part itself is unchanged");
+});
+
+test("pieces are laid on plates in rows, turned where that is the only way to fit, with a new plate when one is full", () => {
+  const bed: [number, number] = [100, 100];
+  // Four pieces of 40 x 40 on a 100 mm bed with 6 mm gaps: two to a row, two rows.
+  const four = packPlates([[40, 40], [40, 40], [40, 40], [40, 40]], bed);
+  assert.deepEqual(four.map((p) => [p.plate, p.x, p.y]), [[0, 6, 6], [0, 52, 6], [0, 6, 52], [0, 52, 52]]);
+  // A fifth goes to a second plate.
+  assert.equal(packPlates([[40, 40], [40, 40], [40, 40], [40, 40], [40, 40]], bed)[4].plate, 1);
+  // No two pieces on one plate overlap, and none leaves the bed.
+  const sizes: [number, number][] = [[60, 20], [30, 30], [50, 10], [20, 20], [70, 30], [10, 10], [45, 45]];
+  const spots = packPlates(sizes, bed);
+  const boxes = spots.map((p, k) => ({ plate: p.plate, x0: p.x, y0: p.y, x1: p.x + (p.turned ? sizes[k][1] : sizes[k][0]), y1: p.y + (p.turned ? sizes[k][0] : sizes[k][1]) }));
+  for (const b of boxes) assert.ok(b.x0 >= 6 - 1e-9 && b.y0 >= 6 - 1e-9 && b.x1 <= 94 + 1e-9 && b.y1 <= 94 + 1e-9, JSON.stringify(b));
+  for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+    const [a, b] = [boxes[i], boxes[j]];
+    assert.ok(a.plate !== b.plate || a.x1 <= b.x0 + 1e-9 || b.x1 <= a.x0 + 1e-9 || a.y1 <= b.y0 + 1e-9 || b.y1 <= a.y0 + 1e-9, `pieces ${i} and ${j} overlap`);
+  }
+  // A long piece that fits only along Y is turned; a piece too large either way gets a plate of its own and a mark.
+  const odd = packPlates([[20, 85], [300, 20]], [50, 100]);
+  assert.equal(odd[0].turned, false, "20 x 85 fits a 50 x 100 bed as given");
+  assert.equal(packPlates([[85, 20]], [50, 100])[0].turned, true);
+  assert.equal(odd[1].tooLarge, true);
+  assert.notEqual(odd[1].plate, odd[0].plate);
+});
+
+test("a plate file holds each distinct part once and places each copy", () => {
+  const tri = { positions: new Float32Array([0, 0, 0, 10, 0, 0, 0, 5, 0, 0, 0, 3]), normals: new Float32Array(12), indices: new Uint32Array([0, 1, 2, 0, 1, 3, 1, 2, 3, 0, 2, 3]) };
+  const data = to3MFPlate([{ name: "Wedge <A>", mesh: tri, size: [10, 5] }], [{ object: 0, x: 6, y: 6 }, { object: 0, x: 30, y: 6, turned: true }], "plate");
+  const text = Buffer.from(data).toString("latin1");
+  assert.ok(text.includes('unit="millimeter"'));
+  assert.equal((text.match(/<object /g) ?? []).length, 1);
+  assert.ok(text.includes('name="Wedge A"'));
+  assert.deepEqual([...text.matchAll(/<item objectid="(\d+)" transform="([^"]+)"/g)].map((m) => [m[1], m[2]]), [["1", "1 0 0 0 1 0 0 0 1 6 6 0"], ["1", "0 1 0 -1 0 0 0 0 1 35 6 0"]]);
+  // The turned copy: the corner (10, 5) of the piece goes to (35 - 5, 6 + 10) = (30, 16), inside the box that starts at (30, 6).
+  const m = "0 1 0 -1 0 0 0 0 1 35 6 0".split(" ").map(Number);
+  const at = (x: number, y: number) => [x * m[0] + y * m[3] + m[9], x * m[1] + y * m[4] + m[10]];
+  assert.deepEqual(at(10, 5), [30, 16]);
+  assert.deepEqual(at(0, 0), [35, 6]);
 });

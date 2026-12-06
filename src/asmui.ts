@@ -43,7 +43,11 @@ import { billOfMaterials, bomCSV } from "./bom.ts";
 import { HARDWARE, hardwareDims, hardwareDoc, hardwareFamily, hardwareSeat, hardwareShortName, sizeForBore } from "./hardware.ts";
 import { holesLike, seatInHole } from "./insert.ts";
 import { newShapesState, renderShapesPanel } from "./shapesui.ts";
-import { toAssemblyGLB } from "./meshexport.ts";
+import { to3MFPlate, toAssemblyGLB } from "./meshexport.ts";
+import type { TriMesh } from "./meshexport.ts";
+import { bedChoices, bedFrame, onBed, packPlates } from "./printcheck.ts";
+import { PRINTERS } from "./printers.ts";
+import { loadSettings } from "./printui.ts";
 import type { PlacedMesh } from "./meshexport.ts";
 import type { HardwareKind } from "./hardware.ts";
 import { groupSolids, nameSolids, stepSolids, stepTree } from "./stepnames.ts";
@@ -1116,6 +1120,58 @@ export class AssemblyUI {
       if (await this.deps.saveAs(`${name}.glb`, toAssemblyGLB(placed, asm.name || "Assembly"), "model/gltf-binary", "GLB", "glb")) this.deps.toast(`Exported ${name}.glb with ${placed.length} part${placed.length === 1 ? "" : "s"}`);
     } catch (err: any) {
       this.deps.toast(String(err?.message ?? err), 4200);
+    }
+  }
+
+  /**
+   * The printed parts of the assembly on print plates, as one 3MF file: each distinct part once for each of its
+   * placements, laid on the face that needs the least support. Hardware from the library is left out (screws,
+   * nuts, washers and pins are bought). The printer and the hole clearance are those last set in the 3D Print panel.
+   */
+  async exportPrint(): Promise<void> {
+    const asm = this.asm;
+    if (!asm) return;
+    try {
+      const set = loadSettings();
+      const printer = PRINTERS.find((p) => p.id === set.printer)!;
+      const standards = new Set(HARDWARE.map((f) => f.standard));
+      const count = new Map<string, number>();
+      for (const i of asm.instances) if (!i.hidden) count.set(i.part, (count.get(i.part) ?? 0) + 1);
+      const parts = asm.parts.filter((p) => count.has(p.id));
+      const bought = parts.filter((p) => p.source !== undefined && standards.has(p.source));
+      const printed = parts.filter((p) => !bought.includes(p) && this.built.get(p.id)?.result.mesh);
+      if (!printed.length) return void this.deps.toast(bought.length ? "The assembly holds only hardware from the library: nothing to print" : "The assembly has no parts to print");
+      const objects: { name: string; mesh: TriMesh; size: [number, number] }[] = [];
+      const sizes: [number, number][] = [];
+      const owner: number[] = [];
+      for (const [k, part] of printed.entries()) {
+        if (printed.length > 3) this.deps.toast(`Preparing part ${k + 1} of ${printed.length} for printing`, 600000);
+        const fine = await this.deps.kernel.printMesh(part.doc.features, set.clearance, true);
+        const best = bedChoices(fine, this.built.get(part.id)!.result.faces, set.angle)[0];
+        // The part with its corner at the origin: a bed of the size of the part itself.
+        const loose = bedFrame(fine, best.down, [0, 0]);
+        const frame = bedFrame(fine, best.down, [loose.size[0], loose.size[1]]);
+        objects.push({ name: part.name, mesh: onBed(fine, frame), size: [frame.size[0], frame.size[1]] });
+        for (let c = 0; c < count.get(part.id)!; c++) {
+          sizes.push([frame.size[0], frame.size[1]]);
+          owner.push(k);
+        }
+      }
+      const spots = packPlates(sizes, [printer.bed[0], printer.bed[1]]);
+      // Plates stand side by side, a little apart.
+      const items = spots.map((s, k) => ({ object: owner[k], x: s.x + s.plate * (printer.bed[0] + 20), y: s.y, turned: s.turned }));
+      const plates = Math.max(...spots.map((s) => s.plate)) + 1;
+      const tooLarge = new Set(spots.map((s, k) => (s.tooLarge ? owner[k] : -1)).filter((k) => k >= 0));
+      const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
+      const left = bought.reduce((a, p) => a + count.get(p.id)!, 0);
+      if (await this.deps.saveAs(`${name}-print.3mf`, to3MFPlate(objects, items, asm.name || "Assembly"), "model/3mf", "3MF", "3mf")) {
+        this.deps.toast(
+          `Saved ${name}-print.3mf for the ${printer.name}: ${items.length} printed part${items.length === 1 ? "" : "s"} (${printed.length} distinct) on ${plates} plate${plates === 1 ? "" : "s"}.${left ? ` Left out: ${left} piece${left === 1 ? "" : "s"} of hardware.` : ""}${tooLarge.size ? ` ${tooLarge.size} part${tooLarge.size === 1 ? " is" : "s are"} larger than the bed.` : ""}`,
+          7000,
+        );
+      }
+    } catch (err: any) {
+      this.deps.toast(String(err?.message ?? err), 5200);
     }
   }
 

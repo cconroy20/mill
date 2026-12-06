@@ -328,6 +328,44 @@ export function weld(m: TriMesh): { verts: number[]; tris: number[] } {
   return { verts, tris };
 }
 
+/**
+ * A 3MF file with several parts on a print plate: each distinct part is one object, and each copy is placed by a
+ * shift (and, if `turned`, a quarter turn about Z first, which keeps the piece on the positive side of its corner).
+ */
+export function to3MFPlate(objects: { name: string; mesh: TriMesh; size: [number, number] }[], items: { object: number; x: number; y: number; turned?: boolean }[], title = "plate"): ArrayBuffer {
+  const clean = (t: string) => t.replace(/[<>&"]/g, "");
+  const x: string[] = [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">`,
+    `<metadata name="Title">${clean(title)}</metadata><metadata name="Application">Mill</metadata>`,
+    `<resources>`,
+  ];
+  objects.forEach((o, k) => {
+    const { verts, tris } = weld(o.mesh);
+    x.push(`<object id="${k + 1}" type="model" name="${clean(o.name)}"><mesh><vertices>`);
+    for (let i = 0; i < verts.length; i += 3) x.push(`<vertex x="${+verts[i].toFixed(5)}" y="${+verts[i + 1].toFixed(5)}" z="${+verts[i + 2].toFixed(5)}"/>`);
+    x.push(`</vertices><triangles>`);
+    for (let i = 0; i < tris.length; i += 3) x.push(`<triangle v1="${tris[i]}" v2="${tris[i + 1]}" v3="${tris[i + 2]}"/>`);
+    x.push(`</triangles></mesh></object>`);
+  });
+  x.push(`</resources><build>`);
+  for (const it of items) {
+    // The transform of 3MF is written by rows, for a point as a row: x' = x m00 + y m10 + z m20 + m30.
+    // Turned: (x, y) goes to (depth - y, x), where depth is the Y size of the object, so that the piece stays at its corner.
+    const depth = objects[it.object].size[1];
+    const m = it.turned ? `0 1 0 -1 0 0 0 0 1 ${+(it.x + depth).toFixed(5)} ${+it.y.toFixed(5)} 0` : `1 0 0 0 1 0 0 0 1 ${+it.x.toFixed(5)} ${+it.y.toFixed(5)} 0`;
+    x.push(`<item objectid="${it.object + 1}" transform="${m}"/>`);
+  }
+  x.push(`</build></model>`);
+  const types = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>`;
+  const rels = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>`;
+  return zipStored([
+    { name: "[Content_Types].xml", data: enc.encode(types) },
+    { name: "_rels/.rels", data: enc.encode(rels) },
+    { name: "3D/3dmodel.model", data: enc.encode(x.join("\n")) },
+  ]);
+}
+
 export function to3MF(m: TriMesh, name = "part"): ArrayBuffer {
   const { verts, tris } = weld(m);
   const x: string[] = [

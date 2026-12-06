@@ -210,8 +210,8 @@ export class Kernel {
     return this.call("exportSTL");
   }
   /** The fine mesh of the part for a 3D print; with a clearance, the holes of the Hole tool are built that much larger. */
-  printMesh(features: Feature[], clearance: number): Promise<{ positions: Float32Array; normals: Float32Array; indices: Uint32Array }> {
-    return this.call("printMesh", { features, clearance });
+  printMesh(features: Feature[], clearance: number, rebuild = false): Promise<{ positions: Float32Array; normals: Float32Array; indices: Uint32Array }> {
+    return this.call("printMesh", { features, clearance, rebuild });
   }
   dxfFace(faceId: number): Promise<string> {
     return this.call("dxfFace", { faceId });

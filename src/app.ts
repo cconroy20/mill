@@ -4041,6 +4041,7 @@ function togglePrint(on = !printPanel): void {
 }
 
 async function exportFile(kind: ExportKind): Promise<void> {
+  if (kind === "print" && asm.active) return asm.exportPrint();
   if (kind === "print") return togglePrint(true);
   if (asm.active) {
     if (kind === "step") return asm.exportSTEP();
@@ -4136,6 +4137,8 @@ function openExportMenu(): void {
     // An assembly exports as a whole: solids, a drawing of the parts as placed, or the parts list.
     const entry = (label: string, note: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label), h("small", {}, note));
     menu.append(
+      entry("For 3D Printing", "printed parts on a plate", () => void asm.exportPrint()),
+      h("hr"),
       entry("STEP", "each part a named solid", () => void asm.exportSTEP()),
       entry("GLB", "colored mesh for web, slides", () => void asm.exportGLB()),
       h("hr"),

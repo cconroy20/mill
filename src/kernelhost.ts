@@ -126,14 +126,15 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
       case "printMesh": {
         // With a hole clearance the part is built again, with larger holes, on an engine of its own: the part on
         // screen keeps its build. Without one the solid as built is meshed.
+        // A part of an assembly is built here too (`rebuild`): the engine of the part tools holds another part then.
         let source = eng;
-        if (payload.clearance) {
+        if (payload.clearance || payload.rebuild) {
           const features = withHoleClearance(payload.features, payload.clearance);
           printEngine ??= new Engine();
           await printEngine.prepare(features);
           const built = printEngine.rebuild(features, { mesh: false });
           const errors = Object.values(built.errors);
-          if (errors.length) throw new Error(`The part could not be built with the hole clearance: ${errors[0]}`);
+          if (errors.length) throw new Error(`The part could not be built for printing: ${errors[0]}`);
           source = printEngine;
         }
         result = source.printMesh();
