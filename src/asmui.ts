@@ -354,7 +354,7 @@ export class AssemblyUI {
         if (!part || stale) return;
         const json = keyOf(part);
         // A large assembly takes a while: say how far the build is.
-        if (todo > 3) this.deps.toast(`Building part ${++done} of ${todo}`, 60000);
+        if (todo > 3 && !done) this.deps.toast(`Building ${todo} parts`, 600000);
         let result: BuildResult;
         try {
           result = await this.deps.kernel.buildPart(part.id, part.doc.features);
@@ -368,6 +368,7 @@ export class AssemblyUI {
           return;
         }
         this.built.set(part.id, { json, stamp: ++this.stamp, result });
+        if (todo > 3) this.deps.toast(`Built ${++done} of ${todo} parts`, 600000);
       }
     };
     await Promise.all(Array.from({ length: Math.max(1, Math.min(this.deps.kernel.lanes, queue.length)) }, lane));
@@ -785,7 +786,16 @@ export class AssemblyUI {
       if (/\.(step|stp)$/i.test(name) || text.trimStart().startsWith("ISO-10303-21")) {
         // The WebAssembly kernel has 4 GB of memory in all; the native kernel of the desktop app has no such ceiling.
         if (!this.deps.kernel.native && text.length > 30e6) throw new Error("This STEP file is too large for the built-in kernel (limit 30 MB). The desktop app with the native kernel has no limit");
-        this.deps.toast(`Reading ${name}`, 60000);
+        // A large file takes minutes to read: the message stays up and counts the time, so that the app is seen to be at work.
+        const megabytes = text.length / 1e6;
+        const size = megabytes >= 1 ? ` (${megabytes.toFixed(0)} MB)` : "";
+        const began = performance.now();
+        const reading = () => {
+          const sec = Math.round((performance.now() - began) / 1000);
+          this.deps.toast(`Reading ${name}${size}${sec >= 3 ? `, ${sec} s so far` : ""}${megabytes > 100 ? ". A file of this size takes a few minutes" : ""}`, 600000);
+        };
+        reading();
+        const ticker = window.setInterval(reading, 1000);
         // How long each stage of a large import takes, in seconds (kept for a look afterwards).
         const times: Record<string, number> = {};
         let mark = performance.now();
@@ -793,7 +803,12 @@ export class AssemblyUI {
           times[stage] = +((performance.now() - mark) / 1000).toFixed(1);
           mark = performance.now();
         };
-        const split = await this.deps.kernel.splitSTEP(text);
+        let split: Awaited<ReturnType<Kernel["splitSTEP"]>>;
+        try {
+          split = await this.deps.kernel.splitSTEP(text);
+        } finally {
+          window.clearInterval(ticker);
+        }
         lap("read");
         const asm = this.asm;
         if (!asm) return;
