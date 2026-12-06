@@ -64,8 +64,8 @@ await step("the parts list counts each distinct part and adds up the mass", asyn
   assert.match(await page.textContent("#inspector"), /Parts with no material are left out/);
   const [dl] = await Promise.all([page.waitForEvent("download"), page.locator("#inspector button", { hasText: "Save CSV" }).click()]);
   const csv = fs.readFileSync(await dl.path(), "utf8");
-  assert.match(csv, /^Item,Part,Quantity,Material/);
-  assert.match(csv, /2,Bar,2,Aluminum 6061-T6,6\.48,12\.96,bar\.mill/);
+  assert.match(csv, /^Item,Part,Quantity,Purchased,Material/);
+  assert.match(csv, /2,Bar,2,,Aluminum 6061-T6,6\.48,12\.96,bar\.mill/);
   await shot("asmcheck-2-parts-list");
   await page.click('#tools [data-tool="Parts List"]'); await settle(200);
 });

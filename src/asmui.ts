@@ -18,6 +18,7 @@ import {
   groupInstances,
   groupTree,
   removeGroup,
+  removeInstances,
   freeSpot,
   instancesOf,
   linkedWrites,
@@ -51,6 +52,8 @@ import { loadSettings } from "./printui.ts";
 import type { PlacedMesh } from "./meshexport.ts";
 import type { HardwareKind } from "./hardware.ts";
 import { groupSolids, nameSolids, stepSolids, stepTree } from "./stepnames.ts";
+import { PURCHASE_DEFAULTS, parsePrefixes, purchasedKind } from "./purchased.ts";
+import type { PurchaseRules } from "./purchased.ts";
 import { emptyDocument, newId } from "./model.ts";
 import type { Finish, PartDocument, V3 } from "./model.ts";
 import { evalLength, evalNumber, fmtLen, fmtNum, getLengthUnit, h, ICONS } from "./util.ts";
@@ -127,6 +130,14 @@ export interface AsmDeps {
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const fmtMass = (g: number) => (g >= 1000 ? `${fmtNum(g / 1000, 3)} kg` : `${fmtNum(g, g < 10 ? 2 : 1)} g`);
+
+/** The id of the purchased parts in the parts list, which is a set of parts, not a sub-assembly of the file. */
+export const PURCHASED = "@purchased";
+const PREFIX_KEY = "mill-purchased-prefixes";
+/** The rules for purchased parts on this computer: the name prefixes the user gave, and the count and size of the fallback. */
+export function purchaseRules(): PurchaseRules {
+  return { ...PURCHASE_DEFAULTS, prefixes: parsePrefixes(localStorage.getItem(PREFIX_KEY) ?? "") };
+}
 
 export class AssemblyUI {
   asm: AssemblyDocument | null = null;
@@ -706,15 +717,67 @@ export class AssemblyUI {
     return this.asm?.instances.find((i) => i.id === this.selected);
   }
 
+  /** True for a bought part: as marked, or else hardware from the library. */
+  isPurchased(part: AsmPart): boolean {
+    return part.purchased ?? (part.source !== undefined && HARDWARE.some((f) => f.standard === part.source));
+  }
+
+  /** The placements of a sub-assembly at any depth, or of the purchased parts. */
+  membersOf(groupId: string): AsmInstance[] {
+    const asm = this.asm;
+    if (!asm) return [];
+    if (groupId !== PURCHASED) return groupInstances(asm, groupId);
+    const bought = new Set(asm.parts.filter((p) => this.isPurchased(p)).map((p) => p.id));
+    return asm.instances.filter((i) => bought.has(i.part));
+  }
+
+  /**
+   * Mark the purchased parts by the rules (purchased.ts): all parts, or the parts named. A part the user marked by
+   * hand keeps the mark. Returns the number of parts taken as purchased by name and by count. Not an undo step by
+   * itself: the import that calls this is one.
+   */
+  findPurchased(partIds?: Set<string>): { name: number; count: number } {
+    const asm = this.asm;
+    const found = { name: 0, count: 0 };
+    if (!asm) return found;
+    const rules = purchaseRules();
+    for (const part of asm.parts) {
+      if (partIds && !partIds.has(part.id)) continue;
+      if (part.purchased !== undefined && part.purchasedBy === undefined) continue; // the user's own mark
+      const box = this.built.get(part.id)?.result.bbox;
+      const size = box ? [0, 1, 2].map((k) => box.max[k] - box.min[k]) : null;
+      const kind = purchasedKind(part.name, instancesOf(asm, part.id).length, size, rules);
+      if (kind) {
+        part.purchased = true;
+        part.purchasedBy = kind;
+        found[kind]++;
+      } else {
+        delete part.purchased;
+        delete part.purchasedBy;
+      }
+    }
+    return found;
+  }
+
+  /** Run the rules for purchased parts again on every part, as one undo step, with the prefixes given. */
+  findPurchasedAgain(prefixes: string): void {
+    localStorage.setItem(PREFIX_KEY, prefixes.trim());
+    let found = { name: 0, count: 0 };
+    this.edit(() => (found = this.findPurchased()));
+    this.render();
+    this.applySelection();
+    this.deps.toast(`${found.name + found.count} purchased part${found.name + found.count === 1 ? "" : "s"}: ${found.name} by name, ${found.count} by count and size`, 4200);
+  }
+
   /** The placed parts drawn as selected: the selected part, or the parts of the selected sub-assembly. */
   private selectedIds(): string[] {
     if (this.selected) return [this.selected];
-    return this.selectedGroup && this.asm ? groupInstances(this.asm, this.selectedGroup).filter((i) => !i.hidden).map((i) => i.id) : [];
+    return this.selectedGroup && this.asm ? this.membersOf(this.selectedGroup).filter((i) => !i.hidden).map((i) => i.id) : [];
   }
 
   /** Select a sub-assembly as a whole, or none. */
   selectGroup(id: string | null): void {
-    this.selectedGroup = id && this.asm?.groups?.some((g) => g.id === id) ? id : null;
+    this.selectedGroup = id && (id === PURCHASED || this.asm?.groups?.some((g) => g.id === id)) ? id : null;
     if (this.selectedGroup) {
       this.selected = null;
       this.selectedMate = null;
@@ -733,7 +796,7 @@ export class AssemblyUI {
   setGroupLook(groupId: string, change: { material?: { name: string; density: number } | null; finish?: Finish }): void {
     const asm = this.asm;
     if (!asm) return;
-    const parts = new Set(groupInstances(asm, groupId).map((i) => i.part));
+    const parts = new Set(this.membersOf(groupId).map((i) => i.part));
     if (!parts.size) return;
     this.edit(() => {
       for (const part of asm.parts) {
@@ -907,6 +970,7 @@ export class AssemblyUI {
             return shared.get(nm) === 1 || c === 1 ? nm : `${nm} (${c})`;
           });
           lap("names");
+          const fresh = new Set<string>();
           this.edit(() => {
             // Sub-assemblies become groups. A file added to parts that are already there comes in as one group of its own.
             const groups: AsmGroup[] = (sub?.groups ?? []).map((g) => ({ id: newId("g"), name: g.name }));
@@ -920,6 +984,7 @@ export class AssemblyUI {
               if (partIds[pl.part] === undefined) {
                 inst = addPart(asm, stepPart(names[pl.part] ?? `${base}-${String(pl.part + 1).padStart(wide, "0")}`, split.parts[pl.part], split.format), { source: name });
                 partIds[pl.part] = inst.part;
+                fresh.add(inst.part);
               } else inst = addInstance(asm, partIds[pl.part]);
               inst.pos = pl.pos;
               inst.quat = pl.quat;
@@ -931,11 +996,15 @@ export class AssemblyUI {
           lap("place");
           await this.rebuild();
           lap("build");
+          // Screws, inserts and other bought parts, by name and else by count and size (needs the built sizes).
+          const bought = this.findPurchased(fresh);
+          this.renderTree();
           this.deps.viewer.fit();
           this.importTimes = times;
           const total = Object.values(times).reduce((a, b) => a + b, 0);
           const surf = split.surfaces ?? 0;
-          this.deps.toast(`Added ${split.places.length} parts (${split.parts.length} distinct) from ${name}${total >= 5 ? ` in ${Math.round(total)} s` : ""}${surf ? `. ${surf} of the parts ${surf === 1 ? "is a surface body" : "are surface bodies"}, with no volume` : ""}`, surf ? 7000 : 4200);
+          const nb = bought.name + bought.count;
+          this.deps.toast(`Added ${split.places.length} parts (${split.parts.length} distinct) from ${name}${total >= 5 ? ` in ${Math.round(total)} s` : ""}${nb ? `. ${nb} of the distinct parts ${nb === 1 ? "is" : "are"} purchased hardware` : ""}${surf ? `. ${surf} of the parts ${surf === 1 ? "is a surface body" : "are surface bodies"}, with no volume` : ""}`, surf || nb ? 7000 : 4200);
           return;
         }
         await this.addDocument(stepPart(base, text), name, path);
@@ -1007,7 +1076,7 @@ export class AssemblyUI {
   setGroupHidden(groupId: string, hidden: boolean): void {
     const asm = this.asm;
     if (!asm) return;
-    const members = groupInstances(asm, groupId);
+    const members = this.membersOf(groupId);
     if (!members.length) return;
     this.edit(() => members.forEach((i) => (hidden ? (i.hidden = true) : delete i.hidden)));
     if (hidden && members.some((i) => i.id === this.selected)) this.selected = null;
@@ -1019,15 +1088,21 @@ export class AssemblyUI {
   deleteGroup(groupId: string): void {
     const asm = this.asm;
     if (!asm) return;
-    const members = groupInstances(asm, groupId);
+    const members = this.membersOf(groupId);
     if (!members.length) return;
-    const name = asm.groups?.find((g) => g.id === groupId)?.name ?? "sub-assembly";
+    const name = groupId === PURCHASED ? "the purchased parts" : (asm.groups?.find((g) => g.id === groupId)?.name ?? "sub-assembly");
     if (members.some((i) => i.id === this.selected)) this.selected = null;
-    for (const id of groupTree(asm, groupId)) {
-      this.openSubs.delete(id);
-      if (this.selectedGroup === id) this.selectedGroup = null;
+    if (groupId === PURCHASED) {
+      if (this.selectedGroup === PURCHASED) this.selectedGroup = null;
+      const gone = new Set(members.map((i) => i.id));
+      this.edit(() => removeInstances(asm, gone));
+    } else {
+      for (const id of groupTree(asm, groupId)) {
+        this.openSubs.delete(id);
+        if (this.selectedGroup === id) this.selectedGroup = null;
+      }
+      this.edit(() => removeGroup(asm, groupId));
     }
-    this.edit(() => removeGroup(asm, groupId));
     this.deps.toast(`Deleted ${name}: ${members.length} placed part${members.length === 1 ? "" : "s"}. Undo brings the parts back`, 4200);
     void this.rebuild();
   }
@@ -1193,11 +1268,10 @@ export class AssemblyUI {
     try {
       const set = loadSettings();
       const printer = PRINTERS.find((p) => p.id === set.printer)!;
-      const standards = new Set(HARDWARE.map((f) => f.standard));
       const count = new Map<string, number>();
       for (const i of asm.instances) if (!i.hidden) count.set(i.part, (count.get(i.part) ?? 0) + 1);
       const parts = asm.parts.filter((p) => count.has(p.id));
-      const bought = parts.filter((p) => p.source !== undefined && standards.has(p.source));
+      const bought = parts.filter((p) => this.isPurchased(p));
       const printed = parts.filter((p) => !bought.includes(p) && this.built.get(p.id)?.result.mesh);
       if (!printed.length) return void this.deps.toast(bought.length ? "The assembly holds only hardware from the library: nothing to print" : "The assembly has no parts to print");
       const objects: { name: string; mesh: TriMesh; size: [number, number] }[] = [];
@@ -1257,7 +1331,7 @@ export class AssemblyUI {
   }
 
   bomRows() {
-    return this.asm ? billOfMaterials(this.asm, (id) => this.built.get(id)?.result.volume) : [];
+    return this.asm ? billOfMaterials(this.asm, (id) => this.built.get(id)?.result.volume, (p) => this.isPurchased(p)) : [];
   }
 
   async exportBom(): Promise<void> {
@@ -1788,6 +1862,41 @@ export class AssemblyUI {
         if (open) for (const i of same) el.append(inset(rowOf(i, true), depth));
       }
     };
+    // The purchased parts (screws, inserts), at the top: one line that selects them as a whole, hides them, or opens the list.
+    const bought = this.membersOf(PURCHASED);
+    if (bought.length) {
+      const open = this.openSubs.has(PURCHASED) || bought.some((i) => i.id === this.selected);
+      const hidden = bought.every((i) => i.hidden);
+      el.append(
+        h(
+          "div",
+          {
+            class: `row group sub purchased${open ? " open" : ""}${hidden ? " suppressed" : ""}${this.selectedGroup === PURCHASED ? " selected" : ""}`,
+            "data-group": PURCHASED,
+            title: `Purchased parts: ${bought.length} placed. Click to select them as a whole`,
+            onclick: () => this.selectGroup(PURCHASED),
+          },
+          h("span", {
+            class: "chev",
+            title: open ? "Fold" : "Open",
+            html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>',
+            onclick: (ev: Event) => {
+              ev.stopPropagation();
+              if (open) {
+                this.openSubs.delete(PURCHASED);
+                if (bought.some((i) => i.id === this.selected)) this.selected = null;
+                this.applySelection();
+              } else this.openSubs.add(PURCHASED);
+              this.render();
+            },
+          }),
+          h("span", { class: "name" }, "Purchased parts"),
+          h("span", { class: "tag" }, `${bought.length} parts`),
+          h("button", { class: "rowbtn eye", title: hidden ? "Show the purchased parts" : "Hide the purchased parts", html: ICONS[hidden ? "eyeoff" : "eye"], onclick: (ev: Event) => { ev.stopPropagation(); this.setGroupHidden(PURCHASED, !hidden); } }),
+        ),
+      );
+      if (open) listLevel(bought, `${PURCHASED}:`, 1);
+    }
     // Sub-assemblies first, each a line that opens, with one button to hide or show and one to delete everything inside.
     const groups = asm.groups ?? [];
     const directly = new Map<string, AsmInstance[]>();
@@ -1960,13 +2069,36 @@ export class AssemblyUI {
     }
   }
 
+  /** The rules for purchased parts, at the top of their panel: the name prefixes, and a button that runs the rules again. */
+  private renderPurchaseRules(el: HTMLElement): void {
+    const asm = this.asm!;
+    const byName = asm.parts.filter((p) => p.purchased && p.purchasedBy === "name").length;
+    const byCount = asm.parts.filter((p) => p.purchased && p.purchasedBy === "count").length;
+    const byHand = asm.parts.filter((p) => p.purchased && p.purchasedBy === undefined).length;
+    const library = asm.parts.filter((p) => p.purchased === undefined && this.isPurchased(p)).length;
+    const parts = [byName && `${byName} by name`, byCount && `${byCount} by count and size`, byHand && `${byHand} marked by hand`, library && `${library} from the hardware library`].filter(Boolean);
+    el.append(h("div", { class: "note", "data-key": "purchase-why" }, parts.length ? `Distinct parts: ${parts.join(", ")}.` : "No part is marked purchased yet."));
+    const prefixes = h("input", { type: "text", class: "wide", value: purchaseRules().prefixes.join(", "), spellcheck: false, placeholder: "none", "data-key": "purchase-prefixes", title: "A part whose name begins with one of these is purchased. Separate them with commas" });
+    prefixes.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Enter") this.findPurchasedAgain(prefixes.value);
+    });
+    el.append(h("div", { class: "field stack" }, h("label", {}, "Names that begin with"), prefixes));
+    el.append(
+      h("div", { class: "note" }, `Names that say screw, nut, washer, insert or pin, metric threads such as M4 x 12, ISO and DIN numbers, and catalog numbers such as 91251A540 count too. Failing the name, a part placed ${PURCHASE_DEFAULTS.minCount} times or more and no larger than ${PURCHASE_DEFAULTS.maxSize} mm is taken as hardware. A part marked by hand keeps the mark.`),
+      h("div", { class: "btnrow" }, h("button", { class: "btn", "data-key": "purchase-again", onclick: () => this.findPurchasedAgain(prefixes.value) }, "Find Again")),
+    );
+  }
+
   /** The panel of a sub-assembly selected as a whole: one material and one finish for the parts inside. */
   private renderGroupInspector(el: HTMLElement, group: AsmGroup): void {
     const asm = this.asm!;
     el.classList.add("show");
     this.deps.viewer.rightInset = 272;
-    el.append(h("h3", { html: ICONS.pattern }, h("span", {}, "Sub-assembly")));
+    const bought = group.id === PURCHASED;
+    el.append(h("h3", { html: ICONS.pattern }, h("span", {}, bought ? "Purchased Parts" : "Sub-assembly")));
     el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.selectGroup(null) }, "✕"));
+    if (bought) this.renderPurchaseRules(el);
     const name = h("input", { type: "text", class: "wide", value: group.name, spellcheck: false, "data-key": "group-name" });
     name.addEventListener("keydown", (ev) => {
       ev.stopPropagation();
@@ -1979,8 +2111,8 @@ export class AssemblyUI {
         this.render();
       }
     });
-    el.append(h("div", { class: "field" }, h("label", {}, "Name"), name));
-    const members = groupInstances(asm, group.id);
+    if (!bought) el.append(h("div", { class: "field" }, h("label", {}, "Name"), name));
+    const members = this.membersOf(group.id);
     const ids = new Set(members.map((i) => i.part));
     const parts = asm.parts.filter((q) => ids.has(q.id));
     el.append(h("div", { class: "note", "data-key": "group-count" }, `${members.length} placed part${members.length === 1 ? "" : "s"}, ${parts.length} distinct`));
@@ -2035,13 +2167,13 @@ export class AssemblyUI {
     const table = h("table", { class: "bom" });
     table.append(h("tr", {}, h("th", {}, "Part"), h("th", { class: "num" }, "Qty"), h("th", { class: "num" }, "Mass")));
     for (const r of rows) {
-      table.append(h("tr", { title: r.material || "No material set: open the part and choose a material to get the mass" }, h("td", {}, r.name), h("td", { class: "num" }, String(r.count)), h("td", { class: "num" }, r.total === null ? "" : fmtMass(r.total))));
+      table.append(h("tr", { title: `${r.purchased ? "Purchased. " : ""}${r.material || "No material set: open the part and choose a material to get the mass"}` }, h("td", {}, r.name), h("td", { class: "num" }, String(r.count)), h("td", { class: "num" }, r.total === null ? "" : fmtMass(r.total))));
     }
     const known = rows.filter((r) => r.total !== null);
     table.append(h("tr", { class: "total" }, h("td", {}, "Total"), h("td", { class: "num" }, String(rows.reduce((s, r) => s + r.count, 0))), h("td", { class: "num" }, known.length ? fmtMass(known.reduce((s, r) => s + r.total!, 0)) : "")));
     el.append(table);
     if (known.length < rows.length) el.append(h("div", { class: "note" }, "Parts with no material are left out of the mass."));
-    el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void this.exportBom() }, "Save CSV")));
+    el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void this.exportBom() }, "Save CSV"), h("button", { class: "btn", "data-key": "find-purchased", title: "Mark the screws, inserts and other bought parts by name, and else by count and size. They are then listed together at the top of the parts list", onclick: () => this.findPurchasedAgain(purchaseRules().prefixes.join(", ")) }, "Find Purchased")));
   }
 
   private renderHardware(el: HTMLElement): void {
@@ -2338,7 +2470,7 @@ export class AssemblyUI {
       if (focus) el.querySelector<HTMLInputElement>(`input[data-key="${focus}"]`)?.focus();
       return;
     }
-    const group = asm.groups?.find((g) => g.id === this.selectedGroup);
+    const group = this.selectedGroup === PURCHASED ? { id: PURCHASED, name: "Purchased parts" } : asm.groups?.find((g) => g.id === this.selectedGroup);
     if (group && !inst) return this.renderGroupInspector(el, group);
     if (!inst || !part) {
       el.classList.remove("show");
@@ -2404,6 +2536,19 @@ export class AssemblyUI {
         apply(() => (part.doc = { ...part.doc, finish: v === "machined" ? undefined : v }));
       });
       el.append(h("div", { class: "field" }, h("label", {}, "Material"), material), h("div", { class: "field" }, h("label", {}, "Finish"), finish));
+    }
+    {
+      // Purchased (a screw, an insert): set here by hand, the mark stands when the rules run again.
+      const bought = h("input", { type: "checkbox", checked: this.isPurchased(part), "data-key": "purchased" }) as HTMLInputElement;
+      bought.addEventListener("change", () => {
+        this.edit(() => {
+          part.purchased = bought.checked;
+          delete part.purchasedBy;
+        });
+        this.render();
+      });
+      const why = part.purchasedBy === "name" ? " (by name)" : part.purchasedBy === "count" ? " (by count and size)" : "";
+      el.append(h("label", { class: "check", title: "A bought part, such as a screw or an insert. Purchased parts are listed together in the parts list and left out of the export for 3D printing" }, bought, `Purchased part${bought.checked ? why : ""}`));
     }
     if (part.path) {
       const linked = h("input", { type: "checkbox", checked: true, "data-key": "linked" });

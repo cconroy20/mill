@@ -110,6 +110,56 @@ await step("a click on a sub-assembly selects every part inside, and the panel g
   assert.equal(await page.locator("#inspector.show").count(), 0);
 });
 
+await step("purchased parts: found by name, listed together, given one material, marked by hand, and found again with a prefix", async () => {
+  // A screw placed twice comes in by name; nothing else is purchased yet.
+  await page.evaluate(() => {
+    const a = window.mill.asm;
+    const screw = { format: "mill-part", version: 1, name: "Cap screw M3x8", units: "mm", features: [
+      { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "circle", x: 0, y: 0, r: 1.5 }] },
+      { id: "e", type: "extrude", name: "e", sketch: "s", distance: 8, op: "add" } ] };
+    return a.addDocument(screw);
+  });
+  await built(6); await settle(300);
+  await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances[a.asm.instances.length - 1].id); });
+  await page.keyboard.press("d"); await built(7); await settle(400);
+  assert.equal(await page.locator(`#tree .row[data-group="@purchased"]`).count(), 0);
+  await page.evaluate(() => { window.mill.asm.select(null); window.mill.asm.toggleBom(); }); await settle(300);
+  await page.click('#inspector [data-key="find-purchased"]'); await settle(400);
+  assert.match(await page.textContent("#toast"), /purchased part.*by name/);
+  const bought = await st("a.asm.parts.filter((p) => p.purchased).map((p) => [p.name, p.purchasedBy])");
+  assert.deepEqual(bought, [["Cap screw M3x8", "name"]]);
+  const row = page.locator(`#tree .row[data-group="@purchased"]`);
+  assert.match(await row.textContent(), /Purchased parts\s*2 parts/);
+  // The row selects the screws as a whole; the panel sets their material, as one undo step.
+  await row.locator(".name").click(); await settle(300);
+  assert.equal(await st("a.selectedGroup"), "@purchased");
+  assert.equal(await page.textContent("#inspector h3"), "Purchased Parts");
+  assert.match(await page.textContent('#inspector [data-key="purchase-why"]'), /by name/);
+  await page.selectOption('#inspector [data-key="group-material"]', "Stainless 316"); await settle(400);
+  assert.deepEqual(await st("a.asm.parts.filter((p) => p.purchased).map((p) => p.doc.material?.name)"), bought.map(() => "Stainless 316"));
+  // The eye of the row hides the screws.
+  await row.hover(); await row.locator(".rowbtn.eye").click(); await settle(300);
+  assert.equal(await st("a.membersOf('@purchased').every((i) => i.hidden)"), true);
+  await page.keyboard.press("Meta+z"); await settle(300);
+  // A part marked by hand: the post. The mark stands when the rules run again.
+  await page.evaluate(() => window.mill.asm.select("b")); await settle(250);
+  await page.click('#inspector [data-key="purchased"]'); await settle(300);
+  assert.deepEqual(await st("[a.asm.parts.find((p) => p.name === 'Post').purchased, a.asm.parts.find((p) => p.name === 'Post').purchasedBy ?? null]"), [true, null]);
+  assert.match(await row.textContent(), /5 parts/);
+  // A prefix finds the plates by name.
+  await row.locator(".name").click(); await settle(300);
+  await page.fill('#inspector [data-key="purchase-prefixes"]', "Pla");
+  await page.click('#inspector [data-key="purchase-again"]'); await settle(400);
+  assert.deepEqual(await st("a.asm.parts.map((p) => [p.name, p.purchased ?? null, p.purchasedBy ?? null])"), [["Plate", true, "name"], ["Post", true, null], ["Cap screw M3x8", true, "name"]]);
+  // The file keeps the marks.
+  assert.match(await st("a.text()"), /"purchased":true,"purchasedBy":"name"/);
+  // Back to where the step began, for the steps that follow: undo the five changes, and forget the prefix.
+  for (let k = 0; k < 4; k++) { await page.keyboard.press("Meta+z"); await settle(150); }
+  await page.evaluate(() => localStorage.removeItem("mill-purchased-prefixes"));
+  await page.evaluate(() => { const a = window.mill.asm; a.select(null); a.asm.instances.filter((i) => a.asm.parts.find((p) => p.id === i.part)?.name === "Cap screw M3x8").forEach((i) => { a.select(i.id); a.deleteSelected(); }); a.asm.parts.forEach((p) => { delete p.purchased; delete p.purchasedBy; }); a.select(null); });
+  await built(5); await settle(300);
+});
+
 await step("deleting a sub-assembly takes every part inside; undo brings the parts and the group back", async () => {
   await rowBtn("g2", "Delete"); await built(3); await settle(300);
   assert.deepEqual(await st("a.asm.instances.map((i) => i.id)"), ["a", "d", "e"]);

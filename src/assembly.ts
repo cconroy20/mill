@@ -4,6 +4,7 @@
 import { newId } from "./model.ts";
 import type { PartDocument, V3 } from "./model.ts";
 import type { Mate } from "./mates.ts";
+import type { PurchasedBy } from "./purchased.ts";
 
 /** A rotation as a unit quaternion [x, y, z, w]. */
 export type Quat = [number, number, number, number];
@@ -23,6 +24,10 @@ export interface AsmPart {
    * to the part. Without a path the part lives only inside the assembly file.
    */
   path?: string;
+  /** A bought part (a screw, an insert): true or false as set, or absent if not known. */
+  purchased?: boolean;
+  /** How Mill decided that the part is purchased (purchased.ts). Absent when the user set `purchased`, which then stands. */
+  purchasedBy?: PurchasedBy;
 }
 
 export interface AsmInstance {
