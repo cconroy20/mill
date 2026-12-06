@@ -185,7 +185,8 @@ export function wallCheck(mesh: Mesh & { faceGroups?: { start: number; count: nu
   if (!tris) return { thinnest: Infinity, faces: [], samples: 0 };
   const step = Math.max(1, Math.ceil((tris * tris) / budget));
   // The face of each triangle.
-  const faceOf = new Int32Array(tris).fill(-1);
+  // Face ids of the native kernel are larger than 32 bits: kept as plain numbers.
+  const faceOf = new Float64Array(tris).fill(-1);
   for (const g of mesh.faceGroups ?? []) for (let t = g.start / 3; t < (g.start + g.count) / 3; t++) faceOf[t] = g.faceId;
   let thinnest = Infinity;
   const thin = new Set<number>();
