@@ -78,5 +78,7 @@ test("a real STEP assembly: holes are found in reasonable time", { skip: !real |
   const ms = performance.now() - t;
   console.log(`   ${found.length} holes in ${r.faces!.length} faces, ${ms.toFixed(0)} ms; groups:`, groupHoles(found).map((g) => `${g.holes.length}x d${+g.holes[0].diameter.toFixed(3)}${g.holes[0].through ? " thru" : " x" + +g.holes[0].depth.toFixed(2)}`).join(", "));
   assert.ok(found.length > 0);
-  assert.ok(ms < 20000);
+  // Ten seconds on a quiet machine. The limit leaves room for a busy one (the test files run side by side) and
+  // still catches a search that has gone back to minutes.
+  assert.ok(ms < 60000);
 });
