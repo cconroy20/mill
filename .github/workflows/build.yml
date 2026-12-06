@@ -26,7 +26,8 @@ jobs:
       matrix:
         include:
           - { name: mac-arm64, os: macos-15, packages: "" }
-          - { name: mac-x64, os: macos-15-intel, packages: "" }
+          # The Intel test machine has no graphics hardware: the desktop test draws in software there.
+          - { name: mac-x64, os: macos-15-intel, packages: "", softgl: "1" }
           - { name: linux-x64, os: ubuntu-24.04, packages: "cxx-compiler patchelf" }
           - { name: windows-x64, os: windows-2022, packages: "" }
     steps:
@@ -85,6 +86,8 @@ jobs:
 
       - name: Package (Mac)
         if: runner.os == 'macOS'
+        env:
+          MILL_SOFT_GL: ${{ matrix.softgl }}
         run: |
           arch=${{ matrix.name == 'mac-arm64' && 'arm64' || 'x64' }}
           dir=${{ matrix.name == 'mac-arm64' && 'mac-arm64' || 'mac' }}

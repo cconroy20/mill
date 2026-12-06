@@ -10,6 +10,8 @@ const appPath = process.argv[2]; // optional: path to a packaged executable
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "mill-smoke-profile-"));
 // On Linux a test machine has no permission for the sandbox of the browser engine.
 const extra = process.platform === "linux" ? ["--no-sandbox"] : [];
+// A test machine with no graphics hardware draws the 3D view in software (MILL_SOFT_GL=1).
+if (process.env.MILL_SOFT_GL) extra.push("--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist");
 const app = await electron.launch(appPath ? { executablePath: appPath, args: [`--user-data-dir=${profile}`, ...extra] } : { args: [".", `--user-data-dir=${profile}`, ...extra] });
 const page = await app.firstWindow();
 const errors = [];
