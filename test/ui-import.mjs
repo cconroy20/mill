@@ -117,6 +117,23 @@ await step("an SVG file joins the part in view as one more profile, in millimete
   assert.match(await page.textContent("#toast"), /Imported 2 closed outlines from mark\.svg, with lengths in mm\./);
 });
 
+await step("a STEP file of surfaces opens as a surface body, drawn, with no volume and no mass", async () => {
+  // The kernel writes each of the five faces as a product of its own, so the file opens as an assembly. The built-in
+  // kernel of the browser keeps the surfaces of such a file as one part.
+  const text = readFileSync(new URL("./fixtures/open-box.step", import.meta.url), "utf8");
+  await page.evaluate((text) => window.mill.runCommand("open-document", { name: "lidless.step", text, path: null }), text);
+  await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.instances.length === 1 && window.mill.viewer.placed.size === 1, null, { timeout: 60000 });
+  await settle(500);
+  const r = await page.evaluate(() => { const a = window.mill.asm; const r = a.built.get(a.asm.instances[0].part).result; return { errors: r.errors, surface: r.surface, volume: r.volume, faces: r.faces.length, size: [0, 1, 2].map((k) => r.bbox.max[k] - r.bbox.min[k]) }; });
+  assert.deepEqual(r.errors, {});
+  assert.equal(r.surface, true);
+  assert.equal(r.volume, 0);
+  assert.equal(r.faces, 5);
+  assert.deepEqual(r.size.map((v) => +v.toFixed(6)), [40, 20, 10]);
+  // No mass in the totals, and the overlap check passes the surface by.
+  assert.doesNotMatch(await page.textContent("#partinfo"), /Mass/);
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
 await browser.close(); await server.close();

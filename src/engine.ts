@@ -77,6 +77,8 @@ export interface BuildResult {
   errors: Record<string, string>;
   frames: Record<string, Frame>;
   volume: number;
+  /** True for a surface body: faces that enclose no volume (a file of surfaces). Volume and mass do not apply. */
+  surface?: boolean;
   area: number;
   bbox: { min: V3; max: V3 } | null;
   centerOfMass: V3 | null;
@@ -494,7 +496,7 @@ function featureKey(f: Feature): string {
 export class Engine {
   private cache: CacheEntry[] = [];
   /** Solids read from STEP files, by content hash. Reading is asynchronous, so it happens in prepare(). */
-  private imports = new Map<string, { shape?: any; error?: string }>();
+  private imports = new Map<string, { shape?: any; error?: string; surface?: boolean }>();
 
   /** Read any imported STEP files that have not been read yet. Call before rebuild(). */
   async prepare(features: Feature[]): Promise<void> {
@@ -512,14 +514,15 @@ export class Engine {
           if (!f.data.trimStart().startsWith("ISO-10303-21")) throw new Error("This is not a STEP file");
           shape = await R.importSTEP(new Blob([f.data]));
         }
-        let volume = 0;
-        try {
-          volume = R.measureVolume(shape);
-        } catch {
-          volume = 0;
+        // A file of surfaces only (faces that belong to no solid) is kept for display: a surface body.
+        let surface = true;
+        for (const _solid of R.iterTopo(shape.wrapped, "solid")) {
+          void _solid;
+          surface = false;
+          break;
         }
-        if (!(volume > 1e-9)) throw new Error("The STEP file contains no solid (surfaces only)");
-        this.imports.set(key, { shape });
+        if (surface && !(shape.faces?.length > 0)) throw new Error("The STEP file contains no solid and no surface");
+        this.imports.set(key, { shape, surface });
       } catch (err: any) {
         this.imports.set(key, { error: cleanError(err) });
       }
@@ -746,7 +749,7 @@ export class Engine {
         const tool: Named = { shape: got.shape.clone(), names: new Map() };
         entry.tool = { ...tool, op: "add" };
         take(applyOp(named(), tool, "add"));
-        checkSolid(entry.body, "The import");
+        if (!got.surface) checkSolid(entry.body, "The import");
         break;
       }
       case "sketch": {
@@ -1239,7 +1242,10 @@ export class Engine {
       const [bmin, bmax] = ((importOnly && body.quickBox) || body.boundingBox).bounds as [V3, V3];
       result.bbox = { min: [...bmin] as V3, max: [...bmax] as V3 };
       const named = namedTopo(body, this.cache[this.cache.length - 1].names);
-      result.volume = R.measureVolume(body);
+      // A surface body (an imported file of surfaces) encloses nothing: the volume is none, whatever the kernel sums up.
+      const surface = importOnly && features.every((g) => g.type === "import" && this.imports.get(hashText(g.data))?.surface);
+      if (surface) result.surface = true;
+      result.volume = surface ? 0 : R.measureVolume(body);
       // The area of the solid is the sum of the areas of its faces, which the face list already holds.
       result.area = named.faces.reduce((sum, f) => sum + f.area, 0);
       try {

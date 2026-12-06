@@ -53,6 +53,8 @@ export interface KernelOps {
   unplaced(raw: any): any;
   /** How the compounds of a shape read from a file nest (stepnames.ts, Nesting), or null if the kernel cannot tell. */
   nesting(raw: any): { parents: number[]; members: number[][] } | null;
+  /** The surfaces of a raw shape that belong to no solid: one raw compound for each surface part, in its place. */
+  looseSurfaces(raw: any): any[];
 }
 
 export interface SurfaceData {
@@ -301,6 +303,8 @@ const wasmOps: KernelOps = {
   },
   // The WebAssembly build has no iterator over the members of a compound: the sub-assemblies of a file are not read.
   nesting: () => null,
+  // For the same reason the surface parts inside an assembly file are not found (a file of surfaces only still opens).
+  looseSurfaces: () => [],
 };
 
 const wasmPnt = (p: any): V3 => {
@@ -371,6 +375,7 @@ function nativeOps(k: Addon): KernelOps {
     },
     unplaced: (raw) => k.unplaced(raw),
     nesting: (raw) => k.nesting(raw),
+    looseSurfaces: (raw) => k.looseSurfaces(raw),
   };
 }
 

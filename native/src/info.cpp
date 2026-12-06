@@ -12,6 +12,8 @@
 #include <TopExp.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <vector>
 #include <gp_Circ.hxx>
@@ -330,6 +332,38 @@ static Napi::Value Nesting(const Napi::CallbackInfo& info) {
   });
 }
 
+// looseSurfaces(shape): the surfaces of a shape that belong to no solid, as one compound for each group they sit
+// in (the skins and faces of one surface part of a file), each in its place.
+static void walkLoose(const TopoDS_Shape& s, std::vector<TopoDS_Shape>& out) {
+  if (s.ShapeType() == TopAbs_SHELL || s.ShapeType() == TopAbs_FACE) {
+    out.push_back(s);
+    return;
+  }
+  if (s.ShapeType() >= TopAbs_SOLID) return;
+  BRep_Builder b;
+  TopoDS_Compound group;
+  bool any = false;
+  for (TopoDS_Iterator it(s); it.More(); it.Next()) {
+    const TopoDS_Shape& c = it.Value();
+    if (c.ShapeType() == TopAbs_SHELL || c.ShapeType() == TopAbs_FACE) {
+      if (!any) b.MakeCompound(group);
+      any = true;
+      b.Add(group, c);
+    } else if (c.ShapeType() < TopAbs_SOLID) walkLoose(c, out);
+  }
+  if (any) out.push_back(group);
+}
+static Napi::Value LooseSurfaces(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    Napi::Env env = info.Env();
+    std::vector<TopoDS_Shape> found;
+    walkLoose(ShapeObj::Of(info[0]), found);
+    Napi::Array a = Napi::Array::New(env, found.size());
+    for (size_t i = 0; i < found.size(); i++) a.Set(static_cast<uint32_t>(i), ShapeObj::Make(env, found[i]));
+    return a;
+  });
+}
+
 void initInfo(Napi::Env env, Napi::Object exports) {
   addFn(env, exports, "surfaceType", SurfaceType);
   addFn(env, exports, "curveType", CurveType);
@@ -349,4 +383,5 @@ void initInfo(Napi::Env env, Napi::Object exports) {
   addFn(env, exports, "placement", Placement);
   addFn(env, exports, "unplaced", Unplaced);
   addFn(env, exports, "nesting", Nesting);
+  addFn(env, exports, "looseSurfaces", LooseSurfaces);
 }

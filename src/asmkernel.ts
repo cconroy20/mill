@@ -49,12 +49,21 @@ export function overlaps(items: PlacedBody[]): Overlap[] {
   const shapes = items.map((i) => placed(i.body, i.pos, i.quat));
   const boxes = shapes.map((s) => s.boundingBox.bounds as [V3, V3]);
   const vols = shapes.map((s) => R.measureVolume(s) as number);
+  // A surface body (faces that enclose nothing) has no volume to share with another part.
+  const solid = shapes.map((s) => {
+    for (const _one of R.iterTopo(s.wrapped, "solid")) {
+      void _one;
+      return true;
+    }
+    return false;
+  });
   const out: Overlap[] = [];
   try {
     for (let i = 0; i < items.length; i++) {
       for (let j = i + 1; j < items.length; j++) {
         const [a0, a1] = boxes[i];
         const [b0, b1] = boxes[j];
+        if (!solid[i] || !solid[j]) continue;
         if ([0, 1, 2].some((k) => a1[k] <= b0[k] || b1[k] <= a0[k])) continue; // the boxes do not overlap
         let common: any = null;
         try {
@@ -127,6 +136,8 @@ export interface SplitStep {
   places: { part: number; pos: V3; quat: Quat }[];
   /** How the solids nest in sub-assemblies (stepnames.ts, Nesting), in the order of `places`; absent if the kernel cannot tell. */
   nesting?: { parents: number[]; members: number[][] };
+  /** How many of the parts are surface parts (skins that enclose no volume), which come last in `parts` and `places`. */
+  surfaces?: number;
 }
 
 /** A rotation matrix (rows) as a unit quaternion. */
@@ -160,7 +171,9 @@ export async function splitSTEP(text: string): Promise<SplitStep> {
   try {
     const solids: any[] = [];
     for (const s of R.iterTopo(shape.wrapped, "solid")) solids.push(s);
-    if (solids.length <= 1) return { parts: [text], format: "step", faces: [solids.length ? (R.cast(solids[0]) as any).faces.length : 0], places: [{ part: 0, pos: [0, 0, 0], quat: [0, 0, 0, 1] }] };
+    // Surface parts: skins and faces that enclose no volume (a vendor model that is not a solid). Each comes in as a part for display.
+    const loose: any[] = K.looseSurfaces(shape.wrapped);
+    if (solids.length + loose.length <= 1) return { parts: [text], format: "step", faces: [solids.length ? (R.cast(solids[0]) as any).faces.length : 0], places: [{ part: 0, pos: [0, 0, 0], quat: [0, 0, 0, 1] }] };
     // Group the solids that are one shape placed several times.
     const groups: { first: any; members: number[] }[] = [];
     solids.forEach((s, k) => {
@@ -200,6 +213,11 @@ export async function splitSTEP(text: string): Promise<SplitStep> {
         }
       }
     }
+    for (const g of loose) {
+      out.places.push({ part: out.parts.push(await stepOf(g)) - 1, pos: [0, 0, 0], quat: [0, 0, 0, 1] });
+      out.faces.push((R.cast(g) as any).faces.length);
+    }
+    if (loose.length) out.surfaces = loose.length;
     return out;
   } finally {
     shape.delete?.();

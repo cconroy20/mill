@@ -2111,7 +2111,7 @@ function renderPartInfo(): void {
   const nErr = Object.keys(r.errors).length;
   el.innerHTML =
     `<div><b>${fmtLen(d[0], 2)} × ${fmtLen(d[1], 2)} × ${fmtLen(d[2], 2)}</b> ${getLengthUnit()}</div>` +
-    `<div>Volume <b>${fmtVolume(r.volume)}</b></div>` +
+    (r.surface ? `<div title="The file holds surfaces that enclose no volume, so the part has no volume and no mass">Surface body</div>` : `<div>Volume <b>${fmtVolume(r.volume)}</b></div>`) +
     `<div>Surface <b>${fmtArea(r.area)}</b></div>` +
     (nErr ? `<div class="warn">${nErr} feature${nErr > 1 ? "s" : ""} with errors</div>` : "") +
     (!r.valid ? `<div class="warn">Solid failed the validity check</div>` : "");

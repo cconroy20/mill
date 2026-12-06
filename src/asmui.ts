@@ -934,7 +934,8 @@ export class AssemblyUI {
           this.deps.viewer.fit();
           this.importTimes = times;
           const total = Object.values(times).reduce((a, b) => a + b, 0);
-          this.deps.toast(`Added ${split.places.length} parts (${split.parts.length} distinct) from ${name}${total >= 5 ? ` in ${Math.round(total)} s` : ""}`, 4200);
+          const surf = split.surfaces ?? 0;
+          this.deps.toast(`Added ${split.places.length} parts (${split.parts.length} distinct) from ${name}${total >= 5 ? ` in ${Math.round(total)} s` : ""}${surf ? `. ${surf} of the parts ${surf === 1 ? "is a surface body" : "are surface bodies"}, with no volume` : ""}`, surf ? 7000 : 4200);
           return;
         }
         await this.addDocument(stepPart(base, text), name, path);
