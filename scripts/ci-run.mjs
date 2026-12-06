@@ -11,12 +11,13 @@ for (const stream of [child.stdout, child.stderr]) {
     chunks.push(String(d));
   });
 }
-child.on("close", (code) => {
+child.on("close", (status, signal) => {
+  const code = status ?? `signal ${signal}`;
   if (code) {
     // The last lines of the output, with the characters a workflow command cannot hold written as codes.
     const tail = chunks.join("").replace(/\x1b\[[0-9;]*m/g, "").split(/\r?\n/).filter((l) => l.trim()).slice(-45).join("\n").slice(-6000);
     const esc = (t) => t.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
     console.log(`::error title=${name} failed (exit ${code})::${esc(tail)}`);
   }
-  process.exit(code ?? 1);
+  process.exit(status ?? 1);
 });

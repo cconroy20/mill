@@ -14,7 +14,8 @@ export function initKernel(): Promise<void> {
     ready = (async () => {
       const require = createRequire(import.meta.url);
       if (NATIVE) {
-        useNativeKernel(require("../native/build/millkernel.node"));
+        // MILL_KERNEL_ADDON names another copy of the add-on, such as the copy inside a packaged app.
+        useNativeKernel(require(process.env.MILL_KERNEL_ADDON || "../native/build/millkernel.node"));
         return;
       }
       const wasmPath = require.resolve("replicad-opencascadejs/wasm");

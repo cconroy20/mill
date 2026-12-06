@@ -38,15 +38,23 @@ renames=""
 for f in "$LIBS"/*; do
   base=$(basename "$f")
   case "$base" in libstdc++.so*|libgcc_s.so*) continue ;; esac
-  new="libmill_${base#lib}"
-  mv "$f" "$LIBS/$new"
-  patchelf --set-soname "$new" "$LIBS/$new"
-  renames="$renames --replace-needed $base $new"
+  renames="$renames --replace-needed $base libmill_${base#lib}"
 done
-for f in "$LIBS"/* "$NODE"; do patchelf $renames "$f"; done
-# Each file looks for the others beside itself.
-patchelf --set-rpath '$ORIGIN/kernel-libs' "$NODE"
-for f in "$LIBS"/*; do patchelf --set-rpath '$ORIGIN' "$f"; done
+# One pass of patchelf over each file: the new name, the new names of what the file loads, and where to look
+# (each file looks for the others beside itself).
+patchelf --version
+for f in "$LIBS"/*; do
+  base=$(basename "$f")
+  case "$base" in
+    libstdc++.so*|libgcc_s.so*) patchelf --set-rpath '$ORIGIN' "$f" ;;
+    *)
+      new="libmill_${base#lib}"
+      mv "$f" "$LIBS/$new"
+      patchelf --set-soname "$new" $renames --set-rpath '$ORIGIN' "$LIBS/$new"
+      ;;
+  esac
+done
+patchelf $renames --set-rpath '$ORIGIN/kernel-libs' "$NODE"
 echo "kernel libraries staged: $(ls "$LIBS" | wc -l) files, $(du -sh "$LIBS" | cut -f1)"
 # Nothing may still be found outside the staged folder (other than the C library). The check is made on a copy of
 # the add-on that sits beside the folder, as the add-on does in the packaged app.

@@ -79,6 +79,14 @@ export class Kernel {
         resolve(this.useWorker());
       };
       const timer = setTimeout(() => fallback("the native kernel did not answer in 8 seconds"), 8000);
+      // The kernel process stopped before an answer (a library that fails as it loads, for one).
+      const onExit = (ev: MessageEvent) => {
+        if (!ev.data?.millKernelExit) return;
+        window.removeEventListener("message", onExit);
+        clearTimeout(timer);
+        fallback(String(ev.data.why ?? "the kernel process stopped"));
+      };
+      window.addEventListener("message", onExit);
       const onPort = (ev: MessageEvent) => {
         if (!ev.data?.millKernel) return;
         window.removeEventListener("message", onPort);

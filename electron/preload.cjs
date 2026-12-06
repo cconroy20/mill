@@ -1,6 +1,8 @@
 // Bridge between the Mill web app and the desktop shell.
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
+// A kernel process that stopped, with the reason, for a window that still waits for the kernel.
+ipcRenderer.on("mill:kernel-exit", (ev, why) => window.postMessage({ millKernelExit: true, why }, "*"));
 // The channel to the native kernel is handed to the page as a message with a port: a port cannot cross the
 // bridge as an ordinary value.
 ipcRenderer.on("mill:kernel-port", (ev, info) => {

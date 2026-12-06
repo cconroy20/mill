@@ -160,9 +160,28 @@ function startKernelHost(helper = false) {
   const script = path.join(__dirname, "host", "kernel-host.cjs");
   if (!addon || !fs.existsSync(script)) return null;
   try {
-    const child = utilityProcess.fork(script, [], { serviceName: "Mill geometry kernel", env: { ...process.env, MILL_KERNEL_ADDON: addon, ...(helper ? { MILL_KERNEL_HELPER: "1" } : {}) } });
-    child.on("exit", () => {
-      if (kernelHost === child) kernelHost = null;
+    const child = utilityProcess.fork(script, [], { serviceName: "Mill geometry kernel", stdio: ["ignore", "inherit", "pipe"], env: { ...process.env, MILL_KERNEL_ADDON: addon, ...(helper ? { MILL_KERNEL_HELPER: "1" } : {}) } });
+    // The last lines the process wrote before a stop, for the message below.
+    let last = "";
+    child.stderr?.on("data", (d) => {
+      process.stderr.write(d);
+      last = (last + String(d)).slice(-600);
+    });
+    child.on("exit", (code) => {
+      if (kernelHost !== child) return;
+      kernelHost = null;
+      // The main kernel stopped: the window is told, so that a window still waiting for the kernel does not wait in vain.
+      // A short wait first, for the last words of the process to arrive.
+      setTimeout(() => {
+        const why = `the kernel process stopped (exit code ${code})${last.trim() ? `: ${last.trim()}` : ""}`;
+        for (const w of BrowserWindow.getAllWindows()) {
+          try {
+            if (!w.isDestroyed()) w.webContents.send("mill:kernel-exit", why);
+          } catch {
+            // a window that is closing as the app quits
+          }
+        }
+      }, 200);
     });
     return child;
   } catch {
