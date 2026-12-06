@@ -75,6 +75,8 @@ function buildMenu() {
         {
           label: "Export",
           submenu: [
+            cmd("For 3D Printing…", "export", undefined, "print"),
+            { type: "separator" },
             cmd("STEP…", "export", "CmdOrCtrl+E", "step"),
             cmd("STL…", "export", undefined, "stl"),
             cmd("3MF…", "export", undefined, "3mf"),

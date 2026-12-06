@@ -161,6 +161,19 @@ body.native.mac #tabs { padding-left: 84px; }
   border-radius: var(--radius); padding: 14px; display: none;
 }
 #inspector.show { animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+/* The 3D Print panel stands where the feature panel does. */
+#printpanel { position: absolute; top: 12px; right: 12px; width: 286px; max-height: calc(100% - 24px); overflow-y: auto; border-radius: var(--radius); padding: 14px; animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+#printpanel h3 { margin: 0 0 10px; font-size: 14px; font-weight: 680; }
+#printpanel h4 { margin: 12px 0 6px; font-size: 11px; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+#printpanel .field select { max-width: 178px; }
+#printpanel .field.stack { display: block; }
+#printpanel .field.stack label { display: block; margin-bottom: 4px; }
+#printpanel .field.stack select { width: 100%; max-width: none; }
+.printreport { margin: 10px 0 2px; display: grid; gap: 7px; }
+.printline { display: grid; grid-template-columns: 16px 1fr; gap: 6px; line-height: 1.35; font-size: 12.5px; }
+.printmark { font-weight: 700; color: #2f7d4f; text-align: center; }
+.printline.warn .printmark { color: #b45309; }
+.printline.warn { color: #7a3d05; }
 @keyframes pop { from { opacity: 0; transform: translateY(-6px) scale(0.985); } to { opacity: 1; transform: none; } }
 #inspector.show { display: block; }
 #inspector h3 { margin: 0 0 12px; font-size: 14px; font-weight: 680; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }

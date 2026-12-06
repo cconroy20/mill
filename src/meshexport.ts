@@ -21,6 +21,27 @@ export function toOBJ(m: TriMesh, name = "part"): string {
 }
 
 /** Binary little-endian PLY with vertex normals. */
+/** Binary STL: the triangles with their normals, in the units of the mesh (millimeters). */
+export function toSTL(m: TriMesh, name = "part"): ArrayBuffer {
+  const n = m.indices.length / 3;
+  const out = new ArrayBuffer(84 + 50 * n);
+  const view = new DataView(out);
+  new Uint8Array(out, 0, 80).set(enc.encode(`Mill ${name}`.slice(0, 80)));
+  view.setUint32(80, n, true);
+  const p = m.positions;
+  for (let t = 0; t < n; t++) {
+    const a = 3 * m.indices[3 * t], b = 3 * m.indices[3 * t + 1], c = 3 * m.indices[3 * t + 2];
+    const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+    const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    nx /= l; ny /= l; nz /= l;
+    const at = 84 + 50 * t;
+    [nx, ny, nz, p[a], p[a + 1], p[a + 2], p[b], p[b + 1], p[b + 2], p[c], p[c + 1], p[c + 2]].forEach((v, k) => view.setFloat32(at + 4 * k, v, true));
+  }
+  return out;
+}
+
 export function toPLY(m: TriMesh): ArrayBuffer {
   const nv = m.positions.length / 3;
   const nf = m.indices.length / 3;

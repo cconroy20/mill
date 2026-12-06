@@ -1,6 +1,7 @@
 // The requests the geometry kernel answers, whichever kernel is behind them: the WebAssembly kernel in a web
 // worker (worker.ts) or the native kernel in a process of its own (nativehost.ts).
 import { Engine, forgetSharedImports } from "./engine.ts";
+import { withHoleClearance } from "./printcheck.ts";
 import { K } from "./kernel/index.ts";
 import { measureRefs } from "./measurekernel.ts";
 import { assemblySheet, assemblySTEP, overlaps, splitSTEP } from "./asmkernel.ts";
@@ -9,6 +10,8 @@ import { faceToDXF, sketchToDXF, projectionToDXF } from "./dxf.ts";
 import { drawingSheet, sheetToDXF, sheetToPDF } from "./drawing.ts";
 
 let engine: Engine | null = null;
+/** The engine that builds a part again for a 3D print with a hole clearance. */
+let printEngine: Engine | null = null;
 // One engine per part of an assembly, by part id, so that each part keeps its own build cache. Oldest go first.
 const partEngines = new Map<string, Engine>();
 // The WebAssembly kernel has 4 GB in all; the native kernel has the memory of the machine.
@@ -120,6 +123,23 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
       case "recognizeHoles":
         result = eng.recognizeHoles();
         break;
+      case "printMesh": {
+        // With a hole clearance the part is built again, with larger holes, on an engine of its own: the part on
+        // screen keeps its build. Without one the solid as built is meshed.
+        let source = eng;
+        if (payload.clearance) {
+          const features = withHoleClearance(payload.features, payload.clearance);
+          printEngine ??= new Engine();
+          await printEngine.prepare(features);
+          const built = printEngine.rebuild(features, { mesh: false });
+          const errors = Object.values(built.errors);
+          if (errors.length) throw new Error(`The part could not be built with the hole clearance: ${errors[0]}`);
+          source = printEngine;
+        }
+        result = source.printMesh();
+        transfer.push(result.positions.buffer, result.normals.buffer, result.indices.buffer);
+        break;
+      }
       case "measure":
         result = measureRefs(eng.body, payload.refs);
         break;

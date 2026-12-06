@@ -1286,6 +1286,16 @@ export class Engine {
     return this.body.blobSTEP();
   }
 
+  /**
+   * The mesh for a 3D print: finer on curved faces than the mesh on screen (flat faces are exact either way).
+   * The facets stay within 0.01 mm of the true surface and turn by at most 0.05 rad from one to the next.
+   */
+  printMesh(): { positions: Float32Array; normals: Float32Array; indices: Uint32Array } {
+    if (!this.body) throw new Error("There is no solid to print");
+    const m = this.body.mesh({ tolerance: 0.01, angularTolerance: 0.05 });
+    return { positions: new Float32Array(m.vertices), normals: new Float32Array(m.normals), indices: new Uint32Array(m.triangles) };
+  }
+
   exportSTL(): Blob {
     if (!this.body) throw new Error("Nothing to export");
     const diag = this.bodyDiag(this.body);

@@ -6,6 +6,8 @@ import { emptyAssembly, isAssemblyText, parseAssembly } from "./assembly.ts";
 import { MATERIAL_LIBRARY, ALL_MATERIALS } from "./materials.ts";
 import { FINISHES, lookOf } from "./looks.ts";
 import { importOutlines, outlineKind } from "./outlines.ts";
+import { openPrintPanel } from "./printui.ts";
+import type { PrintPanel } from "./printui.ts";
 import { Kernel } from "./kernel.ts";
 import { Viewer, COLORS } from "./viewer.ts";
 import type { Sel, Section } from "./viewer.ts";
@@ -353,6 +355,7 @@ async function rebuild(): Promise<void> {
   if (res.externals && adoptExternals(res.externals)) autosave(); // projected edges moved with the part
   viewer.setPartLook(state.doc.material || state.doc.finish ? lookOf(state.doc.material?.name, state.doc.finish) : null);
   viewer.setResult(res, { ghost: state.mode.kind === "sketch" });
+  printPanel?.refresh();
   // Keep only selections that still exist; in reference-picking mode re-derive them from the feature.
   if (state.mode.kind === "pickRefs" || state.mode.kind === "holePlace") {
     state.sel = refsToSelection(featureById(state.mode.id));
@@ -1505,6 +1508,7 @@ function setupViewportEvents(): void {
 }
 
 function handleClick(ev: PointerEvent): void {
+  if (printPanel) return; // the part is shown as laid on the print bed: the tools of the part wait
   if (asm.active) return asm.click(ev);
   if (measure.active) {
     void measure.clickAt(ev.clientX, ev.clientY);
@@ -3689,6 +3693,7 @@ const blankInView = (): boolean => !asm.open && features().length === 0 && !stat
 
 /** Leave any tool that is half way through, and close a part that is being edited inside an assembly. */
 async function settleInView(): Promise<void> {
+  printPanel?.close();
   if (state.mode.kind === "sketch") finishSketch(true);
   else if (state.mode.kind !== "idle") cancelMode();
   if (measure.active) toggleMeasure(false);
@@ -3997,7 +4002,7 @@ function closeMenu(): void {
   $("menu").hidden = true;
 }
 
-type ExportKind = "bom" | "step" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf";
+type ExportKind = "print" | "bom" | "step" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf";
 
 function exportAvailable(kind: ExportKind): boolean {
   const hasBody = !!state.result?.mesh && state.mode.kind === "idle";
@@ -4006,7 +4011,37 @@ function exportAvailable(kind: ExportKind): boolean {
   return hasBody;
 }
 
+/** The 3D Print panel, while open. */
+let printPanel: PrintPanel | null = null;
+
+/** Open or close the 3D Print panel: the checks before printing and the export of the part as laid on the bed. */
+function togglePrint(on = !printPanel): void {
+  if (!on) return void printPanel?.close();
+  if (printPanel) return;
+  if (asm.active) return void toast("The 3D Print panel works on one part. Open a part of the assembly in a tab of its own, then choose Export > For 3D Printing", 5200);
+  if (state.mode.kind !== "idle") return void toast("Finish or cancel the current step first");
+  if (!state.result?.mesh) return void toast("There is no solid to print yet");
+  selectFeature(null);
+  state.sel = [];
+  viewer.setSelection([]);
+  printPanel = openPrintPanel({
+    viewer,
+    result: () => (asm.open || state.mode.kind === "sketch" ? null : state.result),
+    features,
+    material: () => state.doc.material,
+    holes: () => kernel.recognizeHoles(),
+    printMesh: (list, clearance) => kernel.printMesh(list, clearance),
+    write: saveAs,
+    baseName: safeName,
+    toast,
+    closed: () => {
+      printPanel = null;
+    },
+  });
+}
+
 async function exportFile(kind: ExportKind): Promise<void> {
+  if (kind === "print") return togglePrint(true);
   if (asm.active) {
     if (kind === "step") return asm.exportSTEP();
     if (kind === "glb") return asm.exportGLB();
@@ -4127,6 +4162,8 @@ function openExportMenu(): void {
       },
     }, h("span", {}, label), h("small", {}, note));
   menu.append(
+    item("For 3D Printing", "checks, bed face, fine mesh", "print"),
+    h("hr"),
     item("STEP", "solid, for CAD and machine shops", "step"),
     item("STL", "mesh, for 3D printing", "stl"),
     item("3MF", "mesh with units, for 3D printing", "3mf"),
@@ -4285,6 +4322,7 @@ function setupKeyboard(): void {
     }
     if (ev.key === "Escape") {
       closeMenu();
+      if (printPanel && m.kind === "idle") return void printPanel.close();
       if (m.kind === "sketch") {
         constrainOpen = false;
         if (!sketcher.cancel()) finishSketch(true);
@@ -4552,6 +4590,7 @@ const asm = new AssemblyUI({
   drawing: { open: openDrawing },
   section: { toggle: toggleSection, set: setSection, get: () => section },
   quickRender: { toggle: toggleQuickRender, on: () => viewer.quickRender },
+  print: { toggle: togglePrint, open: () => !!printPanel },
   measure: {
     toggle: toggleMeasure,
     active: () => measure.active,

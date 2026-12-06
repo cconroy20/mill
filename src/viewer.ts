@@ -37,6 +37,10 @@ export const COLORS = {
 const BASE_COLOR = new THREE.Color(COLORS.part);
 const HOVER_COLOR = new THREE.Color(COLORS.hover).lerp(BASE_COLOR, 0.35);
 const SELECT_COLOR = new THREE.Color(COLORS.select).lerp(BASE_COLOR, 0.15);
+// Print preview: orange for a surface that needs support, blue for a face with a thin wall behind (a pair that
+// stays apart with red/green color blindness).
+const OVERHANG_COLOR = new THREE.Color(0xe07b00);
+const THIN_COLOR = new THREE.Color(0x3f7fd0);
 // Working light: the strengths of the two lamps beside the eye, of the sky light and of the studio reflections.
 const LAMPS = [1.25, 0.55];
 const SKY = 0.7;
@@ -115,6 +119,9 @@ export class Viewer {
   private lamps: THREE.DirectionalLight[] = [];
   private keyLight = new THREE.DirectionalLight(0xffffff, 1.5);
   private ground: THREE.Mesh;
+  // Print preview: surfaces that need support and faces with thin walls are tinted, and the print bed is drawn under the part.
+  private printView: { down: THREE.Vector3; limit: number; thin: Set<number> } | null = null;
+  private printGroup = new THREE.Group();
   private tween: { t0: number; dur: number; from: THREE.Vector3; to: THREE.Vector3; zoom0: number; zoom1: number; target0: THREE.Vector3; target1: THREE.Vector3 } | null = null;
   private ghost = false;
   private sketchGrid: THREE.Object3D | null = null;
@@ -201,7 +208,7 @@ export class Viewer {
     this.scene.add(this.keyLight, this.keyLight.target, this.ground);
 
     this.furniture.add(this.gridGroup);
-    this.scene.add(this.furniture, this.planeGroup, this.partGroup, this.asmGroup, this.contextGroup);
+    this.scene.add(this.furniture, this.planeGroup, this.partGroup, this.asmGroup, this.contextGroup, this.printGroup);
     this.asmGroup.visible = false;
     this.buildGrid(100);
     this.buildAxes();
@@ -569,6 +576,23 @@ export class Viewer {
       }
     };
     this.faceVertexRange.forEach((_, id) => paint(id, this.baseColor));
+    if (this.printView && !this.ghost) {
+      // Faces with a thin wall behind, then the surfaces that hang over the bed (each vertex by its own normal, so a
+      // curved face is tinted only where the face leans too far).
+      for (const id of this.printView.thin) paint(id, THIN_COLOR);
+      const pos = this.mesh.geometry.getAttribute("position").array as Float32Array;
+      const nor = this.mesh.geometry.getAttribute("normal").array as Float32Array;
+      const d = this.printView.down;
+      let bed = -Infinity;
+      for (let i = 0; i < pos.length; i += 3) bed = Math.max(bed, pos[i] * d.x + pos[i + 1] * d.y + pos[i + 2] * d.z);
+      for (let i = 0; i < pos.length; i += 3) {
+        if (nor[i] * d.x + nor[i + 1] * d.y + nor[i + 2] * d.z <= this.printView.limit) continue;
+        if (pos[i] * d.x + pos[i + 1] * d.y + pos[i + 2] * d.z >= bed - 0.02) continue; // on the bed
+        arr[i] = OVERHANG_COLOR.r;
+        arr[i + 1] = OVERHANG_COLOR.g;
+        arr[i + 2] = OVERHANG_COLOR.b;
+      }
+    }
     for (const s of this.selection) if (s.kind === "face") paint(s.id, SELECT_COLOR);
     if (this.hover?.kind === "face") {
       const selected = this.selection.some((s) => s.kind === "face" && s.id === this.hover!.id);
@@ -780,6 +804,7 @@ export class Viewer {
     } else if (this.mesh) {
       this.mesh.geometry.computeBoundingBox();
       box.copy(this.mesh.geometry.boundingBox!);
+      if (this.printView) box.applyMatrix4(this.partGroup.matrix); // the part as laid on the print bed
     } else {
       box.set(new THREE.Vector3(-70, -70, -40), new THREE.Vector3(70, 70, 70));
     }
@@ -928,6 +953,50 @@ export class Viewer {
     }
   }
 
+  // ---------- print preview ----------
+
+  /**
+   * Show how the part would print, or pass null to end the preview. Surfaces that face the bed and lean less than
+   * `angle` degrees from the horizontal are tinted (they need support), as are the faces listed as thin. The bed is
+   * drawn as a rectangle under the part: `bed` gives its corner, the directions of its sides and their lengths.
+   */
+  setPrintPreview(p: { down: V3; angle: number; thinFaces: number[]; bed: { o: V3; x: V3; y: V3; z: V3; size: [number, number] } } | null): void {
+    const before = this.printView ? this.printView.down.clone() : null;
+    this.printGroup.clear();
+    this.printView = p ? { down: new THREE.Vector3(...p.down).normalize(), limit: Math.cos((p.angle * Math.PI) / 180), thin: new Set(p.thinFaces) } : null;
+    if (p) {
+      // The part is drawn as the part will lie on the bed: the bed is the floor of the view, with one corner at the origin.
+      const { o, x, y, z, size } = p.bed;
+      const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      this.partGroup.matrixAutoUpdate = false;
+      this.partGroup.matrix.set(x[0], x[1], x[2], -dot(o, x), y[0], y[1], y[2], -dot(o, y), z[0], z[1], z[2], -dot(o, z), 0, 0, 0, 1);
+      this.partGroup.matrixWorldNeedsUpdate = true;
+      const drop = -0.03; // a hair below the part, so that the two do not flicker
+      const pts = [0, 0, drop, size[0], 0, drop, size[0], size[1], drop, 0, size[1], drop];
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+      g.setIndex([0, 1, 2, 0, 2, 3]);
+      const plate = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0x5b6b7f, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }));
+      plate.renderOrder = -1;
+      const edge = new THREE.LineLoop(new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(pts, 3)), new THREE.LineBasicMaterial({ color: 0x3b4756, transparent: true, opacity: 0.8 }));
+      this.printGroup.add(plate, edge);
+    } else {
+      this.partGroup.matrix.identity();
+      this.partGroup.matrixAutoUpdate = true;
+      this.partGroup.matrixWorldNeedsUpdate = true;
+    }
+    this.applyLighting();
+    this.applyHighlights();
+    this.needsRender = true;
+    // A new way of lying on the bed (or the end of the preview) is brought into view.
+    const now = this.printView?.down ?? null;
+    if (!!before !== !!now || (before && now && before.dot(now) < 0.999)) this.fit(false);
+  }
+
+  get printPreview(): boolean {
+    return !!this.printView;
+  }
+
   // ---------- quick render ----------
 
   /** Switch the quick render on or off: no edge lines, grid or axes; each part in the look of its material; a soft shadow under the model. */
@@ -954,7 +1023,7 @@ export class Viewer {
   /** Lights for the view in force: the working light, or the studio light of the quick render. */
   private applyLighting(): void {
     const showy = this.quick && !(this.ghost && !this.asmGroup.visible);
-    this.furniture.visible = !showy;
+    this.furniture.visible = !showy && !this.printView;
     this.keyLight.visible = showy;
     this.ground.visible = showy;
     // The lamps beside the eye dim to a fill, so that the lamp fixed in the scene shapes the part and the shadow reads.
