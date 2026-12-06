@@ -30,6 +30,20 @@ while [ -n "$todo" ]; do
   done
   todo="$next"
 done
+# The app's window toolkit has already loaded system libraries with the same names as some of these (libjpeg, for
+# one), and a library is loaded only once under a name: the system copy would then stand in for the copy here, and
+# may lack what the copy here has. So each staged library gets a name of its own (libmill_...), and every mention
+# of the old name is changed to the new one. The C++ runtime keeps its name, as is the custom for add-ons.
+renames=""
+for f in "$LIBS"/*; do
+  base=$(basename "$f")
+  case "$base" in libstdc++.so*|libgcc_s.so*) continue ;; esac
+  new="libmill_${base#lib}"
+  mv "$f" "$LIBS/$new"
+  patchelf --set-soname "$new" "$LIBS/$new"
+  renames="$renames --replace-needed $base $new"
+done
+for f in "$LIBS"/* "$NODE"; do patchelf $renames "$f"; done
 # Each file looks for the others beside itself.
 patchelf --set-rpath '$ORIGIN/kernel-libs' "$NODE"
 for f in "$LIBS"/*; do patchelf --set-rpath '$ORIGIN' "$f"; done
