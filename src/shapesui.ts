@@ -65,7 +65,7 @@ export function renderShapesPanel(el: HTMLElement, st: ShapesState, opts: { butt
     el.append(h("div", { class: "field" }, h("label", {}, f.label), input, h("span", { class: "unit" }, getLengthUnit())));
   }
   el.append(problemBox);
-  el.append(h("div", { class: "note" }, kind.parametric ? "Every size becomes a named parameter of the part, to change later." : `${kind.group === "Bar sections" ? "The length becomes a parameter. The section" : "The outline"} is a profile of the part: edit the profile to change the shape later.`));
+  el.append(h("div", { class: "note" }, kind.parametric ? "Each size becomes a named parameter of the part and can be changed later." : `${kind.group === "Bar sections" ? "The length becomes a parameter. The section" : "The outline"} is a profile of the part: edit the profile to change the shape later.`));
   makeBtn.addEventListener("click", make);
   el.append(h("div", { class: "btnrow" }, makeBtn));
   if (opts.note) el.append(h("div", { class: "note" }, opts.note));

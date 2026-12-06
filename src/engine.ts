@@ -457,7 +457,7 @@ function finishNames(names: Names, shape: any): Names {
 
 function applyOp(body: Named | null, tool: Named, op: "add" | "cut"): Named {
   if (!body) {
-    if (op === "cut") throw new Error("Nothing to cut from");
+    if (op === "cut") throw new Error("There is no solid to cut");
     const shape = tool.shape.clone();
     return { shape, names: namesFromIndex(shape, namesByIndex(tool.shape, tool.names)) };
   }
@@ -612,7 +612,7 @@ export class Engine {
       try {
         shape = R.loft(wires, { ruled: !!f.ruled });
       } catch {
-        throw new Error("The loft could not be built. Put the profiles on different planes, in the order the solid passes through them");
+        throw new Error("The loft could not be built. Put the profiles on different planes, in the order in which the solid passes through the planes");
       }
       let v = 0;
       try {
@@ -620,7 +620,7 @@ export class Engine {
       } catch {
         v = 0;
       }
-      if (!R.isShape3D(shape) || !(Math.abs(v) > 1e-9)) throw new Error("The loft has no volume. Put the profiles on different planes, in the order the solid passes through them");
+      if (!R.isShape3D(shape) || !(Math.abs(v) > 1e-9)) throw new Error("The loft has no volume. Put the profiles on different planes, in the order in which the solid passes through the planes");
       return shape;
     } finally {
       for (const w of wires) w.delete?.();
@@ -678,7 +678,7 @@ export class Engine {
     } catch {
       v = 0;
     }
-    if (!(Math.abs(v) > 1e-9)) throw new Error("The sweep has no volume. Draw the cross-section on a plane that the path leaves squarely, not on the plane of the path");
+    if (!(Math.abs(v) > 1e-9)) throw new Error("The sweep has no volume. Draw the cross-section on a plane that the path leaves squarely. A cross-section in the plane of the path sweeps no volume");
     return unify(out);
   }
 

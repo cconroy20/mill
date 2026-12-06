@@ -131,13 +131,13 @@ export const MATERIAL_LIBRARY: MaterialCategory[] = [
   {
     category: "Ceramics",
     materials: [
-      { name: "Alumina 99.5% (CoorsTek AD-995)", density: 3.9, modulus: 370, source: "CoorsTek, Ceramic Properties Standard chart; expansion given only as a 25-1000 C mean, so left out" },
+      { name: "Alumina 99.5% (CoorsTek AD-995)", density: 3.9, modulus: 370, source: "CoorsTek, Ceramic Properties Standard chart; expansion given only as a 25-1000 C mean and not listed here" },
       { name: "Silicon carbide, sintered (Hexoloy SA)", density: 3.1, modulus: 430, cte: 4.02, source: "Saint-Gobain, Hexoloy SA technical data, form B-1045; CTE room temperature to 700 C" },
-      { name: "Silicon carbide, CVD (PureSiC)", density: 3.21, modulus: 462, source: "CoorsTek, Ceramic Properties Standard chart, PureSiC HR; expansion given only as a 25-1000 C mean, so left out" },
+      { name: "Silicon carbide, CVD (PureSiC)", density: 3.21, modulus: 462, source: "CoorsTek, Ceramic Properties Standard chart, PureSiC HR; expansion given only as a 25-1000 C mean and not listed here" },
       { name: "Silicon nitride (Kyocera SN240)", density: 3.3, modulus: 300, cte: 3.3, source: "Kyocera Fineceramics Europe, SN240 data sheet; CTE 40-800 C" },
       { name: "Macor", density: 2.52, modulus: 66.9, cte: 9.3, source: "Corning, Macor machinable glass-ceramic data sheet; CTE 25-300 C" },
       { name: "Aluminum nitride (AN-170)", density: 3.3, modulus: 320, cte: 4.6, source: "Maruwa, AlN substrate property table (maruwa-g.com); CTE 40-400 C" },
-      { name: "Zirconia (Y-TZP)", density: 6.02, modulus: 210, source: "CoorsTek, Ceramic Properties Standard chart, yttria-stabilized zirconia; expansion given only as a 25-1000 C mean, so left out" },
+      { name: "Zirconia (Y-TZP)", density: 6.02, modulus: 210, source: "CoorsTek, Ceramic Properties Standard chart, yttria-stabilized zirconia; expansion given only as a 25-1000 C mean and not listed here" },
     ],
   },
   {

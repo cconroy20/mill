@@ -24,7 +24,7 @@ await step("with one profile the tool says what a sweep needs", async () => {
   await page.click('[data-tool="Sweep"]'); await settle(200);
   // Clicked too early, the tool says in the side panel what is missing and how to get there.
   assert.match(await page.textContent("#inspector"), /A sweep carries a cross-section along a path/);
-  assert.match(await page.textContent('#inspector [data-key="guide-now"]'), /no path and no cross-section yet|still needed/);
+  assert.match(await page.textContent('#inspector [data-key="guide-now"]'), /no path and no cross-section yet|needed next/);
   await page.keyboard.press("Escape"); await settle(150);
   assert.equal(await page.locator('#inspector [data-key="guide-now"]').count(), 0);
   assert.equal(await st("s.doc.features.length"), 1);

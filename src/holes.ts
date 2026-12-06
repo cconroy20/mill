@@ -33,7 +33,7 @@ const ISO_SOURCE = {
   clearance:
     "ISO 273:1979 Fasteners, clearance holes for bolts and screws, Table, fine (H12), medium (H13) and coarse (H14) series; read in the identical Indian Standard IS 1821:1987 (law.resource.org/pub/in/bis/S01/is.1821.1987.pdf)",
   counterbore:
-    "Diameters: DIN 974-1 counterbores for ISO 4762 screws as tabulated in the Noramark counterbore chart (noramark.com/resources/charts/counterbore-dimensions), which attributes them to DIN 974-1; the standard itself was not available. Depths: maximum head height k of ISO 4762:2004 Table 1 (iteh.ai sample copy), flush with the head, no extra clearance",
+    "Diameters: DIN 974-1 counterbores for ISO 4762 screws as tabulated in the Noramark counterbore chart (noramark.com/resources/charts/counterbore-dimensions), which attributes the diameters to DIN 974-1; the standard was not available. Depths: maximum head height k of ISO 4762:2004 Table 1 (iteh.ai sample copy), flush with the head, no extra clearance",
   countersink:
     "ISO 10642 socket countersunk head screws, theoretically sharp head diameter dk max and 90 degree angle, as reproduced by fasten.it (DIN EN ISO 10642, 02/2020 edition table)",
   tap: "Metric coarse thread, 75 percent thread tap drill, from the LittleMachineShop.com Metric Tap and Clearance Drill Sizes chart (M12 is 10.30 mm there; the 10.2 mm of ISO 2306 was not confirmed)",
@@ -41,7 +41,7 @@ const ISO_SOURCE = {
 
 const INCH_SOURCE = {
   clearance:
-    "ASME B18.3 Appendix, Drill and Counterbore Sizes for Socket Head Cap Screws, close and normal fit columns, as reproduced at engineersedge.com (drill_and_counterbore_sizes_14163.htm). Loose fit is not given there, so it is not offered. ASME B18.2.8 itself was not available",
+    "ASME B18.3 Appendix, Drill and Counterbore Sizes for Socket Head Cap Screws, close and normal fit columns, as reproduced at engineersedge.com (drill_and_counterbore_sizes_14163.htm). Loose fit is not given there and is not offered. ASME B18.2.8 was not available",
   counterbore:
     "Diameters: ASME B18.3 Appendix counterbore diameter B (engineersedge.com copy). Depths: maximum head height of the socket head cap screw, equal to the nominal diameter, from the Noramark counterbore chart; flush with the head",
   countersink:

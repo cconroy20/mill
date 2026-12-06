@@ -52,7 +52,7 @@ await step("sizes that cannot make the shape are refused; a sphere opens in a ta
   assert.match(await page.textContent('#inspector [data-key="shape-problem"]'), /inside diameter must be less/);
   assert.ok(await page.locator('#inspector [data-key="shape-make"]').isDisabled());
   await page.selectOption('#inspector select[data-key="shape-kind"]', "sphere"); await settle(150);
-  assert.match(await page.textContent("#inspector"), /opens as a new part in its own tab/);
+  assert.match(await page.textContent("#inspector"), /opens as a new part in a new tab/);
   const d = page.locator('#inspector input[data-key="shape-diameter"]');
   await d.fill("30"); await d.press("Enter");
   await page.waitForFunction(() => window.mill.state.doc.name === "Sphere" && window.mill.state.result?.mesh, null, { timeout: 30000 }); await quiet();

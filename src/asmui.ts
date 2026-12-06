@@ -892,7 +892,7 @@ export class AssemblyUI {
   isolateSelected(): void {
     const asm = this.asm;
     const inst = this.selectedInstance();
-    if (!asm || !inst) return void this.deps.toast("Select a part to show alone");
+    if (!asm || !inst) return void this.deps.toast("Select a part to show by itself");
     this.edit(() => asm.instances.forEach((i) => (i.hidden = i.id === inst.id ? undefined : true)));
     this.show();
     this.deps.viewer.fit();
@@ -1222,7 +1222,7 @@ export class AssemblyUI {
       .map((f) => ({ f, seat: seatInHole(faces, f, local, bearing) }))
       .filter((z) => !!z.seat && (z.f === picked || !taken.has(z.seat.bore.id)))
       .map((z) => z.seat!);
-    if (!seats.length) return this.deps.toast("There is no flat face around this hole for the hardware to rest on", 4200), 0;
+    if (!seats.length) return this.deps.toast("This hole has no flat face around the rim where the hardware can rest", 4200), 0;
     this.inserting = true;
     try {
       const placed: AsmInstance[] = [];
@@ -1429,8 +1429,8 @@ export class AssemblyUI {
         ? `Insert: click a hole to put ${this.hw.everyHole ? "the hardware into every hole of that kind" : "the hardware into the hole"}. The hardware comes in from the side in view. Esc ends`
         : this.tool === "mate"
         ? this.firstPick
-          ? "Now click the face on the other part that the first face should meet. Esc starts over"
-          : "Mate: click a face on the part that should move. Two flat faces come together; two round faces (holes, pins) line up"
+          ? "Now click the face on the other part that the first face should meet. Esc clears the first face"
+          : "Mate: click a face on the part that should move. Two flat faces come together, and two round faces (holes, pins) take one center line"
         : this.asm!.instances.length
           ? "Click a part to select the part, then drag the handle to move or turn the part. Double-click a part to edit the part. Drag empty space to orbit"
           : "Add Part brings in a Mill part or a STEP file. New Part starts a part from nothing";
@@ -1461,15 +1461,15 @@ export class AssemblyUI {
       tb("open", "Add Part", "Add a Mill part or a STEP file to the assembly", () => this.deps.chooseFiles()),
       tb("file", "New Part", "Start a new part inside the assembly", () => this.newPart()),
       tb("shapes", "Shapes", "Add a ready-made shape as a part: block, cylinder, sphere, cone, tube, bar sections", () => this.toggleShapes(), { active: this.showShapes }),
-      tb("hardware", "Hardware", "Standard hardware: socket head cap screws, hex nuts, plain washers and dowel pins in ISO sizes", () => this.toggleHardware(), { active: this.showHardware }),
+      tb("hardware", "Hardware", "Standard hardware: socket head, button head and countersunk screws, hex nuts, plain washers and dowel pins, in ISO and inch sizes", () => this.toggleHardware(), { active: this.showHardware }),
       sep(),
       tb("move", "Move", "Move the selected part: drag an arrow of the handle, or a square to slide in a plane (G)", () => this.setTool("move"), { active: this.tool === "move" }),
       tb("turn", "Turn", "Turn the selected part: drag a ring of the handle, in steps of 15 degrees (R)", () => this.setTool("turn"), { active: this.tool === "turn" }),
-      tb("mate", "Mate", "Mate two parts: click a face on the part that should move, then a face on the other part. Flat faces come together; round faces line up (A)", () => this.setTool(this.tool === "mate" ? "move" : "mate"), { active: this.tool === "mate", disabled: this.asm!.instances.length < 2 }),
+      tb("mate", "Mate", "Mate two parts: click a face on the part that should move, then a face on the other part. Flat faces come together, and round faces take one center line (A)", () => this.setTool(this.tool === "mate" ? "move" : "mate"), { active: this.tool === "mate", disabled: this.asm!.instances.length < 2 }),
       sep(),
       tb("pattern", "Copy", "Place one more of the selected part (D)", () => this.copySelected(), { disabled: !has }),
       tb("measure", "Measure", "Measure between two faces: the distance between flat faces or center lines, and the angle (M)", () => this.setTool(this.tool === "measure" ? "move" : "measure"), { active: this.tool === "measure", disabled: !this.asm!.instances.length }),
-      tb("check", "Check", "Check the parts for overlap: lists every pair of parts that share volume", () => void this.checkOverlaps(), { disabled: this.asm!.instances.length < 2 }),
+      tb("check", "Check", "Check the parts for overlap: lists the pairs of parts that share volume", () => void this.checkOverlaps(), { disabled: this.asm!.instances.length < 2 }),
       tb("list", "Parts List", "The parts list: each distinct part with count, material and mass, and a CSV file of the list", () => this.toggleBom(), { active: this.showBom, disabled: !this.asm!.instances.length }),
       sep(),
       tb("sketch", "Edit Part", "Open the selected part with the part tools; the other parts stay in view (double-click, or Enter)", () => this.selected && this.editPart(this.selected), { disabled: !has }),
@@ -1532,7 +1532,7 @@ export class AssemblyUI {
     };
     const hiddenCount = asm.instances.filter((i) => i.hidden).length;
     if (hiddenCount) {
-      el.append(h("div", { class: "row showall", title: "Show every part again", onclick: () => this.showAll() }, h("span", { html: ICONS.eye.replace("<svg", '<svg class="ficon"') }), h("span", { class: "name" }, `Show all (${hiddenCount} hidden)`)));
+      el.append(h("div", { class: "row showall", title: "Show the hidden parts again", onclick: () => this.showAll() }, h("span", { html: ICONS.eye.replace("<svg", '<svg class="ficon"') }), h("span", { class: "name" }, `Show all (${hiddenCount} hidden)`)));
     }
     // Rows inside a sub-assembly stand in from the left, one step for each level.
     const inset = (row: HTMLElement, depth: number): HTMLElement => {
@@ -1566,7 +1566,7 @@ export class AssemblyUI {
               {
                 class: `row group${open ? " open" : ""}`,
                 "data-part": inst.part,
-                title: open ? "Click to fold the list of placements" : "Click to list every placement",
+                title: open ? "Click to fold the list of placements" : "Click to list the placements",
                 onclick: () => {
                   if (open) {
                     this.openGroups.delete(key);
@@ -1639,8 +1639,8 @@ export class AssemblyUI {
               h("span", { class: "chev" }, open ? "▾" : "▸"),
               h("span", { class: "name" }, g.name),
               h("span", { class: "tag" }, `${members.length} parts`),
-              h("button", { class: "rowbtn eye", title: hidden ? "Show every part of the sub-assembly" : "Hide every part of the sub-assembly", html: ICONS[hidden ? "eyeoff" : "eye"], onclick: (ev: Event) => { ev.stopPropagation(); this.setGroupHidden(g.id, !hidden); } }),
-              h("button", { class: "rowbtn", title: "Delete the sub-assembly: every part inside", html: ICONS.trash, onclick: (ev: Event) => { ev.stopPropagation(); this.deleteGroup(g.id); } }),
+              h("button", { class: "rowbtn eye", title: hidden ? "Show the parts of the sub-assembly" : "Hide the parts of the sub-assembly", html: ICONS[hidden ? "eyeoff" : "eye"], onclick: (ev: Event) => { ev.stopPropagation(); this.setGroupHidden(g.id, !hidden); } }),
+              h("button", { class: "rowbtn", title: "Delete the sub-assembly and the parts inside", html: ICONS.trash, onclick: (ev: Event) => { ev.stopPropagation(); this.deleteGroup(g.id); } }),
             ),
             depth,
           ),
@@ -1838,7 +1838,7 @@ export class AssemblyUI {
       ),
     );
     el.append(check("hw-fromhole", "Size from the hole", this.hw.fromHole, (v) => (this.hw.fromHole = v)));
-    el.append(check("hw-every", "Every matching hole", this.hw.everyHole, (v) => (this.hw.everyHole = v)));
+    el.append(check("hw-every", "All matching holes", this.hw.everyHole, (v) => (this.hw.everyHole = v)));
     if (family.kind === "shcs" || family.kind === "bhcs") el.append(check("hw-washer", "Washer under the head", this.hw.washer, (v) => (this.hw.washer = v)));
 
   }
@@ -1989,12 +1989,12 @@ export class AssemblyUI {
       `<div><b>${fmtLen(d[0], 2)} × ${fmtLen(d[1], 2)} × ${fmtLen(d[2], 2)}</b> ${getLengthUnit()}</div>` +
       (grams > 0 ? `<div>Mass <b>${fmtMass(grams)}</b>${without ? ` (${without} part${without === 1 ? "" : "s"} with no material left out)` : ""}</div>` : "");
     if (n > 1) {
-      const slider = h("input", { type: "range", min: "0", max: "100", step: "1", value: String(Math.round(this.explode * 100)), id: "explode", title: "Exploded view: the parts are drawn apart so that each one can be seen. The assembly itself does not change" });
+      const slider = h("input", { type: "range", min: "0", max: "100", step: "1", value: String(Math.round(this.explode * 100)), id: "explode", title: "Exploded view: the parts are drawn apart so that each part can be seen. The assembly does not change" });
       slider.addEventListener("input", () => this.setExplode(Number(slider.value) / 100));
       el.append(h("label", { class: "explode" }, h("span", {}, "Explode"), slider));
     }
     // The palette of the part colors: each part keeps its position in the palette when the palette changes.
-    const pick = h("select", { id: "palette", title: "The colors of the parts. Every palette keeps the parts apart for red/green color blindness" }, ...Object.keys(PALETTES).map((name) => h("option", { value: name }, name))) as HTMLSelectElement;
+    const pick = h("select", { id: "palette", title: "The colors of the parts. Each palette keeps the parts distinguishable with red-green color blindness" }, ...Object.keys(PALETTES).map((name) => h("option", { value: name }, name))) as HTMLSelectElement;
     pick.value = PALETTES[asm.palette ?? ""] ? asm.palette! : "Pastel";
     pick.addEventListener("change", () => {
       this.edit(() => setPalette(asm, pick.value));
@@ -2163,7 +2163,7 @@ export class AssemblyUI {
       colors.append(h("button", {
         class: `swatch${(inst.color ?? PART_COLORS[0]) === c ? " on" : ""}`,
         style: `background:${c}`,
-        title: "Color of every placement of this part",
+        title: "Color of this part, in each place the part is used",
         "data-color": c,
         onclick: () => {
           this.edit(() => instancesOf(asm, part.id).forEach((i) => (i.color = c)));
@@ -2206,7 +2206,7 @@ export class AssemblyUI {
         h("button", { class: "btn", title: "Put the part back at the origin with no turn", onclick: () => { this.edit(() => { inst.pos = [0, 0, 0]; inst.quat = [0, 0, 0, 1]; }); moved(); } }, "Reset Place"),
         h("button", { class: "btn danger", onclick: () => this.deleteSelected() }, "Delete")),
       h("div", { class: "btnrow" },
-        h("button", { class: "btn", "data-key": "isolate", title: "Hide every other part (I). Show all, at the top of the parts list, brings the parts back", onclick: () => this.isolateSelected() }, "Show Alone"),
+        h("button", { class: "btn", "data-key": "isolate", title: "Hide the other parts (I). Show all, at the top of the parts list, brings the parts back", onclick: () => this.isolateSelected() }, "Show Alone"),
         h("button", { class: "btn", "data-key": "savepart", title: "Write this part to a separate Mill part file. In the desktop app the part then stays linked to the file", onclick: () => void this.savePartFile(inst.id) }, "Save to File")),
     );
     if (focus) el.querySelector<HTMLInputElement>(`input[data-key="${focus}"]`)?.focus();

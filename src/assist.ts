@@ -257,12 +257,12 @@ export async function resolveFeatures(raw: any[], old: PartDocument, kept: Map<s
       continue;
     }
     if (f.type === "sketch") {
-      if (!Array.isArray(f.profiles)) return `Sketch "${f.id}" has no profiles`;
+      if (!Array.isArray(f.profiles)) return `The profile feature "${f.id}" has no profiles`;
       if (f.plane?.kind === "face") {
-        const s = await face(f.plane.pick ?? f.plane.sig, `Sketch "${f.id}"`);
+        const s = await face(f.plane.pick ?? f.plane.sig, `The profile feature "${f.id}"`);
         if (typeof s === "string") return s;
         f.plane = { kind: "face", sig: s };
-      } else if (!(f.plane?.kind === "base" && ["XY", "XZ", "YZ"].includes(f.plane.name))) return `Sketch "${f.id}" has no valid plane`;
+      } else if (!(f.plane?.kind === "base" && ["XY", "XZ", "YZ"].includes(f.plane.name))) return `The profile feature "${f.id}" has no valid plane`;
     } else if (f.type === "fillet" || f.type === "chamfer") {
       const list = f.edges;
       const sigs: EdgeSig[] = [];

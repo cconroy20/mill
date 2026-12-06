@@ -259,7 +259,7 @@ let autosaveSkipped = false;
 function autosave(): void {
   const weight = asm.open ? asm.weight() : features().reduce((n, f) => n + (f.type === "import" ? f.data.length : 0), 0);
   if (weight > AUTOSAVE_LIMIT) {
-    if (!autosaveSkipped) toast("This document is too large to be kept automatically between sessions. Save it to a file", 6000);
+    if (!autosaveSkipped) toast("This document is too large to be kept automatically between sessions. Save the document to a file", 6000);
     autosaveSkipped = true;
   } else {
     autosaveSkipped = false;
@@ -658,7 +658,7 @@ function toolSweep(): void {
       title: "Sweep",
       lines: [
         "A sweep carries a cross-section along a path.",
-        path ? `The path is there (${path.name}). The cross-section is still needed.` : section ? "A cross-section is there. The path is still needed." : "This part has no path and no cross-section yet.",
+        path ? `The path is there (${path.name}). The cross-section is needed next.` : section ? "A cross-section is there. The path is needed next." : "This part has no path and no cross-section yet.",
         "1. Draw the path in one profile: lines and arcs, ended with Shift+Enter, or one circle for a ring.",
         "2. Draw the cross-section in a second profile, where the path starts, on a plane the path leaves squarely.",
         "3. Click Sweep.",
@@ -842,7 +842,7 @@ function foundHolesSection(el: HTMLElement): void {
   el.append(h("div", { class: "hole-head" }, "Holes in the solid"));
   if (!fresh) {
     el.append(
-      h("div", { class: "note" }, "Mill can find the round holes from the shape of the solid and list them by size."),
+      h("div", { class: "note" }, "Mill can find the round holes from the shape of the solid and list the holes by size."),
       h("div", { class: "btnrow" }, h("button", { class: "btn", id: "findholes", disabled: findingHoles, onclick: () => void findHoles() }, findingHoles ? "Looking for holes…" : "Find holes")),
     );
     return;
@@ -852,7 +852,7 @@ function foundHolesSection(el: HTMLElement): void {
     return;
   }
   const total = fresh.groups.reduce((n, g) => n + g.holes.length, 0);
-  el.append(h("div", { class: "note" }, `${total} hole${total === 1 ? "" : "s"} in ${fresh.groups.length} size${fresh.groups.length === 1 ? "" : "s"}. Point at a row to see the holes. Make editable fills the holes and drills them again as a Hole feature.`));
+  el.append(h("div", { class: "note" }, `${total} hole${total === 1 ? "" : "s"} in ${fresh.groups.length} size${fresh.groups.length === 1 ? "" : "s"}. Point at a row to see the holes. Make editable fills the holes and drills the same holes again as a Hole feature.`));
   fresh.groups.forEach((g, k) => {
     const ids = new Set(g.holes.flatMap((q) => q.faces));
     const show = (on: boolean) => {
@@ -862,8 +862,8 @@ function foundHolesSection(el: HTMLElement): void {
     el.append(
       h("div", { class: "found-hole", "data-group": String(k), onmouseenter: () => show(true), onmouseleave: () => show(false) },
         h("span", {}, holeGroupText(g.holes)),
-        h("button", { class: "btn", title: "Fill these holes and drill them again as a Hole feature whose sizes can be changed", onclick: () => void makeHolesEditable(g.holes) }, "Make editable"),
-        h("button", { class: "btn", "data-act": "fill", title: "Remove these holes: fill them with material", onclick: () => void makeHolesEditable(g.holes, true) }, "Fill")),
+        h("button", { class: "btn", title: "Fill these holes and drill the same holes again as a Hole feature whose sizes can be changed", onclick: () => void makeHolesEditable(g.holes) }, "Make editable"),
+        h("button", { class: "btn", "data-act": "fill", title: "Remove these holes. The holes are filled with material", onclick: () => void makeHolesEditable(g.holes, true) }, "Fill")),
     );
   });
 }
@@ -884,7 +884,7 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Pro
     .filter((q) => q.planar && dot(q.n, h0.dir) < -0.9999 && holes.every((w) => Math.abs(dot(sub(w.at, q.c), q.n)) < tol))
     .sort((a, b) => b.area - a.area)[0];
   if (!entry) {
-    toast("These holes do not start on one flat face, so they cannot be made editable yet", 4500);
+    toast("These holes do not start on one flat face and cannot be made editable yet", 4500);
     return;
   }
   const sig = faceSig(entry);
@@ -1815,7 +1815,7 @@ function renderToolbar(): void {
   const hasBody = !!state.result?.mesh;
   const sep = () => h("div", { class: "sep" });
   // A part of an assembly, opened for editing: the way back comes first.
-  if (asm.editing) el.append(tb("back", "Assembly", "Back to the assembly. The part keeps its changes, in every place the part is used", () => void asm.finishEdit(), { primary: true, disabled: !idle }), sep());
+  if (asm.editing) el.append(tb("back", "Assembly", "Back to the assembly. The changes to the part are kept, in each place the part is used", () => void asm.finishEdit(), { primary: true, disabled: !idle }), sep());
   // Ready-made shapes start a new part, so the button is not offered while a part of an assembly is open.
   if (!asm.editing) el.append(tb("shapes", "Shapes", "Start a part from a ready-made shape: block, cylinder, sphere, cone, tube, bar sections", () => toggleShapes(), { disabled: !idle, active: shapesOpen }), sep());
   // A tool that cannot be used now says why in its tip. The tool that is asking for a click is lit.
@@ -1902,7 +1902,7 @@ function renderFileButtons(): void {
     tb("save", "", "Save (⌘S)", () => void saveDocument(), { iconOnly: true }),
     tb("export", "Export", asm.active ? "Export the assembly: one STEP file, a drawing, or the parts list" : "Export STEP, STL, 3MF, OBJ, GLB, PLY, DXF or a drawing", () => openExportMenu(), {}),
   );
-  const seg = h("div", { class: "seg unitseg", id: "unitseg", title: "Units for every length shown and typed. The part itself does not change" });
+  const seg = h("div", { class: "seg unitseg", id: "unitseg", title: "Units for the lengths shown and typed. The part does not change" });
   for (const u of ["mm", "in"] as LengthUnit[]) seg.append(h("button", { class: getLengthUnit() === u ? "on" : "", "data-unit": u, onclick: () => setUnits(u) }, u));
   el.prepend(seg, h("div", { class: "sep" }));
 }
@@ -1967,7 +1967,7 @@ function renderBanner(): void {
       tb("poly", "Line", "Line and arc outline (L). Press A while drawing for a tangent arc; click the first point or press Enter to close; Shift+Enter ends the chain open", () => sketcher.setTool("poly"), { active: sketcher.tool === "poly" }),
       tb("trim", "Trim", "Trim (K): click the piece of a line or arc to remove, between the nearest crossings. The crossing shapes become one path that shares the new end points", () => sketcher.setTool("trim"), { active: sketcher.tool === "trim" }),
       tb("project", "Project", "Project (Y): click an edge of the part that lies in the plane of the profile to bring the edge in as a guide that follows the part. The Dimension and constraint tools also take such an edge directly", () => sketcher.setTool("project"), { active: sketcher.tool === "project" }),
-      tb("extend", "Extend", "Extend (U): click a path segment near its free end to lengthen the segment to the next crossing", () => sketcher.setTool("extend"), { active: sketcher.tool === "extend" }),
+      tb("extend", "Extend", "Extend (U): click a path segment near the free end to lengthen the segment to the next crossing", () => sketcher.setTool("extend"), { active: sketcher.tool === "extend" }),
       tb("split", "Split", "Split (B): click a line or arc to put a point there. The two parts stay in line", () => sketcher.setTool("split"), { active: sketcher.tool === "split" }),
       t("dim", "dim", "Dimension", "D"),
       constrainMenu(),
@@ -2491,7 +2491,7 @@ function numField(
     const lock = () => {
       const e = ex?.get();
       sl.disabled = !!e;
-      sl.title = e ? `This number comes from the expression "${e}". Change the parameter, or type a number in the field to take over` : "Drag to change, with a live preview";
+      sl.title = e ? `This number comes from the expression "${e}". Change the parameter, or type a number in the field to replace the expression` : "Drag to change, with a live preview";
     };
     fill();
     lock();
@@ -2603,7 +2603,7 @@ function renderInspectorBody(): void {
     el.classList.add("show");
     renderShapesPanel(el, shapesState, {
       button: "New Part",
-      note: features().length ? "The shape opens as a new part in its own tab." : "",
+      note: features().length ? "The shape opens as a new part in a new tab." : "",
       make: (doc) => {
         shapesOpen = false;
         void inNewTab(() => setDocument(doc)).then(() => toast(`New part: ${doc.name}`));
@@ -2649,7 +2649,7 @@ function renderInspectorBody(): void {
 
   switch (f.type) {
     case "import": {
-      el.append(h("div", { class: "note" }, `Solid read from a STEP file (${fmtNum(f.data.length / 1024, 0)} kB). A STEP file holds the finished surfaces only, not the features that made them. Draw a profile on a face to cut or add material.`));
+      el.append(h("div", { class: "note" }, `Solid read from a STEP file (${fmtNum(f.data.length / 1024, 0)} kB). A STEP file holds the finished surfaces and no feature list. Draw a profile on a face to cut or add material.`));
       foundHolesSection(el);
       break;
     }
@@ -2684,7 +2684,7 @@ function renderInspectorBody(): void {
       el.append(segField("Axis", [["x", "Profile X"], ["y", "Profile Y"]], () => f.axis, (v) => edit(() => (f.axis = v))));
       el.append(numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: -360, max: 360, step: 5, slider: [f.angle < 0 ? -360 : 0, 360] }));
       el.append(segField("Operation", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) => edit(() => (f.op = v))));
-      el.append(h("div", { class: "note" }, "The axis passes through the profile origin. Keep every shape on one side of the axis."));
+      el.append(h("div", { class: "note" }, "The axis passes through the profile origin. Keep the shapes on one side of the axis."));
       el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit profile")));
       break;
     }
@@ -2778,7 +2778,7 @@ function renderInspectorBody(): void {
       el.append(
         h("div", { class: "btnrow" },
           h("button", { class: "btn", onclick: () => { edit(() => (f.spin = ((f.spin + 90 + 180) % 360) - 180)); renderInspector(); } }, "Turn 90°"),
-          h("button", { class: "btn", title: "Put the chosen face on top instead of on the bottom, or back", onclick: () => { edit(() => (f.up = f.up ? undefined : true)); renderInspector(); } }, "Flip over")),
+          h("button", { class: "btn", title: "Turn the part over: the chosen face goes to the top, or back to the bottom", onclick: () => { edit(() => (f.up = f.up ? undefined : true)); renderInspector(); } }, "Flip over")),
       );
       break;
     }
@@ -3329,7 +3329,7 @@ function setupGizmo(): void {
     h("span", { class: "vsep" }),
     h("button", { id: "sectionbtn", title: "Cut the view with a plane to see inside (the part is unchanged)", onclick: () => toggleSection() }, "Section"),
     h("button", { id: "measurebtn", title: "Measure distances, sizes and angles on the part (M)", onclick: () => toggleMeasure() }, "Measure"),
-    h("button", { id: "renderbtn", title: "Quick render: the finished model with no edge lines, each part in the look of its material, over a soft shadow", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleQuickRender(); } }, "Render"),
+    h("button", { id: "renderbtn", title: "Quick render: the finished model with no edge lines, each part in the look of the chosen material, over a soft shadow", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleQuickRender(); } }, "Render"),
     h("span", { class: "vsep" }),
     h("button", { id: "assistbtn", title: "Ask Claude to make or change the part from a description", onclick: () => toggleAssist() }, "Claude"),
     h("button", { id: "helpbtn", title: "Keyboard shortcuts (?)", onclick: () => toggleHelp() }, "?"),
@@ -3344,14 +3344,14 @@ function shortcutList(): { title: string; rows: [string, string][] }[] {
   const file: [string, string][] = [["⌘Z  ⇧⌘Z", "Undo, redo"], ["⌘S  ⇧⌘S", "Save, save as"], ["⌘O", "Open"], ["?", "This sheet"]];
   if (asm.active) {
     return [
-      { title: "Assembly", rows: [["Click", "Select a placed part"], ["Double-click  Enter", "Edit the part"], ["G", "Move handle"], ["R", "Turn handle"], ["A", "Mate two faces"], ["M", "Measure between two faces"], ["D", "One more of the selected part"], ["I", "Show the selected part alone, or all parts again"], ["Delete", "Delete the selected part or mate"], ["Esc", "Drop the selection, or leave the tool"]] },
+      { title: "Assembly", rows: [["Click", "Select a placed part"], ["Double-click  Enter", "Edit the part"], ["G", "Move handle"], ["R", "Turn handle"], ["A", "Mate two faces"], ["M", "Measure between two faces"], ["D", "One more of the selected part"], ["I", "Show the selected part by itself, or all parts again"], ["Delete", "Delete the selected part or mate"], ["Esc", "Drop the selection, or leave the tool"]] },
       { title: "View", rows: view },
       { title: "File", rows: file },
     ];
   }
   if (state.mode.kind === "sketch") {
     return [
-      { title: "Drawing a profile", rows: [["V", "Select"], ["L", "Line (A switches the next piece to an arc)"], ["R  T", "Rectangle from a corner, from the center"], ["C", "Circle"], ["O", "Slot"], ["D", "Dimension"], ["K  U  B", "Trim, extend, split"], ["Y", "Project an edge of the part"], ["X", "Construction line on or off"], ["Enter", "Close the outline; then finish the profile"], ["Shift + Enter", "End a chain of lines open (a path)"], ["Delete", "Delete the selected shape"], ["Esc", "Stop the tool; then finish the profile"]] },
+      { title: "Drawing a profile", rows: [["V", "Select"], ["L", "Line (A switches the next piece to an arc)"], ["R  T", "Rectangle from a corner, from the center"], ["C", "Circle"], ["O", "Slot"], ["D", "Dimension"], ["K  U  B", "Trim, extend, split"], ["Y", "Project an edge of the part"], ["X", "Make the selected line a construction line, or a solid line again"], ["Enter", "Close the outline; then finish the profile"], ["Shift + Enter", "End a chain of lines open (a path)"], ["Delete", "Delete the selected shape"], ["Esc", "Stop the tool; then finish the profile"]] },
       { title: "Constraints", rows: CONSTRAINT_KEYS.map((c) => [c.key, c.label] as [string, string]) },
       { title: "View", rows: view },
     ];
@@ -3695,7 +3695,7 @@ function closeTab(id: string = activeTab): Promise<void> {
     if (inView) await settleInView();
     const edited = inView ? (asm.open ? asm.edited && asm.asm!.instances.length > 0 : partEdited()) : tabs[k].edited;
     const name = inView ? (asm.open ? asm.asm!.name || "Assembly" : state.doc.name || "Untitled") : tabs[k].name;
-    if (edited && !confirm(`Close ${name}? The changes are kept only if you saved them.`)) return;
+    if (edited && !confirm(`Close ${name}? The changes are kept only if the file was saved.`)) return;
     tabs.splice(k, 1);
     if (!inView) return renderTabs();
     asm.close();
@@ -4059,7 +4059,7 @@ function runCommand(command: string, arg: any): void {
     }
     case "default-part":
       if (state.mode.kind === "sketch") finishSketch(false);
-      if (asm.open ? !asm.edited || !asm.asm!.instances.length || confirm("Open the default part? The assembly has changes that are not saved.") : !features().length || confirm("Open the default part? The current part is kept only if you saved it.")) void loadDefaultPart();
+      if (asm.open ? !asm.edited || !asm.asm!.instances.length || confirm("Open the default part? The assembly has changes that are not saved.") : !features().length || confirm("Open the default part? The current part is kept only if the part was saved.")) void loadDefaultPart();
       break;
     case "units":
       setUnits(arg === "in" ? "in" : "mm");

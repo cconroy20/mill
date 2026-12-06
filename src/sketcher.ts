@@ -706,7 +706,7 @@ export class Sketcher {
     this.warnedFixed = true;
     setTimeout(() => (this.warnedFixed = false), 1500);
     const projected = this.selected !== null && !!this.profiles[this.selected]?.external;
-    this.notice(projected ? "A projected edge follows the part and cannot be moved in the profile" : "That shape is fixed. Click it with the Fix tool to free it");
+    this.notice(projected ? "A projected edge follows the part and cannot be moved in the profile" : "That shape is fixed. A click with the Fix tool frees the shape");
   }
 
   private pointerUp(ev: PointerEvent): void {
@@ -1416,9 +1416,9 @@ export class Sketcher {
       case "equal":
         return n ? "Pick the shape that follows" : "Pick a circle, slot or rectangle edge";
       case "symmetric":
-        return this.picks[0]?.t === "line" ? (n === 1 ? "Pick the first point" : "Pick the second point") : n ? "Pick the second point" : "Pick the first point, or a line to mirror about";
+        return this.picks[0]?.t === "line" ? (n === 1 ? "Pick the first point" : "Pick the second point") : n ? "Pick the second point" : "Pick the first point, or the line of the mirror";
       case "fix":
-        return "Click a shape to fix or free it";
+        return "Click a shape to fix or free the shape";
       default:
         return "";
     }
