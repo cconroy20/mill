@@ -55,8 +55,8 @@ import { groupSolids, nameSolids, stepSolids, stepTree } from "./stepnames.ts";
 import type { StepNode, StepSolid } from "./stepnames.ts";
 import { PURCHASE_DEFAULTS, parsePrefixes, purchasedKind } from "./purchased.ts";
 import type { PurchaseRules } from "./purchased.ts";
-import { emptyDocument, newId } from "./model.ts";
-import type { Finish, PartDocument, V3 } from "./model.ts";
+import { emptyDocument, MISSING_GEOMETRY, newId } from "./model.ts";
+import type { Finish, ImportFeature, PartDocument, V3 } from "./model.ts";
 import { evalLength, evalNumber, fmtLen, fmtNum, getLengthUnit, h, ICONS } from "./util.ts";
 import { COLORS } from "./viewer.ts";
 import { FINISHES, lookOf } from "./looks.ts";
@@ -123,6 +123,8 @@ export interface AsmDeps {
   /** Desktop app only: read a file by its full path (null if the file cannot be read), and write one. */
   readFile?(path: string): Promise<string | null>;
   writeFile?(path: string, text: string): Promise<boolean>;
+  /** Desktop app only: the path of a STEP file the user picks, or null. */
+  chooseStep?(title: string): Promise<string | null>;
   /** Save an exported file (a save dialog in the desktop app, a download in the browser). False if cancelled. */
   saveAs(name: string, data: string | ArrayBuffer, mime: string, kind: string, ext: string): Promise<boolean>;
   /** Write a file: returns the path (desktop app), "" for a browser download, or null if cancelled. */
@@ -425,7 +427,78 @@ export class AssemblyUI {
     const t0 = performance.now();
     this.show();
     this.showSeconds = +((performance.now() - t0) / 1000).toFixed(1);
+    void this.recoverGeometry();
   }
+
+  /** STEP files whose parts were missing and that were read again (or could not be), by path: each is tried once. */
+  private recovered = new Set<string>();
+
+  /**
+   * Parts whose geometry should be in the geometry cache of the computer but is not (an assembly from another
+   * computer, or a cleared cache): the STEP file the parts came from is read again, which puts the geometry back.
+   * A STEP file that is not where the parts say is looked for with the user. A file that changed since the parts
+   * were read cannot give the same geometry, and the parts stay missing.
+   */
+  private async recoverGeometry(): Promise<void> {
+    const asm = this.asm;
+    if (!asm || this.recovering) return;
+    const missing = asm.parts.filter((p) => Object.values(this.built.get(p.id)?.result.errors ?? {}).some((e) => e.startsWith(MISSING_GEOMETRY)));
+    if (!missing.length) return;
+    // The STEP files, by the name of the content in the cache.
+    const files = new Map<string, { source: string; parts: AsmPart[] }>();
+    for (const p of missing) {
+      const f = p.doc.features.find((g): g is ImportFeature => g.type === "import" && g.format === "ref");
+      if (!f?.source) continue;
+      const key = f.data.split("/")[0];
+      const entry = files.get(key) ?? { source: f.source, parts: [] };
+      entry.parts.push(p);
+      files.set(key, entry);
+    }
+    this.recovering = true;
+    try {
+      for (const [key, { source, parts }] of files) {
+        if (this.recovered.has(key)) continue;
+        this.recovered.add(key);
+        const name = source.split(/[\\/]/).pop()!;
+        const lead = `The geometry of ${parts.length} part${parts.length === 1 ? "" : "s"} from ${name} is not in the cache of this computer`;
+        let file = source;
+        let read = await this.readStep(name, 0, () => this.deps.kernel.splitSTEPFile(file)).catch(() => null);
+        // The STEP file is not where the parts say: the user may know where the file is now.
+        if (!read && this.deps.chooseStep && confirm(`${lead}, and ${name} is not at ${source}. Find the STEP file?`)) {
+          const chosen = await this.deps.chooseStep(`Find ${name}`);
+          if (chosen) {
+            file = chosen;
+            read = await this.readStep(chosen.split(/[\\/]/).pop()!, 0, () => this.deps.kernel.splitSTEPFile(chosen)).catch((err) => (this.deps.toast(String(err?.message ?? err), 6000), null));
+          }
+        }
+        if (this.asm !== asm) return;
+        if (!read) {
+          this.deps.toast(`${lead}. Without ${name} the parts cannot be shown`, 7000);
+          continue;
+        }
+        if ((read.split as SplitStep & { key: string }).key !== key) {
+          this.deps.toast(`${lead}, and ${file.split(/[\\/]/).pop()} is not the same file as the one the parts were read from: the file has changed since`, 8000);
+          continue;
+        }
+        // The geometry is back in the cache. The kernels forget the failed reads, and the parts are built again
+        // (with the new place of the file, if the file moved).
+        await this.deps.kernel.forgetParts(parts.map((p) => p.id));
+        for (const p of parts) this.built.delete(p.id);
+        if (file !== source) {
+          for (const p of asm.parts) {
+            if (!p.doc.features.some((g) => g.type === "import" && g.format === "ref" && g.source === source)) continue;
+            p.doc = { ...p.doc, features: p.doc.features.map((g) => (g.type === "import" && g.source === source ? { ...g, source: file } : g)) };
+          }
+          this.deps.changed();
+        }
+        this.deps.toast(`Read ${file.split(/[\\/]/).pop()} again for the geometry of ${parts.length} part${parts.length === 1 ? "" : "s"}`, 4200);
+      }
+    } finally {
+      this.recovering = false;
+    }
+    if (this.asm === asm && missing.some((p) => !this.built.has(p.id))) await this.rebuild();
+  }
+  private recovering = false;
 
   /** The box of the assembled parts, kept for the exploded view (undefined: not worked out yet). */
   private wholeBox: Box | null | undefined;

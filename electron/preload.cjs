@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld("millNative", {
   setUnits: (u) => ipcRenderer.send("mill:units", u),
   claude: (opts) => ipcRenderer.invoke("mill:claude", opts),
   read: (path) => ipcRenderer.invoke("mill:read", path),
+  chooseStep: (title) => ipcRenderer.invoke("mill:choose-step", title),
   pathOf: (file) => {
     try {
       return webUtils.getPathForFile(file) || "";

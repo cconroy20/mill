@@ -330,6 +330,12 @@ ipcMain.handle("mill:read", async (_ev, filePath) => {
   }
 });
 
+// A STEP file the user picks (the source of parts whose geometry must be read again): the path, or null.
+ipcMain.handle("mill:choose-step", async (_ev, title) => {
+  const r = await dialog.showOpenDialog(win, { title: String(title || "Find the STEP file"), properties: ["openFile"], filters: [{ name: "STEP files", extensions: ["step", "stp"] }] });
+  return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+});
+
 ipcMain.on("mill:units", (_ev, u) => {
   const item = Menu.getApplicationMenu()?.getMenuItemById(u === "in" ? "units-in" : "units-mm");
   if (item) item.checked = true;

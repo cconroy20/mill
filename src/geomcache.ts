@@ -14,7 +14,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { R } from "./kernel/index.ts";
-import { MISSING_GEOMETRY } from "./engine.ts";
+import { MISSING_GEOMETRY } from "./model.ts";
 import type { BuildResult } from "./engine.ts";
 import type { Feature } from "./model.ts";
 import { splitShape } from "./asmkernel.ts";
@@ -55,6 +55,15 @@ export function loadRef(ref: string): any {
   const file = refFile(ref);
   if (!fs.existsSync(file)) throw new Error(MISSING_GEOMETRY);
   return R.readShapeFile(file);
+}
+
+/** False if one of the solids that the features name in the cache is not there. */
+export function hasRefs(features: Feature[]): boolean {
+  try {
+    return features.every((f) => f.type !== "import" || f.format !== "ref" || fs.existsSync(refFile(f.data)));
+  } catch {
+    return false; // a name that is not valid: the build reports the error
+  }
 }
 
 /**

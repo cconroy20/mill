@@ -33,6 +33,8 @@ export interface DiskCache {
   splitSTEPFile(path: string): Promise<unknown>;
   meshGet(features: any[], opts: object): BuildResult | null;
   meshPut(features: any[], opts: object, result: BuildResult): void;
+  /** False if a solid that the features name in the cache is not there (a mesh alone is then not enough). */
+  hasRefs(features: any[]): boolean;
 }
 let disk: DiskCache | null = null;
 export function useDiskCache(d: DiskCache): void {
@@ -76,7 +78,7 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
       case "buildPart": {
         // A part whose build is in the cache on disk is drawn from there. The solid is built later, and only if a
         // tool asks for the solid (`body`: a check for overlaps, a drawing, an export).
-        if (disk && !payload.body) {
+        if (disk && !payload.body && disk.hasRefs(payload.features)) {
           const kept = disk.meshGet(payload.features, PART_MESH);
           if (kept) {
             result = { ...kept, cached: true };

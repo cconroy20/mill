@@ -25,7 +25,7 @@ import type {
   V2,
   V3,
 } from "./model.ts";
-import { add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, cornerRadius, cross, dist, frameOf, norm, polySegments, profileDepths, scale, sub, unit } from "./model.ts";
+import { MISSING_GEOMETRY, add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, cornerRadius, cross, dist, frameOf, norm, polySegments, profileDepths, scale, sub, unit } from "./model.ts";
 import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef } from "./match.ts";
 import type { Hit } from "./match.ts";
 import { holeToolProfile } from "./holes.ts";
@@ -478,12 +478,6 @@ function checkSolid(shape: any, what: string): void {
   }
   if (!(v > 1e-9)) throw new Error(`${what} left no material`);
 }
-
-/**
- * The start of the error for a part whose geometry is held in the cache of the desktop app but is not in the
- * cache of this computer (another computer, or a cleared cache). The window then reads the STEP file again.
- */
-export const MISSING_GEOMETRY = "The geometry of this part is not in the cache of this computer";
 
 /** Reads a solid from the geometry cache by name (set by the desktop app), or throws an error that begins with MISSING_GEOMETRY. */
 let refLoader: ((ref: string) => any) | null = null;

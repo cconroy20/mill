@@ -94,6 +94,8 @@ interface NativeBridge {
   claude?(opts: { system: string; prompt: string }): Promise<{ text?: string; error?: string }>;
   /** The text of a file by its full path, or null if the file cannot be read. */
   read?(path: string): Promise<string | null>;
+  /** The path of a STEP file the user picks, or null. */
+  chooseStep?(title: string): Promise<string | null>;
   /** The full path of a file the user chose or dropped. */
   pathOf?(file: File): string;
   setUnits?(u: string): void;
@@ -4627,6 +4629,7 @@ const asm = new AssemblyUI({
   saveAs,
   readFile: native?.read ? (path) => native.read!(path) : undefined,
   writeFile: native?.read ? async (path, text) => (await native.save({ defaultName: path, data: text, filters: [], filePath: path })) !== null : undefined,
+  chooseStep: native?.chooseStep ? (title) => native.chooseStep!(title) : undefined,
   chooseFiles: () => {
     const fromFile = () => {
       addToAssembly = true;

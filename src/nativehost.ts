@@ -6,7 +6,7 @@ import { useNativeKernel } from "./kernel/index.ts";
 import { setMeshInParallel } from "./kernel/native.ts";
 import { answer, useDiskCache } from "./kernelhost.ts";
 import { setRefLoader } from "./engine.ts";
-import { loadRef, meshGet, meshPut, splitSTEPFile } from "./geomcache.ts";
+import { hasRefs, loadRef, meshGet, meshPut, splitSTEPFile } from "./geomcache.ts";
 
 const ready = (async () => {
   const addon = process.env.MILL_KERNEL_ADDON;
@@ -16,7 +16,7 @@ const ready = (async () => {
   // The geometry cache on disk: parts of large STEP files, and the builds of parts for display.
   if (process.env.MILL_CACHE_DIR) {
     setRefLoader(loadRef);
-    useDiskCache({ splitSTEPFile, meshGet, meshPut });
+    useDiskCache({ splitSTEPFile, meshGet, meshPut, hasRefs });
   }
 })();
 // A kernel that cannot load is reported with the first request; the window then falls back to the WebAssembly kernel.

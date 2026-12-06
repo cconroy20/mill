@@ -299,6 +299,12 @@ export interface PushPullFeature extends FeatureBase {
   alone?: boolean;
 }
 
+/**
+ * The start of the error for a part whose geometry is held in the geometry cache of the desktop app but is not in
+ * the cache of this computer (another computer, or a cleared cache). The window then reads the STEP file again.
+ */
+export const MISSING_GEOMETRY = "The geometry of this part is not in the cache of this computer";
+
 /** A solid brought in from a STEP file; later features cut, fillet and add to it. */
 export interface ImportFeature extends FeatureBase {
   type: "import";

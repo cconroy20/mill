@@ -6,7 +6,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { initKernel, NATIVE } from "./setup.ts";
-import { Engine, MISSING_GEOMETRY, setRefLoader } from "../src/engine.ts";
+import { Engine, setRefLoader } from "../src/engine.ts";
+import { MISSING_GEOMETRY } from "../src/model.ts";
 import type { Feature } from "../src/model.ts";
 
 const fixture = new URL("./fixtures/blocks.step", import.meta.url).pathname;

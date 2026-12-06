@@ -18,14 +18,15 @@ const asmPath = path.join(dir, "blocks.millasm");
 const cacheDir = path.join(profile, "geometry");
 let failed = 0;
 
-async function launch() {
-  const args = [`--user-data-dir=${profile}`];
+async function launch(profileDir = profile) {
+  const args = [`--user-data-dir=${profileDir}`];
   const env = { ...process.env, MILL_LARGE_STEP_MB: "0.01" };
   const app = await electron.launch(appPath ? { executablePath: appPath, args, env } : { args: [".", ...args], env });
   const page = await app.firstWindow();
   const errors = [];
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
   page.on("pageerror", (e) => errors.push("PAGEERROR " + e.message));
+  page.on("dialog", (d) => d.accept());
   await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
   await page.evaluate(() => localStorage.setItem("mill-large-step-mb", "0.01"));
   const st = (expr) => page.evaluate(`(() => { const m = window.mill; const a = m.asm; return ${expr}; })()`);
@@ -93,10 +94,36 @@ await step("a tool that needs the solids builds them from the cached geometry", 
   assert.match(await st("document.querySelector('#toast').textContent"), /No parts overlap/);
 });
 
-await step("no errors in the console", async () => {
-  assert.deepEqual([...run1.errors, ...run2.errors], []);
+// Another computer, or a cleared cache: an empty profile.
+const other = fs.mkdtempSync(path.join(os.tmpdir(), "mill-geomcache-other-"));
+const run3 = await launch(other);
+const openAsm = (run, text) => run.page.evaluate(([t, p]) => window.mill.runCommand("open-document", { name: "blocks.millasm", text: t, path: p }), [text, asmPath]);
+await step("geometry missing from the cache is read again from the STEP file", async () => {
+  const { page, st } = run3;
+  await openAsm(run3, fs.readFileSync(asmPath, "utf8"));
+  await page.waitForFunction(() => { const a = window.mill.asm; return a.active && a.built.size === 3 && [...a.built.values()].every((b) => !Object.keys(b.result.errors).length); }, null, { timeout: 60000 });
+  assert.match(await st("document.querySelector('#toast').textContent"), /Read blocks\.step again for the geometry of 3 parts/);
+  assert.equal(await st("m.viewer.placed.size"), 3);
 });
-await run2.close();
+await run3.close();
+fs.rmSync(other, { recursive: true, force: true });
+
+const moved = fs.mkdtempSync(path.join(os.tmpdir(), "mill-geomcache-moved-"));
+const run4 = await launch(moved);
+await step("a STEP file that moved is found with the user, and the parts take the new place", async () => {
+  const { app, page, st } = run4;
+  const gone = path.join(dir, "gone", "blocks.step");
+  await app.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] }); }, fixture);
+  await openAsm(run4, fs.readFileSync(asmPath, "utf8").split(JSON.stringify(fixture).slice(1, -1)).join(JSON.stringify(gone).slice(1, -1)));
+  await page.waitForFunction(() => { const a = window.mill.asm; return a.active && a.built.size === 3 && [...a.built.values()].every((b) => !Object.keys(b.result.errors).length); }, null, { timeout: 60000 });
+  assert.deepEqual(await st("a.asm.parts.map((p) => p.doc.features[0].source)"), [fixture, fixture, fixture]);
+});
+await run4.close();
+fs.rmSync(moved, { recursive: true, force: true });
+
+await step("no errors in the console", async () => {
+  assert.deepEqual([...run1.errors, ...run2.errors, ...run3.errors, ...run4.errors], []);
+});
 
 fs.rmSync(profile, { recursive: true, force: true });
 fs.rmSync(dir, { recursive: true, force: true });
