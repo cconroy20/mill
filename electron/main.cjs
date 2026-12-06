@@ -136,6 +136,7 @@ function buildMenu() {
         { type: "separator" },
         cmd("Quick Render", "view", undefined, "render"),
         cmd("Ground Shadow in Render", "view", undefined, "shadow"),
+        cmd("Show or Hide Hardware", "view", "CmdOrCtrl+Shift+H", "hardware"),
         cmd("Parameters", "view", undefined, "params"),
         { type: "separator" },
         { label: "Units", submenu: [

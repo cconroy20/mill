@@ -24,9 +24,11 @@ export interface AsmPart {
    * to the part. Without a path the part lives only inside the assembly file.
    */
   path?: string;
-  /** A bought part (a screw, an insert): true or false as set, or absent if not known. */
+  /** A bought part (a screw, a rail): true or false as set, or absent if not known. */
   purchased?: boolean;
-  /** How Mill decided that the part is purchased (purchased.ts). Absent when the user set `purchased`, which then stands. */
+  /** Of the bought parts, the many small pieces (screws, nuts, inserts), as opposed to bought components such as a rail. */
+  hardware?: boolean;
+  /** How Mill decided that the part is purchased (purchased.ts). Absent when the user set `purchased` and `hardware`, which then stand. */
   purchasedBy?: PurchasedBy;
 }
 

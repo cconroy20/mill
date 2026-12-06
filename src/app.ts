@@ -1,6 +1,6 @@
 // Mill application: state, toolbar, feature tree, inspector, and the modes of the viewport.
 import { keep, recall, settled } from "./store.ts";
-import { AssemblyUI, assemblyFromPart } from "./asmui.ts";
+import { AssemblyUI, HARDWARE_SET, assemblyFromPart } from "./asmui.ts";
 import type { AsmSession } from "./asmui.ts";
 import { emptyAssembly, isAssemblyText, parseAssembly } from "./assembly.ts";
 import { MATERIAL_LIBRARY, ALL_MATERIALS } from "./materials.ts";
@@ -4299,6 +4299,15 @@ function runCommand(command: string, arg: any): void {
       if (arg === "params") toggleParams();
       else if (arg === "render") toggleQuickRender();
       else if (arg === "shadow") toggleShadow();
+      else if (arg === "hardware") {
+        // In an assembly: hide all hardware, or show all hardware again.
+        if (!asm.active) toast("Hardware is shown and hidden in an assembly");
+        else {
+          const pieces = asm.membersOf(HARDWARE_SET);
+          if (!pieces.length) toast("No part of this assembly is marked as hardware. Find Purchased, in the Parts List panel, looks for hardware");
+          else asm.setGroupHidden(HARDWARE_SET, !pieces.every((i) => i.hidden));
+        }
+      }
       else if (arg === "fit") viewer.fit();
       else viewer.view(arg);
       break;

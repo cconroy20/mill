@@ -10,12 +10,12 @@ export interface BomRow {
   each: number | null;
   total: number | null;
   source: string;
-  /** A bought part (a screw, an insert), not one made for the assembly. */
-  purchased: boolean;
+  /** A bought part: "hardware" (a screw, an insert), "yes" (another bought part, such as a rail), or "" for a part made for the assembly. */
+  purchased: "" | "hardware" | "yes";
 }
 
 /** `volumeOf` gives the volume of a part in mm^3. Hidden placements count: they are still in the assembly. */
-export function billOfMaterials(asm: AssemblyDocument, volumeOf: (partId: string) => number | null | undefined, purchased: (part: AsmPart) => boolean = (p) => !!p.purchased): BomRow[] {
+export function billOfMaterials(asm: AssemblyDocument, volumeOf: (partId: string) => number | null | undefined, purchased: (part: AsmPart) => BomRow["purchased"] = (p) => (p.purchased ? (p.hardware ? "hardware" : "yes") : "")): BomRow[] {
   return asm.parts
     .map((p) => {
       const count = asm.instances.filter((i) => i.part === p.id).length;
@@ -32,7 +32,7 @@ const cell = (v: string): string => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""'
 export function bomCSV(rows: BomRow[]): string {
   const g = (v: number | null) => (v === null ? "" : String(+v.toFixed(3)));
   const lines = [["Item", "Part", "Quantity", "Purchased", "Material", "Mass each (g)", "Mass total (g)", "File"].join(",")];
-  rows.forEach((r, k) => lines.push([String(k + 1), cell(r.name), String(r.count), r.purchased ? "yes" : "", cell(r.material), g(r.each), g(r.total), cell(r.source)].join(",")));
+  rows.forEach((r, k) => lines.push([String(k + 1), cell(r.name), String(r.count), r.purchased, cell(r.material), g(r.each), g(r.total), cell(r.source)].join(",")));
   const known = rows.filter((r) => r.total !== null);
   lines.push(["", "Total", String(rows.reduce((s, r) => s + r.count, 0)), "", "", "", known.length ? g(known.reduce((s, r) => s + r.total!, 0)) : "", known.length < rows.length ? "parts with no material are left out of the mass" : ""].join(","));
   return lines.join("\n") + "\n";

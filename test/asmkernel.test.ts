@@ -100,8 +100,11 @@ test("bill of materials: one row per distinct part, with counts, masses and a to
   assert.equal(csv[2], '2,"Bar, 1/4""",1,,,,,bar.mill');
   assert.equal(csv[3], ",Total,3,,,,10.8,parts with no material are left out of the mass");
   // A part marked purchased says so in its row.
-  asm.parts.find((q) => q.id === b.part)!.purchased = true;
+  const bar = asm.parts.find((q) => q.id === b.part)!;
+  bar.purchased = true;
   assert.equal(bomCSV(billOfMaterials(asm, (id) => vol.get(id))).split("\n")[2], '2,"Bar, 1/4""",1,yes,,,,bar.mill');
+  bar.hardware = true;
+  assert.equal(bomCSV(billOfMaterials(asm, (id) => vol.get(id))).split("\n")[2], '2,"Bar, 1/4""",1,hardware,,,,bar.mill');
 });
 
 // An optional STEP assembly from another CAD program, for the tests on a real file: set MILL_TEST_STEP_ASSEMBLY to its path.
