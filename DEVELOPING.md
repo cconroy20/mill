@@ -1,0 +1,52 @@
+# Notes for developers
+
+These notes cover building Mill from source, the tests, and the layout of the code. The use of the program is described in [README.md](README.md).
+
+## Building from source
+
+On a Mac, the build requires Node.js (version 25 was used in development), and CMake and OpenCASCADE from Homebrew. The workflow file `.github/workflows/build.yml` holds the steps for Linux and Windows.
+
+```
+brew install cmake opencascade
+git clone https://github.com/cconroy20/mill.git
+cd mill
+npm install
+npm run build:kernel   # the native geometry kernel (C++ on OpenCASCADE)
+npm run app            # build Mill and open the desktop app
+npm run dist           # package release/mac-arm64/Mill.app
+```
+
+Without the native kernel, Mill uses a WebAssembly build of OpenCASCADE, which is slower and limited to STEP files below 30 MB.
+
+## Tests
+
+```
+npm test               # engine tests on the WebAssembly kernel
+npm run test:native    # the same tests on the native kernel
+npm run test:ui        # interaction and rendering checks in a headless browser
+sh scripts/check.sh    # the three sets above, the app build and the desktop tests
+```
+
+A push to GitHub runs the type check, the engine tests on both kernels, the packaging and a test of the packaged app on the four platforms (`.github/workflows/build.yml`). A version tag such as `v0.25` also publishes the downloads as a release.
+
+The engine tests compare volumes, areas and centers of mass with closed-form values, check that each solid is valid and each mesh closed, and read exported files back. Several tests can also run on a STEP file from another CAD program. The paths of such files are set in `scripts/local.env`, which is not part of the repository:
+
+```
+export MILL_TEST_STEP_ASSEMBLY=/path/to/an/assembly.step
+export MILL_TEST_STEP_PART=/path/to/a/part.step
+```
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `src/model.ts`, `src/engine.ts` | The part document and the engine that rebuilds the solid from the feature list. |
+| `src/kernel/`, `native/` | The two geometry kernels: OpenCASCADE as WebAssembly, and a native add-on in C++. |
+| `src/sketcher.ts`, `src/sketchdims.ts` | The profile editor and the constraint solver. |
+| `src/assembly.ts`, `src/mates.ts`, `src/asmui.ts` | Assemblies, the mate solver and the assembly interface. |
+| `src/viewer.ts` | The three.js viewport. |
+| `src/app.ts` | The part interface: tools, feature list, panels, files and tabs. |
+| `src/hardware.ts`, `src/holes.ts`, `src/materials.ts` | Tables of standard hardware, hole sizes and materials, each with the source of the numbers. |
+| `src/drawing.ts`, `src/dxf.ts`, `src/pdf.ts`, `src/meshexport.ts` | Drawing sheets and the export formats. |
+| `electron/` | The desktop shell: window, menus, file dialogs and the kernel processes. |
+| `test/` | Engine tests (`*.test.ts`) and interface tests (`ui-*.mjs`). |

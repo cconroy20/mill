@@ -1,6 +1,6 @@
 # Mill
 
-Mill is a parametric CAD program for the Mac. A part is a list of features (profiles, extrudes, holes, fillets) that remain editable, and an assembly places parts and holds the parts together with mates. The geometry kernel is OpenCASCADE. The document model, rebuild engine, viewer, profile editor and interface were written for Mill.
+Mill is a parametric CAD program for the desktop. A part is built from a list of features (profiles, extrudes, holes, fillets), and each feature remains editable. An assembly places parts and holds the parts together with mates.
 
 ## Installation
 
@@ -47,85 +47,99 @@ chmod +x Mill-linux-x86_64.AppImage
 
 The Mac build for Apple silicon is the build in daily use. The other three are built on GitHub for each release, where the engine tests run on both kernels and the packaged app is started and exercised by a script. These three have had little use on real machines.
 
-The Claude box, which changes a part from a typed description, is optional and uses the Claude Code sign-in on the computer.
+## A first part
 
-## Parts
+Mill opens with a sample plate. File > New Part (or the + beside the tabs) starts an empty part.
 
-- Profiles on a base plane or on a flat face: rectangles, circles, slots, and outlines of lines and arcs, with dimensions and constraints kept by a solver.
-- Features: extrude and cut, revolve, loft, sweep, fillet, chamfer, shell, hole (simple, counterbored, countersunk and tapped, in metric and inch sizes), linear and circular pattern, mirror, push/pull of a face, and orient.
-- A library of ready-made shapes (block, cylinder, tube, sphere and others).
-- Named parameters. A number field accepts an expression with parameter names, units and functions, and the part follows when a parameter changes.
-- An edit to an early feature rebuilds the later features. Features can be reordered, and a rollback bar shows the part as of any step.
-- Volume, surface area, and mass from a library of materials, each with a cited source.
-- A section view, a measure tool, and a quick render that draws each part in the look of the chosen material and finish.
+1. Click Profile (key S) and pick one of the three planes.
+2. Draw the outline: R for a rectangle from a corner, T for a rectangle from the center, C for a circle, O for a slot, L for lines and arcs. A shape drawn inside another becomes a hole.
+3. Set the sizes. Type a number in the panel on the right, or press D and click a shape to add a dimension. A number field accepts units and arithmetic, such as `3in` or `25.4*2`.
+4. Press Enter to finish the profile.
+5. Click Extrude (E). Drag the arrow or type a distance. Dragging away from the part adds material, and dragging into the part cuts.
+
+More features follow the same pattern. Double-click a flat face to draw the next profile on that face. Hole (H) asks for a flat face and then for the points, with standard sizes for simple, counterbored, countersunk and tapped holes. Fillet (F) and Chamfer take the selected edges. Push/Pull (P) moves a flat face in or out. Shapes offers ready-made blocks, cylinders, tubes, spheres and other starting shapes.
+
+## Changes to a part
+
+- Click a face of the part to open the feature that made the face, with the numbers ready to edit. The list on the left holds the same features in order.
+- A change to an early feature rebuilds the features after that one.
+- Drag a feature in the list to reorder. Drag the bar below the list upward to see the part as of an earlier step.
+- The Parameters panel under the list holds named values, such as `t = 6`. A number field accepts a name or an expression (`2 * t + 1`), and the part follows when the value changes.
+- ⌘Z and ⇧⌘Z undo and redo. On Windows and Linux, Ctrl takes the place of ⌘ throughout.
+
+## Views
+
+- Drag to orbit, Shift-drag or right-drag to pan, and scroll to zoom. Space fits the part in the window, and 0, 1, 2, 3 give the isometric, front, top and right views.
+- Section cuts the view with a plane to show the inside. The part is unchanged.
+- Measure (M) reports distances, sizes and angles between faces, edges and corners.
+- Orient lays the part on a chosen flat face, centered over the origin.
+- Render shows the finished part with no edge lines, in the look of the chosen material and finish, over a soft shadow.
+- View > Units switches between millimeters and inches.
+
+## Materials
+
+The menu at the bottom of the left panel sets the material, which gives the mass. A second menu sets the finish (machined, polished, matte, or black anodized) for the Render view.
 
 ## Assemblies
 
-- Parts are placed, moved and turned with a handle or by typed numbers.
-- Mates hold two flat faces together, parallel or at an angle, put two round faces on one center line, or rest a round face on a flat face.
-- A hardware library (socket head, button head and countersunk screws, nuts, washers and dowel pins) with dimensions from the ISO and ASME standards, and a tool that seats a screw in a hole.
-- A STEP assembly from another CAD program opens with each solid in place. The sub-assemblies of the file become groups that can be hidden, shown or deleted together.
-- An exploded view, an overlap check, a parts list with masses, and color palettes that remain distinguishable with red-green color blindness.
+File > New Assembly starts an assembly with the part that is open.
 
-## Files
+- Add Part brings in a part file, a STEP file, or a part that is open in another tab. Shapes and Hardware add ready-made parts. The hardware library holds socket head, button head and countersunk screws, nuts, washers and dowel pins in standard sizes.
+- Click a part to select. Drag the handle to move the part (G) or to turn the part (R), or type a position in the panel.
+- Mate (A) joins two parts. Click a face on the part that should move, then a face on the other part. Two flat faces come together, and two round faces, such as a hole and a pin, take one center line. The first part of an assembly is fixed, and the other parts move to meet the mates.
+- In the Hardware panel, Insert in Holes seats a screw in a hole with one click and mates the screw there.
+- Double-click a part to edit the part in place. Right-click a part and choose Open in a New Tab to edit the part by itself. The changes go back to the assembly.
+- The Explode slider draws the parts apart. Check lists the pairs of parts that overlap. Parts List gives each distinct part with count, material and mass.
+- A STEP assembly from another program keeps the sub-assemblies of the file as groups in the parts list. The eye and trash buttons of a group hide, show or delete the parts inside together.
 
-- Part files (`.mill`) and assembly files (`.millasm`) are JSON.
-- Import: STEP for solids and assemblies, and DXF and SVG for flat outlines. The outlines of a drawing become one profile, ready to extrude. Lines, arcs and circles are kept exact, and other curves are fitted with arcs to 0.005 mm.
-- Export: STEP, STL, 3MF, OBJ, GLB and PLY, DXF outlines and projections, and a drawing sheet with three views, dimensions and a title block as PDF or DXF.
+## Files from other programs
 
-## Building from source
+File > Open reads three kinds of file from other programs.
 
-On a Mac, the build requires Node.js (version 25 was used in development), and CMake and OpenCASCADE from Homebrew. The workflow file `.github/workflows/build.yml` holds the steps for Linux and Windows.
+- STEP (`.step`, `.stp`). A file with one solid opens as a part, and a file with several solids opens as an assembly. An imported solid has no feature list, but features can be added to the solid, and Find holes makes the round holes editable. A large assembly takes minutes to read: a 370 MB file with 5500 solids took four minutes.
+- DXF and SVG. The outlines of the drawing become one profile, ready to extrude, which suits laser-cut and waterjet parts. Lines, arcs and circles are kept exact, and other curves are fitted with arcs to 0.005 mm. Lengths in a DXF file follow the unit named in the file, and lengths in an SVG file follow the page size.
 
-```
-brew install cmake opencascade
-git clone https://github.com/cconroy20/mill.git
-cd mill
-npm install
-npm run build:kernel   # the native geometry kernel (C++ on OpenCASCADE)
-npm run app            # build Mill and open the desktop app
-npm run dist           # package release/mac-arm64/Mill.app
-```
+Files from SolidWorks, Fusion and other CAD programs cannot be opened directly. Export STEP from those programs.
 
-Without the native kernel, Mill uses a WebAssembly build of OpenCASCADE, which is slower and limited to STEP files below 30 MB.
+## Saving and exporting
 
-## Tests
+- ⌘S saves a part as a `.mill` file and an assembly as a `.millasm` file. Both are plain JSON.
+- File > Export writes STEP, STL, 3MF, OBJ, GLB or PLY. STEP keeps exact surfaces for other CAD programs and for machine shops, and the other five are meshes for printing and display.
+- File > Export also writes DXF: the outline of a selected face, a profile, or a top, front or right view.
+- Export > Drawing makes a sheet with three views, an isometric view, dimensions, hole callouts and a title block, as PDF or DXF. An assembly drawing adds a parts list with balloons.
 
-```
-npm test               # engine tests on the WebAssembly kernel
-npm run test:native    # the same tests on the native kernel
-npm run test:ui        # interaction and rendering checks in a headless browser
-sh scripts/check.sh    # the three sets above, the app build and the desktop tests
-```
+## Keys
 
-A push to GitHub runs the type check, the engine tests on both kernels, the packaging and a test of the packaged app on the four platforms (`.github/workflows/build.yml`). A version tag such as `v0.25` also publishes the downloads as a release.
+The ? button beside the view buttons lists the keys for the tools on screen. The most used keys:
 
-The engine tests compare volumes, areas and centers of mass with closed-form values, check that each solid is valid and each mesh closed, and read exported files back. Several tests can also run on a STEP file from another CAD program. The paths of such files are set in `scripts/local.env`, which is not part of the repository:
+| Where | Key | Action |
+| --- | --- | --- |
+| Part | S | Profile |
+| | E, C | Extrude, cut |
+| | F | Fillet the selected edges |
+| | H | Hole |
+| | P | Push/Pull the selected face |
+| | M | Measure |
+| Profile | R, T, C, O, L | Rectangle from a corner, rectangle from the center, circle, slot, lines and arcs |
+| | D | Dimension |
+| | K, U, B | Trim, extend, split |
+| | X | Construction line |
+| | Enter | Finish |
+| Assembly | G, R | Move handle, turn handle |
+| | A | Mate |
+| | D | One more of the selected part |
+| | I | Show the selected part by itself |
+| View | Space | Fit |
+| | 0, 1, 2, 3 | Isometric, front, top, right |
 
-```
-export MILL_TEST_STEP_ASSEMBLY=/path/to/an/assembly.step
-export MILL_TEST_STEP_PART=/path/to/a/part.step
-```
+## The Claude box
 
-## Layout
-
-| Path | Contents |
-| --- | --- |
-| `src/model.ts`, `src/engine.ts` | The part document and the engine that rebuilds the solid from the feature list. |
-| `src/kernel/`, `native/` | The two geometry kernels: OpenCASCADE as WebAssembly, and a native add-on in C++. |
-| `src/sketcher.ts`, `src/sketchdims.ts` | The profile editor and the constraint solver. |
-| `src/assembly.ts`, `src/mates.ts`, `src/asmui.ts` | Assemblies, the mate solver and the assembly interface. |
-| `src/viewer.ts` | The three.js viewport. |
-| `src/app.ts` | The part interface: tools, feature list, panels, files and tabs. |
-| `src/hardware.ts`, `src/holes.ts`, `src/materials.ts` | Tables of standard hardware, hole sizes and materials, each with the source of the numbers. |
-| `src/drawing.ts`, `src/dxf.ts`, `src/pdf.ts`, `src/meshexport.ts` | Drawing sheets and the export formats. |
-| `electron/` | The desktop shell: window, menus, file dialogs and the kernel processes. |
-| `test/` | Engine tests (`*.test.ts`) and interface tests (`ui-*.mjs`). |
+The Claude button in the view row opens a box for typed requests, such as "start with a 2 inch cube with chamfered edges" or "make the plate 316 stainless". Claude changes the part in one step that Undo reverses. The box is optional and uses the Claude Code sign-in on the computer.
 
 ## Limits
 
-- The packaged apps are not signed.
-- A STEP file holds finished surfaces with no feature list. Holes in an imported solid can be found from the geometry and made editable. Other features of an imported solid cannot.
+- The apps are not signed, so each system asks for a confirmation at the first launch.
+- A STEP file holds finished surfaces with no feature list. Round holes in an imported solid can be made editable. Other features of an imported solid cannot.
 - A face or edge chosen for a feature is found again after a rebuild by name and by geometry. When neither settles the choice, the feature reports an error and asks for a new pick.
 - Drawings dimension the features visible in three views. A section is one full cut. Stepped and angled sections are not available.
 - The material values were gathered from datasheets. Check an entry before relying on a mass for critical work.
@@ -133,3 +147,5 @@ export MILL_TEST_STEP_PART=/path/to/a/part.step
 ## Acknowledgments
 
 Mill is built on [OpenCASCADE](https://dev.opencascade.org), [replicad](https://replicad.xyz), [three.js](https://threejs.org) and [Electron](https://www.electronjs.org). The app includes the OpenCASCADE libraries, which are distributed under the LGPL 2.1 with the Open CASCADE exception.
+
+Notes on building Mill from source, the tests and the layout of the code are in [DEVELOPING.md](DEVELOPING.md).
