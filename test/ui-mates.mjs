@@ -134,6 +134,19 @@ await step("Orient lays the whole assembly on a clicked face; the mates hold and
   assert.deepEqual(await st("a.mateErrors"), {});
   assert.equal(await st("a.asm.mates.length"), 2);
   await shot("mates-2a-orient");
+  // A part edited in place: the picture on screen stays as it was (the turned assembly does not jump back).
+  const before = { view: await st("m.viewer.getView()"), bar: await screen("Bar:1", [0, 0, 0]), far: await screen("Bar:1", [10, 5, 3]) };
+  await st("a.editPart(a.asm.instances.find((q) => q.name === 'Bar:1').id)");
+  await page.waitForFunction(() => window.mill.asm.editing && window.mill.state.result?.mesh && !window.mill.viewer.animating, null, { timeout: 20000 }); await settle(600);
+  const local = (p) => page.evaluate((p) => { const v = window.mill.viewer; const q = v.project(p); const r = v.dom.getBoundingClientRect(); return [r.left + q[0], r.top + q[1]]; }, p);
+  for (const [was, now] of [[before.bar, await local([0, 0, 0])], [before.far, await local([10, 5, 3])]]) assert.ok(Math.hypot(was[0] - now[0], was[1] - now[1]) < 1.5, `a point of the bar moved on screen: ${was} -> ${now}`);
+  const up = await st("m.viewer.getView().up");
+  assert.ok(Math.abs(up[2]) < 0.999, `the bar lies turned in the assembly, so up is not the Z of the bar: ${up}`);
+  await shot("mates-2a-orient-edit");
+  await st("a.finishEdit()"); await quiet();
+  const after = await st("m.viewer.getView()");
+  for (const k of ["dir", "target", "up"]) for (let i = 0; i < 3; i++) assert.ok(Math.abs(after[k][i] - before.view[k][i]) < 1e-6, `${k} of the view came back`);
+  assert.deepEqual(after.up.map((v) => Math.round(v)), [0, 0, 1]);
   await page.keyboard.press("Meta+z"); await quiet();
   assert.deepEqual(await ev("zrange('Bar:1')"), [8, 16]);
   assert.deepEqual(await st("a.asm.instances[0].pos"), [0, 0, 0]);

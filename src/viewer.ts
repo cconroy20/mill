@@ -1015,6 +1015,7 @@ export class Viewer {
       bottom: [0, -e, -1],
     };
     const dir = new THREE.Vector3(...dirs[name]).normalize();
+    this.setUp([0, 0, 1]); // the standard views are those of the part itself
     const { center, points } = this.boundsPoints();
     const zoom = this.fitZoom(dir, center, points);
     const tgt = this.insetTarget(dir, center, zoom);
@@ -1024,6 +1025,7 @@ export class Viewer {
 
   /** Look straight at a sketch plane, with the sketch x axis to the right and y up. */
   lookAtFrame(frame: Frame, extentPoints: V3[] = [], animate = true): void {
+    this.setUp([0, 0, 1]);
     const n = new THREE.Vector3(...frame.n);
     const dir = n.clone();
     if (Math.abs(frame.n[2]) > 0.999) {
@@ -1052,12 +1054,29 @@ export class Viewer {
     return { x: [x.x, -x.y], y: [y.x, -y.y], z: [z.x, -z.y], depth: [x.z, y.z, z.z] };
   }
 
-  getView(): { dir: V3; target: V3; zoom: number } {
+  getView(): { dir: V3; target: V3; zoom: number; up: V3 } {
     const dir = this.camera.position.clone().sub(this.controls.target).normalize();
-    return { dir: dir.toArray() as V3, target: this.controls.target.toArray() as V3, zoom: this.camera.zoom };
+    return { dir: dir.toArray() as V3, target: this.controls.target.toArray() as V3, zoom: this.camera.zoom, up: this.camera.up.toArray() as V3 };
   }
 
-  setView(v: { dir: V3; target: V3; zoom: number }, animate = true): void {
+  /**
+   * The direction that is up on screen and that the view orbits around: Z, except while a part of an assembly
+   * is edited in place, where the part is drawn in its own frame and up is the Z of the assembly in that frame.
+   */
+  setUp(up: V3): void {
+    const u = new THREE.Vector3(...up).normalize();
+    if (u.distanceTo(this.camera.up) < 1e-9) return;
+    this.camera.up.copy(u);
+    // The orbit controls work in a frame where up is Y: they keep the turn from the camera's up to Y, set when they were made.
+    const c = this.controls as any;
+    c._quat.setFromUnitVectors(u, new THREE.Vector3(0, 1, 0));
+    c._quatInverse.copy(c._quat).invert();
+    this.controls.update();
+    this.needsRender = true;
+  }
+
+  setView(v: { dir: V3; target: V3; zoom: number; up?: V3 }, animate = true): void {
+    if (v.up) this.setUp(v.up);
     const dir = new THREE.Vector3(...v.dir);
     const target = new THREE.Vector3(...v.target);
     if (animate) this.animateTo(dir, target, v.zoom);

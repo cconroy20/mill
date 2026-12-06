@@ -103,7 +103,7 @@ export interface AsmDeps {
   /** The part document the part tools are working on. */
   currentPart(): PartDocument;
   /** Hand a part document to the part tools (edit in place). */
-  loadPart(doc: PartDocument): void;
+  loadPart(doc: PartDocument, view?: { dir: V3; target: V3; zoom: number; up: V3 }): void;
   /** Open a part of the assembly in a tab of its own; changes made there come back to the assembly. */
   openPartTab(partId: string): void;
   /** Show the menu of a placed part at a point of the window (right-click). */
@@ -280,6 +280,7 @@ export class AssemblyUI {
     this.selected = null;
     this.built.clear();
     document.body.classList.remove("asm", "asm-edit");
+    this.deps.viewer.setUp([0, 0, 1]);
     this.deps.viewer.setPlacedHandle(null);
     this.deps.viewer.setAssembly(null);
     this.deps.viewer.setContext(null);
@@ -1390,7 +1391,13 @@ export class AssemblyUI {
     document.body.classList.add("asm-edit");
     this.deps.viewer.setPlacedHandle(null);
     this.show();
-    this.deps.loadPart(JSON.parse(JSON.stringify(part.doc)));
+    // The part is drawn in its own frame, with the other parts around. The eye moves into that frame too, so that the
+    // picture on screen stays as it was: an assembly that was turned (Orient) stays turned while a part is edited.
+    const back: Quat = [-inst.quat[0], -inst.quat[1], -inst.quat[2], inst.quat[3]];
+    const at = this.shownPos(inst);
+    const eye = this.savedView;
+    const view = { dir: rotate(back, eye.dir), target: rotate(back, [eye.target[0] - at[0], eye.target[1] - at[1], eye.target[2] - at[2]]), zoom: eye.zoom, up: rotate(back, eye.up) };
+    this.deps.loadPart(JSON.parse(JSON.stringify(part.doc)), view);
   }
 
   private editedPart(): AsmPart | undefined {

@@ -3858,7 +3858,7 @@ function renderTabs(): void {
   el.append(h("button", { class: "tabadd", title: "New part in a new tab", "aria-label": "New part", onclick: () => newDocument() }, "+"));
 }
 
-function setDocument(doc: PartDocument, opts: { fit?: boolean; filePath?: string | null; inAssembly?: boolean; session?: { undo: string[]; redo: string[]; savedJson: string; view: PartSession["view"] | null } } = {}): void {
+function setDocument(doc: PartDocument, opts: { fit?: boolean; filePath?: string | null; inAssembly?: boolean; view?: PartSession["view"]; session?: { undo: string[]; redo: string[]; savedJson: string; view: PartSession["view"] | null } } = {}): void {
   if (!opts.inAssembly) asm.close(); // a part opened by itself replaces an open assembly
   state.doc = doc;
   state.filePath = opts.filePath ?? null;
@@ -3876,7 +3876,7 @@ function setDocument(doc: PartDocument, opts: { fit?: boolean; filePath?: string
   $<HTMLInputElement>("docname").value = doc.name;
   autosave();
   renderAll();
-  const view = opts.session?.view;
+  const view = opts.view ?? opts.session?.view;
   void rebuild().then(() => {
     if (view) viewer.setView(view, false);
     else if (opts.fit !== false) viewer.view("iso", false);
@@ -4546,7 +4546,7 @@ const asm = new AssemblyUI({
   toast,
   tb,
   currentPart: () => state.doc,
-  loadPart: (doc) => setDocument(doc, { inAssembly: true }),
+  loadPart: (doc, view) => setDocument(doc, { inAssembly: true, view }),
   openPartTab: (partId) => void openPartTab(partId),
   partMenu: openPartMenu,
   settlePart: () => {
