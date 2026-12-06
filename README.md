@@ -96,7 +96,7 @@ File > New Assembly starts an assembly with the part that is open.
 
 File > Open reads three kinds of file from other programs.
 
-- STEP (`.step`, `.stp`). A file with one solid opens as a part. A file with several solids opens as an assembly. An imported solid has no feature list. Features can be added to the solid, and Find holes makes the round holes editable. A large assembly takes minutes to read: a 370 MB file with 5500 solids took four minutes.
+- STEP (`.step`, `.stp`). A file with one solid opens as a part. A file with several solids opens as an assembly. An imported solid has no feature list. Features can be added to the solid, and Find holes makes the round holes editable. A large assembly takes minutes to read: a 370 MB file with 5500 solids took four minutes. A file above about 500 MB cannot be opened. Export the sub-assemblies of such a file as separate STEP files.
 - DXF and SVG. The outlines of the drawing become one profile, ready to extrude, which suits laser-cut and waterjet parts. Lines, arcs and circles are kept exact. Other curves are fitted with arcs to 0.005 mm. Lengths in a DXF file follow the unit named in the file, and lengths in an SVG file follow the page size.
 
 Files from SolidWorks, Fusion and other CAD programs cannot be opened directly. Export STEP from those programs.
