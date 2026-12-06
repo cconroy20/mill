@@ -863,12 +863,14 @@ export class AssemblyUI {
     const found = { hardware: 0, other: 0 };
     if (!asm) return found;
     const rules = purchaseRules();
+    const uses = new Map<string, number>();
+    for (const i of asm.instances) uses.set(i.part, (uses.get(i.part) ?? 0) + 1);
     for (const part of asm.parts) {
       if (partIds && !partIds.has(part.id)) continue;
       if (part.purchased !== undefined && part.purchasedBy === undefined) continue; // the user's own mark
       const box = this.built.get(part.id)?.result.bbox;
       const size = box ? [0, 1, 2].map((k) => box.max[k] - box.min[k]) : null;
-      const verdict = purchasedKind(part.name, instancesOf(asm, part.id).length, size, rules);
+      const verdict = purchasedKind(part.name, uses.get(part.id) ?? 0, size, rules, part.bodies);
       if (verdict) {
         part.purchased = true;
         part.hardware = verdict.hardware;
@@ -1238,6 +1240,16 @@ export class AssemblyUI {
       lap("choice");
     }
     let leftOut = 0;
+    // The number of solids in each product of the file: the solids of a part made of several bodies are not hardware.
+    const bodiesOf = new Map<string, number>();
+    const seen = new Set<StepNode>();
+    const walk = (n: StepNode | null): void => {
+      if (!n || seen.has(n)) return;
+      seen.add(n);
+      if (n.faces.length) bodiesOf.set(n.name, Math.max(bodiesOf.get(n.name) ?? 0, n.faces.length));
+      for (const c of n.children) walk(c);
+    };
+    walk(tree);
     const fresh = new Set<string>();
     this.edit(() => {
       // Sub-assemblies become groups. A file added to parts that are already there comes in as one group of its own.
@@ -1254,8 +1266,11 @@ export class AssemblyUI {
         const g = sub?.of[k] ?? null;
         if (g !== null && left[g]) return void leftOut++;
         if (partIds[pl.part] === undefined) {
-          partIds[pl.part] = placer.part(stepPart(names[pl.part] ?? `${base}-${String(pl.part + 1).padStart(wide, "0")}`, split.parts[pl.part], split.format, source), name).id;
-          fresh.add(partIds[pl.part]);
+          const part = placer.part(stepPart(names[pl.part] ?? `${base}-${String(pl.part + 1).padStart(wide, "0")}`, split.parts[pl.part], split.format, source), name);
+          const bodies = sub ? bodiesOf.get(sub.names[k] ?? "") : undefined;
+          if (bodies && bodies > 1) part.bodies = bodies;
+          partIds[pl.part] = part.id;
+          fresh.add(part.id);
         }
         const inst = placer.place(partIds[pl.part]);
         inst.pos = pl.pos;

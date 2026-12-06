@@ -30,6 +30,8 @@ export interface AsmPart {
   hardware?: boolean;
   /** How Mill decided that the part is purchased (purchased.ts). Absent when the user set `purchased` and `hardware`, which then stand. */
   purchasedBy?: PurchasedBy;
+  /** For a solid read from a file of another program: the number of solids in its product (a part made of several bodies). */
+  bodies?: number;
 }
 
 export interface AsmInstance {
@@ -314,9 +316,10 @@ export function bulkPlacer(asm: AssemblyDocument): { part(doc: PartDocument, sou
   const nextNumber = new Map<string, number>();
   const colorOfPart = new Map<string, string>();
   for (const i of asm.instances) if (i.color && !colorOfPart.has(i.part)) colorOfPart.set(i.part, i.color);
+  // Colors go round the distinct parts: a part placed half a million times takes one color, not all of them.
   const colors = paletteOf(asm);
   const count = new Map(colors.map((c) => [c, 0]));
-  for (const i of asm.instances) if (i.color && count.has(i.color)) count.set(i.color, count.get(i.color)! + 1);
+  for (const c of colorOfPart.values()) if (count.has(c)) count.set(c, count.get(c)! + 1);
   const parts = new Map(asm.parts.map((p) => [p.id, p]));
   return {
     part(doc, source) {
@@ -340,8 +343,8 @@ export function bulkPlacer(asm: AssemblyDocument): { part(doc: PartDocument, sou
       if (!color) {
         color = colors.reduce((best, c) => (count.get(c)! < count.get(best)! ? c : best), colors[0]);
         colorOfPart.set(partId, color);
+        count.set(color, count.get(color)! + 1);
       }
-      if (count.has(color)) count.set(color, count.get(color)! + 1);
       const inst: AsmInstance = { id: newId("in"), part: partId, name, pos: [0, 0, 0], quat: [0, 0, 0, 1], color };
       if (!asm.instances.length) inst.fixed = true; // the first part is the one the others are mated to
       asm.instances.push(inst);

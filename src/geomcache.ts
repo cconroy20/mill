@@ -151,8 +151,9 @@ function meshKey(features: Feature[], opts: object): string {
   h.update(JSON.stringify({ v: MESH_VERSION, opts }));
   for (const f of features) {
     if (f.type === "import") {
-      const { data, source, ...rest } = f;
-      void source; // where the file was found does not change the solid
+      // Where the file was found, and the id and name of the feature, do not change the solid (a file imported again keeps its meshes).
+      const { data, source, id, name, ...rest } = f;
+      void source, id, name;
       h.update(JSON.stringify(rest));
       h.update(data); // the whole text: a mesh kept on disk must never be taken for another part
     } else h.update(JSON.stringify(f));

@@ -53,4 +53,8 @@ test("the verdict: bought or not, hardware or another purchased part, and why", 
   assert.equal(purchasedKind("Part 7", R.minCount - 1, [4, 4, 12], R), null, "placed too few times");
   assert.equal(purchasedKind("Part 7", 100, [4, 4, R.smallSize + 1], R), null, "too large");
   assert.equal(purchasedKind("Part 7", 100, null, R), null, "size not known");
+  // One of 830 small bodies of one product placed 576 times is a piece of that part, not hardware; a screw named as such stays hardware.
+  assert.equal(purchasedKind("Part 7 body 12", 576, [4, 4, 12], R, 830), null, "a body of a part of many bodies");
+  assert.deepEqual(purchasedKind("Part 7", 576, [4, 4, 12], R, 2), { hardware: true, by: "count" }, "a part of two bodies");
+  assert.deepEqual(purchasedKind("Screw M3x8", 576, [3, 3, 8], R, 830), { hardware: true, by: "name" }, "the name decides first");
 });

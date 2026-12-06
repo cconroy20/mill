@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { groupSolids, stepTree } from "../src/stepnames.ts";
 import type { Nesting } from "../src/stepnames.ts";
-import { addInstance, addPart, duplicateInstance, emptyAssembly, groupInstances, parseAssembly, removeGroup, removeInstance } from "../src/assembly.ts";
+import { addInstance, addPart, bulkPlacer, duplicateInstance, emptyAssembly, groupInstances, parseAssembly, removeGroup, removeInstance } from "../src/assembly.ts";
 import { emptyDocument } from "../src/model.ts";
 
 /** The records of a small STEP assembly: products by name, each a part with solids (face counts) or an assembly of other products. */
@@ -117,4 +117,20 @@ test("groups in an assembly: members at any depth, delete, copies, and a file wi
   const read = parseAssembly(text);
   assert.deepEqual(read.groups, [{ id: "g9", name: "Loose" }]);
   assert.equal(read.instances[0].group, undefined);
+});
+
+test("many placements at once: names as one at a time would give them, one color for each part, colors around the distinct parts", () => {
+  const asm = emptyAssembly("big");
+  const place = bulkPlacer(asm);
+  const screw = place.part({ ...emptyDocument("Screw"), features: [] });
+  for (let k = 0; k < 1000; k++) place.place(screw.id);
+  const others = Array.from({ length: 6 }, (_, k) => place.part({ ...emptyDocument(`Plate ${k}`), features: [] }));
+  for (const p of others) place.place(p.id);
+  assert.equal(asm.instances.length, 1006);
+  assert.deepEqual(asm.instances.slice(0, 3).map((i) => i.name), ["Screw:1", "Screw:2", "Screw:3"]);
+  assert.equal(asm.instances[0].fixed, true);
+  assert.equal(new Set(asm.instances.slice(0, 1000).map((i) => i.color)).size, 1, "the copies of one part share a color");
+  // The screw, placed a thousand times, takes one color: the plates get the other colors, not all the same one.
+  assert.equal(new Set(asm.instances.slice(1000).map((i) => i.color)).size, 6);
+  assert.ok(!asm.instances.slice(1000).some((i) => i.color === asm.instances[0].color));
 });

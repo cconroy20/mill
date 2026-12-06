@@ -97,7 +97,7 @@ type ShownObject = PlacedObject | BatchedObject;
 /** From this many placed parts on, the copies of a part placed more than once are drawn as batches (tests set fewer). */
 function batchFrom(): number {
   const n = Number(globalThis.localStorage?.getItem("mill-batch-from"));
-  return Number.isFinite(n) && n > 0 ? n : 20000;
+  return Number.isFinite(n) && n > 0 ? n : 10000;
 }
 
 const matrixOf = (pos: V3, quat: [number, number, number, number]): THREE.Matrix4 =>

@@ -83,10 +83,13 @@ export interface PurchaseVerdict {
 
 /**
  * Whether a part is bought, and if so whether the part is hardware, or null for a part that is not bought. `size`
- * is the size of the part along each axis in millimeters, or null if not known yet.
+ * is the size of the part along each axis in millimeters, or null if not known yet. `bodies` is the number of
+ * solids in the product the part came from, in a file from another program.
  */
-export function purchasedKind(name: string, count: number, size: number[] | null, rules: PurchaseRules): PurchaseVerdict | null {
+export function purchasedKind(name: string, count: number, size: number[] | null, rules: PurchaseRules, bodies = 1): PurchaseVerdict | null {
   if (purchasedByName(name, rules.prefixes)) return { hardware: fastenerByName(name) || (!!size && hardwareSize(size, rules)), by: "name" };
-  if (size && count >= rules.minCount && Math.max(...size) <= rules.smallSize) return { hardware: true, by: "count" };
+  // A solid that is one body of a part made of several bodies (830 small bodies of one product, say) is not a
+  // piece of hardware, however often the part is placed.
+  if (size && bodies <= 2 && count >= rules.minCount && Math.max(...size) <= rules.smallSize) return { hardware: true, by: "count" };
   return null;
 }
