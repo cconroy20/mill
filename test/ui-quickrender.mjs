@@ -73,6 +73,44 @@ await step("the material sets the color and the sheen", async () => {
   await shot("quickrender-aluminum");
 });
 
+await step("a machined metal shows tool marks: passes on flat faces, rings on round faces, none on fillets or on other finishes", async () => {
+  // A plate with a round boss and a fillet at the foot of the boss.
+  const fs = await import("node:fs");
+  const plate = JSON.parse(fs.readFileSync(new URL("../public/default-part.mill", import.meta.url), "utf8"));
+  await page.evaluate((d) => window.mill.setDocument(d), { ...plate, material: { name: "Aluminum 6061-T6", density: 2.7 } }); await quiet();
+  await page.evaluate(() => window.mill.quickRender.toggle(true)); await settle(400);
+  assert.equal(await st("v.mesh.material.type"), "MeshPhysicalMaterial");
+  assert.ok(await st("v.mesh.material.anisotropy") > 0.5);
+  // Which faces carry marks, and which way a highlight stretches on each.
+  const marks = await page.evaluate(() => {
+    const m = window.mill; const g = m.viewer.mesh.geometry; const on = g.getAttribute("markOn").array; const t = g.getAttribute("tangent").array;
+    const md = m.state.result.mesh; const out = { flat: 0, flatOn: 0, round: 0, roundOn: 0, other: 0, otherOn: 0, roundAlongAxis: true, flatInFace: true };
+    for (const grp of md.faceGroups) {
+      const f = m.state.result.faces.find((q) => q.id === grp.faceId); const v = md.indices[grp.start];
+      const kind = f.planar ? "flat" : f.axis ? "round" : "other";
+      out[kind]++; if (on[v] === (kind === "flat" ? 2 : 1)) out[kind + "On"]++;
+      const d = [t[4 * v], t[4 * v + 1], t[4 * v + 2]];
+      if (kind === "round" && Math.abs(Math.abs(d[0] * f.axis.d[0] + d[1] * f.axis.d[1] + d[2] * f.axis.d[2]) - 1) > 1e-6) out.roundAlongAxis = false;
+      if (kind === "flat" && Math.abs(d[0] * f.n[0] + d[1] * f.n[1] + d[2] * f.n[2]) > 1e-6) out.flatInFace = false;
+    }
+    return out;
+  });
+  assert.ok(marks.flat > 3 && marks.flatOn === marks.flat, JSON.stringify(marks));
+  assert.ok(marks.round > 3 && marks.roundOn === marks.round, JSON.stringify(marks));
+  assert.ok(marks.other > 0 && marks.otherOn === 0, `fillets carry no marks: ${JSON.stringify(marks)}`);
+  assert.equal(marks.roundAlongAxis && marks.flatInFace, true);
+  await shot("quickrender-marks");
+  // Other finishes and other materials have none.
+  await page.evaluate((d) => window.mill.setDocument(d), { ...plate, material: { name: "Aluminum 6061-T6", density: 2.7 }, finish: "matte" }); await quiet();
+  assert.equal(await st("v.mesh.material.type"), "MeshStandardMaterial");
+  await page.evaluate((d) => window.mill.setDocument(d), { ...plate, material: { name: "Acetal homopolymer (Delrin 150)", density: 1.42 } }); await quiet();
+  assert.equal(await st("v.mesh.material.type"), "MeshStandardMaterial");
+  // The working view is as before.
+  await page.evaluate(() => window.mill.quickRender.toggle(false)); await settle(300);
+  assert.equal(await st("v.mesh.material.type"), "MeshStandardMaterial");
+  await page.evaluate(() => window.mill.quickRender.toggle(true)); await settle(300);
+});
+
 await step("the finish menu changes the sheen, is stored with the part, and can be undone", async () => {
   await load({ material: { name: "Aluminum 6061-T6", density: 2.7 } });
   const machined = await st("v.mesh.material.roughness");

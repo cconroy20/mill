@@ -59,6 +59,8 @@ export interface PlacedItem {
   color: string;
   /** How the part is drawn in the quick render (from its material and finish); absent for a part with neither, which is drawn plain. */
   look?: Look;
+  /** The faces of the part, for the tool marks of a machined finish. */
+  faces?: FaceMeta[];
 }
 
 interface PlacedObject {
@@ -73,6 +75,137 @@ export interface Section {
   axis: "x" | "y" | "z";
   offset: number;
   flip: boolean;
+}
+
+/**
+ * Tool marks of a machined part, as two values for each vertex. `tangent` is the direction in the surface across
+ * the marks, along which a highlight stretches; `markOn` is 0 for a face with no marks, 1 for rings and 2 for the arcs of a milled flat.
+ *   A flat face is milled in straight passes, taken here along the direction in the face nearest to X.
+ *   A round face (a hole, a boss, a turned diameter) has rings around its center line.
+ *   Any other face (a fillet, a cone) has no marks.
+ * The marks follow these rules of the shop, not the real path of a cutter.
+ */
+function markAttributes(md: MeshData, faces: FaceMeta[]): { tangent: Float32Array; on: Float32Array } {
+  const count = md.positions.length / 3;
+  const tangent = new Float32Array(count * 4);
+  const on = new Float32Array(count);
+  const byId = new Map(faces.map((f) => [f.id, f]));
+  const nrm = md.normals;
+  // Every vertex starts with some direction square to its normal (a zero direction would break the shading).
+  for (let v = 0; v < count; v++) {
+    const nx = nrm[3 * v], ny = nrm[3 * v + 1], nz = nrm[3 * v + 2];
+    // n x Z, or n x X where the normal runs along Z.
+    let tx = ny, ty = -nx, tz = 0;
+    if (tx * tx + ty * ty < 1e-6) { tx = 0; ty = nz; tz = -ny; }
+    const l = Math.hypot(tx, ty, tz) || 1;
+    tangent.set([tx / l, ty / l, tz / l, 1], 4 * v);
+  }
+  for (const g of md.faceGroups) {
+    const f = byId.get(g.faceId);
+    if (!f) continue;
+    let t: V3 | null = null;
+    if (f.planar) {
+      const n = f.n;
+      const base: V3 = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+      const d = base[0] * n[0] + base[1] * n[1] + base[2] * n[2];
+      const pass: V3 = [base[0] - d * n[0], base[1] - d * n[1], base[2] - d * n[2]]; // along the passes of the cutter
+      t = [n[1] * pass[2] - n[2] * pass[1], n[2] * pass[0] - n[0] * pass[2], n[0] * pass[1] - n[1] * pass[0]]; // across the passes
+    } else if (f.axis) t = f.axis.d; // rings around the center line: a highlight runs along the line
+    if (!t) continue;
+    const l = Math.hypot(t[0], t[1], t[2]);
+    if (l < 1e-9) continue;
+    for (let i = g.start; i < g.start + g.count; i++) {
+      const v = md.indices[i];
+      tangent.set([t[0] / l, t[1] / l, t[2] / l, 1], 4 * v);
+      on[v] = f.planar ? 2 : 1; // 2: a milled flat (arcs of the cutter); 1: a round face (rings)
+    }
+  }
+  return { tangent, on };
+}
+
+/** Put the tool-mark values on a geometry (once). */
+function addMarks(geom: THREE.BufferGeometry, md: MeshData, faces: FaceMeta[]): void {
+  if (geom.getAttribute("markOn")) return;
+  const m = markAttributes(md, faces);
+  geom.setAttribute("tangent", new THREE.BufferAttribute(m.tangent, 4));
+  geom.setAttribute("markOn", new THREE.BufferAttribute(m.on, 1));
+}
+
+/**
+ * The material of a machined metal: the physically based material of three.js with stretched highlights, and a
+ * few lines of shader that draw the marks of the cutter.
+ *   Feed lines at two spacings (0.25 and 0.8 mm): a regular ridge for each pass, each pass a little deeper or
+ *   shallower than the last, with a deeper scratch now and then.
+ *   On a flat face the lines are arcs of a face mill 52 mm across, in rows 38 mm wide, each row a shade apart.
+ *   On a round face the lines are rings.
+ *   The lines waver slightly and their depth changes from patch to patch, as on a real part.
+ * Each spacing fades out before its lines get as small as a pixel, so that no moire shows.
+ */
+function machinedMaterial(params: THREE.MeshStandardMaterialParameters): THREE.MeshPhysicalMaterial {
+  const mat = new THREE.MeshPhysicalMaterial({ ...params, anisotropy: 0.72 });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nattribute float markOn;\nvarying float vMarkS;\nvarying float vMarkU;\nvarying float vMarkOn;\nvarying vec3 vMarkP;")
+      .replace(
+        "#include <begin_vertex>",
+        "#include <begin_vertex>\n#ifdef USE_TANGENT\n\tvMarkS = dot( position, tangent.xyz );\n\tvMarkU = dot( position, cross( normal, tangent.xyz ) );\n#else\n\tvMarkS = 0.0;\n\tvMarkU = 0.0;\n#endif\n\tvMarkOn = markOn;\n\tvMarkP = position;",
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+varying float vMarkS;
+varying float vMarkU;
+varying float vMarkOn;
+varying vec3 vMarkP;
+float markHash( float x ) { return fract( sin( x * 127.1 ) * 43758.5453 ); }
+float markNoise( float x ) { float i = floor( x ); float f = fract( x ); return mix( markHash( i ), markHash( i + 1.0 ), f * f * ( 3.0 - 2.0 * f ) ) - 0.5; }
+float markHash3( vec3 p ) { return fract( sin( dot( p, vec3( 127.1, 311.7, 74.7 ) ) ) * 43758.5453 ); }
+float markNoise3( vec3 p ) {
+	vec3 i = floor( p ); vec3 f = fract( p ); f = f * f * ( 3.0 - 2.0 * f );
+	return mix( mix( mix( markHash3( i ), markHash3( i + vec3( 1, 0, 0 ) ), f.x ), mix( markHash3( i + vec3( 0, 1, 0 ) ), markHash3( i + vec3( 1, 1, 0 ) ), f.x ), f.y ),
+		mix( mix( markHash3( i + vec3( 0, 0, 1 ) ), markHash3( i + vec3( 1, 0, 1 ) ), f.x ), mix( markHash3( i + vec3( 0, 1, 1 ) ), markHash3( i + vec3( 1, 1, 1 ) ), f.x ), f.y ), f.z );
+}
+// The lines of one spacing: a ridge for each pass, of its own depth, a slow drift, and a rare deeper scratch.
+float markLines( float q, float pitch, float width ) {
+	float x = q / pitch;
+	float pass = floor( x );
+	float ridge = abs( fract( x ) - 0.5 ) - 0.25;
+	float scratch = step( 0.94, markHash( pass + 7.3 ) ) * ( 0.5 - abs( fract( x ) - 0.5 ) );
+	return ( ridge * ( 0.5 + 1.6 * markHash( pass ) ) + 0.7 * markNoise( x * 0.37 ) - 1.6 * scratch ) * clamp( 1.0 - 1.8 * width / pitch, 0.0, 1.0 );
+}`,
+      )
+      .replace(
+        "#include <roughnessmap_fragment>",
+        `#include <roughnessmap_fragment>
+	float markQ = vMarkS;
+	float markRow = 0.0;
+	if ( vMarkOn > 1.5 ) {
+		// A milled flat: each row of the cutter leaves arcs.
+		float row = floor( vMarkS / 38.0 );
+		float across = vMarkS - ( row + 0.5 ) * 38.0;
+		markQ = vMarkU - sqrt( max( 676.0 - across * across, 0.0 ) );
+		markRow = markHash( row + 3.1 ) - 0.5;
+	}
+	markQ += 0.3 * ( markNoise3( vMarkP * 0.11 ) - 0.5 );
+	float markWidth = fwidth( markQ );
+	float markDepth = 0.45 + 1.1 * markNoise3( vMarkP * 0.06 + 11.0 );
+	float marks = min( vMarkOn, 1.0 ) * markDepth * ( 0.55 * markLines( markQ, 0.25, markWidth ) + 0.45 * markLines( markQ + 31.7, 0.8, markWidth ) );
+	roughnessFactor = clamp( roughnessFactor * ( 1.0 + 1.0 * marks + 0.12 * markRow ), 0.04, 1.0 );
+	diffuseColor.rgb *= 1.0 + 0.14 * marks + 0.035 * markRow;`,
+      )
+      .replace(
+        "#include <lights_physical_fragment>",
+        `#include <lights_physical_fragment>
+#ifdef USE_ANISOTROPY
+	// Faces with no tool marks (fillets, cones) shade evenly.
+	material.anisotropy *= min( vMarkOn, 1.0 );
+	material.alphaT = mix( pow2( material.roughness ), 1.0, pow2( material.anisotropy ) );
+#endif`,
+      );
+  };
+  mat.customProgramCacheKey = () => "mill-machined-3";
+  return mat;
 }
 
 /** A stand-in for the renderer on a computer with no 3D graphics: the same calls, and nothing drawn. */
@@ -437,7 +570,8 @@ export class Viewer {
       this.faceVertexRange.set(g.faceId, [lo, hi]);
     }
     const seeThrough = this.ghost || (look?.opacity ?? 1) < 1;
-    const mat = new THREE.MeshStandardMaterial({
+    if (look?.marks) addMarks(geom, md, result.faces);
+    const mat = (look?.marks ? machinedMaterial : (p: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial(p))({
       vertexColors: true,
       metalness: look?.metalness ?? WORK_FINISH.metalness,
       roughness: look?.roughness ?? WORK_FINISH.roughness,
@@ -1203,7 +1337,9 @@ export class Viewer {
       const look = showy ? (item.look ?? PLAIN_LOOK) : null;
       const color = new THREE.Color(look ? look.color : item.color);
       const seeThrough = ghost || (look?.opacity ?? 1) < 1;
-      const mat = new THREE.MeshStandardMaterial({
+      const marked = !!look?.marks && !!item.faces;
+      if (marked) addMarks(geom, item.mesh, item.faces!);
+      const mat = (marked ? machinedMaterial : (p: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial(p))({
         color,
         metalness: look?.metalness ?? WORK_FINISH.metalness,
         roughness: look?.roughness ?? WORK_FINISH.roughness,

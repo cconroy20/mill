@@ -9,6 +9,8 @@ export interface Look {
   metalness: number; // 0 for plastics, glass and ceramics; near 1 for metals
   roughness: number; // 0 mirror, 1 chalk
   opacity?: number; // below 1 for clear materials
+  /** A machined metal: fine tool marks, and highlights that stretch across the marks. */
+  marks?: boolean;
 }
 
 /** The surface finishes a part can be given, in the order of the menu. */
@@ -20,7 +22,7 @@ export const FINISHES: { id: Finish; label: string; note: string }[] = [
 ];
 
 /** A part with no material: a neutral machined gray. */
-export const PLAIN_LOOK: Look = { color: 0xc3cad3, metalness: 0.55, roughness: 0.42 };
+export const PLAIN_LOOK: Look = { color: 0xc3cad3, metalness: 0.55, roughness: 0.42, marks: true };
 
 const metal = (color: number, roughness = 0.38, metalness = 0.8): Look => ({ color, metalness, roughness });
 const solid = (color: number, roughness = 0.55): Look => ({ color, metalness: 0, roughness });
@@ -114,7 +116,8 @@ export function finished(look: Look, finish: Finish | undefined): Look {
     case "black":
       return { color: 0x1d1e21, metalness: isMetal ? 0.3 : 0, roughness: 0.55 };
     default:
-      return look;
+      // As machined: a metal shows the marks of the cutter.
+      return isMetal ? { ...look, marks: true } : look;
   }
 }
 
