@@ -1,7 +1,7 @@
 // Movies of the model: the camera turning once around the model (an orbit), or the section plane sweeping across
 // the model along one axis. Each frame is drawn as a picture is (Viewer.beginMovie) and handed to the video encoder
-// of the browser (WebCodecs) through mediabunny, which writes the file: MP4 (H.264) where the computer can encode
-// H.264, otherwise WebM (VP9 or VP8).
+// of the browser (WebCodecs) through mediabunny, which writes the file. A movie is 4K (3840 by 2160 pixels) and MP4,
+// in H.264 (or H.265 on a computer with no H.264 encoder); WebM (VP9 or VP8) only on a computer that cannot make MP4.
 import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, QUALITY_HIGH, WebMOutputFormat, getFirstEncodableVideoCodec } from "mediabunny";
 import type { Section, Viewer } from "./viewer.ts";
 import type { V3 } from "./model.ts";
@@ -12,15 +12,15 @@ export interface MovieSettings {
   kind: MovieKind;
   /** The axis along which the section plane sweeps. */
   axis: Section["axis"];
-  /** The width in pixels; the height follows at 16:9. */
-  width: number;
   /** The length in seconds. */
   seconds: number;
   /** The shadow on the ground (the Render view). */
   shadow: boolean;
 }
 
-export const MOVIE_DEFAULTS: MovieSettings = { kind: "orbit", axis: "x", width: 1920, seconds: 8, shadow: true };
+export const MOVIE_DEFAULTS: MovieSettings = { kind: "orbit", axis: "x", seconds: 8, shadow: true };
+/** The width of a movie in pixels: 4K, 3840 by 2160. */
+export const MOVIE_WIDTH = 3840;
 /** Frames per second. */
 export const MOVIE_FPS = 30;
 
@@ -63,12 +63,15 @@ export function sweepOffset(t: number, lo: number, hi: number): number {
   return from + (to - from) * t;
 }
 
-/** Make a movie of the view. Returns the file, or null if the user stopped the movie. */
-export async function makeMovie(viewer: Viewer, s: MovieSettings, hooks: MovieHooks): Promise<MovieFile | null> {
-  const [width, height] = movieSize(s.width);
-  const codec = await getFirstEncodableVideoCodec(["avc", "vp9", "vp8"], { width, height });
+/**
+ * Make a movie of the view, 4K unless a width is given (the tests make small movies). Returns the file, or null if
+ * the user stopped the movie.
+ */
+export async function makeMovie(viewer: Viewer, s: MovieSettings, hooks: MovieHooks, w = MOVIE_WIDTH): Promise<MovieFile | null> {
+  const [width, height] = movieSize(w);
+  const codec = await getFirstEncodableVideoCodec(["avc", "hevc", "vp9", "vp8"], { width, height, quality: QUALITY_HIGH });
   if (!codec) throw new Error("This computer cannot make video files");
-  const mp4 = codec === "avc";
+  const mp4 = codec === "avc" || codec === "hevc";
   const target = new BufferTarget();
   const output = new Output({ format: mp4 ? new Mp4OutputFormat({ fastStart: "in-memory" }) : new WebMOutputFormat(), target });
   const view = viewer.getView();

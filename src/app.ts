@@ -4196,15 +4196,17 @@ async function exportPicture(shadow = true, width = pictureWidth()): Promise<voi
 const MOVIE_KEY = "mill-movie";
 function movieSettings(): MovieSettings {
   try {
-    return { ...MOVIE_DEFAULTS, ...JSON.parse(localStorage.getItem(MOVIE_KEY) ?? "{}") };
+    const { kind, axis, seconds } = JSON.parse(localStorage.getItem(MOVIE_KEY) ?? "{}");
+    return { ...MOVIE_DEFAULTS, ...(kind && { kind }), ...(axis && { axis }), ...(seconds && { seconds }) };
   } catch {
     return { ...MOVIE_DEFAULTS };
   }
 }
 
 /**
- * The panel of a movie, in the middle of the window: an orbit or a section (with its axis), the width in pixels,
- * the length in seconds and, in the Render view, the shadow on the ground. The choices are kept for the next movie.
+ * The panel of a movie, in the middle of the window: an orbit or a section (with its axis), the length in seconds
+ * and, in the Render view, the shadow on the ground. A movie is 4K MP4 (makeMovie). The choices are kept for the
+ * next movie.
  */
 function openMovieMenu(): void {
   const menu = $("menu");
@@ -4213,20 +4215,17 @@ function openMovieMenu(): void {
   set.shadow = viewer.groundShadowOn;
   const seg = <T extends string>(key: string, choices: [T, string][], value: () => T, choose: (v: T) => void): HTMLElement =>
     h("div", { class: "seg movie-seg", "data-key": key }, ...choices.map(([v, label]) => h("button", { class: value() === v ? "on" : "", "data-v": v, onclick: () => (choose(v), draw()) }, label)));
-  const width = h("input", { type: "number", min: "320", step: "160", value: String(set.width), "data-key": "movie-width" }) as HTMLInputElement;
   const seconds = h("input", { type: "number", min: "1", max: "120", step: "1", value: String(set.seconds), "data-key": "movie-seconds" }) as HTMLInputElement;
   const ground = h("input", { type: "checkbox", checked: set.shadow, "data-key": "movie-shadow" }) as HTMLInputElement;
   const go = (): void => {
-    set.width = Math.round(Number(width.value));
     set.seconds = Number(seconds.value);
     set.shadow = viewer.quickRender ? ground.checked : true;
-    if (!(set.width >= 320)) return void toast("Give a width of 320 pixels or more");
     if (!(set.seconds > 0 && set.seconds <= 120)) return void toast("Give a length of 1 to 120 seconds");
-    localStorage.setItem(MOVIE_KEY, JSON.stringify({ kind: set.kind, axis: set.axis, width: set.width, seconds: set.seconds }));
+    localStorage.setItem(MOVIE_KEY, JSON.stringify({ kind: set.kind, axis: set.axis, seconds: set.seconds }));
     closeMenu();
     void exportMovie(set);
   };
-  for (const el of [width, seconds, ground])
+  for (const el of [seconds, ground])
     el.addEventListener("keydown", (ev) => {
       ev.stopPropagation();
       if ((ev as KeyboardEvent).key === "Enter") go();
@@ -4239,7 +4238,6 @@ function openMovieMenu(): void {
       h("div", { class: "picture-title" }, "Movie"),
       seg<MovieKind>("movie-kind", [["orbit", "Orbit"], ["section", "Section"]], () => set.kind, (v) => (set.kind = v)),
       set.kind === "section" ? h("div", { class: "picture-row" }, h("span", {}, "Axis"), seg<Section["axis"]>("movie-axis", [["x", "X"], ["y", "Y"], ["z", "Z"]], () => set.axis, (v) => (set.axis = v))) : null,
-      h("label", { class: "picture-row" }, h("span", {}, "Width"), width, h("span", { class: "unit" }, "px")),
       h("label", { class: "picture-row" }, h("span", {}, "Length"), seconds, h("span", { class: "unit" }, "s")),
       // The shadow on the ground is drawn in the Render view only.
       viewer.quickRender ? h("label", { class: "check" }, ground, "Ground shadow") : null,
@@ -4253,8 +4251,8 @@ function openMovieMenu(): void {
   menu.append(body);
   menu.hidden = false;
   draw();
-  width.focus();
-  width.select();
+  seconds.focus();
+  seconds.select();
 }
 
 /**
@@ -4269,13 +4267,15 @@ async function exportMovie(set: MovieSettings): Promise<void> {
   const block = h("div", { id: "movieblock" }, h("div", { class: "movie-box glass" }, note, h("div", { class: "movie-bar" }, bar), h("button", { class: "btn", "data-key": "movie-stop", onclick: () => (stop = true) }, "Stop")));
   document.body.append(block);
   try {
+    // The tests make small movies: mill-movie-width in localStorage.
+    const testWidth = Number(localStorage.getItem("mill-movie-width")) || undefined;
     const file = await makeMovie(viewer, set, {
       progress: (done, total) => {
         note.textContent = `Making the movie: frame ${done} of ${total}`;
         bar.style.width = `${(100 * done) / total}%`;
       },
       stopped: () => stop,
-    });
+    }, testWidth);
     block.remove();
     if (!file) return void toast("The movie was stopped", 2400);
     const base = asm.open ? (asm.asm!.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly" : safeName();

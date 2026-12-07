@@ -1,5 +1,6 @@
-// Movies: an orbit of the camera around the part, and a section sweeping across the part along an axis. The test
-// makes short, small movies (MP4 where the browser can encode H.264, otherwise WebM), checks the files with ffprobe
+// Movies: an orbit of the camera around the part, and a section sweeping across the part along an axis. A movie is
+// 4K; the test makes short, small movies (mill-movie-width in localStorage), MP4 where the browser can encode H.264
+// or H.265, otherwise WebM, checks the files with ffprobe
 // where ffmpeg is installed, and checks that the view is as before and that Stop leaves no file. In an assembly the
 // movie frames the parts without a stray part far out, and the section draws the stencil passes of the copies at the
 // plane only.
@@ -37,12 +38,12 @@ const inked = async (file, which) => {
 };
 const openMovie = async () => { await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Movie"'); await settle(200); };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
+await page.goto(url); await page.evaluate(() => { localStorage.clear(); localStorage.setItem("mill-movie-width", "480"); }); await page.reload();
 await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
 await page.evaluate((t) => window.mill.setDocument(JSON.parse(t)), fs.readFileSync(new URL("../public/default-part.mill", import.meta.url), "utf8"));
 await settle(1200);
 
-await step("the movie panel opens in the middle: orbit or section, the axis of a section, width and length", async () => {
+await step("the movie panel opens in the middle: orbit or section, the axis of a section, the length (no width: 4K)", async () => {
   await openMovie(); await settle(300);
   const mid = await page.evaluate(() => { const r = document.querySelector("#menu").getBoundingClientRect(); return [Math.abs(r.left + r.width / 2 - innerWidth / 2), Math.abs(r.top + r.height / 2 - innerHeight / 2)]; });
   assert.ok(mid[0] < 2 && mid[1] < 2, `in the middle: ${mid}`);
@@ -51,7 +52,8 @@ await step("the movie panel opens in the middle: orbit or section, the axis of a
   assert.equal(await page.locator('#menu [data-key="movie-axis"]').count(), 1);
   const mid2 = await page.evaluate(() => { const r = document.querySelector("#menu").getBoundingClientRect(); return Math.abs(r.top + r.height / 2 - innerHeight / 2); });
   assert.ok(mid2 < 2, `still in the middle with the axis row: ${mid2}`);
-  assert.equal(await page.inputValue('#menu [data-key="movie-width"]'), "1920");
+  assert.equal(await page.locator('#menu [data-key="movie-width"]').count(), 0, "no width");
+  assert.equal(await page.inputValue('#menu [data-key="movie-seconds"]'), "8");
   await shot("movie-1-panel");
   await page.click('#menu [data-key="movie-kind"] [data-v="orbit"]');
 });
@@ -59,7 +61,6 @@ await step("the movie panel opens in the middle: orbit or section, the axis of a
 await step("an orbit: a movie of one turn, at the size asked, and the view as before", async () => {
   const view = () => st("(() => { const g = v.getView(); return [...g.dir, ...g.target, g.zoom].map((x) => +x.toFixed(9)); })()");
   const before = await view();
-  await page.fill('#menu [data-key="movie-width"]', "480");
   await page.fill('#menu [data-key="movie-seconds"]', "1");
   const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.click('#menu [data-key="movie-save"]')]);
   const file = path.join(dir, dl.suggestedFilename());
@@ -78,7 +79,7 @@ await step("an orbit: a movie of one turn, at the size asked, and the view as be
 
 await step("a section along X: the plane sweeps from the whole part to the last slice", async () => {
   await openMovie();
-  assert.equal(await page.inputValue('#menu [data-key="movie-width"]'), "480", "the choices are kept");
+  assert.equal(await page.inputValue('#menu [data-key="movie-seconds"]'), "1", "the choices are kept");
   await page.click('#menu [data-key="movie-kind"] [data-v="section"]');
   await page.click('#menu [data-key="movie-axis"] [data-v="x"]');
   const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.click('#menu [data-key="movie-save"]')]);
