@@ -12,7 +12,7 @@ import type { PrintPanel } from "./printui.ts";
 import { Kernel } from "./kernel.ts";
 import { Viewer, COLORS } from "./viewer.ts";
 import { MOVIE_DEFAULTS, MOVIE_FPS, SWEEP_ENDS, makeMovie } from "./movie.ts";
-import type { MovieKind, MovieSettings, SweepFrom } from "./movie.ts";
+import type { MovieKind, MovieSettings, SweepFrom, SweepMode } from "./movie.ts";
 import type { Sel, Section } from "./viewer.ts";
 import { Sketcher, fmt } from "./sketcher.ts";
 import type { SketchState, SketchTool } from "./sketcher.ts";
@@ -4194,13 +4194,14 @@ async function exportPicture(shadow = true, width = pictureWidth()): Promise<voi
 const MOVIE_KEY = "mill-movie";
 function movieSettings(): MovieSettings {
   try {
-    const { kind, axis, seconds, from, background } = JSON.parse(localStorage.getItem(MOVIE_KEY) ?? "{}");
+    const { kind, axis, seconds, from, sweep, background } = JSON.parse(localStorage.getItem(MOVIE_KEY) ?? "{}");
     return {
       ...MOVIE_DEFAULTS,
       ...(kind && { kind }),
       ...(axis && { axis }),
       ...(seconds && { seconds }),
       ...((from === "high" || from === "low") && { from }),
+      ...((sweep === "remove" || sweep === "reveal") && { sweep }),
       ...(/^#[0-9a-f]{6}$/i.test(background ?? "") && { background }),
     };
   } catch {
@@ -4228,7 +4229,7 @@ function openMovieMenu(): void {
     set.seconds = Number(seconds.value);
     set.shadow = viewer.quickRender ? ground.checked : true;
     if (!(set.seconds > 0 && set.seconds <= 120)) return void toast("Give a length of 1 to 120 seconds");
-    localStorage.setItem(MOVIE_KEY, JSON.stringify({ kind: set.kind, axis: set.axis, from: set.from, background: set.background, seconds: set.seconds }));
+    localStorage.setItem(MOVIE_KEY, JSON.stringify({ kind: set.kind, axis: set.axis, from: set.from, sweep: set.sweep, background: set.background, seconds: set.seconds }));
     closeMenu();
     void exportMovie(set);
   };
@@ -4247,6 +4248,8 @@ function openMovieMenu(): void {
       set.kind === "section" ? h("div", { class: "picture-row" }, h("span", {}, "Axis"), seg<Section["axis"]>("movie-axis", [["x", "X"], ["y", "Y"], ["z", "Z"]], () => set.axis, (v) => (set.axis = v))) : null,
       // The end of the axis where the section starts, named as the views name the sides of the model.
       set.kind === "section" ? h("div", { class: "picture-row" }, h("span", {}, "Start"), seg<SweepFrom>("movie-from", SWEEP_ENDS[set.axis], () => set.from, (v) => (set.from = v))) : null,
+      // The plane removes the model (whole at first) or reveals the model (whole at the end).
+      set.kind === "section" ? h("div", { class: "picture-row" }, h("span", {}, "Sweep"), seg<SweepMode>("movie-sweep", [["remove", "Remove"], ["reveal", "Reveal"]], () => set.sweep, (v) => (set.sweep = v))) : null,
       h("label", { class: "picture-row" }, h("span", {}, "Length"), seconds, h("span", { class: "unit" }, "s")),
       h("label", { class: "picture-row" }, h("span", {}, "Background"), background),
       // The shadow on the ground is drawn in the Render view only.

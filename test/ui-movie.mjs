@@ -144,6 +144,26 @@ await step("a section from the bottom on a colored background: the plane keeps t
   });
 });
 
+await step("Reveal: from the right, the plane keeps the side the plane has passed; the part grows from a slice to the whole", async () => {
+  await openMovie();
+  await page.click('#menu [data-key="movie-kind"] [data-v="section"]');
+  assert.equal(await page.textContent('#menu [data-key="movie-sweep"] button.on'), "Remove", "Remove by default");
+  await page.click('#menu [data-key="movie-sweep"] [data-v="reveal"]');
+  await watchSections();
+  const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.click('#menu [data-key="movie-save"]')]);
+  const file = path.join(dir, dl.suggestedFilename());
+  await dl.saveAs(file);
+  const secs = await sectionsSet();
+  assert.ok(secs.every((q) => q.axis === "x" && q.flip), JSON.stringify(secs.slice(0, 2)));
+  assert.ok(secs[0].offset > secs.at(-1).offset, `${secs[0].offset} -> ${secs.at(-1).offset}`);
+  if (hasFfmpeg) {
+    const first = await inked(file, "first");
+    const last = await inked(file, "last");
+    assert.ok(first < last * 0.5 && last > 0.05, `a slice at the start, the whole part at the end: ${first} -> ${last}`);
+  }
+  await page.evaluate(() => localStorage.setItem("mill-movie", JSON.stringify({ kind: "orbit", axis: "x", from: "high", sweep: "remove", background: "#ffffff", seconds: 1 })));
+});
+
 await step("Stop ends the movie with no file", async () => {
   await openMovie();
   await page.fill('#menu [data-key="movie-seconds"]', "20");
