@@ -77,6 +77,8 @@ interface PlacedObject {
   box?: THREE.Mesh;
   /** In a large assembly: the part with its simplified mesh, at a middle size on screen (made when first needed). */
   mid?: THREE.Mesh;
+  /** The stencil passes of the section view. */
+  stencils?: THREE.Mesh[];
 }
 
 /**
@@ -85,8 +87,13 @@ interface PlacedObject {
  */
 interface Batch {
   mesh: THREE.InstancedMesh;
-  /** The stencil passes of the section view, on the same instance matrices. */
+  /**
+   * The stencil passes of the section view, on instance matrices of their own: those of the copies that cross the
+   * plane of the section (Viewer.cutCopies).
+   */
   stencils: THREE.InstancedMesh[];
+  /** The plane and the version of the placements for which the copies that cross the plane were last found. */
+  cutAt?: number[];
   /** The placed part of each instance. */
   ids: string[];
   /** The copies drawn as their bounding boxes, while each copy covers only a few pixels on screen. */
@@ -120,6 +127,22 @@ const MOST_GROUPS = 16;
 const PICTURE_TILE = 2048;
 const PICTURE_SIDE = 16384;
 const PICTURE_AREA = 2.6e8;
+
+/** The frames of a movie (Viewer.beginMovie). */
+export interface MovieFrames {
+  /** The frame, drawn by `draw`. */
+  canvas: HTMLCanvasElement;
+  /** The middle of the model, as framed (Viewer.framingBox). */
+  center: V3;
+  /** The extent of the model along an axis, as framed. */
+  range(axis: "x" | "y" | "z"): [number, number];
+  draw(): void;
+  /** Put the camera at `target`, looking along -`dir`, at `zoom`. */
+  aim(dir: V3, target: V3, zoom: number): void;
+  /** The zoom at which the model, seen from `dir` with the middle of the model in the middle, fills the frame. */
+  zoomToFit(dir: V3): number;
+  end(): void;
+}
 
 /** How a part of a large assembly is drawn: in full, with its simplified mesh, as its box, or not at all. */
 type Tier = "full" | "mid" | "box" | "none";
@@ -424,6 +447,8 @@ export class Viewer {
   // A render is due (dirty); the shadow of the quick render is drawn again only when the scene changed, not when the eye moved.
   private dirty = true;
   private shadowStale = true;
+  /** The bounds of the model, kept while a movie is made: the model does not change, and in a large assembly each count of the bounds takes a pass over every part. */
+  private movieBounds: { center: THREE.Vector3; points: THREE.Vector3[] } | null = null;
   private get needsRender(): boolean {
     return this.dirty;
   }
@@ -1140,6 +1165,7 @@ export class Viewer {
   }
 
   private boundsPoints(): { center: THREE.Vector3; points: THREE.Vector3[] } {
+    if (this.movieBounds) return this.movieBounds;
     const box = new THREE.Box3();
     const asmBox = this.asmGroup.visible ? this.placedBox() : null;
     if (asmBox) {
@@ -1396,6 +1422,128 @@ export class Viewer {
     }
   }
 
+  /**
+   * The frames of a movie. The view is made ready as for a picture (no grid, planes, handle or hover; the ground
+   * shadow as asked) and the camera takes the shape of the movie. Each `draw` draws what the camera sees into
+   * `canvas`, `width` by `height` pixels on white (a movie has no transparency), in tiles as a picture is drawn.
+   * `end` puts the view back as it was. Between frames the caller moves the camera (`aim`) or the section.
+   */
+  beginMovie(width: number, height: number, shadow: boolean): MovieFrames {
+    const cssW = Math.max(1, this.dom.clientWidth);
+    const cssH = Math.max(1, this.dom.clientHeight);
+    const was = { ratio: this.renderer.getPixelRatio(), furniture: this.furniture.visible, planes: this.planeGroup.visible, handle: this.gizmoHelper?.visible ?? false, ground: this.ground.visible, view: this.getView() };
+    const hover = this.hover;
+    this.tween = null;
+    this.movingUntil = 0; // full detail: the view does not count as moving while a movie is made
+    this.furniture.visible = false;
+    this.planeGroup.visible = false;
+    if (this.gizmoHelper) this.gizmoHelper.visible = false;
+    this.hover = null;
+    if (!shadow) this.ground.visible = false;
+    this.applyHighlights();
+    // The camera at the shape of the movie: the same height of view as the window, wider or narrower.
+    const halfH = 100;
+    this.camera.left = (-halfH * width) / height;
+    this.camera.right = (halfH * width) / height;
+    this.camera.top = halfH;
+    this.camera.bottom = -halfH;
+    this.camera.updateProjectionMatrix();
+    // Detail and edge lines for the size of the movie, as for a picture.
+    const scale = height / cssH;
+    this.detailScale = scale / was.ratio;
+    const found = new Set<{ resolution: THREE.Vector2; linewidth: number }>(this.lineMaterials);
+    this.scene.traverse((o) => void ((o as LineSegments2).isLineSegments2 && found.add((o as LineSegments2).material)));
+    const lines = [...found];
+    const widths = lines.map((m) => m.linewidth);
+    for (const m of lines) m.linewidth *= Math.min(scale, 2);
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d")!;
+    // The model, for the framing of the movie: the box, without stray pieces far out from the rest.
+    const box = this.framingBox();
+    this.movieBounds = this.boundsPoints();
+    const center = box.getCenter(new THREE.Vector3());
+    const points: THREE.Vector3[] = [];
+    for (const x of [box.min.x, box.max.x])
+      for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) points.push(new THREE.Vector3(x, y, z));
+    let firstFrame = true;
+    return {
+      canvas,
+      center: center.toArray() as V3,
+      range: (axis) => {
+        const i = "xyz".indexOf(axis);
+        return [box.min.getComponent(i), box.max.getComponent(i)];
+      },
+      draw: () => {
+        this.applyDetail();
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, width, height);
+        this.renderer.setPixelRatio(1);
+        for (let ty = 0; ty < height; ty += PICTURE_TILE) {
+          for (let tx = 0; tx < width; tx += PICTURE_TILE) {
+            const tw = Math.min(PICTURE_TILE, width - tx);
+            const th = Math.min(PICTURE_TILE, height - ty);
+            this.camera.setViewOffset(width, height, tx, ty, tw, th);
+            this.renderer.setSize(tw, th, false);
+            // The shadow is fitted to the model once: the model does not move while the camera turns.
+            if (firstFrame) this.shadowStale = true;
+            this.draw();
+            ctx.drawImage(this.renderer.domElement, 0, 0, tw, th, tx, ty, tw, th);
+          }
+        }
+        firstFrame = false;
+        this.camera.clearViewOffset();
+        // The frame is drawn: the loop of the window has nothing to draw (a move of the section asks for a render).
+        this.dirty = false;
+      },
+      aim: (dir: V3, target: V3, zoom: number) => {
+        this.controls.target.set(target[0], target[1], target[2]);
+        const d = new THREE.Vector3(dir[0], dir[1], dir[2]).normalize();
+        this.camera.position.copy(this.controls.target).addScaledVector(d, 1000);
+        this.camera.zoom = zoom;
+        this.camera.lookAt(this.controls.target);
+        this.camera.updateProjectionMatrix();
+        this.camera.updateMatrixWorld();
+      },
+      zoomToFit: (dir: V3) => {
+        // The zoom at which the box of the model fills the movie with a small margin, in the axes of the camera as
+        // `aim` sets them (three.js lookAt: x across the up direction, y up the frame).
+        const margin = 1.08;
+        const z = new THREE.Vector3(dir[0], dir[1], dir[2]).normalize();
+        const x = new THREE.Vector3().crossVectors(this.camera.up, z);
+        if (x.lengthSq() < 1e-12) x.crossVectors(Math.abs(z.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0), z);
+        x.normalize();
+        const y = new THREE.Vector3().crossVectors(z, x);
+        let mx = 1e-6;
+        let my = 1e-6;
+        for (const q of points) {
+          const d = q.clone().sub(center);
+          mx = Math.max(mx, Math.abs(d.dot(x)));
+          my = Math.max(my, Math.abs(d.dot(y)));
+        }
+        return Math.min((halfH * width) / height / (mx * margin), halfH / (my * margin));
+      },
+      end: () => {
+        this.movieBounds = null;
+        this.camera.clearViewOffset();
+        this.detailScale = 1;
+        lines.forEach((m, k) => (m.linewidth = widths[k]));
+        this.renderer.setPixelRatio(was.ratio);
+        this.furniture.visible = was.furniture;
+        this.planeGroup.visible = was.planes;
+        if (this.gizmoHelper) this.gizmoHelper.visible = was.handle;
+        this.ground.visible = was.ground;
+        this.hover = hover;
+        this.resize(); // the camera at the shape of the window again
+        this.setView(was.view, false);
+        this.applyHighlights();
+        this.shadowStale = true;
+        this.needsRender = true;
+      },
+    };
+  }
+
   /** The widest picture, in pixels (where the part fills the whole picture): the largest side of a browser image. */
   get largestPicture(): number {
     return this.blind ? 0 : PICTURE_SIDE;
@@ -1586,16 +1734,19 @@ export class Viewer {
         // While the view moves, a batch of many triangles in all (hundreds of copies of a detailed part) is drawn as boxes.
         const heavy = moving && b.mesh.count * ((b.mesh.geometry.index?.count ?? 0) / 3) > MOVING_BATCH_TRIANGLES;
         const coarse = (b.mesh.geometry as TreeGeometry).coarse;
-        b.tier = this.section ? "full" : heavy ? (px >= SEEN_PX ? "box" : "none") : tierOf(px, !!coarse);
-        // A batch in groups draws the groups (the section view draws the whole batch, for its stencils).
-        const grouped = b.groups.length > 0 && !this.section;
+        // In the section view, a batch with copies across the plane is drawn in full, with the cut faces; the other
+        // batches are drawn as in the whole view.
+        const cut = this.section ? this.cutCopies(b) : 0;
+        b.tier = cut ? "full" : heavy ? (px >= SEEN_PX ? "box" : "none") : tierOf(px, !!coarse);
+        // A batch in groups draws the groups (a batch cut by the section draws the whole batch, with its stencils).
+        const grouped = b.groups.length > 0 && !cut;
         const drawn = b.tier === "full" || b.tier === "mid";
         b.mesh.visible = b.tier === "full" && !grouped;
-        for (const st of b.stencils) st.visible = b.mesh.visible;
+        for (const st of b.stencils) st.visible = cut > 0 && b.mesh.visible;
         if (b.tier === "mid" && !grouped && !b.mid) grp.add((b.mid = sameCopies(b.mesh, coarse!)));
         if (b.mid) b.mid.visible = b.tier === "mid" && !grouped;
-        // Edge lines on copies large enough on screen, and not while the view moves.
-        const lines = drawn && !moving && (px >= LINES_PX || !!this.section);
+        // Edge lines on copies large enough on screen (or cut by the section), and not while the view moves.
+        const lines = drawn && !moving && (px >= LINES_PX || cut > 0);
         if (b.edges) b.edges.visible = lines && !grouped;
         for (const g of b.groups) {
           if (grouped && drawn && g.stale) {
@@ -1617,7 +1768,8 @@ export class Viewer {
       if (o.batch || !o.box) continue;
       const px = 2 * o.mesh.geometry.boundingSphere!.radius * pxPerUnit;
       const coarse = (o.mesh.geometry as TreeGeometry).coarse;
-      const tier: Tier = this.section ? "full" : tierOf(px, !!coarse);
+      const cut = !!this.section && this.crossesCut(o);
+      const tier: Tier = cut ? "full" : tierOf(px, !!coarse);
       if (tier === "mid" && !o.mid) {
         o.mid = new THREE.Mesh(coarse!, o.mesh.material);
         o.mid.castShadow = o.mesh.castShadow;
@@ -1629,8 +1781,43 @@ export class Viewer {
       o.mesh.visible = tier === "full";
       if (o.mid) o.mid.visible = tier === "mid";
       o.box.visible = tier === "box";
-      if (o.lines) o.lines.visible = !moving && (tier === "full" || tier === "mid") && (px >= LINES_PX || !!this.section);
+      for (const st of o.stencils ?? []) st.visible = cut;
+      if (o.lines) o.lines.visible = !moving && (tier === "full" || tier === "mid") && (px >= LINES_PX || cut);
     }
+  }
+
+  /**
+   * The copies of a batch that cross the plane of the section, put in the instance matrices of the stencil passes, and
+   * their number. Only those copies need the stencil passes: a copy wholly on the kept side adds as many front faces
+   * as back faces to the count, and a copy wholly on the other side is cut away. A copy crosses when the sphere around
+   * it meets the plane.
+   */
+  private cutCopies(b: Batch): number {
+    const p = this.clipPlane;
+    const at = [p.normal.x, p.normal.y, p.normal.z, p.constant, b.mesh.instanceMatrix.version];
+    if (b.cutAt && b.cutAt.every((v, i) => v === at[i])) return b.cutAt[5];
+    const c = b.centers;
+    const r = b.radius;
+    const { x: nx, y: ny, z: nz } = p.normal;
+    const from = b.mesh.instanceMatrix.array as Float32Array;
+    const to = b.stencils.length ? (b.stencils[0].instanceMatrix.array as Float32Array) : null;
+    let n = 0;
+    for (let k = 0, all = b.ids.length; k < all; k++) {
+      if (Math.abs(nx * c[3 * k] + ny * c[3 * k + 1] + nz * c[3 * k + 2] + p.constant) > r) continue;
+      to?.set(from.subarray(16 * k, 16 * k + 16), 16 * n);
+      n++;
+    }
+    for (const st of b.stencils) st.count = n;
+    if (b.stencils.length) b.stencils[0].instanceMatrix.needsUpdate = true;
+    b.cutAt = [...at, n];
+    return n;
+  }
+
+  /** True when the sphere around a part placed once meets the plane of the section. */
+  private crossesCut(o: PlacedObject): boolean {
+    const s = o.mesh.geometry.boundingSphere!;
+    const c = s.center.clone().applyQuaternion(o.group.quaternion).add(o.group.position);
+    return Math.abs(this.clipPlane.distanceToPoint(c)) <= s.radius;
   }
 
   /** How much larger than on the screen the parts are drawn now: above 1 while a large picture is made. */
@@ -1893,7 +2080,10 @@ export class Viewer {
       // The stand-in of each copy at a small size on screen: the bounding box of the part, 12 triangles in place of thousands.
       const boxGeom = boxOf(geom);
       const boxMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: mat.metalness, roughness: mat.roughness, side: THREE.DoubleSide, transparent: mat.transparent, opacity: mat.opacity, depthWrite: mat.depthWrite, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: mat.polygonOffsetUnits });
-      if (cut) boxMat.clippingPlanes = [this.clipPlane];
+      if (cut) {
+        boxMat.clippingPlanes = [this.clipPlane];
+        boxMat.clipShadows = true; // a box cut away casts no shadow
+      }
       const box = new THREE.InstancedMesh(boxGeom, boxMat, list.length);
       box.instanceMatrix = mesh.instanceMatrix;
       box.instanceColor = mesh.instanceColor;
@@ -1919,9 +2109,11 @@ export class Viewer {
       if (cut && !list[0].surface) {
         for (const sm of this.stencilMaterials()) {
           const st = new THREE.InstancedMesh(geom, sm, list.length);
-          st.instanceMatrix = mesh.instanceMatrix;
+          if (batch.stencils.length) st.instanceMatrix = batch.stencils[0].instanceMatrix;
+          st.count = 0;
           st.renderOrder = 1;
-          st.computeBoundingSphere();
+          st.frustumCulled = false; // the copies drawn change with the plane
+          st.visible = false;
           batch.stencils.push(st);
           group.add(st);
         }
@@ -1953,6 +2145,7 @@ export class Viewer {
         }
         g.add(ls);
       }
+      const stencils: THREE.Mesh[] = [];
       if (cut && !item.surface) {
         // Stencil passes for the cut face, as for a single part: the cap is drawn where the plane is inside a solid.
         // Not for a surface body, which encloses nothing and would upset the count for the parts around it.
@@ -1960,6 +2153,7 @@ export class Viewer {
           const stencil = new THREE.Mesh(geom, sm);
           stencil.renderOrder = 1;
           g.add(stencil);
+          stencils.push(stencil);
         }
       }
       // A large assembly draws a part placed once by its size on screen too (applyDetail).
@@ -1973,7 +2167,7 @@ export class Viewer {
         g.add(box);
       }
       group.add(g);
-      into?.set(item.id, { group: g, mesh, lines: ls, color, box });
+      into?.set(item.id, { group: g, mesh, lines: ls, color, box, stencils });
     }
   }
 
@@ -2042,18 +2236,66 @@ export class Viewer {
 
   private placedBox(): THREE.Box3 | null {
     const box = new THREE.Box3();
+    this.eachPlacedBox((one) => void box.union(one));
+    return box.isEmpty() ? null : box;
+  }
+
+  /** Call `fn` with the box of each placed part, in the assembly's coordinates (the box object is reused). */
+  private eachPlacedBox(fn: (box: THREE.Box3) => void): void {
     const m = new THREE.Matrix4();
     const one = new THREE.Box3();
     for (const o of this.placed.values()) {
       if (o.batch) {
         o.batch.mesh.getMatrixAt(o.index, m);
-        box.union(one.copy(o.batch.mesh.geometry.boundingBox!).applyMatrix4(m));
+        fn(one.copy(o.batch.mesh.geometry.boundingBox!).applyMatrix4(m));
         continue;
       }
       o.group.updateMatrixWorld(true);
-      box.union(one.copy(o.mesh.geometry.boundingBox!).applyMatrix4(o.group.matrixWorld));
+      fn(one.copy(o.mesh.geometry.boundingBox!).applyMatrix4(o.group.matrixWorld));
     }
-    return box.isEmpty() ? null : box;
+  }
+
+  /**
+   * The box of the model for the framing of a movie. In an assembly a small part far out from the rest (a stray piece
+   * left in the file) is left out: such a piece shrinks the model in the frame, pulls the middle of an orbit off the
+   * model and adds empty frames to a section. A part counts as far out when the middle of the part lies outside the
+   * bulk of the parts on some axis (the 1st to the 99th percentile of the middles, widened by a quarter of that span at
+   * each end), and as small when the part is less than a tenth the size of that bulk. Large parts always count. In an
+   * assembly of fewer than 100 parts the percentiles are the outermost parts, and all the parts count.
+   */
+  framingBox(): THREE.Box3 {
+    const n = this.asmGroup.visible ? this.placed.size : 0;
+    const whole = new THREE.Box3().setFromPoints(this.boundsPoints().points);
+    if (n < 100) return whole;
+    const boxes = new Float64Array(6 * n);
+    let k = 0;
+    this.eachPlacedBox((b) => {
+      boxes.set([b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z], 6 * k++);
+    });
+    const lo = [0, 0, 0];
+    const hi = [0, 0, 0];
+    for (let a = 0; a < 3; a++) {
+      const mid = new Float64Array(k);
+      for (let i = 0; i < k; i++) mid[i] = (boxes[6 * i + a] + boxes[6 * i + 3 + a]) / 2;
+      mid.sort();
+      const p1 = mid[Math.floor(0.01 * (k - 1))];
+      const p99 = mid[Math.ceil(0.99 * (k - 1))];
+      lo[a] = p1 - 0.25 * (p99 - p1);
+      hi[a] = p99 + 0.25 * (p99 - p1);
+    }
+    const large = 0.1 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+    const box = new THREE.Box3();
+    const one = new THREE.Box3();
+    for (let i = 0; i < k; i++) {
+      one.min.fromArray(boxes, 6 * i);
+      one.max.fromArray(boxes, 6 * i + 3);
+      const inside = [0, 1, 2].every((a) => {
+        const m = (boxes[6 * i + a] + boxes[6 * i + 3 + a]) / 2;
+        return m >= lo[a] && m <= hi[a];
+      });
+      if (inside || one.min.distanceTo(one.max) > large) box.union(one);
+    }
+    return box.isEmpty() ? whole : box;
   }
 
   private paintPlaced(): void {

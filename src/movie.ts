@@ -1,0 +1,112 @@
+// Movies of the model: the camera turning once around the model (an orbit), or the section plane sweeping across
+// the model along one axis. Each frame is drawn as a picture is (Viewer.beginMovie) and handed to the video encoder
+// of the browser (WebCodecs) through mediabunny, which writes the file: MP4 (H.264) where the computer can encode
+// H.264, otherwise WebM (VP9 or VP8).
+import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, QUALITY_HIGH, WebMOutputFormat, getFirstEncodableVideoCodec } from "mediabunny";
+import type { Section, Viewer } from "./viewer.ts";
+import type { V3 } from "./model.ts";
+
+export type MovieKind = "orbit" | "section";
+
+export interface MovieSettings {
+  kind: MovieKind;
+  /** The axis along which the section plane sweeps. */
+  axis: Section["axis"];
+  /** The width in pixels; the height follows at 16:9. */
+  width: number;
+  /** The length in seconds. */
+  seconds: number;
+  /** The shadow on the ground (the Render view). */
+  shadow: boolean;
+}
+
+export const MOVIE_DEFAULTS: MovieSettings = { kind: "orbit", axis: "x", width: 1920, seconds: 8, shadow: true };
+/** Frames per second. */
+export const MOVIE_FPS = 30;
+
+export interface MovieHooks {
+  /** Called after each frame. */
+  progress(done: number, total: number): void;
+  /** True once the user asked to stop. */
+  stopped(): boolean;
+}
+
+export interface MovieFile {
+  data: ArrayBuffer;
+  ext: "mp4" | "webm";
+  mime: string;
+}
+
+/** The size of the frames: the width asked, even, and 16:9. */
+export function movieSize(width: number): [number, number] {
+  const w = Math.max(64, Math.round(width / 2) * 2);
+  return [w, Math.max(36, Math.round((w * 9) / 16 / 2) * 2)];
+}
+
+/** `v` turned by `angle` (radians) around the axis `k` (a unit vector). */
+function turned(v: V3, k: V3, angle: number): V3 {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  const dot = v[0] * k[0] + v[1] * k[1] + v[2] * k[2];
+  const cross: V3 = [k[1] * v[2] - k[2] * v[1], k[2] * v[0] - k[0] * v[2], k[0] * v[1] - k[1] * v[0]];
+  return [0, 1, 2].map((a) => v[a] * c + cross[a] * s + k[a] * dot * (1 - c)) as V3;
+}
+
+/**
+ * The offset of the section plane at a moment `t` of the sweep (0 to 1): from just past the far end of the model,
+ * with all of the model in view, to just short of the near end, with the last slice in view.
+ */
+export function sweepOffset(t: number, lo: number, hi: number): number {
+  const span = Math.max(1e-6, hi - lo);
+  const from = hi + 0.01 * span;
+  const to = lo + 0.02 * span;
+  return from + (to - from) * t;
+}
+
+/** Make a movie of the view. Returns the file, or null if the user stopped the movie. */
+export async function makeMovie(viewer: Viewer, s: MovieSettings, hooks: MovieHooks): Promise<MovieFile | null> {
+  const [width, height] = movieSize(s.width);
+  const codec = await getFirstEncodableVideoCodec(["avc", "vp9", "vp8"], { width, height });
+  if (!codec) throw new Error("This computer cannot make video files");
+  const mp4 = codec === "avc";
+  const target = new BufferTarget();
+  const output = new Output({ format: mp4 ? new Mp4OutputFormat({ fastStart: "in-memory" }) : new WebMOutputFormat(), target });
+  const view = viewer.getView();
+  const before = viewer.getSection();
+  const frames = viewer.beginMovie(width, height, s.shadow);
+  try {
+    const source = new CanvasSource(frames.canvas, { codec, quality: QUALITY_HIGH, keyFrameInterval: 2 });
+    output.addVideoTrack(source, { frameRate: MOVIE_FPS });
+    await output.start();
+    const total = Math.max(2, Math.round(s.seconds * MOVIE_FPS));
+    const up: V3 = view.up ?? [0, 0, 1];
+    const [lo, hi] = frames.range(s.axis);
+    // An orbit: one full turn around the up direction through the middle of the model, from the view of the window, at
+    // one zoom, the largest at which the model stays in the frame all the way around. A section: the view of the window,
+    // with the model in the middle.
+    const dirs = Array.from({ length: total }, (_, k) => turned(view.dir, up, (2 * Math.PI * k) / total));
+    const zoom = s.kind === "orbit" ? Math.min(...dirs.map((d) => frames.zoomToFit(d))) : frames.zoomToFit(view.dir);
+    if (s.kind === "section") frames.aim(view.dir, frames.center, zoom);
+    for (let k = 0; k < total; k++) {
+      if (s.kind === "orbit") {
+        frames.aim(dirs[k], frames.center, zoom);
+      } else {
+        viewer.setSection({ axis: s.axis, offset: sweepOffset(k / (total - 1), lo, hi), flip: false });
+      }
+      frames.draw();
+      await source.add(k / MOVIE_FPS, 1 / MOVIE_FPS);
+      hooks.progress(k + 1, total);
+      // Let the window show the progress and take a click on Stop.
+      await new Promise((r) => setTimeout(r, 0));
+      if (hooks.stopped()) {
+        await output.cancel();
+        return null;
+      }
+    }
+    await output.finalize();
+    return { data: target.buffer!, ext: mp4 ? "mp4" : "webm", mime: mp4 ? "video/mp4" : "video/webm" };
+  } finally {
+    viewer.setSection(before);
+    frames.end();
+  }
+}

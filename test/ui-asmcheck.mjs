@@ -116,7 +116,7 @@ await step("Measure gives the distance between faces of two parts", async () => 
 let stepText = "";
 await step("Export writes the whole assembly as one STEP file", async () => {
   await page.click('#filebtns [data-tool="Export"]'); await settle(200);
-  assert.deepEqual(await page.locator("#menu button span").allTextContents(), ["For 3D Printing", "Picture PNG", "STEP", "GLB", "Drawing PDF", "Drawing DXF", "Parts list CSV"]);
+  assert.deepEqual(await page.locator("#menu button span").allTextContents(), ["For 3D Printing", "Picture PNG", "Movie", "STEP", "GLB", "Drawing PDF", "Drawing DXF", "Parts list CSV"]);
   const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.locator("#menu button", { hasText: "STEP" }).click()]);
   assert.equal(dl.suggestedFilename(), "Assembly.step");
   stepText = fs.readFileSync(await dl.path(), "utf8");

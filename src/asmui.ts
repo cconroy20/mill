@@ -129,11 +129,11 @@ export interface AsmDeps {
   writeFile?(path: string, text: string): Promise<boolean>;
   /** Desktop app only: the path of a STEP file the user picks, or null. */
   chooseStep?(title: string): Promise<string | null>;
-  /** Desktop app only: save a copy for sharing (the assembly text with the solids `refs` from the cache): the path and size, or null if cancelled. */
+  /** Desktop app only: save a copy for sharing (the assembly text with the solids `refs` from the cache): the path and size, or null if canceled. */
   writeShared?(defaultName: string, text: string, refs: string[]): Promise<{ path: string; bytes: number } | null>;
-  /** Save an exported file (a save dialog in the desktop app, a download in the browser). False if cancelled. */
+  /** Save an exported file (a save dialog in the desktop app, a download in the browser). False if canceled. */
   saveAs(name: string, data: string | ArrayBuffer, mime: string, kind: string, ext: string): Promise<boolean>;
-  /** Write a file: returns the path (desktop app), "" for a browser download, or null if cancelled. */
+  /** Write a file: returns the path (desktop app), "" for a browser download, or null if canceled. */
   write(defaultName: string, text: string, filePath: string | null, kind?: { name: string; ext: string }): Promise<string | null>;
 }
 
@@ -1254,7 +1254,7 @@ export class AssemblyUI {
   /**
    * Asks which components of a large file to leave out, before anything is placed: the top-level sub-assemblies
    * and the heaviest components, with the number of solids in each. The answer is kept for the next import of the
-   * same file. Resolves to the names left out, or null if the import was cancelled.
+   * same file. Resolves to the names left out, or null if the import was canceled.
    */
   private chooseLeaveOut(file: string, total: number, sub: SolidGroups, key: string): Promise<Set<string> | null> {
     // Solids in each group, counted up through the groups that hold the group.

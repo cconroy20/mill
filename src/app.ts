@@ -11,6 +11,8 @@ import { openPrintPanel } from "./printui.ts";
 import type { PrintPanel } from "./printui.ts";
 import { Kernel } from "./kernel.ts";
 import { Viewer, COLORS } from "./viewer.ts";
+import { MOVIE_DEFAULTS, makeMovie } from "./movie.ts";
+import type { MovieKind, MovieSettings } from "./movie.ts";
 import type { Sel, Section } from "./viewer.ts";
 import { Sketcher, fmt } from "./sketcher.ts";
 import type { SketchState, SketchTool } from "./sketcher.ts";
@@ -97,7 +99,7 @@ interface NativeBridge {
   read?(path: string): Promise<string | null>;
   /** The path of a STEP file the user picks, or null. */
   chooseStep?(title: string): Promise<string | null>;
-  /** Saves a copy of an assembly for sharing, with the geometry of the parts in the cache inside: the path and size, or null if cancelled. */
+  /** Saves a copy of an assembly for sharing, with the geometry of the parts in the cache inside: the path and size, or null if canceled. */
   saveShared?(opts: { defaultName: string; text: string; refs: string[] }): Promise<{ path: string; bytes: number } | null>;
   /** Opens a file by path, as File > Open does. */
   openPath?(path: string): void;
@@ -301,7 +303,7 @@ function unsavedNames(activeEdited: boolean, activeName: string): string[] {
   return tabs.filter((t) => (t.id === activeTab ? activeEdited : t.edited)).map((t) => (t.id === activeTab ? activeName : t.name));
 }
 
-/** Write a file: a save dialog in the desktop app, a download in the browser. Returns false if cancelled. */
+/** Write a file: a save dialog in the desktop app, a download in the browser. Returns false if canceled. */
 async function saveAs(name: string, data: string | ArrayBuffer, mime: string, kind: string, ext: string): Promise<boolean> {
   if (native) {
     const path = await native.save({ defaultName: name, data, filters: [{ name: kind, extensions: [ext] }] });
@@ -4108,7 +4110,7 @@ function closeMenu(): void {
   $("menu").hidden = true;
 }
 
-type ExportKind = "print" | "png" | "png-noshadow" | "bom" | "step" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf";
+type ExportKind = "print" | "png" | "png-noshadow" | "movie" | "bom" | "step" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf";
 
 function exportAvailable(kind: ExportKind): boolean {
   const hasBody = !!state.result?.mesh && state.mode.kind === "idle";
@@ -4117,8 +4119,6 @@ function exportAvailable(kind: ExportKind): boolean {
   return hasBody;
 }
 
-/** Save a picture of the view: a PNG file with a transparent background, without the grid, the axes or the handles. */
-/** Save the view as a PNG picture with a transparent background. With `shadow` false the Render view leaves out the shadow on the ground. */
 /** The width of a picture, as last chosen, in pixels. */
 const PICTURE_WIDTH_KEY = "mill-picture-width";
 function pictureWidth(): number {
@@ -4166,7 +4166,7 @@ function openPictureMenu(shadow = viewer.groundShadowOn): void {
   field.select();
 }
 
-/** Save a file the user names: the path it went to, "" for a download in the browser, or null if cancelled. */
+/** Save a file the user names: the path it went to, "" for a download in the browser, or null if canceled. */
 async function savePath(name: string, data: ArrayBuffer, mime: string, kind: string, ext: string): Promise<string | null> {
   if (native) return native.save({ defaultName: name, data, filters: [{ name: kind, extensions: [ext] }] });
   download(name, data, mime);
@@ -4188,6 +4188,105 @@ async function exportPicture(shadow = true, width = pictureWidth()): Promise<voi
     toast(`${file} saved at ${folder}`, 4200);
   } catch (err: any) {
     toast(String(err?.message ?? err), 4200);
+  }
+}
+
+// ---------- movies ----------
+
+const MOVIE_KEY = "mill-movie";
+function movieSettings(): MovieSettings {
+  try {
+    return { ...MOVIE_DEFAULTS, ...JSON.parse(localStorage.getItem(MOVIE_KEY) ?? "{}") };
+  } catch {
+    return { ...MOVIE_DEFAULTS };
+  }
+}
+
+/**
+ * The panel of a movie, in the middle of the window: an orbit or a section (with its axis), the width in pixels,
+ * the length in seconds and, in the Render view, the shadow on the ground. The choices are kept for the next movie.
+ */
+function openMovieMenu(): void {
+  const menu = $("menu");
+  menu.innerHTML = "";
+  const set = movieSettings();
+  set.shadow = viewer.groundShadowOn;
+  const seg = <T extends string>(key: string, choices: [T, string][], value: () => T, choose: (v: T) => void): HTMLElement =>
+    h("div", { class: "seg movie-seg", "data-key": key }, ...choices.map(([v, label]) => h("button", { class: value() === v ? "on" : "", "data-v": v, onclick: () => (choose(v), draw()) }, label)));
+  const width = h("input", { type: "number", min: "320", step: "160", value: String(set.width), "data-key": "movie-width" }) as HTMLInputElement;
+  const seconds = h("input", { type: "number", min: "1", max: "120", step: "1", value: String(set.seconds), "data-key": "movie-seconds" }) as HTMLInputElement;
+  const ground = h("input", { type: "checkbox", checked: set.shadow, "data-key": "movie-shadow" }) as HTMLInputElement;
+  const go = (): void => {
+    set.width = Math.round(Number(width.value));
+    set.seconds = Number(seconds.value);
+    set.shadow = viewer.quickRender ? ground.checked : true;
+    if (!(set.width >= 320)) return void toast("Give a width of 320 pixels or more");
+    if (!(set.seconds > 0 && set.seconds <= 120)) return void toast("Give a length of 1 to 120 seconds");
+    localStorage.setItem(MOVIE_KEY, JSON.stringify({ kind: set.kind, axis: set.axis, width: set.width, seconds: set.seconds }));
+    closeMenu();
+    void exportMovie(set);
+  };
+  for (const el of [width, seconds, ground])
+    el.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if ((ev as KeyboardEvent).key === "Enter") go();
+      else if ((ev as KeyboardEvent).key === "Escape") closeMenu();
+    });
+  const body = h("div", { class: "picture-menu movie-menu" });
+  const draw = (): void => {
+    body.innerHTML = "";
+    const rows: (HTMLElement | null)[] = [
+      h("div", { class: "picture-title" }, "Movie"),
+      seg<MovieKind>("movie-kind", [["orbit", "Orbit"], ["section", "Section"]], () => set.kind, (v) => (set.kind = v)),
+      set.kind === "section" ? h("div", { class: "picture-row" }, h("span", {}, "Axis"), seg<Section["axis"]>("movie-axis", [["x", "X"], ["y", "Y"], ["z", "Z"]], () => set.axis, (v) => (set.axis = v))) : null,
+      h("label", { class: "picture-row" }, h("span", {}, "Width"), width, h("span", { class: "unit" }, "px")),
+      h("label", { class: "picture-row" }, h("span", {}, "Length"), seconds, h("span", { class: "unit" }, "s")),
+      // The shadow on the ground is drawn in the Render view only.
+      viewer.quickRender ? h("label", { class: "check" }, ground, "Ground shadow") : null,
+      h("button", { class: "btn primary", "data-key": "movie-save", onclick: go }, "Save…"),
+    ];
+    body.append(...rows.filter((r): r is HTMLElement => !!r));
+    // In the middle of the window, again when a row comes or goes.
+    menu.style.top = `${Math.max(8, (window.innerHeight - menu.offsetHeight) / 2)}px`;
+    menu.style.left = `${Math.max(8, (window.innerWidth - menu.offsetWidth) / 2)}px`;
+  };
+  menu.append(body);
+  menu.hidden = false;
+  draw();
+  width.focus();
+  width.select();
+}
+
+/**
+ * Make the movie and save the file. While the frames are drawn a box covers the window (the view must not move)
+ * with the progress and a Stop button.
+ */
+async function exportMovie(set: MovieSettings): Promise<void> {
+  if (viewer.blind) return void toast("A movie needs 3D graphics, which this computer could not start");
+  let stop = false;
+  const bar = h("i", {});
+  const note = h("span", { "data-key": "movie-progress" }, "Making the movie");
+  const block = h("div", { id: "movieblock" }, h("div", { class: "movie-box glass" }, note, h("div", { class: "movie-bar" }, bar), h("button", { class: "btn", "data-key": "movie-stop", onclick: () => (stop = true) }, "Stop")));
+  document.body.append(block);
+  try {
+    const file = await makeMovie(viewer, set, {
+      progress: (done, total) => {
+        note.textContent = `Making the movie: frame ${done} of ${total}`;
+        bar.style.width = `${(100 * done) / total}%`;
+      },
+      stopped: () => stop,
+    });
+    block.remove();
+    if (!file) return void toast("The movie was stopped", 2400);
+    const base = asm.open ? (asm.asm!.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly" : safeName();
+    const name = `${base}-${set.kind === "orbit" ? "orbit" : `section-${set.axis}`}.${file.ext}`;
+    const path = await savePath(name, file.data, file.mime, file.ext.toUpperCase(), file.ext);
+    if (path === null) return;
+    const saved = path ? path.split(/[\\/]/).pop()! : name;
+    toast(`${saved} saved at ${path ? shortFolder(path.slice(0, path.length - saved.length - 1)) : "Downloads"}`, 4200);
+  } catch (err: any) {
+    block.remove();
+    toast(String(err?.message ?? err), 5000);
   }
 }
 
@@ -4222,6 +4321,7 @@ function togglePrint(on = !printPanel): void {
 
 async function exportFile(kind: ExportKind): Promise<void> {
   if (kind === "png") return openPictureMenu();
+  if (kind === "movie") return openMovieMenu();
   if (kind === "png-noshadow") return openPictureMenu(false);
   if (kind === "print" && asm.active) return asm.exportPrint();
   if (kind === "print") return togglePrint(true);
@@ -4321,6 +4421,7 @@ function openExportMenu(): void {
     menu.append(
       entry("For 3D Printing", "printed parts on a plate", () => void asm.exportPrint()),
       entry("Picture PNG", "the view, transparent background", () => openPictureMenu()),
+      entry("Movie", "an orbit, or a section sweeping across", () => openMovieMenu()),
       h("hr"),
       entry("STEP", "each part a named solid", () => void asm.exportSTEP()),
       entry("GLB", "colored mesh for web, slides", () => void asm.exportGLB()),
@@ -4346,6 +4447,7 @@ function openExportMenu(): void {
   menu.append(
     item("For 3D Printing", "checks, bed face, fine mesh", "print"),
     item("Picture PNG", "the view, transparent background", "png"),
+    item("Movie", "an orbit, or a section sweeping across", "movie"),
     h("hr"),
     item("STEP", "solid, for CAD and machine shops", "step"),
     item("STL", "mesh, for 3D printing", "stl"),
