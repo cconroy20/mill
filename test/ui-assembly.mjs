@@ -180,10 +180,10 @@ await step("Show Alone hides the other parts, and Show all brings the parts back
   await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances[1].id); }); await settle(200);
   await page.keyboard.press("i"); await quiet();
   assert.deepEqual(await st("a.asm.instances.map((i) => !!i.hidden)"), [true, false, true]);
-  assert.match(await page.textContent("#tree .row.showall"), /Show all \(2 hidden\)/);
-  await page.locator("#tree .row.showall").click(); await quiet();
+  assert.match(await page.textContent("#left .panel-title .showall"), /Show 2 hidden/);
+  await page.locator("#left .panel-title .showall").click(); await quiet();
   assert.deepEqual(await st("a.asm.instances.map((i) => !!i.hidden)"), [false, false, false]);
-  assert.equal(await page.locator("#tree .row.showall").count(), 0);
+  assert.equal(await page.locator("#left .panel-title .showall").count(), 0);
   // The button of the panel does both: Show Alone, and then Show All in the same place.
   const btn = page.locator('#inspector [data-key="isolate"]');
   assert.equal(await btn.textContent(), "Show Alone");

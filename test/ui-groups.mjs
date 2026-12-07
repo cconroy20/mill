@@ -56,7 +56,7 @@ await step("the eye of a sub-assembly hides and shows every part inside, as one 
   assert.deepEqual(await st("a.asm.instances.filter((i) => i.hidden).map((i) => i.id)"), ["b", "c"]);
   assert.equal(await st("v.placed.size"), 3);
   assert.match(await page.getAttribute('#tree .row[data-group="g2"]', "class"), /suppressed/);
-  assert.match(await page.textContent("#tree .row.showall"), /2 hidden/);
+  assert.match(await page.textContent("#left .panel-title .showall"), /2 hidden/);
   // The outer sub-assembly hides the rest too; one click shows all three again.
   await rowBtn("g1", "Hide"); await built(5); await settle(300);
   assert.equal(await st("v.placed.size"), 2);

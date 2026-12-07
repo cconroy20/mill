@@ -2609,7 +2609,6 @@ export class AssemblyUI {
     for (const id of ["ov-static", "ov-handle"]) $(id).innerHTML = "";
     const name = $<HTMLInputElement>("docname");
     if (document.activeElement !== name) name.value = this.asm!.name;
-    document.querySelector("#left .panel-title")!.textContent = "Parts";
     this.renderStatus();
   }
 
@@ -2735,10 +2734,16 @@ export class AssemblyUI {
       if (child) row.classList.add("child");
       return row;
     };
+    // The heading of the list, with a button to show the hidden parts again while any are hidden.
     const hiddenCount = asm.instances.filter((i) => i.hidden).length;
-    if (hiddenCount) {
-      el.append(h("div", { class: "row showall", title: "Show the hidden parts again", onclick: () => this.showAll() }, h("span", { html: ICONS.eye.replace("<svg", '<svg class="ficon"') }), h("span", { class: "name" }, `Show all (${hiddenCount} hidden)`)));
-    }
+    document.querySelector("#left .panel-title")!.replaceChildren(
+      h("span", {}, "Parts"),
+      hiddenCount ? h("button", { class: "showall", title: "Show the hidden parts again (I)", onclick: () => this.showAll() }, `Show ${hiddenCount} hidden`) : "",
+    );
+    // The arrow of a row that opens (a sub-assembly, a part placed many times, the mates of one kind of hardware): on the
+    // left, where a part shows the dot of its color, and turned down when the row is open.
+    const chev = (open: boolean, onclick?: (ev: Event) => void): HTMLElement =>
+      h("span", { class: "chev", title: open ? "Fold" : "Open", html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>', onclick });
     // Rows inside a sub-assembly stand in from the left, one step for each level.
     const inset = (row: HTMLElement, depth: number): HTMLElement => {
       if (depth) row.style.setProperty("--depth", String(depth));
@@ -2781,15 +2786,14 @@ export class AssemblyUI {
                   this.render();
                 },
               },
-              h("span", { class: "swatch", style: `background:${inst.color ?? PART_COLORS[0]}` }),
+              chev(open),
               h("span", { class: "name" }, shortPart(part) ?? part?.name ?? inst.name),
               h("span", { class: "tag" }, `× ${same.length}`),
-              h("span", { class: "chev" }, open ? "▾" : "▸"),
             ),
             depth,
           ),
         );
-        if (open) for (const i of same) el.append(inset(rowOf(i, true), depth));
+        if (open) for (const i of same) el.append(inset(rowOf(i, true), depth + 1));
       }
     };
     // Hardware (screws, inserts) and the other purchased parts, at the top: each one line that selects the set as a
@@ -2808,19 +2812,14 @@ export class AssemblyUI {
             title: `${tip}: ${members.length} placed. Click to select them as a whole`,
             onclick: () => this.selectGroup(setId),
           },
-          h("span", {
-            class: "chev",
-            title: open ? "Fold" : "Open",
-            html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>',
-            onclick: (ev: Event) => {
-              ev.stopPropagation();
-              if (open) {
-                this.openSubs.delete(setId);
-                if (members.some((i) => i.id === this.selected)) this.selected = null;
-                this.applySelection();
-              } else this.openSubs.add(setId);
-              this.render();
-            },
+          chev(open, (ev: Event) => {
+            ev.stopPropagation();
+            if (open) {
+              this.openSubs.delete(setId);
+              if (members.some((i) => i.id === this.selected)) this.selected = null;
+              this.applySelection();
+            } else this.openSubs.add(setId);
+            this.render();
           }),
           h("span", { class: "name" }, label),
           h("span", { class: "tag" }, `${members.length} parts`),
@@ -2875,20 +2874,15 @@ export class AssemblyUI {
                 // A click selects the sub-assembly as a whole. Only the arrow opens or folds the list of its parts.
                 onclick: () => this.selectGroup(g.id),
               },
-              // The arrow that opens the sub-assembly: drawn large enough to see and to hit, and turned down when open.
-              h("span", {
-                class: "chev",
-                title: open ? "Fold" : "Open",
-                html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>',
-                onclick: (ev: Event) => {
-                  ev.stopPropagation();
-                  if (open) {
-                    this.openSubs.delete(g.id);
-                    if (members.some((i) => i.id === this.selected)) this.selected = null;
-                    this.applySelection();
-                  } else this.openSubs.add(g.id);
-                  this.render();
-                },
+              // Only the arrow opens or folds the list of parts.
+              chev(open, (ev: Event) => {
+                ev.stopPropagation();
+                if (open) {
+                  this.openSubs.delete(g.id);
+                  if (members.some((i) => i.id === this.selected)) this.selected = null;
+                  this.applySelection();
+                } else this.openSubs.add(g.id);
+                this.render();
               }),
               h("span", { class: "name" }, g.name),
               h("span", { class: "tag" }, `${members.length} parts`),
@@ -2949,7 +2943,10 @@ export class AssemblyUI {
         err ? h("span", { class: "badge", html: "!" }) : null,
         h("button", { class: "rowbtn", title: "Delete", html: ICONS.trash, onclick: (ev: Event) => { ev.stopPropagation(); this.deleteMate(m.id); } }),
       );
-      if (child) row.classList.add("child");
+      if (child) {
+        row.classList.add("child");
+        row.style.setProperty("--depth", "1");
+      }
       return row;
     };
     // The mates that hold hardware (two for each screw put into a hole) are listed as one line for each kind of
@@ -2989,11 +2986,10 @@ export class AssemblyUI {
               this.render();
             },
           },
-          h("span", { html: ICONS.mate.replace("<svg", '<svg class="ficon"') }),
+          chev(open),
           h("span", { class: "name" }, short(part)),
           bad ? h("span", { class: "badge", html: "!" }) : null,
           h("span", { class: "tag" }, `${group.length} ${group.length === 1 ? "mate" : "mates"}`),
-          h("span", { class: "chev" }, open ? "▾" : "▸"),
         ),
       );
       // Inside the group the name of the hardware is not repeated: "Axis 3: piece 2 to Plate:1".
