@@ -614,3 +614,6 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 .check.leave { align-items: flex-start; flex-wrap: wrap; }
 .check.leave .leave-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .check.leave small { flex-basis: 100%; padding-left: 24px; color: var(--muted); }
+/* Buttons that stay at the bottom of the panel while the list above scrolls (the choice of components to leave out). */
+#inspector.pinning { padding-bottom: 0; } /* a pinned row can move no lower than the content of the panel: the row carries the padding */
+#inspector .btnrow.pinned { position: sticky; z-index: 2; bottom: 0; margin: 12px -14px 0; padding: 10px 14px 14px; background: var(--solid); border-top: 1px solid var(--line); }

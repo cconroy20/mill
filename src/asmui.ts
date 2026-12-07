@@ -1155,8 +1155,8 @@ export class AssemblyUI {
     el.append(
       h(
         "div",
-        { class: "btnrow" },
-        h("button", { class: "btn primary", "data-key": "leave-place", onclick: () => c.done(new Set(c.chosen)) }, "Place"),
+        { class: "btnrow pinned" },
+        h("button", { class: "btn primary", "data-key": "leave-place", onclick: () => c.done(new Set(c.chosen)) }, "Import"),
         h("button", { class: "btn", "data-key": "leave-cancel", onclick: () => c.done(null) }, "Cancel"),
       ),
     );
@@ -2723,6 +2723,7 @@ export class AssemblyUI {
     // Keep a field that is being typed in alive while a drag updates the others.
     const focus = document.activeElement instanceof HTMLInputElement && el.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
     el.innerHTML = "";
+    el.classList.toggle("pinning", !!this.choosing);
     if (this.choosing) return this.renderLeaveOut(el);
     if (this.tool === "measure") {
       el.classList.add("show");

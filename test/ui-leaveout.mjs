@@ -51,6 +51,13 @@ await step("the panel lists the racks and the cable, with the solids in each", a
   assert.match(text, /Rack\s*8 solids, 2 copies/);
   assert.match(text, /Cable\s*4 solids, 2 copies/);
   assert.equal(await st("a.asm.instances.length"), 0, "nothing is placed while the choice is open");
+  assert.equal(await page.textContent('#inspector [data-key="leave-place"]'), "Import");
+  // With a list longer than the panel, the buttons stay at the bottom of the panel in view.
+  const pinned = await page.evaluate(() => { const el = document.querySelector("#inspector"); el.style.maxHeight = "160px"; const b = document.querySelector('#inspector [data-key="leave-place"]').getBoundingClientRect(); const p = el.getBoundingClientRect(); return b.bottom <= p.bottom + 1 && b.top >= p.top; });
+  await settle(400);
+  await shot("leaveout-1b-short");
+  await page.evaluate(() => (document.querySelector("#inspector").style.maxHeight = ""));
+  assert.ok(pinned, "the Import button is in view at the bottom of a short panel");
   await shot("leaveout-1");
 });
 
