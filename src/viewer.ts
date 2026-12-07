@@ -94,7 +94,11 @@ interface Batch {
    * of view are left out of the frame. `mesh` then holds every copy for picking but is not drawn in full detail.
    * `where` gives, for each copy, its group and its place in the group.
    */
-  groups: { mesh: THREE.InstancedMesh; stale: boolean }[];
+  groups: { mesh: THREE.InstancedMesh; stale: boolean; edges: THREE.LineSegments | null }[];
+  /** The edge lines of the copies, thin, on the same instance matrices as `mesh` (null for a part with no edges, or in groups). */
+  edges: THREE.LineSegments | null;
+  /** The edge lines as segment ends, for the groups. */
+  thin: Float32Array | null;
   where: Int32Array;
   /** How the batch is drawn now (applyDetail). */
   tier: "full" | "box" | "none";
@@ -389,7 +393,7 @@ export class Viewer {
   private tinted = new Set<string>();
   /** The stand-in that the move handle holds when the handle is on a part drawn in a batch. */
   private proxy: THREE.Group | null = null;
-  private placedGeoms = new Map<string, { geom: THREE.BufferGeometry; lines: LineSegmentsGeometry | null }>();
+  private placedGeoms = new Map<string, { geom: THREE.BufferGeometry; lines: LineSegmentsGeometry | null; thin: Float32Array | null }>();
   private asmHover: string | null = null;
   private asmSelected = new Set<string>();
   private gizmo: TransformControls | null = null;
@@ -1464,12 +1468,17 @@ export class Viewer {
         const grouped = b.groups.length > 0 && !this.section;
         b.mesh.visible = b.tier === "full" && !grouped;
         for (const st of b.stencils) st.visible = b.mesh.visible;
+        // Edge lines on copies large enough on screen, and not while the view moves.
+        const lines = b.tier === "full" && !moving && (px >= LINES_PX || !!this.section);
+        if (b.edges) b.edges.visible = lines && !grouped;
         for (const g of b.groups) {
           g.mesh.visible = b.tier === "full" && grouped;
           if (g.mesh.visible && g.stale) {
             g.mesh.computeBoundingSphere();
+            if (g.edges) g.edges.geometry.boundingSphere = g.mesh.boundingSphere;
             g.stale = false;
           }
+          if (g.edges) g.edges.visible = g.mesh.visible && lines;
         }
         b.box.visible = b.tier === "box";
       }
@@ -1546,8 +1555,30 @@ export class Viewer {
       gm.computeBoundingSphere();
       gm.visible = false;
       parent.add(gm);
-      b.groups.push({ mesh: gm, stale: false });
+      const edges = b.thin ? this.batchEdges(b.thin, gm, (b.mesh.material as THREE.Material).clippingPlanes?.length ? true : false, false) : null;
+      if (edges) parent.add(edges);
+      b.groups.push({ mesh: gm, stale: false, edges });
     }
+  }
+
+  /**
+   * The edge lines of the copies of a part in one draw: thin lines on the instance matrices of `on`. Line objects
+   * have no instancing of their own in three.js; the instancing code of the shaders is switched on by name, and
+   * the matrices are bound as an attribute of the geometry.
+   */
+  private batchEdges(thin: Float32Array, on: THREE.InstancedMesh, cut: boolean, ghost: boolean): THREE.LineSegments {
+    const g = new THREE.InstancedBufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(thin, 3));
+    g.setAttribute("instanceMatrix", on.instanceMatrix);
+    g.instanceCount = on.count;
+    g.boundingSphere = on.boundingSphere; // the sphere around all the copies, for culling
+    const mat = new THREE.LineBasicMaterial({ color: COLORS.edge, transparent: ghost, opacity: ghost ? 0.3 : 1 });
+    mat.defines = { USE_INSTANCING: "" };
+    if (cut) mat.clippingPlanes = [this.clipPlane];
+    const lines = new THREE.LineSegments(g, mat);
+    lines.raycast = () => {};
+    lines.visible = false;
+    return lines;
   }
 
   /** The center of the bounding sphere of one copy in a batch, kept for a quick test of the ray when picking. */
@@ -1604,7 +1635,7 @@ export class Viewer {
     hits.push(...found);
   }
 
-  private placedGeometry(item: PlacedItem): { geom: THREE.BufferGeometry; lines: LineSegmentsGeometry | null } {
+  private placedGeometry(item: PlacedItem): { geom: THREE.BufferGeometry; lines: LineSegmentsGeometry | null; thin: Float32Array | null } {
     let g = this.placedGeoms.get(item.key);
     if (g) return g;
     const md = item.mesh;
@@ -1625,7 +1656,7 @@ export class Viewer {
       lines = new LineSegmentsGeometry();
       lines.setPositions(pts);
     }
-    g = { geom, lines };
+    g = { geom, lines, thin: pts.length ? new Float32Array(pts) : null };
     this.placedGeoms.set(item.key, g);
     return g;
   }
@@ -1678,6 +1709,11 @@ export class Viewer {
       b.box.geometry.dispose();
       (b.box.material as THREE.Material).dispose();
       for (const m of [b.mesh, b.box, ...b.stencils, ...b.groups.map((g) => g.mesh)]) m.dispose();
+      for (const e of [b.edges, ...b.groups.map((g) => g.edges)]) {
+        if (!e) continue;
+        e.geometry.dispose();
+        (e.material as THREE.Material).dispose();
+      }
     }
     group.clear();
     // A large assembly: the copies of each part placed more than once go into one batch.
@@ -1696,7 +1732,7 @@ export class Viewer {
       const { mat, showy, seeThrough, cut } = this.placedMaterial(list[0], geom, ghost);
       mat.color.set(0xffffff); // each copy has a color of its own
       const mesh = new THREE.InstancedMesh(geom, mat, list.length);
-      const batch: Batch = { mesh, stencils: [], ids: list.map((i) => i.id), box: null!, radius: 0, centers: new Float32Array(0), groups: [], where: new Int32Array(0), tier: "full" };
+      const batch: Batch = { mesh, stencils: [], ids: list.map((i) => i.id), box: null!, radius: 0, centers: new Float32Array(0), groups: [], where: new Int32Array(0), tier: "full", edges: null, thin: showy ? null : this.placedGeometry(list[0]).thin };
       list.forEach((item, k) => {
         mesh.setMatrixAt(k, matrixOf(item.pos, item.quat));
         const color = new THREE.Color(showy ? (item.look ?? PLAIN_LOOK).color : item.color);
@@ -1729,6 +1765,10 @@ export class Viewer {
       list.forEach((item, k) => this.setCenter(batch, k, item.pos, item.quat));
       mesh.raycast = (raycaster, hits) => this.raycastBatch(batch, mesh, raycaster, hits);
       if (list.length >= 4 && list.length * ((geom.index?.count ?? 0) / 3) > groupTriangles()) this.groupByPlace(batch, group);
+      else if (batch.thin) {
+        batch.edges = this.batchEdges(batch.thin, mesh, cut, ghost);
+        group.add(batch.edges);
+      }
       if (cut) {
         for (const sm of this.stencilMaterials()) {
           const st = new THREE.InstancedMesh(geom, sm, list.length);

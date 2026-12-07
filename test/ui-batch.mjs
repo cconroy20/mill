@@ -44,6 +44,8 @@ await step("the six posts are one batch; the plate, placed once, is drawn as bef
   assert.equal(await st("v.placed.get('a').batch"), undefined);
   assert.equal(await st("!!v.placed.get('p0').batch"), true);
   assert.deepEqual(await st("v.placedPosition('p3')"), [65, 12, 5]);
+  // The posts have edge lines too: one thin line object over the six copies.
+  assert.deepEqual(await st("(() => { const b = v.placed.get('p0').batch; v.renderNow(); return [b.edges.geometry.instanceCount, b.edges.visible]; })()"), [6, true]);
   await shot("batch-1");
 });
 
@@ -96,6 +98,7 @@ await step("far away, the posts are drawn as their boxes, and not at all when sm
   const zoom = await st("v.camera.zoom");
   await page.evaluate(() => { const v = window.mill.viewer; v.camera.zoom /= 8; v.camera.updateProjectionMatrix(); });
   assert.deepEqual(await look(), [false, true]);
+  assert.equal(await st("v.placed.get('p1').batch.edges.visible"), false, "no edge lines on boxes");
   await shot("batch-1b-far");
   // The pick still finds a post drawn as its box.
   const [x, y] = await at("p3");
@@ -129,6 +132,7 @@ await step("the copies of a heavy part are drawn in groups by place; tint, moves
   await shown(7); await settle(500);
   const groups = () => st("(() => { const b = v.placed.get('p0').batch; v.renderNow(); return { n: b.groups.length, sizes: b.groups.map((g) => g.mesh.count), shown: b.groups.filter((g) => g.mesh.visible).length, whole: b.mesh.visible }; })()");
   assert.deepEqual(await groups(), { n: 2, sizes: [3, 3], shown: 2, whole: false });
+  assert.deepEqual(await st("v.placed.get('p0').batch.groups.map((g) => [g.edges.geometry.instanceCount, g.edges.visible])"), [[3, true], [3, true]]);
   // The posts at the two ends of the row are in different groups.
   assert.notEqual(await st("v.placed.get('p0').batch.where[0]"), await st("v.placed.get('p0').batch.where[10]"));
   const [x, y] = await at("p4");
