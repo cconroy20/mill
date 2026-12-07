@@ -123,6 +123,29 @@ await step("quick render and section view draw the batch with no errors", async 
   await page.evaluate(() => window.mill.viewer.setSection(null)); await settle(300);
 });
 
+await step("the copies of a heavy part are drawn in groups by place; tint, moves and picking reach the copy in its group", async () => {
+  await page.evaluate(() => localStorage.setItem("mill-group-triangles", "10"));
+  await page.evaluate((text) => window.mill.runCommand("open-document", { name: "row2.millasm", text, path: null }), JSON.stringify({ ...rig, name: "row2" }));
+  await shown(7); await settle(500);
+  const groups = () => st("(() => { const b = v.placed.get('p0').batch; v.renderNow(); return { n: b.groups.length, sizes: b.groups.map((g) => g.mesh.count), shown: b.groups.filter((g) => g.mesh.visible).length, whole: b.mesh.visible }; })()");
+  assert.deepEqual(await groups(), { n: 2, sizes: [3, 3], shown: 2, whole: false });
+  // The posts at the two ends of the row are in different groups.
+  assert.notEqual(await st("v.placed.get('p0').batch.where[0]"), await st("v.placed.get('p0').batch.where[10]"));
+  const [x, y] = await at("p4");
+  await page.mouse.click(x, y); await settle(300);
+  assert.equal(await st("a.selected"), "p4");
+  const inGroup = (id) => st(`(() => { const o = v.placed.get(${JSON.stringify(id)}); const b = o.batch; const g = b.groups[b.where[2 * o.index]].mesh; const j = b.where[2 * o.index + 1]; const c = new o.color.constructor(); g.getColorAt(j, c); const m = new v.camera.matrix.constructor(); g.getMatrixAt(j, m); return { color: c.getHexString(), at: m.elements.slice(12, 15) }; })()`);
+  assert.notEqual((await inGroup("p4")).color, (await inGroup("p3")).color, "the selected post is tinted in its group");
+  await page.evaluate(() => window.mill.viewer.movePlaced("p4", [85, 40, 5], [0, 0, 0, 1]));
+  assert.deepEqual((await inGroup("p4")).at, [85, 40, 5]);
+  await page.keyboard.press("Escape"); await settle(200);
+  // Far away, the boxes of the whole batch are drawn in place of the groups.
+  await page.evaluate(() => { const v = window.mill.viewer; v.camera.zoom /= 8; v.camera.updateProjectionMatrix(); });
+  assert.deepEqual(await groups(), { n: 2, sizes: [3, 3], shown: 0, whole: false });
+  await page.evaluate(() => { const v = window.mill.viewer; v.camera.zoom *= 8; v.camera.updateProjectionMatrix(); });
+  await page.evaluate(() => localStorage.removeItem("mill-group-triangles"));
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
 await browser.close(); await server.close();

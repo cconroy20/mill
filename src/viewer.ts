@@ -89,7 +89,21 @@ interface Batch {
   /** The radius of the bounding sphere of the part, and the center of the sphere of each copy (x, y, z per copy). */
   radius: number;
   centers: Float32Array;
+  /**
+   * For a part of many triangles in all its copies: the copies drawn in full in groups by place, so that groups out
+   * of view are left out of the frame. `mesh` then holds every copy for picking but is not drawn in full detail.
+   * `where` gives, for each copy, its group and its place in the group.
+   */
+  groups: { mesh: THREE.InstancedMesh; stale: boolean }[];
+  where: Int32Array;
+  /** How the batch is drawn now (applyDetail). */
+  tier: "full" | "box" | "none";
 }
+
+/** A batch with more triangles than this in all its copies is drawn in full in groups by place (tests set fewer)... */
+const groupTriangles = (): number => Number(globalThis.localStorage?.getItem("mill-group-triangles")) || 300000;
+/** ...of at most this many groups. */
+const MOST_GROUPS = 16;
 
 /** A copy in a batch is drawn in full from this size on screen (the diameter of its bounding sphere, in pixels)... */
 const FULL_DETAIL_PX = 16;
@@ -1445,9 +1459,19 @@ export class Viewer {
         const heavy = moving && b.mesh.count * ((b.mesh.geometry.index?.count ?? 0) / 3) > MOVING_BATCH_TRIANGLES;
         const full = (px >= FULL_DETAIL_PX && !heavy) || !!this.section;
         const seen = px >= SEEN_PX || !!this.section;
-        b.mesh.visible = seen && full;
+        b.tier = seen ? (full ? "full" : "box") : "none";
+        // In full detail a batch in groups draws the groups (the section view draws the whole batch, for its stencils).
+        const grouped = b.groups.length > 0 && !this.section;
+        b.mesh.visible = b.tier === "full" && !grouped;
         for (const st of b.stencils) st.visible = b.mesh.visible;
-        b.box.visible = seen && !full;
+        for (const g of b.groups) {
+          g.mesh.visible = b.tier === "full" && grouped;
+          if (g.mesh.visible && g.stale) {
+            g.mesh.computeBoundingSphere();
+            g.stale = false;
+          }
+        }
+        b.box.visible = b.tier === "box";
       }
     }
     // Parts placed once, in a large assembly (only those have a box).
@@ -1479,6 +1503,51 @@ export class Viewer {
       if (todo.length) this.treeTimer = window.setTimeout(step, 16);
     };
     if (todo.length) this.treeTimer = window.setTimeout(step, 200);
+  }
+
+  /**
+   * Splits the copies of a heavy batch into groups by place, in Morton order of their centers: each group is drawn
+   * as an instanced mesh of its own with a bounding sphere of its own, so that a group out of view is not drawn.
+   */
+  private groupByPlace(b: Batch, parent: THREE.Group): void {
+    const n = b.ids.length;
+    const c = b.centers;
+    const lo = [Infinity, Infinity, Infinity];
+    const hi = [-Infinity, -Infinity, -Infinity];
+    for (let k = 0; k < n; k++) for (let a = 0; a < 3; a++) (lo[a] = Math.min(lo[a], c[3 * k + a])), (hi[a] = Math.max(hi[a], c[3 * k + a]));
+    const spread = (v: number): number => {
+      let x = v & 0x3ff;
+      x = (x | (x << 16)) & 0x30000ff;
+      x = (x | (x << 8)) & 0x300f00f;
+      x = (x | (x << 4)) & 0x30c30c3;
+      return (x | (x << 2)) & 0x9249249;
+    };
+    const cell = (k: number, a: number): number => Math.floor((1023 * (c[3 * k + a] - lo[a])) / Math.max(1e-9, hi[a] - lo[a]));
+    const order = Array.from({ length: n }, (_, k) => k).map((k) => ({ k, code: spread(cell(k, 0)) | (spread(cell(k, 1)) << 1) | (spread(cell(k, 2)) << 2) }));
+    order.sort((p, q) => p.code - q.code);
+    const per = Math.ceil(n / Math.min(MOST_GROUPS, Math.ceil(n / 4)));
+    b.where = new Int32Array(2 * n);
+    const m = new THREE.Matrix4();
+    const color = new THREE.Color();
+    for (let start = 0, g = 0; start < n; start += per, g++) {
+      const ks = order.slice(start, start + per).map((e) => e.k);
+      const gm = new THREE.InstancedMesh(b.mesh.geometry, b.mesh.material, ks.length);
+      ks.forEach((k, j) => {
+        b.mesh.getMatrixAt(k, m);
+        gm.setMatrixAt(j, m);
+        b.mesh.getColorAt(k, color);
+        gm.setColorAt(j, color);
+        b.where[2 * k] = g;
+        b.where[2 * k + 1] = j;
+      });
+      gm.castShadow = b.mesh.castShadow;
+      gm.receiveShadow = b.mesh.receiveShadow;
+      gm.raycast = () => {}; // picking goes to the batch itself
+      gm.computeBoundingSphere();
+      gm.visible = false;
+      parent.add(gm);
+      b.groups.push({ mesh: gm, stale: false });
+    }
   }
 
   /** The center of the bounding sphere of one copy in a batch, kept for a quick test of the ray when picking. */
@@ -1608,7 +1677,7 @@ export class Viewer {
       if (!b || o !== b.mesh) continue;
       b.box.geometry.dispose();
       (b.box.material as THREE.Material).dispose();
-      for (const m of [b.mesh, b.box, ...b.stencils]) m.dispose();
+      for (const m of [b.mesh, b.box, ...b.stencils, ...b.groups.map((g) => g.mesh)]) m.dispose();
     }
     group.clear();
     // A large assembly: the copies of each part placed more than once go into one batch.
@@ -1627,7 +1696,7 @@ export class Viewer {
       const { mat, showy, seeThrough, cut } = this.placedMaterial(list[0], geom, ghost);
       mat.color.set(0xffffff); // each copy has a color of its own
       const mesh = new THREE.InstancedMesh(geom, mat, list.length);
-      const batch: Batch = { mesh, stencils: [], ids: list.map((i) => i.id), box: null!, radius: 0, centers: new Float32Array(0) };
+      const batch: Batch = { mesh, stencils: [], ids: list.map((i) => i.id), box: null!, radius: 0, centers: new Float32Array(0), groups: [], where: new Int32Array(0), tier: "full" };
       list.forEach((item, k) => {
         mesh.setMatrixAt(k, matrixOf(item.pos, item.quat));
         const color = new THREE.Color(showy ? (item.look ?? PLAIN_LOOK).color : item.color);
@@ -1659,6 +1728,7 @@ export class Viewer {
       batch.centers = new Float32Array(3 * list.length);
       list.forEach((item, k) => this.setCenter(batch, k, item.pos, item.quat));
       mesh.raycast = (raycaster, hits) => this.raycastBatch(batch, mesh, raycaster, hits);
+      if (list.length >= 4 && list.length * ((geom.index?.count ?? 0) / 3) > groupTriangles()) this.groupByPlace(batch, group);
       if (cut) {
         for (const sm of this.stencilMaterials()) {
           const st = new THREE.InstancedMesh(geom, sm, list.length);
@@ -1805,7 +1875,13 @@ export class Viewer {
       if (!o?.batch) continue;
       const sel = this.asmSelected.has(id);
       const hov = this.asmHover === id;
-      o.batch.mesh.setColorAt(o.index, sel ? o.color.clone().lerp(new THREE.Color(COLORS.select), 0.45) : hov ? o.color.clone().lerp(new THREE.Color(COLORS.hover), 0.3) : o.color);
+      const shade = sel ? o.color.clone().lerp(new THREE.Color(COLORS.select), 0.45) : hov ? o.color.clone().lerp(new THREE.Color(COLORS.hover), 0.3) : o.color;
+      o.batch.mesh.setColorAt(o.index, shade);
+      if (o.batch.groups.length) {
+        const g = o.batch.groups[o.batch.where[2 * o.index]].mesh;
+        g.setColorAt(o.batch.where[2 * o.index + 1], shade);
+        if (g.instanceColor) g.instanceColor.needsUpdate = true;
+      }
       touched.add(o.batch);
     }
     for (const b of touched) if (b.mesh.instanceColor) b.mesh.instanceColor.needsUpdate = true;
@@ -1842,7 +1918,8 @@ export class Viewer {
     const targets: THREE.Object3D[] = [];
     for (const o of this.asmGroup.children) {
       if (o instanceof THREE.InstancedMesh) {
-        if (o.userData.batch && o.visible) targets.push(o);
+        const b = o.userData.batch as Batch | undefined;
+        if (b && ((o === b.mesh && b.tier === "full") || (o === b.box && b.tier === "box"))) targets.push(o);
       } else for (const c of o.children) if (c.userData.placedId && c.visible) targets.push(c);
     }
     const hits = this.raycaster.intersectObjects(targets, false);
@@ -1904,8 +1981,15 @@ export class Viewer {
     if (o.batch) {
       o.pos = [...pos] as V3;
       o.quat = [...quat] as [number, number, number, number];
-      o.batch.mesh.setMatrixAt(o.index, matrixOf(pos, quat));
+      const m = matrixOf(pos, quat);
+      o.batch.mesh.setMatrixAt(o.index, m);
       o.batch.mesh.instanceMatrix.needsUpdate = true;
+      if (o.batch.groups.length) {
+        const g = o.batch.groups[o.batch.where[2 * o.index]];
+        g.mesh.setMatrixAt(o.batch.where[2 * o.index + 1], m);
+        g.mesh.instanceMatrix.needsUpdate = true;
+        g.stale = true; // its bounding sphere is made again before the next frame
+      }
       this.setCenter(o.batch, o.index, pos, quat);
       if (this.gizmoTarget === id && this.proxy) {
         this.proxy.position.set(pos[0], pos[1], pos[2]);
