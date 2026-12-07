@@ -626,6 +626,7 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 #menu .picture-menu .check { margin: 0; }
 #menu .picture-title { font-weight: 650; }
 #menu .picture-row { display: flex; align-items: center; gap: 8px; }
+#menu .picture-row[hidden] { display: none; }
 #menu .picture-row input { width: 96px; height: 28px; border: 1px solid var(--line); border-radius: 7px; padding: 0 8px; font: inherit; text-align: right; }
 #menu .picture-row .unit { color: var(--muted); font-size: 12px; }
 #menu .picture-menu .btn.primary { flex: none; align-self: flex-end; width: auto; height: 30px; font-size: 13px; padding: 0 16px; margin-top: 2px; justify-content: center; border-radius: 7px; color: #fff; font-weight: 600; background: var(--accent); box-shadow: none; }
@@ -637,7 +638,7 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 #menu .movie-seg button.on { background: var(--solid); color: var(--accent); font-weight: 600; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12); }
 #menu .picture-row .movie-seg { flex: 1; }
 /* The labels of the movie panel take one width, so the controls after the labels line up. */
-#menu .movie-menu .picture-row > span:first-child { width: 76px; flex: none; }
+#menu .picture-menu .picture-row > span:first-child { width: 76px; flex: none; }
 #menu .picture-row input[type="color"] { width: 44px; padding: 2px; cursor: pointer; background: none; }
 /* While a movie is made: the window is covered, with the progress and Stop in the middle. */
 #movieblock { position: fixed; inset: 0; z-index: 80; background: rgba(15, 23, 42, 0.08); display: flex; align-items: center; justify-content: center; }

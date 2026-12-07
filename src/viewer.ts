@@ -1336,6 +1336,18 @@ export class Viewer {
     this.needsRender = true;
   }
 
+  /**
+   * For a picture or a frame of a movie: no grid, axes, base planes or handle, and no shadow on the ground unless
+   * `shadow`. Done again before each frame: turning a section on or off, or a build that finishes, lights the
+   * scene again (applyLighting), which brings the grid back.
+   */
+  private hideFurniture(shadow: boolean): void {
+    this.furniture.visible = false;
+    this.planeGroup.visible = false;
+    if (this.gizmoHelper) this.gizmoHelper.visible = false;
+    if (!shadow) this.ground.visible = false;
+  }
+
   /** Read the rendered image as RGBA rows from the top (for rendering checks). */
   readPixels(): { width: number; height: number; data: Uint8ClampedArray } {
     this.draw();
@@ -1349,27 +1361,21 @@ export class Viewer {
   }
 
   /**
-   * A picture of the view as a PNG file with a transparent background: the model (and the shadow of the Render view)
-   * with no grid, axes, planes or handles, drawn at about `width` pixels across and trimmed to the model with a
-   * small margin. With `shadow` false the shadow on the ground is left out (the part still shades itself).
-   * Returns null if 3D graphics are not available or nothing is in view.
+   * The view as a PNG picture: the model (and the shadow of the Render view) with no grid, axes, planes or handles,
+   * trimmed to what is drawn with a small margin, `width` pixels wide (at most the largest picture the graphics card
+   * can draw). The background is transparent, or the color `background`. A first pass at the size of the screen
+   * finds where the part lies; the second draws only that area, at the width asked. `shadow` false leaves out the
+   * shadow on the ground (the part still shades itself). Returns null if 3D graphics are not available or nothing
+   * is in view.
    */
-  /**
-   * The view as a picture with a transparent background, trimmed to what is drawn, `width` pixels wide (at most
-   * the largest picture the graphics card can draw). A first pass at the size of the screen finds where the part
-   * lies; the second draws only that area, at the width asked. `shadow` false leaves out the shadow on the ground.
-   */
-  async picture(width = 3000, shadow = true): Promise<Blob | null> {
+  async picture(width = 3000, shadow = true, background: string | null = null): Promise<Blob | null> {
     if (this.blind) return null;
     const cssW = Math.max(1, this.dom.clientWidth);
     const cssH = Math.max(1, this.dom.clientHeight);
     const was = { ratio: this.renderer.getPixelRatio(), furniture: this.furniture.visible, planes: this.planeGroup.visible, handle: this.gizmoHelper?.visible ?? false, ground: this.ground.visible };
     const hover = this.hover;
-    this.furniture.visible = false;
-    this.planeGroup.visible = false;
-    if (this.gizmoHelper) this.gizmoHelper.visible = false;
+    this.hideFurniture(shadow);
     this.hover = null;
-    if (!shadow) this.ground.visible = false;
     this.applyHighlights();
     // Each line material once: the part view keeps a list of its own, and the scene holds the same materials again.
     const found = new Set<{ resolution: THREE.Vector2; linewidth: number }>(this.lineMaterials);
@@ -1398,6 +1404,7 @@ export class Viewer {
       this.renderer.setPixelRatio(1);
       this.renderer.setSize(cssW, cssH, false);
       this.shadowStale = true;
+      this.hideFurniture(shadow);
       this.draw();
       const probe = document.createElement("canvas");
       probe.width = cssW;
@@ -1445,7 +1452,12 @@ export class Viewer {
       out.width = outW;
       out.height = outH;
       const octx = out.getContext("2d")!;
+      if (background) {
+        octx.fillStyle = background;
+        octx.fillRect(0, 0, outW, outH);
+      }
       this.renderer.setPixelRatio(1);
+      this.hideFurniture(shadow);
       for (let ty = 0; ty < outH; ty += PICTURE_TILE) {
         for (let tx = 0; tx < outW; tx += PICTURE_TILE) {
           const tw = Math.min(PICTURE_TILE, outW - tx);
@@ -1477,11 +1489,8 @@ export class Viewer {
     const hover = this.hover;
     this.tween = null;
     this.movingUntil = 0; // full detail: the view does not count as moving while a movie is made
-    this.furniture.visible = false;
-    this.planeGroup.visible = false;
-    if (this.gizmoHelper) this.gizmoHelper.visible = false;
+    this.hideFurniture(shadow);
     this.hover = null;
-    if (!shadow) this.ground.visible = false;
     this.applyHighlights();
     // The camera at the shape of the movie: the same height of view as the window, wider or narrower.
     const halfH = 100;
@@ -1519,6 +1528,7 @@ export class Viewer {
       },
       draw: () => {
         this.applyDetail();
+        this.hideFurniture(shadow);
         ctx.fillStyle = background;
         ctx.fillRect(0, 0, width, height);
         this.renderer.setPixelRatio(1);

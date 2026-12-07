@@ -4126,8 +4126,17 @@ function pictureWidth(): number {
   return Number.isFinite(n) && n >= 100 ? n : 3000;
 }
 
+/** The background of a picture, as last chosen: transparent, or a color (kept while the box is on, for the next time). */
+const PICTURE_TRANSPARENT_KEY = "mill-picture-transparent";
+const PICTURE_COLOR_KEY = "mill-picture-background";
+function pictureBackground(): { transparent: boolean; color: string } {
+  const color = localStorage.getItem(PICTURE_COLOR_KEY) ?? "";
+  return { transparent: localStorage.getItem(PICTURE_TRANSPARENT_KEY) !== "0", color: /^#[0-9a-f]{6}$/i.test(color) ? color : "#ffffff" };
+}
+
 /**
- * The panel of a picture, in the middle of the window: the width in pixels and, in the Render view, the shadow on
+ * The panel of a picture, in the middle of the window: the width in pixels, the background (transparent, or a color)
+ * and, in the Render view, the shadow on
  * the ground. The width is kept for the next picture; the shadow starts as the Shadow button of the view.
  */
 function openPictureMenu(shadow = viewer.groundShadowOn): void {
@@ -4135,12 +4144,24 @@ function openPictureMenu(shadow = viewer.groundShadowOn): void {
   menu.innerHTML = "";
   const field = h("input", { type: "number", min: "100", step: "100", value: String(pictureWidth()), "data-key": "picture-width" }) as HTMLInputElement;
   const ground = h("input", { type: "checkbox", checked: shadow, "data-key": "picture-shadow" }) as HTMLInputElement;
+  const bg = pictureBackground();
+  const transparent = h("input", { type: "checkbox", checked: bg.transparent, "data-key": "picture-transparent" }) as HTMLInputElement;
+  const color = h("input", { type: "color", value: bg.color, "data-key": "picture-background", title: "The color behind the model" }) as HTMLInputElement;
+  // The color is asked for only when the background is not transparent.
+  const colorRow = h("label", { class: "picture-row" }, h("span", {}, "Background"), color);
+  colorRow.hidden = transparent.checked;
+  transparent.addEventListener("change", () => {
+    colorRow.hidden = transparent.checked;
+    menu.style.top = `${Math.max(8, (window.innerHeight - menu.offsetHeight) / 2)}px`;
+  });
   const go = (): void => {
     const width = Math.round(Number(field.value));
     if (!(width >= 100)) return void toast("Give a width of 100 pixels or more");
     localStorage.setItem(PICTURE_WIDTH_KEY, String(width));
+    localStorage.setItem(PICTURE_TRANSPARENT_KEY, transparent.checked ? "1" : "0");
+    localStorage.setItem(PICTURE_COLOR_KEY, color.value);
     closeMenu();
-    void exportPicture(viewer.quickRender ? ground.checked : true, width);
+    void exportPicture(viewer.quickRender ? ground.checked : true, width, transparent.checked ? null : color.value);
   };
   for (const el of [field, ground])
     el.addEventListener("keydown", (ev) => {
@@ -4154,6 +4175,8 @@ function openPictureMenu(shadow = viewer.groundShadowOn): void {
       { class: "picture-menu" },
       h("div", { class: "picture-title" }, "Picture PNG"),
       h("label", { class: "picture-row" }, h("span", {}, "Width"), field, h("span", { class: "unit" }, "px")),
+      h("label", { class: "check" }, transparent, "Transparent background"),
+      colorRow,
       // The shadow on the ground is drawn in the Render view only.
       viewer.quickRender ? h("label", { class: "check" }, ground, "Ground shadow") : null,
       h("button", { class: "btn primary", "data-key": "picture-save", onclick: go }, "Save…"),
@@ -4176,9 +4199,9 @@ async function savePath(name: string, data: ArrayBuffer, mime: string, kind: str
 /** A folder for a message: the home folder as ~. */
 const shortFolder = (path: string): string => path.replace(/^(\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)/, "~") || "/";
 
-async function exportPicture(shadow = true, width = pictureWidth()): Promise<void> {
+async function exportPicture(shadow = true, width = pictureWidth(), background: string | null = null): Promise<void> {
   try {
-    const blob = await viewer.picture(width, shadow);
+    const blob = await viewer.picture(width, shadow, background);
     if (!blob) return void toast(viewer.blind ? "A picture needs 3D graphics, which this computer could not start" : "There is nothing in view to make a picture of");
     const base = asm.open ? (asm.asm!.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly" : safeName();
     const path = await savePath(`${base}.png`, await blob.arrayBuffer(), "image/png", "PNG", "png");
@@ -4435,7 +4458,7 @@ function openExportMenu(): void {
     const entry = (label: string, note: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label), h("small", {}, note));
     menu.append(
       entry("For 3D Printing", "printed parts on a plate", () => void asm.exportPrint()),
-      entry("Picture PNG", "the view, transparent background", () => openPictureMenu()),
+      entry("Picture PNG", "the view, transparent or on a color", () => openPictureMenu()),
       entry("Movie", "an orbit, or a section sweeping across", () => openMovieMenu()),
       h("hr"),
       entry("STEP", "each part a named solid", () => void asm.exportSTEP()),
@@ -4461,7 +4484,7 @@ function openExportMenu(): void {
     }, h("span", {}, label), h("small", {}, note));
   menu.append(
     item("For 3D Printing", "checks, bed face, fine mesh", "print"),
-    item("Picture PNG", "the view, transparent background", "png"),
+    item("Picture PNG", "the view, transparent or on a color", "png"),
     item("Movie", "an orbit, or a section sweeping across", "movie"),
     h("hr"),
     item("STEP", "solid, for CAD and machine shops", "step"),

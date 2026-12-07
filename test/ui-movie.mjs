@@ -99,10 +99,18 @@ await step("a section along X: the plane sweeps from the whole part to the last 
   await page.click('#menu [data-key="movie-kind"] [data-v="section"]');
   await page.click('#menu [data-key="movie-axis"] [data-v="x"]');
   await watchSections();
+  // Whether the grid is in each frame. Turning the section on lights the scene again, which once brought the grid back.
+  await page.evaluate(() => {
+    const v = window.mill.viewer; window.__grid = [];
+    v.beginMovie = (...a) => { const m = Object.getPrototypeOf(v).beginMovie.apply(v, a); const d = m.draw; m.draw = () => { d(); window.__grid.push(v.furniture.visible); }; return m; };
+  });
   const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.click('#menu [data-key="movie-save"]')]);
   const file = path.join(dir, dl.suggestedFilename());
   await dl.saveAs(file);
   assert.match(dl.suggestedFilename(), /-section-x\.(webm|mp4)$/);
+  const grid = await page.evaluate(() => { delete window.mill.viewer.beginMovie; return window.__grid; });
+  assert.ok(grid.length >= 30 && grid.every((g) => !g), `no grid in a frame: ${grid.filter(Boolean).length} of ${grid.length} with the grid`);
+  assert.equal(await page.evaluate(() => window.mill.viewer.furniture.visible), true, "the grid back in the view after the movie");
   // From the right: the plane keeps the left of the part and moves toward -X.
   const secs = await sectionsSet();
   assert.ok(secs.length >= 30 && secs.every((q) => q.axis === "x" && !q.flip), JSON.stringify(secs.slice(0, 2)));

@@ -242,6 +242,39 @@ await step("Picture PNG saves the rendered view with a transparent background, t
   await page.evaluate(() => window.mill.quickRender.toggle(true)); await settle(300);
 });
 
+await step("Picture PNG on a color: the box Transparent background off shows the color, and the picture is opaque", async () => {
+  await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture PNG"'); await settle(200);
+  // Transparent at first, with no color asked for.
+  assert.equal(await page.isChecked('#menu [data-key="picture-transparent"]'), true);
+  assert.equal(await page.isVisible('#menu [data-key="picture-background"]'), false);
+  await page.click('#menu [data-key="picture-transparent"]');
+  assert.equal(await page.isVisible('#menu [data-key="picture-background"]'), true, "the color shows with the box off");
+  await page.fill('#menu [data-key="picture-background"]', "#203a60");
+  const [dl] = await Promise.all([page.waitForEvent("download"), page.click('#menu [data-key="picture-save"]')]);
+  const fs = await import("node:fs");
+  const bytes = [...fs.readFileSync(await dl.path())];
+  const px = await page.evaluate(async (bytes) => {
+    const img = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: "image/png" }));
+    const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+    const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0);
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let clear = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] < 255) clear++;
+    return { corner: [...d.subarray(0, 4)], clear };
+  }, bytes);
+  assert.deepEqual(px.corner, [0x20, 0x3a, 0x60, 255], "the corner is the color");
+  assert.equal(px.clear, 0, "no pixel is see-through");
+  assert.deepEqual(await page.evaluate(() => [localStorage.getItem("mill-picture-transparent"), localStorage.getItem("mill-picture-background")]), ["0", "#203a60"]);
+  // The choice is kept for the next picture; the box on again gives a transparent picture.
+  await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture PNG"'); await settle(200);
+  assert.equal(await page.isChecked('#menu [data-key="picture-transparent"]'), false);
+  assert.equal(await page.inputValue('#menu [data-key="picture-background"]'), "#203a60");
+  await page.click('#menu [data-key="picture-transparent"]');
+  assert.equal(await page.isVisible('#menu [data-key="picture-background"]'), false);
+  await Promise.all([page.waitForEvent("download"), page.click('#menu [data-key="picture-save"]')]);
+  assert.equal(await page.evaluate(() => localStorage.getItem("mill-picture-transparent")), "1");
+});
+
 await step("a profile drawn while Render is on shows the working part, and the render returns after", async () => {
   // The second profile of a part: the body made before the profile stays on screen as a ghost.
   const two = part({ material: { name: "Aluminum 6061-T6", density: 2.7 } });
