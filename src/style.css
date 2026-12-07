@@ -574,6 +574,7 @@ body.sketching #tools { display: none; }
 .assist-more { margin: 4px 0 2px 24px; font-size: 14px; line-height: 1.5; color: var(--muted); white-space: pre-wrap; }
 .assist-more[hidden] { display: none; }
 #assist.busy #assist-send:not(.stop) { opacity: 0.5; pointer-events: none; }
+#assist.busy #assist-input::placeholder { color: transparent; }
 #assistbtn.on { color: var(--accent); }
 
 /* ===== Unit switch ===== */

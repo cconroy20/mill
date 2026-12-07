@@ -46,12 +46,15 @@ const send = async (request) => {
 };
 const idle = () => page.waitForFunction(() => !document.querySelector("#assist").classList.contains("busy"), null, { timeout: 60000 });
 
-await step("each tool Claude uses shows in the box, and Send becomes Stop while Claude works", async () => {
+await step("each tool Claude uses shows in the box, Send becomes Stop, and the request leaves the input", async () => {
   await send("find the blocks STEP file on the web and add the blocks");
   await page.waitForFunction(() => /Downloading blocks\.step…/.test(document.getElementById("assist-note").textContent), null, { timeout: 10000 });
   assert.equal(await page.textContent("#assist-send"), "Stop");
+  assert.equal(await page.inputValue("#assist-input"), "");
+  assert.match(await page.textContent("#assist-past"), /find the blocks STEP file/);
   await idle();
   assert.equal(await page.textContent("#assist-send"), "Send");
+  assert.equal(await page.inputValue("#assist-input"), "");
 });
 
 await step("Claude Code runs with its tools and no permission prompts, in the downloads folder", async () => {
@@ -74,7 +77,7 @@ await step("the downloaded STEP file comes in beside the plate, as one undo step
   assert.equal(await st("a.asm.instances.length"), 1);
 });
 
-await step("Stop ends a request with nothing applied", async () => {
+await step("Stop ends a request with nothing applied, and the request returns to the input", async () => {
   fs.writeFileSync(path.join(work, "slow"), "");
   await send("add the blocks again");
   await page.waitForFunction(() => /Downloading blocks\.step…/.test(document.getElementById("assist-note").textContent), null, { timeout: 10000 });
@@ -84,6 +87,7 @@ await step("Stop ends a request with nothing applied", async () => {
   assert.ok(Date.now() - t0 < 10000);
   assert.match(await page.textContent("#assist-note"), /Stopped/);
   assert.equal(await st("a.asm.instances.length"), 1);
+  assert.equal(await page.inputValue("#assist-input"), "add the blocks again", "a stopped request comes back to the input");
   fs.rmSync(path.join(work, "slow"));
 });
 

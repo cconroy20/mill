@@ -3664,24 +3664,29 @@ async function sendAssist(): Promise<void> {
   const request = input.value.trim();
   if (!request || assistBusy) return;
   if (!assistAsk) return say("The Claude box works in the desktop app, through the Claude Code sign-in on this Mac.", "bad");
+  if (!asmAssist() && state.mode.kind !== "idle") return say("Finish the profile or the current tool first.", "bad");
   assistStep = (t) => say(`${t}…`, "busy");
+  // The request moves from the input to the conversation at once; one that fails or is stopped comes back to the
+  // input, to be edited and sent again.
+  input.value = "";
+  let done = false;
+  const finish = (): void => {
+    assistStep = null;
+    assistWorking(false);
+    if (!done && !input.value.trim()) input.value = request;
+    input.focus();
+  };
   if (asmAssist()) {
     assistWorking(true);
     showTalk(request);
     try {
-      if (await sendAsmAssist(request, say)) input.value = "";
+      done = await sendAsmAssist(request, say);
     } catch (err: any) {
       say(String(err?.message ?? err), "bad");
     } finally {
-      assistStep = null;
-      assistWorking(false);
-      input.focus();
+      finish();
     }
     return;
-  }
-  if (state.mode.kind !== "idle") {
-    assistStep = null;
-    return say("Finish the profile or the current tool first.", "bad");
   }
   assistWorking(true);
   showTalk(request);
@@ -3695,6 +3700,7 @@ async function sendAssist(): Promise<void> {
     // The short line: what the answer changed in the part, or for an answer that changes nothing, the first sentence.
     const brief = changed || !r.ok || !r.doc ? "Not done" : partBrief(JSON.parse(before), r.doc) || firstSentence(r.note) || "No change to the part";
     remember(talk, { request, answer: !changed && r.ok ? `You answered: ${r.note}` : `That request was not done: ${shown}`, brief, shown, ok: !changed && r.ok });
+    done = !changed && r.ok;
     if (changed) {
       showTalk();
     } else if (r.ok && r.doc) {
@@ -3713,7 +3719,6 @@ async function sendAssist(): Promise<void> {
       state.selFeature = null;
       if (doc.units && doc.units !== state.doc.units) setUnits(doc.units);
       renderAll();
-      input.value = "";
       showTalk();
       if (wasEmpty) setTimeout(() => viewer.fit(), 400);
     } else {
@@ -3724,9 +3729,7 @@ async function sendAssist(): Promise<void> {
     say(String(err?.message ?? err), "bad");
     void rebuild();
   } finally {
-    assistStep = null;
-    assistWorking(false);
-    input.focus();
+    finish();
   }
 }
 
