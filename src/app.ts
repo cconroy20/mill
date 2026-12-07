@@ -4420,10 +4420,11 @@ async function exportPicture(shadow = true, width = pictureWidth(), background: 
 const MOVIE_KEY = "mill-movie";
 function movieSettings(): MovieSettings {
   try {
-    const { kind, axis, seconds, from, sweep, background } = JSON.parse(localStorage.getItem(MOVIE_KEY) ?? "{}");
+    const { kind, axis, seconds, from, sweep, background, explode } = JSON.parse(localStorage.getItem(MOVIE_KEY) ?? "{}");
     return {
       ...MOVIE_DEFAULTS,
-      ...(kind && { kind }),
+      ...((kind === "orbit" || kind === "explode" || kind === "section") && { kind }),
+      ...(explode > 0 && explode <= 1 && { explode }),
       ...(axis && { axis }),
       ...(seconds && { seconds }),
       ...((from === "high" || from === "low") && { from }),
@@ -4436,8 +4437,9 @@ function movieSettings(): MovieSettings {
 }
 
 /**
- * The panel of a movie, in the middle of the window: an orbit or a section (with its axis), the length in seconds
- * and, in the Render view, the shadow on the ground. A movie is 4K MP4 (makeMovie). The choices are kept for the
+ * The panel of a movie, in the middle of the window: an orbit, in an assembly an orbit with the parts drawn apart and
+ * back together (with how far apart), or a section (with its axis); the length in seconds and, in the Render view,
+ * the shadow on the ground. A movie is 4K MP4 (makeMovie). The choices are kept for the
  * next movie.
  */
 function openMovieMenu(): void {
@@ -4445,6 +4447,9 @@ function openMovieMenu(): void {
   menu.innerHTML = "";
   const set = movieSettings();
   set.shadow = viewer.groundShadowOn;
+  if (set.kind === "explode" && !asm.active) set.kind = "orbit"; // the parts of an assembly only
+  const apart = h("input", { type: "range", min: "10", max: "100", step: "5", value: String(Math.round(set.explode * 100)), "data-key": "movie-explode", title: "How far apart the parts are drawn halfway round, as on the Explode slider" }) as HTMLInputElement;
+  apart.addEventListener("input", () => (set.explode = Number(apart.value) / 100));
   const seg = <T extends string>(key: string, choices: [T, string][], value: () => T, choose: (v: T) => void): HTMLElement =>
     h("div", { class: "seg movie-seg", "data-key": key }, ...choices.map(([v, label]) => h("button", { class: value() === v ? "on" : "", "data-v": v, onclick: () => (choose(v), draw()) }, label)));
   const seconds = h("input", { type: "number", min: "1", max: "120", step: "1", value: String(set.seconds), "data-key": "movie-seconds" }) as HTMLInputElement;
@@ -4455,7 +4460,7 @@ function openMovieMenu(): void {
     set.seconds = Number(seconds.value);
     set.shadow = viewer.quickRender ? ground.checked : true;
     if (!(set.seconds > 0 && set.seconds <= 120)) return void toast("Give a length of 1 to 120 seconds");
-    localStorage.setItem(MOVIE_KEY, JSON.stringify({ kind: set.kind, axis: set.axis, from: set.from, sweep: set.sweep, background: set.background, seconds: set.seconds }));
+    localStorage.setItem(MOVIE_KEY, JSON.stringify({ kind: set.kind, axis: set.axis, from: set.from, sweep: set.sweep, background: set.background, seconds: set.seconds, explode: set.explode }));
     closeMenu();
     void exportMovie(set);
   };
@@ -4470,7 +4475,9 @@ function openMovieMenu(): void {
     body.innerHTML = "";
     const rows: (HTMLElement | null)[] = [
       h("div", { class: "picture-title" }, "Movie"),
-      seg<MovieKind>("movie-kind", [["orbit", "Orbit"], ["section", "Section"]], () => set.kind, (v) => (set.kind = v)),
+      seg<MovieKind>("movie-kind", asm.active ? [["orbit", "Orbit"], ["explode", "Orbit + Explode"], ["section", "Section"]] : [["orbit", "Orbit"], ["section", "Section"]], () => set.kind, (v) => (set.kind = v)),
+      // How far apart the parts go, halfway round.
+      set.kind === "explode" ? h("label", { class: "picture-row" }, h("span", {}, "Explode"), apart) : null,
       set.kind === "section" ? h("div", { class: "picture-row" }, h("span", {}, "Axis"), seg<Section["axis"]>("movie-axis", [["x", "X"], ["y", "Y"], ["z", "Z"]], () => set.axis, (v) => (set.axis = v))) : null,
       // The end of the axis where the section starts, named as the views name the sides of the model.
       set.kind === "section" ? h("div", { class: "picture-row" }, h("span", {}, "Start"), seg<SweepFrom>("movie-from", SWEEP_ENDS[set.axis], () => set.from, (v) => (set.from = v))) : null,
@@ -4514,11 +4521,12 @@ async function exportMovie(set: MovieSettings): Promise<void> {
         bar.style.width = `${(100 * done) / total}%`;
       },
       stopped: () => stop,
+      ...(set.kind === "explode" && asm.active && { explode: { set: (v: number) => asm.setExplode(v), was: asm.explode } }),
     }, testWidth);
     block.remove();
     if (!file) return void toast("The movie was stopped", 2400);
     const base = asm.open ? (asm.asm!.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly" : safeName();
-    const name = `${base}-${set.kind === "orbit" ? "orbit" : `section-${set.axis}`}.${file.ext}`;
+    const name = `${base}-${set.kind === "orbit" ? "orbit" : set.kind === "explode" ? "orbit-explode" : `section-${set.axis}`}.${file.ext}`;
     const path = await savePath(name, file.data, file.mime, file.ext.toUpperCase(), file.ext);
     if (path === null) return;
     const saved = path ? path.split(/[\\/]/).pop()! : name;

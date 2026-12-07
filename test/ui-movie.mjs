@@ -56,6 +56,7 @@ await step("the movie panel opens in the middle: orbit or section, the axis of a
   const mid = await page.evaluate(() => { const r = document.querySelector("#menu").getBoundingClientRect(); return [Math.abs(r.left + r.width / 2 - innerWidth / 2), Math.abs(r.top + r.height / 2 - innerHeight / 2)]; });
   assert.ok(mid[0] < 2 && mid[1] < 2, `in the middle: ${mid}`);
   assert.equal(await page.locator('#menu [data-key="movie-axis"]').count(), 0, "no axis for an orbit");
+  assert.equal(await page.locator('#menu [data-key="movie-kind"] [data-v="explode"]').count(), 0, "a part has no exploded orbit");
   await page.click('#menu [data-key="movie-kind"] [data-v="section"]'); await settle(300);
   assert.equal(await page.locator('#menu [data-key="movie-axis"]').count(), 1);
   // The start of the sweep, named for the axis: Left or Right along X, Top or Bottom along Z.
@@ -229,6 +230,42 @@ await step("an assembly: the movie frames the parts without a stray part far out
     assert.ok(first > 0.05 && last < first * 0.5, `the grid at the start, a slice at the end: ${first} -> ${last}`);
   }
   assert.equal(await st("v.getSection()"), null);
+});
+
+await step("an exploded orbit of an assembly: the parts go apart while the camera turns, and back together; the view of the window is as before", async () => {
+  // The grid of the step before. The movie sets the exploded view through the assembly, watched here.
+  await page.evaluate(() => {
+    const a = window.mill.asm;
+    window.__apart = [];
+    a.setExplode = (x) => { window.__apart.push(x); return Object.getPrototypeOf(a).setExplode.call(a, x); };
+  });
+  await openMovie();
+  assert.deepEqual(await page.locator('#menu [data-key="movie-kind"] button').allTextContents(), ["Orbit", "Orbit + Explode", "Section"]);
+  await page.click('#menu [data-key="movie-kind"] [data-v="explode"]'); await settle(200);
+  assert.equal(await page.inputValue('#menu [data-key="movie-explode"]'), "60", "60% apart by default");
+  await page.$eval('#menu [data-key="movie-explode"]', (el) => { el.value = "80"; el.dispatchEvent(new Event("input")); });
+  await page.fill('#menu [data-key="movie-seconds"]', "2");
+  const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.click('#menu [data-key="movie-save"]')]);
+  const file = path.join(dir, dl.suggestedFilename());
+  await dl.saveAs(file);
+  assert.match(dl.suggestedFilename(), /^grid-orbit-explode\.(webm|mp4)$/);
+  const apart = await page.evaluate(() => { delete window.mill.asm.setExplode; return window.__apart; });
+  // Framed at 0.8 apart; then 60 frames: together at the first, 0.8 halfway round, nearly together at the last; then
+  // the setting of the window again (0).
+  assert.equal(apart.length, 1 + 60 + 1, `${apart.length} settings`);
+  assert.equal(apart[0], 0.8);
+  assert.equal(apart[1], 0);
+  assert.ok(Math.abs(apart[1 + 30] - 0.8) < 1e-9, `halfway: ${apart[31]}`);
+  assert.ok(apart[60] < 0.01, `the last frame: ${apart[60]}`);
+  assert.equal(apart.at(-1), 0);
+  assert.equal(await st("window.mill.asm.explode"), 0);
+  assert.deepEqual(await st("v.placedPosition('p0_0')"), [5, 5, 5], "the posts back in their places");
+  if (hasFfmpeg) assert.equal(probe(file).nb_read_frames, "60");
+  // The next movie panel opens on the exploded orbit, at 80%.
+  await openMovie();
+  assert.equal(await page.textContent('#menu [data-key="movie-kind"] button.on'), "Orbit + Explode");
+  assert.equal(await page.inputValue('#menu [data-key="movie-explode"]'), "80");
+  await page.keyboard.press("Escape");
 });
 
 fs.rmSync(dir, { recursive: true, force: true });

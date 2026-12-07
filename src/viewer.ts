@@ -1850,6 +1850,7 @@ export class Viewer {
   }
   private depthAhead = new THREE.Vector3();
   private depthTo = new THREE.Vector3();
+  private movedSphere = new THREE.Sphere();
 
   // ---------- assembly display ----------
 
@@ -2618,7 +2619,9 @@ export class Viewer {
     if (!o) return;
     // A part moved out (the exploded view, a typed position) keeps inside the depth range of the view.
     const geom = o.batch ? o.batch.mesh.geometry : o.mesh.geometry;
-    this.depthSphere.union(new THREE.Sphere(new THREE.Vector3(...pos), geom.boundingSphere!.center.length() + geom.boundingSphere!.radius));
+    this.movedSphere.center.set(pos[0], pos[1], pos[2]);
+    this.movedSphere.radius = geom.boundingSphere!.center.length() + geom.boundingSphere!.radius;
+    this.depthSphere.union(this.movedSphere);
     if (o.batch) {
       o.pos = [...pos] as V3;
       o.quat = [...quat] as [number, number, number, number];

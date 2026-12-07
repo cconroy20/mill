@@ -1,12 +1,13 @@
-// Movies of the model: the camera turning once around the model (an orbit), or the section plane sweeping across
-// the model along one axis. Each frame is drawn as a picture is (Viewer.beginMovie) and handed to the video encoder
+// Movies of the model: the camera turning once around the model (an orbit), the same orbit with the parts of an
+// assembly drawn apart and back together (an exploded orbit), or the section plane sweeping across the model along one
+// axis. Each frame is drawn as a picture is (Viewer.beginMovie) and handed to the video encoder
 // of the browser (WebCodecs) through mediabunny, which writes the file. A movie is 4K (3840 by 2160 pixels) and MP4,
 // in H.264 (or H.265 on a computer with no H.264 encoder); WebM (VP9 or VP8) only on a computer that cannot make MP4.
 import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, QUALITY_HIGH, WebMOutputFormat, getFirstEncodableVideoCodec } from "mediabunny";
 import type { Section, Viewer } from "./viewer.ts";
 import type { V3 } from "./model.ts";
 
-export type MovieKind = "orbit" | "section";
+export type MovieKind = "orbit" | "explode" | "section";
 export type SweepFrom = "high" | "low";
 /** What the moving plane does: removes the model (the whole model first, the last slice at the end) or reveals the model (the first slice first, the whole model at the end). */
 export type SweepMode = "remove" | "reveal";
@@ -32,9 +33,11 @@ export interface MovieSettings {
   seconds: number;
   /** The shadow on the ground (the Render view). */
   shadow: boolean;
+  /** How far apart the parts are drawn halfway round an exploded orbit, as on the Explode slider of an assembly (0 to 1). */
+  explode: number;
 }
 
-export const MOVIE_DEFAULTS: MovieSettings = { kind: "orbit", axis: "x", from: "high", sweep: "remove", background: "#ffffff", seconds: 8, shadow: true };
+export const MOVIE_DEFAULTS: MovieSettings = { kind: "orbit", axis: "x", from: "high", sweep: "remove", background: "#ffffff", seconds: 8, shadow: true, explode: 0.6 };
 /** The width of a movie in pixels: 4K, 3840 by 2160. */
 export const MOVIE_WIDTH = 3840;
 /** Frames per second. */
@@ -45,6 +48,8 @@ export interface MovieHooks {
   progress(done: number, total: number): void;
   /** True once the user asked to stop. */
   stopped(): boolean;
+  /** The exploded view of an assembly: set the parts apart (0 to 1), and the setting of the window, put back at the end. */
+  explode?: { set(amount: number): void; was: number };
 }
 
 export interface MovieFile {
@@ -89,6 +94,14 @@ export function sweepSection(t: number, lo: number, hi: number, axis: Section["a
 }
 
 /**
+ * How far apart the parts are at a moment `t` of an exploded orbit (0 to 1): together at the start, at `peak` halfway
+ * round, together again at the end, smoothly at both ends, so that the movie plays in a loop.
+ */
+export function explodeAt(t: number, peak: number): number {
+  return peak * Math.sin(Math.PI * t) ** 2;
+}
+
+/**
  * Make a movie of the view, 4K unless a width is given (the tests make small movies). Returns the file, or null if
  * the user stopped the movie.
  */
@@ -101,6 +114,10 @@ export async function makeMovie(viewer: Viewer, s: MovieSettings, hooks: MovieHo
   const output = new Output({ format: mp4 ? new Mp4OutputFormat({ fastStart: "in-memory" }) : new WebMOutputFormat(), target });
   const view = viewer.getView();
   const before = viewer.getSection();
+  const apart = s.kind === "explode" ? hooks.explode : undefined;
+  const orbit = s.kind === "orbit" || s.kind === "explode";
+  // An exploded orbit is framed with the parts farthest apart, so that no part leaves the frame.
+  apart?.set(s.explode);
   const frames = viewer.beginMovie(width, height, s.shadow, s.background);
   try {
     const source = new CanvasSource(frames.canvas, { codec, quality: QUALITY_HIGH, keyFrameInterval: 2 });
@@ -113,10 +130,11 @@ export async function makeMovie(viewer: Viewer, s: MovieSettings, hooks: MovieHo
     // one zoom, the largest at which the model stays in the frame all the way around. A section: the view of the window,
     // with the model in the middle.
     const dirs = Array.from({ length: total }, (_, k) => turned(view.dir, up, (2 * Math.PI * k) / total));
-    const zoom = s.kind === "orbit" ? Math.min(...dirs.map((d) => frames.zoomToFit(d))) : frames.zoomToFit(view.dir);
+    const zoom = orbit ? Math.min(...dirs.map((d) => frames.zoomToFit(d))) : frames.zoomToFit(view.dir);
     if (s.kind === "section") frames.aim(view.dir, frames.center, zoom);
     for (let k = 0; k < total; k++) {
-      if (s.kind === "orbit") {
+      if (orbit) {
+        apart?.set(explodeAt(k / total, s.explode));
         frames.aim(dirs[k], frames.center, zoom);
       } else {
         viewer.setSection(sweepSection(k / (total - 1), lo, hi, s.axis, s.from, s.sweep));
@@ -136,5 +154,6 @@ export async function makeMovie(viewer: Viewer, s: MovieSettings, hooks: MovieHo
   } finally {
     viewer.setSection(before);
     frames.end();
+    apart?.set(apart.was);
   }
 }
