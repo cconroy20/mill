@@ -80,9 +80,32 @@ async function chooseAndOpen() {
   if (!r.canceled && r.filePaths[0]) openPath(r.filePaths[0]);
 }
 
+// The Export menu lists the exports of the part or of the assembly in view. The window reports which list applies and
+// which exports can be made now (a DXF of a face needs a selected flat face, for example); the menu is built again
+// when the report changes. Until the first report, the part list shows with every entry on.
+let exportState = { assembly: false, on: null };
+// The units checked under View > Units, kept for a menu built again.
+let menuUnits = "mm";
+const PART_EXPORTS = [
+  ["For 3D Printing…", "print"], ["Picture PNG…", "png"], ["Movie…", "movie"], null,
+  ["STEP…", "step"], ["STL…", "stl"], ["3MF…", "3mf"], ["OBJ…", "obj"], ["GLB…", "glb"], ["PLY…", "ply"], null,
+  ["DXF of Selected Face…", "dxf-face"], ["DXF of Selected Profile…", "dxf-sketch"], null,
+  ["DXF Top View…", "dxf-top"], ["DXF Front View…", "dxf-front"], ["DXF Right View…", "dxf-right"], null,
+  ["Drawing…", "drawing"],
+];
+const ASSEMBLY_EXPORTS = [
+  ["For 3D Printing…", "print"], ["Picture PNG…", "png"], ["Movie…", "movie"], null,
+  ["STEP…", "step"], ["GLB…", "glb"], null,
+  ["Drawing PDF…", "drawing-pdf"], ["Drawing DXF…", "drawing-dxf"], null,
+  ["Parts List CSV…", "bom"],
+];
+
 function buildMenu() {
   const isMac = process.platform === "darwin";
   const cmd = (label, command, accelerator, arg) => ({ label, accelerator, click: () => send(command, arg) });
+  const exportItems = (exportState.assembly ? ASSEMBLY_EXPORTS : PART_EXPORTS).map((e) =>
+    e ? { label: e[0], enabled: !exportState.on || exportState.on.includes(e[1]), click: () => send("export", e[1]) } : { type: "separator" },
+  );
   const template = [
     ...(isMac ? [{ role: "appMenu" }] : []),
     {
@@ -99,9 +122,6 @@ function buildMenu() {
         cmd("Save", "save", "CmdOrCtrl+S"),
         cmd("Save As…", "save-as", "Shift+CmdOrCtrl+S"),
         cmd("Save a Copy for Sharing…", "save-shared"),
-        { type: "separator" },
-        // The list of exports in the window: only those that apply to the part or the assembly in view.
-        cmd("Export…", "export-menu", "CmdOrCtrl+E"),
         ...(isMac ? [] : [{ type: "separator" }, { role: "quit" }]),
       ],
     },
@@ -125,13 +145,15 @@ function buildMenu() {
         cmd("Parameters", "view", undefined, "params"),
         { type: "separator" },
         { label: "Units", submenu: [
-          { id: "units-mm", label: "Millimeters", type: "radio", checked: true, click: () => send("units", "mm") },
-          { id: "units-in", label: "Inches", type: "radio", click: () => send("units", "in") },
+          { id: "units-mm", label: "Millimeters", type: "radio", checked: menuUnits !== "in", click: () => send("units", "mm") },
+          { id: "units-in", label: "Inches", type: "radio", checked: menuUnits === "in", click: () => send("units", "in") },
         ] },
         // macOS adds Enter Full Screen to a menu named View by itself; elsewhere the entry is ours.
         ...(isMac ? [] : [{ type: "separator" }, { role: "togglefullscreen" }]),
       ],
     },
+    // A menu of the application's own goes between View and Window, as on other Mac programs.
+    { label: "Export", submenu: exportItems },
     // Not the stock window menu: its Close Window would take Cmd+W, which closes a tab here.
     { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }, ...(isMac ? [{ type: "separator" }, { role: "front" }] : []), { type: "separator" }, cmd("Help", "help")] },
   ];
@@ -325,8 +347,14 @@ ipcMain.handle("mill:choose-step", async (_ev, title) => {
 });
 
 ipcMain.on("mill:units", (_ev, u) => {
-  const item = Menu.getApplicationMenu()?.getMenuItemById(u === "in" ? "units-in" : "units-mm");
+  menuUnits = u === "in" ? "in" : "mm";
+  const item = Menu.getApplicationMenu()?.getMenuItemById(menuUnits === "in" ? "units-in" : "units-mm");
   if (item) item.checked = true;
+});
+
+ipcMain.on("mill:export-state", (_ev, st) => {
+  exportState = { assembly: !!st?.assembly, on: Array.isArray(st?.on) ? st.on.map(String) : null };
+  buildMenu();
 });
 
 // ---------- Claude box ----------

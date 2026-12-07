@@ -77,15 +77,30 @@ const fileMenu = await app.evaluate(({ Menu }) => {
   return flat(Menu.getApplicationMenu().items);
 });
 if (process.env.MILL_SHOT) await page.screenshot({ path: process.env.MILL_SHOT });
-for (const want of ["New Part", "New Assembly", "Open…", "Save", "Save a Copy for Sharing…", "Export…", "Show or Hide Hardware", "Parameters", "Units", "Millimeters", "Inches", "Close Tab"]) assert.ok(fileMenu.includes(want), `menu entry ${want}`);
+for (const want of ["New Part", "New Assembly", "Open…", "Save", "Save a Copy for Sharing…", "Show or Hide Hardware", "Parameters", "Units", "Millimeters", "Inches", "Close Tab"]) assert.ok(fileMenu.includes(want), `menu entry ${want}`);
 // What the view row and the keys do is not repeated in the menu bar, nor are the tools of developers.
-for (const gone of ["STEP…", "Isometric", "Quick Render", "Next Tab", "Reload", "Toggle Developer Tools"]) assert.ok(!fileMenu.includes(gone), `no menu entry ${gone}`);
-// File > Export… opens the list of exports of the window, which shows what applies to the part in view.
-await app.evaluate(({ Menu }) => { const find = (items) => { for (const i of items) { if (i.label === "Export…") return i; const s = i.submenu && find(i.submenu.items); if (s) return s; } return null; }; find(Menu.getApplicationMenu().items).click(); });
+for (const gone of ["Export…", "Isometric", "Quick Render", "Next Tab", "Reload", "Toggle Developer Tools"]) assert.ok(!fileMenu.includes(gone), `no menu entry ${gone}`);
+// The Export menu of the menu bar lists the exports of the part, between View and Window. An export that needs a
+// selection is off until the selection is made.
+const exportMenu = () => app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === "Export")?.submenu.items.filter((i) => i.type !== "separator").map((i) => ({ label: i.label, enabled: i.enabled })));
+assert.deepEqual(menu.slice(-3), ["View", "Export", "Window"], `the menus: ${menu.join(", ")}`);
+let exportList = [];
+for (let k = 0; k < 40; k++) {
+  exportList = await exportMenu();
+  if (exportList.some((e) => e.label === "STEP…" && e.enabled)) break;
+  await page.waitForTimeout(100);
+}
+const exportLabels = exportList.map((e) => e.label);
+for (const want of ["For 3D Printing…", "Picture PNG…", "Movie…", "STEP…", "STL…", "3MF…", "GLB…", "DXF Top View…", "Drawing…"]) assert.ok(exportLabels.includes(want), `Export menu entry ${want}: ${exportLabels}`);
+assert.ok(!exportLabels.includes("Parts List CSV…"), "a part has no parts list");
+assert.ok(exportList.find((e) => e.label === "STEP…").enabled && !exportList.find((e) => e.label === "DXF of Selected Face…").enabled, `entries on and off: ${JSON.stringify(exportList)}`);
+// An entry goes straight to the export: Picture PNG… opens the panel of the picture, with no list of exports first.
+await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === "Export").submenu.items.find((i) => i.label === "Picture PNG…").click());
 await page.waitForTimeout(400);
-const exports = await page.evaluate(() => ({ shown: !document.getElementById("menu").hidden, entries: [...document.querySelectorAll("#menu button span")].map((q) => q.textContent) }));
-assert.ok(exports.shown && exports.entries.includes("STEP") && exports.entries.includes("Picture PNG"), `the export list: ${JSON.stringify(exports)}`);
+const picturePanel = await page.evaluate(() => ({ shown: !document.getElementById("menu").hidden, title: document.querySelector("#menu .picture-title")?.textContent }));
+assert.deepEqual(picturePanel, { shown: true, title: "Picture PNG" }, "Export > Picture PNG… opens the picture panel");
 await page.keyboard.press("Escape");
+await page.evaluate(() => { document.getElementById("menu").hidden = true; });
 console.log("console errors:", errors.length ? errors : "none");
 fs.rmSync(out); fs.rmSync(stepOut); fs.rmSync(pdfOut);
 // A window with changes that are not saved asks before closing. Cancel keeps the window; Close lets the window go.

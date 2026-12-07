@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("millNative", {
   save: (opts) => ipcRenderer.invoke("mill:save", opts),
   setTitle: (opts) => ipcRenderer.invoke("mill:set-title", opts),
   setUnits: (u) => ipcRenderer.send("mill:units", u),
+  setExportState: (st) => ipcRenderer.send("mill:export-state", st),
   claude: (opts) => ipcRenderer.invoke("mill:claude", opts),
   read: (path) => ipcRenderer.invoke("mill:read", path),
   chooseStep: (title) => ipcRenderer.invoke("mill:choose-step", title),

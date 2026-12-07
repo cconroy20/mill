@@ -106,6 +106,8 @@ interface NativeBridge {
   /** The full path of a file the user chose or dropped. */
   pathOf?(file: File): string;
   setUnits?(u: string): void;
+  /** Tells the Export menu of the menu bar which list applies (part or assembly) and which exports can be made now. */
+  setExportState?(st: { assembly: boolean; on: string[] }): void;
 }
 const native: NativeBridge | undefined = (window as any).millNative;
 if (native) document.body.classList.add("native");
@@ -4481,7 +4483,24 @@ function openExportMenu(): void {
   placeExportMenu();
 }
 
-/** The export list hangs from the Export button, inside the window; with no button in view (the desktop app, from File > Export), it opens in the middle. */
+// The exports of a part and of an assembly, as the Export menu of the desktop app lists them (electron/main.cjs).
+const PART_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "stl", "3mf", "obj", "glb", "ply", "dxf-face", "dxf-sketch", "dxf-top", "dxf-front", "dxf-right", "drawing"];
+const ASSEMBLY_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "glb", "drawing-pdf", "drawing-dxf", "bom"];
+let sentExportState = "";
+/**
+ * Tells the Export menu of the desktop app which list applies and which exports can be made now. The check runs a few
+ * times a second and sends only a change: a selection, a finished build or a switch between part and assembly can
+ * each change the list, from many places in the code.
+ */
+function syncExportMenu(): void {
+  const st = asm.active ? { assembly: true, on: ASSEMBLY_EXPORTS } : { assembly: false, on: PART_EXPORTS.filter(exportAvailable) };
+  const key = JSON.stringify(st);
+  if (key === sentExportState) return;
+  sentExportState = key;
+  native?.setExportState?.(st);
+}
+
+/** The export list of the page in a browser hangs from the Export button; with no button in view, the list opens in the middle. */
 function placeExportMenu(): void {
   const menu = $("menu");
   const btn = document.querySelector('[data-tool="Export"]') as HTMLElement | null;
@@ -4532,9 +4551,6 @@ function runCommand(command: string, arg: any): void {
       break;
     case "export":
       void exportFile(arg);
-      break;
-    case "export-menu":
-      openExportMenu();
       break;
     case "help":
       toggleHelp(true);
@@ -4795,6 +4811,7 @@ async function main(): Promise<void> {
   const testStart = new URLSearchParams(location.search).has("empty");
   let lastSaved: string | null = null;
   native?.onCommand(runCommand);
+  if (native?.setExportState) setInterval(syncExportMenu, 250);
   try {
     const saved = await recall(AUTOSAVE_KEY);
     if (saved && testStart) {

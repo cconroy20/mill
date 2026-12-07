@@ -39,6 +39,13 @@ await page.waitForFunction(() => window.mill.asm.active, null, { timeout: 30000 
 await page.evaluate(([text, p]) => window.mill.asm.addFile("bar.mill", text, p), [fs.readFileSync(partPath, "utf8"), partPath]);
 await page.waitForFunction(() => window.mill.asm.asm.parts.some((p) => p.name === "Bar") && window.mill.asm.built.size >= 1, null, { timeout: 30000 }); await settle();
 const barPart = "a.asm.parts.find((p) => p.name === 'Bar')";
+// The Export menu of the menu bar switches to the exports of an assembly.
+let exportLabels = [];
+for (let k = 0; k < 40 && !exportLabels.includes("Parts List CSV…"); k++) {
+  await page.waitForTimeout(100);
+  exportLabels = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === "Export").submenu.items.filter((i) => i.type !== "separator").map((i) => i.label));
+}
+assert.deepEqual(exportLabels, ["For 3D Printing…", "Picture PNG…", "Movie…", "STEP…", "GLB…", "Drawing PDF…", "Drawing DXF…", "Parts List CSV…"], "the Export menu of an assembly");
 assert.equal(await st(`${barPart}.path`), partPath);
 
 // Save the assembly to a known path (no dialog), then change the part file on disk and open the assembly again.
