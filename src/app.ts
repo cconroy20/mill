@@ -1457,10 +1457,43 @@ function wantPick(): { faces?: boolean; edges?: boolean; planes?: boolean } {
   return {};
 }
 
+/** Picks again under a pointer that has not moved, after the view moved under the pointer (set up with the view). */
+let refreshHover: () => void = () => {};
+
 function setupViewportEvents(): void {
   const dom = viewer.dom;
   let down: { x: number; y: number } | null = null;
+  // The hover is worked out once a frame, for the last place of the pointer.
   let hoverQueued: PointerEvent | null = null;
+  let hoverFrame = 0;
+  // The pointer over the view, and whether a button is held: a view that moves under a still pointer (the wheel, a
+  // turn of the view that ends, a view button) is picked again under the pointer.
+  let lastPointer: PointerEvent | null = null;
+  let pressed = false;
+  const runHover = (e: PointerEvent): void => {
+    if (sketcher.active) return;
+    if (asm.active) return asm.hover(e);
+    if (measure.active) return measure.hover(e.clientX, e.clientY);
+    const p = viewer.pick(e.clientX, e.clientY, wantPick());
+    if (!p) viewer.setHover(null);
+    else if (p.kind === "plane") viewer.setHover(null, p.name);
+    else if ((state.mode.kind === "pickPlane" || state.mode.kind === "holePick") && p.kind === "face" && !viewer.faceMeta(p.id)?.planar) viewer.setHover(null);
+    else viewer.setHover({ kind: p.kind, id: p.id });
+    dom.style.cursor = p ? "pointer" : "";
+  };
+  const queueHover = (ev: PointerEvent): void => {
+    hoverQueued = ev;
+    if (hoverFrame) return;
+    hoverFrame = requestAnimationFrame(() => {
+      hoverFrame = 0;
+      const e = hoverQueued;
+      hoverQueued = null;
+      if (e && !viewer.capturing) runHover(e);
+    });
+  };
+  refreshHover = () => {
+    if (lastPointer && !pressed && !viewer.capturing) queueHover(lastPointer);
+  };
 
   // Decide before the camera controls see the event whether this press draws or orbits.
   dom.addEventListener(
@@ -1468,6 +1501,7 @@ function setupViewportEvents(): void {
     (ev) => {
       viewer.controls.enabled = !(sketcher.active && ev.button === 0 && !ev.altKey && (!ev.shiftKey || sketcher.claimsShift));
       down = { x: ev.clientX, y: ev.clientY };
+      pressed = true;
       closeMenu();
       if (constrainOpen) {
         constrainOpen = false;
@@ -1479,29 +1513,23 @@ function setupViewportEvents(): void {
   );
 
   dom.addEventListener("pointermove", (ev) => {
+    lastPointer = ev;
     if (sketcher.active || ev.buttons) return;
-    if (asm.active) return asm.hover(ev);
-    if (state.mode.kind === "holePlace") {
+    if (!asm.active && state.mode.kind === "holePlace") {
       const hf = featureById(state.mode.id);
       holeCursor = hf?.type === "hole" ? holePoint(ev, hf) : null;
       renderOverlay();
       return;
     }
-    hoverQueued = ev;
-    requestAnimationFrame(() => {
-      if (!hoverQueued) return;
-      const e = hoverQueued;
-      hoverQueued = null;
-      if (measure.active) return measure.hover(e.clientX, e.clientY);
-      const p = viewer.pick(e.clientX, e.clientY, wantPick());
-      if (!p) viewer.setHover(null);
-      else if (p.kind === "plane") viewer.setHover(null, p.name);
-      else if ((state.mode.kind === "pickPlane" || state.mode.kind === "holePick") && p.kind === "face" && !viewer.faceMeta(p.id)?.planar) viewer.setHover(null);
-      else viewer.setHover({ kind: p.kind, id: p.id });
-      dom.style.cursor = p ? "pointer" : "";
-    });
+    queueHover(ev);
   });
-  dom.addEventListener("pointerleave", () => viewer.setHover(null));
+  // Off the view, nothing is under the pointer: a hover waiting for the next frame is dropped too.
+  dom.addEventListener("pointerleave", () => {
+    lastPointer = null;
+    hoverQueued = null;
+    if (asm.active) asm.clearHover();
+    else viewer.setHover(null);
+  });
   // The menu of the system for a right-click (or Control-click on a Mac) is not shown in the view: the menu of
   // the part opens when the button is let go without a drag (below), so that a drag with Control held pans.
   dom.addEventListener("contextmenu", (ev) => ev.preventDefault());
@@ -1524,6 +1552,15 @@ function setupViewportEvents(): void {
     if (moved > 4) return;
     handleClick(ev);
   });
+  // After a click or a turn of the view, the part now under the pointer is picked (this listener runs after the click).
+  const released = (): void => {
+    pressed = false;
+    refreshHover();
+  };
+  dom.addEventListener("pointerup", released);
+  dom.addEventListener("pointercancel", released);
+  // A button let go outside the view (with no capture of the pointer) is let go too.
+  window.addEventListener("pointerup", () => (pressed = false));
   dom.addEventListener("dblclick", (ev) => {
     if (asm.active) return asm.doubleClick(ev);
     if (sketcher.active || state.mode.kind !== "idle" || measure.active) return;
@@ -4880,6 +4917,7 @@ async function main(): Promise<void> {
     measure.redraw();
     if (sketcher.active) sketcher.render();
     renderOverlay();
+    refreshHover();
   };
   $<HTMLInputElement>("docname").addEventListener("change", (ev) => {
     const v = (ev.target as HTMLInputElement).value.trim() || "Untitled";

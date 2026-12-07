@@ -438,6 +438,8 @@ export class Viewer {
   readonly camera: THREE.OrthographicCamera;
   readonly controls: OrbitControls;
   onCameraChange: (() => void) | null = null;
+  /** True while a picture or a movie is drawn: the pointer must not change the highlights then. */
+  capturing = false;
 
   private partGroup = new THREE.Group();
   private planeGroup = new THREE.Group();
@@ -798,6 +800,15 @@ export class Viewer {
     mat.clippingPlanes = this.activeClip();
     mat.clipShadows = true;
     this.mesh = new THREE.Mesh(geom, mat);
+    // Picking searches a tree of the triangles: a part of a million triangles answers the pointer at once. A large
+    // part gets the tree just after the first frame is drawn (until then the pick goes triangle by triangle).
+    this.mesh.raycast = treeRaycast;
+    if ((geom.index?.count ?? 0) > 30000) {
+      const g = geom as TreeGeometry;
+      window.setTimeout(() => {
+        if (this.mesh?.geometry === g) growTree(g);
+      }, 50);
+    }
     this.mesh.castShadow = showy && !seeThrough;
     this.mesh.receiveShadow = showy;
     this.partGroup.add(this.mesh);
@@ -1060,36 +1071,35 @@ export class Viewer {
       const rect = this.renderer.domElement.getBoundingClientRect();
       const mx = clientX - rect.left;
       const my = clientY - rect.top;
-      const a = new THREE.Vector3();
-      const b = new THREE.Vector3();
-      let best: { id: number; d: number; point: THREE.Vector3 } | null = null;
-      const toPx = (v: THREE.Vector3): [number, number] => [((v.x + 1) / 2) * rect.width, ((1 - v.y) / 2) * rect.height];
+      const px = this.edgeScreen(md, rect);
+      // The edges within 7 pixels of the pointer, nearest first. The nearest edge that is not hidden behind the part
+      // wins: an edge on the far side, nearer on screen, does not hide an edge in view.
+      const near: { id: number; d: number; i: number; t: number }[] = [];
       for (const g of md.edgeGroups) {
         if (this.edges.get(g.edgeId)?.seam) continue;
         for (let i = g.start; i < g.start + g.count; i += 2) {
-          a.fromArray(md.lines, i * 3);
-          b.fromArray(md.lines, i * 3 + 3);
-          const pa = toPx(a.clone().project(this.camera));
-          const pb = toPx(b.clone().project(this.camera));
-          const dx = pb[0] - pa[0];
-          const dy = pb[1] - pa[1];
+          const ax = px[2 * i], ay = px[2 * i + 1], bx = px[2 * i + 2], by = px[2 * i + 3];
+          if (mx < Math.min(ax, bx) - 7 || mx > Math.max(ax, bx) + 7 || my < Math.min(ay, by) - 7 || my > Math.max(ay, by) + 7) continue;
+          const dx = bx - ax;
+          const dy = by - ay;
           const l2 = dx * dx + dy * dy;
-          let t = l2 > 0 ? ((mx - pa[0]) * dx + (my - pa[1]) * dy) / l2 : 0;
-          t = Math.max(0, Math.min(1, t));
-          const d = Math.hypot(mx - (pa[0] + t * dx), my - (pa[1] + t * dy));
-          if (d < 7 && (!best || d < best.d)) {
-            const point = a.clone().lerp(b, t);
-            if (!this.clipped(point)) best = { id: g.edgeId, d, point };
-          }
+          const t = Math.max(0, Math.min(1, l2 > 0 ? ((mx - ax) * dx + (my - ay) * dy) / l2 : 0));
+          const d = Math.hypot(mx - (ax + t * dx), my - (ay + t * dy));
+          if (d < 7) near.push({ id: g.edgeId, d, i, t });
         }
       }
-      if (best) {
-        // Reject edges hidden behind the part.
-        const depth = best.point.clone().sub(this.raycaster.ray.origin).dot(this.raycaster.ray.direction);
-        const tol = Math.max(1e-3 * this.bboxDiag, 6 / this.pixelsPerUnit());
-        if (!faceHit || depth <= faceHit.distance + tol) {
-          return { kind: "edge", id: best.id, point: best.point.toArray() as V3 };
-        }
+      near.sort((p, q) => p.d - q.d);
+      const tol = Math.max(1e-3 * this.bboxDiag, 6 / this.pixelsPerUnit());
+      const a = new THREE.Vector3();
+      const b = new THREE.Vector3();
+      for (const c of near) {
+        a.fromArray(md.lines, c.i * 3);
+        b.fromArray(md.lines, c.i * 3 + 3);
+        const point = a.clone().lerp(b, c.t);
+        if (this.clipped(point)) continue;
+        // An edge behind the part is hidden: the face under the pointer is nearer.
+        const depth = point.clone().sub(this.raycaster.ray.origin).dot(this.raycaster.ray.direction);
+        if (!faceHit || depth <= faceHit.distance + tol) return { kind: "edge", id: c.id, point: point.toArray() as V3 };
       }
     }
     if (want.faces && faceHit) return { kind: "face", id: faceHit.id, point: faceHit.point.toArray() as V3 };
@@ -1099,6 +1109,23 @@ export class Viewer {
     }
     return null;
   }
+
+  /** Where each point of the edge lines of the part is on screen, in pixels from the top left of the view; kept while the view stays still. */
+  private edgeScreen(md: MeshData, rect: DOMRect): Float32Array {
+    const key = `${rect.width},${rect.height},${this.camera.projectionMatrix.elements.join(",")},${this.camera.matrixWorldInverse.elements.join(",")}`;
+    if (this.edgePx?.md === md && this.edgePx.key === key) return this.edgePx.px;
+    const n = md.lines.length / 3;
+    const px = new Float32Array(2 * n);
+    const v = new THREE.Vector3();
+    for (let i = 0; i < n; i++) {
+      v.fromArray(md.lines, 3 * i).project(this.camera);
+      px[2 * i] = ((v.x + 1) / 2) * rect.width;
+      px[2 * i + 1] = ((1 - v.y) / 2) * rect.height;
+    }
+    this.edgePx = { md, key, px };
+    return px;
+  }
+  private edgePx: { md: MeshData; key: string; px: Float32Array } | null = null;
 
   faceMeta(id: number): FaceMeta | undefined {
     return this.faces.get(id);
@@ -1369,6 +1396,15 @@ export class Viewer {
    * is in view.
    */
   async picture(width = 3000, shadow = true, background: string | null = null): Promise<Blob | null> {
+    this.capturing = true;
+    try {
+      return await this.drawPicture(width, shadow, background);
+    } finally {
+      this.capturing = false;
+    }
+  }
+
+  private async drawPicture(width: number, shadow: boolean, background: string | null): Promise<Blob | null> {
     if (this.blind) return null;
     const cssW = Math.max(1, this.dom.clientWidth);
     const cssH = Math.max(1, this.dom.clientHeight);
@@ -1487,6 +1523,7 @@ export class Viewer {
     const cssH = Math.max(1, this.dom.clientHeight);
     const was = { ratio: this.renderer.getPixelRatio(), furniture: this.furniture.visible, planes: this.planeGroup.visible, handle: this.gizmoHelper?.visible ?? false, ground: this.ground.visible, view: this.getView() };
     const hover = this.hover;
+    this.capturing = true;
     this.tween = null;
     this.movingUntil = 0; // full detail: the view does not count as moving while a movie is made
     this.hideFurniture(shadow);
@@ -1577,6 +1614,7 @@ export class Viewer {
         return Math.min((halfH * width) / height / (mx * margin), halfH / (my * margin));
       },
       end: () => {
+        this.capturing = false;
         this.movieBounds = null;
         this.camera.clearViewOffset();
         this.detailScale = 1;
@@ -2058,7 +2096,8 @@ export class Viewer {
         h.instanceId = k;
         h.object = drawn;
         found.push(h);
-        best = Math.min(best, h.distance);
+        // A point that the section view has cut away hides nothing: the copies behind are still searched.
+        if (!this.clipped(h.point)) best = Math.min(best, h.distance);
       }
     }
     hits.push(...found);
@@ -2453,8 +2492,12 @@ export class Viewer {
     if (!this.asmGroup.visible) return null;
     this.camera.updateMatrixWorld();
     this.raycaster.setFromCamera(this.ndc(clientX, clientY), this.camera);
-    // What is drawn is picked: the part itself, or its box while the part is small on screen; a part too small to be
-    // drawn is not picked. The nearest hit wins.
+    // What is drawn at rest is picked: the part itself, or its box while the part is small on screen; a part too small
+    // to be drawn is not picked. The nearest hit wins. While the view moves (and for a moment after, which a click
+    // with a slight turn of the view or a turn of the wheel brings), the parts are drawn with less detail: boxes, or
+    // nothing. The pick takes the detail of the view at rest, so that what is picked does not depend on that moment.
+    const moving = this.movingUntil;
+    this.movingUntil = 0;
     this.applyDetail();
     const targets: THREE.Object3D[] = [];
     for (const o of this.asmGroup.children) {
@@ -2465,12 +2508,18 @@ export class Viewer {
     }
     const hits = this.raycaster.intersectObjects(targets, false);
     const hit = hits.find((q) => !this.clipped(q.point)); // not a point that the section view has cut away
-    if (!hit) return null;
-    const batch = hit.object.userData.batch as Batch | undefined;
-    const id = batch ? batch.ids[hit.instanceId ?? -1] : (hit.object.userData.placedId as string);
-    // A face is known only on the part itself (mates and measures need the face); a box has none.
-    const full = batch ? hit.object === batch.mesh && batch.tier === "full" : !!hit.object.userData.full;
-    return id ? { id, point: [hit.point.x, hit.point.y, hit.point.z], tri: full ? (hit.faceIndex ?? -1) : -1 } : null;
+    let got: { id: string; point: V3; tri: number } | null = null;
+    if (hit) {
+      const batch = hit.object.userData.batch as Batch | undefined;
+      const id = batch ? batch.ids[hit.instanceId ?? -1] : (hit.object.userData.placedId as string);
+      // A face is known only on the part itself (mates and measures need the face); a box has none.
+      const full = batch ? hit.object === batch.mesh && batch.tier === "full" : !!hit.object.userData.full;
+      if (id) got = { id, point: [hit.point.x, hit.point.y, hit.point.z], tri: full ? (hit.faceIndex ?? -1) : -1 };
+    }
+    // Back to the detail of the moving view, while the view still counts as moving.
+    this.movingUntil = moving;
+    if (performance.now() < moving) this.applyDetail();
+    return got;
   }
 
   /**

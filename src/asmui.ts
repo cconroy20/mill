@@ -1425,7 +1425,7 @@ export class AssemblyUI {
       return out;
     };
     const unbuilt = these.filter((i) => !this.built.has(i.part)).length;
-    const heading = label || `Holes of ${named(these)}${withGiven ? ` with ${named(others)}` : " with the other parts"}`;
+    const heading = label ? label[0].toUpperCase() + label.slice(1) : `Holes of ${named(these)}${withGiven ? ` with ${named(others)}` : " with the other parts"}`;
     const text = lineReport(pairLines(placed(these), placed(others), tol), tol, heading);
     return unbuilt ? `${text} (${unbuilt.toLocaleString("en-US")} placed part${unbuilt === 1 ? " is" : "s are"} not built yet and left out.)` : text;
   }
@@ -2275,6 +2275,17 @@ export class AssemblyUI {
     if (this.deps.viewer.handleBusy || this.tool === "mate" || this.tool === "measure" || this.tool === "insert" || this.tool === "orient") return;
     const p = this.deps.viewer.pickPlaced(ev.clientX, ev.clientY);
     if (p) this.editPart(p.id);
+  }
+
+  /** The pointer left the view: no part and no face is under the pointer. */
+  clearHover(): void {
+    const v = this.deps.viewer;
+    v.setPlacedHighlight(null, this.selectedIds());
+    if (this.hoverFace) {
+      this.hoverFace = null;
+      this.paintFaces();
+    }
+    v.dom.style.cursor = "";
   }
 
   hover(ev: PointerEvent): void {

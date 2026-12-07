@@ -540,29 +540,29 @@ body.sketching #tools { display: none; }
 
 /* ===== Claude box ===== */
 #assist {
-  position: absolute; left: 12px; bottom: 62px; width: min(560px, calc(100% - 24px)); z-index: 6;
+  position: absolute; left: 12px; right: 12px; bottom: 62px; z-index: 6;
   background: var(--panel); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass);
   border: 1px solid rgba(255, 255, 255, 0.85); box-shadow: var(--shadow); border-radius: var(--radius); padding: 10px 12px 12px;
 }
 #assist[hidden] { display: none; }
-.assist-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+.assist-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
 .assist-x { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; padding: 2px 4px; border-radius: 6px; }
 .assist-x:hover { background: var(--hover); color: var(--text); }
 .assist-row { display: flex; gap: 8px; align-items: stretch; }
-#assist-input { flex: 1; resize: vertical; min-height: 44px; max-height: 180px; border: 1px solid var(--line); border-radius: 9px; background: var(--solid); font: inherit; color: var(--text); padding: 7px 9px; line-height: 1.4; }
+#assist-input { flex: 1; resize: vertical; min-height: 44px; max-height: 180px; border: 1px solid var(--line); border-radius: 9px; background: var(--solid); font: inherit; font-size: 15px; color: var(--text); padding: 8px 10px; line-height: 1.45; }
 #assist-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-#assist-send { align-self: flex-end; flex: none; width: auto; padding: 0 18px; height: 34px; }
+#assist-send { align-self: flex-end; flex: none; width: auto; padding: 0 20px; height: 38px; font-size: 14px; }
 #assist-input { min-width: 0; }
 /* The conversation, above the input: each request, then the answer; the answer to the last request is the note. */
-.assist-talk { max-height: 260px; overflow-y: auto; margin-bottom: 8px; }
+.assist-talk { max-height: 320px; overflow-y: auto; margin-bottom: 8px; }
 .assist-tools { display: flex; align-items: center; gap: 2px; }
 .assist-tools .assist-x[hidden] { display: none; }
-#assist-clear { font-size: 11px; font-weight: 600; letter-spacing: 0; text-transform: none; }
-.assist-you { margin-top: 8px; font-size: 12.5px; line-height: 1.45; font-weight: 600; color: var(--text); white-space: pre-wrap; }
+#assist-clear { font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+.assist-you { margin-top: 10px; font-size: 15px; line-height: 1.5; font-weight: 600; color: var(--text); white-space: pre-wrap; }
 .assist-you:first-child { margin-top: 0; }
-.assist-said { margin-top: 2px; font-size: 12.5px; line-height: 1.45; color: var(--text); }
+.assist-said { margin-top: 3px; font-size: 15px; line-height: 1.5; color: var(--text); }
 .assist-said.bad { color: var(--select); }
-.assist-note { margin-top: 2px; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.assist-note { margin-top: 3px; font-size: 15px; line-height: 1.5; color: var(--muted); }
 .assist-note.ok { color: var(--text); }
 .assist-note.bad { color: var(--select); }
 .assist-note.busy { color: var(--accent); }
