@@ -11,8 +11,8 @@ import { openPrintPanel } from "./printui.ts";
 import type { PrintPanel } from "./printui.ts";
 import { Kernel } from "./kernel.ts";
 import { Viewer, COLORS } from "./viewer.ts";
-import { MOVIE_DEFAULTS, makeMovie } from "./movie.ts";
-import type { MovieKind, MovieSettings } from "./movie.ts";
+import { MOVIE_DEFAULTS, SWEEP_ENDS, makeMovie } from "./movie.ts";
+import type { MovieKind, MovieSettings, SweepFrom } from "./movie.ts";
 import type { Sel, Section } from "./viewer.ts";
 import { Sketcher, fmt } from "./sketcher.ts";
 import type { SketchState, SketchTool } from "./sketcher.ts";
@@ -4194,8 +4194,15 @@ async function exportPicture(shadow = true, width = pictureWidth()): Promise<voi
 const MOVIE_KEY = "mill-movie";
 function movieSettings(): MovieSettings {
   try {
-    const { kind, axis, seconds } = JSON.parse(localStorage.getItem(MOVIE_KEY) ?? "{}");
-    return { ...MOVIE_DEFAULTS, ...(kind && { kind }), ...(axis && { axis }), ...(seconds && { seconds }) };
+    const { kind, axis, seconds, from, background } = JSON.parse(localStorage.getItem(MOVIE_KEY) ?? "{}");
+    return {
+      ...MOVIE_DEFAULTS,
+      ...(kind && { kind }),
+      ...(axis && { axis }),
+      ...(seconds && { seconds }),
+      ...((from === "high" || from === "low") && { from }),
+      ...(/^#[0-9a-f]{6}$/i.test(background ?? "") && { background }),
+    };
   } catch {
     return { ...MOVIE_DEFAULTS };
   }
@@ -4215,11 +4222,13 @@ function openMovieMenu(): void {
     h("div", { class: "seg movie-seg", "data-key": key }, ...choices.map(([v, label]) => h("button", { class: value() === v ? "on" : "", "data-v": v, onclick: () => (choose(v), draw()) }, label)));
   const seconds = h("input", { type: "number", min: "1", max: "120", step: "1", value: String(set.seconds), "data-key": "movie-seconds" }) as HTMLInputElement;
   const ground = h("input", { type: "checkbox", checked: set.shadow, "data-key": "movie-shadow" }) as HTMLInputElement;
+  const background = h("input", { type: "color", value: set.background, "data-key": "movie-background", title: "The color behind the model" }) as HTMLInputElement;
   const go = (): void => {
+    set.background = background.value;
     set.seconds = Number(seconds.value);
     set.shadow = viewer.quickRender ? ground.checked : true;
     if (!(set.seconds > 0 && set.seconds <= 120)) return void toast("Give a length of 1 to 120 seconds");
-    localStorage.setItem(MOVIE_KEY, JSON.stringify({ kind: set.kind, axis: set.axis, seconds: set.seconds }));
+    localStorage.setItem(MOVIE_KEY, JSON.stringify({ kind: set.kind, axis: set.axis, from: set.from, background: set.background, seconds: set.seconds }));
     closeMenu();
     void exportMovie(set);
   };
@@ -4236,7 +4245,10 @@ function openMovieMenu(): void {
       h("div", { class: "picture-title" }, "Movie"),
       seg<MovieKind>("movie-kind", [["orbit", "Orbit"], ["section", "Section"]], () => set.kind, (v) => (set.kind = v)),
       set.kind === "section" ? h("div", { class: "picture-row" }, h("span", {}, "Axis"), seg<Section["axis"]>("movie-axis", [["x", "X"], ["y", "Y"], ["z", "Z"]], () => set.axis, (v) => (set.axis = v))) : null,
+      // The end of the axis where the section starts, named as the views name the sides of the model.
+      set.kind === "section" ? h("div", { class: "picture-row" }, h("span", {}, "Start"), seg<SweepFrom>("movie-from", SWEEP_ENDS[set.axis], () => set.from, (v) => (set.from = v))) : null,
       h("label", { class: "picture-row" }, h("span", {}, "Length"), seconds, h("span", { class: "unit" }, "s")),
+      h("label", { class: "picture-row" }, h("span", {}, "Background"), background),
       // The shadow on the ground is drawn in the Render view only.
       viewer.quickRender ? h("label", { class: "check" }, ground, "Ground shadow") : null,
       h("button", { class: "btn primary", "data-key": "movie-save", onclick: go }, "Save…"),

@@ -1425,10 +1425,10 @@ export class Viewer {
   /**
    * The frames of a movie. The view is made ready as for a picture (no grid, planes, handle or hover; the ground
    * shadow as asked) and the camera takes the shape of the movie. Each `draw` draws what the camera sees into
-   * `canvas`, `width` by `height` pixels on white (a movie has no transparency), in tiles as a picture is drawn.
+   * `canvas`, `width` by `height` pixels on the `background` color (a movie has no transparency), in tiles as a picture is drawn.
    * `end` puts the view back as it was. Between frames the caller moves the camera (`aim`) or the section.
    */
-  beginMovie(width: number, height: number, shadow: boolean): MovieFrames {
+  beginMovie(width: number, height: number, shadow: boolean, background = "#ffffff"): MovieFrames {
     const cssW = Math.max(1, this.dom.clientWidth);
     const cssH = Math.max(1, this.dom.clientHeight);
     const was = { ratio: this.renderer.getPixelRatio(), furniture: this.furniture.visible, planes: this.planeGroup.visible, handle: this.gizmoHelper?.visible ?? false, ground: this.ground.visible, view: this.getView() };
@@ -1477,7 +1477,7 @@ export class Viewer {
       },
       draw: () => {
         this.applyDetail();
-        ctx.fillStyle = "#ffffff";
+        ctx.fillStyle = background;
         ctx.fillRect(0, 0, width, height);
         this.renderer.setPixelRatio(1);
         for (let ty = 0; ty < height; ty += PICTURE_TILE) {

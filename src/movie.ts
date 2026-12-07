@@ -7,18 +7,30 @@ import type { Section, Viewer } from "./viewer.ts";
 import type { V3 } from "./model.ts";
 
 export type MovieKind = "orbit" | "section";
+export type SweepFrom = "high" | "low";
+
+/** The names of the two ends of each axis, in the order the movie panel shows them (the views of Mill: Right is +X, Back +Y, Top +Z). */
+export const SWEEP_ENDS: Record<Section["axis"], [SweepFrom, string][]> = {
+  x: [["low", "Left"], ["high", "Right"]],
+  y: [["low", "Front"], ["high", "Back"]],
+  z: [["high", "Top"], ["low", "Bottom"]],
+};
 
 export interface MovieSettings {
   kind: MovieKind;
   /** The axis along which the section plane sweeps. */
   axis: Section["axis"];
+  /** The end of the axis where the section starts: high is the right, back or top of the model (+X, +Y, +Z), low the left, front or bottom. */
+  from: SweepFrom;
+  /** The color behind the model, as #rrggbb. */
+  background: string;
   /** The length in seconds. */
   seconds: number;
   /** The shadow on the ground (the Render view). */
   shadow: boolean;
 }
 
-export const MOVIE_DEFAULTS: MovieSettings = { kind: "orbit", axis: "x", seconds: 8, shadow: true };
+export const MOVIE_DEFAULTS: MovieSettings = { kind: "orbit", axis: "x", from: "high", background: "#ffffff", seconds: 8, shadow: true };
 /** The width of a movie in pixels: 4K, 3840 by 2160. */
 export const MOVIE_WIDTH = 3840;
 /** Frames per second. */
@@ -53,14 +65,19 @@ function turned(v: V3, k: V3, angle: number): V3 {
 }
 
 /**
- * The offset of the section plane at a moment `t` of the sweep (0 to 1): from just past the far end of the model,
- * with all of the model in view, to just short of the near end, with the last slice in view.
+ * The offset of the section plane at a moment `t` of the sweep (0 to 1): from just past the end of the model where
+ * the sweep starts, with all of the model in view, to just short of the other end, with the last slice in view.
  */
-export function sweepOffset(t: number, lo: number, hi: number): number {
+export function sweepOffset(t: number, lo: number, hi: number, from: SweepFrom = "high"): number {
   const span = Math.max(1e-6, hi - lo);
-  const from = hi + 0.01 * span;
-  const to = lo + 0.02 * span;
-  return from + (to - from) * t;
+  const start = from === "high" ? hi + 0.01 * span : lo - 0.01 * span;
+  const end = from === "high" ? lo + 0.02 * span : hi - 0.02 * span;
+  return start + (end - start) * t;
+}
+
+/** The section of the sweep at a moment `t`: the plane keeps the side of the model away from the start. */
+export function sweepSection(t: number, lo: number, hi: number, axis: Section["axis"], from: SweepFrom): Section {
+  return { axis, offset: sweepOffset(t, lo, hi, from), flip: from === "low" };
 }
 
 /**
@@ -76,7 +93,7 @@ export async function makeMovie(viewer: Viewer, s: MovieSettings, hooks: MovieHo
   const output = new Output({ format: mp4 ? new Mp4OutputFormat({ fastStart: "in-memory" }) : new WebMOutputFormat(), target });
   const view = viewer.getView();
   const before = viewer.getSection();
-  const frames = viewer.beginMovie(width, height, s.shadow);
+  const frames = viewer.beginMovie(width, height, s.shadow, s.background);
   try {
     const source = new CanvasSource(frames.canvas, { codec, quality: QUALITY_HIGH, keyFrameInterval: 2 });
     output.addVideoTrack(source, { frameRate: MOVIE_FPS });
@@ -94,7 +111,7 @@ export async function makeMovie(viewer: Viewer, s: MovieSettings, hooks: MovieHo
       if (s.kind === "orbit") {
         frames.aim(dirs[k], frames.center, zoom);
       } else {
-        viewer.setSection({ axis: s.axis, offset: sweepOffset(k / (total - 1), lo, hi), flip: false });
+        viewer.setSection(sweepSection(k / (total - 1), lo, hi, s.axis, s.from));
       }
       frames.draw();
       await source.add(k / MOVIE_FPS, 1 / MOVIE_FPS);

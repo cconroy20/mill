@@ -637,7 +637,8 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 #menu .movie-seg button.on { background: var(--solid); color: var(--accent); font-weight: 600; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12); }
 #menu .picture-row .movie-seg { flex: 1; }
 /* The labels of the movie panel take one width, so the controls after the labels line up. */
-#menu .movie-menu .picture-row > span:first-child { width: 52px; flex: none; }
+#menu .movie-menu .picture-row > span:first-child { width: 76px; flex: none; }
+#menu .picture-row input[type="color"] { width: 44px; padding: 2px; cursor: pointer; background: none; }
 /* While a movie is made: the window is covered, with the progress and Stop in the middle. */
 #movieblock { position: fixed; inset: 0; z-index: 80; background: rgba(15, 23, 42, 0.08); display: flex; align-items: center; justify-content: center; }
 #movieblock .movie-box { display: flex; flex-direction: column; gap: 10px; min-width: 300px; padding: 16px; border-radius: 12px; }

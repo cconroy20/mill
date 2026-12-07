@@ -36,6 +36,14 @@ const inked = async (file, which) => {
     return n / (c.width * c.height);
   }, b64);
 };
+// The sections a movie sets, in order: setSection of the viewer is watched while the movie is made.
+const watchSections = () => page.evaluate(() => {
+  const v = window.mill.viewer; window.__sections = [];
+  v.setSection = (sec) => { window.__sections.push(sec && { ...sec }); return Object.getPrototypeOf(v).setSection.call(v, sec); };
+});
+const sectionsSet = () => page.evaluate(() => { delete window.mill.viewer.setSection; return window.__sections.filter(Boolean); });
+// The color of a pixel near the corner of the first frame.
+const cornerColor = (file) => [...execFileSync("ffmpeg", ["-v", "error", "-i", file, "-frames:v", "1", "-vf", "crop=2:2:6:6", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).subarray(0, 3)];
 const openMovie = async () => { await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Movie"'); await settle(200); };
 
 await page.goto(url); await page.evaluate(() => { localStorage.clear(); localStorage.setItem("mill-movie-width", "480"); }); await page.reload();
@@ -50,6 +58,14 @@ await step("the movie panel opens in the middle: orbit or section, the axis of a
   assert.equal(await page.locator('#menu [data-key="movie-axis"]').count(), 0, "no axis for an orbit");
   await page.click('#menu [data-key="movie-kind"] [data-v="section"]'); await settle(300);
   assert.equal(await page.locator('#menu [data-key="movie-axis"]').count(), 1);
+  // The start of the sweep, named for the axis: Left or Right along X, Top or Bottom along Z.
+  assert.deepEqual(await page.locator('#menu [data-key="movie-from"] button').allTextContents(), ["Left", "Right"]);
+  assert.equal(await page.textContent('#menu [data-key="movie-from"] button.on'), "Right");
+  await page.click('#menu [data-key="movie-axis"] [data-v="z"]'); await settle(200);
+  assert.deepEqual(await page.locator('#menu [data-key="movie-from"] button').allTextContents(), ["Top", "Bottom"]);
+  assert.equal(await page.textContent('#menu [data-key="movie-from"] button.on'), "Top");
+  await page.click('#menu [data-key="movie-axis"] [data-v="x"]');
+  assert.equal(await page.inputValue('#menu [data-key="movie-background"]'), "#ffffff", "white by default");
   const mid2 = await page.evaluate(() => { const r = document.querySelector("#menu").getBoundingClientRect(); return Math.abs(r.top + r.height / 2 - innerHeight / 2); });
   assert.ok(mid2 < 2, `still in the middle with the axis row: ${mid2}`);
   assert.equal(await page.locator('#menu [data-key="movie-width"]').count(), 0, "no width");
@@ -82,10 +98,15 @@ await step("a section along X: the plane sweeps from the whole part to the last 
   assert.equal(await page.inputValue('#menu [data-key="movie-seconds"]'), "1", "the choices are kept");
   await page.click('#menu [data-key="movie-kind"] [data-v="section"]');
   await page.click('#menu [data-key="movie-axis"] [data-v="x"]');
+  await watchSections();
   const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.click('#menu [data-key="movie-save"]')]);
   const file = path.join(dir, dl.suggestedFilename());
   await dl.saveAs(file);
   assert.match(dl.suggestedFilename(), /-section-x\.(webm|mp4)$/);
+  // From the right: the plane keeps the left of the part and moves toward -X.
+  const secs = await sectionsSet();
+  assert.ok(secs.length >= 30 && secs.every((q) => q.axis === "x" && !q.flip), JSON.stringify(secs.slice(0, 2)));
+  assert.ok(secs[0].offset > secs.at(-1).offset, `${secs[0].offset} -> ${secs.at(-1).offset}`);
   if (hasFfmpeg) {
     const first = await inked(file, "first");
     const last = await inked(file, "last");
@@ -93,6 +114,34 @@ await step("a section along X: the plane sweeps from the whole part to the last 
     assert.ok(last < first * 0.5, `less of the part at the end: ${first} -> ${last}`);
   }
   assert.equal(await st("v.getSection()"), null, "no section left in the view");
+});
+
+await step("a section from the bottom on a colored background: the plane keeps the top and moves up; the frames are that color behind the part", async () => {
+  await openMovie();
+  await page.click('#menu [data-key="movie-kind"] [data-v="section"]');
+  await page.click('#menu [data-key="movie-axis"] [data-v="z"]');
+  await page.click('#menu [data-key="movie-from"] [data-v="low"]');
+  await page.evaluate(() => { document.querySelector('#menu [data-key="movie-background"]').value = "#203a60"; });
+  await watchSections();
+  const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.click('#menu [data-key="movie-save"]')]);
+  const file = path.join(dir, dl.suggestedFilename());
+  await dl.saveAs(file);
+  assert.match(dl.suggestedFilename(), /-section-z\.(webm|mp4)$/);
+  const secs = await sectionsSet();
+  assert.ok(secs.every((q) => q.axis === "z" && q.flip), JSON.stringify(secs.slice(0, 2)));
+  assert.ok(secs[0].offset < secs.at(-1).offset, `${secs[0].offset} -> ${secs.at(-1).offset}`);
+  if (hasFfmpeg) {
+    const c = cornerColor(file);
+    assert.ok(Math.abs(c[0] - 0x20) < 10 && Math.abs(c[1] - 0x3a) < 10 && Math.abs(c[2] - 0x60) < 10, `the background: ${c}`);
+  }
+  // The choices are kept for the next movie. The next steps go back to white, from the high end.
+  await openMovie();
+  assert.equal(await page.textContent('#menu [data-key="movie-from"] button.on'), "Bottom");
+  assert.equal(await page.inputValue('#menu [data-key="movie-background"]'), "#203a60");
+  await page.evaluate(() => {
+    localStorage.setItem("mill-movie", JSON.stringify({ kind: "orbit", axis: "x", from: "high", background: "#ffffff", seconds: 1 }));
+    document.getElementById("menu").hidden = true;
+  });
 });
 
 await step("Stop ends the movie with no file", async () => {
