@@ -232,7 +232,7 @@ await step("Repeat places a row of the selected part as one undo step", async ()
 });
 
 await step("the Colors choice recolors the parts by position, in one undo step", async () => {
-  assert.equal(await page.inputValue("#palette"), "Pastel");
+  assert.equal(await page.inputValue("#palette"), "Metal");
   const before = await st("a.asm.instances.map((i) => i.color)");
   await page.selectOption("#palette", "Jungle"); await settle(300);
   const after = await st("a.asm.instances.map((i) => i.color)");
@@ -245,7 +245,7 @@ await step("the Colors choice recolors the parts by position, in one undo step",
   assert.ok(fits, "the color chips run past the panel");
   await page.keyboard.press("Meta+z"); await quiet();
   assert.deepEqual(await st("a.asm.instances.map((i) => i.color)"), before);
-  assert.equal(await page.inputValue("#palette"), "Pastel");
+  assert.equal(await page.inputValue("#palette"), "Metal");
 });
 
 await step("hide, delete, and the file round trip", async () => {

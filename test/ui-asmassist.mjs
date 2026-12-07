@@ -185,6 +185,49 @@ await step("the box keeps the conversation: Claude sees the last 12 exchanges, t
   assert.match(await page.evaluate(() => window.__asked[0].prompt), /^Assembly "rig"/);
 });
 
+// Two drilled plates, one on the other, and a pin: Mill finds the holes and the pin from the built parts.
+const drilled = (name, holes) => ({ format: "mill-part", version: 1, name, units: "mm", features: [
+  { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w: 60, h: 40 }, ...holes.map(([x, y]) => ({ type: "circle", x, y, r: 1.7 }))] },
+  { id: "e", type: "extrude", name: "e", sketch: "s", distance: 5, op: "add" },
+] });
+const corners = [[-20, -10], [20, -10], [-20, 10], [20, 10]];
+const stack = { format: "mill-assembly", version: 1, name: "stack", units: "mm",
+  parts: [
+    { id: "pBase", name: "Base", doc: drilled("Base", corners) },
+    { id: "pLid", name: "Lid", doc: drilled("Lid", corners) },
+    { id: "pPin", name: "Pin", doc: { format: "mill-part", version: 1, name: "Pin", units: "mm", features: [
+      { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "circle", x: 0, y: 0, r: 1.5 }] },
+      { id: "e", type: "extrude", name: "e", sketch: "s", distance: 12, op: "add" }] } },
+  ],
+  instances: [
+    { id: "base", part: "pBase", name: "Base:1", pos: [0, 0, 0], quat: Q },
+    { id: "lid", part: "pLid", name: "Lid:1", pos: [0.25, -0.1, 5], quat: Q },
+    { id: "pin", part: "pPin", name: "Pin:1", pos: [-20, -10, -2], quat: Q },
+  ] };
+
+await step("Mill tells which holes line up between two parts, by how much the others are off, and the move that lines them up", async () => {
+  await page.evaluate((text) => window.mill.runCommand("open-document", { name: "stack.millasm", text, path: null }), JSON.stringify(stack));
+  await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.name === "stack" && window.mill.asm.built.size === 3, null, { timeout: 60000 });
+  await settle(400);
+  const undo = await st("a.undoStack.length");
+  await answer({ note: "Checking the holes.", actions: [{ do: "holes", where: { placement: "Lid:1" }, with: { placement: "Base:1" } }] });
+  const note = await ask("do the holes of the lid line up with the base?");
+  assert.equal(note, "Checking the holes. Holes of Lid:1 with Base:1: 0 of 4 line up within 0.010 mm. 4 are off. 4 holes of Lid:1 are each 0.269 mm off the holes of Base:1; moving Lid:1 by [-0.25, 0.1, 0] would line up all 4.");
+  assert.equal(await st("a.undoStack.length"), undo, "a check changes nothing");
+  assert.match(await page.evaluate(() => window.__asked[0].system), /"do":"holes"/);
+  // The pin against every other part: the pin is in line with a hole.
+  await answer({ note: "", actions: [{ do: "holes", where: { name: "pin" }, label: "The pin" }] });
+  assert.match(await ask("is the pin in a hole?"), /^The pin: 1 of 1 line up within 0\.010 mm \(1 pin Ø3\.00 with hole Ø3\.40\)\.$/);
+  // The move Mill gave lines the lid up.
+  await answer({ note: "", actions: [{ do: "move", where: { placement: "Lid:1" }, by: [-0.25, 0.1, 0] }, { do: "holes", where: { placement: "Lid:1" }, with: { placement: "Base:1" }, label: "After" }] });
+  assert.match(await ask("line the lid up"), /^After: 4 of 4 line up within 0\.010 mm \(4 hole Ø3\.40 with hole Ø3\.40\)\.$/);
+  // A rule that picks nothing, and a tolerance that is not a length.
+  await answer({ note: "", actions: [{ do: "holes", where: { name: "gearbox" } }] });
+  assert.equal(await ask("check the gearbox holes"), "No part matched the holes action.");
+  await answer({ note: "", actions: [{ do: "holes", where: {}, tolerance: -1 }] });
+  assert.match(await ask("check everything"), /holes action needs a tolerance in millimeters/);
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
 await browser.close(); await server.close();

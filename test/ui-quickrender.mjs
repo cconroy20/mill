@@ -333,7 +333,7 @@ await step("in an assembly the colors of the render come from the materials, whi
   await page.click("#renderbtn"); await settle(400);
   await page.selectOption("#palette", "By kind"); await settle(400);
   assert.ok(["#c8ccd1", "#b8bdc3", "#d3d6da"].includes(await st("'#' + [...v.placed.values()][1].color.getHexString()")), "a shade of aluminum");
-  await page.selectOption("#palette", "Pastel"); await settle(400);
+  await page.selectOption("#palette", "Metal"); await settle(400);
   assert.equal(await st("a.asm.colorMode"), undefined);
   assert.deepEqual(await st("[...v.placed.values()].map((o) => '#' + o.color.getHexString())"), colors);
 });

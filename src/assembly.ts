@@ -67,7 +67,7 @@ export interface AssemblyDocument {
   mates?: Mate[];
   /** The parts drawn by kind or in clay, not in their own colors (the colors are kept); absent: their own colors. */
   colorMode?: ColorMode;
-  /** The name of the color palette of the parts (PALETTES); Pastel if absent. */
+  /** The name of the color palette of the parts (PALETTES); Pastel if absent (a file from before Metal became the default). */
   palette?: string;
   /** Sub-assemblies (see AsmGroup). */
   groups?: AsmGroup[];
@@ -93,7 +93,10 @@ export const PALETTES: Record<string, string[]> = {
   Ember: ["#5f4391", "#b8477f", "#e4572e", "#f29e4c", "#f6d06f", "#fbeec1", "#8d5b4c", "#c9b7d8"],
   Blueprint: ["#eef3f9", "#d2deec", "#b3c6de", "#92acd0", "#7090bd", "#5475a6", "#3d5b8a", "#2b426b"],
 };
-export const DEFAULT_PALETTE = "Pastel";
+/** The palette of a new assembly. */
+export const DEFAULT_PALETTE = "Metal";
+/** The palette of a file that names none: assemblies were made in Pastel before Metal became the default. */
+export const UNNAMED_PALETTE = "Pastel";
 /** The colors of the earlier Metal palettes, by position: files made then still hold them. */
 const OLDER_METALS = [
   ["#c9ced4", "#7f8b99", "#d0a84a", "#b5683f", "#4f5661", "#3f79c4", "#8f86b3", "#eadfc4"],
@@ -103,10 +106,10 @@ const OLDER_METALS = [
 export type ColorMode = "kind" | "clay";
 /** The colors of the first version of the Pastel palette, by position: files made then still hold them. */
 const FIRST_PASTEL = ["#d3dae2", "#8fb5ea", "#f3c27a", "#b9a6e6", "#86d3d8", "#f0e190", "#e9aacb", "#9aa7b6"];
-export const PART_COLORS = PALETTES[DEFAULT_PALETTE];
+export const PART_COLORS = PALETTES[UNNAMED_PALETTE];
 
 /** The colors of the palette an assembly uses. */
-export const paletteOf = (asm: { palette?: string }): string[] => PALETTES[asm.palette ?? ""] ?? PALETTES[DEFAULT_PALETTE];
+export const paletteOf = (asm: { palette?: string }): string[] => PALETTES[asm.palette ?? ""] ?? PALETTES[UNNAMED_PALETTE];
 
 /**
  * Change the palette of an assembly. A part whose color is a color of the palette in use takes the color at
@@ -127,7 +130,7 @@ export function setPalette(asm: AssemblyDocument, name: string): void {
 }
 
 export function emptyAssembly(name = "Assembly"): AssemblyDocument {
-  return { format: "mill-assembly", version: 1, name, units: "mm", parts: [], instances: [] };
+  return { format: "mill-assembly", version: 1, name, units: "mm", parts: [], instances: [], palette: DEFAULT_PALETTE };
 }
 
 export const isAssemblyText = (text: string): boolean => /"format"\s*:\s*"mill-assembly"/.test(text.slice(0, 400));

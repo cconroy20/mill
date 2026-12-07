@@ -2,7 +2,7 @@
 // red/green color blindness, and a change of palette keeps each part at its position in the palette.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_PALETTE, PALETTES, addPart, emptyAssembly, paletteOf, parseAssembly, setPalette } from "../src/assembly.ts";
+import { DEFAULT_PALETTE, PALETTES, UNNAMED_PALETTE, addPart, emptyAssembly, paletteOf, parseAssembly, setPalette } from "../src/assembly.ts";
 import { emptyDocument } from "../src/model.ts";
 import type { Feature } from "../src/model.ts";
 
@@ -49,7 +49,7 @@ test("a change of palette keeps each part at its position; other colors are left
   ];
   const asm = emptyAssembly();
   const made = [10, 20, 30].map((w) => addPart(asm, { ...emptyDocument(`P${w}`), features: block(w) }));
-  assert.deepEqual(made.map((i) => i.color), PALETTES.Pastel.slice(0, 3));
+  assert.deepEqual(made.map((i) => i.color), PALETTES.Metal.slice(0, 3), "a new assembly is in Metal");
   made[2].color = "#123456"; // a color of the user's own
   setPalette(asm, "Jungle");
   assert.equal(asm.palette, "Jungle");
@@ -65,6 +65,12 @@ test("a change of palette keeps each part at its position; other colors are left
   assert.equal(parseAssembly(JSON.stringify({ ...asm, palette: "Nope" })).palette, undefined);
   setPalette(asm, "Nope");
   assert.equal(asm.palette, "Space");
+  // A file that names no palette was made in Pastel, the default then, and opens in Pastel.
+  assert.equal(DEFAULT_PALETTE, "Metal");
+  const unnamed = parseAssembly(JSON.stringify({ format: "mill-assembly", version: 1, name: "old", units: "mm", parts: [], instances: [] }));
+  assert.equal(unnamed.palette, undefined);
+  assert.deepEqual(paletteOf(unnamed), PALETTES[UNNAMED_PALETTE]);
+  assert.equal(UNNAMED_PALETTE, "Pastel");
   // A file from before the palettes: its colors are the first Pastel set, and they move by position too.
   const old = emptyAssembly();
   addPart(old, { ...emptyDocument("A"), features: block(10) }).color = "#b9a6e6"; // the fourth color then

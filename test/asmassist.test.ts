@@ -62,8 +62,10 @@ test("an answer is checked: new actions with their numbers, and the actions Mill
     { do: "rotate", where: {}, axis: "x", angle: 90 },
     { do: "align", where: { name: "a" }, with: { name: "b" }, axis: "y", edge: "max" },
     { do: "addHardware", kind: "shcs", size: "M3", length: 10 },
+    { do: "holes", where: { name: "lid" }, with: { name: "base" }, tolerance: 0.05 },
+    { do: "holes", where: {} },
   ] }));
-  assert.equal(r.actions.length, 8);
+  assert.equal(r.actions.length, 10);
   const bad = (a: object, re: RegExp) => assert.throws(() => parseAsmReply(JSON.stringify({ note: "", actions: [a] })), re);
   bad({ do: "mate", where: {} }, /an action Mill does not have: "mate"/);
   bad({ do: "move", where: {} }, /move action needs either by or to/);
@@ -74,6 +76,7 @@ test("an answer is checked: new actions with their numbers, and the actions Mill
   bad({ do: "copy", where: {}, copies: 2.5 }, /whole number of copies/);
   bad({ do: "copy", where: {}, copies: 600000 }, /at most 500,000/);
   bad({ do: "add" }, /names no shape/);
+  bad({ do: "holes", where: {}, tolerance: 0 }, /holes action needs a tolerance in millimeters, above 0/);
 });
 
 test("the summary gives the box of the assembly, the selection and each placement; the instructions list shapes and hardware", () => {
@@ -88,4 +91,5 @@ test("the summary gives the box of the assembly, the selection and each placemen
   assert.match(sys, /block \(width, depth, height, corner\)/);
   assert.match(sys, /shcs = Socket head cap screw ISO 4762 \(M1\.6/);
   assert.match(sys, /"do":"place"/);
+  assert.match(sys, /"do":"holes","where":W,"with":W2/);
 });

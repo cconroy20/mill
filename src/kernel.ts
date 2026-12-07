@@ -78,7 +78,8 @@ export class Kernel {
         this.nativeProblem = why;
         resolve(this.useWorker());
       };
-      const timer = setTimeout(() => fallback("the native kernel did not answer in 8 seconds"), 8000);
+      // A first start can be slow (a cold disk, a slow test machine); a kernel that stops tells at once (below).
+      const timer = setTimeout(() => fallback("the native kernel did not answer in 30 seconds"), 30000);
       // The kernel process stopped before an answer (a library that fails as it loads, for one).
       const onExit = (ev: MessageEvent) => {
         if (!ev.data?.millKernelExit) return;

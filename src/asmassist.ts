@@ -3,8 +3,8 @@
 // becomes a short list of actions from a fixed set. Claude sees a summary of the assembly and picks parts by rules
 // (a name, a sub-assembly, bought or made, a material, a size, the selection), never by id, so the summary may
 // leave parts out of a very large assembly. Mill finds the parts, applies the actions as one undo step, and works
-// out counts, masses and positions itself: Claude gives distances and sides, and Mill places the parts by their
-// boxes. Pure module: the assembly interface applies the actions.
+// out counts, masses, positions and whether holes line up itself: Claude gives distances and sides, and Mill places
+// the parts by their boxes. Pure module: the assembly interface applies the actions.
 import { axisQuat, mulQuat, normQuat, rotate } from "./assembly.ts";
 import type { Box, Quat } from "./assembly.ts";
 import type { V3 } from "./model.ts";
@@ -52,6 +52,8 @@ export type AsmAction =
   | { do: "count"; where: Where; label?: string }
   /** Mill adds up the mass of the parts and adds the number to the answer. */
   | { do: "mass"; where: Where; label?: string }
+  /** Mill pairs the holes and pins of the parts with those of the parts of `with` (default: every other part) and reports which line up within `tolerance` millimeters. */
+  | { do: "holes"; where: Where; with?: Where; tolerance?: number; label?: string }
   /** A new part from the shape library (sizes in millimeters by the keys of the shape), placed beside the others. */
   | { do: "add"; shape: string; sizes?: Record<string, number>; name?: string }
   /** A new piece of hardware from the library, placed beside the others. Length in millimeters. */
@@ -196,6 +198,7 @@ export function assemblySystemPrompt(materials: string[]): string {
     '{"do":"color","where":W,"color":"#rrggbb"}',
     '{"do":"delete","where":W}',
     '{"do":"count","where":W,"label":"M3 screws"}  {"do":"mass","where":W,"label":"the aluminum parts"}  (Mill works out the number and adds it to your note; never state counts or masses yourself)',
+    '{"do":"holes","where":W,"with":W2,"tolerance":0.01,"label":"plate holes with the bracket"}  (Mill finds the holes, and the pins, shafts and screws, of the parts of W from their round faces and pairs each with the nearest parallel one of W2; without with, of every other part. Mill reports which line up within tolerance mm (default 0.01), which are off and by how much, the move of the W part that would line up its holes where one move does, and which holes have none in line. Use it whenever the user asks whether holes, screws or shafts line up; never judge that from boxes yourself. To fix an offset Mill reported earlier, move the part by the move Mill gave; where Mill said the two parts space their holes differently, no move fixes that, and the user changes a part)',
     "",
     "Adding parts (each new part is placed beside the others; move it after with the actions below and {\"new\":true}):",
     '{"do":"add","shape":"<shape>","sizes":{"<key>":mm,...},"name":"optional part name"}  (a shape stands on the XY plane, centered on the origin of the part, and rises along +Z; a bar section runs along +Z)',
@@ -231,7 +234,7 @@ export function parseAsmReply(text: string): AsmReply {
   if (start < 0 || end < start) throw new Error("Claude's answer held no actions");
   const j = JSON.parse(text.slice(start, end + 1));
   const actions: AsmAction[] = [];
-  const DOS = ["hide", "show", "only", "showAll", "select", "material", "finish", "color", "delete", "count", "mass", "add", "addHardware", "copy", "circle", "move", "rotate", "place", "align"];
+  const DOS = ["hide", "show", "only", "showAll", "select", "material", "finish", "color", "delete", "count", "mass", "holes", "add", "addHardware", "copy", "circle", "move", "rotate", "place", "align"];
   const bad = (a: any, why: string): never => {
     throw new Error(`Claude's ${a.do} action ${why}`);
   };
@@ -274,6 +277,10 @@ export function parseAsmReply(text: string): AsmReply {
         if (!["top", "bottom", "right", "left", "back", "front"].includes(a.side)) bad(a, "needs a side: top, bottom, left, right, front or back");
         if (a.gap !== undefined && !(typeof a.gap === "number" && isFinite(a.gap))) bad(a, "needs a gap in millimeters");
         a.against = pick(a.against);
+        break;
+      case "holes":
+        if (a.with !== undefined) a.with = pick(a.with);
+        if (a.tolerance !== undefined && !(typeof a.tolerance === "number" && isFinite(a.tolerance) && a.tolerance > 0)) bad(a, "needs a tolerance in millimeters, above 0");
         break;
       case "align":
         if (!isAxis(a.axis)) bad(a, "needs an axis x, y or z");

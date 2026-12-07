@@ -26,6 +26,7 @@ import {
   refreshLinked,
   partOf,
   PALETTES,
+  UNNAMED_PALETTE,
   PART_COLORS,
   paletteOf,
   setPalette,
@@ -56,6 +57,8 @@ import { groupSolids, nameSolids, stepSolids, stepTree } from "./stepnames.ts";
 import type { SolidGroups, StepNode, StepSolid } from "./stepnames.ts";
 import { alignOffset, assemblySummary, boxOfAll, circleStep, matcher, middle, MOST_NEW, placeOffset, textMatch, turnAbout } from "./asmassist.ts";
 import type { AsmReply, GroupFacts, PartFacts, PlacementFacts, Where } from "./asmassist.ts";
+import { lineReport, pairLines, placeLine, roundLines } from "./lineup.ts";
+import type { Placed, RoundLine } from "./lineup.ts";
 import { shapeDoc } from "./shapes.ts";
 import { PURCHASE_DEFAULTS, parsePrefixes, purchasedKind } from "./purchased.ts";
 import type { PurchaseRules } from "./purchased.ts";
@@ -224,6 +227,8 @@ export class AssemblyUI {
   private undoStack: string[] = [];
   private redoStack: string[] = [];
   private built = new Map<string, BuiltPart>();
+  /** The holes and pins of each built part, by the stamp of the build they were found in. */
+  private linesCache = new Map<string, { stamp: number; lines: RoundLine[] }>();
   private stamp = 0;
   private dragStart: string | null = null;
   private savedView: ReturnType<Viewer["getView"]> | null = null;
@@ -253,6 +258,7 @@ export class AssemblyUI {
     const s: AsmSession = { asm: this.asm, filePath: this.filePath, dirty: this.dirty, undo: this.undoStack, redo: this.redoStack, pool: new Map(this.docPool), built: this.built, view: this.deps.viewer.getView() };
     // The built parts go with the session, and the kernel keeps its caches of the parts: coming back builds nothing again.
     this.built = new Map();
+    this.linesCache.clear();
     this.close(true);
     return s;
   }
@@ -288,6 +294,7 @@ export class AssemblyUI {
       this.redoStack = opts.session.redo;
     }
     this.built = opts.session?.built ?? new Map();
+    this.linesCache.clear();
     document.body.classList.add("asm");
     this.deps.viewer.showBasePlanes(false); // the planes of an empty part have no place in an assembly
     this.deps.viewer.setContext(null);
@@ -322,6 +329,7 @@ export class AssemblyUI {
     this.editing = null;
     this.selected = null;
     this.built.clear();
+    this.linesCache.clear();
     document.body.classList.remove("asm", "asm-edit");
     this.deps.viewer.setUp([0, 0, 1]);
     this.deps.viewer.setPlacedHandle(null);
@@ -1206,7 +1214,7 @@ export class AssemblyUI {
     // The placements made by this answer, for the rule "new" and for the selection at the end.
     const made = new Set<string>();
     let added = 0;
-    const changing = reply.actions.some((a) => !["count", "mass", "select"].includes(a.do));
+    const changing = reply.actions.some((a) => !["count", "mass", "holes", "select"].includes(a.do));
     if (changing) this.checkpoint();
     const pick = (w: Where): AsmInstance[] => this.placementsWhere(w, facts, made);
     const boxOfSet = (list: AsmInstance[]) => boxOfAll(list.map((i) => this.placedBoxOf(i)));
@@ -1316,6 +1324,11 @@ export class AssemblyUI {
           notes.push(`${label}: ${fmtMass(grams)}${bare ? ` (${bare.toLocaleString("en-US")} placed part${bare === 1 ? "" : "s"} with no material left out)` : ""}.`);
           break;
         }
+        case "holes": {
+          const others = a.with ? pick(a.with) : asm.instances;
+          notes.push(this.holesReport(these, others, a.tolerance ?? 0.01, a.label, !!a.with));
+          break;
+        }
         case "copy": {
           const n = a.copies ?? 1;
           if (!room(n * these.length)) break;
@@ -1388,6 +1401,33 @@ export class AssemblyUI {
       if (made.size) this.deps.viewer.fit();
     }
     return [reply.note, ...notes].filter(Boolean).join(" ");
+  }
+
+  /** The holes and pins of a built part, in the coordinates of the part; null before the part is built. */
+  private linesOf(partId: string): RoundLine[] | null {
+    const b = this.built.get(partId);
+    if (!b) return null;
+    const got = this.linesCache.get(partId);
+    if (got?.stamp === b.stamp) return got.lines;
+    const lines = roundLines(b.result.faces, b.result.mesh);
+    this.linesCache.set(partId, { stamp: b.stamp, lines });
+    return lines;
+  }
+
+  /** The report of the holes action: the lines of `these` paired with those of `others`, as Mill works them out. */
+  private holesReport(these: AsmInstance[], others: AsmInstance[], tol: number, label: string | undefined, withGiven: boolean): string {
+    const named = (list: AsmInstance[]): string => (list.length === 1 ? list[0].name : `${list.length.toLocaleString("en-US")} placements`);
+    if (!these.length) return "No part matched the holes action.";
+    if (withGiven && !others.some((i) => !these.includes(i))) return "No other part matched the parts to check the holes against.";
+    const placed = (list: AsmInstance[]): Placed[] => {
+      const out: Placed[] = [];
+      for (const i of list) for (const l of this.linesOf(i.part) ?? []) out.push({ id: i.id, name: i.name, line: placeLine(l, i.pos, i.quat) });
+      return out;
+    };
+    const unbuilt = these.filter((i) => !this.built.has(i.part)).length;
+    const heading = label || `Holes of ${named(these)}${withGiven ? ` with ${named(others)}` : " with the other parts"}`;
+    const text = lineReport(pairLines(placed(these), placed(others), tol), tol, heading);
+    return unbuilt ? `${text} (${unbuilt.toLocaleString("en-US")} placed part${unbuilt === 1 ? " is" : "s are"} not built yet and left out.)` : text;
   }
 
   /** The components offered at an import, while the user chooses which to leave out; null when no choice is open. */
@@ -3022,7 +3062,7 @@ export class AssemblyUI {
       h("optgroup", { label: "Looks" }, ...Object.keys(MODES).map((name) => h("option", { value: name }, name))),
     ) as HTMLSelectElement;
     const modeName = Object.keys(MODES).find((n) => MODES[n] === asm.colorMode);
-    pick.value = modeName ?? (PALETTES[asm.palette ?? ""] ? asm.palette! : "Pastel");
+    pick.value = modeName ?? (PALETTES[asm.palette ?? ""] ? asm.palette! : UNNAMED_PALETTE);
     pick.addEventListener("change", () => {
       const mode = MODES[pick.value];
       this.edit(() => {
