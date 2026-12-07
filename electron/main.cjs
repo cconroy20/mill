@@ -128,8 +128,8 @@ function buildMenu() {
           { id: "units-mm", label: "Millimeters", type: "radio", checked: true, click: () => send("units", "mm") },
           { id: "units-in", label: "Inches", type: "radio", click: () => send("units", "in") },
         ] },
-        { type: "separator" },
-        { role: "togglefullscreen" },
+        // macOS adds Enter Full Screen to a menu named View by itself; elsewhere the entry is ours.
+        ...(isMac ? [] : [{ type: "separator" }, { role: "togglefullscreen" }]),
       ],
     },
     // Not the stock window menu: its Close Window would take Cmd+W, which closes a tab here.
