@@ -69,7 +69,7 @@ await step("a ticked component is left out, with the groups inside", async () =>
   assert.equal(await st("a.asm.instances.length"), 5);
   assert.deepEqual(await st("a.asm.instances.map((i) => i.pos[0])"), [40, 60, 120, 140, 160]);
   assert.deepEqual(await st("(a.asm.groups ?? []).map((g) => g.name)"), ["Rack", "Rack"]);
-  assert.match(await st("document.querySelector('#toast').textContent"), /Added 5 parts .*4 solids of the components you chose are left out/);
+  assert.equal(await st("document.querySelector('#toast').classList.contains('show')"), false, "no summary after the import");
 });
 
 await step("the choice is kept for the next import of the same file, and Cancel adds nothing", async () => {

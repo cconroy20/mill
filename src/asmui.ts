@@ -458,7 +458,7 @@ export class AssemblyUI {
     await Promise.all(Array.from({ length: Math.max(1, Math.min(this.deps.kernel.lanes, queue.length)) }, lane));
     if (stale) return;
     for (const id of [...this.built.keys()]) if (!asm.parts.some((p) => p.id === id)) this.built.delete(id);
-    if (todo > 3) this.deps.toast(`Built ${todo} parts`, 1800);
+    if (todo > 3) this.deps.toast(""); // the count is done: the message goes
     const t0 = performance.now();
     this.show();
     this.showSeconds = +((performance.now() - t0) / 1000).toFixed(1);
@@ -1392,7 +1392,6 @@ export class AssemblyUI {
       sub.groups.forEach((g, i) => (left[i] = chosen.has(g.name) || (g.parent !== null && left[g.parent])));
       lap("choice");
     }
-    let leftOut = 0;
     // The number of solids in each product of the file: the solids of a part made of several bodies are not hardware.
     const bodiesOf = new Map<string, number>();
     const seen = new Set<StepNode>();
@@ -1427,7 +1426,7 @@ export class AssemblyUI {
       const placer = bulkPlacer(asm);
       split.places.forEach((pl, k) => {
         const g = sub?.of[k] ?? null;
-        if (g !== null && left[g]) return void leftOut++;
+        if (g !== null && left[g]) return; // left out by the user
         if (partIds[pl.part] === undefined) {
           const part = placer.part(stepPart(names[pl.part] ?? `${base}-${String(pl.part + 1).padStart(wide, "0")}`, split.parts[pl.part], split.format, source), name);
           const bodies = bodiesAt(k);
@@ -1458,13 +1457,7 @@ export class AssemblyUI {
     this.renderTree();
     this.deps.viewer.fit();
     this.importTimes = times;
-    const total = Object.values(times).reduce((a, b) => a + b, 0);
-    const surf = split.surfaces ?? 0;
-    const hwPlaced = bought.hardware ? this.membersOf(HARDWARE_SET).length : 0;
-    const nb = bought.hardware + bought.other;
-    const hwNote = hwPlaced > 200 ? `. ${hwPlaced} pieces of hardware are hidden: the eye of Hardware in the parts list shows them` : bought.hardware ? `. ${bought.hardware} of the distinct parts ${bought.hardware === 1 ? "is" : "are"} hardware` : "";
-    const note = leftOut ? `. ${leftOut.toLocaleString("en-US")} solids of the components you chose are left out` : "";
-    this.deps.toast(`Added ${(split.places.length - leftOut).toLocaleString("en-US")} parts (${fresh.size.toLocaleString("en-US")} distinct) from ${name}${total >= 5 ? ` in ${Math.round(total)} s` : ""}${note}${hwNote}${surf ? `. ${surf} of the parts ${surf === 1 ? "is a surface body" : "are surface bodies"}, with no volume` : ""}`, surf || nb ? 7000 : 4200);
+    this.deps.toast(""); // the assembly in view says what came in: no summary
   }
 
   /** After a new placement: build, move the part clear of the others, select it and bring everything into view. */

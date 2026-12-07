@@ -421,8 +421,13 @@ const faceSig = (f: FaceMeta): FaceSig => ({ c: f.c, n: f.n, name: f.name });
 // ---------- toasts, hints ----------
 
 let toastTimer = 0;
+/** A short message at the bottom of the view; an empty message takes the message away. */
 function toast(msg: string, ms = 2600): void {
   const el = $("toast");
+  if (!msg) {
+    clearTimeout(toastTimer);
+    return void el.classList.remove("show");
+  }
   el.textContent = msg;
   el.classList.add("show");
   clearTimeout(toastTimer);
@@ -4037,7 +4042,7 @@ function openText(name: string, text: string, filePath: string | null = null): v
     // A file opens in its own tab; the tab in view is used only if that tab is an empty part.
     if (isAssemblyText(text)) {
       const doc = parseAssembly(text);
-      void inNewTab(() => asm.start(doc, { filePath })).then(() => toast(`Opened ${name}`));
+      void inNewTab(() => asm.start(doc, { filePath }));
       return;
     }
     // A flat drawing (DXF or SVG) comes in as the shapes of one profile, ready to extrude.
