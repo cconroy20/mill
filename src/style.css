@@ -566,6 +566,10 @@ body.sketching #tools { display: none; }
 .assist-note.ok { color: var(--text); }
 .assist-note.bad { color: var(--select); }
 .assist-note.busy { color: var(--accent); }
+/* While Claude works, three dots come and go after the line. */
+.assist-note.busy::after { content: ""; display: inline-block; width: 1.2em; animation: assist-dots 1.2s steps(1, end) infinite; }
+@keyframes assist-dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+.assist-done { flex: none; margin-left: 8px; padding: 0 7px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 650; line-height: 20px; }
 /* An answer: the short line, with an arrow that opens the full text of Claude and Mill under the line. */
 .assist-brief { display: flex; align-items: baseline; gap: 4px; }
 .assist-arrow { flex: none; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; width: 20px; height: 20px; padding: 0; border-radius: 6px; transition: transform 0.12s; }

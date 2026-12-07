@@ -42,6 +42,7 @@ await step("a request makes the part in one undo step", async () => {
   assert.match(await page.textContent("#assist-note .assist-more"), /50\.8 mm cube/);
   // The short line says what changed in the part; the arrow opens what Claude said.
   assert.equal(await page.textContent("#assist-note .assist-brief-text"), BRIEF_CUBE);
+  assert.equal(await page.textContent("#assist-note .assist-done"), "Done", "the end of the work is plain to see");
   assert.equal(await page.inputValue("#assist-input"), "");
   assert.equal(await page.locator("#tree .row").count(), 3);
   assert.match(await page.evaluate(() => window.__asked[0]), /The part is empty\.[\s\S]*Request: start with a 2 inch cube/);
@@ -79,6 +80,7 @@ await step("an answer that does not build is reported and the part stays as befo
   assert.equal(await page.evaluate(() => window.__asked.length), 3);
   assert.equal(await st("s.result.faces.length"), 26, "the real part is built again");
   assert.equal(await page.inputValue("#assist-input"), "round every edge by 40 mm");
+  assert.equal(await page.locator("#assist-note .assist-done").count(), 0, "a request not done does not say Done");
   await shot("assist-2-failed");
 });
 

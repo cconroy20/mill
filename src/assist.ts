@@ -42,24 +42,8 @@ const AXES: Record<string, V3> = { "+x": [1, 0, 0], "-x": [-1, 0, 0], "+y": [0, 
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const dist = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
-export const SYSTEM = `You write and edit parts for Mill, a parametric CAD program. A part is an ordered list of features; each feature builds on the body made by the features before. Units are millimeters and degrees (1 inch = 25.4 mm). World axes: x to the right, y to the back, z up.
-
-You run in Claude Code with its tools: you can search and read the web, run commands, and read and write files on this computer. Use them when the request needs facts from outside, such as the sizes of a catalog part. Mill builds the part from your answer: never write part files yourself.
-
-When the work is done, your final message is one JSON object in a \`\`\`json fence and nothing else:
-{"note": "one or two plain sentences for the user: what was made or changed, with the key sizes",
- "name": "optional part name",
- "params": [{"name": "t", "expr": "6"}],
- "material": "optional: a name from the material list below, or {\"name\": \"...\", \"density\": g/cm^3} for any other material, or null for no material",
- "finish": "optional: \"machined\", \"polished\", \"matte\" or \"black\" (black anodized)",
- "units": "optional: \"mm\" or \"in\", the unit the program shows lengths in",
- "features": [ ...the complete ordered feature list of the part after the change... ]}
-
-The conversation so far may come before the part: earlier requests and your answers, for reference. The part given is the part as it is now, after those answers and any change the user made since.
-
-Always return the complete feature list. To change a part, return its features with only the needed edits and keep every other feature, id and field exactly as given. If the request cannot be done with the features below, return the features unchanged and say why in "note".
-
-Features (every feature needs a unique "id" and a "name" such as "Profile 1", "Extrude 1"):
+/** The features a part is made of, as Claude writes them: shared by the part window and the assembly window. */
+export const FEATURES_HELP = `Features (every feature needs a unique "id" and a "name" such as "Profile 1", "Extrude 1"):
 
 sketch: {"id","name","type":"sketch","plane":PLANE,"profiles":[PROFILE...]}
   PLANE is {"kind":"base","name":"XY"|"XZ"|"YZ","offset":0} or {"kind":"face","pick":FACE}.
@@ -102,11 +86,33 @@ EDGES selects edges of the body as built so far: "all" for every edge, or a list
 Examples: all vertical edges [{"parallel":"z"}]; the rim of the top face [{"on":{"normal":"+z"}}]; one edge [{"near":[25,0,10]}].
 A reference written as {"keep":"..."} in the part you are given stands for a face or edge the user already picked: copy the object unchanged to keep the reference, or replace the object with a selector.
 
-Number fields may carry expressions with parameter names: add "exprs": {"distance": "2 * t"} beside the number, and list the parameters in "params". Use parameters only when the user asks for them.
+Number fields may carry expressions with parameter names: add "exprs": {"distance": "2 * t"} beside the number, and list the parameters in "params". Use parameters only when the user asks for them.`;
+
+/** How to keep a part simple and buildable. */
+export const SHAPE_RULES = "Fillet and chamfer sizes must be smaller than the faces they cut into. Keep parts simple and exact: prefer few features, center the first sketch on the origin unless told otherwise.";
+
+export const SYSTEM = `You write and edit parts for Mill, a parametric CAD program. A part is an ordered list of features; each feature builds on the body made by the features before. Units are millimeters and degrees (1 inch = 25.4 mm). World axes: x to the right, y to the back, z up.
+
+You run in Claude Code with its tools: you can search and read the web, run commands, and read and write files on this computer. Use them when the request needs facts from outside, such as the sizes of a catalog part. Mill builds the part from your answer: never write part files yourself.
+
+When the work is done, your final message is one JSON object in a \`\`\`json fence and nothing else:
+{"note": "one or two plain sentences for the user: what was made or changed, with the key sizes",
+ "name": "optional part name",
+ "params": [{"name": "t", "expr": "6"}],
+ "material": "optional: a name from the material list below, or {\"name\": \"...\", \"density\": g/cm^3} for any other material, or null for no material",
+ "finish": "optional: \"machined\", \"polished\", \"matte\" or \"black\" (black anodized)",
+ "units": "optional: \"mm\" or \"in\", the unit the program shows lengths in",
+ "features": [ ...the complete ordered feature list of the part after the change... ]}
+
+The conversation so far may come before the part: earlier requests and your answers, for reference. The part given is the part as it is now, after those answers and any change the user made since.
+
+Always return the complete feature list. To change a part, return its features with only the needed edits and keep every other feature, id and field exactly as given. If the request cannot be done with the features below, return the features unchanged and say why in "note".
+
+${FEATURES_HELP}
 Material: the part has one material, which sets its mass (the density) and nothing about its shape. Leave "material" out unless the user asks for a material or a density. Use the exact name from this list when the wanted material is on the list; the program then fills in the density: ${ALL_MATERIALS.map((m) => m.name).join("; ")}. For a material that is not on the list give {"name", "density"} with the density in g/cm^3. The finish (machined, polished, matte, or black for black anodized) is how the Render view draws the surface and changes nothing else; leave "finish" out unless the user asks for a finish. A request that only changes the material, the finish or the units returns the features unchanged.
 Units: all numbers in the features stay in millimeters whatever "units" says; "units" only sets what the program shows.
 
-Fillet and chamfer sizes must be smaller than the faces they cut into. Keep parts simple and exact: prefer few features, center the first sketch on the origin unless told otherwise.`;
+${SHAPE_RULES}`;
 
 // ---------- selectors ----------
 
@@ -401,6 +407,21 @@ export function describeResult(r: BuildResult): string {
 }
 
 /**
+ * The feature list of an answer with the faces and edges it names turned into stored references, then built: the
+ * features and the built part, or the problem to send back to Claude.
+ */
+export async function checkFeatures(raw: any[], doc: PartDocument, kept: Map<string, unknown>, build: AssistDeps["build"]): Promise<{ features: Feature[]; built: BuildResult | null } | string> {
+  const features = await resolveFeatures(raw, doc, kept, build);
+  if (typeof features === "string") return features;
+  const built = features.length ? await build(features) : null;
+  if (features.length && !built) return "The part could not be built";
+  const errs = built ? Object.entries(built.errors) : [];
+  if (errs.length) return errs.map(([id, msg]) => `feature "${id}": ${msg}`).join("; ");
+  if (built && !built.valid) return "The solid is not valid";
+  return { features, built };
+}
+
+/**
  * Ask Claude for the part, build the answer, and send build errors back for a correction (three rounds at most).
  * Nothing is applied here: the caller receives the new document.
  */
@@ -434,25 +455,12 @@ export async function runAssist(request: string, doc: PartDocument, deps: Assist
       material = m;
     }
     deps.status?.("Building the part");
-    const features = await resolveFeatures(reply.features, doc, kept, deps.build);
-    if (typeof features === "string") {
-      retry(features);
+    const checked = await checkFeatures(reply.features, doc, kept, deps.build);
+    if (typeof checked === "string") {
+      retry(checked);
       continue;
     }
-    const built = features.length ? await deps.build(features) : null;
-    const errs = built ? Object.entries(built.errors) : [];
-    if (features.length && !built) {
-      retry("The part could not be built");
-      continue;
-    }
-    if (errs.length) {
-      retry(errs.map(([id, msg]) => `feature "${id}": ${msg}`).join("; "));
-      continue;
-    }
-    if (built && !built.valid) {
-      retry("The solid is not valid");
-      continue;
-    }
+    const { features, built } = checked;
     const next: PartDocument = { ...doc, features, name: reply.name && (empty || doc.name === "Untitled") ? reply.name : doc.name };
     if (reply.params) next.params = reply.params.filter((p) => p && typeof p.name === "string" && typeof p.expr === "string");
     if (material === null) delete next.material;

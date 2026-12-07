@@ -3571,7 +3571,12 @@ function showTalk(pending: string | null = null): void {
   if (pending === null) {
     const last = talk.at(-1);
     const note = $("assist-note");
-    if (last) note.replaceChildren(...answerParts(last));
+    if (last) {
+      // The answer to the last request ends with "Done", so that the end of the work is plain to see.
+      const parts = answerParts(last);
+      if (last.ok) parts[0].appendChild(h("span", { class: "assist-done" }, "Done"));
+      note.replaceChildren(...parts);
+    }
     else note.textContent = assistIntro();
     note.className = `assist-note ${last ? (last.ok ? "ok" : "bad") : ""}`;
   }
@@ -3634,16 +3639,31 @@ function asmAssist(): boolean {
  * step. Returns true if the answer was applied.
  */
 async function sendAsmAssist(request: string, say: (text: string, cls?: string) => void): Promise<boolean> {
-  say("Asking Claude…", "busy");
-  const materials = ALL_MATERIALS.map((m) => m.name);
+  say("Asking Claude", "busy");
+  const system = assemblySystemPrompt(ALL_MATERIALS.map((m) => m.name));
   const talk = talkOf();
   const file = asm.filePath ? `The assembly file: ${asm.filePath}\n` : "";
-  const text = await assistAsk!(assemblySystemPrompt(materials), `${earlierText(talk)}${file}${asm.assistSummary()}\n\nRequest: ${request}`);
-  let reply: ReturnType<typeof parseAsmReply>;
-  try {
-    reply = parseAsmReply(text);
-  } catch (err: any) {
-    const why = String(err?.message ?? err);
+  const asked = `${earlierText(talk)}${file}${asm.assistSummary(request)}\n\nRequest: ${request}`;
+  // An answer Mill cannot use, or a changed part that does not build, goes back to Claude with the problem.
+  const ROUNDS = 3;
+  let prompt = asked;
+  let reply: ReturnType<typeof parseAsmReply> | null = null;
+  let text = "";
+  let why = "";
+  for (let round = 1; round <= ROUNDS && !reply; round++) {
+    if (round > 1) say(`Asking Claude again (try ${round} of ${ROUNDS})`, "busy");
+    text = await assistAsk!(system, prompt);
+    try {
+      reply = parseAsmReply(text);
+      const problem = await asm.checkPartChanges(reply, (t) => say(t, "busy"));
+      if (problem) throw new Error(problem);
+    } catch (err: any) {
+      reply = null;
+      why = String(err?.message ?? err);
+      prompt = `${asked}\n\nYour last answer was:\n${text.slice(0, 20000)}\n\nThat answer does not work: ${why}\nReturn a corrected complete answer.`;
+    }
+  }
+  if (!reply) {
     remember(talk, { request, answer: `You answered: ${text.slice(0, 4000)}\nMill could not use the answer: ${why}`, brief: "Not done", shown: why, ok: false });
     showTalk();
     return false;
@@ -3665,7 +3685,7 @@ async function sendAssist(): Promise<void> {
   if (!request || assistBusy) return;
   if (!assistAsk) return say("The Claude box works in the desktop app, through the Claude Code sign-in on this Mac.", "bad");
   if (!asmAssist() && state.mode.kind !== "idle") return say("Finish the profile or the current tool first.", "bad");
-  assistStep = (t) => say(`${t}…`, "busy");
+  assistStep = (t) => say(t, "busy");
   // The request moves from the input to the conversation at once; one that fails or is stopped comes back to the
   // input, to be edited and sent again.
   input.value = "";
@@ -3694,7 +3714,7 @@ async function sendAssist(): Promise<void> {
   const talk = talkOf();
   try {
     const before = JSON.stringify(state.doc);
-    const r = await runAssist(request, JSON.parse(before), { ask: assistAsk, build: (fs) => kernel.rebuild(fs), status: (t) => say(`${t}…`, "busy"), earlier: earlierText(talk) });
+    const r = await runAssist(request, JSON.parse(before), { ask: assistAsk, build: (fs) => kernel.rebuild(fs), status: (t) => say(t, "busy"), earlier: earlierText(talk) });
     const changed = JSON.stringify(state.doc) !== before;
     const shown = changed ? "The part changed while Claude was working, so the answer was not applied. Send the request again." : r.note;
     // The short line: what the answer changed in the part, or for an answer that changes nothing, the first sentence.

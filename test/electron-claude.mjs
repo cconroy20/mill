@@ -48,7 +48,7 @@ const idle = () => page.waitForFunction(() => !document.querySelector("#assist")
 
 await step("each tool Claude uses shows in the box, Send becomes Stop, and the request leaves the input", async () => {
   await send("find the blocks STEP file on the web and add the blocks");
-  await page.waitForFunction(() => /Downloading blocks\.step…/.test(document.getElementById("assist-note").textContent), null, { timeout: 10000 });
+  await page.waitForFunction(() => /Downloading blocks\.step/.test(document.getElementById("assist-note").textContent), null, { timeout: 10000 });
   assert.equal(await page.textContent("#assist-send"), "Stop");
   assert.equal(await page.inputValue("#assist-input"), "");
   assert.match(await page.textContent("#assist-past"), /find the blocks STEP file/);
@@ -68,6 +68,7 @@ await step("Claude Code runs with its tools and no permission prompts, in the do
 
 await step("the downloaded STEP file comes in beside the plate, as one undo step", async () => {
   assert.equal(await page.textContent("#assist-note .assist-brief-text"), "3 parts added");
+  assert.equal(await page.textContent("#assist-note .assist-done"), "Done");
   assert.equal(await st("a.asm.instances.length"), 4);
   // The blocks keep their places relative to each other and sit clear of the plate.
   const boxes = await st("a.asm.instances.filter((i) => i.id !== 'a').map((i) => a.placedBoxOf(i))");
@@ -80,7 +81,14 @@ await step("the downloaded STEP file comes in beside the plate, as one undo step
 await step("Stop ends a request with nothing applied, and the request returns to the input", async () => {
   fs.writeFileSync(path.join(work, "slow"), "");
   await send("add the blocks again");
-  await page.waitForFunction(() => /Downloading blocks\.step…/.test(document.getElementById("assist-note").textContent), null, { timeout: 10000 });
+  await page.waitForFunction(() => /Downloading blocks\.step/.test(document.getElementById("assist-note").textContent), null, { timeout: 10000 });
+  // While Claude works, dots come and go after the line.
+  const dots = new Set();
+  for (let k = 0; k < 8; k++) {
+    dots.add(await page.evaluate(() => getComputedStyle(document.getElementById("assist-note"), "::after").content));
+    await page.waitForTimeout(150);
+  }
+  assert.ok(dots.size >= 3, `the dots change: ${[...dots].join(" ")}`);
   const t0 = Date.now();
   await page.click("#assist-send");
   await idle();

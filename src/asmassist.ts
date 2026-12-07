@@ -7,7 +7,8 @@
 // the parts by their boxes. Pure module: the assembly interface applies the actions.
 import { axisQuat, mulQuat, normQuat, rotate } from "./assembly.ts";
 import type { Box, Quat } from "./assembly.ts";
-import type { V3 } from "./model.ts";
+import type { Param, PartDocument, V3 } from "./model.ts";
+import { FEATURES_HELP, SHAPE_RULES } from "./assist.ts";
 import { SHAPES } from "./shapes.ts";
 import { HARDWARE } from "./hardware.ts";
 
@@ -71,7 +72,13 @@ export type AsmAction =
   /** Move the parts picked as one body against a side of the box of other parts, with a gap, centered on that side unless `center` is false. */
   | { do: "place"; where: Where; against: Where; side: Side; gap?: number; center?: boolean }
   /** Move the parts picked as one body along one axis, so that the low end, the middle or the high end of their box lines up with that of other parts. */
-  | { do: "align"; where: Where; with: Where; axis: Axis; edge?: "min" | "center" | "max" };
+  | { do: "align"; where: Where; with: Where; axis: Axis; edge?: "min" | "center" | "max" }
+  /**
+   * A new feature list for a part (by its exact name), in the frame of the part: every placement of the part shows the
+   * change, or with `placement`, that placement alone, which then gets a part of its own. Mill builds the part before
+   * any action is done and fills in `doc` (the new document), `from` (the document Claude was shown) and `partId`.
+   */
+  | { do: "changePart"; part: string; features: unknown[]; params?: Param[]; name?: string; placement?: string; doc?: PartDocument; from?: PartDocument; partId?: string };
 
 export interface AsmReply {
   note: string;
@@ -186,6 +193,71 @@ export function assemblySummary(name: string, parts: PartFacts[], groups: GroupF
   return lines.join("\n");
 }
 
+/** A part as Claude is shown it for changePart: the feature list, and where the placements put the part. */
+export interface PartDetail {
+  name: string;
+  kind: "hardware" | "purchased" | "made";
+  /** The part document as Claude reads it (describeDoc in assist.ts). */
+  text: string;
+  /** The box of the part in its own frame, or null before the part is built. */
+  box: Box | null;
+  placements: { name: string; pos: V3; quat: Quat }[];
+}
+
+/** The feature lists sent with one request, in characters: about 30 000 tokens. */
+export const DETAIL_BUDGET = 120000;
+/** Placements listed for each part. */
+const LISTED_FRAMES = 8;
+
+const vecText = (v: V3): string => v.map((x) => mm(Math.abs(x) < 5e-7 ? 0 : x)).join(" ");
+
+/** Where a placement puts a part: the origin of the part in the assembly, and the directions of the axes of the part. */
+export function frameText(pos: V3, quat: Quat): string {
+  const at = `origin at ${vecText(pos)}`;
+  const axes = (["x", "y", "z"] as const).map((_, k) => rotate(quat, [k === 0 ? 1 : 0, k === 1 ? 1 : 0, k === 2 ? 1 : 0]));
+  const named = axes.map((v) => {
+    const k = v.findIndex((c) => Math.abs(Math.abs(c) - 1) < 1e-6);
+    return k < 0 ? null : `${v[k] > 0 ? "+" : "-"}${"xyz"[k]}`;
+  });
+  if (named.every((n, k) => n === `+${"xyz"[k]}`)) return `${at}, not turned`;
+  const dir = (v: V3, k: number): string => named[k] ?? `[${v.map((c) => (Math.abs(c) < 5e-7 ? 0 : +c.toFixed(4))).join(", ")}]`;
+  return `${at}, turned: part +x along assembly ${dir(axes[0], 0)}, part +y along ${dir(axes[1], 1)}, part +z along ${dir(axes[2], 2)}`;
+}
+
+/**
+ * The feature lists of the parts, for changePart, in the order given (the parts most likely meant come first) until
+ * the budget is spent; the parts after are named only. `detail` makes the text of a part when the part is reached.
+ * Returns the text and the names of the parts whose feature lists it holds.
+ */
+export function partDetails(parts: { name: string; detail: () => PartDetail }[], budget = DETAIL_BUDGET): { text: string; shown: Set<string> } {
+  const shown = new Set<string>();
+  if (!parts.length) return { text: "", shown };
+  const lines = ["Feature lists of the parts (each in the frame of the part; a placement puts the origin of the part at a point of the assembly and may turn the part):"];
+  let used = 0;
+  const left: string[] = [];
+  for (const { name, detail } of parts) {
+    if (left.length) {
+      left.push(name);
+      continue;
+    }
+    const p = detail();
+    const block = [`Part "${p.name}" (${p.kind}${p.box ? `; box in its own frame, mm: ${vecText(p.box.min)} to ${vecText(p.box.max)}` : ""})`];
+    for (const q of p.placements.slice(0, LISTED_FRAMES)) block.push(`  ${q.name}: ${frameText(q.pos, q.quat)}`);
+    if (p.placements.length > LISTED_FRAMES) block.push(`  and ${num(p.placements.length - LISTED_FRAMES)} more placements`);
+    block.push(`  ${p.text}`);
+    const text = block.join("\n");
+    if (shown.size && used + text.length > budget) {
+      left.push(name);
+      continue;
+    }
+    used += text.length;
+    lines.push(text);
+    shown.add(p.name);
+  }
+  if (left.length) lines.push(`Feature lists left out, as too many to send: ${left.slice(0, 50).join(", ")}${left.length > 50 ? ` and ${num(left.length - 50)} more` : ""}. To change one of these parts, ask the user to select the part and send the request again.`);
+  return { text: lines.join("\n"), shown };
+}
+
 /**
  * A phrase of the short line the Claude box shows: one kind of change and the placements the change touched (id to
  * name). One placement is named; more are counted.
@@ -247,7 +319,13 @@ export function assemblySystemPrompt(materials: string[]): string {
     "W picks parts by rules, all of which must hold (omit a rule to leave it open; {} means every part):",
     '{"name":"text in the part name, case ignored, or /regex/", "placement":"text in the placement name, such as Post:2", "group":"text in the name of a sub-assembly that holds the part", "kind":"hardware|purchased|made", "material":"text in the material name, or none", "minSize":mm, "maxSize":mm, "selected":true (the parts the user selected; \"this\" or \"the selected part\" means these), "new":true (the parts added or copied by the actions before in this answer)}',
     "Sizes are the largest dimension of a part. Use name patterns that the listed names show; very large assemblies list only some parts.",
-    "If the request cannot be done with these actions (mating parts by their faces, changing the shape of a part: the user opens the part with Edit Part and asks there), say so in the note and give no actions.",
+    "If the request cannot be done with these actions (mating parts by their faces, say), say so in the note and give no actions.",
+    "",
+    "Changing a part (the shape: sizes, holes, cuts, pockets and the other features of the part):",
+    '{"do":"changePart","part":"<the exact name of a part>","features":[ ...the complete ordered feature list of the part after the change... ],"params":[...],"name":"optional new name","placement":"optional: one placement, such as Plate:2"}',
+    "The feature lists of the parts follow the summary, each in the frame of the part, with where each placement puts the origin of the part and how it turns the part. A part is the same in all its placements, so a change shows in every placement. To change one placement and leave the others as they are, give \"placement\": Mill makes a part of its own for that placement, named by \"name\" or after the part with a number, and the placement takes the name of the new part with :1.",
+    "Return the complete feature list, with only the needed edits; keep every other feature, id and field exactly as given. Mill builds the part before doing any action; if the part does not build, Mill sends back the problem for a corrected answer. Material and finish have their own actions above.",
+    "To put a feature where another part sits (holes under the posts, a pocket for a bracket), take the positions from the boxes in the summary, turn them into the frame of the part with its placement, and add a holes action after the changePart for Mill to check the result: the actions after a changePart see the changed part.",
     "",
     `Shapes (sizes keys): ${SHAPES.map((k) => `${k.id} (${k.fields.map((f) => f.key).join(", ")})`).join("; ")}.`,
     `Hardware kinds (sizes): ${HARDWARE.map((f) => `${f.kind} = ${f.label} ${f.standard} (${f.sizes.join(", ")})`).join("; ")}.`,
@@ -255,6 +333,10 @@ export function assemblySystemPrompt(materials: string[]): string {
     `Materials: ${materials.join(", ")}.`,
     "",
     "The conversation so far may come before the summary: earlier requests, your answers and what Mill reported. The summary is the assembly as it is now, after those answers and any change the user made since.",
+    "",
+    "The features of a part, for changePart (here \"world\" means the frame of the part):",
+    FEATURES_HELP,
+    SHAPE_RULES,
   ].join("\n");
 }
 
@@ -268,7 +350,7 @@ export function parseAsmReply(text: string): AsmReply {
   if (start < 0 || end < start) throw new Error("Claude's answer held no actions");
   const j = JSON.parse(text.slice(start, end + 1));
   const actions: AsmAction[] = [];
-  const DOS = ["hide", "show", "only", "showAll", "select", "material", "finish", "color", "delete", "count", "mass", "holes", "add", "addHardware", "addFile", "copy", "circle", "move", "rotate", "place", "align"];
+  const DOS = ["hide", "show", "only", "showAll", "select", "material", "finish", "color", "delete", "count", "mass", "holes", "add", "addHardware", "addFile", "copy", "circle", "move", "rotate", "place", "align", "changePart"];
   const bad = (a: any, why: string): never => {
     throw new Error(`Claude's ${a.do} action ${why}`);
   };
@@ -278,7 +360,7 @@ export function parseAsmReply(text: string): AsmReply {
   let added = 0;
   for (const a of Array.isArray(j.actions) ? j.actions : []) {
     if (!a || !DOS.includes(a.do)) throw new Error(`Claude asked for an action Mill does not have: ${JSON.stringify(a?.do)}`);
-    if (!["showAll", "add", "addHardware", "addFile"].includes(a.do)) a.where = pick(a.where);
+    if (!["showAll", "add", "addHardware", "addFile", "changePart"].includes(a.do)) a.where = pick(a.where);
     switch (a.do) {
       case "add":
         if (typeof a.shape !== "string") bad(a, "names no shape");
@@ -288,6 +370,16 @@ export function parseAsmReply(text: string): AsmReply {
         break;
       case "addFile":
         if (typeof a.path !== "string" || !a.path.trim()) bad(a, "needs the path of a STEP file");
+        break;
+      case "changePart":
+        if (typeof a.part !== "string" || !a.part.trim()) bad(a, "needs the name of a part");
+        if (!Array.isArray(a.features)) bad(a, "needs the complete feature list of the part");
+        if (a.params !== undefined && !(Array.isArray(a.params) && a.params.every((q: any) => q && typeof q.name === "string" && typeof q.expr === "string"))) bad(a, "needs params as a list of {name, expr}");
+        if (a.placement !== undefined && typeof a.placement !== "string") bad(a, "needs the name of one placement");
+        if (a.name !== undefined && typeof a.name !== "string") bad(a, "needs a name as text");
+        delete a.doc;
+        delete a.from;
+        delete a.partId;
         break;
       case "copy": {
         const n = a.copies ?? 1;

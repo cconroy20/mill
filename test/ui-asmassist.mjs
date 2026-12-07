@@ -248,6 +248,106 @@ await step("in the browser, a STEP file on disk is not added, and the box says s
   assert.equal(await st("a.asm.instances.length"), n);
 });
 
+// ---------- changing parts ----------
+
+const plateFeatures = (t, extra = []) => [
+  { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w: 40, h: 30 }] },
+  { id: "e", type: "extrude", name: "e", sketch: "s", distance: t, op: "add" }, ...extra];
+const postFeatures = (len) => [
+  { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w: 6, h: 6 }] },
+  { id: "e", type: "extrude", name: "e", sketch: "s", distance: len, op: "add" }];
+const TURN = [0, 0, Math.SQRT1_2, Math.SQRT1_2]; // a quarter turn about z
+const shop = { format: "mill-assembly", version: 1, name: "shop", units: "mm",
+  parts: [{ id: "pA", name: "Plate", doc: block("Plate", 40, 30, 5) }, { id: "pB", name: "Post", doc: block("Post", 6, 6, 20) }],
+  instances: [
+    { id: "a", part: "pA", name: "Plate:1", pos: [0, 0, 0], quat: Q, fixed: true },
+    { id: "e", part: "pA", name: "Plate:2", pos: [0, 60, 0], quat: TURN },
+    { id: "b", part: "pB", name: "Post:1", pos: [10, 0, 5], quat: Q },
+    { id: "c", part: "pB", name: "Post:2", pos: [-10, 0, 5], quat: Q },
+  ] };
+// Set answers in turn, one for each request to Claude (the last again when they run out).
+const answers = (list) => page.evaluate((texts) => { window.__asked = []; let k = 0; window.mill.assist.setAsk(async (system, prompt) => { window.__asked.push({ system, prompt }); await new Promise((r) => setTimeout(r, 100)); return texts[Math.min(k++, texts.length - 1)]; }); }, list.map((o) => JSON.stringify(o)));
+const height = (partId) => st(`(() => { const b = a.built.get(${JSON.stringify(partId)})?.result.bbox; return b ? +(b.max[2] - b.min[2]).toFixed(3) : null; })()`);
+
+await step("Claude is given the feature list of each part, with where each placement puts the part", async () => {
+  await page.evaluate((text) => window.mill.runCommand("open-document", { name: "shop.millasm", text, path: null }), JSON.stringify(shop));
+  await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.name === "shop" && window.mill.asm.built.size === 2, null, { timeout: 60000 });
+  await settle(400);
+  await answer({ note: "Two parts.", actions: [] });
+  await ask("what are the parts?");
+  const { system, prompt } = await page.evaluate(() => window.__asked[0]);
+  assert.match(system, /"do":"changePart"/);
+  assert.match(system, /pushpull: /, "the feature reference of the part window");
+  assert.doesNotMatch(system, /opens the part with Edit Part/);
+  assert.match(prompt, /Feature lists of the parts/);
+  assert.match(prompt, /Part "Plate" \(made; box in its own frame, mm: -20\.0 -15\.0 0\.00 to 20\.0 15\.0 5\.00\)/);
+  assert.match(prompt, /Plate:1: origin at 0\.00 0\.00 0\.00, not turned/);
+  assert.match(prompt, /Plate:2: origin at 0\.00 60\.0 0\.00, turned: part \+x along assembly \+y, part \+y along -x, part \+z along \+z/);
+  assert.match(prompt, /"type":"extrude","name":"e","sketch":"s","distance":5/);
+});
+
+await step("Claude changes a part: every placement shows the change, with a material set in the same answer, as one undo step", async () => {
+  const undo = await st("a.undoStack.length");
+  await answer({ note: "Made the plate 8 mm thick, in aluminum.", actions: [{ do: "material", where: { name: "plate" }, material: "Aluminum 6061-T6" }, { do: "changePart", part: "Plate", features: plateFeatures(8) }] });
+  await ask("make the plate 8 mm thick aluminum");
+  assert.match(await brief(), /Plate changed/);
+  assert.equal(await page.textContent("#assist-note .assist-done"), "Done");
+  assert.equal(await st("a.asm.parts.find((p) => p.id === 'pA').doc.features[1].distance"), 8);
+  assert.equal(await st("a.asm.parts.find((p) => p.id === 'pA').doc.material?.name"), "Aluminum 6061-T6");
+  assert.equal(await height("pA"), 8);
+  assert.equal(await st("a.undoStack.length"), undo + 1);
+  await page.evaluate(() => window.mill.asm.undo());
+  await settle(400);
+  assert.equal(await st("a.asm.parts.find((p) => p.id === 'pA').doc.features[1].distance"), 5);
+  assert.equal(await st("a.asm.parts.find((p) => p.id === 'pA').doc.material"), undefined);
+  assert.equal(await height("pA"), 5);
+});
+
+await step("one placement changes alone, with a part of its own", async () => {
+  await answer({ note: "Made Post:2 30 mm long.", actions: [{ do: "changePart", part: "Post", placement: "Post:2", features: postFeatures(30) }] });
+  await ask("make the second post 30 mm long");
+  assert.equal(await brief(), "Post (2) changed");
+  const parts = await st("a.asm.parts.map((p) => p.name)");
+  assert.deepEqual(parts, ["Plate", "Post", "Post (2)"]);
+  assert.equal(await st("a.asm.instances.find((i) => i.id === 'c').name"), "Post (2):1");
+  assert.equal(await st("a.asm.instances.find((i) => i.id === 'b').part"), "pB");
+  assert.equal(await height("pB"), 20);
+  assert.equal(await height(await st("a.asm.instances.find((i) => i.id === 'c').part")), 30);
+  await page.evaluate(() => window.mill.asm.undo());
+  await settle(400);
+  assert.deepEqual(await st("a.asm.parts.map((p) => p.name)"), ["Plate", "Post"]);
+  assert.equal(await st("a.asm.instances.find((i) => i.id === 'c').name"), "Post:2");
+});
+
+await step("a changed part that does not build goes back to Claude with the problem, and the corrected answer is applied", async () => {
+  await answers([
+    { note: "Rounded the plate.", actions: [{ do: "changePart", part: "Plate", features: plateFeatures(5, [{ id: "f", type: "fillet", name: "Fillet 1", radius: 40, edges: "all" }]) }] },
+    { note: "Rounded the corners of the plate.", actions: [{ do: "changePart", part: "Plate", features: plateFeatures(5, [{ id: "f", type: "fillet", name: "Fillet 1", radius: 3, edges: [{ parallel: "z" }] }]) }] },
+  ]);
+  await ask("round the corners of the plate");
+  assert.equal(await page.evaluate(() => window.__asked.length), 2);
+  assert.match(await page.evaluate(() => window.__asked[1].prompt), /That answer does not work: changePart of Plate: feature "f"/);
+  assert.equal(await brief(), "Plate changed");
+  assert.equal(await st("a.asm.parts.find((p) => p.id === 'pA').doc.features[2].radius"), 3);
+  assert.equal(await st("a.asm.parts.find((p) => p.id === 'pA').doc.features[2].edges.length"), 4, "the selector became four stored edges");
+  await page.evaluate(() => window.mill.asm.undo());
+  await settle(400);
+  // A part the summary did not give: three tries, then nothing done.
+  await answer({ note: "", actions: [{ do: "changePart", part: "Gear", features: [] }] });
+  assert.match(await ask("make the gear larger"), /no part named "Gear"/);
+  assert.equal(await page.evaluate(() => window.__asked.length), 3);
+  assert.equal(await brief(), "Not done");
+  assert.equal(await page.locator("#assist-note .assist-done").count(), 0);
+});
+
+await step("a part the user changed while Claude worked is left as the user made it", async () => {
+  const text = JSON.stringify({ note: "", actions: [{ do: "changePart", part: "Plate", features: plateFeatures(9) }] });
+  await page.evaluate((text) => { window.__asked = []; window.mill.assist.setAsk(async (system, prompt) => { window.__asked.push({ system, prompt }); const p = window.mill.asm.asm.parts.find((q) => q.id === "pA"); p.doc = { ...p.doc, material: { name: "Brass", density: 8.5 } }; return text; }); }, text);
+  assert.match(await ask("make the plate 9 mm thick"), /Plate changed while Claude was working/);
+  assert.equal(await st("a.asm.parts.find((p) => p.id === 'pA').doc.features[1].distance"), 5);
+  assert.equal(await st("a.asm.parts.find((p) => p.id === 'pA').doc.material.name"), "Brass");
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
 await browser.close(); await server.close();

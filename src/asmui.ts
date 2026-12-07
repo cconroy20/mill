@@ -55,10 +55,10 @@ import type { PlacedMesh } from "./meshexport.ts";
 import type { HardwareKind } from "./hardware.ts";
 import { groupSolids, nameSolids, stepSolids, stepTree } from "./stepnames.ts";
 import type { SolidGroups, StepNode, StepSolid } from "./stepnames.ts";
-import { alignOffset, assemblySummary, boxOfAll, briefPhrase, circleStep, matcher, middle, MOST_NEW, placeOffset, textMatch, turnAbout } from "./asmassist.ts";
+import { alignOffset, assemblySummary, boxOfAll, briefPhrase, circleStep, matcher, middle, MOST_NEW, partDetails, placeOffset, textMatch, turnAbout } from "./asmassist.ts";
 import type { AsmReply, GroupFacts, PartFacts, PlacementFacts, Where } from "./asmassist.ts";
 import { linedUp, lineReport, pairLines, placeLine, roundLines } from "./lineup.ts";
-import { briefOf, firstSentence } from "./assist.ts";
+import { briefOf, checkFeatures, describeDoc, firstSentence } from "./assist.ts";
 import type { Placed, RoundLine } from "./lineup.ts";
 import { shapeDoc } from "./shapes.ts";
 import { PURCHASE_DEFAULTS, parsePrefixes, purchasedKind } from "./purchased.ts";
@@ -1123,8 +1123,11 @@ export class AssemblyUI {
   /** The parts the Claude box selected, and the request that found them. */
   private found: { ids: Set<string>; label: string } | null = null;
 
-  /** What the Claude box tells Claude about the assembly (asmassist.ts). */
-  assistSummary(): string {
+  /** The parts whose feature lists went to Claude with the last request, by name in lower case, as Claude saw them. */
+  private askedParts = new Map<string, { id: string; doc: PartDocument; kept: Map<string, unknown> }>();
+
+  /** What the Claude box tells Claude about the assembly (asmassist.ts), with the feature lists of the parts. */
+  assistSummary(request = ""): string {
     const asm = this.asm!;
     const { facts } = this.partFacts();
     const groups = asm.groups ?? [];
@@ -1135,7 +1138,88 @@ export class AssemblyUI {
     const chosen = new Set(this.selectedIds());
     const partName = new Map(asm.parts.map((p) => [p.id, p.name]));
     const placements: PlacementFacts[] = asm.instances.map((i) => ({ name: i.name, part: partName.get(i.part) ?? "", box: this.placedBoxOf(i), hidden: !!i.hidden, selected: chosen.has(i.id) }));
-    return assemblySummary(asm.name || "Assembly", [...facts.values()], groupFacts, asm.instances.filter((i) => i.hidden).length, placements);
+    const summary = assemblySummary(asm.name || "Assembly", [...facts.values()], groupFacts, asm.instances.filter((i) => i.hidden).length, placements);
+    const details = this.partDetailsText(request, facts, chosen);
+    return details ? `${summary}\n\n${details}` : summary;
+  }
+
+  /**
+   * The feature lists of the parts for changePart: the selected parts first, then the parts the request names, then
+   * the made parts and the other purchased parts. Hardware goes only when selected or named.
+   */
+  private partDetailsText(request: string, facts: Map<string, PartFacts>, chosen: Set<string>): string {
+    const asm = this.asm!;
+    this.askedParts = new Map();
+    const low = request.toLowerCase();
+    const placed = new Map<string, AsmInstance[]>();
+    for (const i of asm.instances) placed.set(i.part, [...(placed.get(i.part) ?? []), i]);
+    const selected = new Set(asm.instances.filter((i) => chosen.has(i.id)).map((i) => i.part));
+    const named = (p: AsmPart): boolean => {
+      const n = p.name.toLowerCase().replace(/\s*\(\d+\)$/, "");
+      return n.length >= 2 && low.includes(n);
+    };
+    const rank = (p: AsmPart): number => (selected.has(p.id) ? 0 : named(p) ? 1 : facts.get(p.id)?.kind === "made" ? 2 : facts.get(p.id)?.kind === "purchased" ? 3 : 4);
+    const order = asm.parts
+      .map((p, k) => ({ p, k, r: rank(p) }))
+      .filter((e) => e.r < 4 && placed.has(e.p.id))
+      .sort((a, b) => a.r - b.r || a.k - b.k);
+    const seen = new Map<string, { id: string; doc: PartDocument; kept: Map<string, unknown> }>();
+    const { text, shown } = partDetails(
+      order.map(({ p }) => ({
+        name: p.name,
+        detail: () => {
+          const d = describeDoc(p.doc);
+          seen.set(p.name.toLowerCase(), { id: p.id, doc: p.doc, kept: d.kept });
+          return { name: p.name, kind: facts.get(p.id)?.kind ?? "made", text: d.text, box: this.boxOf(p.id), placements: placed.get(p.id)!.map((i) => ({ name: i.name, pos: i.pos, quat: i.quat })) };
+        },
+      })),
+    );
+    for (const name of shown) {
+      const e = seen.get(name.toLowerCase());
+      if (e) this.askedParts.set(name.toLowerCase(), e);
+    }
+    return text;
+  }
+
+  /**
+   * Build the parts that the changePart actions of an answer change, before any action is done, and fill in the new
+   * document of each. Returns the problems for Claude to correct, or null when every changed part builds.
+   */
+  async checkPartChanges(reply: AsmReply, status?: (text: string) => void): Promise<string | null> {
+    const asm = this.asm;
+    if (!asm) return null;
+    const problems: string[] = [];
+    const once = new Set<string>();
+    for (const a of reply.actions) {
+      if (a.do !== "changePart") continue;
+      const seen = this.askedParts.get(a.part.trim().toLowerCase());
+      const part = seen && asm.parts.find((p) => p.id === seen.id);
+      if (!seen || !part) {
+        problems.push(`changePart: no part named "${a.part}" among the feature lists given`);
+        continue;
+      }
+      if (once.has(part.id)) {
+        problems.push(`changePart: give one changePart for ${part.name}, with all of its changes`);
+        continue;
+      }
+      once.add(part.id);
+      const at = a.placement?.trim().toLowerCase();
+      if (at !== undefined && !asm.instances.some((i) => i.part === part.id && i.name.toLowerCase() === at)) {
+        problems.push(`changePart of ${part.name}: the part has no placement named "${a.placement}"`);
+        continue;
+      }
+      status?.(`Building ${part.name}`);
+      const checked = await checkFeatures(a.features, seen.doc, seen.kept, (fs) => this.deps.kernel.buildPart(part.id, fs));
+      if (typeof checked === "string") {
+        problems.push(`changePart of ${part.name}: ${checked}`);
+        continue;
+      }
+      a.doc = { ...seen.doc, features: checked.features };
+      if (a.params) a.doc.params = a.params;
+      a.from = seen.doc;
+      a.partId = part.id;
+    }
+    return problems.length ? problems.join("\n") : null;
   }
 
   /** The box around a placed part, in the assembly (as assembled, not exploded); null before the part is built. */
@@ -1238,6 +1322,8 @@ export class AssemblyUI {
     const made = new Set<string>();
     let added = 0;
     const changing = reply.actions.some((a) => !["count", "mass", "holes", "select"].includes(a.do));
+    // The part documents as the answer found them, to tell a part the user changed while Claude worked.
+    const before = new Map(asm.parts.map((p) => [p.id, p.doc]));
     if (changing) this.checkpoint();
     const pick = (w: Where): AsmInstance[] => this.placementsWhere(w, facts, made);
     const boxOfSet = (list: AsmInstance[]) => boxOfAll(list.map((i) => this.placedBoxOf(i)));
@@ -1288,6 +1374,42 @@ export class AssemblyUI {
         added += list.length;
         if (list.length) did("added", list);
         else fail(`${name} holds no solids.`);
+        facts = this.partFacts().facts;
+        continue;
+      }
+      if (a.do === "changePart") {
+        // The part as Claude saw it: a part the user changed meanwhile is left as the user made it.
+        const part = a.partId ? asm.parts.find((p) => p.id === a.partId) : undefined;
+        if (!part || !a.doc || before.get(part.id) !== a.from) {
+          fail(`${a.part} changed while Claude was working, so Claude's change to ${a.part} was not made. Send the request again.`);
+          continue;
+        }
+        // A name no other part has (`self` may keep its own).
+        const freeName = (base: string, self?: AsmPart): string => {
+          const names = new Set(asm.parts.filter((p) => p !== self).map((p) => p.name));
+          let name = base;
+          for (let n = 2; names.has(name); n++) name = `${base} (${n})`;
+          return name;
+        };
+        let target = part;
+        const at = a.placement?.trim().toLowerCase();
+        const inst = at !== undefined ? asm.instances.find((i) => i.part === part.id && i.name.toLowerCase() === at) : undefined;
+        if (inst && asm.instances.some((i) => i.part === part.id && i !== inst)) {
+          // One placement changes alone: the placement gets a part of its own. A linked file stays with the first part.
+          const { path: _linked, ...rest } = part;
+          target = { ...rest, id: newId("pt"), name: freeName(a.name?.trim() || part.name), doc: part.doc };
+          asm.parts.push(target);
+          inst.part = target.id;
+          inst.name = `${target.name}:1`;
+        }
+        // A part document is replaced, never changed in place: the undo steps hold the documents by reference. The
+        // material and the finish stay as they are now (an action before in this answer may have set them).
+        target.doc = { ...part.doc, features: a.doc.features, name: target.name };
+        if (a.params) target.doc.params = a.params;
+        if (target === part && a.name?.trim()) renamePart(asm, part.id, freeName(a.name.trim(), part));
+        told(`${target.name} changed`);
+        await this.rebuild();
+        if (this.asm !== asm) break;
         facts = this.partFacts().facts;
         continue;
       }

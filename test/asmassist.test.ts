@@ -2,7 +2,9 @@
 // positions worked out from boxes (place, align, turn, circle).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { alignOffset, assemblySummary, assemblySystemPrompt, boxOfAll, briefPhrase, circleStep, parseAsmReply, placeOffset, turnAbout } from "../src/asmassist.ts";
+import { alignOffset, assemblySummary, assemblySystemPrompt, boxOfAll, briefPhrase, circleStep, frameText, parseAsmReply, partDetails, placeOffset, turnAbout } from "../src/asmassist.ts";
+import type { PartDetail } from "../src/asmassist.ts";
+import { axisQuat } from "../src/assembly.ts";
 import type { Box } from "../src/assembly.ts";
 
 const box = (min: number[], max: number[]): Box => ({ min: min as [number, number, number], max: max as [number, number, number] });
@@ -117,4 +119,40 @@ test("an answer after tool use: the JSON in a fence wins over braces in the word
   const sys = assemblySystemPrompt(["Aluminum 6061-T6"]);
   assert.match(sys, /You run in Claude Code with its tools/);
   assert.match(sys, /"do":"addFile"/);
+});
+
+test("changePart: the part, the complete feature list and the optional fields are checked; Mill's own fields are dropped", () => {
+  const r = parseAsmReply('{"note":"","actions":[{"do":"changePart","part":"Plate","features":[],"placement":"Plate:2","name":"Thin plate","doc":{},"from":{},"partId":"x"}]}');
+  assert.deepEqual(r.actions, [{ do: "changePart", part: "Plate", features: [], placement: "Plate:2", name: "Thin plate" }]);
+  assert.throws(() => parseAsmReply('{"note":"","actions":[{"do":"changePart","features":[]}]}'), /needs the name of a part/);
+  assert.throws(() => parseAsmReply('{"note":"","actions":[{"do":"changePart","part":"Plate"}]}'), /needs the complete feature list/);
+  assert.throws(() => parseAsmReply('{"note":"","actions":[{"do":"changePart","part":"Plate","features":[],"params":[{"name":"t"}]}]}'), /params as a list/);
+  assert.match(assemblySystemPrompt([]), /"do":"changePart"/);
+});
+
+test("where a placement puts a part: not turned, quarter turns by axis names, other turns as directions", () => {
+  assert.equal(frameText([0, 0, 0], [0, 0, 0, 1]), "origin at 0.00 0.00 0.00, not turned");
+  assert.equal(frameText([10, -25, 150], axisQuat([0, 0, 1], 90)), "origin at 10.0 -25.0 150, turned: part +x along assembly +y, part +y along -x, part +z along +z");
+  assert.equal(frameText([0, 0, 0], axisQuat([1, 0, 0], 180)), "origin at 0.00 0.00 0.00, turned: part +x along assembly +x, part +y along -y, part +z along -z");
+  assert.equal(frameText([0, 0, 0], axisQuat([0, 0, 1], 30)), "origin at 0.00 0.00 0.00, turned: part +x along assembly [0.866, 0.5, 0], part +y along [-0.5, 0.866, 0], part +z along +z");
+});
+
+test("the feature lists of the parts: in the order given until the budget is spent; the rest are named and never described", () => {
+  const made: string[] = [];
+  const item = (name: string, size: number) => ({
+    name,
+    detail: (): PartDetail => {
+      made.push(name);
+      return { name, kind: "made", text: "x".repeat(size), box: null, placements: Array.from({ length: 10 }, (_, k) => ({ name: `${name}:${k + 1}`, pos: [0, 0, 0], quat: [0, 0, 0, 1] })) };
+    },
+  });
+  const { text, shown } = partDetails([item("A", 500), item("B", 500), item("C", 10), item("D", 10)], 2000);
+  assert.deepEqual([...shown], ["A", "B"]);
+  assert.deepEqual(made, ["A", "B", "C"], "D is never described");
+  assert.match(text, /A:8: origin/);
+  assert.doesNotMatch(text, /A:9:/);
+  assert.match(text, /and 2 more placements/);
+  assert.match(text, /left out, as too many to send: C, D\./);
+  // The first part goes whatever its size.
+  assert.deepEqual([...partDetails([item("Big", 5000)], 100).shown], ["Big"]);
 });
