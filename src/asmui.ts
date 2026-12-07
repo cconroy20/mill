@@ -1256,6 +1256,41 @@ export class AssemblyUI {
         did("showAll", []);
         continue;
       }
+      if (a.do === "addFile") {
+        const file = a.path.trim();
+        const name = a.name?.trim() || file.split(/[\\/]/).pop() || file;
+        if (!this.deps.chooseStep) {
+          fail(`Adding ${name} from a file works in the desktop app.`);
+          continue;
+        }
+        if (!/\.(step|stp)$/i.test(file)) {
+          fail(`${name} is not a STEP file (.step or .stp).`);
+          continue;
+        }
+        let list: AsmInstance[] = [];
+        try {
+          const read = await this.readStep(name, 0, () => this.deps.kernel.splitSTEPFile(file));
+          if (!read || this.asm !== asm) break;
+          const split = read.split as SplitStep;
+          if (!room(split.places.length)) continue;
+          const others = asm.instances.slice();
+          list = await this.placeSplit(name, split, split.names?.solids ?? [], split.names?.tree ?? null, read.lap, file, true);
+          if (this.asm !== asm) break;
+          // The file keeps the places of the parts relative to each other; the whole file moves clear of the parts there before.
+          const box = boxOfSet(list);
+          if (others.length && box) shift(list, freeSpot({ ...asm, instances: others }, this.boxOf, box).map((v) => Math.round(v)) as V3);
+        } catch (err) {
+          this.deps.toast("");
+          fail(`Mill could not read ${name}: ${String((err as Error)?.message ?? err).replace(/\.$/, "")}.`);
+          continue;
+        }
+        for (const i of list) made.add(i.id);
+        added += list.length;
+        if (list.length) did("added", list);
+        else fail(`${name} holds no solids.`);
+        facts = this.partFacts().facts;
+        continue;
+      }
       if (a.do === "add" || a.do === "addHardware") {
         let doc: PartDocument;
         let source: string;
@@ -1597,11 +1632,13 @@ export class AssemblyUI {
    * Places the solids of a STEP file in the assembly. Each distinct solid becomes one part; a solid used many
    * times (a screw) is one part placed many times. Every placement keeps the place it has in the file, so the
    * assembly arrives assembled. `solids` and `tree` are the product records of the file, for the names.
-   * `source` is the STEP file on disk, for parts whose geometry is in the cache.
+   * `source` is the STEP file on disk, for parts whose geometry is in the cache. Within an answer of the Claude box
+   * (`inAnswer`), the placing is part of the undo step of the answer. Returns the new placements.
    */
-  private async placeSplit(name: string, split: SplitStep, solids: StepSolid[], tree: StepNode | null, lap: (stage: string) => void, source?: string): Promise<void> {
+  private async placeSplit(name: string, split: SplitStep, solids: StepSolid[], tree: StepNode | null, lap: (stage: string) => void, source?: string, inAnswer = false): Promise<AsmInstance[]> {
     const asm = this.asm;
-    if (!asm) return;
+    const placedNow: AsmInstance[] = [];
+    if (!asm) return placedNow;
     const base = name.replace(/\.[^.]+$/, "");
     const times = this.importTimes ?? {};
     const wide = String(split.parts.length).length;
@@ -1632,8 +1669,11 @@ export class AssemblyUI {
     let left: boolean[] = [];
     if (sub && split.places.length >= chooseFrom()) {
       const chosen = await this.chooseLeaveOut(name, split.places.length, sub, (split as SplitStep & { key?: string }).key ?? name);
-      if (this.asm !== asm) return;
-      if (!chosen) return void this.deps.toast(`Nothing added from ${name}`, 2400);
+      if (this.asm !== asm) return placedNow;
+      if (!chosen) {
+        this.deps.toast(`Nothing added from ${name}`, 2400);
+        return placedNow;
+      }
       // A group is left out if the user chose its name, or if the group holding the group is left out (outermost groups come first).
       sub.groups.forEach((g, i) => (left[i] = chosen.has(g.name) || (g.parent !== null && left[g.parent])));
       lap("choice");
@@ -1659,7 +1699,8 @@ export class AssemblyUI {
       return bodiesOf.get(sub?.names[k] ?? "");
     };
     const fresh = new Set<string>();
-    this.edit(() => {
+    const apply = (fn: () => void): void => (inAnswer ? fn() : this.edit(fn));
+    apply(() => {
       // Sub-assemblies become groups. A file added to parts that are already there comes in as one group of its own.
       // A group that is left out is not made (the groups inside are left out too).
       const groups: (AsmGroup | undefined)[] = (sub?.groups ?? []).map((g, k) => (left[k] ? undefined : { id: newId("g"), name: g.name }));
@@ -1681,6 +1722,7 @@ export class AssemblyUI {
           fresh.add(part.id);
         }
         const inst = placer.place(partIds[pl.part]);
+        placedNow.push(inst);
         inst.pos = pl.pos;
         inst.quat = pl.quat;
         if (g !== null) inst.group = groups[g]!.id;
@@ -1704,6 +1746,7 @@ export class AssemblyUI {
     this.deps.viewer.fit();
     this.importTimes = times;
     this.deps.toast(""); // the assembly in view says what came in: no summary
+    return placedNow;
   }
 
   /** After a new placement: build, move the part clear of the others, select it and bring everything into view. */

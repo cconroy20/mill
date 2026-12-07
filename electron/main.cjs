@@ -385,7 +385,55 @@ function findClaude() {
   return null;
 }
 
-ipcMain.handle("mill:claude", (_ev, { system, prompt }) => {
+// The folder where Claude works and saves what it downloads: Documents/Mill/Downloads.
+function claudeFolder() {
+  const dir = process.env.MILL_CLAUDE_DIR || path.join(app.getPath("documents"), "Mill", "Downloads");
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+// One short line for the Claude box about a tool Claude is using.
+function toolLine(name, input) {
+  const i = input || {};
+  const base = (p) => String(p || "").split(/[\\/]/).pop();
+  const cut = (t, n = 70) => {
+    const s = String(t || "").replace(/\s+/g, " ").trim();
+    return s.length > n ? `${s.slice(0, n - 1)}…` : s;
+  };
+  const host = (u) => {
+    try {
+      return new URL(u).host;
+    } catch {
+      return cut(u, 40);
+    }
+  };
+  switch (name) {
+    case "WebFetch":
+      return `Reading ${host(i.url)}`;
+    case "WebSearch":
+      return `Searching the web for ${cut(i.query, 50)}`;
+    case "Bash":
+      return i.description ? cut(i.description) : `Running ${cut(i.command, 50)}`;
+    case "Read":
+      return `Reading ${base(i.file_path)}`;
+    case "Write":
+    case "Edit":
+      return `Writing ${base(i.file_path)}`;
+    case "Glob":
+    case "Grep":
+      return "Looking through files";
+    case "Agent":
+    case "Task":
+      return i.description ? cut(i.description) : "Working on a part of the request";
+    default:
+      return `Using ${cut(String(name).replace(/^mcp__.*__/, "").replace(/_/g, " "), 40)}`;
+  }
+}
+
+// The Claude Code process of the request in progress, for Stop.
+let claudeChild = null;
+
+ipcMain.handle("mill:claude", (ev, { system, prompt }) => {
   const bin = findClaude();
   if (!bin) return { error: "Claude Code was not found on this Mac. Install Claude Code and sign in, then try again." };
   const { spawn } = require("node:child_process");
@@ -393,36 +441,75 @@ ipcMain.handle("mill:claude", (_ev, { system, prompt }) => {
     const env = { ...process.env };
     delete env.CLAUDECODE;
     delete env.CLAUDE_CODE_ENTRYPOINT;
-    // No tools, no project settings, no saved session: one question, one answer.
-    const args = ["-p", "--output-format", "json", "--system-prompt", system, "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"];
-    let out = "";
+    // Claude Code with its tools, the settings and MCP servers of the user, and no permission prompts (no one is
+    // there to answer a prompt). Mill's instructions follow the instructions of Claude Code. No saved session.
+    const args = ["-p", "--output-format", "stream-json", "--verbose", "--append-system-prompt", system, "--permission-mode", "bypassPermissions", "--no-session-persistence"];
+    let buf = "";
     let err = "";
+    let last = null;
     let done = false;
     const finish = (v) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      if (claudeChild === child) claudeChild = null;
       resolve(v);
     };
-    const child = spawn(bin, args, { env, cwd: app.getPath("temp") });
+    let cwd;
+    try {
+      cwd = claudeFolder();
+    } catch {
+      cwd = app.getPath("temp");
+    }
+    const child = spawn(bin, args, { env, cwd });
+    claudeChild = child;
     const timer = setTimeout(() => {
       child.kill();
-      finish({ error: "Claude did not answer within five minutes." });
-    }, 300000);
-    child.stdout.on("data", (d) => (out += d));
+      finish({ error: "Claude did not answer within 30 minutes." });
+    }, 1800000);
+    // One JSON event per line: tool uses go to the box as they happen; the result event holds the answer.
+    const line = (l) => {
+      if (!l.trim()) return;
+      let j;
+      try {
+        j = JSON.parse(l);
+      } catch {
+        return;
+      }
+      if (j.type === "result") last = j;
+      else if (j.type === "assistant" && Array.isArray(j.message?.content)) {
+        for (const c of j.message.content) if (c.type === "tool_use" && !ev.sender.isDestroyed()) ev.sender.send("mill:claude-step", toolLine(c.name, c.input));
+      }
+    };
+    child.stdout.on("data", (d) => {
+      buf += d;
+      const lines = buf.split("\n");
+      buf = lines.pop();
+      lines.forEach(line);
+    });
     child.stderr.on("data", (d) => (err += d));
     child.on("error", (e) => finish({ error: `Claude Code could not start: ${e.message}` }));
-    child.on("close", () => {
-      try {
-        const j = JSON.parse(out);
-        if (j.is_error) finish({ error: String(j.result || "Claude returned an error.") });
-        else finish({ text: String(j.result ?? "") });
-      } catch {
-        finish({ error: (err || out || "Claude Code gave no answer.").trim().slice(0, 400) });
-      }
+    child.on("close", (code, signal) => {
+      line(buf);
+      if (child.stopped) return finish({ error: "Stopped." });
+      if (last) {
+        if (last.is_error) finish({ error: String(last.result || "Claude returned an error.") });
+        else finish({ text: String(last.result ?? "") });
+      } else finish({ error: (err || "Claude Code gave no answer.").trim().slice(0, 400) });
     });
     child.stdin.end(prompt);
   });
+});
+
+// A request still running when Mill quits stops with Mill.
+app.on("will-quit", () => claudeChild?.kill());
+
+// Stop the request in progress.
+ipcMain.handle("mill:claude-stop", () => {
+  if (!claudeChild) return false;
+  claudeChild.stopped = true;
+  claudeChild.kill();
+  return true;
 });
 
 ipcMain.handle("mill:set-title", (_ev, { title, filePath, edited, unsaved }) => {

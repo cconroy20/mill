@@ -58,6 +58,8 @@ export type AsmAction =
   | { do: "add"; shape: string; sizes?: Record<string, number>; name?: string }
   /** A new piece of hardware from the library, placed beside the others. Length in millimeters. */
   | { do: "addHardware"; kind: string; size: string; length?: number }
+  /** The parts of a STEP file on this computer (one Claude downloaded, say), as one sub-assembly beside the others. */
+  | { do: "addFile"; path: string; name?: string }
   /** More placements of each part picked: `copies` new ones, each `step` further on (default: one copy beside the set). */
   | { do: "copy"; where: Where; copies?: number; step?: V3 }
   /** Copies around an axis: `count` in all, with the one there, over `angle` degrees (360: a full circle), about `center` or the middle of the parts picked by `around`. */
@@ -213,7 +215,9 @@ export function briefPhrase(verb: string, touched: Map<string, string>): string 
 /** The instructions for Claude in an assembly. */
 export function assemblySystemPrompt(materials: string[]): string {
   return [
-    "You work the assembly window of Mill, a CAD program. The user types a request about an assembly of parts. You answer with one JSON object and nothing else:",
+    "You work the assembly window of Mill, a CAD program. The user types a request about an assembly of parts.",
+    "You run in Claude Code with its tools: you can search and read the web, run commands, and read and write files on this computer. Use them when the request needs them, such as finding a part on the site of a supplier and downloading the STEP file. Save downloads in your working directory unless the user names another folder. Mill does what the actions below say: change the assembly only through them, never by writing the assembly file.",
+    "When the work is done, your final message is one JSON object and nothing else:",
     '{"note": "one or two plain sentences for the user", "actions": [ ... ]}',
     "",
     "Actions (in order; all together form one undo step):",
@@ -229,6 +233,7 @@ export function assemblySystemPrompt(materials: string[]): string {
     "Adding parts (each new part is placed beside the others; move it after with the actions below and {\"new\":true}):",
     '{"do":"add","shape":"<shape>","sizes":{"<key>":mm,...},"name":"optional part name"}  (a shape stands on the XY plane, centered on the origin of the part, and rises along +Z; a bar section runs along +Z)',
     '{"do":"addHardware","kind":"<kind>","size":"<size>","length":mm}  (screws and pins need a length; inch screws take mm too, 25.4 per inch; a screw points down -Z from the face under its head)',
+    '{"do":"addFile","path":"/full/path/to/file.step","name":"optional name"}  (a STEP file on this computer, .step or .stp; unpack a zip first. The parts of the file keep their places relative to each other and come in as one sub-assembly beside the others)',
     "",
     "Copying and moving (the parts picked move or turn together, as one body; mates may pull a mated part back):",
     '{"do":"copy","where":W,"copies":n,"step":[dx,dy,dz]}  (n new copies of each part picked, each step further on; without step, one copy goes beside)',
@@ -255,12 +260,15 @@ export function assemblySystemPrompt(materials: string[]): string {
 
 /** The JSON object in Claude's answer, checked. Throws with a message for the user if the answer is not usable. */
 export function parseAsmReply(text: string): AsmReply {
+  // The JSON in a fence, if Claude put one around the JSON; else the outermost braces.
+  const fence = /```(?:json)?\s*([\s\S]*?)```/.exec(text);
+  if (fence && fence[1].includes("{")) text = fence[1];
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
   if (start < 0 || end < start) throw new Error("Claude's answer held no actions");
   const j = JSON.parse(text.slice(start, end + 1));
   const actions: AsmAction[] = [];
-  const DOS = ["hide", "show", "only", "showAll", "select", "material", "finish", "color", "delete", "count", "mass", "holes", "add", "addHardware", "copy", "circle", "move", "rotate", "place", "align"];
+  const DOS = ["hide", "show", "only", "showAll", "select", "material", "finish", "color", "delete", "count", "mass", "holes", "add", "addHardware", "addFile", "copy", "circle", "move", "rotate", "place", "align"];
   const bad = (a: any, why: string): never => {
     throw new Error(`Claude's ${a.do} action ${why}`);
   };
@@ -270,13 +278,16 @@ export function parseAsmReply(text: string): AsmReply {
   let added = 0;
   for (const a of Array.isArray(j.actions) ? j.actions : []) {
     if (!a || !DOS.includes(a.do)) throw new Error(`Claude asked for an action Mill does not have: ${JSON.stringify(a?.do)}`);
-    if (a.do !== "showAll" && a.do !== "add" && a.do !== "addHardware") a.where = pick(a.where);
+    if (!["showAll", "add", "addHardware", "addFile"].includes(a.do)) a.where = pick(a.where);
     switch (a.do) {
       case "add":
         if (typeof a.shape !== "string") bad(a, "names no shape");
         break;
       case "addHardware":
         if (typeof a.kind !== "string" || typeof a.size !== "string") bad(a, "needs a kind and a size");
+        break;
+      case "addFile":
+        if (typeof a.path !== "string" || !a.path.trim()) bad(a, "needs the path of a STEP file");
         break;
       case "copy": {
         const n = a.copies ?? 1;

@@ -17,6 +17,9 @@ contextBridge.exposeInMainWorld("millNative", {
   setUnits: (u) => ipcRenderer.send("mill:units", u),
   setExportState: (st) => ipcRenderer.send("mill:export-state", st),
   claude: (opts) => ipcRenderer.invoke("mill:claude", opts),
+  claudeStop: () => ipcRenderer.invoke("mill:claude-stop"),
+  // A short line about each tool Claude uses while a request runs.
+  onClaudeStep: (fn) => ipcRenderer.on("mill:claude-step", (_ev, text) => fn(String(text))),
   read: (path) => ipcRenderer.invoke("mill:read", path),
   chooseStep: (title) => ipcRenderer.invoke("mill:choose-step", title),
   saveShared: (opts) => ipcRenderer.invoke("mill:save-shared", opts),

@@ -106,3 +106,15 @@ test("the phrases of the short line: one placement named, more counted", () => {
   assert.equal(briefPhrase("material", three), "material set");
   assert.equal(briefPhrase("hidden", new Map()), "no part hidden");
 });
+
+test("an answer after tool use: the JSON in a fence wins over braces in the words before; a STEP file needs a path", () => {
+  const text = 'I read the page {with braces} and saved the file.\n```json\n{"note":"Added the bracket.","actions":[{"do":"addFile","path":"/tmp/bracket.step"}]}\n```';
+  const r = parseAsmReply(text);
+  assert.equal(r.note, "Added the bracket.");
+  assert.deepEqual(r.actions, [{ do: "addFile", path: "/tmp/bracket.step" }]);
+  assert.throws(() => parseAsmReply('{"note":"","actions":[{"do":"addFile"}]}'), /needs the path of a STEP file/);
+  // The instructions tell Claude about the tools and the action.
+  const sys = assemblySystemPrompt(["Aluminum 6061-T6"]);
+  assert.match(sys, /You run in Claude Code with its tools/);
+  assert.match(sys, /"do":"addFile"/);
+});

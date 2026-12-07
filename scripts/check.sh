@@ -40,6 +40,10 @@ if [ "$1" != "--no-dist" ]; then
   node test/electron-geomcache.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-geomcache.log 2>&1; rc=$?
   tail -1 /tmp/mill-electron-geomcache.log
   note desktop-geometry-cache $rc
+  # The Claude box runs Claude Code with its tools: the steps shown, Stop, and a downloaded STEP file added (a stand-in for claude).
+  node test/electron-claude.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-claude.log 2>&1; rc=$?
+  tail -1 /tmp/mill-electron-claude.log
+  note desktop-claude-tools $rc
   # The built-in kernel still starts when the native one is switched off.
   MILL_KERNEL=wasm node test/electron-smoke.mjs > /tmp/mill-electron-wasm.log 2>&1; rc=$?
   tail -1 /tmp/mill-electron-wasm.log

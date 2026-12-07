@@ -239,6 +239,15 @@ await step("Mill tells which holes line up between two parts, by how much the ot
   assert.match(await ask("check everything"), /holes action needs a tolerance in millimeters/);
 });
 
+await step("in the browser, a STEP file on disk is not added, and the box says so", async () => {
+  const n = await st("a.asm.instances.length");
+  await answer({ note: "Added the bracket.", actions: [{ do: "addFile", path: "/tmp/bracket.step" }] });
+  const text = await ask("add the bracket from the web");
+  assert.match(text, /works in the desktop app/);
+  assert.equal(await brief(), "Not done");
+  assert.equal(await st("a.asm.instances.length"), n);
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
 await browser.close(); await server.close();

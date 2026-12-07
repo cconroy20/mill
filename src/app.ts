@@ -96,6 +96,10 @@ interface NativeBridge {
   setTitle(opts: { title: string; filePath?: string; edited?: boolean; unsaved?: string[] }): Promise<void>;
   onCommand(fn: (command: string, arg: any) => void): void;
   claude?(opts: { system: string; prompt: string }): Promise<{ text?: string; error?: string }>;
+  /** Stops the Claude request in progress. */
+  claudeStop?(): Promise<boolean>;
+  /** Calls `fn` with a short line about each tool Claude uses while a request runs. */
+  onClaudeStep?(fn: (text: string) => void): void;
   /** The text of a file by its full path, or null if the file cannot be read. */
   read?(path: string): Promise<string | null>;
   /** The path of a STEP file the user picks, or null. */
@@ -3478,6 +3482,21 @@ let assistAsk: ((system: string, prompt: string) => Promise<string>) | null = na
     }
   : null;
 let assistBusy = false;
+// While a request runs: shows a short line about each tool Claude uses (desktop app).
+let assistStep: ((text: string) => void) | null = null;
+native?.onClaudeStep?.((text) => assistStep?.(text));
+
+/** The Claude box at work: the input waits, and Send becomes Stop where a request can be stopped. */
+function assistWorking(on: boolean): void {
+  assistBusy = on;
+  $("assist").classList.toggle("busy", on);
+  ($("assist-input") as HTMLTextAreaElement).disabled = on;
+  const send = $("assist-send");
+  const stop = on && !!native?.claudeStop;
+  send.textContent = stop ? "Stop" : "Send";
+  send.classList.toggle("stop", stop);
+  send.title = stop ? "Stop Claude: nothing of this request is applied" : "";
+}
 
 // ---------- the conversation of the Claude box ----------
 
@@ -3575,7 +3594,7 @@ function toggleAssist(show?: boolean): void {
   if (!on) return;
   if (!el.firstChild) {
     const input = h("textarea", { id: "assist-input", rows: "2", spellcheck: false, placeholder: "Describe a new part or a change. Example: start with a 2 inch cube with chamfered edges" }) as HTMLTextAreaElement;
-    const send = h("button", { id: "assist-send", class: "btn primary", onclick: () => void sendAssist() }, "Send");
+    const send = h("button", { id: "assist-send", class: "btn primary", onclick: () => (assistBusy ? void native?.claudeStop?.() : void sendAssist()) }, "Send");
     input.addEventListener("keydown", (ev) => {
       ev.stopPropagation();
       if (ev.key === "Enter" && !ev.shiftKey) {
@@ -3618,7 +3637,8 @@ async function sendAsmAssist(request: string, say: (text: string, cls?: string) 
   say("Asking Claude…", "busy");
   const materials = ALL_MATERIALS.map((m) => m.name);
   const talk = talkOf();
-  const text = await assistAsk!(assemblySystemPrompt(materials), `${earlierText(talk)}${asm.assistSummary()}\n\nRequest: ${request}`);
+  const file = asm.filePath ? `The assembly file: ${asm.filePath}\n` : "";
+  const text = await assistAsk!(assemblySystemPrompt(materials), `${earlierText(talk)}${file}${asm.assistSummary()}\n\nRequest: ${request}`);
   let reply: ReturnType<typeof parseAsmReply>;
   try {
     reply = parseAsmReply(text);
@@ -3644,27 +3664,26 @@ async function sendAssist(): Promise<void> {
   const request = input.value.trim();
   if (!request || assistBusy) return;
   if (!assistAsk) return say("The Claude box works in the desktop app, through the Claude Code sign-in on this Mac.", "bad");
+  assistStep = (t) => say(`${t}…`, "busy");
   if (asmAssist()) {
-    assistBusy = true;
-    $("assist").classList.add("busy");
-    (input as any).disabled = true;
+    assistWorking(true);
     showTalk(request);
     try {
       if (await sendAsmAssist(request, say)) input.value = "";
     } catch (err: any) {
       say(String(err?.message ?? err), "bad");
     } finally {
-      assistBusy = false;
-      $("assist").classList.remove("busy");
-      (input as any).disabled = false;
+      assistStep = null;
+      assistWorking(false);
       input.focus();
     }
     return;
   }
-  if (state.mode.kind !== "idle") return say("Finish the profile or the current tool first.", "bad");
-  assistBusy = true;
-  $("assist").classList.add("busy");
-  (input as any).disabled = true;
+  if (state.mode.kind !== "idle") {
+    assistStep = null;
+    return say("Finish the profile or the current tool first.", "bad");
+  }
+  assistWorking(true);
   showTalk(request);
   const wasEmpty = features().length === 0;
   const talk = talkOf();
@@ -3705,9 +3724,8 @@ async function sendAssist(): Promise<void> {
     say(String(err?.message ?? err), "bad");
     void rebuild();
   } finally {
-    assistBusy = false;
-    $("assist").classList.remove("busy");
-    (input as any).disabled = false;
+    assistStep = null;
+    assistWorking(false);
     input.focus();
   }
 }
