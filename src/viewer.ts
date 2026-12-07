@@ -63,6 +63,8 @@ export interface PlacedItem {
   look?: Look;
   /** The faces of the part, for the tool marks of a machined finish. */
   faces?: FaceMeta[];
+  /** A surface body (faces that enclose no volume): cut by a section, but left out of the count that fills the cut. */
+  surface?: boolean;
 }
 
 interface PlacedObject {
@@ -757,7 +759,8 @@ export class Viewer {
     this.mesh.castShadow = showy && !seeThrough;
     this.mesh.receiveShadow = showy;
     this.partGroup.add(this.mesh);
-    if (this.activeClip().length) this.buildCap(geom);
+    // A surface body has no inside: the section cuts the body but fills nothing (the count of faces needs a closed solid).
+    if (this.activeClip().length && !result.surface) this.buildCap(geom);
 
     // Edges of the part; seams of closed surfaces are left out.
     const pts: number[] = [];
@@ -1850,7 +1853,8 @@ export class Viewer {
         batch.edges = this.batchEdges(batch.thin, mesh, cut, ghost);
         group.add(batch.edges);
       }
-      if (cut) {
+      // The fill of a section counts the faces of closed solids only: an open skin would upset the count for every part around it.
+      if (cut && !list[0].surface) {
         for (const sm of this.stencilMaterials()) {
           const st = new THREE.InstancedMesh(geom, sm, list.length);
           st.instanceMatrix = mesh.instanceMatrix;
@@ -1887,8 +1891,9 @@ export class Viewer {
         }
         g.add(ls);
       }
-      if (cut) {
+      if (cut && !item.surface) {
         // Stencil passes for the cut face, as for a single part: the cap is drawn where the plane is inside a solid.
+        // Not for a surface body, which encloses nothing and would upset the count for the parts around it.
         for (const sm of this.stencilMaterials()) {
           const stencil = new THREE.Mesh(geom, sm);
           stencil.renderOrder = 1;

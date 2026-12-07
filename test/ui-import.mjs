@@ -134,6 +134,18 @@ await step("a STEP file of surfaces opens as a surface body, drawn, with no volu
   assert.doesNotMatch(await page.textContent("#partinfo"), /Mass/);
 });
 
+await step("in a section a surface body is cut, but only closed solids count for the fill of the cut", async () => {
+  // A solid block beside the open box; the open box would upset the count for the block if the box took part.
+  await page.evaluate(() => window.mill.asm.addDocument({ format: "mill-part", version: 1, name: "Block", units: "mm", features: [
+    { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 30, h: 30 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 10, op: "add" }] }));
+  await page.waitForFunction(() => window.mill.viewer.placed.size === 2, null, { timeout: 60000 }); await settle(400);
+  await page.click("#sectionbtn"); await settle(500);
+  const stencils = await page.evaluate(() => { const a = window.mill.asm; const v = window.mill.viewer; return a.asm.instances.map((i) => [a.built.get(i.part).result.surface ? "surface" : "solid", v.placed.get(i.id).group.children.filter((c) => c.material?.stencilWrite).length]); });
+  assert.deepEqual(stencils, [["surface", 0], ["solid", 2]]);
+  await page.click("#sectionbtn"); await settle(300);
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
 await browser.close(); await server.close();

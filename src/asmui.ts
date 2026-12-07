@@ -574,7 +574,7 @@ export class AssemblyUI {
     const m = this.materialOf().get(inst.part);
     // The quick render draws a part in the look of its material and finish; a part with neither is drawn plain. The palette colors are for the working view.
     const look = m?.material || m?.finish ? lookOf(m.material, m.finish) : undefined;
-    return { id: inst.id, key: `${inst.part}:${b.stamp}`, mesh: b.result.mesh, edges: b.result.edges, pos, quat, color: inst.color ?? PART_COLORS[0], look, faces: b.result.faces };
+    return { id: inst.id, key: `${inst.part}:${b.stamp}`, mesh: b.result.mesh, edges: b.result.edges, pos, quat, color: inst.color ?? PART_COLORS[0], look, faces: b.result.faces, surface: !!b.result.surface };
   }
 
   private show(): void {
