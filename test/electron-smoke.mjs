@@ -77,7 +77,15 @@ const fileMenu = await app.evaluate(({ Menu }) => {
   return flat(Menu.getApplicationMenu().items);
 });
 if (process.env.MILL_SHOT) await page.screenshot({ path: process.env.MILL_SHOT });
-for (const want of ["New Part", "New Assembly", "Open…", "Save", "Export", "STEP…", "GLB (glTF)…", "Drawing…", "Drawing as DXF…", "Parts List of the Assembly (CSV)…", "Units", "Millimeters", "Inches", "Close Tab"]) assert.ok(fileMenu.includes(want), `menu entry ${want}`);
+for (const want of ["New Part", "New Assembly", "Open…", "Save", "Save a Copy for Sharing…", "Export…", "Show or Hide Hardware", "Parameters", "Units", "Millimeters", "Inches", "Close Tab"]) assert.ok(fileMenu.includes(want), `menu entry ${want}`);
+// What the view row and the keys do is not repeated in the menu bar, nor are the tools of developers.
+for (const gone of ["STEP…", "Isometric", "Quick Render", "Next Tab", "Reload", "Toggle Developer Tools"]) assert.ok(!fileMenu.includes(gone), `no menu entry ${gone}`);
+// File > Export… opens the list of exports of the window, which shows what applies to the part in view.
+await app.evaluate(({ Menu }) => { const find = (items) => { for (const i of items) { if (i.label === "Export…") return i; const s = i.submenu && find(i.submenu.items); if (s) return s; } return null; }; find(Menu.getApplicationMenu().items).click(); });
+await page.waitForTimeout(400);
+const exports = await page.evaluate(() => ({ shown: !document.getElementById("menu").hidden, entries: [...document.querySelectorAll("#menu button span")].map((q) => q.textContent) }));
+assert.ok(exports.shown && exports.entries.includes("STEP") && exports.entries.includes("Picture PNG"), `the export list: ${JSON.stringify(exports)}`);
+await page.keyboard.press("Escape");
 console.log("console errors:", errors.length ? errors : "none");
 fs.rmSync(out); fs.rmSync(stepOut); fs.rmSync(pdfOut);
 // A window with changes that are not saved asks before closing. Cancel keeps the window; Close lets the window go.

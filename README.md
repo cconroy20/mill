@@ -109,14 +109,14 @@ Files from SolidWorks, Fusion and other CAD programs cannot be opened directly. 
 
 - ⌘S saves a part as a `.mill` file and an assembly as a `.millasm` file. Both are plain JSON. The app asks before the window closes with changes that are not saved to a file.
 - File > Save a Copy for Sharing writes one `.millasm` file with the geometry of the parts inside, for an assembly made from a large STEP file. The copy opens on any computer, with no STEP file needed.
-- File > Export writes STEP, STL, 3MF, OBJ, GLB or PLY. STEP keeps exact surfaces for other CAD programs and for machine shops. The other five are meshes for printing and display.
+- File > Export (⌘E) lists the exports that apply to the part or the assembly in view. A part exports as STEP, STL, 3MF, OBJ, GLB or PLY. STEP keeps exact surfaces for other CAD programs and for machine shops. The other five are meshes for printing and display.
 - File > Export also writes DXF: the outline of a selected face, a profile, or a top, front or right view.
 - Export > Picture PNG saves the view with a transparent background, trimmed to the part, at a width in pixels set in a small panel (the last width is kept). With Render on, the picture shows the finished part, and a box in the panel keeps or leaves out the shadow on the ground.
 - Export > Drawing makes a sheet with three views, an isometric view, dimensions, hole callouts and a title block, as PDF or DXF. An assembly drawing adds a parts list with balloons.
 
 ## 3D printing
 
-File > Export > For 3D Printing opens a panel that prepares one part for a printer.
+File > Export, then For 3D Printing, opens a panel that prepares one part for a printer.
 
 - Printer sets the size of the bed. The list holds the Bambu Lab printers: P1S, P1P, X1 Carbon, X1E, P2S, A1, A1 mini, H2S, H2D and H2C.
 - On the bed sets the side of the part that lies on the bed. The first choice needs the least support. The view shows the part as laid on the bed.

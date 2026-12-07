@@ -4330,11 +4330,7 @@ function openExportMenu(): void {
       h("hr"),
       entry("Parts list CSV", "count, material, mass", () => void asm.exportBom()),
     );
-    const r0 = (document.querySelector('[data-tool="Export"]') as HTMLElement).getBoundingClientRect();
-    menu.hidden = false;
-    menu.style.top = `${r0.bottom + 6}px`;
-    // The menu hangs from the Export button and stays inside the window.
-    menu.style.left = `${Math.max(8, Math.min(r0.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
+    placeExportMenu();
     return;
   }
   const face = selectedFaces().find((f) => f.planar);
@@ -4367,11 +4363,22 @@ function openExportMenu(): void {
     h("hr"),
     item("Drawing", "views, dimensions, PDF or DXF", "drawing"),
   );
-  const btn = document.querySelector('[data-tool="Export"]') as HTMLElement;
-  const r = btn.getBoundingClientRect();
+  placeExportMenu();
+}
+
+/** The export list hangs from the Export button, inside the window; with no button in view (the desktop app, from File > Export), it opens in the middle. */
+function placeExportMenu(): void {
+  const menu = $("menu");
+  const btn = document.querySelector('[data-tool="Export"]') as HTMLElement | null;
+  const r = btn && btn.offsetParent ? btn.getBoundingClientRect() : null;
   menu.hidden = false;
-  menu.style.top = `${r.bottom + 6}px`;
-  menu.style.left = `${Math.max(8, r.right - 250)}px`;
+  if (r) {
+    menu.style.top = `${r.bottom + 6}px`;
+    menu.style.left = `${Math.max(8, Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
+  } else {
+    menu.style.top = `${Math.max(8, (window.innerHeight - menu.offsetHeight) / 2)}px`;
+    menu.style.left = `${Math.max(8, (window.innerWidth - menu.offsetWidth) / 2)}px`;
+  }
 }
 
 /** Commands sent by the menus of the desktop app. */
@@ -4410,6 +4417,9 @@ function runCommand(command: string, arg: any): void {
       break;
     case "export":
       void exportFile(arg);
+      break;
+    case "export-menu":
+      openExportMenu();
       break;
     case "undo":
       if (typing) document.execCommand("undo");
