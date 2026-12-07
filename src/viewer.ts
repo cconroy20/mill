@@ -2,6 +2,7 @@
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import * as THREE from "three";
 import { MeshBVH, acceleratedRaycast } from "three-mesh-bvh";
+import { MeshoptSimplifier } from "meshoptimizer";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
@@ -72,6 +73,8 @@ interface PlacedObject {
   batch?: undefined;
   /** In a large assembly: the bounding box drawn in place of the part while the part is small on screen. */
   box?: THREE.Mesh;
+  /** In a large assembly: the part with its simplified mesh, at a middle size on screen (made when first needed). */
+  mid?: THREE.Mesh;
 }
 
 /**
@@ -94,14 +97,16 @@ interface Batch {
    * of view are left out of the frame. `mesh` then holds every copy for picking but is not drawn in full detail.
    * `where` gives, for each copy, its group and its place in the group.
    */
-  groups: { mesh: THREE.InstancedMesh; stale: boolean; edges: THREE.LineSegments | null }[];
+  groups: { mesh: THREE.InstancedMesh; stale: boolean; edges: THREE.LineSegments | null; mid?: THREE.InstancedMesh }[];
+  /** The copies drawn with the simplified mesh of the part, at a middle size on screen (made when first needed). */
+  mid?: THREE.InstancedMesh;
   /** The edge lines of the copies, thin, on the same instance matrices as `mesh` (null for a part with no edges, or in groups). */
   edges: THREE.LineSegments | null;
   /** The edge lines as segment ends, for the groups. */
   thin: Float32Array | null;
   where: Int32Array;
   /** How the batch is drawn now (applyDetail). */
-  tier: "full" | "box" | "none";
+  tier: Tier;
 }
 
 /** A batch with more triangles than this in all its copies is drawn in full in groups by place (tests set fewer)... */
@@ -109,8 +114,19 @@ const groupTriangles = (): number => Number(globalThis.localStorage?.getItem("mi
 /** ...of at most this many groups. */
 const MOST_GROUPS = 16;
 
-/** A copy in a batch is drawn in full from this size on screen (the diameter of its bounding sphere, in pixels)... */
-const FULL_DETAIL_PX = 16;
+/** How a part of a large assembly is drawn: in full, with its simplified mesh, as its box, or not at all. */
+type Tier = "full" | "mid" | "box" | "none";
+/** A part in a large assembly is drawn in full from this size on screen (the diameter of its bounding sphere, in pixels)... */
+const FULL_DETAIL_PX = 96;
+/** ...with its simplified mesh from this size... */
+const MID_DETAIL_PX = 16;
+
+/** The tier of a part of a given size on screen; `coarse`: the part has a simplified mesh (else full detail stands in). */
+function tierOf(px: number, coarse: boolean): Tier {
+  if (px >= FULL_DETAIL_PX) return "full";
+  if (px >= MID_DETAIL_PX) return coarse ? "mid" : "full";
+  return px >= SEEN_PX ? "box" : "none";
+}
 /** ...as its bounding box below that size, and not at all below this one. */
 const SEEN_PX = 0.75;
 /** While the view moves, a batch with more triangles than this in all its copies is drawn as boxes. */
@@ -128,7 +144,41 @@ function boxOf(geom: THREE.BufferGeometry): THREE.BoxGeometry {
   return box;
 }
 
-type TreeGeometry = THREE.BufferGeometry & { boundsTree?: MeshBVH };
+type TreeGeometry = THREE.BufferGeometry & { boundsTree?: MeshBVH; coarse?: THREE.BufferGeometry | null };
+
+/**
+ * A simplified mesh of a part (meshoptimizer), for a middle size on screen: about an eighth of the triangles, no
+ * further from the part than 2% of its size. The positions and normals are shared with the full mesh; only the
+ * triangles differ. Null for a mesh that does not simplify well, or that is small already.
+ */
+function coarsen(g: TreeGeometry): void {
+  if (g.coarse !== undefined || !g.index) return;
+  const index = g.index.array as Uint32Array;
+  g.coarse = null;
+  if (index.length < 3 * 1500 || !MeshoptSimplifier.supported) return;
+  const positions = (g.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
+  const [fewer] = MeshoptSimplifier.simplify(index, positions, 3, Math.max(3 * 200, Math.floor(index.length / 8 / 3) * 3), 0.02);
+  if (fewer.length > index.length * 0.6) return;
+  const c = new THREE.BufferGeometry();
+  c.setAttribute("position", g.getAttribute("position"));
+  c.setAttribute("normal", g.getAttribute("normal"));
+  c.setIndex(new THREE.BufferAttribute(fewer, 1));
+  c.boundingBox = g.boundingBox;
+  c.boundingSphere = g.boundingSphere;
+  g.coarse = c;
+}
+
+/** An instanced mesh on the instances of another (the same matrices and colors), with another geometry. */
+function sameCopies(on: THREE.InstancedMesh, geom: THREE.BufferGeometry): THREE.InstancedMesh {
+  const m = new THREE.InstancedMesh(geom, on.material, on.count);
+  m.instanceMatrix = on.instanceMatrix;
+  m.instanceColor = on.instanceColor;
+  m.boundingSphere = on.boundingSphere;
+  m.castShadow = on.castShadow;
+  m.receiveShadow = on.receiveShadow;
+  m.raycast = () => {}; // picking goes to the batch itself
+  return m;
+}
 
 /** A search tree over the triangles of a mesh (three-mesh-bvh). "indirect" keeps the order of the triangles, which the face ranges of the part refer to. */
 function growTree(g: TreeGeometry): void {
@@ -1461,24 +1511,28 @@ export class Viewer {
         const px = 2 * b.radius * pxPerUnit;
         // While the view moves, a batch of many triangles in all (hundreds of copies of a detailed part) is drawn as boxes.
         const heavy = moving && b.mesh.count * ((b.mesh.geometry.index?.count ?? 0) / 3) > MOVING_BATCH_TRIANGLES;
-        const full = (px >= FULL_DETAIL_PX && !heavy) || !!this.section;
-        const seen = px >= SEEN_PX || !!this.section;
-        b.tier = seen ? (full ? "full" : "box") : "none";
-        // In full detail a batch in groups draws the groups (the section view draws the whole batch, for its stencils).
+        const coarse = (b.mesh.geometry as TreeGeometry).coarse;
+        b.tier = this.section ? "full" : heavy ? (px >= SEEN_PX ? "box" : "none") : tierOf(px, !!coarse);
+        // A batch in groups draws the groups (the section view draws the whole batch, for its stencils).
         const grouped = b.groups.length > 0 && !this.section;
+        const drawn = b.tier === "full" || b.tier === "mid";
         b.mesh.visible = b.tier === "full" && !grouped;
         for (const st of b.stencils) st.visible = b.mesh.visible;
+        if (b.tier === "mid" && !grouped && !b.mid) grp.add((b.mid = sameCopies(b.mesh, coarse!)));
+        if (b.mid) b.mid.visible = b.tier === "mid" && !grouped;
         // Edge lines on copies large enough on screen, and not while the view moves.
-        const lines = b.tier === "full" && !moving && (px >= LINES_PX || !!this.section);
+        const lines = drawn && !moving && (px >= LINES_PX || !!this.section);
         if (b.edges) b.edges.visible = lines && !grouped;
         for (const g of b.groups) {
-          g.mesh.visible = b.tier === "full" && grouped;
-          if (g.mesh.visible && g.stale) {
+          if (grouped && drawn && g.stale) {
             g.mesh.computeBoundingSphere();
             if (g.edges) g.edges.geometry.boundingSphere = g.mesh.boundingSphere;
             g.stale = false;
           }
-          if (g.edges) g.edges.visible = g.mesh.visible && lines;
+          g.mesh.visible = grouped && b.tier === "full";
+          if (grouped && b.tier === "mid" && !g.mid) grp.add((g.mid = sameCopies(g.mesh, coarse!)));
+          if (g.mid) g.mid.visible = grouped && b.tier === "mid";
+          if (g.edges) g.edges.visible = grouped && lines;
         }
         b.box.visible = b.tier === "box";
       }
@@ -1488,11 +1542,20 @@ export class Viewer {
     for (const o of this.placed.values()) {
       if (o.batch || !o.box) continue;
       const px = 2 * o.mesh.geometry.boundingSphere!.radius * pxPerUnit;
-      const full = px >= FULL_DETAIL_PX || !!this.section;
-      const seen = px >= SEEN_PX || !!this.section;
-      o.mesh.visible = seen && full;
-      o.box.visible = seen && !full;
-      if (o.lines) o.lines.visible = !moving && seen && full && (px >= LINES_PX || !!this.section);
+      const coarse = (o.mesh.geometry as TreeGeometry).coarse;
+      const tier: Tier = this.section ? "full" : tierOf(px, !!coarse);
+      if (tier === "mid" && !o.mid) {
+        o.mid = new THREE.Mesh(coarse!, o.mesh.material);
+        o.mid.castShadow = o.mesh.castShadow;
+        o.mid.receiveShadow = o.mesh.receiveShadow;
+        o.mid.userData.placedId = o.mesh.userData.placedId; // picked as drawn
+        o.mid.raycast = treeRaycast;
+        o.group.add(o.mid);
+      }
+      o.mesh.visible = tier === "full";
+      if (o.mid) o.mid.visible = tier === "mid";
+      o.box.visible = tier === "box";
+      if (o.lines) o.lines.visible = !moving && (tier === "full" || tier === "mid") && (px >= LINES_PX || !!this.section);
     }
   }
 
@@ -1504,14 +1567,21 @@ export class Viewer {
   /** Makes the search trees for picking between frames, smallest meshes first, about 12 ms of work at a time. */
   private growTrees(): void {
     clearTimeout(this.treeTimer);
-    const todo = [...this.placedGeoms.values()].map((g) => g.geom as TreeGeometry).filter((g) => !g.boundsTree && g.index);
+    // A large assembly gets simplified meshes too, for parts of a middle size on screen (applyDetail).
+    const large = [...this.placed.values()].some((o) => o.batch || o.box);
+    const todo = [...this.placedGeoms.values()].map((g) => g.geom as TreeGeometry).filter((g) => g.index && (!g.boundsTree || (large && g.coarse === undefined)));
     todo.sort((a, b) => a.index!.count - b.index!.count);
     const step = (): void => {
       const until = performance.now() + 12;
-      while (todo.length && performance.now() < until) growTree(todo.shift()!);
+      while (todo.length && performance.now() < until) {
+        const g = todo.shift()!;
+        growTree(g);
+        if (large) coarsen(g);
+      }
       if (todo.length) this.treeTimer = window.setTimeout(step, 16);
+      this.needsRender = true;
     };
-    if (todo.length) this.treeTimer = window.setTimeout(step, 200);
+    if (todo.length) void MeshoptSimplifier.ready.then(() => (this.treeTimer = window.setTimeout(step, 200)));
   }
 
   /**
@@ -1708,7 +1778,7 @@ export class Viewer {
       if (!b || o !== b.mesh) continue;
       b.box.geometry.dispose();
       (b.box.material as THREE.Material).dispose();
-      for (const m of [b.mesh, b.box, ...b.stencils, ...b.groups.map((g) => g.mesh)]) m.dispose();
+      for (const m of [b.mesh, b.box, ...b.stencils, ...b.groups.map((g) => g.mesh), ...[b.mid, ...b.groups.map((g) => g.mid)].filter((x): x is THREE.InstancedMesh => !!x)]) m.dispose();
       for (const e of [b.edges, ...b.groups.map((g) => g.edges)]) {
         if (!e) continue;
         e.geometry.dispose();
@@ -1788,6 +1858,7 @@ export class Viewer {
       mesh.castShadow = showy && !seeThrough;
       mesh.receiveShadow = showy;
       mesh.userData.placedId = item.id;
+      mesh.userData.full = true;
       mesh.raycast = treeRaycast;
       const g = new THREE.Group();
       g.position.set(item.pos[0], item.pos[1], item.pos[2]);
@@ -1834,6 +1905,7 @@ export class Viewer {
     for (const [key, g] of this.placedGeoms) {
       if (used.has(g.geom)) continue;
       g.geom.dispose();
+      (g.geom as TreeGeometry).coarse?.dispose();
       g.lines?.dispose();
       this.placedGeoms.delete(key);
     }
@@ -1959,7 +2031,7 @@ export class Viewer {
     for (const o of this.asmGroup.children) {
       if (o instanceof THREE.InstancedMesh) {
         const b = o.userData.batch as Batch | undefined;
-        if (b && ((o === b.mesh && b.tier === "full") || (o === b.box && b.tier === "box"))) targets.push(o);
+        if (b && ((o === b.mesh && (b.tier === "full" || b.tier === "mid")) || (o === b.box && b.tier === "box"))) targets.push(o);
       } else for (const c of o.children) if (c.userData.placedId && c.visible) targets.push(c);
     }
     const hits = this.raycaster.intersectObjects(targets, false);
@@ -1968,7 +2040,7 @@ export class Viewer {
     const batch = hit.object.userData.batch as Batch | undefined;
     const id = batch ? batch.ids[hit.instanceId ?? -1] : (hit.object.userData.placedId as string);
     // A face is known only on the part itself (mates and measures need the face); a box has none.
-    const full = batch ? hit.object === batch.mesh : !((hit.object as THREE.Mesh).geometry instanceof THREE.BoxGeometry);
+    const full = batch ? hit.object === batch.mesh && batch.tier === "full" : !!hit.object.userData.full;
     return id ? { id, point: [hit.point.x, hit.point.y, hit.point.z], tri: full ? (hit.faceIndex ?? -1) : -1 } : null;
   }
 

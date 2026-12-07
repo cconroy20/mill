@@ -24,6 +24,7 @@
   "license": "GPL-3.0-or-later",
   "type": "module",
   "dependencies": {
+    "meshoptimizer": "^1.3.0",
     "three-mesh-bvh": "^0.10.0"
   },
   "devDependencies": {
