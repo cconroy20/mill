@@ -625,5 +625,5 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 #menu .picture-row { display: flex; align-items: center; gap: 8px; }
 #menu .picture-row input { width: 96px; height: 28px; border: 1px solid var(--line); border-radius: 7px; padding: 0 8px; font: inherit; text-align: right; }
 #menu .picture-row .unit { color: var(--muted); font-size: 12px; }
-#menu .picture-menu .btn.primary { width: 100%; justify-content: center; color: #fff; font-weight: 600; background: linear-gradient(180deg, #3b82f6, var(--accent)); }
-#menu .picture-menu .btn.primary:hover { background: linear-gradient(180deg, #4f8ff8, #1d58dc); }
+#menu .picture-menu .btn.primary { flex: none; align-self: flex-end; width: auto; height: 30px; font-size: 13px; padding: 0 16px; margin-top: 2px; justify-content: center; border-radius: 7px; color: #fff; font-weight: 600; background: var(--accent); box-shadow: none; }
+#menu .picture-menu .btn.primary:hover { background: #1d58dc; }
