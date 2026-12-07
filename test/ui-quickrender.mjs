@@ -66,11 +66,33 @@ await step("the material sets the color and the sheen", async () => {
   assert.equal(await st("v.mesh.material.metalness"), 0);
   await load({ material: { name: "N-BK7", density: 2.51 } });
   assert.ok(await st("v.mesh.material.transparent && v.mesh.material.opacity") < 0.6, "glass is clear");
-  assert.equal(await st("v.mesh.castShadow"), false);
+  assert.equal(await st("v.mesh.castShadow"), true, "glass casts a pale shadow");
   // A material outside the library is matched by its name.
   await load({ material: { name: "Aluminum 6101", density: 2.7 } });
   assert.ok(await st("v.mesh.material.metalness") > 0.7);
   await shot("quickrender-aluminum");
+});
+
+await step("glass casts a pale shadow: a fraction of the shadow of an opaque part", async () => {
+  // The darkest shadow on the floor, with the part itself left out of the picture (the shadow map keeps the part).
+  const floor = () => page.evaluate(() => {
+    const v = window.mill.viewer;
+    v.mesh.visible = false;
+    const { data } = v.readPixels();
+    v.mesh.visible = true;
+    let max = 0;
+    for (let i = 3; i < data.length; i += 4) max = Math.max(max, data[i]);
+    return max;
+  });
+  await load({ material: { name: "Aluminum 6061-T6", density: 2.7 } });
+  assert.equal(await st("v.mesh.castShadow && !v.glassLight.visible && v.mesh.layers.isEnabled(3)"), true);
+  const solid = await floor();
+  await load({ material: { name: "N-BK7", density: 2.51 } });
+  assert.equal(await st("v.mesh.castShadow && v.glassLight.visible && !v.mesh.layers.isEnabled(3)"), true);
+  const glass = await floor();
+  assert.ok(solid > 40, `the shadow of aluminum: ${solid}`);
+  assert.ok(glass > 0.15 * solid && glass < 0.5 * solid, `the shadow of glass ${glass} is pale against ${solid}`);
+  await shot("quickrender-glass-shadow");
 });
 
 await step("a machined metal shows tool marks: passes on flat faces, rings on round faces, none on fillets or on other finishes", async () => {

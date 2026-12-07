@@ -55,6 +55,10 @@ const THIN_COLOR = new THREE.Color(0x3f7fd0);
 const LAMPS = [1.25, 0.55];
 const SKY = 0.7;
 const STUDIO = 0.3;
+/** The layer of the meshes whose shadow the key light casts: the opaque parts. */
+const OPAQUE = 3;
+/** How dark the shadow of glass is, as a fraction of the shadow of an opaque part. */
+const GLASS_SHADOW = 0.3;
 // The finish of a part in the working view.
 const WORK_FINISH = { metalness: 0.32, roughness: 0.46 };
 
@@ -493,6 +497,12 @@ export class Viewer {
   private hemi!: THREE.HemisphereLight;
   private lamps: THREE.DirectionalLight[] = [];
   private keyLight = new THREE.DirectionalLight(0xffffff, 1.5);
+  /**
+   * A second lamp in the place of the key light that gives no light: its shadow map holds the glass as well as the
+   * opaque parts, at a fraction of full strength. The key light casts the shadow of the opaque parts alone (the
+   * layer OPAQUE). On the floor the two masks multiply, so glass by itself leaves a pale shadow.
+   */
+  private glassLight = new THREE.DirectionalLight(0xffffff, 0);
   private ground: THREE.Mesh;
   /** The Render view draws the shadow on the ground unless switched off (the Shadow button). */
   private groundShadow = true;
@@ -599,11 +609,17 @@ export class Viewer {
     this.keyLight.shadow.mapSize.set(2048, 2048);
     this.keyLight.shadow.radius = 5;
     this.keyLight.visible = false;
+    this.keyLight.shadow.camera.layers.set(OPAQUE);
+    this.glassLight.castShadow = true;
+    this.glassLight.shadow.mapSize.set(2048, 2048);
+    this.glassLight.shadow.radius = 5;
+    this.glassLight.shadow.intensity = GLASS_SHADOW;
+    this.glassLight.visible = false;
     this.ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.26, depthWrite: false }));
     this.ground.receiveShadow = true;
     this.ground.renderOrder = -1;
     this.ground.visible = false;
-    this.scene.add(this.keyLight, this.keyLight.target, this.ground);
+    this.scene.add(this.keyLight, this.keyLight.target, this.glassLight, this.glassLight.target, this.ground);
 
     this.furniture.add(this.gridGroup);
     this.scene.add(this.furniture, this.planeGroup, this.partGroup, this.asmGroup, this.contextGroup, this.printGroup);
@@ -828,7 +844,7 @@ export class Viewer {
         if (this.mesh?.geometry === g) growTree(g);
       }, 50);
     }
-    this.mesh.castShadow = showy && !seeThrough;
+    this.mesh.castShadow = showy; // glass too: the pale shadow of glass comes from glassLight
     this.mesh.receiveShadow = showy;
     this.partGroup.add(this.mesh);
     // A surface body has no inside: the section cuts the body but fills nothing (the count of faces needs a closed solid).
@@ -1784,6 +1800,7 @@ export class Viewer {
     const showy = this.quick && !(this.ghost && !this.asmGroup.visible);
     this.furniture.visible = !showy && !this.printView;
     this.keyLight.visible = showy;
+    if (!showy) this.glassLight.visible = false;
     this.ground.visible = showy && this.groundShadow;
     // The lamps beside the eye dim to a fill, so that the lamp fixed in the scene shapes the part and the shadow reads.
     this.lamps.forEach((l, k) => (l.intensity = LAMPS[k] * (showy ? 0.3 : 1)));
@@ -1809,8 +1826,37 @@ export class Viewer {
     const texel = (4.8 * r) / this.keyLight.shadow.mapSize.x;
     this.keyLight.shadow.normalBias = 2 * texel;
     this.keyLight.shadow.bias = -0.0004;
+    const g = this.glassLight;
+    g.position.copy(this.keyLight.position);
+    g.target.position.copy(c);
+    g.shadow.camera.copy(cam);
+    g.shadow.camera.layers.set(0);
+    g.shadow.normalBias = this.keyLight.shadow.normalBias;
+    g.shadow.bias = this.keyLight.shadow.bias;
     this.ground.scale.set(12 * r, 12 * r, 1);
     this.ground.position.set(c.x, c.y, box.min.z - 0.002 * r);
+  }
+
+  /**
+   * Put each opaque mesh that casts a shadow on the layer OPAQUE, which the key light sees, and keep see-through
+   * meshes (glass) off that layer. Returns true if a see-through mesh casts a shadow.
+   */
+  private sortCasters(): boolean {
+    const clear = (o: THREE.Object3D): boolean => {
+      const m = o as THREE.Mesh;
+      const mat = Array.isArray(m.material) ? m.material[0] : m.material;
+      return !!mat?.transparent;
+    };
+    this.scene.traverse((o) => {
+      if (!(o as THREE.Mesh).isMesh || !o.castShadow) return;
+      if (clear(o)) o.layers.disable(OPAQUE);
+      else o.layers.enable(OPAQUE);
+    });
+    let glass = false;
+    this.scene.traverseVisible((o) => {
+      if (!glass && (o as THREE.Mesh).isMesh && o.castShadow && clear(o)) glass = true;
+    });
+    return glass;
   }
 
   /** Draw one frame. */
@@ -1819,6 +1865,8 @@ export class Viewer {
     this.applyDetail();
     if (this.keyLight.visible && this.shadowStale) {
       this.fitShadow();
+      // The second shadow map is made only while some glass casts a shadow.
+      this.glassLight.visible = this.sortCasters();
       this.renderer.shadowMap.needsUpdate = true;
     }
     this.shadowStale = false;
@@ -2255,7 +2303,7 @@ export class Viewer {
         mesh.setColorAt(k, color);
         into?.set(item.id, { batch, index: k, color, pos: [...item.pos] as V3, quat: [...item.quat] as [number, number, number, number] });
       });
-      mesh.castShadow = showy && !seeThrough;
+      mesh.castShadow = showy;
       mesh.receiveShadow = showy;
       mesh.userData.batch = batch;
       mesh.computeBoundingSphere();
@@ -2318,7 +2366,7 @@ export class Viewer {
       const { geom, lines } = this.placedGeometry(item);
       const { mat, color, showy, seeThrough, cut } = this.placedMaterial(item, geom, ghost);
       const mesh = new THREE.Mesh(geom, mat);
-      mesh.castShadow = showy && !seeThrough;
+      mesh.castShadow = showy;
       mesh.receiveShadow = showy;
       mesh.userData.placedId = item.id;
       mesh.userData.full = true;
