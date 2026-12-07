@@ -35,7 +35,7 @@ import {
   removeInstance,
   renamePart,
 } from "./assembly.ts";
-import type { AsmGroup, AsmInstance, AsmPart, AssemblyDocument, Box, Quat, Repeat } from "./assembly.ts";
+import type { AsmGroup, AsmInstance, AsmPart, AssemblyDocument, Box, ColorMode, Quat, Repeat } from "./assembly.ts";
 import type { BuildResult, FaceMeta } from "./engine.ts";
 import { findMateFace, measureFaces, solveMates } from "./mates.ts";
 import type { FaceMeasure, Mate, MateEnd, MateGeom } from "./mates.ts";
@@ -62,7 +62,8 @@ import { emptyDocument, MISSING_GEOMETRY, newId } from "./model.ts";
 import type { Finish, ImportFeature, PartDocument, V3 } from "./model.ts";
 import { evalLength, evalNumber, fmtLen, fmtNum, getLengthUnit, h, ICONS } from "./util.ts";
 import { COLORS } from "./viewer.ts";
-import { FINISHES, lookOf } from "./looks.ts";
+import { CLAY_COLOR, CLAY_LOOK, FINISHES, KIND_COLORS, guessedLook, lookOf } from "./looks.ts";
+import type { PartKind } from "./looks.ts";
 import { outlineKind } from "./outlines.ts";
 import { MATERIAL_LIBRARY, ALL_MATERIALS } from "./materials.ts";
 import type { PlacedItem, Viewer } from "./viewer.ts";
@@ -562,19 +563,31 @@ export class AssemblyUI {
   }
 
   /** The material name and the finish of each part, for the quick render. Read again whenever the assembly is shown. */
-  private materials: Map<string, { material?: string; finish?: Finish }> | null = null;
-  private materialOf(): Map<string, { material?: string; finish?: Finish }> {
-    this.materials ??= new Map((this.asm?.parts ?? []).map((p) => [p.id, { material: p.doc.material?.name, finish: p.doc.finish }]));
+  private materials: Map<string, { material?: string; finish?: Finish; kind: PartKind; shade: number }> | null = null;
+  private materialOf(): Map<string, { material?: string; finish?: Finish; kind: PartKind; shade: number }> {
+    this.materials ??= new Map(
+      (this.asm?.parts ?? []).map((p) => {
+        // A number of the part for the shade among the colors of its kind, the same each time.
+        let shade = 0;
+        for (let i = 0; i < p.id.length; i++) shade = (shade * 31 + p.id.charCodeAt(i)) >>> 0;
+        const kind: PartKind = this.isPurchased(p) ? (this.isHardware(p) ? "hardware" : "purchased") : "made";
+        return [p.id, { material: p.doc.material?.name, finish: p.doc.finish, kind, shade }];
+      }),
+    );
     return this.materials;
   }
 
   private item(inst: AsmInstance, pos: V3 = this.shownPos(inst), quat: Quat = inst.quat): PlacedItem | null {
     const b = this.built.get(inst.part);
     if (!b?.result.mesh || inst.hidden) return null;
-    const m = this.materialOf().get(inst.part);
-    // The quick render draws a part in the look of its material and finish; a part with neither is drawn plain. The palette colors are for the working view.
-    const look = m?.material || m?.finish ? lookOf(m.material, m.finish) : undefined;
-    return { id: inst.id, key: `${inst.part}:${b.stamp}`, mesh: b.result.mesh, edges: b.result.edges, pos, quat, color: inst.color ?? PART_COLORS[0], look, faces: b.result.faces, surface: !!b.result.surface };
+    const m = this.materialOf().get(inst.part)!;
+    const mode = this.asm?.colorMode;
+    // The quick render draws a part in the look of its material and finish; a part with neither takes a metal by
+    // its kind (an instrument: aluminum, stainless hardware, black bought parts). Clay draws every part in clay.
+    const look = mode === "clay" ? CLAY_LOOK : m.material || m.finish ? lookOf(m.material, m.finish) : guessedLook(m.kind);
+    // The working view: the color of the part, or the color of its kind, or clay.
+    const color = mode === "clay" ? CLAY_COLOR : mode === "kind" ? KIND_COLORS[m.kind][m.shade % KIND_COLORS[m.kind].length] : (inst.color ?? PART_COLORS[0]);
+    return { id: inst.id, key: `${inst.part}:${b.stamp}`, mesh: b.result.mesh, edges: b.result.edges, pos, quat, color, look, faces: b.result.faces, surface: !!b.result.surface };
   }
 
   private show(): void {
@@ -2846,14 +2859,30 @@ export class AssemblyUI {
       slider.addEventListener("input", () => this.setExplode(Number(slider.value) / 100));
       el.append(h("label", { class: "explode" }, h("span", {}, "Explode"), slider));
     }
-    // The palette of the part colors: each part keeps its position in the palette when the palette changes.
-    const pick = h("select", { id: "palette", title: "The colors of the parts. Each palette keeps the parts distinguishable with red-green color blindness" }, ...Object.keys(PALETTES).map((name) => h("option", { value: name }, name))) as HTMLSelectElement;
-    pick.value = PALETTES[asm.palette ?? ""] ? asm.palette! : "Pastel";
+    // The palette of the part colors: each part keeps its position in the palette when the palette changes. By kind
+    // and Clay draw the parts in the colors of metals or of clay and keep the colors of the parts for later.
+    const MODES: Record<string, ColorMode> = { "By kind": "kind", Clay: "clay" };
+    const pick = h(
+      "select",
+      { id: "palette", title: "The colors of the parts. Each palette keeps the parts distinguishable with red-green color blindness. By kind: aluminum, stainless hardware and black bought parts. Clay: one gray, to show form" },
+      h("optgroup", { label: "Palettes" }, ...Object.keys(PALETTES).map((name) => h("option", { value: name }, name))),
+      h("optgroup", { label: "Looks" }, ...Object.keys(MODES).map((name) => h("option", { value: name }, name))),
+    ) as HTMLSelectElement;
+    const modeName = Object.keys(MODES).find((n) => MODES[n] === asm.colorMode);
+    pick.value = modeName ?? (PALETTES[asm.palette ?? ""] ? asm.palette! : "Pastel");
     pick.addEventListener("change", () => {
-      this.edit(() => setPalette(asm, pick.value));
+      const mode = MODES[pick.value];
+      this.edit(() => {
+        if (mode) asm.colorMode = mode;
+        else {
+          delete asm.colorMode;
+          setPalette(asm, pick.value);
+        }
+      });
       this.show();
     });
-    const chips = h("span", { class: "palchips" }, ...paletteOf(asm).map((c) => h("i", { style: `background:${c}` })));
+    const shown = asm.colorMode === "clay" ? [CLAY_COLOR] : asm.colorMode === "kind" ? [...KIND_COLORS.made.slice(0, 2), KIND_COLORS.hardware[0], ...KIND_COLORS.purchased.slice(0, 2)] : paletteOf(asm);
+    const chips = h("span", { class: "palchips" }, ...shown.map((c) => h("i", { style: `background:${c}` })));
     el.append(h("label", { class: "explode palette" }, h("span", {}, "Colors"), pick, chips));
   }
 
@@ -3046,7 +3075,8 @@ export class AssemblyUI {
         },
       }));
     }
-    el.append(h("div", { class: "field" }, h("label", {}, "Color"), colors));
+    // By kind and Clay draw the parts in other colors: the color of the part is not shown then.
+    if (!asm.colorMode) el.append(h("div", { class: "field" }, h("label", {}, "Color"), colors));
     const fixed = h("input", { type: "checkbox", checked: !!inst.fixed, "data-key": "fixed" });
     fixed.addEventListener("change", () => {
       this.edit(() => (inst.fixed = fixed.checked || undefined));

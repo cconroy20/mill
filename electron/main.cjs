@@ -133,7 +133,7 @@ function buildMenu() {
       ],
     },
     // Not the stock window menu: its Close Window would take Cmd+W, which closes a tab here.
-    { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }, ...(isMac ? [{ type: "separator" }, { role: "front" }] : [])] },
+    { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }, ...(isMac ? [{ type: "separator" }, { role: "front" }] : []), { type: "separator" }, cmd("Help", "help")] },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }

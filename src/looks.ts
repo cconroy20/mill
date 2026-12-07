@@ -121,6 +121,33 @@ export function finished(look: Look, finish: Finish | undefined): Look {
   }
 }
 
+/** What a part is, for the colors and looks of an instrument: made here, bought hardware, or another bought part. */
+export type PartKind = "made" | "hardware" | "purchased";
+
+/**
+ * The colors of the working view by kind (the Colors menu, By kind): aluminum for the parts made here, stainless for
+ * hardware, black anodized for the parts bought. A few close shades of each, so that neighbors still part.
+ */
+export const KIND_COLORS: Record<PartKind, string[]> = {
+  made: ["#c8ccd1", "#b8bdc3", "#d3d6da"],
+  hardware: ["#aba79f", "#9d998f"],
+  purchased: ["#4b4f55", "#3e4247", "#5b5f65"],
+};
+
+/** The Clay look: every part one warm light gray, matte, to show form (the working view and the Render view). */
+export const CLAY_COLOR = "#cfccc6";
+export const CLAY_LOOK: Look = { color: 0x8a8680, metalness: 0, roughness: 0.7 }; // darker in the render, where the studio light is bright
+
+/**
+ * The look in the Render view of a part with no material and no finish: a guess by kind, as an instrument is
+ * made. Parts made here are bead-blasted aluminum, hardware is stainless, bought parts are black anodized.
+ */
+export function guessedLook(kind: PartKind): Look {
+  if (kind === "hardware") return lookOf("Stainless 304", "matte");
+  if (kind === "purchased") return lookOf("Aluminum 6061-T6", "black");
+  return lookOf("Aluminum 6061-T6", "matte");
+}
+
 /** The look of a material, by name, with an optional finish. A part with no material, or with one that matches nothing, is drawn plain. */
 export function lookOf(material: string | undefined | null, finish?: Finish): Look {
   return finished(baseLook(material), finish);

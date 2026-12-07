@@ -4421,6 +4421,9 @@ function runCommand(command: string, arg: any): void {
     case "export-menu":
       openExportMenu();
       break;
+    case "help":
+      toggleHelp(true);
+      break;
     case "undo":
       if (typing) document.execCommand("undo");
       else undo();
