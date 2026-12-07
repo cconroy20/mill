@@ -1298,14 +1298,18 @@ export class Viewer {
     this.hover = null;
     if (!shadow) this.ground.visible = false;
     this.applyHighlights();
-    const lines: { resolution: THREE.Vector2 }[] = [...this.lineMaterials];
+    const lines: { resolution: THREE.Vector2; linewidth: number }[] = [...this.lineMaterials];
+    const widths: number[] = [];
     this.scene.traverse((o) => void ((o as LineSegments2).isLineSegments2 && lines.push((o as LineSegments2).material)));
     const restore = (): void => {
       this.camera.clearViewOffset();
       this.detailScale = 1;
       this.renderer.setPixelRatio(was.ratio);
       this.renderer.setSize(cssW, cssH, false);
-      for (const m of lines) m.resolution.set(cssW, cssH);
+      lines.forEach((m, k) => {
+        m.resolution.set(cssW, cssH);
+        if (k < widths.length) m.linewidth = widths[k];
+      });
       this.furniture.visible = was.furniture;
       this.planeGroup.visible = was.planes;
       if (this.gizmoHelper) this.gizmoHelper.visible = was.handle;
@@ -1353,7 +1357,14 @@ export class Viewer {
       this.camera.setViewOffset(cssW, cssH, x0, y0, w, h);
       // Detail follows the size of a part in the picture, not on the screen (large assemblies).
       this.detailScale = scale / was.ratio;
-      for (const m of lines) m.resolution.set(w, h);
+      // Edge lines as thin as on a sharp screen (at most twice their width on a plain one), whatever the width of the
+      // picture: scaled with the picture, the edges of a large picture came out many pixels thick. (A line object
+      // sets its resolution from the renderer as it is drawn, so the width of the line is what changes.)
+      const thin = Math.min(scale, 2) / scale;
+      for (const m of lines) {
+        widths.push(m.linewidth);
+        m.linewidth *= thin;
+      }
       this.renderer.setPixelRatio(scale);
       this.renderer.setSize(w, h, false);
       this.shadowStale = true;
