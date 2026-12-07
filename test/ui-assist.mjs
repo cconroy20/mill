@@ -56,6 +56,11 @@ await step("a follow-up request sees the part and edits the part", async () => {
   assert.equal(await st("s.doc.features[2].distance"), 5);
   assert.equal(await st("s.doc.features[2].edges.length"), 12);
   assert.match(await page.evaluate(() => window.__asked[0]), /"keep":"c1:0"/);
+  // The conversation goes with the request: the first request and the answer, then the part as it is now.
+  assert.match(await page.evaluate(() => window.__asked[0]), /^The conversation so far, oldest first:\nUser: start with a 2 inch cube with chamfered edges\nYou answered: Made a 50\.8 mm cube with 3 mm chamfers on all 12 edges\.\n\nThe user may have changed or undone things since\. What follows is the state now\.\n\nThe part now:/);
+  // The box shows the first exchange above the input, then the last request, with the answer as the note.
+  assert.deepEqual(await page.$$eval("#assist-past > div", (els) => els.map((e) => e.textContent)), ["start with a 2 inch cube with chamfered edges", "Made a 50.8 mm cube with 3 mm chamfers on all 12 edges.", "make the chamfers 5 mm"]);
+  assert.equal(await page.textContent("#assist-note"), "The chamfers are now 5 mm.");
 });
 
 await step("an answer that does not build is reported and the part stays as before", async () => {

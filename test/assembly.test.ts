@@ -1,7 +1,7 @@
 // The assembly model: parts, placements, rotations and boxes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { linkedWrites, refreshLinked, repeatInstance, addInstance, addPart, anglesFromQuat, applyMat, assemblyBox, axisQuat, duplicateInstance, emptyAssembly, freeSpot, isAssemblyText, matrixOf, mulQuat, parseAssembly, placedBox, quatFromAngles, relativePlacement, removeInstance, renamePart, rotate } from "../src/assembly.ts";
+import { copyPlacements, linkedWrites, refreshLinked, repeatInstance, addInstance, addPart, anglesFromQuat, applyMat, assemblyBox, axisQuat, duplicateInstance, emptyAssembly, freeSpot, isAssemblyText, matrixOf, mulQuat, parseAssembly, placedBox, quatFromAngles, relativePlacement, removeInstance, renamePart, rotate } from "../src/assembly.ts";
 import type { Quat } from "../src/assembly.ts";
 import { emptyDocument } from "../src/model.ts";
 import type { PartDocument, V3 } from "../src/model.ts";
@@ -131,6 +131,53 @@ test("a placement repeated in a row and around a circle", () => {
   assert.deepEqual(repeatInstance(asm, screw.id, { kind: "line", axis: "x", count: 1, spacing: 5 }), []);
   assert.deepEqual(repeatInstance(asm, "nope", { kind: "line", axis: "x", count: 3, spacing: 5 }), []);
 });
+
+test("copies of many placements: a whole sub-assembly is copied as a sub-assembly, some of its parts stay in it", () => {
+  const asm = emptyAssembly();
+  asm.groups = [{ id: "g1", name: "Stage" }, { id: "g2", name: "Posts", parent: "g1" }, { id: "g3", name: "Base" }];
+  const plate1 = addPart(asm, plate("Plate"));
+  const post1 = addPart(asm, plate("Post", 4), { pos: [10, 0, 5] });
+  const post2 = addInstance(asm, post1.part, [-10, 0, 5]);
+  const base = addPart(asm, plate("Foot", 2), { pos: [0, 0, -5] });
+  plate1.group = "g1";
+  post1.group = post2.group = "g2";
+  base.group = "g3";
+  // The whole stage, twice, 100 mm apart along x: two new stages, each with its own Posts inside.
+  const stage = [plate1, post1, post2];
+  const made = copyPlacements(asm, stage, 2, (src, k) => ({ pos: [src.pos[0] + 100 * k, src.pos[1], src.pos[2]], quat: [...src.quat] as Quat }));
+  assert.equal(made.length, 6);
+  assert.deepEqual(asm.groups.map((g) => g.name), ["Stage", "Posts", "Base", "Stage (2)", "Posts (2)", "Stage (3)", "Posts (3)"]);
+  const groupOf = (id: string) => asm.groups!.find((g) => g.id === id)!;
+  assert.equal(groupOf(groupOf(made[1].group!).parent!).name, "Stage (2)", "the copied Posts sit in the copied Stage");
+  assert.equal(groupOf(made[3].group!).name, "Stage (3)");
+  assert.deepEqual(made.map((i) => i.pos[0]), [100, 110, 90, 200, 210, 190]);
+  assert.deepEqual(made.map((i) => i.name), ["Plate:2", "Post:3", "Post:4", "Plate:3", "Post:5", "Post:6"]);
+  assert.ok(made.every((i) => !i.fixed), "a copy of the fixed first part is free");
+  // One post of the original Posts: the copy stays in Posts, and no group is made.
+  const before = asm.groups.length;
+  const one = copyPlacements(asm, [post1], 1, (src) => ({ pos: [src.pos[0], 20, src.pos[2]], quat: src.quat }));
+  assert.equal(one[0].group, "g2");
+  assert.equal(asm.groups.length, before);
+});
+
+test("copies of many placements take about as long as reading the assembly", () => {
+  const asm = emptyAssembly();
+  const first = addPart(asm, plate("Bolt", 2));
+  const placer = Array.from({ length: 50000 }, (_, k) => addInstanceFast(asm, first.part, k));
+  const t0 = performance.now();
+  const made = copyPlacements(asm, placer.slice(0, 20000), 1, (src) => ({ pos: [src.pos[0], src.pos[1] + 50, 0], quat: src.quat }));
+  const ms = performance.now() - t0;
+  assert.equal(made.length, 20000);
+  assert.equal(new Set(asm.instances.map((i) => i.name)).size, asm.instances.length, "every name once");
+  assert.ok(ms < 2000, `20,000 copies in ${ms.toFixed(0)} ms`);
+});
+
+/** A placement with no name search, for a large test assembly. */
+function addInstanceFast(asm: ReturnType<typeof emptyAssembly>, part: string, k: number) {
+  const inst = { id: `i${k}`, part, name: `Bolt:x${k}`, pos: [k, 0, 0] as V3, quat: [0, 0, 0, 1] as Quat };
+  asm.instances.push(inst);
+  return inst;
+}
 
 test("linked part files: the assembly follows the files when opened, and the files follow the assembly when saved", async () => {
   const asm = emptyAssembly("Rig");

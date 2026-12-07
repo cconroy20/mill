@@ -72,7 +72,7 @@ test("an answer is checked: new actions with their numbers, and the actions Mill
   bad({ do: "circle", where: {}, count: 1, axis: "z" }, /count of 2 or more/);
   bad({ do: "rotate", where: {}, axis: "w", angle: 90 }, /axis x, y or z/);
   bad({ do: "copy", where: {}, copies: 2.5 }, /whole number of copies/);
-  bad({ do: "copy", where: {}, copies: 5000 }, /at most 2,000/);
+  bad({ do: "copy", where: {}, copies: 600000 }, /at most 500,000/);
   bad({ do: "add" }, /names no shape/);
 });
 

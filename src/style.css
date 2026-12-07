@@ -553,7 +553,16 @@ body.sketching #tools { display: none; }
 #assist-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 #assist-send { align-self: flex-end; flex: none; width: auto; padding: 0 18px; height: 34px; }
 #assist-input { min-width: 0; }
-.assist-note { margin-top: 8px; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+/* The conversation, above the input: each request, then the answer; the answer to the last request is the note. */
+.assist-talk { max-height: 260px; overflow-y: auto; margin-bottom: 8px; }
+.assist-tools { display: flex; align-items: center; gap: 2px; }
+.assist-tools .assist-x[hidden] { display: none; }
+#assist-clear { font-size: 11px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+.assist-you { margin-top: 8px; font-size: 12.5px; line-height: 1.45; font-weight: 600; color: var(--text); white-space: pre-wrap; }
+.assist-you:first-child { margin-top: 0; }
+.assist-said { margin-top: 2px; font-size: 12.5px; line-height: 1.45; color: var(--text); }
+.assist-said.bad { color: var(--select); }
+.assist-note { margin-top: 2px; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
 .assist-note.ok { color: var(--text); }
 .assist-note.bad { color: var(--select); }
 .assist-note.busy { color: var(--accent); }

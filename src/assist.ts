@@ -26,6 +26,8 @@ export interface AssistDeps {
   build(features: Feature[]): Promise<BuildResult | null>;
   /** Progress for the user ("Asking Claude", "Building the part"). */
   status?(text: string): void;
+  /** The conversation so far, as text to put before the part (earlierText), or "". */
+  earlier?: string;
 }
 
 export interface AssistOutcome {
@@ -50,6 +52,8 @@ Answer with one JSON object in a \`\`\`json fence and nothing else:
  "finish": "optional: \"machined\", \"polished\", \"matte\" or \"black\" (black anodized)",
  "units": "optional: \"mm\" or \"in\", the unit the program shows lengths in",
  "features": [ ...the complete ordered feature list of the part after the change... ]}
+
+The conversation so far may come before the part: earlier requests and your answers, for reference. The part given is the part as it is now, after those answers and any change the user made since.
 
 Always return the complete feature list. To change a part, return its features with only the needed edits and keep every other feature, id and field exactly as given. If the request cannot be done with the features below, return the features unchanged and say why in "note".
 
@@ -183,6 +187,22 @@ export function describeDoc(doc: PartDocument): { text: string; kept: Map<string
 }
 
 /** The JSON object in Claude's answer. */
+/** One exchange of the Claude box: the request, and what Claude answered and Mill did, as Claude is told of it. */
+export interface Turn {
+  request: string;
+  answer: string;
+}
+
+/** How many earlier exchanges go with a request. */
+export const TURNS_SENT = 12;
+
+/** The earlier exchanges of a conversation, as text to put before the part or the assembly; "" for none. */
+export function earlierText(turns: Turn[]): string {
+  const last = turns.slice(-TURNS_SENT);
+  if (!last.length) return "";
+  return `The conversation so far, oldest first${turns.length > last.length ? ` (the last ${last.length} of ${turns.length})` : ""}:\n${last.map((t) => `User: ${t.request}\n${t.answer}`).join("\n\n")}\n\nThe user may have changed or undone things since. What follows is the state now.\n\n`;
+}
+
 export function parseReply(text: string): AssistReply | string {
   const fence = /```(?:json)?\s*([\s\S]*?)```/.exec(text);
   let raw = fence ? fence[1] : text;
@@ -345,14 +365,15 @@ export function describeResult(r: BuildResult): string {
 export async function runAssist(request: string, doc: PartDocument, deps: AssistDeps, maxRounds = 3): Promise<AssistOutcome> {
   const { text, kept } = describeDoc(doc);
   const empty = doc.features.length === 0;
-  let prompt = `${empty ? "The part is empty." : `The part now:\n${text}`}\n\nRequest: ${request}`;
+  const earlier = deps.earlier ?? "";
+  let prompt = `${earlier}${empty ? "The part is empty." : `The part now:\n${text}`}\n\nRequest: ${request}`;
   let last = "";
   for (let round = 1; round <= maxRounds; round++) {
     deps.status?.(round === 1 ? "Asking Claude" : `Asking Claude again (try ${round} of ${maxRounds})`);
     const answer = await deps.ask(SYSTEM, prompt);
     const retry = (problem: string) => {
       last = problem;
-      prompt = `${empty ? "The part is empty." : `The part before the request:\n${text}`}\n\nRequest: ${request}\n\nYour last answer was:\n${answer.slice(0, 20000)}\n\nThat answer does not work: ${problem}\nReturn a corrected complete answer.`;
+      prompt = `${earlier}${empty ? "The part is empty." : `The part before the request:\n${text}`}\n\nRequest: ${request}\n\nYour last answer was:\n${answer.slice(0, 20000)}\n\nThat answer does not work: ${problem}\nReturn a corrected complete answer.`;
     };
     const reply = parseReply(answer);
     if (typeof reply === "string") {

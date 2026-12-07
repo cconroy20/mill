@@ -4,6 +4,7 @@
 import {
   addInstance,
   bulkPlacer,
+  copyPlacements,
   addPart,
   applyMat,
   axisQuat,
@@ -14,7 +15,6 @@ import {
   anglesFromQuat,
   assemblyBox,
   placedBox,
-  duplicateInstance,
   emptyAssembly,
   groupInstances,
   groupTree,
@@ -1322,12 +1322,9 @@ export class AssemblyUI {
           // With no step, the copy goes beside the parts along +X, with a gap.
           const wide = box!.max[0] - box!.min[0];
           const step = a.step ?? [wide + Math.max(5, 0.15 * wide), 0, 0];
-          for (let k = 1; k <= n; k++)
-            for (const src of these) {
-              const c = duplicateInstance(asm, src.id, [step[0] * k, step[1] * k, step[2] * k]);
-              if (c) made.add(c.id);
-            }
-          added += n * these.length;
+          const copies = copyPlacements(asm, these, n, (src, k) => ({ pos: [0, 1, 2].map((j) => +(src.pos[j] + step[j] * k).toFixed(6)) as V3, quat: [...src.quat] as Quat }));
+          for (const c of copies) made.add(c.id);
+          added += copies.length;
           break;
         }
         case "circle": {
@@ -1339,16 +1336,9 @@ export class AssemblyUI {
           }
           const center: V3 = a.center ?? (about ? middle(about) : [0, 0, 0]);
           const angle = circleStep(a.count, a.angle ?? 360);
-          for (let k = 1; k < a.count; k++)
-            for (const src of these) {
-              const c = duplicateInstance(asm, src.id, [0, 0, 0]);
-              if (!c) continue;
-              const t = turnAbout(src.pos, src.quat, center, a.axis, angle * k);
-              c.pos = t.pos;
-              c.quat = t.quat;
-              made.add(c.id);
-            }
-          added += (a.count - 1) * these.length;
+          const copies = copyPlacements(asm, these, a.count - 1, (src, k) => turnAbout(src.pos, src.quat, center, a.axis, angle * k));
+          for (const c of copies) made.add(c.id);
+          added += copies.length;
           break;
         }
         case "move": {

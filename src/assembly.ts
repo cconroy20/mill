@@ -390,6 +390,64 @@ export function duplicateInstance(asm: AssemblyDocument, id: string, offset: V3)
   return inst;
 }
 
+/**
+ * Copies of many placements at once: for each step k from 1 to `steps`, each source placement is copied, at the
+ * place given by `place(source, k)`. A sub-assembly whose placements (at any depth) are all copied is copied too,
+ * once per step, so that a copy of a whole sub-assembly is a sub-assembly of its own ("Stage (2)"); the copy of some
+ * of the parts of a sub-assembly stays in that sub-assembly. The names and colors are counted once (bulkPlacer), so
+ * tens of thousands of copies take about as long as reading the assembly. Returns the new placements.
+ */
+export function copyPlacements(asm: AssemblyDocument, sources: AsmInstance[], steps: number, place: (src: AsmInstance, k: number) => { pos: V3; quat: Quat }): AsmInstance[] {
+  const groups = asm.groups ?? [];
+  const byId = new Map(groups.map((g) => [g.id, g]));
+  // Placements in each sub-assembly at any depth: all of them, and those copied.
+  const all = new Map<string, number>();
+  const copied = new Map<string, number>();
+  const count = (into: Map<string, number>, gid: string | undefined): void => {
+    for (let g = gid; g !== undefined; g = byId.get(g)?.parent) into.set(g, (into.get(g) ?? 0) + 1);
+  };
+  for (const i of asm.instances) count(all, i.group);
+  for (const i of sources) count(copied, i.group);
+  const whole = (gid: string | undefined): boolean => gid !== undefined && byId.has(gid) && copied.get(gid) === all.get(gid);
+  const names = new Set(groups.map((g) => g.name));
+  const fresh = (name: string): string => {
+    const base = name.replace(/ \(\d+\)$/, "");
+    let n = 2;
+    while (names.has(`${base} (${n})`)) n++;
+    names.add(`${base} (${n})`);
+    return `${base} (${n})`;
+  };
+  const placer = bulkPlacer(asm);
+  const out: AsmInstance[] = [];
+  for (let k = 1; k <= steps; k++) {
+    // The copies of the whole sub-assemblies for this step, made parents first.
+    const twin = new Map<string, string>();
+    const copyOf = (gid: string): string => {
+      let id = twin.get(gid);
+      if (id) return id;
+      const g = byId.get(gid)!;
+      const parent = g.parent !== undefined && whole(g.parent) ? copyOf(g.parent) : g.parent;
+      id = newId("g");
+      const made: AsmGroup = { id, name: fresh(g.name) };
+      if (parent !== undefined) made.parent = parent;
+      (asm.groups ??= []).push(made);
+      twin.set(gid, id);
+      return id;
+    };
+    for (const src of sources) {
+      const inst = placer.place(src.part);
+      const at = place(src, k);
+      inst.pos = at.pos;
+      inst.quat = at.quat;
+      if (src.color) inst.color = src.color;
+      if (src.group !== undefined) inst.group = whole(src.group) ? copyOf(src.group) : src.group;
+      delete inst.fixed; // a copy is free to move, even of the first part placed
+      out.push(inst);
+    }
+  }
+  return out;
+}
+
 export type Repeat =
   | { kind: "line"; axis: "x" | "y" | "z"; count: number; spacing: number }
   /** Around a world axis through the origin of the assembly; `angle` is the whole angle covered (360 = a full circle). */

@@ -99,8 +99,11 @@ export interface GroupFacts {
 const LISTED_PARTS = 500;
 /** Placements listed with their boxes, for an assembly no larger than this. */
 const LISTED_PLACEMENTS = 300;
-/** At most this many new placements from one answer. */
-export const MOST_NEW = 2000;
+/**
+ * At most this many new placements from one answer: about the largest assembly Mill shows (an assembly read from a
+ * STEP file can have half a million placements). The limit stops an answer that would multiply a large assembly.
+ */
+export const MOST_NEW = 500000;
 
 /** A placement with its box in the assembly, for the summary. */
 export interface PlacementFacts {
@@ -216,6 +219,8 @@ export function assemblySystemPrompt(materials: string[]): string {
     `Hardware kinds (sizes): ${HARDWARE.map((f) => `${f.kind} = ${f.label} ${f.standard} (${f.sizes.join(", ")})`).join("; ")}.`,
     "",
     `Materials: ${materials.join(", ")}.`,
+    "",
+    "The conversation so far may come before the summary: earlier requests, your answers and what Mill reported. The summary is the assembly as it is now, after those answers and any change the user made since.",
   ].join("\n");
 }
 

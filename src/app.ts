@@ -64,7 +64,8 @@ import {
 import { download, evalLength, evalNumber, exprNames, fmtArea, fmtLen, fmtLenUnit, fmtNum, fmtVolume, getLengthUnit, h, ICONS, setLengthUnit } from "./util.ts";
 import type { LengthUnit } from "./util.ts";
 import { newShapesState, renderShapesPanel } from "./shapesui.ts";
-import { runAssist } from "./assist.ts";
+import { earlierText, runAssist } from "./assist.ts";
+import type { Turn } from "./assist.ts";
 import { groupHoles } from "./recognized.ts";
 import type { RecognizedHole } from "./recognized.ts";
 import { refKey } from "./refkey.ts";
@@ -3441,6 +3442,65 @@ let assistAsk: ((system: string, prompt: string) => Promise<string>) | null = na
   : null;
 let assistBusy = false;
 
+// ---------- the conversation of the Claude box ----------
+
+/** One exchange as the box shows it (the request, and the note given, done or not) and as Claude is told of it. */
+interface ShownTurn extends Turn {
+  shown: string;
+  ok: boolean;
+}
+/** The conversation of each tab, and of each part edited inside an assembly, oldest first. Kept while Mill runs. */
+const assistTalks = new Map<string, ShownTurn[]>();
+/** The conversation of the tab in view (of the part, while a part of an assembly is edited in place). */
+function talkOf(): ShownTurn[] {
+  const key = asm.editing ? `${activeTab}/${asm.editing}` : activeTab;
+  let talk = assistTalks.get(key);
+  if (!talk) assistTalks.set(key, (talk = []));
+  return talk;
+}
+/** The box keeps the last 50 exchanges; the last TURNS_SENT go to Claude with a request. */
+function remember(talk: ShownTurn[], turn: ShownTurn): void {
+  talk.push(turn);
+  if (talk.length > 50) talk.splice(0, talk.length - 50);
+}
+
+function assistIntro(): string {
+  if (!assistAsk) return "The Claude box works in the desktop app, through the Claude Code sign-in on this Mac.";
+  return asmAssist()
+    ? "Claude adds, copies, moves and turns parts, shows, hides, selects, colors or deletes parts, sets materials and finishes, and answers questions about the assembly, in one step that Undo reverses."
+    : "Claude changes the part in one step that Undo reverses. Requests use the Claude Code sign-in on this Mac.";
+}
+
+/**
+ * Show the conversation in the box: the earlier exchanges, then the last request with the answer in the note under
+ * the request. With `pending`, a request just sent: every exchange in full, then that request, waiting for the answer.
+ */
+function showTalk(pending: string | null = null): void {
+  const past = document.getElementById("assist-past");
+  if (!past) return;
+  const talk = talkOf();
+  past.innerHTML = "";
+  for (const t of pending === null ? talk.slice(0, -1) : talk) past.append(h("div", { class: "assist-you" }, t.request), h("div", { class: `assist-said${t.ok ? "" : " bad"}` }, t.shown));
+  const asked = pending ?? talk.at(-1)?.request;
+  if (asked) past.append(h("div", { class: "assist-you" }, asked));
+  $("assist-clear").hidden = !talk.length;
+  if (pending === null) {
+    const last = talk.at(-1);
+    const note = $("assist-note");
+    note.textContent = last ? last.shown : assistIntro();
+    note.className = `assist-note ${last ? (last.ok ? "ok" : "bad") : ""}`;
+  }
+  const box = $("assist-talk");
+  box.scrollTop = box.scrollHeight;
+}
+
+/** The box set for the part or the assembly in view: the example in the input, and the conversation of that tab. */
+function refreshAssist(): void {
+  if (!document.getElementById("assist-input") || assistBusy) return;
+  ($("assist-input") as HTMLTextAreaElement).placeholder = asmAssist() ? "Describe what to do with the parts. Examples: hide all the hardware; put a 6 mm plate under the posts" : "Describe a new part or a change. Example: start with a 2 inch cube with chamfered edges";
+  showTalk();
+}
+
 function toggleAssist(show?: boolean): void {
   const el = $("assist");
   const on = show ?? !!el.hidden;
@@ -3457,16 +3517,25 @@ function toggleAssist(show?: boolean): void {
         void sendAssist();
       } else if (ev.key === "Escape") toggleAssist(false);
     });
+    const clear = h("button", {
+      id: "assist-clear",
+      class: "assist-x",
+      title: "Start a new conversation: Claude no longer sees the earlier requests",
+      onclick: () => {
+        talkOf().length = 0;
+        showTalk();
+        input.focus();
+      },
+    }, "Clear");
     el.append(
-      h("div", { class: "assist-head" }, h("span", {}, "Ask Claude"), h("button", { class: "assist-x", title: "Close", "aria-label": "Close", onclick: () => toggleAssist(false) }, "✕")),
+      h("div", { class: "assist-head" }, h("span", {}, "Ask Claude"), h("span", { class: "assist-tools" }, clear, h("button", { class: "assist-x", title: "Close", "aria-label": "Close", onclick: () => toggleAssist(false) }, "✕"))),
+      // The conversation above the input, newest at the bottom: the answer to the last request is the note.
+      h("div", { id: "assist-talk", class: "assist-talk" }, h("div", { id: "assist-past" }), h("div", { id: "assist-note", class: "assist-note" })),
       h("div", { class: "assist-row" }, input, send),
-      h("div", { id: "assist-note", class: "assist-note" }, assistAsk ? "Claude changes the part in one step that Undo reverses. Requests use the Claude Code sign-in on this Mac." : "The Claude box works in the desktop app, through the Claude Code sign-in on this Mac."),
     );
   }
   // In an assembly the box works on the parts of the assembly; while a part is edited in place, on that part.
-  const inAsm = asmAssist();
-  ($("assist-input") as HTMLTextAreaElement).placeholder = inAsm ? "Describe what to do with the parts. Examples: hide all the hardware; put a 6 mm plate under the posts" : "Describe a new part or a change. Example: start with a 2 inch cube with chamfered edges";
-  if (assistAsk && !assistBusy) $("assist-note").textContent = inAsm ? "Claude shows, hides, selects, colors or deletes parts, sets materials and finishes, and answers questions about the assembly, in one step that Undo reverses." : "Claude changes the part in one step that Undo reverses. Requests use the Claude Code sign-in on this Mac.";
+  refreshAssist();
   ($("assist-input") as HTMLTextAreaElement).focus();
 }
 
@@ -3479,9 +3548,19 @@ function asmAssist(): boolean {
 async function sendAsmAssist(request: string, say: (text: string, cls?: string) => void): Promise<void> {
   say("Asking Claude…", "busy");
   const materials = ALL_MATERIALS.map((m) => m.name);
-  const text = await assistAsk!(assemblySystemPrompt(materials), `${asm.assistSummary()}\n\nRequest: ${request}`);
-  const reply = parseAsmReply(text);
-  say((await asm.applyAssist(reply, request)) || "Done.", "ok");
+  const talk = talkOf();
+  const text = await assistAsk!(assemblySystemPrompt(materials), `${earlierText(talk)}${asm.assistSummary()}\n\nRequest: ${request}`);
+  let reply: ReturnType<typeof parseAsmReply>;
+  try {
+    reply = parseAsmReply(text);
+  } catch (err: any) {
+    const why = String(err?.message ?? err);
+    remember(talk, { request, answer: `You answered: ${text.slice(0, 4000)}\nMill could not use the answer: ${why}`, shown: why, ok: false });
+    throw err;
+  }
+  const shown = (await asm.applyAssist(reply, request)) || "Done.";
+  remember(talk, { request, answer: `You answered: ${JSON.stringify(reply).slice(0, 4000)}\nMill reported: ${shown}`, shown, ok: true });
+  say(shown, "ok");
 }
 
 async function sendAssist(): Promise<void> {
@@ -3498,6 +3577,7 @@ async function sendAssist(): Promise<void> {
     assistBusy = true;
     $("assist").classList.add("busy");
     (input as any).disabled = true;
+    showTalk(request);
     try {
       await sendAsmAssist(request, say);
       input.value = "";
@@ -3515,12 +3595,17 @@ async function sendAssist(): Promise<void> {
   assistBusy = true;
   $("assist").classList.add("busy");
   (input as any).disabled = true;
+  showTalk(request);
   const wasEmpty = features().length === 0;
+  const talk = talkOf();
   try {
     const before = JSON.stringify(state.doc);
-    const r = await runAssist(request, JSON.parse(before), { ask: assistAsk, build: (fs) => kernel.rebuild(fs), status: (t) => say(`${t}…`, "busy") });
-    if (JSON.stringify(state.doc) !== before) {
-      say("The part changed while Claude was working, so the answer was not applied. Send the request again.", "bad");
+    const r = await runAssist(request, JSON.parse(before), { ask: assistAsk, build: (fs) => kernel.rebuild(fs), status: (t) => say(`${t}…`, "busy"), earlier: earlierText(talk) });
+    const changed = JSON.stringify(state.doc) !== before;
+    const shown = changed ? "The part changed while Claude was working, so the answer was not applied. Send the request again." : r.note;
+    remember(talk, { request, answer: !changed && r.ok ? `You answered: ${r.note}` : `That request was not done: ${shown}`, shown, ok: !changed && r.ok });
+    if (changed) {
+      say(shown, "bad");
     } else if (r.ok && r.doc) {
       const doc = r.doc;
       edit(() => {
@@ -3932,6 +4017,8 @@ function renderTabs(): void {
     );
   }
   el.append(h("button", { class: "tabadd", title: "New part in a new tab", "aria-label": "New part", onclick: () => newDocument() }, "+"));
+  // The Claude box, if open, follows the tab in view: each tab has a conversation of its own.
+  if (!$("assist").hidden) refreshAssist();
 }
 
 function setDocument(doc: PartDocument, opts: { fit?: boolean; filePath?: string | null; inAssembly?: boolean; view?: PartSession["view"]; session?: { undo: string[]; redo: string[]; savedJson: string; view: PartSession["view"] | null } } = {}): void {
