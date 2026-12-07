@@ -578,7 +578,7 @@ body.sketching #tools { display: none; }
 .swatches .swatch { width: 16px; height: 16px; flex: none; border-radius: 5px; border: 1px solid rgba(15, 23, 42, 0.28); cursor: pointer; padding: 0; }
 .swatches .swatch.on { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--accent); }
 /* The section, measure and Claude tools work on one part: hidden while the assembly itself is on screen. */
-body.asm:not(.asm-edit) #measurebtn, body.asm:not(.asm-edit) #assistbtn, body.asm:not(.asm-edit) #viewbtns .vsep ~ .vsep { display: none; }
+body.asm:not(.asm-edit) #measurebtn { display: none; }
 body.asm:not(.asm-edit) #params { display: none; }
 .row .tag { font-size: 10.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; line-height: 15px; }
 #tree .panel-title.sub { padding: 14px 6px 4px; }

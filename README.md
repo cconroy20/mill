@@ -154,6 +154,8 @@ The ? button in the top right corner of the window lists the keys for the tools 
 
 The Claude button in the view row opens a box for typed requests, such as "start with a 2 inch cube with chamfered edges" or "make the plate 316 stainless". Claude changes the part in one step that Undo reverses. The box is optional and uses the Claude Code sign-in on the computer.
 
+In an assembly the box works on the parts: "hide all the hardware", "make the plates 6061 aluminum", "select the bearings in the drive", "how many M3 screws are there". Claude picks parts by name, sub-assembly, bought or made, material and size. Mill applies the change in one step that Undo reverses and works out counts and masses itself. Parts found with a request to select become one set in the panel, for one material and one finish. Claude does not move or mate parts.
+
 ## Limits
 
 - The apps are not signed, so each system asks for a confirmation at the first launch.

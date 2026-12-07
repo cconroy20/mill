@@ -4,6 +4,7 @@ import { AssemblyUI, HARDWARE_SET, assemblyFromPart } from "./asmui.ts";
 import type { AsmSession } from "./asmui.ts";
 import { emptyAssembly, isAssemblyText, parseAssembly } from "./assembly.ts";
 import { MATERIAL_LIBRARY, ALL_MATERIALS } from "./materials.ts";
+import { assemblySystemPrompt, parseAsmReply } from "./asmassist.ts";
 import { FINISHES, lookOf } from "./looks.ts";
 import { importOutlines, outlineKind } from "./outlines.ts";
 import { openPrintPanel } from "./printui.ts";
@@ -3455,7 +3456,25 @@ function toggleAssist(show?: boolean): void {
       h("div", { id: "assist-note", class: "assist-note" }, assistAsk ? "Claude changes the part in one step that Undo reverses. Requests use the Claude Code sign-in on this Mac." : "The Claude box works in the desktop app, through the Claude Code sign-in on this Mac."),
     );
   }
+  // In an assembly the box works on the parts of the assembly; while a part is edited in place, on that part.
+  const inAsm = asmAssist();
+  ($("assist-input") as HTMLTextAreaElement).placeholder = inAsm ? "Describe what to do with the parts. Example: hide all the hardware" : "Describe a new part or a change. Example: start with a 2 inch cube with chamfered edges";
+  if (assistAsk && !assistBusy) $("assist-note").textContent = inAsm ? "Claude shows, hides, selects, colors or deletes parts, sets materials and finishes, and answers questions about the assembly, in one step that Undo reverses." : "Claude changes the part in one step that Undo reverses. Requests use the Claude Code sign-in on this Mac.";
   ($("assist-input") as HTMLTextAreaElement).focus();
+}
+
+/** True when the Claude box works on the assembly in view (not on a part edited in place). */
+function asmAssist(): boolean {
+  return asm.active && !asm.editing;
+}
+
+/** A request about the assembly: Claude answers with actions (asmassist.ts), which the assembly applies as one undo step. */
+async function sendAsmAssist(request: string, say: (text: string, cls?: string) => void): Promise<void> {
+  say("Asking Claude…", "busy");
+  const materials = ALL_MATERIALS.map((m) => m.name);
+  const text = await assistAsk!(assemblySystemPrompt(materials), `${asm.assistSummary()}\n\nRequest: ${request}`);
+  const reply = parseAsmReply(text);
+  say(asm.applyAssist(reply, request) || "Done.", "ok");
 }
 
 async function sendAssist(): Promise<void> {
@@ -3468,6 +3487,23 @@ async function sendAssist(): Promise<void> {
   const request = input.value.trim();
   if (!request || assistBusy) return;
   if (!assistAsk) return say("The Claude box works in the desktop app, through the Claude Code sign-in on this Mac.", "bad");
+  if (asmAssist()) {
+    assistBusy = true;
+    $("assist").classList.add("busy");
+    (input as any).disabled = true;
+    try {
+      await sendAsmAssist(request, say);
+      input.value = "";
+    } catch (err: any) {
+      say(String(err?.message ?? err), "bad");
+    } finally {
+      assistBusy = false;
+      $("assist").classList.remove("busy");
+      (input as any).disabled = false;
+      input.focus();
+    }
+    return;
+  }
   if (state.mode.kind !== "idle") return say("Finish the profile or the current tool first.", "bad");
   assistBusy = true;
   $("assist").classList.add("busy");

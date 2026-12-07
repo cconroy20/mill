@@ -54,6 +54,8 @@ import type { PlacedMesh } from "./meshexport.ts";
 import type { HardwareKind } from "./hardware.ts";
 import { groupSolids, nameSolids, stepSolids, stepTree } from "./stepnames.ts";
 import type { SolidGroups, StepNode, StepSolid } from "./stepnames.ts";
+import { assemblySummary, matcher } from "./asmassist.ts";
+import type { AsmReply, GroupFacts, PartFacts, Where } from "./asmassist.ts";
 import { PURCHASE_DEFAULTS, parsePrefixes, purchasedKind } from "./purchased.ts";
 import type { PurchaseRules } from "./purchased.ts";
 import { emptyDocument, MISSING_GEOMETRY, newId } from "./model.ts";
@@ -141,6 +143,10 @@ const fmtMass = (g: number) => (g >= 1000 ? `${fmtNum(g / 1000, 3)} kg` : `${fmt
 export const HARDWARE_SET = "@hardware";
 export const PURCHASED = "@purchased";
 const isBoughtSet = (id: string | null): boolean => id === HARDWARE_SET || id === PURCHASED;
+/** The parts the Claude box selected (asmassist.ts), worked on as one set in the panel of a sub-assembly. */
+export const FOUND_SET = "@found";
+/** The sets that are not sub-assemblies of the file: the bought parts, and the parts Claude found. */
+const isVirtualSet = (id: string | null): boolean => isBoughtSet(id) || id === FOUND_SET;
 const PREFIX_KEY = "mill-purchased-prefixes";
 /** The rules for purchased parts on this computer: the name prefixes the user gave, and the count and size of the fallback. */
 export function purchaseRules(): PurchaseRules {
@@ -847,6 +853,7 @@ export class AssemblyUI {
   membersOf(groupId: string): AsmInstance[] {
     const asm = this.asm;
     if (!asm) return [];
+    if (groupId === FOUND_SET) return asm.instances.filter((i) => this.found?.ids.has(i.id));
     if (!isBoughtSet(groupId)) return groupInstances(asm, groupId);
     const hardware = groupId === HARDWARE_SET;
     const parts = new Set(asm.parts.filter((p) => this.isPurchased(p) && this.isHardware(p) === hardware).map((p) => p.id));
@@ -903,7 +910,7 @@ export class AssemblyUI {
 
   /** Select a sub-assembly as a whole, or none. */
   selectGroup(id: string | null): void {
-    this.selectedGroup = id && (isBoughtSet(id) || this.asm?.groups?.some((g) => g.id === id)) ? id : null;
+    this.selectedGroup = id && (isBoughtSet(id) || (id === FOUND_SET && !!this.found) || this.asm?.groups?.some((g) => g.id === id)) ? id : null;
     if (this.selectedGroup) {
       this.selected = null;
       this.selectedMate = null;
@@ -1080,6 +1087,152 @@ export class AssemblyUI {
     } catch (err: any) {
       this.deps.toast(String(err?.message ?? err), 6000);
     }
+  }
+
+  /** The parts the Claude box selected, and the request that found them. */
+  private found: { ids: Set<string>; label: string } | null = null;
+
+  /** What the Claude box tells Claude about the assembly (asmassist.ts). */
+  assistSummary(): string {
+    const asm = this.asm!;
+    const { facts } = this.partFacts();
+    const groups = asm.groups ?? [];
+    const index = new Map(groups.map((g, k) => [g.id, k]));
+    const inside = groups.map(() => 0);
+    for (const i of asm.instances) for (let g = i.group !== undefined ? index.get(i.group) : undefined; g !== undefined; g = groups[g].parent !== undefined ? index.get(groups[g].parent!) : undefined) inside[g]++;
+    const groupFacts: GroupFacts[] = groups.map((g, k) => ({ name: g.name, parent: g.parent !== undefined ? (index.get(g.parent) ?? null) : null, inside: inside[k] }));
+    return assemblySummary(asm.name || "Assembly", [...facts.values()], groupFacts, asm.instances.filter((i) => i.hidden).length);
+  }
+
+  /** The facts of each distinct part for the summary and the rules, and a counter of placements. */
+  private partFacts(): { facts: Map<string, PartFacts> } {
+    const asm = this.asm!;
+    const placed = new Map<string, number>();
+    for (const i of asm.instances) placed.set(i.part, (placed.get(i.part) ?? 0) + 1);
+    const facts = new Map<string, PartFacts>();
+    for (const p of asm.parts) {
+      const box = this.built.get(p.id)?.result.bbox;
+      facts.set(p.id, {
+        id: p.id,
+        name: p.name,
+        placed: placed.get(p.id) ?? 0,
+        material: p.doc.material?.name ?? null,
+        finish: p.doc.finish ?? null,
+        kind: this.isPurchased(p) ? (this.isHardware(p) ? "hardware" : "purchased") : "made",
+        size: box ? ([0, 1, 2].map((k) => box.max[k] - box.min[k]) as [number, number, number]) : null,
+      });
+    }
+    return { facts };
+  }
+
+  /** The placements that a rule set of the Claude box picks. */
+  private placementsWhere(where: Where, facts: Map<string, PartFacts>): AsmInstance[] {
+    const asm = this.asm!;
+    const test = matcher(where);
+    if (!where.group) {
+      const pass = new Set([...facts.values()].filter((p) => test(p, () => [])).map((p) => p.id));
+      return asm.instances.filter((i) => pass.has(i.part));
+    }
+    const byId = new Map((asm.groups ?? []).map((g) => [g.id, g]));
+    const names = new Map<string, string[]>();
+    const chain = (gid: string | undefined): string[] => {
+      if (gid === undefined) return [];
+      let got = names.get(gid);
+      if (!got) {
+        const g = byId.get(gid);
+        got = g ? [g.name, ...chain(g.parent)] : [];
+        names.set(gid, got);
+      }
+      return got;
+    };
+    return asm.instances.filter((i) => test(facts.get(i.part)!, () => chain(i.group)));
+  }
+
+  /**
+   * Apply the actions of the Claude box, as one undo step. Returns the note for the user, with the counts and
+   * masses that Mill works out.
+   */
+  applyAssist(reply: AsmReply, request: string): string {
+    const asm = this.asm;
+    if (!asm) return reply.note;
+    const { facts } = this.partFacts();
+    const notes: string[] = [];
+    let select: AsmInstance[] | null = null;
+    const changing = reply.actions.some((a) => !["count", "mass", "select"].includes(a.do));
+    const run = (): void => {
+      for (const a of reply.actions) {
+        if (a.do === "showAll") {
+          for (const i of asm.instances) delete i.hidden;
+          continue;
+        }
+        const these = this.placementsWhere(a.where, facts);
+        const parts = new Set(these.map((i) => i.part));
+        const label = "label" in a && a.label ? a.label : "Parts";
+        switch (a.do) {
+          case "hide":
+            for (const i of these) i.hidden = true;
+            break;
+          case "show":
+            for (const i of these) delete i.hidden;
+            break;
+          case "only": {
+            const keep = new Set(these.map((i) => i.id));
+            for (const i of asm.instances) keep.has(i.id) ? delete i.hidden : (i.hidden = true);
+            break;
+          }
+          case "select":
+            select = these;
+            break;
+          case "material": {
+            const m = a.material === null ? null : ALL_MATERIALS.find((q) => q.name.toLowerCase() === String(a.material).toLowerCase());
+            if (a.material !== null && !m) {
+              notes.push(`Mill has no material named ${a.material}.`);
+              break;
+            }
+            for (const p of asm.parts) if (parts.has(p.id)) p.doc = { ...p.doc, material: m ? { name: m.name, density: m.density } : undefined };
+            break;
+          }
+          case "finish":
+            for (const p of asm.parts) if (parts.has(p.id)) p.doc = { ...p.doc, finish: a.finish === "machined" ? undefined : a.finish };
+            break;
+          case "color":
+            if (/^#[0-9a-f]{6}$/i.test(a.color)) for (const i of these) i.color = a.color;
+            break;
+          case "delete":
+            removeInstances(asm, new Set(these.map((i) => i.id)));
+            break;
+          case "count":
+            notes.push(`${label}: ${these.length.toLocaleString("en-US")} placed, ${parts.size.toLocaleString("en-US")} distinct.`);
+            break;
+          case "mass": {
+            let grams = 0;
+            let bare = 0;
+            for (const i of these) {
+              const p = facts.get(i.part)!;
+              const density = asm.parts.find((q) => q.id === i.part)?.doc.material?.density;
+              const vol = this.built.get(i.part)?.result.volume ?? 0;
+              if (density) grams += (vol / 1000) * density;
+              else if (p) bare++;
+            }
+            notes.push(`${label}: ${fmtMass(grams)}${bare ? ` (${bare.toLocaleString("en-US")} placed part${bare === 1 ? "" : "s"} with no material left out)` : ""}.`);
+            break;
+          }
+        }
+      }
+    };
+    if (changing) this.edit(run);
+    else run();
+    if (select) {
+      this.found = { ids: new Set((select as AsmInstance[]).map((i) => i.id)), label: request };
+      this.selected = null;
+      this.selectGroup(FOUND_SET);
+    }
+    if (changing) {
+      if (this.selected && !asm.instances.some((i) => i.id === this.selected)) this.selected = null;
+      this.show();
+      this.deps.changed();
+    }
+    return [reply.note, ...notes].filter(Boolean).join(" ");
   }
 
   /** The components offered at an import, while the user chooses which to leave out; null when no choice is open. */
@@ -1384,9 +1537,9 @@ export class AssemblyUI {
     if (!asm) return;
     const members = this.membersOf(groupId);
     if (!members.length) return;
-    const name = groupId === HARDWARE_SET ? "the hardware" : groupId === PURCHASED ? "the purchased parts" : (asm.groups?.find((g) => g.id === groupId)?.name ?? "sub-assembly");
+    const name = groupId === HARDWARE_SET ? "the hardware" : groupId === PURCHASED ? "the purchased parts" : groupId === FOUND_SET ? "the parts found" : (asm.groups?.find((g) => g.id === groupId)?.name ?? "sub-assembly");
     if (members.some((i) => i.id === this.selected)) this.selected = null;
-    if (isBoughtSet(groupId)) {
+    if (isVirtualSet(groupId)) {
       if (this.selectedGroup === groupId) this.selectedGroup = null;
       const gone = new Set(members.map((i) => i.id));
       this.edit(() => removeInstances(asm, gone));
@@ -2391,7 +2544,9 @@ export class AssemblyUI {
     el.classList.add("show");
     this.deps.viewer.rightInset = 272;
     const bought = isBoughtSet(group.id);
-    el.append(h("h3", { html: ICONS.pattern }, h("span", {}, group.id === HARDWARE_SET ? "Hardware" : bought ? "Purchased Parts" : "Sub-assembly")));
+    const virtual = isVirtualSet(group.id);
+    el.append(h("h3", { html: ICONS.pattern }, h("span", {}, group.id === HARDWARE_SET ? "Hardware" : group.id === FOUND_SET ? "Parts Found" : bought ? "Purchased Parts" : "Sub-assembly")));
+    if (group.id === FOUND_SET) el.append(h("div", { class: "note", "data-key": "found-why" }, `Found by Claude: ${group.name}`));
     el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.selectGroup(null) }, "✕"));
     if (bought) this.renderPurchaseRules(el);
     const name = h("input", { type: "text", class: "wide", value: group.name, spellcheck: false, "data-key": "group-name" });
@@ -2406,7 +2561,7 @@ export class AssemblyUI {
         this.render();
       }
     });
-    if (!bought) el.append(h("div", { class: "field" }, h("label", {}, "Name"), name));
+    if (!virtual) el.append(h("div", { class: "field" }, h("label", {}, "Name"), name));
     const members = this.membersOf(group.id);
     const ids = new Set(members.map((i) => i.part));
     const parts = asm.parts.filter((q) => ids.has(q.id));
@@ -2767,7 +2922,7 @@ export class AssemblyUI {
       if (focus) el.querySelector<HTMLInputElement>(`input[data-key="${focus}"]`)?.focus();
       return;
     }
-    const group = this.selectedGroup === HARDWARE_SET ? { id: HARDWARE_SET, name: "Hardware" } : this.selectedGroup === PURCHASED ? { id: PURCHASED, name: "Purchased parts" } : asm.groups?.find((g) => g.id === this.selectedGroup);
+    const group = this.selectedGroup === HARDWARE_SET ? { id: HARDWARE_SET, name: "Hardware" } : this.selectedGroup === PURCHASED ? { id: PURCHASED, name: "Purchased parts" } : this.selectedGroup === FOUND_SET ? { id: FOUND_SET, name: this.found?.label ?? "" } : asm.groups?.find((g) => g.id === this.selectedGroup);
     if (group && !inst) return this.renderGroupInspector(el, group);
     if (!inst || !part) {
       el.classList.remove("show");
