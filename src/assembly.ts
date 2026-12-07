@@ -248,7 +248,14 @@ export function assemblyBox(asm: AssemblyDocument, boxOf: (partId: string) => Bo
 
 // ---------- editing ----------
 
-export const partOf = (asm: AssemblyDocument, inst: AsmInstance): AsmPart | undefined => asm.parts.find((p) => p.id === inst.part);
+/** The parts of an assembly by id, made again when the list of parts is replaced or changes in length. */
+const partIndex = new WeakMap<AsmPart[], { n: number; byId: Map<string, AsmPart> }>();
+/** The part of a placement. A table of the parts serves the lookups: an assembly can place half a million parts. */
+export const partOf = (asm: AssemblyDocument, inst: AsmInstance): AsmPart | undefined => {
+  let index = partIndex.get(asm.parts);
+  if (!index || index.n !== asm.parts.length) partIndex.set(asm.parts, (index = { n: asm.parts.length, byId: new Map(asm.parts.map((p) => [p.id, p])) }));
+  return index.byId.get(inst.part);
+};
 export const instancesOf = (asm: AssemblyDocument, partId: string): AsmInstance[] => asm.instances.filter((i) => i.part === partId);
 
 /** "Plate:1", "Plate:2": the part name and the next free number. */

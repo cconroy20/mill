@@ -416,6 +416,10 @@ export class Viewer {
     this.controls.addEventListener("change", () => {
       this.dirty = true;
       this.onCameraChange?.();
+      // While the view moves, a large assembly is drawn with less detail; full detail comes back once the view rests.
+      this.movingUntil = performance.now() + 250;
+      clearTimeout(this.restTimer);
+      this.restTimer = window.setTimeout(() => (this.dirty = true), 270);
     });
 
     // Lighting: soft sky light plus two lamps that travel with the camera,
@@ -1426,7 +1430,9 @@ export class Viewer {
    * same size on screen and one test settles the whole batch. The section view keeps full detail (the cut faces).
    */
   private applyDetail(): void {
-    const pxPerUnit = (this.dom.clientHeight * this.camera.zoom) / Math.max(1e-9, this.camera.top - this.camera.bottom);
+    // While the view moves, each part counts as four times smaller, and parts placed once have no edge lines.
+    const moving = performance.now() < this.movingUntil;
+    const pxPerUnit = ((this.dom.clientHeight * this.camera.zoom) / Math.max(1e-9, this.camera.top - this.camera.bottom)) / (moving ? 4 : 1);
     for (const grp of [this.asmGroup, this.contextGroup]) {
       if (!grp.visible) continue;
       for (const o of grp.children) {
@@ -1449,11 +1455,14 @@ export class Viewer {
       const seen = px >= SEEN_PX || !!this.section;
       o.mesh.visible = seen && full;
       o.box.visible = seen && !full;
-      if (o.lines) o.lines.visible = seen && full && (px >= LINES_PX || !!this.section);
+      if (o.lines) o.lines.visible = !moving && seen && full && (px >= LINES_PX || !!this.section);
     }
   }
 
   private treeTimer = 0;
+  /** Until when the view counts as moving (an orbit, a pan or a zoom), and the timer that draws the view again at rest. */
+  private movingUntil = 0;
+  private restTimer = 0;
 
   /** Makes the search trees for picking between frames, smallest meshes first, about 12 ms of work at a time. */
   private growTrees(): void {
@@ -1481,12 +1490,14 @@ export class Viewer {
    * that the ray meets, nearest first, until no nearer hit is possible. (Testing the triangles of half a million
    * copies took a third of a second for each move of the cursor.)
    */
-  private raycastBatch(b: Batch, raycaster: THREE.Raycaster, hits: THREE.Intersection[]): void {
+  private raycastBatch(b: Batch, drawn: THREE.InstancedMesh, raycaster: THREE.Raycaster, hits: THREE.Intersection[]): void {
     const inv = b.mesh.matrixWorld.clone().invert();
     const ray = raycaster.ray.clone().applyMatrix4(inv);
     const { x: ox, y: oy, z: oz } = ray.origin;
     const { x: dx, y: dy, z: dz } = ray.direction;
-    const r = b.radius;
+    // The sphere around each copy holds the part, and the box of the part too.
+    const bb = b.mesh.geometry.boundingBox!;
+    const r = drawn === b.mesh ? b.radius : Math.max(b.radius, b.mesh.geometry.boundingSphere!.center.distanceTo(bb.max), b.mesh.geometry.boundingSphere!.center.distanceTo(bb.min));
     const r2 = r * r;
     const near: { k: number; t: number }[] = [];
     const c = b.centers;
@@ -1499,8 +1510,8 @@ export class Viewer {
     }
     if (!near.length) return;
     near.sort((p, q) => p.t - q.t);
-    const one = new THREE.Mesh(b.mesh.geometry, b.mesh.material);
-    one.raycast = treeRaycast;
+    const one = new THREE.Mesh(drawn.geometry, b.mesh.material);
+    if (drawn === b.mesh) one.raycast = treeRaycast;
     const m = new THREE.Matrix4();
     const found: THREE.Intersection[] = [];
     let best = Infinity;
@@ -1512,7 +1523,7 @@ export class Viewer {
       one.raycast(raycaster, got);
       for (const h of got) {
         h.instanceId = k;
-        h.object = b.mesh;
+        h.object = drawn;
         found.push(h);
         best = Math.min(best, h.distance);
       }
@@ -1634,14 +1645,16 @@ export class Viewer {
       box.castShadow = mesh.castShadow;
       box.receiveShadow = mesh.receiveShadow;
       box.visible = false;
-      box.raycast = () => {}; // picking goes to the batch itself
+      // Picked as drawn: while the copies are drawn as boxes, a click finds the boxes.
+      box.userData.batch = batch;
+      box.raycast = (raycaster, hits) => this.raycastBatch(batch, box, raycaster, hits);
       box.computeBoundingSphere();
       group.add(box);
       batch.box = box;
       batch.radius = geom.boundingSphere!.radius;
       batch.centers = new Float32Array(3 * list.length);
       list.forEach((item, k) => this.setCenter(batch, k, item.pos, item.quat));
-      mesh.raycast = (raycaster, hits) => this.raycastBatch(batch, raycaster, hits);
+      mesh.raycast = (raycaster, hits) => this.raycastBatch(batch, mesh, raycaster, hits);
       if (cut) {
         for (const sm of this.stencilMaterials()) {
           const st = new THREE.InstancedMesh(geom, sm, list.length);
@@ -1693,7 +1706,7 @@ export class Viewer {
         box.castShadow = mesh.castShadow;
         box.receiveShadow = mesh.receiveShadow;
         box.visible = false;
-        box.raycast = () => {}; // picking goes to the part itself
+        box.userData.placedId = item.id; // picked as drawn: a part drawn as its box is found by its box
         g.add(box);
       }
       group.add(g);
@@ -1819,13 +1832,23 @@ export class Viewer {
     if (!this.asmGroup.visible) return null;
     this.camera.updateMatrixWorld();
     this.raycaster.setFromCamera(this.ndc(clientX, clientY), this.camera);
-    const targets: THREE.Object3D[] = this.asmGroup.children.flatMap((o): THREE.Object3D[] => (o instanceof THREE.InstancedMesh ? (o.userData.batch ? [o] : []) : o.children.filter((c) => c.userData.placedId)));
+    // What is drawn is picked: the part itself, or its box while the part is small on screen; a part too small to be
+    // drawn is not picked. The nearest hit wins.
+    this.applyDetail();
+    const targets: THREE.Object3D[] = [];
+    for (const o of this.asmGroup.children) {
+      if (o instanceof THREE.InstancedMesh) {
+        if (o.userData.batch && o.visible) targets.push(o);
+      } else for (const c of o.children) if (c.userData.placedId && c.visible) targets.push(c);
+    }
     const hits = this.raycaster.intersectObjects(targets, false);
     const hit = hits.find((q) => !this.clipped(q.point)); // not a point that the section view has cut away
     if (!hit) return null;
     const batch = hit.object.userData.batch as Batch | undefined;
     const id = batch ? batch.ids[hit.instanceId ?? -1] : (hit.object.userData.placedId as string);
-    return id ? { id, point: [hit.point.x, hit.point.y, hit.point.z], tri: hit.faceIndex ?? -1 } : null;
+    // A face is known only on the part itself (mates and measures need the face); a box has none.
+    const full = batch ? hit.object === batch.mesh : !((hit.object as THREE.Mesh).geometry instanceof THREE.BoxGeometry);
+    return id ? { id, point: [hit.point.x, hit.point.y, hit.point.z], tri: full ? (hit.faceIndex ?? -1) : -1 } : null;
   }
 
   /**

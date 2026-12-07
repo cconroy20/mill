@@ -30,7 +30,7 @@ const at = (id) => page.evaluate((id) => {
   const p = m.viewer.project([pos[0], pos[1], pos[2] + 20]); const r = m.viewer.dom.getBoundingClientRect(); // a rectangle profile is centered on its point
   return [r.left + p[0], r.top + p[1]];
 }, id);
-const batches = () => st("v.asmGroup.children.filter((o) => o.isInstancedMesh && o.userData.batch).map((o) => o.count)");
+const batches = () => st("v.asmGroup.children.filter((o) => o.isInstancedMesh && o.userData.batch?.mesh === o).map((o) => o.count)");
 const tintOf = (id) => st(`(() => { const o = v.placed.get(${JSON.stringify(id)}); const c = new o.color.constructor(); o.batch.mesh.getColorAt(o.index, c); return c.getHexString(); })()`);
 
 await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
@@ -100,8 +100,14 @@ await step("far away, the posts are drawn as their boxes, and not at all when sm
   // The pick still finds a post drawn as its box.
   const [x, y] = await at("p3");
   assert.equal(await page.evaluate(([x, y]) => window.mill.viewer.pickPlaced(x, y)?.id, [x, y]), "p3");
+  // A post drawn as its box is picked by the box: a point off the post but inside the box finds the post.
+  const corner = await page.evaluate(() => { const m = window.mill; const pos = m.viewer.placedPosition("p3"); const p = m.viewer.project([pos[0] + 2.9, pos[1] - 2.9, pos[2] + 20]); const r = m.viewer.dom.getBoundingClientRect(); return [r.left + p[0], r.top + p[1]]; });
+  assert.equal(await page.evaluate(([x, y]) => window.mill.viewer.pickPlaced(x, y)?.tri, corner), -1, "a box has no faces");
   await page.evaluate(() => { const v = window.mill.viewer; v.camera.zoom /= 40; v.camera.updateProjectionMatrix(); });
   assert.deepEqual(await look(), [false, false]);
+  // A part too small to be drawn is not picked.
+  const [fx, fy] = await at("p3");
+  assert.equal(await page.evaluate(([x, y]) => window.mill.viewer.pickPlaced(x, y)?.id ?? null, [fx, fy]), null);
   await page.evaluate((z) => { const v = window.mill.viewer; v.camera.zoom = z; v.camera.updateProjectionMatrix(); }, zoom);
   assert.deepEqual(await look(), [true, false]);
 });
