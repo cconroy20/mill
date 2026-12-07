@@ -43,7 +43,10 @@ button { font: inherit; color: inherit; }
   height: 100vh;
 }
 /* The row of tabs: one for each open part or assembly. In the desktop app the row is also the bar the window is dragged by. */
-#tabs { grid-area: tabs; display: flex; align-items: flex-end; gap: 4px; padding: 6px 10px 0; min-width: 0; overflow: hidden; user-select: none; -webkit-app-region: drag; }
+#tabs { grid-area: tabs; display: flex; align-items: flex-end; gap: 4px; padding: 6px 46px 0 10px; min-width: 0; overflow: hidden; user-select: none; -webkit-app-region: drag; }
+/* The sheet of keys, in the top right corner of the window, beside the tabs. */
+#helpbtn { position: fixed; top: 6px; right: 10px; z-index: 30; width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 50%; background: var(--solid); color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; -webkit-app-region: no-drag; }
+#helpbtn:hover { background: var(--hover); color: var(--text); }
 #tabs .tab, #tabs .tabadd { -webkit-app-region: no-drag; }
 #tabs .tab { display: flex; align-items: center; gap: 6px; height: 28px; min-width: 60px; max-width: 220px; padding: 0 6px 0 10px; border-radius: 9px 9px 3px 3px; color: var(--muted); cursor: pointer; border: 1px solid transparent; flex-shrink: 1; }
 #tabs .tab:hover { background: var(--hover); color: var(--text); }

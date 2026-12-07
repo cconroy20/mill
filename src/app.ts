@@ -3374,8 +3374,9 @@ function setupGizmo(): void {
     h("button", { id: "shadowbtn", class: viewer.groundShadowOn ? "on" : "", hidden: !viewer.quickRender, title: "The shadow on the ground in the Render view, on or off. A picture of the view follows the choice", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleShadow(); } }, "Shadow"),
     h("span", { class: "vsep" }),
     h("button", { id: "assistbtn", title: "Ask Claude to make or change the part from a description", onclick: () => toggleAssist() }, "Claude"),
-    h("button", { id: "helpbtn", title: "Keyboard shortcuts (?)", onclick: () => toggleHelp() }, "?"),
   );
+  // The sheet of keys opens from the top right corner of the window.
+  if (!document.getElementById("helpbtn")) $("app").append(h("button", { id: "helpbtn", title: "Keyboard shortcuts (?)", onclick: () => toggleHelp() }, "?"));
 }
 
 // ---------- shortcut sheet ----------

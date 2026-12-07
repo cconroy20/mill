@@ -128,7 +128,7 @@ The Hole tool has a kind for heat-set inserts, with the hole size for metric thr
 
 ## Keys
 
-The ? button beside the view buttons lists the keys for the tools on screen. The most used keys:
+The ? button in the top right corner of the window lists the keys for the tools on screen. The most used keys:
 
 | Where | Key | Action |
 | --- | --- | --- |
