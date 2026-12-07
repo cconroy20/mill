@@ -1497,19 +1497,19 @@ function setupViewportEvents(): void {
     });
   });
   dom.addEventListener("pointerleave", () => viewer.setHover(null));
-  // Control-click on a Mac is a right-click: the menu of the placed part under the pointer.
-  dom.addEventListener("contextmenu", (ev) => {
-    if (!ev.ctrlKey || !asm.active) return;
-    const id = asm.instanceAt(ev.clientX, ev.clientY);
-    if (id) openPartMenu(id, ev.clientX, ev.clientY);
-  });
+  // The menu of the system for a right-click (or Control-click on a Mac) is not shown in the view: the menu of
+  // the part opens when the button is let go without a drag (below), so that a drag with Control held pans.
+  dom.addEventListener("contextmenu", (ev) => ev.preventDefault());
 
   dom.addEventListener("pointerup", (ev) => {
     viewer.controls.enabled = true;
-    // A right-click that did not drag (a drag pans the view) opens the menu of the placed part under the pointer.
-    if (ev.button === 2 && down && asm.active && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) <= 4) {
+    // A right-click or a Control-click that did not drag (a drag pans the view) opens the menu of the placed part
+    // under the pointer, and selects nothing.
+    const menuClick = ev.button === 2 || (ev.button === 0 && ev.ctrlKey);
+    if (menuClick && down && asm.active) {
+      const still = Math.hypot(ev.clientX - down.x, ev.clientY - down.y) <= 4;
       down = null;
-      const id = asm.instanceAt(ev.clientX, ev.clientY);
+      const id = still ? asm.instanceAt(ev.clientX, ev.clientY) : null;
       if (id) openPartMenu(id, ev.clientX, ev.clientY);
       return;
     }

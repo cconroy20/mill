@@ -36,6 +36,22 @@ await page.evaluate((text) => window.mill.runCommand("open-document", { name: "r
 await asmShown(3); await settle(500);
 const asmTab = await st("m.tabs.list().find((t) => t.active).id");
 
+await step("Control and a drag over a part pans the view and opens no menu; Control-click without a drag opens the menu", async () => {
+  const at = await st("(() => { const p = v.project([0, 0, 5]); const r = v.dom.getBoundingClientRect(); return [r.left + p[0], r.top + p[1]]; })()");
+  const target = () => st("v.controls.target.toArray().map((x) => +x.toFixed(2))");
+  const before = await target();
+  await page.keyboard.down("Control");
+  await page.mouse.move(at[0], at[1]); await page.mouse.down(); await page.mouse.move(at[0] + 90, at[1] + 40, { steps: 8 }); await page.mouse.up();
+  await page.keyboard.up("Control"); await settle(250);
+  assert.equal(await page.isVisible("#menu"), false, "no menu after a drag");
+  assert.notDeepEqual(await target(), before, "the view panned");
+  const at2 = await st("(() => { const p = v.project([0, 0, 5]); const r = v.dom.getBoundingClientRect(); return [r.left + p[0], r.top + p[1]]; })()");
+  await page.keyboard.down("Control"); await page.mouse.click(at2[0], at2[1]); await page.keyboard.up("Control"); await settle(200);
+  assert.equal(await page.isVisible("#menu"), true, "the menu of the part");
+  await page.keyboard.press("Escape"); await settle(150);
+  await page.evaluate(() => { window.mill.viewer.fit(); window.mill.asm.select(null); }); await settle(400);
+});
+
 await step("a right-click on a placed part opens its menu; Open in a New Tab shows the part by itself", async () => {
   const at = await st("(() => { const p = v.project([0, 0, 5]); const r = v.dom.getBoundingClientRect(); return [r.left + p[0], r.top + p[1]]; })()");
   await page.mouse.click(at[0], at[1], { button: "right" }); await settle(200);
