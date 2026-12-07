@@ -151,7 +151,7 @@ await step("Stop ends the movie with no file", async () => {
   page.once("download", () => (downloaded = true));
   await page.click('#menu [data-key="movie-save"]');
   await page.waitForSelector('#movieblock [data-key="movie-stop"]', { timeout: 30000 });
-  await page.waitForFunction(() => /frame [3-9]/.test(document.querySelector('#movieblock [data-key="movie-progress"]')?.textContent ?? ""), null, { timeout: 60000 });
+  await page.waitForFunction(() => /^Frame [3-9]/.test(document.querySelector('#movieblock [data-key="movie-progress"]')?.textContent ?? ""), null, { timeout: 60000 });
   await page.click('#movieblock [data-key="movie-stop"]');
   await page.waitForFunction(() => !document.getElementById("movieblock"), null, { timeout: 30000 });
   await settle(300);

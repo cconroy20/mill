@@ -11,7 +11,7 @@ import { openPrintPanel } from "./printui.ts";
 import type { PrintPanel } from "./printui.ts";
 import { Kernel } from "./kernel.ts";
 import { Viewer, COLORS } from "./viewer.ts";
-import { MOVIE_DEFAULTS, SWEEP_ENDS, makeMovie } from "./movie.ts";
+import { MOVIE_DEFAULTS, MOVIE_FPS, SWEEP_ENDS, makeMovie } from "./movie.ts";
 import type { MovieKind, MovieSettings, SweepFrom } from "./movie.ts";
 import type { Sel, Section } from "./viewer.ts";
 import { Sketcher, fmt } from "./sketcher.ts";
@@ -4273,7 +4273,7 @@ async function exportMovie(set: MovieSettings): Promise<void> {
   if (viewer.blind) return void toast("A movie needs 3D graphics, which this computer could not start");
   let stop = false;
   const bar = h("i", {});
-  const note = h("span", { "data-key": "movie-progress" }, "Making the movie");
+  const note = h("span", { "data-key": "movie-progress" }, `Frame 0 of ${Math.max(2, Math.round(set.seconds * MOVIE_FPS))}`);
   const block = h("div", { id: "movieblock" }, h("div", { class: "movie-box glass" }, note, h("div", { class: "movie-bar" }, bar), h("button", { class: "btn", "data-key": "movie-stop", onclick: () => (stop = true) }, "Stop")));
   document.body.append(block);
   try {
@@ -4281,7 +4281,7 @@ async function exportMovie(set: MovieSettings): Promise<void> {
     const testWidth = Number(localStorage.getItem("mill-movie-width")) || undefined;
     const file = await makeMovie(viewer, set, {
       progress: (done, total) => {
-        note.textContent = `Making the movie: frame ${done} of ${total}`;
+        note.textContent = `Frame ${done} of ${total}`;
         bar.style.width = `${(100 * done) / total}%`;
       },
       stopped: () => stop,
