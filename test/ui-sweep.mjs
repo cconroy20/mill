@@ -85,7 +85,8 @@ await step("Loft: a plane offset set in the panel of a profile, then a cone thro
   assert.match(await page.textContent("#inspector"), /Through Profile 1, then Profile 2/);
   await page.evaluate(() => window.mill.viewer.view("iso")); await waitBuild();
   await shot("sweep-3-loft");
-  // Moving the top profile up makes the cone taller; deleting a profile deletes the loft.
+  // Moving the top profile up makes the cone taller; deleting a profile deletes the loft. The profiles are listed inside the loft.
+  await page.locator("#tree .row", { hasText: "Loft" }).locator(".chev").click(); await settle(150);
   await page.locator("#tree .row", { hasText: "Profile 2" }).click(); await settle(200);
   const off2 = page.locator('#inspector input[data-key="planeoffset"]');
   await off2.fill("40"); await off2.press("Enter"); await waitBuild();

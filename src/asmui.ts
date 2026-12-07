@@ -67,7 +67,7 @@ import { PURCHASE_DEFAULTS, parsePrefixes, purchasedKind } from "./purchased.ts"
 import type { PurchaseRules } from "./purchased.ts";
 import { emptyDocument, MISSING_GEOMETRY, newId } from "./model.ts";
 import type { Finish, ImportFeature, PartDocument, V3 } from "./model.ts";
-import { evalLength, evalNumber, fmtArea, fmtLen, fmtNum, fmtVolume, getLengthUnit, h, ICONS } from "./util.ts";
+import { evalLength, evalNumber, fmtArea, fmtLen, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow } from "./util.ts";
 import { COLORS } from "./viewer.ts";
 import { CLAY_COLOR, CLAY_LOOK, FINISHES, KIND_COLORS, guessedLook, lookOf } from "./looks.ts";
 import type { PartKind } from "./looks.ts";
@@ -145,6 +145,8 @@ export interface AsmDeps {
 }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+/** A list of more placed parts than this has a field to find a part by name. */
+const FIND_FROM = 20;
 const fmtMass = (g: number) => (g >= 1000 ? `${fmtNum(g / 1000, 3)} kg` : `${fmtNum(g, g < 10 ? 2 : 1)} g`);
 
 /** The ids of the hardware and of the other purchased parts in the parts list: sets of parts, not sub-assemblies of the file. */
@@ -199,6 +201,11 @@ export class AssemblyUI {
   private openGroups = new Set<string>();
   /** The sub-assemblies whose lines are open in the list. */
   private openSubs = new Set<string>();
+  /** The text typed in the field above the parts list, and the assembly it was typed for. */
+  private find = "";
+  private findFor: AssemblyDocument | null = null;
+  /** The row last scrolled into view, so that the list follows a pick in the view once and then leaves the scrolling to the user. */
+  private revealed: string | null = null;
   /** The parts list is shown in the side panel. */
   showBom = false;
   /** What the last parts list read for materials matched, shown in the panel until another panel opens. */
@@ -2677,9 +2684,43 @@ export class AssemblyUI {
   }
 
   private renderTree(): void {
+    this.fillTree();
+    // The list follows a part (or a sub-assembly, or a mate) picked in the view.
+    const el = $("tree");
+    const key = this.selected ? `.row[data-id="${CSS.escape(this.selected)}"]` : this.selectedGroup ? `.row[data-group="${CSS.escape(this.selectedGroup)}"]` : this.selectedMate ? `.row[data-mate="${CSS.escape(this.selectedMate)}"]` : null;
+    if (key === this.revealed) return;
+    this.revealed = key;
+    const row = key ? el.querySelector<HTMLElement>(key) : null;
+    if (row) revealRow(el, row);
+  }
+
+  private fillTree(): void {
     const asm = this.asm!;
     const el = $("tree");
     el.innerHTML = "";
+    el.classList.remove("nested");
+    // A field to find a part, above a long list. The text stays while the assembly is open.
+    const findEl = $<HTMLInputElement>("treefind");
+    if (this.findFor !== asm) {
+      this.findFor = asm;
+      this.find = "";
+    }
+    findEl.hidden = asm.instances.length <= FIND_FROM && !this.find;
+    if (document.activeElement !== findEl) findEl.value = this.find;
+    findEl.oninput = () => {
+      this.find = findEl.value;
+      this.renderTree();
+    };
+    findEl.onkeydown = (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Escape") {
+        this.find = "";
+        findEl.value = "";
+        findEl.blur();
+        this.renderTree();
+      }
+    };
+    const q = this.find.trim().toLowerCase();
     if (!asm.instances.length) {
       el.append(h("div", { class: "empty", html: "No parts yet.<br>Click <b>Add Part</b> to bring in a part file, or <b>New Part</b> to draw one here." }));
       return;
@@ -2691,6 +2732,9 @@ export class AssemblyUI {
       const short = shortPart(part);
       return short && part && inst.name.startsWith(part.name) ? short + inst.name.slice(part.name.length) : inst.name;
     };
+    // While a text is typed in the find field, the list holds the parts whose names hold the text (and the selected part).
+    const hit = (inst: AsmInstance): boolean =>
+      !q || inst.id === this.selected || inst.name.toLowerCase().includes(q) || shown(inst).toLowerCase().includes(q) || !!partOf(asm, inst)?.name.toLowerCase().includes(q);
     const rowOf = (inst: AsmInstance, child: boolean): HTMLElement => {
       const err = Object.keys(this.built.get(inst.part)?.result.errors ?? {}).length;
       const row = h(
@@ -2750,7 +2794,8 @@ export class AssemblyUI {
       return row;
     };
     // The placements of one level. A part placed many times there (screws, inserts) is listed as one line that opens: "Insert × 49".
-    const listLevel = (insts: AsmInstance[], scope: string, depth: number): void => {
+    const listLevel = (all: AsmInstance[], scope: string, depth: number, whole = false): void => {
+      const insts = q && !whole ? all.filter(hit) : all;
       const byPart = new Map<string, AsmInstance[]>();
       for (const i of insts) {
         const list = byPart.get(i.part);
@@ -2801,7 +2846,10 @@ export class AssemblyUI {
     const boughtRow = (setId: string, label: string, tip: string): void => {
       const members = this.membersOf(setId);
       if (!members.length) return;
-      const open = this.openSubs.has(setId) || members.some((i) => i.id === this.selected);
+      const whole = !q || label.toLowerCase().includes(q);
+      const found = whole ? members.length : members.filter(hit).length;
+      if (!found) return;
+      const open = this.openSubs.has(setId) || members.some((i) => i.id === this.selected) || !whole;
       const hidden = members.every((i) => i.hidden);
       el.append(
         h(
@@ -2822,11 +2870,11 @@ export class AssemblyUI {
             this.render();
           }),
           h("span", { class: "name" }, label),
-          h("span", { class: "tag" }, `${members.length} parts`),
+          h("span", { class: "tag" }, whole ? `${members.length} parts` : `${found} found`),
           h("button", { class: "rowbtn eye", title: hidden ? `Show the ${label.toLowerCase()}` : `Hide the ${label.toLowerCase()}`, html: ICONS[hidden ? "eyeoff" : "eye"], onclick: (ev: Event) => { ev.stopPropagation(); this.setGroupHidden(setId, !hidden); } }),
         ),
       );
-      if (open) listLevel(members, `${setId}:`, 1);
+      if (open) listLevel(members, `${setId}:`, 1, whole);
     };
     boughtRow(HARDWARE_SET, "Hardware", "Screws, nuts, inserts and other small bought pieces");
     boughtRow(PURCHASED, "Purchased parts", "Bought components, such as rails and motors");
@@ -2857,12 +2905,16 @@ export class AssemblyUI {
       }
       return list;
     };
-    const listGroups = (parent: string, depth: number): void => {
+    const listGroups = (parent: string, depth: number, whole = false): void => {
       for (const g of kids.get(parent) ?? []) {
         const members = allIn(g);
         if (!members.length) continue;
+        // While finding, a sub-assembly whose name holds the text is listed whole; another is listed with the parts found inside.
+        const inner = whole || !q || g.name.toLowerCase().includes(q);
+        const found = inner ? members.length : members.filter(hit).length;
+        if (!found) continue;
         const hidden = members.every((i) => i.hidden);
-        const open = this.openSubs.has(g.id) || members.some((i) => i.id === this.selected);
+        const open = this.openSubs.has(g.id) || members.some((i) => i.id === this.selected) || !inner;
         el.append(
           inset(
             h(
@@ -2885,7 +2937,7 @@ export class AssemblyUI {
                 this.render();
               }),
               h("span", { class: "name" }, g.name),
-              h("span", { class: "tag" }, `${members.length} parts`),
+              h("span", { class: "tag" }, inner ? `${members.length} parts` : `${found} found`),
               h("button", { class: "rowbtn eye", title: hidden ? "Show the parts of the sub-assembly" : "Hide the parts of the sub-assembly", html: ICONS[hidden ? "eyeoff" : "eye"], onclick: (ev: Event) => { ev.stopPropagation(); this.setGroupHidden(g.id, !hidden); } }),
               h("button", { class: "rowbtn", title: "Delete the sub-assembly and the parts inside", html: ICONS.trash, onclick: (ev: Event) => { ev.stopPropagation(); this.deleteGroup(g.id); } }),
             ),
@@ -2893,13 +2945,18 @@ export class AssemblyUI {
           ),
         );
         if (open) {
-          listGroups(g.id, depth + 1);
-          listLevel(directly.get(g.id) ?? [], `${g.id}:`, depth + 1);
+          listGroups(g.id, depth + 1, inner && !!q);
+          listLevel(directly.get(g.id) ?? [], `${g.id}:`, depth + 1, inner && !!q);
         }
       }
     };
     listGroups("", 0);
     listLevel(directly.get("") ?? [], "", 0);
+    // The overlaps and the mates are left out while a part is being found.
+    if (q) {
+      if (!el.querySelector(".row")) el.append(h("div", { class: "empty" }, `No part has “${this.find.trim()}” in its name.`));
+      return;
+    }
     const nameOf = (id: string) => asm.instances.find((i) => i.id === id)?.name ?? "a missing part";
     if (this.overlapsFound) {
       el.append(h("div", { class: "panel-title sub" }, "Overlaps"));

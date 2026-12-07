@@ -1,7 +1,7 @@
 // Feature reordering rules. Run with: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canMove, moveFeature, dependencies } from "../src/order.ts";
+import { canMove, moveFeature, dependencies, featureBlocks, moveBlock } from "../src/order.ts";
 
 const f = (id: string, type: string, extra = {}) => ({ id, name: id, type, ...extra });
 // import, sketch a, extrude a, sketch b, extrude b, pattern of extrude a, fillet
@@ -76,4 +76,37 @@ test("fillets and sketches on faces move freely", () => {
 test("out-of-range indexes are refused", () => {
   assert.equal(canMove(list, -1, 2).ok, false);
   assert.equal(canMove(list, 2, 7).ok, false);
+});
+
+test("featureBlocks lists each profile inside the first feature built from it", () => {
+  const l = [
+    f("s1", "sketch"),
+    f("e1", "extrude", { sketch: "s1" }),
+    f("p", "sketch"), // the path of the sweep, drawn early
+    f("free", "sketch"), // used by nothing
+    f("fil", "fillet"),
+    f("s2", "sketch"),
+    f("sw", "sweep", { sketch: "s2", path: "p" }),
+    f("r1", "revolve", { sketch: "s1" }), // s1 stays inside e1
+  ];
+  const blocks = featureBlocks(l);
+  assert.deepEqual(
+    blocks.map((b) => [l[b.lead].id, b.kids.map((i) => l[i].id).join("+"), b.start]),
+    [["e1", "s1", 0], ["free", "", 3], ["fil", "", 4], ["sw", "p+s2", 5], ["r1", "", 7]],
+  );
+});
+
+test("moveBlock moves a feature with its profiles and refuses a move ahead of a source", () => {
+  const l = [f("s1", "sketch"), f("e1", "extrude", { sketch: "s1" }), f("s2", "sketch"), f("e2", "extrude", { sketch: "s2" }), f("pa", "pattern", { source: "e1" })];
+  assert.equal(ids(moveBlock(l, [2, 3], 0).list), "s2,e2,s1,e1,pa");
+  assert.equal(ids(moveBlock(l, [0, 1], 4).list), "s2,e2,s1,e1,pa");
+  assert.equal(moveBlock(l, [0, 1], 5).ok, false, "not after the pattern built from it");
+  assert.equal(ids(moveBlock(l, [2, 3], 2).list), ids(l), "onto itself");
+  const bad = moveBlock(l, [4], 0);
+  assert.equal(bad.ok, false);
+  assert.match(bad.reason!, /pa is built from e1/);
+  assert.equal(ids(bad.list), ids(l));
+  // A profile drawn far ahead of its feature joins the feature when the feature moves.
+  const far = [f("s1", "sketch"), f("fil", "fillet"), f("e1", "extrude", { sketch: "s1" })];
+  assert.equal(ids(moveBlock(far, [0, 2], 1).list), "s1,e1,fil");
 });

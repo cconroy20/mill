@@ -215,3 +215,11 @@ export const ICONS: Record<string, string> = {
   file: P('<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>'),
   warn: P('<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/>'),
 };
+
+/** Scroll a list just far enough that one of its rows is in view (the list must be the offset parent of the row). */
+export function revealRow(list: HTMLElement, row: HTMLElement): void {
+  const top = row.offsetTop;
+  const bottom = top + row.offsetHeight;
+  if (top < list.scrollTop) list.scrollTop = top - 4;
+  else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight + 4;
+}

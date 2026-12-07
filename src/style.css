@@ -132,7 +132,16 @@ body.native.mac #tabs { padding-left: 84px; }
 .row .chev { order: -1; width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); transition: transform var(--ease); }
 .row .chev svg { width: 13px; height: 13px; color: inherit; }
 .row .chev:hover { color: var(--text); }
-.row.group.open .chev { transform: rotate(90deg); }
+.row.open > .chev { transform: rotate(90deg); }
+.row .chev.none { visibility: hidden; }
+/* A profile inside its feature: one step in, with its icon under the name of the feature. */
+#tree.nested .row.child { margin-left: 24px; }
+/* The name of a feature while it is renamed in its row. */
+.row input.rename { flex: 1; min-width: 0; height: 22px; margin: 0 -4px; padding: 0 4px; border: 1px solid var(--accent); border-radius: 5px; background: var(--solid); font: inherit; color: var(--text); outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+/* Find a part: a field above a long parts list. */
+#treefind { margin: 0 12px 6px; height: 28px; flex: none; border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; background: var(--solid); font: inherit; color: var(--text); outline: none; }
+#treefind:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+#treefind[hidden] { display: none; }
 /* On hover the two buttons need the room: the count steps aside so that the name stays readable. */
 .row.group.sub:hover .tag { display: none; }
 .row.error .name { color: var(--danger); }

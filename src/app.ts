@@ -61,7 +61,7 @@ import {
   faceFrame,
   projectEdge,
 } from "./model.ts";
-import { download, evalLength, evalNumber, exprNames, fmtArea, fmtLen, fmtLenUnit, fmtNum, fmtVolume, getLengthUnit, h, ICONS, setLengthUnit } from "./util.ts";
+import { download, evalLength, evalNumber, exprNames, fmtArea, fmtLen, fmtLenUnit, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow, setLengthUnit } from "./util.ts";
 import type { LengthUnit } from "./util.ts";
 import { newShapesState, renderShapesPanel } from "./shapesui.ts";
 import { earlierText, firstSentence, partBrief, runAssist } from "./assist.ts";
@@ -73,7 +73,8 @@ import { to3MF, toGLB, toOBJ, toPLY } from "./meshexport.ts";
 import { applyParams, evalParams, hasExprs, nameProblem, paramUses, renameParam, SHAPE_KEYS } from "./params.ts";
 import { MeasureTool } from "./measure.ts";
 import { openDrawingDialog } from "./drawingui.ts";
-import { canMove, moveFeature } from "./order.ts";
+import { canMove, featureBlocks, moveBlock, moveFeature } from "./order.ts";
+import type { FeatureBlock } from "./order.ts";
 import { applyHoleNumbers, chamferNotes, defaultHole, HOLE_STANDARDS, holeNotes, holeNumbers, INSERT_SOURCE, INSERTS, insertOf, sizeOf, standardOf } from "./holes.ts";
 
 /** What a new sketch turns into when it is finished. */
@@ -1322,26 +1323,34 @@ function moveRow(from: number, to: number): boolean {
   return true;
 }
 
-/** Insertion slot (0 to n) for a pointer at clientY: the number of rows whose middle lies above it. */
+/** The lines of the feature list (a feature with its profiles inside): the rows that do not stand inside another. */
+const lineRows = (el: HTMLElement): HTMLElement[] => Array.from(el.querySelectorAll<HTMLElement>(".row[data-block]:not(.child)"));
+
+/** Insertion slot (0 to n) for a pointer at clientY: the number of lines whose first row has its middle above the pointer. */
 function slotAt(el: HTMLElement, clientY: number): number {
   let slot = 0;
-  el.querySelectorAll<HTMLElement>(".row[data-id]").forEach((r) => {
+  lineRows(el).forEach((r) => {
     const b = r.getBoundingClientRect();
     if (clientY > b.top + b.height / 2) slot++;
   });
   return slot;
 }
 
-/** Top of the insertion slot in tree coordinates. */
+/** Top of the insertion slot in tree coordinates: the top of a line, or the foot of the last row. */
 function slotTop(el: HTMLElement, slot: number): number {
-  const rows = Array.from(el.querySelectorAll<HTMLElement>(".row[data-id]"));
-  if (rows.length === 0) return 0;
-  if (slot >= rows.length) {
-    const last = rows[rows.length - 1];
-    return last.offsetTop + last.offsetHeight;
-  }
-  return rows[slot].offsetTop;
+  const lines = lineRows(el);
+  if (lines.length === 0) return 0;
+  if (slot < lines.length) return lines[slot].offsetTop;
+  const rows = el.querySelectorAll<HTMLElement>(".row[data-block]");
+  const last = rows[rows.length - 1];
+  return last.offsetTop + last.offsetHeight;
 }
+
+/** The place in the feature list where the line at `slot` begins, or null past the last line (the bar at the end). */
+const slotStart = (blocks: FeatureBlock[], slot: number): number | null => (slot >= blocks.length ? null : blocks[slot].start);
+
+/** The slot of the bar for a rollback position: the number of lines whose feature is built. */
+const slotOfRollback = (blocks: FeatureBlock[], at: number | undefined): number => (at === undefined ? blocks.length : blocks.filter((b) => b.lead < at).length);
 
 /** Run a pointer drag with window listeners, so the drag survives the tree being redrawn. */
 function trackDrag(start: PointerEvent, threshold: number, onStart: () => void, onMove: (ev: PointerEvent) => void, onEnd: (ev: PointerEvent, moved: boolean) => void): void {
@@ -1364,17 +1373,21 @@ function trackDrag(start: PointerEvent, threshold: number, onStart: () => void, 
 }
 
 /** Adds the rollback bar, the grayed rows, and drag handling to the rows renderTree just made. */
-function decorateTree(el: HTMLElement): void {
-  const rows = Array.from(el.querySelectorAll<HTMLElement>(".row[data-id]"));
+function decorateTree(el: HTMLElement, blocks: FeatureBlock[]): void {
   const at = rollbackUpTo();
-  const n = rows.length;
-  rows.forEach((r, i) => {
-    if (at !== undefined && i >= at) r.classList.add("rolled");
+  const n = blocks.length;
+  const rolledFrom = slotOfRollback(blocks, at);
+  const rows = Array.from(el.querySelectorAll<HTMLElement>(".row[data-block]"));
+  const mark = (from: number) => rows.forEach((r) => r.classList.toggle("rolled", Number(r.dataset.block) >= from));
+  mark(rolledFrom);
+  // A line is dragged by its first row; a profile inside a feature moves with the feature.
+  for (const r of lineRows(el)) {
+    const b = Number(r.dataset.block);
     r.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0 || state.mode.kind !== "idle" || (ev.target as HTMLElement).closest(".rowbtn")) return;
-      startRowDrag(el, i, ev);
+      if (ev.button !== 0 || state.mode.kind !== "idle" || (ev.target as HTMLElement).closest(".rowbtn, .chev, input")) return;
+      startRowDrag(el, blocks, b, ev);
     });
-  });
+  }
   const bar = h(
     "div",
     {
@@ -1394,11 +1407,10 @@ function decorateTree(el: HTMLElement): void {
       () => bar.classList.add("dragging"),
       (e) => {
         const slot = slotAt(el, e.clientY);
-        const next = slot >= n ? null : slot;
+        const next = slotStart(blocks, slot);
         if (next !== rollback) {
           rollback = next;
-          el.querySelectorAll(".row.rolled").forEach((r) => r.classList.remove("rolled"));
-          rows.forEach((r, i) => r.classList.toggle("rolled", next !== null && i >= next));
+          mark(next === null ? n : slot);
           bar.style.top = `${slotTop(el, slot)}px`;
           bar.classList.add("floating");
           void rebuild();
@@ -1410,28 +1422,38 @@ function decorateTree(el: HTMLElement): void {
     );
   });
   // The bar sits between rows; it takes no layout space, so rows keep their size.
-  const top = slotTop(el, at ?? n);
-  bar.style.top = `${top}px`;
+  bar.style.top = `${slotTop(el, rolledFrom)}px`;
   bar.classList.add("floating");
   el.append(bar);
 }
 
-function startRowDrag(el: HTMLElement, from: number, down: PointerEvent): void {
+/** The features of line `b`: its profiles and the feature itself, as indices into the feature list. */
+const membersOf = (blk: FeatureBlock): number[] => [...blk.kids, blk.lead];
+
+/** The feature list after moving line `b` to `slot`, or the reason it may not go there. */
+function blockMoveTo(blocks: FeatureBlock[], b: number, slot: number): { ok: boolean; list: Feature[]; reason?: string; same: boolean } {
+  // A line dropped where it stands, just above or below itself, does not move.
+  if (slot === b || slot === b + 1) return { ok: true, list: features(), same: true };
+  const before = slotStart(blocks, slot) ?? features().length;
+  const r = moveBlock(features(), membersOf(blocks[b]), before);
+  return { ...r, same: r.list === features() };
+}
+
+function startRowDrag(el: HTMLElement, blocks: FeatureBlock[], b: number, down: PointerEvent): void {
   const line = h("div", { class: "dropline" });
-  let slot = from;
+  let slot = b;
   trackDrag(
     down,
     5,
     () => {
       el.classList.add("reordering");
-      el.querySelectorAll(".row")[from]?.classList.add("dragged");
+      el.querySelectorAll(`.row[data-block="${b}"]`).forEach((r) => r.classList.add("dragged"));
       el.append(line);
     },
     (ev) => {
       slot = slotAt(el, ev.clientY);
-      const to = slot > from ? slot - 1 : slot;
       line.style.top = `${slotTop(el, slot)}px`;
-      line.classList.toggle("refused", !canMove(features(), from, to).ok);
+      line.classList.toggle("refused", !blockMoveTo(blocks, b, slot).ok);
     },
     (_ev, moved) => {
       if (!moved) return;
@@ -1441,8 +1463,12 @@ function startRowDrag(el: HTMLElement, from: number, down: PointerEvent): void {
       setTimeout(() => window.removeEventListener("click", stop, { capture: true }), 0);
       el.classList.remove("reordering");
       line.remove();
-      const to = slot > from ? slot - 1 : slot;
-      moveRow(from, to);
+      const r = blockMoveTo(blocks, b, slot);
+      if (!r.ok) {
+        toast(r.reason ?? "That move is not allowed");
+        renderTree();
+      } else if (r.same) renderTree();
+      else edit(() => (state.doc.features = r.list));
     },
   );
 }
@@ -2099,36 +2125,74 @@ const FEATURE_ICON: Record<Feature["type"], string> = {
   mirror: "mirror",
 };
 
+/** Features whose profiles are listed open in the feature list (view state). */
+const openLines = new Set<string>();
+/** The feature whose name is being typed in its row, and the text so far. */
+let renaming: { id: string; draft: string; fresh: boolean } | null = null;
+/** The feature last scrolled into view in the list, so that the list follows a pick in the view but not every redraw. */
+let revealedFeature: string | null = null;
+
 function renderTree(): void {
   if (asm.active) return;
+  $("treefind").hidden = true;
   const el = $("tree");
   el.innerHTML = "";
+  el.classList.remove("nested");
   if (features().length === 0) {
     el.append(
       h("div", { class: "empty", html: "No features yet.<br>Click <b>Profile</b> (or press <kbd>S</kbd>) and pick a plane to begin." }),
     );
     return;
   }
+  const list = features();
   const errors = state.result?.errors ?? {};
-  for (const f of features()) {
+  // A profile that a feature is built from is listed inside that feature, folded.
+  const blocks = featureBlocks(list);
+  const nested = blocks.some((b) => b.kids.length > 0);
+  el.classList.toggle("nested", nested);
+  const m = state.mode;
+  const working = m.kind === "sketch" || m.kind === "pickRefs" ? m.id : null;
+  const row = (f: Feature, b: number, opener: { open: boolean; toggle: () => void } | null, kid: boolean): HTMLElement => {
     const icon = f.type === "extrude" && f.op === "cut" ? "cut" : FEATURE_ICON[f.type];
     const err = errors[f.id];
-    const row = h(
+    const typing = renaming?.id === f.id;
+    const name = typing ? renameInput(f) : h("span", { class: "name" }, f.name);
+    const r = h(
       "div",
       {
-        class: `row${f.id === state.selFeature ? " selected" : ""}${f.suppressed ? " suppressed" : ""}${err ? " error" : ""}`,
+        class: `row${kid ? " child" : ""}${opener?.open ? " open" : ""}${f.id === state.selFeature ? " selected" : ""}${f.suppressed ? " suppressed" : ""}${err ? " error" : ""}`,
         title: err ?? "",
         "data-id": f.id,
+        "data-block": String(b),
         onclick: () => {
-          if (state.mode.kind === "idle") selectFeature(f.id === state.selFeature ? null : f.id);
+          if (state.mode.kind === "idle" && !typing) selectFeature(f.id === state.selFeature ? null : f.id);
         },
         ondblclick: () => {
+          if (typing) return;
           if (f.type === "sketch") void editSketch(f.id);
           else if (f.type === "extrude" || f.type === "revolve" || f.type === "sweep") void editSketch(f.sketch);
         },
+        oncontextmenu: (ev: MouseEvent) => {
+          ev.preventDefault();
+          if (state.mode.kind === "idle") openFeatureMenu(f, ev.clientX, ev.clientY);
+        },
       },
+      // The arrow that opens the profiles of a feature; the other rows keep the room, so that the icons line up.
+      nested
+        ? h("span", {
+            class: `chev${opener ? "" : " none"}`,
+            title: opener ? (opener.open ? "Hide the profile" : "Show the profile") : "",
+            html: opener ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>' : "",
+            onclick: opener
+              ? (ev: Event) => {
+                  ev.stopPropagation();
+                  opener.toggle();
+                }
+              : undefined,
+          })
+        : null,
       h("span", { html: ICONS[icon].replace("<svg", '<svg class="ficon"') }),
-      h("span", { class: "name" }, f.name),
+      name,
       err ? h("span", { class: "badge", html: "!" }) : null,
       h("button", {
         class: "rowbtn eye",
@@ -2136,10 +2200,7 @@ function renderTree(): void {
         html: ICONS[f.suppressed ? "eyeoff" : "eye"],
         onclick: (ev: Event) => {
           ev.stopPropagation();
-          edit(() => {
-            f.suppressed = !f.suppressed || undefined;
-          });
-          renderInspector();
+          setSuppressed(f, !f.suppressed);
         },
       }),
       h("button", {
@@ -2152,9 +2213,105 @@ function renderTree(): void {
         },
       }),
     );
-    el.append(row);
+    return r;
+  };
+  blocks.forEach((blk, b) => {
+    const f = list[blk.lead];
+    const kids = blk.kids.map((i) => list[i]);
+    // A line opens by its arrow, and stays open while one of its profiles is selected, being edited, renamed or in error.
+    const open = kids.length > 0 && (openLines.has(f.id) || kids.some((k) => k.id === state.selFeature || k.id === working || k.id === renaming?.id || errors[k.id]));
+    const toggle = () => {
+      if (open) {
+        openLines.delete(f.id);
+        if (kids.some((k) => k.id === state.selFeature)) return selectFeature(null);
+      } else openLines.add(f.id);
+      renderTree();
+    };
+    el.append(row(f, b, kids.length ? { open, toggle } : null, false));
+    if (open) for (const k of kids) el.append(row(k, b, null, true));
+  });
+  decorateTree(el, blocks);
+  const input = el.querySelector<HTMLInputElement>("input.rename");
+  if (input && renaming) {
+    input.focus();
+    if (renaming.fresh) input.select();
+    renaming.fresh = false;
   }
-  decorateTree(el);
+  // The list follows a feature picked in the view (or anywhere else) once, and then leaves the scrolling to the user.
+  if (state.selFeature !== revealedFeature) {
+    revealedFeature = state.selFeature;
+    const sel = state.selFeature ? el.querySelector<HTMLElement>(`.row[data-id="${CSS.escape(state.selFeature)}"]`) : null;
+    if (sel) revealRow(el, sel);
+  }
+}
+
+/** Suppress or unsuppress a feature as one undo step. */
+function setSuppressed(f: Feature, on: boolean): void {
+  edit(() => {
+    f.suppressed = on || undefined;
+  });
+  renderInspector();
+}
+
+/** The text field that takes the place of the name in a row while the feature is renamed. */
+function renameInput(f: Feature): HTMLInputElement {
+  const input = h("input", { class: "rename", value: renaming!.draft, spellcheck: false, "aria-label": "Name of the feature" }) as HTMLInputElement;
+  let done = false;
+  const finish = (keep: boolean) => {
+    if (done) return;
+    done = true;
+    const v = input.value.trim();
+    renaming = null;
+    if (keep && v && v !== f.name) edit(() => (f.name = v));
+    else renderTree();
+    renderInspector();
+  };
+  input.addEventListener("input", () => renaming && (renaming.draft = input.value));
+  input.addEventListener("keydown", (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Enter") finish(true);
+    else if (ev.key === "Escape") finish(false);
+  });
+  input.addEventListener("blur", () => finish(true));
+  for (const type of ["pointerdown", "click", "dblclick"]) input.addEventListener(type, (ev) => ev.stopPropagation());
+  return input;
+}
+
+/** Type a new name for a feature in its row. */
+function renameFeature(id: string): void {
+  const f = featureById(id);
+  if (!f) return;
+  renaming = { id, draft: f.name, fresh: true };
+  renderTree();
+}
+
+/** The menu of a row of the feature list, at the pointer. */
+function openFeatureMenu(f: Feature, x: number, y: number): void {
+  const list = features();
+  const blocks = featureBlocks(list);
+  const i = list.indexOf(f);
+  const blk = blocks.find((b) => b.lead === i || b.kids.includes(i));
+  const menu = $("menu");
+  menu.innerHTML = "";
+  const entry = (label: string, run: () => void, key = "") => h("button", { "data-key": key, onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
+  const sketchOf = f.type === "extrude" || f.type === "revolve" || f.type === "sweep" ? f.sketch : null;
+  const at = rollbackUpTo();
+  menu.append(
+    f.type === "sketch" ? entry("Edit Profile", () => void editSketch(f.id), "edit-profile") : entry("Edit", () => selectFeature(f.id), "edit"),
+    sketchOf ? entry("Edit Profile", () => void editSketch(sketchOf), "edit-profile") : "",
+    entry("Rename", () => renameFeature(f.id), "rename"),
+    h("hr"),
+    // The bar goes above the line of the feature: the feature and the ones after it are not built.
+    blk && blk.start !== at ? entry("Roll Back to Here", () => setRollback(blk.start), "rollback") : "",
+    at !== undefined ? entry("Show All Features", () => setRollback(null), "rollforward") : "",
+    entry(f.suppressed ? "Unsuppress" : "Suppress", () => setSuppressed(f, !f.suppressed), "suppress"),
+    h("hr"),
+    entry("Delete", () => deleteFeature(f.id), "delete"),
+  );
+  menu.hidden = false;
+  // The menu opens at the pointer and stays inside the window.
+  menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8))}px`;
 }
 
 function renderPartInfo(): void {

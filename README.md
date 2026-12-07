@@ -61,9 +61,10 @@ More features follow the same pattern. Double-click a flat face to draw the next
 
 ## Changes to a part
 
-- Click a face of the part to open the feature that made the face, with the numbers ready to edit. The list on the left holds the same features in order.
+- Click a face of the part to open the feature that made the face, with the numbers ready to edit. The list on the left holds the same features in order. A profile sits inside the feature made from the profile (an extrude, a cut, a revolve), folded; the arrow beside the feature opens the line. A profile that no feature uses yet has a line of its own.
 - A change to an early feature rebuilds the features after that one.
-- Drag a feature in the list to reorder. Drag the bar below the list upward to see the part as of an earlier step.
+- Drag a feature in the list to reorder. The profile moves with the feature. Drag the bar below the list upward to see the part as of an earlier step.
+- Right-click a feature in the list for Edit, Edit Profile, Rename (type the new name in the row), Roll Back to Here, Suppress and Delete.
 - View > Parameters opens a panel of named values, such as `t = 6`. A number field accepts a name or an expression (`2 * t + 1`). The part follows when the value changes.
 - ⌘Z and ⇧⌘Z undo and redo. On Windows and Linux, Ctrl takes the place of ⌘ throughout.
 
@@ -85,7 +86,8 @@ The menu at the bottom of the left panel sets the material, which gives the mass
 File > New Assembly starts an assembly with the part that is open.
 
 - Add Part brings in a part file, a STEP file, or a part that is open in another tab. Shapes and Hardware add ready-made parts. The hardware library holds socket head, button head and countersunk screws, nuts, washers and dowel pins in standard sizes.
-- Click a part to select. Drag the handle to move the part (G) or to turn the part (R), or type a position in the Part Info panel. The panel also gives the size of the part, the volume, the surface area, the material, the mass and the number of placements. The Part Info button in the toolbar hides and shows the panel.
+- Click a part to select. The parts list on the left scrolls to the part and opens the sub-assembly that holds the part. A list of more than 20 parts has a field at the top to find parts by name; a sub-assembly whose name holds the text is listed whole. Esc clears the field.
+- Drag the handle to move the selected part (G) or to turn the part (R), or type a position in the Part Info panel. The panel also gives the size of the part, the volume, the surface area, the material, the mass and the number of placements. The Part Info button in the toolbar hides and shows the panel.
 - Mate (A) joins two parts. Click a face on the part that should move, then a face on the other part. Two flat faces come together. Two round faces, such as a hole and a pin, take one center line. The first part of an assembly is fixed. The other parts move to meet the mates.
 - Gears, in the Mate panel, links the turns of two parts. Click a round face of one gear (the rim or the bore), then a round face of the other gear. When one gear turns, the other gear turns about the center line of the second face by the ratio. The ratio starts from the sizes of the two faces; for gears, enter the teeth of the first gear over the teeth of the second. Reverse turns both parts the same way, for a belt or a chain. A gear mate holds no part in place: mate each gear to a shaft first.
 - In the Hardware panel, Insert in Holes seats a screw in a hole with one click and mates the screw there.

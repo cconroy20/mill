@@ -160,7 +160,7 @@ await step("a double-click opens the part for editing among the others, and the 
   assert.equal(await page.textContent("#left .panel-title"), "Features");
   assert.ok(await page.locator('#tools [data-tool="Assembly"]').count());
   assert.ok(await page.locator('#tools [data-tool="Extrude"]').count());
-  assert.equal(await page.locator("#tree .row").count(), 2);
+  assert.equal(await page.locator("#tree .row").count(), 1, "one line: the extrude, with the profile inside");
   await shot("assembly-3-edit-in-place");
   await page.locator("#tree .row", { hasText: "Extrude 1" }).click(); await settle(200);
   const f = page.locator('#inspector input[data-key="distance"]');

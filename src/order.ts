@@ -54,3 +54,71 @@ export function canMove(features: OrderFeature[], from: number, to: number): { o
   }
   return { ok: true };
 }
+
+// ---------- the feature list: profiles inside the features built from them ----------
+
+/**
+ * One line of the feature list: a feature, with the profiles it is built from listed inside it, folded. Indices
+ * into the feature list. `start` is where the line begins in the list: the first of the profiles that stand
+ * directly before the feature, or the feature itself.
+ */
+export interface FeatureBlock {
+  lead: number;
+  kids: number[];
+  start: number;
+}
+
+/**
+ * The lines of the feature list. A profile that a later feature is built from (an extrude, a revolve, a sweep, a
+ * loft) is listed inside the first such feature; a profile that no feature uses yet has a line of its own.
+ */
+export function featureBlocks(features: OrderFeature[]): FeatureBlock[] {
+  const at = new Map(features.map((f, i) => [f.id, i]));
+  const owner = new Map<number, number>();
+  features.forEach((f, j) => {
+    for (const d of dependencies(f)) {
+      const i = at.get(d);
+      if (i !== undefined && i < j && features[i].type === "sketch" && !owner.has(i)) owner.set(i, j);
+    }
+  });
+  const blocks: FeatureBlock[] = [];
+  features.forEach((_f, j) => {
+    if (owner.has(j)) return;
+    const kids: number[] = [];
+    owner.forEach((lead, i) => {
+      if (lead === j) kids.push(i);
+    });
+    kids.sort((a, b) => a - b);
+    let start = j;
+    while (start > 0 && owner.get(start - 1) === j) start--;
+    blocks.push({ lead: j, kids, start });
+  });
+  return blocks;
+}
+
+/**
+ * The list after moving the features at `members` (a line of the feature list: a feature and its profiles) so that
+ * they stand together, in their order, just before the feature at index `before` (or at the end when `before` is the
+ * length of the list). Refused, with the list unchanged, when a feature would stand before something it is built from.
+ */
+export function moveBlock<T extends OrderFeature>(features: T[], members: number[], before: number): { ok: boolean; list: T[]; reason?: string } {
+  const moving = new Set(members);
+  if (moving.has(before)) return { ok: true, list: features };
+  const target = before < features.length ? features[before] : null;
+  const rest = features.filter((_f, i) => !moving.has(i));
+  const at = target ? rest.indexOf(target) : rest.length;
+  const moved = members
+    .slice()
+    .sort((a, b) => a - b)
+    .map((i) => features[i]);
+  const list = [...rest.slice(0, at), ...moved, ...rest.slice(at)];
+  const pos = new Map(list.map((f, i) => [f.id, i]));
+  const name = (id: string) => features.find((f) => f.id === id)?.name ?? "its source";
+  for (const f of list) {
+    for (const d of dependencies(f)) {
+      const p = pos.get(d);
+      if (p !== undefined && p > pos.get(f.id)!) return { ok: false, list: features, reason: `${f.name} is built from ${name(d)} and must stay after ${name(d)}` };
+    }
+  }
+  return { ok: true, list };
+}

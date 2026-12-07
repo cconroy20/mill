@@ -44,7 +44,7 @@ await step("a request makes the part in one undo step", async () => {
   assert.equal(await page.textContent("#assist-note .assist-brief-text"), BRIEF_CUBE);
   assert.equal(await page.textContent("#assist-note .assist-done"), "Done", "the end of the work is plain to see");
   assert.equal(await page.inputValue("#assist-input"), "");
-  assert.equal(await page.locator("#tree .row").count(), 3);
+  assert.equal(await page.locator("#tree .row").count(), 2, "the profile is listed inside the extrude");
   assert.match(await page.evaluate(() => window.__asked[0]), /The part is empty\.[\s\S]*Request: start with a 2 inch cube/);
   await shot("assist-1-cube");
   await page.evaluate(() => window.mill.actions.undo()); await waitBuild();

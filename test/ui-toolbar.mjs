@@ -127,7 +127,7 @@ await step("Push/Pull with no face asks for one; Loft clicked too early explains
 });
 
 await step("while a profile is drawn the drawing tools stand in the top bar, and go back when the profile is left", async () => {
-  await page.dblclick('#tree .row:has-text("Profile 2")'); await settle(900);
+  await page.dblclick('#tree .row:has-text("Extrude 2")'); await settle(900); // edits Profile 2, listed inside Extrude 2
   assert.ok(await page.evaluate(() => document.getElementById("banner").parentElement === document.getElementById("tools").parentElement));
   assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById("tools")).display), "none");
   assert.ok(await page.locator('#banner [data-tool="Circle"]').isVisible());

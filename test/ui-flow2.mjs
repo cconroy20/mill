@@ -129,6 +129,7 @@ await step("suppress, unsuppress, rename and delete from the interface", async (
   assert.deepEqual(await st("s.doc.features.map(f => f.type)"), ["sketch"]);
   // Deleting a sketch removes the features built on it.
   await page.keyboard.press("Meta+z"); await waitBuild();
+  await page.click('.row[data-id="e"] .chev'); // the sketch is listed inside the extrude
   await page.click('.row[data-id="s"]'); await page.keyboard.press("Backspace"); await waitBuild();
   assert.equal(await st("s.doc.features.length"), 0);
 });
