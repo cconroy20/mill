@@ -4127,55 +4127,65 @@ function pictureWidth(): number {
 }
 
 /**
- * The choice of the width of a picture, under the Export button: a width in pixels, three common widths, and Save.
- * The width is kept for the next picture.
+ * The panel of a picture, in the middle of the window: the width in pixels and, in the Render view, the shadow on
+ * the ground. The width is kept for the next picture; the shadow starts as the Shadow button of the view.
  */
-function openPictureMenu(shadow = true): void {
+function openPictureMenu(shadow = viewer.groundShadowOn): void {
   const menu = $("menu");
   menu.innerHTML = "";
-  const most = viewer.largestPicture || 16384;
-  const field = h("input", { type: "number", min: "100", max: String(most), step: "100", value: String(Math.min(pictureWidth(), most)), "data-key": "picture-width" }) as HTMLInputElement;
+  const field = h("input", { type: "number", min: "100", step: "100", value: String(pictureWidth()), "data-key": "picture-width" }) as HTMLInputElement;
+  const ground = h("input", { type: "checkbox", checked: shadow, "data-key": "picture-shadow" }) as HTMLInputElement;
   const go = (): void => {
-    const asked = Math.round(Number(field.value));
-    if (!(asked >= 100)) return void toast("Give a width of 100 pixels or more");
-    const width = Math.min(asked, most);
+    const width = Math.round(Number(field.value));
+    if (!(width >= 100)) return void toast("Give a width of 100 pixels or more");
     localStorage.setItem(PICTURE_WIDTH_KEY, String(width));
     closeMenu();
-    void exportPicture(shadow, width);
+    void exportPicture(viewer.quickRender ? ground.checked : true, width);
   };
-  field.addEventListener("keydown", (ev) => {
-    ev.stopPropagation();
-    if (ev.key === "Enter") go();
-    else if (ev.key === "Escape") closeMenu();
-  });
+  for (const el of [field, ground])
+    el.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if ((ev as KeyboardEvent).key === "Enter") go();
+      else if ((ev as KeyboardEvent).key === "Escape") closeMenu();
+    });
   menu.append(
     h(
       "div",
       { class: "picture-menu" },
-      h("div", { class: "picture-title" }, shadow ? "Picture PNG" : "Picture PNG, no shadow"),
+      h("div", { class: "picture-title" }, "Picture PNG"),
       h("label", { class: "picture-row" }, h("span", {}, "Width"), field, h("span", { class: "unit" }, "px")),
-      h("div", { class: "picture-presets" }, ...[1920, 3000, 6000].map((w) => h("button", { "data-key": `picture-${w}`, onclick: () => ((field.value = String(w)), field.focus()) }, String(w)))),
-      h("div", { class: "picture-note" }, `Up to ${most.toLocaleString("en-US")} px on this computer.`),
+      // The shadow on the ground is drawn in the Render view only.
+      viewer.quickRender ? h("label", { class: "check" }, ground, "Ground shadow") : null,
       h("button", { class: "btn primary", "data-key": "picture-save", onclick: go }, "Save…"),
     ),
   );
-  // Under the Export button, inside the window.
-  const anchor = document.querySelector('[data-tool="Export"]') as HTMLElement | null;
-  const r0 = anchor?.getBoundingClientRect();
   menu.hidden = false;
-  menu.style.top = `${r0 ? r0.bottom + 6 : 60}px`;
-  menu.style.left = `${Math.max(8, Math.min((r0?.right ?? window.innerWidth - 8) - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${Math.max(8, (window.innerHeight - menu.offsetHeight) / 2)}px`;
+  menu.style.left = `${Math.max(8, (window.innerWidth - menu.offsetWidth) / 2)}px`;
   field.focus();
   field.select();
 }
+
+/** Save a file the user names: the path it went to, "" for a download in the browser, or null if cancelled. */
+async function savePath(name: string, data: ArrayBuffer, mime: string, kind: string, ext: string): Promise<string | null> {
+  if (native) return native.save({ defaultName: name, data, filters: [{ name: kind, extensions: [ext] }] });
+  download(name, data, mime);
+  return "";
+}
+
+/** A folder for a message: the home folder as ~. */
+const shortFolder = (path: string): string => path.replace(/^(\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)/, "~") || "/";
 
 async function exportPicture(shadow = true, width = pictureWidth()): Promise<void> {
   try {
     const blob = await viewer.picture(width, shadow);
     if (!blob) return void toast(viewer.blind ? "A picture needs 3D graphics, which this computer could not start" : "There is nothing in view to make a picture of");
     const base = asm.open ? (asm.asm!.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly" : safeName();
-    const tail = !viewer.quickRender ? ". Render (in the view row) gives the look of the materials and a shadow" : shadow && viewer.groundShadowOn ? "" : ", without the shadow on the ground";
-    if (await saveAs(`${base}.png`, await blob.arrayBuffer(), "image/png", "PNG", "png")) toast(`Saved ${base}.png with a transparent background${tail}`, 5200);
+    const path = await savePath(`${base}.png`, await blob.arrayBuffer(), "image/png", "PNG", "png");
+    if (path === null) return;
+    const file = path ? path.split(/[\\/]/).pop()! : `${base}.png`;
+    const folder = path ? shortFolder(path.slice(0, path.length - file.length - 1)) : "Downloads";
+    toast(`${file} saved at ${folder}`, 4200);
   } catch (err: any) {
     toast(String(err?.message ?? err), 4200);
   }
@@ -4311,8 +4321,6 @@ function openExportMenu(): void {
     menu.append(
       entry("For 3D Printing", "printed parts on a plate", () => void asm.exportPrint()),
       entry("Picture PNG", "the view, transparent background", () => openPictureMenu()),
-      // The Render view draws a shadow on the ground: a second entry leaves the shadow out.
-      ...(viewer.quickRender && viewer.groundShadowOn ? [entry("Picture PNG, no shadow", "without the shadow on the ground", () => openPictureMenu(false))] : []),
       h("hr"),
       entry("STEP", "each part a named solid", () => void asm.exportSTEP()),
       entry("GLB", "colored mesh for web, slides", () => void asm.exportGLB()),
@@ -4342,7 +4350,6 @@ function openExportMenu(): void {
   menu.append(
     item("For 3D Printing", "checks, bed face, fine mesh", "print"),
     item("Picture PNG", "the view, transparent background", "png"),
-    ...(viewer.quickRender && viewer.groundShadowOn ? [item("Picture PNG, no shadow", "without the shadow on the ground", "png-noshadow")] : []),
     h("hr"),
     item("STEP", "solid, for CAD and machine shops", "step"),
     item("STL", "mesh, for 3D printing", "stl"),

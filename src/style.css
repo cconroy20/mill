@@ -620,11 +620,10 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 
 /* The width of a picture (Export > Picture PNG). */
 #menu .picture-menu { padding: 8px 8px 6px; display: flex; flex-direction: column; gap: 8px; }
+#menu .picture-menu .check { margin: 0; }
 #menu .picture-title { font-weight: 650; }
 #menu .picture-row { display: flex; align-items: center; gap: 8px; }
 #menu .picture-row input { width: 96px; height: 28px; border: 1px solid var(--line); border-radius: 7px; padding: 0 8px; font: inherit; text-align: right; }
-#menu .picture-row .unit, #menu .picture-note { color: var(--muted); font-size: 12px; }
-#menu .picture-presets { display: flex; gap: 6px; }
-#menu .picture-presets button { width: auto; flex: 1; justify-content: center; height: 28px; border: 1px solid var(--line); background: var(--solid); }
+#menu .picture-row .unit { color: var(--muted); font-size: 12px; }
 #menu .picture-menu .btn.primary { width: 100%; justify-content: center; color: #fff; font-weight: 600; background: linear-gradient(180deg, #3b82f6, var(--accent)); }
 #menu .picture-menu .btn.primary:hover { background: linear-gradient(180deg, #4f8ff8, #1d58dc); }

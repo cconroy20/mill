@@ -137,10 +137,13 @@ await step("the finish menu changes the sheen, is stored with the part, and can 
 await step("Picture PNG saves the rendered view with a transparent background, trimmed to the model", async () => {
   await load({ material: { name: "Aluminum 6061-T6", density: 2.7 } });
   await page.evaluate(() => window.mill.quickRender.toggle(true)); await settle(400);
-  // The entry opens the choice of a width; the width is kept for the next picture.
+  // The entry opens a panel in the middle of the window: the width, and the shadow on the ground (Render view).
   await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture PNG"'); await settle(200);
   assert.equal(await page.inputValue('#menu [data-key="picture-width"]'), "3000");
-  await page.click('#menu [data-key="picture-1920"]');
+  assert.equal(await page.isChecked('#menu [data-key="picture-shadow"]'), true, "as the Shadow button");
+  const mid = await page.evaluate(() => { const r = document.querySelector("#menu").getBoundingClientRect(); return [Math.abs(r.left + r.width / 2 - innerWidth / 2), Math.abs(r.top + r.height / 2 - innerHeight / 2)]; });
+  assert.ok(mid[0] < 2 && mid[1] < 2, `the panel is in the middle: ${mid}`);
+  await page.fill('#menu [data-key="picture-width"]', "1920");
   const [dl] = await Promise.all([page.waitForEvent("download"), page.click('#menu [data-key="picture-save"]')]);
   assert.equal(await page.evaluate(() => localStorage.getItem("mill-picture-width")), "1920");
   assert.equal(dl.suggestedFilename(), "block.png");
@@ -151,7 +154,7 @@ await step("Picture PNG saves the rendered view with a transparent background, t
   assert.equal(w, 1920, "the width asked");
   assert.ok(h > 600, `picture ${w} x ${h}`);
   assert.equal(png[25], 6, "color with alpha");
-  assert.match(await page.textContent("#toast"), /Saved block\.png with a transparent background$/);
+  assert.equal(await page.textContent("#toast"), "block.png saved at Downloads");
   // The picture itself: clear corners, the part in the middle, the soft shadow in between, and no grid.
   const px = await page.evaluate(async () => {
     const blob = await window.mill.viewer.picture(1600);
@@ -170,12 +173,15 @@ await step("Picture PNG saves the rendered view with a transparent background, t
   assert.ok(px.solid > 0.2 * px.w * px.h, "the part fills a good share of the trimmed picture");
   assert.ok(px.faint > 0.01 * px.w * px.h, "the shadow is in the picture, partly clear");
   assert.ok(px.clear > 0.05 * px.w * px.h);
-  // The second entry of the Render view leaves out the shadow on the ground: the picture is the part, trimmed closer.
-  await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture PNG, no shadow"'); await settle(200);
+  // The box leaves out the shadow on the ground: the picture is the part, trimmed closer. The width is kept.
+  await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture PNG"'); await settle(200);
   assert.equal(await page.inputValue('#menu [data-key="picture-width"]'), "1920");
+  await page.click('#menu [data-key="picture-shadow"]');
+  await page.focus('#menu [data-key="picture-width"]');
   const [dl2] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Enter")]);
   assert.equal(dl2.suggestedFilename(), "block.png");
-  assert.match(await page.textContent("#toast"), /transparent background, without the shadow on the ground$/);
+  const fs2 = await import("node:fs");
+  assert.equal(fs2.readFileSync(await dl2.path()).readUInt32BE(16), 1920, "the width kept");
   const bare = await page.evaluate(async () => {
     const img = await createImageBitmap(await window.mill.viewer.picture(1600, false));
     const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
@@ -209,6 +215,8 @@ await step("Picture PNG saves the rendered view with a transparent background, t
   assert.ok(off.faint < 0.1 * px.faint);
   await page.click('[data-tool="Export"]'); await settle(200);
   assert.deepEqual(await page.locator("#menu button span", { hasText: "Picture" }).allTextContents(), ["Picture PNG"]);
+  await page.click('#menu >> text="Picture PNG"'); await settle(200);
+  assert.equal(await page.isChecked('#menu [data-key="picture-shadow"]'), false, "the box starts as the Shadow button");
   await page.keyboard.press("Escape"); await settle(150);
   // The choice is kept for the next session; the button puts the shadow back.
   assert.equal(await page.evaluate(() => localStorage.getItem("mill-shadow")), "0");
@@ -222,8 +230,11 @@ await step("Picture PNG saves the rendered view with a transparent background, t
   assert.equal(await page.locator("#shadowbtn:visible").count(), 0, "the Shadow button shows with Render only");
   assert.equal(await st("v.furniture.visible"), true);
   // In the working view the picture has the part with its edge lines and no grid.
+  const lineWidths = () => st("v.lineMaterials.map((m) => m.linewidth)");
+  const widthsBefore = await lineWidths();
   const work = await page.evaluate(async () => { const b = await window.mill.viewer.picture(1200); const img = await createImageBitmap(b); return [img.width, img.height]; });
   assert.equal(work[0], 1200);
+  assert.deepEqual(await lineWidths(), widthsBefore, "the edges on screen are as before the picture");
   // A width far beyond the graphics card is drawn as wide as the card allows.
   const wide = await page.evaluate(async () => { const b = await window.mill.viewer.picture(1e6, false); const img = await createImageBitmap(b); return [img.width, window.mill.viewer.largestPicture]; });
   assert.ok(wide[0] <= wide[1] && wide[0] > 2000, `widest ${wide[0]} of ${wide[1]}`);

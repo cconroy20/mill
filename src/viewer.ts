@@ -116,6 +116,11 @@ const groupTriangles = (): number => Number(globalThis.localStorage?.getItem("mi
 /** ...of at most this many groups. */
 const MOST_GROUPS = 16;
 
+/** A picture is drawn in tiles of this many pixels, at most this long on a side, and at most this many pixels in all. */
+const PICTURE_TILE = 2048;
+const PICTURE_SIDE = 16384;
+const PICTURE_AREA = 2.6e8;
+
 /** How a part of a large assembly is drawn: in full, with its simplified mesh, as its box, or not at all. */
 type Tier = "full" | "mid" | "box" | "none";
 /** A part in a large assembly is drawn in full from this size on screen (the diameter of its bounding sphere, in pixels)... */
@@ -1298,9 +1303,11 @@ export class Viewer {
     this.hover = null;
     if (!shadow) this.ground.visible = false;
     this.applyHighlights();
-    const lines: { resolution: THREE.Vector2; linewidth: number }[] = [...this.lineMaterials];
+    // Each line material once: the part view keeps a list of its own, and the scene holds the same materials again.
+    const found = new Set<{ resolution: THREE.Vector2; linewidth: number }>(this.lineMaterials);
+    this.scene.traverse((o) => void ((o as LineSegments2).isLineSegments2 && found.add((o as LineSegments2).material)));
+    const lines = [...found];
     const widths: number[] = [];
-    this.scene.traverse((o) => void ((o as LineSegments2).isLineSegments2 && lines.push((o as LineSegments2).material)));
     const restore = (): void => {
       this.camera.clearViewOffset();
       this.detailScale = 1;
@@ -1350,41 +1357,48 @@ export class Viewer {
       y1 = Math.min(cssH - 1, y1 + pad);
       const w = x1 - x0 + 1;
       const h = y1 - y0 + 1;
-      // Second pass: only that area, as many pixels to a point as the width asks, within what the card can draw.
-      const gl = this.renderer.getContext();
-      const most = Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number, ...((gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array) ?? [16384]));
-      const scale = Math.min(width / w, most / w, most / h);
-      this.camera.setViewOffset(cssW, cssH, x0, y0, w, h);
+      // Second pass: only that area, as many pixels to a point as the width asks, drawn in tiles so that no drawing
+      // buffer is larger than the graphics card gives (a buffer too large was quietly made smaller, and the picture
+      // held only a piece of the assembly). The picture itself stays within what a browser image can hold.
+      const scale = Math.min(width / w, PICTURE_SIDE / w, PICTURE_SIDE / h, Math.sqrt(PICTURE_AREA / (w * h)));
+      const outW = Math.max(1, Math.round(w * scale));
+      const outH = Math.max(1, Math.round(h * scale));
       // Detail follows the size of a part in the picture, not on the screen (large assemblies).
       this.detailScale = scale / was.ratio;
       // Edge lines as thin as on a sharp screen (at most twice their width on a plain one), whatever the width of the
-      // picture: scaled with the picture, the edges of a large picture came out many pixels thick. (A line object
-      // sets its resolution from the renderer as it is drawn, so the width of the line is what changes.)
-      const thin = Math.min(scale, 2) / scale;
+      // picture: the edges of a large picture came out many pixels thick. (A line object sets its resolution from
+      // the renderer as it is drawn, one pixel to a point here, so the width of the line is what changes.)
+      const thick = Math.min(scale, 2);
       for (const m of lines) {
         widths.push(m.linewidth);
-        m.linewidth *= thin;
+        m.linewidth *= thick;
       }
-      this.renderer.setPixelRatio(scale);
-      this.renderer.setSize(w, h, false);
-      this.shadowStale = true;
-      this.draw();
-      const src = this.renderer.domElement;
       const out = document.createElement("canvas");
-      out.width = src.width;
-      out.height = src.height;
-      out.getContext("2d")!.drawImage(src, 0, 0);
+      out.width = outW;
+      out.height = outH;
+      const octx = out.getContext("2d")!;
+      this.renderer.setPixelRatio(1);
+      for (let ty = 0; ty < outH; ty += PICTURE_TILE) {
+        for (let tx = 0; tx < outW; tx += PICTURE_TILE) {
+          const tw = Math.min(PICTURE_TILE, outW - tx);
+          const th = Math.min(PICTURE_TILE, outH - ty);
+          // The whole view at the scale of the picture, of which this tile is one window.
+          this.camera.setViewOffset(cssW * scale, cssH * scale, x0 * scale + tx, y0 * scale + ty, tw, th);
+          this.renderer.setSize(tw, th, false);
+          this.shadowStale = true;
+          this.draw();
+          octx.drawImage(this.renderer.domElement, 0, 0, tw, th, tx, ty, tw, th);
+        }
+      }
       return await new Promise((resolve) => out.toBlob((b) => resolve(b), "image/png"));
     } finally {
       restore();
     }
   }
 
-  /** The widest picture the graphics card can draw, in pixels (where the part fills the whole picture). */
+  /** The widest picture, in pixels (where the part fills the whole picture): the largest side of a browser image. */
   get largestPicture(): number {
-    if (this.blind) return 0;
-    const gl = this.renderer.getContext();
-    return Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number, ...((gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array) ?? [16384]));
+    return this.blind ? 0 : PICTURE_SIDE;
   }
 
   /** True while a camera transition is running. */
