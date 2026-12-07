@@ -95,6 +95,8 @@ interface Batch {
 const FULL_DETAIL_PX = 16;
 /** ...as its bounding box below that size, and not at all below this one. */
 const SEEN_PX = 0.75;
+/** While the view moves, a batch with more triangles than this in all its copies is drawn as boxes. */
+const MOVING_BATCH_TRIANGLES = 300000;
 /** In a large assembly, a part placed once has edge lines from this size on screen (smaller, the lines are noise and costly). */
 const LINES_PX = 48;
 
@@ -1439,7 +1441,9 @@ export class Viewer {
         const b = o.userData.batch as Batch | undefined;
         if (!b || o !== b.mesh) continue;
         const px = 2 * b.radius * pxPerUnit;
-        const full = px >= FULL_DETAIL_PX || !!this.section;
+        // While the view moves, a batch of many triangles in all (hundreds of copies of a detailed part) is drawn as boxes.
+        const heavy = moving && b.mesh.count * ((b.mesh.geometry.index?.count ?? 0) / 3) > MOVING_BATCH_TRIANGLES;
+        const full = (px >= FULL_DETAIL_PX && !heavy) || !!this.section;
         const seen = px >= SEEN_PX || !!this.section;
         b.mesh.visible = seen && full;
         for (const st of b.stencils) st.visible = b.mesh.visible;
