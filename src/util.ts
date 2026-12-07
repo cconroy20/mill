@@ -87,6 +87,10 @@ export function fmtLen(mm: number, digits = 3): string {
 }
 /** The same with the unit after the number: "50.8 mm", "2 in". */
 export const fmtLenUnit = (mm: number, digits = 3): string => `${fmtLen(mm, digits)} ${lengthUnit}`;
+/** A volume in cubic millimeters, in the display unit: "2.4 cm³", "0.146 in³". */
+export const fmtVolume = (v: number): string => (lengthUnit === "in" ? `${fmtNum(v / 25.4 ** 3, 3)} in³` : v >= 1000 ? `${fmtNum(v / 1000, 2)} cm³` : `${fmtNum(v, 1)} mm³`);
+/** An area in square millimeters, in the display unit. */
+export const fmtArea = (a: number): string => (lengthUnit === "in" ? `${fmtNum(a / 25.4 ** 2, 3)} in²` : a >= 10000 ? `${fmtNum(a / 100, 1)} cm²` : `${fmtNum(a, 1)} mm²`);
 
 const HAS_UNIT = new RegExp(`(?<![a-z_])(${Object.keys(UNITS).sort((a, b) => b.length - a.length).map((u) => u.replace(/[^a-z]/g, "\\$&")).join("|")})(?![a-z0-9_])`, "i");
 
@@ -188,6 +192,7 @@ export const ICONS: Record<string, string> = {
   assembly: P('<rect x="3.5" y="12" width="8" height="8" rx="1"/><rect x="12.5" y="4" width="8" height="8" rx="1" opacity=".55"/><path d="M7.5 12V8h5"/>'),
   back: P('<path d="M10 6l-6 6 6 6"/><path d="M4 12h16"/>'),
   list: P('<path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01" stroke-width="2.4"/>'),
+  info: P('<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5"/><path d="M12 7.7v.01" stroke-width="2.4"/>'),
   mate: P('<rect x="3.5" y="8" width="7" height="8" rx="1"/><rect x="13.5" y="8" width="7" height="8" rx="1" opacity=".55"/><path d="M10.5 12h3M9 4.5l3 2.5 3-2.5M9 19.5l3-2.5 3 2.5"/>'),
   loft: P('<ellipse cx="12" cy="18" rx="8" ry="2.5"/><ellipse cx="12" cy="6" rx="4" ry="1.6"/><path d="M4 18L8 6M20 18L16 6" opacity=".55"/>'),
   sweep: P('<path d="M4 18c5 0 5-10 10-10h4" opacity=".55"/><circle cx="4.5" cy="18" r="2.5"/><circle cx="18.5" cy="8" r="2.5"/>'),

@@ -80,7 +80,7 @@ await step("a click selects a part; typed position and turn move the part; undo 
   const p = await at("Bar:1");
   await page.mouse.click(p[0], p[1]); await settle(300);
   assert.equal(await st("a.selectedInstance()?.name"), "Bar:1");
-  assert.match(await page.textContent("#inspector h3"), /Placed Part/);
+  assert.match(await page.textContent("#inspector h3"), /Part Info/);
   const z = page.locator('#inspector input[data-key="p2"]');
   await z.fill("25"); await z.press("Enter"); await settle(300);
   assert.equal(await st("a.asm.instances[1].pos[2]"), 25);
@@ -91,6 +91,37 @@ await step("a click selects a part; typed position and turn move the part; undo 
   await page.keyboard.press("Meta+z"); await quiet();
   assert.deepEqual(await st("a.asm.instances[1].quat"), [0, 0, 0, 1]);
   assert.equal(await st("a.asm.instances[1].pos[2]"), 25);
+});
+
+await step("Part Info: the size, volume and mass of the part, and how many times the part is placed; the button and ✕ close the panel and keep the part selected", async () => {
+  const fact = (key) => page.textContent(`#inspector [data-key="${key}"] b`);
+  assert.equal(await fact("info-size"), "30 × 10 × 8 mm");
+  assert.equal(await fact("info-volume"), "2.4 cm³");
+  assert.equal(await fact("info-placed"), "2 times");
+  assert.equal(await fact("info-mass"), "6.48 g");
+  assert.equal(await page.locator('#tools [data-tool="Edit Part"]').count(), 0, "Edit Part is in the panel, not in the toolbar");
+  assert.equal(await page.locator('#inspector [data-key="editpart"]').count(), 1);
+  const btn = page.locator('#tools [data-tool="Part Info"]');
+  assert.match(await btn.getAttribute("class"), /\bactive\b/);
+  await shot("assembly-1c-part-info");
+  await btn.click(); await settle(300);
+  assert.equal(await page.evaluate(() => document.getElementById("inspector").classList.contains("show")), false, "closed");
+  assert.equal(await st("a.selectedInstance()?.name"), "Bar:1", "still selected");
+  assert.doesNotMatch(await btn.getAttribute("class"), /\bactive\b/);
+  // Another part, picked while the panel is closed: the panel stays closed until Part Info is clicked.
+  const p = await at("Bar:2");
+  await page.mouse.click(p[0], p[1]); await settle(300);
+  assert.equal(await st("a.selectedInstance()?.name"), "Bar:2");
+  assert.equal(await page.evaluate(() => document.getElementById("inspector").classList.contains("show")), false);
+  await btn.click(); await settle(300);
+  assert.match(await page.textContent("#inspector h3"), /Part Info/);
+  await page.click("#inspector .insp-close"); await settle(300);
+  assert.equal(await page.evaluate(() => document.getElementById("inspector").classList.contains("show")), false, "✕ closes");
+  assert.equal(await st("a.selectedInstance()?.name"), "Bar:2");
+  await btn.click(); await settle(200);
+  const q = await at("Bar:1");
+  await page.mouse.click(q[0], q[1]); await settle(300);
+  assert.equal(await st("a.selectedInstance()?.name"), "Bar:1");
 });
 
 await step("the handle drags a part along one axis, as one undo step", async () => {

@@ -60,7 +60,7 @@ import { PURCHASE_DEFAULTS, parsePrefixes, purchasedKind } from "./purchased.ts"
 import type { PurchaseRules } from "./purchased.ts";
 import { emptyDocument, MISSING_GEOMETRY, newId } from "./model.ts";
 import type { Finish, ImportFeature, PartDocument, V3 } from "./model.ts";
-import { evalLength, evalNumber, fmtLen, fmtNum, getLengthUnit, h, ICONS } from "./util.ts";
+import { evalLength, evalNumber, fmtArea, fmtLen, fmtNum, fmtVolume, getLengthUnit, h, ICONS } from "./util.ts";
 import { COLORS } from "./viewer.ts";
 import { CLAY_COLOR, CLAY_LOOK, FINISHES, KIND_COLORS, guessedLook, lookOf } from "./looks.ts";
 import type { PartKind } from "./looks.ts";
@@ -194,6 +194,8 @@ export class AssemblyUI {
   private openSubs = new Set<string>();
   /** The parts list is shown in the side panel. */
   showBom = false;
+  /** The Part Info panel of the selected part: open until closed with the button or the panel's ✕, then shut until opened again. */
+  infoOpen = true;
   /** The hardware panel, and the choice the panel shows. */
   showHardware = false;
   /** Seconds the last drawing of the whole assembly took. */
@@ -1806,6 +1808,17 @@ export class AssemblyUI {
     this.render();
   }
 
+  /** The Part Info button: show or hide the panel of the selected part. The part stays selected. */
+  toggleInfo(): void {
+    if (this.tool === "measure") {
+      this.infoOpen = true;
+      this.setTool("move");
+      return;
+    }
+    this.infoOpen = !this.infoOpen;
+    this.render();
+  }
+
   toggleShapes(): void {
     this.showShapes = !this.showShapes;
     this.showBom = false;
@@ -2196,7 +2209,7 @@ export class AssemblyUI {
       tb("check", "Check", "Check the parts for overlap: lists the pairs of parts that share volume", () => void this.checkOverlaps(), { disabled: this.asm!.instances.length < 2 }),
       tb("list", "Parts List", "The parts list: each distinct part with count, material and mass, and a CSV file of the list", () => this.toggleBom(), { active: this.showBom, disabled: !this.asm!.instances.length }),
       sep(),
-      tb("sketch", "Edit Part", "Open the selected part with the part tools; the other parts stay in view (double-click, or Enter)", () => this.selected && this.editPart(this.selected), { disabled: !has }),
+      tb("info", "Part Info", "The panel of the selected part: size, volume, material, mass and place. Edit Part at the foot of the panel opens the part with the part tools (double-click, or Enter)", () => this.toggleInfo(), { active: has && this.infoOpen && this.tool !== "measure", disabled: !has }),
     );
   }
 
@@ -2946,15 +2959,16 @@ export class AssemblyUI {
     }
     const group = this.selectedGroup === HARDWARE_SET ? { id: HARDWARE_SET, name: "Hardware" } : this.selectedGroup === PURCHASED ? { id: PURCHASED, name: "Purchased parts" } : this.selectedGroup === FOUND_SET ? { id: FOUND_SET, name: this.found?.label ?? "" } : asm.groups?.find((g) => g.id === this.selectedGroup);
     if (group && !inst) return this.renderGroupInspector(el, group);
-    if (!inst || !part) {
+    if (!inst || !part || !this.infoOpen) {
       el.classList.remove("show");
       this.deps.viewer.rightInset = 0;
       return;
     }
     el.classList.add("show");
     this.deps.viewer.rightInset = 272;
-    el.append(h("h3", { html: ICONS.pattern }, h("span", {}, "Placed Part")));
-    el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.select(null) }, "✕"));
+    el.append(h("h3", { html: ICONS.info }, h("span", {}, "Part Info")));
+    // ✕ closes the panel and keeps the part selected, as the Part Info button does. Esc clears the selection.
+    el.append(h("button", { class: "insp-close", title: "Close (Part Info opens the panel again)", "aria-label": "Close", onclick: () => this.toggleInfo() }, "✕"));
     const text = (key: string, label: string, value: string, set: (v: string) => void) => {
       const input = h("input", { type: "text", class: "wide", value, spellcheck: false, "data-key": key });
       input.addEventListener("keydown", (ev) => {
@@ -2981,6 +2995,21 @@ export class AssemblyUI {
       return h("div", { class: "field" }, h("label", {}, label), input, h("span", { class: "unit" }, unit));
     };
     el.append(text("name", "Name", inst.name, (v) => v && v !== inst.name && (this.edit(() => (inst.name = v)), this.render())));
+    // The facts of the part: size, volume, surface, how many times the part is placed, the sub-assembly and the file.
+    const built = this.built.get(part.id)?.result;
+    const fact = (key: string, label: string, value: string, title = "") => h("div", { class: "field fact", "data-key": key, title }, h("label", {}, label), h("b", {}, value));
+    if (built?.bbox) {
+      const d = built.bbox.max.map((v, k) => v - built.bbox!.min[k]);
+      el.append(fact("info-size", "Size", `${fmtLen(d[0], 2)} × ${fmtLen(d[1], 2)} × ${fmtLen(d[2], 2)} ${getLengthUnit()}`, "The box around the part, along X, Y and Z of the part"));
+      el.append(built.surface ? fact("info-volume", "Volume", "Surface body", "The file holds surfaces that enclose no volume, so the part has no volume and no mass") : fact("info-volume", "Volume", fmtVolume(built.volume)));
+      el.append(fact("info-area", "Surface", fmtArea(built.area)));
+    }
+    const placed = instancesOf(asm, part.id).length;
+    el.append(fact("info-placed", "Placed", placed === 1 ? "once" : `${placed.toLocaleString("en-US")} times`, "How many times the part is placed in the assembly"));
+    if ((part.bodies ?? 1) > 1) el.append(fact("info-bodies", "Bodies", String(part.bodies), "The part is one of the solids of a product made of several bodies"));
+    const holder = inst.group !== undefined ? asm.groups?.find((g) => g.id === inst.group) : undefined;
+    if (holder) el.append(fact("info-group", "Sub-assembly", holder.name));
+    if (part.source && !part.path) el.append(fact("info-file", "File", part.source.split(/[\\/]/).pop()!, part.source));
     {
       // The material and the finish belong to the part, so every placement of the part takes them.
       const mat = part.doc.material;
@@ -3010,6 +3039,7 @@ export class AssemblyUI {
         apply(() => (part.doc = { ...part.doc, finish: v === "machined" ? undefined : v }));
       });
       el.append(h("div", { class: "field" }, h("label", {}, "Material"), material), h("div", { class: "field" }, h("label", {}, "Finish"), finish));
+      if (mat && built && !built.surface) el.append(fact("info-mass", "Mass", fmtMass((built.volume / 1000) * mat.density), `Density ${fmtNum(mat.density, 3)} g/cm³`));
     }
     {
       // Purchased, and hardware: set here by hand, the marks stand when the rules run again.
@@ -3105,7 +3135,7 @@ export class AssemblyUI {
     }
     el.append(
       h("div", { class: "btnrow" },
-        h("button", { class: "btn primary", title: "Edit the part here, with the other parts in view", onclick: () => this.editPart(inst.id) }, "Edit Part"),
+        h("button", { class: "btn primary", "data-key": "editpart", title: "Edit the part here, with the other parts in view (double-click, or Enter)", onclick: () => this.editPart(inst.id) }, "Edit Part"),
         h("button", { class: "btn", "data-key": "opentab", title: "Open the part in a tab of its own. Changes made there come back to the assembly", onclick: () => this.deps.openPartTab(part.id) }, "Open"),
         h("button", { class: "btn", onclick: () => this.copySelected() }, "Copy")),
       h("div", { class: "btnrow" },

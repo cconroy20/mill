@@ -61,7 +61,7 @@ import {
   faceFrame,
   projectEdge,
 } from "./model.ts";
-import { download, evalLength, evalNumber, exprNames, fmtLen, fmtLenUnit, fmtNum, getLengthUnit, h, ICONS, setLengthUnit } from "./util.ts";
+import { download, evalLength, evalNumber, exprNames, fmtArea, fmtLen, fmtLenUnit, fmtNum, fmtVolume, getLengthUnit, h, ICONS, setLengthUnit } from "./util.ts";
 import type { LengthUnit } from "./util.ts";
 import { newShapesState, renderShapesPanel } from "./shapesui.ts";
 import { runAssist } from "./assist.ts";
@@ -2179,8 +2179,6 @@ function materialRow(volumeMm3: number): HTMLElement {
   return h("div", { class: "matrow" }, select, finish, mass, props);
 }
 
-const fmtVolume = (v: number) => (getLengthUnit() === "in" ? `${fmtNum(v / 25.4 ** 3, 3)} in³` : v >= 1000 ? `${fmtNum(v / 1000, 2)} cm³` : `${fmtNum(v, 1)} mm³`);
-const fmtArea = (a: number) => (getLengthUnit() === "in" ? `${fmtNum(a / 25.4 ** 2, 3)} in²` : a >= 10000 ? `${fmtNum(a / 100, 1)} cm²` : `${fmtNum(a, 1)} mm²`);
 
 function renderStatus(): void {
   if (asm.active) return;

@@ -255,7 +255,7 @@ await step("a profile drawn while Render is on shows the working part, and the r
   assert.deepEqual(await st("[v.edgeLines === null, v.keyLight.visible, v.ghost]"), [true, true, false]);
 });
 
-await step("in an assembly the colors of the render come from the materials, which can be set from the Placed Part panel", async () => {
+await step("in an assembly the colors of the render come from the materials, which can be set from the Part Info panel", async () => {
   await page.evaluate(() => window.mill.runCommand("new-assembly"));
   await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.instances.length === 1, null, { timeout: 30000 });
   await page.evaluate((d) => window.mill.asm.addDocument(d), { ...part(), name: "plain" });
@@ -272,7 +272,7 @@ await step("in an assembly the colors of the render come from the materials, whi
   assert.equal(placed[1].color, "#969a9d");
   assert.notEqual(placed[1].color, colors[1]);
   await shot("quickrender-assembly");
-  // The material of a part is set from the Placed Part panel, with no need to open the part.
+  // The material of a part is set from the Part Info panel, with no need to open the part.
   await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances[1].id); }); await settle(300);
   await page.selectOption('#inspector select[data-key="material"]', "Brass 360"); await settle(500);
   assert.equal(await st("a.asm.parts[1].doc.material.name"), "Brass 360");
