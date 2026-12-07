@@ -216,6 +216,8 @@ export class AssemblyUI {
   private hw: { kind: HardwareKind; size: string; length: number; fromHole: boolean; everyHole: boolean; washer: boolean } = { kind: "shcs", size: "M6", length: 20, fromHole: true, everyHole: false, washer: false };
   private checking = false;
   private firstPick: { inst: string; face: FaceMeta } | null = null;
+  /** What the Mate tool makes: mates between faces, or gear mates between two round faces. */
+  private mateMode: "faces" | "gears" = "faces";
   private hoverFace: { inst: string; face: FaceMeta } | null = null;
   filePath: string | null = null;
   /** The assembly has changes that are not in its file. */
@@ -650,12 +652,13 @@ export class AssemblyUI {
 
   /** Bring the parts to where the mates want them. With `paint` the view and the panels follow at once. */
   /** Solve the mates. With paint "live" the parts move on screen but the panels are left alone (a slider is being dragged). */
-  private solve(paint: boolean | "live" = true): void {
+  private solve(paint: boolean | "live" = true, driver?: string): void {
     const asm = this.asm;
     if (!asm) return;
     const box = assemblyBox(asm, this.boxOf);
     const scale = box ? Math.max(10, Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]) / 2) : 50;
-    const r = solveMates(asm.instances, asm.mates ?? [], this.geomOf, scale);
+    // In a gear mate the part that was moved by hand (the driver) turns the other part.
+    const r = solveMates(asm.instances, asm.mates ?? [], this.geomOf, scale, driver);
     this.mateErrors = r.errors;
     if (!paint) return;
     for (const id of r.moved) {
@@ -733,6 +736,35 @@ export class AssemblyUI {
     this.render();
     // The part has jumped to its mate: the view follows, so that the assembly is not left off to one side.
     this.deps.viewer.fit();
+    return this.mateErrors[mate.id] ?? null;
+  }
+
+  /**
+   * A gear mate between round faces of two placed parts: when one part turns about the center line of its face,
+   * the other turns about the center line of its own face. Nothing moves when the mate is made; the ratio starts
+   * from the sizes of the two faces. Returns a message if the pair cannot be mated.
+   */
+  addGearMate(aInst: string, aFace: FaceMeta, bInst: string, bFace: FaceMeta): string | null {
+    const asm = this.asm;
+    if (!asm) return "No assembly is open";
+    if (aInst === bInst) return "Pick the second face on a different part";
+    if (!aFace.axis || !bFace.axis) return "A gear mate needs two round faces: the rim or the bore of a gear, a pulley or a shaft";
+    const ia = asm.instances.find((i) => i.id === aInst)!;
+    const ib = asm.instances.find((i) => i.id === bInst)!;
+    const ra = aFace.axis.r ?? 0;
+    const rb = bFace.axis.r ?? 0;
+    const ratio = ra > 0 && rb > 0 ? +(ra / rb).toPrecision(6) : 1;
+    const end = (inst: string, f: FaceMeta): MateEnd => ({ inst, face: { name: f.name, type: f.type, c: f.c, n: f.n } });
+    const used = new Set((asm.mates ?? []).map((m) => m.name));
+    let n = 1;
+    while (used.has(`Gear ${n}`)) n++;
+    const mate: Mate = { id: newId("mt"), name: `Gear ${n}`, kind: "gear", a: end(aInst, aFace), b: end(bInst, bFace), ratio, ref: { a: [...ia.quat] as Quat, b: [...ib.quat] as Quat }, turn: [0, 0] };
+    this.edit(() => (asm.mates ??= []).push(mate));
+    this.selected = null;
+    this.selectedMate = mate.id;
+    this.solve();
+    this.applySelection();
+    this.render();
     return this.mateErrors[mate.id] ?? null;
   }
 
@@ -838,20 +870,28 @@ export class AssemblyUI {
   private mateClick(ev: PointerEvent | MouseEvent): void {
     const hit = this.faceAt(ev);
     if (!hit) return;
+    const gears = this.mateMode === "gears";
+    if (gears && !hit.face.axis) return void this.deps.toast("Pick a round face: the rim or the bore of a gear, a pulley or a shaft");
     if (!hit.face.planar && !hit.face.axis) return void this.deps.toast("Pick a flat face, or a round face such as a hole or a pin");
     if (!this.firstPick) {
       const inst = this.asm!.instances.find((i) => i.id === hit.inst)!;
       this.firstPick = hit;
+      // The panel of the Mate tool comes back for the new mate.
+      if (this.selectedMate) {
+        this.selectedMate = null;
+        this.renderTree();
+        this.renderInspector();
+      }
       this.paintFaces();
       this.renderStatus();
-      if (inst.fixed) this.deps.toast(`${inst.name} is fixed in place, so the other part will move`, 3200);
+      if (inst.fixed && !gears) this.deps.toast(`${inst.name} is fixed in place, so the other part will move`, 3200);
       return;
     }
     const first = this.firstPick;
     const why = first.inst === hit.inst ? "Pick the second face on a different part" : null;
     if (why) return void this.deps.toast(why);
     this.firstPick = this.hoverFace = null;
-    const problem = this.addMate(first.inst, first.face, hit.inst, hit.face);
+    const problem = gears ? this.addGearMate(first.inst, first.face, hit.inst, hit.face) : this.addMate(first.inst, first.face, hit.inst, hit.face);
     if (problem) this.deps.toast(problem, 4200);
   }
 
@@ -1045,12 +1085,12 @@ export class AssemblyUI {
     inst.quat = quat;
     if (!done && this.asm.mates?.length) {
       // While the part is dragged the mates are solved at every step, so mated parts are seen to hold together.
-      this.solve(false);
+      this.solve(false, id);
       for (const i of this.asm.instances) this.deps.viewer.movePlaced(i.id, i.pos, i.quat);
     }
     if (done) {
       // The mates pull the part back where the drag broke them; the free motion of the drag stays.
-      this.solve(false);
+      this.solve(false, id);
       for (const i of this.asm.instances) this.deps.viewer.movePlaced(i.id, i.pos, i.quat);
       this.renderTree();
       if (this.snap() !== this.dragStart) {
@@ -2571,6 +2611,10 @@ export class AssemblyUI {
         ? "Orient: click the flat face that should be the bottom. The whole assembly turns as one piece. Esc ends"
         : this.tool === "insert"
         ? `Insert: click a hole to put ${this.hw.everyHole ? "the hardware into every hole of that kind" : "the hardware into the hole"}. The hardware comes in from the side in view. Esc ends`
+        : this.tool === "mate" && this.mateMode === "gears"
+        ? this.firstPick
+          ? "Now click a round face of the gear on the other part. Esc clears the first face"
+          : "Gear mate: click a round face of one gear (the rim, or the bore), then a round face of the other gear. Each gear turns about the center line of the face"
         : this.tool === "mate"
         ? this.firstPick
           ? "Now click the face on the other part that the first face should meet. Esc clears the first face"
@@ -3134,7 +3178,7 @@ export class AssemblyUI {
     const nameOf = (id: string) => asm.instances.find((i) => i.id === id)?.name ?? "a missing part";
     el.classList.add("show");
     this.deps.viewer.rightInset = 272;
-    const TITLE: Record<Mate["kind"], string> = { flat: "Flat Mate", parallel: "Parallel Mate", angle: "Angle Mate", axis: "Axis Mate", tangent: "Tangent Mate" };
+    const TITLE: Record<Mate["kind"], string> = { flat: "Flat Mate", parallel: "Parallel Mate", angle: "Angle Mate", axis: "Axis Mate", tangent: "Tangent Mate", gear: "Gear Mate" };
     el.append(h("h3", { html: ICONS.mate }, h("span", {}, TITLE[m.kind])));
     el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.selectMate(null) }, "✕"));
     const err = this.mateErrors[m.id];
@@ -3147,6 +3191,7 @@ export class AssemblyUI {
       angle: `A flat face of ${A} stands at a set angle to a flat face of ${B}.`,
       axis: m.offset ? `The center line of a round face of ${A} runs parallel to the center line of a round face of ${B}, a set distance away.` : `A round face of ${A} shares the center line of a round face of ${B}.`,
       tangent: `A round face rests on a flat face: ${A} and ${B} touch along a line.`,
+      gear: `${A} and ${B} turn together, each about the center line of a round face, as gears in mesh or pulleys on a belt.`,
     };
     el.append(h("div", { class: "note" }, NOTE[m.kind]));
     const change = (fn: () => void) => {
@@ -3247,6 +3292,23 @@ export class AssemblyUI {
       el.append(withSlider(h("div", { class: "field" }, h("label", {}, "Distance"), input, h("span", { class: "unit" }, getLengthUnit())), input as HTMLInputElement, 0, farthest(m.offset ?? 0), m.offset ?? 0, (v) => fmtLen(v, 4), (v) => (m.offset = v || undefined)));
       el.append(h("div", { class: "note" }, m.offset ? "The two center lines run parallel, this distance apart." : "0 puts the two round faces on one center line. A distance holds the two center lines parallel and apart."));
       el.append(h("div", { class: "note" }, "The part may sit either way round on the line. To turn the part end for end, use Turn."));
+    } else if (m.kind === "gear") {
+      const input = h("input", { type: "text", value: fmtNum(m.ratio ?? 1, 6), spellcheck: false, "data-key": "ratio" });
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") input.blur();
+      });
+      input.addEventListener("change", () => {
+        const v = evalNumber(input.value);
+        if (v === null || !isFinite(v) || v <= 0) return void input.classList.add("bad");
+        change(() => (m.ratio = v));
+      });
+      el.append(h("div", { class: "field" }, h("label", {}, "Ratio"), input));
+      el.append(h("div", { class: "note" }, `Turns of ${B} for each turn of ${A}. The ratio starts from the sizes of the two round faces; for two gears, enter the teeth of ${A} over the teeth of ${B}.`));
+      const box = h("input", { type: "checkbox", checked: !!m.flip, "data-key": "flip" });
+      box.addEventListener("change", () => change(() => (m.flip = box.checked || undefined)));
+      el.append(h("label", { class: "check" }, box, "Reverse: both turn the same way (a belt, a chain, a ring gear)"));
+      el.append(h("div", { class: "note" }, "A gear mate holds no part in place. Mate each gear to a shaft or a hole first, then turn one gear with Turn."));
     }
     el.append(h("div", { class: "btnrow" }, h("button", { class: "btn danger", onclick: () => this.deleteMate(m.id) }, "Delete")));
   }
@@ -3336,6 +3398,27 @@ export class AssemblyUI {
         if (m.result.distance !== undefined) el.append(h("div", { class: "field", "data-key": "m-distance" }, h("label", {}, "Distance"), h("b", {}, `${fmtLen(m.result.distance, 4)} ${getLengthUnit()}`)));
         if (m.result.angle > 1e-9 || m.result.distance === undefined) el.append(h("div", { class: "field", "data-key": "m-angle" }, h("label", {}, "Angle"), h("b", {}, `${fmtNum(m.result.angle, 3)}°`)));
       }
+      return;
+    }
+    if (this.tool === "mate" && !asm.mates?.some((m) => m.id === this.selectedMate)) {
+      el.classList.add("show");
+      this.deps.viewer.rightInset = 272;
+      el.append(h("h3", { html: ICONS.mate }, h("span", {}, "Mate")));
+      el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.setTool("move") }, "✕"));
+      const seg = h("div", { class: "seg", id: "matemode" });
+      for (const [mode, label] of [["faces", "Faces"], ["gears", "Gears"]] as ["faces" | "gears", string][]) {
+        seg.append(h("button", { class: this.mateMode === mode ? "on" : "", "data-mode": mode, onclick: () => {
+          this.mateMode = mode;
+          this.firstPick = null;
+          this.paintFaces();
+          this.renderStatus();
+          this.renderInspector();
+        } }, label));
+      }
+      el.append(h("div", { class: "field" }, h("label", {}, "Make"), seg));
+      el.append(h("div", { class: "note" }, this.mateMode === "gears"
+        ? "Click a round face of one gear, then a round face of the other. When one gear turns, the other turns by the ratio. Nothing moves when the mate is made."
+        : "Click a face on the part that should move, then a face on the other part. Two flat faces come together. Two round faces take one center line."));
       return;
     }
     if (this.showBom) return this.renderBom(el);
@@ -3477,7 +3560,7 @@ export class AssemblyUI {
       el.append(h("label", { class: "check", title: `${part.path}\nThe part is read again from this file when the assembly is opened. Saving the assembly writes changes to the part back to the file (Mill part files only). Clear the box to keep the part only inside the assembly.` }, linked, `Linked to ${part.path.split(/[\\/]/).pop()}`));
     }
     const moved = () => {
-      this.solve(false); // parts mated to this one follow, or this one is pulled back onto its mates
+      this.solve(false, inst.id); // parts mated to this one follow, or this one is pulled back onto its mates
       for (const i of asm.instances) this.deps.viewer.movePlaced(i.id, i.pos, i.quat);
       this.renderTree();
       this.renderInspector();

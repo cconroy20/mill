@@ -1,7 +1,7 @@
 // The mate solver: flat faces brought into one plane, round faces onto one center line, with the least motion.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyMat, axisQuat, matrixOf, rotate } from "../src/assembly.ts";
+import { applyMat, axisQuat, matrixOf, mulQuat, rotate } from "../src/assembly.ts";
 import type { AsmInstance, Quat } from "../src/assembly.ts";
 import { findMateFace, measureFaces, solveMates } from "../src/mates.ts";
 import type { Mate, MateEnd, MateGeom } from "../src/mates.ts";
@@ -17,6 +17,7 @@ const GEOM: Record<string, MateGeom> = {
   hole2: { kind: "axis", p: [-10, 5, 0], d: [0, 0, 1] },
   pin: { kind: "axis", p: [0, 0, 0], d: [0, 0, 1] },
   rod: { kind: "axis", p: [0, 0, 0], d: [1, 0, 0], r: 3 },
+  off: { kind: "axis", p: [8, 0, 0], d: [0, 0, 1] },
 };
 const end = (i: string, face: string): MateEnd => ({ inst: i, face: { name: face, type: GEOM[face]?.kind === "axis" ? "CYLINDRE" : "PLANE", c: [0, 0, 0], n: [0, 0, 1] } });
 const geomOf = (e: MateEnd): MateGeom | null => GEOM[e.face.name!] ?? null;
@@ -247,4 +248,105 @@ test("measuring between faces of two placed parts", () => {
   assert.equal(m.relation, "Center line along the face");
   near([m.distance!], [13]);
   assert.equal(measureFaces(GEOM.top, GEOM.pin, still, up).relation, "Center line square to the face");
+});
+
+// ---------- gear mates ----------
+
+// The turn of a part about Z, from where its X axis points (degrees, -180 to 180).
+const turnZ = (i: AsmInstance) => {
+  const x = rotate(i.quat, [1, 0, 0]);
+  return (Math.atan2(x[1], x[0]) * 180) / Math.PI;
+};
+const sameTurn = (a: number, b: number) => assert.ok(Math.abs((((a - b) % 360) + 540) % 360 - 180) < 1e-6, `expected a turn of ${b}, got ${a}`);
+const turnBy = (i: AsmInstance, deg: number) => (i.quat = mulQuat(axisQuat([0, 0, 1], deg), i.quat));
+// Two gears on pins in the two holes of a fixed frame; the gear mate is made with the gears in place.
+const gearbox = (more: Partial<Mate> = {}) => {
+  const base = inst("base", [0, 0, 0], [0, 0, 0, 1], true);
+  const ga = inst("ga", [10, 5, 0]);
+  const gb = inst("gb", [-10, 5, 0]);
+  const mates = [mate("pa", "axis", end("ga", "pin"), end("base", "hole1")), mate("pb", "axis", end("gb", "pin"), end("base", "hole2")), mate("g", "gear", end("ga", "pin"), end("gb", "pin"), { ratio: 2, ...more })];
+  assert.deepEqual(solveMates([base, ga, gb], mates, geomOf).errors, {});
+  return { base, ga, gb, mates, all: [base, ga, gb] };
+};
+
+test("a gear mate: the part that is turned leads, the other turns the opposite way by the ratio, on its own center line", () => {
+  const { ga, gb, mates, all } = gearbox();
+  near(mates[2].turn!, [0, 0]); // the mate counts from where the parts were when the mate was made
+  turnBy(ga, 30);
+  const r = solveMates(all, mates, geomOf, 50, "ga");
+  assert.deepEqual(r.errors, {});
+  assert.deepEqual(r.moved, ["gb"]);
+  sameTurn(turnZ(gb), -60);
+  near(gb.pos, [-10, 5, 0]);
+  assert.deepEqual(mates[2].turn!.map((v) => +v.toFixed(6)), [30, -60]);
+  // Turned by hand, the second gear leads: the first follows at half the rate.
+  turnBy(gb, 20);
+  solveMates(all, mates, geomOf, 50, "gb");
+  sameTurn(turnZ(ga), 20);
+  sameTurn(turnZ(gb), -40);
+  // Solved again with no part moved, nothing moves.
+  assert.deepEqual(solveMates(all, mates, geomOf).moved, []);
+});
+
+test("a gear mate counts whole turns: a ratio that is not a whole number stays right past a full turn", () => {
+  const { ga, gb, mates, all } = gearbox({ ratio: 1.5 });
+  for (let k = 0; k < 7; k++) {
+    turnBy(ga, 60);
+    solveMates(all, mates, geomOf, 50, "ga");
+  }
+  near(mates[2].turn!, [420, -630], 1e-6);
+  sameTurn(turnZ(gb), -630);
+});
+
+test("a gear mate turns the same way when reversed, and holds when a gear sits upside down on its pin", () => {
+  const rev = gearbox({ flip: true, ratio: 1 });
+  turnBy(rev.ga, 25);
+  solveMates(rev.all, rev.mates, geomOf, 50, "ga");
+  sameTurn(turnZ(rev.gb), 25);
+  // The second gear upside down: its center line points down, but in mesh the two still turn opposite ways.
+  const base = inst("base", [0, 0, 0], [0, 0, 0, 1], true);
+  const ga = inst("ga", [10, 5, 0]);
+  const gb = inst("gb", [-10, 5, 0], axisQuat([1, 0, 0], 180));
+  const mates = [mate("pa", "axis", end("ga", "pin"), end("base", "hole1")), mate("pb", "axis", end("gb", "pin"), end("base", "hole2")), mate("g", "gear", end("ga", "pin"), end("gb", "pin"))];
+  solveMates([base, ga, gb], mates, geomOf);
+  turnBy(ga, 40);
+  solveMates([base, ga, gb], mates, geomOf, 50, "ga");
+  sameTurn(turnZ(gb), -40);
+  near(rotate(gb.quat, [0, 0, 1]), [0, 0, -1]);
+});
+
+test("a train of gears, a part fixed to the turning gear, a fixed gear and a loop that cannot turn", () => {
+  const { base, ga, gb, mates, all } = gearbox();
+  // A third gear, meshed with the second at half the rate, on a pin of its own.
+  const gc = inst("gc", [0, 40, 0]);
+  const hub = inst("hub", [0, 0, 60], axisQuat([0, 0, 1], 15));
+  const train = [
+    ...mates,
+    mate("g2", "gear", end("gb", "pin"), end("gc", "pin"), { ratio: 0.5 }),
+    // A hub held to the second gear by its pin, a second pin off center and a face: the hub goes round with the gear.
+    mate("h1", "axis", end("hub", "pin"), end("gb", "pin")),
+    mate("h2", "axis", end("hub", "off"), end("gb", "off")),
+    mate("h3", "flat", end("hub", "bottom"), end("gb", "top")),
+  ];
+  const parts = [...all, gc, hub];
+  assert.deepEqual(solveMates(parts, train, geomOf).errors, {});
+  near(world(hub, [8, 0, 0]).slice(0, 2), world(gb, [8, 0, 0]).slice(0, 2), 1e-5);
+  const c0 = turnZ(gc);
+  turnBy(ga, 30);
+  assert.deepEqual(solveMates(parts, train, geomOf, 50, "ga").errors, {});
+  sameTurn(turnZ(gb), -60);
+  sameTurn(turnZ(gc) - c0, 30);
+  near(world(hub, [8, 0, 0]).slice(0, 2), world(gb, [8, 0, 0]).slice(0, 2), 1e-5);
+  // A gear that is fixed in place stops the train: the gear mate that would turn the fixed gear is reported.
+  gb.fixed = true;
+  turnBy(ga, 10);
+  assert.match(solveMates(parts, train, geomOf, 50, "ga").errors.g, /fixed in place/);
+  gb.fixed = undefined;
+  // Three gears meshed in a loop cannot turn at all.
+  const loop = [...train, mate("g3", "gear", end("gc", "pin"), end("ga", "pin"))];
+  turnBy(ga, 10);
+  const r = solveMates(parts, loop, geomOf, 50, "ga");
+  assert.equal(Object.keys(r.errors).length, 1);
+  assert.match(Object.values(r.errors)[0], /other gear mates/);
+  void base;
 });

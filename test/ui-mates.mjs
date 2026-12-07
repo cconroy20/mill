@@ -216,6 +216,62 @@ await step("mates survive the file, and deleting a part deletes its mates", asyn
   assert.equal(await page.locator("#tree .row.mate").count(), 0);
 });
 
+// Two gears, a wheel 40 across and a pinion 20 across, each with a bore.
+const disc = (name, r) => ({ format: "mill-part", version: 1, name, units: "mm", features: [
+  { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "circle", x: 0, y: 0, r }, { type: "circle", x: 0, y: 0, r: 3 }] },
+  { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 6, op: "add" },
+] });
+// A point on the rim of a placed disc, on the side that faces the camera, on screen.
+const rim = (name, r) => page.evaluate(`(() => { const m = window.mill; const a = m.asm; ${HELP}
+  const c = m.viewer.camera.position.clone().sub(m.viewer.controls.target);
+  const i = inst(${JSON.stringify(name)}); const [x, y, z, w] = i.quat; const local = rot([-x, -y, -z, w], [c.x, c.y, c.z]);
+  const k = ${r} / Math.hypot(local[0], local[1]);
+  const q = m.viewer.project(world(${JSON.stringify(name)}, [local[0] * k, local[1] * k, 3])); const b = m.viewer.dom.getBoundingClientRect(); return [b.left + q[0], b.top + q[1]]; })()`);
+const turnZ = (name) => ev(`(() => { const x = rot(inst(${JSON.stringify(name)}).quat, [1, 0, 0]); return +(Math.atan2(x[1], x[0]) * 180 / Math.PI).toFixed(6); })()`);
+
+await step("a gear mate from the Mate tool: turning the wheel turns the pinion the other way, twice as fast", async () => {
+  await page.evaluate((d) => window.mill.asm.addFile("wheel.mill", JSON.stringify(d)), disc("Wheel", 20));
+  await page.evaluate((d) => window.mill.asm.addFile("pinion.mill", JSON.stringify(d)), disc("Pinion", 10));
+  await page.waitForFunction(() => window.mill.asm.asm.instances.length === 3, null, { timeout: 30000 }); await quiet();
+  await page.evaluate(() => window.mill.viewer.fit(false)); await quiet();
+  await page.click('#tools [data-tool="Mate"]'); await settle(200);
+  await page.click('#inspector #matemode [data-mode="gears"]'); await settle(200);
+  assert.match(await page.textContent("#hint"), /Gear mate: click a round face of one gear/);
+  const before = await st("a.asm.instances.map((i) => [...i.pos, ...i.quat])");
+  const w = await rim("Wheel:1", 20);
+  await page.mouse.click(w[0], w[1]); await settle(300);
+  assert.match(await page.textContent("#hint"), /round face of the gear on the other part/);
+  const p = await rim("Pinion:1", 10);
+  await page.mouse.click(p[0], p[1]); await quiet();
+  assert.equal(await st("a.asm.mates.length"), 1);
+  assert.deepEqual(await st("[a.asm.mates[0].kind, a.asm.mates[0].name, a.asm.mates[0].ratio]"), ["gear", "Gear 1", 2]);
+  assert.deepEqual(await st("a.asm.instances.map((i) => [...i.pos, ...i.quat])"), before, "nothing moves when the gear mate is made");
+  assert.match(await page.textContent("#inspector h3"), /Gear Mate/);
+  assert.equal(await page.inputValue('#inspector input[data-key="ratio"]'), "2");
+  await page.keyboard.press("Escape"); await settle(200);
+  // The wheel turned by a typed number: the pinion follows on its own center line.
+  await page.locator("#tree .row", { hasText: "Wheel:1" }).first().click(); await settle(200);
+  const pinionAt = await st("[...a.asm.instances.find((i) => i.name === 'Pinion:1').pos]");
+  const tz = page.locator('#inspector input[data-key="a2"]');
+  await tz.fill("30"); await tz.press("Enter"); await quiet();
+  assert.equal(await turnZ("Wheel:1"), 30);
+  assert.equal(await turnZ("Pinion:1"), -60);
+  const at = await st("a.asm.instances.find((i) => i.name === 'Pinion:1').pos");
+  assert.ok(at.every((v, k) => Math.abs(v - pinionAt[k]) < 1e-6), `the pinion turns in place: ${at}`);
+  assert.deepEqual(await st("a.mateErrors"), {});
+  await shot("mates-4-gears");
+  // A new ratio, then Reverse: the pinion turns the same way as the wheel. Undo goes back step by step.
+  await page.locator("#tree .row.mate", { hasText: "Gear 1" }).click(); await settle(200);
+  const ratio = page.locator('#inspector input[data-key="ratio"]');
+  await ratio.fill("0.5"); await ratio.press("Enter"); await quiet();
+  assert.equal(await turnZ("Pinion:1"), -15);
+  await page.locator('#inspector input[data-key="flip"]').check(); await quiet();
+  assert.equal(await turnZ("Pinion:1"), 15);
+  await page.keyboard.press("Meta+z"); await quiet();
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.equal(await turnZ("Pinion:1"), -60);
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
 await browser.close(); await server.close();

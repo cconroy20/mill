@@ -1,5 +1,6 @@
 // Mates: rules that hold placed parts of an assembly together. A flat mate puts two flat faces in one plane
-// (touching, or a set distance apart); an axis mate puts two round faces (holes, pins) on one center line.
+// (touching, or a set distance apart); an axis mate puts two round faces (holes, pins) on one center line. A gear
+// mate links the turns of two parts about their own center lines, at a set ratio.
 // The solver moves the parts that are not fixed, as little as possible, until every mate is met.
 // Pure module: no DOM, no kernel.
 import { matrixOf, applyMat, mulQuat, normQuat, rotate } from "./assembly.ts";
@@ -25,8 +26,10 @@ export interface Mate {
   /**
    * flat: two flat faces in one plane. parallel: two flat faces parallel, at any distance. angle: two flat faces
    * at a set angle. axis: two round faces on one center line. tangent: a round face resting on a flat face.
+   * gear: when one part turns about the center line of its round face, the other part turns about the center line
+   * of its own round face, by the ratio. A gear mate does not move the center lines: other mates hold the parts.
    */
-  kind: "flat" | "parallel" | "angle" | "axis" | "tangent";
+  kind: "flat" | "parallel" | "angle" | "axis" | "tangent" | "gear";
   a: MateEnd;
   b: MateEnd;
   /**
@@ -35,10 +38,20 @@ export interface Mate {
    * then run parallel instead of as one line.
    */
   offset?: number;
-  /** Flat and parallel mates: the faces look the same way (flush) instead of facing each other. An axis mate holds either way round. */
+  /**
+   * Flat and parallel mates: the faces look the same way (flush) instead of facing each other. An axis mate holds
+   * either way round. Gear mates: the two parts turn the same way (a belt, a chain, a ring gear) instead of the
+   * opposite way, as two gears in mesh do.
+   */
   flip?: boolean;
   /** Angle mates: the angle between the two faces, in degrees (0 = the faces lie flat on each other, 90 = square). */
   angle?: number;
+  /** Gear mates: the turns of part b for one turn of part a (the radius of a over the radius of b, for gears in mesh). */
+  ratio?: number;
+  /** Gear mates: the orientations of the two parts when the mate was made, from which the turns are counted. */
+  ref?: { a: Quat; b: Quat };
+  /** Gear mates: how far each part has turned since then, in degrees, counted past a whole turn. */
+  turn?: [number, number];
 }
 
 /** What a mate needs from a face, in the coordinates of its part. */
@@ -116,6 +129,20 @@ function residual(m: Mate, ga: MateGeom, gb: MateGeom, pa: Pose, pb: Pose, scale
   return [];
 }
 
+type AxisGeom = Extract<MateGeom, { kind: "axis" }>;
+
+/** How far a part has turned about the line `d` (world direction) since the orientation `ref`: degrees, -180 to 180. */
+function twistOf(q: Quat, ref: Quat, d: V3): number {
+  const r = mulQuat(q, [-ref[0], -ref[1], -ref[2], ref[3]]);
+  let t = 2 * Math.atan2(r[0] * d[0] + r[1] * d[1] + r[2] * d[2], r[3]);
+  if (t > Math.PI) t -= 2 * Math.PI;
+  if (t <= -Math.PI) t += 2 * Math.PI;
+  return (t * 180) / Math.PI;
+}
+
+/** The angle `deg` plus the whole turns that bring it nearest to `to`. */
+const nearTurn = (deg: number, to: number): number => deg + 360 * Math.round((to - deg) / 360);
+
 /** Solve A x = b for a small dense symmetric system by elimination with pivoting. Returns null if singular. */
 function solveLinear(A: number[][], b: number[]): number[] | null {
   const n = b.length;
@@ -144,12 +171,14 @@ function solveLinear(A: number[][], b: number[]): number[] | null {
  * Move the free instances so that the mates are met. `geomOf` gives the face of a mate end in the coordinates of
  * its part, or null if the face no longer exists. Fixed instances stay; if a group of mated parts has no fixed
  * instance, the `b` side of its first mate stays, so that the part picked first is the one that moves.
- * The instances are changed in place.
+ * `driver` is the part that was just moved by hand: in a gear mate, that part leads and the other part follows.
+ * The instances are changed in place, and so are the turns that gear mates keep.
  */
-export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end: MateEnd, kind: Mate["kind"]) => MateGeom | null, scale = 50): SolveResult {
+export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end: MateEnd, kind: Mate["kind"]) => MateGeom | null, scale = 50, driver?: string): SolveResult {
   const errors: Record<string, string> = {};
   const byId = new Map(instances.map((i) => [i.id, i]));
   const live: { m: Mate; ga: MateGeom; gb: MateGeom }[] = [];
+  const gears: { m: Mate; ga: AxisGeom; gb: AxisGeom }[] = [];
   for (const m of mates) {
     if (!byId.has(m.a.inst) || !byId.has(m.b.inst)) {
       errors[m.id] = "A part of this mate is no longer in the assembly";
@@ -161,14 +190,16 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
       errors[m.id] = "A face of this mate no longer exists. Delete the mate and make the mate again";
       continue;
     }
-    const fits = m.kind === "axis" ? ga.kind === "axis" && gb.kind === "axis" : m.kind === "tangent" ? ga.kind !== gb.kind : ga.kind === "plane" && gb.kind === "plane";
+    const round = m.kind === "axis" || m.kind === "gear";
+    const fits = round ? ga.kind === "axis" && gb.kind === "axis" : m.kind === "tangent" ? ga.kind !== gb.kind : ga.kind === "plane" && gb.kind === "plane";
     if (!fits) {
-      errors[m.id] = "The faces of this mate are no longer the right kind (flat or round) for the mate";
+      errors[m.id] = m.kind === "gear" ? "The faces of a gear mate must be round faces" : "The faces of this mate are no longer the right kind (flat or round) for the mate";
       continue;
     }
-    live.push({ m, ga, gb });
+    if (m.kind === "gear") gears.push({ m, ga: ga as AxisGeom, gb: gb as AxisGeom });
+    else live.push({ m, ga, gb });
   }
-  if (!live.length) return { errors, moved: [], passes: 0 };
+  if (!live.length && !gears.length) return { errors, moved: [], passes: 0 };
 
   // Which instances may move. Groups of mated parts with nothing fixed keep the b side of their first mate still.
   const group = new Map<string, string>();
@@ -191,13 +222,12 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
     still.add(m.b.inst);
   }
   const free = [...group.keys()].filter((id) => !still.has(id));
-  const pose = new Map<string, Pose>([...group.keys()].map((id) => [id, { pos: [...byId.get(id)!.pos] as V3, quat: [...byId.get(id)!.quat] as Quat }]));
+  const ids = new Set([...group.keys(), ...gears.flatMap(({ m }) => [m.a.inst, m.b.inst])]);
+  const pose = new Map<string, Pose>([...ids].map((id) => [id, { pos: [...byId.get(id)!.pos] as V3, quat: [...byId.get(id)!.quat] as Quat }]));
   const start = new Map([...pose].map(([id, p]) => [id, { pos: [...p.pos] as V3, quat: [...p.quat] as Quat }]));
 
   const all = (): number[] => live.flatMap(({ m, ga, gb }) => residual(m, ga, gb, pose.get(m.a.inst)!, pose.get(m.b.inst)!, scale));
   const norm2 = (r: number[]) => r.reduce((s, v) => s + v * v, 0);
-  // Unknowns: for each free instance a shift (mm) and a turn about its own origin, the turn scaled to a length.
-  const nu = free.length * 6;
   const step = (id: string, d: number[], from: Pose): Pose => ({
     pos: add(from.pos, [d[0], d[1], d[2]]),
     quat: normQuat(mulQuat(turnQuat([d[3] / scale, d[4] / scale, d[5] / scale]), from.quat)),
@@ -259,61 +289,132 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
     pm.pos = add(pm.pos, mul(side, Math.abs(m.offset) / Math.hypot(...side)));
   }
 
-  let r = all();
-  let cost = norm2(r);
-  let lambda = 1e-6;
-  let passes = 0;
-  const tol = 1e-20 * scale * scale;
-  for (; passes < 120 && free.length && cost > tol; passes++) {
-    // Jacobian by small steps in each unknown.
-    const h = 1e-5 * scale;
-    const J: number[][] = r.map(() => new Array<number>(nu).fill(0));
-    free.forEach((id, k) => {
-      const base = pose.get(id)!;
-      for (let c = 0; c < 6; c++) {
-        const d = [0, 0, 0, 0, 0, 0];
-        d[c] = h;
-        pose.set(id, step(id, d, base));
-        const rp = all();
-        d[c] = -h;
-        pose.set(id, step(id, d, base));
-        const rm = all();
-        for (let i = 0; i < r.length; i++) J[i][k * 6 + c] = (rp[i] - rm[i]) / (2 * h);
+  /** Damped least squares over the instances in `free`; returns the number of passes. */
+  const relax = (free: string[]): number => {
+    // Unknowns: for each free instance a shift (mm) and a turn about its own origin, the turn scaled to a length.
+    const nu = free.length * 6;
+    let r = all();
+    let cost = norm2(r);
+    let lambda = 1e-6;
+    let passes = 0;
+    const tol = 1e-20 * scale * scale;
+    for (; passes < 120 && free.length && cost > tol; passes++) {
+      // Jacobian by small steps in each unknown.
+      const h = 1e-5 * scale;
+      const J: number[][] = r.map(() => new Array<number>(nu).fill(0));
+      free.forEach((id, k) => {
+        const base = pose.get(id)!;
+        for (let c = 0; c < 6; c++) {
+          const d = [0, 0, 0, 0, 0, 0];
+          d[c] = h;
+          pose.set(id, step(id, d, base));
+          const rp = all();
+          d[c] = -h;
+          pose.set(id, step(id, d, base));
+          const rm = all();
+          for (let i = 0; i < r.length; i++) J[i][k * 6 + c] = (rp[i] - rm[i]) / (2 * h);
+        }
+        pose.set(id, base);
+      });
+      const JtJ: number[][] = Array.from({ length: nu }, () => new Array<number>(nu).fill(0));
+      const Jtr = new Array<number>(nu).fill(0);
+      for (let i = 0; i < r.length; i++) {
+        for (let a = 0; a < nu; a++) {
+          if (J[i][a] === 0) continue;
+          Jtr[a] += J[i][a] * r[i];
+          for (let b = 0; b < nu; b++) JtJ[a][b] += J[i][a] * J[i][b];
+        }
       }
-      pose.set(id, base);
-    });
-    const JtJ: number[][] = Array.from({ length: nu }, () => new Array<number>(nu).fill(0));
-    const Jtr = new Array<number>(nu).fill(0);
-    for (let i = 0; i < r.length; i++) {
-      for (let a = 0; a < nu; a++) {
-        if (J[i][a] === 0) continue;
-        Jtr[a] += J[i][a] * r[i];
-        for (let b = 0; b < nu; b++) JtJ[a][b] += J[i][a] * J[i][b];
+      let better = false;
+      for (let tries = 0; tries < 12 && !better; tries++) {
+        const A = JtJ.map((row, a) => row.map((v, b) => (a === b ? v + lambda * (1 + v) : v)));
+        const d = solveLinear(A, Jtr.map((v) => -v));
+        if (!d) {
+          lambda *= 10;
+          continue;
+        }
+        const saved = free.map((id) => pose.get(id)!);
+        free.forEach((id, k) => pose.set(id, step(id, d.slice(k * 6, k * 6 + 6), saved[k])));
+        const rn = all();
+        const cn = norm2(rn);
+        if (cn < cost) {
+          r = rn;
+          cost = cn;
+          lambda = Math.max(lambda / 10, 1e-14);
+          better = true;
+        } else {
+          free.forEach((id, k) => pose.set(id, saved[k]));
+          lambda *= 10;
+        }
       }
+      if (!better) break;
     }
-    let better = false;
-    for (let tries = 0; tries < 12 && !better; tries++) {
-      const A = JtJ.map((row, a) => row.map((v, b) => (a === b ? v + lambda * (1 + v) : v)));
-      const d = solveLinear(A, Jtr.map((v) => -v));
-      if (!d) {
-        lambda *= 10;
+    return passes;
+  };
+  let passes = relax(free);
+
+  // Gear mates: the turn of one part about its center line sets the turn of the other. The part moved by hand
+  // leads; in a train of gears that nothing has moved, a fixed part leads, or else the first part of the first mate.
+  const turned = new Set<string>();
+  if (gears.length) {
+    for (const { m } of gears) {
+      // A gear mate counts the turns from the orientations of the parts when the mate was made.
+      if (!m.ref) {
+        m.ref = { a: [...pose.get(m.a.inst)!.quat] as Quat, b: [...pose.get(m.b.inst)!.quat] as Quat };
+        m.turn = [0, 0];
+      }
+      m.turn ??= [0, 0];
+    }
+    const settled = new Set<string>();
+    if (driver && ids.has(driver) && gears.some(({ m }) => m.a.inst === driver || m.b.inst === driver)) settled.add(driver);
+    const todo = [...gears];
+    while (todo.length) {
+      let k = todo.findIndex(({ m }) => settled.has(m.a.inst) || settled.has(m.b.inst));
+      if (k < 0) {
+        const held = todo.findIndex(({ m }) => byId.get(m.a.inst)!.fixed || byId.get(m.b.inst)!.fixed);
+        k = Math.max(held, 0);
+        const { m } = todo[k];
+        settled.add(byId.get(m.b.inst)!.fixed && !byId.get(m.a.inst)!.fixed ? m.b.inst : m.a.inst);
+      }
+      const { m, ga, gb } = todo.splice(k, 1)[0];
+      const fromA = settled.has(m.a.inst);
+      const [lead, follow, gl, gf, il, iF] = fromA ? [m.a.inst, m.b.inst, ga, gb, 0, 1] : [m.b.inst, m.a.inst, gb, ga, 1, 0];
+      const pl = pose.get(lead)!;
+      const pf = pose.get(follow)!;
+      const dl = rotate(pl.quat, gl.d);
+      const df = rotate(pf.quat, gf.d);
+      const refs = [m.ref!.a, m.ref!.b];
+      const tl = nearTurn(twistOf(pl.quat, refs[il], dl), m.turn![il]);
+      const tf = nearTurn(twistOf(pf.quat, refs[iF], df), m.turn![iF]);
+      // Two gears in mesh turn opposite ways about center lines that point the same way.
+      const c = dot(dl, df);
+      const same = Math.abs(c) < 1e-6 ? 1 : Math.sign(c);
+      const ratio = m.ratio && m.ratio > 0 ? m.ratio : 1;
+      const k2 = (m.flip ? 1 : -1) * same * ratio; // degrees that b turns about its line for each degree of a
+      const want = fromA ? k2 * tl : tl / k2;
+      const off = ((((want - tf) % 360) + 540) % 360) - 180;
+      m.turn![il] = tl;
+      if (settled.has(follow) || byId.get(follow)!.fixed) {
+        if (Math.abs(off) > 1e-6) errors[m.id] = settled.has(follow) ? "This gear mate cannot be met together with the other gear mates" : "The part that this gear mate turns is fixed in place";
+        m.turn![iF] = Math.abs(off) > 1e-6 ? tf : want;
+        settled.add(follow);
         continue;
       }
-      const saved = free.map((id) => pose.get(id)!);
-      free.forEach((id, k) => pose.set(id, step(id, d.slice(k * 6, k * 6 + 6), saved[k])));
-      const rn = all();
-      const cn = norm2(rn);
-      if (cn < cost) {
-        r = rn;
-        cost = cn;
-        lambda = Math.max(lambda / 10, 1e-14);
-        better = true;
-      } else {
-        free.forEach((id, k) => pose.set(id, saved[k]));
-        lambda *= 10;
+      if (Math.abs(off) > 1e-9) {
+        // The follower turns about its own center line, which stays where it is.
+        const p = applyMat(matrixOf(pf.pos, pf.quat), gf.p);
+        const q = turnQuat(mul(df, (off * Math.PI) / 180));
+        pose.set(follow, { pos: add(p, rotate(q, sub(pf.pos, p))), quat: normQuat(mulQuat(q, pf.quat)) });
+        turned.add(follow);
       }
+      m.turn![iF] = want;
+      settled.add(follow);
     }
-    if (!better) break;
+    // Parts mated to a gear that turned go round with the gear: the gears hold still while the rest settles again.
+    if (turned.size) {
+      const held = new Set([...still, ...gears.flatMap(({ m }) => [m.a.inst, m.b.inst])]);
+      passes += relax([...group.keys()].filter((id) => !held.has(id)));
+    }
   }
 
   // Report the mates that are still off, and write the new placements.
@@ -323,7 +424,8 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
     if (rm.some((v) => Math.abs(v) > close)) errors[m.id] = still.has(m.a.inst) && still.has(m.b.inst) ? "Both parts of this mate are fixed in place" : "This mate cannot be met together with the other mates";
   }
   const moved: string[] = [];
-  for (const id of free) {
+  for (const id of ids) {
+    if (byId.get(id)!.fixed) continue;
     const p = pose.get(id)!;
     const s = start.get(id)!;
     if (p.pos.some((v, k) => Math.abs(v - s.pos[k]) > 1e-9) || p.quat.some((v, k) => Math.abs(v - s.quat[k]) > 1e-12)) {
