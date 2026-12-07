@@ -24,7 +24,8 @@ async function launch(profileDir = profile) {
   const app = await electron.launch(appPath ? { executablePath: appPath, args, env } : { args: [".", ...args], env });
   const page = await app.firstWindow();
   const errors = [];
-  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  // A build machine with no graphics card cannot always make a WebGL context for the view: not a fault of the cache.
+  page.on("console", (m) => { if (m.type() === "error" && !/WebGL context could not be created/.test(m.text())) errors.push(m.text()); });
   page.on("pageerror", (e) => errors.push("PAGEERROR " + e.message));
   page.on("dialog", (d) => d.accept());
   await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });

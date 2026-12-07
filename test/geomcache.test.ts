@@ -5,12 +5,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { initKernel, NATIVE } from "./setup.ts";
 import { Engine, setRefLoader } from "../src/engine.ts";
 import { MISSING_GEOMETRY } from "../src/model.ts";
 import type { Feature } from "../src/model.ts";
 
-const fixture = new URL("./fixtures/blocks.step", import.meta.url).pathname;
+const fixture = fileURLToPath(new URL("./fixtures/blocks.step", import.meta.url));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mill-geomcache-"));
 let cache: typeof import("../src/geomcache.ts");
 
