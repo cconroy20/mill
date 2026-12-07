@@ -2,7 +2,7 @@
 // positions worked out from boxes (place, align, turn, circle).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { alignOffset, assemblySummary, assemblySystemPrompt, boxOfAll, circleStep, parseAsmReply, placeOffset, turnAbout } from "../src/asmassist.ts";
+import { alignOffset, assemblySummary, assemblySystemPrompt, boxOfAll, briefPhrase, circleStep, parseAsmReply, placeOffset, turnAbout } from "../src/asmassist.ts";
 import type { Box } from "../src/assembly.ts";
 
 const box = (min: number[], max: number[]): Box => ({ min: min as [number, number, number], max: max as [number, number, number] });
@@ -92,4 +92,17 @@ test("the summary gives the box of the assembly, the selection and each placemen
   assert.match(sys, /shcs = Socket head cap screw ISO 4762 \(M1\.6/);
   assert.match(sys, /"do":"place"/);
   assert.match(sys, /"do":"holes","where":W,"with":W2/);
+});
+
+test("the phrases of the short line: one placement named, more counted", () => {
+  const one = new Map([["a", "Lid:1"]]);
+  const three = new Map([["a", "Post:1"], ["b", "Post:2"], ["c", "Post:3"]]);
+  assert.equal(briefPhrase("moved", one), "Lid:1 moved");
+  assert.equal(briefPhrase("hidden", three), "3 parts hidden");
+  assert.equal(briefPhrase("added", one), "1 part added");
+  assert.equal(briefPhrase("copied", three), "3 copies made");
+  assert.equal(briefPhrase("only", three), "only 3 parts shown");
+  assert.equal(briefPhrase("showAll", new Map()), "all parts shown");
+  assert.equal(briefPhrase("material", three), "material set");
+  assert.equal(briefPhrase("hidden", new Map()), "no part hidden");
 });

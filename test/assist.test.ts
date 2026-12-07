@@ -3,7 +3,7 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
-import { describeDoc, parseReply, runAssist } from "../src/assist.ts";
+import { briefOf, describeDoc, firstSentence, parseReply, partBrief, runAssist } from "../src/assist.ts";
 import type { Feature, PartDocument } from "../src/model.ts";
 
 before(async () => {
@@ -134,4 +134,22 @@ test("the material and the display unit can be set, with the features left alone
   assert.equal(r.doc!.finish, undefined);
   r = await runAssist("no material", r.doc!, deps([{ note: "", material: null, features: cube }]));
   assert.equal(r.doc!.material, undefined);
+});
+
+test("the short line of an answer: what changed in the part, and the first sentence of a note", () => {
+  const sk = { id: "s1", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [] } as any;
+  const ex = { id: "e1", type: "extrude", name: "Extrude 1", sketch: "s1", distance: 10, op: "add" } as any;
+  const ch = { id: "c1", type: "chamfer", name: "Chamfer 1", distance: 1, edges: "all" } as any;
+  const empty = { format: "mill-part", version: 1, name: "Untitled", units: "mm", features: [] } as any;
+  assert.equal(partBrief(empty, { ...empty, name: "Cube", features: [sk, ex, ch] }), "Profile 1, Extrude 1 and Chamfer 1 added; renamed Cube");
+  const cube = { ...empty, features: [sk, ex, ch] };
+  assert.equal(partBrief(cube, { ...cube, features: [sk, { ...ex, distance: 20 }, ch] }), "Extrude 1 changed");
+  assert.equal(partBrief(cube, { ...cube, features: [sk, ex], material: { name: "Aluminum 6061-T6", density: 2.7 }, finish: "black" }), "Chamfer 1 deleted; material Aluminum 6061-T6; finish black");
+  const many = [1, 2, 3, 4].map((k) => ({ ...ch, id: `f${k}`, name: `Fillet ${k}` }));
+  assert.equal(partBrief(cube, { ...cube, features: [...cube.features, ...many] }), "4 features added");
+  assert.equal(partBrief(cube, cube), "");
+  assert.equal(firstSentence("The plate is 6 mm thick. It weighs 32 g."), "The plate is 6 mm thick.");
+  assert.equal(firstSentence("a 2.5 mm hole in the plate"), "a 2.5 mm hole in the plate");
+  assert.match(firstSentence("word ".repeat(60), 40), /^(word ){7}word…$/);
+  assert.equal(briefOf(["2 parts added", "", "holes checked: 3 of 4 line up"]), "2 parts added; holes checked: 3 of 4 line up");
 });

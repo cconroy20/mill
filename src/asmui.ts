@@ -55,9 +55,10 @@ import type { PlacedMesh } from "./meshexport.ts";
 import type { HardwareKind } from "./hardware.ts";
 import { groupSolids, nameSolids, stepSolids, stepTree } from "./stepnames.ts";
 import type { SolidGroups, StepNode, StepSolid } from "./stepnames.ts";
-import { alignOffset, assemblySummary, boxOfAll, circleStep, matcher, middle, MOST_NEW, placeOffset, textMatch, turnAbout } from "./asmassist.ts";
+import { alignOffset, assemblySummary, boxOfAll, briefPhrase, circleStep, matcher, middle, MOST_NEW, placeOffset, textMatch, turnAbout } from "./asmassist.ts";
 import type { AsmReply, GroupFacts, PartFacts, PlacementFacts, Where } from "./asmassist.ts";
-import { lineReport, pairLines, placeLine, roundLines } from "./lineup.ts";
+import { linedUp, lineReport, pairLines, placeLine, roundLines } from "./lineup.ts";
+import { briefOf, firstSentence } from "./assist.ts";
 import type { Placed, RoundLine } from "./lineup.ts";
 import { shapeDoc } from "./shapes.ts";
 import { PURCHASE_DEFAULTS, parsePrefixes, purchasedKind } from "./purchased.ts";
@@ -1201,15 +1202,37 @@ export class AssemblyUI {
   }
 
   /**
-   * Apply the actions of the Claude box, as one undo step. Returns the note for the user, with the counts and
-   * masses that Mill works out, and a line for each action that could not be done. A part added by the answer is
-   * built before the next action, so that the actions after can place the part by its box.
+   * Apply the actions of the Claude box, as one undo step. Returns the short line the box shows (what was done, with
+   * the counts, masses and hole checks Mill works out) and the full text behind the arrow (the note of Claude, the
+   * reports of Mill and a line for each action that could not be done). A part added by the answer is built before
+   * the next action, so that the actions after can place the part by its box.
    */
-  async applyAssist(reply: AsmReply, request: string): Promise<string> {
+  async applyAssist(reply: AsmReply, request: string): Promise<{ brief: string; detail: string }> {
     const asm = this.asm;
-    if (!asm) return reply.note;
+    if (!asm) return { brief: firstSentence(reply.note), detail: reply.note };
     let { facts } = this.partFacts();
     const notes: string[] = [];
+    // For the short line: the placements each kind of change touched, and the short results, in the order done.
+    const order: string[] = [];
+    const touched = new Map<string, Map<string, string>>();
+    const did = (verb: string, list: AsmInstance[]): void => {
+      let m = touched.get(verb);
+      if (!m) {
+        touched.set(verb, (m = new Map()));
+        order.push(verb);
+      }
+      for (const i of list) m.set(i.id, i.name);
+    };
+    const told = (text: string): void => {
+      order.push(`=${text}`);
+    };
+    // A label of Claude inside the line: "The plates" reads "the plates"; "M3 screws" stays.
+    const inLine = (t: string): string => (/^[A-Z][a-z]/.test(t) ? t[0].toLowerCase() + t.slice(1) : t);
+    let failed = 0;
+    const fail = (text: string): void => {
+      notes.push(text);
+      failed++;
+    };
     let select: AsmInstance[] | null = null;
     // The placements made by this answer, for the rule "new" and for the selection at the end.
     const made = new Set<string>();
@@ -1223,13 +1246,14 @@ export class AssemblyUI {
     };
     const room = (n: number): boolean => {
       if (added + n <= MOST_NEW) return true;
-      notes.push(`One request adds at most ${MOST_NEW.toLocaleString("en-US")} placements; the ${n.toLocaleString("en-US")} asked for were not added.`);
+      fail(`One request adds at most ${MOST_NEW.toLocaleString("en-US")} placements; the ${n.toLocaleString("en-US")} asked for were not added.`);
       return false;
     };
     for (const a of reply.actions) {
       if (this.asm !== asm) break; // the assembly was closed while a part was built
       if (a.do === "showAll") {
         for (const i of asm.instances) delete i.hidden;
+        did("showAll", []);
         continue;
       }
       if (a.do === "add" || a.do === "addHardware") {
@@ -1247,13 +1271,14 @@ export class AssemblyUI {
             source = family.standard;
           }
         } catch (err) {
-          notes.push(`${String((err as Error).message ?? err).replace(/\.$/, "")}.`);
+          fail(`${String((err as Error).message ?? err).replace(/\.$/, "")}.`);
           continue;
         }
         if (!room(1)) continue;
         const inst = addPart(asm, doc, { source });
         made.add(inst.id);
         added++;
+        did("added", [inst]);
         await this.rebuild();
         if (this.asm !== asm) break;
         const others: AssemblyDocument = { ...asm, instances: asm.instances.filter((i) => i.id !== inst.id) };
@@ -1268,48 +1293,57 @@ export class AssemblyUI {
       const moving = ["copy", "circle", "move", "rotate", "place", "align"].includes(a.do);
       const box = moving ? boxOfSet(these) : null;
       if (moving && !these.length) {
-        notes.push(`No part matched the ${a.do} action.`);
+        fail(`No part matched the ${a.do} action.`);
         continue;
       }
       if (moving && !box) {
-        notes.push(`The parts to ${a.do} are not built yet.`);
+        fail(`The parts to ${a.do} are not built yet.`);
         continue;
       }
       switch (a.do) {
         case "hide":
           for (const i of these) i.hidden = true;
+          did("hidden", these);
           break;
         case "show":
           for (const i of these) delete i.hidden;
+          did("shown", these);
           break;
         case "only": {
           const keep = new Set(these.map((i) => i.id));
           for (const i of asm.instances) keep.has(i.id) ? delete i.hidden : (i.hidden = true);
+          did("only", these);
           break;
         }
         case "select":
           select = these;
+          did("selected", these);
           break;
         case "material": {
           const m = a.material === null ? null : ALL_MATERIALS.find((q) => q.name.toLowerCase() === String(a.material).toLowerCase());
           if (a.material !== null && !m) {
-            notes.push(`Mill has no material named ${a.material}.`);
+            fail(`Mill has no material named ${a.material}.`);
             break;
           }
           for (const p of asm.parts) if (parts.has(p.id)) p.doc = { ...p.doc, material: m ? { name: m.name, density: m.density } : undefined };
+          did("material", these);
           break;
         }
         case "finish":
           for (const p of asm.parts) if (parts.has(p.id)) p.doc = { ...p.doc, finish: a.finish === "machined" ? undefined : a.finish };
+          did("finish", these);
           break;
         case "color":
           if (/^#[0-9a-f]{6}$/i.test(a.color)) for (const i of these) i.color = a.color;
+          did("color", these);
           break;
         case "delete":
+          did("deleted", these);
           removeInstances(asm, new Set(these.map((i) => i.id)));
           break;
         case "count":
           notes.push(`${label}: ${these.length.toLocaleString("en-US")} placed, ${parts.size.toLocaleString("en-US")} distinct.`);
+          told(`${inLine(label)}: ${these.length.toLocaleString("en-US")} placed`);
           break;
         case "mass": {
           let grams = 0;
@@ -1322,11 +1356,14 @@ export class AssemblyUI {
             else if (p) bare++;
           }
           notes.push(`${label}: ${fmtMass(grams)}${bare ? ` (${bare.toLocaleString("en-US")} placed part${bare === 1 ? "" : "s"} with no material left out)` : ""}.`);
+          told(`${inLine(label)}: ${fmtMass(grams)}`);
           break;
         }
         case "holes": {
           const others = a.with ? pick(a.with) : asm.instances;
-          notes.push(this.holesReport(these, others, a.tolerance ?? 0.01, a.label, !!a.with));
+          const r = this.holesReport(these, others, a.tolerance ?? 0.01, a.label, !!a.with);
+          notes.push(r.text);
+          told(r.brief);
           break;
         }
         case "copy": {
@@ -1338,13 +1375,14 @@ export class AssemblyUI {
           const copies = copyPlacements(asm, these, n, (src, k) => ({ pos: [0, 1, 2].map((j) => +(src.pos[j] + step[j] * k).toFixed(6)) as V3, quat: [...src.quat] as Quat }));
           for (const c of copies) made.add(c.id);
           added += copies.length;
+          did("copied", copies);
           break;
         }
         case "circle": {
           if (!room((a.count - 1) * these.length)) break;
           const about = a.around ? boxOfSet(pick(a.around)) : null;
           if (a.around && !about) {
-            notes.push("No part matched the middle of the circle.");
+            fail("No part matched the middle of the circle.");
             break;
           }
           const center: V3 = a.center ?? (about ? middle(about) : [0, 0, 0]);
@@ -1352,11 +1390,13 @@ export class AssemblyUI {
           const copies = copyPlacements(asm, these, a.count - 1, (src, k) => turnAbout(src.pos, src.quat, center, a.axis, angle * k));
           for (const c of copies) made.add(c.id);
           added += copies.length;
+          did("copied", copies);
           break;
         }
         case "move": {
           const mid = middle(box!);
           shift(these, a.by ?? [a.to![0] - mid[0], a.to![1] - mid[1], a.to![2] - mid[2]]);
+          did("moved", these);
           break;
         }
         case "rotate": {
@@ -1366,6 +1406,7 @@ export class AssemblyUI {
             i.pos = t.pos;
             i.quat = t.quat;
           }
+          did("turned", these);
           break;
         }
         case "place":
@@ -1374,15 +1415,22 @@ export class AssemblyUI {
           const self = new Set(these.map((i) => i.id));
           const target = boxOfSet(pick(a.do === "place" ? a.against : a.with).filter((i) => !self.has(i.id)));
           if (!target) {
-            notes.push(`No other part matched the ${a.do === "place" ? "parts to place against" : "parts to align with"}.`);
+            fail(`No other part matched the ${a.do === "place" ? "parts to place against" : "parts to align with"}.`);
             break;
           }
           shift(these, a.do === "place" ? placeOffset(box!, target, a.side, a.gap ?? 0, a.center !== false) : alignOffset(box!, target, a.axis, a.edge ?? "center"));
+          did("moved", these);
           break;
         }
       }
     }
-    if (this.asm !== asm) return [reply.note, ...notes].filter(Boolean).join(" ");
+    const result = (): { brief: string; detail: string } => {
+      const detail = [reply.note, ...notes].filter(Boolean).join(" ");
+      const phrases = order.map((k) => (k.startsWith("=") ? k.slice(1) : briefPhrase(k, touched.get(k)!)));
+      if (failed) phrases.push(phrases.length ? `${failed} not done` : "not done");
+      return { brief: briefOf(phrases) || firstSentence(reply.note) || "Done", detail };
+    };
+    if (this.asm !== asm) return result();
     if (select) {
       this.found = { ids: new Set((select as AsmInstance[]).map((i) => i.id)), label: request };
       this.selected = null;
@@ -1400,7 +1448,7 @@ export class AssemblyUI {
       this.deps.changed();
       if (made.size) this.deps.viewer.fit();
     }
-    return [reply.note, ...notes].filter(Boolean).join(" ");
+    return result();
   }
 
   /** The holes and pins of a built part, in the coordinates of the part; null before the part is built. */
@@ -1415,10 +1463,10 @@ export class AssemblyUI {
   }
 
   /** The report of the holes action: the lines of `these` paired with those of `others`, as Mill works them out. */
-  private holesReport(these: AsmInstance[], others: AsmInstance[], tol: number, label: string | undefined, withGiven: boolean): string {
+  private holesReport(these: AsmInstance[], others: AsmInstance[], tol: number, label: string | undefined, withGiven: boolean): { brief: string; text: string } {
     const named = (list: AsmInstance[]): string => (list.length === 1 ? list[0].name : `${list.length.toLocaleString("en-US")} placements`);
-    if (!these.length) return "No part matched the holes action.";
-    if (withGiven && !others.some((i) => !these.includes(i))) return "No other part matched the parts to check the holes against.";
+    if (!these.length) return { brief: "no holes checked", text: "No part matched the holes action." };
+    if (withGiven && !others.some((i) => !these.includes(i))) return { brief: "no holes checked", text: "No other part matched the parts to check the holes against." };
     const placed = (list: AsmInstance[]): Placed[] => {
       const out: Placed[] = [];
       for (const i of list) for (const l of this.linesOf(i.part) ?? []) out.push({ id: i.id, name: i.name, line: placeLine(l, i.pos, i.quat) });
@@ -1426,8 +1474,11 @@ export class AssemblyUI {
     };
     const unbuilt = these.filter((i) => !this.built.has(i.part)).length;
     const heading = label ? label[0].toUpperCase() + label.slice(1) : `Holes of ${named(these)}${withGiven ? ` with ${named(others)}` : " with the other parts"}`;
-    const text = lineReport(pairLines(placed(these), placed(others), tol), tol, heading);
-    return unbuilt ? `${text} (${unbuilt.toLocaleString("en-US")} placed part${unbuilt === 1 ? " is" : "s are"} not built yet and left out.)` : text;
+    const pairs = pairLines(placed(these), placed(others), tol);
+    const text = lineReport(pairs, tol, heading);
+    const lined = pairs.filter((q) => linedUp(q, tol)).length;
+    const brief = pairs.length ? `holes checked: ${lined.toLocaleString("en-US")} of ${pairs.length.toLocaleString("en-US")} line up` : "holes checked: none found";
+    return { brief, text: unbuilt ? `${text} (${unbuilt.toLocaleString("en-US")} placed part${unbuilt === 1 ? " is" : "s are"} not built yet and left out.)` : text };
   }
 
   /** The components offered at an import, while the user chooses which to leave out; null when no choice is open. */

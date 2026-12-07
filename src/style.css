@@ -566,6 +566,13 @@ body.sketching #tools { display: none; }
 .assist-note.ok { color: var(--text); }
 .assist-note.bad { color: var(--select); }
 .assist-note.busy { color: var(--accent); }
+/* An answer: the short line, with an arrow that opens the full text of Claude and Mill under the line. */
+.assist-brief { display: flex; align-items: baseline; gap: 4px; }
+.assist-arrow { flex: none; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; width: 20px; height: 20px; padding: 0; border-radius: 6px; transition: transform 0.12s; }
+.assist-arrow:hover { background: var(--hover); color: var(--text); }
+.assist-arrow.open { transform: rotate(90deg); }
+.assist-more { margin: 4px 0 2px 24px; font-size: 14px; line-height: 1.5; color: var(--muted); white-space: pre-wrap; }
+.assist-more[hidden] { display: none; }
 #assist.busy #assist-send { opacity: 0.5; pointer-events: none; }
 #assistbtn.on { color: var(--accent); }
 

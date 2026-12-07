@@ -32,8 +32,10 @@ const ask = async (request) => {
   await page.click("#assist-send");
   await page.waitForFunction(() => !document.querySelector("#assist").classList.contains("busy"), null, { timeout: 30000 });
   await settle(300);
-  return page.textContent("#assist-note");
+  // The full text of the answer (behind the arrow), or the short line when the short line says it all.
+  return page.evaluate(() => { const n = document.getElementById("assist-note"); return (n.querySelector(".assist-more") ?? n.querySelector(".assist-brief-text") ?? n).textContent; });
 };
+const brief = () => page.textContent("#assist-note .assist-brief-text");
 
 await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
 await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
@@ -48,6 +50,11 @@ await step("the Claude button is shown in an assembly, and Claude gets a summary
   await answer({ note: "Hid the posts.", actions: [{ do: "hide", where: { name: "post" } }] });
   assert.equal(await ask("hide the posts"), "Hid the posts.");
   assert.deepEqual(await st("a.asm.instances.filter((i) => i.hidden).map((i) => i.id)"), ["b", "c", "d"]);
+  // The box shows a short line of what was done; the arrow opens what Claude said.
+  assert.equal(await brief(), "3 parts hidden");
+  assert.equal(await page.isVisible("#assist-note .assist-more"), false);
+  await page.click("#assist-note .assist-arrow");
+  assert.equal(await page.isVisible("#assist-note .assist-more"), true);
   const asked = await page.evaluate(() => window.__asked[0]);
   assert.match(asked.prompt, /Assembly "rig": 5 placed parts/);
   assert.match(asked.prompt, /- Stage: 3/);
@@ -68,6 +75,7 @@ await step("a material for the parts picked by a rule, and the mass worked out b
   assert.deepEqual(await st("a.asm.parts.map((p) => p.doc.material?.name ?? null)"), ["Aluminum 6061-T6", null]);
   // Two plates of 40 x 30 x 5 mm at 2.7 g/cm^3: 32.4 g.
   assert.match(note, /^The plates are aluminum now\. The plates: 32\.4 g\.$/);
+  assert.equal(await brief(), "Material set; the plates: 32.4 g");
 });
 
 await step("counts by sub-assembly, and parts picked by a sub-assembly at any depth", async () => {
@@ -115,6 +123,7 @@ await step("a shape and a screw are added, and the new block is placed on top of
   ] });
   const before = await st("a.asm.instances.length");
   assert.equal(await ask("put a 10 mm spacer 4 mm thick on the first plate, and add an M3 x 10 screw"), "Added a spacer on the plate and a screw.");
+  assert.match(await brief(), /^2 parts added; Spacer:\d+ moved$/);
   assert.deepEqual(await st("a.asm.parts.map((p) => p.name).slice(-2)"), ["Spacer", "Socket head cap screw ISO 4762 M3 x 10"]);
   assert.equal(await st("a.asm.instances.length"), before + 2);
   assert.deepEqual(await boxOf("a.asm.instances.find((i) => i.name.startsWith('Spacer'))"), [-5, -5, 5, 5, 5, 9], "on top of the plate, in the middle");
@@ -157,6 +166,7 @@ await step("move by a distance and to a point, turn, and align; a rule that pick
   assert.equal((await boxOf("a.asm.instances.find((i) => i.name === 'Post:3')"))[0], -20);
   await answer({ note: "Moved.", actions: [{ do: "move", where: { name: "gearbox" }, by: [1, 0, 0] }] });
   assert.equal(await ask("move the gearbox"), "Moved. No part matched the move action.");
+  assert.equal(await brief(), "Not done");
   await answer({ note: "", actions: [{ do: "move", where: {}, by: [1, 2] }] });
   assert.match(await ask("move everything"), /move action needs either by or to/);
 });
@@ -213,6 +223,7 @@ await step("Mill tells which holes line up between two parts, by how much the ot
   await answer({ note: "Checking the holes.", actions: [{ do: "holes", where: { placement: "Lid:1" }, with: { placement: "Base:1" } }] });
   const note = await ask("do the holes of the lid line up with the base?");
   assert.equal(note, "Checking the holes. Holes of Lid:1 with Base:1: 0 of 4 line up within 0.010 mm. 4 are off. 4 holes of Lid:1 are each 0.269 mm off the holes of Base:1; moving Lid:1 by [-0.25, 0.1, 0] would line up all 4.");
+  assert.equal(await brief(), "Holes checked: 0 of 4 line up");
   assert.equal(await st("a.undoStack.length"), undo, "a check changes nothing");
   assert.match(await page.evaluate(() => window.__asked[0].system), /"do":"holes"/);
   // The pin against every other part: the pin is in line with a hole.

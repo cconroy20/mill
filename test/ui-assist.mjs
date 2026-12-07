@@ -10,6 +10,8 @@ const step = async (name, fn) => {
 };
 const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
 const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
+// The short line of the answer that makes the cube: the features added, and the name Claude gave the part.
+const BRIEF_CUBE = "Sketch 1, Extrude 1 and Chamfer 1 added; renamed Cube";
 const cube = [
   { id: "s1", name: "Sketch 1", type: "sketch", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 50.8, h: 50.8 }] },
   { id: "e1", name: "Extrude 1", type: "extrude", sketch: "s1", distance: 50.8, op: "add" },
@@ -37,7 +39,9 @@ await step("a request makes the part in one undo step", async () => {
   assert.equal(await st("s.doc.features.length"), 3);
   assert.equal(await st("s.result.faces.length"), 26);
   assert.deepEqual(await st("s.result.errors"), {});
-  assert.match(await page.textContent("#assist-note"), /50\.8 mm cube/);
+  assert.match(await page.textContent("#assist-note .assist-more"), /50\.8 mm cube/);
+  // The short line says what changed in the part; the arrow opens what Claude said.
+  assert.equal(await page.textContent("#assist-note .assist-brief-text"), BRIEF_CUBE);
   assert.equal(await page.inputValue("#assist-input"), "");
   assert.equal(await page.locator("#tree .row").count(), 3);
   assert.match(await page.evaluate(() => window.__asked[0]), /The part is empty\.[\s\S]*Request: start with a 2 inch cube/);
@@ -59,8 +63,10 @@ await step("a follow-up request sees the part and edits the part", async () => {
   // The conversation goes with the request: the first request and the answer, then the part as it is now.
   assert.match(await page.evaluate(() => window.__asked[0]), /^The conversation so far, oldest first:\nUser: start with a 2 inch cube with chamfered edges\nYou answered: Made a 50\.8 mm cube with 3 mm chamfers on all 12 edges\.\n\nThe user may have changed or undone things since\. What follows is the state now\.\n\nThe part now:/);
   // The box shows the first exchange above the input, then the last request, with the answer as the note.
-  assert.deepEqual(await page.$$eval("#assist-past > div", (els) => els.map((e) => e.textContent)), ["start with a 2 inch cube with chamfered edges", "Made a 50.8 mm cube with 3 mm chamfers on all 12 edges.", "make the chamfers 5 mm"]);
-  assert.equal(await page.textContent("#assist-note"), "The chamfers are now 5 mm.");
+  assert.deepEqual(await page.$$eval("#assist-past .assist-you, #assist-past .assist-brief-text", (els) => els.map((e) => e.textContent)), ["start with a 2 inch cube with chamfered edges", BRIEF_CUBE, "make the chamfers 5 mm"]);
+  assert.equal(await page.textContent("#assist-past .assist-more"), "Made a 50.8 mm cube with 3 mm chamfers on all 12 edges.");
+  assert.equal(await page.textContent("#assist-note .assist-brief-text"), "Chamfer 1 changed");
+  assert.equal(await page.textContent("#assist-note .assist-more"), "The chamfers are now 5 mm.");
 });
 
 await step("an answer that does not build is reported and the part stays as before", async () => {
@@ -68,7 +74,8 @@ await step("an answer that does not build is reported and the part stays as befo
   const before = await st("JSON.stringify(s.doc.features)");
   await send("round every edge by 40 mm");
   assert.equal(await st("JSON.stringify(s.doc.features)"), before);
-  assert.match(await page.textContent("#assist-note"), /could not make a part that builds/);
+  assert.match(await page.textContent("#assist-note .assist-more"), /could not make a part that builds/);
+  assert.equal(await page.textContent("#assist-note .assist-brief-text"), "Not done");
   assert.equal(await page.evaluate(() => window.__asked.length), 3);
   assert.equal(await st("s.result.faces.length"), 26, "the real part is built again");
   assert.equal(await page.inputValue("#assist-input"), "round every edge by 40 mm");

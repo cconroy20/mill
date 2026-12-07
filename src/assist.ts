@@ -203,6 +203,46 @@ export function earlierText(turns: Turn[]): string {
   return `The conversation so far, oldest first${turns.length > last.length ? ` (the last ${last.length} of ${turns.length})` : ""}:\n${last.map((t) => `User: ${t.request}\n${t.answer}`).join("\n\n")}\n\nThe user may have changed or undone things since. What follows is the state now.\n\n`;
 }
 
+/** The first sentence of a text, cut at a space near `max` characters. */
+export function firstSentence(text: string, max = 120): string {
+  const t = text.trim();
+  const m = /^[\s\S]*?[.!?](?=\s|$)/.exec(t);
+  let s = m ? m[0] : t;
+  if (s.length > max) {
+    const cut = s.lastIndexOf(" ", max - 1);
+    s = `${s.slice(0, cut > max / 2 ? cut : max - 1).replace(/[,;:]$/, "")}…`;
+  }
+  return s;
+}
+
+/** The short line of an answer in the Claude box: the phrases of what was done, in order, with a capital first letter. */
+export function briefOf(phrases: string[]): string {
+  const s = phrases.filter(Boolean).join("; ");
+  return s ? s[0].toUpperCase() + s.slice(1) : "";
+}
+
+const namesOf = (xs: string[]): string => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
+
+/**
+ * What an answer did to a part, as the short line of the Claude box: the features added, changed and deleted (by
+ * name, or a count past three), the material, the finish, the parameters and the name. "" when the part is the same.
+ */
+export function partBrief(before: PartDocument, after: PartDocument): string {
+  const was = new Map(before.features.map((f) => [f.id, f]));
+  const now = new Set(after.features.map((f) => f.id));
+  const told = (list: { name: string }[], verb: string): string => (!list.length ? "" : list.length <= 3 ? `${namesOf(list.map((f) => f.name))} ${verb}` : `${list.length} features ${verb}`);
+  const phrases = [
+    told(after.features.filter((f) => !was.has(f.id)), "added"),
+    told(after.features.filter((f) => was.has(f.id) && JSON.stringify(was.get(f.id)) !== JSON.stringify(f)), "changed"),
+    told(before.features.filter((f) => !now.has(f.id)), "deleted"),
+  ];
+  if ((before.material?.name ?? null) !== (after.material?.name ?? null)) phrases.push(after.material ? `material ${after.material.name}` : "material removed");
+  if ((before.finish ?? null) !== (after.finish ?? null)) phrases.push(`finish ${after.finish ?? "machined"}`);
+  if (JSON.stringify(before.params ?? []) !== JSON.stringify(after.params ?? [])) phrases.push("parameters changed");
+  if (before.name !== after.name) phrases.push(`renamed ${after.name}`);
+  return briefOf(phrases);
+}
+
 export function parseReply(text: string): AssistReply | string {
   const fence = /```(?:json)?\s*([\s\S]*?)```/.exec(text);
   let raw = fence ? fence[1] : text;

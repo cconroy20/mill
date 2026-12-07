@@ -64,7 +64,7 @@ import {
 import { download, evalLength, evalNumber, exprNames, fmtArea, fmtLen, fmtLenUnit, fmtNum, fmtVolume, getLengthUnit, h, ICONS, setLengthUnit } from "./util.ts";
 import type { LengthUnit } from "./util.ts";
 import { newShapesState, renderShapesPanel } from "./shapesui.ts";
-import { earlierText, runAssist } from "./assist.ts";
+import { earlierText, firstSentence, partBrief, runAssist } from "./assist.ts";
 import type { Turn } from "./assist.ts";
 import { groupHoles } from "./recognized.ts";
 import type { RecognizedHole } from "./recognized.ts";
@@ -3481,8 +3481,12 @@ let assistBusy = false;
 
 // ---------- the conversation of the Claude box ----------
 
-/** One exchange as the box shows it (the request, and the note given, done or not) and as Claude is told of it. */
+/**
+ * One exchange as the box shows it and as Claude is told of it: the request, a short line of what was done, the full
+ * text behind the arrow (the note of Claude and the reports of Mill), and whether the request was done.
+ */
 interface ShownTurn extends Turn {
+  brief: string;
   shown: string;
   ok: boolean;
 }
@@ -3509,22 +3513,47 @@ function assistIntro(): string {
 }
 
 /**
+ * The answer to one request: the short line, with an arrow that opens the full text when the full text says more.
+ * The answers opened stay open while the conversation is drawn again (by the turn).
+ */
+const openTurns = new WeakSet<ShownTurn>();
+function answerParts(t: ShownTurn): Node[] {
+  const more = t.shown.trim() && t.shown.trim() !== t.brief.trim();
+  const line = h("div", { class: "assist-brief" }, h("span", { class: "assist-brief-text" }, t.brief));
+  if (!more) return [line];
+  const body = h("div", { class: "assist-more" }, t.shown);
+  const arrow = h("button", { class: "assist-arrow", title: "Show what Claude and Mill said in full", "aria-label": "Show in full", "aria-expanded": "false" }, "▸") as HTMLButtonElement;
+  const set = (open: boolean): void => {
+    body.hidden = !open;
+    arrow.classList.toggle("open", open);
+    arrow.setAttribute("aria-expanded", String(open));
+    if (open) openTurns.add(t);
+    else openTurns.delete(t);
+  };
+  arrow.onclick = () => set(!!body.hidden);
+  set(openTurns.has(t));
+  line.prepend(arrow);
+  return [line, body];
+}
+
+/**
  * Show the conversation in the box: the earlier exchanges, then the last request with the answer in the note under
- * the request. With `pending`, a request just sent: every exchange in full, then that request, waiting for the answer.
+ * the request. With `pending`, a request just sent: every exchange, then that request, waiting for the answer.
  */
 function showTalk(pending: string | null = null): void {
   const past = document.getElementById("assist-past");
   if (!past) return;
   const talk = talkOf();
   past.innerHTML = "";
-  for (const t of pending === null ? talk.slice(0, -1) : talk) past.append(h("div", { class: "assist-you" }, t.request), h("div", { class: `assist-said${t.ok ? "" : " bad"}` }, t.shown));
+  for (const t of pending === null ? talk.slice(0, -1) : talk) past.append(h("div", { class: "assist-you" }, t.request), h("div", { class: `assist-said${t.ok ? "" : " bad"}` }, ...answerParts(t)));
   const asked = pending ?? talk.at(-1)?.request;
   if (asked) past.append(h("div", { class: "assist-you" }, asked));
   $("assist-clear").hidden = !talk.length;
   if (pending === null) {
     const last = talk.at(-1);
     const note = $("assist-note");
-    note.textContent = last ? last.shown : assistIntro();
+    if (last) note.replaceChildren(...answerParts(last));
+    else note.textContent = assistIntro();
     note.className = `assist-note ${last ? (last.ok ? "ok" : "bad") : ""}`;
   }
   const box = $("assist-talk");
@@ -3581,8 +3610,11 @@ function asmAssist(): boolean {
   return asm.active && !asm.editing;
 }
 
-/** A request about the assembly: Claude answers with actions (asmassist.ts), which the assembly applies as one undo step. */
-async function sendAsmAssist(request: string, say: (text: string, cls?: string) => void): Promise<void> {
+/**
+ * A request about the assembly: Claude answers with actions (asmassist.ts), which the assembly applies as one undo
+ * step. Returns true if the answer was applied.
+ */
+async function sendAsmAssist(request: string, say: (text: string, cls?: string) => void): Promise<boolean> {
   say("Asking Claude…", "busy");
   const materials = ALL_MATERIALS.map((m) => m.name);
   const talk = talkOf();
@@ -3592,12 +3624,14 @@ async function sendAsmAssist(request: string, say: (text: string, cls?: string) 
     reply = parseAsmReply(text);
   } catch (err: any) {
     const why = String(err?.message ?? err);
-    remember(talk, { request, answer: `You answered: ${text.slice(0, 4000)}\nMill could not use the answer: ${why}`, shown: why, ok: false });
-    throw err;
+    remember(talk, { request, answer: `You answered: ${text.slice(0, 4000)}\nMill could not use the answer: ${why}`, brief: "Not done", shown: why, ok: false });
+    showTalk();
+    return false;
   }
-  const shown = (await asm.applyAssist(reply, request)) || "Done.";
-  remember(talk, { request, answer: `You answered: ${JSON.stringify(reply).slice(0, 4000)}\nMill reported: ${shown}`, shown, ok: true });
-  say(shown, "ok");
+  const { brief, detail } = await asm.applyAssist(reply, request);
+  remember(talk, { request, answer: `You answered: ${JSON.stringify(reply).slice(0, 4000)}\nMill reported: ${detail || brief}`, brief, shown: detail, ok: true });
+  showTalk();
+  return true;
 }
 
 async function sendAssist(): Promise<void> {
@@ -3616,8 +3650,7 @@ async function sendAssist(): Promise<void> {
     (input as any).disabled = true;
     showTalk(request);
     try {
-      await sendAsmAssist(request, say);
-      input.value = "";
+      if (await sendAsmAssist(request, say)) input.value = "";
     } catch (err: any) {
       say(String(err?.message ?? err), "bad");
     } finally {
@@ -3640,15 +3673,18 @@ async function sendAssist(): Promise<void> {
     const r = await runAssist(request, JSON.parse(before), { ask: assistAsk, build: (fs) => kernel.rebuild(fs), status: (t) => say(`${t}…`, "busy"), earlier: earlierText(talk) });
     const changed = JSON.stringify(state.doc) !== before;
     const shown = changed ? "The part changed while Claude was working, so the answer was not applied. Send the request again." : r.note;
-    remember(talk, { request, answer: !changed && r.ok ? `You answered: ${r.note}` : `That request was not done: ${shown}`, shown, ok: !changed && r.ok });
+    // The short line: what the answer changed in the part, or for an answer that changes nothing, the first sentence.
+    const brief = changed || !r.ok || !r.doc ? "Not done" : partBrief(JSON.parse(before), r.doc) || firstSentence(r.note) || "No change to the part";
+    remember(talk, { request, answer: !changed && r.ok ? `You answered: ${r.note}` : `That request was not done: ${shown}`, brief, shown, ok: !changed && r.ok });
     if (changed) {
-      say(shown, "bad");
+      showTalk();
     } else if (r.ok && r.doc) {
       const doc = r.doc;
       edit(() => {
         state.doc.features = doc.features;
         if (doc.params) state.doc.params = doc.params;
         state.doc.material = doc.material;
+        state.doc.finish = doc.finish;
         if (doc.name !== state.doc.name) {
           state.doc.name = doc.name;
           $<HTMLInputElement>("docname").value = doc.name;
@@ -3659,10 +3695,10 @@ async function sendAssist(): Promise<void> {
       if (doc.units && doc.units !== state.doc.units) setUnits(doc.units);
       renderAll();
       input.value = "";
-      say(r.note, "ok");
+      showTalk();
       if (wasEmpty) setTimeout(() => viewer.fit(), 400);
     } else {
-      say(r.note, "bad");
+      showTalk();
       void rebuild(); // the kernel holds the last trial; build the real part again
     }
   } catch (err: any) {

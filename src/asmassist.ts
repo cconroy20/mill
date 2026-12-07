@@ -184,6 +184,32 @@ export function assemblySummary(name: string, parts: PartFacts[], groups: GroupF
   return lines.join("\n");
 }
 
+/**
+ * A phrase of the short line the Claude box shows: one kind of change and the placements the change touched (id to
+ * name). One placement is named; more are counted.
+ */
+export function briefPhrase(verb: string, touched: Map<string, string>): string {
+  const n = touched.size;
+  const who = n === 1 ? [...touched.values()][0] : `${num(n)} parts`;
+  if (n === 0 && verb !== "showAll") return `no part ${verb === "only" ? "shown" : verb}`;
+  switch (verb) {
+    case "added":
+      return `${n === 1 ? "1 part" : `${num(n)} parts`} added`;
+    case "copied":
+      return `${num(n)} ${n === 1 ? "copy" : "copies"} made`;
+    case "only":
+      return `only ${who} shown`;
+    case "showAll":
+      return "all parts shown";
+    case "material":
+    case "finish":
+    case "color":
+      return `${verb} set`;
+    default:
+      return `${who} ${verb}`;
+  }
+}
+
 /** The instructions for Claude in an assembly. */
 export function assemblySystemPrompt(materials: string[]): string {
   return [
