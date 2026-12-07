@@ -1281,12 +1281,15 @@ export class Viewer {
    * small margin. With `shadow` false the shadow on the ground is left out (the part still shades itself).
    * Returns null if 3D graphics are not available or nothing is in view.
    */
+  /**
+   * The view as a picture with a transparent background, trimmed to what is drawn, `width` pixels wide (at most
+   * the largest picture the graphics card can draw). A first pass at the size of the screen finds where the part
+   * lies; the second draws only that area, at the width asked. `shadow` false leaves out the shadow on the ground.
+   */
   async picture(width = 3000, shadow = true): Promise<Blob | null> {
     if (this.blind) return null;
     const cssW = Math.max(1, this.dom.clientWidth);
     const cssH = Math.max(1, this.dom.clientHeight);
-    // The drawing buffer is made larger for the picture and put back afterwards; the largest side stays under 4096.
-    const ratio = Math.max(1, Math.min(width / cssW, 4096 / Math.max(cssW, cssH)));
     const was = { ratio: this.renderer.getPixelRatio(), furniture: this.furniture.visible, planes: this.planeGroup.visible, handle: this.gizmoHelper?.visible ?? false, ground: this.ground.visible };
     const hover = this.hover;
     this.furniture.visible = false;
@@ -1295,50 +1298,82 @@ export class Viewer {
     this.hover = null;
     if (!shadow) this.ground.visible = false;
     this.applyHighlights();
-    this.renderer.setPixelRatio(ratio);
-    this.renderer.setSize(cssW, cssH, false);
-    this.shadowStale = true;
-    this.draw();
-    const src = this.renderer.domElement;
-    const full = document.createElement("canvas");
-    full.width = src.width;
-    full.height = src.height;
-    const ctx = full.getContext("2d")!;
-    ctx.drawImage(src, 0, 0);
-    // Put the view back as it was.
-    this.renderer.setPixelRatio(was.ratio);
-    this.renderer.setSize(cssW, cssH, false);
-    this.furniture.visible = was.furniture;
-    this.planeGroup.visible = was.planes;
-    if (this.gizmoHelper) this.gizmoHelper.visible = was.handle;
-    this.ground.visible = was.ground;
-    this.hover = hover;
-    this.applyHighlights();
-    this.needsRender = true;
-    // Trim to what was drawn.
-    const data = ctx.getImageData(0, 0, full.width, full.height).data;
-    let x0 = full.width, y0 = full.height, x1 = -1, y1 = -1;
-    for (let y = 0; y < full.height; y++) {
-      for (let x = 0; x < full.width; x++) {
-        if (data[4 * (y * full.width + x) + 3] > 2) {
-          if (x < x0) x0 = x;
-          if (x > x1) x1 = x;
-          if (y < y0) y0 = y;
-          if (y > y1) y1 = y;
+    const lines: { resolution: THREE.Vector2 }[] = [...this.lineMaterials];
+    this.scene.traverse((o) => void ((o as LineSegments2).isLineSegments2 && lines.push((o as LineSegments2).material)));
+    const restore = (): void => {
+      this.camera.clearViewOffset();
+      this.detailScale = 1;
+      this.renderer.setPixelRatio(was.ratio);
+      this.renderer.setSize(cssW, cssH, false);
+      for (const m of lines) m.resolution.set(cssW, cssH);
+      this.furniture.visible = was.furniture;
+      this.planeGroup.visible = was.planes;
+      if (this.gizmoHelper) this.gizmoHelper.visible = was.handle;
+      this.ground.visible = was.ground;
+      this.hover = hover;
+      this.applyHighlights();
+      this.needsRender = true;
+    };
+    try {
+      // First pass, one pixel to a point of the screen: where is something drawn?
+      this.renderer.setPixelRatio(1);
+      this.renderer.setSize(cssW, cssH, false);
+      this.shadowStale = true;
+      this.draw();
+      const probe = document.createElement("canvas");
+      probe.width = cssW;
+      probe.height = cssH;
+      const pctx = probe.getContext("2d", { willReadFrequently: true })!;
+      pctx.drawImage(this.renderer.domElement, 0, 0, cssW, cssH);
+      const data = pctx.getImageData(0, 0, cssW, cssH).data;
+      let x0 = cssW, y0 = cssH, x1 = -1, y1 = -1;
+      for (let y = 0; y < cssH; y++) {
+        for (let x = 0; x < cssW; x++) {
+          if (data[4 * (y * cssW + x) + 3] > 2) {
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+          }
         }
       }
+      if (x1 < 0) return null;
+      // A margin around the part, as before: 3% of the larger side.
+      const pad = Math.ceil(0.03 * Math.max(x1 - x0, y1 - y0)) + 2;
+      x0 = Math.max(0, x0 - pad);
+      y0 = Math.max(0, y0 - pad);
+      x1 = Math.min(cssW - 1, x1 + pad);
+      y1 = Math.min(cssH - 1, y1 + pad);
+      const w = x1 - x0 + 1;
+      const h = y1 - y0 + 1;
+      // Second pass: only that area, as many pixels to a point as the width asks, within what the card can draw.
+      const gl = this.renderer.getContext();
+      const most = Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number, ...((gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array) ?? [16384]));
+      const scale = Math.min(width / w, most / w, most / h);
+      this.camera.setViewOffset(cssW, cssH, x0, y0, w, h);
+      // Detail follows the size of a part in the picture, not on the screen (large assemblies).
+      this.detailScale = scale / was.ratio;
+      for (const m of lines) m.resolution.set(w, h);
+      this.renderer.setPixelRatio(scale);
+      this.renderer.setSize(w, h, false);
+      this.shadowStale = true;
+      this.draw();
+      const src = this.renderer.domElement;
+      const out = document.createElement("canvas");
+      out.width = src.width;
+      out.height = src.height;
+      out.getContext("2d")!.drawImage(src, 0, 0);
+      return await new Promise((resolve) => out.toBlob((b) => resolve(b), "image/png"));
+    } finally {
+      restore();
     }
-    if (x1 < 0) return null;
-    const pad = Math.round(0.03 * Math.max(x1 - x0, y1 - y0)) + 4;
-    x0 = Math.max(0, x0 - pad);
-    y0 = Math.max(0, y0 - pad);
-    x1 = Math.min(full.width - 1, x1 + pad);
-    y1 = Math.min(full.height - 1, y1 + pad);
-    const out = document.createElement("canvas");
-    out.width = x1 - x0 + 1;
-    out.height = y1 - y0 + 1;
-    out.getContext("2d")!.drawImage(full, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
-    return new Promise((resolve) => out.toBlob((b) => resolve(b), "image/png"));
+  }
+
+  /** The widest picture the graphics card can draw, in pixels (where the part fills the whole picture). */
+  get largestPicture(): number {
+    if (this.blind) return 0;
+    const gl = this.renderer.getContext();
+    return Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number, ...((gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array) ?? [16384]));
   }
 
   /** True while a camera transition is running. */
@@ -1516,7 +1551,7 @@ export class Viewer {
   private applyDetail(): void {
     // While the view moves, each part counts as four times smaller, and parts placed once have no edge lines.
     const moving = performance.now() < this.movingUntil;
-    const pxPerUnit = ((this.dom.clientHeight * this.camera.zoom) / Math.max(1e-9, this.camera.top - this.camera.bottom)) / (moving ? 4 : 1);
+    const pxPerUnit = (((this.dom.clientHeight * this.camera.zoom) / Math.max(1e-9, this.camera.top - this.camera.bottom)) * this.detailScale) / (moving ? 4 : 1);
     for (const grp of [this.asmGroup, this.contextGroup]) {
       if (!grp.visible) continue;
       for (const o of grp.children) {
@@ -1573,6 +1608,8 @@ export class Viewer {
     }
   }
 
+  /** How much larger than on the screen the parts are drawn now: above 1 while a large picture is made. */
+  private detailScale = 1;
   private treeTimer = 0;
   /** Until when the view counts as moving (an orbit, a pan or a zoom), and the timer that draws the view again at rest. */
   private movingUntil = 0;

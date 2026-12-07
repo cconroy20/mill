@@ -111,7 +111,7 @@ Files from SolidWorks, Fusion and other CAD programs cannot be opened directly. 
 - File > Save a Copy for Sharing writes one `.millasm` file with the geometry of the parts inside, for an assembly made from a large STEP file. The copy opens on any computer, with no STEP file needed.
 - File > Export writes STEP, STL, 3MF, OBJ, GLB or PLY. STEP keeps exact surfaces for other CAD programs and for machine shops. The other five are meshes for printing and display.
 - File > Export also writes DXF: the outline of a selected face, a profile, or a top, front or right view.
-- Export > Picture PNG saves the view with a transparent background, trimmed to the part. With Render on, the picture shows the finished part. The picture follows the Shadow button. A second entry, Picture PNG, no shadow, leaves out the shadow on the ground for one picture.
+- Export > Picture PNG saves the view with a transparent background, trimmed to the part, at a width in pixels set in a small panel (the last width is kept). With Render on, the picture shows the finished part. The picture follows the Shadow button. A second entry, Picture PNG, no shadow, leaves out the shadow on the ground for one picture.
 - Export > Drawing makes a sheet with three views, an isometric view, dimensions, hole callouts and a title block, as PDF or DXF. An assembly drawing adds a parts list with balloons.
 
 ## 3D printing

@@ -137,13 +137,19 @@ await step("the finish menu changes the sheen, is stored with the part, and can 
 await step("Picture PNG saves the rendered view with a transparent background, trimmed to the model", async () => {
   await load({ material: { name: "Aluminum 6061-T6", density: 2.7 } });
   await page.evaluate(() => window.mill.quickRender.toggle(true)); await settle(400);
-  const [dl] = await Promise.all([page.waitForEvent("download"), (async () => { await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture PNG"'); })()]);
+  // The entry opens the choice of a width; the width is kept for the next picture.
+  await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture PNG"'); await settle(200);
+  assert.equal(await page.inputValue('#menu [data-key="picture-width"]'), "3000");
+  await page.click('#menu [data-key="picture-1920"]');
+  const [dl] = await Promise.all([page.waitForEvent("download"), page.click('#menu [data-key="picture-save"]')]);
+  assert.equal(await page.evaluate(() => localStorage.getItem("mill-picture-width")), "1920");
   assert.equal(dl.suggestedFilename(), "block.png");
   const fs = await import("node:fs");
   const png = fs.readFileSync(await dl.path());
   assert.equal(png.subarray(1, 4).toString("latin1"), "PNG");
   const [w, h] = [png.readUInt32BE(16), png.readUInt32BE(20)];
-  assert.ok(w > 1200 && h > 600, `picture ${w} x ${h}`);
+  assert.equal(w, 1920, "the width asked");
+  assert.ok(h > 600, `picture ${w} x ${h}`);
   assert.equal(png[25], 6, "color with alpha");
   assert.match(await page.textContent("#toast"), /Saved block\.png with a transparent background$/);
   // The picture itself: clear corners, the part in the middle, the soft shadow in between, and no grid.
@@ -165,7 +171,9 @@ await step("Picture PNG saves the rendered view with a transparent background, t
   assert.ok(px.faint > 0.01 * px.w * px.h, "the shadow is in the picture, partly clear");
   assert.ok(px.clear > 0.05 * px.w * px.h);
   // The second entry of the Render view leaves out the shadow on the ground: the picture is the part, trimmed closer.
-  const [dl2] = await Promise.all([page.waitForEvent("download"), (async () => { await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture PNG, no shadow"'); })()]);
+  await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture PNG, no shadow"'); await settle(200);
+  assert.equal(await page.inputValue('#menu [data-key="picture-width"]'), "1920");
+  const [dl2] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Enter")]);
   assert.equal(dl2.suggestedFilename(), "block.png");
   assert.match(await page.textContent("#toast"), /transparent background, without the shadow on the ground$/);
   const bare = await page.evaluate(async () => {
@@ -178,8 +186,9 @@ await step("Picture PNG saves the rendered view with a transparent background, t
     return { w: c.width, h: c.height, solid, faint };
   });
   assert.ok(bare.faint < 0.1 * px.faint, `partly clear pixels without the shadow ${bare.faint}, with ${px.faint}`);
-  assert.ok(Math.abs(bare.solid - px.solid) < 0.02 * px.solid, "the part is the same");
-  assert.ok(bare.w * bare.h < px.w * px.h, "trimmed to the part");
+  // Both are 1600 pixels wide; without the shadow the picture is trimmed closer, so the part fills more of it.
+  assert.deepEqual([px.w, bare.w], [1600, 1600]);
+  assert.ok(bare.solid / (bare.w * bare.h) > px.solid / (px.w * px.h), "trimmed to the part");
   assert.equal(await st("v.ground.visible"), true);
   // The Shadow button of the view row takes the shadow out of the view; the picture follows, and one Picture entry is left.
   assert.equal(await page.locator("#shadowbtn.on:visible").count(), 1);
@@ -214,7 +223,10 @@ await step("Picture PNG saves the rendered view with a transparent background, t
   assert.equal(await st("v.furniture.visible"), true);
   // In the working view the picture has the part with its edge lines and no grid.
   const work = await page.evaluate(async () => { const b = await window.mill.viewer.picture(1200); const img = await createImageBitmap(b); return [img.width, img.height]; });
-  assert.ok(work[0] > 600);
+  assert.equal(work[0], 1200);
+  // A width far beyond the graphics card is drawn as wide as the card allows.
+  const wide = await page.evaluate(async () => { const b = await window.mill.viewer.picture(1e6, false); const img = await createImageBitmap(b); return [img.width, window.mill.viewer.largestPicture]; });
+  assert.ok(wide[0] <= wide[1] && wide[0] > 2000, `widest ${wide[0]} of ${wide[1]}`);
   assert.equal(await st("v.furniture.visible"), true);
   await page.evaluate(() => window.mill.quickRender.toggle(true)); await settle(300);
 });

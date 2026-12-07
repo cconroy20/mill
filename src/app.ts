@@ -4119,9 +4119,59 @@ function exportAvailable(kind: ExportKind): boolean {
 
 /** Save a picture of the view: a PNG file with a transparent background, without the grid, the axes or the handles. */
 /** Save the view as a PNG picture with a transparent background. With `shadow` false the Render view leaves out the shadow on the ground. */
-async function exportPicture(shadow = true): Promise<void> {
+/** The width of a picture, as last chosen, in pixels. */
+const PICTURE_WIDTH_KEY = "mill-picture-width";
+function pictureWidth(): number {
+  const n = Number(localStorage.getItem(PICTURE_WIDTH_KEY));
+  return Number.isFinite(n) && n >= 100 ? n : 3000;
+}
+
+/**
+ * The choice of the width of a picture, under the Export button: a width in pixels, three common widths, and Save.
+ * The width is kept for the next picture.
+ */
+function openPictureMenu(shadow = true): void {
+  const menu = $("menu");
+  menu.innerHTML = "";
+  const most = viewer.largestPicture || 16384;
+  const field = h("input", { type: "number", min: "100", max: String(most), step: "100", value: String(Math.min(pictureWidth(), most)), "data-key": "picture-width" }) as HTMLInputElement;
+  const go = (): void => {
+    const asked = Math.round(Number(field.value));
+    if (!(asked >= 100)) return void toast("Give a width of 100 pixels or more");
+    const width = Math.min(asked, most);
+    localStorage.setItem(PICTURE_WIDTH_KEY, String(width));
+    closeMenu();
+    void exportPicture(shadow, width);
+  };
+  field.addEventListener("keydown", (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Enter") go();
+    else if (ev.key === "Escape") closeMenu();
+  });
+  menu.append(
+    h(
+      "div",
+      { class: "picture-menu" },
+      h("div", { class: "picture-title" }, shadow ? "Picture PNG" : "Picture PNG, no shadow"),
+      h("label", { class: "picture-row" }, h("span", {}, "Width"), field, h("span", { class: "unit" }, "px")),
+      h("div", { class: "picture-presets" }, ...[1920, 3000, 6000].map((w) => h("button", { "data-key": `picture-${w}`, onclick: () => ((field.value = String(w)), field.focus()) }, String(w)))),
+      h("div", { class: "picture-note" }, `Up to ${most.toLocaleString("en-US")} px on this computer.`),
+      h("button", { class: "btn primary", "data-key": "picture-save", onclick: go }, "Save…"),
+    ),
+  );
+  // Under the Export button, inside the window.
+  const anchor = document.querySelector('[data-tool="Export"]') as HTMLElement | null;
+  const r0 = anchor?.getBoundingClientRect();
+  menu.hidden = false;
+  menu.style.top = `${r0 ? r0.bottom + 6 : 60}px`;
+  menu.style.left = `${Math.max(8, Math.min((r0?.right ?? window.innerWidth - 8) - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
+  field.focus();
+  field.select();
+}
+
+async function exportPicture(shadow = true, width = pictureWidth()): Promise<void> {
   try {
-    const blob = await viewer.picture(3000, shadow);
+    const blob = await viewer.picture(width, shadow);
     if (!blob) return void toast(viewer.blind ? "A picture needs 3D graphics, which this computer could not start" : "There is nothing in view to make a picture of");
     const base = asm.open ? (asm.asm!.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly" : safeName();
     const tail = !viewer.quickRender ? ". Render (in the view row) gives the look of the materials and a shadow" : shadow && viewer.groundShadowOn ? "" : ", without the shadow on the ground";
@@ -4161,8 +4211,8 @@ function togglePrint(on = !printPanel): void {
 }
 
 async function exportFile(kind: ExportKind): Promise<void> {
-  if (kind === "png") return exportPicture();
-  if (kind === "png-noshadow") return exportPicture(false);
+  if (kind === "png") return openPictureMenu();
+  if (kind === "png-noshadow") return openPictureMenu(false);
   if (kind === "print" && asm.active) return asm.exportPrint();
   if (kind === "print") return togglePrint(true);
   if (asm.active) {
@@ -4260,9 +4310,9 @@ function openExportMenu(): void {
     const entry = (label: string, note: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label), h("small", {}, note));
     menu.append(
       entry("For 3D Printing", "printed parts on a plate", () => void asm.exportPrint()),
-      entry("Picture PNG", "the view, transparent background", () => void exportPicture()),
+      entry("Picture PNG", "the view, transparent background", () => openPictureMenu()),
       // The Render view draws a shadow on the ground: a second entry leaves the shadow out.
-      ...(viewer.quickRender && viewer.groundShadowOn ? [entry("Picture PNG, no shadow", "without the shadow on the ground", () => void exportPicture(false))] : []),
+      ...(viewer.quickRender && viewer.groundShadowOn ? [entry("Picture PNG, no shadow", "without the shadow on the ground", () => openPictureMenu(false))] : []),
       h("hr"),
       entry("STEP", "each part a named solid", () => void asm.exportSTEP()),
       entry("GLB", "colored mesh for web, slides", () => void asm.exportGLB()),
