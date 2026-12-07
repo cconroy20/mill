@@ -3590,6 +3590,11 @@ function renderSectionPanel(): void {
     panel = h("div", { id: "sectionpanel" });
     $("viewport").append(panel);
   }
+  // Above the view buttons, starting at the Section button: the row never covers the buttons.
+  const vp = $("viewport").getBoundingClientRect();
+  const vb = $("viewbtns").getBoundingClientRect();
+  panel.style.left = `${Math.max(12, $("sectionbtn").getBoundingClientRect().left - vp.left - 6)}px`;
+  panel.style.bottom = `${vp.bottom - vb.top + 6}px`;
   const sec = section;
   const [lo, hi] = sectionRange(sec.axis);
   const step = Math.max((hi - lo) / 400, 1e-3);
