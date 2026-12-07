@@ -134,6 +134,17 @@ const MOVING_BATCH_TRIANGLES = 300000;
 /** In a large assembly, a part placed once has edge lines from this size on screen (smaller, the lines are noise and costly). */
 const LINES_PX = 48;
 
+/**
+ * The depth bias of a placed part, one of eight small steps chosen from the part: where two parts touch face to face,
+ * the shared face is drawn by one of the two the same way in every frame, not in stripes of both (seen in a cut).
+ * The steps are far smaller than any gap between parts that do not touch. Copies of one part share their step.
+ */
+function depthBias(key: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 0x01000193);
+  return 1.5 + 2 * ((h >>> 0) % 8);
+}
+
 /** The bounding box of a part as a mesh: 12 triangles. */
 function boxOf(geom: THREE.BufferGeometry): THREE.BoxGeometry {
   const bb = geom.boundingBox!;
@@ -1746,7 +1757,7 @@ export class Viewer {
       roughness: look?.roughness ?? WORK_FINISH.roughness,
       polygonOffset: true,
       polygonOffsetFactor: 1.5,
-      polygonOffsetUnits: 1.5,
+      polygonOffsetUnits: depthBias(item.key),
       side: THREE.DoubleSide,
       transparent: seeThrough,
       opacity: ghost ? 0.22 : (look?.opacity ?? 1),
@@ -1816,7 +1827,7 @@ export class Viewer {
       group.add(mesh);
       // The stand-in of each copy at a small size on screen: the bounding box of the part, 12 triangles in place of thousands.
       const boxGeom = boxOf(geom);
-      const boxMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: mat.metalness, roughness: mat.roughness, side: THREE.DoubleSide, transparent: mat.transparent, opacity: mat.opacity, depthWrite: mat.depthWrite, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 1.5 });
+      const boxMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: mat.metalness, roughness: mat.roughness, side: THREE.DoubleSide, transparent: mat.transparent, opacity: mat.opacity, depthWrite: mat.depthWrite, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: mat.polygonOffsetUnits });
       if (cut) boxMat.clippingPlanes = [this.clipPlane];
       const box = new THREE.InstancedMesh(boxGeom, boxMat, list.length);
       box.instanceMatrix = mesh.instanceMatrix;
