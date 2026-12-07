@@ -141,8 +141,9 @@ await step("in a section a surface body is cut, but only closed solids count for
     { id: "e", type: "extrude", name: "e", sketch: "s", distance: 10, op: "add" }] }));
   await page.waitForFunction(() => window.mill.viewer.placed.size === 2, null, { timeout: 60000 }); await settle(400);
   await page.click("#sectionbtn"); await settle(500);
-  const stencils = await page.evaluate(() => { const a = window.mill.asm; const v = window.mill.viewer; return a.asm.instances.map((i) => [a.built.get(i.part).result.surface ? "surface" : "solid", v.placed.get(i.id).group.children.filter((c) => c.material?.stencilWrite).length]); });
-  assert.deepEqual(stencils, [["surface", 0], ["solid", 2]]);
+  const stencils = await page.evaluate(() => { const a = window.mill.asm; const v = window.mill.viewer; return a.asm.instances.map((i) => [a.built.get(i.part).result.surface ? "surface" : "solid", v.placed.get(i.id).group.children.filter((c) => c.material?.stencilWrite && !c.material.colorWrite).length, v.placed.get(i.id).group.children.filter((c) => c.material?.stencilWrite && c.material.colorWrite).length]); });
+  // Per part: the two stencil passes (no color) and the cut face in the color of the part. A surface body has neither.
+  assert.deepEqual(stencils, [["surface", 0, 0], ["solid", 2, 1]]);
   await page.click("#sectionbtn"); await settle(300);
 });
 
