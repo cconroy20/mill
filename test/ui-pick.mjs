@@ -137,6 +137,20 @@ await step("in the section view, a part cut away does not hide the part behind t
   assert.equal((await st(`v.pickPlaced(${x}, ${y})`))?.id, "up", "without the section, the upper plate is in front");
 });
 
+await step("a part drawn far in front of the camera is picked: the ray starts at the near plane, not at the camera", async () => {
+  // The camera stands 1 m in front of the point the view turns about; Plate:5, 3 m up, lies between the camera and
+  // the near plane of the view. three.js starts the ray of an orthographic camera at the camera, past Plate:5.
+  await page.evaluate(() => window.mill.viewer.movePlaced("up", [0, 0, 3000], [0, 0, 0, 1]));
+  await look([0, -0.001, 1], [0, 0, 2.5], 3);
+  await settle(400);
+  assert.ok(await st("v.camera.position.z < 3000"), "the camera is below Plate:5");
+  const [x, y] = await screenOf([20, 0, 5]);
+  assert.equal((await st(`v.pickPlaced(${x}, ${y})`))?.id, "up");
+  await page.mouse.move(x, y);
+  await page.waitForFunction(() => window.mill.viewer.asmHover === "up", null, { timeout: 3000 });
+  await page.evaluate(() => window.mill.viewer.movePlaced("up", [0, 0, 100], [0, 0, 0, 1]));
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
 await browser.close(); await server.close();

@@ -250,6 +250,21 @@ function treeRaycast(this: THREE.Mesh, raycaster: THREE.Raycaster, hits: THREE.I
   else THREE.Mesh.prototype.raycast.call(this, raycaster, hits);
 }
 
+/**
+ * Rays that start at the near plane of the view. For an orthographic camera, three.js starts a ray in the plane of the
+ * camera, but the view draws parts in front of that plane too, up to the near plane, 5 m nearer. A part drawn there
+ * could not be picked: the ray passed through the part and found the part behind. The camera stands 1 m in front of
+ * the point the view turns about, so this was seen only in assemblies a few meters across.
+ */
+function raysFromNearPlane(rc: THREE.Raycaster): THREE.Raycaster {
+  const set = rc.setFromCamera.bind(rc);
+  rc.setFromCamera = (coords: THREE.Vector2, camera: THREE.Camera): void => {
+    set(coords, camera);
+    if ((camera as THREE.OrthographicCamera).isOrthographicCamera) rc.ray.origin.set(coords.x, coords.y, -1).unproject(camera);
+  };
+  return rc;
+}
+
 /** A placed part drawn as one instance of a batch. */
 interface BatchedObject {
   batch: Batch;
@@ -457,7 +472,7 @@ export class Viewer {
   private selection: Sel[] = [];
   private planeMeshes: THREE.Mesh[] = [];
   private hoverPlane: BasePlane | null = null;
-  private raycaster = new THREE.Raycaster();
+  private raycaster = raysFromNearPlane(new THREE.Raycaster());
   // A render is due (dirty); the shadow of the quick render is drawn again only when the scene changed, not when the eye moved.
   private dirty = true;
   private shadowStale = true;
@@ -2611,6 +2626,7 @@ export class Viewer {
   setPlacedHandle(id: string | null, mode: "translate" | "rotate" = "translate", step = 1, turnStep = 15): void {
     if (!this.gizmo) {
       const tc = new TransformControls(this.camera, this.renderer.domElement);
+      raysFromNearPlane(tc.getRaycaster()); // the handle of a part far in front of the camera can be taken too
       tc.setSpace("world");
       tc.setSize(0.9);
       tc.addEventListener("change", () => (this.needsRender = true));
