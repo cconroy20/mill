@@ -70,4 +70,8 @@ test("a change of palette keeps each part at its position; other colors are left
   addPart(old, { ...emptyDocument("A"), features: block(10) }).color = "#b9a6e6"; // the fourth color then
   setPalette(old, "Metal");
   assert.equal(old.instances[0].color, PALETTES.Metal[3]);
+  // A file colored with an earlier Metal palette opens in the Metal colors of now, by position.
+  const metal = { ...emptyAssembly(), palette: "Metal" };
+  addPart(metal, { ...emptyDocument("M"), features: block(10) }).color = "#afaca4"; // the sixth color of the second Metal palette
+  assert.equal(parseAssembly(JSON.stringify(metal)).instances[0].color, PALETTES.Metal[5]);
 });

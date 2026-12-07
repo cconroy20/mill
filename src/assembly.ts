@@ -86,15 +86,19 @@ export const PALETTES: Record<string, string[]> = {
   Space: ["#4a50a8", "#9c7fe0", "#e06aa9", "#45c4dc", "#f2c14e", "#1f7a8c", "#c4623a", "#eef2f8"],
   Muted: ["#62758a", "#b4bfa3", "#a3705a", "#e6dcb8", "#bcaecf", "#eef1f4", "#3f6f9f", "#d39c78"],
   // Metals as an instrument shows them: clear and bead-blasted aluminum, steel, black anodized, stainless, a faint
-  // brass, blue-gray anodized and a faint bronze. Quiet enough for a picture; told apart by lightness as much as by hue.
-  Metal: ["#c4c8cd", "#9ea4ab", "#6c7279", "#44484e", "#b9b6b0", "#afaca4", "#7d8a99", "#928f8a"],
+  // brass, blue-gray anodized and a faint bronze. Quiet enough for a picture. The colors are told apart by lightness
+  // and by a cool or warm tint, which red/green color blindness keeps.
+  Metal: ["#c8ccd1", "#9ca1a7", "#66686d", "#47494c", "#bdb5ab", "#ad9f87", "#79889b", "#887a6b"],
   Ocean: ["#1f5f8b", "#2aa198", "#8fd6dd", "#e6f4f1", "#f08a6b", "#ecd9a0", "#5c7482", "#b9a0d6"],
   Ember: ["#5f4391", "#b8477f", "#e4572e", "#f29e4c", "#f6d06f", "#fbeec1", "#8d5b4c", "#c9b7d8"],
   Blueprint: ["#eef3f9", "#d2deec", "#b3c6de", "#92acd0", "#7090bd", "#5475a6", "#3d5b8a", "#2b426b"],
 };
 export const DEFAULT_PALETTE = "Pastel";
-/** The colors of the first Metal palette, by position: files made then still hold them. */
-const FIRST_METAL = ["#c9ced4", "#7f8b99", "#d0a84a", "#b5683f", "#4f5661", "#3f79c4", "#8f86b3", "#eadfc4"];
+/** The colors of the earlier Metal palettes, by position: files made then still hold them. */
+const OLDER_METALS = [
+  ["#c9ced4", "#7f8b99", "#d0a84a", "#b5683f", "#4f5661", "#3f79c4", "#8f86b3", "#eadfc4"],
+  ["#c4c8cd", "#9ea4ab", "#6c7279", "#44484e", "#b9b6b0", "#afaca4", "#7d8a99", "#928f8a"],
+];
 /** How the parts are colored instead of by their own colors: by kind (aluminum, stainless, black), or all in clay. */
 export type ColorMode = "kind" | "clay";
 /** The colors of the first version of the Pastel palette, by position: files made then still hold them. */
@@ -116,7 +120,7 @@ export function setPalette(asm: AssemblyDocument, name: string): void {
     if (!i.color) continue;
     let k = from.indexOf(i.color);
     if (k < 0) k = FIRST_PASTEL.indexOf(i.color);
-    if (k < 0) k = FIRST_METAL.indexOf(i.color);
+    for (const m of OLDER_METALS) if (k < 0) k = m.indexOf(i.color);
     if (k >= 0) i.color = to[k];
   }
   asm.palette = name;
@@ -141,8 +145,12 @@ export function parseAssembly(text: string): AssemblyDocument {
   if (a.units !== "in") a.units = "mm";
   if (a.palette !== undefined && !PALETTES[a.palette]) delete a.palette;
   if (a.colorMode !== "kind" && a.colorMode !== "clay") delete a.colorMode;
-  // A file colored with the first Metal palette takes the Metal colors of now, by position.
-  if (a.palette === "Metal") for (const i of a.instances as AsmInstance[]) if (i.color && FIRST_METAL.includes(i.color)) i.color = PALETTES.Metal[FIRST_METAL.indexOf(i.color)];
+  // A file colored with an earlier Metal palette takes the Metal colors of now, by position.
+  if (a.palette === "Metal")
+    for (const i of a.instances as AsmInstance[]) {
+      const older = OLDER_METALS.find((m) => i.color && m.includes(i.color));
+      if (older) i.color = PALETTES.Metal[older.indexOf(i.color!)];
+    }
   // Sub-assemblies: a group must have an id and a name; a parent or a membership that names no group is dropped.
   const groups: AsmGroup[] = (Array.isArray(a.groups) ? a.groups : []).filter((g: AsmGroup) => g && typeof g.id === "string" && typeof g.name === "string");
   const groupIds = new Set(groups.map((g) => g.id));
