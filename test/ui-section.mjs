@@ -1,4 +1,4 @@
-// Section view: the cut hides one side, the cap fills the cut face, and picking ignores hidden geometry.
+// Section view: the cut hides one side, the cap fills the cut face in the flat color of the part, and picking ignores hidden geometry.
 import assert from "node:assert/strict";
 import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
 
@@ -19,7 +19,9 @@ await page.evaluate(() => window.mill.viewer.setFurniture(false));
 
 // Color at a world point, and whether anything is drawn there.
 const at = (w) => page.evaluate((w) => { const v = window.mill.viewer; const { width, data } = v.readPixels(); const dpr = width / v.dom.clientWidth; const p = v.project(w); const i = (Math.round(p[1] * dpr) * width + Math.round(p[0] * dpr)) * 4; return [data[i], data[i + 1], data[i + 2], data[i + 3]]; }, w);
-const CAP = [0x8a, 0xa2, 0xc2];
+// The cut face is drawn flat in the color of the part: the plain part color here (read from the cap once the section is on).
+let CAP = null;
+const capColor = () => page.evaluate(() => { const h = window.mill.viewer.capMesh.material.color.getHex(); return [(h >> 16) & 255, (h >> 8) & 255, h & 255]; });
 const isCap = (c) => c[3] > 200 && Math.abs(c[0] - CAP[0]) < 6 && Math.abs(c[1] - CAP[1]) < 6 && Math.abs(c[2] - CAP[2]) < 6;
 
 await step("cut normal to y through the hole", async () => {
@@ -27,6 +29,8 @@ await step("cut normal to y through the hole", async () => {
   await page.evaluate(() => window.mill.section.set({ axis: "y", offset: 0, flip: true }));
   await page.evaluate(() => window.mill.viewer.view("front", false)); await settle(300);
   await shot("section-1-front");
+  CAP = await capColor();
+  assert.deepEqual(CAP, [0xd3, 0xda, 0xe2], "the cut face is in the color of the part");
   // Front view looks along +y; with flip the kept side is y > 0, so the cut face at y = 0 faces the viewer.
   assert.ok(isCap(await at([-25, 0, 15])), "solid left of the hole is capped");
   assert.ok(isCap(await at([25, 0, 15])), "solid right of the hole is capped");

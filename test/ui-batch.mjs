@@ -121,7 +121,23 @@ await step("quick render and section view draw the batch with no errors", async 
   await shot("batch-2-render");
   await page.evaluate(() => window.mill.runCommand("view", "render")); await settle(300);
   await page.evaluate(() => window.mill.viewer.setSection({ axis: "y", offset: 12 })); await settle(400);
-  assert.equal(await st("v.asmGroup.children.filter((o) => o.isInstancedMesh).length"), 4); // the batch, the boxes and two stencil passes
+  assert.equal(await st("v.asmGroup.children.filter((o) => o.isInstancedMesh).length"), 5); // the batch, the boxes, two stencil passes and the cut faces
+  // Each cut face is drawn flat in the color of its own part: the posts (the batch) and the plate (placed once).
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => { const a = window.mill.asm; for (const i of a.asm.instances) i.color = i.part === "pA" ? "#9ca1a7" : "#ad9f87"; a.show(); }); await settle(400);
+  await page.evaluate(() => window.mill.viewer.view("back", false)); await settle(400);
+  const pixel = (w) => page.evaluate((w) => { const v = window.mill.viewer; v.renderNow(); const { width, data } = v.readPixels(); const dpr = width / v.dom.clientWidth; const p = v.project(w); const i = (Math.round(p[1] * dpr) * width + Math.round(p[0] * dpr)) * 4; return [data[i], data[i + 1], data[i + 2]]; }, w);
+  const rgb = (h) => [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const near = (a, b) => a.every((x, i) => Math.abs(x - b[i]) < 8);
+  const post = rgb(await tintOf("p2"));
+  const plate = rgb(await st("v.placed.get('a').color.getHexString()"));
+  assert.ok(!near(post, plate), "the posts and the plate differ in color");
+  const postCut = await pixel([45, 12, 15]);
+  const plateCut = await pixel([-30, 12, 2.5]);
+  assert.ok(near(postCut, post), `the cut face of a post: ${postCut} vs ${post}`);
+  assert.ok(near(plateCut, plate), `the cut face of the plate: ${plateCut} vs ${plate}`);
+  // Part by part: the stencil passes of a part, then the cut face of the part.
+  assert.ok(await st("(() => { const b = v.placed.get('p1').batch; return b.cap.count === b.stencils[0].count && b.cap.count > 0 && b.stencils.every((q) => q.renderOrder < b.cap.renderOrder); })()"));
   await shot("batch-3-section");
   await page.evaluate(() => window.mill.viewer.setSection(null)); await settle(300);
 });

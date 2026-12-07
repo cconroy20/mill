@@ -29,7 +29,6 @@ export const COLORS = {
   edge: 0x26303a,
   hover: 0x3d8bfd,
   select: 0xf59f00,
-  cap: 0x8aa2c2,
   plane: 0x4c6ef5,
   axisX: 0xe8590c,
   axisY: 0x1c7ed6,
@@ -37,6 +36,15 @@ export const COLORS = {
 };
 
 const BASE_COLOR = new THREE.Color(COLORS.part);
+/** The square of a cut face (Viewer.capMaterial), one unit wide, placed and sized on the plane for each part. */
+const CAP_QUAD = new THREE.PlaneGeometry(1, 1);
+const Z_AXIS = new THREE.Vector3(0, 0, 1);
+const WHITE = new THREE.Color(0xffffff);
+
+/** The cut face takes the color of the part: `color`, or the color of the part's material. */
+function finishCap(cap: THREE.MeshBasicMaterial, part: THREE.MeshStandardMaterial, color?: THREE.Color): void {
+  cap.color.copy(color ?? part.color);
+}
 const HOVER_COLOR = new THREE.Color(COLORS.hover).lerp(BASE_COLOR, 0.35);
 const SELECT_COLOR = new THREE.Color(COLORS.select).lerp(BASE_COLOR, 0.15);
 // Print preview: orange for a surface that needs support, blue for a face with a thin wall behind (a pair that
@@ -79,6 +87,8 @@ interface PlacedObject {
   mid?: THREE.Mesh;
   /** The stencil passes of the section view. */
   stencils?: THREE.Mesh[];
+  /** The cut face of the part in the section view, drawn after the stencil passes of the part. */
+  cap?: THREE.Mesh;
 }
 
 /**
@@ -92,7 +102,9 @@ interface Batch {
    * plane of the section (Viewer.cutCopies).
    */
   stencils: THREE.InstancedMesh[];
-  /** The plane and the version of the placements for which the copies that cross the plane were last found. */
+  /** The cut faces of the copies that cross the plane, one square for each, in the color of each copy. */
+  cap?: THREE.InstancedMesh;
+  /** The plane and the versions of the placements and the colors for which the copies that cross the plane were last found, then their number. */
   cutAt?: number[];
   /** The placed part of each instance. */
   ids: string[];
@@ -848,17 +860,47 @@ export class Viewer {
       sm.renderOrder = 1;
       this.partGroup.add(sm);
     }
-    const capMat = new THREE.MeshBasicMaterial({ color: COLORS.cap, side: THREE.DoubleSide });
-    capMat.stencilWrite = true;
-    capMat.stencilRef = 0;
-    capMat.stencilFunc = THREE.NotEqualStencilFunc;
-    capMat.stencilFail = capMat.stencilZFail = capMat.stencilZPass = THREE.ReplaceStencilOp;
+    const capMat = this.capMaterial();
     const size = this.bboxDiag * 4 + 100;
     this.capMesh = new THREE.Mesh(new THREE.PlaneGeometry(size, size), capMat);
     this.capMesh.renderOrder = 2;
+    // The part is drawn in vertex colors on a white material: the cut face takes the base color of the part.
+    this.capMesh.onBeforeRender = () => this.mesh && finishCap(capMat, this.mesh.material as THREE.MeshStandardMaterial, this.baseColor);
     this.capMesh.onAfterRender = (renderer) => renderer.clearStencil();
     this.partGroup.add(this.capMesh);
     this.placeCap();
+  }
+
+  /**
+   * The cut face of a part in the section view, drawn on the plane where the stencil count of the part is nonzero, in
+   * the color of the part, flat (unlit), so that a cut face reads as cut. Where drawn (or hidden behind a nearer face),
+   * the count goes back to zero, so the stencil passes of the next part start from zero.
+   */
+  private capMaterial(): THREE.MeshBasicMaterial {
+    const m = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+    m.stencilWrite = true;
+    m.stencilRef = 0;
+    m.stencilFunc = THREE.NotEqualStencilFunc;
+    m.stencilFail = m.stencilZFail = m.stencilZPass = THREE.ReplaceStencilOp;
+    return m;
+  }
+
+  private capTurn = new THREE.Quaternion();
+  private capCenter = new THREE.Vector3();
+  private capPlace = new THREE.Matrix4();
+  private capFoot = new THREE.Vector3();
+  private capSize = new THREE.Vector3();
+
+  /**
+   * The square of the cut face of a part: on the plane, at the foot of the center of the sphere around the part, as
+   * wide as the sphere. The cut face of the part lies within that square.
+   */
+  private capMatrix(center: THREE.Vector3, radius: number, into: THREE.Matrix4): THREE.Matrix4 {
+    const p = this.clipPlane;
+    this.capTurn.setFromUnitVectors(Z_AXIS, p.normal);
+    this.capFoot.copy(center).addScaledVector(p.normal, -p.distanceToPoint(center));
+    this.capSize.set(2 * radius, 2 * radius, 1);
+    return into.compose(this.capFoot, this.capTurn, this.capSize);
   }
 
   private placeCap(): void {
@@ -1743,6 +1785,7 @@ export class Viewer {
         const drawn = b.tier === "full" || b.tier === "mid";
         b.mesh.visible = b.tier === "full" && !grouped;
         for (const st of b.stencils) st.visible = cut > 0 && b.mesh.visible;
+        if (b.cap) b.cap.visible = cut > 0 && b.mesh.visible;
         if (b.tier === "mid" && !grouped && !b.mid) grp.add((b.mid = sameCopies(b.mesh, coarse!)));
         if (b.mid) b.mid.visible = b.tier === "mid" && !grouped;
         // Edge lines on copies large enough on screen (or cut by the section), and not while the view moves.
@@ -1782,8 +1825,38 @@ export class Viewer {
       if (o.mid) o.mid.visible = tier === "mid";
       o.box.visible = tier === "box";
       for (const st of o.stencils ?? []) st.visible = cut;
+      if (o.cap) o.cap.visible = cut;
       if (o.lines) o.lines.visible = !moving && (tier === "full" || tier === "mid") && (px >= LINES_PX || cut);
     }
+    if (this.section) this.orderCuts();
+  }
+
+  /**
+   * The order of the section passes, part by part: the stencil passes of a part, then the cut face of the part, which
+   * sets the count back to zero for the next part. Each cut face then takes the color of its own part. Parts placed
+   * once in a small assembly are found here to cross the plane or not (a large assembly finds them in applyDetail).
+   */
+  private orderCuts(): void {
+    const cuts: { stencils: THREE.Mesh[]; cap: THREE.Mesh }[] = [];
+    for (const o of this.asmGroup.children) {
+      const b = o.userData.batch as Batch | undefined;
+      if (b && o === b.mesh && b.cap?.visible) cuts.push({ stencils: b.stencils, cap: b.cap });
+    }
+    for (const o of this.placed.values()) {
+      if (o.batch || !o.cap || !o.stencils) continue;
+      if (!o.box) {
+        const crossing = this.crossesCut(o);
+        for (const st of o.stencils) st.visible = crossing;
+        o.cap.visible = crossing;
+      }
+      if (o.cap.visible) cuts.push({ stencils: o.stencils, cap: o.cap });
+    }
+    // Orders between 1 and 2: after the parts (0) and before what is drawn over them.
+    const step = 1 / (2 * cuts.length + 2);
+    cuts.forEach((c, k) => {
+      for (const st of c.stencils) st.renderOrder = 1 + (2 * k + 1) * step;
+      c.cap.renderOrder = 1 + (2 * k + 2) * step;
+    });
   }
 
   /**
@@ -1794,21 +1867,34 @@ export class Viewer {
    */
   private cutCopies(b: Batch): number {
     const p = this.clipPlane;
-    const at = [p.normal.x, p.normal.y, p.normal.z, p.constant, b.mesh.instanceMatrix.version];
-    if (b.cutAt && b.cutAt.every((v, i) => v === at[i])) return b.cutAt[5];
+    const colors = b.mesh.instanceColor;
+    const at = [p.normal.x, p.normal.y, p.normal.z, p.constant, b.mesh.instanceMatrix.version, colors?.version ?? 0];
+    if (b.cutAt && at.every((v, i) => v === b.cutAt![i])) return b.cutAt[at.length];
     const c = b.centers;
     const r = b.radius;
     const { x: nx, y: ny, z: nz } = p.normal;
     const from = b.mesh.instanceMatrix.array as Float32Array;
     const to = b.stencils.length ? (b.stencils[0].instanceMatrix.array as Float32Array) : null;
+    // The cut face of each copy across the plane: a square on the plane over the copy, in the color of the copy.
+    const cap = b.cap;
+    const squares = cap ? (cap.instanceMatrix.array as Float32Array) : null;
+    const tints = cap?.instanceColor ? (cap.instanceColor.array as Float32Array) : null;
+    const tint = colors ? (colors.array as Float32Array) : null;
     let n = 0;
     for (let k = 0, all = b.ids.length; k < all; k++) {
       if (Math.abs(nx * c[3 * k] + ny * c[3 * k + 1] + nz * c[3 * k + 2] + p.constant) > r) continue;
       to?.set(from.subarray(16 * k, 16 * k + 16), 16 * n);
+      if (squares) this.capMatrix(this.capCenter.set(c[3 * k], c[3 * k + 1], c[3 * k + 2]), r, this.capPlace).toArray(squares, 16 * n);
+      if (tints && tint) tints.set(tint.subarray(3 * k, 3 * k + 3), 3 * n);
       n++;
     }
     for (const st of b.stencils) st.count = n;
     if (b.stencils.length) b.stencils[0].instanceMatrix.needsUpdate = true;
+    if (cap) {
+      cap.count = n;
+      cap.instanceMatrix.needsUpdate = true;
+      if (cap.instanceColor) cap.instanceColor.needsUpdate = true;
+    }
     b.cutAt = [...at, n];
     return n;
   }
@@ -2041,7 +2127,7 @@ export class Viewer {
       if (!b || o !== b.mesh) continue;
       b.box.geometry.dispose();
       (b.box.material as THREE.Material).dispose();
-      for (const m of [b.mesh, b.box, ...b.stencils, ...b.groups.map((g) => g.mesh), ...[b.mid, ...b.groups.map((g) => g.mid)].filter((x): x is THREE.InstancedMesh => !!x)]) m.dispose();
+      for (const m of [b.mesh, b.box, ...b.stencils, ...(b.cap ? [b.cap] : []), ...b.groups.map((g) => g.mesh), ...[b.mid, ...b.groups.map((g) => g.mid)].filter((x): x is THREE.InstancedMesh => !!x)]) m.dispose();
       for (const e of [b.edges, ...b.groups.map((g) => g.edges)]) {
         if (!e) continue;
         e.geometry.dispose();
@@ -2117,6 +2203,17 @@ export class Viewer {
           batch.stencils.push(st);
           group.add(st);
         }
+        // The cut faces: one square for each copy across the plane, in the color of the copy (Viewer.cutCopies).
+        const capMat = this.capMaterial();
+        const cap = new THREE.InstancedMesh(CAP_QUAD, capMat, list.length);
+        cap.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3 * list.length), 3);
+        cap.count = 0;
+        cap.frustumCulled = false;
+        cap.visible = false;
+        cap.raycast = () => {};
+        cap.onBeforeRender = () => finishCap(capMat, mat, WHITE);
+        batch.cap = cap;
+        group.add(cap);
       }
     }
     for (const item of items) {
@@ -2146,6 +2243,7 @@ export class Viewer {
         g.add(ls);
       }
       const stencils: THREE.Mesh[] = [];
+      let cap: THREE.Mesh | undefined;
       if (cut && !item.surface) {
         // Stencil passes for the cut face, as for a single part: the cap is drawn where the plane is inside a solid.
         // Not for a surface body, which encloses nothing and would upset the count for the parts around it.
@@ -2155,6 +2253,20 @@ export class Viewer {
           g.add(stencil);
           stencils.push(stencil);
         }
+        // The cut face, in the color of the part (the color of a part changes with a hover or a selection). The
+        // square is placed in the world at each frame, from the sphere around the part as the part now stands.
+        const capMat = this.capMaterial();
+        const square = new THREE.Mesh(CAP_QUAD, capMat);
+        square.matrixAutoUpdate = false;
+        square.frustumCulled = false;
+        square.raycast = () => {};
+        square.onBeforeRender = () => {
+          const sphere = mesh.geometry.boundingSphere!;
+          this.capMatrix(this.capCenter.copy(sphere.center).applyMatrix4(mesh.matrixWorld), sphere.radius, square.matrixWorld);
+          finishCap(capMat, mesh.material as THREE.MeshStandardMaterial);
+        };
+        g.add(square);
+        cap = square;
       }
       // A large assembly draws a part placed once by its size on screen too (applyDetail).
       let box: THREE.Mesh | undefined;
@@ -2167,7 +2279,7 @@ export class Viewer {
         g.add(box);
       }
       group.add(g);
-      into?.set(item.id, { group: g, mesh, lines: ls, color, box, stencils });
+      into?.set(item.id, { group: g, mesh, lines: ls, color, box, stencils, cap });
     }
   }
 
@@ -2202,19 +2314,6 @@ export class Viewer {
         this.bboxDiag = d;
         this.buildGrid(Math.max(50, ...box.max.toArray().map(Math.abs), ...box.min.toArray().map(Math.abs)) * 1.6);
       }
-    }
-    if (items && this.section) {
-      const capMat = new THREE.MeshBasicMaterial({ color: COLORS.cap, side: THREE.DoubleSide });
-      capMat.stencilWrite = true;
-      capMat.stencilRef = 0;
-      capMat.stencilFunc = THREE.NotEqualStencilFunc;
-      capMat.stencilFail = capMat.stencilZFail = capMat.stencilZPass = THREE.ReplaceStencilOp;
-      const size = this.bboxDiag * 4 + 100;
-      this.capMesh = new THREE.Mesh(new THREE.PlaneGeometry(size, size), capMat);
-      this.capMesh.renderOrder = 2;
-      this.capMesh.onAfterRender = (renderer) => renderer.clearStencil();
-      this.asmGroup.add(this.capMesh);
-      this.placeCap();
     }
     if (this.asmHover && !this.placed.has(this.asmHover)) this.asmHover = null;
     for (const id of [...this.asmSelected]) if (!this.placed.has(id)) this.asmSelected.delete(id);

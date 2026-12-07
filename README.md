@@ -70,7 +70,7 @@ More features follow the same pattern. Double-click a flat face to draw the next
 ## Views
 
 - Drag to orbit, Shift-drag, Control-drag or right-drag to pan, and scroll to zoom. Space fits the part in the window. The keys 0, 1, 2 and 3 give the isometric, front, top and right views.
-- Section cuts the view with a plane to show the inside. The part is unchanged.
+- Section cuts the view with a plane to show the inside. The part is unchanged. Each cut face is filled in the flat color of the part.
 - Measure (M) reports distances, sizes and angles between faces, edges and corners.
 - Orient lays the part on a chosen flat face, centered over the origin.
 - Render shows the finished part with no edge lines, in the look of the chosen material and finish, over a soft shadow. A machined metal shows fine tool marks. Shadow, beside Render, turns the shadow on the ground on and off.
