@@ -102,6 +102,65 @@ await step("only, show all, color and delete; an action Mill does not have is re
   assert.deepEqual(await st("a.asm.instances.map((i) => i.id)"), ["a", "d", "e"]);
 });
 
+// The placements left: Plate:1 (a) at the origin, Post:3 (d) at x = 60, Plate:2 (e) at y = 60. A plate is 40 x 30 x 5 mm
+// standing on z = 0 about its origin; a post is 6 x 6 x 20 mm.
+const boxOf = (expr) => st(`(() => { const i = ${expr}; const b = a.placedBoxOf(i); return b && [...b.min, ...b.max].map((v) => +v.toFixed(6)); })()`);
+const posOf = (name) => st(`a.asm.instances.find((i) => i.name === ${JSON.stringify(name)}).pos.map((v) => +v.toFixed(6))`);
+
+await step("a shape and a screw are added, and the new block is placed on top of a plate by its box; one undo takes the answer back", async () => {
+  await answer({ note: "Added a spacer on the plate and a screw.", actions: [
+    { do: "add", shape: "block", sizes: { width: 10, depth: 10, height: 4 }, name: "Spacer" },
+    { do: "place", where: { new: true }, against: { placement: "Plate:1" }, side: "top" },
+    { do: "addHardware", kind: "shcs", size: "M3", length: 10 },
+  ] });
+  const before = await st("a.asm.instances.length");
+  assert.equal(await ask("put a 10 mm spacer 4 mm thick on the first plate, and add an M3 x 10 screw"), "Added a spacer on the plate and a screw.");
+  assert.deepEqual(await st("a.asm.parts.map((p) => p.name).slice(-2)"), ["Spacer", "Socket head cap screw ISO 4762 M3 x 10"]);
+  assert.equal(await st("a.asm.instances.length"), before + 2);
+  assert.deepEqual(await boxOf("a.asm.instances.find((i) => i.name.startsWith('Spacer'))"), [-5, -5, 5, 5, 5, 9], "on top of the plate, in the middle");
+  // The summary sent with the request gives the boxes of the placements.
+  const asked = await page.evaluate(() => window.__asked[0]);
+  assert.match(asked.prompt, /Plate:1 \| Plate \| -20\.0 -15\.0 0\.00 to 20\.0 15\.0 5\.00/);
+  assert.match(asked.prompt, /Selected: nothing\./);
+  assert.match(asked.system, /"do":"place"/);
+  await page.evaluate(() => window.mill.asm.undo()); await settle(500);
+  assert.equal(await st("a.asm.instances.length"), before, "one undo step for the whole answer");
+  assert.equal(await st("a.asm.parts.some((p) => p.name === 'Spacer')"), false);
+});
+
+await step("copies of the selected part in a row, and copies around the middle of a plate", async () => {
+  await page.evaluate(() => window.mill.asm.select("d"));
+  await answer({ note: "", actions: [{ do: "copy", where: { selected: true }, copies: 2, step: [0, 10, 0] }] });
+  await ask("two more of this one, 10 mm apart along Y");
+  const posts = () => st("a.asm.instances.filter((i) => i.part === 'pB').map((i) => i.pos.map((v) => +v.toFixed(6)))");
+  assert.deepEqual(await posts(), [[60, 0, 0], [60, 10, 0], [60, 20, 0]]);
+  await page.evaluate(() => window.mill.asm.undo()); await settle(300);
+  await answer({ note: "", actions: [{ do: "circle", where: { placement: "Post:3" }, count: 4, axis: "z", around: { placement: "Plate:1" } }] });
+  await ask("four of the post around the first plate");
+  const got = (await posts()).map((p) => p.map((v) => Math.round(v)));
+  assert.deepEqual(got, [[60, 0, 0], [0, 60, 0], [-60, 0, 0], [0, -60, 0]]);
+  assert.deepEqual(await st("a.asm.instances.filter((i) => i.part === 'pB').map((i) => Math.round(i.quat[3] * 1000))"), [1000, 707, 0, -707], "each copy turned with the circle");
+  await page.evaluate(() => window.mill.asm.undo()); await settle(300);
+});
+
+await step("move by a distance and to a point, turn, and align; a rule that picks nothing is reported", async () => {
+  await answer({ note: "", actions: [{ do: "move", where: { placement: "Post:3" }, by: [0, 0, 10] }, { do: "move", where: { placement: "Plate:2" }, to: [0, 0, 50] }] });
+  await ask("lift the post 10 mm and put the second plate 50 mm above the origin");
+  assert.deepEqual(await posOf("Post:3"), [60, 0, 10]);
+  assert.deepEqual(await boxOf("a.asm.instances.find((i) => i.name === 'Plate:2')"), [-20, -15, 47.5, 20, 15, 52.5], "the middle of the plate at the point");
+  await answer({ note: "", actions: [{ do: "rotate", where: { placement: "Post:3" }, axis: "x", angle: 90 }] });
+  await ask("lay the post down");
+  // Turned about the middle of the post: 6 x 20 x 6 now, the middle where the middle was (60, 0, 20).
+  assert.deepEqual(await boxOf("a.asm.instances.find((i) => i.name === 'Post:3')"), [57, -10, 17, 63, 10, 23]);
+  await answer({ note: "", actions: [{ do: "align", where: { placement: "Post:3" }, with: { placement: "Plate:1" }, axis: "x", edge: "min" }] });
+  await ask("line the post up with the left end of the plate");
+  assert.equal((await boxOf("a.asm.instances.find((i) => i.name === 'Post:3')"))[0], -20);
+  await answer({ note: "Moved.", actions: [{ do: "move", where: { name: "gearbox" }, by: [1, 0, 0] }] });
+  assert.equal(await ask("move the gearbox"), "Moved. No part matched the move action.");
+  await answer({ note: "", actions: [{ do: "move", where: {}, by: [1, 2] }] });
+  assert.match(await ask("move everything"), /move action needs either by or to/);
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
 await browser.close(); await server.close();

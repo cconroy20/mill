@@ -3465,7 +3465,7 @@ function toggleAssist(show?: boolean): void {
   }
   // In an assembly the box works on the parts of the assembly; while a part is edited in place, on that part.
   const inAsm = asmAssist();
-  ($("assist-input") as HTMLTextAreaElement).placeholder = inAsm ? "Describe what to do with the parts. Example: hide all the hardware" : "Describe a new part or a change. Example: start with a 2 inch cube with chamfered edges";
+  ($("assist-input") as HTMLTextAreaElement).placeholder = inAsm ? "Describe what to do with the parts. Examples: hide all the hardware; put a 6 mm plate under the posts" : "Describe a new part or a change. Example: start with a 2 inch cube with chamfered edges";
   if (assistAsk && !assistBusy) $("assist-note").textContent = inAsm ? "Claude shows, hides, selects, colors or deletes parts, sets materials and finishes, and answers questions about the assembly, in one step that Undo reverses." : "Claude changes the part in one step that Undo reverses. Requests use the Claude Code sign-in on this Mac.";
   ($("assist-input") as HTMLTextAreaElement).focus();
 }
@@ -3481,7 +3481,7 @@ async function sendAsmAssist(request: string, say: (text: string, cls?: string) 
   const materials = ALL_MATERIALS.map((m) => m.name);
   const text = await assistAsk!(assemblySystemPrompt(materials), `${asm.assistSummary()}\n\nRequest: ${request}`);
   const reply = parseAsmReply(text);
-  say(asm.applyAssist(reply, request) || "Done.", "ok");
+  say((await asm.applyAssist(reply, request)) || "Done.", "ok");
 }
 
 async function sendAssist(): Promise<void> {

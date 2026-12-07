@@ -1,8 +1,15 @@
 // The Claude box in an assembly: a typed request ("hide all the hardware", "make the plates 6061 aluminum", "how
-// many M3 screws are there") becomes a short list of actions from a fixed set. Claude sees a summary of the
-// assembly and picks parts by rules (a name, a sub-assembly, bought or made, a material, a size), never by id, so
-// the summary may leave parts out of a very large assembly. Mill finds the parts, applies the actions as one undo
-// step, and works out counts and masses itself. Pure module: the assembly interface applies the actions.
+// many M3 screws are there", "put a 10 mm block on top of the plate", "six copies of the post around the middle")
+// becomes a short list of actions from a fixed set. Claude sees a summary of the assembly and picks parts by rules
+// (a name, a sub-assembly, bought or made, a material, a size, the selection), never by id, so the summary may
+// leave parts out of a very large assembly. Mill finds the parts, applies the actions as one undo step, and works
+// out counts, masses and positions itself: Claude gives distances and sides, and Mill places the parts by their
+// boxes. Pure module: the assembly interface applies the actions.
+import { axisQuat, mulQuat, normQuat, rotate } from "./assembly.ts";
+import type { Box, Quat } from "./assembly.ts";
+import type { V3 } from "./model.ts";
+import { SHAPES } from "./shapes.ts";
+import { HARDWARE } from "./hardware.ts";
 
 /** The parts an action applies to. Every rule given must hold; an empty rule set means every placed part. */
 export interface Where {
@@ -17,7 +24,17 @@ export interface Where {
   /** The largest size of the part, in millimeters, at least / at most. */
   minSize?: number;
   maxSize?: number;
+  /** Text in the name of the placement ("Post:2"), case ignored; or /a regular expression/. */
+  placement?: string;
+  /** Only the placements the user has selected (a part, or a sub-assembly or set chosen in the list). */
+  selected?: boolean;
+  /** Only the placements made by the actions before this one in the same answer. */
+  new?: boolean;
 }
+
+export type Axis = "x" | "y" | "z";
+/** A side of a box: top +Z, bottom -Z, right +X, left -X, back +Y, front -Y (as the views name the sides). */
+export type Side = "top" | "bottom" | "right" | "left" | "back" | "front";
 
 export type AsmAction =
   | { do: "hide"; where: Where }
@@ -34,7 +51,23 @@ export type AsmAction =
   /** Mill counts the placed and distinct parts and adds the numbers to the answer. */
   | { do: "count"; where: Where; label?: string }
   /** Mill adds up the mass of the parts and adds the number to the answer. */
-  | { do: "mass"; where: Where; label?: string };
+  | { do: "mass"; where: Where; label?: string }
+  /** A new part from the shape library (sizes in millimeters by the keys of the shape), placed beside the others. */
+  | { do: "add"; shape: string; sizes?: Record<string, number>; name?: string }
+  /** A new piece of hardware from the library, placed beside the others. Length in millimeters. */
+  | { do: "addHardware"; kind: string; size: string; length?: number }
+  /** More placements of each part picked: `copies` new ones, each `step` further on (default: one copy beside the set). */
+  | { do: "copy"; where: Where; copies?: number; step?: V3 }
+  /** Copies around an axis: `count` in all, with the one there, over `angle` degrees (360: a full circle), about `center` or the middle of the parts picked by `around`. */
+  | { do: "circle"; where: Where; count: number; axis: Axis; angle?: number; center?: V3; around?: Where }
+  /** Move the parts picked as one body: by a distance, or so that the middle of their box is at a point. */
+  | { do: "move"; where: Where; by?: V3; to?: V3 }
+  /** Turn the parts picked as one body about the middle of their box, about an axis parallel to a world axis. */
+  | { do: "rotate"; where: Where; axis: Axis; angle: number }
+  /** Move the parts picked as one body against a side of the box of other parts, with a gap, centered on that side unless `center` is false. */
+  | { do: "place"; where: Where; against: Where; side: Side; gap?: number; center?: boolean }
+  /** Move the parts picked as one body along one axis, so that the low end, the middle or the high end of their box lines up with that of other parts. */
+  | { do: "align"; where: Where; with: Where; axis: Axis; edge?: "min" | "center" | "max" };
 
 export interface AsmReply {
   note: string;
@@ -64,14 +97,27 @@ export interface GroupFacts {
 
 /** How many distinct parts the summary lists by name; a larger assembly is listed in part (most placed and largest). */
 const LISTED_PARTS = 500;
+/** Placements listed with their boxes, for an assembly no larger than this. */
+const LISTED_PLACEMENTS = 300;
+/** At most this many new placements from one answer. */
+export const MOST_NEW = 2000;
+
+/** A placement with its box in the assembly, for the summary. */
+export interface PlacementFacts {
+  name: string;
+  part: string;
+  box: Box | null;
+  hidden: boolean;
+  selected: boolean;
+}
 /** How many sub-assemblies the summary lists. */
 const LISTED_GROUPS = 300;
 
 const num = (n: number): string => n.toLocaleString("en-US");
-const mm = (v: number): string => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
+const mm = (v: number): string => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2));
 
 /** The summary of the assembly sent to Claude with the request. */
-export function assemblySummary(name: string, parts: PartFacts[], groups: GroupFacts[], hidden: number): string {
+export function assemblySummary(name: string, parts: PartFacts[], groups: GroupFacts[], hidden: number, placements: PlacementFacts[] = []): string {
   const placed = parts.reduce((a, p) => a + p.placed, 0);
   const lines: string[] = [`Assembly "${name}": ${num(placed)} placed parts (${num(hidden)} hidden), ${num(parts.length)} distinct, ${num(groups.length)} sub-assemblies.`];
   // Sub-assemblies: the top level, then the level beneath, largest first.
@@ -120,6 +166,16 @@ export function assemblySummary(name: string, parts: PartFacts[], groups: GroupF
   } else lines.push("", "Distinct parts:");
   lines.push("name | placed | material | finish | bought | size x y z mm");
   for (const p of shown) lines.push(`${p.name} | ${num(p.placed)} | ${p.material ?? "none"} | ${p.finish ?? "machined"} | ${p.kind === "made" ? "-" : p.kind} | ${p.size ? p.size.map(mm).join(" ") : "?"}`);
+  // Where the parts are: the box of the whole assembly, of the selection, and of each placement in a small assembly.
+  const at = (b: Box | null): string => (b ? `${b.min.map(mm).join(" ")} to ${b.max.map(mm).join(" ")}` : "not built");
+  const whole = boxOfAll(placements.filter((q) => !q.hidden).map((q) => q.box));
+  if (whole) lines.push("", `Box of the assembly (shown parts), mm: ${at(whole)}.`);
+  const chosen = placements.filter((q) => q.selected);
+  lines.push(chosen.length ? `Selected: ${chosen.length === 1 ? chosen[0].name : `${num(chosen.length)} placements`}, box ${at(boxOfAll(chosen.map((q) => q.box)))}.` : "Selected: nothing.");
+  if (placements.length && placements.length <= LISTED_PLACEMENTS) {
+    lines.push("", "Placements (name | part | box min x y z to max x y z, mm):");
+    for (const q of placements) lines.push(`${q.name} | ${q.part} | ${at(q.box)}${q.hidden ? " | hidden" : ""}${q.selected ? " | selected" : ""}`);
+  }
   return lines.join("\n");
 }
 
@@ -138,10 +194,26 @@ export function assemblySystemPrompt(materials: string[]): string {
     '{"do":"delete","where":W}',
     '{"do":"count","where":W,"label":"M3 screws"}  {"do":"mass","where":W,"label":"the aluminum parts"}  (Mill works out the number and adds it to your note; never state counts or masses yourself)',
     "",
+    "Adding parts (each new part is placed beside the others; move it after with the actions below and {\"new\":true}):",
+    '{"do":"add","shape":"<shape>","sizes":{"<key>":mm,...},"name":"optional part name"}  (a shape stands on the XY plane, centered on the origin of the part, and rises along +Z; a bar section runs along +Z)',
+    '{"do":"addHardware","kind":"<kind>","size":"<size>","length":mm}  (screws and pins need a length; inch screws take mm too, 25.4 per inch; a screw points down -Z from the face under its head)',
+    "",
+    "Copying and moving (the parts picked move or turn together, as one body; mates may pull a mated part back):",
+    '{"do":"copy","where":W,"copies":n,"step":[dx,dy,dz]}  (n new copies of each part picked, each step further on; without step, one copy goes beside)',
+    '{"do":"circle","where":W,"count":n,"axis":"x|y|z","angle":360,"center":[x,y,z]}  (n in all, with the one there, around an axis parallel to x, y or z through center; or "around":W2 for the middle of other parts; 360 is a full circle)',
+    '{"do":"move","where":W,"by":[dx,dy,dz]}  or  {"do":"move","where":W,"to":[x,y,z]}  (to: the middle of the box of the parts goes to the point)',
+    '{"do":"rotate","where":W,"axis":"x|y|z","angle":degrees}  (about the middle of the box of the parts; positive is counterclockwise looking down the axis toward the origin)',
+    '{"do":"place","where":W,"against":W2,"side":"top|bottom|left|right|front|back","gap":mm,"center":true}  (the parts go against that side of the box of W2: top +Z, bottom -Z, right +X, left -X, back +Y, front -Y; center false keeps the other two coordinates)',
+    '{"do":"align","where":W,"with":W2,"axis":"x|y|z","edge":"min|center|max"}  (moves the parts along one axis to line up with W2)',
+    "Positions are in millimeters, in the frame of the assembly: x to the right, y to the back, z up. Use the boxes in the summary for distances; prefer place and align, which Mill works out from the boxes, to coordinates you compute.",
+    "",
     "W picks parts by rules, all of which must hold (omit a rule to leave it open; {} means every part):",
-    '{"name":"text in the part name, case ignored, or /regex/", "group":"text in the name of a sub-assembly that holds the part", "kind":"hardware|purchased|made", "material":"text in the material name, or none", "minSize":mm, "maxSize":mm}',
+    '{"name":"text in the part name, case ignored, or /regex/", "placement":"text in the placement name, such as Post:2", "group":"text in the name of a sub-assembly that holds the part", "kind":"hardware|purchased|made", "material":"text in the material name, or none", "minSize":mm, "maxSize":mm, "selected":true (the parts the user selected; \"this\" or \"the selected part\" means these), "new":true (the parts added or copied by the actions before in this answer)}',
     "Sizes are the largest dimension of a part. Use name patterns that the listed names show; very large assemblies list only some parts.",
-    "If the request cannot be done with these actions (moving or mating parts, changing a part's shape), say so in the note and give no actions.",
+    "If the request cannot be done with these actions (mating parts by their faces, changing the shape of a part: the user opens the part with Edit Part and asks there), say so in the note and give no actions.",
+    "",
+    `Shapes (sizes keys): ${SHAPES.map((k) => `${k.id} (${k.fields.map((f) => f.key).join(", ")})`).join("; ")}.`,
+    `Hardware kinds (sizes): ${HARDWARE.map((f) => `${f.kind} = ${f.label} ${f.standard} (${f.sizes.join(", ")})`).join("; ")}.`,
     "",
     `Materials: ${materials.join(", ")}.`,
   ].join("\n");
@@ -154,27 +226,138 @@ export function parseAsmReply(text: string): AsmReply {
   if (start < 0 || end < start) throw new Error("Claude's answer held no actions");
   const j = JSON.parse(text.slice(start, end + 1));
   const actions: AsmAction[] = [];
-  const DOS = ["hide", "show", "only", "showAll", "select", "material", "finish", "color", "delete", "count", "mass"];
+  const DOS = ["hide", "show", "only", "showAll", "select", "material", "finish", "color", "delete", "count", "mass", "add", "addHardware", "copy", "circle", "move", "rotate", "place", "align"];
+  const bad = (a: any, why: string): never => {
+    throw new Error(`Claude's ${a.do} action ${why}`);
+  };
+  const vec = (v: unknown): v is V3 => Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === "number" && isFinite(x));
+  const isAxis = (v: unknown): v is Axis => v === "x" || v === "y" || v === "z";
+  const pick = (w: unknown): Where => (typeof w === "object" && w !== null ? (w as Where) : {});
+  let added = 0;
   for (const a of Array.isArray(j.actions) ? j.actions : []) {
     if (!a || !DOS.includes(a.do)) throw new Error(`Claude asked for an action Mill does not have: ${JSON.stringify(a?.do)}`);
-    if (a.do !== "showAll" && (typeof a.where !== "object" || a.where === null)) a.where = {};
+    if (a.do !== "showAll" && a.do !== "add" && a.do !== "addHardware") a.where = pick(a.where);
+    switch (a.do) {
+      case "add":
+        if (typeof a.shape !== "string") bad(a, "names no shape");
+        break;
+      case "addHardware":
+        if (typeof a.kind !== "string" || typeof a.size !== "string") bad(a, "needs a kind and a size");
+        break;
+      case "copy": {
+        const n = a.copies ?? 1;
+        if (!(Number.isInteger(n) && n >= 1)) bad(a, "needs a whole number of copies");
+        if (a.step !== undefined && !vec(a.step)) bad(a, "needs a step of three numbers");
+        added += n;
+        break;
+      }
+      case "circle":
+        if (!(Number.isInteger(a.count) && a.count >= 2)) bad(a, "needs a count of 2 or more");
+        if (!isAxis(a.axis)) bad(a, "needs an axis x, y or z");
+        if (a.angle !== undefined && !(typeof a.angle === "number" && isFinite(a.angle) && a.angle !== 0)) bad(a, "needs an angle in degrees");
+        if (a.center !== undefined && !vec(a.center)) bad(a, "needs a center of three numbers");
+        if (a.around !== undefined) a.around = pick(a.around);
+        added += a.count - 1;
+        break;
+      case "move":
+        if ((a.by === undefined) === (a.to === undefined) || (a.by !== undefined && !vec(a.by)) || (a.to !== undefined && !vec(a.to))) bad(a, "needs either by or to, three numbers each");
+        break;
+      case "rotate":
+        if (!isAxis(a.axis) || !(typeof a.angle === "number" && isFinite(a.angle))) bad(a, "needs an axis x, y or z and an angle in degrees");
+        break;
+      case "place":
+        if (!["top", "bottom", "right", "left", "back", "front"].includes(a.side)) bad(a, "needs a side: top, bottom, left, right, front or back");
+        if (a.gap !== undefined && !(typeof a.gap === "number" && isFinite(a.gap))) bad(a, "needs a gap in millimeters");
+        a.against = pick(a.against);
+        break;
+      case "align":
+        if (!isAxis(a.axis)) bad(a, "needs an axis x, y or z");
+        if (a.edge !== undefined && !["min", "center", "max"].includes(a.edge)) bad(a, "needs an edge min, center or max");
+        a.with = pick(a.with);
+        break;
+    }
     actions.push(a as AsmAction);
   }
+  // The copies are counted for each part picked when the answer is applied; this catches a count far too large early.
+  if (added > MOST_NEW) throw new Error(`Claude asked for ${added.toLocaleString("en-US")} new placements; one request adds at most ${MOST_NEW.toLocaleString("en-US")}`);
   return { note: String(j.note ?? ""), actions };
 }
 
+// ---------- positions from boxes ----------
+
+/** The box around several boxes; null if none is known. */
+export function boxOfAll(boxes: (Box | null)[]): Box | null {
+  let out: Box | null = null;
+  for (const b of boxes) {
+    if (!b) continue;
+    if (!out) out = { min: [...b.min] as V3, max: [...b.max] as V3 };
+    else
+      for (let k = 0; k < 3; k++) {
+        out.min[k] = Math.min(out.min[k], b.min[k]);
+        out.max[k] = Math.max(out.max[k], b.max[k]);
+      }
+  }
+  return out;
+}
+
+export const middle = (b: Box): V3 => [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
+const AXIS_INDEX: Record<Axis, number> = { x: 0, y: 1, z: 2 };
+const AXIS_VECTOR: Record<Axis, V3> = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
+/** The axis and the direction of each side. */
+const SIDES: Record<Side, [number, 1 | -1]> = { top: [2, 1], bottom: [2, -1], right: [0, 1], left: [0, -1], back: [1, 1], front: [1, -1] };
+
+/**
+ * The move that puts the box `moving` against a side of the box `target`, `gap` millimeters off. With `center`, the
+ * middle of `moving` lines up with the middle of `target` on the other two axes; without, those stay as they are.
+ */
+export function placeOffset(moving: Box, target: Box, side: Side, gap = 0, center = true): V3 {
+  const [k, dir] = SIDES[side];
+  const d: V3 = [0, 0, 0];
+  d[k] = dir > 0 ? target.max[k] + gap - moving.min[k] : target.min[k] - gap - moving.max[k];
+  if (center) {
+    const a = middle(moving);
+    const b = middle(target);
+    for (let j = 0; j < 3; j++) if (j !== k) d[j] = b[j] - a[j];
+  }
+  return d;
+}
+
+/** The move along one axis that lines up the low end, the middle or the high end of `moving` with that of `target`. */
+export function alignOffset(moving: Box, target: Box, axis: Axis, edge: "min" | "center" | "max" = "center"): V3 {
+  const k = AXIS_INDEX[axis];
+  const at = (b: Box): number => (edge === "min" ? b.min[k] : edge === "max" ? b.max[k] : (b.min[k] + b.max[k]) / 2);
+  const d: V3 = [0, 0, 0];
+  d[k] = at(target) - at(moving);
+  return d;
+}
+
+/** A placement turned by `angle` degrees about a line parallel to a world axis through `center`. */
+export function turnAbout(pos: V3, quat: Quat, center: V3, axis: Axis, angle: number): { pos: V3; quat: Quat } {
+  const q = axisQuat(AXIS_VECTOR[axis], angle);
+  const r = rotate(q, [pos[0] - center[0], pos[1] - center[1], pos[2] - center[2]]);
+  return { pos: [r[0] + center[0], r[1] + center[1], r[2] + center[2]].map((v) => +v.toFixed(9)) as V3, quat: normQuat(mulQuat(q, quat)) };
+}
+
+/** The angle between neighbors when `count` copies cover `angle` degrees: a full circle does not put the last on the first. */
+export function circleStep(count: number, angle = 360): number {
+  return Math.abs(Math.abs(angle) - 360) < 1e-9 ? angle / count : angle / (count - 1);
+}
+
 /** A test of a part against a rule set. `groupNames` gives the names of the sub-assemblies that hold a placement. */
+/** A test of a name: text in the name, case ignored, or /a regular expression/; null for no rule. */
+export function textMatch(t: string | undefined): ((s: string) => boolean) | null {
+  if (!t) return null;
+  const m = /^\/(.+)\/([a-z]*)$/.exec(t);
+  if (m) {
+    const re = new RegExp(m[1], m[2].includes("i") ? m[2] : m[2] + "i");
+    return (s) => re.test(s);
+  }
+  const low = t.toLowerCase();
+  return (s) => s.toLowerCase().includes(low);
+}
+
 export function matcher(w: Where): (p: PartFacts, groupNames: () => string[]) => boolean {
-  const text = (t: string | undefined): ((s: string) => boolean) | null => {
-    if (!t) return null;
-    const m = /^\/(.+)\/([a-z]*)$/.exec(t);
-    if (m) {
-      const re = new RegExp(m[1], m[2].includes("i") ? m[2] : m[2] + "i");
-      return (s) => re.test(s);
-    }
-    const low = t.toLowerCase();
-    return (s) => s.toLowerCase().includes(low);
-  };
+  const text = textMatch;
   const name = text(w.name);
   const group = text(w.group);
   const material = w.material && w.material.toLowerCase() !== "none" ? text(w.material) : null;
