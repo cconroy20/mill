@@ -503,6 +503,9 @@ export class Viewer {
   private ghost = false;
   private sketchGrid: THREE.Object3D | null = null;
   private bboxDiag = 100;
+  /** A sphere around the model and the floor grid: the depth range of the view reaches past the sphere (fitDepth). */
+  private depthSphere = new THREE.Sphere(new THREE.Vector3(), 0);
+  private gridExtent = 0;
   private section: Section | null = null;
   private clipPlane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
   private capMesh: THREE.Mesh | null = null;
@@ -624,6 +627,7 @@ export class Viewer {
 
   private buildGrid(extent: number): void {
     this.gridGroup.clear();
+    this.gridExtent = extent;
     const step = niceStep(extent / 10);
     const half = Math.ceil(extent / step) * step;
     const minor: number[] = [];
@@ -858,6 +862,7 @@ export class Viewer {
         this.bboxDiag = d;
         this.buildGrid(extent);
       }
+      this.setDepthSphere(new THREE.Box3(new THREE.Vector3(...result.bbox.min), new THREE.Vector3(...result.bbox.max)));
     }
     this.applyHighlights();
   }
@@ -1810,6 +1815,7 @@ export class Viewer {
 
   /** Draw one frame. */
   private draw(): void {
+    this.fitDepth();
     this.applyDetail();
     if (this.keyLight.visible && this.shadowStale) {
       this.fitShadow();
@@ -1818,6 +1824,32 @@ export class Viewer {
     this.shadowStale = false;
     this.renderer.render(this.scene, this.camera);
   }
+
+  /** The sphere around a box of the model and the floor grid (the grid lies about the origin, in z = 0). */
+  private setDepthSphere(box: THREE.Box3): void {
+    box.getBoundingSphere(this.depthSphere);
+    this.depthSphere.union(new THREE.Sphere(new THREE.Vector3(), this.gridExtent * Math.SQRT2));
+  }
+
+  /**
+   * The depth range of the view: 5 m either side of the camera, or more where the model or the grid reaches farther.
+   * The camera stands 1 m in front of the point the view turns about, so with a range fixed at 5 m, the parts of a model
+   * a few meters across more than 4 m behind that point were not drawn.
+   */
+  private fitDepth(): void {
+    const s = this.depthSphere;
+    const ahead = this.camera.getWorldDirection(this.depthAhead);
+    const d = this.depthTo.subVectors(s.center, this.camera.position).dot(ahead);
+    const reach = s.radius * 1.05 + 10;
+    const near = Math.min(-5000, d - reach);
+    const far = Math.max(5000, d + reach);
+    if (near === this.camera.near && far === this.camera.far) return;
+    this.camera.near = near;
+    this.camera.far = far;
+    this.camera.updateProjectionMatrix();
+  }
+  private depthAhead = new THREE.Vector3();
+  private depthTo = new THREE.Vector3();
 
   // ---------- assembly display ----------
 
@@ -2378,6 +2410,7 @@ export class Viewer {
         this.bboxDiag = d;
         this.buildGrid(Math.max(50, ...box.max.toArray().map(Math.abs), ...box.min.toArray().map(Math.abs)) * 1.6);
       }
+      this.setDepthSphere(box);
     }
     if (this.asmHover && !this.placed.has(this.asmHover)) this.asmHover = null;
     for (const id of [...this.asmSelected]) if (!this.placed.has(id)) this.asmSelected.delete(id);
@@ -2583,6 +2616,9 @@ export class Viewer {
   movePlaced(id: string, pos: V3, quat: [number, number, number, number]): void {
     const o = this.placed.get(id);
     if (!o) return;
+    // A part moved out (the exploded view, a typed position) keeps inside the depth range of the view.
+    const geom = o.batch ? o.batch.mesh.geometry : o.mesh.geometry;
+    this.depthSphere.union(new THREE.Sphere(new THREE.Vector3(...pos), geom.boundingSphere!.center.length() + geom.boundingSphere!.radius));
     if (o.batch) {
       o.pos = [...pos] as V3;
       o.quat = [...quat] as [number, number, number, number];

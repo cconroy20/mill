@@ -151,6 +151,18 @@ await step("a part drawn far in front of the camera is picked: the ray starts at
   await page.evaluate(() => window.mill.viewer.movePlaced("up", [0, 0, 100], [0, 0, 0, 1]));
 });
 
+await step("a part far behind the point the view turns about is still drawn: the depth range covers the model", async () => {
+  // The camera stands 1 m above the point of a top view; Plate:5 goes 8 m below, out of a depth range of 5 m.
+  await page.evaluate(() => window.mill.viewer.movePlaced("up", [0, 200, -8000], [0, 0, 0, 1]));
+  await look([0, -0.001, 1], [0, 0, 2.5], 3);
+  await settle(400);
+  const z = await st("(() => { v.camera.updateMatrixWorld(); return new v.camera.position.constructor(0, 200, -7995).project(v.camera).z; })()");
+  assert.ok(z > -1 && z < 1, `Plate:5 inside the depth range of the view (z ${z})`);
+  // A small model keeps the depth range of 5 m either side of the camera.
+  await page.evaluate(() => window.mill.viewer.movePlaced("up", [0, 0, 100], [0, 0, 0, 1]));
+  assert.ok(await st("v.camera.near <= -5000 && v.camera.far >= 5000"));
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
 await browser.close(); await server.close();
