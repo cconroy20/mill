@@ -43,6 +43,8 @@ import type { FaceMeasure, Mate, MateEnd, MateGeom } from "./mates.ts";
 import type { Kernel, PlacedRef } from "./kernel.ts";
 import type { Overlap, SplitStep } from "./asmkernel.ts";
 import { billOfMaterials, bomCSV } from "./bom.ts";
+import { planMaterials, readPartsList } from "./partslist.ts";
+import type { MaterialPlan, PartsList } from "./partslist.ts";
 import { HARDWARE, hardwareDims, hardwareDoc, hardwareFamily, hardwareSeat, hardwareShortName, sizeForBore } from "./hardware.ts";
 import { holesLike, seatInHole } from "./insert.ts";
 import { newShapesState, renderShapesPanel } from "./shapesui.ts";
@@ -199,6 +201,8 @@ export class AssemblyUI {
   private openSubs = new Set<string>();
   /** The parts list is shown in the side panel. */
   showBom = false;
+  /** What the last parts list read for materials matched, shown in the panel until another panel opens. */
+  private listReport: { file: string; plan: MaterialPlan; columns: PartsList["columns"]; changed: number } | null = null;
   /** The Part Info panel of the selected part: open until closed with the button or the panel's ✕, then shut until opened again. */
   infoOpen = true;
   /** The hardware panel, and the choice the panel shows. */
@@ -280,6 +284,7 @@ export class AssemblyUI {
     this.mateErrors = {};
     this.overlapsFound = null;
     this.showBom = false;
+    this.listReport = null;
     this.showHardware = false;
     this.showShapes = false;
     this.explode = 0;
@@ -774,6 +779,7 @@ export class AssemblyUI {
       this.selected = null;
       this.selectedGroup = null;
       this.showBom = false;
+      this.listReport = null;
       this.showHardware = false;
       this.showShapes = false;
     }
@@ -980,6 +986,7 @@ export class AssemblyUI {
       this.selected = null;
       this.selectedMate = null;
       this.showBom = false;
+      this.listReport = null;
       this.showHardware = false;
       this.showShapes = false;
     }
@@ -1016,6 +1023,7 @@ export class AssemblyUI {
     if (id) {
       this.selectedMate = null;
       this.showBom = false;
+      this.listReport = null;
       this.showHardware = false;
       this.showShapes = false;
     }
@@ -2029,6 +2037,7 @@ export class AssemblyUI {
       this.selected = null;
       this.selectedMate = null;
       this.showBom = false;
+      this.listReport = null;
       this.showHardware = false;
       this.showShapes = false;
     }
@@ -2036,6 +2045,7 @@ export class AssemblyUI {
       this.selected = null;
       this.selectedMate = null;
       this.showBom = false;
+      this.listReport = null;
       this.showHardware = true;
     }
     if (tool === "orient") {
@@ -2234,6 +2244,7 @@ export class AssemblyUI {
 
   toggleBom(): void {
     this.showBom = !this.showBom;
+    this.listReport = null;
     this.showHardware = false;
     this.showShapes = false;
     if (this.showBom) {
@@ -2258,6 +2269,7 @@ export class AssemblyUI {
   toggleShapes(): void {
     this.showShapes = !this.showShapes;
     this.showBom = false;
+    this.listReport = null;
     this.showHardware = false;
     if (this.tool === "insert") this.tool = "move";
     if (this.showShapes) {
@@ -2271,6 +2283,7 @@ export class AssemblyUI {
   toggleHardware(): void {
     this.showHardware = !this.showHardware;
     this.showBom = false;
+    this.listReport = null;
     this.showShapes = false;
     if (!this.showHardware && this.tool === "insert") this.tool = "move";
     if (this.showHardware) {
@@ -3078,6 +3091,92 @@ export class AssemblyUI {
     );
   }
 
+  /**
+   * Give the parts of the assembly the materials named in a parts list: a CSV with a column of part numbers (or
+   * names) and a column headed Material, as SolidWorks saves from a bill of materials. One undo step. The panel then
+   * shows what was matched. Returns a message if the file cannot be read as a parts list.
+   */
+  importPartsList(file: string, text: string): string | null {
+    const asm = this.asm;
+    if (!asm) return "No assembly is open";
+    const list = readPartsList(text);
+    if (typeof list === "string") {
+      this.deps.toast(`${file}: ${list}`, 4200);
+      return list;
+    }
+    const plan = planMaterials(list, asm.parts.map((p) => ({ id: p.id, name: p.name })));
+    const partOfId = new Map(asm.parts.map((p) => [p.id, p]));
+    const change = plan.set.filter((s) => partOfId.get(s.part)!.doc.material?.name !== s.entry.name);
+    if (change.length) {
+      this.edit(() => {
+        for (const s of change) {
+          const part = partOfId.get(s.part)!;
+          // A part document is replaced, never changed in place: the undo steps hold the documents by reference.
+          part.doc = { ...part.doc, material: { name: s.entry.name, density: s.entry.density } };
+        }
+      });
+    }
+    this.selected = null;
+    this.selectedMate = null;
+    this.selectedGroup = null;
+    this.showBom = false;
+    this.showHardware = false;
+    this.showShapes = false;
+    this.listReport = { file, plan, columns: list.columns, changed: change.length };
+    this.show();
+    this.renderHistory();
+    return null;
+  }
+
+  /** Choose a parts list file and read the materials from the file. */
+  pickPartsList(): void {
+    const input = h("input", { type: "file", accept: ".csv,.txt,text/csv" }) as HTMLInputElement;
+    input.addEventListener("change", () => {
+      const f = input.files?.[0];
+      if (f) void f.text().then((t) => this.importPartsList(f.name, t));
+    });
+    input.click();
+  }
+
+  private renderListReport(el: HTMLElement): void {
+    const r = this.listReport!;
+    const asm = this.asm!;
+    el.classList.add("show");
+    this.deps.viewer.rightInset = 272;
+    el.append(h("h3", { html: ICONS.list }, h("span", {}, "Materials from Parts List")));
+    el.append(h("button", { class: "insp-close", title: "Close", "aria-label": "Close", onclick: () => { this.listReport = null; this.renderInspector(); } }, "✕"));
+    const plural = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
+    const { set, unknown, unmatched, missing, blank } = r.plan;
+    const same = set.length - r.changed;
+    el.append(h("div", { class: "note", "data-key": "list-summary" }, `${r.file}: ${plural(set.length, "part takes", "parts take")} a material from the list${same ? ` (${same} had that material already)` : ""}.`));
+    // A table of material names, with how many rows (or parts) each covers.
+    const table = (key: string, head: [string, string], pairs: [string, string][]) => {
+      const t = h("table", { class: "bom", "data-key": key });
+      t.append(h("tr", {}, h("th", {}, head[0]), h("th", {}, head[1])));
+      for (const [a, b] of pairs) t.append(h("tr", {}, h("td", {}, a), h("td", {}, b)));
+      return t;
+    };
+    const near = [...new Map(set.filter((s) => !s.exact).map((s) => [`${s.row.material}\u0000${s.entry.name}`, [s.row.material, s.entry.name] as [string, string]])).values()];
+    if (near.length) {
+      el.append(h("div", { class: "note" }, "The list names a family or a grade that the library lacks; the parts below take the nearest material. Check these parts before relying on the mass."));
+      el.append(table("list-nearest", ["In the list", "Nearest"], near));
+    }
+    if (unknown.length) {
+      el.append(h("div", { class: "note" }, `${plural(unknown.length, "row names a material", "rows name materials")} not in the library. Those parts keep the material they had.`));
+      el.append(table("list-unknown", ["Material", "Part"], unknown.map((q) => [q.material, q.number || q.description])));
+    }
+    const names = (rows: string[]) => (rows.length > 12 ? `${rows.slice(0, 12).join(", ")} and ${rows.length - 12} more` : rows.join(", "));
+    if (unmatched.length) el.append(h("div", { class: "note", "data-key": "list-unmatched" }, `${plural(unmatched.length, "row matches", "rows match")} no part of the assembly: ${names(unmatched.map((q) => q.number || q.description))}.`));
+    if (missing.length) {
+      const nameOf = new Map(asm.parts.map((p) => [p.id, p.name]));
+      el.append(h("div", { class: "note", "data-key": "list-missing" }, `${plural(missing.length, "part is", "parts are")} not in the list: ${names(missing.map((id) => nameOf.get(id) ?? ""))}.`));
+    }
+    if (blank) el.append(h("div", { class: "note" }, `${plural(blank, "row gives", "rows give")} no material.`));
+    const cols = [r.columns.number, r.columns.description, r.columns.material].filter(Boolean).join(", ");
+    el.append(h("div", { class: "note source" }, `Columns read: ${cols}. A part matches the row whose part number is the name of the part, or begins the name.`));
+    el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => this.pickPartsList() }, "Read Another")));
+  }
+
   private renderBom(el: HTMLElement): void {
     el.classList.add("show");
     this.deps.viewer.rightInset = 272;
@@ -3093,7 +3192,7 @@ export class AssemblyUI {
     table.append(h("tr", { class: "total" }, h("td", {}, "Total"), h("td", { class: "num" }, String(rows.reduce((s, r) => s + r.count, 0))), h("td", { class: "num" }, known.length ? fmtMass(known.reduce((s, r) => s + r.total!, 0)) : "")));
     el.append(table);
     if (known.length < rows.length) el.append(h("div", { class: "note" }, "Parts with no material are left out of the mass."));
-    el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void this.exportBom() }, "Save CSV"), h("button", { class: "btn", "data-key": "find-purchased", title: "Mark the screws, inserts and other bought parts by name, and else by count and size. They are then listed together at the top of the parts list", onclick: () => this.findPurchasedAgain(purchaseRules().prefixes.join(", ")) }, "Find Purchased")));
+    el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void this.exportBom() }, "Save CSV"), h("button", { class: "btn", "data-key": "read-materials", title: "Give the parts the materials named in a parts list: a CSV with a column of part numbers and a column headed Material, as SolidWorks saves from a bill of materials", onclick: () => this.pickPartsList() }, "Read Materials"), h("button", { class: "btn", "data-key": "find-purchased", title: "Mark the screws, inserts and other bought parts by name, and else by count and size. They are then listed together at the top of the parts list", onclick: () => this.findPurchasedAgain(purchaseRules().prefixes.join(", ")) }, "Find Purchased")));
   }
 
   private renderHardware(el: HTMLElement): void {
@@ -3421,6 +3520,7 @@ export class AssemblyUI {
         : "Click a face on the part that should move, then a face on the other part. Two flat faces come together. Two round faces take one center line."));
       return;
     }
+    if (this.listReport) return this.renderListReport(el);
     if (this.showBom) return this.renderBom(el);
     if (this.showHardware) return this.renderHardware(el);
     if (this.showShapes) {

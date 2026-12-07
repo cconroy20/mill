@@ -4766,6 +4766,11 @@ function runCommand(command: string, arg: any): void {
     case "new-assembly":
       newAssembly();
       break;
+    case "parts-list-materials":
+      // A parts list gives materials to the parts of an assembly.
+      if (asm.active) asm.pickPartsList();
+      else toast("Open an assembly first: the parts list gives materials to the parts of the assembly", 4200);
+      break;
     case "open-document":
       // A large STEP file comes by path alone: the kernel reads the file from disk.
       if (arg.text === null && arg.path) openStepPath(arg.name, arg.path, arg.size ?? 0);
@@ -5036,6 +5041,7 @@ async function main(): Promise<void> {
     // A part or STEP file dropped on an assembly is added to the assembly; an assembly file is opened.
     const big = file ? largeStepPath(file) : null;
     if (file && /\.millasm$/i.test(file.name)) void openFile(file);
+    else if (file && asm.active && /\.(csv|txt)$/i.test(file.name)) void file.text().then((text) => asm.importPartsList(file.name, text));
     else if (file && asm.active && big) void asm.addStepFile(file.name, big, file.size);
     else if (file && asm.active) void file.text().then((text) => (isAssemblyText(text) ? openText(file.name, text) : void asm.addFile(file.name, text, native?.pathOf?.(file) || undefined)));
     else if (file) void openFile(file);

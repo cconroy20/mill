@@ -117,6 +117,8 @@ function buildMenu() {
         { label: "Open Recent", role: "recentDocuments", submenu: [{ label: "Clear Menu", role: "clearRecentDocuments" }] },
         cmd("Reopen Last Session", "last-session"),
         { type: "separator" },
+        cmd("Materials from Parts List…", "parts-list-materials"),
+        { type: "separator" },
         cmd("Close Tab", "close-tab", "CmdOrCtrl+W"),
         { type: "separator" },
         cmd("Save", "save", "CmdOrCtrl+S"),
