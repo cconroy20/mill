@@ -23,18 +23,20 @@
   },
   "license": "GPL-3.0-or-later",
   "type": "module",
-  "dependencies": {},
+  "dependencies": {
+    "three-mesh-bvh": "^0.10.0"
+  },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/three": "^0.187.0",
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
     "playwright": "^1.65.2",
-    "typescript": "^7.0.2",
-    "vite": "^8.4.1",
     "replicad": "^1.2.1",
     "replicad-opencascadejs": "^1.2.1",
-    "three": "^0.187.0"
+    "three": "^0.187.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
   },
   "productName": "Mill",
   "build": {

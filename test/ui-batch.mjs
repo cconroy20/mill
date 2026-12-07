@@ -90,13 +90,29 @@ await step("a hidden post leaves the batch", async () => {
   assert.deepEqual(await batches(), [5]);
 });
 
+await step("far away, the posts are drawn as their boxes, and not at all when smaller than a pixel", async () => {
+  const look = () => st("(() => { const b = v.placed.get('p1').batch; v.renderNow(); return [b.mesh.visible, b.box.visible]; })()");
+  assert.deepEqual(await look(), [true, false]);
+  const zoom = await st("v.camera.zoom");
+  await page.evaluate(() => { const v = window.mill.viewer; v.camera.zoom /= 8; v.camera.updateProjectionMatrix(); });
+  assert.deepEqual(await look(), [false, true]);
+  await shot("batch-1b-far");
+  // The pick still finds a post drawn as its box.
+  const [x, y] = await at("p3");
+  assert.equal(await page.evaluate(([x, y]) => window.mill.viewer.pickPlaced(x, y)?.id, [x, y]), "p3");
+  await page.evaluate(() => { const v = window.mill.viewer; v.camera.zoom /= 40; v.camera.updateProjectionMatrix(); });
+  assert.deepEqual(await look(), [false, false]);
+  await page.evaluate((z) => { const v = window.mill.viewer; v.camera.zoom = z; v.camera.updateProjectionMatrix(); }, zoom);
+  assert.deepEqual(await look(), [true, false]);
+});
+
 await step("quick render and section view draw the batch with no errors", async () => {
   await page.evaluate(() => window.mill.runCommand("view", "render")); await settle(600);
   assert.deepEqual(await batches(), [5]);
   await shot("batch-2-render");
   await page.evaluate(() => window.mill.runCommand("view", "render")); await settle(300);
   await page.evaluate(() => window.mill.viewer.setSection({ axis: "y", offset: 12 })); await settle(400);
-  assert.equal(await st("v.asmGroup.children.filter((o) => o.isInstancedMesh).length"), 3); // the batch and two stencil passes
+  assert.equal(await st("v.asmGroup.children.filter((o) => o.isInstancedMesh).length"), 4); // the batch, the boxes and two stencil passes
   await shot("batch-3-section");
   await page.evaluate(() => window.mill.viewer.setSection(null)); await settle(300);
 });

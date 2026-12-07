@@ -1,6 +1,7 @@
 // 3D viewport: renders the part, handles the camera, and picks faces, edges and planes.
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import * as THREE from "three";
+import { MeshBVH, acceleratedRaycast } from "three-mesh-bvh";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
@@ -69,6 +70,8 @@ interface PlacedObject {
   lines: LineSegments2 | null;
   color: THREE.Color;
   batch?: undefined;
+  /** In a large assembly: the bounding box drawn in place of the part while the part is small on screen. */
+  box?: THREE.Mesh;
 }
 
 /**
@@ -81,6 +84,47 @@ interface Batch {
   stencils: THREE.InstancedMesh[];
   /** The placed part of each instance. */
   ids: string[];
+  /** The copies drawn as their bounding boxes, while each copy covers only a few pixels on screen. */
+  box: THREE.InstancedMesh;
+  /** The radius of the bounding sphere of the part, and the center of the sphere of each copy (x, y, z per copy). */
+  radius: number;
+  centers: Float32Array;
+}
+
+/** A copy in a batch is drawn in full from this size on screen (the diameter of its bounding sphere, in pixels)... */
+const FULL_DETAIL_PX = 16;
+/** ...as its bounding box below that size, and not at all below this one. */
+const SEEN_PX = 0.75;
+/** In a large assembly, a part placed once has edge lines from this size on screen (smaller, the lines are noise and costly). */
+const LINES_PX = 48;
+
+/** The bounding box of a part as a mesh: 12 triangles. */
+function boxOf(geom: THREE.BufferGeometry): THREE.BoxGeometry {
+  const bb = geom.boundingBox!;
+  const size = bb.getSize(new THREE.Vector3());
+  const box = new THREE.BoxGeometry(Math.max(size.x, 1e-3), Math.max(size.y, 1e-3), Math.max(size.z, 1e-3));
+  const mid = bb.getCenter(new THREE.Vector3());
+  box.translate(mid.x, mid.y, mid.z);
+  return box;
+}
+
+type TreeGeometry = THREE.BufferGeometry & { boundsTree?: MeshBVH };
+
+/** A search tree over the triangles of a mesh (three-mesh-bvh). "indirect" keeps the order of the triangles, which the face ranges of the part refer to. */
+function growTree(g: TreeGeometry): void {
+  if (!g.boundsTree && g.index) g.boundsTree = new MeshBVH(g, { indirect: true });
+}
+
+/**
+ * Picking through the search tree of the mesh: a part of a million triangles is searched in well under a
+ * millisecond. A mesh whose tree is not made yet is searched triangle by triangle; the trees are made between
+ * frames (Viewer.growTrees), so that the cursor never waits for one. A small mesh gets its tree at once.
+ */
+function treeRaycast(this: THREE.Mesh, raycaster: THREE.Raycaster, hits: THREE.Intersection[]): void {
+  const g = this.geometry as TreeGeometry;
+  if (!g.boundsTree && (g.index?.count ?? 0) <= 30000) growTree(g);
+  if (g.boundsTree) acceleratedRaycast.call(this, raycaster, hits);
+  else THREE.Mesh.prototype.raycast.call(this, raycaster, hits);
 }
 
 /** A placed part drawn as one instance of a batch. */
@@ -1365,6 +1409,7 @@ export class Viewer {
 
   /** Draw one frame. */
   private draw(): void {
+    this.applyDetail();
     if (this.keyLight.visible && this.shadowStale) {
       this.fitShadow();
       this.renderer.shadowMap.needsUpdate = true;
@@ -1374,6 +1419,106 @@ export class Viewer {
   }
 
   // ---------- assembly display ----------
+
+  /**
+   * Detail by size on screen, for the copies in batches: each copy of a part is drawn in full, as its bounding box,
+   * or not at all, by the size of the part in pixels. The view is orthographic, so all copies of one part have the
+   * same size on screen and one test settles the whole batch. The section view keeps full detail (the cut faces).
+   */
+  private applyDetail(): void {
+    const pxPerUnit = (this.dom.clientHeight * this.camera.zoom) / Math.max(1e-9, this.camera.top - this.camera.bottom);
+    for (const grp of [this.asmGroup, this.contextGroup]) {
+      if (!grp.visible) continue;
+      for (const o of grp.children) {
+        const b = o.userData.batch as Batch | undefined;
+        if (!b || o !== b.mesh) continue;
+        const px = 2 * b.radius * pxPerUnit;
+        const full = px >= FULL_DETAIL_PX || !!this.section;
+        const seen = px >= SEEN_PX || !!this.section;
+        b.mesh.visible = seen && full;
+        for (const st of b.stencils) st.visible = b.mesh.visible;
+        b.box.visible = seen && !full;
+      }
+    }
+    // Parts placed once, in a large assembly (only those have a box).
+    if (!this.asmGroup.visible) return;
+    for (const o of this.placed.values()) {
+      if (o.batch || !o.box) continue;
+      const px = 2 * o.mesh.geometry.boundingSphere!.radius * pxPerUnit;
+      const full = px >= FULL_DETAIL_PX || !!this.section;
+      const seen = px >= SEEN_PX || !!this.section;
+      o.mesh.visible = seen && full;
+      o.box.visible = seen && !full;
+      if (o.lines) o.lines.visible = seen && full && (px >= LINES_PX || !!this.section);
+    }
+  }
+
+  private treeTimer = 0;
+
+  /** Makes the search trees for picking between frames, smallest meshes first, about 12 ms of work at a time. */
+  private growTrees(): void {
+    clearTimeout(this.treeTimer);
+    const todo = [...this.placedGeoms.values()].map((g) => g.geom as TreeGeometry).filter((g) => !g.boundsTree && g.index);
+    todo.sort((a, b) => a.index!.count - b.index!.count);
+    const step = (): void => {
+      const until = performance.now() + 12;
+      while (todo.length && performance.now() < until) growTree(todo.shift()!);
+      if (todo.length) this.treeTimer = window.setTimeout(step, 16);
+    };
+    if (todo.length) this.treeTimer = window.setTimeout(step, 200);
+  }
+
+  /** The center of the bounding sphere of one copy in a batch, kept for a quick test of the ray when picking. */
+  private setCenter(b: Batch, k: number, pos: V3, quat: [number, number, number, number]): void {
+    const c = b.mesh.geometry.boundingSphere!.center.clone().applyQuaternion(new THREE.Quaternion(quat[0], quat[1], quat[2], quat[3]));
+    b.centers[3 * k] = c.x + pos[0];
+    b.centers[3 * k + 1] = c.y + pos[1];
+    b.centers[3 * k + 2] = c.z + pos[2];
+  }
+
+  /**
+   * The ray against a batch: a quick test of the bounding sphere of every copy, then the triangles of the copies
+   * that the ray meets, nearest first, until no nearer hit is possible. (Testing the triangles of half a million
+   * copies took a third of a second for each move of the cursor.)
+   */
+  private raycastBatch(b: Batch, raycaster: THREE.Raycaster, hits: THREE.Intersection[]): void {
+    const inv = b.mesh.matrixWorld.clone().invert();
+    const ray = raycaster.ray.clone().applyMatrix4(inv);
+    const { x: ox, y: oy, z: oz } = ray.origin;
+    const { x: dx, y: dy, z: dz } = ray.direction;
+    const r = b.radius;
+    const r2 = r * r;
+    const near: { k: number; t: number }[] = [];
+    const c = b.centers;
+    for (let k = 0, n = b.ids.length; k < n; k++) {
+      const vx = c[3 * k] - ox, vy = c[3 * k + 1] - oy, vz = c[3 * k + 2] - oz;
+      const t = vx * dx + vy * dy + vz * dz;
+      if (t < -r) continue;
+      if (vx * vx + vy * vy + vz * vz - t * t > r2) continue;
+      near.push({ k, t: t - r });
+    }
+    if (!near.length) return;
+    near.sort((p, q) => p.t - q.t);
+    const one = new THREE.Mesh(b.mesh.geometry, b.mesh.material);
+    one.raycast = treeRaycast;
+    const m = new THREE.Matrix4();
+    const found: THREE.Intersection[] = [];
+    let best = Infinity;
+    for (const { k, t } of near) {
+      if (t > best) break; // no copy further on can be hit nearer
+      b.mesh.getMatrixAt(k, m);
+      one.matrixWorld.multiplyMatrices(b.mesh.matrixWorld, m);
+      const got: THREE.Intersection[] = [];
+      one.raycast(raycaster, got);
+      for (const h of got) {
+        h.instanceId = k;
+        h.object = b.mesh;
+        found.push(h);
+        best = Math.min(best, h.distance);
+      }
+    }
+    hits.push(...found);
+  }
 
   private placedGeometry(item: PlacedItem): { geom: THREE.BufferGeometry; lines: LineSegmentsGeometry | null } {
     let g = this.placedGeoms.get(item.key);
@@ -1441,10 +1586,20 @@ export class Viewer {
   }
 
   private fillPlaced(group: THREE.Group, items: PlacedItem[], ghost: boolean, into?: Map<string, ShownObject>): void {
+    // The batches of the last fill: their copies and their boxes are freed on the graphics card (the part meshes are kept, see dropUnusedGeometry).
+    for (const o of group.children) {
+      for (const c of o.children) if (c instanceof THREE.Mesh && c.geometry instanceof THREE.BoxGeometry) c.geometry.dispose(); // the boxes of parts placed once
+      const b = o.userData.batch as Batch | undefined;
+      if (!b || o !== b.mesh) continue;
+      b.box.geometry.dispose();
+      (b.box.material as THREE.Material).dispose();
+      for (const m of [b.mesh, b.box, ...b.stencils]) m.dispose();
+    }
     group.clear();
     // A large assembly: the copies of each part placed more than once go into one batch.
     const copies = new Map<string, PlacedItem[]>();
-    if (items.length >= batchFrom()) {
+    const large = items.length >= batchFrom();
+    if (large) {
       for (const item of items) {
         const list = copies.get(item.key);
         if (list) list.push(item);
@@ -1457,7 +1612,7 @@ export class Viewer {
       const { mat, showy, seeThrough, cut } = this.placedMaterial(list[0], geom, ghost);
       mat.color.set(0xffffff); // each copy has a color of its own
       const mesh = new THREE.InstancedMesh(geom, mat, list.length);
-      const batch: Batch = { mesh, stencils: [], ids: list.map((i) => i.id) };
+      const batch: Batch = { mesh, stencils: [], ids: list.map((i) => i.id), box: null!, radius: 0, centers: new Float32Array(0) };
       list.forEach((item, k) => {
         mesh.setMatrixAt(k, matrixOf(item.pos, item.quat));
         const color = new THREE.Color(showy ? (item.look ?? PLAIN_LOOK).color : item.color);
@@ -1469,6 +1624,24 @@ export class Viewer {
       mesh.userData.batch = batch;
       mesh.computeBoundingSphere();
       group.add(mesh);
+      // The stand-in of each copy at a small size on screen: the bounding box of the part, 12 triangles in place of thousands.
+      const boxGeom = boxOf(geom);
+      const boxMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: mat.metalness, roughness: mat.roughness, side: THREE.DoubleSide, transparent: mat.transparent, opacity: mat.opacity, depthWrite: mat.depthWrite, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 1.5 });
+      if (cut) boxMat.clippingPlanes = [this.clipPlane];
+      const box = new THREE.InstancedMesh(boxGeom, boxMat, list.length);
+      box.instanceMatrix = mesh.instanceMatrix;
+      box.instanceColor = mesh.instanceColor;
+      box.castShadow = mesh.castShadow;
+      box.receiveShadow = mesh.receiveShadow;
+      box.visible = false;
+      box.raycast = () => {}; // picking goes to the batch itself
+      box.computeBoundingSphere();
+      group.add(box);
+      batch.box = box;
+      batch.radius = geom.boundingSphere!.radius;
+      batch.centers = new Float32Array(3 * list.length);
+      list.forEach((item, k) => this.setCenter(batch, k, item.pos, item.quat));
+      mesh.raycast = (raycaster, hits) => this.raycastBatch(batch, raycaster, hits);
       if (cut) {
         for (const sm of this.stencilMaterials()) {
           const st = new THREE.InstancedMesh(geom, sm, list.length);
@@ -1488,6 +1661,7 @@ export class Viewer {
       mesh.castShadow = showy && !seeThrough;
       mesh.receiveShadow = showy;
       mesh.userData.placedId = item.id;
+      mesh.raycast = treeRaycast;
       const g = new THREE.Group();
       g.position.set(item.pos[0], item.pos[1], item.pos[2]);
       g.quaternion.set(item.quat[0], item.quat[1], item.quat[2], item.quat[3]);
@@ -1512,8 +1686,18 @@ export class Viewer {
           g.add(stencil);
         }
       }
+      // A large assembly draws a part placed once by its size on screen too (applyDetail).
+      let box: THREE.Mesh | undefined;
+      if (large && !ghost) {
+        box = new THREE.Mesh(boxOf(geom), mat);
+        box.castShadow = mesh.castShadow;
+        box.receiveShadow = mesh.receiveShadow;
+        box.visible = false;
+        box.raycast = () => {}; // picking goes to the part itself
+        g.add(box);
+      }
       group.add(g);
-      into?.set(item.id, { group: g, mesh, lines: ls, color });
+      into?.set(item.id, { group: g, mesh, lines: ls, color, box });
     }
   }
 
@@ -1565,6 +1749,7 @@ export class Viewer {
     for (const id of [...this.asmSelected]) if (!this.placed.has(id)) this.asmSelected.delete(id);
     this.paintPlaced();
     this.tinted.clear(); // the batches are new, with the colors of the parts
+    this.growTrees();
     if (target && this.placed.has(target) && this.gizmo) this.gizmo.attach(this.handleObject(target)!);
     else this.gizmoTarget = null;
     if (this.gizmoHelper) this.gizmoHelper.visible = !!this.gizmoTarget;
@@ -1694,6 +1879,7 @@ export class Viewer {
       o.quat = [...quat] as [number, number, number, number];
       o.batch.mesh.setMatrixAt(o.index, matrixOf(pos, quat));
       o.batch.mesh.instanceMatrix.needsUpdate = true;
+      this.setCenter(o.batch, o.index, pos, quat);
       if (this.gizmoTarget === id && this.proxy) {
         this.proxy.position.set(pos[0], pos[1], pos[2]);
         this.proxy.quaternion.set(quat[0], quat[1], quat[2], quat[3]);
