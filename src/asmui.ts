@@ -20,6 +20,7 @@ import {
   groupTree,
   removeGroup,
   removeInstances,
+  replacePart,
   freeSpot,
   instancesOf,
   linkedWrites,
@@ -41,7 +42,7 @@ import type { BuildResult, FaceMeta } from "./engine.ts";
 import { findMateFace, measureFaces, solveMates } from "./mates.ts";
 import type { FaceMeasure, Mate, MateEnd, MateGeom } from "./mates.ts";
 import type { Kernel, PlacedRef } from "./kernel.ts";
-import type { Overlap, SplitStep } from "./asmkernel.ts";
+import type { Clearance, Overlap, SplitStep } from "./asmkernel.ts";
 import { billOfMaterials, bomCSV } from "./bom.ts";
 import { planMaterials, readPartsList } from "./partslist.ts";
 import type { MaterialPlan, PartsList } from "./partslist.ts";
@@ -61,7 +62,7 @@ import { alignOffset, assemblySummary, boxOfAll, briefPhrase, circleStep, matche
 import type { AsmReply, GroupFacts, PartFacts, PlacementFacts, Where } from "./asmassist.ts";
 import { linedUp, lineReport, pairLines, placeLine, roundLines } from "./lineup.ts";
 import { briefOf, checkFeatures, describeDoc, firstSentence } from "./assist.ts";
-import type { Placed, RoundLine } from "./lineup.ts";
+import type { Pairing, Placed, RoundLine } from "./lineup.ts";
 import { shapeDoc } from "./shapes.ts";
 import { PURCHASE_DEFAULTS, parsePrefixes, purchasedKind } from "./purchased.ts";
 import type { PurchaseRules } from "./purchased.ts";
@@ -170,6 +171,11 @@ function chooseFrom(): number {
 }
 
 /** A part of one imported solid: STEP text, the kernel's own text, or (format "ref") a solid in the geometry cache read from `source`. */
+/** Two center lines this close, in millimeters, line up (the hole alignment check of the Tools menu). */
+const ALIGN_TOL = 0.01;
+/** Where the clearance limit last used is kept. */
+const CLEARANCE_KEY = "mill-clearance-mm";
+
 const stepPart = (label: string, data: string, format: "step" | "brep" | "ref" = "step", source?: string): PartDocument => ({
   ...emptyDocument(label),
   features: [{ id: newId("im"), type: "import", name: `Import ${label}`, format, data, ...(source ? { source } : {}) }],
@@ -192,6 +198,14 @@ export class AssemblyUI {
   /** While a mate is being made: the first face picked (on the part that will move). */
   /** The result of the last overlap check, or null if none is shown. Any change to the assembly clears it. */
   overlapsFound: Overlap[] | null = null;
+  /** The result of the last clearance check: the pairs of parts closer than the limit (mm), closest first. */
+  clearanceFound: { limit: number; pairs: Clearance[] } | null = null;
+  /** The result of the last hole alignment check: holes that meet a hole, pin or screw of another part. */
+  alignFound: Pairing[] | null = null;
+  /** Tools > Show Center of Mass: the mark of the center of mass is drawn over the view. */
+  showCom = false;
+  /** The center of mass of the parts with a material, in the assembly, as last worked out; null with none. */
+  private com: V3 | null = null;
   /** Exploded view, from 0 (assembled) to 1: the parts are shown pushed apart from the middle. Display only. */
   explode = 0;
   /** The Repeat form in the panel of a placed part: what the next Make Copies will do. */
@@ -289,7 +303,7 @@ export class AssemblyUI {
     this.selected = null;
     this.selectedMate = null;
     this.mateErrors = {};
-    this.overlapsFound = null;
+    this.clearChecks();
     this.showBom = false;
     this.listReport = null;
     this.showHardware = false;
@@ -1056,7 +1070,7 @@ export class AssemblyUI {
     if (this.undoStack.length > 100) this.undoStack.shift();
     while (this.undoStack.length > 1 && this.undoStack.reduce((n, t) => n + t.length, 0) > 4e8) this.undoStack.shift();
     this.redoStack = [];
-    this.overlapsFound = null;
+    this.clearChecks();
     if (this.explode > 0) {
       // A change is made on the assembled parts: the exploded view closes first.
       this.explode = 0;
@@ -1074,7 +1088,7 @@ export class AssemblyUI {
   private restore(from: string[], to: string[]): void {
     if (!this.asm || !from.length) return;
     to.push(this.snap());
-    this.overlapsFound = null;
+    this.clearChecks();
     this.dirty = true;
     this.asm = this.unsnap(from.pop()!);
     if (!this.selectedInstance()) this.selected = null;
@@ -1095,7 +1109,7 @@ export class AssemblyUI {
     const inst = this.asm?.instances.find((i) => i.id === id);
     if (!inst || !this.asm) return;
     if (this.dragStart === null) this.dragStart = this.snap();
-    this.overlapsFound = null;
+    this.clearChecks();
     inst.pos = pos.map((v) => +v.toFixed(6)) as V3;
     inst.quat = quat;
     if (!done && this.asm.mates?.length) {
@@ -2144,6 +2158,145 @@ export class AssemblyUI {
     }
   }
 
+  /** The results of the checks leave the panel: any change to the assembly makes them out of date. */
+  private clearChecks(): void {
+    this.overlapsFound = null;
+    this.clearanceFound = null;
+    this.alignFound = null;
+  }
+
+  /** The clearance limit last used, in millimeters. */
+  private clearanceLimit(): number {
+    const v = Number(localStorage.getItem(CLEARANCE_KEY));
+    return Number.isFinite(v) && v > 0 ? v : 1;
+  }
+
+  /**
+   * Look for placed parts closer than `limit` millimeters that do not touch, and list the pairs. Hardware is left
+   * out: a screw stands close to the wall of a clearance hole by design.
+   */
+  async checkClearance(limit = this.clearanceLimit()): Promise<void> {
+    const asm = this.asm;
+    if (!asm || this.checking || asm.instances.length < 2) return;
+    this.checking = true;
+    this.deps.toast("Checking the clearance between the parts", 60000);
+    try {
+      const hardware = new Set(this.membersOf(HARDWARE_SET).map((i) => i.id));
+      const refs = (await this.placedRefs()).filter((r) => !hardware.has(r.id));
+      const pairs = await this.deps.kernel.asmClearances(refs, limit);
+      if (this.asm !== asm) return;
+      localStorage.setItem(CLEARANCE_KEY, String(limit));
+      this.clearChecks();
+      this.clearanceFound = { limit, pairs };
+      const within = `${fmtLen(limit, 3)} ${getLengthUnit()}`;
+      this.deps.toast(pairs.length ? `${pairs.length} pair${pairs.length === 1 ? "" : "s"} of parts closer than ${within}` : `No parts closer than ${within}`, 3600);
+      this.render();
+    } catch (err: any) {
+      this.deps.toast(String(err?.message ?? err), 4200);
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  /**
+   * Pair the holes, pins and screws of the selected parts (of every part, with none selected) with those of the
+   * other parts where the two meet, and list the pairs whose center lines are apart.
+   */
+  checkHoleAlignment(): void {
+    const asm = this.asm;
+    if (!asm || asm.instances.length < 2) return;
+    const shown = asm.instances.filter((i) => !i.hidden);
+    const chosen = new Set(this.selectedIds());
+    const placed = (list: AsmInstance[]): Placed[] => {
+      const out: Placed[] = [];
+      for (const i of list) for (const l of this.linesOf(i.part) ?? []) out.push({ id: i.id, name: i.name, line: placeLine(l, i.pos, i.quat) });
+      return out;
+    };
+    // With no selection every part is checked with every other: one list on both sides, so that a pair found from
+    // each end is reported once.
+    const all = chosen.size ? null : placed(shown);
+    const these = all ?? placed(shown.filter((i) => chosen.has(i.id)));
+    const others = all ?? placed(shown.filter((i) => !chosen.has(i.id)));
+    // Only lines that meet count: a hole whose stretch ends where the stretch of the other begins, or overlaps it.
+    const pairs = pairLines(these, others, ALIGN_TOL).filter((q) => q.b && q.gap <= 0.1);
+    this.clearChecks();
+    this.alignFound = pairs;
+    const lined = pairs.filter((q) => linedUp(q, ALIGN_TOL)).length;
+    this.deps.toast(pairs.length ? `${lined} of ${pairs.length} line${pairs.length === 1 ? "" : "s"} up` : "No hole meets a hole, pin or screw of another part", 3600);
+    this.render();
+  }
+
+  /** Tools > Show Center of Mass: the mark of the center of mass over the view, on or off. */
+  toggleCom(): void {
+    this.showCom = !this.showCom;
+    this.drawOverlay();
+  }
+
+  /** The marks drawn over the view of the assembly: the center of mass, while Show Center of Mass is on. */
+  drawOverlay(): void {
+    const el = $("ov-static");
+    if (!this.active || !this.showCom || !this.com) {
+      el.innerHTML = "";
+      return;
+    }
+    const [x, y] = this.deps.viewer.project(this.com);
+    el.innerHTML = `<g class="com" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})"><circle r="7"/><path d="M0 0V-7A7 7 0 0 1 7 0ZM0 0V7A7 7 0 0 1 -7 0Z"/></g>`;
+  }
+
+  /**
+   * Put the part in a file (a Mill part, or a STEP file of one solid) in place of the part of the given placements.
+   * The placements keep their places and mates; a mate face that the new part lacks by name is found again by
+   * place and direction.
+   */
+  async replaceFile(instIds: string[], name: string, text: string, path?: string): Promise<void> {
+    const asm = this.asm;
+    if (!asm) return;
+    try {
+      if (outlineKind(name, text.slice(0, 4000))) throw new Error(`${name} holds flat outlines and no solid`);
+      let doc: PartDocument;
+      if (/\.(step|stp)$/i.test(name) || text.trimStart().startsWith("ISO-10303-21")) {
+        if (!this.deps.kernel.native && text.length > 30e6) throw new Error("This STEP file is too large for the built-in kernel (limit 30 MB). The desktop app with the native kernel has no limit");
+        const read = await this.readStep(name, text.length, () => this.deps.kernel.splitSTEP(text));
+        if (!read || this.asm !== asm) return;
+        if (read.split.places.length > 1) throw new Error(`${name} holds ${read.split.places.length} solids. Replace takes a file of one part`);
+        doc = stepPart(name.replace(/\.[^.]+$/, ""), text);
+      } else {
+        const parsed = JSON.parse(text);
+        if (!parsed || parsed.format !== "mill-part" || !Array.isArray(parsed.features)) throw new Error(`${name} is not a Mill part or a STEP file`);
+        doc = parsed as PartDocument;
+      }
+      const ids = new Set(instIds.filter((id) => asm.instances.some((i) => i.id === id)));
+      if (!ids.size) return;
+      this.edit(() => replacePart(asm, ids, doc, { source: name, path }));
+      await this.rebuild();
+      if (this.asm !== asm) return;
+      const lost = this.refindMateFaces(ids);
+      this.solve(false);
+      this.show();
+      this.deps.changed();
+      const what = ids.size === 1 ? asm.instances.find((i) => ids.has(i.id))!.name : `${ids.size} placements`;
+      this.deps.toast(`Replaced ${what} with ${name}${lost ? `. ${lost} mate face${lost === 1 ? " was" : "s were"} not found on the new part` : ""}`, lost ? 5200 : 3000);
+    } catch (err: any) {
+      this.deps.toast(String(err?.message ?? err), 4200);
+    }
+  }
+
+  /** After a part is replaced: a mate face of a replaced placement that has gone by name is found again by place and direction. */
+  private refindMateFaces(ids: Set<string>): number {
+    let lost = 0;
+    for (const m of this.asm?.mates ?? []) {
+      for (const end of [m.a, m.b]) {
+        if (!ids.has(end.inst)) continue;
+        const faces = this.facesOf(end.inst);
+        if (findMateFace(faces, end.face)) continue;
+        const f = findMateFace(faces, { type: end.face.type, c: end.face.c, n: end.face.n });
+        if (f) end.face = { name: f.name, type: f.type, c: f.c, n: f.n };
+        else lost++;
+      }
+    }
+    return lost;
+  }
+
   /** The whole assembly as one STEP file: each placed part a named solid in its place. */
   async exportSTEP(): Promise<void> {
     const asm = this.asm;
@@ -2628,6 +2781,7 @@ export class AssemblyUI {
     $("banner").innerHTML = "";
     $("banner").classList.remove("show");
     for (const id of ["ov-static", "ov-handle"]) $(id).innerHTML = "";
+    this.drawOverlay();
     const name = $<HTMLInputElement>("docname");
     if (document.activeElement !== name) name.value = this.asm!.name;
     this.renderStatus();
@@ -2997,6 +3151,66 @@ export class AssemblyUI {
             h("span", { class: "badge", html: "!" }),
             h("span", { class: "name" }, `${nameOf(o.a)} and ${nameOf(o.b)}`),
             h("span", { class: "tag" }, `${fmtNum(o.volume, o.volume < 10 ? 2 : 0)} mm³`),
+          ),
+        );
+      }
+    }
+    // The two parts of a row of a check, picked out in the view.
+    const showPair = (a: string, b: string): void => {
+      this.selected = null;
+      this.selectedMate = null;
+      this.deps.viewer.setPlacedHandle(null);
+      this.deps.viewer.setPlacedHighlight(null, [a, b]);
+    };
+    const unit = getLengthUnit();
+    if (this.clearanceFound) {
+      const { limit, pairs } = this.clearanceFound;
+      el.append(h("div", { class: "panel-title sub" }, "Clearance"));
+      const field = h("input", { class: "limit", value: fmtLen(limit, 3), title: "Pairs of parts closer than this, not touching. Hardware is left out" }) as HTMLInputElement;
+      field.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if ((ev as KeyboardEvent).key === "Enter") field.blur();
+      });
+      field.addEventListener("change", () => {
+        const v = evalLength(field.value);
+        if (v !== null && v > 0) void this.checkClearance(v);
+        else field.value = fmtLen(limit, 3);
+      });
+      el.append(h("label", { class: "checkline" }, h("span", {}, "Closer than"), field, h("span", {}, unit)));
+      if (!pairs.length) el.append(h("div", { class: "empty" }, "None."));
+      for (const c of pairs) {
+        el.append(
+          h("div", { class: "row overlap", title: "Click to show both", onclick: () => showPair(c.a, c.b) },
+            h("span", { class: "badge", html: "!" }),
+            h("span", { class: "name" }, `${nameOf(c.a)} and ${nameOf(c.b)}`),
+            h("span", { class: "tag" }, `${fmtLen(c.gap, 3)} ${unit}`),
+          ),
+        );
+      }
+    }
+    if (this.alignFound) {
+      const pairs = this.alignFound;
+      const lined = pairs.filter((q) => linedUp(q, ALIGN_TOL)).length;
+      el.append(h("div", { class: "panel-title sub" }, "Hole Alignment"));
+      el.append(h("div", { class: "empty" }, pairs.length ? `${lined} of ${pairs.length} line up.` : "No hole meets a hole, pin or screw of another part."));
+      // The lines that are off, one row for each two placements, with the largest distance between center lines.
+      const groups = new Map<string, Pairing[]>();
+      for (const q of pairs) {
+        if (linedUp(q, ALIGN_TOL)) continue;
+        const k = `${q.a.id}|${q.b!.id}`;
+        groups.set(k, [...(groups.get(k) ?? []), q]);
+      }
+      for (const list of groups.values()) {
+        const [a, b] = [list[0].a, list[0].b!];
+        const most = Math.max(...list.map((q) => q.offset));
+        // One move of the first part lines up every pair only where all are off by the same move.
+        const same = list.every((q) => Math.hypot(q.shift[0] - list[0].shift[0], q.shift[1] - list[0].shift[1], q.shift[2] - list[0].shift[2]) < 1e-3 && q.angle < 0.1);
+        const move = list[0].shift.map((v) => fmtLen(v, 3)).join(", ");
+        el.append(
+          h("div", { class: "row overlap", title: same ? `Moving ${a.name} by ${move} ${unit} lines up ${list.length === 1 ? "the two" : `all ${list.length}`}` : "The two parts space their holes differently", onclick: () => showPair(a.id, b.id) },
+            h("span", { class: "badge", html: "!" }),
+            h("span", { class: "name" }, `${a.name} and ${b.name}`),
+            h("span", { class: "tag" }, `${list.length > 1 ? `${list.length} × ` : ""}${fmtLen(most, 3)} ${unit}`),
           ),
         );
       }
@@ -3476,23 +3690,38 @@ export class AssemblyUI {
     const box = assemblyBox(asm, this.boxOf);
     if (!box) {
       el.innerHTML = "";
+      this.com = null;
       return;
     }
     const d = box.max.map((v, k) => v - box.min[k]);
-    // Mass: volume times density for the parts that have a material.
+    // Mass: volume times density for the parts that have a material. The center of mass weighs the center of each
+    // such part (the middle of the box of the part where the kernel gave none) by the mass of the part.
     let grams = 0;
     let without = 0;
+    const moment: V3 = [0, 0, 0];
     for (const inst of asm.instances) {
       const part = partOf(asm, inst);
-      const vol = this.built.get(inst.part)?.result.volume ?? 0;
-      if (part?.doc.material) grams += (vol / 1000) * part.doc.material.density;
-      else without++;
+      const built = this.built.get(inst.part)?.result;
+      const vol = built?.volume ?? 0;
+      if (!part?.doc.material) {
+        without++;
+        continue;
+      }
+      const g = (vol / 1000) * part.doc.material.density;
+      grams += g;
+      const b = this.boxOf(inst.part);
+      const local = built?.centerOfMass ?? (b ? ([0, 1, 2].map((k) => (b.min[k] + b.max[k]) / 2) as V3) : null);
+      if (!local) continue;
+      const at = rotate(inst.quat, local);
+      for (let k = 0; k < 3; k++) moment[k] += g * (at[k] + inst.pos[k]);
     }
+    this.com = grams > 0 ? (moment.map((v) => v / grams) as V3) : null;
     const n = asm.instances.length;
     el.innerHTML =
       `<div><b>${fmtLen(d[0], 2)} × ${fmtLen(d[1], 2)} × ${fmtLen(d[2], 2)}</b> ${getLengthUnit()}</div>` +
       // A warning sign after the mass while placed parts have no material: the tip says what the mass leaves out.
-      (grams > 0 ? `<div>Mass <b>${fmtMass(grams)}</b>${without ? `<span class="nomat" title="The mass leaves out ${without} placed part${without === 1 ? "" : "s"} with no material. Part Info sets the material of a part">${ICONS.warn}</span>` : ""}</div>` : "");
+      (grams > 0 ? `<div>Mass <b>${fmtMass(grams)}</b>${without ? `<span class="nomat" title="The mass leaves out ${without} placed part${without === 1 ? "" : "s"} with no material. Part Info sets the material of a part">${ICONS.warn}</span>` : ""}</div>` : "") +
+      (this.com ? `<div>Center of mass <b>${this.com.map((v) => fmtLen(v, 2)).join(", ")}</b> ${getLengthUnit()}</div>` : "");
     if (n > 1) {
       const slider = h("input", { type: "range", min: "0", max: "100", step: "1", value: String(Math.round(this.explode * 100)), id: "explode", title: "Exploded view: the parts are drawn apart so that each part can be seen. The assembly does not change" });
       slider.addEventListener("input", () => this.setExplode(Number(slider.value) / 100));

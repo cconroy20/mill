@@ -314,6 +314,11 @@ function textLength(doc: PartDocument): number {
  * is not stored twice: the new instance uses the part that is there.
  */
 export function addPart(asm: AssemblyDocument, doc: PartDocument, opts: { source?: string; pos?: V3; path?: string } = {}): AsmInstance {
+  return addInstance(asm, partFor(asm, doc, opts).id, opts.pos);
+}
+
+/** The part of the assembly that holds the document: one already there with the same document, or a new one. */
+function partFor(asm: AssemblyDocument, doc: PartDocument, opts: { source?: string; path?: string } = {}): AsmPart {
   const text = JSON.stringify(doc);
   // Most parts differ in the length of their text already; only a part of the same length is compared in full.
   // (Comparing every part in full, for every part added, took most of a minute on an assembly of 900 parts.)
@@ -327,7 +332,24 @@ export function addPart(asm: AssemblyDocument, doc: PartDocument, opts: { source
     if (opts.path) part.path = opts.path;
     asm.parts.push(part);
   }
-  return addInstance(asm, part.id, opts.pos);
+  return part;
+}
+
+/**
+ * Puts the part in the document in place of the part of the given placements. Each placement keeps its place, turn,
+ * color, sub-assembly and mates, and takes the name of the new part. A part no longer placed leaves the assembly.
+ */
+export function replacePart(asm: AssemblyDocument, instIds: Set<string>, doc: PartDocument, opts: { source?: string; path?: string } = {}): AsmPart {
+  const part = partFor(asm, doc, opts);
+  for (const inst of asm.instances) {
+    if (!instIds.has(inst.id) || inst.part === part.id) continue;
+    inst.part = part.id;
+    inst.name = "";
+    inst.name = instanceName(asm, part);
+  }
+  const used = new Set(asm.instances.map((i) => i.part));
+  asm.parts = asm.parts.filter((p) => used.has(p.id));
+  return part;
 }
 
 export function addInstance(asm: AssemblyDocument, partId: string, pos: V3 = [0, 0, 0]): AsmInstance {

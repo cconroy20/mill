@@ -83,7 +83,7 @@ async function chooseAndOpen() {
 // The Export menu lists the exports of the part or of the assembly in view. The window reports which list applies and
 // which exports can be made now (a DXF of a face needs a selected flat face, for example); the menu is built again
 // when the report changes. Until the first report, the part list shows with every entry on.
-let exportState = { assembly: false, on: null, check: false };
+let exportState = { assembly: false, on: null, check: false, com: false };
 // The units checked under View > Units, kept for a menu built again.
 let menuUnits = "mm";
 const PART_EXPORTS = [
@@ -155,7 +155,16 @@ function buildMenu() {
       ],
     },
     // Menus of the application's own go between View and Window, as on other Mac programs.
-    { label: "Tools", submenu: [{ label: "Check Overlaps", enabled: exportState.check, click: () => send("check") }] },
+    {
+      label: "Tools",
+      submenu: [
+        { label: "Check Overlaps", enabled: exportState.check, click: () => send("check") },
+        { label: "Check Clearance", enabled: exportState.check, click: () => send("clearance") },
+        { label: "Check Hole Alignment", enabled: exportState.check, click: () => send("holes") },
+        { type: "separator" },
+        { label: "Show Center of Mass", type: "checkbox", checked: exportState.com, enabled: exportState.assembly, click: () => send("com") },
+      ],
+    },
     { label: "Export", submenu: exportItems },
     // Not the stock window menu: its Close Window would take Cmd+W, which closes a tab here.
     { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }, ...(isMac ? [{ type: "separator" }, { role: "front" }] : []), { type: "separator" }, cmd("Help", "help")] },
@@ -356,7 +365,7 @@ ipcMain.on("mill:units", (_ev, u) => {
 });
 
 ipcMain.on("mill:export-state", (_ev, st) => {
-  exportState = { assembly: !!st?.assembly, on: Array.isArray(st?.on) ? st.on.map(String) : null, check: !!st?.check };
+  exportState = { assembly: !!st?.assembly, on: Array.isArray(st?.on) ? st.on.map(String) : null, check: !!st?.check, com: !!st?.com };
   buildMenu();
 });
 

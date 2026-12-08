@@ -6,7 +6,7 @@ import { R } from "../src/kernel/index.ts";
 import { initKernel, NATIVE } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
 import { addPart, axisQuat, emptyAssembly } from "../src/assembly.ts";
-import { assemblySTEP, overlaps, placed, splitSTEP } from "../src/asmkernel.ts";
+import { assemblySTEP, clearances, overlaps, placed, splitSTEP } from "../src/asmkernel.ts";
 import type { PlacedBody } from "../src/asmkernel.ts";
 import { billOfMaterials, bomCSV } from "../src/bom.ts";
 import { groupSolids, nameSolids, stepSolids, stepTree } from "../src/stepnames.ts";
@@ -42,6 +42,21 @@ test("overlap: parts that cross share volume; parts that touch or stand apart sh
   assert.equal(found.length, 1);
   near(found[0].volume, 5 * 10 * 5);
   // The bodies of the parts are still usable.
+  near(R.measureVolume(plate), 4000);
+});
+
+test("clearance: parts closer than the limit, leaving out parts that touch or overlap", () => {
+  const plate = bodyOf(block(40, 20, 5));
+  const bar = bodyOf(block(10, 10, 10));
+  const item = (id: string, body: any, pos: [number, number, number]): PlacedBody => ({ id, name: id, body, pos, quat: [0, 0, 0, 1] });
+  // The plate top is at z = 5. One bar hangs 0.4 above, one rests on the plate, one is sunk in, one is 3 above.
+  const found = clearances([item("plate", plate, [0, 0, 0]), item("near", bar, [-12, 0, 5.4]), item("rest", bar, [12, 0, 5]), item("sunk", bar, [0, 0, 3]), item("high", bar, [0, 0, 8])], 1);
+  assert.deepEqual(found.map((c) => [c.a, c.b]), [["plate", "near"]]);
+  near(found[0].gap, 0.4);
+  near(found[0].pa[2], 5); near(found[0].pb[2], 5.4);
+  // A wider limit takes in the bar 3 above the plate; the pairs come closest first.
+  const wide = clearances([item("plate", plate, [0, 0, 0]), item("near", bar, [-12, 0, 5.4]), item("high", bar, [6, 0, 8])], 5);
+  assert.deepEqual(wide.map((c) => [c.b, +c.gap.toFixed(6)]), [["near", 0.4], ["high", 3]]);
   near(R.measureVolume(plate), 4000);
 });
 

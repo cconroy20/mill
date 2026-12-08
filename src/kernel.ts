@@ -1,6 +1,6 @@
 // Main-thread client for the engine worker.
 import type { RecognizedHole } from "./recognized.ts";
-import type { Overlap, SplitStep } from "./asmkernel.ts";
+import type { Clearance, Overlap, SplitStep } from "./asmkernel.ts";
 
 /** A placed part as the worker needs it: which built part, and where. */
 export interface PlacedRef {
@@ -182,6 +182,10 @@ export class Kernel {
   /** Pairs of placed parts that share volume. `key` names the part as given to buildPart. */
   asmOverlaps(items: PlacedRef[]): Promise<Overlap[]> {
     return this.call("asmOverlaps", { items });
+  }
+  /** Pairs of placed parts closer than `limit` mm that do not touch, closest first. */
+  asmClearances(items: PlacedRef[], limit: number): Promise<Clearance[]> {
+    return this.call("asmClearances", { items, limit });
   }
   /** One STEP file with every placed part in its place. */
   asmSTEP(items: PlacedRef[]): Promise<ArrayBuffer> {

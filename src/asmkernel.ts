@@ -87,6 +87,43 @@ export function overlaps(items: PlacedBody[]): Overlap[] {
   return out;
 }
 
+export interface Clearance {
+  a: string;
+  b: string;
+  /** The smallest distance between the two parts, mm. */
+  gap: number;
+  /** The two points that are that close, one on each part. */
+  pa: V3;
+  pb: V3;
+}
+
+/** Parts closer than this, in millimeters, touch: faces laid on faces by a mate are this close or closer. */
+const TOUCH = 1e-3;
+
+/**
+ * Pairs of placed parts closer than `limit` millimeters that do not touch. Parts that touch or share volume (the
+ * overlap check finds those) are left out. Only pairs whose boxes come within `limit` of each other are measured.
+ */
+export function clearances(items: PlacedBody[], limit: number): Clearance[] {
+  const shapes = items.map((i) => placed(i.body, i.pos, i.quat));
+  const boxes = shapes.map((s) => s.boundingBox.bounds as [V3, V3]);
+  const out: Clearance[] = [];
+  try {
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        const [a0, a1] = boxes[i];
+        const [b0, b1] = boxes[j];
+        if ([0, 1, 2].some((k) => a1[k] + limit <= b0[k] || b1[k] + limit <= a0[k])) continue; // the boxes are too far apart
+        const d = K.distance(shapes[i], shapes[j]);
+        if (d && d.distance > TOUCH && d.distance < limit) out.push({ a: items[i].id, b: items[j].id, gap: d.distance, pa: d.a, pb: d.b });
+      }
+    }
+  } finally {
+    for (const s of shapes) s.delete?.();
+  }
+  return out.sort((x, y) => x.gap - y.gap);
+}
+
 /** Every placed part in its place, as one shape (for a drawing of the assembly). The caller deletes the shape. */
 export function assemblyShape(items: PlacedBody[]): any {
   if (!items.length) throw new Error("The assembly has no parts to draw");

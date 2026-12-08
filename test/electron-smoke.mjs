@@ -84,9 +84,9 @@ for (const gone of ["Export…", "Isometric", "Quick Render", "Next Tab", "Reloa
 // selection is off until the selection is made.
 const exportMenu = () => app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === "Export")?.submenu.items.filter((i) => i.type !== "separator").map((i) => ({ label: i.label, enabled: i.enabled })));
 assert.deepEqual(menu.slice(-4), ["View", "Tools", "Export", "Window"], `the menus: ${menu.join(", ")}`);
-// Tools > Check Overlaps looks over the parts of an assembly: in a part the entry is off.
-const checkEntry = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === "Tools")?.submenu.items.map((i) => ({ label: i.label, enabled: i.enabled })));
-assert.deepEqual(checkEntry, [{ label: "Check Overlaps", enabled: false }], `the Tools menu: ${JSON.stringify(checkEntry)}`);
+// The Tools menu looks over the parts of an assembly: in a part every entry is off.
+const checkEntry = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === "Tools")?.submenu.items.filter((i) => i.type !== "separator").map((i) => ({ label: i.label, enabled: i.enabled })));
+assert.deepEqual(checkEntry, ["Check Overlaps", "Check Clearance", "Check Hole Alignment", "Show Center of Mass"].map((label) => ({ label, enabled: false })), `the Tools menu: ${JSON.stringify(checkEntry)}`);
 let exportList = [];
 for (let k = 0; k < 40; k++) {
   exportList = await exportMenu();

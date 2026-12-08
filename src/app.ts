@@ -113,7 +113,7 @@ interface NativeBridge {
   pathOf?(file: File): string;
   setUnits?(u: string): void;
   /** Tells the Export menu of the menu bar which list applies (part or assembly) and which exports can be made now. */
-  setExportState?(st: { assembly: boolean; on: string[]; check: boolean }): void;
+  setExportState?(st: { assembly: boolean; on: string[]; check: boolean; com: boolean }): void;
 }
 const native: NativeBridge | undefined = (window as any).millNative;
 if (native) document.body.classList.add("native");
@@ -121,6 +121,8 @@ if (native && (native as any).platform === "darwin") document.body.classList.add
 const AUTOSAVE_KEY = "mill.autosave.v1";
 /** Set while the file chooser was opened by Add Part of an assembly: the chosen file is added, not opened. */
 let addToAssembly = false;
+/** The placements whose part the next file chosen replaces (Replace… in the menu of a part), or null. */
+let replaceTarget: string[] | null = null;
 const LAST_SESSION_KEY = "mill.lastsession.v1";
 
 const state = {
@@ -1711,7 +1713,7 @@ function sketchCenter(sk: SketchFeature): V2 {
 let handleDrag: { pointerId: number } | null = null;
 
 function renderOverlay(): void {
-  if (asm.active) return;
+  if (asm.active) return asm.drawOverlay();
   const stat = document.getElementById("ov-static")!;
   const hand = document.getElementById("ov-handle")!;
   const planesShown = state.mode.kind === "pickPlane" || (features().length === 0 && state.mode.kind === "idle" && !asm.active);
@@ -4097,12 +4099,15 @@ function openPartMenu(instId: string, x: number, y: number): void {
   const inst = asm.asm?.instances.find((i) => i.id === instId);
   if (!asm.active || !inst) return;
   if (!inst.hidden) asm.select(instId);
+  const placements = asm.asm!.instances.filter((i) => i.part === inst.part).map((i) => i.id);
   const menu = $("menu");
   menu.innerHTML = "";
   const entry = (label: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
   menu.append(
     entry("Open", () => void openPartTab(inst.part)),
     entry("Edit", () => void asm.editPart(instId)),
+    entry("Replace…", () => replacePlacements([instId])),
+    ...(placements.length > 1 ? [entry("Replace All…", () => replacePlacements(placements))] : []),
     h("hr"),
     inst.hidden ? entry("Show", () => asm.setHidden(instId, false)) : entry("Hide", () => asm.setHidden(instId, true)),
     asm.shownAlone(instId) ? entry("Show All", () => asm.showAll()) : entry("Isolate", () => { asm.select(instId); asm.isolateSelected(); }),
@@ -4114,6 +4119,12 @@ function openPartMenu(instId: string, x: number, y: number): void {
   menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8))}px`;
   menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8))}px`;
 }
+/** Replace… in the menu of a part: the next file chosen takes the place of the part of these placements. */
+function replacePlacements(ids: string[]): void {
+  replaceTarget = ids;
+  $("fileinput").click();
+}
+
 /** A part tab that holds nothing yet: a new document goes into such a tab, not beside it. */
 const blankInView = (): boolean => !asm.open && features().length === 0 && !state.filePath && state.undo.length === 0 && state.redo.length === 0;
 
@@ -4873,7 +4884,7 @@ let sentExportState = "";
  * each change the list, from many places in the code.
  */
 function syncExportMenu(): void {
-  const st = asm.active ? { assembly: true, on: ASSEMBLY_EXPORTS, check: asm.asm!.instances.length > 1 } : { assembly: false, on: PART_EXPORTS.filter(exportAvailable), check: false };
+  const st = asm.active ? { assembly: true, on: ASSEMBLY_EXPORTS, check: asm.asm!.instances.length > 1, com: asm.showCom } : { assembly: false, on: PART_EXPORTS.filter(exportAvailable), check: false, com: false };
   const key = JSON.stringify(st);
   if (key === sentExportState) return;
   sentExportState = key;
@@ -4939,6 +4950,15 @@ function runCommand(command: string, arg: any): void {
       break;
     case "check":
       if (asm.active) void asm.checkOverlaps();
+      break;
+    case "clearance":
+      if (asm.active) void asm.checkClearance();
+      break;
+    case "holes":
+      if (asm.active) asm.checkHoleAlignment();
+      break;
+    case "com":
+      if (asm.active) asm.toggleCom();
       break;
     case "help":
       toggleHelp(true);
@@ -5173,12 +5193,20 @@ async function main(): Promise<void> {
     const input = ev.target as HTMLInputElement;
     const file = input.files?.[0];
     const add = addToAssembly && asm.active;
+    const replace = asm.active ? replaceTarget : null;
     addToAssembly = false;
+    replaceTarget = null;
     const big = file ? largeStepPath(file) : null;
-    if (file && add && big) void asm.addStepFile(file.name, big, file.size);
+    if (file && replace) void file.text().then((text) => asm.replaceFile(replace, file.name, text, native?.pathOf?.(file) || undefined));
+    else if (file && add && big) void asm.addStepFile(file.name, big, file.size);
     else if (file && add) void file.text().then((text) => asm.addFile(file.name, text, native?.pathOf?.(file) || undefined));
     else if (file) void openFile(file);
     input.value = "";
+  });
+  // A file window closed with no file chosen: the next file opened is opened, not added or put in place of a part.
+  $<HTMLInputElement>("fileinput").addEventListener("cancel", () => {
+    addToAssembly = false;
+    replaceTarget = null;
   });
   window.addEventListener("pointerdown", (ev) => {
     const el = ev.target as HTMLElement;

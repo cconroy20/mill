@@ -170,6 +170,12 @@ body.native.mac #helpbtn { top: 8px; }
 #partinfo .warn { color: var(--danger); }
 #partinfo .nomat { display: inline-flex; vertical-align: -2px; margin-left: 6px; color: #b26b00; }
 #partinfo .nomat svg { width: 14px; height: 14px; }
+/* The mark of the center of mass over the view of an assembly (Tools > Show Center of Mass). */
+#overlay .com circle { fill: #fff; stroke: var(--text); stroke-width: 1.5; }
+#overlay .com path { fill: var(--text); }
+/* The limit of the clearance check, at the head of the list of pairs. */
+#tree .checkline { display: flex; align-items: center; gap: 6px; padding: 2px 6px 6px; color: var(--muted); }
+#tree .checkline input { width: 64px; height: 24px; border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; font: inherit; text-align: right; background: var(--solid); color: var(--text); }
 
 #viewport { grid-area: view; position: relative; min-width: 0; min-height: 0; background: transparent; overflow: hidden; }
 #canvas { position: absolute; inset: 0; touch-action: none; }

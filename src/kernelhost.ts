@@ -5,7 +5,7 @@ import type { BuildResult } from "./engine.ts";
 import { withHoleClearance } from "./printcheck.ts";
 import { K } from "./kernel/index.ts";
 import { measureRefs } from "./measurekernel.ts";
-import { assemblySheet, assemblySTEP, overlaps, splitSTEP } from "./asmkernel.ts";
+import { assemblySheet, assemblySTEP, clearances, overlaps, splitSTEP } from "./asmkernel.ts";
 import type { PlacedBody } from "./asmkernel.ts";
 import { faceToDXF, sketchToDXF, projectionToDXF } from "./dxf.ts";
 import { drawingSheet, sheetToDXF, sheetToPDF } from "./drawing.ts";
@@ -105,6 +105,9 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
       }
       case "asmOverlaps":
         result = overlaps(placedBodies(payload.items));
+        break;
+      case "asmClearances":
+        result = clearances(placedBodies(payload.items), payload.limit);
         break;
       case "asmSTEP":
         result = await assemblySTEP(placedBodies(payload.items)).arrayBuffer();
