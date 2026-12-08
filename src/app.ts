@@ -51,6 +51,7 @@ import {
   nextName,
   profileArea,
   profileDepths,
+  profileLoops,
   profileOutline,
   scale,
   sub,
@@ -169,7 +170,7 @@ const sketcher = new Sketcher(viewer, document.getElementById("ov-sketch") as un
   onCreate: () => {
     renderInspector();
     // Deferred: the browser moves focus to the canvas as part of the same mouse press.
-    setTimeout(() => focusField(["w", "d", "len"]), 0);
+    setTimeout(() => focusField(["text", "w", "d", "len"]), 0);
   },
   onDimClick: (field) => focusField([field === "h" ? "h" : field]),
   onToolChange: () => {
@@ -1979,8 +1980,8 @@ function renderOverlay(): void {
   const frame = sk ? res.frames[sk.id] : undefined;
   if (sk && frame) {
     const d = builtShapes(solvedProfiles(sk))
-      .shapes.map((b) => b.profile)
-      .map((p) => profileOutline(p).map((q, i) => { const s = viewer.project(toWorld(frame, q)); return `${i ? "L" : "M"}${s[0].toFixed(1)} ${s[1].toFixed(1)}`; }).join("") + "Z")
+      .shapes.flatMap((b) => profileLoops(b.profile))
+      .map((loop) => loop.map((q, i) => { const s = viewer.project(toWorld(frame, q)); return `${i ? "L" : "M"}${s[0].toFixed(1)} ${s[1].toFixed(1)}`; }).join("") + "Z")
       .join(" ");
     out += `<path class="ghost-sketch" fill-rule="evenodd" d="${d}"/>`;
   }
@@ -2310,6 +2311,7 @@ function renderBanner(): void {
       t("crect", "crect", "Center rect", "T"),
       t("circle", "circle", "Circle", "C"),
       t("slot", "slot", "Slot", "O"),
+      tb("text", "Text", "Text (W): click to place a line of text, then type the words in the panel", () => sketcher.setTool("text"), { active: sketcher.tool === "text" }),
       tb("poly", "Line", "Line and arc outline (L). Press A while drawing for a tangent arc; click the first point or press Enter to close; Shift+Enter ends the chain open", () => sketcher.setTool("poly"), { active: sketcher.tool === "poly" }),
       tb("trim", "Trim", "Trim (K): click the piece of a line or arc to remove, between the nearest crossings. The crossing shapes become one path that shares the new end points", () => sketcher.setTool("trim"), { active: sketcher.tool === "trim" }),
       tb("project", "Project", "Project (Y): click an edge of the part that lies in the plane of the profile to bring the edge in as a guide that follows the part. The Dimension and constraint tools also take such an edge directly", () => sketcher.setTool("project"), { active: sketcher.tool === "project" }),
@@ -3413,6 +3415,8 @@ function profileLabel(p: Profile): [string, string] {
       return ["Slot", `${fmt(Math.hypot(p.x2 - p.x1, p.y2 - p.y1))} × ${fmt(2 * p.r)}`];
     case "poly":
       return ["Polygon", `${p.pts.length} points`];
+    case "text":
+      return ["Text", p.text.length > 16 ? `${p.text.slice(0, 15)}…` : p.text];
     case "path": {
       const c = pathChains(p);
       const open = c.openEnds.length + c.branches.length;
@@ -3663,6 +3667,32 @@ function renderSketchInspector(el: HTMLElement): void {
         F("r", "Radius", () => p.r, (v) => (p.r = v), { min: 0.0005 }),
         F("len", "Length", len, (v) => setPolar(v, ang()), { min: 0 }),
         F("ang", "Angle", ang, (v) => setPolar(len(), v), { unit: "°", step: 5 }),
+      );
+    } else if (p.type === "text") {
+      const words = h("input", { type: "text", value: p.text, spellcheck: false, "data-key": "text" }) as HTMLInputElement;
+      words.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") words.blur();
+      });
+      words.addEventListener("change", () => {
+        const t = words.value;
+        if (!t.trim()) {
+          words.value = p.text;
+          return;
+        }
+        if (t === p.text) return;
+        sketchLive = false;
+        p.text = t;
+        changed("commit", i);
+        renderInspector();
+      });
+      fieldRefs.set("text", { input: words, get: () => 0, sync: () => {} });
+      box.append(
+        h("div", { class: "field dp-text" }, h("label", {}, "Text"), words),
+        F("size", "Height", () => p.size, (v) => (p.size = v), { min: 0.01, step: 0.5 }),
+        F("x", "Center X", () => p.x, (v) => (p.x = v)),
+        F("y", "Center Y", () => p.y, (v) => (p.y = v)),
+        F("rot", "Rotation", () => p.rot ?? 0, (v) => (p.rot = v || undefined), { unit: "°", step: 5 }),
       );
     } else if (p.type === "path") {
       // Points and segments are looked up by id on every read: solving replaces the objects.
@@ -4006,7 +4036,7 @@ function shortcutList(): { title: string; rows: [string, string][] }[] {
   }
   if (state.mode.kind === "sketch") {
     return [
-      { title: "Drawing a profile", rows: [["V", "Select"], ["L", "Line (A switches the next piece to an arc)"], ["R  T", "Rectangle from a corner, from the center"], ["C", "Circle"], ["O", "Slot"], ["D", "Dimension"], ["K  U  B", "Trim, extend, split"], ["Y", "Project an edge of the part"], ["X", "Make the selected line a construction line, or a solid line again"], ["Enter", "Close the outline; then finish the profile"], ["Shift + Enter", "End a chain of lines open (a path)"], ["Delete", "Delete the selected shape"], ["Esc", "Stop the tool; then finish the profile"]] },
+      { title: "Drawing a profile", rows: [["V", "Select"], ["L", "Line (A switches the next piece to an arc)"], ["R  T", "Rectangle from a corner, from the center"], ["C", "Circle"], ["O", "Slot"], ["W", "Text"], ["D", "Dimension"], ["K  U  B", "Trim, extend, split"], ["Y", "Project an edge of the part"], ["X", "Make the selected line a construction line, or a solid line again"], ["Enter", "Close the outline; then finish the profile"], ["Shift + Enter", "End a chain of lines open (a path)"], ["Delete", "Delete the selected shape"], ["Esc", "Stop the tool; then finish the profile"]] },
       { title: "Constraints", rows: CONSTRAINT_KEYS.map((c) => [c.key, c.label] as [string, string]) },
       { title: "View", rows: view },
     ];
@@ -5516,7 +5546,7 @@ function setupKeyboard(): void {
       return;
     }
     if (m.kind === "sketch") {
-      const tools: Record<string, SketchTool> = { v: "select", r: "rect", t: "crect", c: "circle", o: "slot", l: "poly", k: "trim", u: "extend", b: "split", y: "project", d: "dim" };
+      const tools: Record<string, SketchTool> = { v: "select", r: "rect", t: "crect", c: "circle", o: "slot", w: "text", l: "poly", k: "trim", u: "extend", b: "split", y: "project", d: "dim" };
       for (const c of CONSTRAINT_KEYS) tools[c.key.toLowerCase()] = c.tool;
       // While a line is being drawn, A makes the next segment a tangent arc.
       if (key === "a" && sketcher.toggleArc()) return;

@@ -184,6 +184,7 @@ export const ICONS: Record<string, string> = {
   symmetric: P('<path d="M12 3v18" stroke-dasharray="3 3"/><path d="M9 6.5L4 12l5 5.5z"/><path d="M15 6.5l5 5.5-5 5.5z"/>'),
   fix: P('<rect x="6" y="11" width="12" height="9" rx="1.6"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/>'),
   slot: P('<rect x="3" y="8" width="18" height="8" rx="4"/>'),
+  text: P('<path d="M5 6V4h14v2M12 4v16M9 20h6"/>'),
   construction: P('<path d="M4 20L20 4" stroke-dasharray="6 3 1.5 3"/><circle cx="4" cy="20" r="1.6"/><circle cx="20" cy="4" r="1.6"/>'),
   path: P('<path d="M4 18l5-11 6 8 5-9"/><circle cx="4" cy="18" r="1.5"/><circle cx="20" cy="6" r="1.5"/>'),
   trim: P('<path d="M4 20L20 4"/><path d="M4 9l11 11" stroke-dasharray="2.5 3"/><circle cx="9.5" cy="14.5" r="1.6"/>'),

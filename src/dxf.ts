@@ -1,4 +1,5 @@
 // DXF export (R12 ASCII, millimeters): sketches, planar faces, and projected views.
+import { flatten, textContours } from "./text.ts";
 import { K, R } from "./kernel/index.ts";
 import type { Frame, Profile, V2, V3 } from "./model.ts";
 import { bulgeArc, cornerRadius, dot, faceFrame, polySegments, profileOutline, sub, unit } from "./model.ts";
@@ -300,6 +301,9 @@ export function profilePrims(p: Profile): Prim[] {
         return (arc.sweep > 0 ? { t: "arc", c: arc.c, r: arc.r, a0, a1 } : { t: "arc", c: arc.c, r: arc.r, a0: a1, a1: a0 }) as Prim;
       });
     }
+    case "text":
+      // Each outline of each letter as a closed polyline, the curves cut finely.
+      return textContours(p).flat().map((c) => ({ t: "poly", pts: flatten(c, 12), closed: true }) as Prim);
     default:
       return [{ t: "poly", pts: profileOutline(p), closed: true }];
   }

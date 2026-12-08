@@ -31,6 +31,8 @@ import { MISSING_GEOMETRY, add, builtShapes, projectEdge, sweepSpine, toWorld, b
 import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef } from "./match.ts";
 import type { Hit } from "./match.ts";
 import { holeToolProfile } from "./holes.ts";
+import { letterDepths, textContours } from "./text.ts";
+import type { TextContour } from "./text.ts";
 import { carryNames, edgeNameList, nameExtrusion, nameRevolution, nameRevolvedFaces, polylineSegs, uniqueNames } from "./naming.ts";
 import type { Names, RevSection, Source } from "./naming.ts";
 
@@ -179,7 +181,63 @@ function profileDrawing(p: Profile): any {
         .threePointsArcTo(a, [p.x1 - u[0] * p.r, p.y1 - u[1] * p.r])
         .close();
     }
+    case "text":
+      return textDrawing(p);
   }
+}
+
+/**
+ * The letters of a text shape as one drawing: in each letter the outer outlines add and the outlines inside them
+ * (the counter of an o) cut, and the letters are joined. Each curve of the font is drawn as short arcs of circles,
+ * each through three points of the curve: both kernels draw lines and arcs, and so does a milling machine.
+ */
+function textDrawing(p: Extract<Profile, { type: "text" }>): any {
+  if (!(p.size > 0)) throw new Error("Text needs a positive height");
+  if (!p.text.trim()) throw new Error("Text needs at least one letter");
+  const contour = (c: TextContour): any => {
+    let pen: any = R.draw(c.start);
+    let at = c.start;
+    c.segs.forEach((g, i) => {
+      // The last straight piece is left to close(), which draws the closing line.
+      if (g.k === "L") {
+        if (i < c.segs.length - 1) pen = pen.lineTo(g.p);
+        at = g.p;
+        return;
+      }
+      const a = at;
+      const point = (t: number): [number, number] => {
+        const u = 1 - t;
+        return g.k === "Q"
+          ? [u * u * a[0] + 2 * u * t * g.c[0] + t * t * g.p[0], u * u * a[1] + 2 * u * t * g.c[1] + t * t * g.p[1]]
+          : [u * u * u * a[0] + 3 * u * u * t * g.c1[0] + 3 * u * t * t * g.c2[0] + t * t * t * g.p[0], u * u * u * a[1] + 3 * u * u * t * g.c1[1] + 3 * u * t * t * g.c2[1] + t * t * t * g.p[1]];
+      };
+      const n = g.k === "Q" ? 2 : 4;
+      let from = a;
+      for (let k = 1; k <= n; k++) {
+        const to = k === n ? g.p : point(k / n);
+        const mid = point((k - 0.5) / n);
+        // Three points in a line make no arc.
+        const chord = Math.hypot(to[0] - from[0], to[1] - from[1]);
+        const bow = Math.abs((to[0] - from[0]) * (mid[1] - from[1]) - (to[1] - from[1]) * (mid[0] - from[0])) / (chord || 1);
+        if (chord < 1e-9) continue;
+        pen = bow < 1e-6 * Math.max(chord, 1e-3) ? pen.lineTo(to) : pen.threePointsArcTo(to, mid);
+        from = to;
+      }
+      at = g.p;
+    });
+    return pen.close();
+  };
+  let all: any = null;
+  for (const letter of textContours(p)) {
+    let d: any = null;
+    for (const { contour: c, depth } of letterDepths(letter)) {
+      const shape = contour(c);
+      d = d === null ? shape : depth % 2 ? d.cut(shape) : d.fuse(shape);
+    }
+    if (d) all = all === null ? d : all.fuse(d);
+  }
+  if (!all) throw new Error("Text needs at least one letter");
+  return all;
 }
 
 /** Combine the profiles of a sketch into one drawing; nested profiles become holes. */

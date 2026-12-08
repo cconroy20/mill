@@ -3,7 +3,7 @@
 import type { Anchor, DimKind, LineRef, Profile, SizeRef, SketchDim } from "./model.ts";
 import { kindOf } from "./sketchdims.ts";
 
-const TYPE_NAME: Record<Profile["type"], string> = { rect: "Rectangle", circle: "Circle", slot: "Slot", poly: "Polygon", path: "Path" };
+const TYPE_NAME: Record<Profile["type"], string> = { rect: "Rectangle", circle: "Circle", slot: "Slot", poly: "Polygon", path: "Path", text: "Text" };
 
 /** "Rectangle 1", "Circle 2": numbered per type in list order. */
 export function shapeName(profiles: Profile[], index: number): string {

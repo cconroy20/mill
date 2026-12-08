@@ -89,6 +89,7 @@ export function profilePoint(p: Profile, at: AnchorAt): V2 | null {
     switch (p.type) {
       case "rect":
       case "circle":
+      case "text":
         return [p.x, p.y];
       case "slot":
         return [(p.x1 + p.x2) / 2, (p.y1 + p.y2) / 2];
@@ -136,6 +137,7 @@ export function profilePoint(p: Profile, at: AnchorAt): V2 | null {
 export function anchorsOf(p: Profile): AnchorAt[] {
   switch (p.type) {
     case "circle":
+    case "text":
       return ["center", "left", "right", "top", "bottom"];
     case "slot":
       return ["center", "p1", "p2", "left", "right", "top", "bottom"];
@@ -292,6 +294,7 @@ export function translateProfile(p: Profile, dx: number, dy: number): Profile {
   switch (p.type) {
     case "rect":
     case "circle":
+    case "text":
       return { ...p, x: p.x + dx, y: p.y + dy };
     case "slot":
       return { ...p, x1: p.x1 + dx, y1: p.y1 + dy, x2: p.x2 + dx, y2: p.y2 + dy };

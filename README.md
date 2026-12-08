@@ -52,7 +52,7 @@ The Mac build for Apple silicon is the build in daily use. The other three are b
 Mill opens with a sample plate. File > New Part (or the + beside the tabs) starts an empty part.
 
 1. Click Profile (key S) and pick one of the three planes.
-2. Draw the outline: R for a rectangle from a corner, T for a rectangle from the center, C for a circle, O for a slot, L for lines and arcs. A shape drawn inside another becomes a hole.
+2. Draw the outline: R for a rectangle from a corner, T for a rectangle from the center, C for a circle, O for a slot, L for lines and arcs, W for a line of text. A shape drawn inside another becomes a hole; text cut into a face engraves the letters, and text extruded from a face raises them.
 3. Set the sizes by typing a number in the right panel, or press D and click a shape to add a dimension. Number fields accept units and arithmetic, such as `3in` or `25.4*2`. Under the fields of the selected shape, Offset adds a copy larger or smaller all round, Mirror a mirror image in an axis or a clicked line, and Pattern a row of copies or copies around a center.
 4. Press Enter to finish the profile.
 5. Click Extrude (E) and drag the arrow or type a distance. Dragging away from the part adds material. Dragging into the part cuts.
@@ -148,7 +148,7 @@ The ? button in the top right corner of the window lists the keys for the tools 
 | | H | Hole |
 | | P | Push/Pull the selected face |
 | | M | Measure |
-| Profile | R, T, C, O, L | Rectangle from a corner, rectangle from the center, circle, slot, lines and arcs |
+| Profile | R, T, C, O, W, L | Rectangle from a corner, rectangle from the center, circle, slot, text, lines and arcs |
 | | D | Dimension |
 | | K, U, B | Trim, extend, split |
 | | X | Construction line |
@@ -185,6 +185,6 @@ Copyright © 2026 Charlie Conroy. Mill is free software under the GNU General Pu
 
 ## Acknowledgments
 
-Mill is built on [OpenCASCADE](https://dev.opencascade.org), [replicad](https://replicad.xyz), [three.js](https://threejs.org) and [Electron](https://www.electronjs.org). The app includes the OpenCASCADE libraries, which are distributed under the LGPL 2.1 with the Open CASCADE exception.
+Mill is built on [OpenCASCADE](https://dev.opencascade.org), [replicad](https://replicad.xyz), [three.js](https://threejs.org) and [Electron](https://www.electronjs.org). The app includes the OpenCASCADE libraries, which are distributed under the LGPL 2.1 with the Open CASCADE exception. The letters of the Text tool come from the [Inter](https://rsms.me/inter/) typeface, under the SIL Open Font License 1.1 ([fonts/OFL.txt](fonts/OFL.txt)).
 
 Notes on building Mill from source, the tests and the layout of the code are in [DEVELOPING.md](DEVELOPING.md).

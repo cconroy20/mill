@@ -2,7 +2,7 @@
 // The sketch is drawn in an SVG overlay on top of the 3D viewport.
 import type { Viewer } from "./viewer.ts";
 import type { Anchor, AnchorAt, DimKind, Frame, LineRef, Profile, SizeRef, SketchDim, V2 } from "./model.ts";
-import { builtShapes, bulgeArc, bulgeMid, bulgeThrough, newId, pathChains, profileArea, profileContains, profileOutline, segmentPoints, toWorld } from "./model.ts";
+import { builtShapes, bulgeArc, bulgeMid, bulgeThrough, newId, pathChains, profileArea, profileContains, profileLoops, profileOutline, segmentPoints, toWorld } from "./model.ts";
 import { anchorPoint, anchorsOf, dropProfile, hasValue, kindOf, lineEdges, measureDim, profileLine, profilePoint, solveSketch } from "./sketchdims.ts";
 import { dimGeometry, isDimension, mirrorAxis, labelDefault, lineEnds, pointerKind, segDistance } from "./dimgeom.ts";
 import { evalLength, evalNumber, exprNames, fmtLen, getLengthUnit } from "./util.ts";
@@ -10,7 +10,7 @@ import { pruneShapeExprs, setShapeNumber } from "./params.ts";
 import { extend, extendTarget, nearestSegment, split, trim, trimPiece, weld } from "./pathops.ts";
 
 export type ConstraintTool = "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "tangent" | "equal" | "symmetric" | "fix";
-export type SketchTool = "select" | "rect" | "crect" | "circle" | "slot" | "poly" | "trim" | "extend" | "split" | "project" | "dim" | ConstraintTool;
+export type SketchTool = "select" | "rect" | "crect" | "circle" | "slot" | "text" | "poly" | "trim" | "extend" | "split" | "project" | "dim" | ConstraintTool;
 
 export const CONSTRAINT_TOOLS: SketchTool[] = ["coincident", "horizontal", "vertical", "parallel", "perpendicular", "tangent", "equal", "symmetric", "fix"];
 
@@ -382,7 +382,7 @@ export class Sketcher {
     const pts: V2[] = [[0, 0], ...this.snapPoints];
     this.profiles.forEach((p, i) => {
       if (i === skip) return;
-      if (p.type === "circle") pts.push([p.x, p.y]);
+      if (p.type === "circle" || p.type === "text") pts.push([p.x, p.y]);
       else if (p.type === "slot") pts.push([p.x1, p.y1], [p.x2, p.y2]);
       else if (p.type === "rect") pts.push([p.x, p.y], ...profileOutline(p));
       else if (p.type === "path") pts.push(...p.pts.map((q) => [q.x, q.y] as V2));
@@ -423,6 +423,8 @@ export class Sketcher {
 
   private handles(p: Profile): Handle[] {
     switch (p.type) {
+      case "text":
+        return []; // moved by dragging the letters; sized in the panel
       case "rect": {
         if (p.rot) return [];
         const corners: V2[] = [
@@ -555,7 +557,8 @@ export class Sketcher {
         const t = Math.max(0, Math.min(1, ((m[0] - a[0]) * dx + (m[1] - a[1]) * dy) / l2));
         if (Math.hypot(m[0] - (a[0] + t * dx), m[1] - (a[1] + t * dy)) < 6) near = true;
       }
-      const inside = raw ? profileContains(p, raw) : false;
+      // Text is picked anywhere in the box round the letters, not only on the strokes of the letters.
+      const inside = raw ? (p.type === "text" ? profileContains({ type: "poly", pts: profileOutline(p) }, raw) : profileContains(p, raw)) : false;
       const area = profileArea(p);
       if ((near || inside) && area < bestArea) {
         best = i;
@@ -637,6 +640,15 @@ export class Sketcher {
     const align = this.draft?.tool === "poly" ? this.draft.pts[this.draft.pts.length - 1] : null;
     const p = this.snap(ev, null, align);
     if (!p) return;
+    if (!this.draft && this.tool === "text") {
+      // A click puts a line of text there, a capital about 24 pixels high; the words are typed in the panel.
+      const raw = 24 / this.viewer.pixelsPerUnit();
+      const mag = 10 ** Math.floor(Math.log10(raw));
+      const size = [1, 2, 5, 10].map((k) => k * mag).reduce((a, b) => (Math.abs(b - raw) < Math.abs(a - raw) ? b : a));
+      this.create({ type: "text", x: p[0], y: p[1], text: "Text", size });
+      this.render();
+      return;
+    }
     if (!this.draft) {
       this.draftFromDown = true;
       if (this.tool === "rect" || this.tool === "crect") this.draft = { tool: this.tool, a: p, b: p };
@@ -1167,8 +1179,12 @@ export class Sketcher {
     const path = (pts: V2[], closed = true) =>
       pts.map((q, i) => `${i ? "L" : "M"}${q[0].toFixed(1)} ${q[1].toFixed(1)}`).join("") + (closed ? "Z" : "");
 
+    // The outline of a shape as SVG; the letters of a text shape are many outlines, their counters among them.
+    const outline = (p: Profile, closed = true) =>
+      profileLoops(p).map((loop) => path(loop.map((q) => this.px(q)), closed)).join("");
+
     // Filled region: nested profiles punch holes (even-odd rule), as they will in the solid.
-    const all = builtShapes(this.profiles).shapes.map((b) => path(profileOutline(b.profile).map((q) => this.px(q)))).join(" ");
+    const all = builtShapes(this.profiles).shapes.map((b) => outline(b.profile)).join(" ");
     if (all) out.push(`<path d="${all}" fill="rgba(61,139,253,0.13)" fill-rule="evenodd" stroke="none"/>`);
 
     this.profiles.forEach((p, i) => {
@@ -1177,12 +1193,14 @@ export class Sketcher {
         out.push(...this.pathGraphics(p, sel));
         return;
       }
+      if (p.type === "text" && sel) out.push(`<path d="${path(profileOutline(p).map((q) => this.px(q)))}" fill="none" stroke="#f08c00" stroke-width="1" stroke-dasharray="4 3"/>`);
+      const thin = p.type === "text" ? 0.6 : 1; // the strokes of small letters stay legible
       out.push(
         p.external
-          ? `<path d="${path(profileOutline(p).map((q) => this.px(q)), p.type === "circle")}" fill="none" stroke="${sel ? "#f08c00" : "#7048e8"}" stroke-width="${sel ? 2.2 : 1.6}" stroke-dasharray="4 3"/>`
+          ? `<path d="${outline(p, p.type === "circle")}" fill="none" stroke="${sel ? "#f08c00" : "#7048e8"}" stroke-width="${sel ? 2.2 : 1.6}" stroke-dasharray="4 3"/>`
           : p.construction
-          ? `<path d="${path(profileOutline(p).map((q) => this.px(q)))}" fill="none" stroke="${sel ? "#f08c00" : "#52606d"}" stroke-width="${sel ? 2 : 1.3}" stroke-dasharray="9 4 2 4"/>`
-          : `<path d="${path(profileOutline(p).map((q) => this.px(q)))}" fill="none" stroke="${sel ? "#f08c00" : "#1c64f2"}" stroke-width="${sel ? 2.4 : 1.8}"/>`,
+          ? `<path d="${outline(p)}" fill="none" stroke="${sel ? "#f08c00" : "#52606d"}" stroke-width="${(sel ? 2 : 1.3) * thin}" stroke-dasharray="9 4 2 4"/>`
+          : `<path d="${outline(p)}" fill="none" stroke="${sel ? "#f08c00" : "#1c64f2"}" stroke-width="${(sel ? 2.4 : 1.8) * thin}"/>`,
       );
     });
 
@@ -2242,6 +2260,7 @@ export function moveProfile(p: Profile, dx: number, dy: number): void {
   switch (p.type) {
     case "rect":
     case "circle":
+    case "text":
       p.x += dx;
       p.y += dy;
       break;

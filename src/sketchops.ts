@@ -186,6 +186,7 @@ export function offsetProfile(p: Profile, d: number): Profile | string {
     case "poly":
       return offsetPoly(c, d);
     case "path":
+    case "text":
       return "Offset works on rectangles, circles, slots and closed outlines";
   }
 }
@@ -213,6 +214,14 @@ export function mirrorProfile(p: Profile, a: V2, b: V2): Profile {
     case "circle":
       [c.x, c.y] = f([c.x, c.y]);
       break;
+    case "text": {
+      // Text keeps reading forward: the line of the copy is the mirror image of the line, turned to read left to right.
+      [c.x, c.y] = f([c.x, c.y]);
+      const line = (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI;
+      c.rot = normRot(2 * line - (c.rot ?? 0));
+      if (!c.rot) delete c.rot;
+      break;
+    }
     case "slot":
       [c.x1, c.y1] = f([c.x1, c.y1]);
       [c.x2, c.y2] = f([c.x2, c.y2]);
@@ -259,6 +268,14 @@ function placed(p: Profile, dx: number, dy: number, deg: number, center: V2): Pr
     case "circle":
       [c.x, c.y] = f([c.x, c.y]);
       break;
+    case "text": {
+      // Text turns all the way round with the pattern.
+      [c.x, c.y] = f([c.x, c.y]);
+      const r = ((((c.rot ?? 0) + deg + 180) % 360) + 360) % 360 - 180;
+      c.rot = r6(r === -180 ? 180 : r);
+      if (!c.rot) delete c.rot;
+      break;
+    }
     case "slot":
       [c.x1, c.y1] = f([c.x1, c.y1]);
       [c.x2, c.y2] = f([c.x2, c.y2]);

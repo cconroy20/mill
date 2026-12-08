@@ -1,5 +1,6 @@
 // Document model for Mill: a part is an ordered list of features.
-// This file has no dependencies so that the UI, the engine and the tests share it.
+// This file depends only on the pure text layout (text.ts), so that the UI, the engine and the tests share it.
+import { flatten, letterDepths, textBox, textContours } from "./text.ts";
 
 export type V3 = [number, number, number];
 export type V2 = [number, number];
@@ -71,6 +72,8 @@ type ProfileShape =
    */
   | { type: "poly"; pts: V2[]; bulge?: number[]; fillet?: number[] }
   | { type: "slot"; x1: number; y1: number; x2: number; y2: number; r: number } // rounded slot between two centers
+  /** A line of text centered on (x, y): size is the height of a capital letter, rot the turn in degrees. */
+  | { type: "text"; x: number; y: number; text: string; size: number; rot?: number }
   /**
    * Free lines and arcs. Each segment runs between two points, named by id; segments that meet share a point.
    * Ids are permanent, so a trim or a split never renumbers what dimensions, constraints and face names refer to.
@@ -727,6 +730,9 @@ export function profileOutline(p: Profile, segments = 64): V2[] {
       }
       return out.length ? out : p.pts.map((q) => [q.x, q.y] as V2);
     }
+    case "text":
+      // The box round the letters: the letters themselves are drawn from textContours.
+      return textBox(p);
     case "slot": {
       const out: V2[] = [];
       const a0 = Math.atan2(p.y2 - p.y1, p.x2 - p.x1);
@@ -742,6 +748,11 @@ export function profileOutline(p: Profile, segments = 64): V2[] {
       return out;
     }
   }
+}
+
+/** The closed outlines that draw a shape: one for most shapes, and every outline of every letter for text. */
+export function profileLoops(p: Profile, segments = 64): V2[][] {
+  return p.type === "text" ? textContours(p).flat().map((c) => flatten(c)) : [profileOutline(p, segments)];
 }
 
 export function profileArea(p: Profile): number {
@@ -768,6 +779,19 @@ export function profileArea(p: Profile): number {
       return Math.PI * p.r * p.r + 2 * p.r * Math.hypot(p.x2 - p.x1, p.y2 - p.y1);
     case "path":
       return Math.max(0, ...pathChains(p).loops.map((l) => profileArea(l.poly)));
+    case "text": {
+      // The letters, less their holes.
+      let a = 0;
+      for (const letter of textContours(p)) {
+        for (const { contour, depth } of letterDepths(letter)) {
+          const pts = flatten(contour);
+          let s2 = 0;
+          for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) s2 += pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1];
+          a += (depth % 2 ? -1 : 1) * Math.abs(s2 / 2);
+        }
+      }
+      return a;
+    }
   }
 }
 
@@ -787,6 +811,9 @@ export function profileContains(p: Profile, q: V2): boolean {
     case "path":
       // Inside an odd number of loops (a loop within a loop is a hole).
       return pathChains(p).loops.filter((l) => profileContains(l.poly, q)).length % 2 === 1;
+    case "text":
+      // Inside a letter: inside an odd number of the outlines of the letters (the counter of an o is outside).
+      return textContours(p).flat().filter((c) => profileContains({ type: "poly", pts: flatten(c) }, q)).length % 2 === 1;
     default: {
       const pts = profileOutline(p);
       let inside = false;

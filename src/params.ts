@@ -136,6 +136,7 @@ export const SHAPE_KEYS: Record<Profile["type"], string[]> = {
   slot: ["x1", "y1", "x2", "y2", "r"],
   path: [],
   poly: [],
+  text: ["x", "y", "size", "rot"],
 };
 
 /** The number behind a shape field ("d" is the diameter of a circle), or null if the shape has no such field. */
