@@ -86,8 +86,12 @@ body:not(.native) #tabs { padding-right: 290px; }
 #topbar > .pill[hidden] { display: none; }
 #topbar > .pill { display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 6px; border-radius: var(--radius); }
 #topbar > .pill.center { margin: 0 auto; }
-/* The desktop window keeps its close, minimize and zoom buttons at the top left: the bar starts clear of them. */
-body.native.mac #tabs { padding-left: 84px; }
+/* The desktop window keeps its close, minimize and zoom buttons at the top left. The row of tabs is taller there, with the
+   tabs centered on the line of the buttons, and the tabs start well clear of them. */
+body.native.mac #app { grid-template-rows: 44px 58px 1fr 28px; }
+body.native.mac #tabs { align-items: center; padding-top: 0; padding-left: 100px; }
+body.native.mac #tabs .tabadd { margin-bottom: 0; }
+body.native.mac #helpbtn { top: 8px; }
 #topbar button, #topbar input { -webkit-app-region: no-drag; }
 /* The name of the part or assembly heads the left panel. */
 #docname {
@@ -263,7 +267,7 @@ input.slide::-moz-range-thumb { width: 11px; height: 11px; border-radius: 50%; b
 #viewbtns { position: absolute; left: 12px; bottom: 8px; display: flex; gap: 2px; border-radius: 12px; padding: 3px; }
 /* Claude, apart from the views, at the bottom right of the view. */
 #assistwrap { position: absolute; right: 12px; bottom: 8px; display: flex; border-radius: 12px; padding: 3px; }
-#viewbtns button, #assistwrap button { border: 0; background: transparent; height: 28px; padding: 0 10px; border-radius: 9px; cursor: pointer; font-size: 13px; font-weight: 500; color: #475467; }
+#viewbtns button, #assistwrap button { border: 0; background: transparent; height: 28px; padding: 0 10px; border-radius: 9px; cursor: pointer; font-size: 13px; font-weight: 500; color: var(--text); }
 /* When the top bar sets its labels closer and smaller, the buttons at the foot of the view follow. */
 body:has(#topbar.snug) #viewbtns button, body:has(#topbar.snug) #assistwrap button { font-size: 12.5px; }
 #viewbtns button:hover, #assistwrap button:hover { background: var(--hover); color: var(--text); }
