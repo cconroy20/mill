@@ -132,6 +132,8 @@ export class Sketcher {
   snapPoints: V2[] = [];
 
   private draft: Draft | null = null;
+  private lineWanted: ((ends: [V2, V2]) => void) | null = null;
+  private lineHover: [V2, V2] | null = null;
   private cursor: V2 | null = null;
   private snapMark: V2 | null = null;
   private downPx: V2 | null = null;
@@ -313,6 +315,10 @@ export class Sketcher {
 
   /** Escape: abandon the shape being drawn, or fall back to the select tool. Returns false if nothing to cancel. */
   cancel(): boolean {
+    if (this.lineWanted) {
+      this.wantLine(null);
+      return true;
+    }
     if (this.dimField || this.picks.length) {
       this.closeField();
       this.dimReset();
@@ -566,6 +572,17 @@ export class Sketcher {
     const rect = this.viewer.dom.getBoundingClientRect();
     this.downPx = [ev.clientX - rect.left, ev.clientY - rect.top];
     this.draftFromDown = false;
+    if (this.lineWanted) {
+      const hit = this.pickAt(this.downPx, { line: true });
+      if (hit?.t === "line") {
+        const fn = this.lineWanted;
+        this.lineWanted = null;
+        this.lineHover = null;
+        this.cb.onToolChange();
+        fn(hit.ends);
+      }
+      return;
+    }
 
     if (this.isPickTool()) {
       this.dimClick(ev);
@@ -634,6 +651,12 @@ export class Sketcher {
   }
 
   private pointerMove(ev: PointerEvent): void {
+    if (this.lineWanted) {
+      const hit = this.pickAt(this.mousePx(ev), { line: true });
+      this.lineHover = hit?.t === "line" ? hit.ends : null;
+      this.render();
+      return;
+    }
     if (this.drag) {
       const sel = this.selected!;
       const p = this.snap(ev, sel);
@@ -1096,6 +1119,35 @@ export class Sketcher {
     return p ? !!p.construction : this.constructionMode;
   }
 
+  /**
+   * Add shapes made from the selected shape (copies, an offset, a mirror image) as one undo step; the last of them
+   * becomes the selected shape.
+   */
+  addShapes(ps: Profile[]): void {
+    if (!ps.length) return;
+    this.profiles.push(...ps);
+    this.resolve();
+    this.tool = "select";
+    this.selected = this.profiles.length - 1;
+    this.selectedDim = null;
+    this.cb.onChange(true);
+    this.cb.onSelect();
+    this.render();
+  }
+
+  /** True while a click on a straight line is awaited (the line to mirror a shape in). */
+  get wantsLine(): boolean {
+    return !!this.lineWanted;
+  }
+
+  /** Wait for a click on a straight line of the sketch, then call `fn` with its two ends; null stops waiting. */
+  wantLine(fn: ((ends: [V2, V2]) => void) | null): void {
+    this.lineWanted = fn;
+    this.lineHover = null;
+    this.cb.onToolChange();
+    this.render();
+  }
+
   private create(p: Profile): void {
     if (this.constructionMode) p.construction = true;
     this.profiles.push(p);
@@ -1170,6 +1222,10 @@ export class Sketcher {
       }
     }
     if (this.isPickTool()) out.push(...this.toolGraphics());
+    if (this.lineWanted && this.lineHover) {
+      const [a, b] = this.lineHover.map((q) => this.px(q));
+      out.push(`<path d="M${a[0].toFixed(1)} ${a[1].toFixed(1)}L${b[0].toFixed(1)} ${b[1].toFixed(1)}" fill="none" stroke="${HOVER_INK}" stroke-width="4" stroke-linecap="round" opacity="0.9"/>`);
+    }
     if ((this.tool === "trim" || this.tool === "extend") && this.trimHover) {
       // The piece a click would remove, in the select color.
       const d = this.trimHover.map((q, i) => { const v = this.px(q); return `${i ? "L" : "M"}${v[0].toFixed(1)} ${v[1].toFixed(1)}`; }).join("");

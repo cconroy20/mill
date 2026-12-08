@@ -428,6 +428,13 @@ body.sketching #tools { display: none; }
 .dp-fields .field label { font-size: 12px; color: var(--muted); }
 .dp-fields .field input[type="text"], .dp-val input[type="text"] { height: 26px; width: 92px; }
 .dp-xy { display: flex; align-items: center; gap: 4px; }
+.dp-copy { margin-top: 4px; }
+.dp-cprow { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0; }
+.dp-copy .dp-cp { border-color: var(--line); }
+.dp-copy .dp-go { height: 26px; padding: 0 10px; font-size: 12px; margin: 4px 0 2px; }
+.dp-copy .dp-cprow .dp-go { margin: 2px 0; }
+.dp-cpseg { margin: 4px 0 2px; }
+.dp-cpseg button { height: 22px; padding: 0 9px; font-size: 12px; }
 .dp-xy .dp-vn { width: 14px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; }
 .dp-xy .field { flex: 1; gap: 4px; }
 .dp-xy .field input[type="text"] { width: 100%; min-width: 0; }

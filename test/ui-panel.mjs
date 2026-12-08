@@ -224,7 +224,11 @@ await step("Finish stays clickable beside the wide inspector", async () => {
   const box = await page.locator('#banner').getByRole("button", { name: /Finish/ }).boundingBox();
   const insp = await page.locator("#inspector").boundingBox();
   assert.ok(box, "Finish button found");
-  assert.ok(box.x + box.width < insp.x, `Finish (${box.x + box.width}) clears the inspector (${insp.x})`);
+  // The drawing tools stand in the top bar, above the inspector: Finish clears the inspector to the side or above,
+  // and nothing covers the middle of the button.
+  assert.ok(box.x + box.width < insp.x || box.y + box.height <= insp.y, `Finish (${box.x + box.width}, ${box.y + box.height}) clears the inspector (${insp.x}, ${insp.y})`);
+  const top = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("button")?.textContent ?? "", [box.x + box.width / 2, box.y + box.height / 2]);
+  assert.match(top, /Finish/);
   assert.ok(insp.width <= 288.5, `inspector width ${insp.width}`);
   await shot("panel-8-full");
 });

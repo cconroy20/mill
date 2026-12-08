@@ -15,6 +15,7 @@ import { MOVIE_DEFAULTS, MOVIE_FPS, SWEEP_ENDS, makeMovie } from "./movie.ts";
 import type { MovieKind, MovieSettings, SweepFrom, SweepMode } from "./movie.ts";
 import type { Sel, Section } from "./viewer.ts";
 import { Sketcher, fmt } from "./sketcher.ts";
+import { mirrorProfile, offsetProfile, patternProfiles } from "./sketchops.ts";
 import type { SketchState, SketchTool } from "./sketcher.ts";
 import { hasValue, kindOf, solvedProfiles } from "./sketchdims.ts";
 import { dimText, kindLabel, shapeName } from "./dimtext.ts";
@@ -174,6 +175,7 @@ const sketcher = new Sketcher(viewer, document.getElementById("ov-sketch") as un
   onToolChange: () => {
     constrainOpen = false;
     renderBanner();
+    renderStatus();
   },
   onNotice: (msg) => toast(msg),
 });
@@ -2622,7 +2624,7 @@ function renderStatus(): void {
   const hints: Record<Mode["kind"], string> = {
     idle: "",
     pickPlane: "Click a plane or a flat face of the part",
-    sketch: "Click to draw · A while drawing a line for a tangent arc · Alt-drag to orbit · Shift-drag to pan · hold ⌘ to turn snapping off · Enter to finish",
+    sketch: sketcher.wantsLine ? "Click a straight line to mirror the shape in · Esc to cancel" : "Click to draw · A while drawing a line for a tangent arc · Alt-drag to orbit · Shift-drag to pan · hold ⌘ to turn snapping off · Enter to finish",
     pickRefs: "Click to add or remove · Enter when done",
     holePick: "Click a flat face of the part",
     holePlace: "Click the face to add holes · hold ⌘ to turn snapping off · Enter when done · Esc to cancel",
@@ -3535,6 +3537,70 @@ function renderSketchInspector(el: HTMLElement): void {
     }, label);
 
   // ----- shapes -----
+  /** Offset, Mirror and Pattern under the fields of the selected shape: each adds new shapes made from this one. */
+  const copyTools = (p: Profile): HTMLElement => {
+    const wrap = h("div", { class: "dp-copy" });
+    const open = (k: typeof copyOpen) => {
+      copyOpen = copyOpen === k ? null : k;
+      if (sketcher.wantsLine) sketcher.wantLine(null);
+      renderInspector();
+      renderStatus();
+    };
+    const tab = (k: NonNullable<typeof copyOpen>, label: string, title: string) => miniBtn(`dp-cp${copyOpen === k ? " on" : ""}`, title, label, null, () => open(k));
+    wrap.append(h("div", { class: "dp-cprow" }, tab("offset", "Offset", "A copy larger or smaller all round"), tab("mirror", "Mirror", "A mirror image in a line"), tab("pattern", "Pattern", "Copies in a row or around a center")));
+    const add = (made: Profile[] | string) => {
+      if (typeof made === "string") return void toast(made, 4200);
+      sketchLive = false;
+      sketcher.addShapes(made);
+      renderInspector();
+      renderStatus();
+    };
+    const go = (label: string, key: string, fn: () => void) => h("button", { class: "btn dp-go", type: "button", "data-key": key, onclick: fn }, label);
+    const field = (key: string, label: string, get: () => number, set: (v: number) => void, opts: Parameters<typeof numField>[4] = {}) => numField(key, label, get, (v) => set(v), opts);
+    if (copyOpen === "offset") {
+      const dist = field("cp-dist", "Distance", () => copyIn.dist, (v) => (copyIn.dist = v));
+      dist.title = "Larger all round for a positive distance, smaller for a negative one";
+      wrap.append(dist, go("Add Offset", "cp-offset", () => {
+        const r = offsetProfile(p, copyIn.dist);
+        add(typeof r === "string" ? r : [r]);
+      }));
+    } else if (copyOpen === "mirror") {
+      const about = (a: V2, b: V2) => add([mirrorProfile(p, a, b)]);
+      wrap.append(h("div", { class: "dp-cprow" },
+        go("X Axis", "cp-mx", () => about([0, 0], [1, 0])),
+        go("Y Axis", "cp-my", () => about([0, 0], [0, 1])),
+        go("Line…", "cp-mline", () => {
+          sketcher.wantLine((ends) => about(ends[0], ends[1]));
+          renderStatus();
+        }),
+      ));
+    } else if (copyOpen === "pattern") {
+      const seg = h("div", { class: "seg dp-cpseg" });
+      for (const [circ, label] of [[false, "Linear"], [true, "Circular"]] as [boolean, string][]) {
+        seg.append(h("button", { type: "button", class: copyIn.circular === circ ? "on" : "", "data-key": circ ? "cp-circ" : "cp-lin", onclick: () => {
+          copyIn.circular = circ;
+          renderInspector();
+        } }, label));
+      }
+      wrap.append(seg, field("cp-count", "Count", () => copyIn.count, (v) => (copyIn.count = Math.max(2, Math.round(v))), { unit: "", integer: true, min: 2 }));
+      if (copyIn.circular) {
+        wrap.append(
+          field("cp-cx", "Center X", () => copyIn.cx, (v) => (copyIn.cx = v)),
+          field("cp-cy", "Center Y", () => copyIn.cy, (v) => (copyIn.cy = v)),
+          field("cp-angle", "Angle", () => copyIn.angle, (v) => (copyIn.angle = v), { unit: "°", step: 15 }),
+        );
+      } else {
+        wrap.append(
+          field("cp-dx", "Step X", () => copyIn.dx, (v) => (copyIn.dx = v)),
+          field("cp-dy", "Step Y", () => copyIn.dy, (v) => (copyIn.dy = v)),
+        );
+      }
+      wrap.append(go("Add Pattern", "cp-pattern", () => add(patternProfiles(p, copyIn.circular
+        ? { kind: "circular", count: copyIn.count, center: [copyIn.cx, copyIn.cy], angle: copyIn.angle }
+        : { kind: "linear", count: copyIn.count, dx: copyIn.dx, dy: copyIn.dy }))));
+    }
+    return wrap;
+  };
   const shapeFields = (i: number, p: Profile): HTMLElement => {
     const F = (key: string, label: string, get: () => number, setv: (v: number) => void, opts: any = {}) => {
       const write = (v: number, phase: "live" | "commit") => {
@@ -3681,6 +3747,7 @@ function renderSketchInspector(el: HTMLElement): void {
         );
       });
     }
+    box.append(copyTools(p));
     return box;
   };
 
@@ -3854,6 +3921,9 @@ const dpOpen: Record<string, boolean> = {};
 let dpSketch = "";
 let dpScroll = 0;
 let dpRevealed = "";
+/** The copy form open under the selected shape of a sketch, and the numbers in it, kept for the session. */
+let copyOpen: "offset" | "mirror" | "pattern" | null = null;
+const copyIn = { dist: 1, count: 3, dx: 10, dy: 0, cx: 0, cy: 0, angle: 360, circular: false };
 /** Refreshes the live parts of the panel (status, measured values, problems) without rebuilding it. */
 let panelRefresh: (() => void) | null = null;
 const DP_SVG = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
