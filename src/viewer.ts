@@ -300,10 +300,15 @@ export interface Section {
 
 /**
  * Tool marks of a machined part, as two values for each vertex. `tangent` is the direction in the surface across
- * the marks, along which a highlight stretches; `markOn` is 0 for a face with no marks, 1 for rings and 2 for the arcs of a milled flat.
- *   A flat face is milled in straight passes, taken here along the direction in the face nearest to X.
- *   A round face (a hole, a boss, a turned diameter) has rings around its center line.
- *   Any other face (a fillet, a cone) has no marks.
+ * the marks, along which a highlight stretches; `markOn` is 0 for a face with no marks, 1 for straight lines and
+ * 2 for the arcs of a face mill. The cutter is taken to stand along Z, as on a mill.
+ *   A flat face square to Z (a top or a bottom) is face milled: arcs of the cutter, in passes along the direction in
+ *   the face nearest to X.
+ *   Any other flat face (a wall, a chamfer) is cut by the side of the cutter: straight lines that run level, along
+ *   the face.
+ *   A round face with its center line along Z (a hole, a boss, the corner of a pocket) has rings, level like the
+ *   lines of a wall; so does a round face that goes at least halfway round its center line (a turned diameter).
+ *   Any other face (the round of an edge, a cone, a torus) is smooth.
  * The marks follow these rules of the shop, not the real path of a cutter.
  */
 function markAttributes(md: MeshData, faces: FaceMeta[]): { tangent: Float32Array; on: Float32Array } {
@@ -312,6 +317,7 @@ function markAttributes(md: MeshData, faces: FaceMeta[]): { tangent: Float32Arra
   const on = new Float32Array(count);
   const byId = new Map(faces.map((f) => [f.id, f]));
   const nrm = md.normals;
+  const pos = md.positions;
   // Every vertex starts with some direction square to its normal (a zero direction would break the shading).
   for (let v = 0; v < count; v++) {
     const nx = nrm[3 * v], ny = nrm[3 * v + 1], nz = nrm[3 * v + 2];
@@ -321,24 +327,52 @@ function markAttributes(md: MeshData, faces: FaceMeta[]): { tangent: Float32Arra
     const l = Math.hypot(tx, ty, tz) || 1;
     tangent.set([tx / l, ty / l, tz / l, 1], 4 * v);
   }
+  const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  /** How far round its center line a round face goes, in radians, from the corners of its triangles. */
+  const span = (g: { start: number; count: number }, axis: { p: V3; d: V3 }): number => {
+    const d = axis.d;
+    const e1 = cross(d, Math.abs(d[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]);
+    const l1 = Math.hypot(...e1) || 1;
+    const u: V3 = [e1[0] / l1, e1[1] / l1, e1[2] / l1];
+    const w = cross(d, u);
+    const angles: number[] = [];
+    for (let i = g.start; i < g.start + g.count; i++) {
+      const v = md.indices[i];
+      const r: V3 = [pos[3 * v] - axis.p[0], pos[3 * v + 1] - axis.p[1], pos[3 * v + 2] - axis.p[2]];
+      angles.push(Math.atan2(r[0] * w[0] + r[1] * w[1] + r[2] * w[2], r[0] * u[0] + r[1] * u[1] + r[2] * u[2]));
+    }
+    if (angles.length < 2) return 0;
+    angles.sort((a, b) => a - b);
+    let gap = 2 * Math.PI - (angles[angles.length - 1] - angles[0]);
+    for (let k = 1; k < angles.length; k++) gap = Math.max(gap, angles[k] - angles[k - 1]);
+    return 2 * Math.PI - gap;
+  };
   for (const g of md.faceGroups) {
     const f = byId.get(g.faceId);
     if (!f) continue;
     let t: V3 | null = null;
+    let kind = 1;
     if (f.planar) {
       const n = f.n;
-      const base: V3 = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
-      const d = base[0] * n[0] + base[1] * n[1] + base[2] * n[2];
-      const pass: V3 = [base[0] - d * n[0], base[1] - d * n[1], base[2] - d * n[2]]; // along the passes of the cutter
-      t = [n[1] * pass[2] - n[2] * pass[1], n[2] * pass[0] - n[0] * pass[2], n[0] * pass[1] - n[1] * pass[0]]; // across the passes
-    } else if (f.axis) t = f.axis.d; // rings around the center line: a highlight runs along the line
+      if (Math.abs(n[2]) > 0.999) {
+        // Face milled: passes along the direction in the face nearest to X, arcs across them.
+        const base: V3 = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+        const d = base[0] * n[0] + base[1] * n[1] + base[2] * n[2];
+        const pass: V3 = [base[0] - d * n[0], base[1] - d * n[1], base[2] - d * n[2]];
+        t = cross(n, pass);
+        kind = 2;
+      } else {
+        // Cut by the side of the cutter: level lines along the face; across them is the steepest direction in the face.
+        t = cross(n, cross([0, 0, 1], n));
+      }
+    } else if (f.axis && (Math.abs(f.axis.d[2]) > 0.999 || span(g, f.axis) >= Math.PI - 1e-3)) t = f.axis.d; // rings: a highlight runs along the line
     if (!t) continue;
     const l = Math.hypot(t[0], t[1], t[2]);
     if (l < 1e-9) continue;
     for (let i = g.start; i < g.start + g.count; i++) {
       const v = md.indices[i];
       tangent.set([t[0] / l, t[1] / l, t[2] / l, 1], 4 * v);
-      on[v] = f.planar ? 2 : 1; // 2: a milled flat (arcs of the cutter); 1: a round face (rings)
+      on[v] = kind;
     }
   }
   return { tangent, on };
@@ -355,11 +389,12 @@ function addMarks(geom: THREE.BufferGeometry, md: MeshData, faces: FaceMeta[]): 
 /**
  * The material of a machined metal: the physically based material of three.js with stretched highlights, and a
  * few lines of shader that draw the marks of the cutter.
- *   Feed lines at two spacings (0.25 and 0.8 mm): a regular ridge for each pass, each pass a little deeper or
- *   shallower than the last, with a deeper scratch now and then.
- *   On a flat face the lines are arcs of a face mill 52 mm across, in rows 38 mm wide, each row a shade apart.
- *   On a round face the lines are rings.
- *   The lines waver slightly and their depth changes from patch to patch, as on a real part.
+ *   Feed lines at two spacings (0.25 and 0.8 mm): a regular ridge for each pass, each pass close to the depth of
+ *   the last, with a deeper scratch now and then.
+ *   On a face-milled flat the lines are arcs of a face mill 52 mm across, in rows 38 mm wide, each row a shade
+ *   apart, and the highlight stretches along the radius of the cutter, so that the sheen follows the arcs.
+ *   On a wall the lines run level; on a round face they are rings.
+ *   The depth of the lines changes a little from patch to patch, as on a real part.
  * Each spacing fades out before its lines get as small as a pixel, so that no moire shows.
  */
 function machinedMaterial(params: THREE.MeshStandardMaterialParameters): THREE.MeshPhysicalMaterial {
@@ -392,8 +427,8 @@ float markLines( float q, float pitch, float width ) {
 	float x = q / pitch;
 	float pass = floor( x );
 	float ridge = abs( fract( x ) - 0.5 ) - 0.25;
-	float scratch = step( 0.94, markHash( pass + 7.3 ) ) * ( 0.5 - abs( fract( x ) - 0.5 ) );
-	return ( ridge * ( 0.5 + 1.6 * markHash( pass ) ) + 0.7 * markNoise( x * 0.37 ) - 1.6 * scratch ) * clamp( 1.0 - 1.8 * width / pitch, 0.0, 1.0 );
+	float scratch = step( 0.985, markHash( pass + 7.3 ) ) * ( 0.5 - abs( fract( x ) - 0.5 ) );
+	return ( ridge * ( 0.8 + 0.4 * markHash( pass ) ) + 0.2 * markNoise( x * 0.37 ) - 1.2 * scratch ) * clamp( 1.0 - 1.8 * width / pitch, 0.0, 1.0 );
 }`,
       )
       .replace(
@@ -401,19 +436,23 @@ float markLines( float q, float pitch, float width ) {
         `#include <roughnessmap_fragment>
 	float markQ = vMarkS;
 	float markRow = 0.0;
+	// Across the marks, in the directions of the tangent and the bitangent: there the highlight stretches.
+	vec2 markDir = vec2( 1.0, 0.0 );
 	if ( vMarkOn > 1.5 ) {
-		// A milled flat: each row of the cutter leaves arcs.
+		// A face-milled flat: each row of the cutter leaves arcs; across an arc is the radius of the cutter.
 		float row = floor( vMarkS / 38.0 );
 		float across = vMarkS - ( row + 0.5 ) * 38.0;
-		markQ = vMarkU - sqrt( max( 676.0 - across * across, 0.0 ) );
+		float along = sqrt( max( 676.0 - across * across, 0.0 ) );
+		markQ = vMarkU - along;
 		markRow = markHash( row + 3.1 ) - 0.5;
+		markDir = normalize( vec2( across, max( along, 1.0 ) ) );
 	}
-	markQ += 0.3 * ( markNoise3( vMarkP * 0.11 ) - 0.5 );
+	markQ += 0.04 * ( markNoise3( vMarkP * 0.11 ) - 0.5 );
 	float markWidth = fwidth( markQ );
-	float markDepth = 0.45 + 1.1 * markNoise3( vMarkP * 0.06 + 11.0 );
+	float markDepth = 0.8 + 0.4 * markNoise3( vMarkP * 0.06 + 11.0 );
 	float marks = min( vMarkOn, 1.0 ) * markDepth * ( 0.55 * markLines( markQ, 0.25, markWidth ) + 0.45 * markLines( markQ + 31.7, 0.8, markWidth ) );
-	roughnessFactor = clamp( roughnessFactor * ( 1.0 + 1.0 * marks + 0.12 * markRow ), 0.04, 1.0 );
-	diffuseColor.rgb *= 1.0 + 0.14 * marks + 0.035 * markRow;`,
+	roughnessFactor = clamp( roughnessFactor * ( 1.0 + 0.6 * marks + 0.12 * markRow ), 0.04, 1.0 );
+	diffuseColor.rgb *= 1.0 + 0.07 * marks + 0.035 * markRow;`,
       )
       .replace(
         "#include <lights_physical_fragment>",
@@ -422,10 +461,12 @@ float markLines( float q, float pitch, float width ) {
 	// Faces with no tool marks (fillets, cones) shade evenly.
 	material.anisotropy *= min( vMarkOn, 1.0 );
 	material.alphaT = mix( pow2( material.roughness ), 1.0, pow2( material.anisotropy ) );
+	material.anisotropyT = tbn[ 0 ] * markDir.x + tbn[ 1 ] * markDir.y;
+	material.anisotropyB = tbn[ 1 ] * markDir.x - tbn[ 0 ] * markDir.y;
 #endif`,
       );
   };
-  mat.customProgramCacheKey = () => "mill-machined-3";
+  mat.customProgramCacheKey = () => "mill-machined-4";
   return mat;
 }
 

@@ -95,7 +95,7 @@ await step("glass casts a pale shadow: a fraction of the shadow of an opaque par
   await shot("quickrender-glass-shadow");
 });
 
-await step("a machined metal shows tool marks: passes on flat faces, rings on round faces, none on fillets or on other finishes", async () => {
+await step("a machined metal shows tool marks: arcs on a top or bottom, level lines on walls, rings on round faces, none on fillets or on other finishes", async () => {
   // A plate with a round boss and a fillet at the foot of the boss.
   const fs = await import("node:fs");
   const plate = JSON.parse(fs.readFileSync(new URL("../public/default-part.mill", import.meta.url), "utf8"));
@@ -106,18 +106,21 @@ await step("a machined metal shows tool marks: passes on flat faces, rings on ro
   // Which faces carry marks, and which way a highlight stretches on each.
   const marks = await page.evaluate(() => {
     const m = window.mill; const g = m.viewer.mesh.geometry; const on = g.getAttribute("markOn").array; const t = g.getAttribute("tangent").array;
-    const md = m.state.result.mesh; const out = { flat: 0, flatOn: 0, round: 0, roundOn: 0, other: 0, otherOn: 0, roundAlongAxis: true, flatInFace: true };
+    const md = m.state.result.mesh; const out = { flat: 0, flatOn: 0, wall: 0, wallOn: 0, round: 0, roundOn: 0, other: 0, otherOn: 0, roundAlongAxis: true, flatInFace: true, wallLevel: true };
     for (const grp of md.faceGroups) {
       const f = m.state.result.faces.find((q) => q.id === grp.faceId); const v = md.indices[grp.start];
-      const kind = f.planar ? "flat" : f.axis ? "round" : "other";
+      const kind = f.planar ? (Math.abs(f.n[2]) > 0.999 ? "flat" : "wall") : f.axis ? "round" : "other";
       out[kind]++; if (on[v] === (kind === "flat" ? 2 : 1)) out[kind + "On"]++;
       const d = [t[4 * v], t[4 * v + 1], t[4 * v + 2]];
       if (kind === "round" && Math.abs(Math.abs(d[0] * f.axis.d[0] + d[1] * f.axis.d[1] + d[2] * f.axis.d[2]) - 1) > 1e-6) out.roundAlongAxis = false;
-      if (kind === "flat" && Math.abs(d[0] * f.n[0] + d[1] * f.n[1] + d[2] * f.n[2]) > 1e-6) out.flatInFace = false;
+      if ((kind === "flat" || kind === "wall") && Math.abs(d[0] * f.n[0] + d[1] * f.n[1] + d[2] * f.n[2]) > 1e-6) out.flatInFace = false;
+      // On a wall the lines run level: across them is the steepest direction in the face, square to the level one.
+      if (kind === "wall" && Math.abs(d[0] * -f.n[1] + d[1] * f.n[0]) > 1e-6) out.wallLevel = false;
     }
     return out;
   });
-  assert.ok(marks.flat > 3 && marks.flatOn === marks.flat, JSON.stringify(marks));
+  assert.ok(marks.flat > 0 && marks.flatOn === marks.flat, JSON.stringify(marks));
+  assert.ok(marks.wall > 3 && marks.wallOn === marks.wall && marks.wallLevel, JSON.stringify(marks));
   assert.ok(marks.round > 3 && marks.roundOn === marks.round, JSON.stringify(marks));
   assert.ok(marks.other > 0 && marks.otherOn === 0, `fillets carry no marks: ${JSON.stringify(marks)}`);
   assert.equal(marks.roundAlongAxis && marks.flatInFace, true);
