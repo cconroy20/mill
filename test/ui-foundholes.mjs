@@ -94,6 +94,41 @@ await step("each group becomes a Hole feature with the same volume, and the new 
   await shot("foundholes-2-editable");
 });
 
+await step("a hole through a wall with more solid beyond on the same line stops at the far side of the wall", async () => {
+  // A block with a tunnel across, and a hole from the top that opens into the tunnel: Through All would drill on
+  // into the floor of the tunnel.
+  await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "tunnel", units: "mm", features: [
+    { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 40, h: 40 }] },
+    { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 30, op: "add" },
+    { id: "s2", type: "sketch", name: "Profile 2", plane: { kind: "base", name: "YZ" }, profiles: [{ type: "rect", x: 0, y: 21, w: 20, h: 6 }] },
+    { id: "e2", type: "extrude", name: "Tunnel", sketch: "s2", distance: 100, op: "cut", symmetric: true }] }));
+  await waitBuild();
+  await page.evaluate(() => {
+    const m = window.mill; const top = m.state.result.faces.find((f) => f.planar && f.n[2] > 0.99 && f.c[2] > 29);
+    m.edit(() => m.state.doc.features.push({ id: "h", type: "hole", name: "Hole 1", face: { c: top.c, n: top.n, name: top.name }, positions: [[0, 0]], kind: "simple", standard: "iso", size: "M5", fit: "normal", diameter: 5.5, throughAll: false, depth: 6 }));
+  });
+  await waitBuild();
+  assert.deepEqual(await st("s.result.errors"), {});
+  const v = await st("s.result.volume");
+  const text = await page.evaluate(async () => new TextDecoder().decode(await window.mill.kernel.exportSTEP()));
+  await page.evaluate((text) => window.mill.setDocument({ format: "mill-part", version: 1, name: "imported tunnel", units: "mm", features: [{ id: "i", type: "import", name: "Import 1", format: "step", data: text }] }), text);
+  await page.waitForFunction(() => window.mill.state.doc.features[0]?.type === "import" && window.mill.state.result?.faces.length > 8, null, { timeout: 60000 });
+  await waitBuild();
+  await page.evaluate(() => window.mill.actions.selectFeature("i")); await settle(200);
+  await page.click("#findholes");
+  await page.waitForFunction(() => document.querySelectorAll(".found-hole").length > 0, null, { timeout: 30000 });
+  const rows = await page.locator(".found-hole span").allTextContents();
+  assert.deepEqual(rows, ["1 × ⌀5.5 through"]);
+  await page.locator(".found-hole .btn").first().click();
+  await page.waitForFunction(() => window.mill.state.doc.features.length === 4, null, { timeout: 30000 });
+  await waitBuild();
+  assert.deepEqual(await st("s.result.errors"), {});
+  near(await st("s.result.volume"), v, 3e-4);
+  const hole = await st("s.doc.features[3]");
+  assert.equal(hole.throughAll, false);
+  near(hole.depth, 6, 1e-6);
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
 await browser.close(); await server.close();

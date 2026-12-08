@@ -1213,14 +1213,26 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Pro
     toast(`${holes.length} hole${holes.length === 1 ? "" : "s"} filled`);
     return;
   }
-  edit(() => insertAtBar(plugSketch, plug, hole));
-  await rebuild();
-  const after = state.result;
-  const errs = after ? [plugSketch.id, plug.id, hole.id].map((id) => after.errors[id]).filter(Boolean) : ["no result"];
-  const same = after && Math.abs(after.volume - before) <= 2e-4 * Math.max(before, 1) + h0.diameter ** 3 * 0.2 * (h0.through ? 0 : holes.length);
-  if (errs.length || !same) {
+  const drill = async (blind: boolean): Promise<string | null> => {
+    edit(() => insertAtBar(plugSketch, plug, hole));
+    await rebuild();
+    const after = state.result;
+    const errs = after ? [plugSketch.id, plug.id, hole.id].map((id) => after.errors[id]).filter(Boolean) : ["no result"];
+    const same = after && Math.abs(after.volume - before) <= 2e-4 * Math.max(before, 1) + h0.diameter ** 3 * 0.2 * (blind ? holes.length : 0);
+    if (!errs.length && same) return null;
     undo();
-    toast(errs[0] ?? "The drilled holes did not match the holes in the solid, so nothing was changed", 5000);
+    return errs[0] ?? "The drilled holes did not match the holes in the solid, so nothing was changed";
+  };
+  let failed = await drill(!h0.through);
+  if (failed && h0.through) {
+    // A through hole in a wall with more material farther along the same line: Through All would drill on into
+    // that material, so the hole stops at the far side of the wall instead (its drill point lies in the air beyond).
+    hole.throughAll = false;
+    hole.depth = h0.depth;
+    failed = await drill(true);
+  }
+  if (failed) {
+    toast(failed, 5000);
     return;
   }
   foundHoles = null;
