@@ -99,6 +99,7 @@ File > New Assembly starts an assembly with the part that is open.
   - Check Clearance lists the pairs closer than a set distance (1 mm at first). Touching parts and hardware are left out.
   - Check Hole Alignment pairs the holes, pins and screws of neighboring parts and lists the pairs whose center lines differ by more than 0.01 mm.
   - Show Center of Mass marks the center of mass in the view.
+  - Match Holes (also in the right-click menu of a part) gives the selected part holes wherever the holes, pins and screws of a neighboring part meet a flat face of the part: clearance holes over tapped holes, tapped holes under clearance holes. This suits an adapter plate.
 - Colors, in the toolbar, sets a palette for telling parts apart: Metal (the default), By kind, or Clay.
 - Hardware and bought parts are found after a STEP import (or with Find Purchased) and listed at the top of the parts list. ⇧⌘H hides all hardware.
 - A STEP assembly keeps the sub-assemblies as groups in the parts list.

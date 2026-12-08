@@ -66,8 +66,11 @@ import type { Pairing, Placed, RoundLine } from "./lineup.ts";
 import { shapeDoc } from "./shapes.ts";
 import { PURCHASE_DEFAULTS, parsePrefixes, purchasedKind } from "./purchased.ts";
 import type { PurchaseRules } from "./purchased.ts";
-import { emptyDocument, MISSING_GEOMETRY, newId } from "./model.ts";
-import type { Finish, ImportFeature, PartDocument, V3 } from "./model.ts";
+import { emptyDocument, MISSING_GEOMETRY, newId, nextName } from "./model.ts";
+import type { Finish, HoleFeature, ImportFeature, PartDocument, V3 } from "./model.ts";
+import { matchHoles } from "./holematch.ts";
+import type { HoleSpec } from "./holematch.ts";
+import { defaultHole } from "./holes.ts";
 import { evalLength, evalNumber, fmtArea, fmtLen, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow } from "./util.ts";
 import { COLORS } from "./viewer.ts";
 import { CLAY_COLOR, CLAY_LOOK, FINISHES, KIND_COLORS, guessedLook, lookOf } from "./looks.ts";
@@ -2232,6 +2235,34 @@ export class AssemblyUI {
     this.render();
   }
 
+  /**
+   * Match Holes: the selected part takes holes where the holes, pins and screws of the parts that meet a flat face
+   * of the part come through the face (an adapter plate on a base). Each placement of the part gets the holes.
+   */
+  async matchHolesFor(instId: string | null = this.selected): Promise<void> {
+    const asm = this.asm;
+    const inst = asm?.instances.find((i) => i.id === instId);
+    const part = asm && inst ? partOf(asm, inst) : undefined;
+    const b = part ? this.built.get(part.id) : undefined;
+    if (!asm || !inst || !part) return void this.deps.toast("Select the part that should take the holes");
+    if (!b?.result.mesh) return void this.deps.toast(`${part.name} has no solid yet`);
+    const neighbors = asm.instances.filter((i) => i.id !== inst.id && !i.hidden).map((i) => ({ id: i.id, pos: i.pos, quat: i.quat, lines: this.linesOf(i.part) ?? [] }));
+    const found = matchHoles({ faces: b.result.faces, mesh: b.result.mesh, pos: inst.pos, quat: inst.quat, own: this.linesOf(part.id) ?? [] }, neighbors);
+    if (!found.length) return void this.deps.toast(`No hole, pin or screw of another part meets a flat face of ${part.name}`, 3600);
+    const features = part.doc.features.slice();
+    const told: string[] = [];
+    for (const m of found) {
+      const body = holeBody(m.spec);
+      features.push({ id: newId("h"), type: "hole", name: nextName(features, "Hole"), face: m.face, positions: m.positions, ...body } as HoleFeature);
+      told.push(`${m.positions.length} ${specLabel(m.spec)}`);
+    }
+    // A part document is replaced, never changed in place: the undo steps hold the documents by reference.
+    this.edit(() => (part.doc = { ...part.doc, features }));
+    await this.rebuild();
+    const n = found.reduce((s, m) => s + m.positions.length, 0);
+    this.deps.toast(`${n} hole${n === 1 ? "" : "s"} added to ${part.name}: ${told.join(", ")}`, 4200);
+  }
+
   /** Tools > Show Center of Mass: the mark of the center of mass over the view, on or off. */
   toggleCom(): void {
     this.showCom = !this.showCom;
@@ -4050,4 +4081,19 @@ export function assemblyFromPart(doc: PartDocument): AssemblyDocument {
   asm.units = doc.units === "in" ? "in" : "mm";
   if (doc.features.length) addPart(asm, doc);
   return asm;
+}
+
+/** The numbers of a hole feature for a hole Match Holes asks for. */
+function holeBody(spec: HoleSpec): Omit<HoleFeature, "id" | "name" | "face" | "positions" | "type"> {
+  if ("diameter" in spec) {
+    const body = defaultHole("simple", "iso", "M4", "normal");
+    return { ...body, diameter: spec.diameter, throughAll: true, custom: true };
+  }
+  return defaultHole(spec.kind, spec.standard, spec.size, spec.fit);
+}
+
+/** A hole Match Holes asks for, in a few words: "M4 clearance", "M4 tapped", "⌀7.77". */
+function specLabel(spec: HoleSpec): string {
+  if ("diameter" in spec) return `⌀${spec.diameter} mm`;
+  return `${spec.size} ${spec.kind === "tapped" ? "tapped" : "clearance"}`;
 }

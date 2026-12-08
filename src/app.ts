@@ -120,7 +120,7 @@ interface NativeBridge {
   pathOf?(file: File): string;
   setUnits?(u: string): void;
   /** Tells the Export menu of the menu bar which list applies (part or assembly) and which exports can be made now. */
-  setExportState?(st: { assembly: boolean; on: string[]; check: boolean; com: boolean }): void;
+  setExportState?(st: { assembly: boolean; on: string[]; check: boolean; com: boolean; match: boolean }): void;
 }
 const native: NativeBridge | undefined = (window as any).millNative;
 if (native) document.body.classList.add("native");
@@ -4365,6 +4365,7 @@ function openPartMenu(instId: string, x: number, y: number): void {
   menu.append(
     entry("Open", () => void openPartTab(inst.part)),
     entry("Edit", () => void asm.editPart(instId)),
+    ...(asm.asm!.instances.length > 1 ? [entry("Match Holes", () => void asm.matchHolesFor(instId))] : []),
     entry("Replace…", () => replacePlacements([instId])),
     ...(placements.length > 1 ? [entry("Replace All…", () => replacePlacements(placements))] : []),
     h("hr"),
@@ -5144,7 +5145,7 @@ let sentExportState = "";
  * each change the list, from many places in the code.
  */
 function syncExportMenu(): void {
-  const st = asm.active ? { assembly: true, on: ASSEMBLY_EXPORTS, check: asm.asm!.instances.length > 1, com: asm.showCom } : { assembly: false, on: PART_EXPORTS.filter(exportAvailable), check: false, com: false };
+  const st = asm.active ? { assembly: true, on: ASSEMBLY_EXPORTS, check: asm.asm!.instances.length > 1, com: asm.showCom, match: asm.asm!.instances.length > 1 && !!asm.selected } : { assembly: false, on: PART_EXPORTS.filter(exportAvailable), check: false, com: false, match: false };
   const key = JSON.stringify(st);
   if (key === sentExportState) return;
   sentExportState = key;
@@ -5216,6 +5217,9 @@ function runCommand(command: string, arg: any): void {
       break;
     case "holes":
       if (asm.active) asm.checkHoleAlignment();
+      break;
+    case "match-holes":
+      if (asm.active) void asm.matchHolesFor();
       break;
     case "com":
       if (asm.active) asm.toggleCom();

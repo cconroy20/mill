@@ -83,7 +83,7 @@ async function chooseAndOpen() {
 // The Export menu lists the exports of the part or of the assembly in view. The window reports which list applies and
 // which exports can be made now (a DXF of a face needs a selected flat face, for example); the menu is built again
 // when the report changes. Until the first report, the part list shows with every entry on.
-let exportState = { assembly: false, on: null, check: false, com: false };
+let exportState = { assembly: false, on: null, check: false, com: false, match: false };
 // The units checked under View > Units, kept for a menu built again.
 let menuUnits = "mm";
 const PART_EXPORTS = [
@@ -161,6 +161,8 @@ function buildMenu() {
         { label: "Check Overlaps", enabled: exportState.check, click: () => send("check") },
         { label: "Check Clearance", enabled: exportState.check, click: () => send("clearance") },
         { label: "Check Hole Alignment", enabled: exportState.check, click: () => send("holes") },
+        { type: "separator" },
+        { label: "Match Holes", enabled: exportState.match, click: () => send("match-holes") },
         { type: "separator" },
         { label: "Show Center of Mass", type: "checkbox", checked: exportState.com, enabled: exportState.assembly, click: () => send("com") },
       ],
@@ -365,7 +367,7 @@ ipcMain.on("mill:units", (_ev, u) => {
 });
 
 ipcMain.on("mill:export-state", (_ev, st) => {
-  exportState = { assembly: !!st?.assembly, on: Array.isArray(st?.on) ? st.on.map(String) : null, check: !!st?.check, com: !!st?.com };
+  exportState = { assembly: !!st?.assembly, on: Array.isArray(st?.on) ? st.on.map(String) : null, check: !!st?.check, com: !!st?.com, match: !!st?.match };
   buildMenu();
 });
 
