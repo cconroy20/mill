@@ -111,13 +111,14 @@ File > New Assembly starts an assembly with the part that is open.
 
 ## Files from other programs
 
-File > Open reads three kinds of file.
+File > Open reads four kinds of file.
 
 - STEP (`.step`, `.stp`). A file with one solid opens as a part, and a file with several solids opens as an assembly. An imported solid has no feature list, but features can be added, and Find Holes makes round holes editable. A part stored as surfaces comes in as a surface body, drawn with no volume or mass.
 - Large STEP files. The desktop app reads a STEP file of 50 MB or more straight from disk, with no limit on size. The geometry goes to a cache on the computer, so a saved assembly stays small: a 370 MB file with 5500 solids saves as 2 MB and reopens in about one second. A STEP file that places 20,000 solids or more first lists the top-level sub-assemblies and the heaviest components, with a choice of components to leave out.
 - DXF and SVG. The outlines of the drawing become one profile, ready to extrude, which suits laser-cut and waterjet parts. Lines, arcs and circles are kept exact, and other curves are fitted with arcs to 0.005 mm.
+- SolidWorks parts (`.sldprt`, from SolidWorks 2015 and later). SolidWorks keeps the finished solid inside the part file. Mill opens that solid as an imported part, with no feature list. Planes, cylinders, cones, spheres, tori and spline surfaces come in exact. Fillets and the curves where two curved faces meet come in as close spline fits, as a note on opening says. Surface bodies are left out. A part file can also be added to an assembly or put in place of a part there. SolidWorks assemblies and drawings cannot be opened.
 
-Files from SolidWorks, Fusion and other CAD programs cannot be opened directly. Export STEP from those programs.
+Files from SolidWorks assemblies, Fusion and other CAD programs cannot be opened directly. Export STEP from those programs.
 
 ## Saving and exporting
 
@@ -189,6 +190,6 @@ Copyright © 2026 Charlie Conroy. Mill is free software under the GNU General Pu
 
 ## Acknowledgments
 
-Mill is built on [OpenCASCADE](https://dev.opencascade.org), [replicad](https://replicad.xyz), [three.js](https://threejs.org) and [Electron](https://www.electronjs.org). The app includes the OpenCASCADE libraries, which are distributed under the LGPL 2.1 with the Open CASCADE exception. The letters of the Text tool come from the [Inter](https://rsms.me/inter/) typeface, under the SIL Open Font License 1.1 ([fonts/OFL.txt](fonts/OFL.txt)).
+Mill is built on [OpenCASCADE](https://dev.opencascade.org), [replicad](https://replicad.xyz), [three.js](https://threejs.org) and [Electron](https://www.electronjs.org). The app includes the OpenCASCADE libraries, which are distributed under the LGPL 2.1 with the Open CASCADE exception. The letters of the Text tool come from the [Inter](https://rsms.me/inter/) typeface, under the SIL Open Font License 1.1 ([fonts/OFL.txt](fonts/OFL.txt)). SolidWorks parts are read with a TypeScript translation of [sldprt2step](https://github.com/BlinkingSun/sldprt2step), under the Apache License 2.0 ([src/sldprt/NOTICE](src/sldprt/NOTICE)). The tests of that reader use SolidWorks parts from the NIST MBE PMI Validation and Conformance Testing project, which are U.S. Government works in the public domain. SolidWorks is a trademark of Dassault Systèmes SolidWorks Corporation. Parasolid is a trademark of Siemens Industry Software Inc.
 
 Notes on building Mill from source, the tests and the layout of the code are in [DEVELOPING.md](DEVELOPING.md).

@@ -1,0 +1,6 @@
+# SolidWorks parts for the tests
+
+The two `.SLDPRT` files come unchanged from the NIST MBE PMI Validation and Conformance Testing project of the National Institute of Standards and Technology: the SolidWorks MBD 2018 versions in [NIST-FTC-CTC-PMI-CAD-models.zip](https://www.nist.gov/system/files/documents/noindex/2024/05/07/NIST-FTC-CTC-PMI-CAD-models.zip), described on [the project page](https://www.nist.gov/ctl/smart-connected-systems-division/smart-connected-manufacturing-systems-group/mbe-pmi-0). Works of the U.S. Government are in the public domain in the United States (17 U.S.C. 105).
+
+- `nist_ftc_11_asme1_rb_sw1802.SLDPRT`: six faces, all planes and cylinders.
+- `nist_ctc_05_asme1_rd_sw1802.SLDPRT`: 156 faces, with rolling-ball blends and with curves where two curved faces meet. The reader fits both with splines.

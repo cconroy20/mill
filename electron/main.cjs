@@ -26,7 +26,7 @@ function remember(file) {
     const real = fs.realpathSync(file);
     const tmp = fs.realpathSync(os.tmpdir());
     if (real.startsWith(tmp) || real.startsWith("/tmp/") || real.startsWith("/private/tmp/")) return;
-    if (/\.(mill|millasm|step|stp)$/i.test(real)) app.addRecentDocument(real);
+    if (/\.(mill|millasm|step|stp|sldprt)$/i.test(real)) app.addRecentDocument(real);
   } catch {
     /* a file that cannot be resolved is not remembered */
   }
@@ -49,6 +49,12 @@ function openPath(file) {
         .catch((err) => dialog.showErrorBox("Could not open the file", String(err.message || err)));
     }
     const size = fs.statSync(file).size;
+    // A SolidWorks part goes to the window as its bytes, which the window turns into STEP text.
+    if (/\.sldprt$/i.test(file) && size <= LARGEST_FILE) {
+      send("open-document", { path: null, name: path.basename(file), text: null, bytes: fs.readFileSync(file) });
+      remember(file);
+      return;
+    }
     if (/\.(step|stp)$/i.test(file) && size >= LARGE_STEP) {
       send("open-document", { path: file, name: path.basename(file), text: null, size });
       remember(file);
@@ -75,7 +81,7 @@ async function chooseAndOpen() {
     title: "Open part",
     properties: ["openFile"],
     filters: [
-      { name: "Parts, assemblies, STEP files and drawings", extensions: ["mill", "millasm", "json", "step", "stp", "dxf", "svg"] },
+      { name: "Parts, assemblies, STEP files and drawings", extensions: ["mill", "millasm", "json", "step", "stp", "sldprt", "dxf", "svg"] },
     ],
   });
   if (!r.canceled && r.filePaths[0]) openPath(r.filePaths[0]);
@@ -352,7 +358,7 @@ ipcMain.handle("mill:save-shared", async (_ev, { defaultName, text, refs }) => {
 
 // A file the window was given (dropped, or chosen in the page), opened as File > Open would open the file.
 ipcMain.on("mill:open-path", (_ev, file) => {
-  if (typeof file === "string" && /\.(mill|millasm|json|step|stp|dxf|svg)$/i.test(file) && fs.existsSync(file)) openPath(file);
+  if (typeof file === "string" && /\.(mill|millasm|json|step|stp|sldprt|dxf|svg)$/i.test(file) && fs.existsSync(file)) openPath(file);
 });
 
 // A part by vendor part number: the vendor's page opens in a window of its own, and the STEP file downloaded there
@@ -570,7 +576,7 @@ app.whenReady().then(() => {
     if (!file.startsWith(DIST)) return new Response("Forbidden", { status: 403 });
     return net.fetch(pathToFileURL(file).toString());
   });
-  const arg = process.argv.slice(1).find((a) => /\.(mill|json|step|stp)$/i.test(a) && fs.existsSync(a));
+  const arg = process.argv.slice(1).find((a) => /\.(mill|json|step|stp|sldprt)$/i.test(a) && fs.existsSync(a));
   if (arg) pendingOpen = path.resolve(arg);
   buildMenu();
   createWindow();

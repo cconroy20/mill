@@ -1,0 +1,70 @@
+// The SolidWorks part reader (src/sldprt): two NIST parts converted to STEP and read back by the STEP import.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { initKernel } from "./setup.ts";
+import { Engine } from "../src/engine.ts";
+import { R } from "../src/kernel/index.ts";
+import { looksLikeSldprt, sldprtToStep, SldprtError } from "../src/sldprt/index.ts";
+
+const dir = new URL("./fixtures/sldprt/", import.meta.url);
+const part = (name: string) => new Uint8Array(readFileSync(new URL(name, dir)));
+
+async function imported(step: string) {
+  const f = { id: "i", type: "import", name: "i", format: "step", data: step } as any;
+  const eng = new Engine();
+  await eng.prepare([f]);
+  const r = eng.rebuild([f]);
+  assert.equal(Object.keys(r.errors).length, 0, JSON.stringify(r.errors));
+  return eng;
+}
+
+// Volumes in mm3. ftc_11 matches the STEP file that NIST published with the part. ctc_05 is a regression value: the
+// blends are spline fits, and NIST's STEP file of ctc_05 holds 1.05% more volume (the SolidWorks model and the
+// published STEP file may also differ there).
+const CASES = [
+  { file: "nist_ftc_11_asme1_rb_sw1802.SLDPRT", faces: 6, volume: 5129.39, approximated: false },
+  { file: "nist_ctc_05_asme1_rd_sw1802.SLDPRT", faces: 156, volume: 12694909.51, approximated: true },
+];
+
+for (const c of CASES) {
+  test(`SolidWorks part ${c.file} opens as one solid`, async () => {
+    await initKernel();
+    const bytes = part(c.file);
+    assert.ok(looksLikeSldprt(bytes));
+    const r = sldprtToStep(bytes, c.file);
+    assert.equal(r.solids, 1);
+    assert.equal(r.faces, c.faces);
+    assert.equal(r.format, "sw3d");
+    assert.ok(r.step.startsWith("ISO-10303-21;"));
+    assert.equal(r.warnings.some((w) => /approx/i.test(w)), c.approximated, r.warnings.join("\n"));
+    // The same bytes give the same text.
+    assert.equal(sldprtToStep(bytes, c.file).step, r.step);
+    const eng = await imported(r.step);
+    assert.equal(eng.body.faces.length, c.faces);
+    const v = R.measureVolume(eng.body);
+    assert.ok(Math.abs(v - c.volume) < 1e-6 * c.volume, `volume ${v}`);
+    eng.dispose();
+  });
+}
+
+test("a file that is not a SolidWorks part gives an error code", () => {
+  const text = new TextEncoder().encode("ISO-10303-21;\nHEADER;\nENDSEC;\n");
+  assert.equal(looksLikeSldprt(text), false);
+  assert.throws(() => sldprtToStep(text), (e: any) => e instanceof SldprtError && e.code === "no_parasolid_geometry");
+});
+
+// The solid of ftc_11 sits in the first 16 kB of the file: a shorter file has no solid, and a longer one converts.
+test("a cut-short SolidWorks part gives an error code or the whole solid, never a crash", () => {
+  const bytes = part(CASES[0].file);
+  for (let n = 64; n < 20000; n += 997) {
+    let r = null;
+    try {
+      r = sldprtToStep(bytes.slice(0, n));
+    } catch (e: any) {
+      assert.ok(e instanceof SldprtError && typeof e.code === "string", `${n} bytes: ${e}`);
+    }
+    if (r) assert.equal(r.faces, 6);
+  }
+  assert.throws(() => sldprtToStep(bytes.slice(0, 64)), (e: any) => e instanceof SldprtError && e.code === "no_parasolid_geometry");
+});

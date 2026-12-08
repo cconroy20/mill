@@ -5915,8 +5915,9 @@ function stepHasManySolids(text: string): boolean {
   return twice("MANIFOLD_SOLID_BREP") || twice("BREP_WITH_VOIDS") || twice("NEXT_ASSEMBLY_USAGE_OCCURRENCE");
 }
 
-/** Open a part file, or bring in a STEP file as the base solid (or as an added body if a part is open). */
-function openText(name: string, text: string, filePath: string | null = null): void {
+/** Open a part file, or bring in a STEP file as the base solid (or as an added body if a part is open). `note`
+ *  follows "Imported <name>" in the message. */
+function openText(name: string, text: string, filePath: string | null = null, note = ""): void {
   try {
     // A file opens in its own tab; the tab in view is used only if that tab is an empty part.
     if (isAssemblyText(text)) {
@@ -5940,8 +5941,8 @@ function openText(name: string, text: string, filePath: string | null = null): v
       if (!asm.open && state.mode.kind === "idle" && features().length > 0) {
         addFeature(imp);
         setTimeout(() => viewer.fit(), 400);
-        toast(`Imported ${name}`);
-      } else void inNewTab(() => setDocument({ ...emptyDocument(base), features: [imp] })).then(() => toast(`Imported ${name}`));
+        toast(`Imported ${name}${note}`, note ? 7000 : undefined);
+      } else void inNewTab(() => setDocument({ ...emptyDocument(base), features: [imp] })).then(() => toast(`Imported ${name}${note}`, note ? 7000 : undefined));
       return;
     }
     const doc = parseDocument(text);
@@ -5951,7 +5952,81 @@ function openText(name: string, text: string, filePath: string | null = null): v
   }
 }
 
+// ---------- SolidWorks parts ----------
+// A .SLDPRT holds the exact solid that SolidWorks made, as a Parasolid transmit: src/sldprt turns that solid into
+// STEP text, which comes in as any STEP file does. The work runs in a worker of its own.
+
+const isSldprt = (name: string) => /\.sldprt$/i.test(name);
+let sldWorker: Worker | null = null;
+let sldSeq = 0;
+
+/** The STEP text of a SolidWorks part, and the converter's warnings. */
+function sldprtStep(name: string, bytes: Uint8Array): Promise<{ step: string; warnings: string[] }> {
+  if (!sldWorker) sldWorker = new Worker(new URL("./sldprt/worker.ts", import.meta.url), { type: "module" });
+  const w = sldWorker;
+  const id = ++sldSeq;
+  return new Promise((resolve, reject) => {
+    const on = (ev: MessageEvent) => {
+      if (ev.data?.id !== id) return;
+      w.removeEventListener("message", on);
+      if (ev.data.ok) resolve(ev.data);
+      else reject(Object.assign(new Error(ev.data.message), { code: ev.data.code }));
+    };
+    w.addEventListener("message", on);
+    w.postMessage({ id, name, bytes });
+  });
+}
+
+/** What follows "Imported <name>" for a converted SolidWorks part: the approximations made, if any. */
+function sldprtNote(warnings: string[]): string {
+  const has = (...keys: string[]) => warnings.some((w) => keys.some((k) => w.startsWith(`${k}:`)));
+  let note = "";
+  if (has("rolling_ball_blend", "intersection_curve", "sp_curve", "blend_trimmed", "cliff_edge_blend", "tolerant_edge")) note += ". Blends and some curved edges are close approximations of the SolidWorks surfaces";
+  if (has("non_solid_bodies")) note += ". Surface bodies were left out";
+  return note;
+}
+
+/** The reason a SolidWorks part could not be read, for a message. */
+function sldprtError(name: string, err: any): string {
+  switch (err?.code) {
+    case "no_parasolid_geometry":
+      return `${name} holds no solid that Mill can read. Mill reads SolidWorks parts (.SLDPRT); assemblies and drawings are not read`;
+    case "empty_step":
+      return `${name} holds no solid body`;
+    case "unsupported_surface":
+    case "unsupported_curve":
+    case "unsupported_topology":
+      return `${name} uses geometry that Mill cannot convert yet (${err.message}). Export a STEP file from SolidWorks instead`;
+    default:
+      return `Mill could not read ${name}: ${err?.message ?? err}`;
+  }
+}
+
+/** Open a SolidWorks part: as an imported solid, the way a STEP file opens. */
+async function openSldprt(name: string, bytes: Uint8Array): Promise<void> {
+  toast(`Reading ${name}…`, 30000);
+  try {
+    const r = await sldprtStep(name, bytes);
+    openText(name, r.step, null, sldprtNote(r.warnings));
+  } catch (err) {
+    toast(sldprtError(name, err), 8000);
+  }
+}
+
+/** A SolidWorks part added to the assembly in view, or put in place of the parts `replace`. */
+async function sldprtToAssembly(file: File, replace: string[] | null): Promise<void> {
+  toast(`Reading ${file.name}…`, 30000);
+  try {
+    const r = await sldprtStep(file.name, new Uint8Array(await file.arrayBuffer()));
+    if (replace) await asm.replaceFile(replace, file.name, r.step);
+    else await asm.addFile(file.name, r.step);
+  } catch (err) {
+    toast(sldprtError(file.name, err), 8000);
+  }
+}
+
 async function openFile(file: File): Promise<void> {
+  if (isSldprt(file.name)) return openSldprt(file.name, new Uint8Array(await file.arrayBuffer()));
   // The desktop app opens an assembly file by path: a copy for sharing holds geometry that the main process unpacks.
   const at = /\.millasm$/i.test(file.name) && native?.openPath ? native.pathOf?.(file) : "";
   if (at) return native!.openPath!(at);
@@ -6543,8 +6618,9 @@ function runCommand(command: string, arg: any): void {
       else toast("Open an assembly first: the parts list gives materials to the parts of the assembly", 4200);
       break;
     case "open-document":
-      // A large STEP file comes by path alone: the kernel reads the file from disk.
-      if (arg.text === null && arg.path) openStepPath(arg.name, arg.path, arg.size ?? 0);
+      // A SolidWorks part comes as its bytes; a large STEP file comes by path alone: the kernel reads the file from disk.
+      if (arg.bytes) void openSldprt(arg.name, new Uint8Array(arg.bytes));
+      else if (arg.text === null && arg.path) openStepPath(arg.name, arg.path, arg.size ?? 0);
       else openText(arg.name, arg.text, arg.path);
       break;
     case "save":
@@ -6824,7 +6900,8 @@ async function main(): Promise<void> {
     addToAssembly = false;
     replaceTarget = null;
     const big = file ? largeStepPath(file) : null;
-    if (file && replace) void file.text().then((text) => asm.replaceFile(replace, file.name, text, native?.pathOf?.(file) || undefined));
+    if (file && isSldprt(file.name) && (replace || add)) void sldprtToAssembly(file, replace);
+    else if (file && replace) void file.text().then((text) => asm.replaceFile(replace, file.name, text, native?.pathOf?.(file) || undefined));
     else if (file && add && big) void asm.addStepFile(file.name, big, file.size);
     else if (file && add) void file.text().then((text) => asm.addFile(file.name, text, native?.pathOf?.(file) || undefined));
     else if (file) void openFile(file);
@@ -6849,6 +6926,7 @@ async function main(): Promise<void> {
     const big = file ? largeStepPath(file) : null;
     if (file && /\.millasm$/i.test(file.name)) void openFile(file);
     else if (file && asm.active && /\.(csv|txt)$/i.test(file.name)) void file.text().then((text) => asm.importPartsList(file.name, text));
+    else if (file && asm.active && isSldprt(file.name)) void sldprtToAssembly(file, null);
     else if (file && asm.active && big) void asm.addStepFile(file.name, big, file.size);
     else if (file && asm.active) void file.text().then((text) => (isAssemblyText(text) ? openText(file.name, text) : void asm.addFile(file.name, text, native?.pathOf?.(file) || undefined)));
     else if (file) void openFile(file);
