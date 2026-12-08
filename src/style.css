@@ -47,6 +47,15 @@ button { font: inherit; color: inherit; }
 /* The sheet of keys, in the top right corner of the window, beside the tabs. */
 #helpbtn { position: fixed; top: 6px; right: 10px; z-index: 30; width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 50%; background: var(--solid); color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; -webkit-app-region: no-drag; }
 #helpbtn:hover { background: var(--hover); color: var(--text); }
+/* The file group of the page in a browser stands at the right end of the row of tabs, beside ?. The desktop app has
+   these in its menu bar (File, and View > Units) and hides the group. */
+#docbar { position: fixed; top: 4px; right: 46px; z-index: 30; display: flex; align-items: center; height: 30px; -webkit-app-region: no-drag; }
+#docbar[hidden] { display: none; }
+#docbar .tb { height: 28px; padding: 0 6px; }
+#docbar .tb svg { width: 16px; height: 16px; }
+#docbar .tb span { display: none; }
+#docbar .sep { height: 16px; }
+body:not(.native) #tabs { padding-right: 290px; }
 #tabs .tab, #tabs .tabadd { -webkit-app-region: no-drag; }
 #tabs .tab { display: flex; align-items: center; gap: 6px; height: 28px; min-width: 60px; max-width: 220px; padding: 0 6px 0 10px; border-radius: 9px 9px 3px 3px; color: var(--muted); cursor: pointer; border: 1px solid transparent; flex-shrink: 1; }
 #tabs .tab:hover { background: var(--hover); color: var(--text); }
@@ -254,7 +263,9 @@ input.slide::-moz-range-thumb { width: 11px; height: 11px; border-radius: 50%; b
 #viewbtns { position: absolute; left: 12px; bottom: 8px; display: flex; gap: 2px; border-radius: 12px; padding: 3px; }
 /* Claude, apart from the views, at the bottom right of the view. */
 #assistwrap { position: absolute; right: 12px; bottom: 8px; display: flex; border-radius: 12px; padding: 3px; }
-#viewbtns button, #assistwrap button { border: 0; background: transparent; height: 28px; padding: 0 10px; border-radius: 9px; cursor: pointer; font-size: 12px; font-weight: 500; color: #475467; }
+#viewbtns button, #assistwrap button { border: 0; background: transparent; height: 28px; padding: 0 10px; border-radius: 9px; cursor: pointer; font-size: 13px; font-weight: 500; color: #475467; }
+/* When the top bar sets its labels closer and smaller, the buttons at the foot of the view follow. */
+body:has(#topbar.snug) #viewbtns button, body:has(#topbar.snug) #assistwrap button { font-size: 12.5px; }
 #viewbtns button:hover, #assistwrap button:hover { background: var(--hover); color: var(--text); }
 
 /* Messages stand above the row of view buttons, which stays in reach. */
@@ -277,9 +288,6 @@ input.slide::-moz-range-thumb { width: 11px; height: 11px; border-radius: 50%; b
 #menu button span { white-space: nowrap; }
 #menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
 
-@media (max-width: 1460px) {
-  #topbar > .pill:last-child .tb span { display: none; }
-}
 /* While a profile is drawn, the drawing tools stand in the top bar in place of the part tools. */
 body.sketching #tools { display: none; }
 #topbar #banner { position: static; display: flex; max-width: none; padding: 0; border-radius: 0; background: none; border: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; flex-wrap: nowrap; }
@@ -295,7 +303,6 @@ body.sketching #tools { display: none; }
 #topbar.snug .sep { margin: 0 1px; }
 #topbar.snug > .pill { gap: 1px; padding: 0 4px; }
 #topbar.snug #tools .tb span { font-size: 12.5px; }
-#topbar.snug > .pill:last-child .tb span { display: none; }
 #topbar > .pill { flex-shrink: 0; }
 .matrow { margin-top: 6px; }
 .matsel { width: 100%; height: 30px; border: 1px solid var(--line); border-radius: 8px; background: var(--solid); font: inherit; color: var(--text); padding: 0 4px; margin-bottom: 2px; }

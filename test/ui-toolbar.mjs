@@ -10,9 +10,9 @@ const step = async (name, fn) => {
 };
 const probe = () => page.evaluate(() => {
   const bar = document.getElementById("topbar");
-  const [b, c] = [...bar.children].map((p) => p.getBoundingClientRect());
+  const [b] = [...bar.children].map((p) => p.getBoundingClientRect());
   const tools = [...document.querySelectorAll("#tools .tb, #history .tb")].map((t) => t.getBoundingClientRect());
-  return { right: c.right, left: b.left, gapR: c.left - b.right, pills: bar.children.length, inside: tools.every((t) => t.left >= b.left - 0.5 && t.right <= b.right + 0.5), labels: getComputedStyle(document.querySelector("#tools .tb span")).display !== "none" };
+  return { right: b.right, left: b.left, pills: bar.children.length, inside: tools.every((t) => t.left >= b.left - 0.5 && t.right <= b.right + 0.5), labels: getComputedStyle(document.querySelector("#tools .tb span")).display !== "none" };
 });
 const sweep = async (widths) => {
   const seen = [];
@@ -22,8 +22,8 @@ const sweep = async (widths) => {
     await page.waitForFunction((w) => document.getElementById("topbar").scrollWidth <= w + 0.5, w, { timeout: 2000 }).catch(() => {});
     const p = await probe();
     assert.ok(p.right <= w + 0.5 && p.left >= 0, `at ${w} px the bar ends at ${p.right}`);
-    assert.equal(p.pills, 2);
-    assert.ok(p.gapR >= 9.5, `at ${w} px the two groups of the bar touch (${p.gapR})`);
+    // The file group stands in the row of tabs: the top bar holds the tools alone.
+    assert.equal(p.pills, 1);
     assert.ok(p.inside, `at ${w} px a tool sits outside the tool group`);
     seen.push(p);
   }
