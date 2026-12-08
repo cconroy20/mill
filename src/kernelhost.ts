@@ -10,6 +10,7 @@ import type { PlacedBody } from "./asmkernel.ts";
 import { faceToDXF, sketchToDXF, projectionToDXF, writeDXF } from "./dxf.ts";
 import { drawingCheck, drawingSheet, sheetToDXF, sheetToPDF } from "./drawing.ts";
 import { inventoryOf } from "./drawcheck.ts";
+import { importFeatures } from "./sldprt/features.ts";
 
 let engine: Engine | null = null;
 /** The engine that builds a part again for a 3D print with a hole clearance. */
@@ -166,6 +167,9 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         break;
       case "recognizeHoles":
         result = eng.recognizeHoles();
+        break;
+      case "sldprtFeatures":
+        result = await importFeatures(payload.bytes);
         break;
       case "printMesh": {
         // With a hole clearance the part is built again, with larger holes, on an engine of its own: the part on

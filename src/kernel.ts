@@ -17,6 +17,7 @@ import type { Feature, Profile } from "./model.ts";
 import type { CheckResult, PartMeta, Sheet } from "./drawing.ts";
 import type { DrawingSettings } from "./model.ts";
 import type { FlatPattern } from "./sheetmetal.ts";
+import type { FeatureImport } from "./sldprt/features.ts";
 
 /** Where the requests go: the native kernel of the desktop app, or the WebAssembly kernel in a web worker. */
 interface Link {
@@ -220,6 +221,10 @@ export class Kernel {
   /** Round holes in the solid as last built, found from its geometry. */
   recognizeHoles(): Promise<RecognizedHole[]> {
     return this.call("recognizeHoles");
+  }
+  /** A SolidWorks part read as Mill features, and how well the features rebuild the solid stored in the file. */
+  sldprtFeatures(bytes: Uint8Array): Promise<FeatureImport> {
+    return this.call("sldprtFeatures", { bytes });
   }
   measure(refs: Ref[]): Promise<MeasureReply> {
     return this.call("measure", { refs });

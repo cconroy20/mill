@@ -75,12 +75,19 @@ export interface SwEdge {
 
 export interface SwFeature {
   record: SwRecord;
+  /** The bytes of the feature: from its record to the record of the next feature. */
+  span: [number, number];
   /** Parameters by name, as stored: lengths in meters, angles in radians (the record does not say which). */
   params: Record<string, number>;
   /** The sketches between the previous feature and this one; an extrude or cut uses these. */
   sketches: string[];
   /** Node ids that the feature names by node reference. */
   refs: number[];
+  /**
+   * For an extrude or cut: the end condition (0 blind, 1 through all, 2 up to next, 3 up to vertex, 4 up to surface,
+   * 5 offset from surface, 6 mid-plane, 7 up to body, as in the SolidWorks API) and whether the direction is reversed.
+   */
+  end?: { type: number; reverse: boolean };
   /** For a fillet or chamfer: the names of the faces it makes, and the edges in the same order. */
   ownFaces?: SwFaceName[];
   edges?: SwEdge[];
@@ -214,9 +221,26 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
       if (tag & 0x8000 && tag !== 0xffff && times.get(v) === t) reps.push({ start: q - 4, end: q + 12, cls: tag & 0x7fff, feature: v, values: [] });
     }
   }
-  // The number of values of each class: the most common gap to the next name, in u32 steps.
+  // A wrapper (the name of a face that a shell, mirror or pattern copied) is written as its header, the whole name it
+  // wraps, then its own values. Which feature wraps which comes from the names of the stored solid.
+  const pairs = new Set<string>();
+  const wrapValues = new Map<number, Map<number, number>>();
+  for (const f of solid?.faces ?? [])
+    for (const L of f.raw) {
+      const parts = splitName(L, times);
+      for (let k = 0; k + 1 < parts.length; k++) {
+        pairs.add(`${parts[k].feature}>${parts[k + 1].feature}`);
+        const m = wrapValues.get(parts[k].feature) ?? new Map<number, number>();
+        m.set(parts[k].values.length, (m.get(parts[k].values.length) ?? 0) + 1);
+        wrapValues.set(parts[k].feature, m);
+      }
+    }
+  const wraps = (k: number) => k + 1 < reps.length && reps[k + 1].start === reps[k].end && pairs.has(`${reps[k].feature}>${reps[k + 1].feature}`);
+  const inner = (k: number) => k > 0 && wraps(k - 1);
+  // The number of values of each class: the most common gap to the next name, in u32 steps, among plain names.
   const gaps = new Map<number, Map<number, number>>();
   for (let k = 0; k + 1 < reps.length; k++) {
+    if (wraps(k) || inner(k)) continue;
     const g = reps[k + 1].start - reps[k].end;
     if (g >= 0 && g <= 16 && g % 4 === 0) {
       const m = gaps.get(reps[k].cls) ?? new Map();
@@ -224,43 +248,32 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
       gaps.set(reps[k].cls, m);
     }
   }
+  const most = (m: Map<number, number> | undefined) => (m ? [...m].sort((p, q) => q[1] - p[1])[0]?.[0] : undefined);
   const nValues = new Map<number, number>();
-  for (const [c, m] of gaps) nValues.set(c, [...m].sort((p, q) => q[1] - p[1])[0][0]);
-  for (const r of reps) {
-    const k = nValues.get(r.cls) ?? 1;
-    for (let j = 0; j < k; j++) r.values.push(i32(b, r.end + 4 * j));
-    r.end += 4 * k;
-  }
-  // Runs of names that follow one another without a gap.
-  const runs: Rep[][] = [];
-  for (const r of reps) {
-    const last = runs[runs.length - 1];
-    if (last && last[last.length - 1].end === r.start) last.push(r);
-    else runs.push([r]);
-  }
-  // A class wraps if the solid holds a name that starts with a name of the class followed by the next name of the run.
-  const key = (feature: number, values: number[]) => `${feature}:${values.join(",")}`;
-  const compound = new Set<string>();
-  for (const f of solid?.faces ?? [])
-    for (const L of f.raw) {
-      const parts = splitName(L, times);
-      for (let k = 0; k + 1 < parts.length; k++) compound.add(key(parts[k].feature, parts[k].values) + "|" + key(parts[k + 1].feature, parts[k + 1].values));
+  for (const [c, m] of gaps) nValues.set(c, most(m)!);
+  const ints = (at: number, n: number) => Array.from({ length: n }, (_, j) => i32(b, at + 4 * j));
+  // Parse the name that starts at rep k: its name, where it ends, and the rep after it.
+  const parse = (k: number, depth = 0): { name: SwFaceName; end: number; next: number } => {
+    const r = reps[k];
+    if (depth < 8 && wraps(k)) {
+      const sub = parse(k + 1, depth + 1);
+      const n = most(wrapValues.get(r.feature)) ?? nValues.get(r.cls) ?? 0;
+      return { name: { feature: r.feature, values: ints(sub.end, n), inner: sub.name }, end: sub.end + 4 * n, next: sub.next };
     }
-  const wrapping = new Set<number>();
-  for (const run of runs) for (let k = 0; k + 1 < run.length; k++) if (compound.has(key(run[k].feature, run[k].values) + "|" + key(run[k + 1].feature, run[k + 1].values))) wrapping.add(run[k].cls);
-  // A group: the names of a run, each name taking the names after it while its class wraps.
+    const n = nValues.get(r.cls) ?? 1;
+    return { name: { feature: r.feature, values: ints(r.end, n) }, end: r.end + 4 * n, next: k + 1 };
+  };
+  // A group: names that follow one another without a gap.
   type Named = { name: SwFaceName; at: number; end: number };
-  const groups: Named[][] = runs.map((run) => {
-    const out: Named[] = [];
-    for (let k = 0; k < run.length; ) {
-      const chain = [run[k++]];
-      while (wrapping.has(chain[chain.length - 1].cls) && k < run.length) chain.push(run[k++]);
-      let name: SwFaceName | undefined;
-      for (let j = chain.length - 1; j >= 0; j--) name = { feature: chain[j].feature, values: chain[j].values, ...(name ? { inner: name } : {}) };
-      out.push({ name: name!, at: chain[0].start, end: chain[chain.length - 1].end });
-    }
-    return out;
-  });
+  const groups: Named[][] = [];
+  for (let k = 0; k < reps.length; ) {
+    const got = parse(k);
+    const named = { name: got.name, at: reps[k].start, end: got.end };
+    const last = groups[groups.length - 1];
+    if (last && last[last.length - 1].end === named.at) last.push(named);
+    else groups.push([named]);
+    k = got.next;
+  }
   const groupAt = new Map<number, Named[]>();
   for (const g of groups) groupAt.set(g[0].at, g);
 
@@ -304,11 +317,12 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
       const v = u32(b, m.index + m[0].length - 8), t = u32(b, m.index + m[0].length - 4);
       if (names.has(v) && v !== rec.id && PLAUSIBLE(t) && !refs.includes(v)) refs.push(v);
     }
-    const feat: SwFeature = { record: rec, params, sketches: pending, refs };
+    const feat: SwFeature = { record: rec, span: [i, j], params, sketches: pending, refs };
     pending = [];
     if (/Fillet|Chamfer/.test(rec.cls + rec.name)) readEdges(feat, groups, i, j);
     features.push(feat);
   });
+  readEndSpecs(b, s, features);
   return { records, features, sketches, planes, names };
 }
 
@@ -385,4 +399,39 @@ function readEdges(feat: SwFeature, groups: { name: SwFaceName; at: number; end:
     seen.add(k);
     feat.edges.push({ faces: [g[0].name, g[1].name, g[2].name, g[3].name] });
   }
+}
+
+/**
+ * The end condition of each extrude and cut, from its moEndSpec_c object. The data of the object start with 00 00,
+ * then u32 values: at offset 10 the reverse flag, at offset 16 the end condition. The class is written out in the
+ * first extrude of the part; later extrudes name it by class index, which is found here as the tag in front of data
+ * of that shape that most extrudes share.
+ */
+function readEndSpecs(b: Uint8Array, s: string, features: SwFeature[]): void {
+  const def = s.indexOf("\xff\xff\x01\x00\x0b\x00moEndSpec_c");
+  if (def < 0) return;
+  const shaped = (q: number) =>
+    q + 20 <= b.length && b[q] === 0 && b[q + 1] === 0 && u32(b, q + 2) <= 1 && u32(b, q + 6) <= 1 && u32(b, q + 10) <= 1 && u16(b, q + 14) === 0 && u32(b, q + 16) <= 10;
+  const ext = features.filter((f) => /Extru|ICE|Cut_c/.test(f.record.cls + f.record.name));
+  const spans = ext.map((f) => f.span);
+  const votes = new Map<number, number>();
+  for (const [i, j] of spans) {
+    const seen = new Set<number>();
+    for (let q = i; q + 22 <= j; q++) {
+      const t = u16(b, q);
+      if (t & 0x8000 && t !== 0xffff && !seen.has(t) && shaped(q + 2)) {
+        seen.add(t);
+        votes.set(t, (votes.get(t) ?? 0) + 1);
+      }
+    }
+  }
+  const tag = [...votes].sort((p, q) => q[1] - p[1])[0]?.[0];
+  const data0 = def + 6 + 11;
+  ext.forEach((f, k) => {
+    const [i, j] = spans[k];
+    let at = -1;
+    if (data0 > i && data0 < j && shaped(data0)) at = data0;
+    else if (tag !== undefined) for (let q = i; q + 22 <= j && at < 0; q++) if (u16(b, q) === tag && shaped(q + 2)) at = q + 2;
+    if (at >= 0) f.end = { type: u32(b, at + 16), reverse: u32(b, at + 10) === 1 };
+  });
 }

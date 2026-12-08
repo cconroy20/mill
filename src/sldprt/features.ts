@@ -22,7 +22,7 @@ import { add, bulgeThrough, dot, frameOf, scale, sub, toLocal } from "../model.t
 import type { EdgeSig, ExtrudeFeature, Feature, Frame, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, V2, V3 } from "../model.ts";
 import { readStream } from "./container.ts";
 import { solidFaces } from "./faces.ts";
-import type { SolidFace, SolidFaces } from "./faces.ts";
+import type { NamePart, SolidFace, SolidFaces } from "./faces.ts";
 import { sldprtToStep } from "./index.ts";
 import { readTree } from "./tree.ts";
 import type { SwEdge, SwFaceName, SwFeature, SwFrame, SwSketch, SwTree } from "./tree.ts";
@@ -47,21 +47,24 @@ export const MATCH = 1e-5;
 
 type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "chamfer" | "hole" | "skip" | "other";
 
-function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree): Kind {
+function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
   const c = f.record.cls;
   const n = f.record.name;
+  if (folded.has(f.record.id)) return "skip";
   if (tree.planes.has(f.record.id) || /^Plane\d+$/.test(n)) return "skip";
   if (c === "moProfileFeature_c" || /^(3D)?Sketch\d+$/.test(n)) return "sketch";
-  if (/HoleWzd|SimpleHole/.test(c) || /Hole\d+$/.test(n)) return "hole";
+  if (/HoleWzd/.test(c) || holes.has(f.record.id)) return "hole";
   if (c === "Fillet_c" || /^Fillet\d+$/.test(n)) return "fillet";
   if (c === "Chamfer_c" || /^Chamfer\d+$/.test(n)) return "chamfer";
   if (c === "moRevCut_c" || /^Cut-Revolve\d+$/.test(n)) return "revcut";
   if (c === "moRevolution_c" || /^(Boss-)?Revolve\d+$/.test(n)) return "revolve";
   if (c === "moCut_c" || /^Cut-Extrude\d+$/.test(n)) return "cut";
   if (/^mo(Extrusion|ICE)_c$/.test(c) || /^(Boss-)?Extrude\d+$/.test(n)) return "extrude";
-  // A feature that makes no face of the solid and uses no sketch adds nothing to the solid.
-  if (!naming.has(f.record.id) && f.sketches.length === 0) return "skip";
-  if (/Plane|Folder|Origin|RefPoint|RefAxis|CoordSys/.test(c)) return "skip";
+  // Reference geometry, folders, annotations and cosmetic threads add nothing to the solid.
+  if (/Plane|Folder|Cabinet|Origin|RefPoint|RefAxis|CoordSys|CosmeticThread|PLine|Attribute|Sensor|Light|Camera|Comment|Note|Eqn/.test(c)) return "skip";
+  // A feature of a class the reader could not name: passed over when it makes no face of the solid (the gate at the
+  // end catches a feature that changed the solid all the same).
+  if (c.startsWith("#") && !naming.has(f.record.id)) return "skip";
   return "other";
 }
 
@@ -174,6 +177,9 @@ export class FeatureImporter {
   /** Volume of the part outside the stored solid, and of the stored solid outside the part; null until needed. */
   private base: { outside: number; missing: number } | null = null;
   notes: string[] = [];
+  /** Position of each feature in the tree, by node id. */
+  private index = new Map<number, number>();
+  private lastSw: SwFrame | null = null;
 
   constructor(bytes: Uint8Array) {
     const stream = readStream(bytes, "Contents/Config-0-ResolvedFeatures");
@@ -192,9 +198,25 @@ export class FeatureImporter {
     this.base = { outside: 0, missing: this.vt };
     let failed: FeatureImport["failed"];
     const naming = new Set<number>();
-    for (const f of this.solid?.faces ?? []) for (const nm of f.names) for (const part of nm) naming.add(part.feature);
+    // Hole Wizard faces carry the type 49 in their names.
+    const holes = new Set<number>();
+    for (const f of this.solid?.faces ?? []) {
+      for (const nm of f.names) for (const part of nm) naming.add(part.feature);
+      for (const L of f.raw) for (let k = 0; k + 1 < L.length; k++) if (L[k] === 49 && naming.has(L[k + 1])) holes.add(L[k + 1]);
+    }
+    // Patterns and mirrors of holes alone: the hole takes the copies as more positions.
+    const seeds = new Map<number, Set<number>>();
+    for (const f of this.solid?.faces ?? [])
+      for (const nm of f.names) for (let k = 0; k + 1 < nm.length; k++) {
+        const s = seeds.get(nm[k].feature) ?? new Set<number>();
+        s.add(nm[nm.length - 1].feature);
+        seeds.set(nm[k].feature, s);
+      }
+    const folded = new Set<number>();
+    for (const [p, s] of seeds) if ([...s].every((x) => holes.has(x))) folded.add(p);
+    this.index = new Map(this.tree.features.map((f, k) => [f.record.id, k]));
     for (const f of this.tree.features) {
-      const kind = kindOf(f, naming, this.tree);
+      const kind = kindOf(f, naming, this.tree, holes, folded);
       try {
         switch (kind) {
           case "skip":
@@ -216,7 +238,7 @@ export class FeatureImporter {
             this.hole(f);
             break;
           default:
-            throw new Fail(`Mill does not read this kind of feature yet (${f.record.cls})`);
+            throw new Fail("Mill does not read this kind of feature yet");
         }
       } catch (err: any) {
         failed = { name: f.record.name, reason: err instanceof Fail ? err.message : String(err?.message ?? err) };
@@ -278,14 +300,21 @@ export class FeatureImporter {
 
   /** The Mill name of a SolidWorks face, or null when the face comes from a feature Mill did not make. */
   private millName(n: SwFaceName): string | null {
-    if (n.inner) return null;
+    if (n.inner) {
+      // A copy that a pattern or mirror made: named by the feature of the innermost name, if that feature folded the
+      // copies in (holes do).
+      let inner = n;
+      while (inner.inner) inner = inner.inner;
+      return this.made.get(inner.feature)?.faces?.get(nameKey(n)) ?? null;
+    }
     const m = this.made.get(n.feature);
     if (!m) return null;
     if (m.kind === "extrude" || m.kind === "cut" || m.kind === "revolve" || m.kind === "revcut") {
-      // A side face is (entity) or (entity, -1, 0); a cap is (0 or 1, 0) or (0 or 1, 0, 0).
+      // A side face is (entity) or (entity, -1, 0). A cap is (0 or 1, region) or (0 or 1, region, 0), where region
+      // numbers the separate outlines of the profile; Mill names the caps of the second and later outlines with #k.
       const v = n.values;
       if ((v.length === 1 || v[1] === -1) && m.sides?.has(v[0])) return `${m.id}.${m.sides.get(v[0])}`;
-      if (v.length >= 2 && (v[0] === 0 || v[0] === 1) && v.slice(1).every((x) => x === 0)) return `${m.id}.${v[0] === 0 ? "start" : "end"}`;
+      if (v.length >= 2 && (v[0] === 0 || v[0] === 1) && v[1] >= 0 && v.slice(2).every((x) => x === 0)) return `${m.id}.${v[0] === 0 ? "start" : "end"}`;
       return null;
     }
     return m.faces?.get(nameKey(n)) ?? null;
@@ -301,7 +330,6 @@ export class FeatureImporter {
       if (sk.on.kind === "plane") z = this.tree.planes.get(sk.on.plane)?.frame?.o[2] ?? 0;
       else {
         const face = this.findFace(sk.on.face, null);
-        if (!face && process.env.SWDEBUG) console.log("findFace", this.millName(sk.on.face), (this.last ?? this.build()).faces.map((f) => f.name));
         if (!face) throw new Fail(`The face under ${sk.name} is not in the part as rebuilt`);
         if (Math.abs(Math.abs(face.n[2]) - 1) > 1e-9) throw new Fail(`${sk.name} has the model axes on a face that does not face along z`);
         z = face.c[2];
@@ -316,6 +344,7 @@ export class FeatureImporter {
     plane ??= basePlaneOf(sw);
     if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
     const { profiles, sides } = profilesOf(sk, sw, frameOf(plane), this.swept(feature));
+    this.lastSw = sw;
     const id = `sw${sk.id}`;
     const name = sk.name.replace(/^Sketch(\d+)$/, "Profile$1");
     const feat: SketchFeature = { id, name, type: "sketch", plane, profiles };
@@ -354,6 +383,7 @@ export class FeatureImporter {
     if (kind === "extrude" || kind === "cut") {
       const fit = versions.filter((v) => this.capsAgree(f, v.feature as ExtrudeFeature));
       if (fit.length && fit.length < versions.length) versions = fit;
+      if (fit.length === 1) versions = [{ ...fit[0], label: fit[0].label + " (caps)" }];
     }
     if (versions.length === 1) {
       const v = versions[0];
@@ -361,7 +391,7 @@ export class FeatureImporter {
       const err = this.build().errors[v.feature.id];
       if (err) throw new Fail(err);
       this.base = null;
-      this.notes.push(`${f.record.name}: ${v.label}`);
+      this.notes.push(`${f.record.name}: ${v.label}${this.swSense(v.feature)}`);
       return;
     }
     this.base ??= { outside: this.cutVolume(this.eng.body, this.target), missing: this.cutVolume(this.target, this.eng.body) };
@@ -392,7 +422,7 @@ export class FeatureImporter {
     this.doc.push(best.feature);
     this.build();
     this.base = { outside: best.outside, missing: best.missing };
-    this.notes.push(`${f.record.name}: ${best.label}`);
+    this.notes.push(`${f.record.name}: ${best.label}${this.swSense(best.feature)}`);
   }
 
   /**
@@ -432,9 +462,19 @@ export class FeatureImporter {
     return 0;
   }
 
+  /** For the log: the direction of an extrude along the normal of the SolidWorks sketch. */
+  private swSense(v: Feature): string {
+    if (v.type !== "extrude" || !this.lastSw) return "";
+    const sk = this.doc.find((g) => g.id === v.sketch) as SketchFeature;
+    const n = frameOf(sk.plane).n;
+    const sign = (v.op === "cut" ? -1 : 1) * (v.flip ? -1 : 1);
+    return v.symmetric ? " [sw both]" : ` [sw ${dot(n, this.lastSw.n) * sign > 0 ? "+" : "-"}n]`;
+  }
+
   private extrude(f: SwFeature, kind: "extrude" | "cut"): void {
-    // D2 is the depth of a second direction and D3 a draft angle, neither of which Mill has.
-    if (f.params.D2 !== undefined) throw new Fail("Mill extrudes in one direction only");
+    // D2 is the depth of a second direction, which Mill has when the two depths are equal; D3 is a draft angle.
+    const two = f.params.D2 !== undefined;
+    if (two && Math.abs(f.params.D2 - (f.params.D1 ?? -1)) > 1e-12) throw new Fail("Mill extrudes to equal depths on the two sides only");
     if (f.params.D3) throw new Fail("Mill cannot draft an extrude yet");
     const sk = this.sketchOf(f);
     const { id: sketch, sides } = this.sketch(sk, f.record.id);
@@ -443,16 +483,36 @@ export class FeatureImporter {
     const id = `sw${f.record.id}`;
     const base = { id, name: f.record.name, type: "extrude" as const, sketch, op: kind === "cut" ? ("cut" as const) : ("add" as const) };
     const versions: { label: string; feature: Feature }[] = [];
-    if (d1 > 0) {
-      versions.push({ label: `blind ${d1} mm`, feature: { ...base, distance: d1 } });
-      versions.push({ label: `blind ${d1} mm, reversed`, feature: { ...base, distance: d1, flip: true } });
-      versions.push({ label: `mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
-    }
-    if (kind === "cut") {
-      const dist = Math.max(d1, 1);
-      versions.push({ label: "through all", feature: { ...base, distance: dist, throughAll: true } });
-      versions.push({ label: "through all, reversed", feature: { ...base, distance: dist, throughAll: true, flip: true } });
-      versions.push({ label: "through all, both sides", feature: { ...base, distance: dist, throughAll: true, symmetric: true } });
+    const end = f.end;
+    if (end && !two) {
+      // The direction: a boss runs along the normal of the SolidWorks sketch, a cut against it, unless reversed. Mill
+      // runs a boss along the normal of its own frame and a cut against it, unless flipped.
+      const swSign = (kind === "cut" ? -1 : 1) * (end.reverse ? -1 : 1);
+      const millN = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane).n;
+      const flip = (kind === "cut" ? -1 : 1) * Math.sign(dot(millN, this.lastSw!.n)) !== swSign;
+      const dir = flip ? { flip: true } : {};
+      const what = ["blind", "through all", "up to next", "up to vertex", "up to surface", "offset from surface", "mid-plane", "up to body"][end.type] ?? `end condition ${end.type}`;
+      if (end.type === 0 && d1 > 0) versions.push({ label: `blind ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
+      else if (end.type === 6 && d1 > 0) versions.push({ label: `mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
+      else if ((end.type === 1 || end.type === 2) && kind === "cut") {
+        if (end.type === 2 && d1 > 0) versions.push({ label: `up to next, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
+        versions.push({ label: "through all", feature: { ...base, distance: Math.max(d1, 1), throughAll: true, ...dir } });
+      } else if (end.type >= 2 && end.type <= 7 && d1 > 0) versions.push({ label: `${what}, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
+      else throw new Fail(`Mill cannot find the depth of an extrude ${what}`);
+    } else if (two) versions.push({ label: `${d1} mm each way`, feature: { ...base, distance: 2 * d1, symmetric: true } });
+    else {
+      // The end condition was not found: try each.
+      if (d1 > 0) {
+        versions.push({ label: `blind ${d1} mm`, feature: { ...base, distance: d1 } });
+        versions.push({ label: `blind ${d1} mm, reversed`, feature: { ...base, distance: d1, flip: true } });
+        versions.push({ label: `mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
+      }
+      if (kind === "cut") {
+        const dist = Math.max(d1, 1);
+        versions.push({ label: "through all", feature: { ...base, distance: dist, throughAll: true } });
+        versions.push({ label: "through all, reversed", feature: { ...base, distance: dist, throughAll: true, flip: true } });
+        versions.push({ label: "through all, both sides", feature: { ...base, distance: dist, throughAll: true, symmetric: true } });
+      }
     }
     if (!versions.length) throw new Fail("The depth of this feature is not read yet");
     this.made.set(f.record.id, { id, kind, sides });
@@ -460,43 +520,82 @@ export class FeatureImporter {
   }
 
   /**
-   * A Hole Wizard hole, from the faces it made in the stored solid: (49, feature, kind, instance), where kind 2 is the
-   * bore and kind 3 the drill point. The bores give the positions, the diameter and the face the holes start on (the
-   * point of a bore surface lies on that face); the drill points give the depth. No drill point: through all.
+   * A Hole Wizard hole, from the faces it made in the stored solid: (49, feature, k, instance), where k numbers the
+   * faces of the hole from the top: the countersink cone or the counterbore and its floor, then the bore, then the
+   * drill point of a blind hole. Mill numbers the segments of its hole profile the same way, from 1 at k = 2. The
+   * first face of a hole starts on the face the hole is drilled into. The copies that patterns and mirrors made of the
+   * hole (names that wrap the name of a hole face) become more positions; copies on another face, another feature.
    */
   private hole(f: SwFeature): void {
-    type Inst = { bore?: SolidFace; point?: SolidFace };
-    const inst = new Map<number, Inst>();
+    // Instances by key: the wrappers of the name and the instance number. The value maps k to the face.
+    type Inst = { key: string; wrap: NamePart[]; i: number; faces: Map<number, SolidFace> };
+    const inst = new Map<string, Inst>();
     for (const face of this.solid?.faces ?? []) {
       for (const nm of face.names) {
-        const part = nm[0];
-        if (nm.length !== 1 || part?.feature !== f.record.id || part.values.length !== 2) continue;
+        const part = nm[nm.length - 1];
+        if (part?.feature !== f.record.id || part.values.length !== 2) continue;
+        const wrap = nm.slice(0, -1);
         const [k, i] = part.values;
-        if (k !== 2 && k !== 3) throw new Fail("Counterbored and countersunk holes are not read yet");
-        const e = inst.get(i) ?? {};
-        if (k === 2) e.bore = face;
-        else e.point = face;
-        inst.set(i, e);
+        const key = wrap.map((w) => `${w.feature}:${w.values.join(",")}`).join("/") + `#${i}`;
+        const e = inst.get(key) ?? { key, wrap, i, faces: new Map<number, SolidFace>() };
+        e.faces.set(k, face);
+        inst.set(key, e);
       }
     }
-    const list = [...inst.entries()].sort((a, b) => a[0] - b[0]);
-    if (!list.length) throw new Fail("No face of the stored solid comes from this hole");
-    const r = list[0][1].bore?.r;
-    const a0 = list[0][1].bore?.a;
-    if (r === undefined || !a0) throw new Fail("A hole has no bore in the stored solid");
-    const depths: number[] = [];
-    for (const [, e] of list) {
-      if (!e.bore?.p || !e.bore.a || e.bore.r === undefined) throw new Fail("A hole has no bore in the stored solid");
-      if (Math.abs(e.bore.r - r) > 1e-6 * (1 + r) || Math.abs(Math.abs(dot(e.bore.a, a0)) - 1) > 1e-9) throw new Fail("The holes of this feature differ in size or direction");
-      if (e.point?.p) depths.push(dot(sub(e.point.p, e.bore.p), a0));
+    const all = [...inst.values()].sort((a, b) => a.wrap.length - b.wrap.length || a.key.localeCompare(b.key));
+    if (!all.length) throw new Fail("No face of the stored solid comes from this hole");
+    type Spec = { kind: "simple" | "counterbore" | "countersink"; bore: SolidFace; point?: SolidFace; csk?: SolidFace; cb?: SolidFace; floor?: SolidFace; top: SolidFace; inst: Inst };
+    const specs: Spec[] = all.map((e) => {
+      const seq = [...e.faces.entries()].sort((a, b) => a[0] - b[0]).map(([, g]) => g);
+      const t = seq.map((g) => g.type).join(" ");
+      let i = 0;
+      const sp: Partial<Spec> = { kind: "simple", top: seq[0], inst: e };
+      if (seq[0]?.type === "CONE" && seq[1]?.type === "CYLINDER") {
+        sp.kind = "countersink";
+        sp.csk = seq[0];
+        i = 1;
+      } else if (seq[0]?.type === "CYLINDER" && seq[1]?.type === "PLANE" && seq[2]?.type === "CYLINDER") {
+        sp.kind = "counterbore";
+        sp.cb = seq[0];
+        sp.floor = seq[1];
+        i = 2;
+      }
+      if (seq[i]?.type !== "CYLINDER" || !seq[i].p || !seq[i].a || seq[i].r === undefined) throw new Fail(`A hole of a kind Mill does not read yet (faces ${t})`);
+      sp.bore = seq[i];
+      if (seq[i + 1]) {
+        if (seq[i + 1].type !== "CONE" || seq.length > i + 2) throw new Fail(`A hole of a kind Mill does not read yet (faces ${t})`);
+        sp.point = seq[i + 1];
+      }
+      return sp as Spec;
+    });
+    // Holes that start on one plane and run the same way make one Mill hole feature.
+    const groups: Spec[][] = [];
+    for (const sp of specs) {
+      const a = sp.bore.a!;
+      const g = groups.find((h) => {
+        const q = h[0];
+        return Math.abs(Math.abs(dot(q.bore.a!, a)) - 1) < 1e-9 && Math.abs(dot(sub(sp.top.p!, q.top.p!), a)) < 1e-6 * (1 + Math.hypot(...q.top.p!)) && (!sp.point || !q.point || dot(sub(sp.point.p!, sp.top.p!), sub(q.point.p!, q.top.p!)) > 0);
+      });
+      if (g) g.push(sp);
+      else groups.push([sp]);
     }
-    if (depths.length && depths.length !== list.length) throw new Fail("Some holes of this feature are blind and some go through");
-    const throughAll = depths.length === 0;
-    const depth = throughAll ? 0 : Math.abs(depths[0]);
-    if (depths.some((d) => Math.abs(d - depths[0]) > 1e-6 * (1 + depth))) throw new Fail("The holes of this feature differ in depth");
-    // The face: flat, square to the bore, through the point of the first bore, facing out of the hole.
-    const p0 = list[0][1].bore!.p!;
-    const into = throughAll ? null : scale(a0, Math.sign(depths[0]));
+    const faceNames = new Map<string, string>();
+    groups.forEach((group, gi) => {
+      const id = gi === 0 ? `sw${f.record.id}` : `sw${f.record.id}_${gi + 1}`;
+      this.holeGroup(f, group, id, gi === 0 ? f.record.name : `${f.record.name} (${gi + 1})`, faceNames);
+    });
+    this.made.set(f.record.id, { id: `sw${f.record.id}`, kind: "hole", faces: faceNames });
+    this.base = null;
+  }
+
+  private holeGroup(f: SwFeature, specs: { kind: "simple" | "counterbore" | "countersink"; bore: SolidFace; point?: SolidFace; csk?: SolidFace; cb?: SolidFace; floor?: SolidFace; top: SolidFace; inst: { wrap: NamePart[]; i: number; faces: Map<number, SolidFace> } }[], id: string, name: string, faceNames: Map<string, string>): void {
+    type Spec = (typeof specs)[number];
+    const s0 = specs[0];
+    const a0 = s0.bore.a!;
+    const p0 = s0.top.p!;
+    // The face: flat, square to the bore, through the first point of the first hole, and (for a blind hole) facing
+    // away from the drill point.
+    const into = s0.point?.p ? sub(s0.point.p, p0) : null;
     const faces = (this.last ?? this.build()).faces.filter(
       (g) => g.planar && Math.abs(Math.abs(dot(g.n, a0)) - 1) < 1e-9 && Math.abs(dot(sub(g.c, p0), g.n)) < 1e-6 * (1 + Math.hypot(...p0)) && (!into || dot(g.n, into) < 0),
     );
@@ -505,41 +604,63 @@ export class FeatureImporter {
     if (!face) throw new Fail("The face the holes start on is not in the part as rebuilt");
     const sig = { c: face.c, n: face.n, ...(face.name ? { name: face.name } : {}) };
     const fr = frameOf({ kind: "face", sig });
-    const positions: V2[] = list.map(([, e]) => {
-      const p = e.bore!.p!;
+    // Depth below the face, along the hole.
+    const below = (q: V3) => -dot(sub(q, fr.o), fr.n);
+    const size = (sp: Spec) => {
+      const out: Record<string, number | boolean> = { diameter: 2 * sp.bore.r!, throughAll: !sp.point };
+      out.depth = sp.point?.p ? below(sp.point.p) : 1;
+      if (sp.cb && sp.floor?.p) {
+        out.cboreDia = 2 * sp.cb.r!;
+        out.cboreDepth = below(sp.floor.p);
+      }
+      if (sp.csk?.p && sp.csk.half !== undefined && sp.csk.a && sp.csk.r !== undefined) {
+        // The radius of the cone where the cone meets the face.
+        const v = dot(sub(fr.o, sp.csk.p), sp.csk.a);
+        out.cskDia = 2 * Math.abs(sp.csk.r + v * Math.tan(sp.csk.half));
+        out.cskAngle = (2 * Math.abs(sp.csk.half) * 180) / Math.PI;
+      }
+      return out;
+    };
+    const first = size(s0);
+    for (const sp of specs) {
+      const z = size(sp);
+      if (sp.kind !== s0.kind) throw new Fail("The holes of this feature differ");
+      for (const k of Object.keys(first)) {
+        const x = first[k], y = z[k];
+        if (typeof x === "number" ? Math.abs((y as number) - x) > 1e-6 * (1 + Math.abs(x)) : x !== y) throw new Fail("The holes of this feature differ in size or depth");
+      }
+    }
+    const positions: V2[] = specs.map((sp) => {
+      const p = sp.bore.p!;
       return toLocal(fr, sub(p, scale(a0, dot(sub(p, fr.o), fr.n) / dot(a0, fr.n))));
     });
-    const id = `sw${f.record.id}`;
-    const name = f.record.name;
-    const tapped = /Tapped/i.test(name);
-    const thread = name.match(/(M\d+(?:\.\d+)?x\d+(?:\.\d+)?|\d+\/\d+-\d+|#\d+-\d+)/)?.[1];
-    const hole: Feature = {
+    const tapped = /Tapped/i.test(f.record.name) && s0.kind === "simple";
+    const thread = f.record.name.match(/(M\d+(?:\.\d+)?x\d+(?:\.\d+)?|\d+\/\d+-\d+|#\d+-\d+)/)?.[1];
+    const hole = {
       id,
       name,
       type: "hole",
       face: sig,
       positions,
-      kind: tapped ? "tapped" : "simple",
-      standard: /^M\d|mm/.test(name) ? "iso" : "inch",
+      kind: tapped ? "tapped" : s0.kind,
+      standard: /^M\d|mm|for M\d/.test(f.record.name) ? "iso" : "inch",
       size: "",
       fit: "normal",
-      diameter: 2 * r,
-      throughAll,
-      depth: throughAll ? 1 : depth,
+      ...first,
       custom: true,
-      ...(tapped ? { threadDepth: throughAll ? 1 : depth, ...(thread ? { thread } : {}) } : {}),
-    };
-    const faceNames = new Map<string, string>();
-    list.forEach(([i], k) => {
-      faceNames.set(`${f.record.id}:2,${i}`, `${id}.h${k}.1`);
-      faceNames.set(`${f.record.id}:3,${i}`, `${id}.h${k}.2`);
+      ...(tapped ? { threadDepth: first.depth, ...(thread ? { thread } : {}) } : {}),
+    } as Feature;
+    specs.forEach((sp, k) => {
+      for (const kk of sp.inst.faces.keys()) {
+        let n: SwFaceName = { feature: f.record.id, values: [kk, sp.inst.i] };
+        for (let w = sp.inst.wrap.length - 1; w >= 0; w--) n = { feature: sp.inst.wrap[w].feature, values: sp.inst.wrap[w].values, inner: n };
+        faceNames.set(nameKey(n), `${id}.h${k}.${kk - 1}`);
+      }
     });
-    this.made.set(f.record.id, { id, kind: "hole", faces: faceNames });
     this.doc.push(hole);
     const err = this.build().errors[id];
     if (err) throw new Fail(err);
-    this.base = null;
-    this.notes.push(`${name}: ${list.length} holes, ${throughAll ? "through all" : `${depth.toPrecision(6)} mm deep`}`);
+    this.notes.push(`${name}: ${specs.length} ${s0.kind} holes, ${first.throughAll ? "through all" : `${(first.depth as number).toPrecision(6)} mm deep`}`);
   }
 
   private revolve(f: SwFeature, kind: "revolve" | "revcut"): void {
@@ -593,13 +714,19 @@ export class FeatureImporter {
     const sigs: EdgeSig[] = [];
     const id = `sw${f.record.id}`;
     const faces = new Map<string, string>();
+    const here = this.index.get(f.record.id) ?? 0;
     f.edges.forEach((e, k) => {
+      // An edge between faces of a feature further down the tree is a stale reference (the feature was moved up
+      // after the edge was picked): SolidWorks cannot use the edge either.
+      if (e.faces.slice(0, 2).some((n) => (this.index.get(n.feature) ?? -1) > here)) {
+        this.notes.push(`${f.record.name}: edge ${k + 1} names a later feature and is left out`);
+        return;
+      }
       const m = this.edgeOf(e, r);
-      if (!m && process.env.SWDEBUG) console.log("edge", k, JSON.stringify(e.faces), e.faces.map((n) => this.millName(n)), r.edges.filter((x) => x.name && e.faces.slice(0, 2).some((n) => { const nm = this.millName(n); return nm && x.name!.includes(nm); })).map((x) => x.name));
       if (!m) throw new Fail(`Edge ${k + 1} of ${f.record.name} was not found in the part as rebuilt`);
       sigs.push({ m: m.m, d: m.d, type: m.type, len: m.len, adj: m.adj, ...(m.name ? { name: m.name } : {}) });
-      const own = f.ownFaces?.[k];
-      if (own && m.name) faces.set(nameKey(own), `${id}.f:${m.name}`);
+      // Edge k makes the face (feature, k + 1).
+      if (m.name) faces.set(`${f.record.id}:${k + 1}`, `${id}.f:${m.name}`);
     });
     this.made.set(f.record.id, { id, kind, faces });
     const feat: Feature = kind === "fillet" ? { id, name: f.record.name, type: "fillet", radius: size, edges: sigs } : { id, name: f.record.name, type: "chamfer", distance: size, edges: sigs };
@@ -611,9 +738,9 @@ export class FeatureImporter {
 
   /** The face of the stored solid that bears a SolidWorks face name, or null. */
   private solidFace(n: SwFaceName): SolidFace | null {
-    if (n.inner) return null;
-    const key = `${n.feature}:${n.values.join(",")}`;
-    return this.solid?.faces.find((f) => f.names.some((nm) => nm.some((part) => `${part.feature}:${part.values.join(",")}` === key))) ?? null;
+    const key = nameKey(n);
+    const keyOf = (parts: NamePart[]): string => parts.map((p) => `${p.feature}:${p.values.join(",")}`).join("(") + ")".repeat(parts.length - 1);
+    return this.solid?.faces.find((f) => f.names.some((nm) => keyOf(nm) === key)) ?? null;
   }
 
   /**
@@ -631,20 +758,24 @@ export class FeatureImporter {
       const rest = m.name.slice(bar + 1);
       return [byName.get(a), byName.get(rest) ?? byName.get(rest.replace(/#\d+$/, ""))];
     };
+    // A face matches by its Mill name (2) or else by its surface (1).
     const matcher = (n: SwFaceName) => {
       const name = this.millName(n);
       const g = this.solidFace(n);
-      return (f: FaceMeta | undefined): boolean => {
-        if (!f) return false;
-        if (name && (f.name === name || f.name?.startsWith(name + "#"))) return true;
-        return !!g && onSurface(f, g);
+      return (f: FaceMeta | undefined): number => {
+        if (!f) return 0;
+        if (name && (f.name === name || f.name?.startsWith(name + "#"))) return 2;
+        return g && onSurface(f, g) ? 1 : 0;
       };
     };
     const [A, B] = [matcher(e.faces[0]), matcher(e.faces[1])];
-    const hits = r.edges.filter((m) => {
+    const score = (m: EdgeMeta): number => {
       const [fa, fb] = facesOf(m);
-      return (A(fa) && B(fb)) || (A(fb) && B(fa));
-    });
+      return Math.max(Math.min(A(fa), B(fb)), Math.min(A(fb), B(fa)));
+    };
+    const scored = r.edges.map((m) => ({ m, s: score(m) })).filter((x) => x.s > 0);
+    const top = Math.max(0, ...scored.map((x) => x.s));
+    const hits = scored.filter((x) => x.s === top).map((x) => x.m);
     if (hits.length <= 1) return hits[0] ?? null;
     const ends = [this.solidFace(e.faces[2]), this.solidFace(e.faces[3])];
     const at = (p: V3, g: SolidFace | null) => !g || pointOn(p, g);

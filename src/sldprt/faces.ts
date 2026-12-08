@@ -36,6 +36,8 @@ export interface SolidFace {
   a?: V3;
   /** Radius of a cylinder or sphere, minor radius of a torus. */
   r?: number;
+  /** Half angle of a cone, radians: the radius grows by tan(half) along the axis. */
+  half?: number;
   /** Major radius of a torus. */
   R?: number;
   /** Node ids of the faces across the edges of this face. */
@@ -98,6 +100,7 @@ export function solidFaces(bytes: Uint8Array): SolidFaces | null {
     face.n = dir(f.normal);
     face.a = dir(f.axis);
     if (f.radius !== undefined) face.r = f.radius * 1000;
+    if (f.sin_half_angle !== undefined) face.half = Math.atan2(f.sin_half_angle, f.cos_half_angle);
     if (f.major_radius !== undefined) {
       face.R = f.major_radius * 1000;
       face.r = f.minor_radius * 1000;

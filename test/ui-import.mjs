@@ -161,7 +161,7 @@ await step("a SolidWorks part opens as an imported solid, through the file input
   let r = await opened();
   assert.deepEqual(Object.keys(r.errors ?? {}), []);
   assert.ok(Math.abs(r.volume - 12694909.51) < 1, `volume ${r.volume}`);
-  assert.match(r.toast, /Imported nist_ctc_05_asme1_rd_sw1802\.SLDPRT\. Blends and some curved edges are close approximations/);
+  assert.match(r.toast, /Imported nist_ctc_05_asme1_rd_sw1802\.SLDPRT as a solid\. The features stop at Draft2: .*\. Blends and some curved edges are close approximations/);
   // The desktop app hands over the bytes of a part file opened from the Finder.
   await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "Untitled", units: "mm", features: [] }));
   await settle(300);
@@ -171,6 +171,23 @@ await step("a SolidWorks part opens as an imported solid, through the file input
   // A file that is not a SolidWorks part gives a message.
   await page.setInputFiles("#fileinput", { name: "fake.SLDPRT", mimeType: "application/octet-stream", buffer: Buffer.from("not a part") });
   await page.waitForFunction(() => /fake\.SLDPRT holds no solid that Mill can read/.test(document.querySelector("#toast").textContent), null, { timeout: 30000 });
+});
+
+await step("a SolidWorks part whose features rebuild the stored solid opens as editable features", async () => {
+  const name = "nist_ctc_01_asme1_rd_sw1802.SLDPRT";
+  const bytes = readFileSync(new URL(`./fixtures/sldprt/${name}`, import.meta.url));
+  await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "Untitled", units: "mm", features: [] }));
+  await settle(300);
+  await page.setInputFiles("#fileinput", { name, mimeType: "application/octet-stream", buffer: bytes });
+  await page.waitForFunction(() => window.mill.state.doc.features.length === 14 && window.mill.state.result?.volume > 0, null, { timeout: 180000 });
+  await idle(); await settle(300);
+  const r = await page.evaluate(() => { const s = window.mill.state; return { name: s.doc.name, types: s.doc.features.map((f) => f.type), errors: s.result.errors, volume: s.result.volume, toast: document.querySelector("#toast").textContent }; });
+  assert.equal(r.name, "nist_ctc_01_asme1_rd_sw1802");
+  assert.ok(!r.types.includes("import"), r.types.join(" "));
+  assert.deepEqual(Object.keys(r.errors ?? {}), []);
+  assert.ok(Math.abs(r.volume - 14642817.64) < 1, `volume ${r.volume}`);
+  assert.match(r.toast, /Opened nist_ctc_01_asme1_rd_sw1802\.SLDPRT as editable features/);
+  await shot("import-sldprt-features");
 });
 
 console.log(results.join("\n"));

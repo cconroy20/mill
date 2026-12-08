@@ -6002,12 +6002,27 @@ function sldprtError(name: string, err: any): string {
   }
 }
 
-/** Open a SolidWorks part: as an imported solid, the way a STEP file opens. */
+/**
+ * Open a SolidWorks part: as Mill features when the features of the file rebuild the solid stored in the file, and
+ * otherwise as an imported solid, the way a STEP file opens, with the feature that stopped the rebuild named.
+ */
 async function openSldprt(name: string, bytes: Uint8Array): Promise<void> {
-  toast(`Reading ${name}…`, 30000);
+  toast(`Reading ${name}…`, 60000);
+  let why = "";
+  try {
+    const f = await kernel.sldprtFeatures(bytes);
+    if (f.ok) {
+      const base = name.replace(/\.[^.]+$/, "");
+      void inNewTab(() => setDocument({ ...emptyDocument(base), features: f.features })).then(() => toast(`Opened ${name} as editable features`));
+      return;
+    }
+    if (f.failed) why = f.failed.name ? `. The features stop at ${f.failed.name}: ${f.failed.reason}` : `. ${f.failed.reason}`;
+  } catch (err: any) {
+    why = `. The features could not be read: ${err?.message ?? err}`;
+  }
   try {
     const r = await sldprtStep(name, bytes);
-    openText(name, r.step, null, sldprtNote(r.warnings));
+    openText(name, r.step, null, ` as a solid${why}${sldprtNote(r.warnings)}`);
   } catch (err) {
     toast(sldprtError(name, err), 8000);
   }
