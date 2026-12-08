@@ -89,7 +89,7 @@ await step("Measure gives the distance between faces of two parts", async () => 
   await place("Bar:1", [0, -16.5, 20]); // 12 above the plate top
   await page.click('#tools [data-tool="Measure"]'); await settle(200);
   assert.equal(await st("a.tool"), "measure");
-  assert.match(await page.textContent("#inspector"), /Click two faces/);
+  assert.match(await page.textContent("#hint"), /Measure: click two faces/);
   // Bottom of the bar to top of the plate, through the tool's own entry point.
   const res = await st(`(() => {
     const bar = a.asm.instances[1], plate = a.asm.instances[0];

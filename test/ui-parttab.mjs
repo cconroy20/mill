@@ -59,6 +59,7 @@ await step("a right-click on a placed part opens its menu; Open in a New Tab sho
   assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("#menu button span")].map((q) => q.textContent)), ["Open in a New Tab", "Edit Here", "Hide", "Show by Itself", "Delete"]);
   assert.equal(await st("a.selected"), "a");
   assert.doesNotMatch(await page.textContent("#menu"), /Sketch/);
+  assert.equal(await page.locator("#menu small").count(), 0, "the entries carry no notes");
   await shot("parttab-1-menu");
   await page.click("#menu button:first-child"); await partShown(); await settle(400);
   assert.deepEqual(await tabsNow(), ["assembly:rig", "*part:Plate"]);

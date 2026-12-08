@@ -1747,7 +1747,7 @@ export class AssemblyUI {
     el.classList.add("show");
     this.deps.viewer.rightInset = 272;
     el.append(h("h3", { html: ICONS.pattern }, h("span", {}, "Large Assembly")));
-    el.append(h("div", { class: "note" }, `${c.file} places ${c.total.toLocaleString("en-US")} solids. A component that is ticked is left out: the solids inside are not placed.`));
+    el.append(h("div", { class: "note" }, `${c.file} places ${c.total.toLocaleString("en-US")} solids.`));
     const left = () => c.rows.filter((r) => c.chosen.has(r.name)).reduce((a, r) => a + r.solids, 0);
     const sum = h("div", { class: "note", "data-key": "leave-sum" });
     const tell = () => (sum.textContent = c.chosen.size ? `Left out: ${left().toLocaleString("en-US")} solids. Placed: ${(c.total - left()).toLocaleString("en-US")}.` : "Nothing is left out.");
@@ -1980,14 +1980,27 @@ export class AssemblyUI {
 
   /** Hide or show every part of a sub-assembly, at any depth, as one undo step. */
   setGroupHidden(groupId: string, hidden: boolean): void {
-    const asm = this.asm;
-    if (!asm) return;
-    const members = this.membersOf(groupId);
-    if (!members.length) return;
+    if (this.asm) this.setPlacedHidden(this.membersOf(groupId), hidden);
+  }
+
+  /** Hide or show a set of placed parts (a sub-assembly, or the placements of one part on one line), as one undo step. */
+  setPlacedHidden(members: AsmInstance[], hidden: boolean): void {
+    if (!this.asm || !members.length) return;
     this.edit(() => members.forEach((i) => (hidden ? (i.hidden = true) : delete i.hidden)));
     if (hidden && members.some((i) => i.id === this.selected)) this.selected = null;
     this.show();
     this.render();
+  }
+
+  /** Delete the placements of one part listed on one line, with the mates of those placements, as one undo step. */
+  deletePlaced(members: AsmInstance[], name: string): void {
+    const asm = this.asm;
+    if (!asm || !members.length) return;
+    if (members.some((i) => i.id === this.selected)) this.selected = null;
+    const gone = new Set(members.map((i) => i.id));
+    this.edit(() => removeInstances(asm, gone));
+    this.deps.toast(`Deleted ${members.length} placements of ${name}. Undo brings the parts back`, 4200);
+    void this.rebuild();
   }
 
   /** Delete a sub-assembly: every part inside, with the mates of those parts, as one undo step. */
@@ -2625,22 +2638,20 @@ export class AssemblyUI {
       this.tool === "measure"
         ? this.firstPick
           ? "Now click the second face"
-          : "Measure: click two faces, on one part or on two. Two flat faces give the distance between the faces; round faces are measured from the center lines"
+          : "Measure: click two faces"
         : this.tool === "orient"
-        ? "Orient: click the flat face that should be the bottom. The whole assembly turns as one piece. Esc ends"
+        ? "Orient: click the flat face that should be the bottom. Esc ends"
         : this.tool === "insert"
-        ? `Insert: click a hole to put ${this.hw.everyHole ? "the hardware into every hole of that kind" : "the hardware into the hole"}. The hardware comes in from the side in view. Esc ends`
+        ? `Insert: click a hole to put ${this.hw.everyHole ? "the hardware into every hole of that kind" : "the hardware into the hole"}. Esc ends`
         : this.tool === "mate" && this.mateMode === "gears"
         ? this.firstPick
           ? "Now click a round face of the gear on the other part. Esc clears the first face"
-          : "Gear mate: click a round face of one gear (the rim, or the bore), then a round face of the other gear. Each gear turns about the center line of the face"
+          : "Gear mate: click a round face of one gear, then a round face of the other gear"
         : this.tool === "mate"
         ? this.firstPick
           ? "Now click the face on the other part that the first face should meet. Esc clears the first face"
-          : "Mate: click a face on the part that should move. Two flat faces come together. Two round faces (holes, pins) take one center line"
-        : this.asm!.instances.length
-          ? "Click a part to select the part, then drag the handle to move or turn the part. Double-click a part to edit the part. Drag empty space to orbit"
-          : "Add Part brings in a Mill part or a STEP file. New Part starts a part from nothing";
+          : "Mate: click a face on the part that should move"
+        : "";
     $("selinfo").textContent = "";
   }
 
@@ -2722,7 +2733,7 @@ export class AssemblyUI {
     };
     const q = this.find.trim().toLowerCase();
     if (!asm.instances.length) {
-      el.append(h("div", { class: "empty", html: "No parts yet.<br>Click <b>Add Part</b> to bring in a part file, or <b>New Part</b> to draw one here." }));
+      el.append(h("div", { class: "empty" }, "No parts yet."));
       return;
     }
     // Hardware goes by a short name in the narrow lists ("Cap screw M4 x 12:2"); the full name is the tip.
@@ -2813,13 +2824,15 @@ export class AssemblyUI {
         done.add(inst.part);
         const key = scope + inst.part;
         const part = partOf(asm, inst);
+        const name = shortPart(part) ?? part?.name ?? inst.name;
         const open = this.openGroups.has(key) || same.some((i) => i.id === this.selected);
+        const hidden = same.every((i) => i.hidden);
         el.append(
           inset(
             h(
               "div",
               {
-                class: `row group${open ? " open" : ""}`,
+                class: `row group${open ? " open" : ""}${hidden ? " suppressed" : ""}`,
                 "data-part": inst.part,
                 title: open ? "Click to fold the list of placements" : "Click to list the placements",
                 onclick: () => {
@@ -2832,8 +2845,11 @@ export class AssemblyUI {
                 },
               },
               chev(open),
-              h("span", { class: "name" }, shortPart(part) ?? part?.name ?? inst.name),
+              h("span", { class: "name" }, name),
               h("span", { class: "tag" }, `× ${same.length}`),
+              // The same two buttons as on a sub-assembly, for every placement on the line.
+              h("button", { class: "rowbtn eye", title: hidden ? `Show the ${same.length} placements` : `Hide the ${same.length} placements`, html: ICONS[hidden ? "eyeoff" : "eye"], onclick: (ev: Event) => { ev.stopPropagation(); this.setPlacedHidden(same, !hidden); } }),
+              h("button", { class: "rowbtn", title: `Delete the ${same.length} placements`, html: ICONS.trash, onclick: (ev: Event) => { ev.stopPropagation(); this.deletePlaced(same, name); } }),
             ),
             depth,
           ),
@@ -3069,8 +3085,7 @@ export class AssemblyUI {
     el.append(h("div", { class: "field stack" }, h("label", {}, "Purchased: names that begin with"), prefixes));
     const r = PURCHASE_DEFAULTS;
     el.append(
-      h("div", { class: "note" }, `Names that say screw, nut, washer, insert or pin, metric threads such as M4 x 12, and ISO and DIN numbers mark hardware. Catalog numbers such as 91251A540 and the prefixes above mark a purchased part, which is hardware if no larger than ${r.smallSize} mm, or shaped like a screw (no wider than ${r.screwWidth} mm, no longer than ${r.screwLength} mm). A part with no such name, placed ${r.minCount} times or more and no larger than ${r.smallSize} mm, is hardware too. A part marked by hand keeps the mark.`),
-      h("div", { class: "btnrow" }, h("button", { class: "btn", "data-key": "purchase-again", onclick: () => this.findPurchasedAgain(prefixes.value) }, "Find Again")),
+      h("div", { class: "btnrow" }, h("button", { class: "btn", "data-key": "purchase-again", title: `Names that say screw, nut, washer, insert or pin, metric threads such as M4 x 12, and ISO and DIN numbers mark hardware. Catalog numbers such as 91251A540 and the prefixes above mark a purchased part, which is hardware if no larger than ${r.smallSize} mm, or shaped like a screw (no wider than ${r.screwWidth} mm, no longer than ${r.screwLength} mm). A part with no such name, placed ${r.minCount} times or more and no larger than ${r.smallSize} mm, is hardware too. A part marked by hand keeps the mark.`, onclick: () => this.findPurchasedAgain(prefixes.value) }, "Find Again")),
     );
   }
 
@@ -3337,15 +3352,7 @@ export class AssemblyUI {
     if (err) el.append(h("div", { class: "error-box" }, err));
     const A = nameOf(m.a.inst);
     const B = nameOf(m.b.inst);
-    const NOTE: Record<Mate["kind"], string> = {
-      flat: `A flat face of ${A} lies in the plane of a flat face of ${B}.`,
-      parallel: `A flat face of ${A} stays parallel to a flat face of ${B}, at any distance.`,
-      angle: `A flat face of ${A} stands at a set angle to a flat face of ${B}.`,
-      axis: m.offset ? `The center line of a round face of ${A} runs parallel to the center line of a round face of ${B}, a set distance away.` : `A round face of ${A} shares the center line of a round face of ${B}.`,
-      tangent: `A round face rests on a flat face: ${A} and ${B} touch along a line.`,
-      gear: `${A} and ${B} turn together, each about the center line of a round face, as gears in mesh or pulleys on a belt.`,
-    };
-    el.append(h("div", { class: "note" }, NOTE[m.kind]));
+    el.append(h("div", { class: "note" }, `${A} to ${B}`));
     const change = (fn: () => void) => {
       this.edit(fn);
       this.solve();
@@ -3409,7 +3416,6 @@ export class AssemblyUI {
         change(() => (m.angle = v));
       });
       el.append(withSlider(h("div", { class: "field" }, h("label", {}, "Angle"), input, h("span", { class: "unit" }, "°")), input as HTMLInputElement, -180, 180, m.angle ?? 0, (v) => fmtNum(v, 3), (v) => (m.angle = v)));
-      el.append(h("div", { class: "note" }, "0° lays the faces on each other; 90° stands the faces square."));
     }
     if (m.kind === "flat" || m.kind === "tangent") {
       const input = h("input", { type: "text", value: fmtLen(m.offset ?? 0, 4), spellcheck: false, "data-key": "offset" });
@@ -3428,7 +3434,7 @@ export class AssemblyUI {
     if (m.kind === "flat" || m.kind === "parallel") {
       const box = h("input", { type: "checkbox", checked: !!m.flip, "data-key": "flip" });
       box.addEventListener("change", () => change(() => (m.flip = box.checked || undefined)));
-      el.append(h("label", { class: "check" }, box, "Flush: the two faces look the same way"));
+      el.append(h("label", { class: "check", title: "The two faces look the same way" }, box, "Flush"));
     } else if (m.kind === "axis") {
       // A center distance turns one shared line into two parallel lines (two shafts, a pin beside a hole).
       const input = h("input", { type: "text", value: fmtLen(m.offset ?? 0, 4), spellcheck: false, "data-key": "distance" });
@@ -3442,8 +3448,6 @@ export class AssemblyUI {
         change(() => (m.offset = v || undefined));
       });
       el.append(withSlider(h("div", { class: "field" }, h("label", {}, "Distance"), input, h("span", { class: "unit" }, getLengthUnit())), input as HTMLInputElement, 0, farthest(m.offset ?? 0), m.offset ?? 0, (v) => fmtLen(v, 4), (v) => (m.offset = v || undefined)));
-      el.append(h("div", { class: "note" }, m.offset ? "The two center lines run parallel, this distance apart." : "0 puts the two round faces on one center line. A distance holds the two center lines parallel and apart."));
-      el.append(h("div", { class: "note" }, "The part may sit either way round on the line. To turn the part end for end, use Turn."));
     } else if (m.kind === "gear") {
       const input = h("input", { type: "text", value: fmtNum(m.ratio ?? 1, 6), spellcheck: false, "data-key": "ratio" });
       input.addEventListener("keydown", (ev) => {
@@ -3455,12 +3459,10 @@ export class AssemblyUI {
         if (v === null || !isFinite(v) || v <= 0) return void input.classList.add("bad");
         change(() => (m.ratio = v));
       });
-      el.append(h("div", { class: "field" }, h("label", {}, "Ratio"), input));
-      el.append(h("div", { class: "note" }, `Turns of ${B} for each turn of ${A}. The ratio starts from the sizes of the two round faces; for two gears, enter the teeth of ${A} over the teeth of ${B}.`));
+      el.append(h("div", { class: "field", title: `Turns of ${B} for each turn of ${A}. For two gears: the teeth of ${A} over the teeth of ${B}` }, h("label", {}, "Ratio"), input));
       const box = h("input", { type: "checkbox", checked: !!m.flip, "data-key": "flip" });
       box.addEventListener("change", () => change(() => (m.flip = box.checked || undefined)));
-      el.append(h("label", { class: "check" }, box, "Reverse: both turn the same way (a belt, a chain, a ring gear)"));
-      el.append(h("div", { class: "note" }, "A gear mate holds no part in place. Mate each gear to a shaft or a hole first, then turn one gear with Turn."));
+      el.append(h("label", { class: "check", title: "Both turn the same way, as on a belt, a chain or a ring gear" }, box, "Reverse"));
     }
     el.append(h("div", { class: "btnrow" }, h("button", { class: "btn danger", onclick: () => this.deleteMate(m.id) }, "Delete")));
   }
@@ -3542,8 +3544,7 @@ export class AssemblyUI {
       el.append(h("h3", { html: ICONS.measure }, h("span", {}, "Measure")));
       el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.setTool("move") }, "✕"));
       const m = this.measured;
-      if (!m) el.append(h("div", { class: "note" }, this.firstPick ? "Click the second face." : "Click two faces."));
-      else {
+      if (m) {
         const nameOf = (id: string) => asm.instances.find((i) => i.id === id)?.name ?? "";
         el.append(h("div", { class: "note" }, m.a.inst === m.b.inst ? `Two faces of ${nameOf(m.a.inst)}` : `${nameOf(m.a.inst)} to ${nameOf(m.b.inst)}`));
         el.append(h("div", { class: "field" }, h("label", {}, m.result.relation)));
@@ -3568,9 +3569,6 @@ export class AssemblyUI {
         } }, label));
       }
       el.append(h("div", { class: "field" }, h("label", {}, "Make"), seg));
-      el.append(h("div", { class: "note" }, this.mateMode === "gears"
-        ? "Click a round face of one gear, then a round face of the other. When one gear turns, the other turns by the ratio. Nothing moves when the mate is made."
-        : "Click a face on the part that should move, then a face on the other part. Two flat faces come together. Two round faces take one center line."));
       return;
     }
     if (this.listReport) return this.renderListReport(el);
@@ -3773,7 +3771,6 @@ export class AssemblyUI {
       el.append(num("rcount", "Count", rp.count, "", (t) => evalNumber(t), (v) => fmtNum(v, 0), (v) => { rp.count = Math.max(2, Math.min(500, Math.round(v))); this.renderInspector(); }));
       if (rp.kind === "line") el.append(num("rspace", "Spacing", rp.spacing, getLengthUnit(), (t) => evalLength(t), (v) => fmtLen(v, 4), (v) => { rp.spacing = v; this.renderInspector(); }));
       else el.append(num("rangle", "Total angle", rp.angle, "°", (t) => evalNumber(t), (v) => fmtNum(v, 3), (v) => { rp.angle = v; this.renderInspector(); }));
-      el.append(h("div", { class: "note" }, rp.kind === "line" ? "The count includes this part." : "The circle runs about the axis through the origin of the assembly. The count includes this part."));
       el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "repeat-go", onclick: () => this.repeatSelected() }, "Make Copies")));
     }
     el.append(

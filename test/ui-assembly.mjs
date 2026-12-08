@@ -227,6 +227,19 @@ await step("Repeat places a row of the selected part as one undo step", async ()
   await page.locator("#tree .row.group").click(); await settle(200);
   assert.equal(await page.locator("#tree .row.child").count(), 5);
   await shot("assembly-4-repeat");
+  // The line hides, shows and deletes the five placements, as the line of a sub-assembly does.
+  await page.locator("#tree .row.group[data-part] .rowbtn.eye").click(); await quiet();
+  assert.equal(await st("a.asm.instances.filter((i) => i.hidden).length"), 5);
+  assert.equal(await page.locator("#tree .row.group.suppressed").count(), 1);
+  await page.locator("#tree .row.group[data-part] .rowbtn.eye").click(); await quiet();
+  assert.equal(await st("a.asm.instances.filter((i) => i.hidden).length"), 0);
+  await page.locator("#tree .row.group[data-part] .rowbtn:not(.eye)").click(); await quiet();
+  assert.equal(await st("a.asm.instances.length"), 1);
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.equal(await st("a.asm.instances.length"), 6);
+  await page.keyboard.press("Meta+z"); await quiet();
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.equal(await st("a.asm.instances.filter((i) => i.hidden).length"), 0);
   await page.keyboard.press("Meta+z"); await quiet();
   assert.equal(await st("a.asm.instances.length"), 3);
 });

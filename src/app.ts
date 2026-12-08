@@ -876,7 +876,6 @@ function foundHolesSection(el: HTMLElement): void {
   el.append(h("div", { class: "hole-head" }, "Holes in the solid"));
   if (!fresh) {
     el.append(
-      h("div", { class: "note" }, "Mill can find the round holes from the shape of the solid and list the holes by size."),
       h("div", { class: "btnrow" }, h("button", { class: "btn", id: "findholes", disabled: findingHoles, onclick: () => void findHoles() }, findingHoles ? "Looking for holes…" : "Find holes")),
     );
     return;
@@ -886,7 +885,7 @@ function foundHolesSection(el: HTMLElement): void {
     return;
   }
   const total = fresh.groups.reduce((n, g) => n + g.holes.length, 0);
-  el.append(h("div", { class: "note" }, `${total} hole${total === 1 ? "" : "s"} in ${fresh.groups.length} size${fresh.groups.length === 1 ? "" : "s"}. Point at a row to see the holes. Make editable fills the holes and drills the same holes again as a Hole feature.`));
+  el.append(h("div", { class: "note" }, `${total} hole${total === 1 ? "" : "s"} in ${fresh.groups.length} size${fresh.groups.length === 1 ? "" : "s"}.`));
   fresh.groups.forEach((g, k) => {
     const ids = new Set(g.holes.flatMap((q) => q.faces));
     const show = (on: boolean) => {
@@ -1206,10 +1205,10 @@ function holeInspector(el: HTMLElement, f: HoleFeature, m: Mode): void {
   if (!f.throughAll) el.append(num("depth", f.kind === "tapped" ? "Drill depth" : "Depth"));
   if (f.kind === "counterbore") el.append(num("cboreDia", "Cbore diameter"), num("cboreDepth", "Cbore depth"));
   if (f.kind === "countersink") el.append(num("cskDia", "Csink diameter"), num("cskAngle", "Csink angle", { unit: "°", max: 179, step: 5 }));
-  if (insert) el.append(h("div", { class: "note" }, `Inserts of this thread are ${fmtLen(insert.length[0], 2)} to ${fmtLen(insert.length[1], 2)} ${getLengthUnit()} long: make the hole at least as deep as the insert. Leave a boss of ${fmtLen(insert.boss, 2)} ${getLengthUnit()} or more around the hole. The insert is melted in with a soldering iron after printing.`));
+  if (insert) el.append(h("div", { class: "note" }, `Inserts of this thread are ${fmtLen(insert.length[0], 2)} to ${fmtLen(insert.length[1], 2)} ${getLengthUnit()}. Boss ${fmtLen(insert.boss, 2)} ${getLengthUnit()} or more.`));
   if (f.kind === "tapped") {
     if (!f.throughAll) el.append(num("threadDepth", "Thread depth"));
-    el.append(h("div", { class: "note" }, `Thread ${f.thread ?? ""}. The hole is modeled at the tap drill; threads are not modeled.`));
+    el.append(h("div", { class: "note" }, `Thread ${f.thread ?? ""}.`));
   }
 
   // Positions, in the face frame (origin at the projection of the world origin onto the face).
@@ -2140,7 +2139,7 @@ function renderTree(): void {
   el.classList.remove("nested");
   if (features().length === 0) {
     el.append(
-      h("div", { class: "empty", html: "No features yet.<br>Click <b>Profile</b> (or press <kbd>S</kbd>) and pick a plane to begin." }),
+      h("div", { class: "empty" }, "No features yet."),
     );
     return;
   }
@@ -2385,9 +2384,7 @@ function renderStatus(): void {
   if (asm.active) return;
   const m = state.mode;
   const hints: Record<Mode["kind"], string> = {
-    idle: features().length
-      ? "Drag to orbit · right-drag or Shift-drag to pan · scroll to zoom · click a face to edit the feature that made the face · double-click a face to draw a profile on the face"
-      : "Click one of the three planes to start a profile",
+    idle: "",
     pickPlane: "Click a plane or a flat face of the part",
     sketch: "Click to draw · A while drawing a line for a tangent arc · Alt-drag to orbit · Shift-drag to pan · hold ⌘ to turn snapping off · Enter to finish",
     pickRefs: "Click to add or remove · Enter when done",
@@ -2400,7 +2397,7 @@ function renderStatus(): void {
     viewer.setSelection(state.sel);
   }
   if (measure.active) hints.idle = "Click a face, an edge or a corner · click a second to measure between the two · click again to start over · Esc to leave";
-  $("hint").replaceChildren(...hints[m.kind].split(" · ").map((t) => h("span", {}, t)));
+  $("hint").replaceChildren(...hints[m.kind].split(" · ").filter(Boolean).map((t) => h("span", {}, t)));
   $("selinfo").textContent = selectionInfo();
   const r = state.result;
   // The desktop app runs the native kernel; the status line says so, since the two kernels differ in speed and in the size of file they take.
@@ -2850,7 +2847,7 @@ function renderInspectorBody(): void {
     el.classList.add("show");
     renderShapesPanel(el, shapesState, {
       button: "New Part",
-      note: features().length ? "The shape opens as a new part in a new tab." : "",
+      note: "",
       make: (doc) => {
         shapesOpen = false;
         void inNewTab(() => setDocument(doc)).then(() => toast(`New part: ${doc.name}`));
@@ -2896,7 +2893,7 @@ function renderInspectorBody(): void {
 
   switch (f.type) {
     case "import": {
-      el.append(h("div", { class: "note" }, `Solid read from a STEP file (${fmtNum(f.data.length / 1024, 0)} kB). A STEP file holds the finished surfaces and no feature list. Draw a profile on a face to cut or add material.`));
+      el.append(h("div", { class: "note" }, `Solid read from a STEP file (${fmtNum(f.data.length / 1024, 0)} kB).`));
       foundHolesSection(el);
       break;
     }
@@ -2931,7 +2928,6 @@ function renderInspectorBody(): void {
       el.append(segField("Axis", [["x", "Profile X"], ["y", "Profile Y"]], () => f.axis, (v) => edit(() => (f.axis = v))));
       el.append(numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: -360, max: 360, step: 5, slider: [f.angle < 0 ? -360 : 0, 360] }));
       el.append(segField("Operation", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) => edit(() => (f.op = v))));
-      el.append(h("div", { class: "note" }, "The axis passes through the profile origin. Keep the shapes on one side of the axis."));
       el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit profile")));
       break;
     }
@@ -2943,7 +2939,6 @@ function renderInspectorBody(): void {
       if (f.sketches.length > 2) {
         el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", title: "Pass through the profiles in the opposite order", onclick: () => { edit(() => f.sketches.reverse()); renderInspector(); } }, "Reverse Order")));
       }
-      el.append(h("div", { class: "note" }, "Each profile holds one closed shape. The plane offset of a profile is set in the panel of the profile."));
       break;
     }
     case "sweep": {
@@ -2959,7 +2954,6 @@ function renderInspectorBody(): void {
       };
       el.append(pick("sketch", "Cross-section"), pick("path", "Path"));
       el.append(segField("Result", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) => edit(() => (f.op = v))));
-      el.append(h("div", { class: "note" }, "The cross-section follows the path. Draw the cross-section where the path starts, on a plane that the path leaves squarely."));
       el.append(
         h("div", { class: "btnrow" },
           h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Cross-section"),
@@ -3020,7 +3014,6 @@ function renderInspectorBody(): void {
       break;
     }
     case "orient": {
-      el.append(h("div", { class: "note" }, f.face ? `The chosen face is the ${f.up ? "top" : "bottom"} of the part, on the XY plane. The part is centered over the origin.` : "The part is set down on the XY plane and centered over the origin."));
       el.append(numField("spin", "Turn about Z", () => f.spin, set(f, "spin"), { unit: "°", min: -360, max: 360, step: 90, slider: [-180, 180] }));
       el.append(
         h("div", { class: "btnrow" },
@@ -3030,14 +3023,12 @@ function renderInspectorBody(): void {
       break;
     }
     case "pushpull": {
-      el.append(h("div", { class: "note" }, "A positive distance adds material in front of the face. A negative distance removes material behind the face."));
       el.append(numField("distance", "Distance", () => f.distance, set(f, "distance"), { slider: signedSlider(f.distance, 0.5) }));
       el.append(checkField("Bevels and rounds move with the face", () => !f.alone, (v) => edit(() => (f.alone = v ? undefined : true))));
       break;
     }
     case "mirror": {
       el.append(segField<BasePlane>("About", [["YZ", "YZ"], ["XZ", "XZ"], ["XY", "XY"]], () => f.plane, (v) => edit(() => (f.plane = v))));
-      el.append(h("div", { class: "note" }, "The mirrored copy is joined to the part."));
       break;
     }
   }
@@ -3348,7 +3339,6 @@ function renderSketchInspector(el: HTMLElement): void {
   };
 
   const shapeRows: Node[] = [];
-  if (!profs.length) shapeRows.push(h("div", { class: "note" }, "Pick a tool above and click in the plane to draw. A shape drawn inside another becomes a hole."));
   profs.forEach((p, i) => {
     const on = i === sel;
     const sum = h("small", {});
@@ -3477,7 +3467,7 @@ function renderSketchInspector(el: HTMLElement): void {
     );
     dimRows.push(dimShell(d, [h("div", { class: "dp-line" }, h("span", { class: "dp-ic", html: DP_ICON[k] ?? "" }), name, delBtn(d, "dimension")), field]));
   }
-  if (!nDims) dimRows.push(h("div", { class: "note" }, "None yet. Press D and click two points."));
+  if (!nDims) dimRows.push(h("div", { class: "note" }, "None"));
   if (!nCons) conRows.push(h("div", { class: "note" }, "None"));
 
   el.append(section("shapes", "Shapes", profs.length, ...shapeRows), section("dims", "Dimensions", nDims, ...dimRows), section("cons", "Constraints", nCons, ...conRows));
@@ -4109,15 +4099,15 @@ function openPartMenu(instId: string, x: number, y: number): void {
   if (!inst.hidden) asm.select(instId);
   const menu = $("menu");
   menu.innerHTML = "";
-  const entry = (label: string, note: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label), h("small", {}, note));
+  const entry = (label: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
   menu.append(
-    entry("Open in a New Tab", "changes come back here", () => void openPartTab(inst.part)),
-    entry("Edit Here", "the other parts stay in view", () => void asm.editPart(instId)),
+    entry("Open in a New Tab", () => void openPartTab(inst.part)),
+    entry("Edit Here", () => void asm.editPart(instId)),
     h("hr"),
-    inst.hidden ? entry("Show", "", () => asm.setHidden(instId, false)) : entry("Hide", "", () => asm.setHidden(instId, true)),
-    asm.shownAlone(instId) ? entry("Show All", "brings the other parts back", () => asm.showAll()) : entry("Show by Itself", "hides the other parts", () => { asm.select(instId); asm.isolateSelected(); }),
+    inst.hidden ? entry("Show", () => asm.setHidden(instId, false)) : entry("Hide", () => asm.setHidden(instId, true)),
+    asm.shownAlone(instId) ? entry("Show All", () => asm.showAll()) : entry("Show by Itself", () => { asm.select(instId); asm.isolateSelected(); }),
     h("hr"),
-    entry("Delete", "", () => { asm.select(instId); asm.deleteSelected(); }),
+    entry("Delete", () => { asm.select(instId); asm.deleteSelected(); }),
   );
   menu.hidden = false;
   // The menu opens at the pointer and stays inside the window.
@@ -4821,19 +4811,19 @@ function openExportMenu(): void {
   menu.innerHTML = "";
   if (asm.active) {
     // An assembly exports as a whole: solids, a drawing of the parts as placed, or the parts list.
-    const entry = (label: string, note: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label), h("small", {}, note));
+    const entry = (label: string, note: string, run: () => void) => h("button", { title: note, onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
     menu.append(
-      entry("For 3D Printing", "printed parts on a plate", () => void asm.exportPrint()),
-      entry("Picture PNG", "the view, transparent or on a color", () => openPictureMenu()),
-      entry("Movie", "an orbit, or a section sweeping across", () => openMovieMenu()),
+      entry("For 3D Printing", "Printed parts laid out on a plate", () => void asm.exportPrint()),
+      entry("Picture PNG", "The view, on a clear or colored background", () => openPictureMenu()),
+      entry("Movie", "An orbit, or a section sweeping across", () => openMovieMenu()),
       h("hr"),
-      entry("STEP", "each part a named solid", () => void asm.exportSTEP()),
-      entry("GLB", "colored mesh for web, slides", () => void asm.exportGLB()),
+      entry("STEP", "Each part as a named solid", () => void asm.exportSTEP()),
+      entry("GLB", "Colored mesh, for the web and slides", () => void asm.exportGLB()),
       h("hr"),
-      entry("Drawing PDF", "views, parts list, balloons", () => void asm.exportDrawing("pdf")),
-      entry("Drawing DXF", "the same sheet, for CAD", () => void asm.exportDrawing("dxf")),
+      entry("Drawing PDF", "Views, parts list and balloons", () => void asm.exportDrawing("pdf")),
+      entry("Drawing DXF", "The same sheet, for CAD", () => void asm.exportDrawing("dxf")),
       h("hr"),
-      entry("Parts list CSV", "count, material, mass", () => void asm.exportBom()),
+      entry("Parts list CSV", "Count, material and mass of each part", () => void asm.exportBom()),
     );
     placeExportMenu();
     return;
@@ -4842,32 +4832,33 @@ function openExportMenu(): void {
   const sf = featureById(state.selFeature);
   const item = (label: string, note: string, kind: ExportKind) =>
     h("button", {
+      title: note,
       disabled: !exportAvailable(kind),
       onclick: () => {
         closeMenu();
         void exportFile(kind);
       },
-    }, h("span", {}, label), h("small", {}, note));
+    }, h("span", {}, label));
   menu.append(
-    item("For 3D Printing", "checks, bed face, fine mesh", "print"),
-    item("Picture PNG", "the view, transparent or on a color", "png"),
-    item("Movie", "an orbit, or a section sweeping across", "movie"),
+    item("For 3D Printing", "Checks, bed face and a fine mesh", "print"),
+    item("Picture PNG", "The view, on a clear or colored background", "png"),
+    item("Movie", "An orbit, or a section sweeping across", "movie"),
     h("hr"),
-    item("STEP", "solid, for CAD and machine shops", "step"),
-    item("STL", "mesh, for 3D printing", "stl"),
-    item("3MF", "mesh with units, for 3D printing", "3mf"),
-    item("OBJ", "mesh, for graphics programs", "obj"),
+    item("STEP", "Solid, for CAD and machine shops", "step"),
+    item("STL", "Mesh, for 3D printing", "stl"),
+    item("3MF", "Mesh with units, for 3D printing", "3mf"),
+    item("OBJ", "Mesh, for graphics programs", "obj"),
     item("GLB", "glTF mesh, for the web and viewers", "glb"),
-    item("PLY", "mesh with normals", "ply"),
+    item("PLY", "Mesh with normals", "ply"),
     h("hr"),
-    item("DXF of selected face", face ? "outline with holes" : "select a flat face", "dxf-face"),
-    item("DXF of selected profile", sf?.type === "sketch" ? sf.name : "select a profile", "dxf-sketch"),
+    item("DXF of selected face", face ? "Outline with holes" : "Select a flat face first", "dxf-face"),
+    item("DXF of selected profile", sf?.type === "sketch" ? sf.name : "Select a profile first", "dxf-sketch"),
     h("hr"),
-    item("DXF top view", "with hidden lines", "dxf-top"),
-    item("DXF front view", "with hidden lines", "dxf-front"),
-    item("DXF right view", "with hidden lines", "dxf-right"),
+    item("DXF top view", "With hidden lines", "dxf-top"),
+    item("DXF front view", "With hidden lines", "dxf-front"),
+    item("DXF right view", "With hidden lines", "dxf-right"),
     h("hr"),
-    item("Drawing", "views, dimensions, PDF or DXF", "drawing"),
+    item("Drawing", "Views and dimensions, as PDF or DXF", "drawing"),
   );
   placeExportMenu();
 }
@@ -5298,9 +5289,9 @@ const asm = new AssemblyUI({
     if (!open.length) return fromFile();
     const menu = $("menu");
     menu.innerHTML = "";
-    const entry = (label: string, note: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label), h("small", {}, note));
-    menu.append(entry("From a file…", "Mill part or STEP", fromFile), h("hr"));
-    for (const p of open) menu.append(entry(p.name, "open in a tab", () => void asm.addDocument(JSON.parse(JSON.stringify(p.doc)) as PartDocument, `${p.name} (tab)`).then(() => toast(`Added ${p.name}`))));
+    const entry = (label: string, note: string, run: () => void) => h("button", { title: note, onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
+    menu.append(entry("From a file…", "A Mill part or a STEP file", fromFile), h("hr"));
+    for (const p of open) menu.append(entry(p.name, "A part open in a tab", () => void asm.addDocument(JSON.parse(JSON.stringify(p.doc)) as PartDocument, `${p.name} (tab)`).then(() => toast(`Added ${p.name}`))));
     const r0 = (document.querySelector('#tools [data-tool="Add Part"]') as HTMLElement).getBoundingClientRect();
     menu.hidden = false;
     menu.style.top = `${r0.bottom + 6}px`;

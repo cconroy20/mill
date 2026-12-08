@@ -89,6 +89,13 @@ export const PALETTES: Record<string, string[]> = {
   // brass, blue-gray anodized and a faint bronze. Quiet enough for a picture. The colors are told apart by lightness
   // and by a cool or warm tint, which red/green color blindness keeps.
   Metal: ["#c8ccd1", "#9ca1a7", "#66686d", "#47494c", "#bdb5ab", "#ad9f87", "#79889b", "#887a6b"],
+  // Four more quiet palettes, as gray as Metal (CIELAB chroma at most 16): each holds four lightness steps, each step
+  // once with a warm tint and once with a cool tint. Stone: marble, slate, sandstone, basalt. Linen: cloth, from
+  // linen to chambray and charcoal wool. Sage: leaf and lichen greens beside blue-grays. Dusk: lavender, dusty rose, slate blue.
+  Stone: ["#e2e5e8", "#7c8590", "#c1ac95", "#60636a", "#d4cabe", "#9aa7b4", "#9e8b74", "#7e6e62"],
+  Linen: ["#eaefeb", "#a1b3c2", "#d4bfa5", "#74777c", "#dbdcc8", "#8f979f", "#b8a28f", "#8f857a"],
+  Sage: ["#e5efe5", "#8ea3aa", "#d4d0b8", "#686c57", "#c1ced5", "#aaae90", "#908b7d", "#6b797f"],
+  Dusk: ["#e5e1ea", "#878ca8", "#d1b5b4", "#705e69", "#becce3", "#b0a4bb", "#a9908d", "#647788"],
   Ocean: ["#1f5f8b", "#2aa198", "#8fd6dd", "#e6f4f1", "#f08a6b", "#ecd9a0", "#5c7482", "#b9a0d6"],
   Ember: ["#5f4391", "#b8477f", "#e4572e", "#f29e4c", "#f6d06f", "#fbeec1", "#8d5b4c", "#c9b7d8"],
   Blueprint: ["#eef3f9", "#d2deec", "#b3c6de", "#92acd0", "#7090bd", "#5475a6", "#3d5b8a", "#2b426b"],

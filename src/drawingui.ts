@@ -212,7 +212,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     renderedSig = sig;
     selBox.replaceChildren(h("h4", {}, "Selected dimension"));
     if (!selected || !info) {
-      selBox.append(h("div", { class: "note" }, "Click a dimension in the preview to select the dimension."));
+      selBox.append(h("div", { class: "note" }, "None"));
       return;
     }
     const key = selected;

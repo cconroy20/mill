@@ -229,7 +229,6 @@ export function openPrintPanel(host: PrintHost): PrintPanel {
     for (const [v, label] of [["3mf", "3MF"], ["stl", "STL"]] as ["3mf" | "stl", string][]) seg.append(h("button", { class: set.format === v ? "on" : "", "data-v": v, onclick: () => { set.format = v; save(); render(); } }, label));
     el.append(h("div", { class: "field", title: "3MF records that the lengths are millimeters; STL holds bare numbers" }, h("label", {}, "File"), seg));
     el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "print-export", disabled: busy, onclick: () => void exportNow() }, busy ? "Preparing the file" : "Export for Printing")));
-    el.append(h("div", { class: "note" }, "The file holds the part as laid on the bed, with a fine mesh on curved faces. Supports, infill and layers are set in the slicer."));
     preview();
   }
 
