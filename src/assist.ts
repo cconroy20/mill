@@ -1,7 +1,7 @@
 // The Claude box: a typed request ("a 2 inch cube with chamfered edges") becomes a new or changed feature list.
 // Claude answers with the whole part as JSON. Faces and edges are named by selectors ("the top face", "the
 // vertical edges"), which this module turns into the stored references by building the part step by step.
-import type { EdgeSig, FaceSig, Feature, Finish, HoleFeature, Param, PartDocument, V3 } from "./model.ts";
+import type { AxisRef, EdgeSig, FaceSig, Feature, Finish, HoleFeature, Param, PartDocument, PlaneRef, V3 } from "./model.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "./engine.ts";
 import { defaultHole, HOLE_STANDARDS } from "./holes.ts";
 import { ALL_MATERIALS } from "./materials.ts";
@@ -46,7 +46,7 @@ const dist = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 export const FEATURES_HELP = `Features (every feature needs a unique "id" and a "name" such as "Profile 1", "Extrude 1"):
 
 sketch: {"id","name","type":"sketch","plane":PLANE,"profiles":[PROFILE...]}
-  PLANE is {"kind":"base","name":"XY"|"XZ"|"YZ","offset":0} or {"kind":"face","pick":FACE}.
+  PLANE is {"kind":"base","name":"XY"|"XZ"|"YZ","offset":0}, {"kind":"face","pick":FACE}, or {"kind":"datum","id":planeId} for a reference plane made by an earlier plane feature.
   Sketch axes: on XY, sketch x = world x and sketch y = world y, normal +z. On XZ, sketch x = world x, sketch y = world z, normal -y (offset moves the plane toward -y). On YZ, sketch x = world y, sketch y = world z, normal +x. On a face, the sketch origin is the world origin projected onto the face, the normal is the outward normal of the face, sketch y points as far toward +z as the face allows (on a face with normal +z or -z, sketch x = world x), and sketch x = z cross normal otherwise.
   PROFILE is one closed shape:
     {"type":"rect","x":cx,"y":cy,"w":width,"h":height,"rot":degrees,"cr":cornerRadius}  (x, y is the center; rot and cr optional)
@@ -72,10 +72,13 @@ chamfer: {"id","name","type":"chamfer","distance":mm,"edges":EDGES}
 shell: {"id","name","type":"shell","thickness":mm,"faces":[FACE...]}  (hollows the body; the listed faces are removed to open it)
 hole: {"id","name","type":"hole","face":FACE,"positions":[[x,y],...],"kind":"simple"|"counterbore"|"countersink"|"tapped","standard":"iso"|"inch","size":SIZE,"fit":"close"|"normal"|"loose","throughAll":true|false,"depth":mm}
   Positions are in the sketch axes of the face (see above). SIZE for iso: ${HOLE_STANDARDS.find((s) => s.id === "iso")!.sizes.map((z) => z.id).join(", ")}. SIZE for inch: ${HOLE_STANDARDS.find((s) => s.id === "inch")!.sizes.map((z) => z.id).join(", ")}. The diameters follow the size; for another diameter add "diameter": mm and "custom": true. For a plain round hole of arbitrary diameter, a sketch circle with a cut extrude also works.
-pattern: {"id","name","type":"pattern","source":featureId,"kind":"linear"|"circular","axis":"x"|"y"|"z","count":n,"spacing":mm or total degrees}  (repeats an extrude, revolve or hole; count includes the original; circular turns about the world axis)
+pattern: {"id","name","type":"pattern","source":featureId,"kind":"linear"|"circular","axis":"x"|"y"|"z","count":n,"spacing":mm or total degrees}  (repeats an extrude, revolve or hole; count includes the original; circular turns about the world axis; add "datum": axisId to repeat along or around a reference axis instead)
 orient: {"id","name","type":"orient","face":FACE,"spin":0}  (turns the whole body so that the face lies on the XY plane as the bottom, then turns the body by spin degrees about z and centers the body over the origin; "up": true puts the face on top)
 pushpull: {"id","name","type":"pushpull","face":FACE,"distance":mm}  (moves a flat face along its outward normal: a positive distance adds material in front of the face, a negative distance removes material behind the face; chamfers and fillets around the face move with the face. Use this to make an imported or finished body longer, shorter, thicker or thinner; "alone": true moves only the flat face)
-mirror: {"id","name","type":"mirror","plane":"XY"|"XZ"|"YZ"}  (mirrors the whole body across a world plane and unites the two halves)
+mirror: {"id","name","type":"mirror","plane":"XY"|"XZ"|"YZ"}  (mirrors the whole body across a world plane and unites the two halves; add "datum": planeId to mirror across a reference plane instead)
+plane: {"id","name","type":"plane","from":PLANE,"offset":mm,"angle":0}  (a reference plane: adds no material, but a sketch, a mirror or another plane can use the plane. The plane starts as "from" and moves "offset" along the normal of that plane. Add "about":AXIS to make the plane pass through that line, turned "angle" degrees from "from" (right-hand rule about the line); a sketch on a turned plane has sketch x along the line. Without "about", the sketch axes are those of "from")
+axis: {"id","name","type":"axis","on":{"kind":"edge","pick":EDGE}} or {"id","name","type":"axis","on":{"kind":"planes","a":PLANE,"b":PLANE}}  (a reference axis: adds no material; a pattern can repeat along or around the axis. A straight edge gives the line of the edge; a circular edge gives the center line of the circle; two planes give the line where the two cross)
+AXIS is {"kind":"base","name":"x"|"y"|"z"}, {"kind":"datum","id":axisId}, or {"kind":"edge","pick":EDGE} where EDGE is one selector of EDGES that matches exactly one straight or circular edge.
 
 FACE selects one flat face of the body as built so far: {"normal":"+z"} is the flat face with that outward normal lying farthest along that direction (allowed: +x -x +y -y +z -z); add "near":[x,y,z] to take instead the face with that normal whose center is nearest the point; {"near":[x,y,z]} alone takes the nearest flat face.
 EDGES selects edges of the body as built so far: "all" for every edge, or a list of selectors; each selector is an object whose conditions must all hold:
@@ -189,6 +192,9 @@ export function describeDoc(doc: PartDocument): { text: string; kept: Map<string
     if (f.type === "orient" && f.face) return { ...f, face: keep(f.id, 0, f.face) };
     if (f.type === "pushpull") return { ...f, face: keep(f.id, 0, f.face) };
     if (f.type === "sketch" && f.plane.kind === "face") return { ...f, plane: { kind: "face", pick: keep(f.id, 0, f.plane.sig) } };
+    const plane = (r: PlaneRef, k: number) => (r.kind === "face" ? { kind: "face", pick: keep(f.id, k, r.sig) } : r);
+    if (f.type === "plane") return { ...f, from: plane(f.from, 0), ...(f.about?.kind === "edge" ? { about: { kind: "edge", pick: keep(f.id, 2, f.about.sig) } } : {}) };
+    if (f.type === "axis") return { ...f, on: f.on.kind === "edge" ? { kind: "edge", pick: keep(f.id, 0, f.on.sig) } : { kind: "planes", a: plane(f.on.a, 0), b: plane(f.on.b, 1) } };
     return f;
   });
   return { text: JSON.stringify({ name: doc.name, units: doc.units ?? "mm", material: doc.material?.name ?? null, finish: doc.finish ?? "machined", params: doc.params ?? [], features }), kept };
@@ -288,7 +294,7 @@ export function resolveMaterial(want: NonNullable<AssistReply["material"]>): { n
   return `The material "${name}" is not on the list; give {"name", "density"} with the density in g/cm^3, or use an exact name from the list`;
 }
 
-const TYPES = new Set(["orient", "pushpull", "sweep", "loft", "import", "sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "pattern", "hole", "mirror"]);
+const TYPES = new Set(["orient", "pushpull", "sweep", "loft", "import", "sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "pattern", "hole", "mirror", "plane", "axis"]);
 
 /**
  * Turn the features of an answer into stored features: selectors become references, taken from the body
@@ -319,6 +325,40 @@ export async function resolveFeatures(raw: any[], old: PartDocument, kept: Map<s
     const f = pickFace(b.faces, sel);
     return typeof f === "string" ? `${what}: ${f}` : faceSig(f);
   };
+  // A reference plane or axis made by a feature earlier in the answer.
+  const earlier = (id: unknown, type: "plane" | "axis") => out.some((g) => g.id === id && g.type === type);
+  const plane = async (p: any, what: string): Promise<PlaneRef | string> => {
+    if (p?.kind === "base" && ["XY", "XZ", "YZ"].includes(p.name)) return typeof p.offset === "number" && p.offset ? { kind: "base", name: p.name, offset: p.offset } : { kind: "base", name: p.name };
+    if (p?.kind === "datum") return earlier(p.id, "plane") ? { kind: "datum", id: p.id } : `${what}: "${p.id}" is not a reference plane made earlier`;
+    if (p?.kind === "face") {
+      const s = await face(p.pick ?? p.sig, what);
+      return typeof s === "string" ? s : { kind: "face", sig: s };
+    }
+    return `${what} has no valid plane`;
+  };
+  const edge = async (sel: any, what: string): Promise<EdgeSig | string> => {
+    if (sel && typeof sel.keep === "string") {
+      const v = kept.get(sel.keep);
+      return v ? (v as EdgeSig) : `${what}: "${sel.keep}" is not a reference of the given part`;
+    }
+    if (sel && Array.isArray(sel.m) && Array.isArray(sel.d)) return sel as EdgeSig;
+    const b = await bodyNow();
+    if (typeof b === "string") return `${what}: ${b}`;
+    const es = pickEdges(b, [sel]);
+    if (typeof es === "string") return `${what}: ${es}`;
+    if (es.length !== 1) return `${what} must match exactly one edge (add "near")`;
+    if (es[0].type !== "LINE" && es[0].type !== "CIRCLE") return `${what} must be a straight or circular edge`;
+    return edgeSig(es[0]);
+  };
+  const axis = async (a: any, what: string): Promise<AxisRef | string> => {
+    if (a?.kind === "base" && ["x", "y", "z"].includes(a.name)) return { kind: "base", name: a.name };
+    if (a?.kind === "datum") return earlier(a.id, "axis") ? { kind: "datum", id: a.id } : `${what}: "${a.id}" is not a reference axis made earlier`;
+    if (a?.kind === "edge") {
+      const e = await edge(a.pick ?? a.sig, what);
+      return typeof e === "string" ? e : { kind: "edge", sig: e };
+    }
+    return `${what} has no valid axis`;
+  };
   for (const r of raw) {
     if (!TYPES.has(r.type)) return `Unknown feature type "${r.type}"`;
     const f: any = { ...r };
@@ -334,6 +374,8 @@ export async function resolveFeatures(raw: any[], old: PartDocument, kept: Map<s
         const s = await face(f.plane.pick ?? f.plane.sig, `The profile feature "${f.id}"`);
         if (typeof s === "string") return s;
         f.plane = { kind: "face", sig: s };
+      } else if (f.plane?.kind === "datum") {
+        if (!earlier(f.plane.id, "plane")) return `The profile feature "${f.id}": "${f.plane.id}" is not a reference plane made earlier`;
       } else if (!(f.plane?.kind === "base" && ["XY", "XZ", "YZ"].includes(f.plane.name))) return `The profile feature "${f.id}" has no valid plane`;
     } else if (f.type === "fillet" || f.type === "chamfer") {
       const list = f.edges;
@@ -379,6 +421,32 @@ export async function resolveFeatures(raw: any[], old: PartDocument, kept: Map<s
         sigs.push(v);
       }
       f.faces = sigs;
+    } else if (f.type === "plane") {
+      const from = await plane(f.from, `Plane "${f.id}"`);
+      if (typeof from === "string") return from;
+      f.from = from;
+      if (f.about) {
+        const a = await axis(f.about, `Plane "${f.id}"`);
+        if (typeof a === "string") return a;
+        f.about = a;
+      } else delete f.about;
+      if (typeof f.angle !== "number") f.angle = f.about ? 45 : 0;
+      if (typeof f.offset !== "number") f.offset = 0;
+    } else if (f.type === "axis") {
+      if (f.on?.kind === "edge") {
+        const e = await edge(f.on.pick ?? f.on.sig, `Axis "${f.id}"`);
+        if (typeof e === "string") return e;
+        f.on = { kind: "edge", sig: e };
+      } else if (f.on?.kind === "planes") {
+        const a = await plane(f.on.a, `Axis "${f.id}"`);
+        if (typeof a === "string") return a;
+        const b = await plane(f.on.b, `Axis "${f.id}"`);
+        if (typeof b === "string") return b;
+        f.on = { kind: "planes", a, b };
+      } else return `Axis "${f.id}" needs "on"`;
+    } else if ((f.type === "mirror" || f.type === "pattern") && f.datum !== undefined) {
+      const t = f.type === "mirror" ? "plane" : "axis";
+      if (!earlier(f.datum, t)) return `Feature "${f.id}": "${f.datum}" is not a reference ${t} made earlier`;
     } else if (f.type === "hole") {
       const s = await face(f.face, `Hole "${f.id}"`);
       if (typeof s === "string") return s;

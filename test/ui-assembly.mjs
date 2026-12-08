@@ -37,7 +37,7 @@ await step("New Assembly starts with the open part", async () => {
   assert.doesNotMatch(await page.textContent("#partinfo"), /placed|distinct/);
   assert.ok(await page.locator('#tools [data-tool="Add Part"]').count());
   assert.equal(await page.locator('#tools [data-tool="Extrude"]').count(), 0);
-  assert.ok(await page.locator("#measurebtn").isHidden());
+  assert.ok(await page.locator("#measurebtn").isVisible());
 });
 
 await step("a second part lands beside the first, and a copy shares its part and color", async () => {

@@ -702,3 +702,8 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 #movieblock .movie-bar { height: 6px; border-radius: 3px; background: var(--hover); overflow: hidden; }
 #movieblock .movie-bar i { display: block; height: 100%; width: 0; background: var(--accent); }
 #movieblock .btn { flex: none; align-self: flex-end; height: 28px; padding: 0 14px; }
+
+/* A slot of a reference plane or axis: a list, and a button that waits for a click in the view. */
+.field .btn.pick { flex: none; height: 28px; padding: 0 10px; font-size: 12px; }
+.field:has(.pick) select { max-width: 116px; }
+.field .refname { color: var(--text); text-align: right; max-width: 150px; }

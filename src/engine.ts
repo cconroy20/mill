@@ -9,6 +9,7 @@ import type { RecognizedHole } from "./recognize.ts";
 import { K, R } from "./kernel/index.ts";
 import type {
   AdjFace,
+  AxisRef,
   EdgeSig,
   ExtrudeFeature,
   FaceSig,
@@ -17,6 +18,7 @@ import type {
   HoleFeature,
   LoftFeature,
   PatternFeature,
+  PlaneRef,
   Profile,
   PushPullFeature,
   RevolveFeature,
@@ -25,7 +27,7 @@ import type {
   V2,
   V3,
 } from "./model.ts";
-import { MISSING_GEOMETRY, add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, cornerRadius, cross, dist, frameOf, norm, polySegments, profileDepths, scale, sub, unit } from "./model.ts";
+import { MISSING_GEOMETRY, add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, cornerRadius, cross, dist, frameOf, norm, polySegments, profileDepths, scale, sub, turnedFrame, unit } from "./model.ts";
 import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef } from "./match.ts";
 import type { Hit } from "./match.ts";
 import { holeToolProfile } from "./holes.ts";
@@ -76,6 +78,8 @@ export interface BuildResult {
   edges: EdgeMeta[];
   errors: Record<string, string>;
   frames: Record<string, Frame>;
+  /** The lines of the reference axes, by feature id. */
+  axes: Record<string, Line>;
   volume: number;
   /** True for a surface body: faces that enclose no volume (a file of surfaces). Volume and mass do not apply. */
   surface?: boolean;
@@ -100,9 +104,17 @@ interface CacheEntry {
   names: Names;
   tool?: { shape: any; op: "add" | "cut"; names: Names };
   frame?: Frame;
+  /** For a reference axis: a point on the line and the direction of the line. */
+  axis?: Line;
   /** For a sketch with projected edges: its shapes with those edges redrawn from the body. */
   profiles?: Profile[];
   error?: string;
+}
+
+/** A line in space: a point on the line and the direction of the line. */
+export interface Line {
+  p: V3;
+  d: V3;
 }
 
 /** A solid with the names of its faces. */
@@ -331,6 +343,30 @@ function namedTopo(shape: any, names: Names): { topo: Topo; faces: FaceMeta[]; e
   const en = edgeNameList(topo.faceOfEdge, faceNames, (e) => topo.emeta[e].m);
   const edges = topo.emeta.map((m, i) => (en[i] === undefined || m.seam ? m : { ...m, name: en[i] }));
   return { topo, faces, edges };
+}
+
+/**
+ * The line an edge stands for: a straight edge runs along itself, and a round edge (a circle or an arc) stands
+ * for the center line of its circle. Null for any other edge.
+ */
+export function edgeLine(e: { type: string; a: V3; b: V3; m: V3; d: V3; len: number }): Line | null {
+  if (e.type === "LINE") return { p: e.m, d: unit(e.d) };
+  if (e.type !== "CIRCLE") return null;
+  const closed = dist(e.a, e.b) < 1e-7 * Math.max(1, e.len);
+  if (closed) {
+    // The middle of a full circle lies opposite its start.
+    const c = scale(add(e.a, e.m), 0.5);
+    const n = cross(sub(e.m, c), e.d);
+    return norm(n) < 1e-12 ? null : { p: c, d: unit(n) };
+  }
+  // An arc: the circle through its two ends and its middle.
+  const u = sub(e.m, e.a);
+  const v = sub(e.b, e.a);
+  const w = cross(u, v);
+  const ww = dot(w, w);
+  if (ww < 1e-18) return null;
+  const c = add(e.a, scale(add(scale(cross(w, u), dot(v, v)), scale(cross(v, w), dot(u, u))), 1 / (2 * ww)));
+  return { p: c, d: unit(w) };
 }
 
 function refError(what: string, hit: Hit, again: string): Error {
@@ -739,6 +775,36 @@ export class Engine {
       entry.body = n.shape;
       entry.names = n.names;
     };
+    // A reference plane or axis made by an earlier feature.
+    const datum = (id: string, kind: "plane" | "axis"): CacheEntry => {
+      const j = features.findIndex((g) => g.id === id);
+      const what = kind === "plane" ? "The reference plane" : "The reference axis";
+      if (j < 0 || j >= index || features[j].type !== kind) throw new Error(`${what} is missing`);
+      const e = this.cache[j];
+      if (features[j].suppressed) throw new Error(`${what} is suppressed`);
+      if (!e || e.error || !(kind === "plane" ? e.frame : e.axis)) throw new Error(`${what} has an error`);
+      return e;
+    };
+    const planeFrame = (ref: PlaneRef, what: string): Frame => {
+      if (ref.kind === "base") return frameOf(ref);
+      if (ref.kind === "datum") return datum(ref.id, "plane").frame!;
+      if (!body) throw new Error(`${what} no longer exists. Pick the face again.`);
+      const hit = locateFace(body, ref.sig, names);
+      if (!hit.found) throw refError(what, hit, "Pick the face again.");
+      return frameOf({ kind: "face", sig: { c: hit.found.meta.c, n: hit.found.meta.n } });
+    };
+    const axisLine = (ref: AxisRef, what: string): Line => {
+      if (ref.kind === "base") return { p: [0, 0, 0], d: ref.name === "x" ? [1, 0, 0] : ref.name === "y" ? [0, 1, 0] : [0, 0, 1] };
+      if (ref.kind === "datum") return datum(ref.id, "axis").axis!;
+      if (!body) throw new Error(`${what} no longer exists. Pick the edge again.`);
+      const { edges } = namedTopo(body, names);
+      const [bmin, bmax] = body.boundingBox.bounds as [V3, V3];
+      const [hit] = resolveEdgeRefs(edges, [ref.sig], dist(bmin, bmax) || 1);
+      if (hit.index < 0) throw refError(what, hit, "Pick the edge again.");
+      const line = edgeLine(edges[hit.index]);
+      if (!line) throw new Error(`${what} is not straight or round. Pick another edge.`);
+      return line;
+    };
     const findSketch = (id: string): { sk: SketchFeature; frame: Frame } => {
       const j = features.findIndex((g) => g.id === id);
       if (j < 0 || j >= index) throw new Error("The profile for this feature is missing");
@@ -766,6 +832,8 @@ export class Engine {
       case "sketch": {
         if (f.plane.kind === "base") {
           entry.frame = frameOf(f.plane);
+        } else if (f.plane.kind === "datum") {
+          entry.frame = datum(f.plane.id, "plane").frame;
         } else {
           if (!body) throw new Error("The profile face no longer exists. Pick the face again.");
           const hit = locateFace(body, f.plane.sig, names);
@@ -905,7 +973,7 @@ export class Engine {
         break;
       }
       case "pattern": {
-        take(this.buildPattern(f, features, index, named()));
+        take(this.buildPattern(f, features, index, named(), f.datum ? datum(f.datum, "axis").axis! : null));
         checkSolid(entry.body, "The pattern");
         break;
       }
@@ -950,9 +1018,34 @@ export class Engine {
         checkSolid(entry.body, "The push/pull");
         break;
       }
+      case "plane": {
+        const base = planeFrame(f.from, "The face of the plane");
+        const line = f.about ? axisLine(f.about, "The edge to turn about") : null;
+        if (!Number.isFinite(f.angle) || !Number.isFinite(f.offset)) throw new Error("The angle and the offset must be numbers");
+        entry.frame = turnedFrame(base, line, f.angle, f.offset);
+        break;
+      }
+      case "axis": {
+        if (f.on.kind === "edge") {
+          entry.axis = axisLine(f.on, "The edge of the axis");
+        } else {
+          const a = planeFrame(f.on.a, "The first face");
+          const b = planeFrame(f.on.b, "The second face");
+          const along = cross(a.n, b.n);
+          if (norm(along) < 1e-6) throw new Error("The two planes are parallel and do not cross");
+          // The point of the line nearest the origin of the first plane.
+          const d = unit(along);
+          const c = dot(a.n, b.n);
+          const ha = dot(a.n, a.o);
+          const hb = dot(b.n, b.o);
+          const p0 = scale(add(scale(a.n, ha - hb * c), scale(b.n, hb - ha * c)), 1 / (1 - c * c));
+          entry.axis = { p: add(p0, scale(d, dot(sub(a.o, p0), d))), d };
+        }
+        break;
+      }
       case "mirror": {
         if (!body) throw new Error("Nothing to mirror");
-        const plane = frameOf({ kind: "base", name: f.plane });
+        const plane = f.datum ? datum(f.datum, "plane").frame! : frameOf({ kind: "base", name: f.plane });
         const byIndex = namesByIndex(body, names);
         const copy = body.clone().mirror(makePlane(plane), plane.o);
         const mirrored: Named = { shape: copy, names: namesFromIndex(copy, byIndex, (n) => `${n}~m`) };
@@ -1163,7 +1256,7 @@ export class Engine {
     throw new Error("The shell could not be made at this wall thickness. Try a thinner wall, or shell the body before the fillets and chamfers");
   }
 
-  private buildPattern(f: PatternFeature, features: Feature[], index: number, body: Named | null): Named {
+  private buildPattern(f: PatternFeature, features: Feature[], index: number, body: Named | null, line: Line | null): Named {
     const j = features.findIndex((g) => g.id === f.source);
     if (j < 0 || j >= index) throw new Error("The patterned feature is missing");
     const src = this.cache[j]?.tool;
@@ -1171,7 +1264,8 @@ export class Engine {
     const count = Math.round(f.count);
     if (!(count >= 2)) throw new Error("Count must be at least 2");
     if (count > 200) throw new Error("Count is limited to 200");
-    const ax: V3 = f.axis === "x" ? [1, 0, 0] : f.axis === "y" ? [0, 1, 0] : [0, 0, 1];
+    const ax: V3 = line ? unit(line.d) : f.axis === "x" ? [1, 0, 0] : f.axis === "y" ? [0, 1, 0] : [0, 0, 1];
+    const center: V3 = line ? line.p : [0, 0, 0];
     const byIndex = namesByIndex(src.shape, src.names);
     let out = body;
     for (let k = 1; k < count; k++) {
@@ -1183,7 +1277,7 @@ export class Engine {
         // Evenly spaced over the total angle; a full circle does not repeat the first copy.
         const full = Math.abs(Math.abs(f.spacing) - 360) < 1e-9;
         const step = full ? f.spacing / count : f.spacing / (count - 1);
-        copy = copy.rotate(step * k, [0, 0, 0], ax);
+        copy = copy.rotate(step * k, center, ax);
       }
       const next = applyOp(out, { shape: copy, names: namesFromIndex(copy, byIndex, (n) => `${n}@${k}`) }, src.op);
       copy.delete();
@@ -1223,10 +1317,12 @@ export class Engine {
 
     const errors: Record<string, string> = {};
     const frames: Record<string, Frame> = {};
+    const axes: Record<string, Line> = {};
     list.forEach((f, i) => {
       const e = this.cache[i];
       if (e.error) errors[f.id] = e.error;
       if (e.frame) frames[f.id] = e.frame;
+      if (e.axis) axes[f.id] = e.axis;
     });
 
     const body = this.body;
@@ -1236,6 +1332,7 @@ export class Engine {
       edges: [],
       errors,
       frames,
+      axes,
       volume: 0,
       area: 0,
       bbox: null,

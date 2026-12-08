@@ -59,6 +59,8 @@ Mill opens with a sample plate. File > New Part (or the + beside the tabs) start
 
 Further features follow the same pattern: Hole (H, with simple, counterbored, countersunk and tapped kinds), Fillet (F), Chamfer, Push/Pull (P), and Shapes for ready-made starting solids. Double-click a flat face to draw the next profile on that face.
 
+Datum makes reference planes (offset from a plane or face, or turned about an edge) and reference axes (along a straight edge, through the center of a round edge, or where two planes cross). A profile can sit on a reference plane, Mirror can cross one, and Pattern can repeat along or around a reference axis.
+
 ## Changes to a part
 
 - Click a face to open the feature that made the face, with the numbers ready to edit. A change to an early feature rebuilds the later features.

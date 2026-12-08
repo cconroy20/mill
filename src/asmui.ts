@@ -485,7 +485,7 @@ export class AssemblyUI {
           result = await this.deps.kernel.buildPart(part.id, part.doc.features);
         } catch (err: any) {
           // One part that cannot be built must not take the assembly down: the part is shown as missing, with a mark.
-          result = { mesh: null, faces: [], edges: [], errors: { build: String(err?.message ?? err) }, frames: {}, volume: 0, area: 0, bbox: null, centerOfMass: null, valid: false, ms: 0, rebuiltFrom: 0 };
+          result = { mesh: null, faces: [], edges: [], errors: { build: String(err?.message ?? err) }, frames: {}, axes: {}, volume: 0, area: 0, bbox: null, centerOfMass: null, valid: false, ms: 0, rebuiltFrom: 0 };
           this.deps.toast(`${part.name} could not be built: ${String(err?.message ?? err)}`, 5000);
         }
         if (this.asm !== asm || run !== this.building) {
@@ -2063,6 +2063,12 @@ export class AssemblyUI {
     void this.rebuild();
   }
 
+  /** Measure, from the button under the view: between two faces of the parts. */
+  toggleMeasure(): void {
+    if (!this.asm?.instances.length) return;
+    this.setTool(this.tool === "measure" ? "move" : "measure");
+  }
+
   setTool(tool: Tool): void {
     this.tool = tool;
     this.firstPick = this.hoverFace = null;
@@ -2772,6 +2778,7 @@ export class AssemblyUI {
 
   render(): void {
     if (!this.active) return;
+    document.getElementById("measurebtn")?.classList.toggle("on", this.tool === "measure");
     this.renderToolbar();
     this.renderHistory();
     this.renderTree();
@@ -2842,7 +2849,6 @@ export class AssemblyUI {
       tb("mate", "Mate", "Mate two parts: click a face on the part that should move, then a face on the other part. Flat faces come together. Round faces take one center line (A)", () => this.setTool(this.tool === "mate" ? "move" : "mate"), { active: this.tool === "mate", disabled: this.asm!.instances.length < 2 }),
       sep(),
       tb("pattern", "Copy", "Place one more of the selected part (D)", () => this.copySelected(), { disabled: !has }),
-      tb("measure", "Measure", "Measure between two faces: the distance between flat faces or center lines, and the angle (M)", () => this.setTool(this.tool === "measure" ? "move" : "measure"), { active: this.tool === "measure", disabled: !this.asm!.instances.length }),
       tb("list", "Parts List", "The parts list: each distinct part with count, material and mass, and a CSV file of the list", () => this.toggleBom(), { active: this.showBom, disabled: !this.asm!.instances.length }),
       Object.assign(tb("palette", "Colors", "The colors of the parts. Each palette keeps the parts distinguishable with red-green color blindness. By kind: aluminum, stainless hardware and black bought parts. Clay: one gray, to show form", () => this.toggleColors()), { id: "colorsbtn" }),
       sep(),

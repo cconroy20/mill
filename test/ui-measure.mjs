@@ -34,7 +34,7 @@ await step("button and key turn the mode on and off", async () => {
   await page.click("#measurebtn"); await settle(200);
   assert.ok(await page.evaluate(() => window.mill.measure.active()));
   assert.equal(await page.locator("#measurepanel").count(), 1);
-  assert.ok(await page.locator("#measurebtn.active").count());
+  assert.ok(await page.locator("#measurebtn.on").count());
   await page.keyboard.press("Escape"); await settle(200);
   assert.ok(!(await page.evaluate(() => window.mill.measure.active())));
   assert.equal(await page.locator("#measurepanel").count(), 0);

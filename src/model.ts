@@ -39,7 +39,13 @@ export interface EdgeSig {
 }
 
 export type BasePlane = "XY" | "XZ" | "YZ";
-export type PlaneRef = { kind: "base"; name: BasePlane; offset?: number } | { kind: "face"; sig: FaceSig };
+export type PlaneRef = { kind: "base"; name: BasePlane; offset?: number } | { kind: "face"; sig: FaceSig } | { kind: "datum"; id: string };
+
+/**
+ * A line in space: the X, Y or Z axis through the origin, an edge of the part (a straight edge, or a round edge
+ * such as the rim of a hole, which stands for the center line of the circle), or a reference axis of the part.
+ */
+export type AxisRef = { kind: "base"; name: "x" | "y" | "z" } | { kind: "edge"; sig: EdgeSig } | { kind: "datum"; id: string };
 
 /** Expressions behind the numbers of a shape, by field name ("w": "2 * t"); the field holds the resolved number. */
 type ShapeExprs = {
@@ -237,6 +243,8 @@ export interface PatternFeature extends FeatureBase {
   source: string;
   kind: "linear" | "circular";
   axis: "x" | "y" | "z";
+  /** A reference axis of the part to repeat along or around, in place of `axis`. */
+  datum?: string;
   count: number;
   spacing: number; // mm for linear; total degrees for circular
 }
@@ -273,6 +281,31 @@ export interface HoleFeature extends FeatureBase {
 export interface MirrorFeature extends FeatureBase {
   type: "mirror";
   plane: BasePlane;
+  /** A reference plane of the part to mirror across, in place of `plane`. */
+  datum?: string;
+}
+
+/**
+ * A reference plane: a plane to draw a profile on and to mirror across. The plane starts as `from`. With `about`,
+ * the plane passes through that line and is turned about the line by `angle` degrees (0 keeps the tilt of `from`);
+ * a line that crosses `from` is first laid along it. `offset` then moves the plane along its own normal. A
+ * reference plane adds nothing to the solid.
+ */
+export interface PlaneFeature extends FeatureBase {
+  type: "plane";
+  from: PlaneRef;
+  about?: AxisRef;
+  angle: number;
+  offset: number;
+}
+
+/**
+ * A reference axis: a line to repeat a feature around or along. The axis follows an edge (a straight edge, or the
+ * center line of a round edge), or lies where two planes cross. A reference axis adds nothing to the solid.
+ */
+export interface AxisFeature extends FeatureBase {
+  type: "axis";
+  on: { kind: "edge"; sig: EdgeSig } | { kind: "planes"; a: PlaneRef; b: PlaneRef };
 }
 
 /**
@@ -332,6 +365,8 @@ export type Feature =
   | PatternFeature
   | HoleFeature
   | MirrorFeature
+  | PlaneFeature
+  | AxisFeature
   | OrientFeature
   | PushPullFeature;
 
@@ -485,8 +520,36 @@ export function faceFrame(sig: FaceSig): Frame {
   return { o, x, y, n };
 }
 
-export function frameOf(plane: PlaneRef): Frame {
+/** The frame of a plane. A reference plane is looked up in `datums` (the frames of a build, by feature id). */
+export function frameOf(plane: PlaneRef, datums?: Record<string, Frame>): Frame {
+  if (plane.kind === "datum") {
+    const f = datums?.[plane.id];
+    if (!f) throw new Error("The reference plane is missing or has an error");
+    return f;
+  }
   return plane.kind === "base" ? baseFrame(plane.name, plane.offset ?? 0) : faceFrame(plane.sig);
+}
+
+/**
+ * The frame of a reference plane: `base` turned about the line (`p`, `d`) by `angle` degrees and moved `offset`
+ * along its normal. The plane passes through the line, and its x axis runs along the line. With no line the plane
+ * keeps the axes of `base`. Throws for a line square to the plane, which has no plane through it at a set tilt.
+ */
+export function turnedFrame(base: Frame, line: { p: V3; d: V3 } | null, angle: number, offset: number): Frame {
+  let { o, x, n } = base;
+  if (line) {
+    const d = unit(line.d);
+    const along = sub(n, scale(d, dot(n, d)));
+    if (norm(along) < 1e-6) throw new Error("The line to turn about stands square to the plane. Pick a line that runs along the plane");
+    const a = (angle * Math.PI) / 180;
+    const n0 = unit(along);
+    // Turned about d by the angle (right-hand rule): n0 toward d x n0.
+    n = unit(add(scale(n0, Math.cos(a)), scale(cross(d, n0), Math.sin(a))));
+    o = add(line.p, scale(d, dot(sub(base.o, line.p), d)));
+    x = d;
+  }
+  o = add(o, scale(n, offset));
+  return { o, x, y: unit(cross(n, x)), n };
 }
 
 export function toWorld(f: Frame, p: V2): V3 {

@@ -21,6 +21,7 @@ import { dimText, kindLabel, shapeName } from "./dimtext.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "./engine.ts";
 import { matchEdges, matchFace } from "./match.ts";
 import type {
+  AxisRef,
   BasePlane,
   EdgeSig,
   ExtrudeFeature,
@@ -31,6 +32,7 @@ import type {
   HoleFit,
   HoleKind,
   PartDocument,
+  PlaneFeature,
   PlaneRef,
   Profile,
   SketchDim,
@@ -87,7 +89,12 @@ type Mode =
   | { kind: "pickRefs"; id: string; isNew?: boolean }
   /** Waiting for a click on a flat face: for the holes of the Hole tool, or (with `then`) for Push/Pull or Orient. */
   | { kind: "holePick"; then?: "pushpull" | "orient" }
-  | { kind: "holePlace"; id: string };
+  | { kind: "holePlace"; id: string }
+  /**
+   * Waiting for a click for a reference plane or axis: a plane or flat face to start a new plane from ("plane"), an
+   * edge for a new axis ("axis"), or a new choice for one slot of the reference feature `id`.
+   */
+  | { kind: "pickDatum"; slot: "plane" | "axis" | "from" | "about" | "on"; id?: string };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -365,6 +372,7 @@ function viewUpTo(): number | undefined {
   const m = state.mode;
   if (m.kind === "sketch" && !m.isNew) return indexOf(m.id) + 1;
   if (m.kind === "pickRefs") return indexOf(m.id);
+  if (m.kind === "pickDatum" && m.id) return indexOf(m.id);
   return rollbackUpTo();
 }
 
@@ -381,6 +389,7 @@ async function rebuild(): Promise<void> {
   if (res.externals && adoptExternals(res.externals)) autosave(); // projected edges moved with the part
   viewer.setPartLook(state.doc.material || state.doc.finish ? lookOf(state.doc.material?.name, state.doc.finish) : null);
   viewer.setResult(res, { ghost: state.mode.kind === "sketch" });
+  showDatumsOf(res);
   printPanel?.refresh();
   // Keep only selections that still exist; in reference-picking mode re-derive them from the feature.
   if (state.mode.kind === "pickRefs" || state.mode.kind === "holePlace") {
@@ -391,7 +400,7 @@ async function rebuild(): Promise<void> {
   viewer.setSelection(state.sel);
   measure.onRebuild();
   // An empty part shows its three planes to start a profile on; an assembly never does.
-  viewer.showBasePlanes(state.mode.kind === "pickPlane" || (features().length === 0 && state.mode.kind === "idle" && !asm.active));
+  viewer.showBasePlanes(planesWanted());
   renderTree();
   renderPartInfo();
   renderStatus();
@@ -526,6 +535,11 @@ function toolSketch(then?: Then): void {
     startSketch({ kind: "face", sig: faceSig(faces[0]) }, then);
     return;
   }
+  const open = featureById(state.selFeature);
+  if (!faces.length && open?.type === "plane" && state.result?.frames[open.id]) {
+    startSketch({ kind: "datum", id: open.id }, then);
+    return;
+  }
   state.mode = { kind: "pickPlane", then };
   state.sel = [];
   viewer.setSelection([]);
@@ -536,7 +550,7 @@ function toolSketch(then?: Then): void {
 function startSketch(plane: PlaneRef, then?: Then): void {
   const id = newId("sk");
   state.mode = { kind: "sketch", id, isNew: true, plane, then, undo: [], redo: [] };
-  enterSketch(frameOf(plane), []);
+  enterSketch(frameOf(plane, state.result?.frames), []);
 }
 
 async function editSketch(id: string): Promise<void> {
@@ -545,7 +559,7 @@ async function editSketch(id: string): Promise<void> {
   state.mode = { kind: "sketch", id, isNew: false, plane: f.plane, undo: [], redo: [] };
   state.selFeature = id;
   await rebuild();
-  const frame = state.result?.frames[id] ?? frameOf(f.plane);
+  const frame = state.result?.frames[id] ?? frameOf(f.plane, state.result?.frames);
   enterSketch(frame, f.profiles, f.dims);
 }
 
@@ -786,6 +800,196 @@ function toolMirror(): void {
     return;
   }
   addFeature({ id: newId("mr"), type: "mirror", name: nextName(features(), "Mirror"), plane: "YZ" });
+}
+
+// ---------- reference planes and axes ----------
+
+/** Whether the three base planes are shown: to start a profile or a reference plane on, and in an empty part. */
+function planesWanted(): boolean {
+  const m = state.mode;
+  return m.kind === "pickPlane" || (m.kind === "pickDatum" && (m.slot === "plane" || m.slot === "from")) || (features().length === 0 && m.kind === "idle" && !asm.active);
+}
+
+/** A straight or round edge: the edges that stand for a line. */
+const lineEdge = (e: EdgeMeta | null | undefined): boolean => !!e && (e.type === "LINE" || e.type === "CIRCLE");
+
+/** The reference planes and axes of a build, drawn in the view. */
+function showDatumsOf(res: BuildResult | null): void {
+  const list = features()
+    .filter((f) => f.type === "plane" || f.type === "axis")
+    .map((f) => ({ id: f.id, frame: f.type === "plane" ? res?.frames[f.id] : undefined, line: f.type === "axis" ? res?.axes?.[f.id] : undefined }))
+    .filter((d) => d.frame || d.line);
+  viewer.setDatums(list, res?.bbox ?? null);
+}
+
+/** The reference planes or axes that come before a feature in the list. */
+function datumsBefore(f: Feature, type: "plane" | "axis"): Feature[] {
+  const list = features();
+  return list.slice(0, list.indexOf(f)).filter((g) => g.type === type);
+}
+
+/** Whether a feature is built on one of the reference planes or axes in `ids`. */
+function usesDatum(f: Feature, ids: Set<string>): boolean {
+  const plane = (r: PlaneRef | undefined) => r?.kind === "datum" && ids.has(r.id);
+  const axis = (r: AxisRef | undefined) => r?.kind === "datum" && ids.has(r.id);
+  if (f.type === "sketch") return plane(f.plane);
+  if (f.type === "mirror" || f.type === "pattern") return !!f.datum && ids.has(f.datum);
+  if (f.type === "plane") return plane(f.from) || axis(f.about);
+  if (f.type === "axis") return f.on.kind === "planes" && (plane(f.on.a) || plane(f.on.b));
+  return false;
+}
+
+/** The name of a plane for a panel. */
+function refName(r: PlaneRef): string {
+  if (r.kind === "base") return `${r.name} plane`;
+  if (r.kind === "datum") return featureById(r.id)?.name ?? "a missing plane";
+  return "a face";
+}
+
+/** The Datum menu, under the Datum button: a new reference plane or axis. */
+function datumMenu(): void {
+  const menu = $("menu");
+  if (!menu.hidden && menu.dataset.owner === "datum") return closeMenu();
+  menu.innerHTML = "";
+  menu.dataset.owner = "datum";
+  const entry = (label: string, tip: string, run: () => void) => h("button", { title: tip, onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
+  menu.append(
+    entry("Plane", "A plane offset from a plane or a flat face, or turned about an edge of the face", toolPlane),
+    entry("Axis", "A line along a straight edge, through the center of a round edge, or where two flat faces cross", toolAxis),
+  );
+  const btn = document.querySelector('[data-tool="Datum"]') as HTMLElement | null;
+  const r = btn?.getBoundingClientRect();
+  menu.hidden = false;
+  menu.style.top = `${(r?.bottom ?? 60) + 6}px`;
+  menu.style.left = `${Math.max(8, Math.min(r?.left ?? 8, window.innerWidth - menu.offsetWidth - 8))}px`;
+}
+
+/** A new reference plane: from the selected flat face (turned about a selected edge), or from a plane clicked next. */
+function toolPlane(): void {
+  if (state.mode.kind !== "idle") return;
+  const faces = selectedFaces().filter((f) => f.planar);
+  const edges = selectedEdges().filter(lineEdge);
+  const open = featureById(state.selFeature);
+  const from: PlaneRef | null =
+    faces.length === 1 ? { kind: "face", sig: faceSig(faces[0]) } : !faces.length && open?.type === "plane" ? { kind: "datum", id: open.id } : null;
+  if (!from) return enterPickDatum("plane");
+  addPlane(from, edges.length === 1 ? { kind: "edge", sig: edgeSig(edges[0]) } : undefined);
+}
+
+function addPlane(from: PlaneRef, about?: AxisRef): void {
+  const f: PlaneFeature = { id: newId("pl"), type: "plane", name: nextName(features(), "Plane"), from, angle: about ? 45 : 0, offset: about ? 0 : 10 };
+  if (about) f.about = about;
+  addFeature(f);
+  setTimeout(() => focusField([about ? "angle" : "offset"]), 30);
+}
+
+/** A new reference axis: on the selected edge, where two selected flat faces cross, or on an edge clicked next. */
+function toolAxis(): void {
+  if (state.mode.kind !== "idle") return;
+  const faces = selectedFaces().filter((f) => f.planar);
+  const edges = selectedEdges().filter(lineEdge);
+  if (edges.length === 1 && !faces.length) return addAxis({ kind: "edge", sig: edgeSig(edges[0]) });
+  if (faces.length === 2 && !edges.length) return addAxis({ kind: "planes", a: { kind: "face", sig: faceSig(faces[0]) }, b: { kind: "face", sig: faceSig(faces[1]) } });
+  enterPickDatum("axis");
+}
+
+function addAxis(on: Extract<Feature, { type: "axis" }>["on"]): void {
+  addFeature({ id: newId("ax"), type: "axis", name: nextName(features(), "Axis"), on });
+}
+
+/** Wait for a click on a plane, a face or an edge, for a new reference feature or for one slot of feature `id`. */
+function enterPickDatum(slot: "plane" | "axis" | "from" | "about" | "on", id?: string): void {
+  if (state.mode.kind !== "idle") return;
+  state.mode = { kind: "pickDatum", slot, id };
+  state.sel = [];
+  viewer.setSelection([]);
+  if (!id) state.selFeature = null;
+  viewer.showBasePlanes(planesWanted());
+  renderAll();
+  if (id) void rebuild(); // the part as it stands before the feature, to pick on
+}
+
+/** The click of a pickDatum mode. */
+function pickDatumAt(m: Extract<Mode, { kind: "pickDatum" }>, p: NonNullable<ReturnType<typeof viewer.pick>>): void {
+  let plane: PlaneRef | null = null;
+  let edge: EdgeSig | null = null;
+  if (m.slot === "plane" || m.slot === "from") {
+    if (p.kind === "plane") plane = { kind: "base", name: p.name };
+    else if (p.kind === "datum" && featureById(p.id)?.type === "plane" && p.id !== m.id) plane = { kind: "datum", id: p.id };
+    else if (p.kind === "face") {
+      const meta = viewer.faceMeta(p.id);
+      if (!meta?.planar) return void toast("Pick a flat face, a plane or a reference plane");
+      plane = { kind: "face", sig: faceSig(meta) };
+    }
+    if (!plane) return;
+  } else {
+    const meta = p.kind === "edge" ? viewer.edgeMeta(p.id) : null;
+    if (!meta || !lineEdge(meta)) return void toast("Pick a straight or round edge");
+    edge = edgeSig(meta);
+  }
+  state.mode = { kind: "idle" };
+  viewer.showBasePlanes(planesWanted());
+  if (!m.id) {
+    if (plane) addPlane(plane);
+    else addAxis({ kind: "edge", sig: edge! });
+    renderAll();
+    return;
+  }
+  const f = featureById(m.id);
+  edit(() => {
+    if (f?.type === "plane" && plane) f.from = plane;
+    else if (f?.type === "plane" && edge) {
+      f.about = { kind: "edge", sig: edge };
+      if (!f.angle) f.angle = 45;
+    } else if (f?.type === "axis" && edge) f.on = { kind: "edge", sig: edge };
+  });
+  renderAll();
+  void rebuild();
+}
+
+/** The button beside a slot of a reference feature that waits for a click in the view; Cancel while waiting. */
+function pickButton(id: string, slot: "from" | "about" | "on", tip: string): HTMLElement {
+  const m = state.mode;
+  const waiting = m.kind === "pickDatum" && m.id === id && m.slot === slot;
+  return h("button", { class: "btn pick", title: waiting ? "Stop waiting for a click" : tip, onclick: () => (waiting ? cancelMode() : enterPickDatum(slot, id)) }, waiting ? "Cancel" : "Pick");
+}
+
+/** The panel of a reference plane. */
+function planeInspector(el: HTMLElement, f: PlaneFeature, set: (obj: any, key: string) => (v: number, phase: "live" | "commit") => void): void {
+  // From: the three base planes, the reference planes before this one, or a face (picked in the view).
+  const from = h("select", { "data-key": "plane-from" });
+  const fromKey = (r: PlaneRef) => (r.kind === "base" ? r.name : r.kind === "datum" ? r.id : "face");
+  const fromOpts: [string, string][] = [["XY", "XY plane"], ["XZ", "XZ plane"], ["YZ", "YZ plane"], ...datumsBefore(f, "plane").map((g): [string, string] => [g.id, g.name])];
+  if (f.from.kind === "face") fromOpts.push(["face", "Face"]);
+  for (const [v, t] of fromOpts) from.append(h("option", { value: v, selected: fromKey(f.from) === v }, t));
+  from.addEventListener("change", () => {
+    const v = from.value;
+    edit(() => (f.from = v === "XY" || v === "XZ" || v === "YZ" ? { kind: "base", name: v } : { kind: "datum", id: v }));
+    renderInspector();
+  });
+  el.append(h("div", { class: "field" }, h("label", {}, "From"), from, pickButton(f.id, "from", "Pick a plane, a flat face or a reference plane in the view")));
+  // Turn about: none, the X, Y or Z axis, the reference axes before this plane, or an edge (picked in the view).
+  const about = h("select", { "data-key": "plane-about" });
+  const aboutKey = (r: AxisRef | undefined) => (!r ? "" : r.kind === "base" ? r.name : r.kind === "datum" ? r.id : "edge");
+  const aboutOpts: [string, string][] = [["", "None"], ["x", "X axis"], ["y", "Y axis"], ["z", "Z axis"], ...datumsBefore(f, "axis").map((g): [string, string] => [g.id, g.name])];
+  if (f.about?.kind === "edge") aboutOpts.push(["edge", "Edge"]);
+  for (const [v, t] of aboutOpts) about.append(h("option", { value: v, selected: aboutKey(f.about) === v }, t));
+  about.addEventListener("change", () => {
+    const v = about.value;
+    edit(() => {
+      if (!v) {
+        delete f.about;
+        f.angle = 0;
+      } else {
+        f.about = v === "x" || v === "y" || v === "z" ? { kind: "base", name: v } : { kind: "datum", id: v };
+        if (!f.angle) f.angle = 45;
+      }
+    });
+    renderInspector();
+  });
+  el.append(h("div", { class: "field" }, h("label", { title: "The line the plane passes through and turns about" }, "Turn about"), about, pickButton(f.id, "about", "Pick an edge in the view")));
+  if (f.about) el.append(numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: -360, max: 360, step: 15, slider: [-180, 180] }));
+  el.append(numField("offset", "Offset", () => f.offset, set(f, "offset"), { slider: signedSlider(f.offset, 1) }));
 }
 
 /** Lay the part on the selected flat face. The long side of the part is turned along X. */
@@ -1265,7 +1469,7 @@ function deleteFeature(id: string): void {
     for (const f of features()) {
       if (doomed.has(f.id)) continue;
       const dep = ((f.type === "extrude" || f.type === "revolve") && doomed.has(f.sketch)) || (f.type === "sweep" && (doomed.has(f.sketch) || doomed.has(f.path))) || (f.type === "loft" && f.sketches.some((id) => doomed.has(id)));
-      const dep2 = f.type === "pattern" && doomed.has(f.source);
+      const dep2 = (f.type === "pattern" && doomed.has(f.source)) || usesDatum(f, doomed);
       if (dep || dep2) {
         doomed.add(f.id);
         grew = true;
@@ -1476,15 +1680,16 @@ function startRowDrag(el: HTMLElement, blocks: FeatureBlock[], b: number, down: 
 
 // ---------- viewport interaction ----------
 
-function wantPick(): { faces?: boolean; edges?: boolean; planes?: boolean } {
+function wantPick(): { faces?: boolean; edges?: boolean; planes?: boolean; datums?: boolean } {
   const m = state.mode;
-  if (m.kind === "pickPlane") return { faces: true, planes: true };
+  if (m.kind === "pickPlane") return { faces: true, planes: true, datums: true };
+  if (m.kind === "pickDatum") return m.slot === "plane" || m.slot === "from" ? { faces: true, planes: true, datums: true } : { edges: true };
   if (m.kind === "holePick" || m.kind === "holePlace") return { faces: true };
   if (m.kind === "pickRefs") {
     const f = featureById(m.id);
     return f?.type === "shell" ? { faces: true } : { edges: true };
   }
-  if (m.kind === "idle") return { faces: true, edges: true, planes: features().length === 0 };
+  if (m.kind === "idle") return { faces: true, edges: true, planes: features().length === 0, datums: true };
   return {};
 }
 
@@ -1506,9 +1711,12 @@ function setupViewportEvents(): void {
     if (asm.active) return asm.hover(e);
     if (measure.active) return measure.hover(e.clientX, e.clientY);
     const p = viewer.pick(e.clientX, e.clientY, wantPick());
-    if (!p) viewer.setHover(null);
+    const m = state.mode;
+    viewer.setDatumHover(p?.kind === "datum" ? p.id : null);
+    if (!p || p.kind === "datum") viewer.setHover(null);
     else if (p.kind === "plane") viewer.setHover(null, p.name);
-    else if ((state.mode.kind === "pickPlane" || state.mode.kind === "holePick") && p.kind === "face" && !viewer.faceMeta(p.id)?.planar) viewer.setHover(null);
+    else if ((m.kind === "pickPlane" || m.kind === "holePick" || m.kind === "pickDatum") && p.kind === "face" && !viewer.faceMeta(p.id)?.planar) viewer.setHover(null);
+    else if (m.kind === "pickDatum" && p.kind === "edge" && !lineEdge(viewer.edgeMeta(p.id))) viewer.setHover(null);
     else viewer.setHover({ kind: p.kind, id: p.id });
     dom.style.cursor = p ? "pointer" : "";
   };
@@ -1615,7 +1823,9 @@ function handleClick(ev: PointerEvent): void {
   if (m.kind === "pickPlane") {
     if (!p) return;
     if (p.kind === "plane") startSketch({ kind: "base", name: p.name }, m.then);
-    else if (p.kind === "face") {
+    else if (p.kind === "datum") {
+      if (featureById(p.id)?.type === "plane") startSketch({ kind: "datum", id: p.id }, m.then);
+    } else if (p.kind === "face") {
       const meta = viewer.faceMeta(p.id);
       if (meta?.planar) startSketch({ kind: "face", sig: faceSig(meta) }, m.then);
       else toast("Pick a flat face or one of the three planes");
@@ -1639,8 +1849,12 @@ function handleClick(ev: PointerEvent): void {
     holeClick(ev, m.id);
     return;
   }
+  if (m.kind === "pickDatum") {
+    if (p) pickDatumAt(m, p);
+    return;
+  }
   if (m.kind === "pickRefs") {
-    if (!p || p.kind === "plane") return;
+    if (!p || p.kind === "plane" || p.kind === "datum") return;
     const f = featureById(m.id);
     if (!f) return;
     const i = state.sel.findIndex((s) => s.kind === p.kind && s.id === p.id);
@@ -1663,6 +1877,14 @@ function handleClick(ev: PointerEvent): void {
   if (m.kind !== "idle") return;
   if (p && p.kind === "plane") {
     startSketch({ kind: "base", name: p.name });
+    return;
+  }
+  // A click on a reference plane opens the plane.
+  if (p && p.kind === "datum") {
+    state.sel = [];
+    viewer.setSelection([]);
+    selectFeature(p.id);
+    featureFromFace = true;
     return;
   }
   const multi = ev.shiftKey || ev.metaKey || ev.ctrlKey;
@@ -1716,7 +1938,7 @@ function renderOverlay(): void {
   if (asm.active) return asm.drawOverlay();
   const stat = document.getElementById("ov-static")!;
   const hand = document.getElementById("ov-handle")!;
-  const planesShown = state.mode.kind === "pickPlane" || (features().length === 0 && state.mode.kind === "idle" && !asm.active);
+  const planesShown = planesWanted();
   if (planesShown) {
     // Name the three base planes at their upper corners.
     const labels: [string, V3][] = [
@@ -1943,6 +2165,7 @@ function renderToolbar(): void {
   };
   el.append(
     t("sketch", "Profile", "Draw a profile on a plane or flat face (S)", () => toolSketch(), { active: m.kind === "pickPlane" && !then }),
+    t("datum", "Datum", "Reference planes and axes: planes to draw a profile on or mirror across, and axes to pattern around", () => datumMenu(), { active: m.kind === "pickDatum" }),
     sep(),
     t("extrude", "Extrude", "Extrude a profile. Drag the arrow away from the part to add material, or into the part to cut (E)", () => toolExtrude("add"), { active: then === "add" || then === "cut" }),
     t("revolve", "Revolve", "Revolve a profile around an axis", () => toolRevolve(), { active: then === "revolve" }),
@@ -1959,7 +2182,6 @@ function renderToolbar(): void {
     t("pushpull", "Push/Pull", "Push/Pull: click here, then a flat face. Drag the arrow to move the face out or in; bevels and rounds around the face move with the face (P)", () => toolPushPull(), { body: true, active: m.kind === "holePick" && m.then === "pushpull" }),
     sep(),
     Object.assign(t("orient", "Orient", "Orient: click here, then a flat face. The face becomes the bottom, on the XY plane, and the part is centered over the origin", () => toolOrient(), { body: true, active: m.kind === "holePick" && m.then === "orient" }), { id: "orientbtn" }),
-    Object.assign(tb("measure", "Measure", "Measure distances, sizes and angles on the part (M)", () => toggleMeasure(), { active: measure.active }), { id: "measurebtn" }),
   );
 }
 
@@ -2094,6 +2316,9 @@ function renderBanner(): void {
       Object.assign(tb("close", "Cancel", "Leave the profile and discard changes", () => finishSketch(false)), { id: "sketch-cancel" }),
       tb("check", "Finish", "Finish the profile (Enter). An empty profile is not kept", () => finishSketch(true), { primary: true }),
     );
+  } else if (m.kind === "pickDatum") {
+    const ask = m.slot === "plane" ? "Plane: click a plane, a flat face or a reference plane to start from" : m.slot === "from" ? "Click a plane, a flat face or a reference plane" : m.slot === "axis" ? "Axis: click a straight or round edge" : "Click a straight or round edge";
+    el.append(h("span", { class: "title" }, ask), tb("close", "Cancel", "Cancel (Esc)", cancelMode));
   } else if (m.kind === "holePick") {
     const ask = m.then === "pushpull" ? "Push/Pull: click the flat face to move" : m.then === "orient" ? "Orient: click the flat face that should be the bottom" : "Pick a flat face for the holes";
     el.append(h("span", { class: "title" }, ask), tb("close", "Cancel", "Cancel (Esc)", () => exitHolePlace(true)));
@@ -2127,6 +2352,8 @@ const FEATURE_ICON: Record<Feature["type"], string> = {
   hole: "hole",
   pattern: "pattern",
   mirror: "mirror",
+  plane: "plane",
+  axis: "axis",
 };
 
 /** Features whose profiles are listed open in the feature list (view state). */
@@ -2395,6 +2622,7 @@ function renderStatus(): void {
     pickRefs: "Click to add or remove · Enter when done",
     holePick: "Click a flat face of the part",
     holePlace: "Click the face to add holes · hold ⌘ to turn snapping off · Enter when done · Esc to cancel",
+    pickDatum: m.kind === "pickDatum" && (m.slot === "plane" || m.slot === "from") ? "Click a plane, a flat face or a reference plane · Esc to cancel" : "Click a straight or round edge · Esc to cancel",
   };
   // Each hint is its own spaced segment.
   if (measure.active && m.kind !== "idle") {
@@ -2903,7 +3131,7 @@ function renderInspectorBody(): void {
       break;
     }
     case "sketch": {
-      const where = f.plane.kind === "base" ? `${f.plane.name} plane` : "a face of the part";
+      const where = f.plane.kind === "base" ? `${f.plane.name} plane` : f.plane.kind === "datum" ? (featureById(f.plane.id)?.name ?? "a missing plane") : "a face of the part";
       el.append(h("div", { class: "note" }, `${f.profiles.length} shape${f.profiles.length === 1 ? "" : "s"} on ${where}.`));
       if (f.plane.kind === "base") {
         // The profile can sit on a plane parallel to its base plane (for lofts, sweeps and features started in mid-air).
@@ -3012,7 +3240,17 @@ function renderInspectorBody(): void {
           }),
         ),
       );
-      el.append(segField(f.kind === "linear" ? "Direction" : "Around", [["x", "X"], ["y", "Y"], ["z", "Z"]], () => f.axis, (v) => edit(() => (f.axis = v))));
+      const axes = datumsBefore(f, "axis");
+      el.append(
+        segField<string>(f.kind === "linear" ? "Direction" : "Around", [["x", "X"], ["y", "Y"], ["z", "Z"], ...axes.map((g): [string, string] => [g.id, g.name])], () => f.datum ?? f.axis, (v) =>
+          edit(() => {
+            if (v === "x" || v === "y" || v === "z") {
+              f.axis = v;
+              delete f.datum;
+            } else f.datum = v;
+          }),
+        ),
+      );
       el.append(numField("count", "Count", () => f.count, set(f, "count"), { unit: "", min: 2, max: 200, integer: true, slider: [2, Math.max(12, niceCeil(f.count))] }));
       if (f.kind === "linear") el.append(numField("spacing", "Spacing", () => f.spacing, set(f, "spacing"), { slider: signedSlider(f.spacing, 1) }));
       else el.append(numField("spacing", "Total angle", () => f.spacing, set(f, "spacing"), { unit: "°", min: -360, max: 360, step: 15, slider: [f.spacing < 0 ? -360 : 0, 360] }));
@@ -3033,7 +3271,26 @@ function renderInspectorBody(): void {
       break;
     }
     case "mirror": {
-      el.append(segField<BasePlane>("About", [["YZ", "YZ"], ["XZ", "XZ"], ["XY", "XY"]], () => f.plane, (v) => edit(() => (f.plane = v))));
+      const planes = datumsBefore(f, "plane");
+      el.append(
+        segField<string>("About", [["YZ", "YZ"], ["XZ", "XZ"], ["XY", "XY"], ...planes.map((g): [string, string] => [g.id, g.name])], () => f.datum ?? f.plane, (v) =>
+          edit(() => {
+            if (v === "YZ" || v === "XZ" || v === "XY") {
+              f.plane = v;
+              delete f.datum;
+            } else f.datum = v;
+          }),
+        ),
+      );
+      break;
+    }
+    case "plane": {
+      planeInspector(el, f, set);
+      break;
+    }
+    case "axis": {
+      const on = f.on.kind === "edge" ? "An edge" : `Where ${refName(f.on.a)} and ${refName(f.on.b)} cross`;
+      el.append(h("div", { class: "field" }, h("label", {}, "On"), h("span", { class: "refname" }, on), pickButton(f.id, "on", "Pick an edge for the axis")));
       break;
     }
   }
@@ -3567,6 +3824,8 @@ function setupGizmo(): void {
     mk("Top", "Top view (2)", () => viewer.view("top")),
     mk("Right", "Right view (3)", () => viewer.view("right")),
     h("span", { class: "vsep" }),
+    // Measure, Section and Render look at the model and change nothing.
+    h("button", { id: "measurebtn", title: "Measure distances, sizes and angles (M)", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); if (asm.active) asm.toggleMeasure(); else toggleMeasure(); } }, "Measure"),
     h("button", { id: "sectionbtn", title: "Cut the view with a plane to see inside (the part is unchanged)", onclick: () => toggleSection() }, "Section"),
     h("button", { id: "renderbtn", title: "Quick render: the finished model with no edge lines, each part in the look of the chosen material, over a soft shadow", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleQuickRender(); } }, "Render"),
     // Shown with the Render view only: the shadow on the ground, on or off. A picture of the view follows the choice.
@@ -3910,7 +4169,7 @@ const measure = new MeasureTool({
   kernel,
   edges: () => state.result?.edges ?? [],
   onChange: () => {
-    document.getElementById("measurebtn")?.classList.toggle("active", measure.active);
+    document.getElementById("measurebtn")?.classList.toggle("on", measure.active);
     renderStatus();
   },
 });
@@ -4467,6 +4726,7 @@ function openStepPath(name: string, path: string, bytes: number): void {
 
 function closeMenu(): void {
   $("menu").hidden = true;
+  $("menu").dataset.owner = "";
 }
 
 type ExportKind = "print" | "png" | "png-noshadow" | "movie" | "bom" | "step" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf";
@@ -5014,10 +5274,11 @@ function runCommand(command: string, arg: any): void {
 
 function cancelMode(): void {
   const m = state.mode;
-  if (m.kind === "pickPlane") {
+  if (m.kind === "pickPlane" || m.kind === "pickDatum") {
     state.mode = { kind: "idle" };
-    viewer.showBasePlanes(features().length === 0 && !asm.active);
+    viewer.showBasePlanes(planesWanted());
     renderAll();
+    if (m.kind === "pickDatum" && m.id) void rebuild();
   } else if (m.kind === "pickRefs") {
     exitPickRefs();
   } else if (holeModeActive() || state.mode.kind === "holePick") {
@@ -5153,6 +5414,11 @@ function setupKeyboard(): void {
 
 function renderAll(): void {
   renderFileButtons();
+  // Reference planes and axes: hidden in an assembly and while a profile is drawn; the one that is open is lit.
+  viewer.showDatums(!asm.active && state.mode.kind !== "sketch");
+  const open = featureById(state.selFeature);
+  viewer.setDatumLit(open && (open.type === "plane" || open.type === "axis") ? open.id : null);
+  document.getElementById("measurebtn")?.classList.toggle("on", measure.active);
   if (asm.active) return asm.render();
   document.querySelector("#left .panel-title")!.textContent = "Features";
   renderHistoryButtons();
@@ -5211,7 +5477,7 @@ async function main(): Promise<void> {
   window.addEventListener("pointerdown", (ev) => {
     const el = ev.target as HTMLElement;
     // The buttons that open a list close the list themselves, on a second press.
-    if (!el.closest("#menu") && !el.closest('[data-tool="Export"], #colorsbtn')) closeMenu();
+    if (!el.closest("#menu") && !el.closest('[data-tool="Export"], [data-tool="Datum"], #colorsbtn')) closeMenu();
   });
   // Drop a .mill file anywhere to open it.
   window.addEventListener("dragover", (ev) => ev.preventDefault());

@@ -16,7 +16,8 @@ import { PLAIN_LOOK, type Look } from "./looks.ts";
 export type Pick =
   | { kind: "face"; id: number; point: V3 }
   | { kind: "edge"; id: number; point: V3 }
-  | { kind: "plane"; name: BasePlane };
+  | { kind: "plane"; name: BasePlane }
+  | { kind: "datum"; id: string };
 
 export interface Sel {
   kind: "face" | "edge";
@@ -30,6 +31,7 @@ export const COLORS = {
   hover: 0x3d8bfd,
   select: 0xf59f00,
   plane: 0x4c6ef5,
+  datum: 0xd9480f,
   axisX: 0xe8590c,
   axisY: 0x1c7ed6,
   axisZ: 0x7048e8,
@@ -475,6 +477,11 @@ export class Viewer {
   private hover: Sel | null = null;
   private selection: Sel[] = [];
   private planeMeshes: THREE.Mesh[] = [];
+  /** The reference planes and axes of the part (setDatums). Drawn with the grid, so a picture leaves them out. */
+  private datumGroup = new THREE.Group();
+  private datumMeshes: THREE.Mesh[] = [];
+  private datumHover: string | null = null;
+  private datumLit: string | null = null;
   private hoverPlane: BasePlane | null = null;
   private raycaster = raysFromNearPlane(new THREE.Raycaster());
   // A render is due (dirty); the shadow of the quick render is drawn again only when the scene changed, not when the eye moved.
@@ -621,7 +628,7 @@ export class Viewer {
     this.ground.visible = false;
     this.scene.add(this.keyLight, this.keyLight.target, this.glassLight, this.glassLight.target, this.ground);
 
-    this.furniture.add(this.gridGroup);
+    this.furniture.add(this.gridGroup, this.datumGroup);
     this.scene.add(this.furniture, this.planeGroup, this.partGroup, this.asmGroup, this.contextGroup, this.printGroup);
     this.asmGroup.visible = false;
     this.buildGrid(100);
@@ -707,6 +714,93 @@ export class Viewer {
       this.planeGroup.add(mesh);
       this.planeMeshes.push(mesh);
     }
+  }
+
+  /**
+   * Draw the reference planes and axes of the part: each plane as a rectangle over the shadow of the part on the
+   * plane, and each axis as a line across the part, both a little larger than the part. `box` is the box of the
+   * part (null for none).
+   */
+  setDatums(list: { id: string; frame?: Frame; line?: { p: V3; d: V3 } }[], box: { min: V3; max: V3 } | null): void {
+    for (const o of this.datumGroup.children) {
+      o.traverse((q: any) => {
+        q.geometry?.dispose();
+        q.material?.dispose();
+      });
+    }
+    this.datumGroup.clear();
+    this.datumMeshes = [];
+    const lo = box?.min ?? [-10, -10, -10];
+    const hi = box?.max ?? [10, 10, 10];
+    const corners: V3[] = [];
+    for (const a of [lo[0], hi[0]]) for (const b of [lo[1], hi[1]]) for (const c of [lo[2], hi[2]]) corners.push([a, b, c]);
+    const diag = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+    const margin = Math.max(0.08 * diag, 2);
+    const dot3 = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    // The span of the corners of the box along a direction, measured from a point.
+    const span = (from: V3, dir: V3): [number, number] => {
+      const t = corners.map((q) => dot3([q[0] - from[0], q[1] - from[1], q[2] - from[2]], dir));
+      return [Math.min(...t) - margin, Math.max(...t) + margin];
+    };
+    for (const d of list) {
+      if (d.frame) {
+        const { o, x, y } = d.frame;
+        const [u0, u1] = span(o, x);
+        const [v0, v1] = span(o, y);
+        const at = (u: number, v: number) => [o[0] + x[0] * u + y[0] * v, o[1] + x[1] * u + y[1] * v, o[2] + x[2] * u + y[2] * v];
+        const pts = [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)].flat();
+        const g = new THREE.BufferGeometry();
+        g.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+        g.setIndex([0, 1, 2, 0, 2, 3]);
+        const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: COLORS.datum, transparent: true, opacity: 0.04, side: THREE.DoubleSide, depthWrite: false }));
+        mesh.userData.datum = d.id;
+        mesh.renderOrder = 2;
+        mesh.add(new THREE.LineLoop(new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(pts, 3)), new THREE.LineBasicMaterial({ color: COLORS.datum, transparent: true, opacity: 0.5 })));
+        this.datumGroup.add(mesh);
+        this.datumMeshes.push(mesh);
+      } else if (d.line) {
+        const { p, d: dir } = d.line;
+        const [t0, t1] = span(p, dir);
+        const pts = [p[0] + dir[0] * t0, p[1] + dir[1] * t0, p[2] + dir[2] * t0, p[0] + dir[0] * t1, p[1] + dir[1] * t1, p[2] + dir[2] * t1];
+        const line = new THREE.Line(new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(pts, 3)), new THREE.LineBasicMaterial({ color: COLORS.datum, transparent: true, opacity: 0.6 }));
+        line.userData.datum = d.id;
+        line.renderOrder = 5;
+        this.datumGroup.add(line);
+      }
+    }
+    this.paintDatums();
+  }
+
+  /** Show or hide the reference planes and axes (hidden while a profile is drawn, and in an assembly). */
+  showDatums(show: boolean): void {
+    if (this.datumGroup.visible !== show) {
+      this.datumGroup.visible = show;
+      this.needsRender = true;
+    }
+  }
+
+  /** The reference plane or axis under the pointer, and the one whose feature is open: both drawn stronger. */
+  setDatumHover(id: string | null): void {
+    if (id === this.datumHover) return;
+    this.datumHover = id;
+    this.paintDatums();
+  }
+
+  setDatumLit(id: string | null): void {
+    if (id === this.datumLit) return;
+    this.datumLit = id;
+    this.paintDatums();
+  }
+
+  private paintDatums(): void {
+    for (const o of this.datumGroup.children) {
+      const on = o.userData.datum === this.datumHover || o.userData.datum === this.datumLit;
+      if (o instanceof THREE.Mesh) {
+        (o.material as THREE.MeshBasicMaterial).opacity = on ? 0.16 : 0.04;
+        ((o.children[0] as THREE.LineLoop).material as THREE.LineBasicMaterial).opacity = on ? 1 : 0.5;
+      } else if (o instanceof THREE.Line) (o.material as THREE.LineBasicMaterial).opacity = on ? 1 : 0.6;
+    }
+    this.needsRender = true;
   }
 
   showBasePlanes(show: boolean): void {
@@ -1087,7 +1181,7 @@ export class Viewer {
     return new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
   }
 
-  pick(clientX: number, clientY: number, want: { faces?: boolean; edges?: boolean; planes?: boolean }): Pick | null {
+  pick(clientX: number, clientY: number, want: { faces?: boolean; edges?: boolean; planes?: boolean; datums?: boolean }): Pick | null {
     const ndc = this.ndc(clientX, clientY);
     this.camera.updateMatrixWorld();
     this.raycaster.setFromCamera(ndc, this.camera);
@@ -1137,6 +1231,13 @@ export class Viewer {
         const depth = point.clone().sub(this.raycaster.ray.origin).dot(this.raycaster.ray.direction);
         if (!faceHit || depth <= faceHit.distance + tol) return { kind: "edge", id: c.id, point: point.toArray() as V3 };
       }
+    }
+    // A reference plane in front of the part. One that lies on a face of the part is picked where the square
+    // reaches past the part.
+    if (want.datums && this.datumGroup.visible && this.furniture.visible) {
+      const hit = this.raycaster.intersectObjects(this.datumMeshes, false).find((x) => !this.clipped(x.point));
+      const tol = 1e-3 * this.bboxDiag;
+      if (hit && (!faceHit || hit.distance < faceHit.distance - tol)) return { kind: "datum", id: hit.object.userData.datum };
     }
     if (want.faces && faceHit) return { kind: "face", id: faceHit.id, point: faceHit.point.toArray() as V3 };
     if (want.planes && this.planeGroup.visible && !faceHit) {
