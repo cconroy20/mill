@@ -2690,7 +2690,7 @@ export class AssemblyUI {
       tb("check", "Check", "Check the parts for overlap: lists the pairs of parts that share volume", () => void this.checkOverlaps(), { disabled: this.asm!.instances.length < 2 }),
       tb("list", "Parts List", "The parts list: each distinct part with count, material and mass, and a CSV file of the list", () => this.toggleBom(), { active: this.showBom, disabled: !this.asm!.instances.length }),
       sep(),
-      tb("info", "Part Info", "The panel of the selected part: size, volume, material, mass and place. Edit Part at the foot of the panel opens the part with the part tools (double-click, or Enter)", () => this.toggleInfo(), { active: has && this.infoOpen && this.tool !== "measure", disabled: !has }),
+      tb("info", "Part Info", "The panel of the selected part: size, volume, material, mass and place. Edit at the foot of the panel opens the part with the part tools (double-click, or Enter)", () => this.toggleInfo(), { active: has && this.infoOpen && this.tool !== "measure", disabled: !has }),
     );
   }
 
@@ -3085,7 +3085,7 @@ export class AssemblyUI {
     el.append(h("div", { class: "field stack" }, h("label", {}, "Purchased: names that begin with"), prefixes));
     const r = PURCHASE_DEFAULTS;
     el.append(
-      h("div", { class: "btnrow" }, h("button", { class: "btn", "data-key": "purchase-again", title: `Names that say screw, nut, washer, insert or pin, metric threads such as M4 x 12, and ISO and DIN numbers mark hardware. Catalog numbers such as 91251A540 and the prefixes above mark a purchased part, which is hardware if no larger than ${r.smallSize} mm, or shaped like a screw (no wider than ${r.screwWidth} mm, no longer than ${r.screwLength} mm). A part with no such name, placed ${r.minCount} times or more and no larger than ${r.smallSize} mm, is hardware too. A part marked by hand keeps the mark.`, onclick: () => this.findPurchasedAgain(prefixes.value) }, "Find Again")),
+      h("div", { class: "btnrow" }, h("button", { class: "btn", "data-key": "purchase-again", title: `Names that say screw, nut, washer, insert or pin, metric threads such as M4 x 12, and ISO and DIN numbers mark hardware. Catalog numbers such as 91251A540 and the prefixes above mark a purchased part, which is hardware if no larger than ${r.smallSize} mm, or shaped like a screw (no wider than ${r.screwWidth} mm, no longer than ${r.screwLength} mm). A part with no such name, placed ${r.minCount} times or more and no larger than ${r.smallSize} mm, is hardware too. A part marked by hand keeps the mark.`, onclick: () => this.findPurchasedAgain(prefixes.value) }, "Find")),
     );
   }
 
@@ -3330,8 +3330,8 @@ export class AssemblyUI {
       h(
         "div",
         { class: "btnrow" },
-        h("button", { class: `btn${inserting ? " primary" : ""}`, "data-key": "hw-insert", title: "Click a hole: the piece is seated in the hole and mated there. The piece comes in from the side in view", disabled: !this.asm!.instances.length, onclick: () => this.setTool(inserting ? "move" : "insert") }, inserting ? "Stop Inserting" : "Insert in Holes"),
-        h("button", { class: `btn${inserting ? "" : " primary"}`, "data-key": "hw-add", title: "Place the piece next to the assembly, to be moved or mated by hand", onclick: () => void this.addHardware() }, "Add Beside"),
+        h("button", { class: `btn${inserting ? " primary" : ""}`, "data-key": "hw-insert", title: "Click a hole: the piece is seated in the hole and mated there. The piece comes in from the side in view", disabled: !this.asm!.instances.length, onclick: () => this.setTool(inserting ? "move" : "insert") }, inserting ? "Stop Inserting" : "Insert"),
+        h("button", { class: `btn${inserting ? "" : " primary"}`, "data-key": "hw-add", title: "Place the piece next to the assembly, to be moved or mated by hand", onclick: () => void this.addHardware() }, "Add"),
       ),
     );
     el.append(check("hw-fromhole", "Size from the hole", this.hw.fromHole, (v) => (this.hw.fromHole = v)));
@@ -3771,24 +3771,24 @@ export class AssemblyUI {
       el.append(num("rcount", "Count", rp.count, "", (t) => evalNumber(t), (v) => fmtNum(v, 0), (v) => { rp.count = Math.max(2, Math.min(500, Math.round(v))); this.renderInspector(); }));
       if (rp.kind === "line") el.append(num("rspace", "Spacing", rp.spacing, getLengthUnit(), (t) => evalLength(t), (v) => fmtLen(v, 4), (v) => { rp.spacing = v; this.renderInspector(); }));
       else el.append(num("rangle", "Total angle", rp.angle, "°", (t) => evalNumber(t), (v) => fmtNum(v, 3), (v) => { rp.angle = v; this.renderInspector(); }));
-      el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "repeat-go", onclick: () => this.repeatSelected() }, "Make Copies")));
+      el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "repeat-go", onclick: () => this.repeatSelected() }, "Repeat")));
     }
     el.append(
       h("div", { class: "btnrow" },
-        h("button", { class: "btn primary", "data-key": "editpart", title: "Edit the part here, with the other parts in view (double-click, or Enter)", onclick: () => this.editPart(inst.id) }, "Edit Part"),
+        h("button", { class: "btn primary", "data-key": "editpart", title: "Edit the part here, with the other parts in view (double-click, or Enter)", onclick: () => this.editPart(inst.id) }, "Edit"),
         h("button", { class: "btn", "data-key": "opentab", title: "Open the part in a tab of its own. Changes made there come back to the assembly", onclick: () => this.deps.openPartTab(part.id) }, "Open"),
         h("button", { class: "btn", onclick: () => this.copySelected() }, "Copy")),
       h("div", { class: "btnrow" },
-        h("button", { class: "btn", title: "Put the part back at the origin with no turn", onclick: () => { this.edit(() => { inst.pos = [0, 0, 0]; inst.quat = [0, 0, 0, 1]; }); moved(); } }, "Reset Place"),
+        h("button", { class: "btn", title: "Put the part back at the origin with no turn", onclick: () => { this.edit(() => { inst.pos = [0, 0, 0]; inst.quat = [0, 0, 0, 1]; }); moved(); } }, "Reset"),
         h("button", { class: "btn danger", onclick: () => this.deleteSelected() }, "Delete")),
       h("div", { class: "btnrow" },
         // Once the part is shown by itself, the same button brings the other parts back.
         this.shownAlone(inst.id)
           ? h("button", { class: "btn", "data-key": "isolate", title: "Show the hidden parts again (I)", onclick: () => this.showAll() }, "Show All")
-          : h("button", { class: "btn", "data-key": "isolate", title: "Hide the other parts (I). The same button then brings the parts back", onclick: () => this.isolateSelected() }, "Show Alone"),
+          : h("button", { class: "btn", "data-key": "isolate", title: "Hide the other parts (I). The same button then brings the parts back", onclick: () => this.isolateSelected() }, "Isolate"),
         // The eye of the parts list, as a button: hide the part, or show a hidden part that was picked from the list.
         h("button", { class: "btn", "data-key": "hide", title: inst.hidden ? "Show the part again" : "Hide the part. The eye beside the part in the parts list, or Show all at the top of the list, brings the part back", onclick: () => this.setHidden(inst.id, !inst.hidden) }, inst.hidden ? "Show" : "Hide"),
-        h("button", { class: "btn", "data-key": "savepart", title: "Write this part to a separate Mill part file. In the desktop app the part then stays linked to the file", onclick: () => void this.savePartFile(inst.id) }, "Save to File")),
+        h("button", { class: "btn", "data-key": "savepart", title: "Write this part to a separate Mill part file. In the desktop app the part then stays linked to the file", onclick: () => void this.savePartFile(inst.id) }, "Save")),
     );
     if (focus) el.querySelector<HTMLInputElement>(`input[data-key="${focus}"]`)?.focus();
   }

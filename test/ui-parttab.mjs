@@ -52,11 +52,11 @@ await step("Control and a drag over a part pans the view and opens no menu; Cont
   await page.evaluate(() => { window.mill.viewer.fit(); window.mill.asm.select(null); }); await settle(400);
 });
 
-await step("a right-click on a placed part opens its menu; Open in a New Tab shows the part by itself", async () => {
+await step("a right-click on a placed part opens its menu; Open shows the part by itself", async () => {
   const at = await st("(() => { const p = v.project([0, 0, 5]); const r = v.dom.getBoundingClientRect(); return [r.left + p[0], r.top + p[1]]; })()");
   await page.mouse.click(at[0], at[1], { button: "right" }); await settle(200);
   assert.equal(await page.isVisible("#menu"), true);
-  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("#menu button span")].map((q) => q.textContent)), ["Open in a New Tab", "Edit Here", "Hide", "Show by Itself", "Delete"]);
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("#menu button span")].map((q) => q.textContent)), ["Open", "Edit", "Hide", "Isolate", "Delete"]);
   assert.equal(await st("a.selected"), "a");
   assert.doesNotMatch(await page.textContent("#menu"), /Sketch/);
   assert.equal(await page.locator("#menu small").count(), 0, "the entries carry no notes");

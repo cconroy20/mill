@@ -876,7 +876,7 @@ function foundHolesSection(el: HTMLElement): void {
   el.append(h("div", { class: "hole-head" }, "Holes in the solid"));
   if (!fresh) {
     el.append(
-      h("div", { class: "btnrow" }, h("button", { class: "btn", id: "findholes", disabled: findingHoles, onclick: () => void findHoles() }, findingHoles ? "Looking for holes…" : "Find holes")),
+      h("div", { class: "btnrow" }, h("button", { class: "btn", id: "findholes", disabled: findingHoles, onclick: () => void findHoles() }, findingHoles ? "Finding…" : "Find Holes")),
     );
     return;
   }
@@ -895,7 +895,7 @@ function foundHolesSection(el: HTMLElement): void {
     el.append(
       h("div", { class: "found-hole", "data-group": String(k), onmouseenter: () => show(true), onmouseleave: () => show(false) },
         h("span", {}, holeGroupText(g.holes)),
-        h("button", { class: "btn", title: "Fill these holes and drill the same holes again as a Hole feature whose sizes can be changed", onclick: () => void makeHolesEditable(g.holes) }, "Make editable"),
+        h("button", { class: "btn", title: "Fill these holes and drill the same holes again as a Hole feature whose sizes can be changed", onclick: () => void makeHolesEditable(g.holes) }, "Make Editable"),
         h("button", { class: "btn", "data-act": "fill", title: "Remove these holes. The holes are filled with material", onclick: () => void makeHolesEditable(g.holes, true) }, "Fill")),
     );
   });
@@ -1199,13 +1199,13 @@ function holeInspector(el: HTMLElement, f: HoleFeature, m: Mode): void {
   el.append(
     h("div", { class: "note hole-std", title: insert ? INSERT_SOURCE : "" }, f.custom ? "Edited numbers: these no longer follow the standard size." : insert ? `Hole for a heat-set insert ${insert.label}, from a general chart for such inserts.` : `Numbers follow ${std.name} ${size.label}.`),
   );
-  if (f.custom) el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => refill({}, true) }, "Reset to standard")));
+  if (f.custom) el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => refill({}, true) }, "Reset")));
   el.append(num("diameter", f.kind === "tapped" ? "Tap drill" : "Diameter"));
   el.append(checkField("Through all", () => f.throughAll, (v) => edit(() => (f.throughAll = v))));
   if (!f.throughAll) el.append(num("depth", f.kind === "tapped" ? "Drill depth" : "Depth"));
   if (f.kind === "counterbore") el.append(num("cboreDia", "Cbore diameter"), num("cboreDepth", "Cbore depth"));
   if (f.kind === "countersink") el.append(num("cskDia", "Csink diameter"), num("cskAngle", "Csink angle", { unit: "°", max: 179, step: 5 }));
-  if (insert) el.append(h("div", { class: "note" }, `Inserts of this thread are ${fmtLen(insert.length[0], 2)} to ${fmtLen(insert.length[1], 2)} ${getLengthUnit()}. Boss ${fmtLen(insert.boss, 2)} ${getLengthUnit()} or more.`));
+  if (insert) el.append(h("div", { class: "note" }, `Inserts of this thread are ${fmtLen(insert.length[0], 2)} to ${fmtLen(insert.length[1], 2)} ${getLengthUnit()} long, with a boss of ${fmtLen(insert.boss, 2)} ${getLengthUnit()} or more.`));
   if (f.kind === "tapped") {
     if (!f.throughAll) el.append(num("threadDepth", "Thread depth"));
     el.append(h("div", { class: "note" }, `Thread ${f.thread ?? ""}.`));
@@ -1223,10 +1223,10 @@ function holeInspector(el: HTMLElement, f: HoleFeature, m: Mode): void {
   });
   el.append(
     h("div", { class: "btnrow" },
-      h("button", { class: "btn", onclick: () => { edit(() => { const last = f.positions[f.positions.length - 1]; f.positions.push(last ? [last[0] + 10, last[1]] : [0, 0]); }); renderInspector(); } }, "Add hole"),
+      h("button", { class: "btn", onclick: () => { edit(() => { const last = f.positions[f.positions.length - 1]; f.positions.push(last ? [last[0] + 10, last[1]] : [0, 0]); }); renderInspector(); } }, "Add"),
       m.kind === "holePlace"
         ? h("button", { class: "btn primary", onclick: () => exitHolePlace() }, "Done")
-        : h("button", { class: "btn", onclick: () => enterHolePlace(f.id) }, "Click on face")),
+        : h("button", { class: "btn", onclick: () => enterHolePlace(f.id) }, "Place")),
   );
 }
 
@@ -1395,7 +1395,7 @@ function decorateTree(el: HTMLElement, blocks: FeatureBlock[]): void {
       ondblclick: () => setRollback(null),
     },
     h("span", { class: "rbline" }),
-    at !== undefined ? h("button", { class: "rbshow", title: "Show all features", onclick: (ev: Event) => { ev.stopPropagation(); setRollback(null); } }, "Show all") : null,
+    at !== undefined ? h("button", { class: "rbshow", title: "Show all features", onclick: (ev: Event) => { ev.stopPropagation(); setRollback(null); } }, "Show All") : null,
   );
   bar.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0 || state.mode.kind !== "idle" || (ev.target as HTMLElement).closest(".rbshow")) return;
@@ -2301,8 +2301,8 @@ function openFeatureMenu(f: Feature, x: number, y: number): void {
     entry("Rename", () => renameFeature(f.id), "rename"),
     h("hr"),
     // The bar goes above the line of the feature: the feature and the ones after it are not built.
-    blk && blk.start !== at ? entry("Roll Back to Here", () => setRollback(blk.start), "rollback") : "",
-    at !== undefined ? entry("Show All Features", () => setRollback(null), "rollforward") : "",
+    blk && blk.start !== at ? entry("Roll Back", () => setRollback(blk.start), "rollback") : "",
+    at !== undefined ? entry("Show All", () => setRollback(null), "rollforward") : "",
     entry(f.suppressed ? "Unsuppress" : "Suppress", () => setSuppressed(f, !f.suppressed), "suppress"),
     h("hr"),
     entry("Delete", () => deleteFeature(f.id), "delete"),
@@ -2840,7 +2840,7 @@ function renderInspectorBody(): void {
     el.append(h("h3", { html: ICONS[g.icon] ?? "" }, h("span", {}, g.title)));
     el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => { guide = null; renderInspector(); } }, "✕"));
     g.lines.forEach((line, i) => el.append(h("div", { class: i === 1 ? "note guide-now" : "note", "data-key": i === 1 ? "guide-now" : undefined }, line)));
-    el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "guide-profile", onclick: () => { guide = null; toolSketch(); } }, "Draw a Profile")));
+    el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "guide-profile", onclick: () => { guide = null; toolSketch(); } }, "Profile")));
     return;
   }
   if (shapesOpen && m.kind === "idle") {
@@ -2905,7 +2905,7 @@ function renderInspectorBody(): void {
         const plane = f.plane;
         el.append(numField("planeoffset", "Plane offset", () => plane.offset ?? 0, (v, phase) => edit(() => (plane.offset = v || undefined), phase), { slider: signedSlider(plane.offset ?? 0, 1) }));
       }
-      el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", onclick: () => void editSketch(f.id) }, "Edit profile")));
+      el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", onclick: () => void editSketch(f.id) }, "Edit Profile")));
       break;
     }
     case "extrude": {
@@ -2921,14 +2921,14 @@ function renderInspectorBody(): void {
       if (f.op === "cut") el.append(checkField("Through all", () => !!f.throughAll, (v) => edit(() => (f.throughAll = v || undefined))));
       el.append(checkField("Symmetric about the profile plane", () => !!f.symmetric, (v) => edit(() => (f.symmetric = v || undefined))));
       el.append(checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined))));
-      el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit profile")));
+      el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile")));
       break;
     }
     case "revolve": {
       el.append(segField("Axis", [["x", "Profile X"], ["y", "Profile Y"]], () => f.axis, (v) => edit(() => (f.axis = v))));
       el.append(numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: -360, max: 360, step: 5, slider: [f.angle < 0 ? -360 : 0, 360] }));
       el.append(segField("Operation", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) => edit(() => (f.op = v))));
-      el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit profile")));
+      el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile")));
       break;
     }
     case "loft": {
@@ -2937,7 +2937,7 @@ function renderInspectorBody(): void {
       el.append(segField("Result", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) => edit(() => (f.op = v))));
       el.append(checkField("Straight sides between the profiles", () => !!f.ruled, (v) => edit(() => (f.ruled = v || undefined))));
       if (f.sketches.length > 2) {
-        el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", title: "Pass through the profiles in the opposite order", onclick: () => { edit(() => f.sketches.reverse()); renderInspector(); } }, "Reverse Order")));
+        el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", title: "Pass through the profiles in the opposite order", onclick: () => { edit(() => f.sketches.reverse()); renderInspector(); } }, "Reverse")));
       }
       break;
     }
@@ -2956,7 +2956,7 @@ function renderInspectorBody(): void {
       el.append(segField("Result", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) => edit(() => (f.op = v))));
       el.append(
         h("div", { class: "btnrow" },
-          h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Cross-section"),
+          h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
           h("button", { class: "btn", onclick: () => void editSketch(f.path) }, "Edit Path")),
       );
       break;
@@ -2972,7 +2972,7 @@ function renderInspectorBody(): void {
           { class: "btnrow" },
           m.kind === "pickRefs"
             ? h("button", { class: "btn primary", onclick: exitPickRefs }, "Done")
-            : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change edges"),
+            : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change"),
         ),
       );
       break;
@@ -2986,7 +2986,7 @@ function renderInspectorBody(): void {
           { class: "btnrow" },
           m.kind === "pickRefs"
             ? h("button", { class: "btn primary", onclick: exitPickRefs }, "Done")
-            : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change faces"),
+            : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change"),
         ),
       );
       break;
@@ -3018,7 +3018,7 @@ function renderInspectorBody(): void {
       el.append(
         h("div", { class: "btnrow" },
           h("button", { class: "btn", onclick: () => { edit(() => (f.spin = ((f.spin + 90 + 180) % 360) - 180)); renderInspector(); } }, "Turn 90°"),
-          h("button", { class: "btn", title: "Turn the part over: the chosen face goes to the top, or back to the bottom", onclick: () => { edit(() => (f.up = f.up ? undefined : true)); renderInspector(); } }, "Flip over")),
+          h("button", { class: "btn", title: "Turn the part over: the chosen face goes to the top, or back to the bottom", onclick: () => { edit(() => (f.up = f.up ? undefined : true)); renderInspector(); } }, "Flip")),
       );
       break;
     }
@@ -4101,11 +4101,11 @@ function openPartMenu(instId: string, x: number, y: number): void {
   menu.innerHTML = "";
   const entry = (label: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
   menu.append(
-    entry("Open in a New Tab", () => void openPartTab(inst.part)),
-    entry("Edit Here", () => void asm.editPart(instId)),
+    entry("Open", () => void openPartTab(inst.part)),
+    entry("Edit", () => void asm.editPart(instId)),
     h("hr"),
     inst.hidden ? entry("Show", () => asm.setHidden(instId, false)) : entry("Hide", () => asm.setHidden(instId, true)),
-    asm.shownAlone(instId) ? entry("Show All", () => asm.showAll()) : entry("Show by Itself", () => { asm.select(instId); asm.isolateSelected(); }),
+    asm.shownAlone(instId) ? entry("Show All", () => asm.showAll()) : entry("Isolate", () => { asm.select(instId); asm.isolateSelected(); }),
     h("hr"),
     entry("Delete", () => { asm.select(instId); asm.deleteSelected(); }),
   );

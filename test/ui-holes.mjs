@@ -118,7 +118,7 @@ await step("editing a number marks it custom; reset returns to the standard", as
   assert.equal(f.custom, true);
   assert.match(await page.locator("#inspector .hole-std").textContent(), /no longer follow/);
   await waitVol(BLOCK - 3 * (bore(6.6) + Math.PI * (5.5 ** 2 - 3.3 ** 2) * 4));
-  await page.locator('#inspector button:text-is("Reset to standard")').click();
+  await page.locator('#inspector button:text-is("Reset")').click();
   await settle(300);
   assert.equal((await hole()).cboreDepth, 6);
   assert.equal((await hole()).custom, undefined);
@@ -186,7 +186,7 @@ await step("positions: edit X, delete, add", async () => {
   await page.locator("#inspector .hole-xy").nth(1).locator("button.hole-del").click();
   await settle(300);
   assert.equal((await hole()).positions.length, 2);
-  await page.locator('#inspector button:text-is("Add hole")').click();
+  await page.locator('#inspector button:text-is("Add")').click();
   await settle(300);
   assert.deepEqual((await hole()).positions[2], [30, 10]);
   await setField("hp2X", "0"); // the new hole starts on the block edge; move it onto the face
@@ -205,8 +205,8 @@ await step("undo steps back through the edits", async () => {
   assert.deepEqual((await hole()).positions[2], [0, 10]);
 });
 
-await step("Click on face adds holes to an existing feature", async () => {
-  await page.locator('#inspector button:text-is("Click on face")').click();
+await step("Place adds holes to an existing feature", async () => {
+  await page.locator('#inspector button:text-is("Place")').click();
   assert.equal(await mode(), "holePlace");
   await click([-20, -10, 20]);
   assert.equal((await hole()).positions.length, 4);

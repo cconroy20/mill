@@ -232,7 +232,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       }
     };
     selBox.append(
-      h("button", { type: "button", class: "btn", id: "dd-hide", onclick: () => { change(() => (overrideOf(key).hidden = true)); selected = null; renderSelected(); } }, "Hide dimension"),
+      h("button", { type: "button", class: "btn", id: "dd-hide", onclick: () => { change(() => (overrideOf(key).hidden = true)); selected = null; renderSelected(); } }, "Hide"),
       row("Tolerance", seg([{ v: "none", label: "None" }, { v: "sym", label: "±" }, { v: "lim", label: "Limits" }], () => tolKind2(key), (v) => {
         change(() => {
           const ov = overrideOf(key);
@@ -246,7 +246,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       tolBox,
       row("Prefix", text("dd-prefix", o.prefix ?? "", (v) => change(() => { if (v) overrideOf(key).prefix = v; else delete overrideOf(key).prefix; tidy(key); }), "wide")),
       row("Suffix", text("dd-suffix", o.suffix ?? "", (v) => change(() => { if (v) overrideOf(key).suffix = v; else delete overrideOf(key).suffix; tidy(key); }), "wide")),
-      h("button", { type: "button", class: "btn", id: "dd-reset", onclick: () => { change(() => delete st.overrides[key]); renderSelected(); } }, "Reset dimension"),
+      h("button", { type: "button", class: "btn", id: "dd-reset", onclick: () => { change(() => delete st.overrides[key]); renderSelected(); } }, "Reset"),
     );
     paintTol();
   }

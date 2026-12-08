@@ -141,7 +141,7 @@ await step("Show all and double-click return the bar to the end", async () => {
 await step("the menu of a row: rename in the row, roll back to the line, suppress", async () => {
   await load();
   await page.locator('#tree .row[data-id="e2"]').click({ button: "right" }); await settle(150);
-  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("#menu button")].map((b) => b.textContent)), ["Edit", "Edit Profile", "Rename", "Roll Back to Here", "Suppress", "Delete"]);
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("#menu button")].map((b) => b.textContent)), ["Edit", "Edit Profile", "Rename", "Roll Back", "Suppress", "Delete"]);
   await page.click('#menu [data-key="rename"]'); await settle(150);
   assert.equal(await page.locator("#tree input.rename").count(), 1);
   await page.keyboard.type("Boss"); await page.keyboard.press("Enter"); await waitBuild();

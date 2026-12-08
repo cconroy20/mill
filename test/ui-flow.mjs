@@ -169,8 +169,8 @@ await step("select the four vertical corner edges and fillet them", async () => 
   await shot("15-filleted");
 });
 
-await step("add the hidden fourth corner through Change edges", async () => {
-  await page.click("text=Change edges");
+await step("add the hidden fourth corner through Change", async () => {
+  await page.click('#inspector button:text-is("Change")');
   await waitBuild();
   assert.equal(await st("s.mode.kind"), "pickRefs");
   assert.equal(await st("s.sel.length"), 3);

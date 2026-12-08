@@ -176,7 +176,7 @@ await step("a double-click opens the part for editing among the others, and the 
   assert.equal(await st("a.asm.parts[1].doc.features[1].distance"), 8);
 });
 
-await step("Show Alone hides the other parts, and Show all brings the parts back", async () => {
+await step("Isolate hides the other parts, and Show all brings the parts back", async () => {
   await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances[1].id); }); await settle(200);
   await page.keyboard.press("i"); await quiet();
   assert.deepEqual(await st("a.asm.instances.map((i) => !!i.hidden)"), [true, false, true]);
@@ -184,15 +184,15 @@ await step("Show Alone hides the other parts, and Show all brings the parts back
   await page.locator("#left .panel-title .showall").click(); await quiet();
   assert.deepEqual(await st("a.asm.instances.map((i) => !!i.hidden)"), [false, false, false]);
   assert.equal(await page.locator("#left .panel-title .showall").count(), 0);
-  // The button of the panel does both: Show Alone, and then Show All in the same place.
+  // The button of the panel does both: Isolate, and then Show All in the same place.
   const btn = page.locator('#inspector [data-key="isolate"]');
-  assert.equal(await btn.textContent(), "Show Alone");
+  assert.equal(await btn.textContent(), "Isolate");
   await btn.click(); await quiet();
   assert.deepEqual(await st("a.asm.instances.map((i) => !!i.hidden)"), [true, false, true]);
   assert.equal(await btn.textContent(), "Show All");
   await btn.click(); await quiet();
   assert.deepEqual(await st("a.asm.instances.map((i) => !!i.hidden)"), [false, false, false]);
-  assert.equal(await btn.textContent(), "Show Alone");
+  assert.equal(await btn.textContent(), "Isolate");
   assert.equal(await page.textContent('#inspector [data-key="opentab"]'), "Open");
   // Hide, in the same row, takes the part out of view as the eye of the parts list does; undo brings the part back.
   const id = await st("a.selected");

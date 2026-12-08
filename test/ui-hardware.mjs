@@ -35,7 +35,7 @@ await step("Add places an M4 x 12 screw; a second Add places one more of the sam
   assert.match(await page.textContent("#inspector"), /Head diameter\s*7 mm/);
   const len = page.locator('#inspector input[data-key="hw-length"]');
   await len.fill("12"); await len.press("Tab"); await settle(150);
-  assert.equal(await page.textContent('#inspector [data-key="hw-add"]'), "Add Beside");
+  assert.equal(await page.textContent('#inspector [data-key="hw-add"]'), "Add");
   await page.click('#inspector [data-key="hw-add"]'); await count(2); await quiet();
   assert.equal(await st("a.asm.parts[1].name"), "Socket head cap screw ISO 4762 M4 x 12");
   assert.equal(await st("a.asm.parts[1].source"), "ISO 4762");
@@ -109,7 +109,7 @@ await step("inch, button head and countersunk screws: grouped Type list, inch le
 
 });
 
-await step("Insert in Holes: a click on a counterbored hole seats an M4 screw on the floor of the counterbore, with two mates", async () => {
+await step("Insert: a click on a counterbored hole seats an M4 screw on the floor of the counterbore, with two mates", async () => {
   if (!(await st("a.showHardware"))) await page.click('#tools [data-tool="Hardware"]');
   await settle(200);
   await page.selectOption('#inspector select[data-key="hw-kind"]', "shcs"); await settle(100);

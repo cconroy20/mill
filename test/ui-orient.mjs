@@ -45,10 +45,10 @@ await step("with the broad face selected, the part is laid flat, turned along X 
   await shot("orient-1-flat");
 });
 
-await step("Turn 90, Flip over and Undo work from the inspector", async () => {
+await step("Turn 90, Flip and Undo work from the inspector", async () => {
   await page.locator("#inspector button", { hasText: "Turn 90°" }).click(); await waitBuild();
   assert.deepEqual(await size(), [9, 35, 3]);
-  await page.locator("#inspector button", { hasText: "Flip over" }).click(); await waitBuild();
+  await page.locator("#inspector button", { hasText: "Flip" }).click(); await waitBuild();
   assert.equal(await st("s.doc.features[2].up"), true);
   await page.evaluate(() => { const a = window.mill.actions; a.undo(); a.undo(); }); await waitBuild();
   assert.deepEqual(await size(), [35, 9, 3]);
