@@ -2128,7 +2128,7 @@ export class AssemblyUI {
   /** Look for placed parts that share volume, and list the pairs. */
   async checkOverlaps(): Promise<void> {
     const asm = this.asm;
-    if (!asm || this.checking) return;
+    if (!asm || this.checking || asm.instances.length < 2) return;
     this.checking = true;
     this.deps.toast("Checking the parts for overlap", 60000);
     try {
@@ -2595,7 +2595,8 @@ export class AssemblyUI {
   /** Returns true if the key was used. */
   key(ev: KeyboardEvent): boolean {
     const k = ev.key.toLowerCase();
-    if (ev.key === "Escape" && (this.tool === "measure" || this.tool === "insert" || this.tool === "orient")) this.setTool("move");
+    if (ev.key === "Escape" && !$("menu").hidden) $("menu").hidden = true;
+    else if (ev.key === "Escape" && (this.tool === "measure" || this.tool === "insert" || this.tool === "orient")) this.setTool("move");
     else if (k === "m") this.setTool(this.tool === "measure" ? "move" : "measure");
     else if (ev.key === "Escape" && this.tool === "mate") this.firstPick ? ((this.firstPick = null), this.paintFaces(), this.renderStatus()) : this.setTool("move");
     else if (ev.key === "Escape" && this.showShapes) this.toggleShapes();
@@ -2605,6 +2606,7 @@ export class AssemblyUI {
     else if (k === "g") this.setTool("move");
     else if (k === "r") this.setTool("turn");
     else if (k === "d") this.copySelected();
+    else if (k === "k") void this.checkOverlaps();
     else if (k === "i") this.selected && this.shownAlone(this.selected) ? this.showAll() : this.isolateSelected();
     else if (ev.key === "Enter" && this.selected) this.editPart(this.selected);
     else if (ev.key === " ") this.deps.viewer.fit();
@@ -2687,8 +2689,8 @@ export class AssemblyUI {
       sep(),
       tb("pattern", "Copy", "Place one more of the selected part (D)", () => this.copySelected(), { disabled: !has }),
       tb("measure", "Measure", "Measure between two faces: the distance between flat faces or center lines, and the angle (M)", () => this.setTool(this.tool === "measure" ? "move" : "measure"), { active: this.tool === "measure", disabled: !this.asm!.instances.length }),
-      tb("check", "Check", "Check the parts for overlap: lists the pairs of parts that share volume", () => void this.checkOverlaps(), { disabled: this.asm!.instances.length < 2 }),
       tb("list", "Parts List", "The parts list: each distinct part with count, material and mass, and a CSV file of the list", () => this.toggleBom(), { active: this.showBom, disabled: !this.asm!.instances.length }),
+      Object.assign(tb("palette", "Colors", "The colors of the parts. Each palette keeps the parts distinguishable with red-green color blindness. By kind: aluminum, stainless hardware and black bought parts. Clay: one gray, to show form", () => this.toggleColors()), { id: "colorsbtn" }),
       sep(),
       tb("info", "Part Info", "The panel of the selected part: size, volume, material, mass and place. Edit at the foot of the panel opens the part with the part tools (double-click, or Enter)", () => this.toggleInfo(), { active: has && this.infoOpen && this.tool !== "measure", disabled: !has }),
     );
@@ -3495,31 +3497,43 @@ export class AssemblyUI {
       slider.addEventListener("input", () => this.setExplode(Number(slider.value) / 100));
       el.append(h("label", { class: "explode" }, h("span", {}, "Explode"), slider));
     }
-    // The palette of the part colors: each part keeps its position in the palette when the palette changes. By kind
-    // and Clay draw the parts in the colors of metals or of clay and keep the colors of the parts for later.
+  }
+
+  /**
+   * The list of palettes and looks under the Colors button. Each part keeps its position in the palette when the palette
+   * changes. By kind and Clay draw the parts in the colors of metals or of clay and keep the colors of the parts for later.
+   */
+  private toggleColors(): void {
+    const menu = $("menu");
+    if (!menu.hidden && menu.querySelector("[data-palette]")) return void (menu.hidden = true);
+    const asm = this.asm!;
     const MODES: Record<string, ColorMode> = { "By kind": "kind", Clay: "clay" };
-    const pick = h(
-      "select",
-      { id: "palette", title: "The colors of the parts. Each palette keeps the parts distinguishable with red-green color blindness. By kind: aluminum, stainless hardware and black bought parts. Clay: one gray, to show form" },
-      h("optgroup", { label: "Palettes" }, ...Object.keys(PALETTES).map((name) => h("option", { value: name }, name))),
-      h("optgroup", { label: "Looks" }, ...Object.keys(MODES).map((name) => h("option", { value: name }, name))),
-    ) as HTMLSelectElement;
-    const modeName = Object.keys(MODES).find((n) => MODES[n] === asm.colorMode);
-    pick.value = modeName ?? (PALETTES[asm.palette ?? ""] ? asm.palette! : UNNAMED_PALETTE);
-    pick.addEventListener("change", () => {
-      const mode = MODES[pick.value];
+    const current = Object.keys(MODES).find((n) => MODES[n] === asm.colorMode) ?? (PALETTES[asm.palette ?? ""] ? asm.palette! : UNNAMED_PALETTE);
+    const choose = (name: string): void => {
+      menu.hidden = true;
+      const mode = MODES[name];
       this.edit(() => {
         if (mode) asm.colorMode = mode;
         else {
           delete asm.colorMode;
-          setPalette(asm, pick.value);
+          setPalette(asm, name);
         }
       });
       this.show();
-    });
-    const shown = asm.colorMode === "clay" ? [CLAY_COLOR] : asm.colorMode === "kind" ? [...KIND_COLORS.made.slice(0, 2), KIND_COLORS.hardware[0], ...KIND_COLORS.purchased.slice(0, 2)] : paletteOf(asm);
-    const chips = h("span", { class: "palchips" }, ...shown.map((c) => h("i", { style: `background:${c}` })));
-    el.append(h("label", { class: "explode palette" }, h("span", {}, "Colors"), pick, chips));
+    };
+    const entry = (name: string, colors: readonly string[]) =>
+      h("button", { class: name === current ? "on" : "", "data-palette": name, onclick: () => choose(name) }, h("span", {}, name), h("span", { class: "palchips" }, ...colors.map((c) => h("i", { style: `background:${c}` }))));
+    menu.innerHTML = "";
+    menu.append(
+      ...Object.keys(PALETTES).map((name) => entry(name, PALETTES[name])),
+      h("hr"),
+      entry("By kind", [...KIND_COLORS.made.slice(0, 2), KIND_COLORS.hardware[0], ...KIND_COLORS.purchased.slice(0, 2)]),
+      entry("Clay", [CLAY_COLOR]),
+    );
+    const r = $("colorsbtn").getBoundingClientRect();
+    menu.hidden = false;
+    menu.style.top = `${r.bottom + 6}px`;
+    menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8))}px`;
   }
 
   private renderInspector(): void {

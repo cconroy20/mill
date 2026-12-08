@@ -639,10 +639,10 @@ table.bom td { padding: 4px; border-bottom: 1px solid var(--line); }
 table.bom .num { text-align: right; white-space: nowrap; }
 table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 #partinfo label.explode { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
-#partinfo .palette select { flex: none; height: 26px; border: 1px solid var(--line); border-radius: 8px; background: var(--solid); font: inherit; color: var(--text); padding: 0 4px; }
 .palchips { display: flex; gap: 1px; margin-left: auto; flex: none; }
 .palchips i { width: 7px; height: 16px; border-radius: 2px; border: 1px solid rgba(15, 23, 42, 0.18); box-sizing: border-box; }
-#partinfo label.palette { gap: 8px; }
+/* The list under the Colors button marks the palette in use. */
+#menu button.on { color: var(--accent); font-weight: 600; }
 #partinfo label.explode input { flex: 1; accent-color: var(--accent); }
 .field select { height: 28px; border: 1px solid var(--line); border-radius: 7px; background: #fff; padding: 0 6px; font: inherit; color: var(--text); max-width: 150px; }
 .field select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }

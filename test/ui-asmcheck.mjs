@@ -30,15 +30,15 @@ await page.waitForFunction(() => window.mill.asm.asm.instances.length === 2 && d
 await page.keyboard.press("d");
 await page.waitForFunction(() => window.mill.asm.asm.instances.length === 3, null, { timeout: 30000 }); await quiet();
 
-await step("Check finds the pair that shares volume, and a change clears the list", async () => {
-  await page.click('#tools [data-tool="Check"]');
+await step("Check Overlaps (the K key, or the Tools menu) finds the pair that shares volume, and a change clears the list", async () => {
+  await page.keyboard.press("k");
   await page.waitForFunction(() => window.mill.asm.overlapsFound !== null, null, { timeout: 60000 }); await settle(300);
   assert.deepEqual(await st("a.overlapsFound"), []);
   assert.match(await page.textContent("#tree"), /No parts overlap/);
   // Sink the first bar 3 mm into a clear corner region of the plate top (z from 5 to 13; the plate top is at 8).
   await place("Bar:1", [0, -16.5, 5]);
   assert.equal(await st("a.overlapsFound"), null);
-  await page.click('#tools [data-tool="Check"]');
+  await page.evaluate(() => window.mill.runCommand("check"));
   await page.waitForFunction(() => window.mill.asm.overlapsFound !== null, null, { timeout: 60000 }); await settle(300);
   assert.equal(await st("a.overlapsFound.length"), 1);
   const vol = await st("a.overlapsFound[0].volume");
@@ -48,7 +48,7 @@ await step("Check finds the pair that shares volume, and a change clears the lis
   await page.locator("#tree .row.overlap").click(); await settle(200);
   await shot("asmcheck-1-overlap");
   await place("Bar:1", [0, -16.5, 8]); // resting on the plate: touching is not overlap
-  await page.click('#tools [data-tool="Check"]');
+  await page.evaluate(() => window.mill.runCommand("check"));
   await page.waitForFunction(() => window.mill.asm.overlapsFound !== null, null, { timeout: 60000 }); await settle(300);
   assert.deepEqual(await st("a.overlapsFound"), []);
 });

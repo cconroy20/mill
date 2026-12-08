@@ -113,7 +113,7 @@ interface NativeBridge {
   pathOf?(file: File): string;
   setUnits?(u: string): void;
   /** Tells the Export menu of the menu bar which list applies (part or assembly) and which exports can be made now. */
-  setExportState?(st: { assembly: boolean; on: string[] }): void;
+  setExportState?(st: { assembly: boolean; on: string[]; check: boolean }): void;
 }
 const native: NativeBridge | undefined = (window as any).millNative;
 if (native) document.body.classList.add("native");
@@ -3584,7 +3584,7 @@ function shortcutList(): { title: string; rows: [string, string][] }[] {
   const file: [string, string][] = [["⌘Z  ⇧⌘Z", "Undo, redo"], ["⌘S  ⇧⌘S", "Save, save as"], ["⌘O", "Open"], ["?", "This sheet"]];
   if (asm.active) {
     return [
-      { title: "Assembly", rows: [["Click", "Select a placed part"], ["Double-click  Enter", "Edit the part"], ["G", "Move handle"], ["R", "Turn handle"], ["A", "Mate two faces"], ["M", "Measure between two faces"], ["D", "One more of the selected part"], ["I", "Show the selected part by itself, or all parts again"], ["Delete", "Delete the selected part or mate"], ["Esc", "Drop the selection, or leave the tool"]] },
+      { title: "Assembly", rows: [["Click", "Select a placed part"], ["Double-click  Enter", "Edit the part"], ["G", "Move handle"], ["R", "Turn handle"], ["A", "Mate two faces"], ["M", "Measure between two faces"], ["K", "Check for overlaps"], ["D", "One more of the selected part"], ["I", "Show the selected part by itself, or all parts again"], ["Delete", "Delete the selected part or mate"], ["Esc", "Drop the selection, or leave the tool"]] },
       { title: "View", rows: view },
       { title: "File", rows: file },
     ];
@@ -4873,7 +4873,7 @@ let sentExportState = "";
  * each change the list, from many places in the code.
  */
 function syncExportMenu(): void {
-  const st = asm.active ? { assembly: true, on: ASSEMBLY_EXPORTS } : { assembly: false, on: PART_EXPORTS.filter(exportAvailable) };
+  const st = asm.active ? { assembly: true, on: ASSEMBLY_EXPORTS, check: asm.asm!.instances.length > 1 } : { assembly: false, on: PART_EXPORTS.filter(exportAvailable), check: false };
   const key = JSON.stringify(st);
   if (key === sentExportState) return;
   sentExportState = key;
@@ -4936,6 +4936,9 @@ function runCommand(command: string, arg: any): void {
       break;
     case "export":
       void exportFile(arg);
+      break;
+    case "check":
+      if (asm.active) void asm.checkOverlaps();
       break;
     case "help":
       toggleHelp(true);
@@ -5179,7 +5182,8 @@ async function main(): Promise<void> {
   });
   window.addEventListener("pointerdown", (ev) => {
     const el = ev.target as HTMLElement;
-    if (!el.closest("#menu") && !el.closest('[data-tool="Export"]')) closeMenu();
+    // The buttons that open a list close the list themselves, on a second press.
+    if (!el.closest("#menu") && !el.closest('[data-tool="Export"], #colorsbtn')) closeMenu();
   });
   // Drop a .mill file anywhere to open it.
   window.addEventListener("dragover", (ev) => ev.preventDefault());

@@ -244,21 +244,31 @@ await step("Repeat places a row of the selected part as one undo step", async ()
   assert.equal(await st("a.asm.instances.length"), 3);
 });
 
-await step("the Colors choice recolors the parts by position, in one undo step", async () => {
-  assert.equal(await page.inputValue("#palette"), "Metal");
+await step("the Colors list of the toolbar recolors the parts by position, in one undo step", async () => {
+  // The Colors button opens the list of palettes and looks, the one in use marked; a second press closes the list.
+  const current = async () => { await page.click("#colorsbtn"); await settle(150); const name = await page.textContent("#menu button.on span"); await page.click("#colorsbtn"); await settle(100); return name; };
+  assert.equal(await current(), "Metal");
+  assert.equal(await page.isHidden("#menu"), true);
   const before = await st("a.asm.instances.map((i) => i.color)");
-  await page.selectOption("#palette", "Jungle"); await settle(300);
+  await page.click("#colorsbtn"); await settle(150);
+  assert.equal(await page.locator('#menu button[data-palette="Jungle"] .palchips i').count(), 8);
+  const inside = await page.evaluate(() => { const r = document.getElementById("menu").getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; });
+  assert.ok(inside, "the Colors list runs out of the window");
+  await page.click('#menu button[data-palette="Jungle"]'); await settle(300);
+  assert.equal(await page.isHidden("#menu"), true);
   const after = await st("a.asm.instances.map((i) => i.color)");
   assert.equal(await st("a.asm.palette"), "Jungle");
   assert.ok(after.every((c, k) => c !== before[k]), "every part has a new color");
   // Parts that shared a color still share one.
   assert.equal(new Set(after).size, new Set(before).size);
-  assert.equal(await page.locator("#partinfo .palchips i").count(), 8);
-  const fits = await page.evaluate(() => document.querySelector("#partinfo .palchips").getBoundingClientRect().right <= document.getElementById("left").getBoundingClientRect().right - 4);
-  assert.ok(fits, "the color chips run past the panel");
+  assert.equal(await page.locator("#partinfo .palchips").count(), 0);
   await page.keyboard.press("Meta+z"); await quiet();
   assert.deepEqual(await st("a.asm.instances.map((i) => i.color)"), before);
-  assert.equal(await page.inputValue("#palette"), "Metal");
+  assert.equal(await current(), "Metal");
+  // Esc closes the list.
+  await page.click("#colorsbtn"); await settle(150);
+  await page.keyboard.press("Escape"); await settle(100);
+  assert.equal(await page.isHidden("#menu"), true);
 });
 
 await step("hide, delete, and the file round trip", async () => {

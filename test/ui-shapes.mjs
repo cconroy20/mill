@@ -92,7 +92,7 @@ await step("in an assembly a shape is added as a part, and the panel stays open 
   await page.selectOption('#inspector select[data-key="shape-kind"]', "torus"); await settle(150);
   await page.click('#inspector [data-key="shape-make"]');
   await page.waitForFunction(() => window.mill.asm.asm.instances.length === 3, null, { timeout: 30000 }); await quiet();
-  await page.click('#tools [data-tool="Check"]');
+  await page.evaluate(() => window.mill.runCommand("check"));
   await page.waitForFunction(() => window.mill.asm.overlapsFound !== null, null, { timeout: 60000 });
   assert.deepEqual(await st("a.overlapsFound"), []);
   // The ring is drawn (a whole ring once built with nothing to show).

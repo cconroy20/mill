@@ -45,7 +45,7 @@ await step("Add places an M4 x 12 screw; a second Add places one more of the sam
   await page.click('#inspector [data-key="hw-add"]'); await count(3); await quiet();
   assert.equal(await st("a.asm.parts.length"), 2);
   // The screws stand clear of the plate and of each other.
-  await page.click('#tools [data-tool="Check"]');
+  await page.evaluate(() => window.mill.runCommand("check"));
   await page.waitForFunction(() => window.mill.asm.overlapsFound !== null, null, { timeout: 60000 });
   assert.deepEqual(await st("a.overlapsFound"), []);
 });
@@ -140,7 +140,7 @@ await step("Insert: a click on a counterbored hole seats an M4 screw on the floo
   assert.deepEqual(got.mates, ["axis", "flat"]);
   assert.deepEqual(got.errors, {});
   // The screw does not cut into the plate.
-  await page.click('#tools [data-tool="Check"]');
+  await page.evaluate(() => window.mill.runCommand("check"));
   await page.waitForFunction(() => window.mill.asm.overlapsFound !== null, null, { timeout: 60000 });
   assert.deepEqual(await st("a.overlapsFound"), []);
   await shot("hardware-3-inserted");
@@ -206,7 +206,7 @@ await step("a screw with a washer: the washer rests on the part and the head on 
   assert.deepEqual(got.mates, ["axis", "axis", "flat", "flat"]);
   assert.deepEqual(got.errors, {});
   // Neither piece cuts into the plate or into the other, and the pin put in from above is clear of the screw end... the pin is in the same bore, so that pair alone overlaps.
-  await page.click('#tools [data-tool="Check"]');
+  await page.evaluate(() => window.mill.runCommand("check"));
   await page.waitForFunction(() => window.mill.asm.overlapsFound !== null, null, { timeout: 60000 });
   const pairs = await st("a.overlapsFound.map((o) => [o.a, o.b].map((id) => a.asm.instances.find((i) => i.id === id).name.replace(/:\\d+$/, '')).sort().join(' + '))");
   assert.deepEqual(pairs, ["Dowel pin ISO 8734 10 x 16 + Socket head cap screw ISO 4762 M10 x 25"]);
