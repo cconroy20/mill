@@ -1,0 +1,690 @@
+// A SolidWorks part as Mill features: the feature tree of the part (tree.ts) replayed through the Mill engine, one
+// feature at a time, and checked against the solid that SolidWorks stored in the file.
+//
+// A feature of the tree becomes the Mill feature that builds the same geometry:
+//   sketch               profile: closed chains of lines and arcs as a path, full circles as circles, on a face of
+//                        the part as built so far or on a base plane with an offset
+//   extrude, cut         extrude by D1. The end condition is not decoded yet: each choice (either direction, both
+//                        sides, through all for a cut) is built, and the one kept adds material only where the stored
+//                        solid has material, or takes material only where the stored solid has none
+//   revolve              revolve about the centerline of the profile, when that line is an axis of the profile plane
+//   fillet, chamfer      the edges named by their two faces, found through the names Mill gives the faces
+// Reference geometry (planes, points, axes, coordinate systems) and folders add nothing to the solid and are passed
+// over. Any other feature stops the replay.
+//
+// The faces of the part carry names in both programs, and the two schemes map one to one: the side face that the
+// sketch entity k swept for feature F (FACE_ID 74, F, k) is the face Mill names F.s0.gk, the caps (40, F, 0 or 1) are
+// F.start and F.end, and fillet face n (72, F, n) is the face that Mill names after edge n of the fillet.
+import { Engine } from "../engine.ts";
+import type { BuildResult, EdgeMeta, FaceMeta } from "../engine.ts";
+import { K, R } from "../kernel/index.ts";
+import { add, bulgeThrough, dot, frameOf, scale, sub, toLocal } from "../model.ts";
+import type { EdgeSig, ExtrudeFeature, Feature, Frame, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, V2, V3 } from "../model.ts";
+import { readStream } from "./container.ts";
+import { solidFaces } from "./faces.ts";
+import type { SolidFace, SolidFaces } from "./faces.ts";
+import { sldprtToStep } from "./index.ts";
+import { readTree } from "./tree.ts";
+import type { SwEdge, SwFaceName, SwFeature, SwFrame, SwSketch, SwTree } from "./tree.ts";
+
+export interface FeatureImport {
+  /** The Mill features, in order. */
+  features: Feature[];
+  /** The first feature that could not be carried over, and why; absent when every feature was. */
+  failed?: { name: string; reason: string };
+  /** Volumes in mm3: of the stored solid, of the rebuilt part, and of their symmetric difference. */
+  target: number;
+  volume: number;
+  difference: number;
+  /** True when the rebuilt part matches the stored solid. */
+  ok: boolean;
+  /** How each extrude, cut and revolve was settled, for the log. */
+  notes: string[];
+}
+
+/** The rebuilt part matches the stored solid when the symmetric difference is below this share of its volume. */
+export const MATCH = 1e-5;
+
+type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "chamfer" | "hole" | "skip" | "other";
+
+function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree): Kind {
+  const c = f.record.cls;
+  const n = f.record.name;
+  if (tree.planes.has(f.record.id) || /^Plane\d+$/.test(n)) return "skip";
+  if (c === "moProfileFeature_c" || /^(3D)?Sketch\d+$/.test(n)) return "sketch";
+  if (/HoleWzd|SimpleHole/.test(c) || /Hole\d+$/.test(n)) return "hole";
+  if (c === "Fillet_c" || /^Fillet\d+$/.test(n)) return "fillet";
+  if (c === "Chamfer_c" || /^Chamfer\d+$/.test(n)) return "chamfer";
+  if (c === "moRevCut_c" || /^Cut-Revolve\d+$/.test(n)) return "revcut";
+  if (c === "moRevolution_c" || /^(Boss-)?Revolve\d+$/.test(n)) return "revolve";
+  if (c === "moCut_c" || /^Cut-Extrude\d+$/.test(n)) return "cut";
+  if (/^mo(Extrusion|ICE)_c$/.test(c) || /^(Boss-)?Extrude\d+$/.test(n)) return "extrude";
+  // A feature that makes no face of the solid and uses no sketch adds nothing to the solid.
+  if (!naming.has(f.record.id) && f.sketches.length === 0) return "skip";
+  if (/Plane|Folder|Origin|RefPoint|RefAxis|CoordSys/.test(c)) return "skip";
+  return "other";
+}
+
+const nameKey = (n: SwFaceName): string => `${n.feature}:${n.values.join(",")}` + (n.inner ? `(${nameKey(n.inner)})` : "");
+
+class Fail extends Error {}
+
+/** What a feature of the tree became in Mill, so that later features can name its faces. */
+interface Made {
+  id: string;
+  kind: Kind;
+  /** Side faces: the Mill face name (without the feature id) of each sketch entity. */
+  sides?: Map<number, string>;
+  /** Fillet and chamfer faces: the Mill face name of each face of the feature, by SolidWorks name. */
+  faces?: Map<string, string>;
+}
+
+/** The SolidWorks sketch as Mill shapes in the Mill frame; `sides` maps entity ids to the name of the swept face. */
+function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<number>): { profiles: Profile[]; sides: Map<number, string> } {
+  const world = (p: V2): V3 => add(sw.o, add(scale(sw.x, p[0]), scale(sw.y, p[1])));
+  const local = (p: V2): V2 => toLocal(mill, world(p));
+  const tol = 1e-6;
+  // The SolidWorks plane must be the Mill plane.
+  const off = dot(sub(sw.o, mill.o), mill.n);
+  if (Math.abs(Math.abs(dot(sw.n, mill.n)) - 1) > 1e-9 || Math.abs(off) > 1e-6 * (1 + Math.hypot(...sw.o))) throw new Fail(`${sk.name} lies off the plane chosen for the profile`);
+  const sides = new Map<number, string>();
+  const profiles: Profile[] = [];
+  const pt = (i: number): V2 => {
+    const p = sk.points[i];
+    if (!p) throw new Fail(`${sk.name} refers to a point the reader could not place`);
+    return p;
+  };
+  // Lines and arcs that bound regions: drawn (not construction), with two distinct ends.
+  const segs = sk.segments.filter((g) => !g.construction && !(g.kind === "line" && g.a === g.b));
+  const circles = segs.filter((g) => g.kind === "arc" && g.a === g.b);
+  let open = segs.filter((g) => !(g.kind === "arc" && g.a === g.b));
+  // Take away the loose ends: a segment with an end that no other segment shares bounds no region. Where three or
+  // more segments meet, SolidWorks extruded some of the regions only: keep the segments that swept a face of the
+  // stored solid (`swept`).
+  for (let changed = true; changed; ) {
+    changed = false;
+    const deg = new Map<number, number>();
+    for (const g of open) for (const v of [g.a, g.b]) deg.set(v, (deg.get(v) ?? 0) + 1);
+    let keep = open.filter((g) => deg.get(g.a)! > 1 && deg.get(g.b)! > 1);
+    if (keep.length === open.length) keep = open.filter((g) => (deg.get(g.a)! <= 2 && deg.get(g.b)! <= 2) || swept.has(g.id));
+    if (keep.length !== open.length) {
+      open = keep;
+      changed = true;
+    }
+  }
+  if (open.length) {
+    const used = new Set<number>();
+    for (const g of open) used.add(g.a).add(g.b);
+    const maxId = Math.max(...open.map((g) => g.id));
+    const pid = (i: number) => maxId + 1 + i;
+    const pts: PathPoint[] = [...used].map((i) => {
+      const q = local(pt(i));
+      return { id: pid(i), x: q[0], y: q[1] };
+    });
+    const out: PathSegment[] = open.map((g) => {
+      const s: PathSegment = { id: g.id, a: pid(g.a), b: pid(g.b) };
+      if (g.kind === "arc") {
+        const A = pt(g.a), B = pt(g.b), C = pt(g.c);
+        const a0 = Math.atan2(A[1] - C[1], A[0] - C[0]);
+        let sweep = Math.atan2(B[1] - C[1], B[0] - C[0]) - a0;
+        if (g.ccw) while (sweep <= tol) sweep += 2 * Math.PI;
+        else while (sweep >= -tol) sweep -= 2 * Math.PI;
+        const r = Math.hypot(A[0] - C[0], A[1] - C[1]);
+        const m: V2 = [C[0] + r * Math.cos(a0 + sweep / 2), C[1] + r * Math.sin(a0 + sweep / 2)];
+        s.bulge = bulgeThrough(local(A), local(B), local(m));
+      }
+      sides.set(g.id, `s0.g${g.id}`);
+      return s;
+    });
+    profiles.push({ type: "path", pts, segs: out, next: pid(Math.max(...used)) + 1 });
+  }
+  for (const g of circles) {
+    if (g.kind !== "arc") continue;
+    const A = pt(g.a), C = pt(g.c);
+    const c = local(C);
+    sides.set(g.id, `s${profiles.length}.0`);
+    profiles.push({ type: "circle", x: c[0], y: c[1], r: Math.hypot(A[0] - C[0], A[1] - C[1]) });
+  }
+  if (!profiles.length) throw new Fail(`${sk.name} holds no closed outline`);
+  return { profiles, sides };
+}
+
+/** Base plane XY, XZ or YZ with an offset, if the frame lies on one; Mill's own frames for the three planes. */
+function basePlaneOf(sw: SwFrame): PlaneRef | null {
+  const n = sw.n;
+  if (Math.abs(Math.abs(n[2]) - 1) < 1e-12) return { kind: "base", name: "XY", offset: sw.o[2] };
+  if (Math.abs(Math.abs(n[1]) - 1) < 1e-12) return { kind: "base", name: "XZ", offset: -sw.o[1] };
+  if (Math.abs(Math.abs(n[0]) - 1) < 1e-12) return { kind: "base", name: "YZ", offset: sw.o[0] };
+  return null;
+}
+
+const MODEL: Omit<SwFrame, "o"> = { x: [1, 0, 0], y: [0, 1, 0], n: [0, 0, 1] };
+
+export class FeatureImporter {
+  private tree: SwTree;
+  private solid: SolidFaces | null;
+  private step: string;
+  private eng = new Engine();
+  private target: any = null;
+  private targetEng = new Engine();
+  private vt = 0;
+  private doc: Feature[] = [];
+  private made = new Map<number, Made>();
+  private last: BuildResult | null = null;
+  /** Volume of the part outside the stored solid, and of the stored solid outside the part; null until needed. */
+  private base: { outside: number; missing: number } | null = null;
+  notes: string[] = [];
+
+  constructor(bytes: Uint8Array) {
+    const stream = readStream(bytes, "Contents/Config-0-ResolvedFeatures");
+    if (!stream) throw new Fail("The file holds no feature tree that Mill can read");
+    this.solid = solidFaces(bytes);
+    this.tree = readTree(stream, this.solid);
+    this.step = sldprtToStep(bytes).step;
+  }
+
+  async run(): Promise<FeatureImport> {
+    const imp = { id: "target", type: "import", name: "target", format: "step", data: this.step } as Feature;
+    await this.targetEng.prepare([imp]);
+    this.targetEng.rebuild([imp], { mesh: false });
+    this.target = this.targetEng.body;
+    this.vt = R.measureVolume(this.target);
+    this.base = { outside: 0, missing: this.vt };
+    let failed: FeatureImport["failed"];
+    const naming = new Set<number>();
+    for (const f of this.solid?.faces ?? []) for (const nm of f.names) for (const part of nm) naming.add(part.feature);
+    for (const f of this.tree.features) {
+      const kind = kindOf(f, naming, this.tree);
+      try {
+        switch (kind) {
+          case "skip":
+          case "sketch":
+            break;
+          case "extrude":
+          case "cut":
+            this.extrude(f, kind);
+            break;
+          case "revolve":
+          case "revcut":
+            this.revolve(f, kind);
+            break;
+          case "fillet":
+          case "chamfer":
+            this.edges(f, kind);
+            break;
+          case "hole":
+            this.hole(f);
+            break;
+          default:
+            throw new Fail(`Mill does not read this kind of feature yet (${f.record.cls})`);
+        }
+      } catch (err: any) {
+        failed = { name: f.record.name, reason: err instanceof Fail ? err.message : String(err?.message ?? err) };
+        break;
+      }
+    }
+    const volume = this.eng.body ? R.measureVolume(this.eng.body) : 0;
+    const difference = this.difference(this.eng.body);
+    const ok = !failed && difference <= MATCH * this.vt;
+    if (!failed && !ok) failed = { name: "", reason: `The rebuilt part differs from the stored solid by ${((100 * difference) / this.vt).toPrecision(2)}% of the volume` };
+    return { features: this.doc, failed, target: this.vt, volume, difference, ok, notes: this.notes };
+  }
+
+  dispose(): void {
+    this.eng.dispose();
+    this.targetEng.dispose();
+  }
+
+  // ---------- helpers ----------
+
+  private build(): BuildResult {
+    this.last = this.eng.rebuild(this.doc, { mesh: false });
+    return this.last;
+  }
+
+  /** Volume of a shape minus another; zero if either is missing or the kernel fails. */
+  private cutVolume(a: any, b: any): number {
+    if (!a) return 0;
+    if (!b) return R.measureVolume(a);
+    const { shape, history } = K.boolean(a, b, "cut");
+    history.dispose();
+    try {
+      return R.measureVolume(shape);
+    } catch {
+      return 0;
+    }
+  }
+
+  private difference(body: any): number {
+    return this.cutVolume(body, this.target) + this.cutVolume(this.target, body);
+  }
+
+  /** The sketch entities whose side faces of the feature are in the stored solid. */
+  private swept(feature: number): Set<number> {
+    const out = new Set<number>();
+    for (const f of this.solid?.faces ?? [])
+      for (const nm of f.names) for (const part of nm) if (part.feature === feature && (part.values.length === 1 || part.values[1] === -1)) out.add(part.values[0]);
+    return out;
+  }
+
+  /** The axis of the round faces that the feature made in the stored solid, or null. */
+  private solidAxis(feature: number): { p: V3; d: V3 } | null {
+    for (const f of this.solid?.faces ?? []) {
+      if (!f.a || !f.p || !/CYLINDER|CONE|TORUS/.test(f.type)) continue;
+      if (f.names.some((nm) => nm[0]?.feature === feature)) return { p: f.p, d: f.a };
+    }
+    return null;
+  }
+
+  /** The Mill name of a SolidWorks face, or null when the face comes from a feature Mill did not make. */
+  private millName(n: SwFaceName): string | null {
+    if (n.inner) return null;
+    const m = this.made.get(n.feature);
+    if (!m) return null;
+    if (m.kind === "extrude" || m.kind === "cut" || m.kind === "revolve" || m.kind === "revcut") {
+      // A side face is (entity) or (entity, -1, 0); a cap is (0 or 1, 0) or (0 or 1, 0, 0).
+      const v = n.values;
+      if ((v.length === 1 || v[1] === -1) && m.sides?.has(v[0])) return `${m.id}.${m.sides.get(v[0])}`;
+      if (v.length >= 2 && (v[0] === 0 || v[0] === 1) && v.slice(1).every((x) => x === 0)) return `${m.id}.${v[0] === 0 ? "start" : "end"}`;
+      return null;
+    }
+    return m.faces?.get(nameKey(n)) ?? null;
+  }
+
+  /** Add a profile for the sketch and return its id and the side-face names. */
+  private sketch(sk: SwSketch, feature: number): { id: string; sides: Map<number, string> } {
+    if (!sk.on) throw new Fail(`The placement of ${sk.name} is not read yet`);
+    let sw: SwFrame | null = sk.on.frame;
+    if (!sw) {
+      // The model axes, at the height of the plane or face.
+      let z = 0;
+      if (sk.on.kind === "plane") z = this.tree.planes.get(sk.on.plane)?.frame?.o[2] ?? 0;
+      else {
+        const face = this.findFace(sk.on.face, null);
+        if (!face && process.env.SWDEBUG) console.log("findFace", this.millName(sk.on.face), (this.last ?? this.build()).faces.map((f) => f.name));
+        if (!face) throw new Fail(`The face under ${sk.name} is not in the part as rebuilt`);
+        if (Math.abs(Math.abs(face.n[2]) - 1) > 1e-9) throw new Fail(`${sk.name} has the model axes on a face that does not face along z`);
+        z = face.c[2];
+      }
+      sw = { ...MODEL, o: [0, 0, z] };
+    }
+    let plane: PlaneRef | null = null;
+    if (sk.on.kind === "face") {
+      const face = this.findFace(sk.on.face, sw);
+      if (face) plane = { kind: "face", sig: { c: face.c, n: face.n, ...(face.name ? { name: face.name } : {}) } };
+    }
+    plane ??= basePlaneOf(sw);
+    if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
+    const { profiles, sides } = profilesOf(sk, sw, frameOf(plane), this.swept(feature));
+    const id = `sw${sk.id}`;
+    const name = sk.name.replace(/^Sketch(\d+)$/, "Profile$1");
+    const feat: SketchFeature = { id, name, type: "sketch", plane, profiles };
+    this.doc.push(feat);
+    return { id, sides };
+  }
+
+  /**
+   * The face of the part as rebuilt that a SolidWorks face name points to: the face of that Mill name, else (with a
+   * frame) a flat face in the plane of the frame.
+   */
+  private findFace(n: SwFaceName, sw: SwFrame | null): FaceMeta | null {
+    const faces = (this.last ?? this.build()).faces;
+    const name = this.millName(n);
+    const onPlane = (f: FaceMeta) => !sw || (f.planar && Math.abs(Math.abs(dot(f.n, sw.n)) - 1) < 1e-9 && Math.abs(dot(sub(f.c, sw.o), sw.n)) < 1e-6 * (1 + Math.hypot(...sw.o)));
+    const named = name ? faces.find((f) => (f.name === name || f.name?.startsWith(name + "#")) && onPlane(f)) : undefined;
+    if (named) return named;
+    if (!sw) return null;
+    return faces.find((f) => onPlane(f)) ?? null;
+  }
+
+  private sketchOf(f: SwFeature): SwSketch {
+    const name = f.sketches[f.sketches.length - 1];
+    const sk = name ? this.tree.sketches.get(name) : undefined;
+    if (!sk) throw new Fail("The profile of this feature was not found");
+    return sk;
+  }
+
+  /**
+   * Try each version of the feature and keep the best: the one that changes the least material wrongly (adds
+   * outside the stored solid or takes from inside it), then the one that changes the most material rightly.
+   */
+  private choose(f: SwFeature, kind: Kind, versions: { label: string; feature: Feature }[]): void {
+    const adds = kind === "extrude" || kind === "revolve";
+    // The caps that survive in the stored solid settle the direction and the end condition of an extrude.
+    if (kind === "extrude" || kind === "cut") {
+      const fit = versions.filter((v) => this.capsAgree(f, v.feature as ExtrudeFeature));
+      if (fit.length && fit.length < versions.length) versions = fit;
+    }
+    if (versions.length === 1) {
+      const v = versions[0];
+      this.doc.push(v.feature);
+      const err = this.build().errors[v.feature.id];
+      if (err) throw new Fail(err);
+      this.base = null;
+      this.notes.push(`${f.record.name}: ${v.label}`);
+      return;
+    }
+    this.base ??= { outside: this.cutVolume(this.eng.body, this.target), missing: this.cutVolume(this.target, this.eng.body) };
+    const v0 = this.eng.body ? R.measureVolume(this.eng.body) : 0;
+    let best: { label: string; feature: Feature; wrong: number; right: number; outside: number; missing: number } | null = null;
+    const tol = 1e-6 * this.vt + 1e-6;
+    const errors: string[] = [];
+    for (const v of versions) {
+      this.doc.push(v.feature);
+      const r = this.build();
+      this.doc.pop();
+      const err = r.errors[v.feature.id];
+      if (err) {
+        errors.push(err);
+        continue;
+      }
+      const body = this.eng.body;
+      const v1 = body ? R.measureVolume(body) : 0;
+      const outside = this.cutVolume(body, this.target);
+      const missing = this.cutVolume(this.target, body);
+      const wrong = adds ? outside - this.base.outside : missing - this.base.missing;
+      const right = (adds ? v1 - v0 : v0 - v1) - wrong;
+      const better = !best || wrong < best.wrong - tol || (Math.abs(wrong - best.wrong) <= tol && right > best.right + tol);
+      if (better) best = { ...v, wrong, right, outside, missing };
+    }
+    if (!best) throw new Fail(errors[0] ?? "No version of this feature could be built");
+    if (best.right <= tol) throw new Fail("No version of this feature matches the stored solid");
+    this.doc.push(best.feature);
+    this.build();
+    this.base = { outside: best.outside, missing: best.missing };
+    this.notes.push(`${f.record.name}: ${best.label}`);
+  }
+
+  /**
+   * True if the caps of the version lie where the caps of the feature lie in the stored solid: the start cap (0) and
+   * the end cap (1), as heights along the normal of the profile plane. A cut through all has no end cap.
+   */
+  private capsAgree(f: SwFeature, v: ExtrudeFeature): boolean {
+    const sk = this.doc.find((g) => g.id === v.sketch) as SketchFeature;
+    const fr = frameOf(sk.plane);
+    const sign = (v.op === "cut" ? -1 : 1) * (v.flip ? -1 : 1);
+    const s0 = v.symmetric ? (-sign * v.distance) / 2 : 0;
+    const s1 = s0 + sign * v.distance;
+    const tol = 1e-6 * (1 + v.distance + Math.hypot(...fr.o));
+    for (const face of this.solid?.faces ?? []) {
+      if (face.type !== "PLANE" || !face.p || !face.n) continue;
+      const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id);
+      if (!part) continue;
+      const vals = part.values;
+      if (!(vals.length >= 2 && (vals[0] === 0 || vals[0] === 1) && vals.slice(1).every((x) => x === 0))) continue;
+      if (Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) return false;
+      const h = dot(sub(face.p, fr.o), fr.n);
+      if (vals[0] === 0 && !(v.throughAll && v.symmetric) && Math.abs(h - s0) > tol) return false;
+      if (vals[0] === 1 && (v.throughAll || Math.abs(h - s1) > tol)) return false;
+      if (vals[0] === 0 && v.throughAll && v.symmetric) return false;
+    }
+    return true;
+  }
+
+  /** The height of the end cap of the feature in the stored solid above the profile plane, or 0. */
+  private capDepth(f: SwFeature, sketch: string): number {
+    const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+    for (const face of this.solid?.faces ?? []) {
+      if (face.type !== "PLANE" || !face.p || !face.n || Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
+      const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id);
+      if (part && part.values[0] === 1 && part.values.slice(1).every((x) => x === 0)) return Math.abs(dot(sub(face.p, fr.o), fr.n));
+    }
+    return 0;
+  }
+
+  private extrude(f: SwFeature, kind: "extrude" | "cut"): void {
+    // D2 is the depth of a second direction and D3 a draft angle, neither of which Mill has.
+    if (f.params.D2 !== undefined) throw new Fail("Mill extrudes in one direction only");
+    if (f.params.D3) throw new Fail("Mill cannot draft an extrude yet");
+    const sk = this.sketchOf(f);
+    const { id: sketch, sides } = this.sketch(sk, f.record.id);
+    // Up to a vertex, a surface or the next face: no D1, and the depth is the height of the end cap.
+    const d1 = f.params.D1 !== undefined ? f.params.D1 * 1000 : this.capDepth(f, sketch);
+    const id = `sw${f.record.id}`;
+    const base = { id, name: f.record.name, type: "extrude" as const, sketch, op: kind === "cut" ? ("cut" as const) : ("add" as const) };
+    const versions: { label: string; feature: Feature }[] = [];
+    if (d1 > 0) {
+      versions.push({ label: `blind ${d1} mm`, feature: { ...base, distance: d1 } });
+      versions.push({ label: `blind ${d1} mm, reversed`, feature: { ...base, distance: d1, flip: true } });
+      versions.push({ label: `mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
+    }
+    if (kind === "cut") {
+      const dist = Math.max(d1, 1);
+      versions.push({ label: "through all", feature: { ...base, distance: dist, throughAll: true } });
+      versions.push({ label: "through all, reversed", feature: { ...base, distance: dist, throughAll: true, flip: true } });
+      versions.push({ label: "through all, both sides", feature: { ...base, distance: dist, throughAll: true, symmetric: true } });
+    }
+    if (!versions.length) throw new Fail("The depth of this feature is not read yet");
+    this.made.set(f.record.id, { id, kind, sides });
+    this.choose(f, kind, versions);
+  }
+
+  /**
+   * A Hole Wizard hole, from the faces it made in the stored solid: (49, feature, kind, instance), where kind 2 is the
+   * bore and kind 3 the drill point. The bores give the positions, the diameter and the face the holes start on (the
+   * point of a bore surface lies on that face); the drill points give the depth. No drill point: through all.
+   */
+  private hole(f: SwFeature): void {
+    type Inst = { bore?: SolidFace; point?: SolidFace };
+    const inst = new Map<number, Inst>();
+    for (const face of this.solid?.faces ?? []) {
+      for (const nm of face.names) {
+        const part = nm[0];
+        if (nm.length !== 1 || part?.feature !== f.record.id || part.values.length !== 2) continue;
+        const [k, i] = part.values;
+        if (k !== 2 && k !== 3) throw new Fail("Counterbored and countersunk holes are not read yet");
+        const e = inst.get(i) ?? {};
+        if (k === 2) e.bore = face;
+        else e.point = face;
+        inst.set(i, e);
+      }
+    }
+    const list = [...inst.entries()].sort((a, b) => a[0] - b[0]);
+    if (!list.length) throw new Fail("No face of the stored solid comes from this hole");
+    const r = list[0][1].bore?.r;
+    const a0 = list[0][1].bore?.a;
+    if (r === undefined || !a0) throw new Fail("A hole has no bore in the stored solid");
+    const depths: number[] = [];
+    for (const [, e] of list) {
+      if (!e.bore?.p || !e.bore.a || e.bore.r === undefined) throw new Fail("A hole has no bore in the stored solid");
+      if (Math.abs(e.bore.r - r) > 1e-6 * (1 + r) || Math.abs(Math.abs(dot(e.bore.a, a0)) - 1) > 1e-9) throw new Fail("The holes of this feature differ in size or direction");
+      if (e.point?.p) depths.push(dot(sub(e.point.p, e.bore.p), a0));
+    }
+    if (depths.length && depths.length !== list.length) throw new Fail("Some holes of this feature are blind and some go through");
+    const throughAll = depths.length === 0;
+    const depth = throughAll ? 0 : Math.abs(depths[0]);
+    if (depths.some((d) => Math.abs(d - depths[0]) > 1e-6 * (1 + depth))) throw new Fail("The holes of this feature differ in depth");
+    // The face: flat, square to the bore, through the point of the first bore, facing out of the hole.
+    const p0 = list[0][1].bore!.p!;
+    const into = throughAll ? null : scale(a0, Math.sign(depths[0]));
+    const faces = (this.last ?? this.build()).faces.filter(
+      (g) => g.planar && Math.abs(Math.abs(dot(g.n, a0)) - 1) < 1e-9 && Math.abs(dot(sub(g.c, p0), g.n)) < 1e-6 * (1 + Math.hypot(...p0)) && (!into || dot(g.n, into) < 0),
+    );
+    faces.sort((g, h) => Math.hypot(...sub(g.c, p0)) - Math.hypot(...sub(h.c, p0)));
+    const face = faces[0];
+    if (!face) throw new Fail("The face the holes start on is not in the part as rebuilt");
+    const sig = { c: face.c, n: face.n, ...(face.name ? { name: face.name } : {}) };
+    const fr = frameOf({ kind: "face", sig });
+    const positions: V2[] = list.map(([, e]) => {
+      const p = e.bore!.p!;
+      return toLocal(fr, sub(p, scale(a0, dot(sub(p, fr.o), fr.n) / dot(a0, fr.n))));
+    });
+    const id = `sw${f.record.id}`;
+    const name = f.record.name;
+    const tapped = /Tapped/i.test(name);
+    const thread = name.match(/(M\d+(?:\.\d+)?x\d+(?:\.\d+)?|\d+\/\d+-\d+|#\d+-\d+)/)?.[1];
+    const hole: Feature = {
+      id,
+      name,
+      type: "hole",
+      face: sig,
+      positions,
+      kind: tapped ? "tapped" : "simple",
+      standard: /^M\d|mm/.test(name) ? "iso" : "inch",
+      size: "",
+      fit: "normal",
+      diameter: 2 * r,
+      throughAll,
+      depth: throughAll ? 1 : depth,
+      custom: true,
+      ...(tapped ? { threadDepth: throughAll ? 1 : depth, ...(thread ? { thread } : {}) } : {}),
+    };
+    const faceNames = new Map<string, string>();
+    list.forEach(([i], k) => {
+      faceNames.set(`${f.record.id}:2,${i}`, `${id}.h${k}.1`);
+      faceNames.set(`${f.record.id}:3,${i}`, `${id}.h${k}.2`);
+    });
+    this.made.set(f.record.id, { id, kind: "hole", faces: faceNames });
+    this.doc.push(hole);
+    const err = this.build().errors[id];
+    if (err) throw new Fail(err);
+    this.base = null;
+    this.notes.push(`${name}: ${list.length} holes, ${throughAll ? "through all" : `${depth.toPrecision(6)} mm deep`}`);
+  }
+
+  private revolve(f: SwFeature, kind: "revolve" | "revcut"): void {
+    const sk = this.sketchOf(f);
+    const { id: sketch, sides } = this.sketch(sk, f.record.id);
+    const feat = this.doc[this.doc.length - 1] as SketchFeature;
+    const frame = frameOf(feat.plane);
+    const sw = sk.on?.frame ?? { ...MODEL, o: [0, 0, 0] as V3 };
+    // The axis: that of the round faces the revolve made in the stored solid, else a construction line. Mill turns a
+    // profile about the x or y axis of its plane, so the line must be one of the two.
+    let axis: "x" | "y" | null = null;
+    const line = this.solidAxis(f.record.id);
+    if (line) {
+      const off = sub(line.p, frame.o);
+      const across = sub(off, scale(line.d, dot(off, line.d)));
+      if (Math.hypot(...across) < 1e-6 * (1 + Math.hypot(...line.p))) {
+        if (Math.abs(Math.abs(dot(line.d, frame.x)) - 1) < 1e-9) axis = "x";
+        else if (Math.abs(Math.abs(dot(line.d, frame.y)) - 1) < 1e-9) axis = "y";
+      }
+    }
+    for (const g of line ? [] : sk.segments) {
+      if (g.kind !== "line" || !g.construction) continue;
+      const A = sk.points[g.a], B = sk.points[g.b];
+      if (!A || !B) continue;
+      const w = (p: V2): V3 => add(sw.o, add(scale(sw.x, p[0]), scale(sw.y, p[1])));
+      const a = toLocal(frame, w(A)), b = toLocal(frame, w(B));
+      const tol = 1e-6 * (1 + Math.hypot(...a, ...b));
+      if (Math.abs(a[1]) < tol && Math.abs(b[1]) < tol) axis = "x";
+      else if (Math.abs(a[0]) < tol && Math.abs(b[0]) < tol) axis = "y";
+      if (axis) break;
+    }
+    if (!axis) throw new Fail(`The axis of ${f.record.name} is not an axis of its profile plane, which Mill cannot revolve about yet`);
+    const angle = ((f.params.D1 ?? 2 * Math.PI) * 180) / Math.PI;
+    const id = `sw${f.record.id}`;
+    const base = { id, name: f.record.name, type: "revolve" as const, sketch, axis, op: kind === "revcut" ? ("cut" as const) : ("add" as const) };
+    this.made.set(f.record.id, { id, kind, sides });
+    this.choose(f, kind, [
+      { label: `${angle.toFixed(3)} degrees`, feature: { ...base, angle } },
+      { label: `${angle.toFixed(3)} degrees, reversed`, feature: { ...base, angle: -angle } },
+    ]);
+  }
+
+  private edges(f: SwFeature, kind: "fillet" | "chamfer"): void {
+    if (!f.edges?.length) throw new Fail("The edges of this feature are not read yet");
+    const size = (f.params.D1 ?? 0) * 1000;
+    if (!(size > 0)) throw new Fail("The size of this feature is not read yet");
+    if (kind === "chamfer" && f.params.D2 !== undefined && Math.abs(f.params.D2 - Math.PI / 4) > 1e-9 && Math.abs(f.params.D2 * 1000 - size) > 1e-9) {
+      throw new Fail("Mill makes chamfers of equal distances only");
+    }
+    const r = this.last ?? this.build();
+    const sigs: EdgeSig[] = [];
+    const id = `sw${f.record.id}`;
+    const faces = new Map<string, string>();
+    f.edges.forEach((e, k) => {
+      const m = this.edgeOf(e, r);
+      if (!m && process.env.SWDEBUG) console.log("edge", k, JSON.stringify(e.faces), e.faces.map((n) => this.millName(n)), r.edges.filter((x) => x.name && e.faces.slice(0, 2).some((n) => { const nm = this.millName(n); return nm && x.name!.includes(nm); })).map((x) => x.name));
+      if (!m) throw new Fail(`Edge ${k + 1} of ${f.record.name} was not found in the part as rebuilt`);
+      sigs.push({ m: m.m, d: m.d, type: m.type, len: m.len, adj: m.adj, ...(m.name ? { name: m.name } : {}) });
+      const own = f.ownFaces?.[k];
+      if (own && m.name) faces.set(nameKey(own), `${id}.f:${m.name}`);
+    });
+    this.made.set(f.record.id, { id, kind, faces });
+    const feat: Feature = kind === "fillet" ? { id, name: f.record.name, type: "fillet", radius: size, edges: sigs } : { id, name: f.record.name, type: "chamfer", distance: size, edges: sigs };
+    this.doc.push(feat);
+    const res = this.build();
+    if (res.errors[id]) throw new Fail(res.errors[id]);
+    this.base = null;
+  }
+
+  /** The face of the stored solid that bears a SolidWorks face name, or null. */
+  private solidFace(n: SwFaceName): SolidFace | null {
+    if (n.inner) return null;
+    const key = `${n.feature}:${n.values.join(",")}`;
+    return this.solid?.faces.find((f) => f.names.some((nm) => nm.some((part) => `${part.feature}:${part.values.join(",")}` === key))) ?? null;
+  }
+
+  /**
+   * The Mill edge between the two faces of a SolidWorks edge. A face is found by its Mill name, else by the surface
+   * of the face of that name in the stored solid (Mill merges a face into a face of an earlier feature on the same
+   * surface, and the merged face keeps the earlier name). Among several edges, the one that ends on the end faces.
+   */
+  private edgeOf(e: SwEdge, r: BuildResult): EdgeMeta | null {
+    const byName = new Map<string, FaceMeta>();
+    for (const f of r.faces) if (f.name) byName.set(f.name, f);
+    const facesOf = (m: EdgeMeta): (FaceMeta | undefined)[] => {
+      if (!m.name) return [];
+      const bar = m.name.indexOf("|");
+      const a = m.name.slice(0, bar);
+      const rest = m.name.slice(bar + 1);
+      return [byName.get(a), byName.get(rest) ?? byName.get(rest.replace(/#\d+$/, ""))];
+    };
+    const matcher = (n: SwFaceName) => {
+      const name = this.millName(n);
+      const g = this.solidFace(n);
+      return (f: FaceMeta | undefined): boolean => {
+        if (!f) return false;
+        if (name && (f.name === name || f.name?.startsWith(name + "#"))) return true;
+        return !!g && onSurface(f, g);
+      };
+    };
+    const [A, B] = [matcher(e.faces[0]), matcher(e.faces[1])];
+    const hits = r.edges.filter((m) => {
+      const [fa, fb] = facesOf(m);
+      return (A(fa) && B(fb)) || (A(fb) && B(fa));
+    });
+    if (hits.length <= 1) return hits[0] ?? null;
+    const ends = [this.solidFace(e.faces[2]), this.solidFace(e.faces[3])];
+    const at = (p: V3, g: SolidFace | null) => !g || pointOn(p, g);
+    const good = hits.filter((m) => (at(m.a, ends[0]) && at(m.b, ends[1])) || (at(m.b, ends[0]) && at(m.a, ends[1])));
+    return good.length === 1 ? good[0] : null;
+  }
+}
+
+/** True if the point lies on the surface of a face of the stored solid (planes and cylinders; others say yes). */
+function pointOn(p: V3, g: SolidFace): boolean {
+  const tol = 1e-6 * (1 + Math.hypot(...p));
+  if (g.type === "PLANE" && g.p && g.n) return Math.abs(dot(sub(p, g.p), g.n)) < tol;
+  if (g.type === "CYLINDER" && g.p && g.a && g.r !== undefined) {
+    const v = sub(p, g.p);
+    return Math.abs(Math.hypot(...sub(v, scale(g.a, dot(v, g.a)))) - g.r) < tol + 1e-6 * g.r;
+  }
+  return true;
+}
+
+/** True if a face of the part as rebuilt lies on the surface of a face of the stored solid (planes and cylinders). */
+function onSurface(f: FaceMeta, g: SolidFace): boolean {
+  if (f.planar && g.type === "PLANE" && g.n) return Math.abs(Math.abs(dot(f.n, g.n)) - 1) < 1e-9 && pointOn(f.c, g);
+  if (f.axis && g.type === "CYLINDER" && g.a && g.r !== undefined) {
+    return Math.abs(Math.abs(dot(f.axis.d, g.a)) - 1) < 1e-9 && Math.abs(f.axis.r - g.r) < 1e-6 * (1 + g.r) && pointOn(f.axis.p, { ...g, r: 0 });
+  }
+  return false;
+}
+
+/** Read a SolidWorks part as Mill features. The geometry kernel must be loaded. */
+export async function importFeatures(bytes: Uint8Array): Promise<FeatureImport> {
+  let imp: FeatureImporter;
+  try {
+    imp = new FeatureImporter(bytes);
+  } catch (err: any) {
+    return { features: [], failed: { name: "", reason: String(err?.message ?? err) }, target: 0, volume: 0, difference: 0, ok: false, notes: [] };
+  }
+  try {
+    return await imp.run();
+  } finally {
+    imp.dispose();
+  }
+}
+

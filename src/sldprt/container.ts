@@ -261,6 +261,30 @@ class OleFile {
   }
 }
 
+/** The name of the section at `idx` of a 2015+ file: bytes whose nibbles SolidWorks swaps. */
+function sw3dName(buf: Uint8Array, idx: number): string {
+  const nl = u32(buf, idx + 22);
+  let s = "";
+  for (let k = 0; k < nl; k++) {
+    const c = buf[idx + SW3D_HEADER + k];
+    s += String.fromCharCode(((c << 4) | (c >> 4)) & 255);
+  }
+  return s;
+}
+
+/** A named stream of a part file, such as Contents/Config-0-ResolvedFeatures, inflated; null if the file has none. */
+export function readStream(buf: Uint8Array, name: string): Uint8Array | null {
+  if (OleFile.is(buf)) {
+    try {
+      return new OleFile(buf).stream(name.split("/").pop()!);
+    } catch {
+      return null;
+    }
+  }
+  for (const [off, section] of sw3dSections(buf)) if (sw3dName(buf, off) === name) return section;
+  return null;
+}
+
 /** Every Parasolid transmit in a part file that unpacks, with its kind and body name; null if there is none. */
 export function extractTransmits(buf: Uint8Array): Extraction | null {
   if (OleFile.is(buf)) {
