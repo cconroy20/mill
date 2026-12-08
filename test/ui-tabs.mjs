@@ -70,7 +70,7 @@ await step("a new assembly opens in a third tab with a copy of the part; Add Par
   assert.deepEqual(await tabsNow(), ["part:Sample Plate", "*assembly:Assembly", "part:Cylinder"]);
   await page.click('#tools [data-tool="Add Part"]'); await settle(200);
   const items = await page.$$eval("#menu button span", (b) => b.map((x) => x.textContent));
-  assert.deepEqual(items, ["From a file…", "Sample Plate", "Cylinder"]);
+  assert.deepEqual(items, ["From a file…", "By part number…", "Sample Plate", "Cylinder"]);
   await page.click('#menu button:has-text("Cylinder")');
   await page.waitForFunction(() => window.mill.asm.asm?.instances.length === 2, null, { timeout: 30000 }); await quiet();
   assert.equal(await st("a.asm.parts[1].name"), "Cylinder");

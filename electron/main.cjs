@@ -1,6 +1,7 @@
 // Mill desktop shell: a native window, menus and file dialogs around the web app in dist/.
-const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, net, shell, screen, utilityProcess, MessageChannelMain } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, net, session, shell, screen, utilityProcess, MessageChannelMain } = require("electron");
 const { isShared, readShared, writeShared } = require("./shared-copy.cjs");
+const { openVendorPart } = require("./vendors.cjs");
 const path = require("node:path");
 const fs = require("node:fs");
 const { pathToFileURL } = require("node:url");
@@ -352,6 +353,22 @@ ipcMain.handle("mill:save-shared", async (_ev, { defaultName, text, refs }) => {
 // A file the window was given (dropped, or chosen in the page), opened as File > Open would open the file.
 ipcMain.on("mill:open-path", (_ev, file) => {
   if (typeof file === "string" && /\.(mill|millasm|json|step|stp|dxf|svg)$/i.test(file) && fs.existsSync(file)) openPath(file);
+});
+
+// A part by vendor part number: the vendor's page opens in a window of its own, and the STEP file downloaded there
+// comes back as { path, name }, or null when the window is closed first. Downloads go to Documents/Mill/Downloads,
+// the folder the Claude box uses too (MILL_VENDOR_DOWNLOADS moves it, for the tests).
+let vendorOpen = null;
+ipcMain.handle("mill:vendor-part", async (_ev, { vendor, pn }) => {
+  if (vendorOpen) return { busy: true };
+  const folder = process.env.MILL_VENDOR_DOWNLOADS || path.join(app.getPath("documents"), "Mill", "Downloads");
+  const userAgent = app.userAgentFallback.replace(/ (Electron|Mill)\/\S+/gi, "");
+  try {
+    vendorOpen = openVendorPart({ BrowserWindow, session, parent: win, folder, vendor: String(vendor), pn: String(pn), userAgent });
+    return await vendorOpen;
+  } finally {
+    vendorOpen = null;
+  }
 });
 
 // A STEP file the user picks (the source of parts whose geometry must be read again): the path, or null.

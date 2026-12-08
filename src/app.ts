@@ -115,6 +115,8 @@ interface NativeBridge {
   read?(path: string): Promise<string | null>;
   /** The path of a STEP file the user picks, or null. */
   chooseStep?(title: string): Promise<string | null>;
+  /** The vendor's page of a part in a window of its own; the STEP file downloaded there, or null if none. */
+  vendorPart?(vendor: string, pn: string): Promise<{ path: string; name: string } | { busy: true } | null>;
   /** Saves a copy of an assembly for sharing, with the geometry of the parts in the cache inside: the path and size, or null if canceled. */
   saveShared?(opts: { defaultName: string; text: string; refs: string[] }): Promise<{ path: string; bytes: number } | null>;
   /** Opens a file by path, as File > Open does. */
@@ -4993,6 +4995,75 @@ function openPictureMenu(shadow = viewer.groundShadowOn): void {
   field.select();
 }
 
+// ---------- parts by vendor part number ----------
+
+/** The page of a part at each vendor (the desktop shell has the same list, electron/vendors.cjs). */
+const VENDOR_PAGES: Record<string, { name: string; page: (pn: string) => string }> = {
+  mcmaster: { name: "McMaster-Carr", page: (pn) => `https://www.mcmaster.com/${encodeURIComponent(pn)}/` },
+  thorlabs: { name: "Thorlabs", page: (pn) => `https://www.thorlabs.com/thorproduct.cfm?partnumber=${encodeURIComponent(pn)}` },
+};
+const VENDOR_KEY = "mill.vendor";
+
+/** The form under Add Part > By part number: the vendor and the part number. */
+function partNumberMenu(): void {
+  const menu = $("menu");
+  menu.innerHTML = "";
+  const vendor = h("select", { "data-key": "vendor" }, ...Object.entries(VENDOR_PAGES).map(([k, v]) => h("option", { value: k }, v.name))) as HTMLSelectElement;
+  vendor.value = VENDOR_PAGES[localStorage.getItem(VENDOR_KEY) ?? ""] ? localStorage.getItem(VENDOR_KEY)! : "mcmaster";
+  const field = h("input", { type: "text", spellcheck: false, "data-key": "part-number", placeholder: "91290A115" }) as HTMLInputElement;
+  const go = () => {
+    const pn = field.value.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._\-/]{0,39}$/.test(pn)) return void field.classList.add("bad");
+    localStorage.setItem(VENDOR_KEY, vendor.value);
+    closeMenu();
+    void vendorPart(vendor.value, pn);
+  };
+  field.addEventListener("input", () => field.classList.remove("bad"));
+  for (const el of [field, vendor])
+    el.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if ((ev as KeyboardEvent).key === "Enter") go();
+      else if ((ev as KeyboardEvent).key === "Escape") closeMenu();
+    });
+  menu.append(
+    h(
+      "div",
+      { class: "picture-menu" },
+      h("div", { class: "picture-title" }, "Part by number"),
+      h("label", { class: "picture-row" }, h("span", {}, "Vendor"), vendor),
+      h("label", { class: "picture-row" }, h("span", {}, "Part number"), field),
+      h("button", { class: "btn primary", "data-key": "vendor-open", onclick: go }, "Open"),
+    ),
+  );
+  const r0 = (document.querySelector('#tools [data-tool="Add Part"]') as HTMLElement | null)?.getBoundingClientRect();
+  menu.hidden = false;
+  menu.style.top = `${r0 ? r0.bottom + 6 : 80}px`;
+  menu.style.left = `${Math.max(8, Math.min(r0?.left ?? 80, window.innerWidth - menu.offsetWidth - 8))}px`;
+  field.focus();
+}
+
+/**
+ * A part by vendor part number. The desktop app opens the vendor's page in a window of its own and adds the STEP
+ * file the user downloads there to the assembly. The browser opens the page in a new tab; the file is then added
+ * with Add Part > From a file.
+ */
+async function vendorPart(vendor: string, pn: string): Promise<void> {
+  const v = VENDOR_PAGES[vendor];
+  if (!v) return;
+  if (!native?.vendorPart) {
+    window.open(v.page(pn), "_blank", "noopener");
+    return void toast(`Download the STEP file from the ${v.name} page, then add the file with Add Part > From a file`, 7000);
+  }
+  toast(`Download the STEP file in the ${v.name} window`, 6000);
+  const got = await native.vendorPart(vendor, pn);
+  if (!got) return;
+  if ("busy" in got) return void toast("A vendor window is open already", 4000);
+  const text = await native.read?.(got.path);
+  if (!text) return void toast(`Could not read ${got.name}`, 5000);
+  if (asm.active) await asm.addFile(got.name, text, got.path);
+  else openText(got.name, text, got.path);
+}
+
 /** Save a file the user names: the path it went to, "" for a download in the browser, or null if canceled. */
 async function savePath(name: string, data: ArrayBuffer, mime: string, kind: string, ext: string): Promise<string | null> {
   if (native) return native.save({ defaultName: name, data, filters: [{ name: kind, extensions: [ext] }] });
@@ -5773,11 +5844,14 @@ const asm = new AssemblyUI({
     };
     // Parts that are open in other tabs can be added directly; a copy goes into the assembly.
     const open = partsInOtherTabs();
-    if (!open.length) return fromFile();
     const menu = $("menu");
     menu.innerHTML = "";
     const entry = (label: string, note: string, run: () => void) => h("button", { title: note, onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
-    menu.append(entry("From a file…", "A Mill part or a STEP file", fromFile), h("hr"));
+    menu.append(
+      entry("From a file…", "A Mill part or a STEP file", fromFile),
+      entry("By part number…", "A McMaster-Carr or Thorlabs part: the vendor's page opens, and the STEP file downloaded there is added", () => setTimeout(partNumberMenu, 0)),
+    );
+    if (open.length) menu.append(h("hr"));
     for (const p of open) menu.append(entry(p.name, "A part open in a tab", () => void asm.addDocument(JSON.parse(JSON.stringify(p.doc)) as PartDocument, `${p.name} (tab)`).then(() => toast(`Added ${p.name}`))));
     const r0 = (document.querySelector('#tools [data-tool="Add Part"]') as HTMLElement).getBoundingClientRect();
     menu.hidden = false;

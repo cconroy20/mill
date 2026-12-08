@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld("millNative", {
   onClaudeStep: (fn) => ipcRenderer.on("mill:claude-step", (_ev, text) => fn(String(text))),
   read: (path) => ipcRenderer.invoke("mill:read", path),
   chooseStep: (title) => ipcRenderer.invoke("mill:choose-step", title),
+  // The vendor's page of a part opens; the STEP file downloaded there comes back as { path, name }, or null.
+  vendorPart: (vendor, pn) => ipcRenderer.invoke("mill:vendor-part", { vendor, pn }),
   saveShared: (opts) => ipcRenderer.invoke("mill:save-shared", opts),
   openPath: (path) => ipcRenderer.send("mill:open-path", path),
   pathOf: (file) => {

@@ -44,6 +44,10 @@ if [ "$1" != "--no-dist" ]; then
   node test/electron-claude.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-claude.log 2>&1; rc=$?
   tail -1 /tmp/mill-electron-claude.log
   note desktop-claude-tools $rc
+  # Add Part > By part number: the vendor's page in a window of its own (a local stand-in), the STEP file downloaded there added.
+  node test/electron-vendor.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-vendor.log 2>&1; rc=$?
+  tail -1 /tmp/mill-electron-vendor.log
+  note desktop-vendor-part $rc
   # The built-in kernel still starts when the native one is switched off.
   MILL_KERNEL=wasm node test/electron-smoke.mjs > /tmp/mill-electron-wasm.log 2>&1; rc=$?
   tail -1 /tmp/mill-electron-wasm.log
