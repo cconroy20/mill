@@ -1,7 +1,7 @@
 // Drawing dialog: a live preview of the sheet (the same primitives the PDF and DXF writers get, drawn as
 // inline SVG) and the controls that shape the sheet. Settings are stored in the part document.
 import type { SheetPrim } from "./dxf.ts";
-import type { DimInfo, Handle, Sheet } from "./drawing.ts";
+import type { CheckResult, CheckRow, DimInfo, Handle, Sheet } from "./drawing.ts";
 import type { DimOverride, DrawingSettings, V2 } from "./model.ts";
 import { drawingOf, SCALES, SHEETS } from "./model.ts";
 import { STYLE, textWidth } from "./pdf.ts";
@@ -113,6 +113,8 @@ export interface DrawingHost {
   materials(): string[];
   /** The material of the part, or null. */
   partMaterial(): string | null;
+  /** What the drawing does not call out, with a change that would for each; absent where no check is offered. */
+  check?(s: DrawingSettings): Promise<CheckResult>;
 }
 
 const STD_SCALES = SCALES.map((s) => ({ v: s, label: s >= 1 ? `${s}:1` : `1:${Math.round(1 / s)}` }));
@@ -148,6 +150,11 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   const status = h("div", { id: "drawstatus", class: "ddlg-status" });
   const selBox = h("div", { id: "drawsel", class: "ddlg-group" });
   const hiddenBox = h("div", { id: "drawhidden", class: "ddlg-group" });
+  // The result of the last check; while one shows, every change runs the check again.
+  const checkBox = h("div", { id: "drawcheck", class: "ddlg-group ddlg-check", hidden: true });
+  let checked: CheckResult | null = null;
+  let checkSeq = 0;
+  let checkTimer = 0;
   const secNote = h("div", { id: "drawsecnote", class: "note" });
 
   const refresh = (delay = 90) => {
@@ -187,6 +194,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     fn();
     persist();
     refresh();
+    if (checked) runCheck(400);
     const reset = side.querySelector("#dd-resetpos") as HTMLButtonElement | null;
     if (reset) reset.disabled = !moved();
   };
@@ -532,6 +540,57 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     }
   }
 
+  // ----- check -----
+  const checkBtn = h("button", { type: "button", class: "btn", id: "dd-check", title: "Find the features of the part that the drawing does not call out", onclick: () => { runCheck(0); side.scrollTop = 0; } }, "Check");
+  const runCheck = (delay: number) => {
+    if (!host.check) return;
+    clearTimeout(checkTimer);
+    checkTimer = window.setTimeout(async () => {
+      const mine = ++checkSeq;
+      checkBtn.disabled = true;
+      try {
+        const r = await host.check!(JSON.parse(JSON.stringify(st)));
+        if (mine !== checkSeq) return;
+        checked = r;
+        renderCheck();
+      } catch (err: any) {
+        if (mine !== checkSeq) return;
+        checked = null;
+        checkBox.hidden = false;
+        checkBox.replaceChildren(h("h4", {}, "Check"), h("div", { class: "ddlg-checkres warn" }, String(err?.message ?? err)));
+      } finally {
+        if (mine === checkSeq) checkBtn.disabled = false;
+      }
+    }, delay);
+  };
+  const applyFix = (row: CheckRow) => {
+    const f = row.fix!;
+    change(() => {
+      if (f.show) {
+        delete overrideOf(f.show).hidden;
+        tidy(f.show);
+      }
+      if (f.views) Object.assign(st.views, f.views);
+    });
+    if (f.views) build();
+  };
+  const renderCheck = () => {
+    const r = checked;
+    checkBox.hidden = !r;
+    if (!r) {
+      checkBox.replaceChildren();
+      return;
+    }
+    const n = r.rows.length;
+    checkBox.replaceChildren(
+      h("h4", {}, "Check"),
+      h("div", { id: "dd-checkres", class: n ? "ddlg-checkres warn" : "ddlg-checkres" }, n ? `${n} ${n === 1 ? "item" : "items"} not called out` : "Every feature is called out"),
+      ...r.rows.map((q) => h("div", { class: "ddlg-hid", "data-check": q.id }, h("span", {}, q.text), q.fix ? h("button", { type: "button", class: "btn", onclick: () => applyFix(q) }, q.fix.label) : null)),
+      ...(r.notChecked ? [h("div", { class: "note", title: "Sloped and curved faces other than holes, bosses, rounded edges and chamfers" }, `${r.notChecked} ${r.notChecked === 1 ? "face" : "faces"} not checked`)] : []),
+      h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-checkdone", onclick: () => { checkSeq++; clearTimeout(checkTimer); checked = null; checkBtn.disabled = false; renderCheck(); } }, "Done")),
+    );
+  };
+
   // ----- controls -----
   const side = h("aside", { class: "ddlg-side" });
   /** The part's own material first (or None), then None when the part has one, then the library. */
@@ -541,6 +600,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   };
   const build = () => {
     side.replaceChildren(
+      checkBox,
       h("h4", {}, "Sheet"),
       row("Sheet size", select("dd-sheet", [{ v: "auto", label: "Auto (smallest ANSI)" }, ...SHEETS.map((s) => ({ v: s.size, label: s.label }))], st.sheet, (v) => change(() => (st.sheet = v as DrawingSettings["sheet"])))),
       row("Scale", select("dd-scale", [{ v: "auto", label: "Auto" }, ...STD_SCALES.map((s) => ({ v: String(s.v), label: s.label }))], String(st.scale), (v) => change(() => (st.scale = v === "auto" ? "auto" : Number(v))))),
@@ -618,6 +678,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       h("header", {}, h("h3", {}, "Drawing"), status),
       h("div", { class: "ddlg-body" }, prevWrap, side),
       h("footer", {},
+        host.check ? checkBtn : null,
         h("button", { type: "button", class: "btn primary", id: "dd-pdfbtn", onclick: () => void save("pdf") }, "Save PDF"),
         h("button", { type: "button", class: "btn", id: "dd-dxfbtn", onclick: () => void save("dxf") }, "Save DXF"),
         h("span", { class: "grow" }),
@@ -637,7 +698,9 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   });
   const close = () => {
     clearTimeout(timer);
+    clearTimeout(checkTimer);
     seq++;
+    checkSeq++;
     window.removeEventListener("keydown", onKey, true);
     overlay.remove();
     if (current === dlg) current = null;

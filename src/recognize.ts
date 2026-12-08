@@ -203,7 +203,7 @@ export function pointInMesh(positions: Float32Array, indices: Uint32Array, q: V3
 }
 
 /** Center and radius of the circle through three points in space, or null if the points are in line. */
-function circle3(a: V3, b: V3, c: V3): { c: V3; r: number } | null {
+export function circle3(a: V3, b: V3, c: V3): { c: V3; r: number } | null {
   const ab = sub(b, a);
   const ac = sub(c, a);
   const n: V3 = [ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]];

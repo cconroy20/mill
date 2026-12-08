@@ -11,6 +11,8 @@ import { threadSpec } from "./holes.ts";
 import { fitDeviations } from "./fits.ts";
 import { clipToCircle, DETAIL_LETTERS, FreeSpace } from "./detail.ts";
 import { textWidth, writePDF } from "./pdf.ts";
+import { AXIS_NAME, gapsOf, Joiner } from "./drawcheck.ts";
+import type { Axis, Cover, Inventory } from "./drawcheck.ts";
 
 export interface PartMeta {
   name: string;
@@ -65,6 +67,8 @@ export interface ViewPrims {
   /** The left and back views, projected only when asked for. */
   left?: Prim[];
   back?: Prim[];
+  /** What the drawing must call out (drawcheck.ts); without it the sheet adds no dimensions for missed faces. */
+  inv?: Inventory;
   iso?: Prim[];
   section?: SectionData;
 }
@@ -111,6 +115,8 @@ export interface Sheet {
    * Where each view stands on the sheet, for turning a click into the coordinates of the view: a point (u, v) of
    * the view is drawn at ((u - u0) * scale + x, (v - v0) * scale + y). The box is the view without its dimensions.
    */
+  /** What the sheet dimensions and calls out, in part coordinates, for the check (drawcheck.ts). */
+  cover: Cover;
   frames: { name: AnyView; u0: number; v0: number; x: number; y: number; box: { x0: number; y0: number; x1: number; y1: number } }[];
   handles: Handle[];
 }
@@ -286,6 +292,22 @@ function segHitsBox(a: V2, b: V2, r: Box): boolean {
   return clip(-dx, a[0] - r.x0) && clip(dx, r.x1 - a[0]) && clip(-dy, a[1] - r.y0) && clip(dy, r.y1 - a[1]);
 }
 
+/** Whether two segments cross or pass closer than `clr` to each other. */
+function segsNear(a: Seg, b: Seg, clr: number): boolean {
+  if (segsCross(a, b)) return true;
+  if (clr <= 0) return false;
+  if (Math.min(a[0][0], a[1][0]) > Math.max(b[0][0], b[1][0]) + clr || Math.min(b[0][0], b[1][0]) > Math.max(a[0][0], a[1][0]) + clr) return false;
+  if (Math.min(a[0][1], a[1][1]) > Math.max(b[0][1], b[1][1]) + clr || Math.min(b[0][1], b[1][1]) > Math.max(a[0][1], a[1][1]) + clr) return false;
+  const ptSeg = (p: V2, s: Seg): number => {
+    const dx = s[1][0] - s[0][0];
+    const dy = s[1][1] - s[0][1];
+    const L2 = dx * dx + dy * dy;
+    const t = L2 > 0 ? Math.max(0, Math.min(1, ((p[0] - s[0][0]) * dx + (p[1] - s[0][1]) * dy) / L2)) : 0;
+    return Math.hypot(p[0] - s[0][0] - t * dx, p[1] - s[0][1] - t * dy);
+  };
+  return Math.min(ptSeg(a[0], b), ptSeg(a[1], b), ptSeg(b[0], a), ptSeg(b[1], a)) < clr;
+}
+
 function segsCross(a: Seg, b: Seg): boolean {
   const o = (p: V2, q: V2, r: V2) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
   const d1 = o(b[0], b[1], a[0]);
@@ -429,7 +451,7 @@ function arcTarget(p: ArcP): Target {
   let sweep = (((p.a1 - p.a0) % 360) + 360) % 360;
   if (sweep === 0) sweep = 360;
   const out: Cand[] = [];
-  for (const f of [0.5, 0.35, 0.65, 0.2, 0.8]) {
+  for (const f of [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9]) {
     const a = p.a0 + sweep * f;
     const d = dirAt(a);
     const p0: V2 = [p.c[0] + p.r * d[0], p.c[1] + p.r * d[1]];
@@ -564,7 +586,26 @@ type Side = "left" | "right" | "top" | "bottom";
 type Kind = "overall" | "pos" | "step" | "pocket";
 const SIDES: Side[] = ["left", "right", "top", "bottom"];
 const VIEWS: ViewName[] = ["front", "top", "right"];
-const AXES: Record<ViewName, [string, string]> = { front: ["x", "z"], top: ["x", "y"], right: ["y", "z"] };
+const ALL_VIEWS: AnyView[] = ["front", "top", "right", "left", "back"];
+const AXES: Record<AnyView, [string, string]> = { front: ["x", "z"], top: ["x", "y"], right: ["y", "z"], left: ["y", "z"], back: ["x", "z"] };
+/** The axis of the part along the horizontal (u) and vertical (v) axis of a view, with the sign, and the axis it looks along. */
+const AXMAP: Record<AnyView, { u: [Axis, number]; v: [Axis, number]; look: Axis }> = {
+  front: { u: [0, 1], v: [2, 1], look: 1 },
+  top: { u: [0, 1], v: [1, 1], look: 2 },
+  right: { u: [1, 1], v: [2, 1], look: 0 },
+  left: { u: [1, -1], v: [2, 1], look: 0 },
+  back: { u: [0, -1], v: [2, 1], look: 1 },
+};
+/** The main view that sees what the left or back view sees, from the other side. */
+const PAIR: Partial<Record<AnyView, ViewName>> = { left: "right", back: "front" };
+/** A point of a view in part coordinates, the coordinate along the line of sight 0. */
+const toPart = (view: AnyView, u: number, v: number): V3 => {
+  const m = AXMAP[view];
+  const q: V3 = [0, 0, 0];
+  q[m.u[0]] = m.u[1] * u;
+  q[m.v[0]] = m.v[1] * v;
+  return q;
+};
 
 /** Part extents in model coordinates. */
 interface Ext {
@@ -629,19 +670,19 @@ function circleFeatures(vis: Prim[], rangeU: number, rangeV: number): Feature[] 
 }
 
 interface Extracted {
-  stacks: Record<ViewName, Record<Side, Item[]>>;
-  radii: Map<string, { view: ViewName; count: number; r: number }>;
+  stacks: Record<AnyView, Record<Side, Item[]>>;
+  radii: Map<string, { view: AnyView; count: number; r: number }>;
 }
 
 /** Choose the automatic dimensions of the shown views. Nothing is dimensioned twice. */
-function extract(vw: Partial<Record<ViewName, { vis: Prim[]; hid: Prim[] }>>, ext: Ext, st: DrawingSettings, holeDias: Set<string>): Extracted {
-  const stacks = Object.fromEntries(VIEWS.map((v) => [v, { left: [], right: [], top: [], bottom: [] }])) as unknown as Extracted["stacks"];
+function extract(vw: Partial<Record<AnyView, { vis: Prim[]; hid: Prim[] }>>, ext: Ext, st: DrawingSettings, holeDias: Set<string>, inv?: Inventory): Extracted {
+  const stacks = Object.fromEntries(ALL_VIEWS.map((v) => [v, { left: [], right: [], top: [], bottom: [] }])) as unknown as Extracted["stacks"];
   const diag = Math.hypot(ext.x1 - ext.x0, ext.y1 - ext.y0, ext.z1 - ext.z0) || 1;
   const tol = 1e-4 * diag;
   const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 
   // Overall size: width under the front view, height beside it, depth beside the top view.
-  const overall = (view: ViewName, side: Side, axis: "x" | "y" | "z") => {
+  const overall = (view: AnyView, side: Side, axis: "x" | "y" | "z") => {
     const rg = rangeOf(view, ext);
     const horizontal = side === "top" || side === "bottom";
     const [a, b] = horizontal ? rg.u : rg.v;
@@ -650,21 +691,28 @@ function extract(vw: Partial<Record<ViewName, { vis: Prim[]; hid: Prim[] }>>, ex
   };
   if (vw.front) overall("front", "bottom", "x");
   else if (vw.top) overall("top", "top", "x");
+  else if (vw.back) overall("back", "bottom", "x");
   if (vw.front) overall("front", "right", "z");
   else if (vw.right) overall("right", "right", "z");
+  else if (vw.left) overall("left", "left", "z");
+  else if (vw.back) overall("back", "right", "z");
   if (vw.top) overall("top", "right", "y");
   else if (vw.right) overall("right", "bottom", "y");
+  else if (vw.left) overall("left", "bottom", "y");
 
   // Circle centers: one dimension per distinct coordinate and view.
-  const feats: Partial<Record<ViewName, Feature[]>> = {};
-  for (const view of VIEWS) {
+  const feats: Partial<Record<AnyView, Feature[]>> = {};
+  for (const view of ALL_VIEWS) {
     const data = vw[view];
     if (!data) continue;
     const rg = rangeOf(view, ext);
     feats[view] = circleFeatures(data.vis, rg.u[1] - rg.u[0], rg.v[1] - rg.v[0]);
+    // The left and back views take only the circles their main view does not show.
+    const pair = PAIR[view];
+    if (pair && feats[pair]) feats[view] = feats[view]!.filter((f) => !feats[pair]!.some((g) => sameCircle(view, f, pair, g)));
     const [au, av] = AXES[view];
-    const uSide: Side = view === "front" ? "bottom" : "top";
-    const vSide: Side = view === "right" ? "right" : "left";
+    const uSide: Side = view === "front" || view === "left" || view === "back" ? "bottom" : "top";
+    const vSide: Side = view === "right" || view === "back" ? "right" : "left";
     const byU = new Map<string, { u: number; lo: number; hi: number }>();
     const byV = new Map<string, { v: number; lo: number; hi: number }>();
     for (const f of feats[view]!) {
@@ -691,17 +739,25 @@ function extract(vw: Partial<Record<ViewName, { vis: Prim[]; hid: Prim[] }>>, ex
     }
   }
 
-  // Step heights (visible levels) and pocket depths (hidden levels) in the front and right views.
+  // Step heights (visible levels) and pocket depths (hidden levels) in the views of the lower row. A level drawn
+  // with a solid line in any of them is dimensioned there before any view draws the level dashed.
   const levelsSeen = new Set<string>();
-  for (const view of ["front", "right"] as const) {
+  const lower: AnyView[] = ["front", "right", "back", "left"];
+  const prep = new Map<AnyView, { rg: ReturnType<typeof rangeOf>; ranges: [number, number][]; zRanges: [number, number][]; touches: (q: V2) => boolean; mid: number }>();
+  for (const view of lower) {
     const data = vw[view];
     if (!data) continue;
     const rg = rangeOf(view, ext);
     // Holes drawn in another view have their walls here as horizontal lines; the hole callout covers them.
+    const [ua, us] = AXMAP[view].u;
     const ranges: [number, number][] = [];
-    for (const f of (feats.top ?? []).filter((q) => holeDias.has(fmtDim(2 * q.r)))) ranges.push(view === "front" ? [f.c[0] - f.r, f.c[0] + f.r] : [f.c[1] - f.r, f.c[1] + f.r]);
+    for (const f of (feats.top ?? []).filter((q) => holeDias.has(fmtDim(2 * q.r)))) {
+      const cu = us * f.c[ua as 0 | 1]; // the top view draws x and y as its u and v
+      ranges.push([cu - f.r, cu + f.r]);
+    }
     const zRanges: [number, number][] = [];
-    for (const f of feats[view === "front" ? "right" : "front"] ?? []) zRanges.push([f.c[1] - f.r, f.c[1] + f.r]);
+    const across: AnyView[] = view === "front" || view === "back" ? ["right", "left"] : ["front", "back"];
+    for (const o of across) for (const f of feats[o] ?? []) zRanges.push([f.c[1] - f.r, f.c[1] + f.r]);
     const ends: V2[] = [];
     for (const p of data.vis) {
       if (p.t === "arc") {
@@ -710,8 +766,14 @@ function extract(vw: Partial<Record<ViewName, { vis: Prim[]; hid: Prim[] }>>, ex
       } else if (p.t === "line" && Math.abs(p.a[0] - p.b[0]) > tol && Math.abs(p.a[1] - p.b[1]) > tol) ends.push(p.a, p.b);
     }
     const touches = (q: V2) => ends.some((e) => Math.hypot(e[0] - q[0], e[1] - q[1]) < 10 * tol);
-    const mid = (rg.u[0] + rg.u[1]) / 2;
-    for (const hidden of [false, true]) {
+    prep.set(view, { rg, ranges, zRanges, touches, mid: (rg.u[0] + rg.u[1]) / 2 });
+  }
+  for (const hidden of [false, true]) {
+    for (const view of lower) {
+      const data = vw[view];
+      const pp = prep.get(view);
+      if (!data || !pp) continue;
+      const { rg, ranges, zRanges, touches, mid } = pp;
       for (const p of hidden ? data.hid : data.vis) {
         if (p.t !== "line" || Math.abs(p.a[1] - p.b[1]) > tol) continue;
         const L = p.a[1];
@@ -721,12 +783,14 @@ function extract(vw: Partial<Record<ViewName, { vis: Prim[]; hid: Prim[] }>>, ex
         if (touches(p.a) || touches(p.b)) continue;
         if (ranges.some(([lo, hi]) => ua >= lo - 10 * tol && ub <= hi + 10 * tol)) continue;
         if (zRanges.some(([lo, hi]) => L >= lo - 10 * tol && L <= hi + 10 * tol)) continue;
+        // Known faces: a line at a height where the part has no flat face is the wall of a hole or a round.
+        if (inv && !inv.levels.some((l) => l.axis === 2 && l.hole === undefined && Math.abs(l.at - L) < 10 * tol)) continue;
         const kind: Kind = hidden ? "pocket" : "step";
         const key = `${kind}:z:${kn(L)}`;
         const other = `${hidden ? "step" : "pocket"}:z:${kn(L)}`;
         if (levelsSeen.has(key) || levelsSeen.has(other)) continue;
         levelsSeen.add(key);
-        const side: Side = view === "right" ? "right" : (ua + ub) / 2 < mid ? "left" : "right";
+        const side: Side = view === "right" || view === "back" ? "right" : view === "left" ? "left" : (ua + ub) / 2 < mid ? "left" : "right";
         const eEnd = side === "left" ? ua : ub;
         if (hidden) {
           // Depth is measured from the surface around the pocket: the lowest visible level above the floor that spans it.
@@ -745,9 +809,10 @@ function extract(vw: Partial<Record<ViewName, { vis: Prim[]; hid: Prim[] }>>, ex
 
   // Radii: one callout per distinct radius, in the view that shows the most arcs of that radius.
   const radii: Extracted["radii"] = new Map();
-  for (const view of ["top", "front", "right"] as const) {
+  for (const view of ["top", "front", "right", "left", "back"] as const) {
     const data = vw[view];
     if (!data) continue;
+    const extra = !isMain(view);
     const counts = new Map<string, { n: number; r: number; seen: Set<string> }>();
     for (const p of data.vis) {
       if (p.t !== "arc") continue;
@@ -759,10 +824,81 @@ function extract(vw: Partial<Record<ViewName, { vis: Prim[]; hid: Prim[] }>>, ex
     }
     for (const [k, e] of counts) {
       const cur = radii.get(k);
-      if (!cur || e.n > cur.count) radii.set(k, { view, count: e.n, r: e.r });
+      if (!cur || (!extra && e.n > cur.count)) radii.set(k, { view, count: e.n, r: e.r });
     }
   }
+  if (inv) fillGaps(vw, ext, stacks, holeDias, inv);
   return { stacks, radii };
+}
+
+/** Whether a circle of a left or back view is a circle of its main view, seen from the other side. */
+function sameCircle(view: AnyView, f: Feature, pair: AnyView, g: Feature): boolean {
+  const a = toPart(view, f.c[0], f.c[1]);
+  const b = toPart(pair, g.c[0], g.c[1]);
+  return Math.abs(f.r - g.r) < 1e-4 && Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-4 * Math.max(1, Math.hypot(...a));
+}
+
+/** A dimension of a stack as the two part coordinates it joins along an axis. */
+function partSpan(view: AnyView, side: Side, it: Item): { axis: Axis; a: number; b: number } {
+  const [axis, sg] = AXMAP[view][side === "top" || side === "bottom" ? "u" : "v"];
+  return { axis, a: sg * it.a, b: sg * it.b };
+}
+
+/**
+ * Dimensions for the flat faces and hole ends the rules above leave unplaced: each such coordinate gets a dimension
+ * from the edge of a view in which the face shows edge-on, visible if any shown view sees the face, else hidden.
+ * Hidden dimensions count as given here, so hiding one does not bring another in its place.
+ */
+function fillGaps(vw: Partial<Record<AnyView, { vis: Prim[]; hid: Prim[] }>>, ext: Ext, stacks: Record<AnyView, Record<Side, Item[]>>, holeDias: Set<string>, inv: Inventory): void {
+  const lin: Cover["lin"] = [];
+  for (const view of ALL_VIEWS) for (const sd of SIDES) for (const it of stacks[view][sd]) lin.push({ ...partSpan(view, sd, it), key: it.key ?? "" });
+  const join = new Joiner(inv, lin);
+  const want: { axis: Axis; at: number; desc: string }[] = [];
+  for (const l of inv.levels) if (l.hole === undefined) want.push({ axis: l.axis, at: l.at, desc: `${AXIS_NAME[l.axis].toUpperCase()} position of a flat face` });
+  for (const f of inv.rounds) if (f.ends && !holeDias.has(fmtDim(2 * f.r))) for (const e of f.ends) want.push({ axis: f.axis, at: e, desc: `Depth of a \u00d8${fmtDim(2 * f.r)} hole` });
+  const order: AnyView[] = ["front", "top", "right", "left", "back"];
+  for (const w of want) {
+    if (join.located(w.axis, w.at)) continue;
+    // The views that show the axis, and in each the edge line of the face: visible first, then hidden.
+    let best: { view: AnyView; dir: "u" | "v"; at: number; line: Extract<Prim, { t: "line" }> | null; hidden: boolean } | null = null;
+    for (const view of order) {
+      const data = vw[view];
+      if (!data) continue;
+      for (const dir of ["u", "v"] as const) {
+        const [axis, sg] = AXMAP[view][dir];
+        if (axis !== w.axis) continue;
+        const at = sg * w.at;
+        const k = dir === "u" ? 0 : 1;
+        const tol = 1e-4 * Math.max(1, Math.abs(at));
+        const edge = (ps: Prim[]) => ps.find((p): p is Extract<Prim, { t: "line" }> => p.t === "line" && Math.abs(p.a[k] - at) < tol && Math.abs(p.b[k] - at) < tol);
+        const v = edge(data.vis);
+        const h = v ? null : edge(data.hid);
+        const cand = { view, dir, at, line: v ?? h ?? null, hidden: !v };
+        if (!best || (best.hidden && !cand.hidden) || (!best.line && cand.line)) best = cand;
+      }
+      if (best && best.line && !best.hidden) break;
+    }
+    if (!best) continue;
+    const rg = rangeOf(best.view, ext);
+    const range = best.dir === "u" ? rg.u : rg.v;
+    const value = best.at - range[0];
+    if (value < 0.005) continue;
+    let side: Side;
+    let eb: number | null = null;
+    if (best.dir === "u") {
+      side = best.view === "front" || best.view === "left" || best.view === "back" ? "bottom" : "top";
+      if (best.line) eb = side === "bottom" ? Math.min(best.line.a[1], best.line.b[1]) : Math.max(best.line.a[1], best.line.b[1]);
+    } else {
+      const mid = (rg.u[0] + rg.u[1]) / 2;
+      const lu = best.line ? (best.line.a[0] + best.line.b[0]) / 2 : mid;
+      side = best.view === "right" || best.view === "back" ? "right" : best.view === "left" ? "left" : lu < mid ? "left" : "right";
+      if (best.line) eb = side === "left" ? Math.min(best.line.a[0], best.line.b[0]) : Math.max(best.line.a[0], best.line.b[0]);
+    }
+    const key = `level:${AXIS_NAME[w.axis]}:${kn(w.at)}`;
+    const it: Item = { key, kind: "pos", desc: w.desc, a: range[0], b: best.at, value, ea: null, eb };
+    stacks[best.view][side].push(it);
+    join.add(partSpan(best.view, side, it));
+  }
 }
 
 // ---------- stacks of dimensions along the sides of a view ----------
@@ -819,6 +955,8 @@ interface Obstacle {
   id: string;
   text: number; // cost of a callout text box touching the line
   leader: number; // cost of a leader crossing the line
+  clr: number; // a leader passing closer than this (paper mm) counts as crossing
+  key?: string;
 }
 interface TextObstacle {
   box: Box;
@@ -833,19 +971,22 @@ interface Ctx {
   hidden: DimInfo[];
   /** The draggable part of the sheet that primitives added now belong to. */
   grp?: string;
-  add(p: SheetPrim, obstacle?: boolean, key?: string): void;
+  /** Add a primitive; an obstacle to callouts unless `obstacle` is false, at the costs of its layer or `cost`. */
+  add(p: SheetPrim, obstacle?: boolean, key?: string, cost?: [number, number, number]): void;
 }
 
-/** Cost of meeting a line of this layer: [text box on it, leader across it]. */
-const LAYER_COST: Record<string, [number, number]> = {
-  DIMENSIONS: [4, 3],
-  CUTTING: [4, 3],
-  VISIBLE: [4, 0.15],
-  HIDDEN: [2.5, 0.05],
-  CENTER: [2, 0.3],
+/** Cost of meeting a line of this layer: [text box on it, leader across it, clearance a leader keeps from it]. */
+const LAYER_COST: Record<string, [number, number, number]> = {
+  DIMENSIONS: [14, 8, 0.6],
+  CUTTING: [14, 8, 0.6],
+  VISIBLE: [4, 0.15, 0],
+  HIDDEN: [2.5, 0.05, 0],
+  CENTER: [2, 0.3, 0],
 };
 
 const dimLayer = "DIMENSIONS";
+/** Extension lines: thin and open, so a leader may cross one where nothing better is free; text on one is as bad as on a dimension line. */
+const EXT_COST: [number, number, number] = [14, 3, 0.6];
 
 function arrow(c: Ctx, tip: V2, dir: V2, key?: string): void {
   // Filled triangle with its tip at `tip`, base ARROW_L back along -dir.
@@ -854,6 +995,7 @@ function arrow(c: Ctx, tip: V2, dir: V2, key?: string): void {
   c.add({ t: "tri", pts: [tip, [bx - dir[1] * ARROW_W, by + dir[0] * ARROW_W], [bx + dir[1] * ARROW_W, by - dir[0] * ARROW_W]], layer: dimLayer }, false, key);
 }
 const dline = (c: Ctx, a: V2, b: V2, key?: string) => c.add({ t: "line", a, b, layer: dimLayer }, true, key);
+const eline = (c: Ctx, a: V2, b: V2, key?: string) => c.add({ t: "line", a, b, layer: dimLayer }, true, key, EXT_COST);
 
 /** Text of a label along a dimension. `along`/`cross` are paper coordinates of the text origin; `center` centers it on `along`. */
 function putLabel(c: Ctx, o: "h" | "v", label: Label, along: number, cross: number, center: boolean, key?: string): void {
@@ -881,8 +1023,8 @@ function dimLine(c: Ctx, o: "h" | "v", a: number, b: number, line: number, ea: n
   const U: V2 = o === "h" ? [1, 0] : [0, 1];
   const sa = line >= ea ? 1 : -1;
   const sb = line >= eb ? 1 : -1;
-  dline(c, P(a, ea + sa * EXT_GAP), P(a, line + sa * EXT_OVER), key);
-  dline(c, P(b, eb + sb * EXT_GAP), P(b, line + sb * EXT_OVER), key);
+  eline(c, P(a, ea + sa * EXT_GAP), P(a, line + sa * EXT_OVER), key);
+  eline(c, P(b, eb + sb * EXT_GAP), P(b, line + sb * EXT_OVER), key);
   const narrow = b - a < labelWidth(label) + 2 * ARROW_L + 2;
   const cross = o === "h" ? line + 1 : line - 1;
   if (narrow) {
@@ -932,7 +1074,7 @@ function emitSide(c: Ctx, pv: Placed, side: Side, items: Item[], st: DrawingSett
       const from = it.eb === null ? edge : across(it.eb) + sg * (it.pad ?? 0);
       const label = labelOf(it.value, ov(it), st);
       const key = it.key;
-      c.add({ t: "line", a: horizontal ? [p, from + sg * EXT_GAP] : [from + sg * EXT_GAP, p], b: horizontal ? [p, lineAt] : [lineAt, p], layer: dimLayer }, true, key);
+      c.add({ t: "line", a: horizontal ? [p, from + sg * EXT_GAP] : [from + sg * EXT_GAP, p], b: horizontal ? [p, lineAt] : [lineAt, p], layer: dimLayer }, true, key, EXT_COST);
       if (horizontal) {
         if (sg < 0) c.add({ t: "text", p: [p + 1.25, lineAt - 1], h: TEXT_H, s: label.main, rot: 90, align: "r", layer: dimLayer }, true, key);
         else c.add({ t: "text", p: [p + 1.25, lineAt + 1], h: TEXT_H, s: label.main, rot: 90, align: "l", layer: dimLayer }, true, key);
@@ -962,7 +1104,7 @@ interface Geo {
   H: number;
 }
 
-type Depths = Record<ViewName, Record<Side, number>>;
+type Depths = Record<AnyView, Record<Side, number>>;
 
 interface Plan {
   X0: number; // paper x of the part's left edge in the front and top views
@@ -1007,25 +1149,25 @@ function arrange(sh: { size: SheetSize; w: number; h: number }, s: number, geo: 
   const lower = shown.front || shown.right || shown.left || shown.back;
   const colL = Math.max(dp.front.left, dp.top.left, 0);
   // The left view stands left of the front view (or of the right view without it), clear of its dimensions.
-  const gapL = shown.left ? Math.max((shown.front ? dp.front.left : shown.right ? dp.right.left : 0) + GAP_X, 20) : 0;
-  const bottom = Math.max(dp.front.bottom, dp.right.bottom, 0);
-  const frontTop = Math.max(dp.front.top, secLabel && shown.front ? 9 : 0, dp.right.top);
+  const gapL = shown.left ? Math.max(dp.left.right + (shown.front ? dp.front.left : shown.right ? dp.right.left : 0) + GAP_X, 20) : 0;
+  const bottom = Math.max(dp.front.bottom, dp.right.bottom, dp.left.bottom, dp.back.bottom, 0);
+  const frontTop = Math.max(dp.front.top, secLabel && shown.front ? 9 : 0, dp.right.top, dp.left.top, dp.back.top);
   const gapX = shown.front && shown.right ? Math.max(dp.front.right + dp.right.left + GAP_X, 20) : 0;
   // Offsets from the group origin (lower left of the whole arrangement).
-  const X0 = shown.left ? Math.max(colL, D + gapL) : colL;
+  const X0 = shown.left ? Math.max(colL, dp.left.left + D + gapL) : colL;
   const Y0 = lower ? bottom : 0;
   const XR = X0 + (shown.front ? W : 0) + gapX;
   const XL = X0 - gapL - D;
   // The back view stands right of the right view (or of the front view without it), clear of its dimensions.
-  const XB = shown.right ? XR + D + Math.max(dp.right.right + GAP_X, 20) : shown.front ? X0 + W + Math.max(dp.front.right + GAP_X, 20) : XR;
+  const XB = shown.right ? XR + D + Math.max(dp.right.right + dp.back.left + GAP_X, 20) : shown.front ? X0 + W + Math.max(dp.front.right + dp.back.left + GAP_X, 20) : XR;
   const lowerTop = Y0 + (lower ? H : 0);
   const YT = shown.top ? (lower ? lowerTop + frontTop + dp.top.bottom + GAP_Y : dp.top.bottom) : 0;
   const parts: Box[] = [];
   if (shown.front) parts.push({ x0: X0 - dp.front.left, y0: Y0 - dp.front.bottom, x1: X0 + W + dp.front.right, y1: lowerTop + frontTop });
   if (shown.right) parts.push({ x0: XR - dp.right.left, y0: Y0 - dp.right.bottom, x1: XR + D + dp.right.right, y1: lowerTop + dp.right.top });
   if (shown.top) parts.push({ x0: X0 - dp.top.left, y0: YT - dp.top.bottom, x1: X0 + W + dp.top.right, y1: YT + D + dp.top.top });
-  if (shown.left) parts.push({ x0: XL, y0: Y0, x1: XL + D, y1: lowerTop });
-  if (shown.back) parts.push({ x0: XB, y0: Y0, x1: XB + W, y1: lowerTop });
+  if (shown.left) parts.push({ x0: XL - dp.left.left, y0: Y0 - dp.left.bottom, x1: XL + D + dp.left.right, y1: lowerTop + dp.left.top });
+  if (shown.back) parts.push({ x0: XB - dp.back.left, y0: Y0 - dp.back.bottom, x1: XB + W + dp.back.right, y1: lowerTop + dp.back.top });
   const gw = Math.max(...parts.map((p) => p.x1));
   const gh = Math.max(...parts.map((p) => p.y1));
   const tb: Box = inflate({ x0: sh.w - MARGIN - TB_W, y0: MARGIN, x1: sh.w - MARGIN, y1: MARGIN + tbH }, 5);
@@ -1159,18 +1301,20 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const shown: Record<AnyView, boolean> = { front: st.views.front, top: st.views.top, right: st.views.right, left: st.views.left && !!leftView, back: st.views.back && !!backView };
   const anyOrtho = shown.front || shown.top || shown.right || shown.left || shown.back;
   const fitShown = anyOrtho ? shown : { front: true, top: true, right: true, left: false, back: false };
-  const data: Partial<Record<ViewName, { vis: Prim[]; hid: Prim[] }>> = {};
+  const data: Partial<Record<AnyView, { vis: Prim[]; hid: Prim[] }>> = {};
   if (shown.front) data.front = { vis: vis(front), hid: front.filter((p) => p.layer === "HIDDEN") };
   if (shown.top) data.top = { vis: vis(top), hid: top.filter((p) => p.layer === "HIDDEN") };
   if (shown.right) data.right = { vis: vis(right), hid: right.filter((p) => p.layer === "HIDDEN") };
+  if (shown.left) data.left = { vis: vis(leftView!), hid: leftView!.filter((p) => p.layer === "HIDDEN") };
+  if (shown.back) data.back = { vis: vis(backView!), hid: backView!.filter((p) => p.layer === "HIDDEN") };
 
   // Automatic dimensions, minus the ones the user hid.
   const noteKey = (d: number) => fmtDim(d);
   const holeDias = new Set((meta.holes ?? []).flatMap((n) => [noteKey(n.dia), ...n.aux.map(noteKey)]));
-  const all = extract(data, ext, st, holeDias);
+  const all = extract(data, ext, st, holeDias, views.inv);
   const hiddenDims: DimInfo[] = [];
   const stacks = all.stacks;
-  for (const v of VIEWS) {
+  for (const v of ALL_VIEWS) {
     for (const sd of SIDES) {
       stacks[v][sd] = stacks[v][sd].filter((it) => {
         if (!it.key || !st.overrides[it.key]?.hidden) return true;
@@ -1181,7 +1325,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   }
   const depthsAt = (s: number): Depths => {
     const out = {} as Depths;
-    for (const v of VIEWS) {
+    for (const v of ALL_VIEWS) {
       out[v] = {} as Record<Side, number>;
       const rg = rangeOf(v, ext);
       for (const sd of SIDES) out[v][sd] = sideDepth(stacks[v][sd], (sd === "top" || sd === "bottom" ? rg.u : rg.v)[0], st, s);
@@ -1229,12 +1373,12 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     texts: [],
     dims: [],
     hidden: [],
-    add(p, obstacle = true, key) {
+    add(p, obstacle = true, key, cost) {
       const q = key || c.grp ? ({ ...p, ...(key ? { key } : {}), ...(c.grp ? { grp: c.grp } : {}) } as SheetPrim) : p;
       c.out.push(q);
       if (obstacle) {
-        const [text, leader] = LAYER_COST[p.layer ?? "VISIBLE"] ?? LAYER_COST.VISIBLE;
-        for (const seg of segsOf(p)) c.obstacles.push({ seg, id: seg.toString(), text, leader });
+        const [text, leader, clr] = cost ?? LAYER_COST[p.layer ?? "VISIBLE"] ?? LAYER_COST.VISIBLE;
+        for (const seg of segsOf(p)) c.obstacles.push({ seg, id: seg.toString(), text, leader, clr, key });
       }
       if (p.t === "text" && obstacle) c.texts.push({ box: textBox(p), key });
     },
@@ -1356,11 +1500,13 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
 
   // Dimension stacks.
   void dp;
+  const cover: Cover = { lin: [], circles: [], radii: [], chamfers: [] };
   for (const pv of placed) {
-    const name = pv.name;
-    if (!isMain(name)) continue;
-    c.grp = `view:${name}`;
-    for (const sd of SIDES) emitSide(c, pv, sd, stacks[name][sd], st, s, ext);
+    c.grp = `view:${pv.name}`;
+    for (const sd of SIDES) {
+      emitSide(c, pv, sd, stacks[pv.name][sd], st, s, ext);
+      for (const it of stacks[pv.name][sd]) if (it.key) cover.lin.push({ ...partSpan(pv.name, sd, it), key: it.key });
+    }
   }
 
   // The free corner for the isometric view: right of the top view, above the right view, clear of the title block.
@@ -1378,7 +1524,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       // Right of the top view and its dimensions, above the right view and its dimensions.
       rx0 = ptop ? ptop.pb.x1 + dp.top.right + 8 : (pf ? pf.pb.x1 + dp.front.right : area.x0) + 8;
       const lowerTop = Math.max(pf?.pb.y1 ?? -Infinity, pr?.pb.y1 ?? -Infinity, pvOf("left")?.pb.y1 ?? -Infinity, pvOf("back")?.pb.y1 ?? -Infinity);
-      ry0 = Number.isFinite(lowerTop) ? lowerTop + Math.max(dp.right.top, dp.front.top, 0) + 8 : area.y0;
+      ry0 = Number.isFinite(lowerTop) ? lowerTop + Math.max(dp.right.top, dp.front.top, dp.left.top, dp.back.top, 0) + 8 : area.y0;
       if (!ptop && !pr) rx0 = (pf ? pf.pb.x1 + dp.front.right : area.x0) + 8;
     }
     const rx1 = area.x1;
@@ -1504,7 +1650,10 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const f = frames.find((q) => q.name === pv.name)!;
     return [f.x, f.y];
   };
-  const callout = (pv: Placed, targets: Target[], lines: string[], key: string, desc: string, voids: Loops): void => {
+  /** The callouts placed by the search, each able to search again for its place. */
+  const searched: { key: string; place: () => boolean }[] = [];
+  /** Draw a callout; false when no place was found for the callout. */
+  const callout = (pv: Placed, targets: Target[], lines: string[], key: string, desc: string, voids: Loops): boolean => {
     const lineGap = TEXT_H * 1.35;
     const org = originOf(pv);
     c.grp = `view:${pv.name}`;
@@ -1514,64 +1663,72 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       const p1: V2 = [org[0] + hand[0], org[1] + hand[1]];
       const cand = targets.map((t) => t.snap(p1)).reduce((m, q) => (Math.hypot(q.p0[0] - p1[0], q.p0[1] - p1[1]) < Math.hypot(m.p0[0] - p1[0], m.p0[1] - p1[1]) ? q : m));
       drawCallout(cand.p0, p1, Math.abs(p1[0] - cand.p0[0]) < 0.5 ? (cand.d[0] >= 0 ? 1 : -1) : p1[0] > cand.p0[0] ? 1 : -1);
-      return;
+      return true;
     }
     const lineBoxes = (tp: V2, side: number) => lines.map((t, i) => textBox({ t: "text", p: [tp[0], tp[1] - i * lineGap], h: TEXT_H, s: t, align: side > 0 ? "l" : "r" }));
-    const LENS = [4, 6, 8, 11, 14, 18, 23, 29, 36, 45];
-    let best: { cost: number; cand: Cand; len: number; side: number } | null = null;
-    targets.forEach((t, ti) => {
-      const own = new Set(t.own.map((sg) => sg.toString()));
-      const others = c.obstacles.filter((o) => !own.has(o.id));
-      t.cands.forEach((cand, ci) => {
-        const sides = Math.abs(cand.d[0]) > 0.25 ? [cand.d[0] >= 0 ? 1 : -1] : [1, -1];
-        for (const len of LENS) {
-          for (const side of sides) {
-            const p1: V2 = [cand.p0[0] + cand.d[0] * len, cand.p0[1] + cand.d[1] * len];
-            const p2: V2 = [p1[0] + side * 4, p1[1]];
-            const tp: V2 = [p2[0] + side * 1, p2[1] - TEXT_H * 0.35];
-            const boxes = lineBoxes(tp, side);
-            const tbx: Box = {
-              x0: Math.min(...boxes.map((b) => b.x0)),
-              y0: Math.min(...boxes.map((b) => b.y0)),
-              x1: Math.max(...boxes.map((b) => b.x1)),
-              y1: Math.max(...boxes.map((b) => b.y1)),
-            };
-            let cost = len * 0.02 + ti * 0.002 + ci * 0.0005 + (cand.inward ? 0.3 : 0);
-            if (tbx.x0 < CALL_AREA.x0 || tbx.x1 > CALL_AREA.x1 || tbx.y0 < CALL_AREA.y0 || tbx.y1 > CALL_AREA.y1) cost += 100;
-            if (boxesHit(tbx, TB_BOX)) cost += 100;
-            if (best && cost >= best.cost) continue;
-            const hitBox = inflate(tbx, 0.8);
-            const textHit = inflate(tbx, 0.5);
-            for (const o of others) {
-              if (segHitsBox(o.seg[0], o.seg[1], hitBox)) cost += o.text;
-              if (segsCross(o.seg, [cand.p0, p1]) || segsCross(o.seg, [p1, p2])) cost += o.leader;
-              if (best && cost >= best.cost) break;
+    const LENS = [4, 6, 8, 11, 14, 18, 23, 29, 36, 45, 56, 70];
+    const place = (): boolean => {
+      c.grp = `view:${pv.name}`;
+      let best: { cost: number; cand: Cand; len: number; side: number } | null = null;
+      targets.forEach((t, ti) => {
+        const own = new Set(t.own.map((sg) => sg.toString()));
+        const others = c.obstacles.filter((o) => !own.has(o.id));
+        t.cands.forEach((cand, ci) => {
+          const sides = Math.abs(cand.d[0]) > 0.25 ? [cand.d[0] >= 0 ? 1 : -1] : [1, -1];
+          for (const len of LENS) {
+            for (const side of sides) {
+              const p1: V2 = [cand.p0[0] + cand.d[0] * len, cand.p0[1] + cand.d[1] * len];
+              const p2: V2 = [p1[0] + side * 4, p1[1]];
+              const tp: V2 = [p2[0] + side * 1, p2[1] - TEXT_H * 0.35];
+              const boxes = lineBoxes(tp, side);
+              const tbx: Box = {
+                x0: Math.min(...boxes.map((b) => b.x0)),
+                y0: Math.min(...boxes.map((b) => b.y0)),
+                x1: Math.max(...boxes.map((b) => b.x1)),
+                y1: Math.max(...boxes.map((b) => b.y1)),
+              };
+              // Length costs a little, and a long leader more for each millimeter past 30.
+              let cost = len * 0.02 + Math.max(0, len - 30) * 0.05 + ti * 0.002 + ci * 0.0005 + (cand.inward ? 0.3 : 0);
+              if (tbx.x0 < CALL_AREA.x0 || tbx.x1 > CALL_AREA.x1 || tbx.y0 < CALL_AREA.y0 || tbx.y1 > CALL_AREA.y1) cost += 100;
+              if (boxesHit(tbx, TB_BOX)) cost += 100;
+              if (best && cost >= best.cost) continue;
+              const hitBox = inflate(tbx, 0.8);
+              const textHit = inflate(tbx, 0.5);
+              for (const o of others) {
+                if (segHitsBox(o.seg[0], o.seg[1], hitBox)) cost += o.text;
+                if (segsNear(o.seg, [cand.p0, p1], o.clr) || segsNear(o.seg, [p1, p2], o.clr)) cost += o.leader;
+                if (best && cost >= best.cost) break;
+              }
+              if (best && cost >= best.cost) continue;
+              for (const o of c.texts) {
+                if (boxesHit(textHit, o.box)) cost += 10;
+                else if (segHitsBox(cand.p0, p1, inflate(o.box, 0.4)) || segHitsBox(p1, p2, inflate(o.box, 0.4))) cost += 6;
+              }
+              // Text inside a hole, slot or pocket is worse than text over the plain part, which is worse than text outside.
+              const pts: V2[] = [[(tbx.x0 + tbx.x1) / 2, (tbx.y0 + tbx.y1) / 2], [tbx.x0, tbx.y0], [tbx.x1, tbx.y0], [tbx.x0, tbx.y1], [tbx.x1, tbx.y1]];
+              let inside = 0;
+              for (const q of pts) {
+                const where = voids.where(q);
+                if (where === "void") cost += 8;
+                else if (where === "pocket") cost += 1;
+                else if (where === "part") inside++;
+              }
+              if (inside) cost += 0.8;
+              const mid: V2 = [(cand.p0[0] + p1[0]) / 2, (cand.p0[1] + p1[1]) / 2];
+              if (voids.where(mid) === "void" || voids.where(p1) === "void") cost += 2;
+              if (!best || cost < best.cost) best = { cost, cand, len, side };
             }
-            if (best && cost >= best.cost) continue;
-            for (const o of c.texts) {
-              if (boxesHit(textHit, o.box)) cost += 10;
-              else if (segHitsBox(cand.p0, p1, inflate(o.box, 0.4)) || segHitsBox(p1, p2, inflate(o.box, 0.4))) cost += 6;
-            }
-            // Text inside a hole, slot or pocket is worse than text over the plain part, which is worse than text outside.
-            const pts: V2[] = [[(tbx.x0 + tbx.x1) / 2, (tbx.y0 + tbx.y1) / 2], [tbx.x0, tbx.y0], [tbx.x1, tbx.y0], [tbx.x0, tbx.y1], [tbx.x1, tbx.y1]];
-            let inside = 0;
-            for (const q of pts) {
-              const where = voids.where(q);
-              if (where === "void") cost += 8;
-              else if (where === "pocket") cost += 1;
-              else if (where === "part") inside++;
-            }
-            if (inside) cost += 0.8;
-            const mid: V2 = [(cand.p0[0] + p1[0]) / 2, (cand.p0[1] + p1[1]) / 2];
-            if (voids.where(mid) === "void" || voids.where(p1) === "void") cost += 2;
-            if (!best || cost < best.cost) best = { cost, cand, len, side };
           }
-        }
+        });
       });
-    });
-    if (!best) return;
-    const { cand, len, side } = best as { cand: Cand; len: number; side: number };
-    drawCallout(cand.p0, [cand.p0[0] + cand.d[0] * len, cand.p0[1] + cand.d[1] * len], side);
+      if (!best) return false;
+      const { cand, len, side } = best as { cand: Cand; len: number; side: number };
+      drawCallout(cand.p0, [cand.p0[0] + cand.d[0] * len, cand.p0[1] + cand.d[1] * len], side);
+      return true;
+    };
+    if (!place()) return false;
+    searched.push({ key, place });
+    return true;
     function drawCallout(p0: V2, p1: V2, side: number): void {
       const p2: V2 = [p1[0] + side * 4, p1[1]];
       dline(c, p0, p1, key);
@@ -1586,9 +1743,20 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     hiddenDims.push({ key, desc, text });
     return true;
   };
+  /** The full circles of a view, each with its center in part coordinates and its radius on the part. */
+  const circlesOf = (pv: Placed) => {
+    const f = frames.find((q) => q.name === pv.name)!;
+    return pv.prims
+      .filter((p): p is Extract<Prim, { t: "circle" }> => isFull(p) && p.layer === "VISIBLE")
+      .map((q) => ({ q, c: toPart(pv.name, (q.c[0] - f.x) / s + f.u0, (q.c[1] - f.y) / s + f.v0), r: q.r / s }));
+  };
+  const near3 = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-4 * Math.max(1, Math.hypot(...a));
   for (const v of placed) {
-    if (!isMain(v.name)) continue;
-    const circles = v.prims.filter((p): p is Extract<Prim, { t: "circle" }> => isFull(p) && p.layer === "VISIBLE");
+    // The left and back views call out only the circles their main view does not show.
+    const pair = PAIR[v.name] ? pvOf(PAIR[v.name]!) : undefined;
+    const paired = pair ? circlesOf(pair) : [];
+    const found = circlesOf(v).filter((e) => !paired.some((g) => Math.abs(g.r - e.r) < 1e-4 && near3(g.c, e.c)));
+    const circles = found.map((e) => e.q);
     const groups = new Map<string, typeof circles>();
     for (const q of circles) {
       const k = fmtDim((2 * q.r) / s);
@@ -1614,7 +1782,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       const base = named ? [`${count}${named}`] : noteBy.has(k) ? noteBy.get(k)!.lines.map((t, i) => (i === 0 ? count + t : t)) : [`${count}Ø${k}`];
       const desc = `${v.name[0].toUpperCase() + v.name.slice(1)} view: diameter ${k}`;
       if (wantHide(key, desc, calloutLines(base, undefined, st)[0])) continue;
-      callout(v, cs.map(circleTarget), calloutLines(base, st.overrides[key], st), key, desc, loopsOf(v.prims.filter((p) => p.layer === "VISIBLE")));
+      if (!callout(v, cs.map(circleTarget), calloutLines(base, st.overrides[key], st), key, desc, loopsOf(v.prims.filter((p) => p.layer === "VISIBLE")))) continue;
+      for (const e of found) if (cs.includes(e.q)) cover.circles.push({ axis: AXMAP[v.name].look, c: e.c, r: e.r, key, note: !!named || noteBy.has(k) });
     }
   }
   for (const [k, e] of all.radii) {
@@ -1626,18 +1795,25 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const key = `rad:${k}`;
     const desc = `Radius R${k}`;
     if (wantHide(key, desc, calloutLines(base, undefined, st)[0])) continue;
-    callout(v, arcs.map(arcTarget), calloutLines(base, st.overrides[key], st), key, desc, loopsOf(v.prims.filter((p) => p.layer === "VISIBLE")));
+    if (callout(v, arcs.map(arcTarget), calloutLines(base, st.overrides[key], st), key, desc, loopsOf(v.prims.filter((p) => p.layer === "VISIBLE")))) cover.radii.push({ r: e.r, key });
   }
 
   // Chamfers: one callout per distinct size, aimed at a 45 degree line of that leg length in the view that shows most of them.
-  for (const ch of meta.chamfers ?? []) {
+  // Chamfers of the part's chamfer features, and those found on the solid with no feature behind them.
+  const chamferList: ChamferNote[] = [...(meta.chamfers ?? [])];
+  for (const leg of views.inv?.chamfers ?? []) {
+    if (!Number.isFinite(leg)) continue;
+    const have = chamferList.find((q) => Math.abs(q.distance - leg) < 1e-3 * Math.max(1, leg));
+    if (!have) chamferList.push({ distance: Math.round(leg * 1e4) / 1e4, count: 1, found: true } as ChamferNote & { found: boolean });
+    else if ((have as { found?: boolean }).found) have.count++;
+  }
+  for (const ch of chamferList) {
     const k = kn(ch.distance);
     const key = `chamfer:${k}`;
     const desc = `Chamfer ${k} X 45\u00b0`;
     const want = ch.distance * s * Math.SQRT2;
     let found: { v: Placed; lines: Seg[] } | null = null;
     for (const v of placed) {
-      if (!isMain(v.name)) continue;
       const lines: Seg[] = [];
       for (const p of v.prims) {
         if (p.t !== "line" || p.layer !== "VISIBLE") continue;
@@ -1651,7 +1827,26 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     if (!found) continue;
     const base = chamferLines(ch.distance, ch.count, undefined, st);
     if (wantHide(key, desc, base[0])) continue;
-    callout(found.v, found.lines.map(([a, b]) => lineTarget(a, b)), chamferLines(ch.distance, ch.count, st.overrides[key], st), key, desc, loopsOf(found.v.prims.filter((p) => p.layer === "VISIBLE")));
+    if (callout(found.v, found.lines.map(([a, b]) => lineTarget(a, b)), chamferLines(ch.distance, ch.count, st.overrides[key], st), key, desc, loopsOf(found.v.prims.filter((p) => p.layer === "VISIBLE")))) cover.chamfers.push({ d: ch.distance, key });
+  }
+
+  // A callout placed early can take the place a later one needed: each searches again, with all the others in place.
+  const unplace = (key: string) => {
+    const keep = <T,>(arr: T[], has: (q: T) => boolean) => {
+      let j = 0;
+      for (const q of arr) if (!has(q)) arr[j++] = q;
+      arr.length = j;
+    };
+    keep(c.out, (p) => (p as { key?: string }).key === key);
+    keep(c.obstacles, (o) => o.key === key);
+    keep(c.texts, (t) => t.key === key);
+    keep(c.dims, (d) => d.key === key);
+  };
+  for (let pass = 0; pass < 2; pass++) {
+    for (const q of searched) {
+      unplace(q.key);
+      q.place();
+    }
   }
 
   // Border and title block.
@@ -1792,7 +1987,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       if (next.fits || q === larger[larger.length - 1]) return next;
     }
   }
-  return { size: sheet.size, w: sheet.w, h: sheet.h, scale: s, scaleLabel: scaleLabel(s), prims: c.out, dims: c.dims, hiddenDims, fits: plan.fits && detailsFit && inside, frames, handles, section: sec ? { axis: sec.axis, offset: sec.cut - (sec.lo + sec.hi) / 2, limit: Math.max(0, (sec.hi - sec.lo) / 2 - Math.max(0.01, 1e-4 * (sec.hi - sec.lo))) } : undefined };
+  return { size: sheet.size, w: sheet.w, h: sheet.h, scale: s, scaleLabel: scaleLabel(s), prims: c.out, dims: c.dims, hiddenDims, fits: plan.fits && detailsFit && inside, cover, frames, handles, section: sec ? { axis: sec.axis, offset: sec.cut - (sec.lo + sec.hi) / 2, limit: Math.max(0, (sec.hi - sec.lo) / 2 - Math.max(0.01, 1e-4 * (sec.hi - sec.lo))) } : undefined };
 }
 
 // ---------- engine-facing entry points ----------
@@ -1986,7 +2181,8 @@ function distToSeg(q: V2, a: V2, b: V2): number {
   return Math.hypot(q[0] - (a[0] + t * dx), q[1] - (a[1] + t * dy));
 }
 
-export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<DrawingSettings>): Sheet {
+/** `inv` is what the drawing must call out (drawcheck.ts inventoryOf); a part drawing passes it, an assembly does not. */
+export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<DrawingSettings>, inv?: Inventory): Sheet {
   const m = { ...meta };
   if (m.volumeMm3 === undefined && body) {
     try {
@@ -1996,7 +2192,51 @@ export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<Drawi
     }
   }
   const st = drawingOf(settings);
-  return layoutSheet(viewsOf(body, { section: st.section, axis: st.sectionAxis, offset: st.sectionOffset, left: st.views.left, back: st.views.back }), m, settings);
+  const views = viewsOf(body, { section: st.section, axis: st.sectionAxis, offset: st.sectionOffset, left: st.views.left, back: st.views.back });
+  return layoutSheet(inv ? { ...views, inv } : views, m, settings);
+}
+
+/** A line of the drawing check: what is not called out, and the change that would call it out, if one would. */
+export interface CheckRow {
+  id: string;
+  text: string;
+  fix?: { label: string; views?: Partial<DrawingSettings["views"]>; show?: string };
+}
+export interface CheckResult {
+  rows: CheckRow[];
+  /** Faces the check does not cover (sloped, conical, curved). */
+  notChecked: number;
+}
+
+/**
+ * Check a part drawing: every flat face, hole, boss, rounded edge and chamfer of the part called out at least once on
+ * the sheet as laid out. For each gap the check tries the changes the drawing allows (showing a dimension that was
+ * hidden, turning on a view that is off) and names the first that closes the gap.
+ */
+export function drawingCheck(body: any, meta: PartMeta, settings: Partial<DrawingSettings> | undefined, inv: Inventory): CheckResult {
+  const st = drawingOf(settings);
+  const gaps = gapsOf(inv, drawingSheet(body, meta, st, inv).cover);
+  const rows: CheckRow[] = gaps.map((g) => ({ ...g }));
+  const open = () => rows.filter((r) => !r.fix);
+  const attempt = (patch: Partial<DrawingSettings>, fix: CheckRow["fix"]) => {
+    if (!open().length) return;
+    let after: Set<string>;
+    try {
+      after = new Set(gapsOf(inv, drawingSheet(body, meta, { ...st, ...patch }, inv).cover).map((g) => g.id));
+    } catch {
+      return;
+    }
+    for (const r of open()) if (!after.has(r.id)) r.fix = fix;
+  };
+  const hidden = Object.entries(st.overrides).filter(([, o]) => o.hidden).map(([k]) => k);
+  for (const key of hidden.slice(0, 40)) {
+    const o = { ...st.overrides[key] };
+    delete o.hidden;
+    attempt({ overrides: { ...st.overrides, [key]: o } }, { label: "Show", show: key });
+  }
+  const NAMES: Record<AnyView, string> = { front: "Front", top: "Top", right: "Right", left: "Left", back: "Back" };
+  for (const v of ALL_VIEWS) if (!st.views[v]) attempt({ views: { ...st.views, [v]: true } }, { label: `Turn On ${NAMES[v]}`, views: { [v]: true } });
+  return { rows, notChecked: inv.other };
 }
 
 /**

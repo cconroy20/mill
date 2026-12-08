@@ -1,0 +1,325 @@
+// What a drawing must call out, read from the solid itself, and the check of a laid-out sheet against it. The list
+// does not depend on the views chosen, so a view left out cannot hide a gap:
+//   - every flat face square to x, y or z: its position along its normal;
+//   - every hole: its size (diameter, and depth when blind), and the position of its center across its axis;
+//   - every round boss: its diameter and the position of its center;
+//   - every rounded edge: its radius;
+//   - every 45 degree chamfer: its size.
+// Faces at other angles and curved faces of other kinds are counted and reported as not checked.
+import { K, R } from "./kernel/index.ts";
+import { circle3 } from "./recognize.ts";
+import type { V3 } from "./model.ts";
+import type { RecognizedHole } from "./recognized.ts";
+
+export type Axis = 0 | 1 | 2;
+export const AXIS_NAME = ["x", "y", "z"] as const;
+
+/** A flat face square to an axis: its coordinate along that axis. `hole` marks the floor of a hole or counterbore. */
+export interface Level {
+  axis: Axis;
+  at: number;
+  hole?: number;
+}
+/** A hole or boss along an axis: the center across the axis (the coordinate along the axis is 0), and the radius. */
+export interface RoundFeature {
+  kind: "hole" | "boss";
+  axis: Axis;
+  c: V3;
+  r: number;
+  through?: boolean;
+  /** For a blind hole: the coordinate along the axis where the bore ends, and that of a counterbore floor. */
+  ends?: number[];
+}
+export interface Inventory {
+  lo: V3;
+  hi: V3;
+  levels: Level[];
+  rounds: RoundFeature[];
+  /** Radii of rounded edges (part cylinders). */
+  radii: number[];
+  /** Leg sizes of 45 degree chamfers; NaN when the size could not be read. */
+  chamfers: number[];
+  /** Faces the check does not cover: sloped (not 45 degrees), conical, spherical, toroidal or free-form. */
+  other: number;
+}
+
+const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+/** The axis a unit vector runs along, or null. */
+const axisOf = (d: V3): Axis | null => {
+  for (const k of [0, 1, 2] as Axis[]) if (Math.abs(Math.abs(d[k]) - 1) < 1e-6) return k;
+  return null;
+};
+/** A point on a line along axis k, with its coordinate along the axis set to 0. */
+const across = (p: V3, k: Axis): V3 => {
+  const q: V3 = [p[0], p[1], p[2]];
+  q[k] = 0;
+  return q;
+};
+
+const vec = (v: any): V3 => (Array.isArray(v) ? [v[0], v[1], v[2]] : [v.x, v.y, v.z]);
+
+const cache = new WeakMap<object, Inventory>();
+
+/** The inventory of a solid, kept for the life of the solid. `holes` are the holes recognized in it. */
+export function inventoryOf(body: any, holes: () => RecognizedHole[]): Inventory {
+  let inv = cache.get(body);
+  if (!inv) {
+    inv = inventory(body, holes());
+    cache.set(body, inv);
+  }
+  return inv;
+}
+
+export function inventory(body: any, holes: RecognizedHole[]): Inventory {
+  const [lo, hi] = body.boundingBox.bounds as [V3, V3];
+  const size = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
+  const tol = 1e-5 * size;
+  const inv: Inventory = { lo, hi, levels: [], rounds: [], radii: [], chamfers: [], other: 0 };
+
+  // Holes along an axis; the coaxial cylinders and cones that belong to them are not features of their own.
+  const hs = holes.map((h) => ({ h, axis: axisOf(h.dir) }));
+  /** The hole a face belongs to: on its axis and, for a flat face (area given), no larger than its widest circle. */
+  const onHole = (p: V3, d: V3, r?: number, area?: number): number => {
+    for (let i = 0; i < hs.length; i++) {
+      const { h } = hs[i];
+      if (Math.abs(Math.abs(dot(d, h.dir)) - 1) > 1e-6) continue;
+      const w = sub(p, h.at);
+      const t = dot(w, h.dir);
+      if (Math.hypot(w[0] - h.dir[0] * t, w[1] - h.dir[1] * t, w[2] - h.dir[2] * t) > 1e-4 * size) continue;
+      const widest = Math.max(h.diameter, h.cbore?.diameter ?? 0, h.csink?.diameter ?? 0) / 2;
+      if (area !== undefined && area > Math.PI * widest * widest * 1.001 + tol) continue;
+      if (r === undefined) return i;
+      const radii = [h.diameter / 2, ...(h.cbore ? [h.cbore.diameter / 2] : []), ...(h.csink ? [h.csink.diameter / 2] : [])];
+      if (radii.some((q) => Math.abs(q - r) < 1e-4 * size)) return i;
+    }
+    return -1;
+  };
+  hs.forEach(({ h, axis }) => {
+    if (axis === null) {
+      inv.other++;
+      return;
+    }
+    const ends: number[] = [];
+    if (!h.through) ends.push(h.at[axis] + h.dir[axis] * ((h.cbore?.depth ?? 0) + h.depth));
+    if (h.cbore) ends.push(h.at[axis] + h.dir[axis] * h.cbore.depth);
+    inv.rounds.push({ kind: "hole", axis, c: across(h.at, axis), r: h.diameter / 2, through: h.through, ends: ends.length ? ends : undefined });
+  });
+
+  // Round faces: whole turns not in a hole are bosses, part turns are rounded edges.
+  interface Cyl {
+    p: V3;
+    d: V3;
+    r: number;
+    t0: number;
+    t1: number;
+    turn: number;
+  }
+  const cyls: Cyl[] = [];
+  for (const f of body.faces as any[]) {
+    const sd = K.surface(f);
+    if (sd.type === "plane") {
+      let n: V3;
+      let c: V3;
+      try {
+        n = vec(f.normalAt());
+        c = vec(f.center);
+      } catch {
+        inv.other++;
+        continue;
+      }
+      const len = Math.hypot(...n) || 1;
+      n = [n[0] / len, n[1] / len, n[2] / len];
+      const k = axisOf(n);
+      if (k !== null) {
+        let area: number | undefined;
+        try {
+          area = R.measureArea(f);
+        } catch {
+          area = undefined;
+        }
+        const hole = area === undefined ? -1 : onHole(c, n, undefined, area);
+        inv.levels.push({ axis: k, at: c[k], ...(hole >= 0 ? { hole } : {}) });
+        continue;
+      }
+      // 45 degrees to two axes: a chamfer on a straight edge; its leg is the extent of the face along those axes.
+      const big = [0, 1, 2].filter((j) => Math.abs(n[j]) > 1e-6);
+      if (big.length === 2 && Math.abs(Math.abs(n[big[0]]) - Math.abs(n[big[1]])) < 1e-4) {
+        let leg = NaN;
+        try {
+          const [a, b] = f.boundingBox.bounds as [V3, V3];
+          leg = Math.min(b[big[0]] - a[big[0]], b[big[1]] - a[big[1]]);
+        } catch {
+          /* size unknown */
+        }
+        inv.chamfers.push(leg);
+      } else inv.other++;
+      continue;
+    }
+    if (sd.type === "cylinder" || sd.type === "cone") {
+      const s = K.surfaceRange(f);
+      try {
+        if (s.type === "cylinder" && s.cylinder) {
+          const { p, d: d0, r } = s.cylinder;
+          if (onHole(p, d0, r) >= 0) continue;
+          const sg = d0[0] + d0[1] + d0[2] >= 0 ? 1 : -1;
+          const d: V3 = [d0[0] * sg, d0[1] * sg, d0[2] * sg];
+          const ends = [s.v0 * sg, s.v1 * sg].sort((a, b) => a - b);
+          cyls.push({ p, d, r, t0: ends[0], t1: ends[1], turn: Math.abs(s.u1 - s.u0) });
+        } else if (s.type === "cone") {
+          // A cone on a hole axis is a countersink or a drill point; another at 45 degrees is a chamfer on a round
+          // edge, whose leg is the length of the cone along its axis. The axis joins the centers of the end rings.
+          const ring = (v: number) => circle3(s.value(s.u0, v), s.value((s.u0 + s.u1) / 2, v), s.value(s.u0 + (s.u1 - s.u0) * 0.999, v));
+          const ra = ring(s.v0);
+          const rb = ring(s.v1);
+          if (ra && rb) {
+            const w = sub(rb.c, ra.c);
+            const dAlong = Math.hypot(...w);
+            const d: V3 = dAlong > tol ? [w[0] / dAlong, w[1] / dAlong, w[2] / dAlong] : [0, 0, 1];
+            if (onHole(ra.c, d) >= 0) continue;
+            const dAcross = Math.abs(rb.r - ra.r);
+            if (axisOf(d) !== null && dAlong > tol && Math.abs(dAlong - dAcross) < 1e-3 * Math.max(dAlong, dAcross)) {
+              inv.chamfers.push(dAlong);
+              continue;
+            }
+          }
+          inv.other++;
+        }
+      } finally {
+        s.dispose();
+      }
+      continue;
+    }
+    inv.other++;
+  }
+
+  // Cylinder faces on one line with one radius make one round (a drawn circle is two half faces).
+  const merged: Cyl[] = [];
+  for (const cy of cyls) {
+    const m = merged.find((q) => {
+      if (Math.abs(dot(q.d, cy.d)) < 1 - 1e-9 || Math.abs(q.r - cy.r) > 1e-6 * size) return false;
+      const w = sub(cy.p, q.p);
+      const t = dot(w, q.d);
+      return Math.hypot(w[0] - q.d[0] * t, w[1] - q.d[1] * t, w[2] - q.d[2] * t) < 1e-5 * size && Math.abs(cy.t0 + t - q.t0) < tol && Math.abs(cy.t1 + t - q.t1) < tol;
+    });
+    if (m) m.turn += cy.turn;
+    else merged.push({ ...cy });
+  }
+  for (const cy of merged) {
+    const k = axisOf(cy.d);
+    if (cy.turn > 2 * Math.PI - 1e-3) {
+      if (k === null) inv.other++;
+      else inv.rounds.push({ kind: "boss", axis: k, c: across(cy.p, k), r: cy.r });
+    } else inv.radii.push(cy.r);
+  }
+  return inv;
+}
+
+// ---------- what a sheet shows ----------
+
+/** The dimensions and callouts of a laid-out sheet in the coordinates of the part (see layoutSheet). */
+export interface Cover {
+  /** Linear dimensions: the axis and the two coordinates they join. */
+  lin: { axis: Axis; a: number; b: number; key: string }[];
+  /** Diameter callouts: the circles named, seen along `axis` (center with the coordinate along the axis 0). */
+  circles: { axis: Axis; c: V3; r: number; key: string; note: boolean }[];
+  radii: { r: number; key: string }[];
+  chamfers: { d: number; key: string }[];
+}
+
+/** A gap: what is not called out, as one line of the report. `id` names the gap across layouts. */
+export interface Gap {
+  id: string;
+  text: string;
+}
+
+const fmt = (v: number) => String(Math.round(v * 1000) / 1000);
+
+/**
+ * Coordinates joined by dimensions, one set of groups per axis. A coordinate is located when the dimensions join the
+ * coordinate to the low end of the part along that axis.
+ */
+export class Joiner {
+  private nodes: number[][] = [[], [], []];
+  private parent: number[][] = [[], [], []];
+  readonly tol: number;
+  private inv: Inventory;
+  constructor(inv: Inventory, lin: { axis: Axis; a: number; b: number }[] = []) {
+    this.inv = inv;
+    const size = Math.hypot(inv.hi[0] - inv.lo[0], inv.hi[1] - inv.lo[1], inv.hi[2] - inv.lo[2]) || 1;
+    this.tol = Math.max(2e-3, 1e-6 * size);
+    for (const l of lin) this.add(l);
+  }
+  private node(k: Axis, v: number): number {
+    const i = this.nodes[k].findIndex((q) => Math.abs(q - v) < this.tol);
+    if (i >= 0) return i;
+    this.nodes[k].push(v);
+    this.parent[k].push(this.nodes[k].length - 1);
+    return this.nodes[k].length - 1;
+  }
+  private find(k: Axis, i: number): number {
+    const p = this.parent[k];
+    while (p[i] !== i) i = p[i] = p[p[i]];
+    return i;
+  }
+  add(l: { axis: Axis; a: number; b: number }): void {
+    const a = this.find(l.axis, this.node(l.axis, l.a));
+    const b = this.find(l.axis, this.node(l.axis, l.b));
+    if (a !== b) this.parent[l.axis][a] = b;
+  }
+  located(k: Axis, v: number): boolean {
+    return this.find(k, this.node(k, v)) === this.find(k, this.node(k, this.inv.lo[k]));
+  }
+}
+
+/** The gaps of a sheet: what the inventory asks for and the sheet does not give. */
+export function gapsOf(inv: Inventory, cover: Cover): Gap[] {
+  const join = new Joiner(inv, cover.lin);
+  const tol = join.tol;
+  const located = (k: Axis, v: number) => join.located(k, v);
+  const gaps: Gap[] = [];
+  const NAME = ["width (x)", "depth (y)", "height (z)"];
+  for (const k of [0, 1, 2] as Axis[]) if (inv.hi[k] - inv.lo[k] > tol && !located(k, inv.hi[k])) gaps.push({ id: `extent:${k}`, text: `Overall ${NAME[k]}: not given` });
+
+  // Flat faces; the floors of holes count with their holes, and the far end of a missing overall size with that size.
+  const seen = new Set<string>();
+  for (const l of inv.levels) {
+    if (l.hole !== undefined) continue;
+    if (gaps.some((g) => g.id === `extent:${l.axis}`) && Math.abs(l.at - inv.hi[l.axis]) < tol) continue;
+    const id = `level:${l.axis}:${fmt(l.at)}`;
+    if (seen.has(id) || located(l.axis, l.at)) continue;
+    seen.add(id);
+    gaps.push({ id, text: `Flat face at ${AXIS_NAME[l.axis]} = ${fmt(l.at)}: position not given` });
+  }
+
+  // Holes and bosses, grouped by kind, size and what is missing.
+  const groups = new Map<string, { f: RoundFeature; miss: string; n: number }>();
+  const add = (id: string, f: RoundFeature, miss: string) => {
+    const g = groups.get(id);
+    if (g) g.n++;
+    else groups.set(id, { f, miss, n: 1 });
+  };
+  for (const f of inv.rounds) {
+    const other = ([0, 1, 2] as Axis[]).filter((k) => k !== f.axis);
+    const call = cover.circles.find((q) => q.axis === f.axis && Math.abs(q.r - f.r) < tol && other.every((k) => Math.abs(q.c[k] - f.c[k]) < tol));
+    // A boss as wide as the part, in its middle, is the part itself: the overall sizes give its diameter and place.
+    const whole = f.kind === "boss" && other.every((k) => Math.abs(inv.hi[k] - inv.lo[k] - 2 * f.r) < tol && Math.abs((inv.hi[k] + inv.lo[k]) / 2 - f.c[k]) < tol);
+    if (whole) continue;
+    const base = `${f.kind}:${f.axis}:${fmt(f.r)}:${f.through ? 1 : 0}`;
+    if (!call) add(`${base}:size`, f, "no size callout");
+    if (!other.every((k) => located(k, f.c[k]))) add(`${base}:place`, f, "position not given");
+    if (f.ends && !call?.note && !f.ends.every((e) => located(f.axis, e))) add(`${base}:depth`, f, "depth not given");
+  }
+  for (const [id, { f, miss, n }] of groups) {
+    const noun = f.kind === "hole" ? (n > 1 ? "Holes" : "Hole") : n > 1 ? "Bosses" : "Boss";
+    const kind = f.kind === "hole" ? (f.through ? " through" : " blind") : "";
+    gaps.push({ id, text: `${noun} \u00d8${fmt(2 * f.r)}${kind} along ${AXIS_NAME[f.axis]}${n > 1 ? `, ${n} places` : ""}: ${miss}` });
+  }
+
+  for (const r of [...new Set(inv.radii.map(fmt))]) if (!cover.radii.some((q) => Math.abs(q.r - Number(r)) < tol)) gaps.push({ id: `radius:${r}`, text: `Rounded edge R${r}: no radius callout` });
+  for (const d of [...new Set(inv.chamfers.map((v) => (Number.isFinite(v) ? fmt(v) : "?")))]) {
+    const ok = d === "?" ? cover.chamfers.length > 0 : cover.chamfers.some((q) => Math.abs(q.d - Number(d)) < 1e-3 * Math.max(1, Number(d)) + tol);
+    if (!ok) gaps.push({ id: `chamfer:${d}`, text: d === "?" ? "Chamfer: no callout" : `Chamfer ${d} × 45°: no callout` });
+  }
+  return gaps;
+}

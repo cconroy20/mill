@@ -6416,6 +6416,7 @@ function openDrawing(): void {
     toast: (m) => toast(m),
     materials: () => ALL_MATERIALS.map((m) => m.name),
     partMaterial: () => state.doc.material?.name ?? null,
+    check: (s) => kernel.drawingCheck(drawingMeta(s), s),
   });
 }
 

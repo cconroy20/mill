@@ -14,7 +14,7 @@ export interface PlacedRef {
 import type { BuildResult } from "./engine.ts";
 import type { MeasureReply, Ref } from "./measure.ts";
 import type { Feature, Profile } from "./model.ts";
-import type { PartMeta, Sheet } from "./drawing.ts";
+import type { CheckResult, PartMeta, Sheet } from "./drawing.ts";
 import type { DrawingSettings } from "./model.ts";
 import type { FlatPattern } from "./sheetmetal.ts";
 
@@ -252,6 +252,10 @@ export class Kernel {
   }
   drawingSheet(meta: PartMeta, settings?: Partial<DrawingSettings>): Promise<Sheet> {
     return this.call("drawingSheet", { meta, settings });
+  }
+  /** What the part drawing does not call out, with the changes that would (drawing.ts drawingCheck). */
+  drawingCheck(meta: PartMeta, settings?: Partial<DrawingSettings>): Promise<CheckResult> {
+    return this.call("drawingCheck", { meta, settings });
   }
   drawingDXF(meta: PartMeta, settings?: Partial<DrawingSettings>): Promise<string> {
     return this.call("drawingDXF", { meta, settings });

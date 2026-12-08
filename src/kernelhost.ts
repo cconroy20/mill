@@ -8,7 +8,8 @@ import { measureRefs } from "./measurekernel.ts";
 import { assemblySheet, assemblySTEP, clearances, overlaps, splitSTEP } from "./asmkernel.ts";
 import type { PlacedBody } from "./asmkernel.ts";
 import { faceToDXF, sketchToDXF, projectionToDXF, writeDXF } from "./dxf.ts";
-import { drawingSheet, sheetToDXF, sheetToPDF } from "./drawing.ts";
+import { drawingCheck, drawingSheet, sheetToDXF, sheetToPDF } from "./drawing.ts";
+import { inventoryOf } from "./drawcheck.ts";
 
 let engine: Engine | null = null;
 /** The engine that builds a part again for a 3D print with a hole clearance. */
@@ -17,6 +18,13 @@ let printEngine: Engine | null = null;
 const partEngines = new Map<string, Engine>();
 // The WebAssembly kernel has 4 GB in all; the native kernel has the memory of the machine.
 const maxPartEngines = (): number => (K.native ? 20000 : 400);
+
+/** What the drawing of the part built last must call out; kept with the solid, so the holes are found once. */
+function partInventory() {
+  const eng = engine;
+  if (!eng?.body) return undefined;
+  return inventoryOf(eng.body, () => eng.recognizeHoles());
+}
 
 /** The placed solids of an assembly, from the parts built last. A part with no solid is left out. */
 function placedBodies(items: { id: string; name: string; key: string; pos: any; quat: any; color?: string }[]): PlacedBody[] {
@@ -196,13 +204,16 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         result = writeDXF(eng.flatPattern().prims);
         break;
       case "drawingSheet":
-        result = drawingSheet(eng.body, payload.meta, payload.settings);
+        result = drawingSheet(eng.body, payload.meta, payload.settings, partInventory());
+        break;
+      case "drawingCheck":
+        result = drawingCheck(eng.body, payload.meta, payload.settings, partInventory()!);
         break;
       case "drawingDXF":
-        result = sheetToDXF(drawingSheet(eng.body, payload.meta, payload.settings));
+        result = sheetToDXF(drawingSheet(eng.body, payload.meta, payload.settings, partInventory()));
         break;
       case "drawingPDF":
-        result = sheetToPDF(drawingSheet(eng.body, payload.meta, payload.settings), payload.meta.name).buffer;
+        result = sheetToPDF(drawingSheet(eng.body, payload.meta, payload.settings, partInventory()), payload.meta.name).buffer;
         transfer.push(result);
         break;
       default:
