@@ -1,0 +1,232 @@
+// Drawing dialog by hand: drag views, dimension lines, callouts and notes; zoom and pan the preview; notes, material
+// and quantity; Reset positions; and the drawing kept in the part (one undo step, the edited state, a reload).
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+
+fs.mkdirSync("test/shots", { recursive: true });
+const results = [];
+const step = async (name, fn) => {
+  try { await fn(); results.push(`ok   ${name}`); }
+  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 4).join(" | ")}`); await shot(`fail-drawmove-${name.replace(/\W+/g, "_")}`); }
+};
+const XY = { kind: "base", name: "XY" };
+const doc = [
+  { id: "s1", type: "sketch", name: "Sketch 1", plane: XY, profiles: [
+    { type: "rect", x: 40, y: 25, w: 80, h: 50 },
+    ...[[10, 10], [70, 10], [10, 40], [70, 40]].map(([x, y]) => ({ type: "circle", x, y, r: 3 })),
+    { type: "circle", x: 40, y: 25, r: 6 } ] },
+  { id: "e1", type: "extrude", name: "Extrude 1", sketch: "s1", distance: 12, op: "add" },
+];
+const waitPreview = async () => { await settle(250); await page.waitForFunction(() => document.querySelector("#drawprev svg") && !document.querySelector("#drawstatus")?.textContent.startsWith("Updating"), null, { timeout: 30000 }); };
+const svgText = () => page.evaluate(() => [...document.querySelectorAll("#drawprev svg text")].map((t) => t.textContent));
+const stored = () => page.evaluate(() => JSON.parse(JSON.stringify(window.mill.state.doc.drawing ?? null)));
+const openDialog = async () => {
+  await page.click('[data-tool="Export"]');
+  await page.click("#menu >> text=Drawing");
+  await page.waitForSelector("#drawdlg");
+  await waitPreview();
+};
+/** Screen pixels per sheet millimeter. */
+const pxPerMM = () => page.evaluate(() => document.querySelector("#drawprev svg").getScreenCTM().a);
+const box = (sel) => page.locator(sel).boundingBox();
+/** A point of the screen where a press lands on the element `sel` (or inside the element), not on something above. */
+const pressPoint = (sel) => page.evaluate((sel) => {
+  const el = document.querySelector(sel);
+  const r = el.getBoundingClientRect();
+  for (let i = 1; i < 16; i++) for (let j = 1; j < 16; j++) {
+    const x = r.left + (r.width * i) / 16;
+    const y = r.top + (r.height * j) / 16;
+    const hit = document.elementFromPoint(x, y);
+    if (hit && (hit === el || el.contains(hit))) return { x, y };
+  }
+  return null;
+}, sel);
+const drag = async (sel, dx, dy) => {
+  const p = await pressPoint(sel);
+  assert.ok(p, `a place to press on ${sel}`);
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.down();
+  for (let k = 1; k <= 6; k++) await page.mouse.move(p.x + (dx * k) / 6, p.y + (dy * k) / 6);
+  await page.mouse.up();
+  await waitPreview();
+};
+const near = (a, b, tol) => assert.ok(Math.abs(a - b) <= tol, `expected ${b}, got ${a}`);
+const viewBox = () => page.evaluate(() => document.querySelector("#drawprev svg").getAttribute("viewBox").split(" ").map(Number));
+
+await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
+await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await page.evaluate((features) => { window.__r = window.mill.state.result; window.mill.setDocument({ format: "mill-part", version: 1, name: "Mounting block", units: "mm", features }); }, doc);
+await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__r, null, { timeout: 30000 });
+await settle(800);
+const undo0 = await page.evaluate(() => window.mill.state.undo.length);
+
+await step("the top view drags up and down; the front view carries the top and right views", async () => {
+  await openDialog();
+  assert.equal(await page.locator("#dd-resetpos").isDisabled(), true);
+  const k = await pxPerMM();
+  const top0 = await box('#drawprev .handle[data-grp="view:top"]');
+  await drag('#drawprev .handle[data-grp="view:top"]', 30, -40);
+  const s = await stored();
+  assert.equal(s.moves.top[0], 0, "no sideways move for the top view");
+  near(s.moves.top[1], 40 / k, 0.15);
+  const top1 = await box('#drawprev .handle[data-grp="view:top"]');
+  near(top1.x, top0.x, 1);
+  near(top1.y, top0.y - 40, 1.5);
+  assert.equal(await page.locator("#dd-resetpos").isDisabled(), false);
+
+  const right0 = await box('#drawprev .handle[data-grp="view:right"]');
+  await drag('#drawprev .handle[data-grp="view:front"]', 24, 12);
+  const f = (await stored()).moves.front;
+  near(f[0], 24 / k, 0.15);
+  near(f[1], -12 / k, 0.15);
+  const top2 = await box('#drawprev .handle[data-grp="view:top"]');
+  const right1 = await box('#drawprev .handle[data-grp="view:right"]');
+  near(top2.x - top1.x, 24, 1.5);
+  near(top2.y - top1.y, 12, 1.5);
+  near(right1.x - right0.x, 24, 1.5);
+  await shot("drawmove-1-views");
+});
+
+await step("a dimension line drags away from its view, a callout goes where it is dropped, and a click still selects", async () => {
+  const k = await pxPerMM();
+  const lin = '#drawprev .dim[data-key="overall:x"]';
+  assert.equal(await page.getAttribute(lin, "data-drag"), "y");
+  const t0 = await box(`${lin} text`);
+  await drag(lin, 0, 20);
+  const o = (await stored()).overrides["overall:x"];
+  near(Math.abs(o.offset), 20 / k, 0.15);
+  const t1 = await box(`${lin} text`);
+  near(t1.y - t0.y, 20, 1.5);
+  near(t1.x, t0.x, 1);
+
+  const call = await page.evaluate(() => document.querySelector('#drawprev .dim[data-key^="dia:top:"]').dataset.key);
+  const sel = `#drawprev .dim[data-key="${call}"]`;
+  assert.equal(await page.getAttribute(sel, "data-drag"), "xy");
+  const c0 = await box(`${sel} text`);
+  await drag(sel, 36, 28);
+  assert.ok((await stored()).overrides[call].at, "the callout keeps its place");
+  const c1 = await box(`${sel} text`);
+  near(c1.x - c0.x, 36, 3);
+  near(c1.y - c0.y, 28, 3);
+
+  const p = await pressPoint(lin);
+  await page.mouse.click(p.x, p.y); await settle(150);
+  assert.ok(await page.locator(`${lin}.sel`).count() === 1, "the dimension is selected");
+  await shot("drawmove-2-dims");
+});
+
+await step("zoom in and out with the buttons and the wheel, pan by dragging the sheet, and Fit", async () => {
+  const vb0 = await viewBox();
+  await page.click("#dd-zoomin"); await settle(100);
+  const vb1 = await viewBox();
+  near(vb1[2], vb0[2] / 1.5, 0.01);
+  const r = await box("#drawprev svg");
+  await page.mouse.move(r.x + r.width * 0.3, r.y + r.height * 0.3);
+  await page.mouse.wheel(0, -400); await settle(150);
+  const vb2 = await viewBox();
+  assert.ok(vb2[2] < vb1[2] * 0.9, `the wheel zooms in: ${vb1[2]} -> ${vb2[2]}`);
+  // Panning: a press on bare sheet.
+  const bare = await page.evaluate(() => {
+    const svg = document.querySelector("#drawprev svg");
+    const r = svg.getBoundingClientRect();
+    for (let i = 1; i < 20; i++) for (let j = 1; j < 20; j++) {
+      const x = r.left + (r.width * i) / 20;
+      const y = r.top + (r.height * j) / 20;
+      const hit = document.elementFromPoint(x, y);
+      if (hit && hit.parentElement === svg && hit.tagName === "rect") return { x, y };
+    }
+    return null;
+  });
+  assert.ok(bare, "some bare sheet in view");
+  await page.mouse.move(bare.x, bare.y); await page.mouse.down();
+  for (let k = 1; k <= 5; k++) await page.mouse.move(bare.x + 10 * k, bare.y + 6 * k);
+  await page.mouse.up(); await settle(100);
+  const vb3 = await viewBox();
+  assert.ok(vb3[0] < vb2[0] && vb3[1] < vb2[1], `the sheet follows the pointer: ${vb2} -> ${vb3}`);
+  near(vb3[2], vb2[2], 1e-6);
+  await shot("drawmove-3-zoomed");
+  await page.click("#dd-zoomout"); await settle(50);
+  await page.click("#dd-zoomfit"); await settle(100);
+  assert.deepEqual(await viewBox(), vb0);
+});
+
+await step("notes: add, type, drag, pick by a click, and delete", async () => {
+  await page.click("#dd-zoomfit"); await settle(100);
+  await page.click("#dd-noteadd");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "dd-note0");
+  await page.fill("#dd-note0", "NOTES:\n1. BREAK SHARP EDGES\n2. ANODIZE BLACK");
+  await waitPreview();
+  const t = await svgText();
+  assert.ok(t.includes("NOTES:") && t.includes("1. BREAK SHARP EDGES") && t.includes("2. ANODIZE BLACK"), t.join("|"));
+  const n0 = await box('#drawprev .handle[data-grp="note:0"]');
+  await drag('#drawprev .handle[data-grp="note:0"]', 60, -50);
+  assert.ok((await stored()).notes[0].at, "the note keeps its place");
+  const n1 = await box('#drawprev .handle[data-grp="note:0"]');
+  near(n1.x - n0.x, 60, 2);
+  near(n1.y - n0.y, -50, 2);
+  await page.locator("#dd-qty").focus();
+  const p = await pressPoint('#drawprev .handle[data-grp="note:0"]');
+  await page.mouse.click(p.x, p.y); await settle(100);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "dd-note0", "a click on the note picks its text");
+  await page.click("#dd-noteadd");
+  await page.fill("#dd-note1", "SECOND"); await waitPreview();
+  assert.ok((await svgText()).includes("SECOND"));
+  await page.click("#dd-notedel1"); await waitPreview();
+  assert.ok(!(await svgText()).includes("SECOND"));
+  assert.equal((await stored()).notes.length, 1);
+  await shot("drawmove-4-notes");
+});
+
+await step("material and quantity in the title block", async () => {
+  const opts = await page.locator("#dd-material option").allTextContents();
+  assert.equal(opts[0], "None", "a part with no material starts at None");
+  assert.ok(opts.length > 5, opts.join("|"));
+  const pick = opts[3];
+  await page.selectOption("#dd-material", pick); await waitPreview();
+  await page.fill("#dd-qty", "4"); await waitPreview();
+  const t = await svgText();
+  assert.ok(t.includes("MATERIAL") && t.includes(pick) && t.includes("QTY") && t.includes("4"), t.join("|"));
+  const s = await stored();
+  assert.equal(s.material, pick);
+  assert.equal(s.quantity, "4");
+  await shot("drawmove-5-title");
+});
+
+await step("Reset positions puts back everything moved by hand", async () => {
+  await page.click("#dd-resetpos"); await waitPreview();
+  const s = await stored();
+  assert.deepEqual(s.moves, {});
+  assert.equal(s.notes[0].at, undefined);
+  assert.ok(Object.values(s.overrides).every((o) => o.offset === undefined && o.at === undefined), JSON.stringify(s.overrides));
+  assert.equal(await page.locator("#dd-resetpos").isDisabled(), true);
+  assert.equal(s.notes[0].text.split("\n").length, 3, "the note itself stays");
+  await drag('#drawprev .handle[data-grp="view:right"]', 30, 0);
+  assert.ok((await stored()).moves.right[0] > 0);
+});
+
+await step("the drawing is part of the part: one undo step, the edited state, and a reload", async () => {
+  await page.click("#dd-close");
+  const s = await page.evaluate(() => ({ undo: window.mill.state.undo.length, edited: JSON.stringify(window.mill.state.doc) !== window.mill.state.savedJson }));
+  assert.equal(s.undo, undo0 + 1, "one undo step for the whole session in the dialog");
+  assert.ok(s.edited, "the part counts as changed");
+  await page.evaluate(() => window.mill.actions.undo()); await settle(300);
+  assert.equal((await stored())?.notes?.length ?? 0, 0, "undo takes the drawing back");
+  await page.evaluate(() => window.mill.actions.redo()); await settle(300);
+  assert.equal((await stored()).notes.length, 1, "redo brings the drawing back");
+  await page.reload();
+  await page.waitForFunction(() => window.mill?.state.ready && window.mill.state.result, null, { timeout: 60000 });
+  await settle(600);
+  await openDialog();
+  const t = await svgText();
+  assert.ok(t.includes("1. BREAK SHARP EDGES") && t.includes("QTY"), t.join("|"));
+  assert.equal(await page.inputValue("#dd-qty"), "4");
+  assert.ok((await stored()).moves.right[0] > 0);
+  await shot("drawmove-6-reloaded");
+  await page.click("#dd-close");
+});
+
+console.log(results.join("\n"));
+console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
+await browser.close(); await server.close();
+process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);

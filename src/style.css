@@ -578,6 +578,22 @@ body.sketching #tools { display: none; }
 .ddlg-sel span { color: var(--muted); }
 .ddlg-side .btn { flex: none; height: 28px; padding: 0 12px; }
 .ddlg-prev.placing, .ddlg-prev.placing svg, .ddlg-prev.placing .dim { cursor: crosshair; }
+.ddlg-prevwrap { position: relative; min-height: 0; display: grid; }
+.ddlg-prevwrap > .ddlg-prev { min-height: 0; overflow: hidden; touch-action: none; }
+.ddlg-zoom { position: absolute; right: 10px; top: 10px; display: flex; gap: 4px; }
+.ddlg-zoom .btn { flex: none; height: 26px; min-width: 30px; padding: 0 8px; font-variant-numeric: tabular-nums; }
+.ddlg-prev g[data-grp]:not(.dim) { pointer-events: none; }
+.ddlg-prev .handle { fill: transparent; stroke: none; pointer-events: all; cursor: move; }
+.ddlg-prev .handle[data-drag="x"] { cursor: ew-resize; }
+.ddlg-prev .handle[data-drag="y"] { cursor: ns-resize; }
+.ddlg-prev .handle:hover { fill: rgba(56, 132, 255, 0.05); }
+.ddlg-prev .handle.sel { fill: rgba(240, 140, 0, 0.08); }
+.ddlg-prev g[data-grp^="note:"].sel { color: var(--select); }
+.ddlg-prev.zoomed svg { cursor: grab; }
+.ddlg-prev.dragging, .ddlg-prev.dragging svg, .ddlg-prev.dragging * { cursor: grabbing; }
+.ddlg-note { margin: 6px 0; }
+.ddlg-note textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font: inherit; background: var(--solid); color: var(--text); resize: vertical; }
+.ddlg-note textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .ddlg-detail { margin: 8px 0; padding-top: 6px; border-top: 1px solid var(--line); }
 .ddlg-btns { display: flex; gap: 6px; justify-content: flex-end; margin: 4px 0; }
 .ddlg-hid { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0; }

@@ -27,6 +27,7 @@ import { matchEdges, matchFace } from "./match.ts";
 import type {
   AxisRef,
   BasePlane,
+  DrawingSettings,
   EdgeSig,
   ExtrudeFeature,
   FaceSig,
@@ -6385,23 +6386,36 @@ async function exportFile(kind: ExportKind): Promise<void> {
 
 // ---------- drawing dialog ----------
 
-function drawingMeta() {
-  return { name: state.doc.name || "Untitled", material: state.doc.material, holes: holeNotes(features()), chamfers: chamferNotes(features()) };
+/** What the title block shows of the part: the material may be another from the library, or none, for the drawing. */
+function drawingMeta(s: Partial<DrawingSettings> | undefined = state.doc.drawing) {
+  const pick = s?.material;
+  const lib = pick && pick !== "none" ? ALL_MATERIALS.find((m) => m.name === pick) : undefined;
+  const material = pick === "none" ? undefined : lib ? { name: lib.name, density: lib.density } : state.doc.material;
+  return { name: state.doc.name || "Untitled", material, holes: holeNotes(features()), chamfers: chamferNotes(features()) };
 }
 
 function openDrawing(): void {
+  // The first change in the window is one step of undo, so the part counts as changed and asks to be saved.
+  let stepped = false;
   openDrawingDialog({
     settings: () => state.doc.drawing,
     save: (s) => {
+      if (JSON.stringify(s) === JSON.stringify(state.doc.drawing)) return;
+      if (!stepped) {
+        pushUndo();
+        stepped = true;
+      }
       state.doc.drawing = s;
       autosave();
     },
-    sheet: (s) => kernel.drawingSheet(drawingMeta(), s),
-    pdf: (s) => kernel.drawingPDF(drawingMeta(), s),
-    dxf: (s) => kernel.drawingDXF(drawingMeta(), s),
+    sheet: (s) => kernel.drawingSheet(drawingMeta(s), s),
+    pdf: (s) => kernel.drawingPDF(drawingMeta(s), s),
+    dxf: (s) => kernel.drawingDXF(drawingMeta(s), s),
     write: saveAs,
     baseName: safeName,
     toast: (m) => toast(m),
+    materials: () => ALL_MATERIALS.map((m) => m.name),
+    partMaterial: () => state.doc.material?.name ?? null,
   });
 }
 

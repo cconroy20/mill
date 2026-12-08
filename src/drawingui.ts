@@ -1,8 +1,8 @@
 // Drawing dialog: a live preview of the sheet (the same primitives the PDF and DXF writers get, drawn as
 // inline SVG) and the controls that shape the sheet. Settings are stored in the part document.
 import type { SheetPrim } from "./dxf.ts";
-import type { DimInfo, Sheet } from "./drawing.ts";
-import type { DimOverride, DrawingSettings } from "./model.ts";
+import type { DimInfo, Handle, Sheet } from "./drawing.ts";
+import type { DimOverride, DrawingSettings, V2 } from "./model.ts";
 import { drawingOf, SCALES, SHEETS } from "./model.ts";
 import { STYLE, textWidth } from "./pdf.ts";
 import { h } from "./util.ts";
@@ -24,15 +24,16 @@ function textCorners(t: Extract<SheetPrim, { t: "text" }>): [number, number][] {
 }
 
 /**
- * The sheet as an SVG document in millimeters. Dimension primitives sit in groups of class "dim"
- * with a data-key, drawn above the rest, with wide invisible targets for clicking.
+ * The sheet as an SVG document in millimeters. A transparent box under each view, detail view and note takes the
+ * mouse for a drag; the lines of each sit in a group named for it (data-grp); dimension primitives sit in groups of
+ * class "dim" with a data-key, drawn above the rest, with wide invisible targets for clicking.
  */
 export function sheetToSVG(sheet: Sheet): string {
   const H = sheet.h;
   const X = (x: number) => num(x);
   const Y = (y: number) => num(H - y);
-  const plain: string[] = [];
-  const keyed = new Map<string, string[]>();
+  const plain = new Map<string, string[]>();
+  const keyed = new Map<string, { grp: string; els: string[] }>();
   const style = (layer: string) => {
     const st = STYLE[layer] ?? { w: 0.25 };
     return `stroke-width="${st.w}"${st.dash ? ` stroke-dasharray="${st.dash[0]} ${st.dash[1]}"` : ""}`;
@@ -73,17 +74,27 @@ export function sheetToSVG(sheet: Sheet): string {
         break;
       }
     }
+    const grp = p.grp ?? "";
     if (p.key) {
-      const list = keyed.get(p.key) ?? [];
-      list.push(...out, ...hit);
-      keyed.set(p.key, list);
-    } else plain.push(...out);
+      const g = keyed.get(p.key) ?? { grp, els: [] };
+      g.els.push(...out, ...hit);
+      keyed.set(p.key, g);
+    } else {
+      const list = plain.get(grp) ?? [];
+      list.push(...out);
+      plain.set(grp, list);
+    }
   }
-  const groups = [...keyed].map(([k, els]) => `<g class="dim" data-key="${esc(k)}">${els.join("")}</g>`);
+  const dragOf = new Map((sheet.dims ?? []).map((d) => [d.key, d.drag ?? ""] as const));
+  const handles = (sheet.handles ?? []).map(
+    (hd) => `<rect class="handle" data-grp="${esc(hd.grp)}" data-drag="${hd.drag}" x="${X(hd.box.x0)}" y="${Y(hd.box.y1)}" width="${num(hd.box.x1 - hd.box.x0)}" height="${num(hd.box.y1 - hd.box.y0)}"/>`,
+  );
+  const groups = [...plain].map(([grp, els]) => (grp ? `<g data-grp="${esc(grp)}">${els.join("")}</g>` : els.join("")));
+  const dims = [...keyed].map(([k, g]) => `<g class="dim" data-key="${esc(k)}"${g.grp ? ` data-grp="${esc(g.grp)}"` : ""}${dragOf.get(k) ? ` data-drag="${dragOf.get(k)}"` : ""}>${g.els.join("")}</g>`);
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${num(sheet.w)} ${num(H)}" data-sheet="${sheet.size}" data-scale="${esc(sheet.scaleLabel)}">` +
     `<rect x="0" y="0" width="${num(sheet.w)}" height="${num(H)}" fill="#fff"/>` +
-    `<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" font-family="Helvetica, Arial, sans-serif">${plain.join("")}${groups.join("")}</g></svg>`
+    `<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" font-family="Helvetica, Arial, sans-serif"><g class="handles">${handles.join("")}</g>${groups.join("")}${dims.join("")}</g></svg>`
   );
 }
 
@@ -98,6 +109,10 @@ export interface DrawingHost {
   write(name: string, data: string | ArrayBuffer, mime: string, kind: string, ext: string): Promise<boolean>;
   baseName(): string;
   toast(msg: string): void;
+  /** The names of the materials of the library, for the title block. */
+  materials(): string[];
+  /** The material of the part, or null. */
+  partMaterial(): string | null;
 }
 
 const STD_SCALES = SCALES.map((s) => ({ v: s, label: s >= 1 ? `${s}:1` : `1:${Math.round(1 / s)}` }));
@@ -121,6 +136,15 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
 
   const persist = () => host.save(JSON.parse(JSON.stringify(st)));
   const preview = h("div", { id: "drawprev", class: "ddlg-prev" });
+  // Zoom of the preview: 1 shows the whole sheet; the center is a point of the sheet in SVG units (y down).
+  const zoom = { k: 1, cx: 0, cy: 0 };
+  const zoomBtn = (id: string, label: string, title: string, fn: () => void) => h("button", { type: "button", class: "btn", id, title, "aria-label": title, onclick: fn }, label);
+  const zoomBar = h("div", { class: "ddlg-zoom" },
+    zoomBtn("dd-zoomin", "+", "Zoom in", () => zoomBy(1.5)),
+    zoomBtn("dd-zoomout", "\u2212", "Zoom out", () => zoomBy(1 / 1.5)),
+    zoomBtn("dd-zoomfit", "Fit", "Show the whole sheet", () => zoomTo(1)),
+  );
+  const prevWrap = h("div", { class: "ddlg-prevwrap" }, preview, zoomBar);
   const status = h("div", { id: "drawstatus", class: "ddlg-status" });
   const selBox = h("div", { id: "drawsel", class: "ddlg-group" });
   const hiddenBox = h("div", { id: "drawhidden", class: "ddlg-group" });
@@ -136,6 +160,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         if (mine !== seq) return;
         sheet = sh;
         preview.innerHTML = sheetToSVG(sh);
+        applyZoom();
         (preview as HTMLElement & { sheet?: Sheet }).sheet = sh; // for the tests, which aim clicks at the views
         const warn = sh.fits ? "" : " The views do not fit this sheet at this scale.";
         status.textContent = placing !== null ? placeHint() : `Sheet ${sh.size}, scale ${sh.scaleLabel}.${warn}`;
@@ -149,6 +174,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         markSelected();
         renderSelected(false);
         renderHidden();
+        markNote();
       } catch (err: any) {
         if (mine !== seq) return;
         sheet = null;
@@ -161,6 +187,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     fn();
     persist();
     refresh();
+    const reset = side.querySelector("#dd-resetpos") as HTMLButtonElement | null;
+    if (reset) reset.disabled = !moved();
   };
 
   // ----- preview selection -----
@@ -204,12 +232,161 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     return true;
   };
   preview.addEventListener("click", (ev) => {
+    if (dragged) {
+      dragged = false;
+      return;
+    }
     if (placing !== null && placeAt(ev)) return;
     const g = (ev.target as Element).closest?.(".dim") as HTMLElement | null;
     selected = g ? (g.dataset.key ?? null) : null;
     markSelected();
     renderSelected();
+    // A click on a note picks its text in the side panel.
+    const hd = (ev.target as Element).closest?.(".handle") as HTMLElement | null;
+    const n = !g && hd?.dataset.grp?.startsWith("note:") ? Number(hd.dataset.grp.slice(5)) : null;
+    noteSel = n;
+    markNote();
+    if (n !== null) {
+      const area = side.querySelector(`#dd-note${n}`) as HTMLTextAreaElement | null;
+      area?.scrollIntoView({ block: "nearest" });
+      area?.focus();
+    }
   });
+
+  // ----- dragging, zoom and pan -----
+  let dragged = false;
+  let noteSel: number | null = null;
+  const markNote = () => {
+    preview.querySelectorAll('[data-grp^="note:"]').forEach((el) => el.classList.toggle("sel", (el as HTMLElement).dataset.grp === `note:${noteSel}`));
+  };
+  const svgEl = () => preview.querySelector("svg") as SVGSVGElement | null;
+  const applyZoom = () => {
+    const svg = svgEl();
+    if (!svg || !sheet) return;
+    if (zoom.k <= 1) Object.assign(zoom, { k: 1, cx: sheet.w / 2, cy: sheet.h / 2 });
+    const w = sheet.w / zoom.k;
+    const hh = sheet.h / zoom.k;
+    svg.setAttribute("viewBox", `${num(zoom.cx - w / 2)} ${num(zoom.cy - hh / 2)} ${num(w)} ${num(hh)}`);
+    preview.classList.toggle("zoomed", zoom.k > 1);
+  };
+  /** The point of the sheet (SVG units, y down) under a point of the screen. */
+  const svgPoint = (x: number, y: number): DOMPoint | null => {
+    const ctm = svgEl()?.getScreenCTM();
+    return ctm ? new DOMPoint(x, y).matrixTransform(ctm.inverse()) : null;
+  };
+  /** Zoom to k, keeping the point of the sheet under the screen point (x, y) where it is (the middle by default). */
+  const zoomTo = (k: number, x?: number, y?: number) => {
+    const svg = svgEl();
+    if (!svg || !sheet) return;
+    const r = svg.getBoundingClientRect();
+    const sx = x ?? r.left + r.width / 2;
+    const sy = y ?? r.top + r.height / 2;
+    const before = svgPoint(sx, sy);
+    zoom.k = Math.max(1, Math.min(24, k));
+    applyZoom();
+    const after = svgPoint(sx, sy);
+    if (before && after && zoom.k > 1) {
+      zoom.cx += before.x - after.x;
+      zoom.cy += before.y - after.y;
+      applyZoom();
+    }
+  };
+  const zoomBy = (f: number, x?: number, y?: number) => zoomTo(zoom.k * f, x, y);
+  preview.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    zoomBy(Math.exp(-ev.deltaY * (ev.ctrlKey ? 0.01 : 0.0015)), ev.clientX, ev.clientY);
+  }, { passive: false });
+
+  /** What a press on the preview would drag: a dimension, a view, a detail view or a note, or the sheet (pan). */
+  type Grab =
+    | { kind: "dim"; info: DimInfo; els: Element[] }
+    | { kind: "grp"; hd: Handle; els: Element[] }
+    | { kind: "pan"; cx: number; cy: number };
+  let grab: { what: Grab; x: number; y: number; d: V2; id: number } | null = null;
+  const handleOf = (grp: string) => sheet?.handles.find((q) => q.grp === grp);
+  preview.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0 || placing !== null || !sheet) return;
+    const t = ev.target as Element;
+    const g = t.closest?.(".dim") as HTMLElement | null;
+    const hd = t.closest?.(".handle") as HTMLElement | null;
+    let what: Grab | null = null;
+    const info = g ? sheet.dims.find((d) => d.key === g.dataset.key) : undefined;
+    if (g && info?.drag) what = { kind: "dim", info, els: [g] };
+    else if (!g && hd?.dataset.grp) {
+      const handle = handleOf(hd.dataset.grp);
+      // The front view carries the top and right views and everything on them.
+      const grps = handle?.grp === "view:front" ? ["view:front", "view:top", "view:right"] : [hd.dataset.grp];
+      if (handle) what = { kind: "grp", hd: handle, els: grps.flatMap((q) => [...preview.querySelectorAll(`[data-grp="${q}"]`)]) };
+    } else if (!g && zoom.k > 1) what = { kind: "pan", cx: zoom.cx, cy: zoom.cy };
+    if (!what) return;
+    grab = { what, x: ev.clientX, y: ev.clientY, d: [0, 0], id: ev.pointerId };
+  });
+  preview.addEventListener("pointermove", (ev) => {
+    if (!grab || ev.pointerId !== grab.id) return;
+    const ctm = svgEl()?.getScreenCTM();
+    if (!ctm) return;
+    const dxs = ev.clientX - grab.x;
+    const dys = ev.clientY - grab.y;
+    if (!dragged && Math.hypot(dxs, dys) < 4) return;
+    if (!dragged) {
+      dragged = true;
+      preview.setPointerCapture(ev.pointerId);
+      preview.classList.add("dragging");
+    }
+    // Screen pixels to sheet millimeters (the sheet's y runs up).
+    let dx = dxs / ctm.a;
+    let dy = -dys / ctm.d;
+    const w = grab.what;
+    if (w.kind === "pan") {
+      zoom.cx = w.cx - dx;
+      zoom.cy = w.cy + dy;
+      applyZoom();
+      return;
+    }
+    const drag = w.kind === "dim" ? w.info.drag : w.hd.drag;
+    if (drag === "x") dy = 0;
+    if (drag === "y") dx = 0;
+    grab.d = [dx, dy];
+    for (const el of w.els) el.setAttribute("transform", `translate(${num(dx)} ${num(-dy)})`);
+  });
+  const endDrag = (ev: PointerEvent) => {
+    if (!grab || ev.pointerId !== grab.id) return;
+    const { what, d } = grab;
+    grab = null;
+    preview.classList.remove("dragging");
+    if (!dragged) return;
+    if (what.kind !== "pan" && Math.hypot(d[0], d[1]) > 1e-6) commitMove(what, d);
+    // The click that ends a drag is not a selection; a pan that ends on the sheet sends no click.
+    setTimeout(() => (dragged = false), 0);
+  };
+  preview.addEventListener("pointerup", endDrag);
+  preview.addEventListener("pointercancel", endDrag);
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  const plus = (a: V2 | undefined, d: V2): V2 => [r1((a?.[0] ?? 0) + d[0]), r1((a?.[1] ?? 0) + d[1])];
+  const centerOf = (hd: Handle): V2 => [(hd.box.x0 + hd.box.x1) / 2, (hd.box.y0 + hd.box.y1) / 2];
+  function commitMove(what: Exclude<Grab, { kind: "pan" }>, d: V2) {
+    change(() => {
+      if (what.kind === "dim") {
+        const { info } = what;
+        const o = overrideOf(info.key);
+        if (info.drag === "xy") o.at = plus(info.anchor, d);
+        else o.offset = r1((o.offset ?? 0) + (info.out ?? 1) * (info.drag === "x" ? d[0] : d[1]));
+        return;
+      }
+      const g = what.hd.grp;
+      if (g === "view:front" || g === "view:top" || g === "view:right") {
+        const k = g.slice(5) as "front" | "top" | "right";
+        st.moves[k] = plus(st.moves[k], d);
+      } else if (g === "view:iso") st.moves.iso = plus(centerOf(what.hd), d);
+      else if (g.startsWith("detail:")) {
+        const i = Number(g.slice(7));
+        if (st.details[i]) st.details[i].at = plus(centerOf(what.hd), d);
+      } else if (g.startsWith("note:")) {
+        const i = Number(g.slice(5));
+        if (st.notes[i]) st.notes[i].at = plus([what.hd.box.x0, what.hd.box.y1], d);
+      }
+    });
+  }
 
   // ----- control builders -----
   const seg = <T extends string | number | boolean>(options: { v: T; label: string }[], get: () => T, set: (v: T) => void, id?: string) => {
@@ -228,6 +405,25 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     const el = h("input", { id, type: "text", class: cls, value, spellcheck: false, oninput: () => set(el.value) });
     return el;
   };
+  const area = (id: string, value: string, set: (v: string) => void) => {
+    const el = h("textarea", { id, rows: 3, spellcheck: false, oninput: () => set((el as HTMLTextAreaElement).value) }) as HTMLTextAreaElement;
+    el.value = value;
+    return el;
+  };
+  const moved = () => Object.keys(st.moves).length > 0 || st.details.some((d) => d.at) || st.notes.some((n) => n.at) || Object.values(st.overrides).some((o) => o.offset || o.at);
+  const resetPositions = () => {
+    change(() => {
+      st.moves = {};
+      for (const d of st.details) delete d.at;
+      for (const n of st.notes) delete n.at;
+      for (const key of Object.keys(st.overrides)) {
+        delete st.overrides[key].offset;
+        delete st.overrides[key].at;
+        tidy(key);
+      }
+    });
+    build();
+  };
   const toggle = (id: string, label: string, get: () => boolean, set: (v: boolean) => void) => {
     const el = h("label", { class: "check" }, h("input", { id, type: "checkbox", checked: get(), onchange: (e: Event) => set((e.target as HTMLInputElement).checked) }), label);
     return el;
@@ -237,7 +433,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   const overrideOf = (key: string): DimOverride => (st.overrides[key] ??= {});
   const tidy = (key: string) => {
     const o = st.overrides[key];
-    if (o && !o.hidden && !o.tol && !o.fit && !o.thread && !o.prefix && !o.suffix) delete st.overrides[key];
+    if (o && !o.hidden && !o.tol && !o.fit && !o.thread && !o.prefix && !o.suffix && !o.offset && !o.at) delete st.overrides[key];
   };
   const numOf = (v: string): number | null => {
     const n = Number(v.replace(/^\+/, ""));
@@ -333,11 +529,17 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
 
   // ----- controls -----
   const side = h("aside", { class: "ddlg-side" });
+  /** The part's own material first (or None), then None when the part has one, then the library. */
+  const materialOptions = () => {
+    const own = host.partMaterial();
+    return [{ v: "", label: own ?? "None" }, ...(own ? [{ v: "none", label: "None" }] : []), ...host.materials().filter((m) => m !== own).map((m) => ({ v: m, label: m }))];
+  };
   const build = () => {
     side.replaceChildren(
       h("h4", {}, "Sheet"),
       row("Sheet size", select("dd-sheet", [{ v: "auto", label: "Auto (smallest ANSI)" }, ...SHEETS.map((s) => ({ v: s.size, label: s.label }))], st.sheet, (v) => change(() => (st.sheet = v as DrawingSettings["sheet"])))),
       row("Scale", select("dd-scale", [{ v: "auto", label: "Auto" }, ...STD_SCALES.map((s) => ({ v: String(s.v), label: s.label }))], String(st.scale), (v) => change(() => (st.scale = v === "auto" ? "auto" : Number(v))))),
+      h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-resetpos", title: "Put every view, dimension and note moved by hand back where the sheet places it", disabled: !moved(), onclick: resetPositions }, "Reset positions")),
       h("h4", {}, "Views"),
       h("div", { class: "ddlg-checks" },
         toggle("dd-front", "Front", () => st.views.front, (v) => change(() => (st.views.front = v))),
@@ -366,7 +568,21 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       row("Units", seg([{ v: "mm", label: "mm" }, { v: "inch", label: "inch [mm]" }], () => st.units, (v) => change(() => (st.units = v as DrawingSettings["units"])), "dd-units")),
       selBox,
       hiddenBox,
+      h("h4", {}, "Notes"),
+      ...st.notes.map((n, i) =>
+        h("div", { class: "ddlg-note", "data-note": String(i) },
+          area(`dd-note${i}`, n.text, (v) => change(() => (st.notes[i].text = v))),
+          h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: `dd-notedel${i}`, onclick: () => { change(() => st.notes.splice(i, 1)); noteSel = null; build(); } }, "Delete")),
+        ),
+      ),
+      h("button", { type: "button", class: "btn", id: "dd-noteadd", title: "A note goes in free space near the lower left corner; drag it anywhere", onclick: () => {
+        change(() => st.notes.push({ text: "" }));
+        build();
+        (side.querySelector(`#dd-note${st.notes.length - 1}`) as HTMLTextAreaElement | null)?.focus();
+      } }, "Add note"),
       h("h4", {}, "Title block"),
+      row("Material", select("dd-material", materialOptions(), st.material, (v) => change(() => (st.material = v)))),
+      row("Quantity", text("dd-qty", st.quantity, (v) => change(() => (st.quantity = v)), "short")),
       row("General tolerance", text("dd-tol", st.tolerance, (v) => change(() => (st.tolerance = v)), "wide")),
       row("Drawn by", text("dd-by", st.drawnBy, (v) => change(() => (st.drawnBy = v)), "wide")),
       row("Drawing number", text("dd-num", st.number, (v) => change(() => (st.number = v)), "wide")),
@@ -393,7 +609,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   const overlay = h("div", { id: "drawdlg", class: "ddlg-dim" },
     h("div", { class: "ddlg", role: "dialog", "aria-label": "Drawing" },
       h("header", {}, h("h3", {}, "Drawing"), status),
-      h("div", { class: "ddlg-body" }, preview, side),
+      h("div", { class: "ddlg-body" }, prevWrap, side),
       h("footer", {},
         h("button", { type: "button", class: "btn primary", id: "dd-pdfbtn", onclick: () => void save("pdf") }, "Save PDF"),
         h("button", { type: "button", class: "btn", id: "dd-dxfbtn", onclick: () => void save("dxf") }, "Save DXF"),

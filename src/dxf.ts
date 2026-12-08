@@ -4,12 +4,15 @@ import { K, R } from "./kernel/index.ts";
 import type { Frame, Profile, V2, V3 } from "./model.ts";
 import { bulgeArc, cornerRadius, dot, faceFrame, polySegments, profileOutline, sub, unit } from "./model.ts";
 
-/** `key` names the drawing dimension a primitive belongs to (the preview uses it for selection; files ignore it). */
+/**
+ * `key` names the drawing dimension a primitive belongs to (the preview uses it for selection), and `grp` the part
+ * of the sheet that moves with it when dragged: a view, a detail view or a note. Files ignore both.
+ */
 export type Prim =
-  | { t: "line"; a: V2; b: V2; layer?: string; key?: string }
-  | { t: "circle"; c: V2; r: number; layer?: string; key?: string }
-  | { t: "arc"; c: V2; r: number; a0: number; a1: number; layer?: string; key?: string } // degrees, counterclockwise from a0 to a1
-  | { t: "poly"; pts: V2[]; closed: boolean; layer?: string; key?: string };
+  | { t: "line"; a: V2; b: V2; layer?: string; key?: string; grp?: string }
+  | { t: "circle"; c: V2; r: number; layer?: string; key?: string; grp?: string }
+  | { t: "arc"; c: V2; r: number; a0: number; a1: number; layer?: string; key?: string; grp?: string } // degrees, counterclockwise from a0 to a1
+  | { t: "poly"; pts: V2[]; closed: boolean; layer?: string; key?: string; grp?: string };
 
 /** Text on a drawing sheet. `p` is the baseline anchor; `h` is the cap height-ish text height. */
 export interface TextPrim {
@@ -21,6 +24,7 @@ export interface TextPrim {
   align?: "l" | "c" | "r";
   layer?: string;
   key?: string;
+  grp?: string;
 }
 /** Filled triangle (arrowheads). */
 export interface TriPrim {
@@ -28,6 +32,7 @@ export interface TriPrim {
   pts: [V2, V2, V2];
   layer?: string;
   key?: string;
+  grp?: string;
 }
 /** Everything a drawing sheet can hold. */
 export type SheetPrim = Prim | TextPrim | TriPrim;

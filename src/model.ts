@@ -464,6 +464,10 @@ export interface DimOverride {
   fit?: string;
   /** A diameter callout names a thread (M8x1.25, 1/4-20 UNC): the callout reads the thread, drawn as a thin arc. */
   thread?: string;
+  /** A linear or ordinate dimension moved by hand: paper mm farther from the view (negative: closer). */
+  offset?: number;
+  /** A callout moved by hand: the bend of its leader, paper mm from the origin of the view it points into. */
+  at?: V2;
 }
 /** A detail view: a circle on one of the views, drawn again larger elsewhere on the sheet. */
 export interface DetailView {
@@ -473,6 +477,13 @@ export interface DetailView {
   r: number;
   /** How many times larger than the sheet scale the detail is drawn. */
   k: number;
+  /** Moved by hand: the center of the enlarged view with its label, paper mm on the sheet. */
+  at?: V2;
+}
+/** A note on the sheet: lines of text, at the top left corner given (paper mm), or in free space when not moved. */
+export interface DrawingNote {
+  text: string;
+  at?: V2;
 }
 export interface DrawingSettings {
   sheet: DrawingSheetName;
@@ -492,6 +503,17 @@ export interface DrawingSettings {
   revision: string;
   overrides: Record<string, DimOverride>;
   details: DetailView[];
+  notes: DrawingNote[];
+  /**
+   * Views moved by hand, paper mm. The front view carries the top and right views with it; the top view moves only
+   * up and down and the right view only sideways, so the projections stay lined up (without the front view the two
+   * move freely). The isometric view is placed by its center.
+   */
+  moves: { front?: V2; top?: V2; right?: V2; iso?: V2 };
+  /** How many to make, for the title block; empty leaves the box out. */
+  quantity: string;
+  /** A material for the title block in place of the part's own ("" keeps the part's, "none" leaves it out). */
+  material: string;
 }
 
 export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
@@ -507,10 +529,14 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   drawnBy: "",
   number: "",
   revision: "",
+  quantity: "",
+  material: "",
   ...d,
   views: { front: true, top: true, right: true, iso: true, ...d?.views },
   overrides: { ...d?.overrides },
   details: [...(d?.details ?? [])],
+  notes: [...(d?.notes ?? [])],
+  moves: { ...d?.moves },
 });
 
 /** Corner radius of a rectangle, limited to what fits. */

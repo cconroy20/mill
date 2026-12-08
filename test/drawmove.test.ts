@@ -1,0 +1,142 @@
+// Moving parts of a drawing sheet by hand: views, dimension lines, callouts, detail views, the isometric view and
+// notes; and the quantity and material of the title block.
+import { test, before } from "node:test";
+import assert from "node:assert/strict";
+import { initKernel } from "./setup.ts";
+import { Engine } from "../src/engine.ts";
+import type { SheetPrim } from "../src/dxf.ts";
+import { drawingSheet, textBox } from "../src/drawing.ts";
+import type { Sheet } from "../src/drawing.ts";
+import { sheetToSVG } from "../src/drawingui.ts";
+import type { DrawingSettings } from "../src/model.ts";
+
+let eng: Engine;
+const meta = { name: "Mounting block", material: { name: "6061-T6 aluminum", density: 2.7 }, date: "2026-12-08" };
+before(async () => {
+  await initKernel();
+  eng = new Engine();
+  const profiles: any[] = [{ type: "rect", x: 40, y: 25, w: 80, h: 50 }];
+  for (const [x, y] of [[10, 10], [70, 10], [10, 40], [70, 40]]) profiles.push({ type: "circle", x, y, r: 3 });
+  const r = eng.rebuild([
+    { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 12, op: "add" },
+  ] as any);
+  assert.deepEqual(r.errors, {});
+});
+
+const sheetOf = (st: Partial<DrawingSettings> = {}): Sheet => drawingSheet(eng.body, meta, { sheet: "B", scale: 2, ...st });
+const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol, `expected ${b}, got ${a}`);
+const frame = (sh: Sheet, n: string) => sh.frames.find((f) => f.name === n)!;
+const handle = (sh: Sheet, g: string) => sh.handles.find((q) => q.grp === g)!;
+const ofKey = (sh: Sheet, key: string) => sh.prims.filter((p) => p.key === key);
+const firstText = (ps: SheetPrim[]) => ps.find((p): p is Extract<SheetPrim, { t: "text" }> => p.t === "text")!;
+
+test("the front view carries the top and right views; the top view moves up and down, the right view sideways", () => {
+  const base = sheetOf();
+  assert.deepEqual(base.handles.filter((q) => q.grp.startsWith("view:")).map((q) => [q.grp, q.drag]), [["view:front", "xy"], ["view:top", "y"], ["view:right", "x"], ["view:iso", "xy"]]);
+  const moved = sheetOf({ moves: { front: [10, -5], top: [7, 3], right: [4, 9] } });
+  near(frame(moved, "front").x - frame(base, "front").x, 10);
+  near(frame(moved, "front").y - frame(base, "front").y, -5);
+  // The top view keeps its column over the front view; the right view keeps its row.
+  near(frame(moved, "top").x - frame(base, "top").x, 10);
+  near(frame(moved, "top").y - frame(base, "top").y, -5 + 3);
+  near(frame(moved, "right").x - frame(base, "right").x, 10 + 4);
+  near(frame(moved, "right").y - frame(base, "right").y, -5);
+  // The dimensions of a view go with the view.
+  const key = base.dims.find((d) => d.grp === "view:front" && d.drag)!.key;
+  const a = firstText(ofKey(base, key));
+  const b = firstText(ofKey(moved, key));
+  near(b.p[0] - a.p[0], 10, 1e-6);
+  near(b.p[1] - a.p[1], -5, 1e-6);
+  assert.ok(moved.fits);
+});
+
+test("without the front view, the top and right views move freely", () => {
+  const base = sheetOf({ views: { front: false, top: true, right: true, iso: false } });
+  assert.equal(handle(base, "view:top").drag, "xy");
+  assert.equal(handle(base, "view:right").drag, "xy");
+  const moved = sheetOf({ views: { front: false, top: true, right: true, iso: false }, moves: { top: [5, 6], right: [-3, 2] } });
+  near(frame(moved, "top").x - frame(base, "top").x, 5);
+  near(frame(moved, "top").y - frame(base, "top").y, 6);
+  near(frame(moved, "right").x - frame(base, "right").x, -3);
+  near(frame(moved, "right").y - frame(base, "right").y, 2);
+});
+
+test("a dimension line moves away from its view, and a callout goes where it is put with its leader on the hole", () => {
+  const base = sheetOf();
+  const dim = base.dims.find((d) => d.drag === "y" && d.out)!;
+  const moved = sheetOf({ overrides: { [dim.key]: { offset: 5 } } });
+  const a = firstText(ofKey(base, dim.key));
+  const b = firstText(ofKey(moved, dim.key));
+  near(b.p[1] - a.p[1], dim.out! * 5, 1e-6);
+  near(b.p[0], a.p[0], 1e-6);
+
+  const call = base.dims.find((d) => d.key.startsWith("dia:top:"))!;
+  assert.equal(call.drag, "xy");
+  const at: [number, number] = [call.anchor![0] + 6, call.anchor![1] + 4];
+  const put = sheetOf({ overrides: { [call.key]: { at } } });
+  const info = put.dims.find((d) => d.key === call.key)!;
+  near(info.anchor![0], at[0], 1e-9);
+  near(info.anchor![1], at[1], 1e-9);
+  // The leader starts on one of the four holes (radius 3 at 2:1), on the line toward its center.
+  const leader = ofKey(put, call.key).find((p): p is Extract<SheetPrim, { t: "line" }> => p.t === "line")!;
+  const f = frame(put, "top");
+  const centers = [[10, 10], [70, 10], [10, 40], [70, 40]].map(([x, y]) => [(x - f.u0) * 2 + f.x, (y - f.v0) * 2 + f.y]);
+  const d = Math.min(...centers.map((q) => Math.hypot(leader.a[0] - q[0], leader.a[1] - q[1])));
+  near(d, 6, 1e-6);
+});
+
+test("detail views, the isometric view and notes stand where they are put", () => {
+  const sh = sheetOf({
+    details: [{ view: "top", c: [10, 10], r: 6, k: 2, at: [70, 70] }],
+    moves: { iso: [330, 200] },
+    notes: [{ text: "NOTES:\n1. BREAK SHARP EDGES" }, { text: "2. ANODIZE BLACK", at: [40, 120] }, { text: "  " }],
+  });
+  const det = handle(sh, "detail:0").box;
+  near((det.x0 + det.x1) / 2, 70);
+  near((det.y0 + det.y1) / 2, 70);
+  const iso = handle(sh, "view:iso").box;
+  near((iso.x0 + iso.x1) / 2, 330);
+  near((iso.y0 + iso.y1) / 2, 200);
+  // A blank note is left out; a note not moved stands in free space inside the border, clear of the title block.
+  assert.equal(sh.handles.filter((q) => q.grp.startsWith("note:")).length, 2);
+  const n0 = sh.prims.filter((p) => p.grp === "note:0" && p.t === "text") as Extract<SheetPrim, { t: "text" }>[];
+  assert.deepEqual(n0.map((t) => t.s), ["NOTES:", "1. BREAK SHARP EDGES"]);
+  assert.ok(n0.every((t) => t.layer === "NOTES"));
+  const b0 = handle(sh, "note:0").box;
+  assert.ok(b0.x0 >= 10 && b0.y0 >= 10 && b0.x1 <= sh.w - 10);
+  assert.ok(b0.x1 < sh.w - 10 - 130 || b0.y0 > 60, "clear of the title block");
+  const b1 = handle(sh, "note:1").box;
+  near(b1.x0, 40);
+  near(b1.y1, 120);
+  assert.ok(sh.fits);
+  // Moved off the sheet, the sheet says the drawing does not fit.
+  assert.equal(sheetOf({ moves: { front: [400, 0] } }).fits, false);
+});
+
+test("the title block takes a quantity, and the material the drawing names", () => {
+  const titles = (sh: Sheet) => sh.prims.filter((p) => p.t === "text" && p.layer === "TITLE").map((p) => (p as any).s as string);
+  let t = titles(sheetOf({ quantity: "4" }));
+  assert.ok(t.includes("QTY") && t.includes("4") && t.includes("6061-T6 aluminum") && t.includes("MASS"));
+  t = titles(sheetOf());
+  assert.ok(!t.includes("QTY"));
+  // A part with no material and a quantity still has the row, with the material left blank.
+  t = titles(drawingSheet(eng.body, { name: "Plain", date: "2026-12-08" }, { quantity: "2" }));
+  assert.ok(t.includes("MATERIAL") && t.includes("QTY") && t.includes("2"));
+});
+
+test("the preview marks what can be dragged", () => {
+  const sh = sheetOf({ notes: [{ text: "NOTE" }] });
+  const svg = sheetToSVG(sh);
+  assert.match(svg, /<rect class="handle" data-grp="view:front" data-drag="xy"/);
+  assert.match(svg, /<rect class="handle" data-grp="view:top" data-drag="y"/);
+  assert.match(svg, /<rect class="handle" data-grp="note:0" data-drag="xy"/);
+  assert.match(svg, /<g class="dim" data-key="dia:top:[^"]+" data-grp="view:top" data-drag="xy">/);
+  assert.match(svg, /<g data-grp="view:right">/);
+  // Text boxes of every note lie inside its handle.
+  const box = handle(sh, "note:0").box;
+  for (const p of sh.prims.filter((q) => q.grp === "note:0" && q.t === "text")) {
+    const b = textBox(p as any);
+    assert.ok(b.x0 >= box.x0 - 0.5 && b.x1 <= box.x1 + 0.5 && b.y0 >= box.y0 - 1 && b.y1 <= box.y1 + 0.5, JSON.stringify([b, box]));
+  }
+});
