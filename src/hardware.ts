@@ -8,7 +8,7 @@ import { emptyDocument } from "./model.ts";
 import type { Feature, PartDocument, V2, V3 } from "./model.ts";
 import { ALL_MATERIALS } from "./materials.ts";
 
-export type HardwareKind = "shcs" | "nut" | "washer" | "pin" | "shcs_in" | "bhcs" | "fhcs";
+export type HardwareKind = "shcs" | "nut" | "washer" | "pin" | "shcs_in" | "bhcs" | "fhcs" | "bhcs_in" | "fhcs_in";
 
 export interface HardwareFamily {
   kind: HardwareKind;
@@ -33,7 +33,7 @@ export interface HardwareFamily {
 /** Inches to millimeters, exact by definition. */
 const IN = 25.4;
 
-// ISO 4762:2004 (hexagon socket head cap screws), Table 1, sizes M1.6 to M12. Columns: thread diameter d,
+// ISO 4762:2004 (hexagon socket head cap screws), Table 1, sizes M1.6 to M12 (M14 to M36 below). Columns: thread diameter d,
 // thread length b (ref.), head diameter dk (max., plain heads), head height k (max.), socket width across
 // flats s (nom.), socket depth t (min.).
 const SHCS: Record<string, { d: number; b: number; dk: number; k: number; s: number; t: number }> = {
@@ -47,10 +47,15 @@ const SHCS: Record<string, { d: number; b: number; dk: number; k: number; s: num
   M8: { d: 8, b: 28, dk: 13.0, k: 8.0, s: 6, t: 4 },
   M10: { d: 10, b: 32, dk: 16.0, k: 10.0, s: 8, t: 5 },
   M12: { d: 12, b: 36, dk: 18.0, k: 12.0, s: 10, t: 6 },
-  // M16 and M20 are not on the page of the 2004 preview; they are read from Table 1 (continued) of ISO 4762:1997,
-  // whose M10 and M12 columns agree with the rows above.
+  // M14 and M16 to M36 are not on the page of the 2004 preview; they are read from Table 1 (continued) of ISO
+  // 4762:1997, whose M10 and M12 columns agree with the rows above. The standard prints M14 in parentheses, as a
+  // size to avoid.
+  M14: { d: 14, b: 40, dk: 21.0, k: 14.0, s: 12, t: 7 },
   M16: { d: 16, b: 44, dk: 24.0, k: 16.0, s: 14, t: 8 },
   M20: { d: 20, b: 52, dk: 30.0, k: 20.0, s: 17, t: 10 },
+  M24: { d: 24, b: 60, dk: 36.0, k: 24.0, s: 19, t: 12 },
+  M30: { d: 30, b: 72, dk: 45.0, k: 30.0, s: 22, t: 15.5 },
+  M36: { d: 36, b: 84, dk: 54.0, k: 36.0, s: 27, t: 19 },
 };
 // ISO 4762:2004, Table 1: the nominal lengths l. The standard makes each thread size in only a part of this list.
 const SHCS_LENGTHS = [2.5, 3, 4, 5, 6, 8, 10, 12, 16, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 180, 200, 220, 240, 260, 280, 300];
@@ -112,25 +117,115 @@ const PIN: Record<string, { d: number; c: number }> = {
 // continues to longer pins on a page that was not available, so any length may be typed.
 const PIN_LENGTHS = [3, 4, 5, 6, 8, 10, 12, 14, 16];
 
-// ASME B18.3 inch socket head cap screws (UNC), as tabulated in the Unbrako Engineering Guide, "Socket Head Cap
-// Screws, 1960 Series, Dimensions" (Dimensions: ANSI/ASME B18.3). Values are inches, exactly as printed; the
-// model multiplies by 25.4. Columns: threads per inch (UNRC), head diameter A (max.), body diameter D (max.),
-// head height H (max.), hex socket size J (nom.), key engagement T (min.). Sizes #4 to 1/2.
-const SHCS_IN: Record<string, { tpi: number; A: number; D: number; H: number; J: number; T: number }> = {
-  "#4-40": { tpi: 40, A: 0.183, D: 0.112, H: 0.112, J: 0.094, T: 0.051 },
-  "#5-40": { tpi: 40, A: 0.205, D: 0.125, H: 0.125, J: 0.094, T: 0.057 },
-  "#6-32": { tpi: 32, A: 0.226, D: 0.138, H: 0.138, J: 0.109, T: 0.064 },
-  "#8-32": { tpi: 32, A: 0.27, D: 0.164, H: 0.164, J: 0.141, T: 0.077 },
-  "#10-24": { tpi: 24, A: 0.312, D: 0.19, H: 0.19, J: 0.156, T: 0.09 },
-  "1/4-20": { tpi: 20, A: 0.375, D: 0.25, H: 0.25, J: 0.188, T: 0.12 },
-  "5/16-18": { tpi: 18, A: 0.469, D: 0.3125, H: 0.312, J: 0.25, T: 0.151 },
-  "3/8-16": { tpi: 16, A: 0.562, D: 0.375, H: 0.375, J: 0.312, T: 0.182 },
-  "7/16-14": { tpi: 14, A: 0.656, D: 0.4375, H: 0.437, J: 0.375, T: 0.213 },
-  "1/2-13": { tpi: 13, A: 0.75, D: 0.5, H: 0.5, J: 0.375, T: 0.245 },
-};
-// The nominal lengths (inches) of the same guide's "Body and Grip Lengths" table, which lists #0 to #10 screws from
-// 3/4 in to 5 1/4 in on the page read. Longer and shorter screws exist; any length may be typed.
-const SHCS_IN_LENGTHS = [0.75, 0.875, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3, 3.25, 3.5, 3.75, 4, 4.25, 4.5, 4.75, 5, 5.25].map((l) => +(l * IN).toFixed(4));
+// ASME B18.3 inch socket head cap screws, as tabulated in the Unbrako Engineering Guide (SPS Technologies), p. 6,
+// "Socket Head Cap Screws, 1960 Series, Dimensions" (Dimensions: ANSI/ASME B18.3). Values are inches, exactly as
+// printed; the model multiplies by 25.4. Columns: nominal size, threads per inch UNRC and UNRF (null where the
+// series has no such thread), head diameter A (max.), body diameter D (max.), head height H (max.), hex socket size
+// J (nom.), key engagement T (min.). Sizes #0 to 1 1/2; the 1-14 UNS special thread is left out. A coarse and a
+// fine thread of one size share the head and body.
+type InchRow = [size: string, unc: number | null, unf: number, A: number, D: number, H: number, J: number, T: number];
+const SHCS_IN_ROWS: InchRow[] = [
+  ["#0", null, 80, 0.096, 0.06, 0.06, 0.05, 0.025],
+  ["#1", 64, 72, 0.118, 0.073, 0.073, 0.062, 0.031],
+  ["#2", 56, 64, 0.14, 0.086, 0.086, 0.078, 0.038],
+  ["#3", 48, 56, 0.161, 0.099, 0.099, 0.078, 0.044],
+  ["#4", 40, 48, 0.183, 0.112, 0.112, 0.094, 0.051],
+  ["#5", 40, 44, 0.205, 0.125, 0.125, 0.094, 0.057],
+  ["#6", 32, 40, 0.226, 0.138, 0.138, 0.109, 0.064],
+  ["#8", 32, 36, 0.27, 0.164, 0.164, 0.141, 0.077],
+  ["#10", 24, 32, 0.312, 0.19, 0.19, 0.156, 0.09],
+  ["1/4", 20, 28, 0.375, 0.25, 0.25, 0.188, 0.12],
+  ["5/16", 18, 24, 0.469, 0.3125, 0.312, 0.25, 0.151],
+  ["3/8", 16, 24, 0.562, 0.375, 0.375, 0.312, 0.182],
+  ["7/16", 14, 20, 0.656, 0.4375, 0.437, 0.375, 0.213],
+  ["1/2", 13, 20, 0.75, 0.5, 0.5, 0.375, 0.245],
+  ["9/16", 12, 18, 0.843, 0.5625, 0.562, 0.438, 0.265],
+  ["5/8", 11, 18, 0.938, 0.625, 0.625, 0.5, 0.307],
+  ["3/4", 10, 16, 1.125, 0.75, 0.75, 0.625, 0.37],
+  ["7/8", 9, 14, 1.312, 0.875, 0.875, 0.75, 0.432],
+  ["1", 8, 12, 1.5, 1.0, 1.0, 0.75, 0.495],
+  ["1 1/8", 7, 12, 1.688, 1.125, 1.125, 0.875, 0.557],
+  ["1 1/4", 7, 12, 1.875, 1.25, 1.25, 0.875, 0.62],
+  ["1 3/8", 6, 12, 2.062, 1.375, 1.375, 1.0, 0.682],
+  ["1 1/2", 6, 12, 2.25, 1.5, 1.5, 1.0, 0.745],
+];
+interface InchScrew { tpi: number; A: number; D: number; H: number; J: number; T: number }
+/** One entry per thread, coarse before fine: "#10-24", "#10-32". */
+const byThread = (rows: InchRow[]): Record<string, InchScrew> =>
+  Object.fromEntries(
+    rows.flatMap(([size, unc, unf, A, D, H, J, T]) =>
+      [unc, unf].filter((tpi): tpi is number => tpi !== null).map((tpi) => [`${size}-${tpi}`, { tpi, A, D, H, J, T }] as [string, InchScrew]),
+    ),
+  );
+const SHCS_IN = byThread(SHCS_IN_ROWS);
+// Standard lengths (inches) of inch socket head cap screws #0 to 1 in, from the length increments of the Stanley
+// Engineered Fastening Camcar Socket Screw Technical Manual, p. 14: 1/8 to 1/4 by 1/16, 1/4 to 1 by 1/8, 1 to 3 1/2
+// by 1/4, 3 1/2 to 7 by 1/2, 7 to 10 by 1. Not every size is made in every length; any length may be typed.
+const steps = (from: number, to: number, by: number): number[] => Array.from({ length: Math.round((to - from) / by) }, (_, i) => from + i * by);
+const SHCS_IN_LENGTHS = [...steps(0.125, 0.25, 0.0625), ...steps(0.25, 1, 0.125), ...steps(1, 3.5, 0.25), ...steps(3.5, 7, 0.5), ...steps(7, 10, 1), 10].map((l) => +(l * IN).toFixed(4));
+
+// ASME B18.3 inch button head socket cap screws, Unbrako Engineering Guide p. 15, "Button Head Cap Screws,
+// Dimensions". Columns as for the cap screws: head diameter A (max.), body diameter D (max.), head height H (max.),
+// hex socket size J, socket depth T (min.). Sizes #0 to 5/8.
+const BHCS_IN_ROWS: InchRow[] = [
+  ["#0", null, 80, 0.114, 0.06, 0.032, 0.035, 0.02],
+  ["#1", 64, 72, 0.139, 0.073, 0.039, 0.05, 0.028],
+  ["#2", 56, 64, 0.164, 0.086, 0.046, 0.05, 0.028],
+  ["#3", 48, 56, 0.188, 0.099, 0.052, 0.0625, 0.035],
+  ["#4", 40, 48, 0.213, 0.112, 0.059, 0.0625, 0.035],
+  ["#5", 40, 44, 0.238, 0.125, 0.066, 0.0781, 0.044],
+  ["#6", 32, 40, 0.262, 0.138, 0.073, 0.0781, 0.044],
+  ["#8", 32, 36, 0.312, 0.164, 0.087, 0.0937, 0.052],
+  ["#10", 24, 32, 0.361, 0.19, 0.101, 0.125, 0.07],
+  ["1/4", 20, 28, 0.437, 0.25, 0.132, 0.1562, 0.087],
+  ["5/16", 18, 24, 0.547, 0.3125, 0.166, 0.1875, 0.105],
+  ["3/8", 16, 24, 0.656, 0.375, 0.199, 0.2187, 0.122],
+  ["1/2", 13, 20, 0.875, 0.5, 0.265, 0.3125, 0.175],
+  ["5/8", 11, 18, 1.0, 0.625, 0.331, 0.375, 0.21],
+];
+const BHCS_IN = byThread(BHCS_IN_ROWS);
+// Stanley Camcar Socket Screw Technical Manual, p. 24, button head length increments: 1/8 to 1/4 by 1/16, 1/4 to 1
+// by 1/8, 1 to 2 by 1/4.
+const BHCS_IN_LENGTHS = [...steps(0.125, 0.25, 0.0625), ...steps(0.25, 1, 0.125), ...steps(1, 2, 0.25), 2].map((l) => +(l * IN).toFixed(4));
+
+// ASME B18.3 inch flat countersunk head socket cap screws, Unbrako Engineering Guide p. 14, "Flat Head Socket
+// Screws, Dimensions". Columns: head diameter A (max., to the theoretical sharp corner), body diameter D (max.),
+// head height H (reference), hex socket size J (nom.), socket depth T (min.). The head angle is 82 degrees, and the
+// table agrees: H = (A - D) / 2 / tan 41 degrees. Sizes #0 to 1.
+const FHCS_IN_ROWS: InchRow[] = [
+  ["#0", null, 80, 0.138, 0.06, 0.044, 0.035, 0.025],
+  ["#1", 64, 72, 0.168, 0.073, 0.054, 0.05, 0.031],
+  ["#2", 56, 64, 0.197, 0.086, 0.064, 0.05, 0.038],
+  ["#3", 48, 56, 0.226, 0.099, 0.073, 0.0625, 0.044],
+  ["#4", 40, 48, 0.255, 0.112, 0.083, 0.0625, 0.055],
+  ["#5", 40, 44, 0.281, 0.125, 0.09, 0.0781, 0.061],
+  ["#6", 32, 40, 0.307, 0.138, 0.097, 0.0781, 0.066],
+  ["#8", 32, 36, 0.359, 0.164, 0.112, 0.0937, 0.076],
+  ["#10", 24, 32, 0.411, 0.19, 0.127, 0.125, 0.087],
+  ["1/4", 20, 28, 0.531, 0.25, 0.161, 0.1562, 0.111],
+  ["5/16", 18, 24, 0.656, 0.3125, 0.198, 0.1875, 0.135],
+  ["3/8", 16, 24, 0.781, 0.375, 0.234, 0.2187, 0.159],
+  ["7/16", 14, 20, 0.844, 0.4375, 0.234, 0.25, 0.159],
+  ["1/2", 13, 20, 0.937, 0.5, 0.251, 0.3125, 0.172],
+  ["5/8", 11, 18, 1.188, 0.625, 0.324, 0.375, 0.22],
+  ["3/4", 10, 16, 1.438, 0.75, 0.396, 0.5, 0.22],
+  ["7/8", 9, 14, 1.688, 0.875, 0.468, 0.5625, 0.248],
+  ["1", 8, 12, 1.938, 1.0, 0.54, 0.625, 0.297],
+];
+const FHCS_IN = byThread(FHCS_IN_ROWS);
+
+/**
+ * The numbers of a button or countersunk head, metric or inch, in millimeters: thread or body diameter d, head
+ * diameter dk, head height k, socket across flats s, socket depth t.
+ */
+function headOf(kind: HardwareKind, size: string): { d: number; dk: number; k: number; s: number; t: number } {
+  if (kind === "bhcs") return BHCS[size];
+  if (kind === "fhcs") return FHCS[size];
+  const r = (kind === "bhcs_in" ? BHCS_IN : FHCS_IN)[size];
+  return { d: r.D * IN, dk: r.A * IN, k: r.H * IN, s: r.J * IN, t: r.T * IN };
+}
+const isButton = (kind: HardwareKind): boolean => kind === "bhcs" || kind === "bhcs_in";
+const isFlat = (kind: HardwareKind): boolean => kind === "fhcs" || kind === "fhcs_in";
 
 // ISO 7380-1:2022 (hexagon socket button head screws), Table 1, sizes M3 to M16. Columns: thread diameter d (ds,
 // max.), head diameter dk (max.), head height k (max.), socket width across flats s (nom.), socket depth t (min.).
@@ -170,7 +265,7 @@ export const HARDWARE: HardwareFamily[] = [
     label: "Socket head cap screw",
     standard: "ISO 4762",
     group: "Metric screws",
-    source: "ISO 4762:2004, Table 1 (M16 and M20: ISO 4762:1997, Table 1, continued)",
+    source: "ISO 4762:2004, Table 1 (M14 and M16 to M36: ISO 4762:1997, Table 1, continued)",
     sizes: Object.keys(SHCS),
     lengths: SHCS_LENGTHS,
     note: "Head at the largest plain-head size. The thread is not modeled: the shank is a cylinder of the thread diameter.",
@@ -180,7 +275,7 @@ export const HARDWARE: HardwareFamily[] = [
     label: "Inch socket head cap screw",
     standard: "ASME B18.3",
     group: "Inch screws",
-    source: "Unbrako Engineering Guide, socket head cap screws (ASME B18.3), dimensions table, UNC sizes #4 to 1/2",
+    source: "Unbrako Engineering Guide, p. 6, socket head cap screws, 1960 series (ASME B18.3), sizes #0 to 1 1/2 in UNC and UNF (lengths: Stanley Engineered Fastening, Camcar Socket Screw Technical Manual, p. 14)",
     sizes: Object.keys(SHCS_IN),
     lengths: SHCS_IN_LENGTHS,
     inch: true,
@@ -235,6 +330,30 @@ export const HARDWARE: HardwareFamily[] = [
     lengths: [],
     note: "Theoretical maximum head diameter with a 90 degree cone. The top face of the head is z = 0. The length is measured from the top. Any length may be typed. The thread is not modeled.",
   },
+  {
+    kind: "bhcs_in",
+    label: "Inch button head socket screw",
+    standard: "ASME B18.3",
+    group: "Inch screws",
+    source: "Unbrako Engineering Guide, p. 15, button head cap screws (ASME B18.3), sizes #0 to 5/8 in UNC and UNF (lengths: Stanley Engineered Fastening, Camcar Socket Screw Technical Manual, p. 24)",
+    sizes: Object.keys(BHCS_IN),
+    lengths: BHCS_IN_LENGTHS,
+    inch: true,
+    defaultLength: 0.5 * IN,
+    note: "Maximum head diameter and height. The dome is one circular arc from the rim to the top. The head sits on z = 0. The length is measured from there, in inches. The thread is not modeled.",
+  },
+  {
+    kind: "fhcs_in",
+    label: "Inch flat head socket screw",
+    standard: "ASME B18.3",
+    group: "Inch screws",
+    source: "Unbrako Engineering Guide, p. 14, flat head socket screws (ASME B18.3), sizes #0 to 1 in UNC and UNF",
+    sizes: Object.keys(FHCS_IN),
+    lengths: [],
+    inch: true,
+    defaultLength: 0.5 * IN,
+    note: "Head diameter to the theoretical sharp corner with an 82 degree cone. The top face of the head is z = 0. The length is measured from the top, in inches. Any length may be typed. The thread is not modeled.",
+  },
 ];
 
 export const hardwareFamily = (kind: HardwareKind): HardwareFamily => HARDWARE.find((f) => f.kind === kind)!;
@@ -285,8 +404,8 @@ export function hardwareDoc(kind: HardwareKind, size: string, length?: number): 
     const L = length!;
     const [d, dk, k, s, depth] = [t.D, t.A, t.H, t.J, t.T].map((v) => v * IN);
     doc.features = [...turned([[0, -L], [d / 2, -L], [d / 2, 0], [dk / 2, 0], [dk / 2, k], [0, k]]), ...hexSocket("2", s, depth, k)];
-  } else if (kind === "bhcs") {
-    const t = BHCS[size];
+  } else if (isButton(kind)) {
+    const t = headOf(kind, size);
     const L = length!;
     // A dome: one circular arc from the rim of the bearing face to the top of the head on the axis.
     const R = t.dk / 2;
@@ -297,8 +416,8 @@ export function hardwareDoc(kind: HardwareKind, size: string, length?: number): 
       { id: "hw_rv1", type: "revolve", name: "Revolve 1", sketch: "hw_sk1", axis: "y", angle: 360, op: "add" },
       ...hexSocket("2", t.s, t.t, t.k),
     ];
-  } else if (kind === "fhcs") {
-    const t = FHCS[size];
+  } else if (isFlat(kind)) {
+    const t = headOf(kind, size);
     const L = length!;
     // A length at or below the head height leaves only a cone cut off at the bottom.
     const outline: V2[] = L > t.k ? [[0, -L], [t.d / 2, -L], [t.d / 2, -t.k], [t.dk / 2, 0], [0, 0]] : [[0, -L], [t.dk / 2 - L, -L], [t.dk / 2, 0], [0, 0]];
@@ -339,9 +458,10 @@ export function hardwareDims(kind: HardwareKind, size: string): [string, number]
     const t = SHCS_IN[size];
     return t ? [["Head diameter", t.A * IN], ["Head height", t.H * IN], ["Socket across flats", t.J * IN], ["Body diameter", t.D * IN]].map(([l, v]) => [l, +(v as number).toFixed(4)] as [string, number]) : [];
   }
-  if (kind === "bhcs" || kind === "fhcs") {
-    const t = (kind === "bhcs" ? BHCS : FHCS)[size];
-    return t ? [["Head diameter", t.dk], ["Head height", t.k], ["Socket across flats", t.s], ["Socket depth", t.t]] : [];
+  if (isButton(kind) || isFlat(kind)) {
+    if (!hardwareFamily(kind).sizes.includes(size)) return [];
+    const t = headOf(kind, size);
+    return [["Head diameter", t.dk], ["Head height", t.k], ["Socket across flats", t.s], ["Socket depth", t.t]].map(([l, v]) => [l, +(v as number).toFixed(4)] as [string, number]);
   }
   if (kind === "shcs") {
     const t = SHCS[size];
@@ -368,9 +488,9 @@ export function hardwareDims(kind: HardwareKind, size: string): [string, number]
 export function hardwareSeat(kind: HardwareKind, size: string, length?: number): { plane: { p: V3; n: V3 }; flush: boolean; head: number; round: number } {
   if (kind === "shcs") return { plane: { p: [0, 0, 0], n: [0, 0, -1] }, flush: false, head: SHCS[size].dk, round: SHCS[size].d / 2 };
   if (kind === "shcs_in") return { plane: { p: [0, 0, 0], n: [0, 0, -1] }, flush: false, head: SHCS_IN[size].A * IN, round: (SHCS_IN[size].D * IN) / 2 };
-  if (kind === "bhcs") return { plane: { p: [0, 0, 0], n: [0, 0, -1] }, flush: false, head: BHCS[size].dk, round: BHCS[size].d / 2 };
+  if (isButton(kind)) return { plane: { p: [0, 0, 0], n: [0, 0, -1] }, flush: false, head: headOf(kind, size).dk, round: headOf(kind, size).d / 2 };
   // A countersunk screw ends level with the face around the hole, as a pin does: its top face is at z = 0.
-  if (kind === "fhcs") return { plane: { p: [0, 0, 0], n: [0, 0, 1] }, flush: true, head: FHCS[size].dk, round: FHCS[size].d / 2 };
+  if (isFlat(kind)) return { plane: { p: [0, 0, 0], n: [0, 0, 1] }, flush: true, head: headOf(kind, size).dk, round: headOf(kind, size).d / 2 };
   if (kind === "nut") return { plane: { p: [0, 0, 0], n: [0, 0, -1] }, flush: false, head: (NUT[size].s * 2) / Math.sqrt(3), round: NUT[size].d / 2 };
   if (kind === "washer") return { plane: { p: [0, 0, 0], n: [0, 0, -1] }, flush: false, head: WASHER[size].d2, round: WASHER[size].d1 / 2 };
   // A pin stops level with the mouth of the bore that the pin fills: a bore up to a tenth of a millimeter over.
@@ -380,8 +500,7 @@ export function hardwareSeat(kind: HardwareKind, size: string, length?: number):
 /** The diameter that goes through the hole: the thread of a screw, a nut or a washer, or the pin. */
 export function hardwareDiameter(kind: HardwareKind, size: string): number {
   if (kind === "shcs_in") return SHCS_IN[size].D * IN;
-  if (kind === "bhcs") return BHCS[size].d;
-  if (kind === "fhcs") return FHCS[size].d;
+  if (isButton(kind) || isFlat(kind)) return headOf(kind, size).d;
   return kind === "shcs" ? SHCS[size].d : kind === "nut" ? NUT[size].d : kind === "pin" ? PIN[size].d : NUT[size]?.d ?? WASHER[size].d1;
 }
 
@@ -395,7 +514,7 @@ export function sizeForBore(kind: HardwareKind, bore: number): string | null {
 }
 
 /** A short word for each family, for narrow lists: "Cap screw M4 x 12" in place of the full designation. */
-const SHORT: Record<HardwareKind, string> = { shcs: "Cap screw", shcs_in: "Cap screw", bhcs: "Button screw", fhcs: "Flat screw", nut: "Nut", washer: "Washer", pin: "Pin" };
+const SHORT: Record<HardwareKind, string> = { shcs: "Cap screw", shcs_in: "Cap screw", bhcs: "Button screw", bhcs_in: "Button screw", fhcs: "Flat screw", fhcs_in: "Flat screw", nut: "Nut", washer: "Washer", pin: "Pin" };
 
 /**
  * The short name of a hardware part for a narrow list, or null if the part did not come from the library (or was

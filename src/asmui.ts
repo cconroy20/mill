@@ -71,7 +71,7 @@ import { emptyDocument, MISSING_GEOMETRY, newId, nextName } from "./model.ts";
 import type { Finish, HoleFeature, ImportFeature, PartDocument, V3 } from "./model.ts";
 import { matchHoles } from "./holematch.ts";
 import type { HoleSpec } from "./holematch.ts";
-import { defaultHole } from "./holes.ts";
+import { defaultHole, standardOf } from "./holes.ts";
 import { evalLength, evalNumber, fmtArea, fmtLen, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow } from "./util.ts";
 import { COLORS } from "./viewer.ts";
 import { CLAY_COLOR, CLAY_LOOK, FINISHES, KIND_COLORS, guessedLook, lookOf } from "./looks.ts";
@@ -2610,9 +2610,11 @@ export class AssemblyUI {
     const family = hardwareFamily(kind);
     let size = this.hw.size;
     if (this.hw.fromHole) {
-      // A tapped hole names its thread; any other hole takes the largest size that passes through the bore.
+      // A tapped hole, or a hole that follows a standard size, names its thread (#10-32, M6); any other hole takes
+      // the largest size that passes through the bore.
       const made = partOf(asm, host)?.doc.features.find((f) => f.type === "hole" && !!picked.name?.startsWith(f.id + "."));
-      const tapped = made && made.type === "hole" && made.kind === "tapped" && family.sizes.includes(made.size) ? made.size : null;
+      const thread = made && made.type === "hole" && (made.kind === "tapped" || !made.custom) ? standardOf(made.standard).sizes.find((z) => z.id === made.size)?.label : undefined;
+      const tapped = thread && family.sizes.includes(thread) ? thread : null;
       const open = seatInHole(faces, picked, local, 0);
       const fit = tapped ?? (open ? sizeForBore(kind, open.diameter) : null);
       if (!fit) return this.deps.toast(`No ${family.label.toLowerCase()} in the library is small enough for this hole`, 4200), 0;
@@ -3590,7 +3592,7 @@ export class AssemblyUI {
     if (!family.sizes.includes(this.hw.size)) {
       // A change of type keeps the diameter where the new type has that diameter: an M4 screw, then a 4 mm pin.
       const bare = this.hw.size.replace(/^M/, "");
-      this.hw.size = [bare, `M${bare}`, "M6", "6"].find((z) => family.sizes.includes(z)) ?? family.sizes[0];
+      this.hw.size = [bare, `M${bare}`, "M6", "6", "1/4-20"].find((z) => family.sizes.includes(z)) ?? family.sizes[0];
     }
     const choice = (key: string, label: string, options: [string, string, string?][], value: string, set: (v: string) => void) => {
       const opt = ([v, text]: [string, string, string?]) => h("option", { value: v }, text);

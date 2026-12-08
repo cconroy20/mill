@@ -94,4 +94,10 @@ test("a hole outside the plate, a plate held 3 mm off, and a screw through the p
 
 test("a bore of no standard size asks for a plain hole of the same diameter", () => {
   assert.deepEqual(specFor({ kind: "hole", p: [0, 0, 0], d: [0, 0, 1], t0: 0, t1: 5, dia: 7.77, wide: 7.77 }), { kind: "simple", diameter: 7.77 });
+  // A 2 mm dowel hole is metric, though the tap drill of #3-48 (0.0785 in, 1.994 mm) is within the tolerance; a bore
+  // at the inch tap drill itself is the tapped #3-48 hole.
+  const bore = (dia: number) => specFor({ kind: "hole", p: [0, 0, 0], d: [0, 0, 1], t0: 0, t1: 5, dia, wide: dia });
+  assert.deepEqual(bore(2), { kind: "simple", diameter: 2 });
+  assert.deepEqual(bore(0.0785 * 25.4), { kind: "simple", standard: "inch", size: "3-48", fit: "normal" });
+  assert.deepEqual(bore(0.159 * 25.4), { kind: "simple", standard: "inch", size: "10-32", fit: "normal" });
 });

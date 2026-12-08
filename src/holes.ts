@@ -41,12 +41,12 @@ const ISO_SOURCE = {
 
 const INCH_SOURCE = {
   clearance:
-    "ASME B18.3 Appendix, Drill and Counterbore Sizes for Socket Head Cap Screws, close and normal fit columns, as reproduced at engineersedge.com (drill_and_counterbore_sizes_14163.htm). Loose fit is not given there and is not offered. ASME B18.2.8 was not available",
+    "Unbrako Engineering Guide (SPS Technologies), p. 82, Drill and Counterbore Sizes for socket head cap screws (the drill sizes of the ASME B18.3 appendix), close and normal fit decimal columns, sizes #0 to 1. Loose fit is not given there and is not offered",
   counterbore:
-    "Diameters: ASME B18.3 Appendix counterbore diameter B (engineersedge.com copy). Depths: maximum head height of the socket head cap screw, equal to the nominal diameter, from the Noramark counterbore chart; flush with the head",
+    "Diameters: Unbrako Engineering Guide, p. 82, counterbore diameter X. Depths: maximum head height H of the socket head cap screw, Unbrako Engineering Guide p. 6, which equals the nominal diameter; flush with the head",
   countersink:
-    "ASME B18.3 Table 2A socket flat countersunk head cap screws, dk max theoretically sharp (fasten.it reproduction); the head has an included angle of approximately 82 degrees",
-  tap: "UNC coarse thread, 75 percent thread tap drill, from the LittleMachineShop.com Tap and Clearance Drill Sizes chart (imperial)",
+    "Unbrako Engineering Guide, p. 14, flat head socket screws (ASME B18.3): head diameter A, maximum to the theoretical sharp corner, and the 82 degree head angle",
+  tap: "75 percent thread tap drill, UNC and UNF, from the LittleMachineShop.com Tap and Clearance Drill Sizes chart (imperial), the column for aluminum, brass and plastics",
 };
 
 interface IsoRow {
@@ -72,28 +72,51 @@ const ISO_ROWS: IsoRow[] = [
 ];
 
 interface InchRow {
-  id: string;
-  label: string;
+  size: string; // as the size is written: #10, 1/4, 1
   d: number; // nominal, inches
-  tpi: number;
+  unc: number | null; // threads per inch; null where the series has no thread of that size
+  unf: number;
   close: number; // inches
   normal: number;
   cb: number;
-  tap: number;
+  tapUnc: number | null;
+  tapUnf: number;
   csk: number;
 }
-// ASME B18.3 Appendix close / normal drills and counterbore B; tap drill from the tap chart; Table 2A dk.
+// Unbrako p. 82 close and normal drills and counterbore X; the 75 percent tap drill of the chart for each thread;
+// Unbrako p. 14 flat head A.
 const INCH_ROWS: InchRow[] = [
-  { id: "4-40", label: "#4-40", d: 0.112, tpi: 40, close: 0.125, normal: 0.136, cb: 7 / 32, tap: 0.089, csk: 0.255 },
-  { id: "6-32", label: "#6-32", d: 0.138, tpi: 32, close: 0.154, normal: 0.17, cb: 9 / 32, tap: 0.1065, csk: 0.307 },
-  { id: "8-32", label: "#8-32", d: 0.164, tpi: 32, close: 0.18, normal: 0.194, cb: 5 / 16, tap: 0.136, csk: 0.359 },
-  { id: "10-24", label: "#10-24", d: 0.19, tpi: 24, close: 0.206, normal: 0.221, cb: 3 / 8, tap: 0.1495, csk: 0.411 },
-  { id: "1/4-20", label: "1/4-20", d: 0.25, tpi: 20, close: 0.266, normal: 0.281, cb: 7 / 16, tap: 0.201, csk: 0.531 },
-  { id: "5/16-18", label: "5/16-18", d: 0.3125, tpi: 18, close: 0.328, normal: 0.344, cb: 17 / 32, tap: 0.257, csk: 0.656 },
-  { id: "3/8-16", label: "3/8-16", d: 0.375, tpi: 16, close: 0.391, normal: 0.406, cb: 5 / 8, tap: 0.3125, csk: 0.781 },
-  { id: "7/16-14", label: "7/16-14", d: 0.4375, tpi: 14, close: 0.453, normal: 0.469, cb: 23 / 32, tap: 0.368, csk: 0.844 },
-  { id: "1/2-13", label: "1/2-13", d: 0.5, tpi: 13, close: 0.516, normal: 0.531, cb: 13 / 16, tap: 0.4219, csk: 0.938 },
+  { size: "#0", d: 0.06, unc: null, unf: 80, close: 0.067, normal: 0.073, cb: 1 / 8, tapUnc: null, tapUnf: 0.0469, csk: 0.138 },
+  { size: "#1", d: 0.073, unc: 64, unf: 72, close: 0.081, normal: 0.089, cb: 5 / 32, tapUnc: 0.0595, tapUnf: 0.0595, csk: 0.168 },
+  { size: "#2", d: 0.086, unc: 56, unf: 64, close: 0.0937, normal: 0.1065, cb: 3 / 16, tapUnc: 0.07, tapUnf: 0.07, csk: 0.197 },
+  { size: "#3", d: 0.099, unc: 48, unf: 56, close: 0.1065, normal: 0.12, cb: 7 / 32, tapUnc: 0.0785, tapUnf: 0.082, csk: 0.226 },
+  { size: "#4", d: 0.112, unc: 40, unf: 48, close: 0.125, normal: 0.136, cb: 7 / 32, tapUnc: 0.089, tapUnf: 0.0935, csk: 0.255 },
+  { size: "#5", d: 0.125, unc: 40, unf: 44, close: 0.1406, normal: 0.154, cb: 1 / 4, tapUnc: 0.1015, tapUnf: 0.104, csk: 0.281 },
+  { size: "#6", d: 0.138, unc: 32, unf: 40, close: 0.154, normal: 0.1695, cb: 9 / 32, tapUnc: 0.1065, tapUnf: 0.113, csk: 0.307 },
+  { size: "#8", d: 0.164, unc: 32, unf: 36, close: 0.18, normal: 0.1935, cb: 5 / 16, tapUnc: 0.136, tapUnf: 0.136, csk: 0.359 },
+  { size: "#10", d: 0.19, unc: 24, unf: 32, close: 0.2055, normal: 0.221, cb: 3 / 8, tapUnc: 0.1495, tapUnf: 0.159, csk: 0.411 },
+  { size: "1/4", d: 0.25, unc: 20, unf: 28, close: 0.2656, normal: 0.2812, cb: 7 / 16, tapUnc: 0.201, tapUnf: 0.213, csk: 0.531 },
+  { size: "5/16", d: 0.3125, unc: 18, unf: 24, close: 0.3281, normal: 0.3437, cb: 17 / 32, tapUnc: 0.257, tapUnf: 0.272, csk: 0.656 },
+  { size: "3/8", d: 0.375, unc: 16, unf: 24, close: 0.3906, normal: 0.4062, cb: 5 / 8, tapUnc: 0.3125, tapUnf: 0.332, csk: 0.781 },
+  { size: "7/16", d: 0.4375, unc: 14, unf: 20, close: 0.4531, normal: 0.4687, cb: 23 / 32, tapUnc: 0.368, tapUnf: 0.3906, csk: 0.844 },
+  { size: "1/2", d: 0.5, unc: 13, unf: 20, close: 0.5156, normal: 0.5312, cb: 13 / 16, tapUnc: 0.4219, tapUnf: 0.4531, csk: 0.937 },
+  { size: "5/8", d: 0.625, unc: 11, unf: 18, close: 0.6406, normal: 0.6562, cb: 1, tapUnc: 0.5312, tapUnf: 0.5781, csk: 1.188 },
+  { size: "3/4", d: 0.75, unc: 10, unf: 16, close: 0.7656, normal: 0.7812, cb: 1 + 3 / 16, tapUnc: 0.6562, tapUnf: 0.6875, csk: 1.438 },
+  { size: "7/8", d: 0.875, unc: 9, unf: 14, close: 0.8906, normal: 0.9062, cb: 1 + 3 / 8, tapUnc: 0.7656, tapUnf: 0.8125, csk: 1.688 },
+  { size: "1", d: 1, unc: 8, unf: 12, close: 1.0156, normal: 1.0312, cb: 1 + 5 / 8, tapUnc: 0.875, tapUnf: 0.9375, csk: 1.938 },
 ];
+
+/** One hole size per thread, coarse before fine: #10-24 UNC, then #10-32 UNF. */
+interface InchThread {
+  row: InchRow;
+  tpi: number;
+  series: "UNC" | "UNF";
+  tap: number;
+}
+const INCH_THREADS: InchThread[] = INCH_ROWS.flatMap((row) => [
+  ...(row.unc !== null && row.tapUnc !== null ? [{ row, tpi: row.unc, series: "UNC" as const, tap: row.tapUnc }] : []),
+  { row, tpi: row.unf, series: "UNF" as const, tap: row.tapUnf },
+]);
 
 export const HOLE_STANDARDS: HoleStandard[] = [
   {
@@ -116,17 +139,17 @@ export const HOLE_STANDARDS: HoleStandard[] = [
   },
   {
     id: "inch",
-    name: "Inch (UNC)",
+    name: "Inch (Unified)",
     fits: ["close", "normal"],
     cskAngle: 82,
     source: INCH_SOURCE,
-    sizes: INCH_ROWS.map((r) => ({
-      id: r.id,
-      label: r.label,
-      thread: `${r.label} UNC`,
+    sizes: INCH_THREADS.map(({ row: r, tpi, series, tap }) => ({
+      id: `${r.size.replace("#", "")}-${tpi}`,
+      label: `${r.size}-${tpi}`,
+      thread: `${r.size}-${tpi} ${series}`,
       nominal: r4(r.d * IN),
       clearance: { close: r4(r.close * IN), normal: r4(r.normal * IN) },
-      tapDrill: r4(r.tap * IN),
+      tapDrill: r4(tap * IN),
       cboreDia: r4(r.cb * IN),
       cboreDepth: r4(r.d * IN),
       cskDia: r4(r.csk * IN),
@@ -350,7 +373,10 @@ export function threadSpec(name: string): { major: number; minor: number; pitch:
   }
   const u = /^(#?\d+(?:\/\d+)?)-(\d+)/.exec(t);
   if (u) {
-    const row = INCH_ROWS.find((r) => r.label === u[1] || r.id === u[1]);
+    // "1-8" is the 1 in size and "1-64" the #1: the threads per inch tell the two apart.
+    const tpi = Number(u[2]);
+    const named = INCH_ROWS.filter((r) => r.size === u[1] || r.size === `#${u[1]}`);
+    const row = named.find((r) => r.unc === tpi || r.unf === tpi) ?? named[0];
     const frac = /^(\d+)\/(\d+)$/.exec(u[1]);
     const inches = row ? row.d : frac ? Number(frac[1]) / Number(frac[2]) : null;
     return inches ? minor(inches * IN, IN / Number(u[2])) : null;
@@ -359,7 +385,7 @@ export function threadSpec(name: string): { major: number; minor: number; pitch:
 }
 
 /** The threads a callout can name: the tapped sizes of the hole standards. */
-export const THREAD_NAMES: string[] = [...ISO_ROWS.map((r) => `M${r.d}x${r.pitch}`), ...INCH_ROWS.map((r) => `${r.label} UNC`)];
+export const THREAD_NAMES: string[] = [...ISO_ROWS.map((r) => `M${r.d}x${r.pitch}`), ...INCH_THREADS.map((t) => `${t.row.size}-${t.tpi} ${t.series}`)];
 
 /** One note per hole feature, for the drawing sheet. */
 export function holeNotes(features: { type: string; suppressed?: boolean }[]): HoleNote[] {

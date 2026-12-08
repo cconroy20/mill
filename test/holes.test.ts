@@ -6,7 +6,7 @@ import { Engine } from "../src/engine.ts";
 import type { BuildResult } from "../src/engine.ts";
 import { checkMesh } from "../src/meshcheck.ts";
 import type { FaceSig, Feature, HoleFeature, HoleKind, V2 } from "../src/model.ts";
-import { defaultHole, drillPointLength, HOLE_STANDARDS, holeCallout, holeNotes, holeVolume, INSERT_SOURCE, INSERTS, insertOf, sizeOf } from "../src/holes.ts";
+import { defaultHole, drillPointLength, HOLE_STANDARDS, holeCallout, holeNotes, holeVolume, INSERT_SOURCE, INSERTS, insertOf, sizeOf, THREAD_NAMES, threadSpec } from "../src/holes.ts";
 import { layoutSheet } from "../src/drawing.ts";
 import { projectViews } from "../src/drawing.ts";
 
@@ -135,10 +135,23 @@ test("standard sizes fill in the numbers, with their sources", () => {
   assert.equal(iso.cboreDia, 11);
   assert.equal(iso.tapDrill, 5);
   const inch = sizeOf("inch", "1/4-20");
-  assert.equal(inch.clearance.close, 6.7564); // 0.266 in
+  assert.equal(inch.clearance.close, 6.7462); // 0.2656 in
   assert.equal(inch.cboreDia, 11.1125); // 7/16 in
   assert.equal(inch.tapDrill, 5.1054); // #7, 0.201 in
   assert.equal(inch.clearance.loose, undefined);
+  // The fine thread of the same size: the same clearance and counterbore, its own tap drill (#21, 0.159 in).
+  const fine = sizeOf("inch", "10-32");
+  assert.equal(fine.label, "#10-32");
+  assert.equal(fine.thread, "#10-32 UNF");
+  assert.equal(fine.tapDrill, 4.0386);
+  assert.deepEqual(fine.clearance, sizeOf("inch", "10-24").clearance);
+  assert.equal(sizeOf("inch", "0-80").thread, "#0-80 UNF");
+  assert.equal(sizeOf("inch", "1-12").cboreDia, 41.275); // 1 5/8 in
+  assert.ok(THREAD_NAMES.includes("#10-32 UNF") && THREAD_NAMES.includes("1/4-20 UNC"));
+  const spec = threadSpec("#10-32 UNF")!;
+  assert.equal(spec.major, 4.826);
+  assert.equal(spec.pitch, 25.4 / 32);
+  assert.equal(threadSpec("1-8 UNC")!.major, 25.4);
   for (const std of HOLE_STANDARDS) {
     for (const k of ["clearance", "counterbore", "countersink", "tap"] as const) assert.ok(std.source[k].length > 40, `${std.id} ${k} source`);
     for (const z of std.sizes) {

@@ -3,7 +3,7 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
-import { HARDWARE, hardwareDims, hardwareDoc, hardwareName } from "../src/hardware.ts";
+import { HARDWARE, hardwareDims, hardwareDoc, hardwareFamily, hardwareName, hardwareSeat, sizeForBore } from "../src/hardware.ts";
 import { addPart, emptyAssembly } from "../src/assembly.ts";
 
 before(async () => {
@@ -101,6 +101,41 @@ test("an inch socket head cap screw takes its table in inches and its length in 
   near(r.volume, Math.PI * (0.125 * IN) ** 2 * IN + Math.PI * (0.1875 * IN) ** 2 * 0.25 * IN - hexArea(0.188 * IN) * 0.12 * IN);
   assert.deepEqual(hardwareDims("shcs_in", "1/4-20")[0], ["Head diameter", 9.525]);
   assert.equal(hardwareName("shcs_in", "#8-32", 31.75), "Inch socket head cap screw ASME B18.3 #8-32 x 1.25");
+});
+
+test("inch screws come in coarse and fine threads, #0 to 1 1/2, and the larger metric cap screws", () => {
+  const IN = 25.4;
+  const shcs = hardwareFamily("shcs_in").sizes;
+  for (const z of ["#0-80", "#4-40", "#4-48", "#10-24", "#10-32", "1/4-28", "9/16-18", "1-8", "1-12", "1 1/2-6", "1 1/2-12"]) assert.ok(shcs.includes(z), z);
+  assert.ok(!shcs.includes("#0-0") && !shcs.includes("1-14"));
+  // A coarse and a fine thread of one size share the head (Unbrako p. 6: #10 head 0.312, socket 5/32).
+  assert.deepEqual(hardwareDims("shcs_in", "#10-32"), hardwareDims("shcs_in", "#10-24"));
+  assert.deepEqual(hardwareDims("shcs_in", "#10-32")[0], ["Head diameter", 7.9248]);
+  // A bore takes the coarse thread of the largest size that passes.
+  assert.equal(sizeForBore("shcs_in", 0.19 * IN), "#10-24");
+  assert.equal(sizeForBore("shcs_in", 0.221 * IN), "#10-24");
+  assert.equal(hardwareName("bhcs_in", "#10-32", 0.5 * IN), "Inch button head socket screw ASME B18.3 #10-32 x 0.5");
+  assert.equal(hardwareName("fhcs_in", "1/4-28", 0.75 * IN), "Inch flat head socket screw ASME B18.3 1/4-28 x 0.75");
+  assert.deepEqual(hardwareFamily("shcs").sizes.slice(-7), ["M12", "M14", "M16", "M20", "M24", "M30", "M36"]);
+  // M30 x 60 (ISO 4762:1997): head 45 x 30, socket 22 across flats and 15.5 deep.
+  const { r, hi } = build(hardwareDoc("shcs", "M30", 60));
+  near(hi[2], 30);
+  near(r.volume, Math.PI * 225 * 60 + Math.PI * 22.5 * 22.5 * 30 - hexArea(22) * 15.5);
+});
+
+test("an inch flat head has an 82 degree cone and an inch button head its dome", () => {
+  const IN = 25.4;
+  // #10-32 x 1/2 flat head (Unbrako p. 14): head 0.411 to the sharp corner, height 0.127, body 0.190.
+  let b = build(hardwareDoc("fhcs_in", "#10-32", 0.5 * IN));
+  near(b.hi[2], 0); near(b.lo[2], -0.5 * IN);
+  near(b.hi[0] - b.lo[0], 0.411 * IN, 2e-3);
+  near(Math.atan((0.411 - 0.19) / 2 / 0.127) * (360 / Math.PI), 82, 2e-3);
+  assert.equal(hardwareSeat("fhcs_in", "#10-32").flush, true);
+  // 1/4-20 x 1/2 button head (Unbrako p. 15): head 0.437 across and 0.132 high.
+  b = build(hardwareDoc("bhcs_in", "1/4-20", 0.5 * IN));
+  near(b.hi[0] - b.lo[0], 0.437 * IN, 2e-3);
+  near(b.lo[2], -0.5 * IN);
+  assert.ok(b.hi[2] < 0.132 * IN && b.hi[2] > 0.1 * IN, "the socket takes the top of the dome");
 });
 
 test("a button head screw is a dome on the bearing face", () => {

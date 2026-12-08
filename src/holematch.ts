@@ -92,14 +92,17 @@ function onFace(mesh: MeshLike, face: FlatFace, x: V3): boolean {
  */
 export function specFor(l: RoundLine): HoleSpec {
   const d = l.dia;
-  for (const st of HOLE_STANDARDS) {
+  // A bore at a whole or half millimeter is metric: a 2 mm dowel hole is not the 1.994 mm tap drill of #3-48.
+  const metric = Math.abs(2 * d - Math.round(2 * d)) < 0.01;
+  const standards = HOLE_STANDARDS.filter((st) => !(metric && st.id === "inch"));
+  for (const st of standards) {
     for (const z of st.sizes) {
       if (l.kind === "pin" && Math.abs(z.nominal - d) <= SAME) return { kind: "simple", standard: st.id, size: z.id, fit: "normal" };
       if (l.kind === "hole" && Math.abs(z.tapDrill - d) <= SAME) return { kind: "simple", standard: st.id, size: z.id, fit: "normal" };
     }
   }
   if (l.kind === "hole") {
-    for (const st of HOLE_STANDARDS) {
+    for (const st of standards) {
       for (const z of st.sizes) if (Object.values(z.clearance).some((c) => c !== undefined && Math.abs(c - d) <= SAME)) return { kind: "tapped", standard: st.id, size: z.id, fit: "normal" };
     }
   }
