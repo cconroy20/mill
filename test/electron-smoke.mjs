@@ -86,7 +86,7 @@ const exportMenu = () => app.evaluate(({ Menu }) => Menu.getApplicationMenu().it
 assert.deepEqual(menu.slice(-4), ["View", "Tools", "Export", "Window"], `the menus: ${menu.join(", ")}`);
 // The Tools menu looks over the parts of an assembly: in a part every entry is off.
 const checkEntry = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === "Tools")?.submenu.items.filter((i) => i.type !== "separator").map((i) => ({ label: i.label, enabled: i.enabled })));
-assert.deepEqual(checkEntry, ["Check Overlaps", "Check Clearance", "Check Hole Alignment", "Show Center of Mass"].map((label) => ({ label, enabled: false })), `the Tools menu: ${JSON.stringify(checkEntry)}`);
+assert.deepEqual(checkEntry, ["Check Overlaps", "Check Clearance", "Check Hole Alignment", "Match Holes", "Show Center of Mass"].map((label) => ({ label, enabled: false })), `the Tools menu: ${JSON.stringify(checkEntry)}`);
 let exportList = [];
 for (let k = 0; k < 40; k++) {
   exportList = await exportMenu();
@@ -97,6 +97,8 @@ const exportLabels = exportList.map((e) => e.label);
 for (const want of ["For 3D Printing…", "Picture PNG…", "Movie…", "STEP…", "STL…", "3MF…", "GLB…", "DXF Top View…", "Drawing…"]) assert.ok(exportLabels.includes(want), `Export menu entry ${want}: ${exportLabels}`);
 assert.ok(!exportLabels.includes("Parts List CSV…"), "a part has no parts list");
 assert.ok(exportList.find((e) => e.label === "STEP…").enabled && !exportList.find((e) => e.label === "DXF of Selected Face…").enabled, `entries on and off: ${JSON.stringify(exportList)}`);
+// The flat pattern needs a sheet metal feature, which the sample part has not.
+assert.equal(exportList.find((e) => e.label === "Flat Pattern…")?.enabled, false, `Flat Pattern: ${JSON.stringify(exportList)}`);
 // An entry goes straight to the export: Picture PNG… opens the panel of the picture, with no list of exports first.
 await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === "Export").submenu.items.find((i) => i.label === "Picture PNG…").click());
 await page.waitForTimeout(400);
