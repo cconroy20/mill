@@ -1,6 +1,8 @@
 // Mates: rules that hold placed parts of an assembly together. A flat mate puts two flat faces in one plane
 // (touching, or a set distance apart); an axis mate puts two round faces (holes, pins) on one center line. A gear
-// mate links the turns of two parts about their own center lines, at a set ratio.
+// mate links the turns of two parts about their own center lines, at a set ratio. A slot mate holds a pin in a slot:
+// the center line of the pin runs between the round ends of the slot, free to slide from one end to the other. Flat
+// and angle mates may take a range in place of one value, so that a slide or a hinge stops at its ends.
 // The solver moves the parts that are not fixed, as little as possible, until every mate is met.
 // Pure module: no DOM, no kernel.
 import { matrixOf, applyMat, mulQuat, normQuat, rotate } from "./assembly.ts";
@@ -28,8 +30,9 @@ export interface Mate {
    * at a set angle. axis: two round faces on one center line. tangent: a round face resting on a flat face.
    * gear: when one part turns about the center line of its round face, the other part turns about the center line
    * of its own round face, by the ratio. A gear mate does not move the center lines: other mates hold the parts.
+   * slot: a round face (a pin) in a slot, between the two round ends of the slot.
    */
-  kind: "flat" | "parallel" | "angle" | "axis" | "tangent" | "gear";
+  kind: "flat" | "parallel" | "angle" | "axis" | "tangent" | "gear" | "slot";
   a: MateEnd;
   b: MateEnd;
   /**
@@ -46,6 +49,14 @@ export interface Mate {
   flip?: boolean;
   /** Angle mates: the angle between the two faces, in degrees (0 = the faces lie flat on each other, 90 = square). */
   angle?: number;
+  /**
+   * Flat mates: the gap may be anything from min to max (mm), in place of the one distance `offset`. Angle mates: the
+   * angle may be anything from min to max (degrees), in place of `angle`. Both must be set for the range to hold.
+   */
+  min?: number;
+  max?: number;
+  /** Slot mates: the other round end of the slot, a face of the part on side `side` (the face of that side is one end). */
+  slot?: { side: "a" | "b"; face: MateFace };
   /** Gear mates: the turns of part b for one turn of part a (the radius of a over the radius of b, for gears in mesh). */
   ratio?: number;
   /** Gear mates: the orientations of the two parts when the mate was made, from which the turns are counted. */
@@ -84,24 +95,74 @@ function turnQuat(w: V3): Quat {
   return [w[0] * s, w[1] * s, w[2] * s, Math.cos(t / 2)];
 }
 
+/** The range of a flat or angle mate, low end first, or null when the mate holds one value. */
+export function rangeOf(m: Mate): [number, number] | null {
+  if (m.min === undefined || m.max === undefined || (m.kind !== "flat" && m.kind !== "angle")) return null;
+  return m.min <= m.max ? [m.min, m.max] : [m.max, m.min];
+}
+
+/** How far `v` lies outside the range from lo to hi: 0 inside. */
+const outside = (v: number, lo: number, hi: number): number => (v < lo ? v - lo : v > hi ? v - hi : 0);
+
+/** The slot of a slot mate in world space: the center line of the first end, the way along the slot, its length. */
+function slotFrame(m: Mate, ga: AxisGeom, gb: AxisGeom, gc: AxisGeom, pa: Pose, pb: Pose) {
+  const world = (pose: Pose, p: V3) => applyMat(matrixOf(pose.pos, pose.quat), p);
+  const [gs, ps, gp, pp] = m.slot!.side === "b" ? [gb, pb, ga, pa] : [ga, pa, gb, pb];
+  const d = rotate(ps.quat, gs.d);
+  const p1 = world(ps, gs.p);
+  const span = sub(world(ps, gc.p), p1);
+  const across = sub(span, mul(d, dot(span, d)));
+  const len = Math.hypot(...across);
+  const u = len > 1e-9 ? mul(across, 1 / len) : ([0, 0, 0] as V3);
+  // A pin narrower than the slot has play at each end.
+  const play = Math.max(0, (gs.r ?? 0) - (gp.r ?? 0));
+  return { d, p1, u, len, play, pin: world(pp, gp.p), pinDir: rotate(pp.quat, gp.d) };
+}
+
+/**
+ * The value that a mate with a range holds, and the ends of the range: the gap of a flat mate (mm), the angle of an
+ * angle mate (degrees), the place of the pin along a slot (mm from the center of the first end). Null for others.
+ */
+function rangeValue(m: Mate, ga: MateGeom, gb: MateGeom, pa: Pose, pb: Pose, gc?: MateGeom): { now: number; lo: number; hi: number } | null {
+  const world = (pose: Pose, p: V3) => applyMat(matrixOf(pose.pos, pose.quat), p);
+  const range = rangeOf(m);
+  if (range && m.kind === "flat" && ga.kind === "plane" && gb.kind === "plane") {
+    return { now: dot(sub(world(pa, ga.p), world(pb, gb.p)), rotate(pb.quat, gb.n)), lo: range[0], hi: range[1] };
+  }
+  if (range && m.kind === "angle" && ga.kind === "plane" && gb.kind === "plane") {
+    const c = -dot(rotate(pa.quat, ga.n), rotate(pb.quat, gb.n));
+    return { now: (Math.acos(Math.max(-1, Math.min(1, c))) * 180) / Math.PI, lo: range[0], hi: range[1] };
+  }
+  if (m.kind === "slot" && m.slot && gc?.kind === "axis" && ga.kind === "axis" && gb.kind === "axis") {
+    const f = slotFrame(m, ga, gb, gc, pa, pb);
+    return { now: dot(sub(f.pin, f.p1), f.u), lo: -f.play, hi: f.len + f.play };
+  }
+  return null;
+}
+
 /**
  * How far a mate is from being met, as a list of lengths (mm). Direction errors are multiplied by `scale` (the
- * size of the assembly), so that a tilt counts about as much as the gap that the tilt opens at the far end.
+ * size of the assembly), so that a tilt counts about as much as the gap that the tilt opens at the far end. A mate
+ * with a range is met anywhere inside the range; `at` holds it at one value instead (an end that the solver has
+ * pulled the part to).
  */
-function residual(m: Mate, ga: MateGeom, gb: MateGeom, pa: Pose, pb: Pose, scale: number): number[] {
+function residual(m: Mate, ga: MateGeom, gb: MateGeom, pa: Pose, pb: Pose, scale: number, gc?: MateGeom, at?: number): number[] {
   const world = (pose: Pose, p: V3) => applyMat(matrixOf(pose.pos, pose.quat), p);
+  const rv = rangeValue(m, ga, gb, pa, pb, gc);
+  const off = rv ? (at !== undefined ? rv.now - at : outside(rv.now, rv.lo, rv.hi)) : 0;
   if ((m.kind === "flat" || m.kind === "parallel") && ga.kind === "plane" && gb.kind === "plane") {
     const na = rotate(pa.quat, ga.n);
     const nb = rotate(pb.quat, gb.n);
     const want = m.flip ? nb : mul(nb, -1);
     if (m.kind === "parallel") return mul(sub(na, want), scale);
-    const gap = dot(sub(world(pa, ga.p), world(pb, gb.p)), nb) - (m.offset ?? 0);
+    const gap = rv ? off : dot(sub(world(pa, ga.p), world(pb, gb.p)), nb) - (m.offset ?? 0);
     return [...mul(sub(na, want), scale), gap];
   }
   if (m.kind === "angle" && ga.kind === "plane" && gb.kind === "plane") {
     // Faces that lie on each other have opposite normals, so the angle between the faces is measured from there.
     const na = rotate(pa.quat, ga.n);
     const nb = rotate(pb.quat, gb.n);
+    if (rv) return [((off * Math.PI) / 180) * scale];
     const deg = (((m.angle ?? 0) % 360) + 360) % 360;
     // At 0 and 180 degrees the cosine is flat, so those two are solved as parallel faces.
     if (Math.abs(deg) < 1e-9 || Math.abs(deg - 360) < 1e-9) return mul(add(na, nb), scale);
@@ -126,7 +187,49 @@ function residual(m: Mate, ga: MateGeom, gb: MateGeom, pa: Pose, pb: Pose, scale
     if (m.offset) return [...mul(cross(da, db), scale), Math.hypot(across[0], across[1], across[2]) - Math.abs(m.offset)];
     return [...mul(cross(da, db), scale), ...across];
   }
+  if (m.kind === "slot" && m.slot && gc?.kind === "axis" && ga.kind === "axis" && gb.kind === "axis") {
+    // The slot runs from the center line of one round end to that of the other; the pin keeps its center line
+    // parallel to those lines, in the plane through them, between the two ends.
+    const f = slotFrame(m, ga, gb, gc, pa, pb);
+    if (f.len < 1e-9) return [];
+    return [...mul(cross(f.pinDir, f.d), scale), dot(sub(f.pin, f.p1), cross(f.d, f.u)), off];
+  }
   return [];
+}
+
+/**
+ * The other round end of a slot, given one end: a face of the same part with the same radius and a parallel center
+ * line, whose curve is a part of a circle that opens toward the first (the center of the curved face lies off its
+ * center line, away from the other end). A full hole or pin is no end of a slot. Returns the nearest such face.
+ */
+export function slotEnd<F extends { c: V3; axis?: { p: V3; d: V3; r: number } }>(faces: F[], f: F): F | null {
+  const ax = f.axis;
+  if (!ax || ax.r <= 0) return null;
+  // Where the center of the curved face sits off the center line: 2r/pi for half a circle, 0 for a whole circle.
+  const lean = (g: F): V3 => {
+    const w = sub(g.c, g.axis!.p);
+    return sub(w, mul(g.axis!.d, dot(w, g.axis!.d)));
+  };
+  const own = lean(f);
+  if (Math.hypot(...own) < 0.2 * ax.r) return null;
+  let best: F | null = null;
+  let bestD = Infinity;
+  for (const g of faces) {
+    if (g === f || !g.axis || Math.abs(g.axis.r - ax.r) > 1e-6 * Math.max(1, ax.r)) continue;
+    if (Math.abs(dot(g.axis.d, ax.d)) < 1 - 1e-9) continue;
+    const span = sub(g.axis.p, ax.p);
+    const across = sub(span, mul(ax.d, dot(span, ax.d)));
+    const dist = Math.hypot(...across);
+    if (dist < 1e-6) continue;
+    const theirs = lean(g);
+    // Each end bulges away from the other.
+    if (dot(own, across) > -0.2 * ax.r * dist || dot(theirs, across) < 0.2 * ax.r * dist) continue;
+    if (dist < bestD) {
+      bestD = dist;
+      best = g;
+    }
+  }
+  return best;
 }
 
 type AxisGeom = Extract<MateGeom, { kind: "axis" }>;
@@ -177,7 +280,7 @@ function solveLinear(A: number[][], b: number[]): number[] | null {
 export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end: MateEnd, kind: Mate["kind"]) => MateGeom | null, scale = 50, driver?: string): SolveResult {
   const errors: Record<string, string> = {};
   const byId = new Map(instances.map((i) => [i.id, i]));
-  const live: { m: Mate; ga: MateGeom; gb: MateGeom }[] = [];
+  const live: { m: Mate; ga: MateGeom; gb: MateGeom; gc?: MateGeom; at?: number }[] = [];
   const gears: { m: Mate; ga: AxisGeom; gb: AxisGeom }[] = [];
   for (const m of mates) {
     if (!byId.has(m.a.inst) || !byId.has(m.b.inst)) {
@@ -190,14 +293,23 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
       errors[m.id] = "A face of this mate no longer exists. Delete the mate and make the mate again";
       continue;
     }
-    const round = m.kind === "axis" || m.kind === "gear";
+    const round = m.kind === "axis" || m.kind === "gear" || m.kind === "slot";
     const fits = round ? ga.kind === "axis" && gb.kind === "axis" : m.kind === "tangent" ? ga.kind !== gb.kind : ga.kind === "plane" && gb.kind === "plane";
     if (!fits) {
       errors[m.id] = m.kind === "gear" ? "The faces of a gear mate must be round faces" : "The faces of this mate are no longer the right kind (flat or round) for the mate";
       continue;
     }
+    let gc: MateGeom | undefined;
+    if (m.kind === "slot") {
+      const other = m.slot && geomOf({ inst: m.slot.side === "a" ? m.a.inst : m.b.inst, face: m.slot.face }, m.kind);
+      if (!other || other.kind !== "axis") {
+        errors[m.id] = "The other end of the slot no longer exists. Delete the mate and make the mate again";
+        continue;
+      }
+      gc = other;
+    }
     if (m.kind === "gear") gears.push({ m, ga: ga as AxisGeom, gb: gb as AxisGeom });
-    else live.push({ m, ga, gb });
+    else live.push({ m, ga, gb, gc });
   }
   if (!live.length && !gears.length) return { errors, moved: [], passes: 0 };
 
@@ -226,7 +338,8 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
   const pose = new Map<string, Pose>([...ids].map((id) => [id, { pos: [...byId.get(id)!.pos] as V3, quat: [...byId.get(id)!.quat] as Quat }]));
   const start = new Map([...pose].map(([id, p]) => [id, { pos: [...p.pos] as V3, quat: [...p.quat] as Quat }]));
 
-  const all = (): number[] => live.flatMap(({ m, ga, gb }) => residual(m, ga, gb, pose.get(m.a.inst)!, pose.get(m.b.inst)!, scale));
+  const all = (): number[] => live.flatMap(({ m, ga, gb, gc, at }) => residual(m, ga, gb, pose.get(m.a.inst)!, pose.get(m.b.inst)!, scale, gc, at));
+  const valueOf = (e: (typeof live)[number]) => rangeValue(e.m, e.ga, e.gb, pose.get(e.m.a.inst)!, pose.get(e.m.b.inst)!, e.gc);
   const norm2 = (r: number[]) => r.reduce((s, v) => s + v * v, 0);
   const step = (id: string, d: number[], from: Pose): Pose => ({
     pos: add(from.pos, [d[0], d[1], d[2]]),
@@ -265,7 +378,10 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
     const ns = rotate(ps.quat, gs.n);
     const now = Math.acos(Math.max(-1, Math.min(1, -dot(nm, ns))));
     const want = ((((m.angle ?? 0) % 360) + 360) % 360) * (Math.PI / 180);
-    const target = want > Math.PI ? 2 * Math.PI - want : want;
+    const range = rangeOf(m);
+    const deg = (now * 180) / Math.PI;
+    // With a range, the nearest angle in the range.
+    const target = range ? ((deg - outside(deg, range[0], range[1])) * Math.PI) / 180 : want > Math.PI ? 2 * Math.PI - want : want;
     if (Math.sin(now) > 0.05 || Math.abs(now - target) < 1e-9) continue; // already tilted: the small steps find the way
     const axis = cross(nm, Math.abs(nm[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]);
     const q = turnQuat(mul(axis, (target - now) / Math.hypot(...axis)));
@@ -351,7 +467,24 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
     }
     return passes;
   };
+  // A mate with a range is met anywhere inside, so the solver stops as soon as a part comes inside, a hair short of
+  // the end. A part that started outside its range and ends at an end is held at that end and solved again.
+  const outsideAtStart = new Set(live.filter((e) => {
+    const v = valueOf(e);
+    return v && (v.now < v.lo || v.now > v.hi);
+  }));
   let passes = relax(free);
+  let pinned = false;
+  for (const e of outsideAtStart) {
+    const v = valueOf(e)!;
+    const tol = 1e-3 * Math.max(1, Math.abs(v.hi - v.lo));
+    const end = Math.abs(v.now - v.lo) < tol ? v.lo : Math.abs(v.now - v.hi) < tol ? v.hi : undefined;
+    if (end !== undefined && end !== v.now) {
+      e.at = end;
+      pinned = true;
+    }
+  }
+  if (pinned) passes += relax(free);
 
   // Gear mates: the turn of one part about its center line sets the turn of the other. The part moved by hand
   // leads; in a train of gears that nothing has moved, a fixed part leads, or else the first part of the first mate.
@@ -419,8 +552,8 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
 
   // Report the mates that are still off, and write the new placements.
   const close = 1e-6 * scale;
-  for (const { m, ga, gb } of live) {
-    const rm = residual(m, ga, gb, pose.get(m.a.inst)!, pose.get(m.b.inst)!, scale);
+  for (const { m, ga, gb, gc } of live) {
+    const rm = residual(m, ga, gb, pose.get(m.a.inst)!, pose.get(m.b.inst)!, scale, gc); // with the ranges in full
     if (rm.some((v) => Math.abs(v) > close)) errors[m.id] = still.has(m.a.inst) && still.has(m.b.inst) ? "Both parts of this mate are fixed in place" : "This mate cannot be met together with the other mates";
   }
   const moved: string[] = [];

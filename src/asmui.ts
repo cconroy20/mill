@@ -40,7 +40,7 @@ import {
 } from "./assembly.ts";
 import type { AsmGroup, AsmInstance, AsmPart, AssemblyDocument, Box, ColorMode, Quat, Repeat } from "./assembly.ts";
 import type { BuildResult, FaceMeta } from "./engine.ts";
-import { findMateFace, measureFaces, solveMates } from "./mates.ts";
+import { findMateFace, measureFaces, rangeOf, slotEnd, solveMates } from "./mates.ts";
 import type { FaceMeasure, Mate, MateEnd, MateGeom } from "./mates.ts";
 import type { Kernel, PlacedRef } from "./kernel.ts";
 import type { Clearance, Overlap, SplitStep } from "./asmkernel.ts";
@@ -753,11 +753,14 @@ export class AssemblyUI {
     else if ((aFace.planar && round(bFace)) || (round(aFace) && bFace.planar)) kind = "tangent";
     else return "A mate needs flat faces or round faces (holes, pins, rods)";
     const end = (inst: string, f: FaceMeta): MateEnd => ({ inst, face: { name: f.name, type: f.type, c: f.c, n: f.n } });
+    // A round face and one round end of a slot: the pin goes in the slot.
+    const slot = kind === "axis" ? this.slotOf(aInst, aFace, bInst, bFace) : null;
+    if (slot) kind = "slot";
     const used = new Set((asm.mates ?? []).map((m) => m.name));
-    const base = kind === "flat" ? "Flat" : kind === "axis" ? "Axis" : "Tangent";
+    const base = kind === "flat" ? "Flat" : kind === "axis" ? "Axis" : kind === "slot" ? "Slot" : "Tangent";
     let n = 1;
     while (used.has(`${base} ${n}`)) n++;
-    const mate: Mate = { id: newId("mt"), name: `${base} ${n}`, kind, a: end(aInst, aFace), b: end(bInst, bFace) };
+    const mate: Mate = { id: newId("mt"), name: `${base} ${n}`, kind, a: end(aInst, aFace), b: end(bInst, bFace), ...(slot ? { slot } : {}) };
     this.edit(() => (asm.mates ??= []).push(mate));
     this.selected = null;
     this.selectedMate = mate.id;
@@ -767,6 +770,26 @@ export class AssemblyUI {
     // The part has jumped to its mate: the view follows, so that the assembly is not left off to one side.
     this.deps.viewer.fit();
     return this.mateErrors[mate.id] ?? null;
+  }
+
+  /**
+   * The slot for a mate of two round faces: the other end of the slot when exactly one of the two faces is a round end
+   * of a slot, on the side of that face. Null when neither face, or both, is the end of a slot.
+   */
+  private slotOf(aInst: string, aFace: FaceMeta, bInst: string, bFace: FaceMeta): Mate["slot"] | null {
+    const ea = slotEnd(this.facesOf(aInst), aFace);
+    const eb = slotEnd(this.facesOf(bInst), bFace);
+    const face = (f: FaceMeta) => ({ name: f.name, type: f.type, c: f.c, n: f.n });
+    if (eb && !ea) return { side: "b", face: face(eb) };
+    if (ea && !eb) return { side: "a", face: face(ea) };
+    return null;
+  }
+
+  /** The slot that a mate of two round faces could hold its pin in, if one of the faces is the end of a slot. */
+  private slotOfMate(m: Mate): Mate["slot"] | null {
+    const fa = findMateFace(this.facesOf(m.a.inst), m.a.face);
+    const fb = findMateFace(this.facesOf(m.b.inst), m.b.face);
+    return fa && fb ? this.slotOf(m.a.inst, fa, m.b.inst, fb) : null;
   }
 
   /**
@@ -3600,7 +3623,7 @@ export class AssemblyUI {
     const nameOf = (id: string) => asm.instances.find((i) => i.id === id)?.name ?? "a missing part";
     el.classList.add("show");
     this.deps.viewer.rightInset = 272;
-    const TITLE: Record<Mate["kind"], string> = { flat: "Flat Mate", parallel: "Parallel Mate", angle: "Angle Mate", axis: "Axis Mate", tangent: "Tangent Mate", gear: "Gear Mate" };
+    const TITLE: Record<Mate["kind"], string> = { flat: "Flat Mate", parallel: "Parallel Mate", angle: "Angle Mate", axis: "Axis Mate", tangent: "Tangent Mate", gear: "Gear Mate", slot: "Slot Mate" };
     el.append(h("h3", { html: ICONS.mate }, h("span", {}, TITLE[m.kind])));
     el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.selectMate(null) }, "✕"));
     const err = this.mateErrors[m.id];
@@ -3659,7 +3682,42 @@ export class AssemblyUI {
       }
       el.append(h("div", { class: "field" }, h("label", {}, "Hold"), seg));
     }
-    if (m.kind === "angle") {
+    // A round face and the round end of a slot: on the center line of the end, or anywhere along the slot.
+    const slot = m.kind === "slot" ? m.slot : m.kind === "axis" ? this.slotOfMate(m) : null;
+    if (slot) {
+      const seg = h("div", { class: "seg", id: "matekind" });
+      for (const [kind, label] of [["axis", "Axis"], ["slot", "Slot"]] as [Mate["kind"], string][]) {
+        seg.append(h("button", { class: m.kind === kind ? "on" : "", "data-kind": kind, onclick: () => m.kind !== kind && change(() => {
+          m.kind = kind;
+          if (kind === "slot") {
+            m.slot = slot;
+            delete m.offset;
+          } else delete m.slot;
+        }) }, label));
+      }
+      el.append(h("div", { class: "field" }, h("label", {}, "Hold"), seg));
+    }
+    const range = rangeOf(m);
+    // The two ends of a range, each a field with a slider.
+    const rangeField = (key: "min" | "max", label: string): HTMLElement => {
+      const angle = m.kind === "angle";
+      const show = (v: number) => (angle ? fmtNum(v, 3) : fmtLen(v, 4));
+      const input = h("input", { type: "text", value: show(m[key] ?? 0), spellcheck: false, "data-key": key });
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") input.blur();
+      });
+      input.addEventListener("change", () => {
+        const v = angle ? evalNumber(input.value) : evalLength(input.value);
+        if (v === null || !isFinite(v) || (angle && (v < 0 || v > 180))) return void input.classList.add("bad");
+        change(() => (m[key] = v));
+      });
+      const far = farthest(Math.max(Math.abs(m.min ?? 0), Math.abs(m.max ?? 0)));
+      const row = h("div", { class: "field" }, h("label", {}, label), input, h("span", { class: "unit" }, angle ? "°" : getLengthUnit()));
+      return withSlider(row, input as HTMLInputElement, angle ? 0 : -far, angle ? 180 : far, m[key] ?? 0, show, (v) => (m[key] = v));
+    };
+    if (range) el.append(rangeField("min", "Min"), rangeField("max", "Max"));
+    if (m.kind === "angle" && !range) {
       const input = h("input", { type: "text", value: fmtNum(m.angle ?? 0, 3), spellcheck: false, "data-key": "angle" });
       input.addEventListener("keydown", (ev) => {
         ev.stopPropagation();
@@ -3672,7 +3730,7 @@ export class AssemblyUI {
       });
       el.append(withSlider(h("div", { class: "field" }, h("label", {}, "Angle"), input, h("span", { class: "unit" }, "°")), input as HTMLInputElement, -180, 180, m.angle ?? 0, (v) => fmtNum(v, 3), (v) => (m.angle = v)));
     }
-    if (m.kind === "flat" || m.kind === "tangent") {
+    if ((m.kind === "flat" && !range) || m.kind === "tangent") {
       const input = h("input", { type: "text", value: fmtLen(m.offset ?? 0, 4), spellcheck: false, "data-key": "offset" });
       input.addEventListener("keydown", (ev) => {
         ev.stopPropagation();
@@ -3685,6 +3743,23 @@ export class AssemblyUI {
       });
       const far = farthest(m.offset ?? 0);
       el.append(withSlider(h("div", { class: "field" }, h("label", {}, "Distance"), input, h("span", { class: "unit" }, getLengthUnit())), input as HTMLInputElement, -far, far, m.offset ?? 0, (v) => fmtLen(v, 4), (v) => (m.offset = v || undefined)));
+    }
+    if (m.kind === "flat" || m.kind === "angle") {
+      const box = h("input", { type: "checkbox", checked: !!range, "data-key": "limits" });
+      box.addEventListener("change", () => change(() => {
+        if (!box.checked) {
+          delete m.min;
+          delete m.max;
+        } else if (m.kind === "angle") {
+          m.min = 0;
+          m.max = m.angle !== undefined && m.angle > 0 && m.angle <= 180 ? m.angle : 90;
+        } else {
+          m.min = m.offset ?? 0;
+          m.max = m.min + (getLengthUnit() === "in" ? 25.4 : 10);
+        }
+      }));
+      const tip = m.kind === "angle" ? "The faces may stand at any angle from Min to Max, as a hinge with stops" : "The faces may stand any distance from Min to Max apart, as a slide with stops";
+      el.append(h("label", { class: "check", title: tip }, box, "Limits"));
     }
     if (m.kind === "flat" || m.kind === "parallel") {
       const box = h("input", { type: "checkbox", checked: !!m.flip, "data-key": "flip" });
