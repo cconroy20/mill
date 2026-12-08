@@ -31,9 +31,10 @@ await step("New Assembly starts with the open part", async () => {
   await page.waitForFunction(() => window.mill.asm.active && document.querySelectorAll("#tree .row").length === 1, null, { timeout: 30000 }); await quiet();
   assert.equal(await st("a.asm.instances[0].name"), "Sample Plate:1");
   assert.ok(await page.evaluate(() => document.body.classList.contains("asm")));
-  assert.equal(await page.textContent("#left .panel-title"), "Parts");
+  assert.equal(await page.textContent("#left .panel-title > span"), "Parts1");
   assert.equal(await page.inputValue("#docname"), "Assembly");
-  assert.match(await page.textContent("#partinfo"), /1 placed part, 1 distinct/);
+  assert.equal(await page.textContent("#left .panel-title .count"), "1");
+  assert.doesNotMatch(await page.textContent("#partinfo"), /placed|distinct/);
   assert.ok(await page.locator('#tools [data-tool="Add Part"]').count());
   assert.equal(await page.locator('#tools [data-tool="Extrude"]').count(), 0);
   assert.ok(await page.locator("#measurebtn").isHidden());
@@ -50,7 +51,7 @@ await step("a second part lands beside the first, and a copy shares its part and
   assert.equal(await st("a.asm.parts.length"), 2);
   assert.equal(await st("a.asm.instances[1].color === a.asm.instances[2].color && a.asm.instances[0].color !== a.asm.instances[1].color"), true);
   assert.ok((await st("a.asm.instances[2].pos[0]")) > (await st("a.asm.instances[1].pos[0]")) + 30);
-  assert.match(await page.textContent("#partinfo"), /3 placed parts, 2 distinct/);
+  assert.equal(await page.textContent("#left .panel-title .count"), "3");
   assert.match(await page.textContent("#partinfo"), /Mass.*g.*1 part with no material left out/);
   await shot("assembly-1-three-parts");
 });

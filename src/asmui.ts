@@ -2791,10 +2791,11 @@ export class AssemblyUI {
       if (child) row.classList.add("child");
       return row;
     };
-    // The heading of the list, with a button to show the hidden parts again while any are hidden.
+    // The heading of the list: the count of placed parts, and a button to show the hidden parts again while any are hidden.
     const hiddenCount = asm.instances.filter((i) => i.hidden).length;
+    const total = asm.instances.length;
     document.querySelector("#left .panel-title")!.replaceChildren(
-      h("span", {}, "Parts"),
+      h("span", {}, "Parts", total ? h("span", { class: "count", title: "Placed parts: a part placed three times counts three times" }, String(total)) : ""),
       hiddenCount ? h("button", { class: "showall", title: "Show the hidden parts again (I)", onclick: () => this.showAll() }, `Show ${hiddenCount} hidden`) : "",
     );
     // The arrow of a row that opens (a sub-assembly, a part placed many times, the mates of one kind of hardware): on the
@@ -3489,7 +3490,6 @@ export class AssemblyUI {
     }
     const n = asm.instances.length;
     el.innerHTML =
-      `<div><b>${n}</b> placed part${n === 1 ? "" : "s"}, <b>${asm.parts.length}</b> distinct</div>` +
       `<div><b>${fmtLen(d[0], 2)} × ${fmtLen(d[1], 2)} × ${fmtLen(d[2], 2)}</b> ${getLengthUnit()}</div>` +
       (grams > 0 ? `<div>Mass <b>${fmtMass(grams)}</b>${without ? ` (${without} part${without === 1 ? "" : "s"} with no material left out)` : ""}</div>` : "");
     if (n > 1) {
