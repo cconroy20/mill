@@ -1019,8 +1019,14 @@ export class Engine {
         try {
           made = this.edgeFeature(f.id, f.type, size, { shape: body, names }, targets);
         } catch (err) {
-          // The kernel gives no reason here; an edge blend nearly always fails because the size does not fit.
-          throw err instanceof Error && !/WebAssembly/.test(String(err)) ? err : new Error(`${noun} could not be built. The ${f.type === "fillet" ? "radius" : "distance"} is probably too large for the edges or the faces next to the edges`);
+          // A blend as wide as a face next to the edge takes the whole face, which the kernel cannot do: a size
+          // smaller by a part in 10^5 leaves a strip of that face too narrow to see.
+          try {
+            made = this.edgeFeature(f.id, f.type, size * (1 - 1e-5), { shape: body, names }, targets);
+          } catch {
+            // The kernel gives no reason here; an edge blend nearly always fails because the size does not fit.
+            throw err instanceof Error && !/WebAssembly/.test(String(err)) ? err : new Error(`${noun} could not be built. The ${f.type === "fillet" ? "radius" : "distance"} is probably too large for the edges or the faces next to the edges`);
+          }
         }
         // A size that does not fit can also come back as a broken solid that spills outside the body.
         const [a0, a1] = body.boundingBox.bounds as [V3, V3];

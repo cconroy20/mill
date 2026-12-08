@@ -18,7 +18,8 @@
 // FF FF 1F 00 xx FF x8 00 00 80 BF and preceded by u32 entity id and u32 sub id. A point record holds 1E 00 then x and
 // y at offset 47 of its body; a line holds the indices of its end points in the point list (0-based, counting every
 // point record), a flag (0 for construction) and the double -1. An arc adds the direction (+1 or -1) and the index of
-// its center. The side faces of an extrude name the entity id that swept them.
+// its center. Bit 0 of byte 20 of the body marks an entity that seldom bounds a region. The side faces of an extrude
+// name the entity id that swept them.
 //
 // The placement of a sketch sits in a holder near the end of the record: a node reference to a plane, with the frame
 // when the flag byte 6 bytes later is 1; or the id -1 and a face reference, with the frame after the face names. The
@@ -55,8 +56,8 @@ export interface SwFrame {
 }
 
 export type SwSegment =
-  | { kind: "line"; id: number; a: number; b: number; construction: boolean }
-  | { kind: "arc"; id: number; a: number; b: number; c: number; ccw: boolean; construction: boolean };
+  | { kind: "line"; id: number; a: number; b: number; construction: boolean; stale?: boolean }
+  | { kind: "arc"; id: number; a: number; b: number; c: number; ccw: boolean; construction: boolean; stale?: boolean };
 
 export interface SwSketch {
   name: string;
@@ -347,11 +348,14 @@ function readSketch(b: Uint8Array, s: string, rec: SwRecord, i: number, j: numbe
     const id = i32(b, p - 8);
     const a = u16(b, body + 47), c = u16(b, body + 49);
     const construction = u32(b, body + 51) === 0;
+    // Bit 0 of byte 20 marks an entity that seldom bounds a region (151 of 154 drawn ones in the parts studied swept no
+    // face). The point indices of such an entity can be out of date.
+    const stale = (b[body + 20] & 1) === 1;
     const dirn = len >= 73 ? i32(b, body + 63) : 0;
     const seg: SwSegment =
       (dirn === 1 || dirn === -1) && i32(b, body + 69) === -2
-        ? { kind: "arc", id, a, b: c, c: u16(b, body + 67), ccw: dirn === 1, construction }
-        : { kind: "line", id, a, b: c, construction };
+        ? { kind: "arc", id, a, b: c, c: u16(b, body + 67), ccw: dirn === 1, construction, ...(stale ? { stale } : {}) }
+        : { kind: "line", id, a, b: c, construction, ...(stale ? { stale } : {}) };
     // A later record of the same entity replaces an earlier one.
     if (byId.has(id) && id > 0) sk.segments[byId.get(id)!] = seg;
     else {

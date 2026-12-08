@@ -221,6 +221,23 @@ test("fillet and chamfer: exact volumes", () => {
   eng.dispose();
 });
 
+// Two blends of 3 mm on the two long edges of one 6 mm side meet at mid-height and take the whole side face.
+test("a fillet or chamfer as wide as the face next to the edges (a full round) builds", () => {
+  for (const type of ["fillet", "chamfer"] as const) {
+    const eng = new Engine();
+    const feats = box(40, 20, 6);
+    let r = eng.rebuild(feats);
+    const yMax = Math.max(...r.edges.map((e) => e.m[1]));
+    const along = r.edges.filter((e) => e.type === "LINE" && Math.abs(e.d[0]) > 0.9 && Math.abs(e.m[1] - yMax) < 1e-6);
+    assert.equal(along.length, 2);
+    feats.push(type === "fillet" ? { id: "f", type, name: "f", radius: 3, edges: along.map(sig) } : { id: "f", type, name: "f", distance: 3, edges: along.map(sig) });
+    r = eng.rebuild(feats);
+    healthy(r, type);
+    close(r.volume, 4800 - 40 * 2 * (type === "fillet" ? 9 * (1 - Math.PI / 4) : 4.5), 1e-5, type);
+    eng.dispose();
+  }
+});
+
 test("fillet of all top edges (chain with corners)", () => {
   const eng = new Engine();
   const feats = box();
