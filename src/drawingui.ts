@@ -314,8 +314,13 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     if (g && info?.drag) what = { kind: "dim", info, els: [g] };
     else if (!g && hd?.dataset.grp) {
       const handle = handleOf(hd.dataset.grp);
-      // The front view carries the top and right views and everything on them.
-      const grps = handle?.grp === "view:front" ? ["view:front", "view:top", "view:right"] : [hd.dataset.grp];
+      // The front view carries the other projections and everything on them; the right view carries the back view.
+      const grps =
+        handle?.grp === "view:front"
+          ? ["view:front", "view:top", "view:right", "view:left", "view:back"]
+          : handle?.grp === "view:right" && handle.drag === "x"
+            ? ["view:right", "view:back"]
+            : [hd.dataset.grp];
       if (handle) what = { kind: "grp", hd: handle, els: grps.flatMap((q) => [...preview.querySelectorAll(`[data-grp="${q}"]`)]) };
     } else if (!g && zoom.k > 1) what = { kind: "pan", cx: zoom.cx, cy: zoom.cy };
     if (!what) return;
@@ -374,8 +379,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         return;
       }
       const g = what.hd.grp;
-      if (g === "view:front" || g === "view:top" || g === "view:right") {
-        const k = g.slice(5) as "front" | "top" | "right";
+      if (g === "view:front" || g === "view:top" || g === "view:right" || g === "view:left" || g === "view:back") {
+        const k = g.slice(5) as "front" | "top" | "right" | "left" | "back";
         st.moves[k] = plus(st.moves[k], d);
       } else if (g === "view:iso") st.moves.iso = plus(centerOf(what.hd), d);
       else if (g.startsWith("detail:")) {
@@ -545,6 +550,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         toggle("dd-front", "Front", () => st.views.front, (v) => change(() => (st.views.front = v))),
         toggle("dd-top", "Top", () => st.views.top, (v) => change(() => (st.views.top = v))),
         toggle("dd-right", "Right", () => st.views.right, (v) => change(() => (st.views.right = v))),
+        toggle("dd-left", "Left", () => st.views.left, (v) => change(() => (st.views.left = v))),
+        toggle("dd-back", "Back", () => st.views.back, (v) => change(() => (st.views.back = v))),
         toggle("dd-iso", "Isometric", () => st.views.iso, (v) => change(() => (st.views.iso = v))),
       ),
       toggle("dd-section", "Section A-A", () => st.section, (v) => change(() => (st.section = v))),

@@ -62,6 +62,9 @@ export interface ViewPrims {
   top: Prim[];
   front: Prim[];
   right: Prim[];
+  /** The left and back views, projected only when asked for. */
+  left?: Prim[];
+  back?: Prim[];
   iso?: Prim[];
   section?: SectionData;
 }
@@ -108,7 +111,7 @@ export interface Sheet {
    * Where each view stands on the sheet, for turning a click into the coordinates of the view: a point (u, v) of
    * the view is drawn at ((u - u0) * scale + x, (v - v0) * scale + y). The box is the view without its dimensions.
    */
-  frames: { name: "front" | "top" | "right"; u0: number; v0: number; x: number; y: number; box: { x0: number; y0: number; x1: number; y1: number } }[];
+  frames: { name: AnyView; u0: number; v0: number; x: number; y: number; box: { x0: number; y0: number; x1: number; y1: number } }[];
   handles: Handle[];
 }
 
@@ -553,6 +556,10 @@ function chamferLines(distance: number, count: number, ov: DimOverride | undefin
 // ---------- dimension model ----------
 
 type ViewName = "front" | "top" | "right";
+/** Views drawn for their lines only: no dimensions or callouts, which the three main views carry. */
+type Extra = "left" | "back";
+type AnyView = ViewName | Extra;
+const isMain = (n: AnyView): n is ViewName => n === "front" || n === "top" || n === "right";
 type Side = "left" | "right" | "top" | "bottom";
 type Kind = "overall" | "pos" | "step" | "pocket";
 const SIDES: Side[] = ["left", "right", "top", "bottom"];
@@ -569,9 +576,12 @@ interface Ext {
   z1: number;
 }
 /** Range of the horizontal (u) and vertical (v) axis of a view. */
-function rangeOf(view: ViewName, e: Ext): { u: [number, number]; v: [number, number] } {
+function rangeOf(view: AnyView, e: Ext): { u: [number, number]; v: [number, number] } {
   if (view === "front") return { u: [e.x0, e.x1], v: [e.z0, e.z1] };
   if (view === "top") return { u: [e.x0, e.x1], v: [e.y0, e.y1] };
+  // Seen from the left, y runs right to left; seen from the back, x does.
+  if (view === "left") return { u: [-e.y1, -e.y0], v: [e.z0, e.z1] };
+  if (view === "back") return { u: [-e.x1, -e.x0], v: [e.z0, e.z1] };
   return { u: [e.y0, e.y1], v: [e.z0, e.z1] };
 }
 
@@ -890,7 +900,7 @@ function dimLine(c: Ctx, o: "h" | "v", a: number, b: number, line: number, ea: n
 
 /** Where a view sits on the sheet: model-to-paper maps for its two axes and its paper box. */
 interface Placed {
-  name: ViewName;
+  name: AnyView;
   tu: (u: number) => number;
   tv: (v: number) => number;
   pb: Box;
@@ -958,6 +968,8 @@ interface Plan {
   X0: number; // paper x of the part's left edge in the front and top views
   Y0: number; // paper y of the part's bottom edge in the front and right views
   XR: number; // paper x of the right view's left edge
+  XL: number; // paper x of the left view's left edge
+  XB: number; // paper x of the back view's left edge
   YT: number; // paper y of the top view's lower edge
   sheet: { size: SheetSize; w: number; h: number };
   scale: number;
@@ -987,26 +999,33 @@ function listHeight(meta: PartMeta): number {
 }
 
 /** Arrange the shown views for one sheet and scale; null when they do not fit outside the title block. */
-function arrange(sh: { size: SheetSize; w: number; h: number }, s: number, geo: Geo, dp: Depths, shown: Record<ViewName, boolean>, tbH: number, loose: boolean, secLabel: boolean): Plan | null {
+function arrange(sh: { size: SheetSize; w: number; h: number }, s: number, geo: Geo, dp: Depths, shown: Record<AnyView, boolean>, tbH: number, loose: boolean, secLabel: boolean): Plan | null {
   const W = geo.W * s;
   const D = geo.D * s;
   const H = geo.H * s;
   const area: Box = { x0: MARGIN + PAD, y0: MARGIN + PAD, x1: sh.w - MARGIN - PAD, y1: sh.h - MARGIN - PAD };
-  const lower = shown.front || shown.right;
+  const lower = shown.front || shown.right || shown.left || shown.back;
   const colL = Math.max(dp.front.left, dp.top.left, 0);
+  // The left view stands left of the front view (or of the right view without it), clear of its dimensions.
+  const gapL = shown.left ? Math.max((shown.front ? dp.front.left : shown.right ? dp.right.left : 0) + GAP_X, 20) : 0;
   const bottom = Math.max(dp.front.bottom, dp.right.bottom, 0);
   const frontTop = Math.max(dp.front.top, secLabel && shown.front ? 9 : 0, dp.right.top);
   const gapX = shown.front && shown.right ? Math.max(dp.front.right + dp.right.left + GAP_X, 20) : 0;
   // Offsets from the group origin (lower left of the whole arrangement).
-  const X0 = colL;
+  const X0 = shown.left ? Math.max(colL, D + gapL) : colL;
   const Y0 = lower ? bottom : 0;
   const XR = X0 + (shown.front ? W : 0) + gapX;
+  const XL = X0 - gapL - D;
+  // The back view stands right of the right view (or of the front view without it), clear of its dimensions.
+  const XB = shown.right ? XR + D + Math.max(dp.right.right + GAP_X, 20) : shown.front ? X0 + W + Math.max(dp.front.right + GAP_X, 20) : XR;
   const lowerTop = Y0 + (lower ? H : 0);
   const YT = shown.top ? (lower ? lowerTop + frontTop + dp.top.bottom + GAP_Y : dp.top.bottom) : 0;
   const parts: Box[] = [];
   if (shown.front) parts.push({ x0: X0 - dp.front.left, y0: Y0 - dp.front.bottom, x1: X0 + W + dp.front.right, y1: lowerTop + frontTop });
   if (shown.right) parts.push({ x0: XR - dp.right.left, y0: Y0 - dp.right.bottom, x1: XR + D + dp.right.right, y1: lowerTop + dp.right.top });
   if (shown.top) parts.push({ x0: X0 - dp.top.left, y0: YT - dp.top.bottom, x1: X0 + W + dp.top.right, y1: YT + D + dp.top.top });
+  if (shown.left) parts.push({ x0: XL, y0: Y0, x1: XL + D, y1: lowerTop });
+  if (shown.back) parts.push({ x0: XB, y0: Y0, x1: XB + W, y1: lowerTop });
   const gw = Math.max(...parts.map((p) => p.x1));
   const gh = Math.max(...parts.map((p) => p.y1));
   const tb: Box = inflate({ x0: sh.w - MARGIN - TB_W, y0: MARGIN, x1: sh.w - MARGIN, y1: MARGIN + tbH }, 5);
@@ -1022,7 +1041,7 @@ function arrange(sh: { size: SheetSize; w: number; h: number }, s: number, geo: 
     for (const x of xs) {
       const moved = parts.map((p) => ({ x0: p.x0 + x, y0: p.y0 + y, x1: p.x1 + x, y1: p.y1 + y }));
       if (!moved.some((p) => boxesHit(p, tb)) || (loose && x === xs[0] && y === ys[0])) {
-        return { X0: X0 + x, Y0: Y0 + y, XR: XR + x, YT: YT + y, sheet: sh, scale: s, fits: fitsArea && !moved.some((p) => boxesHit(p, tb)) };
+        return { X0: X0 + x, Y0: Y0 + y, XR: XR + x, XL: XL + x, XB: XB + x, YT: YT + y, sheet: sh, scale: s, fits: fitsArea && !moved.some((p) => boxesHit(p, tb)) };
       }
     }
   }
@@ -1112,6 +1131,9 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const frontFull = clean(views.front);
   // Holes along z: their seam lines show in the right view at the hole centers (y).
   const rightFull = clean(views.right, circleFeatures(top.filter((p) => p.layer === "VISIBLE"), Infinity, Infinity).map((f) => ({ p: f.c[1], r: f.r })));
+  // Seen from the left, the seams of the holes along z stand at -y.
+  const leftView = views.left ? clean(views.left, circleFeatures(top.filter((p) => p.layer === "VISIBLE"), Infinity, Infinity).map((f) => ({ p: -f.c[1], r: f.r }))) : null;
+  const backView = views.back ? clean(views.back) : null;
   const vis = (ps: Prim[]) => ps.filter((p) => p.layer === "VISIBLE");
   const bF = boxOf(vis(frontFull));
   const bT = boxOf(vis(top));
@@ -1134,9 +1156,9 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const front = sec && sec.axis === "y" ? secPrims : frontFull;
   const right = sec && sec.axis === "x" ? secPrims : rightFull;
 
-  const shown: Record<ViewName, boolean> = { front: st.views.front, top: st.views.top, right: st.views.right };
-  const anyOrtho = shown.front || shown.top || shown.right;
-  const fitShown = anyOrtho ? shown : { front: true, top: true, right: true };
+  const shown: Record<AnyView, boolean> = { front: st.views.front, top: st.views.top, right: st.views.right, left: st.views.left && !!leftView, back: st.views.back && !!backView };
+  const anyOrtho = shown.front || shown.top || shown.right || shown.left || shown.back;
+  const fitShown = anyOrtho ? shown : { front: true, top: true, right: true, left: false, back: false };
   const data: Partial<Record<ViewName, { vis: Prim[]; hid: Prim[] }>> = {};
   if (shown.front) data.front = { vis: vis(front), hid: front.filter((p) => p.layer === "HIDDEN") };
   if (shown.top) data.top = { vis: vis(top), hid: top.filter((p) => p.layer === "HIDDEN") };
@@ -1219,25 +1241,30 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   };
 
   // Views, where the arrangement puts them and then as far as they were moved by hand. The front view carries the
-  // top and right views; the top view moves up and down and the right view sideways, unless the front view is
-  // left out, which frees them.
+  // other projections and the right view carries the back view; the top view moves up and down and the left, right
+  // and back views sideways, unless the front view is left out, which frees them.
   const mv = st.moves ?? {};
   const mf = mv.front ?? [0, 0];
   const mt = mv.top ?? [0, 0];
   const mr = mv.right ?? [0, 0];
+  const ml = mv.left ?? [0, 0];
+  const mb = mv.back ?? [0, 0];
   const lone = !shown.front;
   const X0 = plan.X0 + mf[0];
   const Y0 = plan.Y0 + mf[1];
-  const at: Record<ViewName, V2> = {
+  const at: Record<AnyView, V2> = {
     front: [X0, Y0],
     top: [X0 + (lone ? mt[0] : 0), plan.YT + mf[1] + mt[1]],
     right: [plan.XR + mf[0] + mr[0], Y0 + (lone ? mr[1] : 0)],
+    left: [plan.XL + mf[0] + ml[0], Y0 + (lone ? ml[1] : 0)],
+    back: [plan.XB + mf[0] + (lone || !shown.right ? 0 : mr[0]) + mb[0], Y0 + (lone ? mb[1] : 0)],
   };
-  const DRAG: Record<ViewName, Drag> = { front: "xy", top: lone ? "xy" : "y", right: lone ? "xy" : "x" };
+  const side: Drag = lone ? "xy" : "x";
+  const DRAG: Record<AnyView, Drag> = { front: "xy", top: lone ? "xy" : "y", right: side, left: side, back: side };
   const handles: Handle[] = [];
   const placed: Placed[] = [];
   const frames: Sheet["frames"] = [];
-  const mk = (name: ViewName, ps: Prim[], refU: number, refV: number, [ox, oy]: V2): void => {
+  const mk = (name: AnyView, ps: Prim[], refU: number, refV: number, [ox, oy]: V2): void => {
     c.grp = `view:${name}`;
     frames.push({ name, u0: refU, v0: refV, x: ox, y: oy, box: { x0: 0, y0: 0, x1: 0, y1: 0 } });
     const moved = ps.map((p) => place(p, { x0: refU, y0: refV }, s, ox, oy));
@@ -1253,13 +1280,16 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   if (shown.front) mk("front", front, ext.x0, ext.z0, at.front);
   if (shown.top) mk("top", top, ext.x0, ext.y0, at.top);
   if (shown.right) mk("right", right, ext.y0, ext.z0, at.right);
-  const pvOf = (n: ViewName) => placed.find((p) => p.name === n);
+  if (shown.left) mk("left", leftView!, -ext.y1, ext.z0, at.left);
+  if (shown.back) mk("back", backView!, -ext.x1, ext.z0, at.back);
+  const pvOf = (n: AnyView) => placed.find((p) => p.name === n);
+  const viewPrims = (n: AnyView): Prim[] => (n === "front" ? front : n === "top" ? top : n === "right" ? right : n === "left" ? leftView ?? [] : backView ?? []);
 
   // Center marks of circles (not counted as obstacles).
   for (const pv of placed) {
     c.grp = `view:${pv.name}`;
     const rg = rangeOf(pv.name, ext);
-    for (const f of circleFeatures(vis(pv.name === "front" ? front : pv.name === "top" ? top : right), rg.u[1] - rg.u[0], rg.v[1] - rg.v[0])) {
+    for (const f of circleFeatures(vis(viewPrims(pv.name)), rg.u[1] - rg.u[0], rg.v[1] - rg.v[0])) {
       const cx = pv.tu(f.c[0]);
       const cy = pv.tv(f.c[1]);
       const arm = f.r * s + CENTER_ARM;
@@ -1327,8 +1357,10 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // Dimension stacks.
   void dp;
   for (const pv of placed) {
-    c.grp = `view:${pv.name}`;
-    for (const sd of SIDES) emitSide(c, pv, sd, stacks[pv.name][sd], st, s, ext);
+    const name = pv.name;
+    if (!isMain(name)) continue;
+    c.grp = `view:${name}`;
+    for (const sd of SIDES) emitSide(c, pv, sd, stacks[name][sd], st, s, ext);
   }
 
   // The free corner for the isometric view: right of the top view, above the right view, clear of the title block.
@@ -1345,7 +1377,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       const pf = pvOf("front");
       // Right of the top view and its dimensions, above the right view and its dimensions.
       rx0 = ptop ? ptop.pb.x1 + dp.top.right + 8 : (pf ? pf.pb.x1 + dp.front.right : area.x0) + 8;
-      const lowerTop = Math.max(pf?.pb.y1 ?? -Infinity, pr?.pb.y1 ?? -Infinity);
+      const lowerTop = Math.max(pf?.pb.y1 ?? -Infinity, pr?.pb.y1 ?? -Infinity, pvOf("left")?.pb.y1 ?? -Infinity, pvOf("back")?.pb.y1 ?? -Infinity);
       ry0 = Number.isFinite(lowerTop) ? lowerTop + Math.max(dp.right.top, dp.front.top, 0) + 8 : area.y0;
       if (!ptop && !pr) rx0 = (pf ? pf.pb.x1 + dp.front.right : area.x0) + 8;
     }
@@ -1359,7 +1391,6 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // isometric view, which then keeps clear of them.
   const detailBoxes: Box[] = [];
   let detailsFit = true;
-  const viewPrims = (n: ViewName) => (n === "front" ? front : n === "top" ? top : right);
   const asked = st.details.map((d, i) => ({ d, i, letter: DETAIL_LETTERS[i] ?? "?" })).filter(({ d }) => d.r > 0 && d.k > 0 && pvOf(d.view));
   if (asked.length) {
     for (const { d, letter } of asked) {
@@ -1556,6 +1587,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     return true;
   };
   for (const v of placed) {
+    if (!isMain(v.name)) continue;
     const circles = v.prims.filter((p): p is Extract<Prim, { t: "circle" }> => isFull(p) && p.layer === "VISIBLE");
     const groups = new Map<string, typeof circles>();
     for (const q of circles) {
@@ -1605,6 +1637,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const want = ch.distance * s * Math.SQRT2;
     let found: { v: Placed; lines: Seg[] } | null = null;
     for (const v of placed) {
+      if (!isMain(v.name)) continue;
       const lines: Seg[] = [];
       for (const p of v.prims) {
         if (p.t !== "line" || p.layer !== "VISIBLE") continue;
@@ -1877,8 +1910,11 @@ function sectionData(body: any, axis: "x" | "y", offset: number): SectionData | 
 const viewCache = new WeakMap<object, ViewPrims>();
 const sectionCache = new WeakMap<object, Map<string, SectionData | null>>();
 
-/** Projected views of the solid: top, front and right (visible and hidden) plus an isometric view, and the section on request. */
-export function projectViews(body: any, opts: { section?: boolean; axis?: "x" | "y"; offset?: number } = {}): ViewPrims {
+/**
+ * Projected views of the solid: top, front and right (visible and hidden) plus an isometric view; the left and back
+ * views and the section on request.
+ */
+export function projectViews(body: any, opts: { section?: boolean; axis?: "x" | "y"; offset?: number; left?: boolean; back?: boolean } = {}): ViewPrims {
   if (!body) throw new Error("Nothing to export");
   let v = viewCache.get(body);
   if (!v) {
@@ -1893,6 +1929,9 @@ export function projectViews(body: any, opts: { section?: boolean; axis?: "x" | 
     };
     viewCache.set(body, v);
   }
+  // replicad's "right" plane gives the true left view; its "back" plane is the true back view.
+  if (opts.left && !v.left) v.left = projectionPrims(body, "right");
+  if (opts.back && !v.back) v.back = projectionPrims(body, "back");
   if (!opts.section) return v;
   const axis = opts.axis ?? "y";
   const k = axis === "y" ? 1 : 0;
@@ -1957,7 +1996,7 @@ export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<Drawi
     }
   }
   const st = drawingOf(settings);
-  return layoutSheet(viewsOf(body, { section: st.section, axis: st.sectionAxis, offset: st.sectionOffset }), m, settings);
+  return layoutSheet(viewsOf(body, { section: st.section, axis: st.sectionAxis, offset: st.sectionOffset, left: st.views.left, back: st.views.back }), m, settings);
 }
 
 /**
@@ -1965,9 +2004,9 @@ export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<Drawi
  * sheet out again without projecting the part again. A few section choices are kept for each body.
  */
 const projections = new WeakMap<object, Map<string, ViewPrims>>();
-function viewsOf(body: any, opts: { section: boolean; axis: "x" | "y"; offset: number }): ViewPrims {
+function viewsOf(body: any, opts: { section: boolean; axis: "x" | "y"; offset: number; left: boolean; back: boolean }): ViewPrims {
   if (!body || typeof body !== "object") return projectViews(body, opts);
-  const key = opts.section ? `${opts.axis}|${opts.offset}` : "-";
+  const key = `${opts.section ? `${opts.axis}|${opts.offset}` : "-"}|${opts.left ? "L" : ""}${opts.back ? "B" : ""}`;
   const kept = projections.get(body) ?? new Map<string, ViewPrims>();
   projections.set(body, kept);
   let v = kept.get(key);

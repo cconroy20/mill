@@ -52,10 +52,10 @@ test("the front view carries the top and right views; the top view moves up and 
 });
 
 test("without the front view, the top and right views move freely", () => {
-  const base = sheetOf({ views: { front: false, top: true, right: true, iso: false } });
+  const base = sheetOf({ views: { front: false, top: true, right: true, left: false, back: false, iso: false } });
   assert.equal(handle(base, "view:top").drag, "xy");
   assert.equal(handle(base, "view:right").drag, "xy");
-  const moved = sheetOf({ views: { front: false, top: true, right: true, iso: false }, moves: { top: [5, 6], right: [-3, 2] } });
+  const moved = sheetOf({ views: { front: false, top: true, right: true, left: false, back: false, iso: false }, moves: { top: [5, 6], right: [-3, 2] } });
   near(frame(moved, "top").x - frame(base, "top").x, 5);
   near(frame(moved, "top").y - frame(base, "top").y, 6);
   near(frame(moved, "right").x - frame(base, "right").x, -3);
@@ -139,4 +139,52 @@ test("the preview marks what can be dragged", () => {
     const b = textBox(p as any);
     assert.ok(b.x0 >= box.x0 - 0.5 && b.x1 <= box.x1 + 0.5 && b.y0 >= box.y0 - 1 && b.y1 <= box.y1 + 0.5, JSON.stringify([b, box]));
   }
+});
+
+test("the left and back views stand in the row of the front view, seen from their own sides, without dimensions", () => {
+  // One hole near the front left corner: seen from the left and from the back, the hole is near the right side.
+  const one = new Engine();
+  const r = one.rebuild([
+    { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 40, y: 25, w: 80, h: 50 }, { type: "circle", x: 15, y: 10, r: 3 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 12, op: "add" },
+  ] as any);
+  assert.deepEqual(r.errors, {});
+  const plain = drawingSheet(one.body, meta, { sheet: "B", scale: 2 });
+  assert.deepEqual(plain.frames.map((f) => f.name), ["front", "top", "right"], "left and back start off");
+  const all = { front: true, top: true, right: true, left: true, back: true, iso: true };
+  const sh = drawingSheet(one.body, meta, { sheet: "B", scale: 2, views: all });
+  assert.deepEqual(sh.frames.map((f) => f.name), ["front", "top", "right", "left", "back"]);
+  const box = (n: string) => frame(sh, n).box;
+  near(box("left").y0, box("front").y0);
+  near(box("left").y1, box("front").y1);
+  near(box("back").y0, box("front").y0);
+  near(box("left").x1 - box("left").x0, 100);
+  near(box("back").x1 - box("back").x0, 160);
+  assert.ok(box("left").x1 < box("front").x0 - 12, "left of the front view");
+  assert.ok(box("back").x0 > box("right").x1 + 12, "right of the right view");
+  // Five views in a row are too wide for a B sheet at 2:1; the automatic choice finds a sheet and scale that fit.
+  assert.equal(sh.fits, false);
+  const auto = drawingSheet(one.body, meta, { views: all });
+  assert.ok(auto.fits, `${auto.size} ${auto.scaleLabel}`);
+  // The hole shows as two hidden lines: at x 12 and 18 seen from the front, at 160 - 2 * 18 and 160 - 2 * 12 from the
+  // back; at y 7 and 13 from the right, at 100 - 2 * 13 and 100 - 2 * 7 from the left (no seam line between them).
+  const hiddenX = (n: string) =>
+    [...new Set(sh.prims.filter((p) => p.grp === `view:${n}` && p.t === "line" && p.layer === "HIDDEN").map((p: any) => Math.round((p.a[0] - box(n).x0) * 100) / 100))].sort((a, b) => a - b);
+  assert.deepEqual(hiddenX("front"), [24, 36]);
+  assert.deepEqual(hiddenX("back"), [124, 136]);
+  assert.deepEqual(hiddenX("right"), [14, 26]);
+  assert.deepEqual(hiddenX("left"), [74, 86]);
+  assert.ok(!sh.dims.some((d) => d.grp === "view:left" || d.grp === "view:back"), "no dimensions on the left and back views");
+  assert.deepEqual(sh.handles.filter((q) => q.grp === "view:left" || q.grp === "view:back").map((q) => q.drag), ["x", "x"]);
+
+  // Dragged: the front view carries both, the right view carries the back view, and each moves sideways alone.
+  const moved = drawingSheet(one.body, meta, { sheet: "B", scale: 2, views: all, moves: { front: [3, -2], right: [5, 0], left: [-4, 7], back: [6, 0] } });
+  const shift = (n: string) => [frame(moved, n).x - frame(sh, n).x, frame(moved, n).y - frame(sh, n).y];
+  assert.deepEqual(shift("left").map((v) => Math.round(v * 1e6) / 1e6), [-1, -2]);
+  assert.deepEqual(shift("back").map((v) => Math.round(v * 1e6) / 1e6), [14, -2]);
+
+  // A detail view on the left view.
+  const det = drawingSheet(one.body, meta, { sheet: "B", scale: 2, views: all, details: [{ view: "left", c: [-10, 6], r: 5, k: 2 }] });
+  assert.ok(det.handles.some((q) => q.grp === "detail:0"));
+  assert.ok(det.prims.some((p) => p.t === "text" && p.s === "DETAIL B (4:1)"));
 });

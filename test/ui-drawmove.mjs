@@ -226,6 +226,33 @@ await step("the drawing is part of the part: one undo step, the edited state, an
   await page.click("#dd-close");
 });
 
+await step("Left and Back start unchecked; checked, the two views join the row and the right view carries the back view", async () => {
+  await openDialog();
+  assert.equal(await page.isChecked("#dd-left"), false);
+  assert.equal(await page.isChecked("#dd-back"), false);
+  assert.equal(await page.locator('#drawprev .handle[data-grp="view:left"], #drawprev .handle[data-grp="view:back"]').count(), 0);
+  await page.check("#dd-left"); await waitPreview();
+  await page.check("#dd-back"); await waitPreview();
+  const s = await stored();
+  assert.equal(s.views.left, true);
+  assert.equal(s.views.back, true);
+  const L = await box('#drawprev .handle[data-grp="view:left"]');
+  const F = await box('#drawprev .handle[data-grp="view:front"]');
+  const R = await box('#drawprev .handle[data-grp="view:right"]');
+  const B0 = await box('#drawprev .handle[data-grp="view:back"]');
+  assert.ok(L.x + L.width < F.x && B0.x > R.x + R.width, "left, front, right, back from left to right");
+  near(L.y, F.y, 1);
+  near(B0.y, F.y, 1);
+  await shot("drawmove-7-leftback");
+  await drag('#drawprev .handle[data-grp="view:right"]', -12, 0);
+  const B1 = await box('#drawprev .handle[data-grp="view:back"]');
+  near(B1.x - B0.x, -12, 1.5);
+  await page.uncheck("#dd-left"); await waitPreview();
+  await page.uncheck("#dd-back"); await waitPreview();
+  assert.equal(await page.locator('#drawprev .handle[data-grp="view:left"], #drawprev .handle[data-grp="view:back"]').count(), 0);
+  await page.click("#dd-close");
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
 await browser.close(); await server.close();
