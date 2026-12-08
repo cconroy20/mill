@@ -3491,7 +3491,8 @@ export class AssemblyUI {
     const n = asm.instances.length;
     el.innerHTML =
       `<div><b>${fmtLen(d[0], 2)} × ${fmtLen(d[1], 2)} × ${fmtLen(d[2], 2)}</b> ${getLengthUnit()}</div>` +
-      (grams > 0 ? `<div>Mass <b>${fmtMass(grams)}</b>${without ? ` (${without} part${without === 1 ? "" : "s"} with no material left out)` : ""}</div>` : "");
+      // A warning sign after the mass while placed parts have no material: the tip says what the mass leaves out.
+      (grams > 0 ? `<div>Mass <b>${fmtMass(grams)}</b>${without ? `<span class="nomat" title="The mass leaves out ${without} placed part${without === 1 ? "" : "s"} with no material. Part Info sets the material of a part">${ICONS.warn}</span>` : ""}</div>` : "");
     if (n > 1) {
       const slider = h("input", { type: "range", min: "0", max: "100", step: "1", value: String(Math.round(this.explode * 100)), id: "explode", title: "Exploded view: the parts are drawn apart so that each part can be seen. The assembly does not change" });
       slider.addEventListener("input", () => this.setExplode(Number(slider.value) / 100));

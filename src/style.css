@@ -168,6 +168,8 @@ body.native.mac #helpbtn { top: 8px; }
 #partinfo { border-top: 1px solid var(--line); padding: 12px 16px 14px; background: rgba(255, 255, 255, 0.45); color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.7; }
 #partinfo b { color: var(--text); font-weight: 600; }
 #partinfo .warn { color: var(--danger); }
+#partinfo .nomat { display: inline-flex; vertical-align: -2px; margin-left: 6px; color: #b26b00; cursor: help; }
+#partinfo .nomat svg { width: 14px; height: 14px; }
 
 #viewport { grid-area: view; position: relative; min-width: 0; min-height: 0; background: transparent; overflow: hidden; }
 #canvas { position: absolute; inset: 0; touch-action: none; }

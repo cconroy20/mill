@@ -52,7 +52,8 @@ await step("a second part lands beside the first, and a copy shares its part and
   assert.equal(await st("a.asm.instances[1].color === a.asm.instances[2].color && a.asm.instances[0].color !== a.asm.instances[1].color"), true);
   assert.ok((await st("a.asm.instances[2].pos[0]")) > (await st("a.asm.instances[1].pos[0]")) + 30);
   assert.equal(await page.textContent("#left .panel-title .count"), "3");
-  assert.match(await page.textContent("#partinfo"), /Mass.*g.*1 part with no material left out/);
+  assert.match(await page.textContent("#partinfo"), /Mass.*g/);
+  assert.equal(await page.getAttribute("#partinfo .nomat", "title"), "The mass leaves out 1 placed part with no material. Part Info sets the material of a part");
   await shot("assembly-1-three-parts");
 });
 
