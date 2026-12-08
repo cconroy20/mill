@@ -62,6 +62,8 @@ await app.evaluate(({ dialog }, out) => { dialog.showSaveDialog = async () => ({
 await page.evaluate(() => window.mill.exportFile("drawing-pdf"));
 await page.waitForTimeout(2500);
 assert.ok(fs.readFileSync(pdfOut).subarray(0, 5).toString() === "%PDF-", "drawing PDF written");
+// The isometric view is shaded: the native kernel makes the picture too.
+assert.ok(fs.readFileSync(pdfOut).toString("latin1").includes("/Subtype /Image"), "drawing PDF has the shaded isometric view");
 // Re-open through the menu command path.
 await page.evaluate((text) => window.mill.runCommand("open-document", { path: "/tmp/x.mill", name: "x.mill", text }), fs.readFileSync(out, "utf8"));
 await page.waitForTimeout(800);

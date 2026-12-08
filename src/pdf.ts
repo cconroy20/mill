@@ -1,5 +1,5 @@
-// Minimal vector PDF writer for drawing sheets: one page, stroked lines and arcs, filled triangles,
-// and text in the standard Helvetica font (not embedded). No dependencies.
+// Minimal vector PDF writer for drawing sheets: one page, stroked lines and arcs, filled triangles, text in the
+// standard Helvetica font (not embedded), and pictures (the shaded isometric view) under the lines. No dependencies.
 import type { SheetPrim } from "./dxf.ts";
 
 // Advance widths of Helvetica for characters 32..126, in 1/1000 em (Adobe core-14 AFM).
@@ -78,9 +78,35 @@ function arcPath(cx: number, cy: number, r: number, a0: number, sweep: number, m
   return out;
 }
 
+/**
+ * A picture for the page: `w` by `h` samples, row 0 at the top, in the box (sheet mm). The samples are zlib streams
+ * of rows each led by a PNG filter byte: RGB in `rgbZ`, and the coverage (0 to 255) in `alphaZ`.
+ */
+export interface PDFImage {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  w: number;
+  h: number;
+  rgbZ: Uint8Array;
+  alphaZ: Uint8Array;
+}
+
+/** Bytes as the characters 0 to 255 of the file text. */
+function latin1(b: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return s;
+}
+
 /** One-page PDF of the primitives; coordinates are sheet millimeters with the origin at the lower left. */
-export function writePDF(prims: SheetPrim[], width: number, height: number, title = "Drawing"): Uint8Array {
+export function writePDF(prims: SheetPrim[], width: number, height: number, title = "Drawing", images: PDFImage[] = []): Uint8Array {
   let c = "";
+  // Pictures first, so the lines fall on top.
+  images.forEach((im, i) => {
+    c += `q ${f((im.x1 - im.x0) * PT)} 0 0 ${f((im.y1 - im.y0) * PT)} ${f(im.x0 * PT)} ${f(im.y0 * PT)} cm /Im${i} Do Q\n`;
+  });
   let lastStyle = "";
   const setStyle = (layer: string) => {
     if (layer === lastStyle) return;
@@ -132,14 +158,23 @@ export function writePDF(prims: SheetPrim[], width: number, height: number, titl
 
   const wpt = f(width * PT);
   const hpt = f(height * PT);
+  // Objects 7 on: each picture, then its soft mask.
+  const xobj = images.map((_, i) => `/Im${i} ${7 + 2 * i} 0 R`).join(" ");
   const objs: string[] = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${wpt} ${hpt}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>`,
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${wpt} ${hpt}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >>${xobj ? ` /XObject << ${xobj} >>` : ""} >> >>`,
     `<< /Length ${c.length} >>\nstream\n${c}endstream`,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
     `<< /Title ${pdfString(title)} /Producer (Mill) >>`,
   ];
+  images.forEach((im, i) => {
+    const head = (colors: number, space: string, n: number) =>
+      `<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /${space} /BitsPerComponent 8 /Interpolate true ` +
+      `/Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors ${colors} /BitsPerComponent 8 /Columns ${im.w} >> /Length ${n}`;
+    objs.push(`${head(3, "DeviceRGB", im.rgbZ.length)} /SMask ${8 + 2 * i} 0 R >>\nstream\n${latin1(im.rgbZ)}\nendstream`);
+    objs.push(`${head(1, "DeviceGray", im.alphaZ.length)} >>\nstream\n${latin1(im.alphaZ)}\nendstream`);
+  });
   let out = "%PDF-1.4\n%\xe2\xe3\xcf\xd3\n";
   const offsets: number[] = [];
   objs.forEach((o, i) => {

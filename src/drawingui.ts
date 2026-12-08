@@ -23,6 +23,12 @@ function textCorners(t: Extract<SheetPrim, { t: "text" }>): [number, number][] {
   return ([[sx - 0.8, -0.35 * t.h], [sx + w + 0.8, -0.35 * t.h], [sx + w + 0.8, 0.95 * t.h], [sx - 0.8, 0.95 * t.h]] as [number, number][]).map(([u, v]) => [t.p[0] + u * co - v * si, t.p[1] + u * si + v * co]);
 }
 
+function base64(b: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
 /**
  * The sheet as an SVG document in millimeters. A transparent box under each view, detail view and note takes the
  * mouse for a drag; the lines of each sit in a group named for it (data-grp); dimension primitives sit in groups of
@@ -34,6 +40,12 @@ export function sheetToSVG(sheet: Sheet): string {
   const Y = (y: number) => num(H - y);
   const plain = new Map<string, string[]>();
   const keyed = new Map<string, { grp: string; els: string[] }>();
+  // Pictures (the shaded isometric view) first in the group of their view, under its lines.
+  for (const im of sheet.images ?? []) {
+    const list = plain.get(im.grp) ?? [];
+    list.push(`<image href="data:image/png;base64,${base64(im.shade.png)}" x="${X(im.x0)}" y="${Y(im.y1)}" width="${num(im.x1 - im.x0)}" height="${num(im.y1 - im.y0)}" preserveAspectRatio="none"/>`);
+    plain.set(im.grp, list);
+  }
   const style = (layer: string) => {
     const st = STYLE[layer] ?? { w: 0.25 };
     return `stroke-width="${st.w}"${st.dash ? ` stroke-dasharray="${st.dash[0]} ${st.dash[1]}"` : ""}`;

@@ -205,7 +205,7 @@ test("drawing PDF: structure, page size and text", () => {
     const off = parseInt(entries[i].slice(0, 10), 10);
     assert.ok(text.startsWith(`${i} 0 obj`, off), `object ${i} at ${off}`);
   }
-  assert.match(text, /\/Size 7/);
+  assert.match(text, /\/Size 9/); // six objects, and the shaded isometric view with its mask
   // Stream length matches.
   const len = parseInt(/\/Length (\d+)/.exec(text)![1], 10);
   const s0 = text.indexOf("stream\n") + 7;

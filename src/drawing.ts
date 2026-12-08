@@ -13,6 +13,8 @@ import { clipToCircle, DETAIL_LETTERS, FreeSpace } from "./detail.ts";
 import { textWidth, writePDF } from "./pdf.ts";
 import { AXIS_NAME, gapsOf, Joiner } from "./drawcheck.ts";
 import type { Axis, Cover, Inventory } from "./drawcheck.ts";
+import { shadeIso } from "./shade.ts";
+import type { Shade } from "./shade.ts";
 
 export interface PartMeta {
   name: string;
@@ -70,7 +72,19 @@ export interface ViewPrims {
   /** What the drawing must call out (drawcheck.ts); without it the sheet adds no dimensions for missed faces. */
   inv?: Inventory;
   iso?: Prim[];
+  /** The shaded picture of the part for the isometric view (shade.ts), `px` pixels along the longer side. */
+  shade?: (px: number) => Shade | null;
   section?: SectionData;
+}
+
+/** A picture on the sheet: the shaded isometric view, under the lines of the view, in the box (sheet mm). */
+export interface SheetImage {
+  grp: string;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  shade: Shade;
 }
 
 export type { SheetSize };
@@ -111,12 +125,14 @@ export interface Sheet {
   fits: boolean; // false when a fixed sheet and scale leave the views outside the border
   /** The section as drawn: its axis, the offset after clamping, and the largest offset the part allows (mm). */
   section?: { axis: "x" | "y"; offset: number; limit: number };
+  /** Pictures under the lines: the shaded isometric view. */
+  images: SheetImage[];
+  /** What the sheet dimensions and calls out, in part coordinates, for the check (drawcheck.ts). */
+  cover: Cover;
   /**
    * Where each view stands on the sheet, for turning a click into the coordinates of the view: a point (u, v) of
    * the view is drawn at ((u - u0) * scale + x, (v - v0) * scale + y). The box is the view without its dimensions.
    */
-  /** What the sheet dimensions and calls out, in part coordinates, for the check (drawcheck.ts). */
-  cover: Cover;
   frames: { name: AnyView; u0: number; v0: number; x: number; y: number; box: { x0: number; y0: number; x1: number; y1: number } }[];
   handles: Handle[];
 }
@@ -1124,7 +1140,7 @@ function titleBlockHeight(meta: PartMeta, st: DrawingSettings): number {
 
 const LIST_ROW = 5.5; // height of a row of the parts list
 const LIST_MAX = 12; // the rows of the list, the header and the row that counts the rest not included
-const LIST_GAP = 7; // the list stands this far above the title block, clear of its THIRD ANGLE PROJECTION label
+const LIST_GAP = 7; // the list stands this far above the title block
 
 /** The rows the parts list shows: all of them, or the first rows and one that counts the rest. */
 function listLines(meta: PartMeta): { rows: AsmRow[]; more: number } | null {
@@ -1406,6 +1422,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const side: Drag = lone ? "xy" : "x";
   const DRAG: Record<AnyView, Drag> = { front: "xy", top: lone ? "xy" : "y", right: side, left: side, back: side };
   const handles: Handle[] = [];
+  const images: SheetImage[] = [];
   const placed: Placed[] = [];
   const frames: Sheet["frames"] = [];
   const mk = (name: AnyView, ps: Prim[], refU: number, refV: number, [ox, oy]: V2): void => {
@@ -1632,6 +1649,10 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       const ox = isoAt ? isoAt[0] - iw / 2 : rx0 + (rw - iw) / 2;
       const oy = isoAt ? isoAt[1] - ih / 2 : ry0 + 6 + (rh - ih) / 2;
       handles.push({ grp: c.grp, box: { x0: ox, y0: oy, x1: ox + iw, y1: oy + ih }, drag: "xy" });
+      // The faces in the colors of the working 3D view, under the lines: about 300 pixels to the inch on paper.
+      const px = Math.min(2400, Math.max(800, Math.ceil((Math.max(iw, ih) * 300) / 25.4 / 400) * 400));
+      const sh = views.shade?.(px);
+      if (sh) images.push({ grp: c.grp, x0: (sh.x0 - bI.x0) * si + ox, y0: (sh.y0 - bI.y0) * si + oy, x1: (sh.x1 - bI.x0) * si + ox, y1: (sh.y1 - bI.y0) * si + oy, shade: sh });
       isoVis.forEach((p) => c.add(place(p, bI, si, ox, oy)));
       const capY = balloons.length ? oy - 6 - 2 * BALLOON_R - 2 : oy - 6;
       c.add({ t: "text", p: [ox + iw / 2, capY], h: 2.5, s: si < s - 1e-9 ? "ISOMETRIC, NOT TO SCALE" : "ISOMETRIC", align: "c", layer: "TITLE" });
@@ -1914,7 +1935,6 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     });
     ytop = ybot;
   });
-  c.add({ t: "text", p: [bx1 - 1.5, by0 + tbH + 2], h: LABEL_H, s: "THIRD ANGLE PROJECTION", align: "r", layer: "TITLE" }, false);
   const lst = listLines(meta);
   if (lst) {
     const cols = [{ w: 14, head: "ITEM" }, { w: 72, head: "PART" }, { w: 12, head: "QTY" }, { w: TB_W - 98, head: "MATERIAL" }];
@@ -1987,7 +2007,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       if (next.fits || q === larger[larger.length - 1]) return next;
     }
   }
-  return { size: sheet.size, w: sheet.w, h: sheet.h, scale: s, scaleLabel: scaleLabel(s), prims: c.out, dims: c.dims, hiddenDims, fits: plan.fits && detailsFit && inside, cover, frames, handles, section: sec ? { axis: sec.axis, offset: sec.cut - (sec.lo + sec.hi) / 2, limit: Math.max(0, (sec.hi - sec.lo) / 2 - Math.max(0.01, 1e-4 * (sec.hi - sec.lo))) } : undefined };
+  return { size: sheet.size, w: sheet.w, h: sheet.h, scale: s, scaleLabel: scaleLabel(s), prims: c.out, dims: c.dims, hiddenDims, fits: plan.fits && detailsFit && inside, images, cover, frames, handles, section: sec ? { axis: sec.axis, offset: sec.cut - (sec.lo + sec.hi) / 2, limit: Math.max(0, (sec.hi - sec.lo) / 2 - Math.max(0.01, 1e-4 * (sec.hi - sec.lo))) } : undefined };
 }
 
 // ---------- engine-facing entry points ----------
@@ -2181,8 +2201,20 @@ function distToSeg(q: V2, a: V2, b: V2): number {
   return Math.hypot(q[0] - (a[0] + t * dx), q[1] - (a[1] + t * dy));
 }
 
-/** `inv` is what the drawing must call out (drawcheck.ts inventoryOf); a part drawing passes it, an assembly does not. */
-export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<DrawingSettings>, inv?: Inventory): Sheet {
+/** The shaded picture of the isometric view, or none if the part cannot be meshed. */
+function shadeOf(body: any, px: number): Shade | null {
+  try {
+    return shadeIso(body, px);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `inv` is what the drawing must call out (drawcheck.ts inventoryOf); a part drawing passes it, an assembly does not.
+ * With `shaded` false the isometric view has its lines but not the picture under them (for the check).
+ */
+export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<DrawingSettings>, inv?: Inventory, shaded = true): Sheet {
   const m = { ...meta };
   if (m.volumeMm3 === undefined && body) {
     try {
@@ -2193,7 +2225,8 @@ export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<Drawi
   }
   const st = drawingOf(settings);
   const views = viewsOf(body, { section: st.section, axis: st.sectionAxis, offset: st.sectionOffset, left: st.views.left, back: st.views.back });
-  return layoutSheet(inv ? { ...views, inv } : views, m, settings);
+  const shade = shaded && body && st.views.iso ? (px: number) => shadeOf(body, px) : undefined;
+  return layoutSheet({ ...views, ...(inv ? { inv } : {}), ...(shade ? { shade } : {}) }, m, settings);
 }
 
 /** A line of the drawing check: what is not called out, and the change that would call it out, if one would. */
@@ -2215,14 +2248,14 @@ export interface CheckResult {
  */
 export function drawingCheck(body: any, meta: PartMeta, settings: Partial<DrawingSettings> | undefined, inv: Inventory): CheckResult {
   const st = drawingOf(settings);
-  const gaps = gapsOf(inv, drawingSheet(body, meta, st, inv).cover);
+  const gaps = gapsOf(inv, drawingSheet(body, meta, st, inv, false).cover);
   const rows: CheckRow[] = gaps.map((g) => ({ ...g }));
   const open = () => rows.filter((r) => !r.fix);
   const attempt = (patch: Partial<DrawingSettings>, fix: CheckRow["fix"]) => {
     if (!open().length) return;
     let after: Set<string>;
     try {
-      after = new Set(gapsOf(inv, drawingSheet(body, meta, { ...st, ...patch }, inv).cover).map((g) => g.id));
+      after = new Set(gapsOf(inv, drawingSheet(body, meta, { ...st, ...patch }, inv, false).cover).map((g) => g.id));
     } catch {
       return;
     }
@@ -2259,4 +2292,5 @@ function viewsOf(body: any, opts: { section: boolean; axis: "x" | "y"; offset: n
 }
 
 export const sheetToDXF = (sheet: Sheet): string => writeDXF(sheet.prims, { noDefaultLayer: true });
-export const sheetToPDF = (sheet: Sheet, title = "Drawing"): Uint8Array => writePDF(sheet.prims, sheet.w, sheet.h, title);
+export const sheetToPDF = (sheet: Sheet, title = "Drawing"): Uint8Array =>
+  writePDF(sheet.prims, sheet.w, sheet.h, title, (sheet.images ?? []).map((m) => ({ x0: m.x0, y0: m.y0, x1: m.x1, y1: m.y1, w: m.shade.w, h: m.shade.h, rgbZ: m.shade.rgbZ, alphaZ: m.shade.alphaZ })));
