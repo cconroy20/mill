@@ -680,6 +680,26 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 #help kbd { min-width: 150px; font: 600 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); }
 #help .helprow span { color: #475467; }
 #help .insp-close { position: absolute; right: 10px; top: 8px; }
+#help .help-tour { margin-top: 14px; flex: none; padding: 0 14px; }
+
+/* ---------- Quick Tutorial: the card, and the ring round the control to use next ---------- */
+#tour { position: fixed; z-index: 76; width: 320px; padding: 14px 16px 12px; border-radius: var(--radius); background: rgba(255, 255, 255, 0.96); transition: left 220ms cubic-bezier(0.2, 0.7, 0.2, 1), top 220ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+#tour.dragging { transition: none; }
+#tour .tour-head { padding-right: 24px; cursor: grab; touch-action: none; user-select: none; }
+#tour .tour-head:active { cursor: grabbing; }
+#tour .tour-count { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; color: var(--muted); }
+#tour h4 { margin: 3px 0 0; font-size: 15px; font-weight: 650; display: flex; align-items: baseline; gap: 10px; }
+#tour .tour-done { font-size: 12px; font-weight: 600; color: var(--accent); }
+#tour .tour-text { margin: 8px 0 14px; font-size: 13px; line-height: 1.5; color: #344054; }
+#tour footer { display: flex; align-items: center; gap: 8px; }
+#tour footer .btn { flex: none; height: 30px; padding: 0 14px; }
+#tour footer .grow { flex: 1; }
+#tour footer .btn:disabled { opacity: 0.4; cursor: default; box-shadow: none; }
+#tourring { position: fixed; z-index: 75; display: none; pointer-events: none; border: 2px solid var(--accent); border-radius: 10px; animation: tourpulse 1.6s ease-in-out infinite; }
+@keyframes tourpulse {
+  0%, 100% { box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.25); }
+  50% { box-shadow: 0 0 0 8px rgba(37, 99, 235, 0.06); }
+}
 
 /* The choice of components to leave out of a large import: a name that wraps, with the count beneath. */
 .check.leave { align-items: flex-start; flex-wrap: wrap; }

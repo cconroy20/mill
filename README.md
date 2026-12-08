@@ -51,6 +51,8 @@ The Mac build for Apple silicon is the build in daily use. The other three are b
 
 Mill opens with a sample plate. File > New Part (or the + beside the tabs) starts an empty part.
 
+Window > Quick Tutorial goes through the main tools in fifteen short steps, on a new part and a new assembly. A card rings the control to use next. Show Me does the step in the app. A step done by hand also moves the card to the next step.
+
 1. Click Profile (key S) and pick one of the three planes.
 2. Draw the outline: R for a rectangle from a corner, T for a rectangle from the center, C for a circle, O for a slot, L for lines and arcs, W for a line of text. A shape drawn inside another becomes a hole; text cut into a face engraves the letters, and text extruded from a face raises them.
 3. Set the sizes by typing a number in the right panel, or press D and click a shape to add a dimension. Number fields accept units and arithmetic, such as `3in` or `25.4*2`. Under the fields of the selected shape, Offset adds a copy larger or smaller all round, Mirror a mirror image in an axis or a clicked line, and Pattern a row of copies or copies around a center.

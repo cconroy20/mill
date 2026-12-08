@@ -170,7 +170,7 @@ function buildMenu() {
     },
     { label: "Export", submenu: exportItems },
     // Not the stock window menu: its Close Window would take Cmd+W, which closes a tab here.
-    { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }, ...(isMac ? [{ type: "separator" }, { role: "front" }] : []), { type: "separator" }, cmd("Help", "help")] },
+    { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }, ...(isMac ? [{ type: "separator" }, { role: "front" }] : []), { type: "separator" }, cmd("Help", "help"), cmd("Quick Tutorial", "tutorial")] },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }

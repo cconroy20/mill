@@ -667,7 +667,8 @@ export class AssemblyUI {
 
   // ---------- mates ----------
 
-  private facesOf(instId: string): FaceMeta[] {
+  /** The faces of the part of a placement, in the coordinates of the part. */
+  facesOf(instId: string): FaceMeta[] {
     const inst = this.asm?.instances.find((i) => i.id === instId);
     return (inst && this.built.get(inst.part)?.result.faces) || [];
   }
@@ -2527,6 +2528,22 @@ export class AssemblyUI {
     this.render();
   }
 
+  /** The type of hardware chosen in the panel. */
+  get hardwareKind(): HardwareKind {
+    return this.hw.kind;
+  }
+
+  /** Change the choice in the hardware panel (the Quick Tutorial does this for Show Me). */
+  chooseHardware(patch: Partial<AssemblyUI["hw"]>): void {
+    Object.assign(this.hw, patch);
+    this.render();
+  }
+
+  /** Esc has nothing to close or drop here: no menu, no tool but Move, nothing selected, no Shapes panel. */
+  get escapeFree(): boolean {
+    return $("menu").hidden && this.tool === "move" && !this.selected && !this.selectedMate && !this.showShapes;
+  }
+
   /** Place the chosen piece of hardware. The panel stays open, so that more pieces can follow. */
   async addHardware(): Promise<void> {
     const { kind, size, length } = this.hw;
@@ -3838,6 +3855,8 @@ export class AssemblyUI {
     if (n > 1) {
       const slider = h("input", { type: "range", min: "0", max: "100", step: "1", value: String(Math.round(this.explode * 100)), id: "explode", title: "Exploded view: the parts are drawn apart so that each part can be seen. The assembly does not change" });
       slider.addEventListener("input", () => this.setExplode(Number(slider.value) / 100));
+      // Let go, the slider gives the keys back to the assembly (K checks for overlaps, Space fits the view).
+      slider.addEventListener("change", () => slider.blur());
       el.append(h("label", { class: "explode" }, h("span", {}, "Explode"), slider));
     }
   }

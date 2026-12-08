@@ -77,7 +77,7 @@ const fileMenu = await app.evaluate(({ Menu }) => {
   return flat(Menu.getApplicationMenu().items);
 });
 if (process.env.MILL_SHOT) await page.screenshot({ path: process.env.MILL_SHOT });
-for (const want of ["New Part", "New Assembly", "Open…", "Save", "Save a Copy for Sharing…", "Show or Hide Hardware", "Parameters", "Units", "Millimeters", "Inches", "Close Tab"]) assert.ok(fileMenu.includes(want), `menu entry ${want}`);
+for (const want of ["New Part", "New Assembly", "Open…", "Save", "Save a Copy for Sharing…", "Show or Hide Hardware", "Parameters", "Units", "Millimeters", "Inches", "Close Tab", "Help", "Quick Tutorial"]) assert.ok(fileMenu.includes(want), `menu entry ${want}`);
 // What the view row and the keys do is not repeated in the menu bar, nor are the tools of developers.
 for (const gone of ["Export…", "Isometric", "Quick Render", "Next Tab", "Reload", "Toggle Developer Tools"]) assert.ok(!fileMenu.includes(gone), `no menu entry ${gone}`);
 // The Export menu of the menu bar lists the exports of the part, between View and Window. An export that needs a
