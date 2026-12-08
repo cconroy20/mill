@@ -2072,7 +2072,6 @@ export class AssemblyUI {
       this.selected = null;
       this.selectedMate = null;
     }
-    document.getElementById("orientbtn")?.classList.toggle("on", tool === "orient");
     this.applySelection();
     this.renderToolbar();
     this.renderStatus();
@@ -2683,6 +2682,7 @@ export class AssemblyUI {
       sep(),
       tb("move", "Move", "Move the selected part: drag an arrow of the handle, or a square to slide in a plane (G)", () => this.setTool("move"), { active: this.tool === "move" }),
       tb("turn", "Turn", "Turn the selected part: drag a ring of the handle, in steps of 15 degrees (R)", () => this.setTool("turn"), { active: this.tool === "turn" }),
+      Object.assign(tb("orient", "Orient", "Orient: click a flat face. The face becomes the bottom and the whole assembly turns as one piece", () => this.setTool(this.tool === "orient" ? "move" : "orient"), { active: this.tool === "orient" }), { id: "orientbtn" }),
       tb("mate", "Mate", "Mate two parts: click a face on the part that should move, then a face on the other part. Flat faces come together. Round faces take one center line (A)", () => this.setTool(this.tool === "mate" ? "move" : "mate"), { active: this.tool === "mate", disabled: this.asm!.instances.length < 2 }),
       sep(),
       tb("pattern", "Copy", "Place one more of the selected part (D)", () => this.copySelected(), { disabled: !has }),

@@ -158,7 +158,7 @@ The ? button in the top right corner of the window lists the keys for the tools 
 
 ## The Claude box
 
-The Claude button in the view row opens a box for typed requests, such as "start with a 2 inch cube with chamfered edges" or "make the plate 316 stainless". Claude changes the part in one step that Undo reverses. The box is optional and uses the Claude Code sign-in on the computer.
+The Claude button at the bottom right of the view opens a box for typed requests, such as "start with a 2 inch cube with chamfered edges" or "make the plate 316 stainless". Claude changes the part in one step that Undo reverses. The box is optional and uses the Claude Code sign-in on the computer.
 
 Claude in the box is Claude Code with its tools, the Claude Code settings and MCP servers of the user, and no permission prompts. Claude can search and read the web, run commands, and read and write files on the computer. A request can therefore reach past Mill: "download the STEP file of the Thorlabs TR2 post and add the post", "look up the bore of a 608 bearing and make a housing for the bearing". Files that Claude downloads go to Documents/Mill/Downloads unless the request names another folder. In an assembly Claude adds a downloaded STEP file as one sub-assembly beside the parts there, in one step that Undo reverses. While Claude works, the box shows each step, such as reading a page or running a command, with dots that come and go after the line. Send becomes Stop, which ends the request with nothing applied. A web page can hold text written to mislead Claude, so the box suits work that the user would let Claude Code do unattended.
 

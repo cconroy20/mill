@@ -1955,6 +1955,9 @@ function renderToolbar(): void {
     t("pattern", "Pattern", "Repeat a feature in a line or circle", () => toolPattern(), { body: true }),
     t("mirror", "Mirror", "Mirror the part about a plane", () => toolMirror(), { body: true }),
     t("pushpull", "Push/Pull", "Push/Pull: click here, then a flat face. Drag the arrow to move the face out or in; bevels and rounds around the face move with the face (P)", () => toolPushPull(), { body: true, active: m.kind === "holePick" && m.then === "pushpull" }),
+    sep(),
+    Object.assign(t("orient", "Orient", "Orient: click here, then a flat face. The face becomes the bottom, on the XY plane, and the part is centered over the origin", () => toolOrient(), { body: true, active: m.kind === "holePick" && m.then === "orient" }), { id: "orientbtn" }),
+    Object.assign(tb("measure", "Measure", "Measure distances, sizes and angles on the part (M)", () => toggleMeasure(), { active: measure.active }), { id: "measurebtn" }),
   );
 }
 
@@ -3561,17 +3564,14 @@ function setupGizmo(): void {
     mk("Front", "Front view (1)", () => viewer.view("front")),
     mk("Top", "Top view (2)", () => viewer.view("top")),
     mk("Right", "Right view (3)", () => viewer.view("right")),
-    // Orient stands with the view buttons: the tool lays the part down on a face, as the views turn the eye.
-    h("button", { id: "orientbtn", "data-tool": "Orient", title: "Orient: click here, then a flat face. The face becomes the bottom, on the XY plane. The part or the whole assembly is centered over the origin", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); asm.active ? asm.setTool(asm.tool === "orient" ? "move" : "orient") : toolOrient(); } }, "Orient"),
     h("span", { class: "vsep" }),
     h("button", { id: "sectionbtn", title: "Cut the view with a plane to see inside (the part is unchanged)", onclick: () => toggleSection() }, "Section"),
-    h("button", { id: "measurebtn", title: "Measure distances, sizes and angles on the part (M)", onclick: () => toggleMeasure() }, "Measure"),
     h("button", { id: "renderbtn", title: "Quick render: the finished model with no edge lines, each part in the look of the chosen material, over a soft shadow", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleQuickRender(); } }, "Render"),
     // Shown with the Render view only: the shadow on the ground, on or off. A picture of the view follows the choice.
     h("button", { id: "shadowbtn", class: viewer.groundShadowOn ? "on" : "", hidden: !viewer.quickRender, title: "The shadow on the ground in the Render view, on or off. A picture of the view follows the choice", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleShadow(); } }, "Shadow"),
-    h("span", { class: "vsep" }),
-    h("button", { id: "assistbtn", title: "Ask Claude to make or change the part from a description", onclick: () => toggleAssist() }, "Claude"),
   );
+  // Claude stands apart, at the bottom right of the view, where the box of Claude opens.
+  $("assistwrap").replaceChildren(h("button", { id: "assistbtn", title: "Ask Claude to make or change the part from a description", onclick: () => toggleAssist() }, "Claude"));
   // The sheet of keys opens from the top right corner of the window.
   if (!document.getElementById("helpbtn")) $("app").append(h("button", { id: "helpbtn", title: "Keyboard shortcuts (?)", onclick: () => toggleHelp() }, "?"));
 }
@@ -3908,7 +3908,7 @@ const measure = new MeasureTool({
   kernel,
   edges: () => state.result?.edges ?? [],
   onChange: () => {
-    $("measurebtn").classList.toggle("on", measure.active);
+    document.getElementById("measurebtn")?.classList.toggle("active", measure.active);
     renderStatus();
   },
 });

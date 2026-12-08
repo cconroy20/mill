@@ -25,7 +25,7 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
 /* One continuous studio backdrop; every panel floats on top as frosted glass. */
 body { background: radial-gradient(1100px 760px at 58% 38%, #ffffff 0%, #f1f4f9 45%, #dde4ef 100%) fixed; }
-.glass, #left, #inspector, #banner, #viewbtns, #sectionpanel, #menu, #topbar > .pill {
+.glass, #left, #inspector, #banner, #viewbtns, #assistwrap, #sectionpanel, #menu, #topbar > .pill {
   background: var(--panel); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass);
   border: 1px solid rgba(255, 255, 255, 0.85); box-shadow: var(--shadow);
 }
@@ -39,7 +39,7 @@ button { font: inherit; color: inherit; }
   display: grid;
   grid-template-columns: 252px minmax(0, 1fr);
   grid-template-rows: 34px 58px 1fr 28px;
-  grid-template-areas: "tabs tabs" "top top" "left view" "status status";
+  grid-template-areas: "tabs tabs" "left top" "left view" "status status";
   height: 100vh;
 }
 /* The row of tabs: one for each open part or assembly. In the desktop app the row is also the bar the window is dragged by. */
@@ -106,7 +106,7 @@ body.native.mac #tabs { padding-left: 84px; }
 .insp-close:hover { background: var(--hover); color: var(--text); }
 .sep { width: 1px; height: 18px; background: var(--line); margin: 0 5px; }
 
-#left { grid-area: left; margin: 2px 0 0 10px; border-radius: var(--radius); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+#left { grid-area: left; margin: 6px 0 0 10px; border-radius: var(--radius); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .panel-title { padding: 8px 16px 6px; font-size: 11px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); display: flex; align-items: center; gap: 8px; }
 .panel-title > span { flex: 1; }
 /* Show the hidden parts again: a small button at the right of the heading, not a row of the list. */
@@ -177,7 +177,7 @@ body.native.mac #tabs { padding-left: 84px; }
 #banner .title { padding: 0 10px 0 10px; font-weight: 650; color: var(--accent); }
 
 #inspector {
-  position: absolute; top: 12px; right: 12px; width: 248px; max-height: calc(100% - 24px); overflow-y: auto;
+  position: absolute; top: 12px; right: 12px; width: 248px; max-height: calc(100% - 64px); overflow-y: auto;
   border-radius: var(--radius); padding: 14px; display: none;
 }
 #inspector.show { animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
@@ -252,8 +252,10 @@ input.slide::-moz-range-thumb { width: 11px; height: 11px; border-radius: 50%; b
 #gizmo svg { width: 100%; height: 100%; overflow: visible; }
 #gizmo text { font-size: 11px; font-weight: 700; cursor: pointer; user-select: none; }
 #viewbtns { position: absolute; left: 12px; bottom: 8px; display: flex; gap: 2px; border-radius: 12px; padding: 3px; }
-#viewbtns button { border: 0; background: transparent; height: 28px; padding: 0 10px; border-radius: 9px; cursor: pointer; font-size: 12px; font-weight: 500; color: #475467; }
-#viewbtns button:hover { background: var(--hover); color: var(--text); }
+/* Claude, apart from the views, at the bottom right of the view. */
+#assistwrap { position: absolute; right: 12px; bottom: 8px; display: flex; border-radius: 12px; padding: 3px; }
+#viewbtns button, #assistwrap button { border: 0; background: transparent; height: 28px; padding: 0 10px; border-radius: 9px; cursor: pointer; font-size: 12px; font-weight: 500; color: #475467; }
+#viewbtns button:hover, #assistwrap button:hover { background: var(--hover); color: var(--text); }
 
 /* Messages stand above the row of view buttons, which stays in reach. */
 #toast { position: absolute; bottom: 76px; left: 50%; transform: translate(-50%, 8px); background: rgba(17, 24, 39, 0.88); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); color: #fff; padding: 9px 16px; border-radius: 999px; opacity: 0; transition: opacity 0.2s, transform 0.2s; pointer-events: none; max-width: 70%; box-shadow: 0 10px 30px -8px rgba(15, 23, 42, 0.5); }
@@ -441,7 +443,6 @@ body.sketching #tools { display: none; }
 .dp-val .unit { width: 18px; }
 
 /* ---- Measure tool ---- */
-#viewbtns button#measurebtn.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 #measure-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; }
 #measure-overlay .mline { stroke: var(--select); stroke-width: 2; }
 #measure-overlay .mline.dashed { stroke: var(--accent); stroke-dasharray: 6 4; }
@@ -594,7 +595,7 @@ body.sketching #tools { display: none; }
 .assist-more[hidden] { display: none; }
 #assist.busy #assist-send:not(.stop) { opacity: 0.5; pointer-events: none; }
 #assist.busy #assist-input::placeholder { color: transparent; }
-#assistbtn.on { color: var(--accent); }
+#assistbtn.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 
 /* ===== Unit switch ===== */
 .unitseg { display: inline-flex; background: rgba(15, 23, 42, 0.06); border-radius: 9px; padding: 2px; margin: 0 4px 0 2px; }
@@ -618,7 +619,6 @@ body.sketching #tools { display: none; }
 .swatches .swatch { width: 16px; height: 16px; flex: none; border-radius: 5px; border: 1px solid rgba(15, 23, 42, 0.28); cursor: pointer; padding: 0; }
 .swatches .swatch.on { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--accent); }
 /* The section, measure and Claude tools work on one part: hidden while the assembly itself is on screen. */
-body.asm:not(.asm-edit) #measurebtn { display: none; }
 body.asm:not(.asm-edit) #params { display: none; }
 .row .tag { font-size: 11.5px; color: var(--muted); font-weight: 400; flex: none; }
 #tree .panel-title.sub { padding: 14px 6px 4px; }

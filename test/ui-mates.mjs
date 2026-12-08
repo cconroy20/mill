@@ -112,7 +112,7 @@ await step("Orient lays the whole assembly on a clicked face; the mates hold and
   assert.equal(await page.isVisible("#orientbtn"), true);
   await page.click("#orientbtn"); await settle(200);
   assert.equal(await st("a.tool"), "orient");
-  assert.match(await page.getAttribute("#orientbtn", "class"), /\bon\b/);
+  assert.match(await page.getAttribute("#orientbtn", "class"), /\bactive\b/);
   assert.match(await page.textContent("#hint"), /Orient: click the flat face/);
   // The front face of the plate (the face that looks along -y) is in view: click the middle of the face.
   const face = await ev(`res(${JSON.stringify(plate)}).faces.filter((q) => q.planar && q.n[1] < -0.99).map((q) => ({ c: q.c, n: q.n }))[0]`);
@@ -154,7 +154,7 @@ await step("Orient lays the whole assembly on a clicked face; the mates hold and
   await page.click("#orientbtn"); await settle(150);
   await page.keyboard.press("Escape"); await settle(150);
   assert.equal(await st("a.tool"), "move");
-  assert.doesNotMatch(await page.getAttribute("#orientbtn", "class") ?? "", /\bon\b/);
+  assert.doesNotMatch(await page.getAttribute("#orientbtn", "class") ?? "", /\bactive\b/);
 });
 
 await step("the same two faces can be held together, parallel, or at an angle", async () => {
