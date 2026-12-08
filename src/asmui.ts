@@ -1128,6 +1128,29 @@ export class AssemblyUI {
   undo(): void {
     this.restore(this.undoStack, this.redoStack);
   }
+
+  /** The assembly as it is now, to come back to with `rewindTo` (the Quick Tutorial starts a step over this way). */
+  keepPoint(): string | null {
+    return this.asm ? this.snap() : null;
+  }
+
+  /** Put the assembly back as it was at a point kept with `keepPoint`, as one undo step; nothing happens if the assembly has not changed. */
+  async rewindTo(point: string): Promise<void> {
+    if (!this.asm || this.snap() === point) return;
+    this.checkpoint();
+    this.asm = this.unsnap(point);
+    if (!this.selectedInstance()) this.selected = null;
+    if (!this.asm!.groups?.some((g) => g.id === this.selectedGroup)) this.selectedGroup = null;
+    if (!this.asm!.mates?.some((m) => m.id === this.selectedMate)) this.selectedMate = null;
+    this.deps.changed();
+    await this.rebuild();
+  }
+
+  /** Take the results of the checks out of the panel, so that a check can be seen again. */
+  forgetChecks(): void {
+    this.clearChecks();
+    this.render();
+  }
   redo(): void {
     this.restore(this.redoStack, this.undoStack);
   }

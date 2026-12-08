@@ -1,13 +1,26 @@
 // Quick Tutorial: a card that goes through the main tools of Mill one step at a time. The card rings the control to
-// use next and says what to do. Show Me does the step in the app; a step done by hand moves the card on by itself.
+// use next and says what to do. Show Me does the step in the app, as often as wanted; a step done by hand moves the
+// card on by itself.
 import { h } from "./util.ts";
+
+/** What a step's show is given to work with. */
+export interface ShowKit {
+  /** Wait between the moves, so that the eye can follow. No wait when Next does the step at once. */
+  pause(ms: number): Promise<void>;
+  /** Ring a control before the show uses it; null takes the ring away. */
+  point(el: Element | null): void;
+  /** Put a line on the card while the show runs, to name what the show does. */
+  say(text: string): void;
+  /** True when Next does a step passed over: the waits are skipped, and a dialog opened by the step is closed again. */
+  quick: boolean;
+}
 
 /** One step of the tutorial. */
 export interface TourStep {
   title: string;
   /** Where the step is done: in the part of the tutorial, in the assembly of the tutorial, or in either. */
   tab: "part" | "assembly" | "any";
-  /** Called when the card first comes to the step. */
+  /** Called when the card comes to the step, and again when Show Me starts the step over. */
   enter?(): void;
   /** What to do next, for the state the app is in now. */
   text(): string;
@@ -15,11 +28,8 @@ export interface TourStep {
   target(): Element | null;
   /** True once the step is done. The card keeps a step done from then on. */
   done(): boolean;
-  /**
-   * Do the step in the app. `pause` waits between the moves, so that the eye can follow. Next does a step passed over
-   * with `quick` set: the waits are skipped, and a dialog opened by the step is closed again.
-   */
-  show(pause: (ms: number) => Promise<void>, quick: boolean): Promise<void>;
+  /** Do the step in the app, from the state the card found at the step. */
+  show(kit: ShowKit): Promise<void>;
 }
 
 /** What the tutorial needs from the application. */
@@ -28,6 +38,12 @@ export interface TourHost {
   /** The name of the tab where the step is done, when another tab is in view; null when the step can go on here. */
   away(step: TourStep): string | null;
   goTo(step: TourStep): Promise<void>;
+  /** The waits of the shows are multiplied by this; 1 when not given. */
+  pace?(): number;
+  /** The state of the tutorial as the card comes to a step, kept for Show Me to start the step over from there. */
+  save(step: TourStep): unknown;
+  /** Put the tutorial back as it was saved for the step (as one undo step, where anything changed). */
+  rewind(step: TourStep, saved: unknown): Promise<void>;
   toast(msg: string): void;
   /** The last card, after the steps. */
   closing: { title: string; text: string };
@@ -40,11 +56,11 @@ export interface Tour {
   readonly index: number;
 }
 
-/** The panels of the app: the card keeps clear of the panel that holds the control it rings. */
-const PANELS = "#inspector, #left, #topbar, #viewbtns, #params, #assist, #sectionpanel, #menu, .ddlg";
+/** Open panels the card keeps clear of (the last is the sheet of the drawing dialog). */
+const KEEP_CLEAR = "#banner.show, #inspector.show, #params:not([hidden]), #measurepanel, #sectionpanel, #assist:not([hidden]), #viewbtns, #assistwrap, #menu:not([hidden]), .ddlg-body > :first-child";
 
 /** How long the card stays on a step done by hand before it moves on, in milliseconds. */
-const DWELL = 1400;
+const DWELL = 2200;
 
 /** Open the tutorial at the first step. */
 export function openTour(host: TourHost): Tour {
@@ -56,10 +72,14 @@ export function openTour(host: TourHost): Tour {
   let busy = false;
   /** A step done by hand moves the card on at this time (0: not set). */
   let advanceAt = 0;
-  /** The place the card was dragged to, kept until the next step. */
-  let dragged: { x: number; y: number } | null = null;
+  /** Where the card stands: one of the places of `places`, or where the card was dragged to. */
+  let at: string | { x: number; y: number } = "low";
+  /** While a show runs: the control the show is about to use, and the line the show puts on the card. */
+  let pointAt: Element | null = null;
+  let said = "";
   let drawn = "";
   const entered = new Set<number>();
+  const saved = new Map<number, unknown>();
   const done = new Set<number>();
   const shown = new Set<number>();
 
@@ -90,7 +110,7 @@ export function openTour(host: TourHost): Tour {
   );
   document.body.append(ring, card);
 
-  // The card can be dragged by the top, out of the way of what it covers.
+  // The card can be dragged by the top, out of the way of what it covers, and stays where it is put.
   head.addEventListener("pointerdown", (ev) => {
     const r = card.getBoundingClientRect();
     const dx = ev.clientX - r.left;
@@ -98,8 +118,8 @@ export function openTour(host: TourHost): Tour {
     head.setPointerCapture(ev.pointerId);
     card.classList.add("dragging");
     const move = (e: PointerEvent) => {
-      dragged = { x: e.clientX - dx, y: e.clientY - dy };
-      place(null, true);
+      at = { x: e.clientX - dx, y: e.clientY - dy };
+      moveCard(null);
     };
     const up = () => {
       card.classList.remove("dragging");
@@ -111,28 +131,63 @@ export function openTour(host: TourHost): Tour {
   });
 
   const step = (): TourStep | undefined => host.steps[index];
-  const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, closed ? 0 : ms));
+  const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, closed ? 0 : ms * (host.pace?.() ?? 1)));
+
+  function enterStep(i: number, s: TourStep): void {
+    entered.add(i);
+    saved.set(i, host.save(s));
+    s.enter?.();
+  }
 
   function go(i: number): void {
     if (busy) return;
     index = Math.max(0, Math.min(n, i));
     advanceAt = 0;
-    dragged = null;
     drawn = "";
     tick();
   }
 
-  /** Do the step in the app: with pauses for Show Me, without for Next. True if the step ran without an error. */
+  /**
+   * Do the step in the app: with pauses for Show Me, without for Next. The step starts over from the state the card
+   * found at the step, so that a show can be seen again; the steps after it start over as well. True if the step ran
+   * without an error.
+   */
   async function run(quick: boolean): Promise<boolean> {
     const s = step();
     if (!s) return false;
     const i = index;
     busy = true;
+    advanceAt = 0;
+    pointAt = null;
+    said = "";
     drawn = "";
     tick();
     try {
       if (host.away(s) !== null) await host.goTo(s);
-      await s.show(quick ? () => Promise.resolve() : wait, quick);
+      if (!entered.has(i)) enterStep(i, s);
+      await host.rewind(s, saved.get(i));
+      for (let j = i; j < n; j++) {
+        done.delete(j);
+        shown.delete(j);
+        if (j > i) {
+          entered.delete(j);
+          saved.delete(j);
+        }
+      }
+      s.enter?.();
+      const kit: ShowKit = {
+        pause: quick ? () => Promise.resolve() : wait,
+        point: (el) => {
+          pointAt = el;
+          tick();
+        },
+        say: (text) => {
+          said = text;
+          tick();
+        },
+        quick,
+      };
+      await s.show(kit);
       if (s.done()) done.add(i);
       return true;
     } catch (err: any) {
@@ -141,6 +196,8 @@ export function openTour(host: TourHost): Tour {
     } finally {
       shown.add(i);
       busy = false;
+      pointAt = null;
+      said = "";
       drawn = "";
       tick();
     }
@@ -178,20 +235,17 @@ export function openTour(host: TourHost): Tour {
       if (closed) return; // the tab of the tutorial was closed
       if (away !== null) text = `The tutorial continues in the tab ${away}.`;
       else {
-        if (!entered.has(index)) {
-          entered.add(index);
-          s.enter?.();
-        }
-        if (!done.has(index) && s.done()) {
+        if (!entered.has(index)) enterStep(index, s);
+        if (!busy && !done.has(index) && s.done()) {
           done.add(index);
-          if (!busy && !shown.has(index)) advanceAt = Date.now() + DWELL;
+          if (!shown.has(index)) advanceAt = Date.now() + DWELL;
         }
-        text = s.text();
-        target = busy ? null : s.target();
+        text = busy && said ? said : s.text();
+        target = busy ? pointAt : s.target();
       }
     }
     if (advanceAt && Date.now() >= advanceAt && !busy) return go(index + 1);
-    const isDone = !!s && done.has(index);
+    const isDone = !!s && done.has(index) && !busy;
     const look = JSON.stringify([index, text, away, isDone, busy]);
     if (look !== drawn) {
       drawn = look;
@@ -201,59 +255,86 @@ export function openTour(host: TourHost): Tour {
       back.disabled = busy || index === 0;
       action.hidden = !s;
       action.textContent = away !== null ? "Go There" : "Show Me";
-      action.disabled = busy || (away === null && isDone);
+      action.disabled = busy;
       next.textContent = s ? "Next" : "Close";
       next.disabled = busy;
       next.classList.toggle("primary", !s || isDone);
       action.classList.toggle("primary", !!s && !isDone);
     }
-    place(target);
+    ringRound(target);
+    moveCard(target);
   }
 
-  /** Put the ring round the target and the card beside the target, inside the window. */
-  function place(target: Element | null, keepRing = false): void {
-    const W = card.offsetWidth;
-    const H = card.offsetHeight;
+  /** The visible box of a control, or null when the control is not on screen. */
+  function boxOf(el: Element | null): DOMRect | null {
+    const r = el?.getBoundingClientRect();
     const vw = document.documentElement.clientWidth;
     const vh = document.documentElement.clientHeight;
-    const m = 10;
-    const fits = (x: number, y: number) => x >= m && y >= m && x + W <= vw - m && y + H <= vh - m;
-    const clampX = (x: number) => Math.max(m, Math.min(vw - m - W, x));
-    const clampY = (y: number) => Math.max(m, Math.min(vh - m - H, y));
-    const r = target?.getBoundingClientRect();
-    const seen = !!r && r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
-    if (!keepRing) {
-      ring.style.display = seen ? "block" : "none";
-      if (seen && r) Object.assign(ring.style, { left: `${r.left - 4}px`, top: `${r.top - 4}px`, width: `${r.width + 8}px`, height: `${r.height + 8}px` });
-    }
-    let at: { x: number; y: number } | undefined;
-    if (dragged) at = { x: clampX(dragged.x), y: clampY(dragged.y) };
-    else if (seen && r && target) {
-      const gap = 16;
-      // Beside the panel that holds the target, so that the card covers no field of that panel; failing that, beside
-      // the target alone (a dialog that fills the window leaves no room beside the panel).
-      const zone = target.closest(PANELS)?.getBoundingClientRect();
-      const around = (z: DOMRect) => [
-        { x: clampX(r.left + r.width / 2 - W / 2), y: z.bottom + gap },
-        { x: clampX(r.left + r.width / 2 - W / 2), y: z.top - gap - H },
-        { x: z.left - gap - W, y: clampY(r.top + r.height / 2 - H / 2) },
-        { x: z.right + gap, y: clampY(r.top + r.height / 2 - H / 2) },
-      ];
-      const clear = (z: DOMRect) => (p: { x: number; y: number }) => p.x + W <= z.left || p.x >= z.right || p.y + H <= z.top || p.y >= z.bottom;
-      at = (zone ? around(zone).filter(clear(zone)) : []).find((p) => fits(p.x, p.y)) ?? around(r).find((p) => fits(p.x, p.y));
-    }
-    at ??= home();
-    card.style.left = `${Math.round(at.x)}px`;
-    card.style.top = `${Math.round(at.y)}px`;
+    return r && r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw ? r : null;
   }
 
-  /** With nothing to ring: the top of the view, in the middle. */
-  function home(): { x: number; y: number } {
-    const view = document.getElementById("viewport")?.getBoundingClientRect();
+  function ringRound(target: Element | null): void {
+    const r = boxOf(target);
+    ring.style.display = r ? "block" : "none";
+    if (r) Object.assign(ring.style, { left: `${r.left - 4}px`, top: `${r.top - 4}px`, width: `${r.width + 8}px`, height: `${r.height + 8}px` });
+  }
+
+  /**
+   * The places the card can stand, in order of preference: low in the middle of the view, high in the middle, at the
+   * left and right of the view, at the right of the window (beside the sheet of the drawing dialog), and in the corner
+   * of the window.
+   */
+  function places(W: number, H: number): { id: string; x: number; y: number }[] {
     const vw = document.documentElement.clientWidth;
-    const x = view ? view.left + view.width / 2 - card.offsetWidth / 2 : vw / 2 - card.offsetWidth / 2;
-    const y = (view?.top ?? 0) + 70;
-    return { x: Math.max(10, x), y };
+    const vh = document.documentElement.clientHeight;
+    const v = document.getElementById("viewport")?.getBoundingClientRect() ?? new DOMRect(0, 0, vw, vh);
+    const mid = v.left + v.width / 2 - W / 2;
+    return [
+      // Above the buttons at the foot of the view, the Section panel and the short messages of the app.
+      { id: "low", x: mid, y: v.bottom - 124 - H },
+      { id: "high", x: mid, y: v.top + 12 },
+      { id: "left", x: v.left + 12, y: v.top + v.height / 2 - H / 2 },
+      { id: "right", x: v.right - 12 - W, y: v.top + v.height / 2 - H / 2 },
+      { id: "side", x: vw - 12 - W, y: vh / 2 - H / 2 },
+      { id: "corner", x: vw - 12 - W, y: vh - 12 - H },
+    ].map((p) => ({ ...p, ...inside(p, W, H) }));
+  }
+
+  function inside(p: { x: number; y: number }, W: number, H: number): { x: number; y: number } {
+    const vw = document.documentElement.clientWidth;
+    const vh = document.documentElement.clientHeight;
+    return { x: Math.max(10, Math.min(vw - 10 - W, p.x)), y: Math.max(10, Math.min(vh - 10 - H, p.y)) };
+  }
+
+  /**
+   * The card stays where it stands. The card moves only when it covers the ringed control or, between shows, an open
+   * panel (a place the card was dragged to keeps clear of the ringed control alone), and then to the first place that
+   * covers less.
+   */
+  function moveCard(target: Element | null): void {
+    const W = card.offsetWidth;
+    const H = card.offsetHeight;
+    const list = places(W, H);
+    const here = typeof at === "string" ? (list.find((p) => p.id === at) ?? list[0]) : inside(at, W, H);
+    const t = boxOf(target);
+    // Under an open dialog the panels of the app are hidden: then only the panels of the dialog count.
+    const scope = document.querySelector(".ddlg-dim") ?? document;
+    const panels = [...scope.querySelectorAll(KEEP_CLEAR)].map((el) => boxOf(el)).filter((r): r is DOMRect => !!r);
+    const cover = (p: { x: number; y: number }, r: DOMRect, margin = 0) =>
+      Math.max(0, Math.min(p.x + W, r.right + margin) - Math.max(p.x, r.left - margin)) * Math.max(0, Math.min(p.y + H, r.bottom + margin) - Math.max(p.y, r.top - margin));
+    const onTarget = (p: { x: number; y: number }) => (t && cover(p, t, 8) > 0 ? 1e9 : 0);
+    const cost = (p: { x: number; y: number }) => onTarget(p) + panels.reduce((sum, r) => sum + cover(p, r), 0);
+    const stays = busy || typeof at !== "string" ? onTarget(here) === 0 : cost(here) === 0;
+    let to = here;
+    if (!stays) {
+      const best = list.reduce((a, b) => (cost(b) < cost(a) ? b : a));
+      if (cost(best) < cost(here)) {
+        to = best;
+        at = best.id;
+      }
+    }
+    card.style.left = `${Math.round(to.x)}px`;
+    card.style.top = `${Math.round(to.y)}px`;
   }
 
   const timer = setInterval(tick, 250);

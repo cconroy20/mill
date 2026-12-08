@@ -80,10 +80,11 @@ import { to3MF, toGLB, toOBJ, toPLY } from "./meshexport.ts";
 import { applyParams, evalParams, hasExprs, nameProblem, paramUses, renameParam, SHAPE_KEYS } from "./params.ts";
 import { addConfig, removeConfig, syncConfig, useConfig } from "./configs.ts";
 import { MeasureTool } from "./measure.ts";
+import type { Ref as MeasureRef } from "./measure.ts";
 import { openDrawingDialog } from "./drawingui.ts";
 import { openFlatDialog } from "./flatui.ts";
 import { openTour } from "./tutorial.ts";
-import type { Tour, TourStep } from "./tutorial.ts";
+import type { ShowKit, Tour, TourStep } from "./tutorial.ts";
 import { canMove, featureBlocks, moveBlock, moveFeature } from "./order.ts";
 import type { FeatureBlock } from "./order.ts";
 import { applyHoleNumbers, chamferNotes, defaultHole, HOLE_STANDARDS, holeNotes, holeNumbers, INSERT_SOURCE, INSERTS, insertOf, sizeOf, standardOf } from "./holes.ts";
@@ -4136,6 +4137,15 @@ function toggleHelp(on?: boolean): void {
 let tour: Tour | null = null;
 let tourPart = "";
 let tourAsm = "";
+/** The waits of the shows are multiplied by this (tests run the shows faster). */
+let tourPace = 1;
+
+/** What Show Me starts a step over from: the part, the assembly and the assembly tab as the card found them. */
+interface TourSaved {
+  part: string | null;
+  asm: string | null;
+  asmTab: string;
+}
 
 /** Window > Quick Tutorial: a new part in a tab of its own, and the card at the first step. */
 function startTour(): void {
@@ -4158,6 +4168,31 @@ function startTour(): void {
         return t.name;
       },
       goTo: (s) => switchTab(s.tab === "assembly" ? tourAsm : tourPart),
+      pace: () => tourPace,
+      save: (s): TourSaved => ({
+        part: s.tab === "part" && activeTab === tourPart ? JSON.stringify(state.doc) : null,
+        asm: s.tab === "assembly" && activeTab === tourAsm ? asm.keepPoint() : null,
+        asmTab: tourAsm,
+      }),
+      rewind: async (s, saved) => {
+        const was = saved as TourSaved | undefined;
+        if (!was) return;
+        tourQuiet();
+        // A step before the assembly starts over without the assembly: the tab of the assembly closes (after the
+        // question of the app, if the assembly holds changes) and the assembly step makes a new one.
+        if (!was.asmTab && tourAsm) {
+          const old = tourAsm;
+          tourAsm = "";
+          if (s.tab === "any" && activeTab === old) await switchTab(tourPart);
+          await closeTab(old);
+        }
+        if (was.part !== null && activeTab === tourPart && JSON.stringify(state.doc) !== was.part) {
+          pushUndo();
+          restore(was.part);
+          await tourBuilt();
+        }
+        if (was.asm !== null && activeTab === tourAsm) await asm.rewindTo(was.asm);
+      },
       toast: (m) => toast(m, 4200),
       closing: {
         title: "The end of the tutorial",
@@ -4187,6 +4222,38 @@ async function tourBuilt(): Promise<void> {
   await rebuild();
 }
 
+/** Ring a control, and give the eye time to find the ring. */
+async function tourPoint(kit: ShowKit, el: Element | null, ms = 1100): Promise<void> {
+  kit.point(el);
+  await kit.pause(ms);
+}
+
+/**
+ * Move something smoothly over the given time: `frame` is called with the fraction done, eased at both ends. Done at
+ * once when Next does the step.
+ */
+async function tourGlide(kit: ShowKit, ms: number, frame: (t: number) => void | Promise<void>, frames = Math.round(ms / 40)): Promise<void> {
+  if (kit.quick) return void (await frame(1));
+  const n = Math.max(2, frames);
+  for (let k = 1; k <= n; k++) {
+    await frame(0.5 - 0.5 * Math.cos((Math.PI * k) / n));
+    if (k < n) await kit.pause(ms / n);
+  }
+}
+
+/** Change the distance of an extrude in whole millimeters, the part built at each, as one undo step. */
+async function tourDrive(kit: ShowKit, ex: ExtrudeFeature, to: number): Promise<void> {
+  const from = ex.distance;
+  const n = kit.quick ? 1 : Math.max(1, Math.min(12, Math.round(Math.abs(to - from))));
+  for (let k = 1; k <= n; k++) {
+    const v = k === n ? to : Math.round(from + ((to - from) * k) / n);
+    edit(() => (ex.distance = v), k === n ? "commit" : "live");
+    renderInspector();
+    await tourBuilt();
+    if (k < n) await kit.pause(170);
+  }
+}
+
 /** The flat face on top of the part, the largest at the greatest height. */
 function tourTop(faces: FaceMeta[] = state.result?.faces ?? []): FaceMeta {
   const up = faces.filter((f) => f.planar && f.n[2] > 0.999);
@@ -4208,6 +4275,8 @@ const tourCut = (doc: PartDocument = state.doc): ExtrudeFeature | undefined => d
 const tourHole = (doc: PartDocument = state.doc): HoleFeature | undefined => doc.features.find((f): f is HoleFeature => f.type === "hole");
 /** A control of the tool bar, by its label. */
 const tourTool = (label: string): Element | null => document.querySelector(`#tools [data-tool="${label}"]`);
+/** A button of the banner above the view (the tools of a profile, Finish, Done), by its label. */
+const tourBanner = (label: string): Element | null => document.querySelector(`#banner [data-tool="${label}"]`);
 /** The first shape of a kind drawn in the profile open now (guides left out). */
 const tourShape = <K extends "rect" | "circle">(type: K): Extract<Profile, { type: K }> | undefined =>
   sketcher.profiles.find((p): p is Extract<Profile, { type: K }> => p.type === type && !p.construction);
@@ -4216,6 +4285,8 @@ const tourField = (key: string): Element | null => document.querySelector(`#insp
 const tourDistance = (f: Feature | undefined): Element | null => (f && state.selFeature === f.id && state.mode.kind === "idle" ? tourField("distance") : null);
 /** A button of a segmented choice in the panel, by its words. */
 const tourSeg = (words: string): Element | null => [...document.querySelectorAll("#inspector .seg button")].find((b) => b.textContent === words) ?? null;
+/** A row of the feature list. */
+const tourRow = (f: Feature | undefined): Element | null => (f ? document.querySelector(`#left .row[data-id="${f.id}"]`) : null);
 
 /** The plate of the tutorial in its assembly: the first placement. */
 function tourPlate(): { inst: AsmInstance; doc: PartDocument; faces: FaceMeta[] } {
@@ -4238,9 +4309,27 @@ function tourPieces(kind: HardwareKind): AsmInstance[] {
 }
 const tourMated = (inst: AsmInstance): boolean => (asm.asm?.mates ?? []).some((m) => m.a.inst === inst.id || m.b.inst === inst.id);
 
+/** The angle between two directions, in degrees. */
+const tourAngle = (a: V3, b: V3): number => (Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))) * 180) / Math.PI;
+
+/** A direction turned about an axis through the given angle, in radians. */
+function tourTurn(v: V3, axis: V3, angle: number): V3 {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  const d = axis[0] * v[0] + axis[1] * v[1] + axis[2] * v[2];
+  const x: V3 = [axis[1] * v[2] - axis[2] * v[1], axis[2] * v[0] - axis[0] * v[2], axis[0] * v[1] - axis[1] * v[0]];
+  return [0, 1, 2].map((k) => v[k] * c + x[k] * s + axis[k] * d * (1 - c)) as V3;
+}
+
 function tourSteps(): TourStep[] {
-  let startDistance = 0;
-  let sawSection = false;
+  let thickStart = 0;
+  let changeStart = 0;
+  let viewStart = viewer.getView();
+  let turned = false;
+  let zoomed = false;
+  let sectionStart: number | null = null;
+  let sectionMoved = false;
+  const measured = new Set<string>();
   let sawDrawing = false;
   let sawExplode = false;
   const desktop = !!native;
@@ -4264,34 +4353,46 @@ function tourSteps(): TourStep[] {
         const m = state.mode;
         if (m.kind === "sketch") {
           const rect = tourShape("rect");
-          if (!rect) return document.querySelector('#banner [data-tool="Center rect"]');
-          return rect.w !== 80 ? tourField("w") : rect.h !== 50 ? tourField("h") : document.querySelector('#banner [data-tool="Finish"]');
+          if (!rect) return tourBanner("Center rect");
+          return rect.w !== 80 ? tourField("w") : rect.h !== 50 ? tourField("h") : tourBanner("Finish");
         }
         return m.kind === "idle" && !this.done() ? tourTool("Profile") : null;
       },
-      async show(pause) {
+      async show(kit) {
         tourQuiet();
-        if (this.done()) return;
+        await tourPoint(kit, tourTool("Profile"));
         toolSketch();
-        await pause(800);
+        kit.point(null);
+        await kit.pause(1400);
         startSketch({ kind: "base", name: "XY" });
-        await pause(900);
+        await kit.pause(1600);
+        await tourPoint(kit, tourBanner("Center rect"));
         sketcher.setTool("crect");
-        sketcher.setState({ profiles: [{ type: "rect", x: 0, y: 0, w: 80, h: 50 }], dims: [] });
+        renderBanner();
+        kit.point(null);
+        await kit.pause(500);
+        await tourGlide(kit, 1800, (t) => {
+          sketcher.setState({ profiles: [{ type: "rect", x: 0, y: 0, w: 80 * t, h: 50 * t }], dims: [] });
+          sketcher.render();
+        });
         sketcherSnapshot = sketcher.state();
-        sketcher.render();
         renderBanner();
         renderInspector();
-        await pause(1100);
+        await kit.pause(600);
+        await tourPoint(kit, tourField("w"), 1300);
+        await tourPoint(kit, tourField("h"), 1300);
+        await tourPoint(kit, tourBanner("Finish"), 1300);
         finishSketch(true);
+        kit.point(null);
         await tourBuilt();
+        await kit.pause(800);
       },
     },
     {
       title: "Set the thickness",
       tab: "part",
-      enter: () => (startDistance = tourExtrude()?.distance ?? 0),
-      done: () => !!tourExtrude() && tourExtrude()!.distance !== startDistance,
+      enter: () => (thickStart = tourExtrude()?.distance ?? 0),
+      done: () => !!tourExtrude() && tourExtrude()!.distance !== thickStart,
       text() {
         const ex = tourExtrude();
         if (this.done()) return "The plate has the new thickness. Any number in the panel can change again later.";
@@ -4301,17 +4402,64 @@ function tourSteps(): TourStep[] {
       target() {
         const ex = tourExtrude();
         if (!ex || this.done()) return null;
-        return state.selFeature === ex.id ? tourDistance(ex) : document.querySelector(`#left .row[data-id="${ex.id}"]`);
+        return state.selFeature === ex.id ? tourDistance(ex) : tourRow(ex);
       },
-      async show(pause) {
+      async show(kit) {
         tourQuiet();
         const ex = tourExtrude();
         if (!ex) throw new Error("The part has no extrude yet. Go back a step");
+        await tourPoint(kit, tourRow(ex));
         selectFeature(ex.id);
-        await pause(700);
-        edit(() => (ex.distance = ex.distance === 10 ? 12 : 10));
-        renderInspector();
-        await tourBuilt();
+        await kit.pause(700);
+        await tourPoint(kit, tourDistance(ex), 1200);
+        await tourDrive(kit, ex, ex.distance === 10 ? 12 : 10);
+        await kit.pause(800);
+      },
+    },
+    {
+      title: "Turn the view",
+      tab: "part",
+      enter: () => {
+        viewStart = viewer.getView();
+        turned = false;
+      },
+      done: () => (turned ||= tourAngle(viewer.getView().dir, viewStart.dir) > 20),
+      text() {
+        if (this.done()) return "Space fits the part to the view again. The keys 0 to 3 give the standard views.";
+        return "Drag in the view to turn the part.";
+      },
+      target: () => null,
+      async show(kit) {
+        tourQuiet();
+        const v = viewer.getView();
+        await kit.pause(500);
+        await tourGlide(kit, 6000, (t) => viewer.setView({ ...v, dir: tourTurn(v.dir, v.up, 2 * Math.PI * t) }, false));
+        turned = true;
+        await kit.pause(500);
+      },
+    },
+    {
+      title: "Zoom in and out",
+      tab: "part",
+      enter: () => {
+        viewStart = viewer.getView();
+        zoomed = false;
+      },
+      done: () => (zoomed ||= Math.abs(Math.log(viewer.getView().zoom / viewStart.zoom)) > 0.15),
+      text() {
+        if (this.done()) return "The zoom follows the pointer, so that the part under the pointer stays in view.";
+        return "Scroll in the view to zoom in and out.";
+      },
+      target: () => null,
+      async show(kit) {
+        tourQuiet();
+        const v = viewer.getView();
+        await kit.pause(500);
+        await tourGlide(kit, 2200, (t) => viewer.setView({ ...v, zoom: v.zoom * (1 + 0.9 * t) }, false));
+        zoomed = true;
+        await kit.pause(1200);
+        await tourGlide(kit, 2200, (t) => viewer.setView({ ...v, zoom: v.zoom * (1.9 - 0.9 * t) }, false));
+        await kit.pause(500);
       },
     },
     {
@@ -4337,44 +4485,58 @@ function tourSteps(): TourStep[] {
         if (this.done()) return null;
         if (m.kind === "sketch") {
           const circle = tourShape("circle");
-          return circle && circle.r !== 5 ? tourField("d") : document.querySelector(circle ? '#banner [data-tool="Finish"]' : '#banner [data-tool="Circle"]');
+          return circle && circle.r !== 5 ? tourField("d") : tourBanner(circle ? "Finish" : "Circle");
         }
         if (cut && m.kind === "idle") {
-          if (state.selFeature !== cut.id) return document.querySelector(`#left .row[data-id="${cut.id}"]`);
+          if (state.selFeature !== cut.id) return tourRow(cut);
           return [...document.querySelectorAll("#inspector label.check")].find((l) => l.textContent === "Through all") ?? null;
         }
         return null;
       },
-      async show(pause) {
+      async show(kit) {
         tourQuiet();
-        if (this.done()) return;
-        let cut = tourCut();
-        if (!cut) {
-          const top = tourTop();
-          toolExtrude("cut");
-          await pause(700);
-          const plane: PlaneRef = { kind: "face", sig: faceSig(top) };
-          startSketch(plane, "cut");
-          await pause(900);
-          const b = state.result!.bbox!;
-          const r = Math.min(5, 0.12 * Math.min(b.max[0] - b.min[0], b.max[1] - b.min[1]));
-          const [x, y] = toLocal(frameOf(plane, state.result?.frames), tourSpot(-0.25));
-          sketcher.setTool("circle");
-          sketcher.setState({ profiles: [{ type: "circle", x, y, r }], dims: [] });
-          sketcherSnapshot = sketcher.state();
+        const top = tourTop();
+        kit.say("The C key starts a cut, which needs a profile on a plane or a flat face.");
+        await kit.pause(1600);
+        toolExtrude("cut");
+        await kit.pause(1400);
+        kit.say("A click on the top face of the plate starts a profile on that face.");
+        await kit.pause(1400);
+        const plane: PlaneRef = { kind: "face", sig: faceSig(top) };
+        startSketch(plane, "cut");
+        kit.say("");
+        await kit.pause(1600);
+        const b = state.result!.bbox!;
+        const r = Math.min(5, 0.12 * Math.min(b.max[0] - b.min[0], b.max[1] - b.min[1]));
+        const [x, y] = toLocal(frameOf(plane, state.result?.frames), tourSpot(-0.25));
+        await tourPoint(kit, tourBanner("Circle"));
+        sketcher.setTool("circle");
+        renderBanner();
+        kit.point(null);
+        await kit.pause(500);
+        await tourGlide(kit, 1500, (t) => {
+          sketcher.setState({ profiles: [{ type: "circle", x, y, r: r * t }], dims: [] });
           sketcher.render();
-          renderBanner();
-          await pause(1000);
-          finishSketch(true);
-          await tourBuilt();
-          cut = tourCut();
-          await pause(700);
-        }
+        });
+        sketcherSnapshot = sketcher.state();
+        renderBanner();
+        renderInspector();
+        await kit.pause(600);
+        await tourPoint(kit, tourField("d"), 1300);
+        await tourPoint(kit, tourBanner("Finish"), 1300);
+        finishSketch(true);
+        kit.point(null);
+        await tourBuilt();
+        const cut = tourCut();
         if (!cut) throw new Error("The cut was not made");
+        await kit.pause(1200);
         selectFeature(cut.id);
+        await kit.pause(600);
+        await tourPoint(kit, [...document.querySelectorAll("#inspector label.check")].find((l) => l.textContent === "Through all") ?? null, 1300);
         edit(() => (cut.throughAll = true));
         renderInspector();
         await tourBuilt();
+        await kit.pause(900);
       },
     },
     {
@@ -4397,31 +4559,38 @@ function tourSteps(): TourStep[] {
         if (this.done()) return null;
         if (m.kind === "holePlace") {
           const f = featureById(m.id);
-          if (f?.type === "hole" && f.positions.length) return document.querySelector('#banner [data-tool="Done"]');
+          if (f?.type === "hole" && f.positions.length) return tourBanner("Done");
           return f?.type === "hole" && f.kind !== "counterbore" ? tourSeg("Cbore") : null;
         }
         return m.kind === "idle" ? tourTool("Hole") : null;
       },
-      async show(pause) {
+      async show(kit) {
         tourQuiet();
-        if (this.done()) return;
         const top = tourTop();
+        await tourPoint(kit, tourTool("Hole"));
         toolHole();
-        await pause(800);
+        kit.point(null);
+        await kit.pause(1400);
         startHoles(faceSig(top));
         const m = state.mode;
         const f = m.kind === "holePlace" ? featureById(m.id) : undefined;
         if (f?.type !== "hole") throw new Error("The hole was not started");
+        await kit.pause(1000);
+        await tourPoint(kit, tourSeg("Cbore"), 1300);
         edit(() => Object.assign(f, defaultHole("counterbore", "iso", "M6", "normal")));
         renderInspector();
-        await pause(900);
+        kit.point(null);
+        await kit.pause(1300);
         const at = toLocal(holeFrameOf(f), tourSpot(0.25));
         edit(() => f.positions.push([at[0], at[1]]));
         renderInspector();
         renderBanner();
-        await pause(900);
+        await kit.pause(1400);
+        await tourPoint(kit, tourBanner("Done"), 1300);
         exitHolePlace();
+        kit.point(null);
         await tourBuilt();
+        await kit.pause(800);
       },
     },
     {
@@ -4442,33 +4611,40 @@ function tourSteps(): TourStep[] {
         if (this.done()) return null;
         if (m.kind === "pickRefs") {
           const f = featureById(m.id);
-          return f?.type === "fillet" && f.edges.length ? document.querySelector('#banner [data-tool="Done"]') : null;
+          return f?.type === "fillet" && f.edges.length ? tourBanner("Done") : null;
         }
         return m.kind === "idle" ? tourTool("Fillet") : null;
       },
-      async show(pause) {
+      async show(kit) {
         tourQuiet();
-        if (this.done()) return;
         const top = tourTop();
         const z = top.c[2];
         const edges = (state.result?.edges ?? []).filter((e) => e.type === "LINE" && !e.seam && Math.abs(e.a[2] - z) < 1e-6 && Math.abs(e.b[2] - z) < 1e-6);
         if (!edges.length) throw new Error("The top face has no straight edges to round");
-        state.sel = edges.map((e) => ({ kind: "edge" as const, id: e.id }));
-        viewer.setSelection(state.sel);
-        renderStatus();
-        await pause(1000);
+        kit.say("The four top edges are picked in the view first. Fillet then rounds the picked edges.");
+        for (let k = 1; k <= edges.length; k++) {
+          state.sel = edges.slice(0, k).map((e) => ({ kind: "edge" as const, id: e.id }));
+          viewer.setSelection(state.sel);
+          renderStatus();
+          await kit.pause(700);
+        }
+        await kit.pause(600);
+        kit.say("");
+        await tourPoint(kit, tourTool("Fillet"), 1300);
         toolEdgeFeature("fillet");
+        kit.point(null);
         const f = featureById(state.selFeature);
         if (f?.type === "fillet") edit(() => (f.radius = 2));
         renderInspector();
         await tourBuilt();
+        await kit.pause(1000);
       },
     },
     {
       title: "Change a feature",
       tab: "part",
-      enter: () => (startDistance = tourExtrude()?.distance ?? 0),
-      done: () => !!tourExtrude() && tourExtrude()!.distance !== startDistance,
+      enter: () => (changeStart = tourExtrude()?.distance ?? 0),
+      done: () => !!tourExtrude() && tourExtrude()!.distance !== changeStart,
       text() {
         const ex = tourExtrude();
         if (this.done()) return `The features after ${ex?.name ?? "the extrude"} were built again on the new plate.`;
@@ -4478,11 +4654,13 @@ function tourSteps(): TourStep[] {
       target() {
         return this.done() ? null : tourDistance(tourExtrude());
       },
-      async show(pause) {
+      async show(kit) {
         tourQuiet();
         const ex = tourExtrude();
         if (!ex) throw new Error("The part has no extrude. Go back to the first step");
         const side = (state.result?.faces ?? []).filter((f) => f.planar && f.n[1] < -0.999 && featureOfFace(f)?.id === ex.id).sort((a, b) => b.area - a.area)[0];
+        kit.say("A click on a side face of the plate opens the feature that made the face.");
+        await kit.pause(1200);
         if (side) {
           state.sel = [{ kind: "face", id: side.id }];
           viewer.setSelection(state.sel);
@@ -4490,10 +4668,12 @@ function tourSteps(): TourStep[] {
         selectFeature(ex.id);
         featureFromFace = !!side;
         renderStatus();
-        await pause(1000);
-        edit(() => (ex.distance = ex.distance === 15 ? 16 : 15));
-        renderInspector();
-        await tourBuilt();
+        await kit.pause(1400);
+        kit.say("");
+        await tourPoint(kit, tourDistance(ex), 1200);
+        await tourDrive(kit, ex, ex.distance === 15 ? 16 : 15);
+        kit.point(null);
+        await kit.pause(800);
       },
     },
     {
@@ -4513,93 +4693,183 @@ function tourSteps(): TourStep[] {
         if (!state.doc.params?.length) return document.querySelector("#params .pm-add");
         return tourDistance(tourExtrude());
       },
-      async show(pause) {
+      async show(kit) {
         tourQuiet();
         const ex = tourExtrude();
         if (!ex) throw new Error("The part has no extrude. Go back to the first step");
+        kit.say("View > Parameters opens the panel of named values.");
+        await kit.pause(1400);
         toggleParams(true);
-        await pause(800);
-        let name = state.doc.params?.[0]?.name;
-        if (!name) {
-          name = "t";
-          edit(() => (state.doc.params = [{ name: "t", expr: "12" }]));
-          await pause(900);
-        }
+        await kit.pause(1200);
+        kit.say("");
+        await tourPoint(kit, document.querySelector("#params .pm-add"), 1300);
+        edit(() => (state.doc.params = [{ name: "t", expr: "12" }]));
+        kit.point(null);
+        await kit.pause(1400);
         selectFeature(ex.id);
+        await kit.pause(700);
+        await tourPoint(kit, tourDistance(ex), 1300);
         edit(() => {
-          (ex.exprs ??= {}).distance = name;
+          (ex.exprs ??= {}).distance = "t";
         });
         renderInspector();
         await tourBuilt();
+        kit.point(null);
+        await kit.pause(900);
       },
     },
     {
-      title: "Look inside and measure",
+      title: "Look inside",
       tab: "part",
-      done: () => sawSection && measure.active && measure.result().rows.length > 0,
+      enter: () => {
+        sectionStart = null;
+        sectionMoved = false;
+      },
+      done() {
+        if (section && sectionStart === null) sectionStart = section.offset;
+        if (section && sectionStart !== null && Math.abs(section.offset - sectionStart) > 1e-6) sectionMoved = true;
+        return sectionMoved;
+      },
       text() {
-        if (section) sawSection = true;
-        if (this.done()) return "Measure also gives sizes, angles, and distances between edges and corners. Esc closes Measure.";
-        if (section) return "Drag the slider in the Section panel to move the cut. The part does not change. Click Section again to close the cut.";
-        if (!sawSection) return "Drag in the view to turn the part, and scroll to zoom. Then click Section to cut the view open.";
-        if (!measure.active) return "Click Measure, or press M.";
-        return "Click the top face, then the bottom face. Mill gives the distance between the two faces.";
+        if (this.done()) return "The cut opens the view of the part, and the part does not change. Click Section again to close the cut.";
+        if (section) return "Drag the slider in the Section panel to move the cut.";
+        return "Click Section to cut the view open.";
       },
       target() {
         if (this.done()) return null;
-        if (section) return document.querySelector('#sectionpanel input[type="range"]') ?? $("sectionbtn");
-        if (!sawSection) return $("sectionbtn");
+        return section ? document.querySelector('#sectionpanel input[type="range"]') : $("sectionbtn");
+      },
+      async show(kit) {
+        tourQuiet();
+        if (section) {
+          toggleSection(false);
+          await kit.pause(500);
+        }
+        await tourPoint(kit, $("sectionbtn"), 1300);
+        toggleSection(true);
+        if (!section) throw new Error("The part has no solid to cut open. Go back to the first step");
+        sectionStart = section.offset;
+        await kit.pause(1000);
+        await tourPoint(kit, document.querySelector('#sectionpanel input[type="range"]'), 1200);
+        const [lo, hi] = sectionRange(section.axis);
+        const from = section.offset;
+        const far = lo + 0.15 * (hi - lo);
+        await tourGlide(kit, 3500, (t) => setSection({ offset: from + (far - from) * t }));
+        await kit.pause(800);
+        const back = lo + 0.62 * (hi - lo);
+        await tourGlide(kit, 3000, (t) => setSection({ offset: far + (back - far) * t }));
+        sectionMoved = true;
+        kit.point(null);
+        await kit.pause(800);
+      },
+    },
+    {
+      title: "Measure",
+      tab: "part",
+      enter: () => measured.clear(),
+      done() {
+        // Two measurements: three different faces, edges or corners measured (one pair, then one more).
+        const r = measure.active ? measure.result() : null;
+        if (r?.rows.length) for (const p of r.picks) measured.add(JSON.stringify(p));
+        return measured.size >= 3;
+      },
+      text() {
+        if (this.done()) return "A click on one edge gives the length of the edge, and two faces at an angle give the angle. Esc closes Measure.";
+        if (!measure.active) return "Click Measure, or press M.";
+        if (!measured.size) return "Click the top face, then the bottom face. Mill gives the distance between the two faces.";
+        return "Now click the round wall of a hole. The click starts a new measurement, which gives the diameter of the hole.";
+      },
+      target() {
+        if (this.done()) return null;
         return measure.active ? null : $("measurebtn");
       },
-      async show(pause) {
+      async show(kit) {
         tourQuiet();
-        toggleSection(true);
-        sawSection = true;
-        if (section) {
-          const [lo, hi] = sectionRange(section.axis);
-          for (let k = 0; k <= 24; k++) {
-            setSection({ offset: hi - (k / 24) * 0.5 * (hi - lo) });
-            await pause(40);
-          }
-        }
-        await pause(900);
-        toggleSection(false);
+        if (section) toggleSection(false);
+        await tourPoint(kit, $("measurebtn"), 1300);
         toggleMeasure(true);
-        await pause(700);
+        kit.point(null);
+        await kit.pause(800);
         const faces = state.result?.faces ?? [];
+        const edges = state.result?.edges ?? [];
         const top = tourTop(faces);
         const bottom = faces.filter((f) => f.planar && f.n[2] < -0.999).sort((a, b) => a.c[2] - b.c[2] || b.area - a.area)[0];
-        await measure.pick({ kind: "face", id: top.id });
-        await pause(700);
-        if (bottom) await measure.pick({ kind: "face", id: bottom.id });
+        const side = faces.filter((f) => f.planar && f.n[1] < -0.999).sort((a, b) => b.area - a.area)[0];
+        const cutWall = tourBores(faces, tourCut()?.id).sort((a, b) => b.area - a.area)[0];
+        const bore = tourBores(faces, tourHole()?.id).sort((a, b) => a.axis!.r - b.axis!.r)[0];
+        const zLow = state.result?.bbox?.min[2] ?? 0;
+        const len = (e: (typeof edges)[number]) => Math.hypot(e.a[0] - e.b[0], e.a[1] - e.b[1], e.a[2] - e.b[2]);
+        const edge = edges.filter((e) => e.type === "LINE" && !e.seam && Math.abs(e.a[2] - zLow) < 1e-6 && Math.abs(e.b[2] - zLow) < 1e-6).sort((a, b) => len(b) - len(a))[0];
+        // Each example: what the card says, then the picks, a short wait between the picks, and time to read the panel.
+        const examples: [string, MeasureRef[]][] = [];
+        if (bottom) examples.push(["Two faces give the distance between the faces, here the top and the bottom of the plate.", [{ kind: "face", id: top.id }, { kind: "face", id: bottom.id }]]);
+        if (cutWall) examples.push(["One click on the round wall of a hole gives the diameter of the hole.", [{ kind: "face", id: cutWall.id }]]);
+        if (edge) examples.push(["One click on an edge gives the length of the edge.", [{ kind: "edge", id: edge.id }]]);
+        if (cutWall && bore) examples.push(["The round walls of two holes give the distance between the centers of the holes.", [{ kind: "face", id: cutWall.id }, { kind: "face", id: bore.id }]]);
+        if (side) examples.push(["Two faces at an angle give the angle between the faces.", [{ kind: "face", id: top.id }, { kind: "face", id: side.id }]]);
+        for (const [words, picks] of examples) {
+          measure.clear();
+          kit.say(words);
+          await kit.pause(1200);
+          for (const [k, ref] of picks.entries()) {
+            if (k) await kit.pause(1000);
+            await measure.pick(ref);
+          }
+          kit.point(document.getElementById("measurepanel"));
+          for (const p of picks) measured.add(JSON.stringify(p));
+          await kit.pause(2800);
+          kit.point(null);
+        }
+        kit.say("");
       },
     },
     {
       title: "Choose a material",
       tab: "part",
-      done: () => !!state.doc.material && viewer.quickRender,
+      done: () => !!state.doc.material,
       text() {
-        if (this.done()) return "The finish menu, under the material, changes the look of the part in the Render view.";
-        if (!state.doc.material) return "Choose a material in the menu at the bottom of the left panel, such as Aluminum 6061-T6. Mill then gives the mass.";
+        if (this.done()) return "Mill gives the mass of the part from the density of the material.";
+        return "Choose a material in the menu at the bottom of the left panel, such as Aluminum 6061-T6.";
+      },
+      target() {
+        return this.done() ? null : document.querySelector(".matrow select.matsel:not([data-key])");
+      },
+      async show(kit) {
+        tourQuiet();
+        await tourPoint(kit, document.querySelector(".matrow select.matsel:not([data-key])"), 1300);
+        edit(() => (state.doc.material = { name: "Aluminum 6061-T6", density: ALL_MATERIALS.find((m) => m.name === "Aluminum 6061-T6")?.density ?? 2.7 }));
+        renderPartInfo();
+        kit.point(null);
+        await kit.pause(1200);
+      },
+    },
+    {
+      title: "Render the part",
+      tab: "part",
+      done: () => viewer.quickRender,
+      text() {
+        if (this.done()) return "The finish menu, under the material, changes the look of the part. Click Render again for the working view.";
         return "Click Render to see the part in the look of the material.";
       },
       target() {
-        if (this.done()) return null;
-        return state.doc.material ? $("renderbtn") : document.querySelector(".matrow select.matsel:not([data-key])");
+        return this.done() ? null : $("renderbtn");
       },
-      async show(pause) {
+      async show(kit) {
         tourQuiet();
-        if (!state.doc.material) {
-          edit(() => (state.doc.material = { name: "Aluminum 6061-T6", density: ALL_MATERIALS.find((m) => m.name === "Aluminum 6061-T6")?.density ?? 2.7 }));
-          renderPartInfo();
-          await pause(1000);
+        if (viewer.quickRender) {
+          toggleQuickRender(false);
+          await kit.pause(600);
         }
-        if (!viewer.quickRender) toggleQuickRender(true);
+        await tourPoint(kit, $("renderbtn"), 1300);
+        toggleQuickRender(true);
+        kit.point(null);
+        await kit.pause(1200);
       },
     },
     {
       title: "Make a drawing",
       tab: "part",
+      enter: () => (sawDrawing = false),
       done: () => sawDrawing && !document.getElementById("drawdlg"),
       text() {
         const open = !!document.getElementById("drawdlg");
@@ -4615,13 +4885,18 @@ function tourSteps(): TourStep[] {
         if (document.getElementById("drawdlg")) return $("dd-close");
         return desktop || !$("menu").hidden ? null : document.querySelector('#filebtns [data-tool="Export"]');
       },
-      async show(pause, quick) {
+      async show(kit) {
         tourQuiet();
-        if (!document.getElementById("drawdlg")) openDrawing();
+        document.getElementById("dd-close")?.click();
+        if (!kit.quick) {
+          kit.say("Export > Drawing lays out views of the part on a sheet, with dimensions.");
+          await kit.pause(1600);
+        }
+        openDrawing();
         sawDrawing = true;
-        await pause(600);
+        await kit.pause(1200);
         // Show Me leaves the drawing open to look at; Next closes the drawing again and goes on.
-        if (quick) $("dd-close").click();
+        if (kit.quick) $("dd-close").click();
       },
     },
     {
@@ -4638,13 +4913,17 @@ function tourSteps(): TourStep[] {
       target() {
         return this.done() || desktop ? null : document.getElementById("newasmbtn");
       },
-      async show() {
-        if (this.done()) return;
+      async show(kit) {
         if (activeTab !== tourPart) await switchTab(tourPart);
         tourQuiet();
         if (section) toggleSection(false);
+        if (desktop) {
+          kit.say("File > New Assembly starts an assembly in a new tab, with the part in view as the first part.");
+          await kit.pause(1800);
+        } else await tourPoint(kit, document.getElementById("newasmbtn"), 1300);
         await newAssembly();
         tourAsm = activeTab;
+        await kit.pause(1000);
       },
     },
     {
@@ -4663,99 +4942,156 @@ function tourSteps(): TourStep[] {
         if (!asm.showHardware) return tourTool("Hardware");
         return document.querySelector(asm.hardwareKind !== "shcs" ? '[data-key="hw-kind"]' : '[data-key="hw-insert"]');
       },
-      async show(pause) {
+      async show(kit) {
         tourQuiet();
-        if (this.done()) return;
-        if (!asm.showHardware) asm.toggleHardware();
+        if (!asm.showHardware) {
+          await tourPoint(kit, tourTool("Hardware"), 1300);
+          asm.toggleHardware();
+          kit.point(null);
+          await kit.pause(1000);
+        }
+        await tourPoint(kit, document.querySelector('[data-key="hw-kind"]'), 1300);
         asm.chooseHardware({ kind: "shcs", fromHole: true, everyHole: false, washer: false });
-        await pause(800);
+        await kit.pause(1000);
+        await tourPoint(kit, document.querySelector('[data-key="hw-insert"]'), 1300);
         asm.setTool("insert");
-        await pause(900);
+        kit.point(null);
+        kit.say("A click on the round wall of the counterbored hole puts the screw in the hole.");
+        await kit.pause(1800);
         const plate = tourPlate();
         const hole = tourHole(plate.doc);
         const bores = tourBores(plate.faces, hole?.id);
         const bore = (bores.length ? bores : tourBores(plate.faces)).sort((a, b) => a.axis!.r - b.axis!.r)[0];
         if (!bore) throw new Error("The plate has no hole for the screw. Go back to the hole step");
         await asm.insertHardware(plate.inst.id, bore, [0, 0, 1]);
-        await pause(500);
+        await kit.pause(1200);
         asm.setTool("move");
+        kit.say("");
       },
     },
     {
-      title: "Mate a pin",
+      title: "Add a dowel pin",
       tab: "assembly",
-      done: () => tourPieces("pin").some(tourMated),
+      done: () => tourPieces("pin").length > 0,
       text() {
-        if (this.done()) return "The Mate tool brings two flat faces face to face in the same way.";
-        if (asm.tool === "mate") return "Click the round side of the pin, then the round wall of the large hole. The two faces take one center line.";
-        if (tourPieces("pin").length) return "Click Mate, or press A.";
+        if (this.done()) return "A part added this way is free to move until a mate holds the part.";
         if (!asm.showHardware) return "Click Hardware to open the panel again.";
         if (asm.hardwareKind !== "pin") return "Set Type to Dowel pin in the Hardware panel.";
         return "Click Add. The pin is placed beside the assembly.";
       },
       target() {
-        if (this.done() || asm.tool === "mate") return null;
-        if (tourPieces("pin").length) return tourTool("Mate");
+        if (this.done()) return null;
         if (!asm.showHardware) return tourTool("Hardware");
         return document.querySelector(asm.hardwareKind !== "pin" ? '[data-key="hw-kind"]' : '[data-key="hw-add"]');
       },
-      async show(pause) {
+      async show(kit) {
         tourQuiet();
-        if (this.done()) return;
         const plate = tourPlate();
-        const cut = tourCut(plate.doc);
-        const bore = tourBores(plate.faces, cut?.id).sort((a, b) => b.axis!.r - a.axis!.r)[0];
+        const bore = tourBores(plate.faces, tourCut(plate.doc)?.id).sort((a, b) => b.axis!.r - a.axis!.r)[0];
         if (!bore) throw new Error("The plate has no cut hole for the pin. Go back to the cut step");
-        let pin = tourPieces("pin")[0];
-        if (!pin) {
-          if (!asm.showHardware) asm.toggleHardware();
-          asm.chooseHardware({ kind: "pin", size: sizeForBore("pin", 2 * bore.axis!.r) ?? "6", length: 30 });
-          await pause(900);
-          await asm.addHardware();
-          pin = tourPieces("pin")[0];
-          await pause(900);
+        if (!asm.showHardware) {
+          await tourPoint(kit, tourTool("Hardware"), 1300);
+          asm.toggleHardware();
+          kit.point(null);
+          await kit.pause(1000);
         }
-        if (!pin) throw new Error("The pin was not added");
-        const round = asm.facesOf(pin.id).filter((f) => f.axis && Math.abs(f.axis.d[2]) > 0.999).sort((a, b) => b.area - a.area)[0];
-        if (!round) throw new Error("The pin has no round face to mate");
-        asm.setTool("mate");
-        await pause(900);
-        const err = asm.addMate(pin.id, round, plate.inst.id, bore);
-        if (err) throw new Error(err);
-        await pause(600);
-        asm.setTool("move");
+        await tourPoint(kit, document.querySelector('[data-key="hw-kind"]'), 1300);
+        asm.chooseHardware({ kind: "pin", size: sizeForBore("pin", 2 * bore.axis!.r) ?? "6", length: 30 });
+        await kit.pause(1000);
+        await tourPoint(kit, document.querySelector('[data-key="hw-add"]'), 1300);
+        await asm.addHardware();
+        kit.point(null);
+        await kit.pause(1200);
       },
     },
     {
-      title: "Explode and check",
+      title: "Mate the pin",
       tab: "assembly",
-      done: () => sawExplode && asm.overlapsFound !== null,
+      done: () => tourPieces("pin").some(tourMated),
       text() {
-        if (asm.explode > 0) sawExplode = true;
-        if (this.done()) return "The Tools menu also checks the clearance between parts and the alignment of holes.";
-        if (!sawExplode) return "Drag the Explode slider to draw the parts apart. The assembly does not change.";
-        return desktop ? "Press K, or choose Tools > Check Overlaps, to look for parts that share volume." : "Press K to look for parts that share volume.";
+        if (this.done()) return "The Mate tool brings two flat faces face to face in the same way.";
+        if (asm.tool === "mate") return "Click the round side of the pin, then the round wall of the large hole. The two faces take one center line.";
+        return "Click Mate, or press A.";
       },
       target() {
-        return this.done() || sawExplode ? null : document.getElementById("explode");
+        return this.done() || asm.tool === "mate" ? null : tourTool("Mate");
       },
-      async show(pause, quick) {
+      async show(kit) {
         tourQuiet();
-        const slide = async (from: number, to: number) => {
-          for (let k = 0; k <= 20; k++) {
-            const v = from + ((to - from) * k) / 20;
-            asm.setExplode(v);
-            const input = document.getElementById("explode") as HTMLInputElement | null;
-            if (input) input.value = String(Math.round(v * 100));
-            if (!quick) await pause(35);
-          }
+        const plate = tourPlate();
+        const bore = tourBores(plate.faces, tourCut(plate.doc)?.id).sort((a, b) => b.axis!.r - a.axis!.r)[0];
+        if (!bore) throw new Error("The plate has no cut hole for the pin. Go back to the cut step");
+        const pin = tourPieces("pin")[0];
+        if (!pin) throw new Error("The assembly has no pin. Go back a step");
+        const round = asm.facesOf(pin.id).filter((f) => f.axis && Math.abs(f.axis.d[2]) > 0.999).sort((a, b) => b.area - a.area)[0];
+        if (!round) throw new Error("The pin has no round face to mate");
+        await tourPoint(kit, tourTool("Mate"), 1300);
+        asm.setTool("mate");
+        kit.point(null);
+        kit.say("Mate takes two clicks, on the round side of the pin and on the round wall of the large hole.");
+        await kit.pause(2200);
+        const err = asm.addMate(pin.id, round, plate.inst.id, bore);
+        if (err) throw new Error(err);
+        await kit.pause(1400);
+        asm.setTool("move");
+        kit.say("");
+      },
+    },
+    {
+      title: "Explode the assembly",
+      tab: "assembly",
+      enter: () => (sawExplode = false),
+      done: () => (sawExplode ||= asm.explode > 0),
+      text() {
+        if (this.done()) return "The exploded view leaves the assembly as it is. The slider at 0 puts the parts back together.";
+        return "Drag the Explode slider to draw the parts apart.";
+      },
+      target() {
+        return this.done() ? null : document.getElementById("explode");
+      },
+      async show(kit) {
+        tourQuiet();
+        const slide = (from: number, to: number) => (t: number) => {
+          const v = from + (to - from) * t;
+          asm.setExplode(v);
+          const input = document.getElementById("explode") as HTMLInputElement | null;
+          if (input) input.value = String(Math.round(v * 100));
         };
-        await slide(asm.explode, 0.7);
+        if (asm.explode > 0) {
+          await tourGlide(kit, 800, slide(asm.explode, 0));
+          await kit.pause(500);
+        }
+        await tourPoint(kit, document.getElementById("explode"), 1300);
+        await tourGlide(kit, 3000, slide(0, 0.7));
         sawExplode = true;
-        await pause(1200);
-        await slide(0.7, 0);
-        await pause(400);
+        await kit.pause(1800);
+        await tourGlide(kit, 2500, slide(0.7, 0));
+        kit.point(null);
+        await kit.pause(600);
+      },
+    },
+    {
+      title: "Check for overlaps",
+      tab: "assembly",
+      done: () => asm.overlapsFound !== null,
+      text() {
+        const found = asm.overlapsFound;
+        if (found) {
+          const more = " The Tools menu also checks the clearance between parts and the alignment of holes.";
+          if (!found.length) return `No two parts share volume.${more}`;
+          return `${found.length === 1 ? "One pair of parts shares" : `${found.length} pairs of parts share`} volume.${more}`;
+        }
+        return desktop ? "Press K, or choose Tools > Check Overlaps, to look for parts that share volume." : "Press K to look for parts that share volume.";
+      },
+      target: () => null,
+      async show(kit) {
+        tourQuiet();
+        asm.forgetChecks();
+        kit.say(desktop ? "The K key, or Tools > Check Overlaps, looks for parts that share volume." : "The K key looks for parts that share volume.");
+        await kit.pause(1800);
         await asm.checkOverlaps();
+        kit.say("");
+        await kit.pause(800);
       },
     },
     {
@@ -4771,11 +5107,18 @@ function tourSteps(): TourStep[] {
       target() {
         return this.done() ? (native?.claude ? document.getElementById("assist-input") : null) : $("assistbtn");
       },
-      async show() {
+      async show(kit) {
         tourQuiet();
+        if (!$("assist").hidden) {
+          toggleAssist(false);
+          await kit.pause(500);
+        }
+        await tourPoint(kit, $("assistbtn"), 1300);
         toggleAssist(true);
+        kit.point(null);
         const input = document.getElementById("assist-input") as HTMLTextAreaElement | null;
         if (input && native?.claude && !input.value) input.value = "Give the plate a black anodized finish";
+        await kit.pause(800);
       },
     },
   ];
@@ -6623,7 +6966,7 @@ const asm = new AssemblyUI({
   runCommand,
   exportFile,
   drawing: { open: openDrawing },
-  tour: { start: startTour, index: () => tour?.index ?? null, tabs: () => ({ part: tourPart, assembly: tourAsm }) },
+  tour: { start: startTour, index: () => tour?.index ?? null, tabs: () => ({ part: tourPart, assembly: tourAsm }), pace: (f: number) => (tourPace = f) },
   section: { toggle: toggleSection, set: setSection, get: () => section },
   quickRender: { toggle: toggleQuickRender, on: () => viewer.quickRender, shadow: toggleShadow },
   print: { toggle: togglePrint, open: () => !!printPanel },

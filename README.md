@@ -51,7 +51,7 @@ The Mac build for Apple silicon is the build in daily use. The other three are b
 
 Mill opens with a sample plate. File > New Part (or the + beside the tabs) starts an empty part.
 
-Window > Quick Tutorial goes through the main tools in fifteen short steps, on a new part and a new assembly. A card rings the control to use next. Show Me does the step in the app. A step done by hand also moves the card to the next step.
+Window > Quick Tutorial goes through the main tools in twenty-one short steps, one tool to a step, on a new part and a new assembly. A card rings the control to use next. Show Me does the step slowly in the app, and a second click plays the step again from the start. A step done by hand also moves the card to the next step.
 
 1. Click Profile (key S) and pick one of the three planes.
 2. Draw the outline: R for a rectangle from a corner, T for a rectangle from the center, C for a circle, O for a slot, L for lines and arcs, W for a line of text. A shape drawn inside another becomes a hole; text cut into a face engraves the letters, and text extruded from a face raises them.
