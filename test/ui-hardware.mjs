@@ -84,8 +84,8 @@ await step("inch, button head and countersunk screws: grouped Type list, inch le
   await page.click('#tools [data-tool="Hardware"]'); await settle(200);
   assert.deepEqual(await page.$$eval('#inspector select[data-key="hw-kind"] optgroup', (g) => g.map((x) => x.label)), ["Metric screws", "Inch screws", "Nuts, washers and pins"]);
   await page.selectOption('#inspector select[data-key="hw-kind"]', "shcs_in"); await settle(150);
-  assert.equal(await page.inputValue('#inspector select[data-key="hw-size"]'), "#4-40");
-  await page.selectOption('#inspector select[data-key="hw-size"]', "1/4-20"); await settle(150);
+  assert.equal(await page.inputValue('#inspector select[data-key="hw-size"]'), "1/4-20"); // the metric size has no inch twin
+  assert.ok((await page.$$eval('#inspector select[data-key="hw-size"] option', (o) => o.map((x) => x.value))).includes("#10-32"));
   let text = await page.textContent("#inspector");
   assert.match(text, /Head diameter\s*0\.375 in/);
   assert.match(text, /Unbrako Engineering Guide/);

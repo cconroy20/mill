@@ -95,7 +95,7 @@ await step("inch standard: closest size, close and normal fits only", async () =
   await seg("Inch");
   const f = await hole();
   assert.equal(f.size, "1/4-20");
-  assert.equal(f.diameter, 7.1374); // 9/32 in
+  assert.equal(f.diameter, 7.1425); // 9/32 in, 0.2812 in the Unbrako table
   assert.equal(await page.locator('#inspector .seg button:text-is("Loose")').count(), 0);
   await seg("ISO");
   assert.equal((await hole()).size, "M6");
