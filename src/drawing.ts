@@ -7,6 +7,9 @@ import { primSegments, projectionPrims, writeDXF } from "./dxf.ts";
 import type { DimOverride, DrawingSettings, SheetSize, V2, V3 } from "./model.ts";
 import { drawingOf, SCALES, SHEETS } from "./model.ts";
 import type { ChamferNote, HoleNote } from "./holes.ts";
+import { threadSpec } from "./holes.ts";
+import { fitDeviations } from "./fits.ts";
+import { clipToCircle, DETAIL_LETTERS, FreeSpace } from "./detail.ts";
 import { textWidth, writePDF } from "./pdf.ts";
 
 export interface PartMeta {
@@ -84,6 +87,11 @@ export interface Sheet {
   fits: boolean; // false when a fixed sheet and scale leave the views outside the border
   /** The section as drawn: its axis, the offset after clamping, and the largest offset the part allows (mm). */
   section?: { axis: "x" | "y"; offset: number; limit: number };
+  /**
+   * Where each view stands on the sheet, for turning a click into the coordinates of the view: a point (u, v) of
+   * the view is drawn at ((u - u0) * scale + x, (v - v0) * scale + y). The box is the view without its dimensions.
+   */
+  frames: { name: "front" | "top" | "right"; u0: number; v0: number; x: number; y: number; box: { x0: number; y0: number; x1: number; y1: number } }[];
 }
 
 export { SHEETS, SCALES };
@@ -309,7 +317,10 @@ function labelOf(mm: number, ov: DimOverride | undefined, st: DrawingSettings): 
   const conv = (v: number) => (inch ? v / 25.4 : v);
   let main = (ov?.prefix ?? "") + trimNum(conv(mm), st.decimals);
   const label: Label = { main };
-  const tol = ov?.tol;
+  // A fit class takes the place of a tolerance: the class follows the size, its limits stand stacked after it.
+  const fit = ov?.fit ? fitDeviations(mm, ov.fit) : null;
+  const tol = fit && typeof fit === "object" ? fit : ov?.tol;
+  if (fit && typeof fit === "object") main += ` ${ov!.fit!.trim()}`;
   if (tol && "sym" in tol) main += ` ±${trimNum(conv(Math.abs(tol.sym)), 4)}`;
   if (inch) main += ` [${trimNum(mm, st.decimals)}]`;
   main += ov?.suffix ?? "";
@@ -334,10 +345,14 @@ function calloutLines(lines: string[], ov: DimOverride | undefined, st: DrawingS
       ? t.replace(/(Ø|R|X )(\d+(?:\.\d+)?)(?![\d.])(?! DEG)/g, (_m, p: string, v: string) => `${p}${trimNum(Number(v) / 25.4, st.decimals)} [${v}]`)
       : t,
   );
-  const tol = ov?.tol;
+  // The size of a fit class is the first diameter or radius of the callout, in millimeters.
+  const size = Number(/(?:Ø|R)(\d+(?:\.\d+)?)/.exec(lines[0])?.[1] ?? NaN);
+  const fit = ov?.fit && size > 0 ? fitDeviations(size, ov.fit) : null;
+  const tol = fit && typeof fit === "object" ? fit : ov?.tol;
   if (tol) {
     const conv = (v: number) => (inch ? v / 25.4 : v);
-    const add = "sym" in tol ? ` ±${trimNum(conv(Math.abs(tol.sym)), 4)}` : ` ${signed(conv(tol.upper), 4)}/${signed(conv(tol.lower), 4)}`;
+    const lims = "sym" in tol ? ` ±${trimNum(conv(Math.abs(tol.sym)), 4)}` : ` ${signed(conv(tol.upper), 4)}/${signed(conv(tol.lower), 4)}`;
+    const add = fit && typeof fit === "object" ? ` ${ov!.fit!.trim()} (${lims.trim()})` : lims;
     out[0] = out[0].replace(/((?:Ø|R)\d+(?:\.\d+)?(?: \[[\d.]+\])?)/, `$1${add}`);
   }
   if (ov?.prefix) out[0] = ov.prefix + out[0];
@@ -1162,12 +1177,15 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
 
   // Views.
   const placed: Placed[] = [];
+  const frames: Sheet["frames"] = [];
   const mk = (name: ViewName, ps: Prim[], refU: number, refV: number, ox: number, oy: number): void => {
+    frames.push({ name, u0: refU, v0: refV, x: ox, y: oy, box: { x0: 0, y0: 0, x1: 0, y1: 0 } });
     const moved = ps.map((p) => place(p, { x0: refU, y0: refV }, s, ox, oy));
     const rg = rangeOf(name, ext);
     const tu = (u: number) => (u - refU) * s + ox;
     const tv = (v: number) => (v - refV) * s + oy;
     const pv: Placed = { name, tu, tv, pb: { x0: tu(rg.u[0]), x1: tu(rg.u[1]), y0: tv(rg.v[0]), y1: tv(rg.v[1]) }, prims: moved };
+    frames[frames.length - 1].box = { ...pv.pb };
     placed.push(pv);
     moved.forEach((p) => c.add(p));
   };
@@ -1246,12 +1264,12 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   void dp;
   for (const pv of placed) for (const sd of SIDES) emitSide(c, pv, sd, stacks[pv.name][sd], st, s, ext);
 
-  // Isometric view in the free corner, visible lines only.
+  // The free corner for the isometric view: right of the top view, above the right view, clear of the title block.
   const isoVis = st.views.iso && views.iso ? vis(clean(views.iso)) : [];
-  if (isoVis.length) {
-    const bI = boxOf(isoVis);
+  const sheetArea: Box = { x0: MARGIN + PAD, y0: MARGIN + PAD, x1: sheet.w - MARGIN - PAD, y1: sheet.h - MARGIN - PAD };
+  const isoRegion = (): Box => {
     const tbBox: Box = { x0: sheet.w - MARGIN - TB_W, y0: MARGIN, x1: sheet.w - MARGIN, y1: MARGIN + reserveH };
-    const area: Box = { x0: MARGIN + PAD, y0: MARGIN + PAD, x1: sheet.w - MARGIN - PAD, y1: sheet.h - MARGIN - PAD };
+    const area = sheetArea;
     let rx0 = area.x0;
     let ry0 = area.y0;
     if (anyOrtho) {
@@ -1266,7 +1284,88 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     }
     const rx1 = area.x1;
     if (rx1 > tbBox.x0 && ry0 < tbBox.y1 + 12) ry0 = tbBox.y1 + 12;
-    const ry1 = area.y1;
+    return { x0: rx0, y0: ry0, x1: rx1, y1: area.y1 };
+  };
+
+  // Detail views: a circle with its letter on the view, and the lines inside the circle drawn again larger in free
+  // space near the view, inside a circle of their own, over the label DETAIL B (2:1). They are placed before the
+  // isometric view, which then keeps clear of them.
+  const detailBoxes: Box[] = [];
+  let detailsFit = true;
+  const viewPrims = (n: ViewName) => (n === "front" ? front : n === "top" ? top : right);
+  const asked = st.details.map((d, i) => ({ d, letter: DETAIL_LETTERS[i] ?? "?" })).filter(({ d }) => d.r > 0 && d.k > 0 && pvOf(d.view));
+  if (asked.length) {
+    for (const { d, letter } of asked) {
+      const pv = pvOf(d.view)!;
+      const cx = pv.tu(d.c[0]);
+      const cy = pv.tv(d.c[1]);
+      c.add({ t: "circle", c: [cx, cy], r: d.r * s, layer: dimLayer });
+      const out = d.r * s + 1.2;
+      c.add({ t: "text", p: [cx + out * Math.SQRT1_2, cy + out * Math.SQRT1_2], h: TEXT_H, s: letter, align: "l", layer: "CUTTING" });
+    }
+    const space = new FreeSpace(sheet.w, sheet.h);
+    for (const o of c.obstacles) space.segment(o.seg[0], o.seg[1]);
+    for (const t of c.texts) space.box(t.box.x0, t.box.y0, t.box.x1, t.box.y1);
+    for (const pv of placed) space.box(pv.pb.x0, pv.pb.y0, pv.pb.x1, pv.pb.y1);
+    space.box(sheet.w - MARGIN - TB_W - 5, MARGIN, sheet.w - MARGIN, MARGIN + reserveH + 5);
+    const iso = isoVis.length ? isoRegion() : null;
+    for (const { d, letter } of asked) {
+      const pv = pvOf(d.view)!;
+      const cx = pv.tu(d.c[0]);
+      const cy = pv.tv(d.c[1]);
+      const ks = s * d.k;
+      const R = d.r * ks;
+      const label = `DETAIL ${letter} (${scaleLabel(ks)})`;
+      const gap = 3;
+      const w = Math.max(2 * R, textWidth(label, TEXT_H)) + 2 * gap;
+      const hgt = 2 * R + TEXT_H + 3 + 2 * gap;
+      const spot = space.find(w, hgt, sheetArea, (x, y) => {
+        let k = Math.hypot(x + w / 2 - cx, y + hgt / 2 - cy) / 1000;
+        if (iso && boxesHit({ x0: x, y0: y, x1: x + w, y1: y + hgt }, iso)) k += 1;
+        return k;
+      });
+      if (!spot) {
+        detailsFit = false;
+        continue;
+      }
+      if (!spot.clear) detailsFit = false;
+      const ox = spot.x + w / 2;
+      const oy = spot.y + gap + TEXT_H + 3 + R;
+      const toDetail = (p: Prim) => place(p, { x0: d.c[0], y0: d.c[1] }, ks, ox, oy);
+      for (const p of clipToCircle(viewPrims(d.view), d.c, d.r)) c.add(toDetail(p));
+      // A detail of the section keeps its hatching.
+      if (sec && secView && secView.name === d.view) {
+        const segs: Seg[] = [];
+        for (const poly of sec.boundary) for (let i = 0; i + 1 < poly.length; i++) segs.push([[(poly[i][0] - d.c[0]) * ks + ox, (poly[i][1] - d.c[1]) * ks + oy], [(poly[i + 1][0] - d.c[0]) * ks + ox, (poly[i + 1][1] - d.c[1]) * ks + oy]]);
+        const lines: Prim[] = hatchLines(segs, 3).map(([a, b]) => ({ t: "line", a, b, layer: "HATCH" }));
+        for (const p of clipToCircle(lines, [ox, oy], R)) c.add(p, false);
+      }
+      c.add({ t: "circle", c: [ox, oy], r: R, layer: dimLayer });
+      c.add({ t: "text", p: [ox, spot.y + gap], h: TEXT_H, s: label, align: "c", layer: "TITLE" });
+      const b: Box = { x0: spot.x, y0: spot.y, x1: spot.x + w, y1: spot.y + hgt };
+      space.box(b.x0, b.y0, b.x1, b.y1);
+      detailBoxes.push(b);
+    }
+  }
+
+  // Isometric view in the free corner, visible lines only, beside any detail views there.
+  if (isoVis.length) {
+    const bI = boxOf(isoVis);
+    let reg = isoRegion();
+    for (const b0 of detailBoxes) {
+      const b = inflate(b0, 4);
+      if (!boxesHit(b, reg)) continue;
+      const left = { ...reg, x1: Math.min(reg.x1, b.x0) };
+      const rightOf = { ...reg, x0: Math.max(reg.x0, b.x1) };
+      const below = { ...reg, y1: Math.min(reg.y1, b.y0) };
+      const above = { ...reg, y0: Math.max(reg.y0, b.y1) };
+      const size = (q: Box) => Math.min(q.x1 - q.x0, q.y1 - q.y0);
+      reg = [left, rightOf, below, above].reduce((m, q) => (size(q) > size(m) ? q : m));
+    }
+    const rx0 = reg.x0;
+    const ry0 = reg.y0;
+    const rx1 = reg.x1;
+    const ry1 = reg.y1;
     const rw = rx1 - rx0;
     const rh = ry1 - ry0 - 6;
     if (rw >= 40 && rh >= 40) {
@@ -1372,8 +1471,21 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     for (const [k, cs] of groups) {
       if (!noteBy.has(k) && noteAux.has(k)) continue;
       const count = cs.length > 1 ? `${cs.length}X ` : "";
-      const base = noteBy.has(k) ? noteBy.get(k)!.lines.map((t, i) => (i === 0 ? count + t : t)) : [`${count}Ø${k}`];
       const key = `dia:${v.name}:${k}`;
+      // A thread named on the callout, or the thread of a tapped hole: the callout names it, and a thin arc of about
+      // three quarters of a circle marks the other diameter of the thread (the major one round a hole drilled to the
+      // minor, the minor one inside a shaft turned to the major). The open quarter faces up and to the right.
+      const named = st.overrides[key]?.thread?.trim();
+      const threadName = named || noteBy.get(k)?.thread;
+      const spec = threadName ? threadSpec(threadName) : null;
+      if (spec && !st.overrides[key]?.hidden) {
+        for (const q of cs) {
+          const d = (2 * q.r) / s;
+          const other = d < spec.major - 1e-6 ? spec.major : spec.minor;
+          if (Math.abs(other - d) > 1e-6) c.add({ t: "arc", c: q.c, r: (other / 2) * s, a0: 100, a1: 350, layer: dimLayer }, false);
+        }
+      }
+      const base = named ? [`${count}${named}`] : noteBy.has(k) ? noteBy.get(k)!.lines.map((t, i) => (i === 0 ? count + t : t)) : [`${count}Ø${k}`];
       const desc = `${v.name[0].toUpperCase() + v.name.slice(1)} view: diameter ${k}`;
       if (wantHide(key, desc, calloutLines(base, undefined, st)[0])) continue;
       callout(cs.map(circleTarget), calloutLines(base, st.overrides[key], st), key, desc, loopsOf(v.prims.filter((p) => p.layer === "VISIBLE")));
@@ -1499,7 +1611,15 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     });
   }
 
-  return { size: sheet.size, w: sheet.w, h: sheet.h, scale: s, scaleLabel: scaleLabel(s), prims: c.out, dims: c.dims, hiddenDims, fits: plan.fits, section: sec ? { axis: sec.axis, offset: sec.cut - (sec.lo + sec.hi) / 2, limit: Math.max(0, (sec.hi - sec.lo) / 2 - Math.max(0.01, 1e-4 * (sec.hi - sec.lo))) } : undefined };
+  // Detail views that found no free space on the smallest sheet go to a larger sheet at the same scale.
+  if (!detailsFit && st.sheet === "auto") {
+    const larger = SHEETS.slice(0, 4).filter((q) => q.w * q.h > sheet.w * sheet.h);
+    for (const q of larger) {
+      const next = layoutSheet(views, meta, { ...st, sheet: q.size, scale: s });
+      if (next.fits || q === larger[larger.length - 1]) return next;
+    }
+  }
+  return { size: sheet.size, w: sheet.w, h: sheet.h, scale: s, scaleLabel: scaleLabel(s), prims: c.out, dims: c.dims, hiddenDims, fits: plan.fits && detailsFit, frames, section: sec ? { axis: sec.axis, offset: sec.cut - (sec.lo + sec.hi) / 2, limit: Math.max(0, (sec.hi - sec.lo) / 2 - Math.max(0.01, 1e-4 * (sec.hi - sec.lo))) } : undefined };
 }
 
 // ---------- engine-facing entry points ----------

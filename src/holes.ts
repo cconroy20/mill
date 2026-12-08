@@ -306,6 +306,8 @@ export interface HoleNote {
   aux: number[];
   /** Lines of text without the leading count. */
   lines: string[];
+  /** The thread of a tapped hole, as named in the callout. */
+  thread?: string;
 }
 
 const num = (v: number): string => {
@@ -332,6 +334,33 @@ export function holeCallout(f: HoleFeature): string[] {
   return lines;
 }
 
+/**
+ * The major and minor diameters and the pitch of a thread named as a callout names it (M6x1, M6, 1/4-20 UNC), mm;
+ * null for a name this program does not read. The minor diameter is the basic one of the ISO and Unified profile:
+ * the major less twice 5/8 of the height of the fundamental triangle, H = (sqrt 3 / 2) P.
+ */
+export function threadSpec(name: string): { major: number; minor: number; pitch: number } | null {
+  const t = name.trim();
+  const minor = (major: number, pitch: number) => ({ major, pitch, minor: major - 2 * (5 / 8) * (Math.sqrt(3) / 2) * pitch });
+  const m = /^M(\d+(?:\.\d+)?)(?:\s*[xX\u00d7]\s*(\d+(?:\.\d+)?))?/.exec(t);
+  if (m) {
+    const d = Number(m[1]);
+    const pitch = m[2] ? Number(m[2]) : ISO_ROWS.find((r) => r.d === d)?.pitch;
+    return pitch ? minor(d, pitch) : null;
+  }
+  const u = /^(#?\d+(?:\/\d+)?)-(\d+)/.exec(t);
+  if (u) {
+    const row = INCH_ROWS.find((r) => r.label === u[1] || r.id === u[1]);
+    const frac = /^(\d+)\/(\d+)$/.exec(u[1]);
+    const inches = row ? row.d : frac ? Number(frac[1]) / Number(frac[2]) : null;
+    return inches ? minor(inches * IN, IN / Number(u[2])) : null;
+  }
+  return null;
+}
+
+/** The threads a callout can name: the tapped sizes of the hole standards. */
+export const THREAD_NAMES: string[] = [...ISO_ROWS.map((r) => `M${r.d}x${r.pitch}`), ...INCH_ROWS.map((r) => `${r.label} UNC`)];
+
 /** One note per hole feature, for the drawing sheet. */
 export function holeNotes(features: { type: string; suppressed?: boolean }[]): HoleNote[] {
   const out: HoleNote[] = [];
@@ -342,7 +371,7 @@ export function holeNotes(features: { type: string; suppressed?: boolean }[]): H
     const aux: number[] = [];
     if (f.kind === "counterbore" && f.cboreDia) aux.push(f.cboreDia);
     if (f.kind === "countersink" && f.cskDia) aux.push(f.cskDia);
-    out.push({ dia: f.diameter, aux, lines: holeCallout(f) });
+    out.push({ dia: f.diameter, aux, lines: holeCallout(f), ...(f.kind === "tapped" && f.thread ? { thread: f.thread } : {}) });
   }
   return out;
 }

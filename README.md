@@ -122,7 +122,7 @@ Files from SolidWorks, Fusion and other CAD programs cannot be opened directly. 
 - The Export menu lists the exports of the part or assembly in view. A part exports as STEP (exact surfaces, for other CAD programs and machine shops), or as STL, 3MF, OBJ, GLB or PLY meshes. DXF exports the outline of a selected face, a profile, or a top, front or right view.
 - Export > Picture PNG saves the view at a chosen width, with a transparent or colored background.
 - Export > Movie makes a 4K MP4 movie (WebM where no MP4 encoder exists) at 30 frames a second. The choices are an orbit, an orbit with the parts drawn apart and back together (Orbit + Explode), and a section sweeping across the model along X, Y or Z, either removing or revealing material. Stop ends the movie early with no file.
-- Export > Drawing makes a PDF or DXF sheet with three views, an isometric view, dimensions, hole callouts and a title block. An assembly drawing adds a parts list with balloons.
+- Export > Drawing makes a PDF or DXF sheet with three views, an isometric view, dimensions, hole callouts and a title block. An assembly drawing adds a parts list with balloons. Click a dimension in the preview to hide it or to give it a tolerance, limits or an ISO fit class (H7, g6 and others, from ISO 286 for sizes up to 500 mm). A diameter callout can name a thread, which is drawn as a thin three-quarter circle; tapped holes get one on their own. Add detail view, then a click on a view, draws a circle of that view again two to ten times larger.
 
 ## 3D printing
 
@@ -175,7 +175,7 @@ The box runs Claude Code with its tools, the Claude Code settings and MCP server
 - The apps are not signed, so each system asks for a confirmation at the first launch.
 - A STEP file holds finished surfaces with no feature list. Round holes in an imported solid can be made editable. Other features of an imported solid cannot.
 - A face or edge chosen for a feature is found again after a rebuild by name and by geometry. When neither settles the choice, the feature reports an error and asks for a new pick.
-- Drawings dimension the features visible in three views. A section is one full cut, and stepped or angled sections are not available.
+- Drawings dimension the features visible in three views. A section is one full cut, and stepped or angled sections are not available. Detail views carry no dimensions of their own.
 - The material values were gathered from datasheets. Check an entry before relying on a mass for critical work.
 - Mill keeps the parts of large STEP files in the cache until the folder `geometry` in the application data of Mill is deleted (on a Mac, `~/Library/Application Support/Mill/geometry`). The meshes kept for display are trimmed to 4 GB.
 

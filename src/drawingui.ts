@@ -6,6 +6,9 @@ import type { DimOverride, DrawingSettings } from "./model.ts";
 import { drawingOf, SCALES, SHEETS } from "./model.ts";
 import { STYLE, textWidth } from "./pdf.ts";
 import { h } from "./util.ts";
+import { FIT_CLASSES } from "./fits.ts";
+import { THREAD_NAMES } from "./holes.ts";
+import { DETAIL_LETTERS } from "./detail.ts";
 
 const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const num = (v: number): string => String(Math.round(v * 1000) / 1000);
@@ -111,6 +114,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   const st: DrawingSettings = drawingOf(JSON.parse(JSON.stringify(host.settings() ?? {})));
   let sheet: Sheet | null = null;
   let selected: string | null = null;
+  // A detail view waiting for a click on a view: its index, or the length of the list for a new one.
+  let placing: number | null = null;
   let seq = 0;
   let timer = 0;
 
@@ -131,8 +136,9 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         if (mine !== seq) return;
         sheet = sh;
         preview.innerHTML = sheetToSVG(sh);
+        (preview as HTMLElement & { sheet?: Sheet }).sheet = sh; // for the tests, which aim clicks at the views
         const warn = sh.fits ? "" : " The views do not fit this sheet at this scale.";
-        status.textContent = `Sheet ${sh.size}, scale ${sh.scaleLabel}.${warn}`;
+        status.textContent = placing !== null ? placeHint() : `Sheet ${sh.size}, scale ${sh.scaleLabel}.${warn}`;
         status.classList.toggle("warn", !sh.fits);
         const sc = sh.section;
         secNote.textContent = !st.section
@@ -161,7 +167,44 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   const markSelected = () => {
     preview.querySelectorAll(".dim").forEach((el) => el.classList.toggle("sel", (el as HTMLElement).dataset.key === selected));
   };
+  const placeHint = () => `Click a view to place detail ${DETAIL_LETTERS[placing ?? 0] ?? ""}`;
+  const startPlacing = (i: number | null) => {
+    placing = i;
+    preview.classList.toggle("placing", i !== null);
+    status.classList.remove("warn");
+    if (i !== null) status.textContent = placeHint();
+    else refresh(0);
+  };
+  /** A round radius for a new detail: about a sixth of the smaller side of the view. */
+  const niceRadius = (v: number) => {
+    const p = 10 ** Math.floor(Math.log10(v));
+    return [1, 2, 2.5, 5, 10].map((k) => k * p).reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a));
+  };
+  const placeAt = (ev: MouseEvent): boolean => {
+    const svg = preview.querySelector("svg");
+    const ctm = svg?.getScreenCTM();
+    if (!sheet || !svg || !ctm) return false;
+    const pt = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(ctm.inverse());
+    const x = pt.x;
+    const y = sheet.h - pt.y;
+    const f = sheet.frames.find((q) => x >= q.box.x0 - 2 && x <= q.box.x1 + 2 && y >= q.box.y0 - 2 && y <= q.box.y1 + 2);
+    if (!f) {
+      status.textContent = `${placeHint()}: the click was outside the views`;
+      return true;
+    }
+    const c: [number, number] = [(x - f.x) / sheet.scale + f.u0, (y - f.y) / sheet.scale + f.v0];
+    const i = placing!;
+    change(() => {
+      if (i < st.details.length) st.details[i] = { ...st.details[i], view: f.name, c };
+      else st.details.push({ view: f.name, c, r: niceRadius(Math.min(f.box.x1 - f.box.x0, f.box.y1 - f.box.y0) / sheet!.scale / 6), k: 2 });
+    });
+    placing = null;
+    preview.classList.remove("placing");
+    build();
+    return true;
+  };
   preview.addEventListener("click", (ev) => {
+    if (placing !== null && placeAt(ev)) return;
     const g = (ev.target as Element).closest?.(".dim") as HTMLElement | null;
     selected = g ? (g.dataset.key ?? null) : null;
     markSelected();
@@ -194,7 +237,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   const overrideOf = (key: string): DimOverride => (st.overrides[key] ??= {});
   const tidy = (key: string) => {
     const o = st.overrides[key];
-    if (o && !o.hidden && !o.tol && !o.prefix && !o.suffix) delete st.overrides[key];
+    if (o && !o.hidden && !o.tol && !o.fit && !o.thread && !o.prefix && !o.suffix) delete st.overrides[key];
   };
   const numOf = (v: string): number | null => {
     const n = Number(v.replace(/^\+/, ""));
@@ -221,8 +264,11 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     const tolBox = h("div", { class: "ddlg-tol" });
     const paintTol = () => {
       const t = st.overrides[key]?.tol;
+      const fit = st.overrides[key]?.fit;
       tolBox.replaceChildren();
-      if (t && "sym" in t) {
+      if (fit) {
+        tolBox.append(row("Class", select("dd-fit", FIT_CLASSES.map((c) => ({ v: c, label: c })), fit, (v) => change(() => (overrideOf(key).fit = v)))));
+      } else if (t && "sym" in t) {
         tolBox.append(row("Plus or minus (mm)", text("dd-sym", String(t.sym), (v) => { const n = numOf(v); if (n !== null) change(() => (overrideOf(key).tol = { sym: Math.abs(n) })); }, "short")));
       } else if (t) {
         tolBox.append(
@@ -233,17 +279,23 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     };
     selBox.append(
       h("button", { type: "button", class: "btn", id: "dd-hide", onclick: () => { change(() => (overrideOf(key).hidden = true)); selected = null; renderSelected(); } }, "Hide"),
-      row("Tolerance", seg([{ v: "none", label: "None" }, { v: "sym", label: "±" }, { v: "lim", label: "Limits" }], () => tolKind2(key), (v) => {
+      row("Tolerance", seg([{ v: "none", label: "None" }, { v: "sym", label: "±" }, { v: "lim", label: "Limits" }, { v: "fit", label: "Fit" }], () => tolKind2(key), (v) => {
         change(() => {
           const ov = overrideOf(key);
+          delete ov.fit;
           if (v === "none") delete ov.tol;
           else if (v === "sym") ov.tol = { sym: 0.1 };
-          else ov.tol = { upper: 0.1, lower: -0.1 };
+          else if (v === "lim") ov.tol = { upper: 0.1, lower: -0.1 };
+          else {
+            delete ov.tol;
+            ov.fit = "H7";
+          }
           tidy(key);
         });
         paintTol();
       }, "dd-tolkind")),
       tolBox,
+      ...(key.startsWith("dia:") ? [row("Thread", threadField(key, o.thread ?? ""))] : []),
       row("Prefix", text("dd-prefix", o.prefix ?? "", (v) => change(() => { if (v) overrideOf(key).prefix = v; else delete overrideOf(key).prefix; tidy(key); }), "wide")),
       row("Suffix", text("dd-suffix", o.suffix ?? "", (v) => change(() => { if (v) overrideOf(key).suffix = v; else delete overrideOf(key).suffix; tidy(key); }), "wide")),
       h("button", { type: "button", class: "btn", id: "dd-reset", onclick: () => { change(() => delete st.overrides[key]); renderSelected(); } }, "Reset"),
@@ -251,8 +303,15 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     paintTol();
   }
   const tolKind2 = (key: string): string => {
+    if (st.overrides[key]?.fit) return "fit";
     const t = st.overrides[key]?.tol;
     return t ? ("sym" in t ? "sym" : "lim") : "none";
+  };
+  // A thread for a diameter callout: typed, or picked from the tapped sizes of the hole standards.
+  const threadField = (key: string, value: string) => {
+    const el = text("dd-thread", value, (v) => change(() => { if (v.trim()) overrideOf(key).thread = v; else delete overrideOf(key).thread; tidy(key); }), "wide");
+    el.setAttribute("list", "dd-threads");
+    return h("span", {}, el, h("datalist", { id: "dd-threads" }, ...THREAD_NAMES.map((n) => h("option", { value: n }))));
   };
 
   function renderHidden() {
@@ -290,6 +349,17 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       row("Section replaces", seg([{ v: "y", label: "Front view" }, { v: "x", label: "Right view" }], () => st.sectionAxis, (v) => change(() => (st.sectionAxis = v as DrawingSettings["sectionAxis"])), "dd-secaxis")),
       row("Offset from middle (mm)", text("dd-secoff", String(st.sectionOffset), (v) => { const n = numOf(v); if (n !== null) change(() => (st.sectionOffset = n)); }, "short")),
       secNote,
+      ...st.details.map((d, i) =>
+        h("div", { class: "ddlg-detail", "data-detail": String(i) },
+          row(`Detail ${DETAIL_LETTERS[i] ?? "?"} radius (mm)`, text(`dd-detr${i}`, String(d.r), (v) => { const n = numOf(v); if (n !== null && n > 0) change(() => (st.details[i].r = n)); }, "short")),
+          row("Enlarged", select(`dd-detk${i}`, [2, 3, 4, 5, 10].map((k) => ({ v: String(k), label: `${k} times` })), String(d.k), (v) => change(() => (st.details[i].k = Number(v))))),
+          h("div", { class: "ddlg-btns" },
+            h("button", { type: "button", class: "btn", id: `dd-detmove${i}`, onclick: () => startPlacing(i) }, "Move"),
+            h("button", { type: "button", class: "btn", id: `dd-detdel${i}`, onclick: () => { change(() => st.details.splice(i, 1)); build(); } }, "Delete"),
+          ),
+        ),
+      ),
+      h("button", { type: "button", class: "btn", id: "dd-detadd", onclick: () => startPlacing(st.details.length) }, "Add detail view"),
       h("h4", {}, "Dimensions"),
       row("Positions", seg([{ v: "baseline", label: "Baseline" }, { v: "ordinate", label: "Ordinate" }], () => st.dimStyle, (v) => change(() => (st.dimStyle = v as DrawingSettings["dimStyle"])), "dd-style")),
       row("Decimal places", select("dd-decimals", [0, 1, 2, 3, 4].map((n) => ({ v: String(n), label: String(n) })), String(st.decimals), (v) => change(() => (st.decimals = Number(v))))),
@@ -335,7 +405,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   // The dialog owns the keyboard: tool shortcuts of the application stay out.
   const onKey = (ev: KeyboardEvent) => {
     ev.stopPropagation();
-    if (ev.key === "Escape") close();
+    if (ev.key === "Escape" && placing !== null) startPlacing(null);
+    else if (ev.key === "Escape") close();
   };
   window.addEventListener("keydown", onKey, true);
   overlay.addEventListener("mousedown", (ev) => {

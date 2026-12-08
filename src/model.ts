@@ -442,6 +442,19 @@ export interface DimOverride {
   tol?: { sym: number } | { upper: number; lower: number }; // mm
   prefix?: string;
   suffix?: string;
+  /** An ISO fit class (H7, g6...) in place of a tolerance: the size gets the class and its limits. */
+  fit?: string;
+  /** A diameter callout names a thread (M8x1.25, 1/4-20 UNC): the callout reads the thread, drawn as a thin arc. */
+  thread?: string;
+}
+/** A detail view: a circle on one of the views, drawn again larger elsewhere on the sheet. */
+export interface DetailView {
+  view: "front" | "top" | "right";
+  /** Center and radius of the circle in the coordinates of that view, mm of the part. */
+  c: V2;
+  r: number;
+  /** How many times larger than the sheet scale the detail is drawn. */
+  k: number;
 }
 export interface DrawingSettings {
   sheet: DrawingSheetName;
@@ -460,6 +473,7 @@ export interface DrawingSettings {
   number: string;
   revision: string;
   overrides: Record<string, DimOverride>;
+  details: DetailView[];
 }
 
 export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
@@ -478,6 +492,7 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   ...d,
   views: { front: true, top: true, right: true, iso: true, ...d?.views },
   overrides: { ...d?.overrides },
+  details: [...(d?.details ?? [])],
 });
 
 /** Corner radius of a rectangle, limited to what fits. */
