@@ -85,8 +85,8 @@ export function writeDXF(prims: SheetPrim[], opts: { noDefaultLayer?: boolean } 
     g(0, "LAYER");
     g(2, l);
     g(70, 0);
-    g(62, l === "HIDDEN" ? 8 : l === "DIMENSIONS" ? 3 : 7);
-    g(6, l === "HIDDEN" ? "HIDDEN" : "CONTINUOUS");
+    g(62, l === "HIDDEN" ? 8 : l === "DIMENSIONS" ? 3 : l === "BEND" ? 5 : 7);
+    g(6, l === "HIDDEN" || l === "BEND" ? "HIDDEN" : "CONTINUOUS");
   }
   g(0, "ENDTAB");
   g(0, "ENDSEC");
@@ -321,7 +321,7 @@ const tuple = (v: any): V3 => {
   return out;
 };
 
-function edgePrim(e: any, frame: Frame): Prim {
+export function edgePrim(e: any, frame: Frame): Prim {
   const loc = (p: V3): V2 => {
     const d = sub(p, frame.o);
     return [dot(d, frame.x), dot(d, frame.y)];

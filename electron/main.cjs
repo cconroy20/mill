@@ -92,7 +92,7 @@ const PART_EXPORTS = [
   ["STEP…", "step"], ["STL…", "stl"], ["3MF…", "3mf"], ["OBJ…", "obj"], ["GLB…", "glb"], ["PLY…", "ply"], null,
   ["DXF of Selected Face…", "dxf-face"], ["DXF of Selected Profile…", "dxf-sketch"], null,
   ["DXF Top View…", "dxf-top"], ["DXF Front View…", "dxf-front"], ["DXF Right View…", "dxf-right"], null,
-  ["Drawing…", "drawing"],
+  ["Drawing…", "drawing"], ["Flat Pattern…", "flat"],
 ];
 const ASSEMBLY_EXPORTS = [
   ["For 3D Printing…", "print"], ["Picture PNG…", "png"], ["Movie…", "movie"], null,

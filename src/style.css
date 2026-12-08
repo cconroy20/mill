@@ -313,6 +313,7 @@ body.sketching #tools { display: none; }
 #topbar.compact #tools .tb span { display: none; }
 /* A closer setting, used for the labels on a middling window and for the icons on the narrowest. */
 #topbar.snug .tb { padding: 0 5px; gap: 3px; }
+#topbar.snug.tight .tb { padding: 0 3px; }
 #topbar.snug .sep { margin: 0 1px; }
 #topbar.snug > .pill { gap: 1px; padding: 0 4px; }
 #topbar.snug #tools .tb span { font-size: 12.5px; }
@@ -551,6 +552,7 @@ body.sketching #tools { display: none; }
 .ddlg-status { color: var(--muted); }
 .ddlg-status.warn { color: #b45309; font-weight: 600; }
 .ddlg-body { display: grid; grid-template-columns: 1fr 340px; gap: 14px; min-height: 0; padding: 0 14px; }
+.ddlg-body.one { grid-template-columns: 1fr; }
 .ddlg-prev { min-height: 0; display: flex; align-items: center; justify-content: center; padding: 14px; border-radius: 12px; background: rgba(15, 23, 42, 0.07); }
 .ddlg-prev svg { max-width: 100%; max-height: 100%; width: 100%; height: 100%; color: #1b2430; filter: drop-shadow(0 6px 18px rgba(15, 23, 42, 0.22)); }
 .ddlg-empty { color: var(--muted); padding: 24px; text-align: center; line-height: 1.5; }

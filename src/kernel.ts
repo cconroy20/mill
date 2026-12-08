@@ -16,6 +16,7 @@ import type { MeasureReply, Ref } from "./measure.ts";
 import type { Feature, Profile } from "./model.ts";
 import type { PartMeta, Sheet } from "./drawing.ts";
 import type { DrawingSettings } from "./model.ts";
+import type { FlatPattern } from "./sheetmetal.ts";
 
 /** Where the requests go: the native kernel of the desktop app, or the WebAssembly kernel in a web worker. */
 interface Link {
@@ -241,6 +242,13 @@ export class Kernel {
   }
   dxfProjection(view: string): Promise<string> {
     return this.call("dxfProjection", { view });
+  }
+  /** The sheet metal part laid flat: outline, bend lines and notes. */
+  flatPattern(): Promise<FlatPattern> {
+    return this.call("flatPattern");
+  }
+  flatDXF(): Promise<string> {
+    return this.call("flatDXF");
   }
   drawingSheet(meta: PartMeta, settings?: Partial<DrawingSettings>): Promise<Sheet> {
     return this.call("drawingSheet", { meta, settings });

@@ -22,6 +22,7 @@ import type {
   Profile,
   PushPullFeature,
   RevolveFeature,
+  SheetFeature,
   SketchFeature,
   SweepFeature,
   V2,
@@ -33,6 +34,8 @@ import type { Hit } from "./match.ts";
 import { holeToolProfile } from "./holes.ts";
 import { letterDepths, textContours } from "./text.ts";
 import type { TextContour } from "./text.ts";
+import { flatPattern, sheetSection } from "./sheetmetal.ts";
+import type { FlatPattern, SheetInfo } from "./sheetmetal.ts";
 import { carryNames, edgeNameList, nameExtrusion, nameRevolution, nameRevolvedFaces, polylineSegs, uniqueNames } from "./naming.ts";
 import type { Names, RevSection, Source } from "./naming.ts";
 
@@ -110,6 +113,8 @@ interface CacheEntry {
   axis?: Line;
   /** For a sketch with projected edges: its shapes with those edges redrawn from the body. */
   profiles?: Profile[];
+  /** For a sheet metal feature: what its flat pattern needs. */
+  sheet?: SheetInfo;
   error?: string;
 }
 
@@ -597,6 +602,8 @@ function featureKey(f: Feature): string {
 
 export class Engine {
   private cache: CacheEntry[] = [];
+  /** The feature list of the last build. */
+  private built: Feature[] = [];
   /** Solids read from STEP files, by content hash. Reading is asynchronous, so it happens in prepare(). */
   private imports = new Map<string, { shape?: any; error?: string; surface?: boolean }>();
 
@@ -790,6 +797,28 @@ export class Engine {
     return unify(out);
   }
 
+  /**
+   * A sheet metal feature: a bent sheet from an open chain of lines, or a flat plate from a closed shape. The faces are
+   * named as for an extrusion of the cross-section (or of the plate outline).
+   */
+  private buildSheet(f: SheetFeature, sk: SketchFeature, frame: Frame): { shape: any; height: number; profiles: Profile[]; info: SheetInfo } {
+    if (!(f.thickness > 0)) throw new Error("Thickness must be positive");
+    const profiles = solvedProfiles(sk);
+    const spine = sweepSpine(profiles);
+    const s = f.flip ? -1 : 1;
+    if (typeof spine !== "string" && !spine.closed) {
+      if (spine.bulge.some((b) => Math.abs(b) > 1e-12)) throw new Error("Draw the profile of a sheet with lines only. Each corner becomes a bend");
+      if (!(f.width > 0)) throw new Error("Width must be positive");
+      const sec = sheetSection(spine.pts, f.thickness, f.radius, f.kFactor, !!f.flip);
+      if (typeof sec === "string") throw new Error(sec);
+      const outline = sec.outline as Profile;
+      const shape = unify(sketchDrawing([outline]).sketchOnPlane(makePlane(frame)).extrude(f.width));
+      return { shape, height: f.width, profiles: [outline], info: { frame, s, t: f.thickness, r: f.radius, section: sec } };
+    }
+    const shape = unify(sketchDrawing(profiles).sketchOnPlane(makePlane(frame)).extrude(s * f.thickness));
+    return { shape, height: s * f.thickness, profiles, info: { frame, s, t: f.thickness, r: f.radius, section: null } };
+  }
+
   /** The drill tool for every position of a hole feature, as one solid, and the frame the holes sit in. */
   private buildHoleTool(f: HoleFeature, body: any, names: Names): { shape: any; frame: Frame; pts: V2[] } {
     const hit = locateFace(body, f.face, names).found;
@@ -964,6 +993,17 @@ export class Engine {
         entry.tool = { ...tool, op: f.op };
         take(applyOp(named(), tool, f.op));
         checkSolid(entry.body, "The sweep");
+        break;
+      }
+      case "sheet": {
+        const { sk, frame } = findSketch(f.sketch);
+        const made = this.buildSheet(f, sk, frame);
+        const toolNames = this.nameTool(made.shape, (faces, hashes, info, size) => nameExtrusion(faces, hashes, info, f.id, frame, frame.o, made.height, made.profiles, size));
+        const tool: Named = { shape: made.shape, names: toolNames };
+        entry.tool = { ...tool, op: "add" };
+        take(applyOp(named(), tool, "add"));
+        checkSolid(entry.body, "The sheet");
+        entry.sheet = made.info;
         break;
       }
       case "fillet":
@@ -1351,6 +1391,7 @@ export class Engine {
     nameLog = {};
     externalLog = {};
     const list = opts.upTo === undefined ? features : features.slice(0, opts.upTo);
+    this.built = list;
     const keys = list.map(featureKey);
     let first = 0;
     while (first < list.length && first < this.cache.length && this.cache[first].key === keys[first]) first++;
@@ -1444,6 +1485,22 @@ export class Engine {
     }
     result.ms = performance.now() - t0;
     return result;
+  }
+
+  /**
+   * The flat pattern of the one sheet metal feature of the part, from the solid as built, with the holes and cuts made
+   * after the bends.
+   */
+  flatPattern(): FlatPattern {
+    const list = this.built;
+    const at = list.flatMap((f, i) => (f.type === "sheet" && !f.suppressed ? [i] : []));
+    if (!at.length) throw new Error("The part has no sheet metal feature");
+    if (at.length > 1) throw new Error("The part has more than one sheet metal feature. A flat pattern needs exactly one");
+    const e = this.cache[at[0]];
+    if (!e?.sheet) throw new Error(e?.error ?? "The sheet metal feature has an error");
+    const later = list.slice(at[0] + 1).find((g) => !g.suppressed && (g.type === "orient" || g.type === "mirror"));
+    if (later) throw new Error(`The flat pattern cannot follow ${later.name}, which turns or mirrors the part after the bends`);
+    return flatPattern(this.body, e.sheet);
   }
 
   /** Round holes found in the current body from its geometry (see recognize.ts). */

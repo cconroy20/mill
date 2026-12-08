@@ -32,6 +32,10 @@ export const STYLE: Record<string, { w: number; dash?: [number, number] }> = {
   CUTTING: { w: 0.45 },
   BORDER: { w: 0.7 },
   TITLE: { w: 0.35 },
+  // Flat patterns of sheet metal
+  OUTLINE: { w: 0.35 },
+  BEND: { w: 0.18, dash: [4, 1.5] },
+  NOTES: { w: 0.18 },
 };
 
 const f = (v: number): string => {

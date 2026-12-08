@@ -78,6 +78,7 @@ import { applyParams, evalParams, hasExprs, nameProblem, paramUses, renameParam,
 import { addConfig, removeConfig, syncConfig, useConfig } from "./configs.ts";
 import { MeasureTool } from "./measure.ts";
 import { openDrawingDialog } from "./drawingui.ts";
+import { openFlatDialog } from "./flatui.ts";
 import { canMove, featureBlocks, moveBlock, moveFeature } from "./order.ts";
 import type { FeatureBlock } from "./order.ts";
 import { applyHoleNumbers, chamferNotes, defaultHole, HOLE_STANDARDS, holeNotes, holeNumbers, INSERT_SOURCE, INSERTS, insertOf, sizeOf, standardOf } from "./holes.ts";
@@ -670,14 +671,14 @@ function defaultDistance(profiles: Profile[]): number {
 }
 
 function unusedSketch(): SketchFeature | undefined {
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
   return [...features()].reverse().find((f) => f.type === "sketch" && !used.has(f.id)) as SketchFeature | undefined;
 }
 
 /** Loft: a solid through the unused profiles that hold one closed shape each, in the order they were drawn. */
 function toolLoft(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id) && builtShapes(solvedProfiles(f)).shapes.length === 1);
   if (free.length < 2) {
     showGuide({
@@ -703,7 +704,7 @@ function toolLoft(): void {
  */
 function toolSweep(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id)).reverse();
   const spineOf = (sk: SketchFeature) => sweepSpine(solvedProfiles(sk));
   const sf = featureById(state.selFeature);
@@ -726,6 +727,40 @@ function toolSweep(): void {
     return;
   }
   addFeature({ id: newId("sw"), type: "sweep", name: nextName(features(), "Sweep"), sketch: section.id, path: path.id, op: "add" });
+}
+
+/**
+ * Sheet metal: a sheet bent along an open chain of lines, or a flat plate from a closed shape. The profile is the
+ * selected one, or else the newest unused profile with an open chain, or else the newest with a closed shape.
+ */
+function toolSheet(): void {
+  if (state.mode.kind !== "idle") return;
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id)).reverse();
+  const chainOf = (sk: SketchFeature) => {
+    const sp = sweepSpine(solvedProfiles(sk));
+    return typeof sp !== "string" && !sp.closed ? sp.pts : null;
+  };
+  const sf = featureById(state.selFeature);
+  const sk = sf?.type === "sketch" ? sf : (free.find((g) => chainOf(g)) ?? free.find((g) => builtShapes(solvedProfiles(g)).shapes.length > 0));
+  if (!sk) {
+    showGuide({
+      icon: "sheet",
+      title: "Sheet metal",
+      lines: [
+        "A sheet metal part is bent along a chain of lines, or cut flat from a closed shape.",
+        "1. Draw the profile: lines ended with Shift+Enter for a bent sheet, or a closed shape for a flat plate.",
+        "2. Click Sheet.",
+      ],
+    });
+    return;
+  }
+  // The width of a bent sheet starts near half the size of the chain.
+  const pts = chainOf(sk) ?? [];
+  const size = pts.length ? Math.max(...[0, 1].map((k) => Math.max(...pts.map((q) => q[k])) - Math.min(...pts.map((q) => q[k])))) : 40;
+  const width = [5, 10, 20, 25, 30, 40, 50, 100, 200, 500].reduce((best, v) => (Math.abs(v - size / 2) < Math.abs(best - size / 2) ? v : best), 20);
+  addFeature({ id: newId("sm"), type: "sheet", name: nextName(features(), "Sheet"), sketch: sk.id, thickness: 2, radius: 2, width, kFactor: 0.44 });
+  setTimeout(() => focusField(["thickness"]), 30);
 }
 
 function toolExtrude(op: "add" | "cut"): void {
@@ -1477,7 +1512,7 @@ function deleteFeature(id: string): void {
     grew = false;
     for (const f of features()) {
       if (doomed.has(f.id)) continue;
-      const dep = ((f.type === "extrude" || f.type === "revolve") && doomed.has(f.sketch)) || (f.type === "sweep" && (doomed.has(f.sketch) || doomed.has(f.path))) || (f.type === "loft" && f.sketches.some((id) => doomed.has(id)));
+      const dep = ((f.type === "extrude" || f.type === "revolve" || f.type === "sheet") && doomed.has(f.sketch)) || (f.type === "sweep" && (doomed.has(f.sketch) || doomed.has(f.path))) || (f.type === "loft" && f.sketches.some((id) => doomed.has(id)));
       const dep2 = (f.type === "pattern" && doomed.has(f.source)) || usesDatum(f, doomed);
       if (dep || dep2) {
         doomed.add(f.id);
@@ -1978,7 +2013,7 @@ function renderOverlay(): void {
   const f = featureById(state.selFeature);
   const res = state.result;
   let out = "";
-  const sk = f?.type === "sketch" ? f : f && (f.type === "extrude" || f.type === "revolve" || f.type === "sweep") ? (featureById(f.sketch) as SketchFeature | undefined) : f?.type === "loft" ? (featureById(f.sketches[0]) as SketchFeature | undefined) : undefined;
+  const sk = f?.type === "sketch" ? f : f && (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet") ? (featureById(f.sketch) as SketchFeature | undefined) : f?.type === "loft" ? (featureById(f.sketches[0]) as SketchFeature | undefined) : undefined;
   const frame = sk ? res.frames[sk.id] : undefined;
   if (sk && frame) {
     const d = builtShapes(solvedProfiles(sk))
@@ -2180,6 +2215,7 @@ function renderToolbar(): void {
     t("revolve", "Revolve", "Revolve a profile around an axis", () => toolRevolve(), { active: then === "revolve" }),
     t("loft", "Loft", "Loft: a solid through two or more profiles on different planes", () => toolLoft(), { active: guide?.title === "Loft" }),
     t("sweep", "Sweep", "Sweep: carry the cross-section drawn in one profile along the path drawn in another", () => toolSweep(), { active: guide?.title === "Sweep" }),
+    t("sheet", "Sheet", "Sheet metal: bend a sheet along a chain of lines, or make a flat plate from a closed shape. Export > Flat Pattern lays the sheet flat", () => toolSheet(), { active: guide?.title === "Sheet metal" }),
     sep(),
     t("fillet", "Fillet", "Round edges: click Fillet, then the edges (F)", () => toolEdgeFeature("fillet"), { body: true, active: picking === "fillet" }),
     t("chamfer", "Chamfer", "Bevel edges: click Chamfer, then the edges", () => toolEdgeFeature("chamfer"), { body: true, active: picking === "chamfer" }),
@@ -2200,17 +2236,20 @@ function renderToolbar(): void {
  */
 function fitToolbar(): void {
   const bar = $("topbar");
-  bar.classList.remove("compact", "snug");
+  bar.classList.remove("compact", "snug", "tight");
   const pills = [...bar.children] as HTMLElement[];
   const style = getComputedStyle(bar);
   const gap = parseFloat(style.columnGap) || 0;
   // The room is the window, not the bar: a bar that has overflowed is itself wider than the window.
   const room = Math.min(bar.clientWidth, document.documentElement.clientWidth);
   const fits = () => pills.reduce((sum, p) => sum + Math.max(p.offsetWidth, p.scrollWidth), 0) + gap * Math.max(0, pills.length - 1) + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) <= room + 0.5;
-  // Four steps, each tried in turn: labels, labels set closer, icons only, icons set closer.
+  // Five steps, each tried in turn: labels, labels set closer, labels closer still, icons only, icons set closer.
   if (fits()) return;
   bar.classList.add("snug");
   if (fits()) return;
+  bar.classList.add("tight");
+  if (fits()) return;
+  bar.classList.remove("tight");
   bar.classList.replace("snug", "compact");
   if (fits()) return;
   bar.classList.add("snug");
@@ -2355,6 +2394,7 @@ const FEATURE_ICON: Record<Feature["type"], string> = {
   extrude: "extrude",
   revolve: "revolve",
   sweep: "sweep",
+  sheet: "sheet",
   loft: "loft",
   fillet: "fillet",
   chamfer: "chamfer",
@@ -2411,7 +2451,7 @@ function renderTree(): void {
         ondblclick: () => {
           if (typing) return;
           if (f.type === "sketch") void editSketch(f.id);
-          else if (f.type === "extrude" || f.type === "revolve" || f.type === "sweep") void editSketch(f.sketch);
+          else if (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet") void editSketch(f.sketch);
         },
         oncontextmenu: (ev: MouseEvent) => {
           ev.preventDefault();
@@ -2535,7 +2575,7 @@ function openFeatureMenu(f: Feature, x: number, y: number): void {
   const menu = $("menu");
   menu.innerHTML = "";
   const entry = (label: string, run: () => void, key = "") => h("button", { "data-key": key, onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
-  const sketchOf = f.type === "extrude" || f.type === "revolve" || f.type === "sweep" ? f.sketch : null;
+  const sketchOf = f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" ? f.sketch : null;
   const at = rollbackUpTo();
   menu.append(
     f.type === "sketch" ? entry("Edit Profile", () => void editSketch(f.id), "edit-profile") : entry("Edit", () => selectFeature(f.id), "edit"),
@@ -3281,6 +3321,24 @@ function renderInspectorBody(): void {
         h("div", { class: "btnrow" },
           h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
           h("button", { class: "btn", onclick: () => void editSketch(f.path) }, "Edit Path")),
+      );
+      break;
+    }
+    case "sheet": {
+      const sk = featureById(f.sketch);
+      const sp = sk?.type === "sketch" ? sweepSpine(solvedProfiles(sk)) : null;
+      const bent = !sp || (typeof sp !== "string" && !sp.closed);
+      el.append(numField("thickness", "Thickness", () => f.thickness, set(f, "thickness"), { min: 0.01, step: 0.1, slider: lengthSlider(f.thickness, 0.15) }));
+      if (bent) {
+        el.append(numField("radius", "Bend radius", () => f.radius, set(f, "radius"), { min: 0, step: 0.5, slider: lengthSlider(Math.max(f.radius, 1), 0.15) }));
+        el.append(numField("width", "Width", () => f.width, set(f, "width"), { min: 0.01, slider: lengthSlider(f.width) }));
+        el.append(numField("kFactor", "K-factor", () => f.kFactor, set(f, "kFactor"), { unit: "", min: 0, max: 1, step: 0.01, slider: [0, 1] }));
+      }
+      el.append(checkField(bent ? "Flip side" : "Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined))));
+      el.append(
+        h("div", { class: "btnrow" },
+          h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
+          h("button", { class: "btn", "data-key": "flat-pattern", onclick: () => openFlat() }, "Flat Pattern")),
       );
       break;
     }
@@ -4916,12 +4974,13 @@ function closeMenu(): void {
   $("menu").dataset.owner = "";
 }
 
-type ExportKind = "print" | "png" | "png-noshadow" | "movie" | "bom" | "step" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf";
+type ExportKind = "print" | "png" | "png-noshadow" | "movie" | "bom" | "step" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf" | "flat";
 
 function exportAvailable(kind: ExportKind): boolean {
   const hasBody = !!state.result?.mesh && state.mode.kind === "idle";
   if (kind === "dxf-sketch") return featureById(state.selFeature)?.type === "sketch";
   if (kind === "dxf-face") return hasBody && selectedFaces().some((f) => f.planar);
+  if (kind === "flat") return hasBody && features().some((f) => f.type === "sheet" && !f.suppressed && !state.result?.errors[f.id]);
   return hasBody;
 }
 
@@ -5260,6 +5319,7 @@ async function exportFile(kind: ExportKind): Promise<void> {
       const why: Record<string, string> = {
         "dxf-face": "Select a flat face first",
         "dxf-sketch": "Select a profile in the feature list first",
+        flat: "The part has no sheet metal feature. Make one with the Sheet tool",
       };
       toast(why[kind] ?? "There is no solid to export yet");
       return;
@@ -5289,6 +5349,9 @@ async function exportFile(kind: ExportKind): Promise<void> {
       what = "the profile as DXF";
     } else if (kind === "drawing") {
       openDrawing();
+      return;
+    } else if (kind === "flat") {
+      openFlat();
       return;
     } else if (kind === "drawing-dxf" || kind === "drawing-pdf") {
       // Direct export with the drawing choices stored in the part.
@@ -5327,6 +5390,10 @@ function openDrawing(): void {
     baseName: safeName,
     toast: (m) => toast(m),
   });
+}
+
+function openFlat(): void {
+  openFlatDialog({ pattern: () => kernel.flatPattern(), dxf: () => kernel.flatDXF(), write: saveAs, baseName: safeName, toast: (m) => toast(m) });
 }
 
 function openExportMenu(): void {
@@ -5386,12 +5453,13 @@ function openExportMenu(): void {
     item("DXF right view", "With hidden lines", "dxf-right"),
     h("hr"),
     item("Drawing", "Views and dimensions, as PDF or DXF", "drawing"),
+    item("Flat pattern", "Sheet metal laid flat, as DXF", "flat"),
   );
   placeExportMenu();
 }
 
 // The exports of a part and of an assembly, as the Export menu of the desktop app lists them (electron/main.cjs).
-const PART_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "stl", "3mf", "obj", "glb", "ply", "dxf-face", "dxf-sketch", "dxf-top", "dxf-front", "dxf-right", "drawing"];
+const PART_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "stl", "3mf", "obj", "glb", "ply", "dxf-face", "dxf-sketch", "dxf-top", "dxf-front", "dxf-right", "drawing", "flat"];
 const ASSEMBLY_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "glb", "drawing-pdf", "drawing-dxf", "bom"];
 let sentExportState = "";
 /**

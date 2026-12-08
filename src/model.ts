@@ -212,6 +212,23 @@ export interface SweepFeature extends FeatureBase {
 }
 
 /**
+ * A sheet metal part. From an open chain of lines in `sketch`: the chain is one face of the sheet, the thickness lies
+ * to the left of the chain (to the right with `flip`), the sheet is `width` wide along the normal of the profile
+ * plane, and each corner becomes a bend with inner radius `radius`. From a closed shape: a flat plate of the
+ * thickness, along the normal (against it with `flip`). The flat pattern unrolls a bend of angle θ to a length of
+ * θ (radius + kFactor × thickness).
+ */
+export interface SheetFeature extends FeatureBase {
+  type: "sheet";
+  sketch: string;
+  thickness: number;
+  radius: number;
+  width: number;
+  kFactor: number;
+  flip?: boolean;
+}
+
+/**
  * A solid stretched through two or more profiles on different planes, in the order listed. Each profile holds one
  * closed shape. With `ruled` the sides between neighboring profiles are straight; otherwise one smooth skin.
  */
@@ -361,6 +378,7 @@ export type Feature =
   | ExtrudeFeature
   | RevolveFeature
   | SweepFeature
+  | SheetFeature
   | LoftFeature
   | FilletFeature
   | ChamferFeature

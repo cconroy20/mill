@@ -7,7 +7,7 @@ import { K } from "./kernel/index.ts";
 import { measureRefs } from "./measurekernel.ts";
 import { assemblySheet, assemblySTEP, clearances, overlaps, splitSTEP } from "./asmkernel.ts";
 import type { PlacedBody } from "./asmkernel.ts";
-import { faceToDXF, sketchToDXF, projectionToDXF } from "./dxf.ts";
+import { faceToDXF, sketchToDXF, projectionToDXF, writeDXF } from "./dxf.ts";
 import { drawingSheet, sheetToDXF, sheetToPDF } from "./drawing.ts";
 
 let engine: Engine | null = null;
@@ -188,6 +188,12 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         break;
       case "dxfProjection":
         result = projectionToDXF(eng.body, payload.view);
+        break;
+      case "flatPattern":
+        result = eng.flatPattern();
+        break;
+      case "flatDXF":
+        result = writeDXF(eng.flatPattern().prims);
         break;
       case "drawingSheet":
         result = drawingSheet(eng.body, payload.meta, payload.settings);

@@ -199,6 +199,7 @@ export const ICONS: Record<string, string> = {
   info: P('<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5"/><path d="M12 7.7v.01" stroke-width="2.4"/>'),
   mate: P('<rect x="3.5" y="8" width="7" height="8" rx="1"/><rect x="13.5" y="8" width="7" height="8" rx="1" opacity=".55"/><path d="M10.5 12h3M9 4.5l3 2.5 3-2.5M9 19.5l3-2.5 3 2.5"/>'),
   loft: P('<ellipse cx="12" cy="18" rx="8" ry="2.5"/><ellipse cx="12" cy="6" rx="4" ry="1.6"/><path d="M4 18L8 6M20 18L16 6" opacity=".55"/>'),
+  sheet: P('<path d="M5 4v12a4 4 0 0 0 4 4h11v-3H9a1 1 0 0 1-1-1V4z"/>'),
   sweep: P('<path d="M4 18c5 0 5-10 10-10h4" opacity=".55"/><circle cx="4.5" cy="18" r="2.5"/><circle cx="18.5" cy="8" r="2.5"/>'),
   measure: P('<path d="M3 16l13-13 5 5-13 13z"/><path d="M7.5 11.5l2 2M10.5 8.5l2 2M13.5 5.5l2 2"/>'),
   pushpull: P('<path d="M4 20h16" opacity=".55"/><rect x="6" y="12" width="12" height="5" rx="1"/><path d="M12 12V3M8.5 6.5L12 3l3.5 3.5"/>'),

@@ -59,6 +59,8 @@ Mill opens with a sample plate. File > New Part (or the + beside the tabs) start
 
 Further features follow the same pattern: Hole (H, with simple, counterbored, countersunk and tapped kinds), Fillet (F), Chamfer, Push/Pull (P), and Shapes for ready-made starting solids. Double-click a flat face to draw the next profile on that face.
 
+Sheet bends a sheet of metal along a chain of lines. The lines are one face of the sheet, and each corner becomes a bend with the given inner radius; a closed shape makes a flat plate instead. Export > Flat Pattern lays the finished sheet flat, holes and cuts included, and saves the outline, the bend lines and the bend notes as a DXF file. A bend of angle θ takes θ (r + K t) of the flat length, where r is the bend radius, t the thickness and K the K-factor. The K-factor starts at 0.44; the value of the shop that bends the part is better.
+
 Datum makes reference planes (offset from a plane or face, or turned about an edge) and reference axes (along a straight edge, through the center of a round edge, or where two planes cross). A profile can sit on a reference plane, Mirror can cross one, and Pattern can repeat along or around a reference axis.
 
 ## Changes to a part

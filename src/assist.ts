@@ -53,7 +53,7 @@ sketch: {"id","name","type":"sketch","plane":PLANE,"profiles":[PROFILE...]}
     {"type":"circle","x":cx,"y":cy,"r":radius}
     {"type":"slot","x1","y1","x2","y2","r"}  (rounded slot between two centers)
     {"type":"poly","pts":[[x,y],...],"bulge":[...],"fillet":[...]}  (closed outline, counterclockwise; edge k runs from point k to point k+1; bulge[k] bends edge k into an arc and equals tan(included angle / 4), positive for a counterclockwise arc, 0 for a line; fillet[k] rounds the corner at point k; both optional)
-    {"type":"path","pts":[{"id":1,"x":0,"y":0},...],"segs":[{"id":10,"a":1,"b":2,"bulge":0},...],"next":50}  (free lines and arcs that share points by id; every point must join exactly two segments so that the segments form closed loops (the path sketch of a sweep is the one exception: there the segments form one open chain); "next" is larger than every id; keep the ids of a path you are given)
+    {"type":"path","pts":[{"id":1,"x":0,"y":0},...],"segs":[{"id":10,"a":1,"b":2,"bulge":0},...],"next":50}  (free lines and arcs that share points by id; every point must join exactly two segments so that the segments form closed loops (the path sketch of a sweep and the sketch of a bent sheet are the exceptions: there the segments form one open chain); "next" is larger than every id; keep the ids of a path you are given)
   A shape drawn inside another shape of the same sketch is a hole in that shape. Add "construction": true to a shape that is only a guide.
 
 extrude: {"id","name","type":"extrude","sketch":sketchId,"distance":mm,"op":"add"|"cut"}
@@ -66,6 +66,8 @@ loft: {"id","name","type":"loft","sketches":[sketchId,...],"op":"add"|"cut"}
   A solid stretched through two or more sketches in the order listed (cones, funnels, tapered or transition shapes). Each sketch holds exactly one closed shape, and the sketches lie on different parallel planes: use {"kind":"base","name":"XY","offset":z} with a different offset for each. Add "ruled": true for straight sides between neighboring sketches.
 sweep: {"id","name","type":"sweep","sketch":sectionSketchId,"path":pathSketchId,"op":"add"|"cut"}
   Carries the closed shapes of the section sketch along the path drawn in the path sketch (tubes, handles, grooves, rings). The path sketch holds one "path" profile whose segments form one open chain of lines and arcs, or one circle for a full ring. Draw the section where the path starts, on a plane the path leaves squarely: for a path on XY that starts at the origin along +x, put the section on YZ (sketch x = world y, sketch y = world z) centered on the origin. Keep every bend radius of the path larger than the half-width of the section.
+sheet: {"id","name","type":"sheet","sketch":sketchId,"thickness":mm,"radius":mm,"width":mm,"kFactor":0.44}
+  Sheet metal. A sketch holding one "path" profile whose segments form one open chain of lines (no arcs) makes a bent sheet: the chain is one face of the sheet, the thickness lies to the left of the chain as drawn ("flip": true for the right), the sheet is "width" wide along the sketch normal, and each corner becomes a bend with inner radius "radius". A sketch with a closed shape makes a flat plate of the thickness. Holes and cuts added afterward appear in the flat pattern (Export > Flat Pattern).
 
 fillet: {"id","name","type":"fillet","radius":mm,"edges":EDGES}
 chamfer: {"id","name","type":"chamfer","distance":mm,"edges":EDGES}
@@ -294,7 +296,7 @@ export function resolveMaterial(want: NonNullable<AssistReply["material"]>): { n
   return `The material "${name}" is not on the list; give {"name", "density"} with the density in g/cm^3, or use an exact name from the list`;
 }
 
-const TYPES = new Set(["orient", "pushpull", "sweep", "loft", "import", "sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "pattern", "hole", "mirror", "plane", "axis"]);
+const TYPES = new Set(["orient", "pushpull", "sweep", "sheet", "loft", "import", "sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "pattern", "hole", "mirror", "plane", "axis"]);
 
 /**
  * Turn the features of an answer into stored features: selectors become references, taken from the body
