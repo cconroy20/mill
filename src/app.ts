@@ -73,6 +73,7 @@ import type { RecognizedHole } from "./recognized.ts";
 import { refKey } from "./refkey.ts";
 import { to3MF, toGLB, toOBJ, toPLY } from "./meshexport.ts";
 import { applyParams, evalParams, hasExprs, nameProblem, paramUses, renameParam, SHAPE_KEYS } from "./params.ts";
+import { addConfig, removeConfig, syncConfig, useConfig } from "./configs.ts";
 import { MeasureTool } from "./measure.ts";
 import { openDrawingDialog } from "./drawingui.ts";
 import { canMove, featureBlocks, moveBlock, moveFeature } from "./order.ts";
@@ -203,12 +204,15 @@ function edit(fn: () => void, phase: "live" | "commit" = "commit"): void {
   if (!state.editing) pushUndo();
   state.editing = phase === "live";
   fn();
+  // The configuration in use takes the change.
+  syncConfig(state.doc);
   // Numbers behind expressions follow the parameters.
   if (state.doc.params?.length || hasExprs(state.doc)) applyParams(state.doc);
   if (state.mode.kind === "sketch") sketcher.applyVars();
   autosave();
   renderTree();
   renderParams();
+  renderConfigRow();
   renderHistoryButtons();
   void rebuild();
 }
@@ -2758,6 +2762,7 @@ function renderParams(): void {
   el.append(head);
   if (!list.length) {
     el.append(h("div", { class: "pm-note" }, "A parameter is a named number, such as t = 6. Type the name in a number field of a feature, in place of a number. A change of the value here then changes each feature that uses the name. Click + to add one."));
+    el.append(...configSection());
     return;
   }
   const body = h("div", { class: "pm-body" });
@@ -2832,6 +2837,85 @@ function renderParams(): void {
     body.append(h("div", { class: "pm-row" }, name, h("span", { class: "pm-eq" }, "="), expr, val, del), err);
   });
   el.append(body);
+  el.append(...configSection());
+}
+
+/**
+ * The configurations of the part, under the parameters: a click on a name puts the configuration in use, the name
+ * can be typed over, and + adds a copy of the values in use.
+ */
+function configSection(): HTMLElement[] {
+  const doc = state.doc;
+  const list = doc.configs ?? [];
+  const add = h("button", { class: "pm-cfgadd", "data-key": "config-add", title: "Add a configuration: a copy of the parameter values and suppressed features in use", html: ICONS.plus });
+  add.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    edit(() => addConfig(state.doc));
+    paramCount = -1;
+    renderParams();
+  });
+  const head = h("div", { class: "pm-head pm-sub", title: "A configuration keeps a set of parameter values and suppressed features under a name, such as Short and Long. Changes go to the configuration in use" },
+    h("span", { class: "pm-title" }, "Configurations"),
+    h("span", { class: "pm-count" }, list.length ? String(list.length) : ""),
+    add,
+  );
+  if (!list.length) return [head];
+  const body = h("div", { class: "pm-body" });
+  list.forEach((c, i) => {
+    const on = c.id === doc.config;
+    const pick = h("button", { class: `pm-pick${on ? " on" : ""}`, "data-key": `cfg${i}`, title: on ? "In use" : `Use ${c.name}` });
+    pick.addEventListener("click", () => {
+      if (on) return;
+      edit(() => useConfig(state.doc, c.id));
+      paramCount = -1;
+      renderAll();
+    });
+    const name = h("input", { class: "pm-cfgname", type: "text", value: c.name, spellcheck: false, "data-key": `cfgname${i}` });
+    name.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Enter") name.blur();
+      else if (ev.key === "Escape") {
+        name.value = c.name;
+        name.blur();
+      }
+    });
+    name.addEventListener("blur", () => {
+      const next = name.value.trim();
+      if (!next || next === c.name) return void (name.value = c.name);
+      if (list.some((q) => q !== c && q.name.toLowerCase() === next.toLowerCase())) {
+        toast(`There is already a configuration named ${next}`);
+        name.value = c.name;
+        return;
+      }
+      edit(() => (c.name = next));
+    });
+    const del = h("button", { class: "pm-del", title: "Delete this configuration", html: ICONS.close });
+    del.addEventListener("click", () => {
+      edit(() => removeConfig(state.doc, c.id));
+      paramCount = -1;
+      renderAll();
+    });
+    body.append(h("div", { class: "pm-row" }, pick, name, del));
+  });
+  return [head, body];
+}
+
+/** Under the name of the part: the configuration in use, as a list to switch from. Shown only for a part with configurations. */
+function renderConfigRow(): void {
+  const el = $("configrow");
+  const list = state.doc.configs ?? [];
+  el.hidden = !list.length || (asm.active && !asm.editing);
+  if (el.hidden) return;
+  if (el.contains(document.activeElement)) return;
+  const select = h("select", { "data-key": "config", title: "The configuration in use. View > Parameters adds, renames and deletes configurations" }) as HTMLSelectElement;
+  for (const c of list) select.append(h("option", { value: c.id, selected: c.id === state.doc.config }, c.name));
+  select.addEventListener("change", () => {
+    edit(() => useConfig(state.doc, select.value));
+    paramCount = -1;
+    renderAll();
+    select.blur();
+  });
+  el.replaceChildren(select);
 }
 
 function numField(
@@ -5431,6 +5515,7 @@ function renderAll(): void {
   renderTree();
   paramCount = -1;
   renderParams();
+  renderConfigRow();
   renderInspector();
   renderPartInfo();
   renderStatus();

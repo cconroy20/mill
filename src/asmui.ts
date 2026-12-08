@@ -36,6 +36,7 @@ import {
   repeatInstance,
   removeInstance,
   renamePart,
+  setPlacementConfig,
 } from "./assembly.ts";
 import type { AsmGroup, AsmInstance, AsmPart, AssemblyDocument, Box, ColorMode, Quat, Repeat } from "./assembly.ts";
 import type { BuildResult, FaceMeta } from "./engine.ts";
@@ -3961,6 +3962,25 @@ export class AssemblyUI {
         apply(() => (part.doc = { ...part.doc, finish: v === "machined" ? undefined : v }));
       });
       el.append(h("div", { class: "field" }, h("label", {}, "Material"), material), h("div", { class: "field" }, h("label", {}, "Finish"), finish));
+      // A part with configurations: the configuration of this placement.
+      const configs = part.doc.configs ?? [];
+      if (configs.length) {
+        const config = h("select", { class: "matsel", "data-key": "config", title: "The configuration of this placement. Placements of one part in other configurations become parts of their own" }) as HTMLSelectElement;
+        for (const c of configs) config.append(h("option", { value: c.id, selected: c.id === part.doc.config }, c.name));
+        config.addEventListener("change", () => {
+          const asmNow = this.asm;
+          if (!asmNow) return;
+          this.checkpoint();
+          if (!setPlacementConfig(asmNow, inst.id, config.value)) return;
+          this.deps.changed();
+          void this.rebuild().then(() => {
+            this.solve(false);
+            this.show();
+            this.render();
+          });
+        });
+        el.append(h("div", { class: "field" }, h("label", {}, "Configuration"), config));
+      }
       if (mat && built && !built.surface) el.append(fact("info-mass", "Mass", fmtMass((built.volume / 1000) * mat.density), `Density ${fmtNum(mat.density, 3)} g/cm³`));
     }
     {

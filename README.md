@@ -67,6 +67,7 @@ Datum makes reference planes (offset from a plane or face, or turned about an ed
 - Drag a feature in the left list to reorder. Drag the bar below the list upward to see the part as of an earlier step.
 - Right-click a feature for Edit, Edit Profile, Rename, Roll Back, Suppress and Delete.
 - View > Parameters holds named values, such as `t = 6`. Number fields accept a name or an expression (`2 * t + 1`), and the part follows when the value changes.
+- Configurations, under the parameters, keep named sets of parameter values and suppressed features, such as a short and a long version of a bracket. The list under the part name switches between them, and each placement in an assembly can use its own.
 - ⌘Z and ⇧⌘Z undo and redo. On Windows and Linux, Ctrl takes the place of ⌘ throughout.
 
 ## Views

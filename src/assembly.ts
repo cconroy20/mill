@@ -2,6 +2,7 @@
 // the assembly file) and instances (one placement of a part: a position and a rotation). One part can be placed
 // many times. Pure module: no DOM, no kernel.
 import { newId } from "./model.ts";
+import { withConfig } from "./configs.ts";
 import type { PartDocument, V3 } from "./model.ts";
 import type { Mate } from "./mates.ts";
 import type { PurchasedBy } from "./purchased.ts";
@@ -32,6 +33,8 @@ export interface AsmPart {
   purchasedBy?: PurchasedBy;
   /** For a solid read from a file of another program: the number of solids in its product (a part made of several bodies). */
   bodies?: number;
+  /** For a part made when a placement took another configuration of a part: the id of that first part. */
+  variantOf?: string;
 }
 
 export interface AsmInstance {
@@ -287,6 +290,42 @@ export const partOf = (asm: AssemblyDocument, inst: AsmInstance): AsmPart | unde
   return index.byId.get(inst.part);
 };
 export const instancesOf = (asm: AssemblyDocument, partId: string): AsmInstance[] => asm.instances.filter((i) => i.part === partId);
+
+/**
+ * Put a configuration of its part in use for one placement. The parts made from one part by configuration form a
+ * family: a member already in that configuration takes the placement; a part placed only here switches as a whole;
+ * otherwise the placement gets a new member of the family, named for the configuration. Returns false if nothing
+ * changed.
+ */
+export function setPlacementConfig(asm: AssemblyDocument, instId: string, configId: string): boolean {
+  const inst = asm.instances.find((i) => i.id === instId);
+  const part = inst ? partOf(asm, inst) : undefined;
+  const config = part?.doc.configs?.find((c) => c.id === configId);
+  if (!inst || !part || !config || part.doc.config === configId) return false;
+  const root = part.variantOf ?? part.id;
+  const have = asm.parts.find((p) => (p.id === root || p.variantOf === root) && p.doc.config === configId);
+  const alone = !asm.instances.some((i) => i.part === part.id && i !== inst);
+  if (have) {
+    inst.part = have.id;
+    inst.name = instanceName(asm, have);
+  } else if (alone) {
+    part.doc = withConfig(part.doc, configId);
+  } else {
+    const { path: _linked, purchasedBy: _by, ...rest } = part;
+    const used = new Set(asm.parts.map((p) => p.name.toLowerCase()));
+    const base = asm.parts.find((p) => p.id === root)?.name ?? part.name;
+    let name = `${base} (${config.name})`;
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base} (${config.name} ${n})`;
+    const made: AsmPart = { ...rest, id: newId("pt"), name, doc: { ...withConfig(part.doc, configId), name }, variantOf: root };
+    asm.parts.push(made);
+    inst.part = made.id;
+    inst.name = instanceName(asm, made);
+  }
+  // A part left with no placement leaves the assembly, as when its last placement is deleted.
+  const used = new Set(asm.instances.map((i) => i.part));
+  asm.parts = asm.parts.filter((p) => used.has(p.id));
+  return true;
+}
 
 /** "Plate:1", "Plate:2": the part name and the next free number. */
 function instanceName(asm: AssemblyDocument, part: AsmPart): string {

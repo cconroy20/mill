@@ -384,6 +384,14 @@ export interface Param {
   note?: string;
 }
 
+/** A configuration of a part: the expression of each parameter by name, and the ids of the suppressed features. */
+export interface PartConfig {
+  id: string;
+  name: string;
+  params: Record<string, string>;
+  suppressed: string[];
+}
+
 export interface PartDocument {
   format: "mill-part";
   version: 1;
@@ -396,6 +404,14 @@ export interface PartDocument {
   finish?: Finish;
   /** Named values that expressions in feature fields and sketch dimensions can use. */
   params?: Param[];
+  /**
+   * Configurations: named variants of the part, each a set of parameter values and of suppressed features. The
+   * parameters and the features of the document always hold the configuration in use (`config`), and an edit goes
+   * to that configuration (configs.ts).
+   */
+  configs?: PartConfig[];
+  /** The id of the configuration in use. */
+  config?: string;
   /** Drawing sheet choices (Export > Drawing); missing fields take the defaults of drawingOf. */
   drawing?: Partial<DrawingSettings>;
 }

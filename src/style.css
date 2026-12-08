@@ -517,10 +517,10 @@ body.sketching #tools { display: none; }
 .pm-title { font-size: 11px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .pm-count { flex: 1; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .pm-caret { display: inline-flex; color: var(--muted); transition: transform 0.12s; }
-.pm-caret svg, .pm-add svg, .pm-del svg { width: 14px; height: 14px; }
+.pm-caret svg, .pm-add svg, .pm-cfgadd svg, .pm-del svg { width: 14px; height: 14px; }
 .pm-caret.open { transform: rotate(90deg); }
-.pm-add, .pm-del, .pm-close { border: 0; background: transparent; color: var(--muted); border-radius: 7px; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none; }
-.pm-add:hover, .pm-del:hover, .pm-close:hover { background: var(--press); color: var(--text); }
+.pm-add, .pm-cfgadd, .pm-del, .pm-close { border: 0; background: transparent; color: var(--muted); border-radius: 7px; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none; }
+.pm-add:hover, .pm-cfgadd:hover, .pm-del:hover, .pm-close:hover { background: var(--press); color: var(--text); }
 .pm-note { padding: 0 16px 12px; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
 .pm-body { padding: 0 8px 10px 12px; }
 .pm-row { display: flex; align-items: center; gap: 5px; padding: 2px 0; }
@@ -707,3 +707,12 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 .field .btn.pick { flex: none; height: 28px; padding: 0 10px; font-size: 12px; }
 .field:has(.pick) select { max-width: 116px; }
 .field .refname { color: var(--text); text-align: right; max-width: 150px; }
+
+/* Configurations: under the parameters, and the one in use under the name of the part. */
+.pm-sub { border-top: 1px solid var(--line); margin-top: 4px; }
+.pm-pick { flex: none; width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--muted); background: transparent; cursor: pointer; padding: 0; }
+.pm-pick.on { border-color: var(--accent); background: radial-gradient(circle, var(--accent) 0 3.5px, transparent 4px); cursor: default; }
+.pm-cfgname { flex: 1; }
+#configrow { padding: 0 14px 6px; }
+#configrow[hidden] { display: none; }
+#configrow select { width: 100%; height: 28px; border: 1px solid var(--line); border-radius: 7px; background: var(--solid); padding: 0 6px; font: inherit; color: var(--text); }
