@@ -1085,7 +1085,7 @@ export class FeatureImporter {
       const cur = this.findFace(n, null);
       if (!cur) throw new Fail(`A moved face of ${f.record.name} is not in the part as rebuilt`);
       const face: FaceSig = { c: cur.c, n: cur.n, ...(cur.name ? { name: cur.name } : {}) };
-      const feature = { id: `sw${f.record.id}${k ? `_${k}` : ""}`, name: f.record.name, type: "pushpull" as const, face, distance: d, ...(alone ? { alone: true } : {}) };
+      const feature = { id: `sw${f.record.id}${k ? `_${k}` : ""}`, name: f.record.name, type: "pushpull" as const, face, distance: d, ...(alone ? { alone: true, extend: true } : {}) };
       this.choose(f, "pushpull" as Kind, [{ label: `${d > 0 ? "pushed" : "pulled"} ${Math.abs(d).toPrecision(6)}${alone ? ", the face alone" : ""}`, feature }], "both");
     });
   }
