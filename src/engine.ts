@@ -801,11 +801,20 @@ export class Engine {
       }
     }
     if (!(d > 0)) throw new Error("Distance must be positive");
+    let total = d;
+    if (f.distance2 !== undefined && f.symmetric) throw new Error("Symmetric and a second depth exclude each other. Turn one off");
     if (symmetric) origin = add(frame.o, scale(frame.n, (-sign * d) / 2));
+    else if (f.distance2 !== undefined) {
+      // Two blind depths: d on the side of the extrusion, distance2 on the other side. The prism starts distance2 behind the plane.
+      if (f.upToFace || f.throughAll) throw new Error("A second depth needs a blind first depth. Set End to Distance");
+      if (!(f.distance2 > 0)) throw new Error("The second distance must be positive");
+      origin = add(frame.o, scale(frame.n, -sign * f.distance2));
+      total = d + f.distance2;
+    }
     const plane = makePlane({ ...frame, o: origin });
     const drawing = sketchDrawing(solvedProfiles(sk));
     const sketch = drawing.sketchOnPlane(plane);
-    return { shape: unify(sketch.extrude(sign * d)), origin, height: sign * d };
+    return { shape: unify(sketch.extrude(sign * total)), origin, height: sign * total };
   }
 
   /**

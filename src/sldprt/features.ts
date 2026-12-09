@@ -974,8 +974,8 @@ export class FeatureImporter {
     const sk = this.doc.find((g) => g.id === v.sketch) as SketchFeature;
     const fr = frameOf(sk.plane);
     const sign = (v.op === "cut" ? -1 : 1) * (v.flip ? -1 : 1);
-    const s0 = v.symmetric ? (-sign * v.distance) / 2 : 0;
-    const s1 = s0 + sign * v.distance;
+    const s0 = v.symmetric ? (-sign * v.distance) / 2 : v.distance2 !== undefined ? -sign * v.distance2 : 0;
+    const s1 = s0 + sign * (v.distance + (v.distance2 ?? 0));
     const tol = 1e-6 * (1 + v.distance + Math.hypot(...fr.o));
     for (const face of this.solid?.faces ?? []) {
       if (face.type !== "PLANE" || !face.p || !face.n) continue;
@@ -1052,13 +1052,14 @@ export class FeatureImporter {
     const sk = this.doc.find((g) => g.id === v.sketch) as SketchFeature;
     const n = frameOf(sk.plane).n;
     const sign = (v.op === "cut" ? -1 : 1) * (v.flip ? -1 : 1);
-    return v.symmetric ? " [sw both]" : ` [sw ${dot(n, this.lastSw.n) * sign > 0 ? "+" : "-"}n]`;
+    return v.symmetric ? " [sw both]" : v.distance2 !== undefined ? ` [sw ${dot(n, this.lastSw.n) * sign > 0 ? "+" : "-"}n first, then the other way]` : ` [sw ${dot(n, this.lastSw.n) * sign > 0 ? "+" : "-"}n]`;
   }
 
   private extrude(f: SwFeature, kind: "extrude" | "cut"): void {
-    // D2 is the depth of a second direction, which Mill has when the two depths are equal; D3 is a draft angle.
+    // D2 is the depth of a second direction: equal depths become a symmetric extrude, unequal ones an extrude with a
+    // second depth (see versionsOf); D3 is a draft angle.
     const two = f.params.D2 !== undefined;
-    if (two && Math.abs(f.params.D2 - (f.params.D1 ?? -1)) > 1e-12) throw new Fail("Mill extrudes to equal depths on the two sides only");
+    if (two && Math.abs(f.params.D2 - (f.params.D1 ?? -1)) > 1e-12 && !(f.params.D1 > 0 && f.params.D2 > 0)) throw new Fail("The depths of the two directions are not read yet");
     const taper = f.params.D3 ?? 0;
     if (taper && !(Math.abs(taper) < Math.PI / 2)) throw new Fail("The angle of the draft is not read yet");
     const sk = this.sketchOf(f);
@@ -1328,6 +1329,16 @@ export class FeatureImporter {
         if (!found) throw new Fail(`Mill cannot find the depth of an extrude ${what}`);
         versions.push({ label: `${why}${what}, ${found.toPrecision(6)} mm (found)`, feature: { ...base, distance: found, ...used } });
       } else throw new Fail(`Mill cannot find the depth of an extrude ${what}`);
+    } else if (two && Math.abs(f.params.D2 - (f.params.D1 ?? -1)) > 1e-12) {
+      // Two unequal depths: D1 along direction 1 and D2 the other way. Direction 1 runs along the normal of the
+      // SolidWorks sketch (a cut against it) unless reversed; the caps of the stored solid can overrule that (see choose).
+      if (end && end.type !== 0) throw new Fail("Mill gives a second depth to an extrude with a blind first direction only");
+      const d2 = f.params.D2 * 1000;
+      const swSign = (kind === "cut" ? -1 : 1) * (end?.reverse ? -1 : 1);
+      const millN = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane).n;
+      const flip = (kind === "cut" ? -1 : 1) * Math.sign(dot(millN, this.lastSw!.n)) !== swSign;
+      versions.push({ label: `${why}blind ${d1} mm and ${d2} mm the other way`, feature: { ...base, distance: d1, distance2: d2, ...(flip ? { flip: true } : {}) } });
+      versions.push({ label: `${why}blind ${d1} mm and ${d2} mm the other way, reversed`, feature: { ...base, distance: d1, distance2: d2, ...(flip ? {} : { flip: true }) }, other: true });
     } else if (two) versions.push({ label: `${why}${d1} mm each way`, feature: { ...base, distance: 2 * d1, symmetric: true } });
     else {
       // The end condition was not found. A feature with no depth of its own (the other outlines of a sketch) has the
