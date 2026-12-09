@@ -3662,6 +3662,8 @@ function renderInspectorBody(): void {
     }
     case "mirror": {
       const planes = datumsBefore(f, "plane");
+      const from = f.source ? features().find((g) => g.id === f.source) : undefined;
+      if (f.source) el.append(h("div", { class: "field" }, h("label", {}, "Feature"), h("span", { class: "refname" }, from?.name ?? "missing")));
       el.append(
         segField<string>("About", [["YZ", "YZ"], ["XZ", "XZ"], ["XY", "XY"], ...planes.map((g): [string, string] => [g.id, g.name])], () => f.datum ?? f.plane, (v) =>
           edit(() => {
