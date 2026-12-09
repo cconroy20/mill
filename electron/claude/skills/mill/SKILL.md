@@ -5,7 +5,7 @@ description: Working rules for making and changing parts and assemblies in Mill,
 
 # Working in Mill
 
-The system prompt gives the form of the answer and the features Mill can build. This file covers the choices that form leaves open. Mill copies this file into the folder where Claude works. A user may edit the copy (Documents/Mill/Downloads/.claude/skills/mill/SKILL.md); an edited copy is kept as edited.
+The system prompt gives the form of the answer and the features Mill can build. This file covers the choices that form leaves open. Mill copies this file into the folder where Claude works. A user may edit the copy (on a Mac, ~/Library/Application Support/Mill/Claude/.claude/skills/mill/SKILL.md); an edited copy is kept as edited.
 
 ## Real parts and their sizes
 

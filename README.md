@@ -183,7 +183,7 @@ The Claude button at the bottom right of the view opens a box for typed requests
 - Each request is one step that Undo reverses. A part that fails to build returns to Claude with the error, for up to three tries.
 - Each tab keeps a conversation, and each request includes the last 12 requests and answers. Clear starts a new conversation. Stop ends a request with nothing applied.
 
-The box runs Claude Code with its tools, the Claude Code settings and MCP servers of the user, and no permission prompts. Claude can search and read the web, run commands, and read and write files on the computer, so a request can reach past Mill: "download the STEP file of the Thorlabs TR2 post and add the post". Downloaded files go to Documents/Mill/Downloads unless the request names another folder. A web page can hold text written to mislead Claude, so the box suits work that the user would let Claude Code do unattended.
+The box runs Claude Code with its tools, the Claude Code settings and MCP servers of the user, and no permission prompts. Claude can search and read the web, run commands, and read and write files on the computer, so a request can reach past Mill: "download the STEP file of the Thorlabs TR2 post and add the post". Claude works in a folder of Mill's own (on a Mac, ~/Library/Application Support/Mill/Claude). Downloaded files go to that folder unless the request names another. A web page can hold text written to mislead Claude, so the box suits work that the user would let Claude Code do unattended.
 
 ## Limits
 

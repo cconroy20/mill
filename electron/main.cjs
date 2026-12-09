@@ -508,8 +508,8 @@ ipcMain.on("mill:open-path", (_ev, file) => {
 });
 
 // A part by vendor part number: the vendor's page opens in a window of its own, and the STEP file downloaded there
-// comes back as { path, name }, or null when the window is closed first. Downloads go to Documents/Mill/Downloads,
-// the folder the Claude box uses too (MILL_VENDOR_DOWNLOADS moves it, for the tests).
+// comes back as { path, name }, or null when the window is closed first. Downloads go to Documents/Mill/Downloads
+// (MILL_VENDOR_DOWNLOADS moves it, for the tests).
 let vendorOpen = null;
 ipcMain.handle("mill:vendor-part", async (_ev, { vendor, pn }) => {
   if (vendorOpen) return { busy: true };
@@ -568,9 +568,11 @@ function findClaude() {
   return null;
 }
 
-// The folder where Claude works and saves what it downloads: Documents/Mill/Downloads.
+// The folder where Claude works and saves what it downloads: Claude in Mill's app data folder (on a Mac,
+// ~/Library/Application Support/Mill/Claude). The folder is outside Documents because macOS asks the user before an
+// app reads Documents and asks again after each new build of an unsigned app.
 function claudeFolder() {
-  const dir = process.env.MILL_CLAUDE_DIR || path.join(app.getPath("documents"), "Mill", "Downloads");
+  const dir = process.env.MILL_CLAUDE_DIR || path.join(app.getPath("userData"), "Claude");
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -656,6 +658,10 @@ ipcMain.handle("mill:claude", (ev, { system, prompt }) => {
     const env = { ...process.env };
     delete env.CLAUDECODE;
     delete env.CLAUDE_CODE_ENTRYPOINT;
+    // Git never looks for a repository above the home folder. Claude Code runs git status when it starts. With a
+    // repository at the home folder, git would read the whole home (Desktop, Photos, Music, the data of other apps).
+    // macOS asks the user about each of those folders in Mill's name.
+    env.GIT_CEILING_DIRECTORIES = [require("node:os").homedir(), env.GIT_CEILING_DIRECTORIES].filter(Boolean).join(":");
     // Claude Code with its tools, the settings and MCP servers of the user, and no permission prompts (no one is
     // there to answer a prompt). Mill's instructions follow the instructions of Claude Code. No saved session.
     const args = ["-p", "--output-format", "stream-json", "--verbose", "--append-system-prompt", system, "--permission-mode", "bypassPermissions", "--no-session-persistence"];
