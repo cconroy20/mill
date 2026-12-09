@@ -397,8 +397,14 @@ class Topo {
       const adj = this.faceOfEdge[ei].map(adjOf);
       const meta: EdgeMeta = { id: e.hashCode, m, d, type: e.geomType, len: e.length, a, b, seam: adj.length < 2, adj };
       // A B-spline edge that lies in one plane could be projected into a profile: keep its exact curve.
+      // A curve the kernel cannot trim to the edge (a knot it refuses) keeps no exact curve: the part still opens.
       if (e.geomType === "BSPLINE_CURVE" && !meta.seam) {
-        const bs = K.edgeBSpline(e);
+        let bs: ReturnType<typeof K.edgeBSpline> = null;
+        try {
+          bs = K.edgeBSpline(e);
+        } catch {
+          bs = null;
+        }
         if (bs && bs.poles.length <= 400 && planar(bs.poles)) meta.bspline = bs;
       }
       return meta;
