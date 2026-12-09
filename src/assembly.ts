@@ -45,6 +45,8 @@ export interface AsmInstance {
   quat: Quat;
   color?: string;
   hidden?: boolean;
+  /** Drawn as a faint ghost that clicks pass through; the part stays in the assembly for everything else. */
+  faint?: true;
   /** A fixed part does not move when mates are solved. The first part placed in an assembly starts fixed. */
   fixed?: boolean;
   /** The sub-assembly that holds the placement (the id of a group), if any. */

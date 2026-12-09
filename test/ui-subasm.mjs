@@ -98,8 +98,8 @@ await step("a part and a sub-assembly make a sub-assembly inside the sub-assembl
   await page.click('#tree .row[data-id="a"] .name');
   await page.click('#tree .row[data-id="b"] .name', { modifiers: [key] }); await settle(150);
   await page.click('#tree .row[data-id="b"] .name', { button: "right" }); await settle(150);
-  assert.equal(await page.locator("#menu button").count(), 1);
-  await page.click("#menu button"); await settle(300);
+  assert.deepEqual(await page.locator("#menu button").allTextContents(), ["Make Sub-assembly", "Faint", "Faint Others"]);
+  await page.click('#menu button:has-text("Make Sub-assembly")'); await settle(300);
   const gs = await groups();
   assert.equal(gs.length, 3);
   assert.equal(gs[2][2], "g1");

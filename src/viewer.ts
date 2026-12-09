@@ -79,6 +79,8 @@ export interface PlacedItem {
   faces?: FaceMeta[];
   /** A surface body (faces that enclose no volume): cut by a section, but left out of the count that fills the cut. */
   surface?: boolean;
+  /** Drawn as a faint ghost, and passed over by a click in the view. */
+  faint?: boolean;
 }
 
 interface PlacedObject {
@@ -2488,6 +2490,7 @@ export class Viewer {
     const large = items.length >= batchFrom();
     if (large) {
       for (const item of items) {
+        if (item.faint) continue; // a faint part is drawn alone, as a ghost
         const list = copies.get(item.key);
         if (list) list.push(item);
         else copies.set(item.key, [item]);
@@ -2565,13 +2568,15 @@ export class Viewer {
       }
     }
     for (const item of items) {
-      if (copies.has(item.key)) continue;
+      if (copies.has(item.key) && !item.faint) continue;
       const { geom, lines } = this.placedGeometry(item);
-      const { mat, color, showy, seeThrough, cut } = this.placedMaterial(item, geom, ghost);
+      const faint = ghost || !!item.faint;
+      const { mat, color, showy, seeThrough, cut } = this.placedMaterial(item, geom, faint);
       const mesh = new THREE.Mesh(geom, mat);
       mesh.castShadow = showy;
       mesh.receiveShadow = showy;
       mesh.userData.placedId = item.id;
+      if (item.faint) mesh.userData.faint = true;
       mesh.userData.full = true;
       mesh.raycast = treeRaycast;
       const g = new THREE.Group();
@@ -2580,11 +2585,11 @@ export class Viewer {
       g.add(mesh);
       let ls: LineSegments2 | null = null;
       if (lines && !showy) {
-        const lm = new LineMaterial({ color: COLORS.edge, linewidth: ghost ? 1 : 1.35 });
+        const lm = new LineMaterial({ color: COLORS.edge, linewidth: faint ? 1 : 1.35 });
         if (cut) lm.clippingPlanes = [this.clipPlane];
         lm.resolution.set(this.dom.clientWidth, this.dom.clientHeight);
         ls = new LineSegments2(lines, lm);
-        if (ghost) {
+        if (faint) {
           ls.material.transparent = true;
           ls.material.opacity = 0.3;
         }
@@ -2618,7 +2623,7 @@ export class Viewer {
       }
       // A large assembly draws a part placed once by its size on screen too (applyDetail).
       let box: THREE.Mesh | undefined;
-      if (large && !ghost) {
+      if (large && !faint) {
         box = new THREE.Mesh(boxOf(geom), mat);
         box.castShadow = mesh.castShadow;
         box.receiveShadow = mesh.receiveShadow;
@@ -2804,7 +2809,7 @@ export class Viewer {
       if (o instanceof THREE.InstancedMesh) {
         const b = o.userData.batch as Batch | undefined;
         if (b && ((o === b.mesh && (b.tier === "full" || b.tier === "mid")) || (o === b.box && b.tier === "box"))) targets.push(o);
-      } else for (const c of o.children) if (c.userData.placedId && c.visible) targets.push(c);
+      } else for (const c of o.children) if (c.userData.placedId && c.visible && !c.userData.faint) targets.push(c); // a faint part is passed over
     }
     const hits = this.raycaster.intersectObjects(targets, false);
     const hit = hits.find((q) => !this.clipped(q.point)); // not a point that the section view has cut away

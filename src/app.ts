@@ -5974,7 +5974,7 @@ function openPartMenu(instId: string, x: number, y: number): void {
   menu.innerHTML = "";
   const entry = (label: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
   if (together) {
-    menu.append(entry("Make Sub-assembly", () => asm.makeSubassembly()));
+    menu.append(entry("Make Sub-assembly", () => asm.makeSubassembly()), ...faintEntries(entry));
     placeMenu(menu, x, y);
     return;
   }
@@ -5986,12 +5986,25 @@ function openPartMenu(instId: string, x: number, y: number): void {
     ...(placements.length > 1 ? [entry("Replace All…", () => replacePlacements(placements))] : []),
     h("hr"),
     inst.hidden ? entry("Show", () => asm.setHidden(instId, false)) : entry("Hide", () => asm.setHidden(instId, true)),
+    ...(inst.hidden ? [] : faintEntries(entry)),
     asm.shownAlone(instId) ? entry("Show All", () => asm.showAll()) : entry("Isolate", () => { asm.select(instId); asm.isolateSelected(); }),
     h("hr"),
     entry("Make Sub-assembly", () => asm.makeSubassembly([{ part: instId }])),
     h("hr"),
     entry("Delete", () => { asm.select(instId); asm.deleteSelected(); }),
   );
+  placeMenu(menu, x, y);
+}
+/** Faint (or Show, when the selection is faint already) and Faint Others, for the rows selected. */
+function faintEntries(entry: (label: string, run: () => void) => HTMLElement): HTMLElement[] {
+  return [entry(asm.selectionFaint ? "Show" : "Faint", () => asm.toggleFaintSelection()), entry("Faint Others", () => asm.faintOthers())];
+}
+/** The menu of the parts list itself: Show All brings every faint part back. */
+function openListMenu(x: number, y: number): void {
+  if (!asm.active) return;
+  const menu = $("menu");
+  menu.innerHTML = "";
+  menu.append(h("button", { onclick: () => { closeMenu(); asm.showAllFaint(); } }, h("span", {}, "Show All")));
   placeMenu(menu, x, y);
 }
 /** Open the menu at the pointer, inside the window. */
@@ -6008,7 +6021,7 @@ function openGroupMenu(groupId: string, x: number, y: number): void {
   const menu = $("menu");
   menu.innerHTML = "";
   const entry = (label: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
-  menu.append(entry("Make Sub-assembly", () => asm.makeSubassembly()));
+  menu.append(entry("Make Sub-assembly", () => asm.makeSubassembly()), ...faintEntries(entry));
   if (!together) {
     const members = asm.membersOf(groupId);
     const hidden = members.every((i) => i.hidden);
@@ -7454,6 +7467,7 @@ const asm = new AssemblyUI({
   openPartTab: (partId) => void openPartTab(partId),
   partMenu: openPartMenu,
   groupMenu: openGroupMenu,
+  listMenu: openListMenu,
   settlePart: () => {
     if (state.mode.kind === "sketch") finishSketch(true);
     else if (state.mode.kind !== "idle") cancelMode();

@@ -135,6 +135,8 @@ export interface AsmDeps {
   partMenu(instId: string, x: number, y: number): void;
   /** Show the menu of a sub-assembly at a point of the window (right-click on its line). */
   groupMenu(groupId: string, x: number, y: number): void;
+  /** Show the menu of the parts list itself (right-click on empty space or on the assembly name). */
+  listMenu(x: number, y: number): void;
   /** Leave any part tool that is still open (a profile being drawn), keeping its work. */
   settlePart(): void;
   /** Redraw the whole interface (the app decides which workspace draws). */
@@ -186,6 +188,9 @@ function chooseFrom(): number {
 const ALIGN_TOL = 0.01;
 /** Where the clearance limit last used is kept. */
 const CLEARANCE_KEY = "mill-clearance-mm";
+
+/** The tip of a faint row. */
+const FAINT_TIP = "Faint: drawn as a ghost, clicks pass through";
 
 const stepPart = (label: string, data: string, format: "step" | "brep" | "ref" = "step", source?: string): PartDocument => ({
   ...emptyDocument(label),
@@ -646,7 +651,7 @@ export class AssemblyUI {
     const look = mode === "clay" ? CLAY_LOOK : m.material || m.finish ? lookOf(m.material, m.finish) : guessedLook(m.kind);
     // The working view: the color of the part, or the color of its kind, or clay.
     const color = mode === "clay" ? CLAY_COLOR : mode === "kind" ? KIND_COLORS[m.kind][m.shade % KIND_COLORS[m.kind].length] : (inst.color ?? PART_COLORS[0]);
-    return { id: inst.id, key: `${inst.part}:${b.stamp}`, mesh: b.result.mesh, edges: b.result.edges, pos, quat, color, look, faces: b.result.faces, surface: !!b.result.surface };
+    return { id: inst.id, key: `${inst.part}:${b.stamp}`, mesh: b.result.mesh, edges: b.result.edges, pos, quat, color, look, faces: b.result.faces, surface: !!b.result.surface, ...(inst.faint ? { faint: true } : {}) };
   }
 
   private show(): void {
@@ -1222,6 +1227,11 @@ export class AssemblyUI {
       el.ondragleave = () => el.classList.remove("drop");
       el.ondrop = (ev) => {
         if (this.active && this.dragRows) this.dropOn(ev, undefined);
+      };
+      el.oncontextmenu = (ev) => {
+        if (!this.active || (ev.target as HTMLElement).closest(".row")) return;
+        ev.preventDefault();
+        this.deps.listMenu(ev.clientX, ev.clientY);
       };
     }
   }
@@ -2312,6 +2322,53 @@ export class AssemblyUI {
     this.render();
   }
 
+  /** Make a set of placed parts faint, or bring them back, as one undo step. Display only: the parts stay in the assembly. */
+  setPlacedFaint(members: AsmInstance[], faint: boolean): void {
+    if (!this.asm || !members.length || members.every((i) => !!i.faint === faint)) return;
+    this.edit(() => members.forEach((i) => (faint ? (i.faint = true) : delete i.faint)));
+    this.show();
+    this.render();
+  }
+
+  /** The placed parts of the rows selected (a part, a sub-assembly or set, or several rows), hidden ones too. */
+  selectionMembers(): AsmInstance[] {
+    if (this.selected) return this.selectedInstance() ? [this.selectedInstance()!] : [];
+    if (this.multi) return this.multiMembers();
+    return this.selectedGroup ? this.membersOf(this.selectedGroup) : [];
+  }
+
+  /** True if every part of the selection is faint. */
+  get selectionFaint(): boolean {
+    const m = this.selectionMembers();
+    return m.length > 0 && m.every((i) => i.faint);
+  }
+
+  /** Faint for the selection, or back to full strength if it is all faint already. */
+  toggleFaintSelection(): void {
+    this.setPlacedFaint(this.selectionMembers(), !this.selectionFaint);
+  }
+
+  /** Every part outside the selection goes faint, as one undo step; the parts of the selection come back to full strength. */
+  faintOthers(): void {
+    const asm = this.asm;
+    const mine = new Set(this.selectionMembers().map((i) => i.id));
+    if (!asm || !mine.size) return;
+    const others = asm.instances.filter((i) => !mine.has(i.id));
+    const keep = asm.instances.filter((i) => mine.has(i.id) && i.faint);
+    if (others.every((i) => i.faint) && !keep.length) return;
+    this.edit(() => {
+      for (const i of others) i.faint = true;
+      for (const i of keep) delete i.faint;
+    });
+    this.show();
+    this.render();
+  }
+
+  /** Bring every faint part back to full strength, as one undo step. */
+  showAllFaint(): void {
+    if (this.asm) this.setPlacedFaint(this.asm.instances.filter((i) => i.faint), false);
+  }
+
   /** Delete the placements of one part listed on one line, with the mates of those placements, as one undo step. */
   deletePlaced(members: AsmInstance[], name: string): void {
     const asm = this.asm;
@@ -3225,6 +3282,11 @@ export class AssemblyUI {
     el.innerHTML = "";
     el.classList.remove("nested");
     this.topTargets();
+    el.oncontextmenu = (ev) => {
+      if ((ev.target as HTMLElement).closest(".row")) return;
+      ev.preventDefault();
+      this.deps.listMenu(ev.clientX, ev.clientY);
+    };
     // A field to find a part, above a long list. The text stays while the assembly is open.
     const findEl = $<HTMLInputElement>("treefind");
     if (this.findFor !== asm) {
@@ -3266,9 +3328,9 @@ export class AssemblyUI {
       const row = h(
         "div",
         {
-          class: `row${inst.id === this.selected || this.multi?.parts.has(inst.id) ? " selected" : ""}${inst.hidden ? " suppressed" : ""}${err ? " error" : ""}`,
+          class: `row${inst.id === this.selected || this.multi?.parts.has(inst.id) ? " selected" : ""}${inst.faint && !inst.hidden ? " faint" : ""}${inst.hidden ? " suppressed" : ""}${err ? " error" : ""}`,
           "data-id": inst.id,
-          title: err ? "This part has features with errors. Edit the part to see the errors" : shown(inst) !== inst.name ? inst.name : "",
+          title: err ? "This part has features with errors. Edit the part to see the errors" : inst.faint && !inst.hidden ? FAINT_TIP : shown(inst) !== inst.name ? inst.name : "",
           onclick: (ev: MouseEvent) => this.rowClick(ev, "part", inst.id),
           ondblclick: () => this.editPart(inst.id),
           draggable: "true",
@@ -3289,6 +3351,8 @@ export class AssemblyUI {
           html: ICONS[inst.hidden ? "eyeoff" : "eye"],
           onclick: (ev: Event) => {
             ev.stopPropagation();
+            // Option-click: faint (or back) instead of hidden.
+            if ((ev as MouseEvent).altKey) return this.setPlacedFaint([inst], !inst.faint);
             this.edit(() => (inst.hidden = !inst.hidden || undefined));
             this.show();
           },
@@ -3351,7 +3415,7 @@ export class AssemblyUI {
             h(
               "div",
               {
-                class: `row group${open ? " open" : ""}${hidden ? " suppressed" : ""}`,
+                class: `row group${open ? " open" : ""}${same.every((i) => i.faint) && !hidden ? " faint" : ""}${hidden ? " suppressed" : ""}`,
                 "data-part": inst.part,
                 title: open ? "Click to fold the list of placements" : "Click to list the placements",
                 onclick: () => {
@@ -3367,7 +3431,7 @@ export class AssemblyUI {
               h("span", { class: "name" }, name),
               h("span", { class: "tag" }, `× ${same.length}`),
               // The same two buttons as on a sub-assembly, for every placement on the line.
-              h("button", { class: "rowbtn eye", title: hidden ? `Show the ${same.length} placements` : `Hide the ${same.length} placements`, html: ICONS[hidden ? "eyeoff" : "eye"], onclick: (ev: Event) => { ev.stopPropagation(); this.setPlacedHidden(same, !hidden); } }),
+              h("button", { class: "rowbtn eye", title: hidden ? `Show the ${same.length} placements` : `Hide the ${same.length} placements`, html: ICONS[hidden ? "eyeoff" : "eye"], onclick: (ev: Event) => { ev.stopPropagation(); if ((ev as MouseEvent).altKey) this.setPlacedFaint(same, !same.every((i) => i.faint)); else this.setPlacedHidden(same, !hidden); } }),
               h("button", { class: "rowbtn", title: `Delete the ${same.length} placements`, html: ICONS.trash, onclick: (ev: Event) => { ev.stopPropagation(); this.deletePlaced(same, name); } }),
             ),
             depth,
@@ -3455,9 +3519,9 @@ export class AssemblyUI {
             h(
               "div",
               {
-                class: `row group sub${open ? " open" : ""}${hidden ? " suppressed" : ""}${this.selectedGroup === g.id || this.multi?.groups.has(g.id) ? " selected" : ""}`,
+                class: `row group sub${open ? " open" : ""}${members.every((i) => i.faint) && !hidden ? " faint" : ""}${hidden ? " suppressed" : ""}${this.selectedGroup === g.id || this.multi?.groups.has(g.id) ? " selected" : ""}`,
                 "data-group": g.id,
-                title: `Sub-assembly ${g.name}: ${members.length} placed parts. Click to select the sub-assembly as a whole`,
+                title: members.every((i) => i.faint) && !hidden ? FAINT_TIP : `Sub-assembly ${g.name}: ${members.length} placed parts. Click to select the sub-assembly as a whole`,
                 // A click selects the sub-assembly as a whole. Only the arrow opens or folds the list of its parts.
                 onclick: (ev: MouseEvent) => this.rowClick(ev, "group", g.id),
                 oncontextmenu: (ev: MouseEvent) => {
@@ -3483,7 +3547,7 @@ export class AssemblyUI {
               }),
               h("span", { class: "name" }, g.name),
               h("span", { class: "tag" }, inner ? `${members.length} parts` : `${found} found`),
-              h("button", { class: "rowbtn eye", title: hidden ? "Show the parts of the sub-assembly" : "Hide the parts of the sub-assembly", html: ICONS[hidden ? "eyeoff" : "eye"], onclick: (ev: Event) => { ev.stopPropagation(); this.setGroupHidden(g.id, !hidden); } }),
+              h("button", { class: "rowbtn eye", title: hidden ? "Show the parts of the sub-assembly" : "Hide the parts of the sub-assembly", html: ICONS[hidden ? "eyeoff" : "eye"], onclick: (ev: Event) => { ev.stopPropagation(); if ((ev as MouseEvent).altKey) this.setPlacedFaint(members, !members.every((i) => i.faint)); else this.setGroupHidden(g.id, !hidden); } }),
               h("button", { class: "rowbtn", title: "Delete the sub-assembly and the parts inside", html: ICONS.trash, onclick: (ev: Event) => { ev.stopPropagation(); this.deleteGroup(g.id); } }),
             ),
             depth,
