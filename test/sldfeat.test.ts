@@ -192,8 +192,10 @@ test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async
 test("ftc_06 reads a rib as an extrude of the region its profile sweeps, and a boss up to a surface", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ftc_06_asme1_rd_sw1802.SLDPRT"));
-  // Read through the two revolves, the posts and the cut, up to a fillet whose edges are not read yet.
-  assert.equal(r.failed?.name, "Fillet2");
+  // Read through every feature, Fillet2 included (its edges meet a cylinder seam, which the import moves off the edge);
+  // about 0.8% of the volume still differs from the stored solid.
+  assert.ok(r.features.some((g) => g.name === "Fillet2"), "Fillet2 reads");
+  assert.ok(!r.failed || r.failed.name === "", JSON.stringify(r.failed));
   const rib = r.features.find((g) => g.name === "Rib1");
   assert.ok(rib && rib.type === "extrude" && rib.op === "add");
   // The wall is 25.4 mm thick about the plane of its profile.
@@ -275,10 +277,10 @@ test("the suppressed flag is read after the objects that a feature holds", () =>
 test("ftc_10 reads a Body-Move/Copy as a Mill move of the part", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ftc_10_asme1_rb_sw1802.SLDPRT"));
-  // The file is read through the move and the bosses and cuts after it, and stops at Fillet2, whose edges are not read yet.
+  // The file is read through the move, the bosses and cuts after it, and Fillet2; about 0.5% of the volume still differs.
   // The counterbore cut into the bore of Screw1 (Screw2) reads, its bore taken from the neighboring hole.
   assert.ok(r.features.some((g) => g.name === "CBORE for #00 Binding Head Machine Screw2"), "Screw2 reads");
-  assert.equal(r.failed?.name, "Fillet2");
+  assert.ok(r.features.some((g) => g.name === "Fillet2"), "Fillet2 reads");
   // Boss-Extrude5 has no sketch of its own and is no mirror of Boss-Extrude4 (its faces are shifted, and its side faces
   // have no twins): it extrudes the rectangle of Sketch4 that Boss-Extrude4 leaves, 4 mm from the same plane.
   const b5 = r.features.find((g) => g.name === "Boss-Extrude5");
