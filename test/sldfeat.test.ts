@@ -151,8 +151,14 @@ test("ctc_03 reads its Move Face as push/pulls of the two pocket floors and rebu
 test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ftc_07_asme1_rd_sw1802.SLDPRT"));
-  // The file is read through its first thin-wall cut and stops at the second, whose profile lies on a slanted face.
-  assert.equal(r.failed?.name, "Cut-Extrude-Thin3");
+  // The file is read through the thin-wall cuts (the third is sketched on a slanted wall of the first, the fourth is the
+  // mirror image of the third) and stops at Boss-Extrude3.
+  assert.equal(r.failed?.name, "Boss-Extrude3");
+  // The stored solid is moved 120.65 mm by a Body-Move/Copy later in the tree: the boss up to the first one is 12.7 mm.
+  const b2 = r.features.find((g) => g.name === "Boss-Extrude2");
+  assert.ok(b2 && b2.type === "extrude" && Math.abs(b2.distance - 12.7) < 1e-9, `boss depth ${b2 && (b2 as any).distance}`);
+  assert.ok(r.features.some((g) => g.name === "Cut-Extrude-Thin3"), "the cut on the slanted wall is read");
+  assert.ok(r.features.some((g) => g.name === "Cut-Extrude-Thin4" && g.type === "mirror"), "the fourth thin cut is a mirror");
   const e = r.features.find((g) => g.name === "Boss-Extrude1");
   assert.ok(e && e.type === "extrude");
   const d = r.features.find((g) => g.name === "Boss-Extrude1 draft");
@@ -269,8 +275,17 @@ test("the suppressed flag is read after the objects that a feature holds", () =>
 test("ftc_10 reads a Body-Move/Copy as a Mill move of the part", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ftc_10_asme1_rb_sw1802.SLDPRT"));
-  // The file is read through the move and the bosses and cuts after it, and stops at a counterbore whose bore left no face.
-  assert.equal(r.failed?.name, "CBORE for #00 Binding Head Machine Screw2");
+  // The file is read through the move and the bosses and cuts after it, and stops at Fillet2, whose edges are not read yet.
+  // The counterbore cut into the bore of Screw1 (Screw2) reads, its bore taken from the neighboring hole.
+  assert.ok(r.features.some((g) => g.name === "CBORE for #00 Binding Head Machine Screw2"), "Screw2 reads");
+  assert.equal(r.failed?.name, "Fillet2");
+  // Boss-Extrude5 has no sketch of its own and is no mirror of Boss-Extrude4 (its faces are shifted, and its side faces
+  // have no twins): it extrudes the rectangle of Sketch4 that Boss-Extrude4 leaves, 4 mm from the same plane.
+  const b5 = r.features.find((g) => g.name === "Boss-Extrude5");
+  assert.ok(b5 && b5.type === "extrude" && b5.op === "add" && Math.abs(b5.distance - 4) < 1e-6, JSON.stringify(b5));
+  const p5 = r.features.find((g) => g.id === (b5 as { sketch: string }).sketch) as { profiles: { segs: { id: number }[] }[] };
+  assert.deepEqual(p5.profiles.flatMap((q) => q.segs.map((g) => g.id)).sort(), [6, 7, 8, 9]);
+  assert.ok(!r.features.some((g) => g.type === "mirror" && g.name === "Boss-Extrude5"), "not a mirror");
   const m = r.features.find((g) => g.name === "Body-Move/Copy1");
   assert.ok(m && m.type === "move", "the move");
   assert.ok(Math.abs(m.dx - 62.5) < 1e-9 && Math.abs(m.dy) < 1e-9 && Math.abs(m.dz) < 1e-9, `shift ${m.dx} ${m.dy} ${m.dz}`);

@@ -718,20 +718,74 @@ export class Engine {
     const sign = (f.op === "cut" ? -1 : 1) * (f.flip ? -1 : 1);
     let d = f.distance;
     let origin = frame.o;
+    // Up to next runs one way only, from the profile plane.
+    const symmetric = f.symmetric && !(f.op === "cut" && f.throughAll && f.upToNext);
     if (f.op === "cut" && f.throughAll) {
       const diag = this.bodyDiag(body);
-      if (f.symmetric) {
+      if (symmetric) {
         d = 2 * diag + 2;
       } else {
         d = diag + 1;
       }
     }
     if (!(d > 0)) throw new Error("Distance must be positive");
-    if (f.symmetric) origin = add(frame.o, scale(frame.n, (-sign * d) / 2));
+    if (symmetric) origin = add(frame.o, scale(frame.n, (-sign * d) / 2));
     const plane = makePlane({ ...frame, o: origin });
     const drawing = sketchDrawing(solvedProfiles(sk));
     const sketch = drawing.sketchOnPlane(plane);
     return { shape: unify(sketch.extrude(sign * d)), origin, height: sign * d };
+  }
+
+  /**
+   * A cut tool that runs through all, cut back to the first material the tool meets along `dir`: the pieces of the
+   * part inside the tool that begin before the nearest piece ends. Null when no piece lies beyond those, so that the
+   * tool through all makes the same cut.
+   */
+  private firstRun(tool: any, body: any, dir: V3): any | null {
+    const a = tool.clone();
+    const b = body.clone();
+    let inside: any;
+    try {
+      inside = a.intersect(b);
+    } finally {
+      for (const s of [a, b]) {
+        try {
+          s.delete?.();
+        } catch {
+          /* already freed */
+        }
+      }
+    }
+    const pieces: { solid: any; lo: number; hi: number }[] = [];
+    for (const cell of R.iterTopo(inside.wrapped, "solid")) {
+      const solid: any = R.cast(cell);
+      const [p, q] = solid.boundingBox.bounds as [V3, V3];
+      // The reach of the piece along the cut, from the corners of the box around the piece.
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (const x of [p[0], q[0]]) for (const y of [p[1], q[1]]) for (const z of [p[2], q[2]]) {
+        const t = dot([x, y, z], dir);
+        lo = Math.min(lo, t);
+        hi = Math.max(hi, t);
+      }
+      pieces.push({ solid, lo, hi });
+    }
+    const tol = 1e-6 * this.bodyDiag(body);
+    if (pieces.length < 2) {
+      inside.delete?.();
+      return null;
+    }
+    // The nearest piece sets the end; pieces that begin before that end belong to the same run of material
+    // (the bosses under two circles of one profile, or a wall of uneven thickness).
+    const near = pieces.reduce((m, x) => (x.lo < m.lo ? x : m));
+    const keep = pieces.filter((x) => x.lo < near.hi - tol);
+    if (keep.length === pieces.length) {
+      inside.delete?.();
+      return null;
+    }
+    const out = keep.length === 1 ? keep[0].solid.clone() : R.makeCompound(keep.map((x) => x.solid.clone()));
+    inside.delete?.();
+    return out;
   }
 
   private buildRevolveSolid(f: RevolveFeature, sk: SketchFeature, frame: Frame): any {
@@ -918,7 +972,8 @@ export class Engine {
       if (ref.kind === "base") return frameOf(ref);
       if (ref.kind === "datum") return datum(ref.id, "plane").frame!;
       if (!body) throw new Error(`${what} no longer exists. Pick the face again.`);
-      const hit = locateFace(body, ref.sig, names);
+      // Only the plane of the face matters here, so faces that share the plane are not told apart.
+      const hit = locateFace(body, ref.sig, names, true);
       if (!hit.found) throw refError(what, hit, "Pick the face again.");
       return frameOf({ kind: "face", sig: { c: hit.found.meta.c, n: hit.found.meta.n } });
     };
@@ -998,6 +1053,13 @@ export class Engine {
         const { sk, frame } = findSketch(f.sketch);
         const made = this.buildSketchSolid(f, sk, frame, body);
         const profiles = solvedProfiles(sk);
+        if (f.op === "cut" && f.throughAll && f.upToNext && body) {
+          const first = this.firstRun(made.shape, body, scale(frame.n, Math.sign(made.height)));
+          if (first) {
+            made.shape.delete?.();
+            made.shape = first;
+          }
+        }
         const toolNames = this.nameTool(made.shape, (faces, hashes, info, size) =>
           nameExtrusion(faces, hashes, info, f.id, frame, made.origin, made.height, profiles, size),
         );
@@ -1117,6 +1179,14 @@ export class Engine {
         if (!body) throw new Error("Nothing to drill");
         if (!f.positions.length) break; // no holes placed yet: the part is unchanged
         const made = this.buildHoleTool(f, body, names);
+        if (f.throughAll && f.upToNext) {
+          // The holes run into the part, against the outward normal of the face.
+          const first = this.firstRun(made.shape, body, scale(made.frame.n, -1));
+          if (first) {
+            made.shape.delete?.();
+            made.shape = first;
+          }
+        }
         const sections: RevSection[] = f.positions.map(([u, v], j) => ({
           frame: {
             o: add(made.frame.o, add(scale(made.frame.x, u), scale(made.frame.y, v))),

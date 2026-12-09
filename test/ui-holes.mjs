@@ -132,7 +132,8 @@ await step("countersink and a blind depth", async () => {
   const r = 3.3, R = 6.72, h = R - r;
   const cone = (Math.PI * h * (R * R + R * r + r * r)) / 3;
   await waitVol(BLOCK - 3 * (Math.PI * r * r * (20 - h) + cone));
-  await page.locator('#inspector label.check:has-text("Through all") input').uncheck();
+  await seg("Depth");
+  assert.equal((await hole()).throughAll, false);
   await setField("depth", "12");
   const v = Math.PI * r * r * (12 - h) + cone + (Math.PI * r * r * (r / Math.tan((59 * Math.PI) / 180))) / 3;
   await waitVol(BLOCK - 3 * v, 1);
@@ -179,8 +180,9 @@ await step("a hole for a heat-set insert: the size list of the inserts, the hole
 
 await step("positions: edit X, delete, add", async () => {
   await seg("Simple");
-  await page.locator('#inspector label.check:has-text("Through all") input').check();
+  await seg("Through all");
   await settle(300);
+  assert.equal((await hole()).throughAll, true);
   await setField("hp0X", "-10");
   assert.deepEqual((await hole()).positions[0], [-10, 10]);
   await page.locator("#inspector .hole-xy").nth(1).locator("button.hole-del").click();

@@ -234,6 +234,33 @@ await step("move/copy (the Tools menu): shift the part, then keep it and add two
   await shot("flow2-move");
 });
 
+await step("the end of a cut: Distance, Through all, Up to next (through the first plate, stopping in the gap)", async () => {
+  const plate = (id, z) => [
+    { id: `${id}s`, type: "sketch", name: `${id}s`, plane: { kind: "base", name: "XY", offset: z }, profiles: [{ type: "rect", x: 0, y: 0, w: 60, h: 40 }] },
+    { id: `${id}e`, type: "extrude", name: `${id}e`, sketch: `${id}s`, distance: 10, op: "add" },
+  ];
+  await load([
+    ...plate("a", 0), ...plate("b", 20),
+    { id: "cs", type: "sketch", name: "cs", plane: { kind: "base", name: "XY", offset: 30 }, profiles: [{ type: "circle", x: 0, y: 0, r: 5 }] },
+    { id: "c", type: "extrude", name: "Cut 1", sketch: "cs", distance: 4, op: "cut" },
+  ]);
+  await page.evaluate(() => window.mill.actions.selectFeature("c")); await settle(200);
+  const v0 = 48000, hole = Math.PI * 25;
+  near(await st("s.result.volume"), v0 - 4 * hole, 1e-6);
+  const seg = (name) => page.click(`#inspector .seg button:text-is("${name}")`);
+  await seg("Through all"); await waitBuild();
+  near(await st("s.result.volume"), v0 - 20 * hole, 1e-6);
+  assert.equal(await page.locator('#inspector input[data-key="distance"]').count(), 0, "no distance through all");
+  await seg("Up to next"); await waitBuild();
+  assert.deepEqual(await st("[s.doc.features[5].throughAll, s.doc.features[5].upToNext]"), [true, true]);
+  near(await st("s.result.volume"), v0 - 10 * hole, 1e-6);
+  assert.equal(await page.locator('#inspector label.check:has-text("Symmetric")').count(), 0, "no symmetric up to next");
+  await seg("Distance"); await waitBuild();
+  assert.deepEqual(await st("[s.doc.features[5].throughAll, s.doc.features[5].upToNext]"), [undefined, undefined]);
+  near(await st("s.result.volume"), v0 - 4 * hole, 1e-6);
+  await shot("flow2-uptonext");
+});
+
 await step("a drag that starts on the part turns the view about the point under the pointer; off the part, about the middle of the view", async () => {
   await load(block);
   const w = [20, 10, 20]; // on the top face
