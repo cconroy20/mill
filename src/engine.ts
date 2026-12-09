@@ -115,6 +115,11 @@ interface CacheEntry {
   /** Face names of `body`. */
   names: Names;
   tool?: { shape: any; op: "add" | "cut"; names: Names };
+  /**
+   * For a cut or holes up to next: the tool through all and the way the cut runs. A copy made by a pattern or a mirror
+   * finds the first material at its own place.
+   */
+  full?: { shape: any; names: Names; dir: V3 };
   frame?: Frame;
   /** For a reference axis: a point on the line and the direction of the line. */
   axis?: Line;
@@ -690,12 +695,14 @@ export class Engine {
     for (let k = 0; k < i; k++) {
       if (this.cache[k].body) keep.add(this.cache[k].body);
       if (this.cache[k].tool) keep.add(this.cache[k].tool!.shape);
+      if (this.cache[k].full) keep.add(this.cache[k].full!.shape);
     }
     const dead = new Set<any>();
     for (let k = i; k < this.cache.length; k++) {
       const e = this.cache[k];
       if (e.body && !keep.has(e.body)) dead.add(e.body);
       if (e.tool && !keep.has(e.tool.shape)) dead.add(e.tool.shape);
+      if (e.full && !keep.has(e.full.shape)) dead.add(e.full.shape);
     }
     dead.forEach((s) => {
       try {
@@ -1053,16 +1060,17 @@ export class Engine {
         const { sk, frame } = findSketch(f.sketch);
         const made = this.buildSketchSolid(f, sk, frame, body);
         const profiles = solvedProfiles(sk);
+        const nameIt = (shape: any): Names =>
+          this.nameTool(shape, (faces, hashes, info, size) => nameExtrusion(faces, hashes, info, f.id, frame, made.origin, made.height, profiles, size));
         if (f.op === "cut" && f.throughAll && f.upToNext && body) {
-          const first = this.firstRun(made.shape, body, scale(frame.n, Math.sign(made.height)));
+          const dir = scale(frame.n, Math.sign(made.height));
+          const first = this.firstRun(made.shape, body, dir);
           if (first) {
-            made.shape.delete?.();
+            entry.full = { shape: made.shape, names: nameIt(made.shape), dir };
             made.shape = first;
           }
         }
-        const toolNames = this.nameTool(made.shape, (faces, hashes, info, size) =>
-          nameExtrusion(faces, hashes, info, f.id, frame, made.origin, made.height, profiles, size),
-        );
+        const toolNames = nameIt(made.shape);
         const tool: Named = { shape: made.shape, names: toolNames };
         entry.tool = { ...tool, op: f.op };
         take(applyOp(named(), tool, f.op));
@@ -1179,11 +1187,13 @@ export class Engine {
         if (!body) throw new Error("Nothing to drill");
         if (!f.positions.length) break; // no holes placed yet: the part is unchanged
         const made = this.buildHoleTool(f, body, names);
+        let full: { shape: any; dir: V3 } | null = null;
         if (f.throughAll && f.upToNext) {
           // The holes run into the part, against the outward normal of the face.
-          const first = this.firstRun(made.shape, body, scale(made.frame.n, -1));
+          const dir = scale(made.frame.n, -1);
+          const first = this.firstRun(made.shape, body, dir);
           if (first) {
-            made.shape.delete?.();
+            full = { shape: made.shape, dir };
             made.shape = first;
           }
         }
@@ -1198,12 +1208,15 @@ export class Engine {
           prefix: `h${j}.`,
           axis2: [0, 1],
         }));
-        const toolNames = this.nameTool(made.shape, (faces, hashes, info, size) => {
-          const out: Names = new Map();
-          nameRevolvedFaces(faces, hashes, info, () => false, sections, size, out, f.id);
-          return out;
-        });
+        const nameIt = (shape: any): Names =>
+          this.nameTool(shape, (faces, hashes, info, size) => {
+            const out: Names = new Map();
+            nameRevolvedFaces(faces, hashes, info, () => false, sections, size, out, f.id);
+            return out;
+          });
+        const toolNames = nameIt(made.shape);
         const tool: Named = { shape: made.shape, names: toolNames };
+        if (full) entry.full = { shape: full.shape, names: nameIt(full.shape), dir: full.dir };
         entry.tool = { ...tool, op: "cut" };
         entry.frame = made.frame; // the plane of the hole positions, for the marks drawn on the part
         take(applyOp(named(), tool, "cut"));
@@ -1338,9 +1351,10 @@ export class Engine {
           if (j < 0 || j >= index) throw new Error("The mirrored feature is missing");
           const src = this.cache[j]?.tool;
           if (!src) throw new Error("The mirrored feature has no geometry");
-          const copy = src.shape.clone().mirror(makePlane(plane), plane.o);
-          const next = applyOp(named(), { shape: copy, names: namesFromIndex(copy, namesByIndex(src.shape, src.names), (n) => `${n}~m`) }, src.op);
-          copy.delete();
+          const flipN = (d: V3): V3 => sub(d, scale(plane.n, 2 * dot(d, plane.n)));
+          const copy = this.copyTool(j, (shape) => shape.mirror(makePlane(plane), plane.o), flipN, body, (n) => `${n}~m`);
+          const next = applyOp(named(), copy, src.op);
+          copy.shape.delete();
           take(next);
           checkSolid(entry.body, "The mirror");
           break;
@@ -1647,6 +1661,39 @@ export class Engine {
     throw new Error("The shell could not be made at this wall thickness. Try a thinner wall, or shell the body before the fillets and chamfers");
   }
 
+  /**
+   * The tool of feature j, copied by `move` (which takes a clone and returns the moved shape), with names marked by
+   * `tag`. A cut up to next finds the first material at the place of the copy: the moved tool where the material
+   * there matches the original's, the tool through all where nothing lies beyond, and otherwise the first run found
+   * anew, whose walls then carry no names.
+   */
+  private copyTool(j: number, move: (shape: any) => any, turn: (d: V3) => V3, body: any | null, tag: (n: string) => string): Named {
+    const src = this.cache[j].tool!;
+    const copy = move(src.shape.clone());
+    const moved: Named = { shape: copy, names: namesFromIndex(copy, namesByIndex(src.shape, src.names), tag) };
+    const full = this.cache[j].full;
+    if (!full || !body) return moved;
+    const through = move(full.shape.clone());
+    const here = this.firstRun(through, body, turn(full.dir));
+    if (!here) {
+      copy.delete();
+      return { shape: through, names: namesFromIndex(through, namesByIndex(full.shape, full.names), tag) };
+    }
+    through.delete();
+    // The same material: the same volume in the same box.
+    const v = R.measureVolume(copy);
+    const tol = 1e-7 * (1 + this.bodyDiag(body));
+    const [a0, a1] = copy.boundingBox.bounds as [V3, V3];
+    const [b0, b1] = here.boundingBox.bounds as [V3, V3];
+    const box = [0, 1, 2].every((i) => Math.abs(a0[i] - b0[i]) <= tol && Math.abs(a1[i] - b1[i]) <= tol);
+    if (box && Math.abs(R.measureVolume(here) - v) <= 1e-7 * (1 + Math.abs(v))) {
+      here.delete();
+      return moved;
+    }
+    copy.delete();
+    return { shape: here, names: new Map() };
+  }
+
   private buildPattern(f: PatternFeature, features: Feature[], index: number, body: Named | null, line: Line | null): Named {
     const j = features.findIndex((g) => g.id === f.source);
     if (j < 0 || j >= index) throw new Error("The patterned feature is missing");
@@ -1657,21 +1704,17 @@ export class Engine {
     if (count > 200) throw new Error("Count is limited to 200");
     const ax: V3 = line ? unit(line.d) : f.axis === "x" ? [1, 0, 0] : f.axis === "y" ? [0, 1, 0] : [0, 0, 1];
     const center: V3 = line ? line.p : [0, 0, 0];
-    const byIndex = namesByIndex(src.shape, src.names);
     let out = body;
     for (let k = 1; k < count; k++) {
-      let copy = src.shape.clone();
-      if (f.kind === "linear") {
-        const t = scale(ax, f.spacing * k);
-        copy = copy.translate(t[0], t[1], t[2]);
-      } else {
-        // Evenly spaced over the total angle; a full circle does not repeat the first copy.
-        const full = Math.abs(Math.abs(f.spacing) - 360) < 1e-9;
-        const step = full ? f.spacing / count : f.spacing / (count - 1);
-        copy = copy.rotate(step * k, center, ax);
-      }
-      const next = applyOp(out, { shape: copy, names: namesFromIndex(copy, byIndex, (n) => `${n}@${k}`) }, src.op);
-      copy.delete();
+      // Evenly spaced over the total angle; a full circle does not repeat the first copy.
+      const round = Math.abs(Math.abs(f.spacing) - 360) < 1e-9;
+      const angle = f.kind === "linear" ? 0 : (round ? f.spacing / count : f.spacing / (count - 1)) * k;
+      const t = scale(ax, f.spacing * k);
+      const move = (shape: any): any => (f.kind === "linear" ? shape.translate(t[0], t[1], t[2]) : shape.rotate(angle, center, ax));
+      const turn = (d: V3): V3 => (f.kind === "linear" ? d : rotateAbout(d, ax, angle));
+      const copy = this.copyTool(j, move, turn, out?.shape ?? null, (n) => `${n}@${k}`);
+      const next = applyOp(out, copy, src.op);
+      copy.shape.delete();
       if (out && out !== body) out.shape.delete();
       out = next;
     }

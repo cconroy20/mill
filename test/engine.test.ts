@@ -316,6 +316,32 @@ test("up to next: a cut or a hole goes through the first plate it meets and stop
   r = eng.rebuild(holes({ upToNext: true }));
   healthy(r, "hole up to next");
   close(r.volume, v0 - drill, 1e-6);
+  // A pattern or a mirror of a cut up to next: each copy goes through the first plate at its own place. Here the top
+  // plate steps down 5 at x = 0, so the moved tool alone would cut only half of the lower step.
+  const block = (id: string, x: number, w: number, z: number): Feature[] => [
+    { id: `${id}s`, type: "sketch", name: `${id}s`, plane: { kind: "base", name: "XY", offset: z }, profiles: [{ type: "rect", x, y: 0, w, h: 40 }] },
+    { id: `${id}e`, type: "extrude", name: `${id}e`, sketch: `${id}s`, distance: 10, op: "add" },
+  ];
+  const stepped: Feature[] = [
+    ...block("p", 0, 60, 0), ...block("l", -15, 30, 20), ...block("q", 15, 30, 15),
+    { id: "cs", type: "sketch", name: "cs", plane: { kind: "base", name: "XY", offset: 40 }, profiles: [{ type: "circle", x: -10, y: 0, r: 5 }] },
+    { id: "c", type: "extrude", name: "c", sketch: "cs", distance: 1, op: "cut", throughAll: true, upToNext: true },
+  ];
+  const vs = 24000 + 12000 + 12000;
+  r = eng.rebuild(stepped);
+  healthy(r, "stepped");
+  close(r.volume, vs - hole, 1e-6);
+  r = eng.rebuild([...stepped, { id: "pt", type: "pattern", name: "pt", source: "c", kind: "linear", axis: "x", count: 2, spacing: 20 } as Feature]);
+  healthy(r, "pattern up to next");
+  close(r.volume, vs - 2 * hole, 1e-6);
+  r = eng.rebuild([...stepped, { id: "mr", type: "mirror", name: "mr", plane: "YZ", source: "c" } as Feature]);
+  healthy(r, "mirror up to next");
+  close(r.volume, vs - 2 * hole, 1e-6);
+  // Over the same material, a copy is the moved tool and keeps the names of the original's walls.
+  r = eng.rebuild([...cut({ upToNext: true }).slice(0, 4), { ...cut({ upToNext: true })[4], profiles: [{ type: "circle", x: -10, y: 0, r: 5 }] } as Feature, cut({ upToNext: true })[5], { id: "pt", type: "pattern", name: "pt", source: "c", kind: "linear", axis: "x", count: 2, spacing: 20 } as Feature]);
+  healthy(r, "pattern over the same plate");
+  close(r.volume, v0 - 2 * hole, 1e-6);
+  assert.ok(r.faces.some((f) => f.name?.startsWith("c.") && f.name.includes("@1")), "the copy's walls keep the names of the original's");
 });
 
 test("a move turns the part about a line and shifts it; a copy keeps the part and adds moved copies", () => {

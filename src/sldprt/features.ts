@@ -659,7 +659,6 @@ export class FeatureImporter {
       const face = this.findFace(sk.on.face, sw);
       if (face) plane = { kind: "face", sig: { c: face.c, n: face.n, ...(face.name ? { name: face.name } : {}) } };
     }
-    if (process.env.SWDBG && sk.on.kind === "face") console.log("ON", sk.name, this.millName(sk.on.face), JSON.stringify(sw), JSON.stringify((this.last ?? this.build()).faces.filter((x) => x.name?.startsWith("sw96")).map((x) => [x.name, x.c, x.n])));
     plane ??= basePlaneOf(sw);
     if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
     const { profiles, sides } = profilesOf(sk, sw, frameOf(plane), this.swept(feature), thin, rib);
