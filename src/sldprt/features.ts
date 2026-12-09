@@ -116,7 +116,7 @@ interface Made {
  * The SolidWorks sketch as Mill shapes in the Mill frame; `sides` maps entity ids to the name of the swept face.
  * Exported for the tests.
  */
-export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<number>, thin?: [number, number], rib?: { dir: V3; depth: number }): { profiles: Profile[]; sides: Map<number, string> } {
+export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<number>, thin?: [number, number], rib?: { dir: V3; depth: number }, opposite = false): { profiles: Profile[]; sides: Map<number, string> } {
   const world = (p: V2): V3 => add(sw.o, add(scale(sw.x, p[0]), scale(sw.y, p[1])));
   const local = (p: V2): V2 => toLocal(mill, world(p));
   const tol = 1e-6;
@@ -246,7 +246,10 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
       const shared = [g.a, g.b].find((v) => v === h.a || v === h.b);
       if (shared !== undefined) {
         const ends = [g, h].map((x) => (x.a === shared ? x.b : x.a));
-        const [A, B, C] = [pt(ends[0]), pt(ends[1]), pt(shared)];
+        const [A0, B0, C] = [pt(ends[0]), pt(ends[1]), pt(shared)];
+        // `opposite`: the parallelogram on the other side of the corner (each line run back through the corner).
+        const A: V2 = opposite ? [2 * C[0] - A0[0], 2 * C[1] - A0[1]] : A0;
+        const B: V2 = opposite ? [2 * C[0] - B0[0], 2 * C[1] - B0[1]] : B0;
         const D: V2 = [A[0] + B[0] - C[0], A[1] + B[1] - C[1]];
         const maxId = Math.max(g.id, h.id);
         const ids = [ends[0], shared, ends[1]].map((v) => maxId + 1 + v);
@@ -420,6 +423,8 @@ export class FeatureImporter {
   /** Position of each feature in the tree, by node id. */
   private index = new Map<number, number>();
   private lastSw: SwFrame | null = null;
+  /** For the profile just placed: what the stored faces of an open two-line corner say (see cornerOf). */
+  private cornerHint: { opposite: boolean | null; side: number } | null = null;
   private stream: Uint8Array;
   /** Edges that matched an edge of a blend as well as the one returned, by edgeOf. */
   private tied: EdgeMeta[] = [];
@@ -744,6 +749,76 @@ export class FeatureImporter {
     return m.faces?.get(nameKey(n)) ?? null;
   }
 
+  /**
+   * An open profile of two lines that meet at a corner (the other two sides of the cut lie out in the air): the closed
+   * profile is the parallelogram on one side of the corner, and the cut runs one way from the profile plane. The faces
+   * of the feature in the stored solid settle both, with no boolean: each line is the wall of a stored face, and the
+   * outward normal of that face (from the oriented face of the stored solid) points into the material that the cut
+   * removed. The parallelogram spanned by the two lines lies on the removed side of both lines, or the other
+   * parallelogram does. The walls lie on one side of the profile plane, and the cut runs to that side. `opposite` is
+   * null and `side` 0 where the stored faces do not decide (the caller then keeps the parallelogram the lines span and
+   * tries both directions).
+   */
+  private cornerOf(sk: SwSketch, sw: SwFrame, feature: number): { opposite: boolean | null; side: number } | null {
+    const live = sk.segments.filter((g) => !g.construction && g.kind === "line" && g.a !== g.b);
+    if (live.length !== 2 || sk.segments.some((g) => !g.construction && g.kind !== "line")) return null;
+    const P = (i: number): V2 | null => sk.points[i] ?? null;
+    const eq = (i: number, j: number): boolean => {
+      const a = P(i), b = P(j);
+      return !!a && !!b && Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6 * (1 + Math.hypot(a[0], a[1]));
+    };
+    const [g, h] = live;
+    const ends: [number, number][] = [[g.a, g.b], [g.b, g.a]];
+    const meet = ends.find(([c]) => eq(c, h.a) || eq(c, h.b));
+    if (!meet) return null;
+    const cG = meet[0], aG = meet[1];
+    const bH = eq(cG, h.a) ? h.b : h.a;
+    const [pA, pB, pC] = [P(aG), P(bH), P(cG)];
+    if (!pA || !pB || !pC) return null;
+    const world = (p: V2): V3 => add(sw.o, add(scale(sw.x, p[0]), scale(sw.y, p[1])));
+    const [wA, wB, wC] = [world(pA), world(pB), world(pC)];
+    // The stored face of each line and its oriented twin in the stored solid.
+    const wall = (id: number): { n: V3; lo: number; hi: number } | null => {
+      const stored = (this.solid?.faces ?? []).filter((f) => f.type === "PLANE" && f.p && f.n && f.names.some((nm) => nm[0]?.feature === feature && nm[0].values.length === 1 && nm[0].values[0] === id));
+      if (stored.length !== 1) return null;
+      const st = stored[0];
+      const hits: { n: V3; lo: number; hi: number; d: number }[] = [];
+      for (const face of this.target.faces) {
+        if (face.geomType !== "PLANE") continue;
+        const c = face.center;
+        const bb = face.boundingBox.bounds as [V3, V3];
+        const q = face.normalAt();
+        const n: V3 = [q.x, q.y, q.z];
+        if (Math.abs(dot(n, st.n!)) < Math.cos((2 * Math.PI) / 180) * norm(n) * norm(st.n!)) continue;
+        if (Math.abs(dot(sub([c.x, c.y, c.z], st.p!), st.n!)) > 0.5) continue;
+        // The stored point lies on the wall's plane near the wall: the faces of the images (mirror copies) share the plane
+        // and are farther off.
+        const out = [0, 1, 2].reduce((acc, i) => acc + Math.max(0, bb[0][i] - st.p![i], st.p![i] - bb[1][i]) ** 2, 0);
+        let lo = Infinity, hi = -Infinity;
+        for (const x of [0, 1])
+          for (const y of [0, 1])
+            for (const z of [0, 1]) {
+              const hgt = dot(sub([bb[x][0], bb[y][1], bb[z][2]], sw.o), sw.n);
+              lo = Math.min(lo, hgt);
+              hi = Math.max(hi, hgt);
+            }
+        hits.push({ n: unit(n), lo, hi, d: Math.sqrt(out) });
+      }
+      hits.sort((a, b) => a.d - b.d);
+      return hits.length && (hits.length === 1 || hits[1].d > 2 * hits[0].d + 1) ? hits[0] : null;
+    };
+    const wg = wall(g.id), wh = wall(h.id);
+    if (!wg || !wh) return { opposite: null, side: 0 };
+    // The line g runs from the corner to A, the line h to B. The span parallelogram lies toward B across g and toward A across h.
+    const sg = dot(wg.n, sub(wB, wC)), sh = dot(wh.n, sub(wA, wC));
+    const eps = 1e-6;
+    const opposite = sg > eps && sh > eps ? false : sg < -eps && sh < -eps ? true : null;
+    const tol = 1e-6 * (1 + Math.hypot(...sw.o));
+    const lo = Math.min(wg.lo, wh.lo), hi = Math.max(wg.hi, wh.hi);
+    const side = lo >= -tol ? 1 : hi <= tol ? -1 : 0;
+    return { opposite, side };
+  }
+
   /** Add a profile for the sketch and return its id and the side-face names. */
   private sketch(sk: SwSketch, feature: number, thin?: [number, number], tag = "", rib?: { dir: V3; depth: number }): { id: string; sides: Map<number, string> } {
     if (!sk.on) throw new Fail(`The placement of ${sk.name} is not read yet`);
@@ -767,7 +842,10 @@ export class FeatureImporter {
     }
     plane ??= basePlaneOf(sw);
     if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
-    const { profiles, sides } = profilesOf(sk, sw, frameOf(plane), this.swept(feature), thin, rib);
+    const corner = thin || rib ? null : this.cornerOf(sk, sw, feature);
+    this.cornerHint = corner;
+    if (corner) this.notes.push(`${sk.name}: corner profile ${corner.opposite === null ? "spanned by its lines" : corner.opposite ? "on the far side of the corner" : "spanned by its lines"} by the stored walls${corner.side ? `, cut toward ${corner.side > 0 ? "+" : "-"}n` : ""}`);
+    const { profiles, sides } = profilesOf(sk, sw, frameOf(plane), this.swept(feature), thin, rib, !!corner?.opposite);
     this.lastSw = sw;
     // A sketch that a second feature extrudes in other outlines (a feature with no sketch of its own) gets a new profile.
     let id = `sw${sk.id}${tag}`;
@@ -1061,6 +1139,7 @@ export class FeatureImporter {
     if (two && Math.abs(f.params.D2 - (f.params.D1 ?? -1)) > 1e-12) throw new Fail("Mill extrudes to equal depths on the two sides only");
     const taper = f.params.D3 ?? 0;
     if (taper && !(Math.abs(taper) < Math.PI / 2)) throw new Fail("The angle of the draft is not read yet");
+    this.cornerHint = null;
     const sk = this.sketchOf(f);
     // A thin feature: the profile is a line to thicken, on one side or the other or about the line; the stored solid
     // settles which, among the versions.
@@ -1300,8 +1379,15 @@ export class FeatureImporter {
       else if (end.type === 0 && kind === "cut" && !this.floorDepth(f, sketch)) {
         // A cut with no depth in the record and no floor in the stored solid goes right through: through all, in either
         // direction (the stored solid decides in choose).
-        versions.push({ label: `${why}through all (no depth, no floor)`, feature: { ...base, distance: 1, throughAll: true, ...dir } });
-        versions.push({ label: `${why}through all (no depth, no floor), reversed`, feature: { ...base, distance: 1, throughAll: true, ...(flip ? {} : { flip: true }) }, other: true });
+        // Where the stored faces of the cut lie wholly on one side of the profile plane, the cut runs that way: Mill cuts
+        // against its normal unless flipped.
+        const hint = this.cornerHint;
+        const want = hint?.side ? hint.side * dot(this.lastSw!.n, frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane).n) : 0;
+        if (want) versions.push({ label: `${why}through all (no depth, no floor), toward the stored walls`, feature: { ...base, distance: 1, throughAll: true, ...(want > 0 ? { flip: true } : {}) } });
+        else {
+          versions.push({ label: `${why}through all (no depth, no floor)`, feature: { ...base, distance: 1, throughAll: true, ...dir } });
+          versions.push({ label: `${why}through all (no depth, no floor), reversed`, feature: { ...base, distance: 1, throughAll: true, ...(flip ? {} : { flip: true }) }, other: true });
+        }
       }
       else if (end.type === 0 || (end.type >= 3 && end.type <= 7 && end.type !== 6)) {
         // A blind end with no depth in the record (an up-to-body boss stored as blind) is searched like the rest, in
