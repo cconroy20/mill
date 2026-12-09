@@ -66,6 +66,8 @@ export interface EdgeMeta {
   seam: boolean;
   /** The faces that meet at this edge. */
   adj: AdjFace[];
+  /** For a B-spline edge in one plane: the exact curve, in space, running the way the curve does (not necessarily from a to b). */
+  bspline?: { degree: number; poles: V3[]; weights?: number[]; knots: number[]; mults: number[] };
   /** Persistent name: the two faces that meet here (naming.ts). Absent next to a face of an imported solid. */
   name?: string;
 }
@@ -144,6 +146,21 @@ export interface Line {
 interface Named {
   shape: any;
   names: Names;
+}
+
+/** True if the points lie in one plane (to a micrometer for a part a meter across). */
+function planar(pts: V3[]): boolean {
+  const o = pts[0];
+  let n: V3 | null = null;
+  const span = Math.max(...pts.map((p) => dist(p, o)), 1e-9);
+  for (let i = 1; i < pts.length && !n; i++) {
+    for (let j = i + 1; j < pts.length && !n; j++) {
+      const c = cross(sub(pts[i], o), sub(pts[j], o));
+      if (norm(c) > 1e-9 * span * span) n = unit(c);
+    }
+  }
+  if (!n) return true; // all on a line
+  return pts.every((p) => Math.abs(dot(sub(p, o), n!)) < 1e-6 * span);
 }
 
 const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -370,7 +387,13 @@ class Topo {
         d = unit(sub(b, a));
       }
       const adj = this.faceOfEdge[ei].map(adjOf);
-      return { id: e.hashCode, m, d, type: e.geomType, len: e.length, a, b, seam: adj.length < 2, adj };
+      const meta: EdgeMeta = { id: e.hashCode, m, d, type: e.geomType, len: e.length, a, b, seam: adj.length < 2, adj };
+      // A B-spline edge that lies in one plane could be projected into a profile: keep its exact curve.
+      if (e.geomType === "BSPLINE_CURVE" && !meta.seam) {
+        const bs = K.edgeBSpline(e);
+        if (bs && bs.poles.length <= 400 && planar(bs.poles)) meta.bspline = bs;
+      }
+      return meta;
     }));
   }
   /** Center of one face, for putting faces that share a name in order. */
@@ -1056,7 +1079,7 @@ export class Engine {
             if (h.index < 0) throw refError(which.length > 1 ? "One of the projected edges" : "The projected edge", h, "Edit the profile, delete that edge and project the edge again.");
             const e = edges[h.index];
             const shape = projectEdge(e, entry.frame!);
-            if (!shape) throw new Error("A projected edge is no longer a line, an arc or a circle");
+            if (!shape) throw new Error("A projected edge is no longer a line, an arc, a circle or a spline");
             const old = f.profiles[k];
             const fresh = { ...shape, external: { m: e.m, d: e.d, type: e.type, len: e.len, adj: e.adj, name: e.name ?? old.external!.name } } as Profile;
             next[k] = fresh;

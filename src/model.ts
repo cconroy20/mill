@@ -1034,7 +1034,7 @@ export function edgeInPlane(e: { a: V3; b: V3; m: V3 }, f: Frame, tol: number): 
  * An edge of the part drawn in a sketch frame, as a guide shape: a line, an arc through the middle of the edge,
  * or a circle. Null for an edge that is none of these.
  */
-export function projectEdge(e: { type: string; a: V3; b: V3; m: V3; len: number }, f: Frame): Profile | null {
+export function projectEdge(e: { type: string; a: V3; b: V3; m: V3; len: number; bspline?: { degree: number; poles: V3[]; weights?: number[]; knots: number[]; mults: number[] } }, f: Frame): Profile | null {
   const a = toLocal(f, e.a);
   const b = toLocal(f, e.b);
   const m = toLocal(f, e.m);
@@ -1042,6 +1042,19 @@ export function projectEdge(e: { type: string; a: V3; b: V3; m: V3; len: number 
   if (e.type === "LINE" && !closed) return { type: "poly", pts: [a, b], construction: true };
   if (e.type === "CIRCLE" && closed) return { type: "circle", x: (a[0] + m[0]) / 2, y: (a[1] + m[1]) / 2, r: e.len / (2 * Math.PI), construction: true };
   if (e.type === "CIRCLE") return { type: "poly", pts: [a, b], bulge: [bulgeThrough(a, b, m), 0], construction: true };
+  if (e.type === "BSPLINE_CURVE" && e.bspline && !closed) {
+    // The exact curve, in the plane of the frame: a path of one spline segment from a to b.
+    const poles = e.bspline.poles.map((q) => toLocal(f, q));
+    const lift = Math.max(...e.bspline.poles.map((q) => Math.abs(dot(sub(q, f.o), f.n))));
+    if (lift > 1e-6 * Math.max(1, e.len)) return null;
+    let bs: SplineData = { degree: e.bspline.degree, poles, knots: e.bspline.knots, mults: e.bspline.mults };
+    if (e.bspline.weights) bs.weights = e.bspline.weights;
+    // The curve may run from b to a.
+    const da = Math.hypot(poles[0][0] - a[0], poles[0][1] - a[1]);
+    const db = Math.hypot(poles[0][0] - b[0], poles[0][1] - b[1]);
+    if (db < da) bs = reverseSpline(bs);
+    return { type: "path", pts: [{ id: 1, x: a[0], y: a[1] }, { id: 2, x: b[0], y: b[1] }], segs: [{ id: 3, a: 1, b: 2, spline: bs }], next: 4, construction: true };
+  }
   return null;
 }
 

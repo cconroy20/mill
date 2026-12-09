@@ -2551,6 +2551,7 @@ function renderBanner(): void {
       t("slot", "slot", "Slot", "O"),
       tb("text", "Text", "Text (W): click to place a line of text, then type the words in the panel", () => sketcher.setTool("text"), { active: sketcher.tool === "text" }),
       tb("poly", "Line", "Line and arc outline (L). Press A while drawing for a tangent arc; click the first point or press Enter to close; Shift+Enter ends the chain open", () => sketcher.setTool("poly"), { active: sketcher.tool === "poly" }),
+      tb("spline", "Spline", "Spline (S): click the points the curve passes through; Enter ends it open, a click on the first point closes it. Select the spline to drag its points; Delete removes the picked point", () => sketcher.setTool("spline"), { active: sketcher.tool === "spline" }),
       tb("trim", "Trim", "Trim (K): click the piece of a line or arc to remove, between the nearest crossings. The crossing shapes become one path that shares the new end points", () => sketcher.setTool("trim"), { active: sketcher.tool === "trim" }),
       tb("project", "Project", "Project (Y): click an edge of the part that lies in the plane of the profile to bring the edge in as a guide that follows the part. The Dimension and constraint tools also take such an edge directly", () => sketcher.setTool("project"), { active: sketcher.tool === "project" }),
       tb("extend", "Extend", "Extend (U): click a path segment near the free end to lengthen the segment to the next crossing", () => sketcher.setTool("extend"), { active: sketcher.tool === "extend" }),
@@ -4082,6 +4083,7 @@ function renderSketchInspector(el: HTMLElement): void {
       p.segs.map((o) => o.id).forEach((id) => {
         const ends = () => [pt(sgOf(id).a), pt(sgOf(id).b)];
         const chord = () => Math.hypot(ends()[1].x - ends()[0].x, ends()[1].y - ends()[0].y);
+        if (sgOf(id).spline) return; // a spline is shaped by its points, dragged in the view
         if (!sgOf(id).bulge) {
           // The length of a line: the second end moves along the line.
           box.append(F(`sl${id}`, `Line ${id} length`, chord, (v) => {
@@ -4406,7 +4408,7 @@ function shortcutList(): { title: string; rows: [string, string][] }[] {
   }
   if (state.mode.kind === "sketch") {
     return [
-      { title: "Drawing a profile", rows: [["V", "Select"], ["L", "Line (A switches the next piece to an arc)"], ["R  T", "Rectangle from a corner, from the center"], ["C", "Circle"], ["O", "Slot"], ["W", "Text"], ["D", "Dimension"], ["K  U  B", "Trim, extend, split"], ["Y", "Project an edge of the part"], ["X", "Make the selected line a construction line, or a solid line again"], ["Enter", "Close the outline; then finish the profile"], ["Shift + Enter", "End a chain of lines open (a path)"], ["Delete", "Delete the selected shape"], ["Esc", "Stop the tool; then finish the profile"]] },
+      { title: "Drawing a profile", rows: [["V", "Select"], ["L", "Line (A switches the next piece to an arc)"], ["S", "Spline through points"], ["R  T", "Rectangle from a corner, from the center"], ["C", "Circle"], ["O", "Slot"], ["W", "Text"], ["D", "Dimension"], ["K  U  B", "Trim, extend, split"], ["Y", "Project an edge of the part"], ["X", "Make the selected line a construction line, or a solid line again"], ["Enter", "Close the outline; then finish the profile"], ["Shift + Enter", "End a chain of lines open (a path)"], ["Delete", "Delete the selected shape"], ["Esc", "Stop the tool; then finish the profile"]] },
       { title: "Constraints", rows: CONSTRAINT_KEYS.map((c) => [c.key, c.label] as [string, string]) },
       { title: "View", rows: view },
     ];
@@ -7147,7 +7149,7 @@ function setupKeyboard(): void {
       return;
     }
     if (m.kind === "sketch") {
-      const tools: Record<string, SketchTool> = { v: "select", r: "rect", t: "crect", c: "circle", o: "slot", w: "text", l: "poly", k: "trim", u: "extend", b: "split", y: "project", d: "dim" };
+      const tools: Record<string, SketchTool> = { v: "select", r: "rect", t: "crect", c: "circle", o: "slot", w: "text", l: "poly", s: "spline", k: "trim", u: "extend", b: "split", y: "project", d: "dim" };
       for (const c of CONSTRAINT_KEYS) tools[c.key.toLowerCase()] = c.tool;
       // While a line is being drawn, A makes the next segment a tangent arc.
       if (key === "a" && sketcher.toggleArc()) return;

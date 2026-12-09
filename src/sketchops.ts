@@ -2,6 +2,7 @@
 // line, and a pattern of copies in a row or around a center. Pure module: no DOM, no kernel.
 import { bulgeArc, cornerRadius } from "./model.ts";
 import type { Profile, V2 } from "./model.ts";
+import { mapSpline } from "./spline.ts";
 
 type Poly = Extract<Profile, { type: "poly" }>;
 
@@ -193,10 +194,13 @@ export function offsetProfile(p: Profile, d: number): Profile | string {
 
 /** The point p mirrored in the line through a and b. */
 function reflect(p: V2, a: V2, b: V2): V2 {
+  return pt6(reflectRaw(p, a, b));
+}
+function reflectRaw(p: V2, a: V2, b: V2): V2 {
   const u = unit(sub(b, a));
   const w = sub(p, a);
   const along = mul(u, dot(w, u));
-  return pt6(add(a, sub(mul(along, 2), w)));
+  return add(a, sub(mul(along, 2), w));
 }
 
 /** A copy of a shape mirrored in the line through a and b. */
@@ -236,7 +240,11 @@ export function mirrorProfile(p: Profile, a: V2, b: V2): Profile {
         const [x, y] = f([q.x, q.y]);
         return { ...q, x, y };
       });
-      c.segs = c.segs.map((sg) => (sg.bulge ? { ...sg, bulge: -sg.bulge } : sg));
+      c.segs = c.segs.map((sg) => {
+        const out = sg.bulge ? { ...sg, bulge: -sg.bulge } : sg;
+        // A spline is mirrored point by point; the segment still runs from its point a to its point b.
+        return out.spline ? { ...out, spline: mapSpline(out.spline, (q) => reflectRaw(q, a, b)) } : out;
+      });
       break;
   }
   return c;
@@ -288,6 +296,11 @@ function placed(p: Profile, dx: number, dy: number, deg: number, center: V2): Pr
         const [x, y] = f([q.x, q.y]);
         return { ...q, x, y };
       });
+      c.segs = c.segs.map((sg) =>
+        sg.spline
+          ? { ...sg, spline: mapSpline(sg.spline, (q) => { const w = sub(q, center); return [center[0] + w[0] * cs - w[1] * sn + dx, center[1] + w[0] * sn + w[1] * cs + dy] as V2; }) }
+          : sg,
+      );
       break;
   }
   return c;

@@ -3,6 +3,8 @@
 // the piece that was clicked.
 import type { Anchor, AnchorAt, LineRef, PathProfile, PathSegment, Profile, SketchDim, V2 } from "./model.ts";
 import { bulgeArc, cornerRadius, polySegments } from "./model.ts";
+import { closestOnSpline, domain, evalSpline, sampleSpline, splineCurve, splitSpline } from "./spline.ts";
+import type { BSpline } from "./spline.ts";
 import { dropProfile, kindOf } from "./sketchdims.ts";
 
 const TOL = 1e-7;
@@ -12,16 +14,25 @@ export interface Geo {
   a: V2;
   b: V2;
   bulge: number;
+  /** For a spline segment: the curve from a to b (bulge is 0). Fractions along it are fractions of its parameter range. */
+  curve?: BSpline;
 }
 
 export const geoOf = (p: PathProfile, sg: PathSegment): Geo | null => {
   const a = p.pts.find((o) => o.id === sg.a);
   const b = p.pts.find((o) => o.id === sg.b);
-  return a && b ? { a: [a.x, a.y], b: [b.x, b.y], bulge: sg.bulge || 0 } : null;
+  if (!a || !b) return null;
+  const g: Geo = { a: [a.x, a.y], b: [b.x, b.y], bulge: sg.spline ? 0 : sg.bulge || 0 };
+  if (sg.spline) g.curve = splineCurve(g.a, g.b, sg.spline);
+  return g;
 };
 
 /** The point at fraction u of the way along a segment (by length for a line, by angle for an arc). */
 export function geoPoint(g: Geo, u: number): V2 {
+  if (g.curve) {
+    const [lo, hi] = domain(g.curve);
+    return evalSpline(g.curve, lo + (hi - lo) * Math.max(0, Math.min(1, u))).p;
+  }
   if (!g.bulge) return [g.a[0] + (g.b[0] - g.a[0]) * u, g.a[1] + (g.b[1] - g.a[1]) * u];
   const arc = bulgeArc(g.a, g.b, g.bulge);
   const t = arc.a0 + arc.sweep * u;
@@ -30,6 +41,10 @@ export function geoPoint(g: Geo, u: number): V2 {
 
 /** Fraction along the segment of the point on its carrier (line or circle) nearest to q; outside 0..1 means beyond an end. */
 export function geoParam(g: Geo, q: V2): number {
+  if (g.curve) {
+    const [lo, hi] = domain(g.curve);
+    return (closestOnSpline(g.curve, q).u - lo) / (hi - lo);
+  }
   if (!g.bulge) {
     const dx = g.b[0] - g.a[0];
     const dy = g.b[1] - g.a[1];
@@ -50,6 +65,7 @@ export const subBulge = (g: Geo, u0: number, u1: number): number => (g.bulge ? M
 
 /** Distance from q to the segment. */
 export function geoDistance(g: Geo, q: V2): number {
+  if (g.curve) return closestOnSpline(g.curve, q).dist;
   const u = Math.max(0, Math.min(1, geoParam(g, q)));
   const p = geoPoint(g, u);
   return Math.hypot(p[0] - q[0], p[1] - q[1]);
@@ -57,6 +73,7 @@ export function geoDistance(g: Geo, q: V2): number {
 
 /** Points where the carriers (full line, full circle) of two segments cross. */
 function carrierCrossings(g: Geo, h: Geo): V2[] {
+  if (g.curve || h.curve) return curveCrossings(g, h);
   const line = (s: Geo) => ({ p: s.a, d: [s.b[0] - s.a[0], s.b[1] - s.a[1]] as V2 });
   const lineCircle = (l: { p: V2; d: V2 }, c: V2, r: number): V2[] => {
     const fx = l.p[0] - c[0];
@@ -95,6 +112,35 @@ function carrierCrossings(g: Geo, h: Geo): V2[] {
   const my = c1.c[1] + (dy * along) / d;
   if (off < 1e-9 * c1.r) return [[mx, my]];
   return [[mx - (dy * off) / d, my + (dx * off) / d], [mx + (dy * off) / d, my - (dx * off) / d]];
+}
+
+/** The points where a spline meets another segment: the crossings of their sampled outlines, polished by projecting back and forth. */
+function curveCrossings(g: Geo, h: Geo): V2[] {
+  const poly = (s: Geo): V2[] => (s.curve ? sampleSpline(s.curve, 24) : s.bulge ? Array.from({ length: 129 }, (_, k) => geoPoint(s, k / 128)) : [s.a, s.b]);
+  const A = poly(g);
+  const B = poly(h);
+  const out: V2[] = [];
+  for (let i = 0; i + 1 < A.length; i++) {
+    for (let j = 0; j + 1 < B.length; j++) {
+      const d1: V2 = [A[i + 1][0] - A[i][0], A[i + 1][1] - A[i][1]];
+      const d2: V2 = [B[j + 1][0] - B[j][0], B[j + 1][1] - B[j][1]];
+      const den = d1[0] * d2[1] - d1[1] * d2[0];
+      if (Math.abs(den) < 1e-300) continue;
+      const t = ((B[j][0] - A[i][0]) * d2[1] - (B[j][1] - A[i][1]) * d2[0]) / den;
+      const u = ((B[j][0] - A[i][0]) * d1[1] - (B[j][1] - A[i][1]) * d1[0]) / den;
+      if (t < -1e-9 || t > 1 + 1e-9 || u < -1e-9 || u > 1 + 1e-9) continue;
+      let pt: V2 = [A[i][0] + d1[0] * t, A[i][1] + d1[1] * t];
+      for (let it = 0; it < 12; it++) {
+        const on = (s: Geo, q: V2): V2 => geoPoint(s, Math.max(0, Math.min(1, geoParam(s, q))));
+        const p1 = on(g, pt);
+        const p2 = on(h, p1);
+        pt = [(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2];
+        if (Math.hypot(p1[0] - p2[0], p1[1] - p2[1]) < 1e-12) break;
+      }
+      if (!out.some((o) => Math.hypot(o[0] - pt[0], o[1] - pt[1]) < 1e-6)) out.push(pt);
+    }
+  }
+  return out;
 }
 
 /** Where two segments cross or touch, with the fraction along each. Ends count. */
@@ -325,7 +371,7 @@ export function trimPiece(profiles: Profile[], index: number, seg: number, q: V2
   const above = c.cuts.filter((k) => k.u >= uc);
   const u0 = below.length ? below[below.length - 1].u : 0;
   const u1 = above.length ? above[0].u : 1;
-  const n = c.g.bulge ? 24 : 1;
+  const n = c.g.curve ? 64 : c.g.bulge ? 24 : 1;
   const pts: V2[] = [];
   for (let k = 0; k <= n; k++) pts.push(geoPoint(c.g, u0 + ((u1 - u0) * k) / n));
   return { u0, u1, pts, whole: u0 === 0 && u1 === 1 };
@@ -339,6 +385,18 @@ function splitAt(path: PathProfile, segId: number, pt: V2): { point: number; sec
   if (Math.hypot(pt[0] - g.a[0], pt[1] - g.a[1]) < 1e-6) return { point: sg.a, second: null };
   if (Math.hypot(pt[0] - g.b[0], pt[1] - g.b[1]) < 1e-6) return { point: sg.b, second: null };
   const u = geoParam(g, pt);
+  if (g.curve) {
+    // Cut the curve at the point: both pieces are exact B-splines of the same curve.
+    const [lo, hi] = domain(g.curve);
+    const [l, r] = splitSpline(g.curve, lo + (hi - lo) * u);
+    const mid = path.pts.find((o) => Math.hypot(o.x - pt[0], o.y - pt[1]) < 1e-6)?.id ?? path.next++;
+    if (!path.pts.some((o) => o.id === mid)) path.pts.push({ id: mid, x: pt[0], y: pt[1] });
+    const rest: PathSegment = { id: path.next++, a: mid, b: sg.b, spline: r };
+    sg.b = mid;
+    sg.spline = l;
+    path.segs.push(rest);
+    return { point: mid, second: rest.id };
+  }
   let point = path.pts.find((o) => Math.hypot(o.x - pt[0], o.y - pt[1]) < 1e-6)?.id;
   if (point === undefined) {
     point = path.next++;
@@ -400,7 +458,7 @@ export function trim(sk: Sketch, index: number, seg: number, q: V2): { sketch: S
       const g = geoOf(path, o);
       if (!g || geoDistance(g, e) > 1e-6) continue;
       const s = splitAt(path, o.id, e);
-      if (s.second !== null) dims.push(o.bulge ? keepTogether(index, path.next, o.id, s.second, true) : newDim(o.id, s.second));
+      if (s.second !== null && !o.spline) dims.push(o.bulge ? keepTogether(index, path.next, o.id, s.second, true) : newDim(o.id, s.second));
     }
   }
   // Split the target at the ends of the piece (the later end first, so the fractions of the earlier one still hold), then remove the piece.
@@ -452,6 +510,11 @@ export function split(sk: Sketch, index: number, seg: number, q: V2): { sketch: 
   const wasArc = !!sg.bulge;
   const s = splitAt(path, seg, geoPoint(g, u));
   if (s.second === null) return null;
+  if (sg.spline) {
+    const profiles = conv.sketch.profiles.slice();
+    profiles[index] = path;
+    return { sketch: { profiles, dims: conv.sketch.dims }, dropped: conv.dropped };
+  }
   const profiles = conv.sketch.profiles.slice();
   profiles[index] = path;
   return { sketch: { profiles, dims: [...conv.sketch.dims, keepTogether(index, path.next, seg, s.second, wasArc)] }, dropped: conv.dropped };
@@ -480,7 +543,7 @@ export function extendTarget(profiles: Profile[], index: number, seg: number, q:
   if (!p || p.type !== "path") return null;
   const sg = p.segs.find((o) => o.id === seg);
   const g = sg ? geoOf(p, sg) : null;
-  if (!sg || !g) return null;
+  if (!sg || !g || g.curve) return null; // a spline is not extended
   const deg = degrees(p);
   const free = (["a", "b"] as const).filter((e) => deg.get(sg[e]) === 1);
   if (!free.length) return null;
@@ -548,7 +611,7 @@ export function extend(sk: Sketch, index: number, seg: number, q: V2): { sketch:
     if (!h || geoDistance(h, t.to) > 1e-6) continue;
     const s = splitAt(path, o.id, t.to);
     point = s.point;
-    if (s.second !== null) dims.push(keepTogether(index, path.next, o.id, s.second, !!o.bulge));
+    if (s.second !== null && !o.spline) dims.push(keepTogether(index, path.next, o.id, s.second, !!o.bulge));
   }
   const old = sg[t.end];
   if (point === undefined) {

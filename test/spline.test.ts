@@ -4,8 +4,12 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
+import { profileArea, projectEdge } from "../src/model.ts";
+import { extend, split, trim } from "../src/pathops.ts";
+import { parseDXFFile, sketchToDXF } from "../src/dxf.ts";
+import { importOutlines } from "../src/outlines.ts";
 import type { Feature, PathProfile, PlaneRef, Profile, V2 } from "../src/model.ts";
-import { interpolate, sampleSpline, splitSpline, evalSpline, domain, reverseSpline } from "../src/spline.ts";
+import { interpolate, sampleSpline, splitSpline, splineCurve, evalSpline, domain, reverseSpline } from "../src/spline.ts";
 
 before(async () => {
   await initKernel();
@@ -164,4 +168,109 @@ test("a sweep along a spline path: a circle carried along an exact quarter circl
   const expect = Math.PI * 9 * ((Math.PI * 20) / 2);
   assert.ok(Math.abs(r.volume - expect) / expect < 1e-5, `volume ${r.volume} vs ${expect}`);
   eng.dispose();
+});
+
+test("Project: a B-spline edge of the part comes in as an exact spline segment", () => {
+  const eng = new Engine();
+  const r = eng.rebuild([sketch("s", XY, [lens([[3, 4], [7, 2]])]), extrude("e", "s", 5)]);
+  const top = r.edges.filter((e) => e.type === "BSPLINE_CURVE" && Math.abs(e.m[2] - 5) < 1e-9);
+  assert.equal(top.length, 1);
+  assert.ok(top[0].bspline, "the edge carries its curve");
+  const frame = { o: [0, 0, 5] as [number, number, number], x: [1, 0, 0] as [number, number, number], y: [0, 1, 0] as [number, number, number], n: [0, 0, 1] as [number, number, number] };
+  const g = projectEdge(top[0], frame);
+  assert.ok(g && g.type === "path");
+  const seg = (g as PathProfile).segs[0];
+  assert.ok(seg.spline && !("through" in seg.spline));
+  // The projected curve is the drawn one: same points at the same fractions of the curve.
+  const drawn = interpolate([[0, 0], [3, 4], [7, 2], [10, 0]]);
+  const pa = (g as PathProfile).pts.find((q) => q.id === seg.a)!;
+  const got = splineCurve([pa.x, pa.y], [(g as PathProfile).pts.find((q) => q.id === seg.b)!.x, 0], seg.spline!);
+  // The kernel may hold the edge the other way round: then the projected segment runs from (10, 0).
+  const want = pa.x > 5 ? (reverseSpline(drawn) as typeof drawn) : drawn;
+  const [l0, h0] = domain(want);
+  const [l1, h1] = domain(got);
+  for (const t of [0.1, 0.35, 0.5, 0.8]) {
+    const a = evalSpline(want, l0 + (h0 - l0) * t).p;
+    const b = evalSpline(got, l1 + (h1 - l1) * t).p;
+    assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6, `at ${t}: ${a} vs ${b}`);
+  }
+  // An extrusion of the projected curve closed by a line builds, to the same volume.
+  const proj: PathProfile = { ...(g as PathProfile), construction: false, segs: [seg, { id: 4, a: 2, b: 1 }] };
+  const r2 = eng.rebuild([sketch("s", XY, [lens([[3, 4], [7, 2]])]), extrude("e", "s", 5), sketch("t", { kind: "base", name: "XY", offset: 5 }, [proj]), extrude("f", "t", 5, "add")]);
+  assert.deepEqual(r2.errors, {});
+  assert.ok(Math.abs(r2.volume - r.volume * 2) / r.volume < 1e-6, `${r2.volume} vs ${2 * r.volume}`);
+  eng.dispose();
+});
+
+test("DXF round trip: a spline is written as a SPLINE and read back exact; an import builds to the same volume", () => {
+  const p = lens([[3, 4], [7, 2]]);
+  const text = sketchToDXF([p]);
+  assert.match(text, /\nSPLINE\n/);
+  assert.match(text, /\nAC1015\n/);
+  const back = parseDXFFile(text).filter((q) => q.t === "spline");
+  assert.equal(back.length, 1);
+  const want = interpolate([[0, 0], [3, 4], [7, 2], [10, 0]]);
+  const got = (back[0] as { bs: typeof want }).bs;
+  assert.equal(got.degree, want.degree);
+  for (const t of [0, 0.2, 0.5, 0.9, 1]) {
+    const a = evalSpline(want, t).p;
+    const b = evalSpline(got, t).p;
+    assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-9);
+  }
+  // The file as an import: one closed outline (a path holding the spline), and it extrudes like the original.
+  const imp = importOutlines("dxf", text);
+  assert.equal(imp.closed, 1);
+  assert.equal(imp.profiles.length, 1);
+  assert.equal(imp.profiles[0].type, "path");
+  const eng = new Engine();
+  const a = eng.rebuild([sketch("s", XY, [p]), extrude("e", "s", 5)]);
+  const b = eng.rebuild([sketch("s", XY, imp.profiles), extrude("e", "s", 5)]);
+  assert.deepEqual(b.errors, {});
+  assert.ok(Math.abs(a.volume - b.volume) / a.volume < 1e-6, `${a.volume} vs ${b.volume}`);
+  eng.dispose();
+});
+
+test("DXF import: a closed spline comes in as two segments; fit points alone give a spline through them", () => {
+  const w = Math.SQRT1_2;
+  // A full circle as a rational quadratic NURBS (nine control points, knots 0 0 0 1 1 2 2 3 3 4 4 4).
+  const ctrl: V2[] = [[5, 0], [5, 5], [0, 5], [-5, 5], [-5, 0], [-5, -5], [0, -5], [5, -5], [5, 0]];
+  const wts = [1, w, 1, w, 1, w, 1, w, 1];
+  const knots = [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4];
+  const ent = `0\nSPLINE\n8\n0\n70\n9\n71\n2\n72\n${knots.length}\n73\n${ctrl.length}\n${knots.map((k) => `40\n${k}\n`).join("")}${wts.map((k) => `41\n${k}\n`).join("")}${ctrl.map((c) => `10\n${c[0]}\n20\n${c[1]}\n30\n0\n`).join("")}`;
+  const text = `0\nSECTION\n2\nENTITIES\n${ent}0\nENDSEC\n0\nEOF\n`;
+  const imp = importOutlines("dxf", text);
+  assert.equal(imp.closed, 1);
+  const path = imp.profiles[0] as PathProfile;
+  assert.equal(path.type, "path");
+  assert.equal(path.segs.length, 2);
+  const eng = new Engine();
+  const r = eng.rebuild([sketch("s", XY, imp.profiles), extrude("e", "s", 1)]);
+  assert.deepEqual(r.errors, {});
+  // The kernel integrates the volume of a rational surface to about 4e-4 here; the area of the face is exact.
+  assert.ok(Math.abs(r.volume - Math.PI * 25) < 0.05, `volume ${r.volume}`);
+  // Fit points only.
+  const fit = `0\nSECTION\n2\nENTITIES\n0\nSPLINE\n8\n0\n70\n0\n71\n3\n11\n0\n21\n0\n11\n3\n21\n4\n11\n7\n21\n2\n11\n10\n21\n0\n0\nENDSEC\n0\nEOF\n`;
+  const f = importOutlines("dxf", fit);
+  assert.equal(f.open, 1);
+  const seg = (f.profiles[0] as PathProfile).segs[0];
+  assert.ok(seg.spline && "through" in seg.spline && seg.spline.through.length === 2);
+  eng.dispose();
+});
+
+test("Split and Trim work on a spline; Extend refuses it", () => {
+  const sk = { profiles: [lens([[3, 4], [7, 2]]) as Profile], dims: [] };
+  const sp = split(sk, 0, 2, [5, 3.3]);
+  assert.ok(sp);
+  const path = sp!.sketch.profiles[0] as PathProfile;
+  const splines = path.segs.filter((s) => s.spline);
+  assert.equal(splines.length, 2);
+  // The two pieces together are the same curve: same area under the closed profile.
+  const before = profileArea(sk.profiles[0]);
+  assert.ok(Math.abs(profileArea(path) - before) < 1e-9, `${profileArea(path)} vs ${before}`);
+  // A vertical line across the spline: Trim removes the part of the spline beyond the crossing.
+  const cut: Profile = { type: "poly", pts: [[5, -5], [5, 10]], construction: false };
+  const tr = trim({ profiles: [sk.profiles[0], cut], dims: [] }, 0, 2, [8.5, 1]);
+  assert.ok(tr);
+  assert.ok(tr!.index >= 0);
+  assert.equal(extend({ profiles: [sk.profiles[0]], dims: [] }, 0, 2, [1, 1]), null);
 });

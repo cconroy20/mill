@@ -249,7 +249,10 @@ function basisFunctions(kn: number[], p: number, k: number, u: number): number[]
 /** The B-spline of a segment from point a to point b. */
 export function splineCurve(a: V2, b: V2, s: SplineData): BSpline {
   if (isThrough(s)) return interpolate([a, ...s.through, b]);
-  return s;
+  // The ends of the curve are the points of the segment, even if one of them was moved without the curve.
+  const n = s.poles.length;
+  if (s.poles[0][0] === a[0] && s.poles[0][1] === a[1] && s.poles[n - 1][0] === b[0] && s.poles[n - 1][1] === b[1]) return s;
+  return { ...s, poles: s.poles.map((p, i) => (i === 0 ? [a[0], a[1]] : i === n - 1 ? [b[0], b[1]] : p) as V2) };
 }
 
 /** The same curve walked the other way. */
@@ -276,13 +279,17 @@ export function mapSpline(s: SplineData, f: (p: V2) => V2): SplineData {
 }
 
 /**
- * The curve with the end points of its segment moved: a through-point spline follows by itself; the first and last
- * poles of an exact B-spline are moved by the same amounts.
+ * The curve with the end points of its segment moved: a through-point spline follows by itself; the poles of an
+ * exact B-spline move by the shift of the end points, blended along the pole list (a shift of both ends alike
+ * moves the whole curve).
  */
 export function moveSplineEnds(s: SplineData, da: V2, db: V2): SplineData {
-  if (isThrough(s)) return s;
+  if (isThrough(s) || (!da[0] && !da[1] && !db[0] && !db[1])) return s;
   const n = s.poles.length;
-  const out: BSpline = { ...s, poles: s.poles.map((p, i) => (i === 0 ? [p[0] + da[0], p[1] + da[1]] : i === n - 1 ? [p[0] + db[0], p[1] + db[1]] : [p[0], p[1]]) as V2) };
+  const out: BSpline = { ...s, poles: s.poles.map((p, i) => {
+    const f = n > 1 ? i / (n - 1) : 0;
+    return [p[0] + da[0] + (db[0] - da[0]) * f, p[1] + da[1] + (db[1] - da[1]) * f] as V2;
+  }) };
   return out;
 }
 
