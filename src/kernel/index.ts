@@ -6,6 +6,7 @@ import * as replicad from "replicad";
 import { makeNative } from "./native.ts";
 import type { Addon } from "./native.ts";
 import type { V3 } from "../model.ts";
+import type { FilletContour } from "../varfillet.ts";
 
 /** The replicad calls of the kernel in use. */
 export let R: any = replicad;
@@ -34,7 +35,12 @@ export interface KernelOps {
    * Fillet or chamfer edges. A chamfer `along` faces (one for each edge) runs the distance along that face, at the
    * angle (radians) from that face.
    */
-  edgeFeature(type: "fillet" | "chamfer", body: any, edges: any[], size: number, along?: { faces: any[]; angle: number }): { shape: any; history: History };
+  edgeFeature(type: "fillet" | "chamfer", body: any, edges: any[], size: number, along?: { faces: any[]; angle: number }, laws?: (number[] | null)[]): { shape: any; history: History };
+  /**
+   * The contours that a fillet of these edges rounds, in the order that `laws` of edgeFeature follows: each a chain of
+   * tangent edges with its vertices and their relative position along the chain.
+   */
+  filletPlan(body: any, edges: any[]): FilletContour[];
   /** The body hollowed to a wall thickness, the given faces left open. Throws if the kernel cannot. */
   thicken(body: any, open: any[], thickness: number, join: "arc" | "intersection"): { shape: any; history: History };
   /**
@@ -168,12 +174,48 @@ const wasmOps: KernelOps = {
       builder.delete();
     }
   },
-  edgeFeature(type, body, edges, size, along) {
+  filletPlan(body, edges) {
+    const oc: any = replicad.getOC();
+    const builder = new oc.BRepFilletAPI_MakeFillet(body.wrapped, oc.ChFi3d_FilletShape.ChFi3d_Rational);
+    try {
+      for (const t of edges) builder.Add(t.wrapped);
+      const out: FilletContour[] = [];
+      for (let ic = 1; ic <= builder.NbContours(); ic++) {
+        const list: any[] = [];
+        for (let j = 1; j <= builder.NbEdges(ic); j++) list.push(replicad.cast(builder.Edge(ic, j)));
+        const nodes: FilletContour["nodes"] = [];
+        const seen: any[] = [];
+        for (const e of list)
+          for (const v of replicad.iterTopo(e.wrapped, "vertex") as Iterable<any>) {
+            if (seen.some((w) => w.IsSame(v))) continue;
+            seen.push(v);
+            const p = (replicad.cast(v) as any).asTuple() as V3;
+            nodes.push({ at: [p[0], p[1], p[2]], u: builder.RelativeAbscissa(ic, v) });
+          }
+        out.push({ closed: builder.Closed(ic), edges: list, nodes });
+      }
+      return out;
+    } finally {
+      builder.delete();
+    }
+  },
+  edgeFeature(type, body, edges, size, along, laws) {
     const oc: any = replicad.getOC();
     const builder = type === "fillet" ? new oc.BRepFilletAPI_MakeFillet(body.wrapped, oc.ChFi3d_FilletShape.ChFi3d_Rational) : new oc.BRepFilletAPI_MakeChamfer(body.wrapped);
     try {
       if (type === "chamfer" && along) edges.forEach((t, i) => builder.AddDA(size, along.angle, t.wrapped, along.faces[i].wrapped));
       else for (const t of edges) builder.Add(size, t.wrapped);
+      laws?.forEach((flat, k) => {
+        if (!flat || flat.length < 4) return;
+        const pairs = new oc.NCollection_Array1_gp_Pnt2d(1, flat.length / 2);
+        for (let m = 0; m < flat.length / 2; m++) {
+          const q = new oc.gp_Pnt2d(flat[2 * m], flat[2 * m + 1]);
+          pairs.SetValue(m + 1, q);
+          q.delete();
+        }
+        builder.SetRadius(pairs, k + 1, 1);
+        pairs.delete();
+      });
       return { shape: replicad.cast(builder.Shape()), history: wasmHistory(oc, builder) };
     } catch (err) {
       builder.delete();
@@ -406,8 +448,9 @@ function nativeOps(k: Addon): KernelOps {
     boolean: (a, b, op) => withHistory(k.booleanWithHistory(a.wrapped, b.wrapped, op === "add" ? "fuse" : "cut", true)),
     prism: (shape, step) => R.cast(k.prism(shape.wrapped, step)),
     pipe: (wire, face) => R.cast(k.pipe(wire.wrapped, face.wrapped)),
-    edgeFeature: (type, body, edges, size, along) =>
-      withHistory(along && type === "chamfer" ? k.chamfer(body.wrapped, edges.map((e: any) => e.wrapped), size, along.faces.map((f: any) => f.wrapped), along.angle) : k[type](body.wrapped, edges.map((e: any) => e.wrapped), size)),
+    edgeFeature: (type, body, edges, size, along, laws) =>
+      withHistory(along && type === "chamfer" ? k.chamfer(body.wrapped, edges.map((e: any) => e.wrapped), size, along.faces.map((f: any) => f.wrapped), along.angle) : k[type](body.wrapped, edges.map((e: any) => e.wrapped), size, laws)),
+    filletPlan: (body, edges) => k.filletPlan(body.wrapped, edges.map((e: any) => e.wrapped)).map((c: any) => ({ closed: c.closed, nodes: c.nodes, edges: c.edges.map((e: any) => R.cast(e)) })),
     thicken: (body, open, thickness, join) => withHistory(k.thicken(body.wrapped, open.map((o: any) => o.wrapped), -thickness, 0.001, join)),
     draft: (body, faces, pull, angle, plane) => withHistory(k.draft(body.wrapped, faces.map((f: any) => f.wrapped), pull, angle, plane.o, plane.n)),
     isValid: (shape) => k.isValid(shape.wrapped),

@@ -23,7 +23,7 @@ import { Engine } from "../engine.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "../engine.ts";
 import { K, R } from "../kernel/index.ts";
 import { add, bulgeThrough, cross, dot, frameOf, norm, scale, sub, toLocal, unit } from "../model.ts";
-import type { EdgeSig, ExtrudeFeature, FaceSig, Feature, Frame, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, V2, V3 } from "../model.ts";
+import type { EdgeSig, ExtrudeFeature, FaceSig, FilletPoint, Feature, Frame, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, V2, V3 } from "../model.ts";
 import { readStream } from "./container.ts";
 import { solidFaces } from "./faces.ts";
 import type { NamePart, SolidFace, SolidFaces } from "./faces.ts";
@@ -54,7 +54,7 @@ type Version = { label: string; feature: Feature; other?: boolean };
 /** `outside` and `missing` are measured only when the trial needs them (see `trial`); the other is left undefined. */
 type Trial = { wrong: number; right: number; outside?: number; missing?: number };
 
-type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "chamfer" | "hole" | "lpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "skip" | "other";
+type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "varfillet" | "chamfer" | "hole" | "lpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "skip" | "other";
 
 function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
   const c = f.record.cls;
@@ -63,6 +63,7 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (tree.planes.has(f.record.id) || /^Plane\d+$/.test(n)) return "skip";
   if (c === "moProfileFeature_c" || /^(3D)?Sketch\d+$/.test(n)) return "sketch";
   if (/HoleWzd/.test(c) || holes.has(f.record.id)) return "hole";
+  if (c === "VarFillet_c" || /^VarFillet\d+$/.test(n)) return "varfillet";
   if (c === "Fillet_c" || /^Fillet\d+$/.test(n)) return "fillet";
   if (c === "Chamfer_c" || /^Chamfer\d+$/.test(n)) return "chamfer";
   if (c === "moRevCut_c" || /^Cut-Revolve\d+$/.test(n)) return "revcut";
@@ -485,6 +486,9 @@ export class FeatureImporter {
           case "fillet":
           case "chamfer":
             this.edges(f, kind);
+            break;
+          case "varfillet":
+            this.edges(f, "fillet", true);
             break;
           case "hole":
             this.hole(f);
@@ -1862,7 +1866,7 @@ export class FeatureImporter {
     ]);
   }
 
-  private edges(f: SwFeature, kind: "fillet" | "chamfer"): void {
+  private edges(f: SwFeature, kind: "fillet" | "chamfer", vary = false): void {
     if (!f.edges?.length) {
       // A blend that left no face of its own in the stored solid (later features cut away or replaced every face it
       // made) does not shape the finished part: it passes over. The final volume check catches a blend that mattered.
@@ -1872,7 +1876,9 @@ export class FeatureImporter {
       }
       throw new Fail("The edges of this feature are not read yet");
     }
-    const size = (f.params.D1 ?? 0) * 1000;
+    // A variable-radius fillet gives each edge two radii, D0, D01, D02, ...: edge k takes the pair 2k and 2k + 1.
+    const radiusAt = (i: number): number => (f.params[i === 0 ? "D0" : `D0${i}`] ?? NaN) * 1000;
+    const size = vary ? radiusAt(0) : (f.params.D1 ?? 0) * 1000;
     if (!(size > 0)) throw new Fail("The size of this feature is not read yet");
     // A chamfer of a distance and an angle (D2), or of two distances (D1 and D3): the angle from the face that the
     // distance runs along. Which face that is, and from which face SolidWorks measures the angle, the stored solid
@@ -1885,6 +1891,7 @@ export class FeatureImporter {
     }
     const r = this.last ?? this.build();
     const sigs: EdgeSig[] = [];
+    const metas: EdgeMeta[] = [];
     // Edge k + 1 of each signature, and whether its face is in the stored solid.
     const which: number[] = [];
     const kept = (k: number) => (this.solid?.faces ?? []).some((g) => g.names.some((nm) => nm.some((p) => p.feature === f.record.id && p.values[0] === k + 1)));
@@ -1915,6 +1922,7 @@ export class FeatureImporter {
       for (const x of [m, ...extra]) {
         taken.add(x);
         sigs.push({ m: x.m, d: x.d, type: x.type, len: x.len, adj: x.adj, ...(x.name ? { name: x.name } : {}) });
+        metas.push(x);
         which.push(k);
       }
       // Edge k makes the face (feature, k + 1).
@@ -1930,6 +1938,7 @@ export class FeatureImporter {
       this.choose(f, kind, versions);
       return;
     }
+    if (vary) return this.varFillet(f, id, sigs, metas, which, radiusAt);
     const make = (edges: EdgeSig[]): Feature => {
       const feat: Feature = kind === "fillet" ? { id, name: f.record.name, type: "fillet", radius: size, edges } : { id, name: f.record.name, type: "chamfer", distance: size, edges };
       if (this.suppressing) feat.suppressed = true;
@@ -1962,6 +1971,43 @@ export class FeatureImporter {
       for (const k of out) faces.delete(`${f.record.id}:${k}`);
     }
     this.base = null;
+  }
+
+  /**
+   * A fillet with a radius at each end of each edge. The end faces of an edge (the last two faces of its reference)
+   * say which end takes the first of the two radii; where they do not say, and for the transition between the ends,
+   * each choice is built and the stored solid decides.
+   */
+  private varFillet(f: SwFeature, id: string, sigs: EdgeSig[], metas: EdgeMeta[], which: number[], radiusAt: (i: number) => number): void {
+    const edges = f.edges!;
+    const onFace = (p: V3, n: SwFaceName): boolean => {
+      const gs = this.solidFaces(n).filter((g) => g.type === "PLANE" || g.type === "CYLINDER");
+      return gs.length > 0 && gs.some((g) => pointOn(p, g));
+    };
+    const ends = (reversed: boolean): FilletPoint[] => {
+      const out: FilletPoint[] = [];
+      metas.forEach((m, j) => {
+        const k = which[j];
+        const [ra, rb] = [radiusAt(2 * k), radiusAt(2 * k + 1)];
+        // The first radius is at the end on the third face of the reference and the second at the end on the
+        // fourth, when those faces tell the ends apart; otherwise at the first end the kernel gives.
+        const [f2, f3] = [edges[k].faces[2], edges[k].faces[3]];
+        const asGiven = Number(onFace(m.a, f2)) + Number(onFace(m.b, f3));
+        const other = Number(onFace(m.b, f2)) + Number(onFace(m.a, f3));
+        const flip = other > asGiven;
+        const swap = flip !== reversed;
+        out.push({ at: m.a, radius: swap ? rb : ra }, { at: m.b, radius: swap ? ra : rb });
+      });
+      return out;
+    };
+    if (![...Array(2 * edges.length).keys()].every((i) => radiusAt(i) > 0)) throw new Fail("The radii of this feature are not read");
+    const versions: Version[] = [];
+    for (const reversed of [false, true])
+      for (const transition of ["smooth", "straight"] as const) {
+        const feature: Feature = { id, name: f.record.name, type: "fillet", radius: radiusAt(0), edges: sigs, variable: { transition, points: ends(reversed) } };
+        versions.push({ label: `${transition} change of radius${reversed ? ", ends reversed" : ""}`, feature });
+      }
+    this.choose(f, "fillet", versions, false);
   }
 
   /** The face of the stored solid that bears a SolidWorks face name, or null. */

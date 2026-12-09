@@ -4,11 +4,13 @@
 
 import { solvedProfiles } from "./sketchdims.ts";
 import { refKey } from "./refkey.ts";
+import { filletLaws } from "./varfillet.ts";
 import { pointInMesh, recognizeHoles } from "./recognize.ts";
 import type { RecognizedHole } from "./recognize.ts";
 import { K, R } from "./kernel/index.ts";
 import type {
   AdjFace,
+  FilletMark,
   AxisRef,
   EdgeSig,
   ExtrudeFeature,
@@ -86,6 +88,8 @@ export interface BuildResult {
   frames: Record<string, Frame>;
   /** The lines of the reference axes, by feature id. */
   axes: Record<string, Line>;
+  /** For a variable fillet, by feature id: the vertices of its edges and the radius at each, where the part is shown. */
+  marks?: Record<string, FilletMark[]>;
   volume: number;
   /** True for a surface body: faces that enclose no volume (a file of surfaces). Volume and mass do not apply. */
   surface?: boolean;
@@ -127,6 +131,8 @@ interface CacheEntry {
   profiles?: Profile[];
   /** For a sheet metal feature: what its flat pattern needs. */
   sheet?: SheetInfo;
+  /** For a variable fillet: its vertices and the radius at each. */
+  marks?: FilletMark[];
   /** For an Orient: how the part was moved. The frames and axes of earlier features are reported moved the same way. */
   place?: Place;
   error?: string;
@@ -1133,15 +1139,26 @@ export class Engine {
           if (!(f.angle > 0 && f.angle < 90)) throw new Error("The angle must be between 0 and 90 degrees");
           along = { faces: targets.map((t) => distanceFace(body, t, !!f.flip)), angle: (f.angle * Math.PI) / 180 };
         }
+        // A variable radius: the radius law of each contour that has a radius of its own somewhere.
+        let lawsFor: ((shrink: number) => (number[] | null)[]) | undefined;
+        if (f.type === "fillet" && f.variable) {
+          const vary = f.variable;
+          const plan = K.filletPlan(body, targets);
+          const diag = this.bodyDiag(body);
+          const make = (shrink: number) => filletLaws(plan, vary.points, f.radius, vary.transition !== "straight", diag, shrink);
+          entry.marks = make(0).marks;
+          lawsFor = (shrink) => make(shrink).laws;
+        }
         let made: Named;
         try {
-          made = this.edgeFeature(f.id, f.type, size, { shape: body, names }, targets, along);
+          made = this.edgeFeature(f.id, f.type, size, { shape: body, names }, targets, along, lawsFor?.(0));
         } catch (err) {
           // A blend as wide as a face next to the edge takes the whole face, which the kernel cannot do: a size
           // smaller by 0.5 um leaves a strip of that face too narrow to see. The strip must stay well above the
           // 0.1 um to which the kernel fits blend surfaces, or later booleans on the part go wrong without an error.
           try {
-            made = this.edgeFeature(f.id, f.type, size - Math.min(FULL_ROUND, 0.05 * size), { shape: body, names }, targets, along);
+            const less = Math.min(FULL_ROUND, 0.05 * size);
+            made = this.edgeFeature(f.id, f.type, size - less, { shape: body, names }, targets, along, lawsFor?.(less));
           } catch {
             // The kernel gives no reason here; an edge blend nearly always fails because the size does not fit.
             throw err instanceof Error && !/WebAssembly/.test(String(err)) ? err : new Error(`${noun} could not be built. The ${f.type === "fillet" ? "radius" : "distance"} is probably too large for the edges or the faces next to the edges`);
@@ -1588,14 +1605,14 @@ export class Engine {
   }
 
   /** Fillet or chamfer the given edges. The faces made along the edges are named after the edges. */
-  private edgeFeature(id: string, type: "fillet" | "chamfer", size: number, body: Named, targets: any[], along?: { faces: any[]; angle: number }): Named {
+  private edgeFeature(id: string, type: "fillet" | "chamfer", size: number, body: Named, targets: any[], along?: { faces: any[]; angle: number }, laws?: (number[] | null)[]): Named {
     const topo = topoOf(body.shape);
     const { edges } = namedTopo(body.shape, body.names);
     const nameOf = (t: any): string | undefined => {
       const i = topo.edges.indexOf(t); // the targets are the edge objects of this topology
       return i < 0 ? undefined : edges[i].name;
     };
-    const { shape, history } = K.edgeFeature(type, body.shape, targets, size, along);
+    const { shape, history } = K.edgeFeature(type, body.shape, targets, size, along, laws);
     try {
       if (!R.isShape3D(shape)) throw new Error(`Could not ${type} as a 3d shape`);
       const names = carryNames(history, [{ faces: topo.faces, hashes: topo.hashes, names: body.names }], topoOf(shape), (cand) => {
@@ -1753,6 +1770,7 @@ export class Engine {
     const errors: Record<string, string> = {};
     const frames: Record<string, Frame> = {};
     const axes: Record<string, Line> = {};
+    const marks: Record<string, FilletMark[]> = {};
     // Frames and axes are reported where the part ends up: moved with the part by each Orient later in the list.
     // Rolled back above an Orient, the part stays where that Orient put the part when last built.
     const view: Place[] = [];
@@ -1768,6 +1786,7 @@ export class Engine {
       const moves = later[i];
       if (e.error) errors[f.id] = e.error;
       if (e.frame) frames[f.id] = placeFrame(e.frame, moves);
+      if (e.marks) marks[f.id] = e.marks.map((m) => ({ ...m, at: placePoint(m.at, moves) }));
       if (e.axis) axes[f.id] = moves.length ? { p: placePoint(e.axis.p, moves), d: placeDir(e.axis.d, moves) } : e.axis;
     });
 
@@ -1792,6 +1811,7 @@ export class Engine {
       edges: [],
       errors,
       frames,
+      marks,
       axes,
       volume: 0,
       area: 0,

@@ -247,6 +247,29 @@ export interface FilletFeature extends FeatureBase {
   type: "fillet";
   radius: number;
   edges: EdgeSig[];
+  /**
+   * Radii of their own at vertices of the edges, and between them a smooth or a straight change of radius. A vertex
+   * or an edge without a radius here has `radius`. Absent for one radius all round.
+   */
+  variable?: { transition: "smooth" | "straight"; points: FilletPoint[] };
+}
+
+/**
+ * A radius at a point of the edges of a fillet, in the frame where the fillet is built. It belongs to the nearest
+ * vertex of the chosen edges, so it follows the part through an edit; with `along` it belongs to the nearest place on
+ * an edge instead.
+ */
+export interface FilletPoint {
+  at: V3;
+  radius: number;
+  along?: boolean;
+}
+
+/** A place of a variable fillet that has a radius, as the built fillet reports it: the vertices and the points along. */
+export interface FilletMark {
+  at: V3;
+  radius: number;
+  along?: boolean;
 }
 
 export interface ChamferFeature extends FeatureBase {

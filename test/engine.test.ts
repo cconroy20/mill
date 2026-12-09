@@ -721,3 +721,48 @@ test("a triangle limit gives a lighter mesh of the same solid", () => {
   assert.equal(light.faces.length, fine.faces.length);
   assert.equal(new Engine().rebuild(feats, { maxTriangles: 1e9 }).mesh!.indices.length, fine.mesh!.indices.length);
 });
+
+test("a variable-radius fillet: the volume lies between the two constant fillets, and a straight change matches the estimate", () => {
+  const eng = new Engine();
+  const feats = box(40, 20, 10);
+  const r = eng.rebuild(feats);
+  const yMax = Math.max(...r.edges.map((e) => e.m[1]));
+  const zMax = Math.max(...r.edges.map((e) => e.m[2]));
+  const edge = r.edges.find((e) => e.type === "LINE" && Math.abs(e.d[0]) > 0.9 && Math.abs(e.m[1] - yMax) < 1e-6 && Math.abs(e.m[2] - zMax) < 1e-6)!;
+  const L = edge.len;
+  const end = (s: number): [number, number, number] => [edge.m[0] + (s * L) / 2, edge.m[1], edge.m[2]];
+  const fillet = (radius: number, variable?: Extract<Feature, { type: "fillet" }>["variable"]): Feature => ({ id: "f", type: "fillet", name: "f", radius, edges: [sig(edge)], ...(variable ? { variable } : {}) });
+  const lost = (f: Feature): number => {
+    const b = eng.rebuild([...feats, f]);
+    healthy(b, "variable fillet");
+    assert.equal(b.errors.f, undefined);
+    return r.volume - b.volume;
+  };
+  const k = 1 - Math.PI / 4;
+  const c2 = lost(fillet(2));
+  const c5 = lost(fillet(5));
+  close(c2, k * 4 * L, 1e-6);
+  close(c5, k * 25 * L, 1e-6);
+  const points = [
+    { at: end(-1), radius: 2 },
+    { at: end(1), radius: 5 },
+  ];
+  const straight = lost(fillet(3, { transition: "straight", points }));
+  const smooth = lost(fillet(3, { transition: "smooth", points }));
+  for (const v of [straight, smooth]) assert.ok(v > c2 && v < c5, `between the constant fillets: ${v}`);
+  // The sections across a straight change are quarter-round to the radius there: the volume is k L (r1^2 + r1 r2 + r2^2) / 3.
+  close(straight, (k * L * (4 + 10 + 25)) / 3, 0.02);
+  // The smooth change goes as 3 t^2 - 2 t^3, which has the mean square 13/35 against 1/3 for the straight one.
+  close(smooth, k * L * (4 + 12 * 0.5 + (9 * 13) / 35), 0.02);
+  assert.ok(smooth > straight);
+  // The radius at one end only: the other end keeps the radius of the fillet.
+  const half = lost(fillet(2, { transition: "straight", points: [points[1]] }));
+  close(half, (k * L * (4 + 10 + 25)) / 3, 0.02);
+  // A radius along the edge, between the ends: a larger radius in the middle takes more than the straight change.
+  const mid = lost(fillet(2, { transition: "smooth", points: [{ at: end(0), radius: 5, along: true }] }));
+  assert.ok(mid > c2 && mid < c5);
+  // A fillet as wide as the face still builds, a little smaller, with a variable radius.
+  const wide = eng.rebuild([...feats, fillet(10, { transition: "straight", points: [{ at: end(1), radius: 10 }] })]);
+  assert.equal(wide.errors.f, undefined);
+  eng.dispose();
+});

@@ -70,6 +70,7 @@ sheet: {"id","name","type":"sheet","sketch":sketchId,"thickness":mm,"radius":mm,
   Sheet metal. A sketch holding one "path" profile whose segments form one open chain of lines (no arcs) makes a bent sheet: the chain is one face of the sheet, the thickness lies to the left of the chain as drawn ("flip": true for the right), the sheet is "width" wide along the sketch normal, and each corner becomes a bend with inner radius "radius". A sketch with a closed shape makes a flat plate of the thickness. Holes and cuts added afterward appear in the flat pattern (Export > Flat Pattern).
 
 fillet: {"id","name","type":"fillet","radius":mm,"edges":EDGES}
+  Optional "variable": {"transition":"smooth"|"straight","points":[{"at":[x,y,z],"radius":mm},...]} gives vertices of the chosen edges radii of their own (a vertex without a point has "radius"). A point belongs to the nearest vertex of the edges, so "at" can be the corner position; "along": true puts it on the nearest place on an edge instead. Between two vertices the radius changes smoothly or in a straight line.
 chamfer: {"id","name","type":"chamfer","distance":mm,"edges":EDGES}
 shell: {"id","name","type":"shell","thickness":mm,"faces":[FACE...]}  (hollows the body; the listed faces are removed to open it)
 draft: {"id","name","type":"draft","faces":[FACE...],"neutral":PLANE,"angle":degrees}  (tilts the faces, as on a molded part: each face turns about the line where the face meets the neutral plane, and the part narrows along the normal of the neutral plane; "flip": true narrows the part the other way)
@@ -405,6 +406,12 @@ export async function resolveFeatures(raw: any[], old: PartDocument, kept: Map<s
       }
       if (!sigs.length) return `Feature "${f.id}" selects no edges`;
       f.edges = sigs;
+      if (f.type === "fillet" && f.variable !== undefined) {
+        const v = f.variable;
+        const ok = (p: any) => p && Array.isArray(p.at) && p.at.length === 3 && p.at.every((c: unknown) => typeof c === "number") && typeof p.radius === "number" && p.radius > 0;
+        if (!v || !Array.isArray(v.points) || !v.points.every(ok)) return `Fillet "${f.id}": "variable" needs "points" of the form {"at":[x,y,z],"radius":mm}`;
+        f.variable = { transition: v.transition === "straight" ? "straight" : "smooth", points: v.points.map((p: any) => ({ at: p.at, radius: p.radius, ...(p.along ? { along: true } : {}) })) };
+      }
     } else if (f.type === "pushpull") {
       const s = await face(f.face, `Push/Pull "${f.id}"`);
       if (typeof s === "string") return s;
