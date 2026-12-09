@@ -762,13 +762,25 @@ export class FeatureImporter {
     let sides = new Map<number, string>();
     let sketch = "";
     const sketches: string[] = [];
-    for (const cand of cands) {
-      const made = this.sketch(sk, f.record.id, cand.thin, cand.tag);
-      sketch = made.id;
-      sides = made.sides;
-      sketches.push(sketch);
-      this.versionsOf(f, kind, sketch, two, cand.label ? cand.label + ", " : "", versions);
+    const made = cands.map((cand) => ({ cand, ...this.sketch(sk, f.record.id, cand.thin, cand.tag) }));
+    // A stored face named for a line of the profile shows the line is a wall of the band (not the middle) and, by
+    // its normal, which side the band lies on. The normals of the stored faces point into the material.
+    let use = made;
+    if (isThin) {
+      const walls = this.lineWalls(f, sk);
+      if (walls.length) {
+        const sign = kind === "cut" ? -1 : 1;
+        const side = made.filter((m) => m.cand.tag !== "m" && walls.every((w) => this.bandAgrees(m.id, w, sign)));
+        if (side.length) use = side;
+        else this.notes.push(`${f.record.name}: the stored faces do not settle the side of the band`);
+      }
     }
+    for (const m of use) {
+      sketch = m.id;
+      sides = m.sides;
+      this.versionsOf(f, kind, sketch, two, m.cand.label ? m.cand.label + ", " : "", versions);
+    }
+    for (const m of made) sketches.push(m.id);
     if (!versions.length) throw new Fail("The depth of this feature is not read yet");
     this.made.set(f.record.id, { id, kind, sides });
     this.choose(f, kind, versions);
@@ -811,6 +823,36 @@ export class FeatureImporter {
     }
     const t = ok(good);
     return t && t.right > tol ? good : 0;
+  }
+
+  /** The stored faces of a feature that lie on a line of its profile: the line, a point on it and the stored normal. */
+  private lineWalls(f: SwFeature, sk: SwSketch): { id: number; point: V3; n: V3 }[] {
+    const sw = this.lastSw;
+    const out: { id: number; point: V3; n: V3 }[] = [];
+    if (!sw) return out;
+    for (const face of this.solid?.faces ?? []) {
+      if (face.type !== "PLANE" || !face.n) continue;
+      const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && (x.values.length === 1 || x.values[1] === -1));
+      if (!part) continue;
+      const g = sk.segments.find((q) => q.id === part.values[0] && q.kind === "line");
+      const A = g && sk.points[g.a];
+      if (!g || !A) continue;
+      out.push({ id: g.id, point: add(sw.o, add(scale(sw.x, A[0]), scale(sw.y, A[1]))), n: face.n });
+    }
+    return out;
+  }
+
+  /** True if the band of the profile `sketch` that has line `w.id` for an edge lies on the side `sign` of the stored normal. */
+  private bandAgrees(sketch: string, w: { id: number; point: V3; n: V3 }, sign: number): boolean {
+    const skf = this.doc.find((g) => g.id === sketch) as SketchFeature;
+    const fr = frameOf(skf.plane);
+    for (const pr of skf.profiles) {
+      if (pr.type !== "path" || !pr.segs.some((g) => g.id === w.id)) continue;
+      const c = pr.pts.reduce((a, q) => add(a, add(scale(fr.x, q.x), scale(fr.y, q.y))), [0, 0, 0] as V3);
+      const mid = add(fr.o, scale(c, 1 / pr.pts.length));
+      return sign * dot(sub(mid, w.point), w.n) > 0;
+    }
+    return true;
   }
 
   /** The versions of an extrude or cut of the profile `sketch`: each depth, direction and end condition to try. */
