@@ -2238,6 +2238,42 @@ export class FeatureImporter {
     this.base = null;
   }
 
+  /**
+   * The plane a hole starts on when it was placed on a datum plane: the plane of a hole sketch that lies square to the
+   * bore and holds the bore's position. The normal points out of the part's side of the bore, so the hole runs the way
+   * the stored bore lies from the plane.
+   */
+  private holeStartPlane(f: SwFeature, s0: { bore: SolidFace }, a0: V3): FaceSig | null {
+    const p = s0.bore.p!;
+    // The sketches of every Hole Wizard hole gather under the first hole after them, so look at all of them, the
+    // sketches of this feature first.
+    for (const name of [...f.sketches, ...this.tree.sketches.keys()]) {
+      const sk = this.tree.sketches.get(name);
+      if (!sk?.on || sk.on.kind !== "plane") continue;
+      let sw: SwFrame | null = sk.on.frame;
+      if (!sw) {
+        const pl = this.tree.planes.get(sk.on.plane);
+        const z = pl?.frame && Math.abs(Math.abs(pl.frame.n[2]) - 1) > 1e-9 && pl.offset !== undefined ? pl.offset : (pl?.frame?.o[2] ?? 0);
+        sw = { ...MODEL, o: [0, 0, z] };
+      }
+      if (Math.abs(Math.abs(dot(sw.n, a0)) - 1) > 1e-9) continue;
+      // The sketch holds a point at the bore's position in the plane.
+      const d = sub(p, scale(a0, dot(sub(p, sw.o), a0)));
+      const q = sub(d, sw.o);
+      const at: V2 = [dot(q, sw.x), dot(q, sw.y)];
+      if (!sk.points.some((v) => v && Math.hypot(v[0] - at[0], v[1] - at[1]) < 1e-3)) continue;
+      // Which way the bore lies from the plane: toward the planes of the stored faces across the bore's edges.
+      let side = 0;
+      for (const id of s0.bore.nb) {
+        const g = this.solid?.faces.find((h) => h.id === id);
+        if (g?.type === "PLANE" && g.p) side += dot(sub(g.p, sw.o), a0);
+      }
+      if (Math.abs(side) < 1e-9) continue;
+      return { c: sw.o, n: side < 0 ? a0 : scale(a0, -1) };
+    }
+    return null;
+  }
+
   private holeGroup(f: SwFeature, specs: { kind: "simple" | "counterbore" | "countersink"; bore: SolidFace; point?: SolidFace; csk?: SolidFace; cb?: SolidFace; floor?: SolidFace; top: SolidFace; inst: { wrap: NamePart[]; i: number; faces: Map<number, SolidFace> } }[], id: string, name: string, faceNames: Map<string, string>): void {
     type Spec = (typeof specs)[number];
     const s0 = specs[0];
@@ -2251,8 +2287,10 @@ export class FeatureImporter {
     );
     faces.sort((g, h) => Math.hypot(...sub(g.c, p0)) - Math.hypot(...sub(h.c, p0)));
     const face = faces[0];
-    if (!face) throw new Fail("The face the holes start on is not in the part as rebuilt");
-    const sig = { c: face.c, n: face.n, ...(face.name ? { name: face.name } : {}) };
+    // A Hole Wizard hole placed on a datum plane has no face to start on: it drills from the plane.
+    const startPlane = face ? null : this.holeStartPlane(f, s0, a0);
+    if (!face && !startPlane) throw new Fail("The face the holes start on is not in the part as rebuilt");
+    const sig = face ? { c: face.c, n: face.n, ...(face.name ? { name: face.name } : {}) } : startPlane!;
     const fr = frameOf({ kind: "face", sig });
     // Depth below the face, along the hole.
     const below = (q: V3) => -dot(sub(q, fr.o), fr.n);
@@ -2291,6 +2329,7 @@ export class FeatureImporter {
       name,
       type: "hole",
       face: sig,
+      ...(startPlane ? { fromPlane: true } : {}),
       positions,
       kind: tapped ? "tapped" : s0.kind,
       standard: /^M\d|mm|for M\d/.test(f.record.name) ? "iso" : "inch",

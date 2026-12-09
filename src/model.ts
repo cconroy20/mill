@@ -347,6 +347,8 @@ export type HoleFit = "close" | "normal" | "loose";
 export interface HoleFeature extends FeatureBase {
   type: "hole";
   face: FaceSig;
+  /** The holes start on the plane through `face.c` square to `face.n` (a Hole Wizard hole placed on a datum plane), not on a face of the part. */
+  fromPlane?: boolean;
   positions: V2[];
   kind: HoleKind;
   standard: "iso" | "inch";

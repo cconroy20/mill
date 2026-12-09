@@ -1080,9 +1080,13 @@ export class Engine {
 
   /** The drill tool for every position of a hole feature, as one solid, and the frame the holes sit in. */
   private buildHoleTool(f: HoleFeature, body: any, names: Names): { shape: any; frame: Frame; pts: V2[] } {
-    const hit = locateFace(body, f.face, names).found;
-    if (!hit) throw refError("The face for the holes", locateFace(body, f.face, names), "Pick the face again.");
-    const frame = frameOf({ kind: "face", sig: { c: hit.meta.c, n: hit.meta.n } });
+    let sig: FaceSig = f.face;
+    if (!f.fromPlane) {
+      const hit = locateFace(body, f.face, names).found;
+      if (!hit) throw refError("The face for the holes", locateFace(body, f.face, names), "Pick the face again.");
+      sig = { c: hit.meta.c, n: hit.meta.n };
+    }
+    const frame = frameOf({ kind: "face", sig });
     const pts = holeToolProfile(f, this.bodyDiag(body) + 1);
     let tool: any = null;
     for (const [u, v] of f.positions) {
