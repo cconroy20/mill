@@ -179,6 +179,19 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
     const closed = closeGaps(outline, others.filter((g) => !g.stale), pt) ?? closeGaps(outline, others, pt);
     open = closed ?? prune(open.filter((g) => [g.a, g.b].every((v) => degrees(open).get(v)! <= 2) || swept.has(g.id)));
   }
+  if (open.length && swept.size) {
+    // Separate outlines of one sketch: a feature extrudes the outlines whose entities swept faces of its own and leaves
+    // the others to the feature that made them (two bosses on one sketch).
+    const comp: SwSegment[][] = [];
+    for (const g of open) {
+      const hit = comp.filter((c) => c.some((h) => [h.a, h.b].some((v) => v === g.a || v === g.b)));
+      const merged = [g, ...hit.flat()];
+      for (const c of hit) comp.splice(comp.indexOf(c), 1);
+      comp.push(merged);
+    }
+    const mine = comp.filter((c) => c.some((g) => swept.has(g.id)));
+    if (mine.length && mine.length < comp.length) open = mine.flat();
+  }
   if (open.length) {
     const used = new Set<number>();
     for (const g of open) used.add(g.a).add(g.b);
@@ -599,7 +612,9 @@ export class FeatureImporter {
     if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
     const { profiles, sides } = profilesOf(sk, sw, frameOf(plane), this.swept(feature), thin, rib);
     this.lastSw = sw;
-    const id = `sw${sk.id}${tag}`;
+    // A sketch that a second feature extrudes in other outlines (a feature with no sketch of its own) gets a new profile.
+    let id = `sw${sk.id}${tag}`;
+    while (this.doc.some((g) => g.id === id)) id += `_${feature}`;
     const name = sk.name.replace(/^Sketch(\d+)$/, "Profile$1");
     const feat: SketchFeature = { id, name, type: "sketch", plane, profiles };
     this.doc.push(feat);
@@ -622,6 +637,13 @@ export class FeatureImporter {
 
   private sketchOf(f: SwFeature): SwSketch {
     // The last profile that holds an outline: a lone line among the sketches of a feature is a direction or a guide.
+    if (!f.sketches.length) {
+      // A feature with no sketch of its own that is no mirror extrudes other outlines of the sketch of the feature
+      // before it (the faces it made are named for the entities of that sketch).
+      const at = this.index.get(f.record.id) ?? 0;
+      const prev = this.tree.features[at - 1];
+      if (prev?.sketches.length) return this.sketchFrom(prev.sketches);
+    }
     return this.sketchFrom(f.sketches);
   }
 
@@ -746,7 +768,7 @@ export class FeatureImporter {
     for (const face of this.solid?.faces ?? []) {
       if (face.type !== "PLANE" || !face.p || !face.n || Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
       // A cap carries a name for each loop of the profile, so any of the names of the feature may be the cap's.
-      const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && x.values[0] === 1 && x.values.slice(1).every((y) => y === 0));
+      const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && x.values[0] === 1 && x.values.slice(1).every((y) => y === 0 || y === 100000));
       if (part) return Math.abs(dot(sub(face.p, fr.o), fr.n));
     }
     // A cap named as a start cap that lies off the profile plane is the end cap seen from the other side (a boss
@@ -758,6 +780,17 @@ export class FeatureImporter {
       if (part && part.values[0] === 0 && part.values.slice(1).every((x) => x === 0)) far = Math.max(far, Math.abs(dot(sub(face.p, fr.o), fr.n)));
     }
     return far > 1e-6 * (1 + Math.hypot(...fr.o)) ? far : 0;
+  }
+
+  /** The signed height of the end cap of the feature above the profile plane (along the Mill normal), or 0 if it has none. */
+  private capHeight(f: SwFeature, sketch: string): number {
+    const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+    for (const face of this.solid?.faces ?? []) {
+      if (face.type !== "PLANE" || !face.p || !face.n || Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
+      const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && x.values[0] === 1 && x.values.slice(1).every((y) => y === 0 || y === 100000));
+      if (part) return dot(sub(face.p, fr.o), fr.n);
+    }
+    return 0;
   }
 
   /** For the log: the direction of an extrude along the normal of the SolidWorks sketch. */
@@ -938,8 +971,11 @@ export class FeatureImporter {
       } else throw new Fail(`Mill cannot find the depth of an extrude ${what}`);
     } else if (two) versions.push({ label: `${why}${d1} mm each way`, feature: { ...base, distance: 2 * d1, symmetric: true } });
     else {
-      // The end condition was not found: try each.
-      if (d1 > 0) {
+      // The end condition was not found. A feature with no depth of its own (the other outlines of a sketch) has the
+      // end cap in the stored solid, and the side of the profile plane it lies on gives the direction; else try each.
+      const h = f.params.D1 === undefined && kind === "extrude" ? this.capHeight(f, sketch) : 0;
+      if (h) versions.push({ label: `${why}blind ${d1} mm (end cap)`, feature: { ...base, distance: d1, ...(h < 0 ? { flip: true } : {}) } });
+      else if (d1 > 0) {
         versions.push({ label: `${why}blind ${d1} mm`, feature: { ...base, distance: d1 } });
         versions.push({ label: `${why}blind ${d1} mm, reversed`, feature: { ...base, distance: d1, flip: true } });
         versions.push({ label: `${why}mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
@@ -1344,6 +1380,13 @@ export class FeatureImporter {
     const at = this.index.get(f.record.id) ?? 0;
     const prev = this.tree.features[at - 1];
     if (!prev || !this.solid) return false;
+    // A mirror copies every face of the original, side faces included; a feature that made faces the original has no
+    // twin for (the side faces of other outlines of the same sketch, say) is a profile of its own, not a mirror.
+    const twinOf = (mine: NamePart) => this.solid!.faces.find((o) => o.names.some((nm) => nm.length === 1 && nm[0].feature === prev.record.id && nm[0].values.join(",") === mine.values.join(",")));
+    for (const g of this.solid.faces) {
+      const mine = g.names.map((nm) => nm[nm.length - 1]).find((x) => x.feature === f.record.id);
+      if (mine && !twinOf(mine)) return false;
+    }
     const mid: V3[] = [];
     let N: V3 | null = null;
     for (const g of this.solid.faces) {
