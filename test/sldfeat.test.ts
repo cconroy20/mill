@@ -164,9 +164,12 @@ test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async
   // the Right and Front Planes (Front Plane stores no frame); Mirror4 also copies the copies of Mirror2 (a mirror of a mirror,
   // named 300:(298:...) in the stored solid), so the corner notch has four images. The tapers of the three drafted
   // extrudes lean the way the planes of their stored faces do. Draft5 finds the neutral face (the floor of
-  // Cut-Extrude1) and its eight corner walls, and the file stops there: the kernel cannot draft the walls.
-  assert.equal(r.failed?.name, "Draft5");
-  assert.match(r.failed?.reason ?? "", /cannot be drafted/);
+  // Cut-Extrude1) and its eight corner walls. Cut-Extrude3 is an open profile of two lines at a corner: the outward
+  // normals of its stored walls put the closed profile on the far side of the corner, and the walls lie above the
+  // profile plane, so the cut runs that way (through the boss, as in the stored solid). With the walls where the stored
+  // solid has them, Draft5 drafts; the file stops at the Clearance Hole after it (the face the holes start on).
+  assert.equal(r.failed?.name, "9/16 Clearance Hole1");
+  assert.ok(r.features.some((g) => g.name === "Draft5" && g.type === "draft"), "Draft5 drafts the corner walls");
   assert.ok(r.features.some((g) => g.type === "mirror" && (g as any).source === "sw298"), "Mirror4 copies the copy that Mirror2 made");
   const c3 = r.features.find((g) => g.name === "Cut-Extrude3");
   assert.ok(c3 && c3.type === "extrude" && c3.throughAll, "Cut-Extrude3 cuts through all");
