@@ -1,0 +1,100 @@
+// Identify as Hole: a cut of circles becomes a Hole feature, with a screw size, in the place of the cut.
+import assert from "node:assert/strict";
+import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+
+const results = [];
+const step = async (name, fn) => {
+  try { await fn(); results.push(`ok   ${name}`); }
+  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-identifyhole-${name.replace(/\W+/g, "_")}`); }
+};
+const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
+const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(900); };
+const XY10 = { kind: "base", name: "XY", offset: 10 };
+const plate = [
+  { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 80, h: 50 }] },
+  { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 10, op: "add" },
+  // Two clearance holes for M5 screws (5.5 mm, the normal fit), through.
+  { id: "s2", type: "sketch", name: "Profile 2", plane: XY10, profiles: [{ type: "circle", x: -20, y: 0, r: 2.75 }, { type: "circle", x: 20, y: 0, r: 2.75 }] },
+  { id: "c2", type: "extrude", name: "Cut 1", sketch: "s2", distance: 10, op: "cut", throughAll: true },
+  // A blind hole of 4.2 mm, the tap drill of M5, 6 deep.
+  { id: "s3", type: "sketch", name: "Profile 3", plane: XY10, profiles: [{ type: "circle", x: 0, y: 12, r: 2.1 }] },
+  { id: "c3", type: "extrude", name: "Cut 2", sketch: "s3", distance: 6, op: "cut" },
+  // A slot, which stays a cut.
+  { id: "s4", type: "sketch", name: "Profile 4", plane: XY10, profiles: [{ type: "rect", x: 0, y: -15, w: 20, h: 4 }] },
+  { id: "c4", type: "extrude", name: "Cut 3", sketch: "s4", distance: 2, op: "cut" },
+];
+const open = async (features) => {
+  await page.evaluate((fs) => window.mill.setDocument({ format: "mill-part", version: 1, name: "plate", units: "mm", features: fs }), features);
+  await waitBuild();
+};
+const identify = async (id) => {
+  await page.evaluate((i) => window.mill.actions.selectFeature(i), id); await settle(300);
+  await page.click("#identifyhole"); await waitBuild();
+};
+
+await page.goto(url);
+await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+
+await step("a through cut of two 5.5 mm circles becomes one M5 clearance hole feature in the place of the cut", async () => {
+  await open(plate);
+  const before = await st("s.result.volume");
+  await identify("c2");
+  assert.deepEqual(await st("s.doc.features.map((f) => f.type)"), ["sketch", "extrude", "hole", "sketch", "extrude", "sketch", "extrude"]);
+  const h = await st("s.doc.features[2]");
+  assert.equal(h.kind, "simple");
+  assert.equal(h.standard, "iso");
+  assert.equal(h.size, "M5");
+  assert.equal(h.fit, "normal");
+  assert.equal(h.custom, undefined);
+  assert.equal(h.throughAll, true);
+  assert.equal(h.diameter, 5.5);
+  assert.deepEqual(h.positions.map((q) => q.map((v) => +v.toFixed(6))), [[-20, 0], [20, 0]]);
+  assert.deepEqual(await st("s.result.errors"), {});
+  assert.ok(Math.abs((await st("s.result.volume")) - before) < 1e-6 * before);
+  assert.equal(await st("s.selFeature"), h.id);
+  assert.match(await page.textContent("#toast"), /Cut 1 is now Hole 1/);
+  await shot("identifyhole-1-through");
+});
+
+await step("a blind 4.2 mm cut keeps the diameter, takes the M5 size and ends in a drill point; Undo brings the cut back", async () => {
+  const before = await st("s.result.volume");
+  await identify("c3");
+  const h = await st("s.doc.features.find((f) => f.type === 'hole' && !f.throughAll)");
+  assert.equal(h.size, "M5");
+  assert.equal(h.custom, true);
+  assert.equal(h.diameter, 4.2);
+  assert.equal(h.depth, 6);
+  assert.deepEqual(await st("s.result.errors"), {});
+  // The drill point: a cone of radius 2.1 and height 2.1 / tan 59°.
+  const point = (Math.PI / 3) * 2.1 ** 2 * (2.1 / Math.tan((59 * Math.PI) / 180));
+  assert.ok(Math.abs(before - (await st("s.result.volume")) - point) < 1e-3, "the drill point");
+  // The hole takes a thread from the inspector like any hole.
+  await page.evaluate(() => window.mill.actions.undo()); await waitBuild();
+  assert.equal(await st("s.doc.features.some((f) => f.id === 'c3')"), true);
+  assert.ok(Math.abs((await st("s.result.volume")) - before) < 1e-6 * before);
+});
+
+await step("a cut of other shapes stays a cut and says why", async () => {
+  await identify("c4");
+  assert.equal(await st("s.doc.features.some((f) => f.id === 'c4')"), true);
+  assert.match(await page.textContent("#toast"), /Only a cut of circles can become a hole/);
+});
+
+await step("on a part laid on its side by an Orient, the hole lands where the cut was", async () => {
+  const side = { c: [0, -25, 5], n: [0, -1, 0] };
+  await open([...plate, { id: "o", type: "orient", name: "Orient 1", face: side, spin: 0 }]);
+  const before = await st("s.result.volume");
+  const box = await st("s.result.bbox");
+  await identify("c2");
+  assert.deepEqual(await st("s.result.errors"), {});
+  assert.ok(Math.abs((await st("s.result.volume")) - before) < 1e-6 * before);
+  assert.deepEqual(await st("s.result.bbox"), box);
+  const h = await st("s.doc.features.find((f) => f.type === 'hole')");
+  assert.deepEqual(h.face.n.map((v) => Math.round(v)), [0, 0, 1]);
+  assert.deepEqual(h.positions.map((q) => q.map((v) => +v.toFixed(6))), [[-20, 0], [20, 0]]);
+});
+
+console.log(results.join("\n"));
+console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
+await browser.close(); await server.close();
+process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);

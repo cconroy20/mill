@@ -48,6 +48,7 @@ import type {
 } from "./model.ts";
 import {
   add,
+  cross,
   dist,
   dot,
   emptyDocument,
@@ -95,7 +96,7 @@ import { openTour } from "./tutorial.ts";
 import type { ShowKit, Tour, TourStep } from "./tutorial.ts";
 import { canMove, featureBlocks, moveBlock, moveFeature } from "./order.ts";
 import type { FeatureBlock } from "./order.ts";
-import { applyHoleNumbers, chamferNotes, defaultHole, HOLE_STANDARDS, holeNotes, holeNumbers, INSERT_SOURCE, INSERTS, insertOf, sizeOf, standardOf } from "./holes.ts";
+import { applyHoleNumbers, chamferNotes, defaultHole, drillPointLength, HOLE_STANDARDS, holeNotes, holeNumbers, INSERT_SOURCE, INSERTS, insertOf, sizeOf, standardOf } from "./holes.ts";
 
 /** What a new sketch turns into when it is finished. */
 type Then = "add" | "cut" | "revolve";
@@ -1267,6 +1268,121 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Pro
   foundHoles = null;
   selectFeature(hole.id);
   toast(`${holes.length} hole${holes.length === 1 ? " is" : "s are"} now a Hole feature`);
+}
+
+/**
+ * Make a cut of circles into Hole features, which take screw sizes, threads, counterbores and countersinks. The holes
+ * start on the flat face the profile lies on, run the way the cut runs, as deep as the cut or through all, and take
+ * the place of the cut in the list (one Hole for each diameter). The profile goes too, unless another feature uses
+ * the profile. A diameter that is the clearance hole of a standard screw takes that size and fit; otherwise the hole
+ * keeps the diameter and takes the screw size nearest to the diameter.
+ */
+async function identifyAsHole(f: ExtrudeFeature): Promise<void> {
+  if (state.mode.kind !== "idle" || f.op !== "cut") return;
+  const sk = featureById(f.sketch);
+  if (sk?.type !== "sketch") return;
+  const shapes = sk.profiles.filter((p) => !p.construction);
+  if (!shapes.length || shapes.some((p) => p.type !== "circle")) return toast("Only a cut of circles can become a hole. This profile holds other shapes", 5000);
+  if (f.symmetric) return toast("A hole runs one way from a face. This cut runs both ways from the profile", 5000);
+  const k = indexOf(f.id);
+  const users = features().filter((g) => g.id !== f.id && JSON.stringify(g).includes(`"${f.id}"`));
+  // The part as built just before the cut, as shown.
+  const r = await kernel.rebuild(features(), k);
+  void rebuild(); // back to the view as it was
+  if (!r?.mesh) return toast("The part could not be built up to this cut. Try again", 4000);
+  const frame = r.frames[sk.id];
+  if (!frame) return toast("The profile of this cut has an error", 4000);
+  const n: V3 = f.flip ? scale(frame.n, -1) : frame.n; // the outward normal of the face the holes start on
+  const tol = 1e-5 * Math.max(1, dist(r.bbox!.min, r.bbox!.max));
+  const pos = r.mesh.positions;
+  const idx = r.mesh.indices;
+  const onFace = (faceId: number, p: V3): boolean => {
+    const g = r.mesh!.faceGroups.find((q) => q.faceId === faceId);
+    if (!g) return false;
+    const at = (i: number): V3 => [pos[3 * idx[i]], pos[3 * idx[i] + 1], pos[3 * idx[i] + 2]];
+    for (let t = g.start; t < g.start + g.count; t += 3) {
+      const [a, b, c] = [at(t), at(t + 1), at(t + 2)];
+      // Inside the triangle when the three sub-areas, signed along the normal, are all positive.
+      const side = (u: V3, v: V3) => dot(cross(sub(v, u), sub(p, u)), n);
+      const area = dot(cross(sub(b, a), sub(c, a)), n);
+      const e = -1e-9 * Math.abs(area) - tol * tol;
+      if (Math.sign(area) * side(a, b) >= e && Math.sign(area) * side(b, c) >= e && Math.sign(area) * side(c, a) >= e) return true;
+    }
+    return false;
+  };
+  const groups = new Map<string, { face: FaceMeta; r: number; at: V3[] }>();
+  for (const c of shapes as { x: number; y: number; r: number }[]) {
+    const at = toWorld(frame, [c.x, c.y]);
+    const face = r.faces.find((q) => q.planar && dot(q.n, n) > 0.9999 && Math.abs(dot(sub(at, q.c), q.n)) < tol && onFace(q.id, at));
+    if (!face) return toast("The cut does not start on a flat face of the part, so the cut cannot become a hole", 5000);
+    const key = `${face.id}:${c.r.toFixed(6)}`;
+    const g = groups.get(key) ?? { face, r: c.r, at: [] };
+    g.at.push(at);
+    groups.set(key, g);
+  }
+  if (groups.size > 1 && users.some((g) => g.type === "pattern")) return toast("A pattern repeats this cut, and the cut holds more than one diameter. Make the circles one size first", 5000);
+  // Faces and points of the part as shown, moved back to where the features before the cut are built.
+  const v = r.view ?? [];
+  // Snap away the rounding noise of the turn back, and -0.
+  const tidy = (x: number): number => Math.round(x * 1e9) / 1e9 || 0;
+  const tidy3 = (p: V3): V3 => [tidy(p[0]), tidy(p[1]), tidy(p[2])];
+  const holes: HoleFeature[] = [];
+  const named: Feature[] = [...features()];
+  for (const g of groups.values()) {
+    const sig: FaceSig = { c: tidy3(unplacePoint(g.face.c, v)), n: tidy3(unplaceDir(g.face.n, v)), ...(g.face.name ? { name: g.face.name } : {}) };
+    const hf = faceFrame(sig);
+    const d = 2 * g.r;
+    const std = standardSize(d);
+    const hole = {
+      ...defaultHole("simple", std.standard, std.size, std.fit),
+      id: newId("ho"),
+      type: "hole",
+      name: nextName(named, "Hole"),
+      face: sig,
+      positions: g.at.map((p) => toLocal(hf, unplacePoint(p, v)).map(tidy) as V2),
+      diameter: d,
+      throughAll: !!f.throughAll,
+      depth: f.distance,
+      ...(std.exact ? {} : { custom: true }),
+    } as HoleFeature;
+    holes.push(hole);
+    named.push(hole);
+  }
+  const before = state.result?.volume ?? 0;
+  const bar = rollback !== null ? features()[rollback]?.id : undefined;
+  const dropSketch = !features().some((g) => g.id !== f.id && g.id !== sk.id && JSON.stringify(g).includes(`"${sk.id}"`));
+  edit(() => {
+    const list = features();
+    list.splice(indexOf(f.id), 1, ...holes);
+    if (dropSketch) list.splice(indexOf(sk.id), 1);
+    for (const g of list) if (g.type === "pattern" && g.source === f.id) g.source = holes[0].id;
+    if (bar !== undefined) rollback = bar === f.id ? indexOf(holes[0].id) : indexOf(bar);
+  });
+  await rebuild();
+  const after = state.result;
+  const errs = after ? holes.map((h) => after.errors[h.id]).filter(Boolean) : ["no result"];
+  // A blind hole ends in a drill point, which the flat bottom of the cut did not have.
+  const points = f.throughAll ? 0 : holes.reduce((sum, h) => sum + h.positions.length * (Math.PI / 3) * (h.diameter / 2) ** 2 * drillPointLength(h.diameter / 2), 0);
+  if (errs.length || !after || Math.abs(after.volume - before) > points + 1e-6 * Math.max(before, 1)) {
+    undo();
+    return toast(errs[0] ?? "The holes did not match the cut, so the cut stays a cut", 5000);
+  }
+  selectFeature(holes[0].id);
+  toast(holes.length === 1 ? `${f.name} is now ${holes[0].name}` : `${f.name} is now ${holes.map((h) => h.name).join(", ")}`);
+}
+
+/** The screw size of a round hole: the size and fit whose clearance hole has the diameter, else the nearest size. */
+function standardSize(d: number): { standard: "iso" | "inch"; size: string; fit: HoleFit; exact: boolean } {
+  const order = getLengthUnit() === "in" ? [...HOLE_STANDARDS].reverse() : HOLE_STANDARDS;
+  for (const st of order)
+    for (const z of st.sizes)
+      for (const fit of st.fits) if (Math.abs((z.clearance[fit] ?? Infinity) - d) < 5e-3) return { standard: st.id, size: z.id, fit, exact: true };
+  // No clearance hole has the diameter: the size whose clearance or tap drill comes nearest, keeping the diameter.
+  let best = { standard: order[0].id, size: order[0].sizes[0].id, err: Infinity };
+  for (const st of order)
+    for (const z of st.sizes)
+      for (const v of [...Object.values(z.clearance), z.tapDrill]) if (v !== undefined && Math.abs(v - d) < best.err) best = { standard: st.id, size: z.id, err: Math.abs(v - d) };
+  return { standard: best.standard, size: best.size, fit: "normal", exact: false };
 }
 
 // ---------- Hole tool ----------
@@ -3335,7 +3451,14 @@ function renderInspectorBody(): void {
       if (f.op === "cut") el.append(checkField("Through all", () => !!f.throughAll, (v) => edit(() => (f.throughAll = v || undefined))));
       el.append(checkField("Symmetric about the profile plane", () => !!f.symmetric, (v) => edit(() => (f.symmetric = v || undefined))));
       el.append(checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined))));
-      el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile")));
+      el.append(
+        h(
+          "div",
+          { class: "btnrow" },
+          h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
+          f.op === "cut" ? h("button", { class: "btn", id: "identifyhole", title: "Make this cut of circles a Hole feature, with screw sizes, threads, counterbores and countersinks", onclick: () => void identifyAsHole(f) }, "Identify as Hole") : null,
+        ),
+      );
       break;
     }
     case "revolve": {
