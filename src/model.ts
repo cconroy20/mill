@@ -1,6 +1,9 @@
 // Document model for Mill: a part is an ordered list of features.
 // This file depends only on the pure text layout (text.ts), so that the UI, the engine and the tests share it.
 import { flatten, letterDepths, textBox, textContours } from "./text.ts";
+import { reverseSpline, sampleSpline, splineAreaTerm, splineCurve } from "./spline.ts";
+import type { BSpline, SplineData } from "./spline.ts";
+export type { BSpline, SplineData } from "./spline.ts";
 
 export type V3 = [number, number, number];
 export type V2 = [number, number];
@@ -68,9 +71,10 @@ type ProfileShape =
    * Closed outline of lines and arcs. Edge k runs from vertex k to vertex k + 1 (the last edge closes the outline).
    * bulge[k] bends edge k into an arc: the tangent of a quarter of the included angle, positive for a
    * counterclockwise arc (0 or missing: a straight line). fillet[k] rounds the corner at vertex k with that radius
-   * where two straight edges meet; the vertex stays the sharp corner the two lines would make.
+   * where two straight edges meet; the vertex stays the sharp corner the two lines would make. curves[k], when set,
+   * makes edge k a spline from vertex k to vertex k + 1 (the loops of a path carry their splines this way).
    */
-  | { type: "poly"; pts: V2[]; bulge?: number[]; fillet?: number[] }
+  | { type: "poly"; pts: V2[]; bulge?: number[]; fillet?: number[]; curves?: (SplineData | null)[] }
   | { type: "slot"; x1: number; y1: number; x2: number; y2: number; r: number } // rounded slot between two centers
   /** A line of text centered on (x, y): size is the height of a capital letter, rot the turn in degrees. */
   | { type: "text"; x: number; y: number; text: string; size: number; rot?: number }
@@ -86,12 +90,16 @@ export interface PathPoint {
   x: number;
   y: number;
 }
-/** A line from point a to point b, or an arc with the given bulge (as for an outline edge). */
+/**
+ * A line from point a to point b, or an arc with the given bulge (as for an outline edge), or, with `spline`, a
+ * curve from a to b: through the points it holds, or an exact B-spline (spline.ts). A spline segment ignores bulge.
+ */
 export interface PathSegment {
   id: number;
   a: number;
   b: number;
   bulge?: number;
+  spline?: SplineData;
 }
 export type PathProfile = Extract<Profile, { type: "path" }>;
 
@@ -772,6 +780,8 @@ export interface PathSeg {
   edge: number;
   /** For a corner fillet, the vertex the fillet rounds. */
   corner?: number;
+  /** For a spline edge, the curve from a to b (bulge is 0). */
+  curve?: BSpline;
 }
 
 /** Center, radius, start angle and signed sweep (radians, positive counterclockwise) of the arc from a to b with the given bulge. */
@@ -815,7 +825,7 @@ export function polySegments(p: Extract<Profile, { type: "poly" }>): PathSeg[] {
   const arcs: (number | null)[] = new Array(n).fill(null);
   for (let k = 0; k < n; k++) {
     const r = p.fillet?.[k] || 0;
-    if (!(r > 0) || n < 3 || bulge(k - 1) || bulge(k)) continue;
+    if (!(r > 0) || n < 3 || bulge(k - 1) || bulge(k) || p.curves?.[(k - 1 + n) % n] || p.curves?.[k]) continue;
     const v = p.pts[k];
     const prev = p.pts[(k - 1 + n) % n];
     const next = p.pts[(k + 1) % n];
@@ -836,7 +846,9 @@ export function polySegments(p: Extract<Profile, { type: "poly" }>): PathSeg[] {
   const out: PathSeg[] = [];
   for (let k = 0; k < n; k++) {
     const j = (k + 1) % n;
-    out.push({ a: leave[k], b: enter[j], bulge: bulge(k), edge: k });
+    const cv = p.curves?.[k];
+    if (cv) out.push({ a: leave[k], b: enter[j], bulge: 0, edge: k, curve: splineCurve(p.pts[k], p.pts[j], cv) });
+    else out.push({ a: leave[k], b: enter[j], bulge: bulge(k), edge: k });
     if (arcs[j] !== null) out.push({ a: enter[j], b: leave[j], bulge: arcs[j]!, edge: -1, corner: j });
   }
   return out;
@@ -885,10 +897,14 @@ export function profileOutline(p: Profile, segments = 64): V2[] {
       return out;
     }
     case "poly": {
-      if (!p.bulge?.some(Boolean) && !p.fillet?.some(Boolean)) return p.pts.map((q) => [q[0], q[1]] as V2);
+      if (!p.bulge?.some(Boolean) && !p.fillet?.some(Boolean) && !p.curves?.some(Boolean)) return p.pts.map((q) => [q[0], q[1]] as V2);
       const out: V2[] = [];
       for (const sg of polySegments(p)) {
         out.push([sg.a[0], sg.a[1]]);
+        if (sg.curve) {
+          out.push(...sampleSpline(sg.curve, Math.max(4, Math.ceil(segments / 4))).slice(1, -1));
+          continue;
+        }
         if (!sg.bulge) continue;
         const arc = bulgeArc(sg.a, sg.b, sg.bulge);
         const n = Math.max(2, Math.ceil((Math.abs(arc.sweep) / (2 * Math.PI)) * segments));
@@ -907,7 +923,7 @@ export function profileOutline(p: Profile, segments = 64): V2[] {
         const a = at.get(sg.a);
         const b = at.get(sg.b);
         if (!a || !b) continue;
-        out.push(...segmentPoints(a, b, sg.bulge || 0, segments));
+        out.push(...(sg.spline ? sampleSpline(splineCurve(a, b, sg.spline), Math.max(4, Math.ceil(segments / 4))) : segmentPoints(a, b, sg.bulge || 0, segments)));
       }
       return out.length ? out : p.pts.map((q) => [q.x, q.y] as V2);
     }
@@ -946,15 +962,7 @@ export function profileArea(p: Profile): number {
       return Math.PI * p.r * p.r;
     case "poly": {
       // Shoelace sum over the chords, plus the circular segment between each arc and its chord.
-      let a = 0;
-      for (const sg of polySegments(p)) {
-        a += (sg.a[0] * sg.b[1] - sg.b[0] * sg.a[1]) / 2;
-        if (sg.bulge) {
-          const arc = bulgeArc(sg.a, sg.b, sg.bulge);
-          a += (arc.r * arc.r * (arc.sweep - Math.sin(arc.sweep))) / 2;
-        }
-      }
-      return Math.abs(a);
+      return Math.abs(signedArea(p));
     }
     case "slot":
       return Math.PI * p.r * p.r + 2 * p.r * Math.hypot(p.x2 - p.x1, p.y2 - p.y1);
@@ -1102,9 +1110,16 @@ export function pathChains(p: PathProfile): { loops: PathLoop[]; openEnds: numbe
     let pts = chain.map((c) => [at.get(c.from)!.x, at.get(c.from)!.y] as V2);
     // Walking a segment from b to a turns its arc the other way.
     let bulge = chain.map((c) => (c.seg.bulge || 0) * (c.seg.a === c.from ? 1 : -1));
+    // A spline walked from b to a runs the other way.
+    let curves: (SplineData | null)[] = chain.map((c) => (c.seg.spline ? (c.seg.a === c.from ? c.seg.spline : reverseSpline(c.seg.spline)) : null));
     let segIds = chain.map((c) => c.seg.id);
     let ptIds = chain.map((c) => c.from);
-    const poly = (): Extract<Profile, { type: "poly" }> => (bulge.some(Boolean) ? { type: "poly", pts, bulge } : { type: "poly", pts });
+    const poly = (): Extract<Profile, { type: "poly" }> => {
+      const out: Extract<Profile, { type: "poly" }> = { type: "poly", pts };
+      if (bulge.some(Boolean)) out.bulge = bulge;
+      if (curves.some(Boolean)) out.curves = curves;
+      return out;
+    };
     if (signedArea(poly()) < 0) {
       // Reverse to counterclockwise: edge k of the reversed outline is old edge n - 1 - k, walked backward.
       const n = pts.length;
@@ -1112,7 +1127,11 @@ export function pathChains(p: PathProfile): { loops: PathLoop[]; openEnds: numbe
       const rid = ptIds.map((_, k) => ptIds[(n - k) % n]);
       const rb = bulge.map((_, k) => -bulge[(((n - 1 - k) % n) + n) % n]);
       const rs = segIds.map((_, k) => segIds[(((n - 1 - k) % n) + n) % n]);
-      pts = rp; ptIds = rid; bulge = rb; segIds = rs;
+      const rc = curves.map((_, k) => {
+        const c = curves[(((n - 1 - k) % n) + n) % n];
+        return c ? reverseSpline(c) : null;
+      });
+      pts = rp; ptIds = rid; bulge = rb; segIds = rs; curves = rc;
     }
     loops.push({ poly: poly(), segIds, ptIds });
   }
@@ -1124,6 +1143,10 @@ export function pathChains(p: PathProfile): { loops: PathLoop[]; openEnds: numbe
 function signedArea(p: Extract<Profile, { type: "poly" }>): number {
   let a = 0;
   for (const sg of polySegments(p)) {
+    if (sg.curve) {
+      a += splineAreaTerm(sg.curve);
+      continue;
+    }
     a += (sg.a[0] * sg.b[1] - sg.b[0] * sg.a[1]) / 2;
     if (sg.bulge) {
       const arc = bulgeArc(sg.a, sg.b, sg.bulge);
@@ -1189,7 +1212,7 @@ export function nextName(features: Feature[], base: string): string {
  * closed loop or circle. Points are in sketch coordinates; bulge[k] bends the segment from point k to the next.
  * Returns a message if the sketch holds no usable path.
  */
-export function sweepSpine(profiles: Profile[]): { pts: V2[]; bulge: number[]; closed: boolean } | string {
+export function sweepSpine(profiles: Profile[]): { pts: V2[]; bulge: number[]; closed: boolean; curves?: (SplineData | null)[] } | string {
   const live = profiles.filter((p) => !p.construction && !p.external);
   for (const p of live) {
     if (p.type !== "path") continue;
@@ -1200,6 +1223,7 @@ export function sweepSpine(profiles: Profile[]): { pts: V2[]; bulge: number[]; c
       const at = new Map(p.pts.map((q) => [q.id, q]));
       const pts: V2[] = [];
       const bulge: number[] = [];
+      const curves: (SplineData | null)[] = [];
       let from = chains.openEnds[0];
       let prev = -1;
       for (let guard = 0; guard <= p.segs.length; guard++) {
@@ -1208,15 +1232,16 @@ export function sweepSpine(profiles: Profile[]): { pts: V2[]; bulge: number[]; c
         pts.push([q.x, q.y]);
         if (!seg) break;
         bulge.push((seg.bulge || 0) * (seg.a === from ? 1 : -1));
+        curves.push(seg.spline ? (seg.a === from ? seg.spline : reverseSpline(seg.spline)) : null);
         prev = seg.id;
         from = seg.a === from ? seg.b : seg.a;
       }
-      if (pts.length >= 2 && bulge.length === pts.length - 1) return { pts, bulge, closed: false };
+      if (pts.length >= 2 && bulge.length === pts.length - 1) return curves.some(Boolean) ? { pts, bulge, closed: false, curves } : { pts, bulge, closed: false };
     }
     if (chains.openEnds.length > 2) return "The path of a sweep must be one chain: this profile has more than one open chain";
     if (chains.loops.length) {
       const poly = chains.loops[0].poly;
-      return { pts: poly.pts, bulge: poly.pts.map((_q, k) => poly.bulge?.[k] ?? 0), closed: true };
+      return { pts: poly.pts, bulge: poly.pts.map((_q, k) => poly.bulge?.[k] ?? 0), closed: true, ...(poly.curves?.some(Boolean) ? { curves: poly.curves } : {}) };
     }
   }
   for (const p of live) {

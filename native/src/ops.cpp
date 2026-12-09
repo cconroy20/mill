@@ -26,7 +26,11 @@
 #include <BRep_Tool.hxx>
 #include <TopLoc_Location.hxx>
 #include <GC_MakeArcOfCircle.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <Geom_Circle.hxx>
+#include <TColStd_Array1OfInteger.hxx>
+#include <TColStd_Array1OfReal.hxx>
+#include <TColgp_Array1OfPnt.hxx>
 #include <ShapeFix_Face.hxx>
 #include <ShapeFix_Solid.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
@@ -91,6 +95,38 @@ static Napi::Value HistoryGenerated(const Napi::CallbackInfo& info) {
 
 // ---------- wires and faces ----------
 
+// A B-spline edge from ["b", degree, poles, weights or null, knots, multiplicities]: exact, rational with weights.
+static TopoDS_Edge bsplineEdge(Napi::Array s) {
+  const int degree = s.Get(1u).As<Napi::Number>().Int32Value();
+  Napi::Array pl = s.Get(2u).As<Napi::Array>();
+  Napi::Array kn = s.Get(4u).As<Napi::Array>();
+  Napi::Array mu = s.Get(5u).As<Napi::Array>();
+  const int np = static_cast<int>(pl.Length()), nk = static_cast<int>(kn.Length());
+  TColgp_Array1OfPnt poles(1, np);
+  for (int j = 0; j < np; j++) poles.SetValue(j + 1, toPnt(pl.Get(static_cast<uint32_t>(j))));
+  TColStd_Array1OfReal knots(1, nk);
+  TColStd_Array1OfInteger mults(1, nk);
+  for (int j = 0; j < nk; j++) {
+    knots.SetValue(j + 1, kn.Get(static_cast<uint32_t>(j)).As<Napi::Number>().DoubleValue());
+    mults.SetValue(j + 1, mu.Get(static_cast<uint32_t>(j)).As<Napi::Number>().Int32Value());
+  }
+  Handle(Geom_BSplineCurve) curve;
+  if (s.Get(3u).IsArray()) {
+    Napi::Array wl = s.Get(3u).As<Napi::Array>();
+    TColStd_Array1OfReal weights(1, np);
+    for (int j = 0; j < np; j++) weights.SetValue(j + 1, wl.Get(static_cast<uint32_t>(j)).As<Napi::Number>().DoubleValue());
+    curve = new Geom_BSplineCurve(poles, weights, knots, mults, degree);
+  } else {
+    curve = new Geom_BSplineCurve(poles, knots, mults, degree);
+  }
+  return BRepBuilderAPI_MakeEdge(curve).Edge();
+}
+
+// bspline(["b", ...]): one B-spline edge.
+static Napi::Value BSplineEdge(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value { return ShapeObj::Make(info.Env(), bsplineEdge(info[0].As<Napi::Array>())); });
+}
+
 // wire(segments): segments are ["l", a, b] (line), ["a", a, mid, b] (arc through three points) or
 // ["c", center, normal, radius] (whole circle). The segments must join end to end.
 static Napi::Value Wire(const Napi::CallbackInfo& info) {
@@ -108,6 +144,8 @@ static Napi::Value Wire(const Napi::CallbackInfo& info) {
         GC_MakeArcOfCircle arc(toPnt(s.Get(1u)), toPnt(s.Get(2u)), toPnt(s.Get(3u)));
         if (!arc.IsDone()) throw Napi::Error::New(env, "An arc could not be drawn through its three points");
         edge = BRepBuilderAPI_MakeEdge(arc.Value()).Edge();
+      } else if (t == "b") {
+        edge = bsplineEdge(s);
       } else if (t == "c") {
         gp_Circ circ(gp_Ax2(toPnt(s.Get(1u)), toDir(s.Get(2u))), s.Get(3u).As<Napi::Number>().DoubleValue());
         if (s.Length() > 4) circ = gp_Circ(gp_Ax2(toPnt(s.Get(1u)), toDir(s.Get(2u)), toDir(s.Get(4u))), s.Get(3u).As<Napi::Number>().DoubleValue());
@@ -404,6 +442,7 @@ void initOps(Napi::Env env, Napi::Object exports) {
   addFn(env, exports, "historyModified", HistoryModified);
   addFn(env, exports, "historyGenerated", HistoryGenerated);
   addFn(env, exports, "wire", Wire);
+  addFn(env, exports, "bspline", BSplineEdge);
   addFn(env, exports, "wireOf", WireOf);
   addFn(env, exports, "face", Face);
   addFn(env, exports, "outerWire", OuterWire);
