@@ -210,7 +210,8 @@ test("ftc_06 reads a rib as an extrude of the region its profile sweeps, and a b
   await initKernel();
   const r = await importFeatures(part("nist_ftc_06_asme1_rd_sw1802.SLDPRT"));
   // Read through every feature, Fillet2 included (its edges meet a cylinder seam, which the import moves off the edge);
-  // about 0.8% of the volume still differs from the stored solid.
+  // about 0.3% of the volume still differs from the stored solid (the rib, which SolidWorks grows to the part, and
+  // seven blend faces of Fillet2 that the edge list does not name).
   assert.ok(r.features.some((g) => g.name === "Fillet2"), "Fillet2 reads");
   assert.ok(!r.failed || r.failed.name === "", JSON.stringify(r.failed));
   const rib = r.features.find((g) => g.name === "Rib1");
@@ -294,7 +295,10 @@ test("the suppressed flag is read after the objects that a feature holds", () =>
 test("ftc_10 reads a Body-Move/Copy as a Mill move of the part", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ftc_10_asme1_rb_sw1802.SLDPRT"));
-  // The file is read through the move, the bosses and cuts after it, and Fillet2; about 0.5% of the volume still differs.
+  // The file reads through every feature and matches the stored solid: the clearance holes stop where they first come
+  // out of the part (Up To Next), and the two counterbore edges that SolidWorks listed but did not round are left out.
+  assert.ok(r.ok, JSON.stringify(r.failed));
+  assert.ok(r.notes.some((n) => /Clearance Hole1: 3 simple holes, up to next/.test(n)), "the #5 holes stop at the first exit");
   // The counterbore cut into the bore of Screw1 (Screw2) reads, its bore taken from the neighboring hole.
   assert.ok(r.features.some((g) => g.name === "CBORE for #00 Binding Head Machine Screw2"), "Screw2 reads");
   assert.ok(r.features.some((g) => g.name === "Fillet2"), "Fillet2 reads");
