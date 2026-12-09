@@ -36,7 +36,7 @@ export interface FeatureImport {
   features: Feature[];
   /** The first feature that could not be carried over, and why; absent when every feature was. */
   failed?: { name: string; reason: string };
-  /** Volumes in mm3: of the stored solid, of the rebuilt part, and of their symmetric difference. */
+  /** Volumes in mm3: of the stored solid, of the rebuilt part, and of their symmetric difference (NaN after a stop at a feature, not measured). */
   target: number;
   volume: number;
   difference: number;
@@ -106,6 +106,8 @@ interface Made {
   pattern?: true;
   /** A mirror of features: face copies are the faces of the source with ~m. */
   mirror?: true;
+  /** A mirror: the Mill mirror feature that copies each feature (by SolidWorks feature id) that this mirror copies. */
+  copies?: Map<number, string>;
   /** The faces of a mirror copy made as a stored copy of one feature: the name of the source face, then this. */
   suffix?: string;
 }
@@ -534,12 +536,16 @@ export class FeatureImporter {
     const volume = this.eng.body ? R.measureVolume(this.eng.body) : 0;
     // The boolean of a part with exact B-spline walls against the stored solid can stall for good: a stopped read skips it.
     if (this.splined && failed) return { features: this.doc, failed, target: this.vt, volume, difference: 0, ok: false, notes: this.notes };
-    let difference = Infinity;
-    try {
-      difference = this.difference(this.eng.body);
-    } catch {
-      // The kernel could not combine the part with the stored solid: the robust measure below stands in.
-    }
+    // A part that stopped at a feature is not measured against the stored solid: the two are not alike there, and a
+    // boolean between solids that differ a good deal and share many faces can run away in time and memory. The
+    // difference is NaN for a stop at a feature; only the final volume check measures it.
+    let difference = failed ? NaN : Infinity;
+    if (!failed)
+      try {
+        difference = this.difference(this.eng.body);
+      } catch {
+        // The kernel could not combine the part with the stored solid: the robust measure below stands in.
+      }
     // A sphere on the sphere of the stored solid can fool the kernel's boolean (a cut that hands back its input).
     // Measured again with the hair standoff; the two cuts must also agree with the volumes (body - target = outside -
     // missing), and where they do not, the smaller of the two sums built on one trusted cut stands.
@@ -710,10 +716,11 @@ export class FeatureImporter {
       return inner ? `${inner}@${n.values[0]}` : null;
     }
     if (n.inner && this.made.get(n.feature)?.mirror) {
-      // The mirror image of a face of an extrude, cut or revolve: the face of the source with ~m.
+      // The mirror image of a face of an extrude, cut or revolve, or of a face of another mirror: the face of the source
+      // with ~m, once for each mirror.
       let inner = n;
-      while (inner.inner) inner = inner.inner;
-      if (inner !== n.inner || !/^(extrude|cut|revolve|revcut)$/.test(this.made.get(inner.feature)?.kind ?? "")) return null;
+      while (inner.inner && this.made.get(inner.feature)?.mirror) inner = inner.inner;
+      if (inner.inner || inner === n || !/^(extrude|cut|revolve|revcut)$/.test(this.made.get(inner.feature)?.kind ?? "")) return null;
       const name = this.millName(n.inner);
       return name ? `${name}~m` : null;
     }
@@ -833,11 +840,16 @@ export class FeatureImporter {
    * The face of the part as rebuilt that a SolidWorks face name points to: the face of that Mill name, else (with a
    * frame) a flat face in the plane of the frame.
    */
-  private findFace(n: SwFaceName, sw: SwFrame | null): FaceMeta | null {
+  private findFace(n: SwFaceName, sw: SwFrame | null, stored?: SolidFace | null): FaceMeta | null {
     const faces = (this.last ?? this.build()).faces;
     const name = this.millName(n);
     const onPlane = (f: FaceMeta) => !sw || (f.planar && Math.abs(Math.abs(dot(f.n, sw.n)) - 1) < 1e-9 && Math.abs(dot(sub(f.c, sw.o), sw.n)) < 1e-6 * (1 + Math.hypot(...sw.o)));
-    const named = name ? faces.find((f) => (f.name === name || f.name?.startsWith(name + "#")) && onPlane(f)) : undefined;
+    const hits = name ? faces.filter((f) => (f.name === name || f.name?.startsWith(name + "#")) && onPlane(f)) : [];
+    // Copies can share a name (the mirrors of one feature): the one nearest the plane of the stored face (the face as
+    // rebuilt may lack a draft that a later feature gives the stored face, so the plane is not matched exactly).
+    const g = hits.length > 1 && !sw ? (stored ?? this.solidFace(n)) : null;
+    const gap = (f: FaceMeta): number => (g?.n && g.p ? Math.abs(dot(sub(f.c, g.p), g.n)) : 0);
+    const named = g ? [...hits].sort((a, b) => gap(a) - gap(b))[0] : hits[0];
     if (named) return named;
     if (!sw) return null;
     return faces.find((f) => onPlane(f)) ?? null;
@@ -1353,7 +1365,23 @@ export class FeatureImporter {
     if (!faces.length) throw new Fail("The sides of the drafted extrude were not found");
     const base = { id: `${id}d`, name: `${f.record.name} draft`, type: "draft" as const, faces, neutral: plane, angle };
     const label = `draft ${angle.toPrecision(6)} degrees on ${faces.length} side${faces.length === 1 ? "" : "s"}`;
-    this.choose(f, "draft", [{ label, feature: base }, { label: `${label}, flipped`, feature: { ...base, flip: true } }], "both");
+    let versions: Version[] = [{ label, feature: base }, { label: `${label}, flipped`, feature: { ...base, flip: true } }];
+    // A taper of a degree or two hardly changes the volume, so the trial cannot tell the two ways apart. The planes of
+    // the stored faces of the feature do: the way that puts the most side faces on them is the way the sides lean.
+    const mine = (this.solid?.faces ?? []).filter((g) => g.type === "PLANE" && g.names.some((nm) => nm[0].feature === f.record.id));
+    if (mine.length && !this.suppressing) {
+      const hits = versions.map((v) => {
+        this.doc.push(v.feature);
+        const r = this.build();
+        this.doc.pop();
+        return r.errors[v.feature.id] ? -1 : r.faces.filter((m) => m.name?.startsWith(`${id}.s`) && mine.some((g) => onSurface(m, g))).length;
+      });
+      this.build();
+      if (hits[0] !== hits[1]) versions = [versions[hits[0] > hits[1] ? 0 : 1]];
+      // Faces that later features took over show nothing: a positive angle leans the way the stored faces of the others do.
+      else if ((f.params.D3 ?? 0) > 0) versions = [versions[0]];
+    }
+    this.choose(f, "draft", versions, "both");
   }
 
   /**
@@ -1434,9 +1462,17 @@ export class FeatureImporter {
    * more positions of the hole, already read with it.
    */
   private mirror(f: SwFeature): void {
-    const seeds = new Set<number>();
+    // What the mirror copies: the features whose faces it names, and the mirrors it copies (a face of a mirror of a
+    // mirror is named for the first mirror, which holds the feature). The source is the Mill feature that made the copy.
+    const seeds = new Map<number, string>();
     for (const face of this.solid?.faces ?? [])
-      for (const nm of face.names) if (nm[0].feature === f.record.id && nm.length >= 2) seeds.add(nm[nm.length - 1].feature);
+      for (const nm of face.names) {
+        if (nm[0].feature !== f.record.id || nm.length < 2) continue;
+        const seed = nm[nm.length - 1].feature;
+        const via = nm.length >= 3 ? this.made.get(nm[1].feature)?.copies?.get(seed) : undefined;
+        if (via) seeds.set(seed * 1e6 + nm[1].feature, via);
+        else if (nm.length === 2 || !this.made.get(nm[1].feature)?.mirror) seeds.set(seed, this.made.get(seed)?.id ?? "");
+      }
     // Front Plane has the model axes and stores no frame.
     const frames = f.refs.map((r) => this.tree.planes.get(r)).map((p) => p?.frame ?? (p?.name === "Front Plane" ? { ...MODEL, o: [0, 0, 0] as V3 } : null));
     const frame = frames.find((x) => x);
@@ -1445,7 +1481,11 @@ export class FeatureImporter {
     if (!base || base.kind !== "base" || Math.abs(base.offset ?? 0) > 1e-6) throw new Fail("A mirror in a plane that is not through the origin is not read yet");
     const plane = base.name;
     let k = 0;
-    for (const seed of seeds) {
+    const copies = new Map<number, string>();
+    // In the order the features were made: a cut copies after the boss it cuts.
+    const order = (key: number): number => this.index.get(key >= 1e6 ? Math.floor(key / 1e6) : key) ?? 0;
+    for (const [key, source] of [...seeds].sort((a, b) => order(a[0]) - order(b[0]))) {
+      const seed = key >= 1e6 ? Math.floor(key / 1e6) : key;
       const m = this.made.get(seed);
       if (m?.kind === "hole") continue;
       if (!m || !/^(extrude|cut|revolve|revcut)$/.test(m.kind) || m.pattern) {
@@ -1454,11 +1494,12 @@ export class FeatureImporter {
       }
       const id = k ? `sw${f.record.id}_${k}` : `sw${f.record.id}`;
       const name = k ? `${f.record.name} (${k + 1})` : f.record.name;
-      this.choose(f, "mirror", [{ label: `${name} about ${plane}`, feature: { id, name, type: "mirror", plane, source: m.id } }], "both");
+      this.choose(f, "mirror", [{ label: `${name} about ${plane}`, feature: { id, name, type: "mirror", plane, source } }], "both");
+      if (!copies.has(seed)) copies.set(seed, id);
       k++;
     }
     if (!k) this.notes.push(`${f.record.name}: no feature of the part is copied, left out`);
-    this.made.set(f.record.id, { id: `sw${f.record.id}`, kind: "other", mirror: true });
+    this.made.set(f.record.id, { id: `sw${f.record.id}`, kind: "other", mirror: true, copies });
   }
 
   /**
@@ -1554,14 +1595,28 @@ export class FeatureImporter {
   private draft(f: SwFeature): void {
     const rad = f.params.D1 ?? 0;
     if (!(rad > 0 && rad < Math.PI / 2)) throw new Fail("The angle of the draft is not read yet");
+    // Two stored faces can bear one name: a cap of a drafted feature is named like a side face (same numbers, another
+    // class). The face as rebuilt for each stored face is the one that lies along it.
+    type Entry = { n: SwFaceName; g: SolidFace; m: FaceMeta | null };
+    const parallel = (m: FaceMeta, g: SolidFace): boolean => !!g.n && m.planar && Math.abs(dot(m.n, g.n)) > Math.cos((5 * Math.PI) / 180);
+    const millFor = (n: SwFaceName, g: SolidFace): FaceMeta | null => {
+      const m = this.findFace(n, null, g);
+      if (g.type !== "PLANE" || !g.n || (m && parallel(m, g)) || n.inner || !g.p) return m;
+      const prefix = `sw${n.feature}.`;
+      const near = (this.last ?? this.build()).faces.filter((x) => x.name?.startsWith(prefix) && parallel(x, g));
+      const gap = (x: FaceMeta): number => Math.abs(dot(sub(x.c, g.p!), g.n!));
+      return near.sort((a, b) => gap(a) - gap(b))[0] ?? m;
+    };
     const seen = new Set<string>();
-    const named: { n: SwFaceName; g: SolidFace }[] = [];
+    const named: Entry[] = [];
     for (const grp of f.faceGroups ?? [])
       for (const n of grp.names) {
         if (seen.has(nameKey(n))) continue;
         seen.add(nameKey(n));
-        const g = this.solidFace(n);
-        if (g) named.push({ n, g });
+        for (const g of this.solidFaces(n)) {
+          const m = millFor(n, g);
+          if (!named.some((x) => x.m && x.m === m && x.g === g)) named.push({ n, g, m });
+        }
       }
     const tol = 1e-6;
     const leans = (g: SolidFace, N: V3): boolean =>
@@ -1569,24 +1624,37 @@ export class FeatureImporter {
       (g.type === "CONE" && !!g.a && g.half !== undefined && Math.abs(Math.abs(dot(g.a, N)) - 1) < tol && Math.abs(g.half - rad) < tol);
     // Leaning is mutual, so the neutral face is told apart by the part as rebuilt: the draft leaves the neutral face
     // as it was and turns the faces it tilts.
-    const unturned = (x: { n: SwFaceName; g: SolidFace }): boolean => {
-      const m = this.findFace(x.n, null);
-      return !!m && x.g.type === "PLANE" && !!x.g.n && m.planar && Math.abs(Math.abs(dot(m.n, x.g.n)) - 1) < tol;
+    const unturned = (x: Entry): boolean => !!x.m && x.g.type === "PLANE" && !!x.g.n && x.m.planar && Math.abs(Math.abs(dot(x.m.n, x.g.n)) - 1) < tol;
+    // A draft turns a face about the line where it meets the neutral plane: the face as rebuilt and the stored face (a
+    // turned copy of it) cross in a line that lies in the neutral plane. Of the parallel candidates for the neutral
+    // face, the one that holds the most of these lines is the neutral face.
+    const pivots = (c: Entry, o: Entry): boolean => {
+      const m = o.m;
+      if (!m || !m.planar || !o.g.n || !o.g.p || !c.g.n || !c.g.p) return false;
+      const d = cross(m.n, o.g.n);
+      const dd = dot(d, d);
+      if (dd < 1e-12) return false;
+      const q = scale(add(scale(cross(o.g.n, d), dot(m.n, m.c)), scale(cross(d, m.n), dot(o.g.n, o.g.p))), 1 / dd);
+      return Math.abs(dot(c.g.n, d)) < 1e-6 && Math.abs(dot(sub(q, c.g.p), c.g.n)) < 1e-6 * (1 + norm(q));
     };
-    let best: { neutral: SwFaceName; faces: SwFaceName[] } | null = null;
+    let best: { neutral: Entry; faces: Entry[] } | null = null;
+    let bestScore = [-1, -1];
     for (const c of named) {
       if (c.g.type !== "PLANE" || !c.g.n || !unturned(c)) continue;
-      const faces = named.filter((o) => o !== c && leans(o.g, c.g.n!) && !unturned(o)).map((o) => o.n);
-      if (faces.length && (!best || faces.length > best.faces.length)) best = { neutral: c.n, faces };
+      const faces = named.filter((o) => o !== c && leans(o.g, c.g.n!) && !unturned(o));
+      const score = [faces.filter((o) => pivots(c, o)).length, faces.length];
+      if (faces.length && (score[0] > bestScore[0] || (score[0] === bestScore[0] && score[1] > bestScore[1]))) {
+        best = { neutral: c, faces };
+        bestScore = score;
+      }
     }
     if (!best) throw new Fail("The faces of the draft were not found in the stored solid");
-    const sigOf = (n: SwFaceName, what: string): FaceSig => {
-      const m = this.findFace(n, null);
-      if (!m) throw new Fail(`${what} of ${f.record.name} is not in the part as rebuilt`);
-      return { c: m.c, n: m.n, ...(m.name ? { name: m.name } : {}) };
+    const sigOf = (x: Entry, what: string): FaceSig => {
+      if (!x.m) throw new Fail(`${what} of ${f.record.name} is not in the part as rebuilt`);
+      return { c: x.m.c, n: x.m.n, ...(x.m.name ? { name: x.m.name } : {}) };
     };
     const neutral: PlaneRef = { kind: "face", sig: sigOf(best.neutral, "The neutral face") };
-    const faces = best.faces.map((n, k) => sigOf(n, `Face ${k + 1}`));
+    const faces = best.faces.map((x, k) => sigOf(x, `Face ${k + 1}`));
     const angle = (rad * 180) / Math.PI;
     const base = { id: `sw${f.record.id}`, name: f.record.name, type: "draft" as const, faces, neutral, angle };
     const label = `${faces.length} face${faces.length === 1 ? "" : "s"} at ${angle.toPrecision(6)} degrees`;
@@ -1594,9 +1662,9 @@ export class FeatureImporter {
     // by the face as rebuilt, leans toward the pull. When the flat faces settle the side, no trial is needed.
     const N = neutral.sig.n;
     const sides = new Set<boolean>();
-    best.faces.forEach((n, k) => {
-      const g = this.solidFace(n);
-      if (g?.type !== "PLANE" || !g.n) return;
+    best.faces.forEach((x, k) => {
+      const g = x.g;
+      if (g.type !== "PLANE" || !g.n) return;
       const out = dot(g.n, faces[k].n) >= 0 ? g.n : scale(g.n, -1);
       sides.add(dot(out, N) < 0);
     });
