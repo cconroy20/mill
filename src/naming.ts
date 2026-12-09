@@ -19,6 +19,8 @@
 
 import type { History } from "./kernel/index.ts";
 import type { Frame, Profile, V2, V3 } from "./model.ts";
+import { closestOnSpline } from "./spline.ts";
+import type { BSpline } from "./spline.ts";
 import { bulgeArc, cornerRadius, dot, pathChains, polySegments, sub } from "./model.ts";
 
 /** Face names of one solid, by the hash code of the face. */
@@ -158,6 +160,7 @@ interface Seg2 {
   line?: { a: V2; b: V2 };
   arc?: { c: V2; r: number; a0: number; sweep: number };
   circle?: { c: V2; r: number };
+  curve?: BSpline;
 }
 
 const TAU = Math.PI * 2;
@@ -174,6 +177,7 @@ function distLine(q: V2, a: V2, b: V2): number {
 function distSeg(q: V2, s: Seg2): number {
   if (s.line) return distLine(q, s.line.a, s.line.b);
   if (s.circle) return Math.abs(Math.hypot(q[0] - s.circle.c[0], q[1] - s.circle.c[1]) - s.circle.r);
+  if (s.curve) return closestOnSpline(s.curve, q).dist;
   const { c, r, a0, sweep } = s.arc!;
   let t = (Math.atan2(q[1] - c[1], q[0] - c[0]) - a0) * (sweep < 0 ? -1 : 1);
   t = ((t % TAU) + TAU) % TAU;
@@ -188,7 +192,8 @@ function pathSegs(prefix: string, p: Extract<Profile, { type: "poly" }>): Seg2[]
   for (const sg of polySegments(p)) {
     if (Math.hypot(sg.b[0] - sg.a[0], sg.b[1] - sg.a[1]) <= 1e-9) continue;
     const name = `${prefix}.${sg.edge >= 0 ? sg.edge : `c${sg.corner}`}`;
-    if (!sg.bulge) out.push({ name, line: { a: sg.a, b: sg.b } });
+    if (sg.curve) out.push({ name, curve: sg.curve });
+    else if (!sg.bulge) out.push({ name, line: { a: sg.a, b: sg.b } });
     else out.push({ name, arc: bulgeArc(sg.a, sg.b, sg.bulge) });
   }
   return out;

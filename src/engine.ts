@@ -8,6 +8,7 @@ import { filletLaws } from "./varfillet.ts";
 import { pointInMesh, recognizeHoles } from "./recognize.ts";
 import type { RecognizedHole } from "./recognize.ts";
 import { K, R } from "./kernel/index.ts";
+import { splineCurve } from "./spline.ts";
 import type {
   AdjFace,
   FilletMark,
@@ -67,6 +68,8 @@ export interface EdgeMeta {
   seam: boolean;
   /** The faces that meet at this edge. */
   adj: AdjFace[];
+  /** For a B-spline edge in one plane: the exact curve, in space, running the way the curve does (not necessarily from a to b). */
+  bspline?: { degree: number; poles: V3[]; weights?: number[]; knots: number[]; mults: number[] };
   /** Persistent name: the two faces that meet here (naming.ts). Absent next to a face of an imported solid. */
   name?: string;
 }
@@ -151,6 +154,21 @@ interface Named {
   names: Names;
 }
 
+/** True if the points lie in one plane (to a micrometer for a part a meter across). */
+function planar(pts: V3[]): boolean {
+  const o = pts[0];
+  let n: V3 | null = null;
+  const span = Math.max(...pts.map((p) => dist(p, o)), 1e-9);
+  for (let i = 1; i < pts.length && !n; i++) {
+    for (let j = i + 1; j < pts.length && !n; j++) {
+      const c = cross(sub(pts[i], o), sub(pts[j], o));
+      if (norm(c) > 1e-9 * span * span) n = unit(c);
+    }
+  }
+  if (!n) return true; // all on a line
+  return pts.every((p) => Math.abs(dot(sub(p, o), n!)) < 1e-6 * span);
+}
+
 const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 /** How much smaller (mm) a fillet or chamfer is built when, at its full size, it would take a whole face. */
 export const FULL_ROUND = 5e-4;
@@ -180,11 +198,15 @@ function profileDrawing(p: Profile): any {
       if (!(p.r > 0)) throw new Error("Circle needs a positive radius");
       return (p.rot ? R.drawCircle(p.r).rotate(p.rot) : R.drawCircle(p.r)).translate(p.x, p.y);
     case "poly": {
-      if (p.pts.length < 3 && !(p.pts.length === 2 && p.bulge?.some(Boolean))) throw new Error("An outline needs at least three points, or two points and an arc");
+      if (p.pts.length < 3 && !(p.pts.length === 2 && (p.bulge?.some(Boolean) || p.curves?.some(Boolean)))) throw new Error("An outline needs at least three points, or two points and an arc");
       const segs = polySegments(p).filter((sg) => Math.hypot(sg.b[0] - sg.a[0], sg.b[1] - sg.a[1]) > 1e-9);
       let pen: any = R.draw(segs[0].a);
       segs.forEach((sg, i) => {
         // The last straight piece is left to close(), which draws the closing line.
+        if (sg.curve) {
+          pen = K.bsplineTo(pen, sg.curve);
+          return;
+        }
         if (i === segs.length - 1 && !sg.bulge) return;
         pen = sg.bulge ? pen.threePointsArcTo(sg.b, bulgeMid(sg.a, sg.b, sg.bulge)) : pen.lineTo(sg.b);
       });
@@ -371,7 +393,13 @@ class Topo {
         d = unit(sub(b, a));
       }
       const adj = this.faceOfEdge[ei].map(adjOf);
-      return { id: e.hashCode, m, d, type: e.geomType, len: e.length, a, b, seam: adj.length < 2, adj };
+      const meta: EdgeMeta = { id: e.hashCode, m, d, type: e.geomType, len: e.length, a, b, seam: adj.length < 2, adj };
+      // A B-spline edge that lies in one plane could be projected into a profile: keep its exact curve.
+      if (e.geomType === "BSPLINE_CURVE" && !meta.seam) {
+        const bs = K.edgeBSpline(e);
+        if (bs && bs.poles.length <= 400 && planar(bs.poles)) meta.bspline = bs;
+      }
+      return meta;
     }));
   }
   /** Center of one face, for putting faces that share a name in order. */
@@ -403,7 +431,7 @@ class Topo {
 
 const topoCache = new WeakMap<object, Topo>();
 
-function topoOf(shape: any): Topo {
+export function topoOf(shape: any): Topo {
   let t = topoCache.get(shape);
   if (!t) {
     t = new Topo(shape);
@@ -861,6 +889,12 @@ export class Engine {
       const A = toWorld(path.frame, a);
       const B = toWorld(path.frame, b);
       const bulge = spine.bulge[k] || 0;
+      const cv = spine.curves?.[k];
+      if (cv) {
+        const bs = splineCurve(a, b, cv);
+        edges.push(K.bsplineEdge(bs, bs.poles.map((q) => toWorld(path.frame, q))));
+        continue;
+      }
       edges.push(bulge ? R.makeThreePointArc(A, toWorld(path.frame, bulgeMid(a, b, bulge)), B) : R.makeLine(A, B));
     }
     if (!edges.length) throw new Error("The path of the sweep has no length");
@@ -910,7 +944,7 @@ export class Engine {
     const spine = sweepSpine(profiles);
     const s = f.flip ? -1 : 1;
     if (typeof spine !== "string" && !spine.closed) {
-      if (spine.bulge.some((b) => Math.abs(b) > 1e-12)) throw new Error("Draw the profile of a sheet with lines only. Each corner becomes a bend");
+      if (spine.curves || spine.bulge.some((b) => Math.abs(b) > 1e-12)) throw new Error("Draw the profile of a sheet with lines only. Each corner becomes a bend");
       if (!(f.width > 0)) throw new Error("Width must be positive");
       const sec = sheetSection(spine.pts, f.thickness, f.radius, f.kFactor, !!f.flip);
       if (typeof sec === "string") throw new Error(sec);
@@ -1051,7 +1085,7 @@ export class Engine {
             if (h.index < 0) throw refError(which.length > 1 ? "One of the projected edges" : "The projected edge", h, "Edit the profile, delete that edge and project the edge again.");
             const e = edges[h.index];
             const shape = projectEdge(e, entry.frame!);
-            if (!shape) throw new Error("A projected edge is no longer a line, an arc or a circle");
+            if (!shape) throw new Error("A projected edge is no longer a line, an arc, a circle or a spline");
             const old = f.profiles[k];
             const fresh = { ...shape, external: { m: e.m, d: e.d, type: e.type, len: e.len, adj: e.adj, name: e.name ?? old.external!.name } } as Profile;
             next[k] = fresh;

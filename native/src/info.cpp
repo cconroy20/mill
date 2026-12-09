@@ -1,6 +1,10 @@
 // What a face or an edge is: its kind of surface or curve, where it lies, and its measures.
 #include "common.h"
 #include <BRepAdaptor_Curve.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <TColStd_Array1OfInteger.hxx>
+#include <TColStd_Array1OfReal.hxx>
+#include <TColgp_Array1OfPnt.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
@@ -245,6 +249,39 @@ static Napi::Value CurveData(const Napi::CallbackInfo& info) {
   });
 }
 
+// bsplineData(edge): the B-spline of an edge (in its place in space, trimmed to the edge): { degree, poles, weights?,
+// knots, mults }, in the direction of the curve. Null for an edge that is not a B-spline.
+static Napi::Value BSplineData(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    Napi::Env env = info.Env();
+    BRepAdaptor_Curve c(TopoDS::Edge(ShapeObj::Of(info[0])));
+    if (c.GetType() != GeomAbs_BSplineCurve) return env.Null();
+    Handle(Geom_BSplineCurve) bs = Handle(Geom_BSplineCurve)::DownCast(c.BSpline()->Copy());
+    if (bs.IsNull()) return env.Null();
+    if (bs->IsPeriodic()) bs->SetNotPeriodic();
+    bs->Segment(c.FirstParameter(), c.LastParameter(), 1e-9);
+    Napi::Object o = Napi::Object::New(env);
+    o.Set("degree", bs->Degree());
+    Napi::Array poles = Napi::Array::New(env, bs->NbPoles());
+    for (int i = 1; i <= bs->NbPoles(); i++) poles.Set(static_cast<uint32_t>(i - 1), fromPnt(env, bs->Pole(i)));
+    o.Set("poles", poles);
+    if (bs->IsRational()) {
+      Napi::Array w = Napi::Array::New(env, bs->NbPoles());
+      for (int i = 1; i <= bs->NbPoles(); i++) w.Set(static_cast<uint32_t>(i - 1), bs->Weight(i));
+      o.Set("weights", w);
+    }
+    Napi::Array kn = Napi::Array::New(env, bs->NbKnots());
+    Napi::Array mu = Napi::Array::New(env, bs->NbKnots());
+    for (int i = 1; i <= bs->NbKnots(); i++) {
+      kn.Set(static_cast<uint32_t>(i - 1), bs->Knot(i));
+      mu.Set(static_cast<uint32_t>(i - 1), bs->Multiplicity(i));
+    }
+    o.Set("knots", kn);
+    o.Set("mults", mu);
+    return o;
+  });
+}
+
 // volumeProps(shape): { volume, center }
 static Napi::Value VolumeProps(const Napi::CallbackInfo& info) {
   return guarded(info, [&]() -> Napi::Value {
@@ -382,6 +419,7 @@ void initInfo(Napi::Env env, Napi::Object exports) {
   addFn(env, exports, "edgeAt", EdgeAt);
   addFn(env, exports, "edgeLength", EdgeLength);
   addFn(env, exports, "curveData", CurveData);
+  addFn(env, exports, "bsplineData", BSplineData);
   addFn(env, exports, "volumeProps", VolumeProps);
   addFn(env, exports, "distance", Distance);
   addFn(env, exports, "same", Same);

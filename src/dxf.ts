@@ -2,6 +2,8 @@
 import { flatten, textContours } from "./text.ts";
 import { K, R } from "./kernel/index.ts";
 import type { Frame, Profile, V2, V3 } from "./model.ts";
+import { sampleSpline, splineCurve } from "./spline.ts";
+import type { BSpline } from "./spline.ts";
 import { bulgeArc, cornerRadius, dot, faceFrame, polySegments, profileOutline, sub, unit } from "./model.ts";
 
 /**
@@ -13,6 +15,15 @@ export type Prim =
   | { t: "circle"; c: V2; r: number; layer?: string; key?: string; grp?: string }
   | { t: "arc"; c: V2; r: number; a0: number; a1: number; layer?: string; key?: string; grp?: string } // degrees, counterclockwise from a0 to a1
   | { t: "poly"; pts: V2[]; closed: boolean; layer?: string; key?: string; grp?: string };
+
+/** An exact B-spline (a DXF SPLINE). */
+export interface SplinePrim {
+  t: "spline";
+  bs: BSpline;
+  layer?: string;
+  key?: string;
+  grp?: string;
+}
 
 /** Text on a drawing sheet. `p` is the baseline anchor; `h` is the cap height-ish text height. */
 export interface TextPrim {
@@ -36,14 +47,19 @@ export interface TriPrim {
 }
 /** Everything a drawing sheet can hold. */
 export type SheetPrim = Prim | TextPrim | TriPrim;
+/** What a DXF file can hold: a sheet, and exact splines. */
+export type FilePrim = SheetPrim | SplinePrim;
 
 const n = (v: number): string => {
   const s = (Math.abs(v) < 1e-9 ? 0 : v).toFixed(6);
   return s.replace(/\.?0+$/, "") || "0";
 };
 
-/** Serialize primitives to a DXF R12 file. */
-export function writeDXF(prims: SheetPrim[], opts: { noDefaultLayer?: boolean } = {}): string {
+/** A number of a spline to 15 digits: the curve must come back exact. */
+const nx = (v: number): string => String(Number(v.toPrecision(15)));
+
+/** Serialize primitives to a DXF file (R12, or R2000 when a spline is in it). */
+export function writeDXF(prims: FilePrim[], opts: { noDefaultLayer?: boolean } = {}): string {
   const out: string[] = [];
   const g = (code: number, value: string | number) => {
     out.push(String(code), String(value));
@@ -54,7 +70,8 @@ export function writeDXF(prims: SheetPrim[], opts: { noDefaultLayer?: boolean } 
   g(0, "SECTION");
   g(2, "HEADER");
   g(9, "$ACADVER");
-  g(1, "AC1009");
+  // SPLINE entities need the R13 format or later; a file with none stays R12.
+  g(1, prims.some((p) => p.t === "spline") ? "AC1015" : "AC1009");
   g(9, "$INSUNITS");
   g(70, 4); // millimeters
   g(9, "$MEASUREMENT");
@@ -157,6 +174,35 @@ export function writeDXF(prims: SheetPrim[], opts: { noDefaultLayer?: boolean } 
           g(30 + k, 0);
         }
         break;
+      case "spline": {
+        const bs = p.bs;
+        const kn: number[] = [];
+        bs.knots.forEach((k, i) => {
+          for (let j = 0; j < bs.mults[i]; j++) kn.push(k);
+        });
+        g(0, "SPLINE");
+        g(100, "AcDbEntity");
+        g(8, layer);
+        g(100, "AcDbSpline");
+        g(210, 0);
+        g(220, 0);
+        g(230, 1);
+        g(70, 8 | (bs.weights ? 4 : 0)); // planar, and rational with weights
+        g(71, bs.degree);
+        g(72, kn.length);
+        g(73, bs.poles.length);
+        g(74, 0);
+        g(42, "0.0000001");
+        g(43, "0.0000001");
+        for (const k of kn) g(40, nx(k));
+        if (bs.weights) for (const w of bs.weights) g(41, nx(w));
+        for (const q of bs.poles) {
+          g(10, nx(q[0]));
+          g(20, nx(q[1]));
+          g(30, 0);
+        }
+        break;
+      }
       case "poly":
         g(0, "POLYLINE");
         g(8, layer);
@@ -185,33 +231,62 @@ export function parseDXF(text: string): Prim[] {
 
 /** Like parseDXF, and also reads the TEXT and SOLID entities of a drawing sheet. */
 export function parseDXFSheet(text: string): SheetPrim[] {
+  return parseDXFFile(text).filter((p): p is SheetPrim => p.t !== "spline");
+}
+
+/** Everything parseDXFSheet reads, and the SPLINE entities as exact B-splines. */
+export function parseDXFFile(text: string): FilePrim[] {
   const lines = text.split(/\r?\n/);
   const pairs: [number, string][] = [];
   for (let i = 0; i + 1 < lines.length; i += 2) pairs.push([parseInt(lines[i].trim(), 10), lines[i + 1].trim()]);
-  const prims: SheetPrim[] = [];
+  const prims: FilePrim[] = [];
   let i = pairs.findIndex((p, k) => p[0] === 2 && p[1] === "ENTITIES" && pairs[k - 1]?.[1] === "SECTION");
   if (i < 0) return prims;
   i++;
-  const readEntity = (start: number): { fields: Map<number, string>; next: number } => {
+  const readEntity = (start: number): { fields: Map<number, string>; all: Map<number, string[]>; next: number } => {
     const fields = new Map<number, string>();
+    const all = new Map<number, string[]>();
     let k = start + 1;
     while (k < pairs.length && pairs[k][0] !== 0) {
       fields.set(pairs[k][0], pairs[k][1]);
+      all.set(pairs[k][0], [...(all.get(pairs[k][0]) ?? []), pairs[k][1]]);
       k++;
     }
-    return { fields, next: k };
+    return { fields, all, next: k };
   };
   const num = (f: Map<number, string>, c: number) => parseFloat(f.get(c) ?? "0");
   while (i < pairs.length) {
     const kind = pairs[i][1];
     if (pairs[i][0] !== 0 || kind === "ENDSEC") break;
-    const { fields: f, next } = readEntity(i);
+    const { fields: f, all, next } = readEntity(i);
     const layer = f.get(8);
     if (kind === "LINE") prims.push({ t: "line", a: [num(f, 10), num(f, 20)], b: [num(f, 11), num(f, 21)], layer });
     else if (kind === "CIRCLE") prims.push({ t: "circle", c: [num(f, 10), num(f, 20)], r: num(f, 40), layer });
     else if (kind === "ARC")
       prims.push({ t: "arc", c: [num(f, 10), num(f, 20)], r: num(f, 40), a0: num(f, 50), a1: num(f, 51), layer });
-    else if (kind === "TEXT") {
+    else if (kind === "SPLINE") {
+      // An exact B-spline: the degree, the knots, the control points and, if rational, the weights.
+      const degree = num(f, 71);
+      const list = (c: number) => (all.get(c) ?? []).map(parseFloat);
+      const knots = list(40);
+      const xs = list(10);
+      const ys = list(20);
+      const w = list(41);
+      if (degree >= 1 && xs.length > degree && knots.length === xs.length + degree + 1) {
+        const ks: number[] = [];
+        const ms: number[] = [];
+        for (const k of knots) {
+          if (ks.length && Math.abs(ks[ks.length - 1] - k) < 1e-12) ms[ms.length - 1]++;
+          else {
+            ks.push(k);
+            ms.push(1);
+          }
+        }
+        const bs: BSpline = { degree, poles: xs.map((x, q) => [x, ys[q]] as V2), knots: ks, mults: ms };
+        if (w.length === xs.length) bs.weights = w;
+        prims.push({ t: "spline", bs, layer });
+      }
+    } else if (kind === "TEXT") {
       const al = num(f, 72);
       const at: V2 = f.has(11) ? [num(f, 11), num(f, 21)] : [num(f, 10), num(f, 20)];
       prims.push({ t: "text", p: at, h: num(f, 40), s: f.get(1) ?? "", rot: num(f, 50), align: al === 1 ? "c" : al === 2 ? "r" : "l", layer });
@@ -238,16 +313,24 @@ export function parseDXFSheet(text: string): SheetPrim[] {
 // ---------- sketches ----------
 
 export function profilePrims(p: Profile): Prim[] {
+  return profileFilePrims(p, false) as Prim[];
+}
+
+/** The pieces of a shape for a file: with `exact`, a spline segment is one SPLINE; otherwise a fine open polyline. */
+export function profileFilePrims(p: Profile, exact = true): (Prim | SplinePrim)[] {
   switch (p.type) {
     case "path": {
       // Every segment, open chains included: a line, or a true arc.
       const at = new Map(p.pts.map((q) => [q.id, [q.x, q.y] as V2]));
-      const out: Prim[] = [];
+      const out: (Prim | SplinePrim)[] = [];
       for (const sg of p.segs) {
         const a = at.get(sg.a);
         const b = at.get(sg.b);
         if (!a || !b) continue;
-        if (!sg.bulge) out.push({ t: "line", a, b });
+        if (sg.spline) {
+          const bs = splineCurve(a, b, sg.spline);
+          out.push(exact ? { t: "spline", bs } : { t: "poly", pts: sampleSpline(bs, 24), closed: false });
+        } else if (!sg.bulge) out.push({ t: "line", a, b });
         else {
           const arc = bulgeArc(a, b, sg.bulge);
           const d0 = (arc.a0 * 180) / Math.PI;
@@ -315,7 +398,7 @@ export function profilePrims(p: Profile): Prim[] {
 }
 
 export function sketchToDXF(profiles: Profile[]): string {
-  return writeDXF(profiles.filter((p) => !p.construction).flatMap(profilePrims));
+  return writeDXF(profiles.filter((p) => !p.construction).flatMap((p) => profileFilePrims(p)));
 }
 
 // ---------- faces of the solid ----------

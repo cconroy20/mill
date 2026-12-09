@@ -9,6 +9,7 @@
 //      two points on the same shape, an angle, a parallel or perpendicular line, or an equal size.
 //   3. Where several followers could move, the one further down the chain of references moves most.
 import { bulgeArc, bulgeMid, profileOutline } from "./model.ts";
+import { domain, evalSpline, isThrough, moveSplineEnds, splineCurve } from "./spline.ts";
 import type { Anchor, AnchorAt, DimKind, LineRef, Profile, SizeRef, SketchDim, SketchFeature, V2 } from "./model.ts";
 
 export interface DimProblem {
@@ -122,7 +123,13 @@ export function profilePoint(p: Profile, at: AnchorAt): V2 | null {
     }
     if (at[0] === "m") {
       const e = pathEnds(p, k);
-      return e ? bulgeMid(e[0], e[1], p.segs.find((o) => o.id === k)!.bulge || 0) : null;
+      const sg = p.segs.find((o) => o.id === k)!;
+      if (e && sg.spline) {
+        const bs = splineCurve(e[0], e[1], sg.spline);
+        const [lo, hi] = domain(bs);
+        return evalSpline(bs, (lo + hi) / 2).p;
+      }
+      return e ? bulgeMid(e[0], e[1], sg.bulge || 0) : null;
     }
     return null;
   }
@@ -160,7 +167,7 @@ export function profileLine(p: Profile, edge: number): [V2, V2] | null {
   if (p.type === "slot" && edge === 0) return [[p.x1, p.y1], [p.x2, p.y2]];
   if (p.type === "path") {
     const sg = p.segs.find((o) => o.id === edge);
-    return sg && !sg.bulge ? pathEnds(p, edge) : null;
+    return sg && !sg.bulge && !sg.spline ? pathEnds(p, edge) : null;
   }
   return null;
 }
@@ -175,7 +182,7 @@ export function pathEnds(p: Extract<Profile, { type: "path" }>, seg: number): [V
 
 /** The edge numbers of the lines a shape offers: 0..n-1, or the segment ids of a path. */
 export function lineEdges(p: Profile): number[] {
-  if (p.type === "path") return p.segs.filter((sg) => !sg.bulge).map((sg) => sg.id);
+  if (p.type === "path") return p.segs.filter((sg) => !sg.bulge && !sg.spline).map((sg) => sg.id);
   return Array.from({ length: lineCount(p) }, (_, k) => k);
 }
 
@@ -600,6 +607,18 @@ function rank(M: number[][], cols: number): number {
 const clone = (p: Profile): Profile => JSON.parse(JSON.stringify(p));
 const round9 = (v: number): number => Math.round(v * 1e9) / 1e9;
 
+/** The exact B-splines of a path follow the end points the solver moved. */
+function followEnds(before: Profile, after: Profile): void {
+  if (before.type !== "path" || after.type !== "path") return;
+  const was = new Map(before.pts.map((q) => [q.id, q]));
+  const now = new Map(after.pts.map((q) => [q.id, q]));
+  for (const sg of after.segs) {
+    if (!sg.spline || isThrough(sg.spline)) continue;
+    const a0 = was.get(sg.a), a1 = now.get(sg.a), b0 = was.get(sg.b), b1 = now.get(sg.b);
+    if (a0 && a1 && b0 && b1) sg.spline = moveSplineEnds(sg.spline, [a1.x - a0.x, a1.y - a0.y], [b1.x - b0.x, b1.y - b0.y]);
+  }
+}
+
 function roundProfile(p: Profile): void {
   const o = p as any;
   for (const k of Object.keys(o)) if (typeof o[k] === "number") o[k] = round9(o[k]);
@@ -836,6 +855,7 @@ export function solveSketch(profiles: Profile[], dims: SketchDim[], opts: SolveO
   if (!sol.ok && held.size) sol = attempt(new Set());
   const out = sol.out;
   out.forEach(roundProfile);
+  out.forEach((p, i) => followEnds(profiles[i], p));
 
   equations.forEach((d, k) => {
     if (sol.res[k].some((v) => Math.abs(v) > TOL)) problems.push({ id: d.id, message: "Conflicts with another dimension or constraint" });

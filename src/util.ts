@@ -206,6 +206,7 @@ export const ICONS: Record<string, string> = {
   pushpull: P('<path d="M4 20h16" opacity=".55"/><rect x="6" y="12" width="12" height="5" rx="1"/><path d="M12 12V3M8.5 6.5L12 3l3.5 3.5"/>'),
   orient: P('<path d="M3 19h18"/><path d="M7 19V9l7-4 4 3v11" opacity=".55"/><path d="M16 4a7 7 0 0 1 4 5M20 9l.6-3.4M20 9l-3.3-.8"/>'),
   poly: P('<path d="M5 19L4 8l8-4 8 6-3 9z"/>'),
+  spline: P('<path d="M3.500 17C7 4 11 4 12.500 12S18 20 20.500 7"/><circle cx="3.500" cy="17" r="1.200"/><circle cx="20.500" cy="7" r="1.200"/>'),
   undo: P('<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>'),
   redo: P('<path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>'),
   eye: P('<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),

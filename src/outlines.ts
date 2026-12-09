@@ -1,11 +1,13 @@
 // Flat outlines from a drawing file (DXF or SVG), as shapes of a profile. Lines, arcs and circles are kept exact;
-// ellipses, splines and Bezier curves are fitted with circular arcs to a small tolerance, since a profile is made
-// of lines and arcs. Lengths come out in millimeters. Pure module: text in, profile shapes out.
+// ellipses and Bezier curves are fitted with circular arcs to a small tolerance. A DXF SPLINE with its control points
+// is kept exact, as a spline segment of a path. Lengths come out in millimeters. Pure module: text in, profile shapes out.
 
 import type { PathPoint, PathSegment, Profile, V2 } from "./model.ts";
+import { domain, evalSpline, mapSpline, splitSpline } from "./spline.ts";
+import type { BSpline, SplineData } from "./spline.ts";
 
 /** A piece of an outline: a line or arc from a to b (bulge as in a profile: tan of a quarter of the angle, positive counterclockwise), or a whole circle. */
-type Piece = { a: V2; b: V2; bulge: number } | { c: V2; r: number };
+type Piece = { a: V2; b: V2; bulge: number; spline?: SplineData } | { c: V2; r: number };
 
 export interface OutlineImport {
   profiles: Profile[];
@@ -132,6 +134,7 @@ export function joinPieces(pieces: Piece[]): { profiles: Profile[]; closed: numb
     a: number;
     b: number;
     bulge: number;
+    spline?: SplineData;
   }
   const segs: Seg[] = [];
   const have = new Set<string>();
@@ -146,6 +149,10 @@ export function joinPieces(pieces: Piece[]): { profiles: Profile[]; closed: numb
     const a = nodeOf(p.a);
     const b = nodeOf(p.b);
     if (a === b) continue; // shorter than the joining distance
+    if (p.spline) {
+      segs.push({ a, b, bulge: 0, spline: p.spline });
+      continue;
+    }
     // The same line or arc drawn twice counts once.
     const key = a < b ? `${a},${b},${p.bulge.toFixed(6)}` : `${b},${a},${(-p.bulge).toFixed(6)}`;
     if (have.has(key)) continue;
@@ -177,7 +184,8 @@ export function joinPieces(pieces: Piece[]): { profiles: Profile[]; closed: numb
     const mine = segs.map((_s, k) => k).filter((k) => set[k] === g);
     const used = new Set<number>(mine.flatMap((k) => [segs[k].a, segs[k].b]));
     const ring = [...used].every((n) => at.get(n)!.length === 2) && mine.length >= 2;
-    if (ring) {
+    // A ring with a spline in it stays a path: only a path holds splines.
+    if (ring && !mine.some((k) => segs[k].spline)) {
       // Walk round the ring from its first segment.
       const pts: V2[] = [];
       const bulge: number[] = [];
@@ -214,12 +222,14 @@ export function joinPieces(pieces: Piece[]): { profiles: Profile[]; closed: numb
     const out: PathSegment[] = mine.map((k) => {
       const s = segs[k];
       const seg: PathSegment = { id: 0, a: idOf(s.a), b: idOf(s.b) };
-      if (Math.abs(s.bulge) > 1e-9) seg.bulge = s.bulge;
+      if (s.spline) seg.spline = s.spline;
+      else if (Math.abs(s.bulge) > 1e-9) seg.bulge = s.bulge;
       return seg;
     });
     for (const s of out) s.id = next++;
     profiles.push({ type: "path", pts, segs: out, next });
-    open++;
+    if (ring) closed++;
+    else open++;
   }
   return { profiles, closed, open };
 }
@@ -247,6 +257,8 @@ function movePiece(p: Piece, m: Mat, out: Piece[]): void {
     for (let q = 0; q < 4; q++) fitCurve(f, (q * Math.PI) / 2, ((q + 1) * Math.PI) / 2, out);
     return;
   }
+  // An affine change carries a spline exactly: the poles move, the weights and knots stay.
+  if (p.spline) return void out.push({ a: apply(m, p.a), b: apply(m, p.b), bulge: 0, spline: mapSpline(p.spline, (q) => apply(m, q)) });
   if (Math.abs(p.bulge) < 1e-9 || round) return void out.push({ a: apply(m, p.a), b: apply(m, p.b), bulge: det < 0 ? -p.bulge : p.bulge });
   const { c, r } = arcCenter(p.a, p.b, p.bulge);
   const a0 = Math.atan2(p.a[1] - c[1], p.a[0] - c[0]);
@@ -396,7 +408,34 @@ export function readDXF(text: string): { pieces: Piece[]; units: string; skipped
         const ys = all(f, 20);
         const ctrl: V2[] = xs.map((x, k) => [x, ys[k] ?? 0]);
         const weights = all(f, 41);
-        if (ctrl.length > degree && knots.length === ctrl.length + degree + 1) {
+        const flags = num(f, 70, 0);
+        const first = knots[0];
+        const last = knots[knots.length - 1];
+        const clamped = knots.length > 2 * degree + 1 && knots.slice(0, degree + 1).every((k) => k === first) && knots.slice(-degree - 1).every((k) => k === last);
+        if (ctrl.length > degree && knots.length === ctrl.length + degree + 1 && clamped && !(flags & 2) && (weights.length === 0 || weights.length === ctrl.length)) {
+          // Kept exact: one spline from the first control point to the last (a closed one is cut in two).
+          const ks: number[] = [];
+          const ms: number[] = [];
+          for (const k of knots) {
+            if (ks.length && Math.abs(ks[ks.length - 1] - k) < 1e-12) ms[ms.length - 1]++;
+            else {
+              ks.push(k);
+              ms.push(1);
+            }
+          }
+          const bs: BSpline = { degree, poles: ctrl, knots: ks, mults: ms };
+          if (weights.length) bs.weights = weights;
+          const a = ctrl[0];
+          const b = ctrl[ctrl.length - 1];
+          if (dist(a, b) > 1e-9) local.push({ a, b, bulge: 0, spline: bs });
+          else {
+            const [lo, hi] = domain(bs);
+            const mid = (lo + hi) / 2;
+            const [s1, s2] = splitSpline(bs, mid);
+            const at = evalSpline(bs, mid).p;
+            local.push({ a, b: at, bulge: 0, spline: s1 }, { a: at, b, bulge: 0, spline: s2 });
+          }
+        } else if (ctrl.length > degree && knots.length === ctrl.length + degree + 1) {
           // Each span between two knots is a smooth piece.
           const ends = [...new Set(knots.slice(degree, ctrl.length + 1))].sort((p, q) => p - q);
           const last = ends[ends.length - 1];
@@ -405,7 +444,10 @@ export function readDXF(text: string): { pieces: Piece[]; units: string; skipped
           // No usable control points: straight lines through the fit points.
           const fx = all(f, 11);
           const fy = all(f, 21);
-          for (let k = 0; k + 1 < fx.length; k++) local.push({ a: [fx[k], fy[k]], b: [fx[k + 1], fy[k + 1]], bulge: 0 });
+          if (fx.length >= 3 && Math.hypot(fx[0] - fx[fx.length - 1], fy[0] - fy[fy.length - 1]) > 1e-9) {
+            // A curve given by fit points only: a spline through them.
+            local.push({ a: [fx[0], fy[0]], b: [fx[fx.length - 1], fy[fx.length - 1]], bulge: 0, spline: { through: fx.slice(1, -1).map((x, k) => [x, fy[k + 1]] as V2) } });
+          } else for (let k = 0; k + 1 < fx.length; k++) local.push({ a: [fx[k], fy[k]], b: [fx[k + 1], fy[k + 1]], bulge: 0 });
           if (fx.length < 2) skipped.SPLINE = (skipped.SPLINE ?? 0) + 1;
         }
         break;

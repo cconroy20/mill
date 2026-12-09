@@ -5,6 +5,7 @@
 import * as replicad from "replicad";
 import { makeNative } from "./native.ts";
 import type { Addon } from "./native.ts";
+import type { BSpline } from "../spline.ts";
 import type { V3 } from "../model.ts";
 import type { FilletContour } from "../varfillet.ts";
 
@@ -25,6 +26,10 @@ export interface KernelOps {
   native: boolean;
   /** Center line and radius of a cylindrical face, or null. */
   cylinderAxis(face: any): { p: V3; d: V3; r: number } | null;
+  /** A drawing pen (R.draw) carried along an exact B-spline in the plane of the drawing, from where the pen stands to the last pole. */
+  bsplineTo(pen: any, bs: BSpline): any;
+  /** An exact B-spline as an edge in space; `poles` are the poles already placed in space. */
+  bsplineEdge(bs: BSpline, poles: V3[]): any;
   /** Fuse or cut two solids, with faces on one surface merged. */
   boolean(a: any, b: any, op: "add" | "cut"): { shape: any; history: History };
   /** A shape pushed along a vector. */
@@ -60,6 +65,8 @@ export interface KernelOps {
   faceOnSurface(face: any, onto: any): any | null;
   /** The kind of curve of an edge, with the center, axis and radius of a circle. */
   curve(edge: any): CurveData;
+  /** The exact B-spline of an edge in space, trimmed to the edge and running the way the curve does; null for an edge of another kind. */
+  edgeBSpline(edge: any): { degree: number; poles: V3[]; weights?: number[]; knots: number[]; mults: number[] } | null;
   /** The smallest distance between two shapes and the two points that are that close. */
   distance(a: any, b: any): { distance: number; a: V3; b: V3 } | null;
   vertex(p: V3): any;
@@ -122,6 +129,58 @@ function wasmHistory(oc: any, builder: any, extra: { delete(): void }[] = []): H
 
 const wasmOps: KernelOps = {
   native: false,
+  bsplineEdge(bs, poles) {
+    const oc: any = replicad.getOC();
+    const [r, gc] = replicad.localGC();
+    try {
+      const pl = r(new oc.NCollection_Array1_gp_Pnt(1, poles.length));
+      poles.forEach((q, i) => pl.SetValue(i + 1, r(new oc.gp_Pnt(q[0], q[1], q[2]))));
+      const knots = r(new oc.NCollection_Array1_double(1, bs.knots.length));
+      const mults = r(new oc.NCollection_Array1_int(1, bs.knots.length));
+      bs.knots.forEach((v, i) => {
+        knots.SetValue(i + 1, v);
+        mults.SetValue(i + 1, bs.mults[i]);
+      });
+      let curve: any;
+      if (bs.weights) {
+        const w = r(new oc.NCollection_Array1_double(1, bs.poles.length));
+        bs.weights.forEach((v, i) => w.SetValue(i + 1, v));
+        curve = r(new oc.Geom_BSplineCurve(pl, w, knots, mults, bs.degree, false));
+      } else {
+        curve = r(new oc.Geom_BSplineCurve(pl, knots, mults, bs.degree, false));
+      }
+      return new replicad.Edge(new oc.BRepBuilderAPI_MakeEdge(curve).Edge());
+    } finally {
+      gc();
+    }
+  },
+  bsplineTo(pen, bs) {
+    const oc: any = replicad.getOC();
+    const [r, gc] = replicad.localGC();
+    try {
+      const poles = r(new oc.NCollection_Array1_gp_Pnt2d(1, bs.poles.length));
+      bs.poles.forEach((q, i) => poles.SetValue(i + 1, r(new oc.gp_Pnt2d(q[0], q[1]))));
+      const knots = r(new oc.NCollection_Array1_double(1, bs.knots.length));
+      const mults = r(new oc.NCollection_Array1_int(1, bs.knots.length));
+      bs.knots.forEach((v, i) => {
+        knots.SetValue(i + 1, v);
+        mults.SetValue(i + 1, bs.mults[i]);
+      });
+      let curve: any;
+      if (bs.weights) {
+        const w = r(new oc.NCollection_Array1_double(1, bs.poles.length));
+        bs.weights.forEach((v, i) => w.SetValue(i + 1, v));
+        curve = new oc.Geom2d_BSplineCurve(poles, w, knots, mults, bs.degree, false);
+      } else {
+        curve = new oc.Geom2d_BSplineCurve(poles, knots, mults, bs.degree, false);
+      }
+      pen.saveCurve(new replicad.Curve2D(curve));
+      pen.pointer = [bs.poles[bs.poles.length - 1][0], bs.poles[bs.poles.length - 1][1]];
+      return pen;
+    } finally {
+      gc();
+    }
+  },
   cylinderAxis(face) {
     const oc: any = replicad.getOC();
     const s = new oc.BRepAdaptor_Surface(face.wrapped, true);
@@ -332,6 +391,61 @@ const wasmOps: KernelOps = {
       for (const m of made) m.delete?.();
     }
   },
+  edgeBSpline(edge) {
+    const oc: any = replicad.getOC();
+    const cv = new oc.BRepAdaptor_Curve(edge.wrapped);
+    try {
+      if (cv.GetType() !== oc.GeomAbs_CurveType.GeomAbs_BSplineCurve) return null;
+      const src = cv.BSpline();
+      const bs = src.get ? src.get() : src;
+      if (bs.IsPeriodic()) return null;
+      const np = bs.NbPoles();
+      const nk = bs.NbKnots();
+      const poles = bs.Poles();
+      const knots = bs.Knots();
+      const mults = bs.Multiplicities();
+      const weights = bs.IsRational() ? bs.Weights() : null;
+      let curve: any;
+      const pt = new oc.NCollection_Array1_gp_Pnt(1, np);
+      for (let i = 1; i <= np; i++) pt.SetValue(i, poles.Value(i));
+      const kn = new oc.NCollection_Array1_double(1, nk);
+      const mu = new oc.NCollection_Array1_int(1, nk);
+      for (let i = 1; i <= nk; i++) {
+        kn.SetValue(i, knots.Value(i));
+        mu.SetValue(i, mults.Value(i));
+      }
+      if (weights) {
+        const w = new oc.NCollection_Array1_double(1, np);
+        for (let i = 1; i <= np; i++) w.SetValue(i, weights.Value(i));
+        curve = new oc.Geom_BSplineCurve(pt, w, kn, mu, bs.Degree(), false);
+        w.delete?.();
+      } else curve = new oc.Geom_BSplineCurve(pt, kn, mu, bs.Degree(), false);
+      pt.delete?.();
+      kn.delete?.();
+      mu.delete?.();
+      curve.Segment(cv.FirstParameter(), cv.LastParameter(), 1e-9);
+      const out: { degree: number; poles: V3[]; weights?: number[]; knots: number[]; mults: number[] } = { degree: curve.Degree(), poles: [], knots: [], mults: [] };
+      for (let i = 1; i <= curve.NbPoles(); i++) {
+        const q = curve.Pole(i);
+        out.poles.push([q.X(), q.Y(), q.Z()]);
+        q.delete?.();
+      }
+      if (curve.IsRational()) {
+        out.weights = [];
+        for (let i = 1; i <= curve.NbPoles(); i++) out.weights.push(curve.Weight(i));
+      }
+      for (let i = 1; i <= curve.NbKnots(); i++) {
+        out.knots.push(curve.Knot(i));
+        out.mults.push(curve.Multiplicity(i));
+      }
+      curve.delete?.();
+      return out;
+    } catch {
+      return null;
+    } finally {
+      cv.delete?.();
+    }
+  },
   curve(edge) {
     const oc: any = replicad.getOC();
     const cv = new oc.BRepAdaptor_Curve(edge.wrapped);
@@ -440,6 +554,8 @@ function nativeOps(k: Addon): KernelOps {
   const withHistory = (r: { shape: object; history: object }) => ({ shape: R.cast(r.shape), history: history(r.history) });
   return {
     native: true,
+    bsplineTo: (pen, bs) => pen.bsplineTo(bs),
+    bsplineEdge: (bs, poles) => R.cast(k.bspline(["b", bs.degree, poles, bs.weights ?? null, bs.knots, bs.mults])),
     cylinderAxis(face) {
       if (k.surfaceType(face.wrapped) !== "CYLINDRE") return null;
       const d = k.surfaceData(face.wrapped);
@@ -467,6 +583,7 @@ function nativeOps(k: Addon): KernelOps {
       const out = k.faceOnSurface(face.wrapped, onto.wrapped);
       return out ? R.cast(out) : null;
     },
+    edgeBSpline: (edge) => k.bsplineData(edge.wrapped),
     curve(edge) {
       const t = k.curveType(edge.wrapped);
       if (t === "LINE") return { type: "line" };

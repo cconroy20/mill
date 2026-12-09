@@ -54,7 +54,7 @@ Mill opens with a sample plate. File > New Part (or the + beside the tabs) start
 Window > Quick Tutorial goes through the main tools in twenty-one short steps, one tool to a step, on a new part and a new assembly. A card rings the control to use next. Show Me does the step slowly in the app, and a second click plays the step again from the start. A step done by hand also moves the card to the next step.
 
 1. Click Profile (key S) and pick one of the three planes.
-2. Draw the outline: R for a rectangle from a corner, T for a rectangle from the center, C for a circle, O for a slot, L for lines and arcs, W for a line of text. A shape drawn inside another becomes a hole; text cut into a face engraves the letters, and text extruded from a face raises them.
+2. Draw the outline: R for a rectangle from a corner, T for a rectangle from the center, C for a circle, O for a slot, L for lines and arcs, S for a spline through the points clicked (Enter ends it open, a click on the first point closes it), W for a line of text. A shape drawn inside another becomes a hole; text cut into a face engraves the letters, and text extruded from a face raises them.
 3. Set the sizes by typing a number in the right panel, or press D and click a shape to add a dimension. Number fields accept units and arithmetic, such as `3in` or `25.4*2`. Under the fields of the selected shape, Offset adds a copy larger or smaller all round, Mirror a mirror image in an axis or a clicked line, and Pattern a row of copies or copies around a center.
 4. Press Enter to finish the profile.
 5. Click Extrude (E) and drag the arrow or type a distance. Dragging away from the part adds material. Dragging into the part cuts. End, in the panel of a cut, sets where the cut stops: at its distance, through all, or up to next. Up to next goes through the first material in the way and stops where the cut comes out. Holes take the same three choices.
@@ -115,7 +115,7 @@ File > Open reads four kinds of file.
 
 - STEP (`.step`, `.stp`). A file with one solid opens as a part, and a file with several solids opens as an assembly. An imported solid has no feature list, but features can be added, and Find Holes makes round holes editable. A part stored as surfaces comes in as a surface body, drawn with no volume or mass.
 - Large STEP files. The desktop app reads a STEP file of 50 MB or more straight from disk, with no limit on size. The geometry goes to a cache on the computer, so a saved assembly stays small: a 370 MB file with 5500 solids saves as 2 MB and reopens in about one second. A STEP file that places 20,000 solids or more first lists the top-level sub-assemblies and the heaviest components, with a choice of components to leave out.
-- DXF and SVG. The outlines of the drawing become one profile, ready to extrude, which suits laser-cut and waterjet parts. Lines, arcs and circles are kept exact, and other curves are fitted with arcs to 0.005 mm.
+- DXF and SVG. The outlines of the drawing become one profile, ready to extrude, which suits laser-cut and waterjet parts. Lines, arcs, circles and DXF splines are kept exact, and other curves are fitted with arcs to 0.005 mm.
 - SolidWorks parts (`.sldprt`, from SolidWorks 2015 and later). Mill reads the feature list of the part (profiles, extrudes, cuts, thin cuts, revolves, ribs, Hole Wizard holes, fillets, chamfers, drafts, shells, Move Face, Body-Move/Copy, mirrors and linear patterns in one direction) and builds the part again from those features. SolidWorks also keeps the finished solid inside the part file. When the features rebuild that solid, the part opens with its features, which can be edited like features made in Mill. Suppressed features stay suppressed. Otherwise Mill opens the finished solid as an imported part with no feature list. A note names the feature where the rebuild stopped. In the imported solid, planes, cylinders, cones, spheres, tori and spline surfaces come in exact. Fillets and the curves where two curved faces meet come in as close spline fits, as a note on opening says. Surface bodies are left out. A part file can also be added to an assembly or put in place of a part there, as the finished solid. SolidWorks assemblies and drawings cannot be opened.
 
 A part opened from a STEP or SolidWorks file is laid on the flat footing that is hardest to tip over, with the long side along X. A part on feet stands on the feet. An Orient feature at the end of the feature list makes the turn and can be edited or deleted. A part that already rests on its bottom keeps the position given in the file, as does a STEP file added to the part in view.
@@ -155,7 +155,7 @@ The ? button in the top right corner of the window lists the keys for the tools 
 | | H | Hole |
 | | P | Push/Pull the selected face |
 | | M | Measure |
-| Profile | R, T, C, O, W, L | Rectangle from a corner, rectangle from the center, circle, slot, text, lines and arcs |
+| Profile | R, T, C, O, W, L, S | Rectangle from a corner, rectangle from the center, circle, slot, text, lines and arcs, spline |
 | | D | Dimension |
 | | K, U, B | Trim, extend, split |
 | | X | Construction line |
