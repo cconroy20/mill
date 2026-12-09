@@ -16,8 +16,13 @@ import {
   assemblyBox,
   placedBox,
   emptyAssembly,
+  canMoveInto,
+  dissolveGroup,
   groupInstances,
   groupTree,
+  makeGroup,
+  moveRows,
+  rowsToMove,
   removeGroup,
   removeInstances,
   replacePart,
@@ -38,7 +43,7 @@ import {
   renamePart,
   setPlacementConfig,
 } from "./assembly.ts";
-import type { AsmGroup, AsmInstance, AsmPart, AssemblyDocument, Box, ColorMode, Quat, Repeat } from "./assembly.ts";
+import type { AsmGroup, AsmInstance, AsmRow, AsmPart, AssemblyDocument, Box, ColorMode, Quat, Repeat } from "./assembly.ts";
 import type { BuildResult, FaceMeta } from "./engine.ts";
 import { findMateFace, measureFaces, rangeOf, slotEnd, solveMates } from "./mates.ts";
 import type { FaceMeasure, Mate, MateEnd, MateGeom } from "./mates.ts";
@@ -128,6 +133,8 @@ export interface AsmDeps {
   openPartTab(partId: string): void;
   /** Show the menu of a placed part at a point of the window (right-click). */
   partMenu(instId: string, x: number, y: number): void;
+  /** Show the menu of a sub-assembly at a point of the window (right-click on its line). */
+  groupMenu(groupId: string, x: number, y: number): void;
   /** Leave any part tool that is still open (a profile being drawn), keeping its work. */
   settlePart(): void;
   /** Redraw the whole interface (the app decides which workspace draws). */
@@ -192,6 +199,14 @@ export class AssemblyUI {
   selected: string | null = null;
   /** A sub-assembly selected as a whole (a click on its row in the parts list): its panel sets the material and the finish of the parts inside. */
   selectedGroup: string | null = null;
+  /** Several rows of the parts list selected at once (Cmd-click, Shift-click): parts and sub-assemblies. Then no one part or sub-assembly is selected alone. */
+  multi: { parts: Set<string>; groups: Set<string> } | null = null;
+  /** The row a Shift-click counts from: the row clicked last. */
+  private rowAnchor: string | null = null;
+  /** The rows being dragged in the parts list. */
+  private dragRows: AsmRow[] | null = null;
+  /** While a group of parts is moved with the handle: the places the parts had when the drag began. */
+  private moveBase: Map<string, { pos: V3; quat: Quat }> | null = null;
   tool: Tool = "move";
   /** The last measurement between two faces (Measure tool). */
   measured: { a: { inst: string; face: FaceMeta }; b: { inst: string; face: FaceMeta }; result: FaceMeasure } | null = null;
@@ -659,9 +674,12 @@ export class AssemblyUI {
     const inst = this.selectedInstance();
     v.setPlacedHighlight(null, this.selectedIds());
     const step = getLengthUnit() === "in" ? 2.54 : 1; // 0.1 in or 1 mm per step
-    // A fixed part has no handle: its place is set by the typed numbers.
-    const handle = inst && !inst.hidden && !inst.fixed && this.tool !== "mate" && this.tool !== "measure" && !(this.explode > 0);
-    v.setPlacedHandle(handle ? inst.id : null, this.tool === "turn" ? "rotate" : "translate", step, 15);
+    // A fixed part has no handle: its place is set by the typed numbers. A sub-assembly (or several rows selected)
+    // has one handle, on its first shown part, which moves and turns every part inside as one unit.
+    const unit = this.moveUnit();
+    const idle = this.tool !== "mate" && this.tool !== "measure" && !(this.explode > 0);
+    const handle = unit ? idle : inst && !inst.hidden && !inst.fixed && idle;
+    v.setPlacedHandle(handle ? (unit ? unit.anchor.id : inst!.id) : null, this.tool === "turn" ? "rotate" : "translate", step, 15);
     this.paintFaces();
   }
 
@@ -825,6 +843,7 @@ export class AssemblyUI {
   selectMate(id: string | null): void {
     this.selectedMate = id;
     if (id) {
+      this.multi = null;
       this.selected = null;
       this.selectedGroup = null;
       this.showBom = false;
@@ -1025,11 +1044,191 @@ export class AssemblyUI {
   /** The placed parts drawn as selected: the selected part, or the parts of the selected sub-assembly. */
   private selectedIds(): string[] {
     if (this.selected) return [this.selected];
+    if (this.multi) return this.multiMembers().filter((i) => !i.hidden).map((i) => i.id);
     return this.selectedGroup && this.asm ? this.membersOf(this.selectedGroup).filter((i) => !i.hidden).map((i) => i.id) : [];
+  }
+
+  // ---------- several rows selected; sub-assemblies made, dissolved, moved ----------
+
+  /** True for a sub-assembly of the file (not the hardware set, the purchased set or the found set). */
+  private isRealGroup(id: string | null): boolean {
+    return !!id && !!this.asm?.groups?.some((g) => g.id === id);
+  }
+
+  /** Every placement in the rows of the multiple selection, once each. */
+  private multiMembers(): AsmInstance[] {
+    const asm = this.asm;
+    if (!asm || !this.multi) return [];
+    const ids = new Set(this.multi.parts);
+    for (const g of this.multi.groups) if (this.isRealGroup(g)) for (const i of groupInstances(asm, g)) ids.add(i.id);
+    return asm.instances.filter((i) => ids.has(i.id));
+  }
+
+  /** Take rows that are gone (after an undo) out of the multiple selection. */
+  private pruneMulti(): void {
+    const asm = this.asm;
+    if (!asm || !this.multi) return;
+    for (const id of [...this.multi.parts]) if (!asm.instances.some((i) => i.id === id)) this.multi.parts.delete(id);
+    for (const id of [...this.multi.groups]) if (!this.isRealGroup(id)) this.multi.groups.delete(id);
+    if (!this.multi.parts.size && !this.multi.groups.size) this.multi = null;
+  }
+
+  /** True if the row is among the rows selected. */
+  inSelection(row: AsmRow): boolean {
+    return this.selectedRows().some((r) => ("part" in r && "part" in row && r.part === row.part) || ("group" in r && "group" in row && r.group === row.group));
+  }
+  get selectedRowCount(): number {
+    return this.selectedRows().length;
+  }
+
+  /** The rows selected: the rows of the multiple selection, or the one part or sub-assembly selected. */
+  private selectedRows(): AsmRow[] {
+    if (this.multi) return [...[...this.multi.groups].map((group) => ({ group })), ...[...this.multi.parts].map((part) => ({ part }))];
+    if (this.selected) return [{ part: this.selected }];
+    return this.isRealGroup(this.selectedGroup) ? [{ group: this.selectedGroup! }] : [];
+  }
+
+  /** The parts the move or turn handle moves as one unit, with the part that carries the handle; null for a single part. */
+  private moveUnit(): { anchor: AsmInstance; members: AsmInstance[] } | null {
+    if (!this.asm || this.selected) return null;
+    const members = this.multi ? this.multiMembers() : this.isRealGroup(this.selectedGroup) ? this.membersOf(this.selectedGroup!) : [];
+    const anchor = members.find((i) => !i.hidden);
+    return anchor ? { anchor, members } : null;
+  }
+
+  /** Select several rows of the parts list. One row alone is an ordinary selection. */
+  private setMulti(parts: Set<string>, groups: Set<string>): void {
+    if (parts.size + groups.size === 0) return this.select(null);
+    if (parts.size + groups.size === 1) return groups.size ? this.selectGroup([...groups][0]) : this.select([...parts][0]);
+    this.selected = null;
+    this.selectedGroup = null;
+    this.selectedMate = null;
+    this.showBom = false;
+    this.listReport = null;
+    this.showHardware = false;
+    this.showShapes = false;
+    this.multi = { parts, groups };
+    this.applySelection();
+    this.render();
+  }
+
+  /** The click on a row of the parts list: Cmd or Ctrl adds or takes out a row, Shift selects a range, a plain click selects the row alone. */
+  private rowClick(ev: MouseEvent, kind: "part" | "group", id: string): void {
+    const key = `${kind === "part" ? "p" : "g"}:${id}`;
+    const anchor = this.rowAnchor;
+    this.rowAnchor = key;
+    const add = ev.metaKey || ev.ctrlKey;
+    if (!add && !ev.shiftKey) {
+      if (kind === "part") this.select(id === this.selected ? null : id);
+      else this.selectGroup(id);
+      return;
+    }
+    const parts = new Set<string>();
+    const groups = new Set<string>();
+    const rows = this.selectedRows();
+    for (const r of rows) "part" in r ? parts.add(r.part) : groups.add(r.group);
+    if (ev.shiftKey) {
+      // The rows from the one clicked last to this one, in the order of the list on screen.
+      const order = [...document.querySelectorAll<HTMLElement>("#tree .row[data-id], #tree .row[data-group]")]
+        .filter((r) => !r.classList.contains("bought"))
+        .map((r) => (r.dataset.group ? `g:${r.dataset.group}` : `p:${r.dataset.id}`));
+      const from = order.indexOf(anchor ?? (rows.length ? (("part" in rows[0] ? `p:${rows[0].part}` : `g:${(rows[0] as { group: string }).group}`)) : key));
+      const to = order.indexOf(key);
+      if (from >= 0 && to >= 0) {
+        parts.clear();
+        groups.clear();
+        for (const k of order.slice(Math.min(from, to), Math.max(from, to) + 1)) (k[0] === "g" ? groups : parts).add(k.slice(2));
+      }
+      this.rowAnchor = anchor ?? key;
+    } else {
+      const set = kind === "part" ? parts : groups;
+      if (!set.delete(id)) set.add(id);
+    }
+    this.setMulti(parts, groups);
+  }
+
+  /** Put the selected rows under a new sub-assembly, as one undo step, and select the new sub-assembly. */
+  makeSubassembly(rows: AsmRow[] = this.selectedRows()): void {
+    const asm = this.asm;
+    if (!asm || !rows.length) return;
+    let made: string | null = null;
+    this.edit(() => (made = makeGroup(asm, rows, newId("g"))));
+    if (!made) return;
+    // The list opens down to the new line.
+    for (let g = asm.groups!.find((q) => q.id === made)?.parent; g !== undefined; g = asm.groups!.find((q) => q.id === g)?.parent) this.openSubs.add(g);
+    this.selectGroup(made);
+  }
+
+  /** Dissolve a sub-assembly, as one undo step: what it holds moves up one level. */
+  dissolveSubassembly(groupId: string): void {
+    const asm = this.asm;
+    if (!asm || !this.isRealGroup(groupId)) return;
+    this.edit(() => dissolveGroup(asm, groupId));
+    this.openSubs.delete(groupId);
+    this.multi?.groups.delete(groupId);
+    this.pruneMulti();
+    if (this.selectedGroup === groupId) this.selectedGroup = null;
+    this.applySelection();
+    this.render();
+  }
+
+  /** Move rows into a sub-assembly, or to the top (undefined), as one undo step. */
+  moveRowsInto(rows: AsmRow[], target: string | undefined): void {
+    const asm = this.asm;
+    if (!asm || !canMoveInto(asm, rows, target)) return;
+    if (!rowsToMove(asm, rows, target).length) return;
+    this.edit(() => moveRows(asm, rows, target));
+    if (target !== undefined) this.openSubs.add(target);
+    if (this.selectedGroup && !isVirtualSet(this.selectedGroup) && !asm.groups?.some((g) => g.id === this.selectedGroup)) this.selectedGroup = null;
+    this.pruneMulti();
+    this.applySelection();
+    this.render();
+  }
+
+  /** A row of the parts list is picked up: the rows of the multiple selection go with it if it is one of them. */
+  private dragStartRow(ev: DragEvent, row: AsmRow): void {
+    const inMulti = this.multi && ("part" in row ? this.multi.parts.has(row.part) : this.multi.groups.has(row.group));
+    this.dragRows = inMulti ? this.selectedRows() : [row];
+    ev.dataTransfer?.setData("text/plain", "mill-row");
+    if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "move";
+  }
+
+  private dragEndRow(): void {
+    this.dragRows = null;
+    for (const el of document.querySelectorAll(".drop")) el.classList.remove("drop");
+  }
+
+  /** The rows dragged may go into the sub-assembly (undefined: the top) when the pointer is over its line. */
+  private dragOverTarget(ev: DragEvent, target: string | undefined): void {
+    if (!this.asm || !this.dragRows || !rowsToMove(this.asm, this.dragRows, target).length) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+    (ev.currentTarget as HTMLElement).classList.add("drop");
+  }
+
+  private dropOn(ev: DragEvent, target: string | undefined): void {
+    ev.preventDefault();
+    const rows = this.dragRows;
+    this.dragEndRow();
+    if (rows) this.moveRowsInto(rows, target);
+  }
+
+  /** The assembly name and the heading of the list take rows out of their sub-assemblies, to the top. */
+  private topTargets(): void {
+    for (const el of [$("docname"), document.querySelector<HTMLElement>("#left .panel-title")!]) {
+      el.ondragover = (ev) => {
+        if (this.active) this.dragOverTarget(ev, undefined);
+      };
+      el.ondragleave = () => el.classList.remove("drop");
+      el.ondrop = (ev) => {
+        if (this.active && this.dragRows) this.dropOn(ev, undefined);
+      };
+    }
   }
 
   /** Select a sub-assembly as a whole, or none. */
   selectGroup(id: string | null): void {
+    this.multi = null;
     this.selectedGroup = id && (isBoughtSet(id) || (id === FOUND_SET && !!this.found) || this.asm?.groups?.some((g) => g.id === id)) ? id : null;
     if (this.selectedGroup) {
       this.selected = null;
@@ -1067,6 +1266,7 @@ export class AssemblyUI {
   }
 
   select(id: string | null): void {
+    this.multi = null;
     this.selected = id;
     this.selectedGroup = null;
     if (id) {
@@ -1122,6 +1322,7 @@ export class AssemblyUI {
     if (!this.selectedInstance()) this.selected = null;
     if (!this.asm!.groups?.some((g) => g.id === this.selectedGroup)) this.selectedGroup = null;
     if (!this.asm!.mates?.some((m) => m.id === this.selectedMate)) this.selectedMate = null;
+    this.pruneMulti();
     this.deps.changed();
     void this.rebuild();
   }
@@ -1142,6 +1343,7 @@ export class AssemblyUI {
     if (!this.selectedInstance()) this.selected = null;
     if (!this.asm!.groups?.some((g) => g.id === this.selectedGroup)) this.selectedGroup = null;
     if (!this.asm!.mates?.some((m) => m.id === this.selectedMate)) this.selectedMate = null;
+    this.pruneMulti();
     this.deps.changed();
     await this.rebuild();
   }
@@ -1159,18 +1361,47 @@ export class AssemblyUI {
   private dragged(id: string, pos: V3, quat: Quat, done: boolean): void {
     const inst = this.asm?.instances.find((i) => i.id === id);
     if (!inst || !this.asm) return;
-    if (this.dragStart === null) this.dragStart = this.snap();
+    const unit = this.moveUnit();
+    const group = unit && unit.anchor.id === id ? unit.members : null;
+    if (this.dragStart === null) {
+      this.dragStart = this.snap();
+      this.moveBase = group ? new Map(group.map((i) => [i.id, { pos: [...i.pos] as V3, quat: [...i.quat] as Quat }])) : null;
+    }
     this.clearChecks();
     inst.pos = pos.map((v) => +v.toFixed(6)) as V3;
     inst.quat = quat;
+    const base = this.moveBase;
+    if (group && base) {
+      // The other parts take the same move or turn as the part that carries the handle: one rigid unit.
+      const b0 = base.get(id)!;
+      const turn = normQuat(mulQuat(quat, [-b0.quat[0], -b0.quat[1], -b0.quat[2], b0.quat[3]]));
+      for (const i of group) {
+        const b = base.get(i.id);
+        if (i.id === id || !b) continue;
+        const d = rotate(turn, [b.pos[0] - b0.pos[0], b.pos[1] - b0.pos[1], b.pos[2] - b0.pos[2]]);
+        i.pos = [pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]].map((v) => +v.toFixed(6)) as V3;
+        i.quat = normQuat(mulQuat(turn, b.quat));
+      }
+    }
+    // The unit stays whole: while the mates are solved its parts count as fixed, so the parts mated to them follow.
+    const solveHeld = (): void => {
+      const held = group ? group.filter((i) => !i.fixed) : [];
+      for (const i of held) i.fixed = true;
+      try {
+        this.solve(false, id);
+      } finally {
+        for (const i of held) delete i.fixed;
+      }
+    };
     if (!done && this.asm.mates?.length) {
       // While the part is dragged the mates are solved at every step, so mated parts are seen to hold together.
-      this.solve(false, id);
+      solveHeld();
       for (const i of this.asm.instances) this.deps.viewer.movePlaced(i.id, i.pos, i.quat);
     }
     if (done) {
       // The mates pull the part back where the drag broke them; the free motion of the drag stays.
-      this.solve(false, id);
+      solveHeld();
+      this.moveBase = null;
       for (const i of this.asm.instances) this.deps.viewer.movePlaced(i.id, i.pos, i.quat);
       this.renderTree();
       if (this.snap() !== this.dragStart) {
@@ -1462,6 +1693,20 @@ export class AssemblyUI {
         did("showAll", []);
         continue;
       }
+      if (a.do === "dissolve") {
+        const want = a.group.trim().toLowerCase();
+        const named = (asm.groups ?? []).filter((g) => g.name.toLowerCase() === want);
+        const found = named.length ? named : (asm.groups ?? []).filter((g) => g.name.toLowerCase().includes(want));
+        if (found.length !== 1) {
+          fail(found.length ? `More than one sub-assembly has ${a.group} in its name.` : `No sub-assembly is named ${a.group}.`);
+          continue;
+        }
+        const inside = this.membersOf(found[0].id);
+        dissolveGroup(asm, found[0].id);
+        this.openSubs.delete(found[0].id);
+        did("dissolved", inside);
+        continue;
+      }
       if (a.do === "addFile") {
         const file = a.path.trim();
         const name = a.name?.trim() || file.split(/[\\/]/).pop() || file;
@@ -1614,6 +1859,16 @@ export class AssemblyUI {
           if (/^#[0-9a-f]{6}$/i.test(a.color)) for (const i of these) i.color = a.color;
           did("color", these);
           break;
+        case "group": {
+          const id = makeGroup(asm, these.map((i) => ({ part: i.id })), newId("g"));
+          if (!id) {
+            fail("No part matched the group action.");
+            break;
+          }
+          if (a.name?.trim()) asm.groups!.find((g) => g.id === id)!.name = a.name.trim();
+          did("grouped", these);
+          break;
+        }
         case "delete":
           did("deleted", these);
           removeInstances(asm, new Set(these.map((i) => i.id)));
@@ -2969,6 +3224,7 @@ export class AssemblyUI {
     const el = $("tree");
     el.innerHTML = "";
     el.classList.remove("nested");
+    this.topTargets();
     // A field to find a part, above a long list. The text stays while the assembly is open.
     const findEl = $<HTMLInputElement>("treefind");
     if (this.findFor !== asm) {
@@ -3010,11 +3266,14 @@ export class AssemblyUI {
       const row = h(
         "div",
         {
-          class: `row${inst.id === this.selected ? " selected" : ""}${inst.hidden ? " suppressed" : ""}${err ? " error" : ""}`,
+          class: `row${inst.id === this.selected || this.multi?.parts.has(inst.id) ? " selected" : ""}${inst.hidden ? " suppressed" : ""}${err ? " error" : ""}`,
           "data-id": inst.id,
           title: err ? "This part has features with errors. Edit the part to see the errors" : shown(inst) !== inst.name ? inst.name : "",
-          onclick: () => this.select(inst.id === this.selected ? null : inst.id),
+          onclick: (ev: MouseEvent) => this.rowClick(ev, "part", inst.id),
           ondblclick: () => this.editPart(inst.id),
+          draggable: "true",
+          ondragstart: (ev: DragEvent) => this.dragStartRow(ev, { part: inst.id }),
+          ondragend: () => this.dragEndRow(),
           oncontextmenu: (ev: MouseEvent) => {
             ev.preventDefault();
             this.deps.partMenu(inst.id, ev.clientX, ev.clientY);
@@ -3196,11 +3455,21 @@ export class AssemblyUI {
             h(
               "div",
               {
-                class: `row group sub${open ? " open" : ""}${hidden ? " suppressed" : ""}${this.selectedGroup === g.id ? " selected" : ""}`,
+                class: `row group sub${open ? " open" : ""}${hidden ? " suppressed" : ""}${this.selectedGroup === g.id || this.multi?.groups.has(g.id) ? " selected" : ""}`,
                 "data-group": g.id,
                 title: `Sub-assembly ${g.name}: ${members.length} placed parts. Click to select the sub-assembly as a whole`,
                 // A click selects the sub-assembly as a whole. Only the arrow opens or folds the list of its parts.
-                onclick: () => this.selectGroup(g.id),
+                onclick: (ev: MouseEvent) => this.rowClick(ev, "group", g.id),
+                oncontextmenu: (ev: MouseEvent) => {
+                  ev.preventDefault();
+                  this.deps.groupMenu(g.id, ev.clientX, ev.clientY);
+                },
+                draggable: "true",
+                ondragstart: (ev: DragEvent) => this.dragStartRow(ev, { group: g.id }),
+                ondragend: () => this.dragEndRow(),
+                ondragover: (ev: DragEvent) => this.dragOverTarget(ev, g.id),
+                ondragleave: (ev: DragEvent) => (ev.currentTarget as HTMLElement).classList.remove("drop"),
+                ondrop: (ev: DragEvent) => this.dropOn(ev, g.id),
               },
               // Only the arrow opens or folds the list of parts.
               chev(open, (ev: Event) => {
@@ -3475,7 +3744,25 @@ export class AssemblyUI {
     el.append(
       h("div", { class: "btnrow" },
         h("button", { class: "btn", "data-key": "group-hide", onclick: () => this.setGroupHidden(group.id, !hidden) }, hidden ? "Show" : "Hide"),
+        ...(virtual ? [] : [h("button", { class: "btn", "data-key": "group-dissolve", title: "Move the parts and sub-assemblies inside up one level, and remove this sub-assembly", onclick: () => this.dissolveSubassembly(group.id) }, "Dissolve")]),
         h("button", { class: "btn danger", "data-key": "group-delete", onclick: () => this.deleteGroup(group.id) }, "Delete")),
+    );
+  }
+
+  /** The panel of several rows selected together. */
+  private renderMultiInspector(el: HTMLElement): void {
+    el.classList.add("show");
+    this.deps.viewer.rightInset = 272;
+    const members = this.multiMembers();
+    el.append(h("h3", { html: ICONS.pattern }, h("span", {}, "Selection")));
+    el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.select(null) }, "✕"));
+    const rows = this.selectedRows().length;
+    el.append(h("div", { class: "note", "data-key": "multi-count" }, `${rows} rows, ${members.length} placed part${members.length === 1 ? "" : "s"}`));
+    const hidden = members.every((i) => i.hidden);
+    el.append(
+      h("div", { class: "btnrow" },
+        h("button", { class: "btn", "data-key": "multi-make", title: "Put the selected parts and sub-assemblies under a new sub-assembly", onclick: () => this.makeSubassembly() }, "Make Sub-assembly"),
+        h("button", { class: "btn", "data-key": "multi-hide", onclick: () => this.setPlacedHidden(members, !hidden) }, hidden ? "Show" : "Hide")),
     );
   }
 
@@ -3999,6 +4286,7 @@ export class AssemblyUI {
       if (focus) el.querySelector<HTMLInputElement>(`input[data-key="${focus}"]`)?.focus();
       return;
     }
+    if (this.multi) return this.renderMultiInspector(el);
     const group = this.selectedGroup === HARDWARE_SET ? { id: HARDWARE_SET, name: "Hardware" } : this.selectedGroup === PURCHASED ? { id: PURCHASED, name: "Purchased parts" } : this.selectedGroup === FOUND_SET ? { id: FOUND_SET, name: this.found?.label ?? "" } : asm.groups?.find((g) => g.id === this.selectedGroup);
     if (group && !inst) return this.renderGroupInspector(el, group);
     if (!inst || !part || !this.infoOpen) {

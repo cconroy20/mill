@@ -595,6 +595,93 @@ export function pruneGroups(asm: AssemblyDocument): void {
   if (!asm.groups.length) delete asm.groups;
 }
 
+/** A row of the parts list: a placed part or a sub-assembly. */
+export type AsmRow = { part: string } | { group: string };
+
+/** The sub-assembly that holds a row, or undefined at the top. */
+export function rowParent(asm: AssemblyDocument, row: AsmRow): string | undefined {
+  return "part" in row ? asm.instances.find((i) => i.id === row.part)?.group : asm.groups?.find((g) => g.id === row.group)?.parent;
+}
+
+/** The name "Sub-assembly N" with the smallest N that no sub-assembly carries yet. */
+export function newGroupName(asm: AssemblyDocument): string {
+  const names = new Set((asm.groups ?? []).map((g) => g.name));
+  let n = 1;
+  while (names.has(`Sub-assembly ${n}`)) n++;
+  return `Sub-assembly ${n}`;
+}
+
+/** Drop the rows that sit inside another row of the list, and the rows that are not in the assembly. */
+function topRows(asm: AssemblyDocument, rows: AsmRow[]): AsmRow[] {
+  const trees = new Set<string>();
+  for (const r of rows) if ("group" in r) for (const id of groupTree(asm, r.group)) trees.add(id);
+  const byId = new Map((asm.groups ?? []).map((g) => [g.id, g]));
+  return rows.filter((r) => {
+    if ("part" in r) {
+      const i = asm.instances.find((q) => q.id === r.part);
+      return !!i && !(i.group !== undefined && trees.has(i.group));
+    }
+    const g = byId.get(r.group);
+    return !!g && !(g.parent !== undefined && trees.has(g.parent));
+  });
+}
+
+/**
+ * Put rows (placed parts and sub-assemblies, mixed) under one new sub-assembly. It sits where the rows sat: inside
+ * their sub-assembly if they all share one, else at the top. A sub-assembly keeps its contents. Returns the new id,
+ * or null when no row is left to move.
+ */
+export function makeGroup(asm: AssemblyDocument, rows: AsmRow[], id: string): string | null {
+  const top = topRows(asm, rows);
+  if (!top.length) return null;
+  const parents = new Set(top.map((r) => rowParent(asm, r) ?? ""));
+  const made: AsmGroup = { id, name: newGroupName(asm) };
+  if (parents.size === 1 && [...parents][0] !== "") made.parent = [...parents][0];
+  (asm.groups ??= []).push(made);
+  for (const r of top) {
+    if ("part" in r) asm.instances.find((i) => i.id === r.part)!.group = id;
+    else asm.groups.find((g) => g.id === r.group)!.parent = id;
+  }
+  return id;
+}
+
+/** Dissolve a sub-assembly: its parts and sub-assemblies move up one level and the sub-assembly goes. */
+export function dissolveGroup(asm: AssemblyDocument, groupId: string): boolean {
+  const g = asm.groups?.find((q) => q.id === groupId);
+  if (!g) return false;
+  for (const i of asm.instances) if (i.group === groupId) g.parent === undefined ? delete i.group : (i.group = g.parent);
+  for (const c of asm.groups!) if (c.parent === groupId) g.parent === undefined ? delete c.parent : (c.parent = g.parent);
+  asm.groups = asm.groups!.filter((q) => q.id !== groupId);
+  if (!asm.groups.length) delete asm.groups;
+  return true;
+}
+
+/** True if rows may move into a sub-assembly (undefined: the top): a sub-assembly cannot go into itself or inside itself. */
+export function canMoveInto(asm: AssemblyDocument, rows: AsmRow[], target: string | undefined): boolean {
+  if (target !== undefined && !asm.groups?.some((g) => g.id === target)) return false;
+  for (const r of rows) if ("group" in r && target !== undefined && groupTree(asm, r.group).has(target)) return false;
+  return rows.length > 0;
+}
+
+/** The rows that a move into a sub-assembly (undefined: the top) would change: none if the move is not allowed. */
+export function rowsToMove(asm: AssemblyDocument, rows: AsmRow[], target: string | undefined): AsmRow[] {
+  return canMoveInto(asm, rows, target) ? topRows(asm, rows).filter((r) => rowParent(asm, r) !== target) : [];
+}
+
+/** Move rows into a sub-assembly, or to the top (undefined). Returns false, changing nothing, if that is not allowed or nothing would move. */
+export function moveRows(asm: AssemblyDocument, rows: AsmRow[], target: string | undefined): boolean {
+  const top = rowsToMove(asm, rows, target);
+  if (!top.length) return false;
+  for (const r of top) {
+    const t = asm.instances.find((i) => "part" in r && i.id === r.part) ?? asm.groups?.find((g) => "group" in r && g.id === r.group);
+    if (!t) continue;
+    if ("part" in r) target === undefined ? delete (t as AsmInstance).group : ((t as AsmInstance).group = target);
+    else target === undefined ? delete (t as AsmGroup).parent : ((t as AsmGroup).parent = target);
+  }
+  pruneGroups(asm);
+  return true;
+}
+
 /** Delete a sub-assembly: every placement inside it, at any depth. */
 export function removeGroup(asm: AssemblyDocument, groupId: string): void {
   removeInstances(asm, new Set(groupInstances(asm, groupId).map((i) => i.id)));

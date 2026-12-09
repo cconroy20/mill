@@ -5966,11 +5966,18 @@ function openPartTab(partId: string): Promise<void> {
 function openPartMenu(instId: string, x: number, y: number): void {
   const inst = asm.asm?.instances.find((i) => i.id === instId);
   if (!asm.active || !inst) return;
-  if (!inst.hidden) asm.select(instId);
+  // A right-click on one of several selected rows keeps the selection, for Make Sub-assembly.
+  const together = asm.inSelection({ part: instId }) && asm.selectedRowCount > 1;
+  if (!inst.hidden && !together) asm.select(instId);
   const placements = asm.asm!.instances.filter((i) => i.part === inst.part).map((i) => i.id);
   const menu = $("menu");
   menu.innerHTML = "";
   const entry = (label: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
+  if (together) {
+    menu.append(entry("Make Sub-assembly", () => asm.makeSubassembly()));
+    placeMenu(menu, x, y);
+    return;
+  }
   menu.append(
     entry("Open", () => void openPartTab(inst.part)),
     entry("Edit", () => void asm.editPart(instId)),
@@ -5981,12 +5988,39 @@ function openPartMenu(instId: string, x: number, y: number): void {
     inst.hidden ? entry("Show", () => asm.setHidden(instId, false)) : entry("Hide", () => asm.setHidden(instId, true)),
     asm.shownAlone(instId) ? entry("Show All", () => asm.showAll()) : entry("Isolate", () => { asm.select(instId); asm.isolateSelected(); }),
     h("hr"),
+    entry("Make Sub-assembly", () => asm.makeSubassembly([{ part: instId }])),
+    h("hr"),
     entry("Delete", () => { asm.select(instId); asm.deleteSelected(); }),
   );
+  placeMenu(menu, x, y);
+}
+/** Open the menu at the pointer, inside the window. */
+function placeMenu(menu: HTMLElement, x: number, y: number): void {
   menu.hidden = false;
-  // The menu opens at the pointer and stays inside the window.
   menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8))}px`;
   menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8))}px`;
+}
+/** The menu of a sub-assembly (right-click on its line in the list). */
+function openGroupMenu(groupId: string, x: number, y: number): void {
+  if (!asm.active || !asm.asm?.groups?.some((g) => g.id === groupId)) return;
+  const together = asm.inSelection({ group: groupId }) && asm.selectedRowCount > 1;
+  if (!together) asm.selectGroup(groupId);
+  const menu = $("menu");
+  menu.innerHTML = "";
+  const entry = (label: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
+  menu.append(entry("Make Sub-assembly", () => asm.makeSubassembly()));
+  if (!together) {
+    const members = asm.membersOf(groupId);
+    const hidden = members.every((i) => i.hidden);
+    menu.append(
+      entry("Dissolve", () => asm.dissolveSubassembly(groupId)),
+      h("hr"),
+      entry(hidden ? "Show" : "Hide", () => asm.setGroupHidden(groupId, !hidden)),
+      h("hr"),
+      entry("Delete", () => asm.deleteGroup(groupId)),
+    );
+  }
+  placeMenu(menu, x, y);
 }
 /** Replace… in the menu of a part: the next file chosen takes the place of the part of these placements. */
 function replacePlacements(ids: string[]): void {
@@ -7419,6 +7453,7 @@ const asm = new AssemblyUI({
   loadPart: (doc, view) => setDocument(doc, { inAssembly: true, view }),
   openPartTab: (partId) => void openPartTab(partId),
   partMenu: openPartMenu,
+  groupMenu: openGroupMenu,
   settlePart: () => {
     if (state.mode.kind === "sketch") finishSketch(true);
     else if (state.mode.kind !== "idle") cancelMode();
