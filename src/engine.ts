@@ -1302,7 +1302,8 @@ export class Engine {
     const moved = f.alone ? [start] : this.facesFacing(topo, start, n, size);
     const step = scale(n, f.distance);
     const op = f.distance > 0 ? "add" : "cut";
-    const tool = this.sweptTool(topo, body.names, moved, step, size);
+    let tool = this.sweptTool(topo, body.names, moved, step, size);
+    if (f.alone && f.extend && f.distance > 0) tool = this.carryOn(tool, topo, start, n, size);
     const before = R.measureVolume(body.shape);
     let out: Named;
     try {
@@ -1315,6 +1316,36 @@ export class Engine {
     const after = R.measureVolume(out.shape);
     const tiny = 1e-9 * (before + 1);
     if (op === "add" ? after < before + tiny : after > before - tiny) throw new Error("The face could not be moved: the part did not change");
+    return out;
+  }
+
+  /**
+   * The swept tool of a face pushed out, kept inside the planes of the flat faces next to it that lean toward the push
+   * (a ramp beside a pocket floor): they carry on in their own planes, so the part ends at their extension and not at
+   * a wall square to the face.
+   */
+  private carryOn(tool: Named, topo: Topo, start: number, n: V3, size: number): Named {
+    let out = tool;
+    const seen = new Set<number>();
+    topo.faceOfEdge.forEach((fs) => {
+      if (!fs.includes(start)) return;
+      for (const wi of fs) {
+        if (wi === start || seen.has(wi)) continue;
+        seen.add(wi);
+        const m = topo.fmeta[wi];
+        if (!m.planar || dot(unit(m.n), n) < 1e-3) continue;
+        const N = unit(m.n);
+        const x = unit(Math.abs(N[2]) < 0.9 ? cross(N, [0, 0, 1]) : cross(N, [1, 0, 0]));
+        const L = 8 * size;
+        const o = sub(m.c, add(scale(x, L / 2), scale(unit(cross(N, x)), L / 2)));
+        const slab = unify(sketchDrawing([{ type: "rect", x: L / 2, y: L / 2, w: L, h: L } as Profile]).sketchOnPlane(makePlane({ o, x, y: unit(cross(N, x)), n: N })).extrude(L));
+        const next = boolean(out, { shape: slab, names: new Map() }, "cut");
+        slab.delete?.();
+        if (out !== tool) out.shape.delete();
+        out = next;
+      }
+    });
+    if (out !== tool) tool.shape.delete();
     return out;
   }
 

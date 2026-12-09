@@ -72,6 +72,13 @@ test("chamfered top edges move with the top; alone, only the flat face moves", (
   const alone = eng.rebuild([...feats, pp(top, 3, { alone: true })]);
   healthy(alone);
   near(alone.volume, v0 + 18 * 8 * 3);
+  // With `extend`, the chamfers carry on in their planes: the pushed block narrows by 1 for each unit of travel, so it
+  // adds the integral of 4 (9 - t) (4 - t) from 0 to 3 = 234, not the block of 432.
+  const carried = eng.rebuild([...feats, pp(top, 3, { alone: true, extend: true })]);
+  healthy(carried);
+  near(carried.volume, v0 + 234, 1e-6);
+  // Pushed in, nothing carries on.
+  near(eng.rebuild([...feats, pp(top, -2, { alone: true, extend: true })]).volume, eng.rebuild([...feats, pp(top, -2, { alone: true })]).volume);
 });
 
 test("rounded edges and corners move with the top", () => {
