@@ -94,6 +94,8 @@ export interface SwFeature {
   /** For a fillet or chamfer: the names of the faces it makes, and the edges in the same order. */
   ownFaces?: SwFaceName[];
   edges?: SwEdge[];
+  /** The groups of face names written in the bytes of the feature, in order, with their offsets in the stream. */
+  faceGroups?: { names: SwFaceName[]; at: number }[];
   /** True when the feature is suppressed: it is in the tree but adds nothing to the solid. */
   suppressed?: boolean;
 }
@@ -345,6 +347,7 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
     const feat: SwFeature = { record: rec, span: [i, j], params, sketches: pending, refs, ...(suppressedAt(b, rec.at) ? { suppressed: true } : {}) };
     pending = [];
     if (/Fillet|Chamfer/.test(rec.cls + rec.name)) readEdges(feat, groups, i, j);
+    else feat.faceGroups = groups.filter((g) => g[0].at >= i && g[0].at < j).map((g) => ({ names: g.map((x) => x.name), at: g[0].at }));
     features.push(feat);
   });
   readEndSpecs(b, s, features);

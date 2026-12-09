@@ -1,5 +1,5 @@
-// SolidWorks parts read as Mill features (src/sldprt/features.ts): three NIST parts, two that rebuild the solid
-// stored in the file and one that stops at a draft, which Mill does not make.
+// SolidWorks parts read as Mill features (src/sldprt/features.ts): NIST parts that rebuild the solid stored in the
+// file, and one that stops at a mirror of features, which Mill does not read yet.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -76,13 +76,20 @@ test("ftc_08 opens as features: a fillet along the faces of an earlier fillet fi
   assert.ok(r.difference <= MATCH * r.target, `difference ${r.difference} of ${r.target}`);
 });
 
-test("ctc_05 stops at its draft, and the features before the draft are kept", async () => {
+test("ctc_05 reads its draft as a Mill draft and stops at the mirror of features", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ctc_05_asme1_rd_sw1802.SLDPRT"));
   assert.equal(r.ok, false);
-  assert.equal(r.failed?.name, "Draft2");
+  assert.equal(r.failed?.name, "Mirror1");
   assert.match(r.failed!.reason, /does not read this kind of feature/);
-  assert.ok(r.features.length > 0);
+  // Draft2 tilts one side face of Boss-Extrude4 by 12.5 degrees about the top of Boss-Extrude2.
+  const d = r.features.find((f) => f.name === "Draft2");
+  assert.ok(d && d.type === "draft", "Draft2 is a draft");
+  assert.equal(d.faces.length, 1);
+  assert.ok(Math.abs(d.angle - 12.5) < 1e-9, `angle ${d.angle}`);
+  assert.equal(d.flip, undefined);
+  assert.equal(d.neutral.kind, "face");
+  assert.ok(r.features.some((f) => f.name === "Cut-Extrude3"), "the cut after the draft is read");
 });
 
 test("a file with no feature tree gives a reason, never a crash", async () => {

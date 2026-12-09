@@ -23,7 +23,7 @@ import { Engine } from "../engine.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "../engine.ts";
 import { K, R } from "../kernel/index.ts";
 import { add, bulgeThrough, cross, dot, frameOf, norm, scale, sub, toLocal } from "../model.ts";
-import type { EdgeSig, ExtrudeFeature, Feature, Frame, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, V2, V3 } from "../model.ts";
+import type { EdgeSig, ExtrudeFeature, FaceSig, Feature, Frame, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, V2, V3 } from "../model.ts";
 import { readStream } from "./container.ts";
 import { solidFaces } from "./faces.ts";
 import type { NamePart, SolidFace, SolidFaces } from "./faces.ts";
@@ -53,7 +53,7 @@ export const MATCH = 1e-5;
 type Version = { label: string; feature: Feature; other?: boolean };
 type Trial = { wrong: number; right: number; outside: number; missing: number };
 
-type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "chamfer" | "hole" | "lpattern" | "skip" | "other";
+type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "chamfer" | "hole" | "lpattern" | "draft" | "skip" | "other";
 
 function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
   const c = f.record.cls;
@@ -69,6 +69,7 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (c === "moCut_c" || /^Cut-Extrude\d+$/.test(n)) return "cut";
   if (/^mo(Extrusion|ICE)_c$/.test(c) || /^(Boss-)?Extrude\d+$/.test(n)) return "extrude";
   if (c === "moLPattern_c" || /^LPattern\d+$/.test(n)) return "lpattern";
+  if (c === "moDraft_c" || /^Draft\d+$/.test(n)) return "draft";
   // Reference geometry, folders, annotations and cosmetic threads add nothing to the solid.
   if (/Plane|Folder|Cabinet|Origin|RefPoint|RefAxis|CoordSys|CosmeticThread|PLine|Attribute|Sensor|Light|Camera|Comment|Note|Eqn/.test(c)) return "skip";
   // A feature of a class the reader could not name: passed over when it makes no face of the solid (the gate at the
@@ -349,6 +350,9 @@ export class FeatureImporter {
           case "lpattern":
             this.linearPattern(f);
             break;
+          case "draft":
+            this.draft(f);
+            break;
           default:
             throw new Fail("Mill does not read this kind of feature yet");
         }
@@ -502,7 +506,7 @@ export class FeatureImporter {
    * Try each version of the feature and keep the best: the one that changes the least material wrongly (adds
    * outside the stored solid or takes from inside it), then the one that changes the most material rightly.
    */
-  private choose(f: SwFeature, kind: Kind, versions: Version[], adds = kind === "extrude" || kind === "revolve"): void {
+  private choose(f: SwFeature, kind: Kind, versions: Version[], adds: boolean | "both" = kind === "extrude" || kind === "revolve"): void {
     if (this.suppressing) {
       // Nothing in the stored solid shows how the feature was built: the version read from the file.
       this.doc.push({ ...versions[0].feature, suppressed: true });
@@ -549,7 +553,8 @@ export class FeatureImporter {
    * puts in the wrong place (`wrong`: added outside the stored solid, or removed from inside) and in the right place.
    * Null if the version cannot be built (the error goes to `errors`). The part is left without the version.
    */
-  private trial(v: Version, adds: boolean, errors: string[] = []): Trial | null {
+  /** `adds` "both": a feature that can add and remove material, measured by how far the part ends from the stored solid. */
+  private trial(v: Version, adds: boolean | "both", errors: string[] = []): Trial | null {
     this.base ??= { outside: this.cutVolume(this.eng.body, this.target), missing: this.cutVolume(this.target, this.eng.body) };
     const v0 = this.eng.body ? R.measureVolume(this.eng.body) : 0;
     this.doc.push(v.feature);
@@ -563,8 +568,11 @@ export class FeatureImporter {
       const v1 = body ? R.measureVolume(body) : 0;
       const outside = this.cutVolume(body, this.target);
       const missing = this.cutVolume(this.target, body);
-      const wrong = adds ? outside - this.base.outside : missing - this.base.missing;
-      out = { wrong, right: (adds ? v1 - v0 : v0 - v1) - wrong, outside, missing };
+      if (adds === "both") out = { wrong: outside + missing, right: this.base.outside + this.base.missing - outside - missing, outside, missing };
+      else {
+        const wrong = adds ? outside - this.base.outside : missing - this.base.missing;
+        out = { wrong, right: (adds ? v1 - v0 : v0 - v1) - wrong, outside, missing };
+      }
     }
     this.build();
     return out;
@@ -722,6 +730,65 @@ export class FeatureImporter {
       k++;
     }
     this.made.set(f.record.id, { id: `sw${f.record.id}`, kind: "lpattern", pattern: true });
+  }
+
+  /**
+   * A draft about a neutral plane. The record names the neutral face and the faces to tilt among other faces; the
+   * stored solid tells them apart: the tilted faces are the planes whose normal leans from the normal of the neutral
+   * face by the angle of the draft (the cones of tilted round faces open by that angle). The neutral face is the one
+   * that the most faces lean from. Which way the part narrows, the stored solid settles by trial.
+   */
+  private draft(f: SwFeature): void {
+    const rad = f.params.D1 ?? 0;
+    if (!(rad > 0 && rad < Math.PI / 2)) throw new Fail("The angle of the draft is not read yet");
+    const seen = new Set<string>();
+    const named: { n: SwFaceName; g: SolidFace }[] = [];
+    for (const grp of f.faceGroups ?? [])
+      for (const n of grp.names) {
+        if (seen.has(nameKey(n))) continue;
+        seen.add(nameKey(n));
+        const g = this.solidFace(n);
+        if (g) named.push({ n, g });
+      }
+    const tol = 1e-6;
+    const leans = (g: SolidFace, N: V3): boolean =>
+      (g.type === "PLANE" && !!g.n && Math.abs(Math.abs(dot(g.n, N)) - Math.sin(rad)) < tol) ||
+      (g.type === "CONE" && !!g.a && g.half !== undefined && Math.abs(Math.abs(dot(g.a, N)) - 1) < tol && Math.abs(g.half - rad) < tol);
+    // Leaning is mutual, so the neutral face is told apart by the part as rebuilt: the draft leaves the neutral face
+    // as it was and turns the faces it tilts.
+    const unturned = (x: { n: SwFaceName; g: SolidFace }): boolean => {
+      const m = this.findFace(x.n, null);
+      return !!m && x.g.type === "PLANE" && !!x.g.n && m.planar && Math.abs(Math.abs(dot(m.n, x.g.n)) - 1) < tol;
+    };
+    let best: { neutral: SwFaceName; faces: SwFaceName[] } | null = null;
+    for (const c of named) {
+      if (c.g.type !== "PLANE" || !c.g.n || !unturned(c)) continue;
+      const faces = named.filter((o) => o !== c && leans(o.g, c.g.n!) && !unturned(o)).map((o) => o.n);
+      if (faces.length && (!best || faces.length > best.faces.length)) best = { neutral: c.n, faces };
+    }
+    if (!best) throw new Fail("The faces of the draft were not found in the stored solid");
+    const sigOf = (n: SwFaceName, what: string): FaceSig => {
+      const m = this.findFace(n, null);
+      if (!m) throw new Fail(`${what} of ${f.record.name} is not in the part as rebuilt`);
+      return { c: m.c, n: m.n, ...(m.name ? { name: m.name } : {}) };
+    };
+    const neutral: PlaneRef = { kind: "face", sig: sigOf(best.neutral, "The neutral face") };
+    const faces = best.faces.map((n, k) => sigOf(n, `Face ${k + 1}`));
+    const angle = (rad * 180) / Math.PI;
+    const base = { id: `sw${f.record.id}`, name: f.record.name, type: "draft" as const, faces, neutral, angle };
+    const label = `${faces.length} face${faces.length === 1 ? "" : "s"} at ${angle.toPrecision(6)} degrees`;
+    // The part narrows toward the side that the tilted faces turn to: a tilted flat face, its normal turned outward
+    // by the face as rebuilt, leans toward the pull. When the flat faces settle the side, no trial is needed.
+    const N = neutral.sig.n;
+    const sides = new Set<boolean>();
+    best.faces.forEach((n, k) => {
+      const g = this.solidFace(n);
+      if (g?.type !== "PLANE" || !g.n) return;
+      const out = dot(g.n, faces[k].n) >= 0 ? g.n : scale(g.n, -1);
+      sides.add(dot(out, N) < 0);
+    });
+    const versions: Version[] = [{ label, feature: base }, { label: `${label}, flipped`, feature: { ...base, flip: true } }];
+    this.choose(f, "draft", sides.size === 1 ? [versions[[...sides][0] ? 1 : 0]] : versions, "both");
   }
 
   private hole(f: SwFeature): void {
