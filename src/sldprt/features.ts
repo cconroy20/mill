@@ -288,6 +288,8 @@ export class FeatureImporter {
   /** Position of each feature in the tree, by node id. */
   private index = new Map<number, number>();
   private lastSw: SwFrame | null = null;
+  /** Edges that matched an edge of a blend as well as the one returned, by edgeOf. */
+  private tied: EdgeMeta[] = [];
   /** True while the feature being read is suppressed in SolidWorks. */
   private suppressing = false;
 
@@ -1038,6 +1040,7 @@ export class FeatureImporter {
     const pairKey = (e: SwEdge): string => e.faces.slice(0, 2).map(nameKey).sort().join("|");
     const later = new Set<string>();
     for (const g of this.tree.features) if ((this.index.get(g.record.id) ?? -1) > here && g.edges) for (const e of g.edges) later.add(pairKey(e));
+    const taken = new Set<EdgeMeta>();
     f.edges.forEach((e, k) => {
       // An edge between faces of a feature further down the tree is a stale reference (the feature was moved up
       // after the edge was picked): SolidWorks cannot use the edge either.
@@ -1051,10 +1054,15 @@ export class FeatureImporter {
         this.notes.push(`${f.record.name}: edge ${k + 1} is taken over by a later blend and is left out`);
         return;
       }
-      const m = this.edgeOf(e, r);
+      this.tied = [];
+      const m = this.edgeOf(e, r, taken);
+      const extra = this.tied.filter((x) => !taken.has(x));
       if (!m) throw new Fail(`Edge ${k + 1} of ${f.record.name} was not found in the part as rebuilt`);
-      sigs.push({ m: m.m, d: m.d, type: m.type, len: m.len, adj: m.adj, ...(m.name ? { name: m.name } : {}) });
-      which.push(k);
+      for (const x of [m, ...extra]) {
+        taken.add(x);
+        sigs.push({ m: x.m, d: x.d, type: x.type, len: x.len, adj: x.adj, ...(x.name ? { name: x.name } : {}) });
+        which.push(k);
+      }
       // Edge k makes the face (feature, k + 1).
       if (m.name) faces.set(`${f.record.id}:${k + 1}`, `${id}.f:${m.name}`);
     });
@@ -1093,9 +1101,14 @@ export class FeatureImporter {
 
   /** The face of the stored solid that bears a SolidWorks face name, or null. */
   private solidFace(n: SwFaceName): SolidFace | null {
+    return this.solidFaces(n)[0] ?? null;
+  }
+
+  /** Every face of the stored solid that bears a SolidWorks face name (copies of a feature can share one). */
+  private solidFaces(n: SwFaceName): SolidFace[] {
     const key = nameKey(n);
     const keyOf = (parts: NamePart[]): string => parts.map((p) => `${p.feature}:${p.values.join(",")}`).join("(") + ")".repeat(parts.length - 1);
-    return this.solid?.faces.find((f) => f.names.some((nm) => keyOf(nm) === key)) ?? null;
+    return this.solid?.faces.filter((f) => f.names.some((nm) => keyOf(nm) === key)) ?? [];
   }
 
   /**
@@ -1103,7 +1116,7 @@ export class FeatureImporter {
    * of the face of that name in the stored solid (Mill merges a face into a face of an earlier feature on the same
    * surface, and the merged face keeps the earlier name). Among several edges, the one that ends on the end faces.
    */
-  private edgeOf(e: SwEdge, r: BuildResult): EdgeMeta | null {
+  private edgeOf(e: SwEdge, r: BuildResult, taken: Set<EdgeMeta> = new Set()): EdgeMeta | null {
     const byName = new Map<string, FaceMeta>();
     for (const f of r.faces) if (f.name) byName.set(f.name, f);
     // An edge name is the names of its two faces joined by "|". The name of a fillet face holds a "|" too (the edge
@@ -1137,12 +1150,21 @@ export class FeatureImporter {
     };
     const scored = r.edges.map((m) => ({ m, s: score(m) })).filter((x) => x.s > 0);
     const top = Math.max(0, ...scored.map((x) => x.s));
-    const hits = scored.filter((x) => x.s === top).map((x) => x.m);
+    let hits = scored.filter((x) => x.s === top).map((x) => x.m);
+    // Mirror-image edges are named alike: an edge that an earlier edge of the blend took is not taken twice.
+    if (hits.some((m) => !taken.has(m))) hits = hits.filter((m) => !taken.has(m));
     if (hits.length <= 1) return hits[0] ?? null;
-    const ends = [this.solidFace(e.faces[2]), this.solidFace(e.faces[3])];
-    const at = (p: V3, g: SolidFace | null) => !g || pointOn(p, g);
+    // The end faces are the faces of the stored solid of that name (mirror-image corners hold one each).
+    const ends = [this.solidFaces(e.faces[2]), this.solidFaces(e.faces[3])];
+    const at = (p: V3, gs: SolidFace[]) => !gs.length || gs.some((g) => pointOn(p, g));
     const good = hits.filter((m) => (at(m.a, ends[0]) && at(m.b, ends[1])) || (at(m.b, ends[0]) && at(m.a, ends[1])));
-    return good.length === 1 ? good[0] : null;
+    if (good.length) return good[0];
+    // An edge that Mill splits in two (a hole or a cut ends on it) is two pieces, each ending on one end face: the
+    // blend takes both.
+    const touches = (p: V3) => ends.some((gs) => gs.some((g) => pointOn(p, g)));
+    const pieces = hits.filter((m) => touches(m.a) !== touches(m.b));
+    this.tied = pieces.slice(1);
+    return pieces[0] ?? null;
   }
 }
 

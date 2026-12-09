@@ -425,7 +425,7 @@ function readEdges(feat: SwFeature, groups: { name: SwFaceName; at: number; end:
   const nameKey = (n: SwFaceName): string => `${n.feature}:${n.values.join(",")}` + (n.inner ? `(${nameKey(n.inner)})` : "");
   for (const g of mine.slice(own + 1)) {
     if (g.length !== 4 || g.some((x) => x.name.feature === id)) break;
-    const k = nameKey(g[0].name) + "|" + nameKey(g[1].name);
+    const k = g.map((x) => nameKey(x.name)).join("|");
     if (seen.has(k)) break;
     seen.add(k);
     feat.edges.push({ faces: [g[0].name, g[1].name, g[2].name, g[3].name] });
