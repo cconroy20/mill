@@ -108,16 +108,16 @@ test("ctc_02 reads its Shell as a Mill shell: opened at the top, 40 mm thick, in
   // One face opens the shell: the top of Boss-Extrude1, at z = 0, facing up.
   assert.equal(sh.faces.length, 1);
   assert.ok(Math.abs(sh.faces[0].c[2]) < 1e-6 && sh.faces[0].n[2] > 0.99, JSON.stringify(sh.faces[0]));
-  // Boss-Extrude4 is the stored copy of Boss-Extrude3 on the far side of the part: a 40 mm boss from y = 780 to 820.
+  // Boss-Extrude4 is the stored copy of Boss-Extrude3 across y = 390: a Mill mirror of that boss alone, so an edit of
+  // Boss-Extrude3 follows into the copy. The 3 degree cones on both come from later Draft features, not from the bosses.
   assert.equal(r.failed?.name, "Boss-Extrude5");
   assert.match(r.failed!.reason, /placement of Sketch2<3>/);
   const e3 = r.features.find((f) => f.name === "Boss-Extrude3");
   const e4 = r.features.find((f) => f.name === "Boss-Extrude4");
-  assert.ok(e3?.type === "extrude" && e4?.type === "extrude");
-  assert.equal(e4.distance, e3.distance);
-  assert.notEqual(e4.sketch, e3.sketch);
-  const sk4 = r.features.find((f) => f.id === e4.sketch);
-  assert.ok(sk4?.type === "sketch" && sk4.plane.kind === "base" && Math.abs(Math.abs(sk4.plane.offset ?? 0) - 780) < 1e-9, JSON.stringify(sk4));
+  assert.ok(e3?.type === "extrude" && e4?.type === "mirror");
+  assert.equal(e4.source, e3.id);
+  const pl = r.features.find((f) => f.id === e4.datum);
+  assert.ok(pl?.type === "plane" && pl.from.kind === "base" && Math.abs(Math.abs(pl.from.offset ?? 0) - 390) < 1e-9, JSON.stringify(pl));
   // The shell follows the draft, as in the file.
   const order = r.features.map((f) => f.type);
   assert.ok(order.indexOf("draft") < order.indexOf("shell"));

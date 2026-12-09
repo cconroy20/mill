@@ -99,6 +99,8 @@ interface Made {
   pattern?: true;
   /** A mirror of features: face copies are the faces of the source with ~m. */
   mirror?: true;
+  /** The faces of a mirror copy made as a stored copy of one feature: the name of the source face, then this. */
+  suffix?: string;
 }
 
 /**
@@ -538,8 +540,8 @@ export class FeatureImporter {
       // A side face is (entity) or (entity, -1, 0). A cap is (0 or 1, region) or (0 or 1, region, 0), where region
       // numbers the separate outlines of the profile; Mill names the caps of the second and later outlines with #k.
       const v = n.values;
-      if ((v.length === 1 || v[1] === -1) && m.sides?.has(v[0])) return `${m.id}.${m.sides.get(v[0])}`;
-      if (v.length >= 2 && (v[0] === 0 || v[0] === 1) && v[1] >= 0 && v.slice(2).every((x) => x === 0)) return `${m.id}.${v[0] === 0 ? "start" : "end"}`;
+      if ((v.length === 1 || v[1] === -1) && m.sides?.has(v[0])) return `${m.id}.${m.sides.get(v[0])}${m.suffix ?? ""}`;
+      if (v.length >= 2 && (v[0] === 0 || v[0] === 1) && v[1] >= 0 && v.slice(2).every((x) => x === 0)) return `${m.id}.${v[0] === 0 ? "start" : "end"}${m.suffix ?? ""}`;
       return null;
     }
     return m.faces?.get(nameKey(n)) ?? null;
@@ -1247,8 +1249,7 @@ export class FeatureImporter {
    * A feature with no profile and no values that made faces of its own is the copy that a mirror leaves of the feature
    * before it (a boss made on both sides of a part, with the copy in the tree under a name of its own). The copy's
    * flat faces lie opposite the faces of the original that carry the same names, so the middle between them is the
-   * plane of the mirror. Mill's mirror takes the whole part, so the copy is made as an extrude of the same profile
-   * on the other side. Returns false if the feature is not such a copy.
+   * plane of the mirror. The copy is a Mill mirror of that feature alone (source), the faces named with ~m. Returns false if the feature is not such a copy.
    */
   private mirrorStub(f: SwFeature): boolean {
     const at = this.index.get(f.record.id) ?? 0;
@@ -1271,17 +1272,19 @@ export class FeatureImporter {
     if (!N || !mid.length) return false;
     const o = mid[0];
     if (mid.some((q) => Math.abs(dot(sub(q, o), N!)) > 1e-6 * (1 + norm(o)))) return false;
-    // The profile of the original, laid on the other side of the plane. Only a plane parallel to the plane of the
-    // profile is read: the profile then keeps its shape and the extrusion runs the other way.
-    const sk = this.sketchOf(prev);
-    const fr = sk.on?.frame;
-    if (!sk.on || !fr) throw new Fail(`The mirror copy in ${f.record.name} needs ${sk.name} on a plane of its own`);
-    if (Math.abs(Math.abs(dot(fr.n, N)) - 1) > 1e-9) throw new Fail("Mill reads the copy of a mirror only where the mirror plane is parallel to the profile");
-    const shift = 2 * dot(sub(o, fr.o), N);
-    const copy: SwSketch = { ...sk, id: 100000 + f.record.id, name: `${sk.name}<m${f.record.id}>`, on: { ...sk.on, frame: { ...fr, o: add(fr.o, scale(N, shift)) } } as SwSketch["on"] };
-    this.tree.sketches.set(copy.name, copy);
-    const as: SwFeature = { ...f, params: prev.params, sketches: [copy.name], end: prev.end ? { ...prev.end, reverse: !prev.end.reverse } : undefined };
-    this.extrude(as, prev.record.cls === "moCut_c" ? "cut" : "extrude");
+    // Mill mirrors the tool of the original alone across the plane, so an edit of the original follows into the copy.
+    const src = this.made.get(prev.record.id);
+    if (!src || !/^(extrude|cut|revolve|revcut)$/.test(src.kind)) return false;
+    const plane = basePlaneOf({ x: [1, 0, 0], y: [0, 1, 0], n: N, o });
+    if (!plane || plane.kind !== "base") throw new Fail("Mill mirrors across the three base planes only, and this mirror plane is slanted");
+    const id = `sw${f.record.id}`;
+    const where: { plane: "XY" | "XZ" | "YZ"; datum?: string } = { plane: plane.name as "XY" };
+    if (Math.abs(plane.offset ?? 0) > 1e-6) {
+      this.doc.push({ id: `${id}p`, name: `${f.record.name} plane`, type: "plane", from: plane, angle: 0, offset: 0 } as Feature);
+      where.datum = `${id}p`;
+    }
+    this.choose(f, "mirror", [{ label: `${prev.record.name} about ${plane.name} ${(plane.offset ?? 0).toPrecision(6)}`, feature: { id, name: f.record.name, type: "mirror", ...where, source: src.id } as Feature }], "both");
+    this.made.set(f.record.id, { ...src, sides: new Map([...(src.sides ?? [])].map(([k, v]) => [k, v] as [number, string])), suffix: "~m" });
     return true;
   }
 
