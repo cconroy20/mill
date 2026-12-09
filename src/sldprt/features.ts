@@ -1458,13 +1458,18 @@ export class FeatureImporter {
     const at = this.index.get(f.record.id) ?? 0;
     const prev = this.tree.features[at - 1];
     if (!prev || !this.solid) return false;
-    // A mirror copies every face of the original, side faces included; a feature that made faces the original has no
-    // twin for (the side faces of other outlines of the same sketch, say) is a profile of its own, not a mirror.
+    // A mirror copies every face of the original, side faces included; a feature that made some faces with a twin of
+    // the same name on the original and some with none (the side faces of other outlines of the same sketch, say) is
+    // a profile of its own, not a mirror. A copy whose faces all lack a twin may number its walls differently: the
+    // search for a plane that carries its flat faces onto the original's settles that below.
     const twinOf = (mine: NamePart) => this.solid!.faces.find((o) => o.names.some((nm) => nm.length === 1 && nm[0].feature === prev.record.id && nm[0].values.join(",") === mine.values.join(",")));
+    let twinned = 0;
+    let lone = 0;
     for (const g of this.solid.faces) {
       const mine = g.names.map((nm) => nm[nm.length - 1]).find((x) => x.feature === f.record.id);
-      if (mine && !twinOf(mine)) return false;
+      if (mine) twinOf(mine) ? twinned++ : lone++;
     }
+    if (twinned && lone) return false;
     const mid: V3[] = [];
     const alts: { N: V3; c: number }[] = [];
     let N: V3 | null = null;
