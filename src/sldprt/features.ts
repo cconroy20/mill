@@ -116,7 +116,7 @@ interface Made {
  * The SolidWorks sketch as Mill shapes in the Mill frame; `sides` maps entity ids to the name of the swept face.
  * Exported for the tests.
  */
-export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<number>, thin?: [number, number], rib?: { dir: V3; depth: number }): { profiles: Profile[]; sides: Map<number, string> } {
+export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<number>, thin?: [number, number], rib?: { dir: V3; depth: number; align?: boolean }): { profiles: Profile[]; sides: Map<number, string> } {
   const world = (p: V2): V3 => add(sw.o, add(scale(sw.x, p[0]), scale(sw.y, p[1])));
   const local = (p: V2): V2 => toLocal(mill, world(p));
   const tol = 1e-6;
@@ -160,7 +160,7 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
   const full = (g: SwSegment) => g.kind === "arc" && g.a === g.b;
   // Entities marked as seldom bounding a region (`stale`) are left out, unless one swept a face of the stored solid.
   const fresh = segs.filter((g) => !g.stale || swept.has(g.id));
-  if (thin || rib) return { profiles: thinBands(sk, fresh.filter((g) => !full(g)), pt, local, thin ?? [0, 0], sides, rib && { dir: [dot(rib.dir, mill.x), dot(rib.dir, mill.y)], depth: rib.depth }), sides };
+  if (thin || rib) return { profiles: thinBands(sk, fresh.filter((g) => !full(g)), pt, local, thin ?? [0, 0], sides, rib && { dir: [dot(rib.dir, mill.x), dot(rib.dir, mill.y)], depth: rib.depth, align: rib.align }), sides };
   const circles = fresh.filter(full);
   const degrees = (gs: SwSegment[]) => {
     const deg = new Map<number, number>();
@@ -277,7 +277,7 @@ const xy = (p: V2) => ({ x: p[0], y: p[1] });
  * chain as drawn and `thin[1]` on the right (miter joins). The left edge of each line keeps the number of the line, so
  * that the face it sweeps is found again by the name of the line.
  */
-function thinBands(sk: SwSketch, segs: SwSegment[], pt: (i: number) => V2, local: (p: V2) => V2, thin: [number, number], sides: Map<number, string>, rib?: { dir: V2; depth: number }): Profile[] {
+function thinBands(sk: SwSketch, segs: SwSegment[], pt: (i: number) => V2, local: (p: V2) => V2, thin: [number, number], sides: Map<number, string>, rib?: { dir: V2; depth: number; align?: boolean }): Profile[] {
   if (!segs.length) throw new Fail(`${sk.name} holds no line to thicken`);
   if (segs.some((g) => g.kind !== "line")) throw new Fail("A thin feature of a curved profile is not read yet");
   const left = new Set(segs);
@@ -299,6 +299,16 @@ function thinBands(sk: SwSketch, segs: SwSegment[], pt: (i: number) => V2, local
       chain.push({ id: g.id, a: local(pt(v)), b: local(pt(w)) });
       v = w;
       g = ends.get(v)!.find((h) => left.has(h));
+    }
+    // A profile carried backward leaves out the lines that run along the direction of the carry: they sweep no area.
+    if (rib?.align) {
+      const along = (c: { a: V2; b: V2 }) => Math.abs((c.b[0] - c.a[0]) * rib.dir[1] - (c.b[1] - c.a[1]) * rib.dir[0]) < 1e-9 * (1 + Math.hypot(c.b[0] - c.a[0], c.b[1] - c.a[1]));
+      while (chain.length && along(chain[chain.length - 1])) chain.pop();
+      while (chain.length && along(chain[0])) chain.shift();
+      if (!chain.length) {
+        k++;
+        continue;
+      }
     }
     // Offset lines: the line moved to its left by d.
     const dir = chain.map((c) => {
@@ -323,8 +333,21 @@ function thinBands(sk: SwSketch, segs: SwSegment[], pt: (i: number) => V2, local
     };
     // A rib: the chain swept along `dir` for `depth`, up to the part.
     const along: V2[] = [chain[0].a, ...chain.map((c) => c.b)];
+    // With `align`, each point of the chain is carried along `dir` to the point of the chain that lies farthest that way.
+    const reach = rib?.align ? Math.max(...along.map((q) => q[0] * rib.dir[0] + q[1] * rib.dir[1])) : 0;
+    const depthAt = (q: V2): number => (rib?.align ? reach - (q[0] * rib!.dir[0] + q[1] * rib!.dir[1]) : rib!.depth);
     const L = rib ? along : side(thin[0]);
-    const R = rib ? along.map((q) => [q[0] + rib.dir[0] * rib.depth, q[1] + rib.dir[1] * rib.depth] as V2).reverse() : side(-thin[1]).reverse();
+    const R = rib ? along.map((q) => [q[0] + rib.dir[0] * depthAt(q), q[1] + rib.dir[1] * depthAt(q)] as V2).reverse() : side(-thin[1]).reverse();
+    // A point of the chain that already lies farthest has no copy.
+    if (rib?.align) {
+      if (depthAt(along[along.length - 1]) < 1e-9) R.shift();
+      if (depthAt(along[0]) < 1e-9) R.pop();
+    }
+    // Points that fall on the one before them (a line along the carry) are one point.
+    for (let i = 0; i < R.length; i++) {
+      const prev = i ? R[i - 1] : L[L.length - 1];
+      if (Math.hypot(R[i][0] - prev[0], R[i][1] - prev[1]) < 1e-9) R.splice(i--, 1);
+    }
     const ring = [...L, ...R];
     const pts: PathPoint[] = ring.map((q, i) => ({ id: i + 1, x: q[0], y: q[1] }));
     const segsOut: PathSegment[] = ring.map((_, i) => {
@@ -1563,6 +1586,8 @@ export class FeatureImporter {
     const diag = norm(sub(hi, lo));
     const base = { id: `sw${f.record.id}`, name: f.record.name, type: "extrude" as const, sketch: first.id, op: "add" as const, distance: thick, ...(symmetric ? { symmetric: true } : h1 <= 1e-6 * (1 + thick) ? { flip: true } : {}) };
     const tol = 1e-6 * this.vt + 1e-6;
+    // SolidWorks grows a rib until it meets the part: an add up to next, when the direction runs along an axis.
+    if (this.ribToNext(f, sk, sw, fr, swept, skf, base, cands, [h0, h1], symmetric, first.sides)) return;
     let best: { dir: V3; depth: number; wrong: number; right: number; out?: number; miss?: number } | null = null;
     for (const dir of cands) {
       for (let k = 0; k < 14; k++) {
@@ -1595,6 +1620,107 @@ export class FeatureImporter {
     this.build();
     this.base = { outside: best.out, missing: best.miss };
     this.notes.push(`${f.record.name}: rib ${thick} mm thick${symmetric ? " about the profile" : ""}, swept ${best.depth.toPrecision(4)} mm`);
+  }
+
+  /**
+   * A rib as an add up to next. The prism of the profile, seen along the direction of growth, is a rectangle (the
+   * length of the open profile by the thickness) on a plane across that direction, at the point of the profile that lies
+   * farthest back; the add grows from there until it meets the part. A profile that is not across the direction leaves
+   * material in front of it (the region between the profile and that plane), which a cut takes away: the cut of the
+   * region the profile sweeps backward. Each direction along an axis is tried and checked against the stored solid.
+   * False when none matches, with the document as it was.
+   */
+  private ribToNext(f: SwFeature, sk: SwSketch, sw: SwFrame, fr: Frame, swept: Set<number>, skf: SketchFeature, base: ExtrudeFeature, cands: V3[], [h0, h1]: [number, number], symmetric: boolean, sides: Map<number, string>): boolean {
+    const tol = 1e-6 * this.vt + 1e-6;
+    const world = (p: V2): V3 => add(sw.o, add(scale(sw.x, p[0]), scale(sw.y, p[1])));
+    const ends: V3[] = [];
+    for (const g of sk.segments) {
+      if (g.kind !== "line" || g.construction || !sk.points[g.a] || !sk.points[g.b]) continue;
+      ends.push(world(sk.points[g.a]!), world(sk.points[g.b]!));
+    }
+    if (!ends.length || !this.eng.body) return false;
+    // The ends of the lines that do not run along `dir`.
+    const across = (dir: V3): V3[] => ends.filter((_, i) => norm(cross(sub(ends[i | 1], ends[i & ~1]), dir)) > 1e-9);
+    const axes: V3[] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    this.base ??= {};
+    const out0 = (this.base.outside ??= this.cutVolume(this.eng.body, this.target));
+    const miss0 = (this.base.missing ??= this.cutVolume(this.target, this.eng.body));
+    const qid = `sw${sk.id}q${f.record.id}`;
+    const growth = (dir: V3, plane: PlaneRef, profiles: Profile[]): { sketch: SketchFeature; grow: ExtrudeFeature } => ({
+      sketch: { id: qid + "s", name: `${f.record.name} Profile`, type: "sketch", plane, profiles },
+      grow: { id: qid, name: f.record.name, type: "extrude", sketch: qid + "s", distance: h1 - h0, op: "add", upToNext: true, ...(dot(frameOf(plane).n, dir) < 0 ? { flip: true } : {}) },
+    });
+    let best: { dir: V3; right: number; wrong: number; outside?: number; missing?: number } | null = null;
+    const errs: string[] = [];
+    const mark = this.doc.length;
+    // The cut of the region in front of the profile: the extrusion of the add, against it.
+    const trim: ExtrudeFeature = { ...base, id: qid + "t", name: `${f.record.name} trim`, op: "cut", ...(symmetric ? {} : base.flip ? { flip: undefined } : { flip: true }) };
+    for (const dir of cands) {
+      if (!axes.some((a) => Math.abs(Math.abs(dot(a, dir)) - 1) < 1e-9) || Math.abs(dot(dir, fr.n)) > 1e-9) continue;
+      const e = unit(cross(fr.n, dir));
+      const back = Math.min(...ends.map((p) => dot(p, dir)));
+      const gap = across(dir).some((p) => dot(p, dir) - back > 1e-9);
+      const lo = Math.min(...ends.map((p) => dot(p, e))), hi = Math.max(...ends.map((p) => dot(p, e)));
+      const o = add(fr.o, scale(dir, back - dot(fr.o, dir)));
+      const plane = basePlaneOf({ o, x: e, y: fr.n, n: dir });
+      if (!plane) continue;
+      const q = frameOf(plane);
+      const corner = (a: number, b: number): V2 => toLocal(q, add(o, add(scale(fr.n, a), scale(e, b - dot(o, e)))));
+      let pts: V2[] = [corner(h0, lo), corner(h1, lo), corner(h1, hi), corner(h0, hi)];
+      const area = pts.reduce((t, p, i) => t + p[0] * pts[(i + 1) % 4][1] - pts[(i + 1) % 4][0] * p[1], 0);
+      if (area < 0) pts = pts.reverse();
+      const { sketch, grow } = growth(dir, plane, [{ type: "poly", pts } as Profile]);
+      try {
+        this.doc.push(sketch);
+        if (gap) {
+          // The add alone must build; then, with the trim, the part is measured against the stored solid.
+          this.doc.push(grow);
+          skf.profiles = profilesOf(sk, sw, fr, swept, undefined, { dir: scale(dir, -1), depth: 0, align: true }).profiles;
+          const built = this.build().errors[grow.id];
+          if (built) {
+            errs.push(built);
+            continue;
+          }
+        }
+        this.base = { outside: 0, missing: 0 };
+        const t = this.trial({ label: "rib", feature: gap ? trim : grow }, "both", errs);
+        if (!t) continue;
+        const wrong = t.outside! - out0;
+        const right = miss0 - t.missing!;
+        if (!best || wrong < best.wrong - tol || (Math.abs(wrong - best.wrong) <= tol && right > best.right + tol)) best = { dir, right, wrong, outside: t.outside, missing: t.missing };
+      } finally {
+        this.doc.length = mark;
+        this.build();
+        this.base = { outside: out0, missing: miss0 };
+      }
+    }
+    if (!best || best.wrong > tol || best.right <= tol) {
+      this.notes.push(`${f.record.name}: no direction of the rib along an axis fits the stored solid${best ? ` (${best.wrong.toPrecision(3)} mm3 outside)` : errs.length ? ` (${errs[0]})` : ""}`);
+      return false;
+    }
+    // Rebuild the best direction for good.
+    const dir = best.dir;
+    const e = unit(cross(fr.n, dir));
+    const back = Math.min(...ends.map((p) => dot(p, dir)));
+    const gap = across(dir).some((p) => dot(p, dir) - back > 1e-9);
+    const lo = Math.min(...ends.map((p) => dot(p, e))), hi = Math.max(...ends.map((p) => dot(p, e)));
+    const o = add(fr.o, scale(dir, back - dot(fr.o, dir)));
+    const plane = basePlaneOf({ o, x: e, y: fr.n, n: dir })!;
+    const q = frameOf(plane);
+    const corner = (a: number, b: number): V2 => toLocal(q, add(o, add(scale(fr.n, a), scale(e, b - dot(o, e)))));
+    let pts: V2[] = [corner(h0, lo), corner(h1, lo), corner(h1, hi), corner(h0, hi)];
+    if (pts.reduce((t, p, i) => t + p[0] * pts[(i + 1) % 4][1] - pts[(i + 1) % 4][0] * p[1], 0) < 0) pts = pts.reverse();
+    const { sketch, grow } = growth(dir, plane, [{ type: "poly", pts } as Profile]);
+    this.doc.push(sketch, grow);
+    if (gap) {
+      skf.profiles = profilesOf(sk, sw, fr, swept, undefined, { dir: scale(dir, -1), depth: 0, align: true }).profiles;
+      this.doc.push({ ...trim, id: base.id, name: base.name });
+      this.made.set(f.record.id, { id: base.id, kind: "extrude", sides });
+    } else this.made.set(f.record.id, { id: qid, kind: "extrude", sides: new Map() });
+    this.build();
+    this.base = { outside: best.outside, missing: best.missing };
+    this.notes.push(`${f.record.name}: rib ${h1 - h0} mm thick${symmetric ? " about the profile" : ""}, up to next${gap ? ", trimmed to the profile" : ""}`);
+    return true;
   }
 
   /**

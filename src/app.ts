@@ -2243,7 +2243,7 @@ function renderOverlay(): void {
 
   // Drag handle for the extrusion distance.
   let hs = "";
-  if (f && f.type === "extrude" && sk && frame && !(f.op === "cut" && f.throughAll) && !res.errors[sk.id]) {
+  if (f && f.type === "extrude" && sk && frame && !(f.op === "cut" && f.throughAll) && !(f.op === "add" && f.upToNext) && !res.errors[sk.id]) {
     // One axis for both operations: positive depth adds material, negative depth cuts.
     const dir = f.flip ? -1 : 1;
     const side = f.op === "cut" ? -1 : 1;
@@ -3405,24 +3405,25 @@ function segField<T extends string>(label: string, options: [T, string][], get: 
 function endField(blind: string, f: { throughAll?: boolean; upToNext?: boolean; upToFace?: boolean }, only?: "extrude-add" | "extrude-cut"): HTMLElement {
   type End = "blind" | "all" | "next" | "face";
   const options: [End, string][] = [["blind", blind]];
-  if (only !== "extrude-add") options.push(["all", "Through all"], ["next", "Up to next"]);
+  if (only !== "extrude-add") options.push(["all", "Through all"]);
+  options.push(["next", "Up to next"]);
   if (only) options.push(["face", "Up to face"]);
   const field = segField<End>(
     "End",
     options,
-    () => (f.upToFace ? "face" : f.throughAll ? (f.upToNext ? "next" : "all") : "blind"),
+    () => (f.upToFace ? "face" : only === "extrude-add" ? (f.upToNext ? "next" : "blind") : f.throughAll ? (f.upToNext ? "next" : "all") : "blind"),
     (v) =>
       edit(() => {
         // A hole keeps throughAll as a plain true or false; a cut leaves the flag out when off.
         const off = "depth" in f ? false : undefined;
-        f.throughAll = v === "blind" || v === "face" ? off : true;
+        f.throughAll = v === "blind" || v === "face" || only === "extrude-add" ? off : true;
         f.upToNext = v === "next" || undefined;
         f.upToFace = v === "face" || undefined;
         // A second depth goes with a blind end only.
         if (v !== "blind" && !("depth" in f)) (f as { distance2?: number }).distance2 = undefined;
       }),
   );
-  field.title = "Up to next: through the first material in the way, stopping where the cut comes out. Up to face: to the surface of a face you pick, carried on past its edges";
+  field.title = "Up to next: for a cut, through the first material in the way, stopping where the cut comes out; for an add, from the profile until the extrusion meets the part. Up to face: to the surface of a face you pick, carried on past its edges";
   return field;
 }
 
@@ -3541,6 +3542,7 @@ function renderInspectorBody(): void {
           edit(() => {
             f.op = v;
             if (v === "add") f.throughAll = f.upToNext = undefined;
+            else if (!f.throughAll) f.upToNext = undefined;
           }),
         ),
       );
@@ -3550,9 +3552,9 @@ function renderInspectorBody(): void {
           h("div", { class: "field", "data-key": "upto-face" }, h("label", {}, "Face"),
             h("button", { class: "btn" + (m.kind === "pickRefs" ? " primary" : ""), onclick: () => (m.kind === "pickRefs" ? exitPickRefs() : enterPickRefs(f.id)) }, m.kind === "pickRefs" ? "Done" : f.upTo ? "Change" : "Pick")),
         );
-      } else if (!(f.op === "cut" && f.throughAll)) el.append(numField("distance", "Distance", () => f.distance, set(f, "distance"), { min: 0.001, slider: lengthSlider(f.distance) }));
-      const blind = !f.upToFace && !f.throughAll;
-      if (!f.upToFace && !(f.op === "cut" && f.throughAll && f.upToNext)) {
+      } else if (!(f.op === "cut" && f.throughAll) && !(f.op === "add" && f.upToNext)) el.append(numField("distance", "Distance", () => f.distance, set(f, "distance"), { min: 0.001, slider: lengthSlider(f.distance) }));
+      const blind = !f.upToFace && !f.throughAll && !(f.op === "add" && f.upToNext);
+      if (!f.upToFace && !(f.op === "cut" && f.throughAll && f.upToNext) && !(f.op === "add" && f.upToNext)) {
         const sym = checkField("Symmetric about the profile plane", () => !!f.symmetric, (v) =>
           edit(() => {
             f.symmetric = v || undefined;

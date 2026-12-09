@@ -123,7 +123,7 @@ interface CacheEntry {
   names: Names;
   tool?: { shape: any; op: "add" | "cut"; names: Names };
   /**
-   * For a cut or holes up to next: the tool through all and the way the cut runs. A copy made by a pattern or a mirror
+   * For a cut or holes up to next, or an add up to next: the tool through all and the way the cut runs. A copy made by a pattern or a mirror
    * finds the first material at its own place.
    */
   full?: { shape: any; names: Names; dir: V3 };
@@ -806,7 +806,7 @@ export class Engine {
     if (symmetric) origin = add(frame.o, scale(frame.n, (-sign * d) / 2));
     else if (f.distance2 !== undefined) {
       // Two blind depths: d on the side of the extrusion, distance2 on the other side. The prism starts distance2 behind the plane.
-      if (f.upToFace || f.throughAll) throw new Error("A second depth needs a blind first depth. Set End to Distance");
+      if (f.upToFace || f.throughAll || f.upToNext) throw new Error("A second depth needs a blind first depth. Set End to Distance");
       if (!(f.distance2 > 0)) throw new Error("The second distance must be positive");
       origin = add(frame.o, scale(frame.n, -sign * f.distance2));
       total = d + f.distance2;
@@ -901,6 +901,54 @@ export class Engine {
     const out = keep.length === 1 ? keep[0].solid.clone() : R.makeCompound(keep.map((x) => x.solid.clone()));
     inside.delete?.();
     return out;
+  }
+
+  /**
+   * An add up to next: the part of `tool` (a prism running along `dir`, long enough to pass the body) that lies
+   * between its start and the first faces of `body` it meets. These are the pieces of the prism outside the body that
+   * touch a start cap of the profile. Null when the profile starts inside the body, or when a piece runs on without
+   * ever meeting the body.
+   */
+  private growTo(tool: any, body: any, dir: V3): any | null {
+    const topo = topoOf(tool);
+    const starts = topo.faces.filter((_: any, i: number) => topo.fmeta[i].type === "PLANE" && dot(topo.fmeta[i].n, dir) < -(1 - 1e-9));
+    if (!starts.length) return null;
+    const along = (solid: any): number => {
+      const [p, q] = solid.boundingBox.bounds as [V3, V3];
+      let hi = -Infinity;
+      for (const x of [p[0], q[0]]) for (const y of [p[1], q[1]]) for (const z of [p[2], q[2]]) hi = Math.max(hi, dot([x, y, z], dir));
+      return hi;
+    };
+    const a = tool.clone();
+    const b = body.clone();
+    let outside: any;
+    try {
+      outside = a.cut(b);
+    } finally {
+      for (const s of [a, b]) {
+        try {
+          s.delete?.();
+        } catch {
+          /* already freed */
+        }
+      }
+    }
+    const reach = 1e-6 * (1 + this.bodyDiag(tool));
+    const toolHi = along(tool);
+    const [t0, t1] = tool.boundingBox.bounds as [V3, V3];
+    const span = dist(t0, t1);
+    const keep: any[] = [];
+    let runs = false;
+    for (const cell of R.iterTopo(outside.wrapped, "solid")) {
+      const solid: any = R.cast(cell);
+      if (!starts.some((o: any) => (K.distance(solid, o)?.distance ?? Infinity) <= reach)) continue;
+      // A piece that still reaches the far end of the prism never met the body.
+      if (along(solid) > toolHi - 1e-3 * span) runs = true;
+      keep.push(solid);
+    }
+    outside.delete?.();
+    if (runs || !keep.length) return null;
+    return keep.length === 1 ? keep[0] : R.makeCompound(keep);
   }
 
   private buildRevolveSolid(f: RevolveFeature, sk: SketchFeature, frame: Frame): any {
@@ -1183,6 +1231,10 @@ export class Engine {
           const [bmin, bmax] = body.boundingBox.bounds as [V3, V3];
           reach = 4 * (dist(bmin, bmax) + dist(frame.o, hit.found.meta.c)) + 10;
         }
+        if (f.op === "add" && f.upToNext && !f.upToFace && body) {
+          const [bmin, bmax] = body.boundingBox.bounds as [V3, V3];
+          reach = 4 * (dist(bmin, bmax) + dist(frame.o, scale(add(bmin, bmax), 0.5))) + 10;
+        }
         const made = this.buildSketchSolid(f, sk, frame, body, reach);
         const profiles = solvedProfiles(sk);
         const nameIt = (shape: any): Names =>
@@ -1202,6 +1254,14 @@ export class Engine {
           endNames = new Map();
           const hashes = topoOf(bounded.shape).hashes;
           for (const h of bounded.end) if (hashes.includes(h)) endNames.set(h, `${f.id}.end`);
+        }
+        if (f.op === "add" && f.upToNext && !f.upToFace) {
+          if (!body) throw new Error("There is no part for the extrusion to grow to");
+          const dir = scale(frame.n, Math.sign(made.height));
+          const grown = this.growTo(made.shape, body, dir);
+          if (!grown) throw new Error("The profile does not reach the part. Move the profile toward the part, or flip the direction");
+          entry.full = { shape: made.shape, names: nameIt(made.shape), dir };
+          made.shape = grown;
         }
         if (f.op === "cut" && f.throughAll && f.upToNext && body) {
           const dir = scale(frame.n, Math.sign(made.height));
@@ -1842,6 +1902,19 @@ export class Engine {
       return { shape: here.shape, names: alike ? namesFromIndex(here.shape, namesByIndex(src.shape, src.names), tag) : new Map() };
     }
     if (!full || !body) return moved;
+    if (src.op === "add") {
+      // An add up to next grows at the place of the copy; a copy that meets nothing there is the moved tool.
+      const through = move(full.shape.clone());
+      const grown = this.growTo(through, body, turn(full.dir));
+      through.delete();
+      if (!grown) return moved;
+      copy.delete();
+      const a = topoOf(src.shape);
+      const b = topoOf(grown);
+      // The walls are as long as the part makes them, so the faces are alike in kind and count, not in area.
+      const alike = a.faces.length === b.faces.length && a.fmeta.every((m, i) => m.type === b.fmeta[i].type);
+      return { shape: grown, names: alike ? namesFromIndex(grown, namesByIndex(src.shape, src.names), tag) : new Map() };
+    }
     const through = move(full.shape.clone());
     const here = this.firstRun(through, body, turn(full.dir));
     if (!here) {

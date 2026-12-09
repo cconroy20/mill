@@ -332,6 +332,35 @@ await step("Direction 2: a second distance on the other side of the profile; exc
   await shot("flow2-direction2");
 });
 
+await step("the end of an add: Distance, Up to next, Up to face (no Through all; the boss grows down to the plate; no distance or Symmetric)", async () => {
+  await load([
+    { id: "as", type: "sketch", name: "as", plane: { kind: "base", name: "XY", offset: 0 }, profiles: [{ type: "rect", x: 0, y: 0, w: 60, h: 40 }] },
+    { id: "ae", type: "extrude", name: "ae", sketch: "as", distance: 10, op: "add" },
+    { id: "bs", type: "sketch", name: "bs", plane: { kind: "base", name: "XY", offset: 25 }, profiles: [{ type: "circle", x: 0, y: 0, r: 5 }] },
+    { id: "b", type: "extrude", name: "Extrude 2", sketch: "bs", distance: 5, op: "add", flip: true },
+  ]);
+  await page.evaluate(() => window.mill.actions.selectFeature("b")); await settle(200);
+  const seg = (name) => page.click(`#inspector .seg button:text-is("${name}")`);
+  assert.equal(await page.locator('#inspector .seg button:text-is("Through all")').count(), 0, "an add has no Through all");
+  assert.equal(await page.locator('#inspector .seg button:text-is("Up to next")').count(), 1);
+  assert.equal(await page.locator('#inspector .seg button:text-is("Up to face")').count(), 1);
+  const plate = 24000, boss = Math.PI * 25;
+  near(await st("s.result.volume"), plate + 5 * boss, 1e-6);
+  await seg("Up to next"); await waitBuild();
+  assert.deepEqual(await st("[s.doc.features[3].throughAll, s.doc.features[3].upToNext]"), [undefined, true]);
+  assert.deepEqual(await st("s.result.errors"), {});
+  near(await st("s.result.volume"), plate + 15 * boss, 1e-6);
+  assert.equal(await page.locator('#inspector input[data-key="distance"]').count(), 0, "no distance up to next");
+  assert.equal(await page.locator('#inspector label.check:has-text("Symmetric")').count(), 0, "no symmetric up to next");
+  await page.click('#inspector label.check:has-text("Flip direction") input'); await waitBuild();
+  assert.match(await st("s.result.errors.b"), /does not reach the part/, "a profile that faces away from the part says so");
+  await page.click('#inspector label.check:has-text("Flip direction") input'); await waitBuild();
+  await seg("Distance"); await waitBuild();
+  assert.equal(await st("s.doc.features[3].upToNext"), undefined);
+  near(await st("s.result.volume"), plate + 5 * boss, 1e-6);
+  await shot("flow2-addnext");
+});
+
 await step("a drag that starts on the part turns the view about the point under the pointer; off the part, about the middle of the view", async () => {
   await load(block);
   const w = [20, 10, 20]; // on the top face
