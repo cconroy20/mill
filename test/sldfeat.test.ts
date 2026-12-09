@@ -41,6 +41,27 @@ test("ctc_01 opens as 14 features: extrudes, cuts, holes and fillets", async () 
   assert.ok(r.difference <= MATCH * r.target, `difference ${r.difference} of ${r.target}`);
 });
 
+test("ftc_09 opens as features: a linear pattern of a cut becomes a Mill pattern", async () => {
+  await initKernel();
+  const r = await importFeatures(part("nist_ftc_09_asme1_rd_sw1802.SLDPRT"));
+  assert.ok(r.ok, JSON.stringify(r.failed));
+  const pattern = r.features.find((f) => f.name === "LPattern7");
+  assert.ok(pattern && pattern.type === "pattern", "LPattern7 is a pattern");
+  assert.equal(pattern.kind, "linear");
+  assert.equal(pattern.count, 2);
+  assert.equal(pattern.axis, "z");
+  assert.ok(Math.abs(pattern.spacing - 19.05) < 1e-9, `spacing ${pattern.spacing}`);
+  assert.equal(r.features.find((f) => f.id === pattern.source)?.name, "Cut-Extrude3");
+  // Angled chamfers come over with their angles.
+  assert.ok(r.features.some((f) => f.type === "chamfer" && f.angle !== undefined && Math.abs(f.angle - 30) < 1e-9));
+  const eng = new Engine();
+  await eng.prepare(r.features);
+  const b = eng.rebuild(r.features, { mesh: false });
+  assert.equal(Object.keys(b.errors).length, 0, JSON.stringify(b.errors));
+  assert.ok(Math.abs(R.measureVolume(eng.body) - r.target) < MATCH * r.target);
+  eng.dispose();
+});
+
 test("ctc_05 stops at its draft, and the features before the draft are kept", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ctc_05_asme1_rd_sw1802.SLDPRT"));

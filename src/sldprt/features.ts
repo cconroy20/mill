@@ -22,7 +22,7 @@
 import { Engine } from "../engine.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "../engine.ts";
 import { K, R } from "../kernel/index.ts";
-import { add, bulgeThrough, dot, frameOf, scale, sub, toLocal } from "../model.ts";
+import { add, bulgeThrough, cross, dot, frameOf, norm, scale, sub, toLocal } from "../model.ts";
 import type { EdgeSig, ExtrudeFeature, Feature, Frame, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, V2, V3 } from "../model.ts";
 import { readStream } from "./container.ts";
 import { solidFaces } from "./faces.ts";
@@ -53,7 +53,7 @@ export const MATCH = 1e-5;
 type Version = { label: string; feature: Feature; other?: boolean };
 type Trial = { wrong: number; right: number; outside: number; missing: number };
 
-type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "chamfer" | "hole" | "skip" | "other";
+type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "chamfer" | "hole" | "lpattern" | "skip" | "other";
 
 function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
   const c = f.record.cls;
@@ -68,6 +68,7 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (c === "moRevolution_c" || /^(Boss-)?Revolve\d+$/.test(n)) return "revolve";
   if (c === "moCut_c" || /^Cut-Extrude\d+$/.test(n)) return "cut";
   if (/^mo(Extrusion|ICE)_c$/.test(c) || /^(Boss-)?Extrude\d+$/.test(n)) return "extrude";
+  if (c === "moLPattern_c" || /^LPattern\d+$/.test(n)) return "lpattern";
   // Reference geometry, folders, annotations and cosmetic threads add nothing to the solid.
   if (/Plane|Folder|Cabinet|Origin|RefPoint|RefAxis|CoordSys|CosmeticThread|PLine|Attribute|Sensor|Light|Camera|Comment|Note|Eqn/.test(c)) return "skip";
   // A feature of a class the reader could not name: passed over when it makes no face of the solid (the gate at the
@@ -88,6 +89,8 @@ interface Made {
   sides?: Map<number, string>;
   /** Fillet and chamfer faces: the Mill face name of each face of the feature, by SolidWorks name. */
   faces?: Map<string, string>;
+  /** A pattern: copy k of a face is the face of the source named with @k. */
+  pattern?: true;
 }
 
 /**
@@ -343,6 +346,9 @@ export class FeatureImporter {
           case "hole":
             this.hole(f);
             break;
+          case "lpattern":
+            this.linearPattern(f);
+            break;
           default:
             throw new Fail("Mill does not read this kind of feature yet");
         }
@@ -413,6 +419,12 @@ export class FeatureImporter {
 
   /** The Mill name of a SolidWorks face, or null when the face comes from a feature Mill did not make. */
   private millName(n: SwFaceName): string | null {
+    if (n.inner && this.made.get(n.feature)?.pattern) {
+      // A copy that a Mill pattern made: the face of the source, with the number of the copy.
+      if (n.values.slice(1).some((x) => x !== 0)) return null;
+      const inner = this.millName(n.inner);
+      return inner ? `${inner}@${n.values[0]}` : null;
+    }
     if (n.inner) {
       // A copy that a pattern or mirror made: named by the feature of the innermost name, if that feature folded the
       // copies in (holes do).
@@ -490,7 +502,7 @@ export class FeatureImporter {
    * Try each version of the feature and keep the best: the one that changes the least material wrongly (adds
    * outside the stored solid or takes from inside it), then the one that changes the most material rightly.
    */
-  private choose(f: SwFeature, kind: Kind, versions: Version[]): void {
+  private choose(f: SwFeature, kind: Kind, versions: Version[], adds = kind === "extrude" || kind === "revolve"): void {
     if (this.suppressing) {
       // Nothing in the stored solid shows how the feature was built: the version read from the file.
       this.doc.push({ ...versions[0].feature, suppressed: true });
@@ -498,7 +510,6 @@ export class FeatureImporter {
       this.notes.push(`${f.record.name}: ${versions[0].label}, suppressed`);
       return;
     }
-    const adds = kind === "extrude" || kind === "revolve";
     // The caps that survive in the stored solid settle the direction and the end condition of an extrude.
     if (kind === "extrude" || kind === "cut") {
       const fit = versions.filter((v) => this.capsAgree(f, v.feature as ExtrudeFeature));
@@ -664,6 +675,55 @@ export class FeatureImporter {
    * first face of a hole starts on the face the hole is drilled into. The copies that patterns and mirrors made of the
    * hole (names that wrap the name of a hole face) become more positions; copies on another face, another feature.
    */
+  /**
+   * A linear pattern in one direction: a Mill pattern of each feature it copies. The faces of the copies in the stored
+   * solid give the features copied, the number of copies and the step from one copy to the next (each copy face against
+   * the face of the source with the same name).
+   */
+  private linearPattern(f: SwFeature): void {
+    const key = (parts: NamePart[]): string => parts.map((p) => `${p.feature}:${p.values.join(",")}`).join(">");
+    const sources = new Map<string, SolidFace>();
+    for (const face of this.solid?.faces ?? []) for (const nm of face.names) sources.set(key(nm), face);
+    // Copy faces by source feature: [copy number, copy face, source face or undefined].
+    const copies = new Map<number, [number, SolidFace, SolidFace | undefined][]>();
+    for (const face of this.solid?.faces ?? [])
+      for (const nm of face.names) {
+        if (nm[0].feature !== f.record.id || nm.length < 2) continue;
+        if (nm[0].values.slice(1).some((x) => x !== 0)) throw new Fail("A pattern in two directions is not read yet");
+        const list = copies.get(nm[1].feature) ?? [];
+        list.push([nm[0].values[0], face, sources.get(key(nm.slice(1)))]);
+        copies.set(nm[1].feature, list);
+      }
+    if (!copies.size) {
+      this.notes.push(`${f.record.name}: no copy left in the part, left out`);
+      return;
+    }
+    const spacing = (f.params.D3 ?? 0) * 1000;
+    let k = 0;
+    for (const [seed, list] of copies) {
+      const m = this.made.get(seed);
+      if (!m || m.kind === "fillet" || m.kind === "chamfer" || m.pattern) {
+        const name = this.tree.features.find((g) => g.record.id === seed)?.record.name ?? "a feature";
+        throw new Fail(`The pattern copies ${name}, which Mill cannot repeat`);
+      }
+      const count = Math.max(...list.map((c) => c[0])) + 1;
+      const step = patternStep(list);
+      const id = k ? `sw${f.record.id}_${k}` : `sw${f.record.id}`;
+      const name = k ? `${f.record.name} (${k + 1})` : f.record.name;
+      const base = { id, name, type: "pattern" as const, source: m.id, kind: "linear" as const, count };
+      const versions: Version[] = [];
+      const along = step ? AXES.findIndex((a) => Math.abs(Math.abs(dot(a, step)) - norm(step)) < 1e-6 * (1 + norm(step))) : -1;
+      if (step && along >= 0) versions.push({ label: `${count} along ${"xyz"[along]}`, feature: { ...base, axis: "xyz"[along] as "x", spacing: dot(AXES[along], step) } });
+      else if (step) throw new Fail("The pattern runs along a slanted direction, which is not read yet");
+      else if (spacing > 0)
+        for (let a = 0; a < 3; a++) for (const s of [spacing, -spacing]) versions.push({ label: `${count} along ${s < 0 ? "-" : ""}${"xyz"[a]}`, feature: { ...base, axis: "xyz"[a] as "x", spacing: s } });
+      else throw new Fail("The spacing of the pattern is not read yet");
+      this.choose(f, "lpattern", versions, m.kind === "extrude" || m.kind === "revolve");
+      k++;
+    }
+    this.made.set(f.record.id, { id: `sw${f.record.id}`, kind: "lpattern", pattern: true });
+  }
+
   private hole(f: SwFeature): void {
     // Instances by key: the wrappers of the name and the instance number. The value maps k to the face.
     type Inst = { key: string; wrap: NamePart[]; i: number; faces: Map<number, SolidFace> };
@@ -956,6 +1016,41 @@ export class FeatureImporter {
     const good = hits.filter((m) => (at(m.a, ends[0]) && at(m.b, ends[1])) || (at(m.b, ends[0]) && at(m.a, ends[1])));
     return good.length === 1 ? good[0] : null;
   }
+}
+
+const AXES: V3[] = [
+  [1, 0, 0],
+  [0, 1, 0],
+  [0, 0, 1],
+];
+
+/**
+ * The step from one copy of a pattern to the next, from copy faces and the faces of the source with the same name: a
+ * plane fixes the step across the plane, a cylinder the step across the axis, a sphere or torus the whole step. Null
+ * when the faces leave the step open in some direction or do not agree on one.
+ */
+function patternStep(list: [number, SolidFace, SolidFace | undefined][]): V3 | null {
+  const rows: [V3, number][] = [];
+  for (const [k, c, s] of list) {
+    if (!s || !c.p || !s.p || c.type !== s.type || k < 1) continue;
+    const d = sub(c.p, s.p);
+    if (c.type === "PLANE" && c.n && s.n && Math.abs(dot(c.n, s.n) - 1) < 1e-9) rows.push([scale(c.n, k), dot(c.n, d)]);
+    else if ((c.type === "CYLINDER" || c.type === "CONE") && c.a && s.a && Math.abs(Math.abs(dot(c.a, s.a)) - 1) < 1e-9) {
+      const e1 = norm(cross(c.a, AXES[0])) > 0.5 ? scale(cross(c.a, AXES[0]), 1 / norm(cross(c.a, AXES[0]))) : scale(cross(c.a, AXES[1]), 1 / norm(cross(c.a, AXES[1])));
+      const e2 = cross(c.a, e1);
+      rows.push([scale(e1, k), dot(e1, d)], [scale(e2, k), dot(e2, d)]);
+    } else if (c.type === "SPHERE" || c.type === "TORUS") for (const e of AXES) rows.push([scale(e, k), dot(e, d)]);
+  }
+  // Least squares: (sum r r^T) t = sum r b, solved by Cramer's rule; a small determinant leaves the step open.
+  const M = [0, 1, 2].map((i) => [0, 1, 2].map((j) => rows.reduce((a, [r]) => a + r[i] * r[j], 0)));
+  const v = [0, 1, 2].map((i) => rows.reduce((a, [r, b]) => a + r[i] * b, 0));
+  const det = (A: number[][]) => A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) + A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+  const D = det(M);
+  const scaleM = Math.max(1e-300, M[0][0] + M[1][1] + M[2][2]) ** 3;
+  if (!(Math.abs(D) > 1e-9 * scaleM)) return null;
+  const t = [0, 1, 2].map((c) => det(M.map((row, i) => row.map((x, j) => (j === c ? v[i] : x)))) / D) as V3;
+  const off = rows.some(([r, b]) => Math.abs(dot(r, t) - b) > 1e-6 * (1 + Math.abs(b)));
+  return off ? null : t;
 }
 
 /** True if the point lies on the surface of a face of the stored solid (planes and cylinders; others say yes). */
