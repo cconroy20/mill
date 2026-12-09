@@ -57,13 +57,14 @@ await step("each tool Claude uses shows in the box, Send becomes Stop, and the r
   assert.equal(await page.inputValue("#assist-input"), "");
 });
 
-await step("Claude Code runs with its tools and no permission prompts, in the downloads folder", async () => {
+await step("Claude Code runs with its tools and no permission prompts, in its own folder, with git kept below the home folder", async () => {
   const run = JSON.parse(fs.readFileSync(log, "utf8").trim().split("\n")[0]);
   assert.equal(fs.realpathSync(run.cwd), fs.realpathSync(work));
   assert.ok(run.args.includes("--append-system-prompt"));
   assert.equal(run.args[run.args.indexOf("--permission-mode") + 1], "bypassPermissions");
   assert.ok(!run.args.includes("--tools") && !run.args.includes("--strict-mcp-config") && !run.args.includes("--setting-sources"));
   assert.match(run.prompt, /Request: find the blocks/);
+  assert.ok(run.gitCeiling.split(":").includes(os.homedir()), run.gitCeiling);
 });
 
 await step("Mill's skill sits in the folder where Claude works, and the prompt asks Claude to read the skill", async () => {
