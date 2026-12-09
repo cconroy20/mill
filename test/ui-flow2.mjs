@@ -161,6 +161,34 @@ await step("a part saved without reference names gains the names when opened", a
   assert.equal(st.saved, st.name, "the upgraded reference is saved");
 });
 
+await step("a chamfer at an angle: Angle and Flip side in the panel", async () => {
+  await page.evaluate((fs) => window.mill.setDocument({ format: "mill-part", version: 1, name: "chamfer", units: "mm", features: fs }), block);
+  await waitBuild();
+  // The long top edge on the +y side, chamfered 2 mm.
+  await page.evaluate(() => {
+    const m = window.mill;
+    const e = m.state.result.edges.find((q) => q.type === "LINE" && Math.abs(q.d[0]) > 0.9 && Math.abs(q.m[1] - 20) < 1e-6 && Math.abs(q.m[2] - 20) < 1e-6);
+    m.edit(() => m.state.doc.features.push({ id: "ch", type: "chamfer", name: "Chamfer 1", distance: 2, edges: [{ m: e.m, d: e.d, type: e.type, len: e.len, adj: e.adj, name: e.name }] }));
+    m.actions.selectFeature("ch");
+  });
+  await waitBuild();
+  const v0 = await st("s.result.volume");
+  assert.equal(await page.locator('#inspector label.check:has-text("Flip side")').count(), 0, "no Flip side at 45 degrees");
+  await typeField("angle", "30");
+  assert.equal(await st("s.doc.features.find((f) => f.id === 'ch').angle"), 30);
+  const v30 = await st("s.result.volume");
+  const tan30 = Math.tan(Math.PI / 6);
+  assert.ok(Math.abs(v30 - (v0 + 0.5 * 2 * 2 * 60 - 0.5 * 2 * 2 * tan30 * 60)) < 1e-6 * v0, `volume ${v30}`);
+  await page.locator('#inspector label.check:has-text("Flip side") input').check(); await waitBuild();
+  assert.equal(await st("s.doc.features.find((f) => f.id === 'ch').flip"), true);
+  assert.deepEqual(await st("s.result.errors"), {});
+  // Flipped, the same volume comes off, from the other face.
+  assert.ok(Math.abs((await st("s.result.volume")) - v30) < 1e-6 * v0);
+  const top = await st("s.result.faces.find((f) => f.planar && f.n[2] > 0.99 && Math.abs(f.c[2] - 20) < 1e-6).area");
+  assert.ok(Math.abs(top - 60 * (40 - 2 * tan30)) < 1e-6 * top, `top area ${top}`);
+  await shot("flow2-chamfer-angle");
+});
+
 console.log(results.join("\n"));
 console.log("console errors:", errors.length ? errors : "none");
 await browser.close(); await server.close();
