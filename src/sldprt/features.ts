@@ -472,7 +472,19 @@ export class FeatureImporter {
     }
     this.suppressing = false;
     const volume = this.eng.body ? R.measureVolume(this.eng.body) : 0;
-    const difference = this.difference(this.eng.body);
+    let difference = this.difference(this.eng.body);
+    // A sphere on the sphere of the stored solid can fool the kernel's boolean (a cut that hands back its input).
+    // Measured again with the hair standoff; the two cuts must also agree with the volumes (body - target = outside -
+    // missing), and where they do not, the smaller of the two sums built on one trusted cut stands.
+    if (!failed && difference > MATCH * this.vt && this.eng.body) {
+      this.robust = true;
+      const o = this.cutVolume(this.eng.body, this.target), m = this.cutVolume(this.target, this.eng.body);
+      this.robust = false;
+      const gap = R.measureVolume(this.eng.body) - this.vt;
+      const tolv = 1e-5 * this.vt;
+      const sum = Math.abs(o - m - gap) <= tolv ? o + m : Math.min(2 * m + gap, 2 * o - gap);
+      difference = Math.min(difference, Math.max(0, sum));
+    }
     const ok = !failed && difference <= MATCH * this.vt;
     if (!failed && !ok) failed = { name: "", reason: `The rebuilt part differs from the stored solid by ${((100 * difference) / this.vt).toPrecision(2)}% of the volume` };
     return { features: this.doc, failed, target: this.vt, volume, difference, ok, notes: this.notes };
@@ -493,6 +505,10 @@ export class FeatureImporter {
   /** Volume of a shape minus another; zero if either is missing or the kernel fails. */
   /** Set while a feature is tried again after no version matched, with cuts that stand off the stored solid by a hair. */
   private robust = false;
+  /** Set when a measure saw a boolean of the kernel fail (the cut of a shape out of the stored solid gave more than the shape holds). */
+  private garbage = false;
+  /** Set once the drawn circles were turned to move their seams (see edges). */
+  private turned = false;
 
   private cutVolume(a: any, b: any): number {
     if (!a) return 0;
@@ -837,11 +853,15 @@ export class FeatureImporter {
     // Measured again with cuts that stand off the stored solid by a hair when the first measure finds nothing.
     for (const robust of [false, true]) {
       this.robust = robust;
+      this.garbage = false;
       this.base = null;
       const d = this.searchDepthOnce(base, kind, dir);
+      const spoiled = this.garbage;
       this.robust = false;
+      this.garbage = false;
       this.base = null;
-      if (d) return d;
+      // A measure that saw the kernel's boolean fail is not trusted, even if it found a depth.
+      if (d && !spoiled) return d;
     }
     return 0;
   }
@@ -849,9 +869,16 @@ export class FeatureImporter {
   private searchDepthOnce(base: Omit<ExtrudeFeature, "distance">, kind: "extrude" | "cut", dir: { flip?: boolean }): number {
     const [lo, hi] = (this.eng.body ?? this.target).boundingBox.bounds as [V3, V3];
     const diag = norm(sub(hi, lo));
-    const tol = 1e-8 * this.vt + 1e-6;
-    const ok = (d: number): { wrong: number; right: number } | null => {
+    // The hair-standoff measure carries a noise of about 1e-6 of the volume.
+    const tol = this.robust ? 3e-6 * this.vt : 1e-8 * this.vt + 1e-6;
+    const run = (d: number) => {
       const t = this.trial({ label: "search", feature: { ...base, distance: d, ...dir } as Feature }, kind === "extrude");
+      // A blend of what was added cannot be wrong by more than the volume it added: more means the boolean failed.
+      if (t && t.right < -(1e-6 * this.vt + 1e-3)) this.garbage = true;
+      return t;
+    };
+    const ok = (d: number): { wrong: number; right: number } | null => {
+      const t = run(d);
       return t && t.wrong <= tol ? t : null;
     };
     let good = 0;
@@ -872,7 +899,21 @@ export class FeatureImporter {
       else bad = m;
     }
     const t = ok(good);
-    return t && t.right > tol ? good : 0;
+    if (!(t && t.right > tol)) return 0;
+    // Where the extrude ends inside material the part already holds (a post up to a ball), every depth between the
+    // surface and the far side adds the same: the middle of that range keeps the end clear of both surfaces.
+    if (this.robust && kind === "extrude") {
+      let lo2 = 0;
+      let hi2 = good;
+      for (let k = 0; k < 30 && hi2 - lo2 > step; k++) {
+        const m = (lo2 + hi2) / 2;
+        const u = run(m);
+        if (u && u.right >= t.right - tol) hi2 = m;
+        else lo2 = m;
+      }
+      return (hi2 + good) / 2;
+    }
+    return good;
   }
 
   /** The stored faces of a feature that lie on a line of its profile: the line, a point on it and the stored normal. */
@@ -1624,6 +1665,17 @@ export class FeatureImporter {
     };
     this.doc.push(make(sigs));
     const res = this.build();
+    if (res.errors[id] && /faulty vertices/.test(res.errors[id]) && !this.turned) {
+      // A blend edge that runs on into the seam of a cylinder (the line where a drawn circle starts, as a tunnel
+      // opens into a half pipe) cannot be blended: the kernel carries the blend on along the seam. Every drawn circle
+      // is turned a quarter, which moves its seam off the axes of the sketch, and the blend is read again.
+      this.turned = true;
+      this.doc.pop();
+      for (const g of this.doc) if (g.type === "sketch") for (const q of g.profiles) if (q.type === "circle") q.rot = 90;
+      this.build();
+      this.base = null;
+      return this.edges(f, kind);
+    }
     if (res.errors[id]) {
       // SolidWorks rolls a blend over a face narrower than the blend, which the kernel cannot do. When the blend of
       // such an edge left no face in the stored solid (a later feature took that corner away), the edge is left out.

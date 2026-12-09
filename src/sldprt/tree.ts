@@ -417,7 +417,12 @@ function readSketch(b: Uint8Array, s: string, rec: SwRecord, i: number, j: numbe
 function readEdges(feat: SwFeature, groups: { name: SwFaceName; at: number; end: number }[][], i: number, j: number): void {
   const id = feat.record.id;
   const mine = groups.filter((g) => g[0].at >= i && g[0].at < j);
-  const own = mine.findIndex((g) => g.every((x) => x.name.feature === id));
+  // The group of the faces the blend made: the longest group of names that are all its own. (A short group of its own
+  // names can also appear earlier, where a face the blend made is cited as the neighbor of another face.)
+  let own = -1;
+  mine.forEach((g, k) => {
+    if (g.every((x) => x.name.feature === id) && (own < 0 || g.length > mine[own].length)) own = k;
+  });
   if (own < 0) return;
   feat.ownFaces = mine[own].map((x) => x.name);
   feat.edges = [];
