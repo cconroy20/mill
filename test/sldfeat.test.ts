@@ -133,19 +133,18 @@ test("ctc_02 reads its Shell as a Mill shell: opened at the top, 40 mm thick, in
   eng.dispose();
 });
 
-test("ctc_03 reads its Move Face as push/pulls of the two pocket floors", async () => {
+test("ctc_03 reads its Move Face as push/pulls of the two pocket floors and rebuilds the stored solid", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ctc_03_asme1_rc_sw1802.SLDPRT"));
-  // Every feature is read; 49 mm3 of the part (0.015%) is left where the Move Face meets two thin walls.
-  assert.equal(r.failed?.name, "");
-  assert.ok(r.difference < 5e-4 * r.target, `difference ${r.difference}`);
+  assert.ok(r.ok, JSON.stringify(r.failed));
   const mv = r.features.filter((f) => f.name === "Move Face2");
   assert.equal(mv.length, 2);
   for (const m of mv) {
     assert.ok(m.type === "pushpull");
-    // 0.2 inch outward, and the sloped walls stay where they were, so only the face moves.
+    // 0.2 inch outward; the sloped walls stay in their planes and carry on to the new floor (no wall square to it).
     assert.ok(Math.abs(m.distance - 5.08) < 1e-9, `distance ${m.distance}`);
     assert.equal(m.alone, true);
+    assert.equal(m.extend, true);
   }
 });
 
@@ -242,4 +241,25 @@ test("the suppressed flag is read after the objects that a feature holds", () =>
   // An object written in full (a class tag with the high bit set) hides where the flag is.
   assert.equal(suppressedAt(record({ flag: 1, objects: [0x8004] }), 0), false);
   assert.equal(suppressedAt(record({ flag: 1, long: true }), 0), false);
+});
+
+test("ftc_10 reads a Body-Move/Copy as a Mill move of the part", async () => {
+  await initKernel();
+  const r = await importFeatures(part("nist_ftc_10_asme1_rb_sw1802.SLDPRT"));
+  // The file is read through the move and the bosses and cuts after it, and stops at a counterbore whose bore left no face.
+  assert.equal(r.failed?.name, "CBORE for #00 Binding Head Machine Screw2");
+  const m = r.features.find((g) => g.name === "Body-Move/Copy1");
+  assert.ok(m && m.type === "move", "the move");
+  assert.ok(Math.abs(m.dx - 62.5) < 1e-9 && Math.abs(m.dy) < 1e-9 && Math.abs(m.dz) < 1e-9, `shift ${m.dx} ${m.dy} ${m.dz}`);
+  assert.equal(m.angle, 0);
+  assert.ok(!m.copy, "the body moves and is not copied");
+  // The base body, 140 mm long, now lies between x = -70 and 70 as in the stored solid.
+  const eng = new Engine();
+  const list = r.features.slice(0, r.features.indexOf(m) + 1);
+  await eng.prepare(list);
+  const b = eng.rebuild(list, { mesh: false });
+  assert.equal(Object.keys(b.errors).length, 0, JSON.stringify(b.errors));
+  const [lo, hi] = eng.body.boundingBox.bounds as [number[], number[]];
+  assert.ok(Math.abs(lo[0] + 70) < 1e-6 && Math.abs(hi[0] - 70) < 1e-6, `x from ${lo[0]} to ${hi[0]}`);
+  eng.dispose();
 });

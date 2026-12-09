@@ -392,6 +392,11 @@ export interface PushPullFeature extends FeatureBase {
   face: FaceSig;
   distance: number;
   alone?: boolean;
+  /**
+   * With `alone` and a push outward: the flat faces next to the face that lean toward the push carry on in their own
+   * planes, as for a Move Face in SolidWorks, so a ramp beside a pocket floor stays a ramp instead of ending in a wall.
+   */
+  extend?: boolean;
 }
 
 /**
