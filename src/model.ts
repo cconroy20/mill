@@ -63,7 +63,7 @@ type ShapeExprs = {
 export type Profile = ShapeExprs & ProfileShape;
 type ProfileShape =
   | { type: "rect"; x: number; y: number; w: number; h: number; rot?: number; cr?: number } // center, width, height, rotation (deg), corner radius
-  | { type: "circle"; x: number; y: number; r: number }
+  | { type: "circle"; x: number; y: number; r: number; rot?: number } // rot (deg) turns the start of the circle, which is where the seam of its cylinder runs
   /**
    * Closed outline of lines and arcs. Edge k runs from vertex k to vertex k + 1 (the last edge closes the outline).
    * bulge[k] bends edge k into an arc: the tangent of a quarter of the included angle, positive for a

@@ -172,7 +172,7 @@ function profileDrawing(p: Profile): any {
     }
     case "circle":
       if (!(p.r > 0)) throw new Error("Circle needs a positive radius");
-      return R.drawCircle(p.r).translate(p.x, p.y);
+      return (p.rot ? R.drawCircle(p.r).rotate(p.rot) : R.drawCircle(p.r)).translate(p.x, p.y);
     case "poly": {
       if (p.pts.length < 3 && !(p.pts.length === 2 && p.bulge?.some(Boolean))) throw new Error("An outline needs at least three points, or two points and an arc");
       const segs = polySegments(p).filter((sg) => Math.hypot(sg.b[0] - sg.a[0], sg.b[1] - sg.a[1]) > 1e-9);
