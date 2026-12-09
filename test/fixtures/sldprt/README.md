@@ -6,3 +6,4 @@ The three `.SLDPRT` files come unchanged from the NIST MBE PMI Validation and Co
 - `nist_ctc_05_asme1_rd_sw1802.SLDPRT`: 156 faces, with rolling-ball blends and with curves where two curved faces meet. The reader fits both with splines.
 - `nist_ctc_01_asme1_rd_sw1802.SLDPRT`: 14 features (extrudes, cuts, Hole Wizard holes, fillets and a chamfer), read as Mill features by `test/sldfeat.test.ts`.
 - `nist_ftc_09_asme1_rd_sw1802.SLDPRT`: holes, slots, angled chamfers and linear patterns, one of them a pattern of a cut that Mill reads as a Pattern feature.
+- `nist_ftc_08_asme1_rc_sw1802.SLDPRT`: a fillet that runs along the faces of an earlier fillet (the edges then join two names that each hold a "|").

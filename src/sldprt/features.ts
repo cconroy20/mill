@@ -985,12 +985,19 @@ export class FeatureImporter {
   private edgeOf(e: SwEdge, r: BuildResult): EdgeMeta | null {
     const byName = new Map<string, FaceMeta>();
     for (const f of r.faces) if (f.name) byName.set(f.name, f);
+    // An edge name is the names of its two faces joined by "|". The name of a fillet face holds a "|" too (the edge
+    // it rounds), so the split is the "|" with a face name on each side.
     const facesOf = (m: EdgeMeta): (FaceMeta | undefined)[] => {
       if (!m.name) return [];
-      const bar = m.name.indexOf("|");
-      const a = m.name.slice(0, bar);
-      const rest = m.name.slice(bar + 1);
-      return [byName.get(a), byName.get(rest) ?? byName.get(rest.replace(/#\d+$/, ""))];
+      let first: (FaceMeta | undefined)[] = [];
+      for (let bar = m.name.indexOf("|"); bar >= 0; bar = m.name.indexOf("|", bar + 1)) {
+        const a = m.name.slice(0, bar);
+        const rest = m.name.slice(bar + 1);
+        const pair = [byName.get(a), byName.get(rest) ?? byName.get(rest.replace(/#\d+$/, ""))];
+        if (pair[0] && pair[1]) return pair;
+        if (!first.length) first = pair;
+      }
+      return first;
     };
     // A face matches by its Mill name (2) or else by its surface (1).
     const matcher = (n: SwFaceName) => {

@@ -62,6 +62,20 @@ test("ftc_09 opens as features: a linear pattern of a cut becomes a Mill pattern
   eng.dispose();
 });
 
+test("ftc_08 opens as features: a fillet along the faces of an earlier fillet finds its edges", async () => {
+  await initKernel();
+  const r = await importFeatures(part("nist_ftc_08_asme1_rc_sw1802.SLDPRT"));
+  assert.ok(r.ok, JSON.stringify(r.failed));
+  const f6 = r.features.find((f) => f.name === "Fillet6");
+  assert.ok(f6 && f6.type === "fillet", "Fillet6 is a fillet");
+  assert.equal(f6.edges.length, 16);
+  // Fillet7 sits above Fillet6 in the tree but names faces of Fillet6 in 8 of its 24 edges: those are left out.
+  const f7 = r.features.find((f) => f.name === "Fillet7");
+  assert.ok(f7 && f7.type === "fillet");
+  assert.equal(f7.edges.length, 16);
+  assert.ok(r.difference <= MATCH * r.target, `difference ${r.difference} of ${r.target}`);
+});
+
 test("ctc_05 stops at its draft, and the features before the draft are kept", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ctc_05_asme1_rd_sw1802.SLDPRT"));
