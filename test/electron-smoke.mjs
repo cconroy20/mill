@@ -119,6 +119,21 @@ const picturePanel = await page.evaluate(() => ({ shown: !document.getElementByI
 assert.deepEqual(picturePanel, { shown: true, title: "Picture PNG" }, "Export > Picture PNG… opens the picture panel");
 await page.keyboard.press("Escape");
 await page.evaluate(() => { document.getElementById("menu").hidden = true; });
+// A SolidWorks part is read as features on a kernel process of its own, which ends with the job.
+const utilities = () => app.evaluate(({ app }) => app.getAppMetrics().filter((m) => m.type === "Utility").length);
+const before = await utilities();
+const sw = [...fs.readFileSync(new URL("./fixtures/sldprt/nist_ctc_01_asme1_rd_sw1802.SLDPRT", import.meta.url))];
+const reading = page.evaluate(async (b) => { const f = await window.mill.kernel.sldprtFeatures(new Uint8Array(b)); return { ok: f.ok, n: f.features.length }; }, sw);
+let during = before;
+let done = false;
+void reading.finally(() => (done = true));
+while (!done) { during = Math.max(during, await utilities()); await page.waitForTimeout(50); }
+assert.deepEqual(await reading, { ok: true, n: 14 }, "ctc_01 reads as 14 features");
+let after = await utilities();
+for (let i = 0; i < 50 && after > before; i++) { await page.waitForTimeout(100); after = await utilities(); }
+console.log(`SolidWorks features read; kernel processes before ${before}, during ${during}, after ${after}`);
+if (wantNative) assert.equal(during, before + 1, "the SolidWorks read runs on a kernel process of its own");
+assert.ok(after <= before, "the kernel process of the SolidWorks read has ended");
 console.log("console errors:", errors.length ? errors : "none");
 fs.rmSync(out); fs.rmSync(stepOut); fs.rmSync(pdfOut);
 // A window with changes that are not saved asks before closing. Cancel keeps the window; Close lets the window go.

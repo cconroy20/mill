@@ -30,5 +30,7 @@ parent.on("message", (ev: any) => {
     const { reply } = await answer(ready, m.data);
     port.postMessage(reply);
   });
+  // A kernel of one job ends when the window closes its end of the channel (or the window goes away).
+  if (process.env.MILL_KERNEL_ONCE) port.on("close", () => process.exit(0));
   port.start();
 });

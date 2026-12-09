@@ -8,10 +8,16 @@ ipcRenderer.on("mill:kernel-exit", (ev, why) => window.postMessage({ millKernelE
 ipcRenderer.on("mill:kernel-port", (ev, info) => {
   window.postMessage({ millKernel: true, native: !!(info && info.native) }, "*", ev.ports || []);
 });
+// The same for a kernel process of one job, and the word that such a process stopped.
+ipcRenderer.on("mill:kernel-once-port", (ev, info) => {
+  window.postMessage({ millKernelOnce: true, tag: info && info.tag, native: !!(info && info.native) }, "*", ev.ports || []);
+});
+ipcRenderer.on("mill:kernel-once-exit", (ev, info) => window.postMessage({ millKernelOnceExit: true, tag: info && info.tag, code: info && info.code }, "*"));
 
 contextBridge.exposeInMainWorld("millNative", {
   platform: process.platform,
   kernelConnect: () => ipcRenderer.send("mill:kernel-connect"),
+  kernelOnce: (tag) => ipcRenderer.send("mill:kernel-once", tag),
   save: (opts) => ipcRenderer.invoke("mill:save", opts),
   setTitle: (opts) => ipcRenderer.invoke("mill:set-title", opts),
   setUnits: (u) => ipcRenderer.send("mill:units", u),

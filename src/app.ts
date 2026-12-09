@@ -6334,7 +6334,7 @@ function sldprtError(name: string, err: any): string {
  * otherwise as an imported solid, the way a STEP file opens, with the feature that stopped the rebuild named.
  */
 async function openSldprt(name: string, bytes: Uint8Array): Promise<void> {
-  toast(`Reading ${name}…`, 60000);
+  toast(`Reading ${name}…`, 600000);
   let why = "";
   try {
     const f = await kernel.sldprtFeatures(bytes);

@@ -226,12 +226,12 @@ function trimMeshCache(limit = 4e9) {
   }
 }
 
-function startKernelHost(helper = false) {
+function startKernelHost(helper = false, once = false) {
   const addon = process.env.MILL_KERNEL === "wasm" ? null : kernelAddonPath();
   const script = path.join(__dirname, "host", "kernel-host.cjs");
   if (!addon || !fs.existsSync(script)) return null;
   try {
-    const child = utilityProcess.fork(script, [], { serviceName: "Mill geometry kernel", stdio: ["ignore", "inherit", "pipe"], env: { ...process.env, MILL_KERNEL_ADDON: addon, MILL_CACHE_DIR: geometryCache(), ...(helper ? { MILL_KERNEL_HELPER: "1" } : {}) } });
+    const child = utilityProcess.fork(script, [], { serviceName: "Mill geometry kernel", stdio: ["ignore", "inherit", "pipe"], env: { ...process.env, MILL_KERNEL_ADDON: addon, MILL_CACHE_DIR: geometryCache(), ...(helper ? { MILL_KERNEL_HELPER: "1" } : {}), ...(once ? { MILL_KERNEL_ONCE: "1" } : {}) } });
     // The last lines the process wrote before a stop, for the message below.
     let last = "";
     child.stderr?.on("data", (d) => {
@@ -276,6 +276,23 @@ ipcMain.on("mill:kernel-connect", (ev) => {
     return port2;
   });
   ev.sender.postMessage("mill:kernel-port", { native: true }, ports);
+});
+// A kernel process for one long job (a SolidWorks part read as features). The process ends when the window closes
+// its port, so the memory of the job goes back to the system, and the main kernel stays free for the part in view.
+ipcMain.on("mill:kernel-once", (ev, tag) => {
+  const host = startKernelHost(false, true);
+  if (!host) return void ev.sender.postMessage("mill:kernel-once-port", { tag, native: false });
+  const { port1, port2 } = new MessageChannelMain();
+  host.postMessage({ type: "port" }, [port1]);
+  // A process that stops before the answer (a crash in the kernel, for one): the window is told, so that it does not wait in vain.
+  host.on("exit", (code) => {
+    try {
+      if (!ev.sender.isDestroyed()) ev.sender.send("mill:kernel-once-exit", { tag, code });
+    } catch {
+      // a window that is closing
+    }
+  });
+  ev.sender.postMessage("mill:kernel-once-port", { tag, native: true }, [port2]);
 });
 
 function createWindow() {

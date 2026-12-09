@@ -148,10 +148,10 @@ await step("in a section a surface body is cut, but only closed solids count for
 });
 
 await step("a SolidWorks part opens as an imported solid, through the file input and as bytes from the desktop app", async () => {
-  const name = "nist_ctc_05_asme1_rd_sw1802.SLDPRT";
+  const name = "nist_ctc_02_asme1_rc_sw1802.SLDPRT";
   const bytes = readFileSync(new URL(`./fixtures/sldprt/${name}`, import.meta.url));
   const opened = async () => {
-    await page.waitForFunction((name) => window.mill.state.doc.features[0]?.type === "import" && window.mill.state.doc.features[0].name === `Import ${name.replace(/\.SLDPRT$/, "")}` && window.mill.state.result?.faces.length === 156, name, { timeout: 120000 });
+    await page.waitForFunction((name) => window.mill.state.doc.features[0]?.type === "import" && window.mill.state.doc.features[0].name === `Import ${name.replace(/\.SLDPRT$/, "")}` && window.mill.state.result?.faces.length === 489 && /^Imported/.test(document.querySelector("#toast").textContent), name, { timeout: 180000 });
     await idle(); await settle(300);
     return page.evaluate(() => { const r = window.mill.state.result; return { errors: r.errors, volume: r.volume, faces: r.faces.length, toast: document.querySelector("#toast").textContent }; });
   };
@@ -160,14 +160,14 @@ await step("a SolidWorks part opens as an imported solid, through the file input
   await page.setInputFiles("#fileinput", { name, mimeType: "application/octet-stream", buffer: bytes });
   let r = await opened();
   assert.deepEqual(Object.keys(r.errors ?? {}), []);
-  assert.ok(Math.abs(r.volume - 12694909.51) < 1, `volume ${r.volume}`);
-  assert.match(r.toast, /Imported nist_ctc_05_asme1_rd_sw1802\.SLDPRT as a solid\. The features stop at Draft2: .*\. Blends and some curved edges are close approximations/);
+  assert.ok(Math.abs(r.volume - 46272032.13) < 50, `volume ${r.volume}`);
+  assert.match(r.toast, /Imported nist_ctc_02_asme1_rc_sw1802\.SLDPRT as a solid\. The features stop at Boss-Extrude5: .*\. Blends and some curved edges are close approximations/);
   // The desktop app hands over the bytes of a part file opened from the Finder.
   await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "Untitled", units: "mm", features: [] }));
   await settle(300);
   await page.evaluate(([name, b]) => window.mill.runCommand("open-document", { name, text: null, path: null, bytes: new Uint8Array(b) }), [name, [...bytes]]);
   r = await opened();
-  assert.ok(Math.abs(r.volume - 12694909.51) < 1, `volume ${r.volume}`);
+  assert.ok(Math.abs(r.volume - 46272032.13) < 50, `volume ${r.volume}`);
   // A file that is not a SolidWorks part gives a message.
   await page.setInputFiles("#fileinput", { name: "fake.SLDPRT", mimeType: "application/octet-stream", buffer: Buffer.from("not a part") });
   await page.waitForFunction(() => /fake\.SLDPRT holds no solid that Mill can read/.test(document.querySelector("#toast").textContent), null, { timeout: 30000 });

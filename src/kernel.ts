@@ -222,9 +222,69 @@ export class Kernel {
   recognizeHoles(): Promise<RecognizedHole[]> {
     return this.call("recognizeHoles");
   }
-  /** A SolidWorks part read as Mill features, and how well the features rebuild the solid stored in the file. */
-  sldprtFeatures(bytes: Uint8Array): Promise<FeatureImport> {
-    return this.call("sldprtFeatures", { bytes });
+  /**
+   * A SolidWorks part read as Mill features, and how well the features rebuild the solid stored in the file. The
+   * reading runs on a kernel of its own (once).
+   */
+  async sldprtFeatures(bytes: Uint8Array): Promise<FeatureImport> {
+    await this.link;
+    return this.once("sldprtFeatures", { bytes });
+  }
+
+  /**
+   * One request on a kernel that ends with the request: a native kernel process of its own in the desktop app, else
+   * the WebAssembly kernel in a worker of its own. A long job (reading a SolidWorks part can take minutes and
+   * gigabytes) then leaves the kernel of the part in view free while it runs, and the memory of the job goes back
+   * to the system when it ends. A kernel never hands memory back on its own.
+   */
+  private once<T>(type: string, payload: any): Promise<T> {
+    const bridge = (window as any).millNative as { kernelOnce?: (tag: number) => void } | undefined;
+    const msg = { id: 1, type, payload };
+    if (!this.native || !bridge?.kernelOnce) {
+      const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+      return new Promise<T>((resolve, reject) => {
+        worker.onmessage = (ev) => {
+          worker.terminate();
+          if (ev.data?.ok) resolve(ev.data.result);
+          else reject(new Error(ev.data?.error ?? "the kernel gave no answer"));
+        };
+        worker.onerror = (ev) => {
+          worker.terminate();
+          reject(new Error(ev.message || "the kernel worker stopped"));
+        };
+        worker.postMessage(msg);
+      });
+    }
+    const tag = ++this.seq;
+    return new Promise<T>((resolve, reject) => {
+      let port: MessagePort | null = null;
+      const end = () => {
+        window.removeEventListener("message", onWindow);
+        port?.close();
+      };
+      const onWindow = (ev: MessageEvent) => {
+        const d = ev.data;
+        if (d?.tag !== tag) return;
+        if (d.millKernelOnceExit) {
+          end();
+          reject(new Error(`the kernel process stopped (exit code ${d.code})`));
+        } else if (d.millKernelOnce) {
+          port = ev.ports[0] ?? null;
+          if (!d.native || !port) {
+            end();
+            return reject(new Error("no kernel process could be started"));
+          }
+          port.onmessage = (m) => {
+            end();
+            if (m.data?.ok) resolve(m.data.result);
+            else reject(new Error(m.data?.error ?? "the kernel gave no answer"));
+          };
+          port.postMessage(msg);
+        }
+      };
+      window.addEventListener("message", onWindow);
+      bridge.kernelOnce!(tag);
+    });
   }
   measure(refs: Ref[]): Promise<MeasureReply> {
     return this.call("measure", { refs });
