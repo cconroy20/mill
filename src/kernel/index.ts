@@ -404,7 +404,7 @@ const wasmOps: KernelOps = {
       if (cv.GetType() !== oc.GeomAbs_CurveType.GeomAbs_BSplineCurve) return null;
       const src = cv.BSpline();
       const bs = src.get ? src.get() : src;
-      if (bs.IsPeriodic()) return null;
+      const periodic = bs.IsPeriodic();
       const np = bs.NbPoles();
       const nk = bs.NbKnots();
       const poles = bs.Poles();
@@ -423,12 +423,13 @@ const wasmOps: KernelOps = {
       if (weights) {
         const w = new oc.NCollection_Array1_double(1, np);
         for (let i = 1; i <= np; i++) w.SetValue(i, weights.Value(i));
-        curve = new oc.Geom_BSplineCurve(pt, w, kn, mu, bs.Degree(), false);
+        curve = new oc.Geom_BSplineCurve(pt, w, kn, mu, bs.Degree(), periodic);
         w.delete?.();
-      } else curve = new oc.Geom_BSplineCurve(pt, kn, mu, bs.Degree(), false);
+      } else curve = new oc.Geom_BSplineCurve(pt, kn, mu, bs.Degree(), periodic);
       pt.delete?.();
       kn.delete?.();
       mu.delete?.();
+      if (periodic) curve.SetNotPeriodic();
       curve.Segment(cv.FirstParameter(), cv.LastParameter(), 1e-9);
       const out: { degree: number; poles: V3[]; weights?: number[]; knots: number[]; mults: number[] } = { degree: curve.Degree(), poles: [], knots: [], mults: [] };
       for (let i = 1; i <= curve.NbPoles(); i++) {

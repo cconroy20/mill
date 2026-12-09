@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { initKernel } from "./setup.ts";
+import { initKernel, NATIVE } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
 import { R } from "../src/kernel/index.ts";
 import { importFeatures, MATCH, profilesOf } from "../src/sldprt/features.ts";
@@ -214,22 +214,26 @@ test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async
   }
 });
 
-test("ftc_06 reads a rib as an extrude of the region its profile sweeps, and a boss up to a surface", async () => {
+test("ftc_06 reads a rib as an add up to next, and a boss up to a face", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ftc_06_asme1_rd_sw1802.SLDPRT"));
-  // Read through every feature, Fillet2 included (its edges meet a cylinder seam, which the import moves off the edge);
-  // about 0.3% of the volume still differs from the stored solid (the rib, which SolidWorks grows to the part, and
-  // seven blend faces of Fillet2 that the edge list does not name).
+  // The older OpenCASCADE in the WASM kernel cannot fillet the sphere-cylinder edges of Boss-Extrude5, so the import
+  // stops at Fillet2 there. The checks below run on the native kernel.
+  if (!NATIVE) {
+    assert.equal(r.failed?.name, "Fillet2", JSON.stringify(r.failed));
+    return;
+  }
+  // Every feature reads, Fillet2 included (its edges meet a cylinder seam, which the import moves off the edge). About
+  // 0.04% of the volume still differs from the stored solid.
   assert.ok(r.features.some((g) => g.name === "Fillet2"), "Fillet2 reads");
   assert.ok(!r.failed || r.failed.name === "", JSON.stringify(r.failed));
+  // The rib grows from the back of its profile to the part: an add up to next.
   const rib = r.features.find((g) => g.name === "Rib1");
-  assert.ok(rib && rib.type === "extrude" && rib.op === "add");
-  // The wall is 25.4 mm thick about the plane of its profile.
-  assert.ok(Math.abs(rib.distance - 25.4) < 1e-9 && rib.symmetric, `distance ${rib.distance}`);
-  // Boss-Extrude4 ends on a surface that left no cap: its depth is the one that meets the stored solid.
+  assert.ok(rib && rib.type === "extrude" && rib.op === "add" && rib.upToNext, JSON.stringify(rib));
+  // Boss-Extrude4 ends on the top face of the part (y = 31.75 mm).
   const b = r.features.find((g) => g.name === "Boss-Extrude4");
-  assert.ok(b && b.type === "extrude");
-  assert.ok(Math.abs(b.distance - 46.99) < 1e-4, `depth ${b.distance}`);
+  assert.ok(b && b.type === "extrude" && b.upToFace && b.upTo, JSON.stringify(b));
+  assert.ok(Math.abs(b.upTo!.c[1] - 31.75) < 1e-6 && Math.abs(Math.abs(b.upTo!.n[1]) - 1) < 1e-9, JSON.stringify(b.upTo));
   // Revolve1 turns about a line 158.75 mm from the origin of its profile plane; Revolve2 (a ball, 107.95 mm).
   const r1 = r.features.find((g) => g.name === "Revolve1");
   assert.ok(r1 && r1.type === "revolve" && Math.abs(Math.abs(r1.offset ?? 0) - 158.75) < 1e-6, `offset ${r1 && (r1 as any).offset}`);
