@@ -231,11 +231,13 @@ export class Kernel {
     // A reading takes up to about three minutes on the native kernel for the hardest parts seen so far, and a few
     // times longer on the WebAssembly kernel. A kernel that runs on far past that is stuck (a boolean on spline
     // walls can stall in OpenCASCADE): the job is stopped, and the part opens as a solid.
-    return this.once("sldprtFeatures", { bytes }, this.onceLimit ?? (this.native ? 6 : 20) * 60000);
+    return this.once("sldprtFeatures", { bytes }, this.onceLimit ?? (this.native ? 6 : 20) * 60000, this.onceMemory);
   }
 
   /** The time limit of a job on a kernel of its own, in milliseconds, in place of the job's own (for the tests). */
   onceLimit: number | undefined;
+  /** A lower memory limit (GB) for the process of one job, for the desktop test. The app sets its own limit, from the memory of the machine. */
+  onceMemory: number | undefined;
 
   /**
    * One request on a kernel that ends with the request: a native kernel process of its own in the desktop app, else
@@ -243,8 +245,8 @@ export class Kernel {
    * gigabytes) then leaves the kernel of the part in view free while it runs, and the memory of the job goes back
    * to the system when it ends. A kernel never hands memory back on its own.
    */
-  private once<T>(type: string, payload: any, limit: number): Promise<T> {
-    const bridge = (window as any).millNative as { kernelOnce?: (tag: number) => void; kernelOnceStop?: (tag: number) => void } | undefined;
+  private once<T>(type: string, payload: any, limit: number, memoryGB?: number): Promise<T> {
+    const bridge = (window as any).millNative as { kernelOnce?: (tag: number, memoryGB?: number) => void; kernelOnceStop?: (tag: number) => void } | undefined;
     const msg = { id: 1, type, payload };
     const late = () => new Error(`the kernel took longer than ${Math.round(limit / 60000) || 1} minute${limit > 90000 ? "s" : ""} and was stopped`);
     if (!this.native || !bridge?.kernelOnce) {
@@ -287,7 +289,7 @@ export class Kernel {
         if (d?.tag !== tag) return;
         if (d.millKernelOnceExit) {
           end();
-          reject(new Error(`the kernel process stopped (exit code ${d.code})`));
+          reject(new Error(d.memory ? `the kernel used more than ${+d.memory.toFixed(2)} GB of memory and was stopped` : `the kernel process stopped (exit code ${d.code})`));
         } else if (d.millKernelOnce) {
           port = ev.ports[0] ?? null;
           if (!d.native || !port) {
@@ -303,7 +305,7 @@ export class Kernel {
         }
       };
       window.addEventListener("message", onWindow);
-      bridge.kernelOnce!(tag);
+      bridge.kernelOnce!(tag, memoryGB);
     });
   }
   measure(refs: Ref[]): Promise<MeasureReply> {

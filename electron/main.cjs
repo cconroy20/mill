@@ -281,18 +281,44 @@ ipcMain.on("mill:kernel-connect", (ev) => {
 // its port, so the memory of the job goes back to the system, and the main kernel stays free for the part in view.
 // The processes of one job, by window and tag, so that a job past its time limit can be ended.
 const onceHosts = new Map();
-ipcMain.on("mill:kernel-once", (ev, tag) => {
+// A job that runs away with memory is ended before it fills the memory of the machine: a third of the memory, from 4
+// to 12 GB. The process is checked every second, from outside, since a process inside one long kernel call cannot
+// check itself. A window may ask for a lower limit (the desktop test does), never a higher one.
+const ONCE_MEMORY_GB = Math.min(12, Math.max(4, require("node:os").totalmem() / 2 ** 30 / 3));
+let onceWatch = null;
+function watchOnceMemory() {
+  if (onceWatch) return;
+  onceWatch = setInterval(() => {
+    if (!onceHosts.size) {
+      clearInterval(onceWatch);
+      onceWatch = null;
+      return;
+    }
+    const kb = new Map(app.getAppMetrics().map((m) => [m.pid, m.memory?.workingSetSize ?? 0]));
+    for (const host of onceHosts.values()) {
+      if (host.memoryStop || !host.pid) continue;
+      if ((kb.get(host.pid) ?? 0) > host.memoryLimit * 2 ** 20) {
+        host.memoryStop = host.memoryLimit;
+        host.kill();
+      }
+    }
+  }, 1000);
+}
+ipcMain.on("mill:kernel-once", (ev, tag, memoryGB) => {
   const host = startKernelHost(false, true);
   if (!host) return void ev.sender.postMessage("mill:kernel-once-port", { tag, native: false });
   const key = `${ev.sender.id}:${tag}`;
+  host.memoryLimit = typeof memoryGB === "number" && memoryGB > 0 ? Math.min(memoryGB, ONCE_MEMORY_GB) : ONCE_MEMORY_GB;
   onceHosts.set(key, host);
+  watchOnceMemory();
   host.on("exit", () => onceHosts.delete(key));
   const { port1, port2 } = new MessageChannelMain();
   host.postMessage({ type: "port" }, [port1]);
-  // A process that stops before the answer (a crash in the kernel, for one): the window is told, so that it does not wait in vain.
+  // A process that stops before the answer (a crash in the kernel, for one, or the memory limit): the window is told,
+  // so that it does not wait in vain.
   host.on("exit", (code) => {
     try {
-      if (!ev.sender.isDestroyed()) ev.sender.send("mill:kernel-once-exit", { tag, code });
+      if (!ev.sender.isDestroyed()) ev.sender.send("mill:kernel-once-exit", { tag, code, memory: host.memoryStop });
     } catch {
       // a window that is closing
     }

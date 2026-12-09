@@ -141,6 +141,13 @@ let left = await utilities();
 for (let i = 0; i < 50 && left > before; i++) { await page.waitForTimeout(100); left = await utilities(); }
 assert.ok(left <= before, `the kernel process of the stopped read has ended (${left} vs ${before})`);
 console.log("a read past its time limit is stopped");
+// A read past its memory limit is stopped too (the limit set very low here, so that any read passes it).
+const heavy = await page.evaluate(async (b) => { window.mill.kernel.onceMemory = 0.05; try { await window.mill.kernel.sldprtFeatures(new Uint8Array(b)); return "answered"; } catch (e) { return String(e.message); } finally { window.mill.kernel.onceMemory = undefined; } }, sw);
+assert.match(heavy, /more than 0\.05 GB of memory and was stopped/);
+left = await utilities();
+for (let i = 0; i < 50 && left > before; i++) { await page.waitForTimeout(100); left = await utilities(); }
+assert.ok(left <= before, `the kernel process of the read past its memory limit has ended (${left} vs ${before})`);
+console.log("a read past its memory limit is stopped");
 console.log("console errors:", errors.length ? errors : "none");
 fs.rmSync(out); fs.rmSync(stepOut); fs.rmSync(pdfOut);
 // A window with changes that are not saved asks before closing. Cancel keeps the window; Close lets the window go.
