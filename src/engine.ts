@@ -1096,6 +1096,20 @@ export class Engine {
         checkSolid(entry.body, "The shell");
         break;
       }
+      case "draft": {
+        if (!body) throw new Error("Nothing to draft");
+        if (!(f.angle > 0 && f.angle < 90)) throw new Error("The angle must be between 0 and 90 degrees");
+        const faces = f.faces.map((s) => {
+          const hit = locateFace(body, s, names);
+          if (!hit.found) throw refError("A face to draft", hit, "Pick the faces again.");
+          return hit.found.face;
+        });
+        if (!faces.length) throw new Error("Select the faces to draft");
+        const plane = planeFrame(f.neutral, "The neutral plane");
+        take(this.draftFeature({ shape: body, names }, faces, f.flip ? scale(plane.n, -1) : plane.n, (f.angle * Math.PI) / 180, plane));
+        checkSolid(entry.body, "The draft");
+        break;
+      }
       case "hole": {
         if (!body) throw new Error("Nothing to drill");
         if (!f.positions.length) break; // no holes placed yet: the part is unchanged
@@ -1411,6 +1425,25 @@ export class Engine {
           if (en === undefined) continue;
           for (const h of history.generated(t)) cand.add(h, `${id}.f:${en}`, 0);
         }
+      });
+      return { shape, names: finishNames(names, shape) };
+    } finally {
+      history.dispose();
+    }
+  }
+
+  /** Tilt faces of the solid; a tilted face keeps its name. */
+  private draftFeature(body: Named, faces: any[], pull: V3, angle: number, plane: Frame): Named {
+    const topo = topoOf(body.shape);
+    const { shape, history } = K.draft(body.shape, faces, pull, angle, plane);
+    try {
+      if (!R.isShape3D(shape)) throw new Error("The draft did not give a solid");
+      // The kernel reports a tilted face as generated from the face, not modified.
+      const names = carryNames(history, [{ faces: topo.faces, hashes: topo.hashes, names: body.names }], topoOf(shape), (cand) => {
+        topo.faces.forEach((f, k) => {
+          const n = body.names.get(topo.hashes[k]);
+          if (n !== undefined) for (const h of history.generated(f)) cand.add(h, n, 0);
+        });
       });
       return { shape, names: finishNames(names, shape) };
     } finally {

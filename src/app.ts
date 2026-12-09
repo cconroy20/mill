@@ -141,7 +141,7 @@ interface NativeBridge {
   pathOf?(file: File): string;
   setUnits?(u: string): void;
   /** Tells the Export menu of the menu bar which list applies (part or assembly) and which exports can be made now. */
-  setExportState?(st: { assembly: boolean; on: string[]; check: boolean; com: boolean; match: boolean }): void;
+  setExportState?(st: { assembly: boolean; on: string[]; check: boolean; com: boolean; match: boolean; part: boolean }): void;
 }
 const native: NativeBridge | undefined = (window as any).millNative;
 if (native) document.body.classList.add("native");
@@ -385,7 +385,10 @@ function adoptNames(names: Record<string, string>): boolean {
   for (const f of features()) {
     if (f.type === "fillet" || f.type === "chamfer") f.edges.forEach(take);
     else if (f.type === "shell") f.faces.forEach(take);
-    else if (f.type === "hole") take(f.face);
+    else if (f.type === "draft") {
+      f.faces.forEach(take);
+      if (f.neutral.kind === "face") take(f.neutral.sig);
+    } else if (f.type === "hole") take(f.face);
     else if (f.type === "orient" && f.face) take(f.face);
     else if (f.type === "pushpull") take(f.face);
     else if (f.type === "sketch" && f.plane.kind === "face") take(f.plane.sig);
@@ -451,7 +454,7 @@ function refsToSelection(f: Feature | undefined): Sel[] {
     const i = matchFace(res.faces, shownFaceSig(f.face));
     return i >= 0 ? [{ kind: "face", id: res.faces[i].id }] : [];
   }
-  if (f.type === "shell") {
+  if (f.type === "shell" || f.type === "draft") {
     const out: Sel[] = [];
     for (const sig of f.faces) {
       const i = matchFace(res.faces, shownFaceSig(sig));
@@ -859,6 +862,19 @@ function toolShell(): void {
   else setTimeout(() => focusField(["thickness"]), 30);
 }
 
+function toolDraft(): void {
+  if (state.mode.kind !== "idle") return;
+  if (!state.result?.mesh) {
+    toast("There is no solid yet");
+    return;
+  }
+  const faces = selectedFaces();
+  const f: Feature = { id: newId("dr"), type: "draft", name: nextName(features(), "Draft"), faces: faces.map(faceSig), neutral: { kind: "base", name: "XY" }, angle: 2 };
+  addFeature(f);
+  if (!faces.length) enterPickRefs(f.id);
+  else setTimeout(() => focusField(["angle"]), 30);
+}
+
 function toolPattern(): void {
   if (state.mode.kind !== "idle") return;
   const sf = featureById(state.selFeature);
@@ -1022,6 +1038,7 @@ function pickDatumAt(m: Extract<Mode, { kind: "pickDatum" }>, p: NonNullable<Ret
       f.about = { kind: "edge", sig: edge };
       if (!f.angle) f.angle = 45;
     } else if (f?.type === "axis" && edge) f.on = { kind: "edge", sig: edge };
+    else if (f?.type === "draft" && plane) f.neutral = plane;
   });
   renderAll();
   void rebuild();
@@ -1899,7 +1916,7 @@ function wantPick(): { faces?: boolean; edges?: boolean; planes?: boolean; datum
   if (m.kind === "holePick" || m.kind === "holePlace") return { faces: true };
   if (m.kind === "pickRefs") {
     const f = featureById(m.id);
-    return f?.type === "shell" ? { faces: true } : { edges: true };
+    return f?.type === "shell" || f?.type === "draft" ? { faces: true } : { edges: true };
   }
   if (m.kind === "idle") return { faces: true, edges: true, planes: features().length === 0, datums: true };
   return {};
@@ -2079,7 +2096,7 @@ function handleClick(ev: PointerEvent): void {
     }
     edit(() => {
       if (f.type === "fillet" || f.type === "chamfer") f.edges = next.map((s) => edgeSig(viewer.edgeMeta(s.id)!));
-      else if (f.type === "shell") f.faces = next.map((s) => faceSig(viewer.faceMeta(s.id)!));
+      else if (f.type === "shell" || f.type === "draft") f.faces = next.map((s) => faceSig(viewer.faceMeta(s.id)!));
     });
     state.sel = next;
     viewer.setSelection(next);
@@ -2549,7 +2566,7 @@ function renderBanner(): void {
     );
   } else if (m.kind === "pickRefs") {
     const f = featureById(m.id);
-    const what = f?.type === "shell" ? "faces to open" : "edges";
+    const what = f?.type === "shell" ? "faces to open" : f?.type === "draft" ? "faces to tilt" : "edges";
     el.append(h("span", { class: "title" }, `Click ${what} for ${f?.name ?? ""}`), tb("check", "Done", "Done (Enter)", exitPickRefs, { primary: true }));
   }
 }
@@ -2567,6 +2584,7 @@ const FEATURE_ICON: Record<Feature["type"], string> = {
   fillet: "fillet",
   chamfer: "chamfer",
   shell: "shell",
+  draft: "draft",
   hole: "hole",
   pattern: "pattern",
   mirror: "mirror",
@@ -3538,6 +3556,39 @@ function renderInspectorBody(): void {
         }
       }
       el.append(h("div", { class: "note" }, `${f.edges.length} edge${f.edges.length === 1 ? "" : "s"} selected.`));
+      el.append(
+        h(
+          "div",
+          { class: "btnrow" },
+          m.kind === "pickRefs"
+            ? h("button", { class: "btn primary", onclick: exitPickRefs }, "Done")
+            : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change"),
+        ),
+      );
+      break;
+    }
+    case "draft": {
+      const angle = numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: 0.1, max: 89, step: 1, slider: [0.5, 15] });
+      angle.title = "The tilt of each face away from the pull direction";
+      el.append(angle);
+      // Neutral plane: the base planes, the reference planes before the draft, or a flat face picked in the view.
+      const neutral = h("select", { "data-key": "draft-neutral" });
+      const key = (r: PlaneRef) => (r.kind === "base" ? r.name : r.kind === "datum" ? r.id : "face");
+      const opts: [string, string][] = [["XY", "XY plane"], ["XZ", "XZ plane"], ["YZ", "YZ plane"], ...datumsBefore(f, "plane").map((g): [string, string] => [g.id, g.name])];
+      if (f.neutral.kind === "face") opts.push(["face", "Face"]);
+      for (const [v, t] of opts) neutral.append(h("option", { value: v, selected: key(f.neutral) === v }, t));
+      neutral.addEventListener("change", () => {
+        const v = neutral.value;
+        edit(() => (f.neutral = v === "XY" || v === "XZ" || v === "YZ" ? { kind: "base", name: v } : { kind: "datum", id: v }));
+        renderInspector();
+      });
+      const plane = h("div", { class: "field" }, h("label", {}, "Neutral plane"), neutral, pickButton(f.id, "from", "Pick a plane, a flat face or a reference plane in the view"));
+      plane.title = "The faces keep their place where they meet this plane, and the part narrows along its normal";
+      el.append(plane);
+      const flip = checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
+      flip.title = "Narrow the part toward the other side of the neutral plane";
+      el.append(flip);
+      el.append(h("div", { class: "note" }, `${f.faces.length} face${f.faces.length === 1 ? "" : "s"} tilted.`));
       el.append(
         h(
           "div",
@@ -6797,7 +6848,9 @@ let sentExportState = "";
  * each change the list, from many places in the code.
  */
 function syncExportMenu(): void {
-  const st = asm.active ? { assembly: true, on: ASSEMBLY_EXPORTS, check: asm.asm!.instances.length > 1, com: asm.showCom, match: asm.asm!.instances.length > 1 && !!asm.selected } : { assembly: false, on: PART_EXPORTS.filter(exportAvailable), check: false, com: false, match: false };
+  const st = asm.active
+    ? { assembly: true, on: ASSEMBLY_EXPORTS, check: asm.asm!.instances.length > 1, com: asm.showCom, match: asm.asm!.instances.length > 1 && !!asm.selected, part: false }
+    : { assembly: false, on: PART_EXPORTS.filter(exportAvailable), check: false, com: false, match: false, part: !!state.result?.mesh };
   const key = JSON.stringify(st);
   if (key === sentExportState) return;
   sentExportState = key;
@@ -6873,6 +6926,9 @@ function runCommand(command: string, arg: any): void {
       break;
     case "match-holes":
       if (asm.active) void asm.matchHolesFor();
+      break;
+    case "draft":
+      if (!asm.active) toolDraft();
       break;
     case "com":
       if (asm.active) asm.toggleCom();
@@ -7313,7 +7369,7 @@ const asm = new AssemblyUI({
     result: () => measure.result(),
   },
   order: { move: moveRow, rollback: () => rollbackUpTo() ?? null, setRollback: setRollback },
-  actions: { toolSketch, startSketch, finishSketch, toolExtrude, toolEdgeFeature, toolShell, toolHole, enterHolePlace, toolPattern, toolMirror, toolRevolve, editSketch, selectFeature, deleteFeature, undo, redo, enterPickRefs, exitPickRefs },
+  actions: { toolSketch, startSketch, finishSketch, toolExtrude, toolEdgeFeature, toolShell, toolDraft, runCommand, toolHole, enterHolePlace, toolPattern, toolMirror, toolRevolve, editSketch, selectFeature, deleteFeature, undo, redo, enterPickRefs, exitPickRefs },
 };
 
 void main();

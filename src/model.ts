@@ -264,6 +264,19 @@ export interface ShellFeature extends FeatureBase {
   faces: FaceSig[]; // faces removed to open the shell
 }
 
+/**
+ * Faces tilted by an angle, as on a part that must come out of a mold. Each face turns about the line where the face
+ * meets the neutral plane, away from the pull direction: the normal of the neutral plane, or the opposite with `flip`.
+ */
+export interface DraftFeature extends FeatureBase {
+  type: "draft";
+  faces: FaceSig[];
+  neutral: PlaneRef;
+  /** Degrees, between 0 and 90. */
+  angle: number;
+  flip?: boolean;
+}
+
 export interface PatternFeature extends FeatureBase {
   type: "pattern";
   /** Features (extrudes, revolves or holes) whose tool bodies are repeated. */
@@ -390,6 +403,7 @@ export type Feature =
   | FilletFeature
   | ChamferFeature
   | ShellFeature
+  | DraftFeature
   | PatternFeature
   | HoleFeature
   | MirrorFeature

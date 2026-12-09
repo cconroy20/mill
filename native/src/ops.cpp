@@ -15,6 +15,7 @@
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepOffsetAPI_DraftAngle.hxx>
 #include <BRepOffsetAPI_MakePipe.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
@@ -341,6 +342,25 @@ static Napi::Value Thicken(const Napi::CallbackInfo& info) {
   });
 }
 
+// draft(shape, faces, pull, angle, planePoint, planeNormal): the faces tilted by the angle (radians) away from the
+// pull direction, each about the line where the face meets the neutral plane; { shape, history }.
+static Napi::Value Draft(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    auto mk = std::make_shared<BRepOffsetAPI_DraftAngle>(ShapeObj::Of(info[0]));
+    Napi::Array faces = info[1].As<Napi::Array>();
+    const gp_Dir pull = toDir(info[2]);
+    const double angle = info[3].As<Napi::Number>().DoubleValue();
+    const gp_Pln plane(toPnt(info[4]), toDir(info[5]));
+    for (uint32_t i = 0; i < faces.Length(); i++) {
+      mk->Add(TopoDS::Face(ShapeObj::Of(faces.Get(i))), pull, angle, plane, true);
+      if (!mk->AddDone()) throw Napi::Error::New(info.Env(), "Face " + std::to_string(i + 1) + " cannot be drafted");
+    }
+    mk->Build();
+    if (!mk->IsDone()) throw Napi::Error::New(info.Env(), "The draft could not be built");
+    return withHistory(info.Env(), mk);
+  });
+}
+
 // ---------- gathering ----------
 
 // compound(shapes)
@@ -402,6 +422,7 @@ void initOps(Napi::Env env, Napi::Object exports) {
   addFn(env, exports, "fillet", Fillet);
   addFn(env, exports, "chamfer", Chamfer);
   addFn(env, exports, "thicken", Thicken);
+  addFn(env, exports, "draft", Draft);
   addFn(env, exports, "compound", Compound);
   addFn(env, exports, "solidOf", SolidOf);
   addFn(env, exports, "isValid", IsValid);

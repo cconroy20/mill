@@ -246,6 +246,31 @@ test("a chamfer at an angle: the distance runs along the upper face, or along th
   eng.dispose();
 });
 
+test("a draft tilts the side faces about the neutral plane, narrowing the part toward the pull", () => {
+  const eng = new Engine();
+  const feats = box(60, 40, 20);
+  const r = eng.rebuild(feats);
+  const sides = r.faces.filter((f) => f.planar && Math.abs(f.n[2]) < 1e-9).map((f): FaceSig => ({ c: f.c, n: f.n, ...(f.name ? { name: f.name } : {}) }));
+  assert.equal(sides.length, 4);
+  const t = 20 * Math.tan((5 * Math.PI) / 180);
+  // A prismatoid: h/6 (bottom + 4 middle + top).
+  const narrowed = (20 / 6) * (60 * 40 + 4 * (60 - t) * (40 - t) + (60 - 2 * t) * (40 - 2 * t));
+  const widened = (20 / 6) * (60 * 40 + 4 * (60 + t) * (40 + t) + (60 + 2 * t) * (40 + 2 * t));
+  for (const flip of [false, true]) {
+    const d = eng.rebuild([...feats, { id: "d", type: "draft", name: "d", faces: sides, neutral: { kind: "base", name: "XY" }, angle: 5, ...(flip ? { flip } : {}) }]);
+    healthy(d, "draft");
+    close(d.volume, flip ? widened : narrowed);
+    // The bottom stays as it was; the top shrinks (or grows, pulled the other way).
+    const top = d.faces.find((f) => f.planar && f.n[2] > 0.99)!;
+    close(top.area, flip ? (60 + 2 * t) * (40 + 2 * t) : (60 - 2 * t) * (40 - 2 * t));
+    // The side faces keep their names.
+    for (const s of sides) assert.ok(d.faces.some((f) => f.name === s.name), `side ${s.name} kept its name`);
+  }
+  const bad = eng.rebuild([...feats, { id: "d", type: "draft", name: "d", faces: sides, neutral: { kind: "base", name: "XY" }, angle: 90 }]);
+  assert.match(bad.errors.d, /between 0 and 90/);
+  eng.dispose();
+});
+
 // Two blends of 3 mm on the two long edges of one 6 mm side meet at mid-height and take the whole side face.
 test("a fillet or chamfer as wide as the face next to the edges (a full round) builds", () => {
   for (const type of ["fillet", "chamfer"] as const) {

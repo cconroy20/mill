@@ -162,6 +162,7 @@ export const ICONS: Record<string, string> = {
   fillet: P('<path d="M4 20V11a7 7 0 0 1 7-7h9"/><path d="M4 20h16V4" stroke-dasharray="2.5 3" opacity=".55"/>'),
   chamfer: P('<path d="M4 20v-9l7-7h9"/><path d="M4 20h16V4" stroke-dasharray="2.5 3" opacity=".55"/>'),
   shell: P('<path d="M4 6h16v13H4z"/><path d="M7.5 6v9.5h9V6"/>'),
+  draft: P('<path d="M5 20h14l-3-15H8z"/><path d="M5 20V5M19 20V5" stroke-dasharray="2.5 3" opacity=".55"/>'),
   hole: P('<circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="12" r="7.5" opacity=".55"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3" opacity=".55"/>'),
   pattern: P('<rect x="3.5" y="3.5" width="6" height="6" rx="1"/><rect x="14.5" y="3.5" width="6" height="6" rx="1" opacity=".55"/><rect x="3.5" y="14.5" width="6" height="6" rx="1" opacity=".55"/><rect x="14.5" y="14.5" width="6" height="6" rx="1" opacity=".55"/>'),
   datum: P('<path d="M3 15.5l6-4h12l-6 4z"/><path d="M12 3v18" />'),

@@ -72,6 +72,7 @@ sheet: {"id","name","type":"sheet","sketch":sketchId,"thickness":mm,"radius":mm,
 fillet: {"id","name","type":"fillet","radius":mm,"edges":EDGES}
 chamfer: {"id","name","type":"chamfer","distance":mm,"edges":EDGES}
 shell: {"id","name","type":"shell","thickness":mm,"faces":[FACE...]}  (hollows the body; the listed faces are removed to open it)
+draft: {"id","name","type":"draft","faces":[FACE...],"neutral":PLANE,"angle":degrees}  (tilts the faces, as on a molded part: each face turns about the line where the face meets the neutral plane, and the part narrows along the normal of the neutral plane; "flip": true narrows the part the other way)
 hole: {"id","name","type":"hole","face":FACE,"positions":[[x,y],...],"kind":"simple"|"counterbore"|"countersink"|"tapped","standard":"iso"|"inch","size":SIZE,"fit":"close"|"normal"|"loose","throughAll":true|false,"depth":mm}
   Positions are in the sketch axes of the face (see above). SIZE for iso: ${HOLE_STANDARDS.find((s) => s.id === "iso")!.sizes.map((z) => z.id).join(", ")}. SIZE for inch: ${HOLE_STANDARDS.find((s) => s.id === "inch")!.sizes.map((z) => z.id).join(", ")}. The diameters follow the size; for another diameter add "diameter": mm and "custom": true. For a plain round hole of arbitrary diameter, a sketch circle with a cut extrude also works.
 pattern: {"id","name","type":"pattern","source":featureId,"kind":"linear"|"circular","axis":"x"|"y"|"z","count":n,"spacing":mm or total degrees}  (repeats an extrude, revolve or hole; count includes the original; circular turns about the world axis; add "datum": axisId to repeat along or around a reference axis instead)
@@ -190,6 +191,7 @@ export function describeDoc(doc: PartDocument): { text: string; kept: Map<string
     if (f.type === "import") return { ...f, data: "(STEP file text, left out; keep this feature unchanged)" };
     if (f.type === "fillet" || f.type === "chamfer") return { ...f, edges: f.edges.map((e, k) => keep(f.id, k, e)) };
     if (f.type === "shell") return { ...f, faces: f.faces.map((s, k) => keep(f.id, k, s)) };
+    if (f.type === "draft") return { ...f, faces: f.faces.map((s, k) => keep(f.id, k, s)), neutral: f.neutral.kind === "face" ? { kind: "face", pick: keep(f.id, f.faces.length, f.neutral.sig) } : f.neutral };
     if (f.type === "hole") return { ...f, face: keep(f.id, 0, f.face) };
     if (f.type === "orient" && f.face) return { ...f, face: keep(f.id, 0, f.face) };
     if (f.type === "pushpull") return { ...f, face: keep(f.id, 0, f.face) };
@@ -296,7 +298,7 @@ export function resolveMaterial(want: NonNullable<AssistReply["material"]>): { n
   return `The material "${name}" is not on the list; give {"name", "density"} with the density in g/cm^3, or use an exact name from the list`;
 }
 
-const TYPES = new Set(["orient", "pushpull", "sweep", "sheet", "loft", "import", "sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "pattern", "hole", "mirror", "plane", "axis"]);
+const TYPES = new Set(["orient", "pushpull", "sweep", "sheet", "loft", "import", "sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "draft", "pattern", "hole", "mirror", "plane", "axis"]);
 
 /**
  * Turn the features of an answer into stored features: selectors become references, taken from the body
@@ -423,6 +425,19 @@ export async function resolveFeatures(raw: any[], old: PartDocument, kept: Map<s
         sigs.push(v);
       }
       f.faces = sigs;
+    } else if (f.type === "draft") {
+      if (!Array.isArray(f.faces)) return `Draft "${f.id}" needs a "faces" list`;
+      const sigs: FaceSig[] = [];
+      for (const s of f.faces) {
+        const v = await face(s, `Draft "${f.id}"`);
+        if (typeof v === "string") return v;
+        sigs.push(v);
+      }
+      f.faces = sigs;
+      const n = await plane(f.neutral, `Draft "${f.id}"`);
+      if (typeof n === "string") return n;
+      f.neutral = n;
+      if (typeof f.angle !== "number") return `Draft "${f.id}" needs an "angle"`;
     } else if (f.type === "plane") {
       const from = await plane(f.from, `Plane "${f.id}"`);
       if (typeof from === "string") return from;

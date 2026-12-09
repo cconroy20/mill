@@ -189,6 +189,34 @@ await step("a chamfer at an angle: Angle and Flip side in the panel", async () =
   await shot("flow2-chamfer-angle");
 });
 
+await step("draft (the Tools menu): pick two side faces, set the angle, pick a face as the neutral plane, flip", async () => {
+  await load(block);
+  await page.evaluate(() => window.mill.actions.runCommand("draft")); await waitBuild();
+  assert.equal(await st("s.mode.kind"), "pickRefs");
+  // The front (-y) and right (+x) walls.
+  await click(await worldPt([0, -20, 10])); await waitBuild();
+  await click(await worldPt([30, 0, 10])); await waitBuild();
+  assert.equal(await st("s.doc.features[2].faces.length"), 2);
+  await page.keyboard.press("Enter"); await waitBuild();
+  assert.equal(await st("s.mode.kind"), "idle");
+  await typeField("angle", "5");
+  assert.deepEqual(await st("s.result.errors"), {});
+  // About the XY plane, pulled up: the two walls lean in by z tan 5 at height z.
+  const a = Math.tan((5 * Math.PI) / 180);
+  near(await st("s.result.volume"), 2400 * 20 - 100 * a * 200 + (a * a * 8000) / 3, 1e-6);
+  // The top face as the neutral plane: the walls keep their top edges and the part widens below.
+  await page.click('#inspector .field:has(label:text-is("Neutral plane")) button.pick'); await waitBuild();
+  assert.equal(await st("s.mode.kind"), "pickDatum");
+  await click(await worldPt([10, 5, 20])); await waitBuild();
+  assert.equal(await st("s.doc.features[2].neutral.kind"), "face");
+  assert.deepEqual(await st("s.result.errors"), {});
+  near(await st("s.result.volume"), 2400 * 20 + 100 * a * 200 + (a * a * 8000) / 3, 1e-6);
+  await page.locator('#inspector label.check:has-text("Flip direction") input').check(); await waitBuild();
+  assert.equal(await st("s.doc.features[2].flip"), true);
+  near(await st("s.result.volume"), 2400 * 20 - 100 * a * 200 + (a * a * 8000) / 3, 1e-6);
+  await shot("flow2-draft");
+});
+
 console.log(results.join("\n"));
 console.log("console errors:", errors.length ? errors : "none");
 await browser.close(); await server.close();

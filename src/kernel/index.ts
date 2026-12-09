@@ -37,6 +37,11 @@ export interface KernelOps {
   edgeFeature(type: "fillet" | "chamfer", body: any, edges: any[], size: number, along?: { faces: any[]; angle: number }): { shape: any; history: History };
   /** The body hollowed to a wall thickness, the given faces left open. Throws if the kernel cannot. */
   thicken(body: any, open: any[], thickness: number, join: "arc" | "intersection"): { shape: any; history: History };
+  /**
+   * The faces tilted by the angle (radians) away from the pull direction, each about the line where the face meets
+   * the neutral plane (a point and a normal). Throws, naming the face by its place in the list, when a face cannot.
+   */
+  draft(body: any, faces: any[], pull: V3, angle: number, plane: { o: V3; n: V3 }): { shape: any; history: History };
   isValid(shape: any): boolean;
   /** The message of a kernel failure that was thrown as a bare number (WebAssembly only). */
   failureMessage(err: unknown): string | null;
@@ -187,6 +192,29 @@ const wasmOps: KernelOps = {
       builder.delete();
       list.delete();
       throw err;
+    }
+  },
+  draft(body, faces, pull, angle, plane) {
+    const oc: any = replicad.getOC();
+    const xyz = (v: V3) => new oc.gp_XYZ(v[0], v[1], v[2]);
+    const [px, nx, dx] = [xyz(plane.o), xyz(plane.n), xyz(pull)];
+    const [o, nv, dv] = [new oc.gp_Pnt(px), new oc.gp_Vec(nx), new oc.gp_Vec(dx)];
+    const [n, d] = [new oc.gp_Dir(nv), new oc.gp_Dir(dv)];
+    const pln = new oc.gp_Pln(o, n);
+    const builder = new oc.BRepOffsetAPI_DraftAngle(body.wrapped);
+    try {
+      faces.forEach((f, i) => {
+        builder.Add(f.wrapped, d, angle, pln, true);
+        if (!builder.AddDone()) throw new Error(`Face ${i + 1} cannot be drafted`);
+      });
+      builder.Build();
+      if (!builder.IsDone()) throw new Error("The draft could not be built");
+      return { shape: replicad.cast(builder.Shape()), history: wasmHistory(oc, builder) };
+    } catch (err) {
+      builder.delete();
+      throw err;
+    } finally {
+      for (const x of [px, nx, dx, o, nv, dv, n, d, pln]) x.delete();
     }
   },
   isValid(shape) {
@@ -381,6 +409,7 @@ function nativeOps(k: Addon): KernelOps {
     edgeFeature: (type, body, edges, size, along) =>
       withHistory(along && type === "chamfer" ? k.chamfer(body.wrapped, edges.map((e: any) => e.wrapped), size, along.faces.map((f: any) => f.wrapped), along.angle) : k[type](body.wrapped, edges.map((e: any) => e.wrapped), size)),
     thicken: (body, open, thickness, join) => withHistory(k.thicken(body.wrapped, open.map((o: any) => o.wrapped), -thickness, 0.001, join)),
+    draft: (body, faces, pull, angle, plane) => withHistory(k.draft(body.wrapped, faces.map((f: any) => f.wrapped), pull, angle, plane.o, plane.n)),
     isValid: (shape) => k.isValid(shape.wrapped),
     failureMessage: () => null,
     surface(face) {
