@@ -377,6 +377,8 @@ export function nameExtrusion(
 export interface RevSection extends Section {
   /** Unit direction of the axis in the sketch coordinates of the plane: (1, 0) or (0, 1). */
   axis2: V2;
+  /** The axis lies this far from the origin of the frame, across itself (sketch coordinates): added to each traced point. */
+  shift?: V2;
 }
 
 type SurfaceClass = "plane" | "cylinder" | "cone" | "round";
@@ -416,7 +418,10 @@ export function nameRevolvedFaces(
     const cls = faceClass((info[i] as any).type);
     const pts = edgePoints(face).flat();
     for (const sec of sections) {
-      const { o, x, y } = sec.frame;
+      const { x, y } = sec.frame;
+      const sh = sec.shift ?? [0, 0];
+      // The origin of the axis: the frame origin moved across the axis.
+      const o: V3 = [sec.frame.o[0] + x[0] * sh[0] + y[0] * sh[1], sec.frame.o[1] + x[1] * sh[0] + y[1] * sh[1], sec.frame.o[2] + x[2] * sh[0] + y[2] * sh[1]];
       const ax = sec.axis2;
       const axis3: V3 = [x[0] * ax[0] + y[0] * ax[1], x[1] * ax[0] + y[1] * ax[1], x[2] * ax[0] + y[2] * ax[1]];
       const perp2: V2 = [-ax[1], ax[0]];
@@ -435,7 +440,7 @@ export function nameRevolvedFaces(
           let worst = 0;
           let sum = 0;
           for (const { t, rho } of tr) {
-            const q: V2 = [t * ax[0] + sign * rho * perp2[0], t * ax[1] + sign * rho * perp2[1]];
+            const q: V2 = [t * ax[0] + sign * rho * perp2[0] + (sec.shift?.[0] ?? 0), t * ax[1] + sign * rho * perp2[1] + (sec.shift?.[1] ?? 0)];
             const dd = distSeg(q, s);
             worst = Math.max(worst, dd);
             sum += dd;
@@ -465,6 +470,7 @@ export function nameRevolution(
   axis: V3,
   profiles: Profile[],
   scale: number,
+  offset = 0,
 ): Names {
   const names: Names = new Map();
   const tol = 1e-6 * (1 + scale);
@@ -476,6 +482,6 @@ export function nameRevolution(
     cap.add(i);
   });
   const axis2: V2 = Math.abs(dot(axis, frame.x)) > 0.5 ? [1, 0] : [0, 1];
-  nameRevolvedFaces(faces, hashes, info, (i) => cap.has(i), [{ frame, segs: profileSegs(profiles), prefix: "", axis2 }], scale, names, featureId);
+  nameRevolvedFaces(faces, hashes, info, (i) => cap.has(i), [{ frame, segs: profileSegs(profiles), prefix: "", axis2, shift: axis2[0] > 0.5 ? [0, offset] : [offset, 0] }], scale, names, featureId);
   return names;
 }

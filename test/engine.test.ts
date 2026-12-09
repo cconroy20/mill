@@ -331,6 +331,29 @@ test("revolve: full and partial", () => {
   eng.dispose();
 });
 
+test("revolve about an offset axis: a square off the moved axis gives the volume of a ring", () => {
+  const eng = new Engine();
+  // A 10 x 10 square centered at (15, 5), turned about the profile y axis moved to x = 5: its center is R = 10 from the
+  // axis, so the volume is 2 pi R A with A = 100.
+  const feats: Feature[] = [
+    sketch("s", { kind: "base", name: "XZ" }, [{ type: "rect", x: 15, y: 5, w: 10, h: 10 }]),
+    { id: "r", type: "revolve", name: "r", sketch: "s", axis: "y", offset: 5, angle: 360, op: "add" },
+  ];
+  const r = eng.rebuild(feats);
+  healthy(r, "offset");
+  close(r.volume, 2 * Math.PI * 10 * 100);
+  // The x axis moved to y = -5 (along profile y): the center at y = 5 is again 10 from it.
+  (feats[1] as any).axis = "x";
+  (feats[1] as any).offset = -5;
+  const r2 = eng.rebuild(feats);
+  healthy(r2, "offset x");
+  close(r2.volume, 2 * Math.PI * 10 * 100);
+  // The faces of the tool keep the names of the profile segments: four distinct side faces.
+  const named = new Set(r2.faces.map((f: any) => f.name).filter((n: any) => /^r\./.test(n ?? "")));
+  assert.equal(named.size, 4);
+  eng.dispose();
+});
+
 test("linear and circular patterns of a cut", () => {
   const eng = new Engine();
   const feats: Feature[] = [
