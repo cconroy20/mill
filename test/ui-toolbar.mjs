@@ -19,7 +19,8 @@ const sweep = async (widths) => {
   for (const w of widths) {
     await page.setViewportSize({ width: w, height: 880 }); await settle(200);
     // On a busy machine the fit can land a moment after the resize: give the bar up to two seconds, then judge.
-    await page.waitForFunction((w) => document.getElementById("topbar").scrollWidth <= w + 0.5, w, { timeout: 2000 }).catch(() => {});
+    // The bar starts right of the left panel, so its own scroll width fits at once: wait on the right end of the tools.
+    await page.waitForFunction((w) => document.getElementById("topbar").children[0].getBoundingClientRect().right <= w + 0.5, w, { timeout: 2000 }).catch(() => {});
     const p = await probe();
     assert.ok(p.right <= w + 0.5 && p.left >= 0, `at ${w} px the bar ends at ${p.right}`);
     // The file group stands in the row of tabs: the top bar holds the tools alone.

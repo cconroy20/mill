@@ -89,7 +89,10 @@ test("every family has a seat: a bearing face, a round face and a diameter that 
       assert.ok(flat.length >= 1, `${f.kind} ${size}: bearing face`);
       assert.ok(round.length >= 1, `${f.kind} ${size}: round face of radius ${hs.round}`);
       assert.ok(hs.head > hardwareDiameter(f.kind, size) - 1e-9, `${f.kind} ${size}: head wider than the shank`);
-      assert.equal(sizeForBore(f.kind, hardwareDiameter(f.kind, size)), size);
+      // A bore gives the diameter only. Inch sizes come in a coarse and a fine thread of one diameter: the bore takes
+      // the first of the family, the coarse thread (1 1/2-6 for 1 1/2-12), or the fine one where there is no coarse.
+      const d = hardwareDiameter(f.kind, size);
+      assert.equal(sizeForBore(f.kind, d), f.sizes.find((z) => hardwareDiameter(f.kind, z) === d), `${f.kind} ${size}`);
     }
   }
 });
