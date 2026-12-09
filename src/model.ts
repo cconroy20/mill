@@ -205,6 +205,8 @@ export interface ExtrudeFeature extends FeatureBase {
   /** The face an extrude up to face ends on, once picked. */
   upTo?: FaceSig;
   symmetric?: boolean; // extrude half the distance to each side of the plane
+  /** A second blind depth (mm) on the other side of the profile plane, so the extrude runs `distance` one way and `distance2` the other (SolidWorks: Direction 2). Absent for one direction. Needs a blind End; excludes `symmetric`. */
+  distance2?: number;
 }
 
 export interface RevolveFeature extends FeatureBase {

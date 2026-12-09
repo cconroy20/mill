@@ -301,6 +301,37 @@ await step("the end of an extrude: Up to face (choose it, pick a face in the vie
   await shot("flow2-uptoface");
 });
 
+await step("Direction 2: a second distance on the other side of the profile; exclusive with Symmetric; blind end only", async () => {
+  await load(block);
+  await page.evaluate(() => window.mill.actions.selectFeature("e")); await settle(200);
+  const area = 2400;
+  near(await st("s.result.volume"), 20 * area, 1e-6);
+  assert.equal(await page.locator('#inspector input[data-key="distance2"]').count(), 0, "no second distance until Direction 2 is on");
+  await page.locator('#inspector label.check:has-text("Direction 2") input').check(); await waitBuild();
+  assert.equal(await st("s.doc.features[1].distance2"), 20, "the second distance starts equal to the first");
+  near(await st("s.result.volume"), 40 * area, 1e-6);
+  await typeField("distance2", "5");
+  assert.equal(await st("s.doc.features[1].distance2"), 5);
+  near(await st("s.result.volume"), 25 * area, 1e-6);
+  near(await st("s.result.bbox.min[2]"), -5, 1e-9);
+  near(await st("s.result.bbox.max[2]"), 20, 1e-9);
+  // Symmetric and Direction 2 exclude each other.
+  await page.locator('#inspector label.check:has-text("Symmetric") input').check(); await waitBuild();
+  assert.equal(await st("s.doc.features[1].distance2"), undefined);
+  assert.equal(await st("s.doc.features[1].symmetric"), true);
+  assert.equal(await page.locator('#inspector input[data-key="distance2"]').count(), 0);
+  await page.locator('#inspector label.check:has-text("Direction 2") input').check(); await waitBuild();
+  assert.equal(await st("s.doc.features[1].symmetric"), undefined);
+  assert.equal(await st("s.doc.features[1].distance2"), 20);
+  // Through all has no second depth: the box is cleared and the check is gone.
+  await page.click('#inspector .seg button:text-is("Up to face")'); await waitBuild();
+  assert.equal(await st("s.doc.features[1].distance2"), undefined);
+  assert.equal(await page.locator('#inspector label.check:has-text("Direction 2")').count(), 0, "no Direction 2 up to a face");
+  await page.click('#inspector .seg button:text-is("Distance")'); await waitBuild();
+  assert.equal(await page.locator('#inspector label.check:has-text("Direction 2") input').isChecked(), false);
+  await shot("flow2-direction2");
+});
+
 await step("a drag that starts on the part turns the view about the point under the pointer; off the part, about the middle of the view", async () => {
   await load(block);
   const w = [20, 10, 20]; // on the top face

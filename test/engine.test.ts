@@ -859,3 +859,65 @@ test("a variable-radius fillet: the volume lies between the two constant fillets
   assert.equal(wide.errors.f, undefined);
   eng.dispose();
 });
+
+test("an extrude with a second depth runs different distances on the two sides of the profile", () => {
+  const eng = new Engine();
+  // Add: 10 x 10 profile on XY, 6 mm up and 3 mm down is a prism from z = -3 to z = 6.
+  const add = [sketch("s", XY, [{ type: "rect", x: 0, y: 0, w: 10, h: 10 }]), extrude("e", "s", 6, "add", { distance2: 3 })];
+  let r = eng.rebuild(add);
+  healthy(r, "add");
+  close(r.volume, 900);
+  assert.deepEqual(r.bbox!.min.map((v) => +v.toFixed(6)), [-5, -5, -3]);
+  assert.deepEqual(r.bbox!.max.map((v) => +v.toFixed(6)), [5, 5, 6]);
+  const start = r.faces.filter((f) => f.name === "e.start");
+  const end = r.faces.filter((f) => f.name === "e.end");
+  assert.equal(start.length, 1);
+  assert.equal(end.length, 1);
+  close(start[0].c[2], -3);
+  close(end[0].c[2], 6);
+  // Flip swaps the sides: 6 mm down and 3 mm up.
+  r = eng.rebuild([add[0], extrude("e", "s", 6, "add", { distance2: 3, flip: true })]);
+  healthy(r, "add flipped");
+  assert.deepEqual([r.bbox!.min[2], r.bbox!.max[2]].map((v) => +v.toFixed(6)), [-6, 3]);
+  // A pattern of the add copies both depths.
+  r = eng.rebuild([...add, { id: "pt", type: "pattern", name: "pt", source: "e", kind: "linear", axis: "x", count: 2, spacing: 20 } as Feature]);
+  healthy(r, "pattern of an add");
+  close(r.volume, 1800);
+  assert.deepEqual([r.bbox!.min[2], r.bbox!.max[2]].map((v) => +v.toFixed(6)), [-3, 6]);
+  assert.ok(r.faces.some((f) => f.name?.startsWith("e.") && f.name.includes("@1")), "the copy keeps the names, marked @1");
+  // A mirror copies the second depth too.
+  r = eng.rebuild([...add, { id: "mr", type: "mirror", name: "mr", plane: "YZ", source: "e" } as Feature]);
+  healthy(r, "mirror of an add");
+  close(r.volume, 900);
+
+  // Cut: a 10 mm plate (z 0 to 10), a profile at z = 5, 7 mm up and 3 mm down: a hole from z = 2 up through the top.
+  const plate = [sketch("p", XY, [{ type: "rect", x: 0, y: 0, w: 100, h: 100 }]), extrude("pe", "p", 10)];
+  const hole = [
+    ...plate,
+    sketch("h", { kind: "base", name: "XY", offset: 5 }, [{ type: "circle", x: 0, y: 0, r: 4 }]),
+    extrude("c", "h", 7, "cut", { flip: true, distance2: 3 }),
+  ];
+  r = eng.rebuild(hole);
+  healthy(r, "cut");
+  close(r.volume, 100000 - Math.PI * 16 * 8);
+  const floor = r.faces.filter((f) => f.name === "c.start");
+  assert.equal(floor.length, 1);
+  close(floor[0].c[2], 2);
+  r = eng.rebuild([...hole, { id: "pt", type: "pattern", name: "pt", source: "c", kind: "linear", axis: "x", count: 3, spacing: 20 } as Feature]);
+  healthy(r, "pattern of a cut");
+  close(r.volume, 100000 - 3 * Math.PI * 16 * 8);
+  assert.equal(r.faces.filter((f) => f.type === "CYLINDRE").length, 3);
+  assert.ok(r.faces.some((f) => f.name?.startsWith("c.") && f.name.includes("@1")), "the copy keeps the names, marked @1");
+
+  // Refused: a zero depth, a second depth with symmetric, with through all, or with up to face.
+  for (const [extra, why] of [
+    [{ distance2: 0 }, "zero"],
+    [{ distance2: -1 }, "negative"],
+    [{ distance2: 2, symmetric: true }, "symmetric"],
+    [{ distance2: 2, throughAll: true }, "through all"],
+  ] as [object, string][]) {
+    r = eng.rebuild([...plate, sketch("h", XY, [{ type: "circle", x: 0, y: 0, r: 4 }]), extrude("c", "h", 3, "cut", { flip: true, ...extra })]);
+    assert.ok(r.errors.c, `${why} is refused`);
+  }
+  eng.dispose();
+});

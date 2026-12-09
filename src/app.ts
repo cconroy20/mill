@@ -3418,6 +3418,8 @@ function endField(blind: string, f: { throughAll?: boolean; upToNext?: boolean; 
         f.throughAll = v === "blind" || v === "face" ? off : true;
         f.upToNext = v === "next" || undefined;
         f.upToFace = v === "face" || undefined;
+        // A second depth goes with a blind end only.
+        if (v !== "blind" && !("depth" in f)) (f as { distance2?: number }).distance2 = undefined;
       }),
   );
   field.title = "Up to next: through the first material in the way, stopping where the cut comes out. Up to face: to the surface of a face you pick, carried on past its edges";
@@ -3549,7 +3551,28 @@ function renderInspectorBody(): void {
             h("button", { class: "btn" + (m.kind === "pickRefs" ? " primary" : ""), onclick: () => (m.kind === "pickRefs" ? exitPickRefs() : enterPickRefs(f.id)) }, m.kind === "pickRefs" ? "Done" : f.upTo ? "Change" : "Pick")),
         );
       } else if (!(f.op === "cut" && f.throughAll)) el.append(numField("distance", "Distance", () => f.distance, set(f, "distance"), { min: 0.001, slider: lengthSlider(f.distance) }));
-      if (!f.upToFace && !(f.op === "cut" && f.throughAll && f.upToNext)) el.append(checkField("Symmetric about the profile plane", () => !!f.symmetric, (v) => edit(() => (f.symmetric = v || undefined))));
+      const blind = !f.upToFace && !f.throughAll;
+      if (!f.upToFace && !(f.op === "cut" && f.throughAll && f.upToNext)) {
+        const sym = checkField("Symmetric about the profile plane", () => !!f.symmetric, (v) =>
+          edit(() => {
+            f.symmetric = v || undefined;
+            if (v) f.distance2 = undefined;
+          }),
+        );
+        el.append(sym);
+      }
+      if (blind) {
+        const dir2 = checkField("Direction 2", () => f.distance2 !== undefined, (v) =>
+          edit(() => {
+            f.distance2 = v ? f.distance : undefined;
+            if (v) f.symmetric = undefined;
+            dropExpr(f, "distance2");
+          }),
+        );
+        dir2.title = "Also extrude to the other side of the profile plane, to a second distance of its own. The first distance runs the way the arrow points";
+        el.append(dir2);
+        if (f.distance2 !== undefined) el.append(numField("distance2", "Distance 2", () => f.distance2 ?? 0, set(f, "distance2"), { min: 0.001, slider: lengthSlider(f.distance2) }));
+      }
       el.append(checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined))));
       el.append(
         h(
