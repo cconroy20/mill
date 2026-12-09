@@ -68,3 +68,21 @@ test("a cut-short SolidWorks part gives an error code or the whole solid, never 
   }
   assert.throws(() => sldprtToStep(bytes.slice(0, 64)), (e: any) => e instanceof SldprtError && e.code === "no_parasolid_geometry");
 });
+
+test("the variable-radius fillets of ftc_07 list their edges and two radii for each edge", async () => {
+  const { readStream } = await import("../src/sldprt/container.ts");
+  const { solidFaces } = await import("../src/sldprt/faces.ts");
+  const { readTree } = await import("../src/sldprt/tree.ts");
+  const bytes = part("nist_ftc_07_asme1_rd_sw1802.SLDPRT");
+  const tree = readTree(readStream(bytes, "Contents/Config-0-ResolvedFeatures")!, solidFaces(bytes));
+  const vars = tree.features.filter((f) => f.record.cls === "VarFillet_c");
+  assert.deepEqual(vars.map((f) => f.record.name), ["VarFillet1", "VarFillet3"]);
+  for (const f of vars) {
+    assert.equal(f.edges!.length, f.ownFaces!.length - 1);
+    const radii = Object.keys(f.params).filter((k) => /^D0\d*$/.test(k));
+    assert.equal(radii.length, 2 * f.edges!.length, "two radii for each edge: D0, D01, D02, ...");
+  }
+  // VarFillet1: 12.8995 and 12.7 mm, alternating.
+  const p = vars[0].params;
+  assert.ok(Math.abs(p.D0 * 1000 - 12.8995) < 1e-3 && Math.abs(p.D01 * 1000 - 12.7) < 1e-9);
+});
