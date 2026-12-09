@@ -1863,7 +1863,15 @@ export class FeatureImporter {
   }
 
   private edges(f: SwFeature, kind: "fillet" | "chamfer"): void {
-    if (!f.edges?.length) throw new Fail("The edges of this feature are not read yet");
+    if (!f.edges?.length) {
+      // A blend that left no face of its own in the stored solid (later features cut away or replaced every face it
+      // made) does not shape the finished part: it passes over. The final volume check catches a blend that mattered.
+      if (this.solid && !this.solid.faces.some((g) => g.names.some((nm) => nm.some((p) => p.feature === f.record.id)))) {
+        this.notes.push(`${f.record.name}: no face of this ${kind} is in the stored solid, so it is left out`);
+        return;
+      }
+      throw new Fail("The edges of this feature are not read yet");
+    }
     const size = (f.params.D1 ?? 0) * 1000;
     if (!(size > 0)) throw new Fail("The size of this feature is not read yet");
     // A chamfer of a distance and an angle (D2), or of two distances (D1 and D3): the angle from the face that the
