@@ -918,7 +918,8 @@ export class Engine {
       if (ref.kind === "base") return frameOf(ref);
       if (ref.kind === "datum") return datum(ref.id, "plane").frame!;
       if (!body) throw new Error(`${what} no longer exists. Pick the face again.`);
-      const hit = locateFace(body, ref.sig, names);
+      // Only the plane of the face matters here, so faces that share the plane are not told apart.
+      const hit = locateFace(body, ref.sig, names, true);
       if (!hit.found) throw refError(what, hit, "Pick the face again.");
       return frameOf({ kind: "face", sig: { c: hit.found.meta.c, n: hit.found.meta.n } });
     };

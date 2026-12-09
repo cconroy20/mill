@@ -151,8 +151,14 @@ test("ctc_03 reads its Move Face as push/pulls of the two pocket floors and rebu
 test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ftc_07_asme1_rd_sw1802.SLDPRT"));
-  // The file is read through its first thin-wall cut and stops at the second, whose profile lies on a slanted face.
-  assert.equal(r.failed?.name, "Cut-Extrude-Thin3");
+  // The file is read through the thin-wall cuts (the third is sketched on a slanted wall of the first, the fourth is the
+  // mirror image of the third) and stops at Boss-Extrude3.
+  assert.equal(r.failed?.name, "Boss-Extrude3");
+  // The stored solid is moved 120.65 mm by a Body-Move/Copy later in the tree: the boss up to the first one is 12.7 mm.
+  const b2 = r.features.find((g) => g.name === "Boss-Extrude2");
+  assert.ok(b2 && b2.type === "extrude" && Math.abs(b2.distance - 12.7) < 1e-9, `boss depth ${b2 && (b2 as any).distance}`);
+  assert.ok(r.features.some((g) => g.name === "Cut-Extrude-Thin3"), "the cut on the slanted wall is read");
+  assert.ok(r.features.some((g) => g.name === "Cut-Extrude-Thin4" && g.type === "mirror"), "the fourth thin cut is a mirror");
   const e = r.features.find((g) => g.name === "Boss-Extrude1");
   assert.ok(e && e.type === "extrude");
   const d = r.features.find((g) => g.name === "Boss-Extrude1 draft");
