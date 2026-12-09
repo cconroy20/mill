@@ -1433,15 +1433,16 @@ export class FeatureImporter {
     const frame = frameOf(feat.plane);
     const sw = sk.on?.frame ?? { ...MODEL, o: [0, 0, 0] as V3 };
     // The axis: that of the round faces the revolve made in the stored solid, else a construction line. Mill turns a
-    // profile about the x or y axis of its plane, so the line must be one of the two.
+    // profile about the x or y axis of its plane, moved across itself by an offset, so the line must run along one.
     let axis: "x" | "y" | null = null;
+    let offset = 0;
     const line = this.solidAxis(f.record.id);
     if (line) {
-      const off = sub(line.p, frame.o);
-      const across = sub(off, scale(line.d, dot(off, line.d)));
-      if (Math.hypot(...across) < 1e-6 * (1 + Math.hypot(...line.p))) {
-        if (Math.abs(Math.abs(dot(line.d, frame.x)) - 1) < 1e-9) axis = "x";
-        else if (Math.abs(Math.abs(dot(line.d, frame.y)) - 1) < 1e-9) axis = "y";
+      const p = toLocal(frame, line.p);
+      const off = dot(sub(line.p, frame.o), frame.n);
+      if (Math.abs(off) < 1e-6 * (1 + Math.hypot(...line.p))) {
+        if (Math.abs(Math.abs(dot(line.d, frame.x)) - 1) < 1e-9) [axis, offset] = ["x", p[1]];
+        else if (Math.abs(Math.abs(dot(line.d, frame.y)) - 1) < 1e-9) [axis, offset] = ["y", p[0]];
       }
     }
     for (const g of line ? [] : sk.segments) {
@@ -1451,14 +1452,15 @@ export class FeatureImporter {
       const w = (p: V2): V3 => add(sw.o, add(scale(sw.x, p[0]), scale(sw.y, p[1])));
       const a = toLocal(frame, w(A)), b = toLocal(frame, w(B));
       const tol = 1e-6 * (1 + Math.hypot(...a, ...b));
-      if (Math.abs(a[1]) < tol && Math.abs(b[1]) < tol) axis = "x";
-      else if (Math.abs(a[0]) < tol && Math.abs(b[0]) < tol) axis = "y";
+      if (Math.abs(a[1] - b[1]) < tol) [axis, offset] = ["x", a[1]];
+      else if (Math.abs(a[0] - b[0]) < tol) [axis, offset] = ["y", a[0]];
       if (axis) break;
     }
-    if (!axis) throw new Fail(`The axis of ${f.record.name} is not an axis of its profile plane, which Mill cannot revolve about yet`);
+    if (Math.abs(offset) < 1e-9) offset = 0;
+    if (!axis) throw new Fail(`The axis of ${f.record.name} does not run along an axis of its profile plane, which Mill cannot revolve about yet`);
     const angle = ((f.params.D1 ?? 2 * Math.PI) * 180) / Math.PI;
     const id = `sw${f.record.id}`;
-    const base = { id, name: f.record.name, type: "revolve" as const, sketch, axis, op: kind === "revcut" ? ("cut" as const) : ("add" as const) };
+    const base = { id, name: f.record.name, type: "revolve" as const, sketch, axis, ...(offset ? { offset } : {}), op: kind === "revcut" ? ("cut" as const) : ("add" as const) };
     this.made.set(f.record.id, { id, kind, sides });
     this.choose(f, kind, [
       { label: `${angle.toFixed(3)} degrees`, feature: { ...base, angle } },
