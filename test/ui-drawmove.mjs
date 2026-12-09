@@ -1,5 +1,6 @@
-// Drawing dialog by hand: drag views, dimension lines, callouts and notes; zoom and pan the preview; notes, material
-// and quantity; Reset positions; and the drawing kept in the part (one undo step, the edited state, a reload).
+// Drawing dialog by hand: Edit layout (move each view, all of them with Shift, snap into line, resize by a corner);
+// drag dimension lines, callouts and notes; zoom and pan the preview; notes, material and quantity; Reset layout; and
+// the drawing kept in the part (one undo step, the edited state, a reload).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
@@ -51,7 +52,7 @@ const drag = async (sel, dx, dy) => {
   await page.mouse.up();
   await waitPreview();
 };
-const near = (a, b, tol) => assert.ok(Math.abs(a - b) <= tol, `expected ${b}, got ${a}`);
+const near = (a, b, tol, what = "") => assert.ok(Math.abs(a - b) <= tol, `${what ? `${what}: ` : ""}expected ${b}, got ${a}`);
 const viewBox = () => page.evaluate(() => document.querySelector("#drawprev svg").getAttribute("viewBox").split(" ").map(Number));
 
 await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
@@ -61,31 +62,71 @@ await page.waitForFunction(() => window.mill.state.result && window.mill.state.r
 await settle(800);
 const undo0 = await page.evaluate(() => window.mill.state.undo.length);
 
-await step("the top view drags up and down; the front view carries the top and right views", async () => {
+const hb = (v) => box(`#drawprev .handle[data-grp="view:${v}"]`);
+const dragShift = async (sel, dx, dy) => {
+  await page.keyboard.down("Shift");
+  try { await drag(sel, dx, dy); } finally { await page.keyboard.up("Shift"); }
+};
+
+await step("views stay put outside Edit layout; in it each view moves alone, snaps into line, moves with all by Shift, and resizes", async () => {
   await openDialog();
   assert.equal(await page.locator("#dd-resetpos").isDisabled(), true);
+  assert.equal(await pressPoint('#drawprev .handle[data-grp="view:top"]'), null, "no press lands on a view outside Edit layout");
+  await page.click("#dd-layout");
+  assert.equal(await page.getAttribute("#dd-layout", "aria-pressed"), "true");
+  assert.equal(await page.locator("#drawprev .grip").count(), 16, "four grips on each of the front, top, right and isometric views");
   const k = await pxPerMM();
-  const top0 = await box('#drawprev .handle[data-grp="view:top"]');
+
+  const [f0, t0, r0] = [await hb("front"), await hb("top"), await hb("right")];
   await drag('#drawprev .handle[data-grp="view:top"]', 30, -40);
   const s = await stored();
-  assert.equal(s.moves.top[0], 0, "no sideways move for the top view");
+  near(s.moves.top[0], 30 / k, 0.15);
   near(s.moves.top[1], 40 / k, 0.15);
-  const top1 = await box('#drawprev .handle[data-grp="view:top"]');
-  near(top1.x, top0.x, 1);
-  near(top1.y, top0.y - 40, 1.5);
+  const t1 = await hb("top");
+  near(t1.x - t0.x, 30, 1.5);
+  near(t1.y - t0.y, -40, 1.5);
   assert.equal(await page.locator("#dd-resetpos").isDisabled(), false);
 
-  const right0 = await box('#drawprev .handle[data-grp="view:right"]');
+  // The front view alone: the top and right views hold their places.
   await drag('#drawprev .handle[data-grp="view:front"]', 24, 12);
-  const f = (await stored()).moves.front;
-  near(f[0], 24 / k, 0.15);
-  near(f[1], -12 / k, 0.15);
-  const top2 = await box('#drawprev .handle[data-grp="view:top"]');
-  const right1 = await box('#drawprev .handle[data-grp="view:right"]');
-  near(top2.x - top1.x, 24, 1.5);
-  near(top2.y - top1.y, 12, 1.5);
-  near(right1.x - right0.x, 24, 1.5);
+  const f1 = await hb("front");
+  near(f1.x - f0.x, 24, 1.5);
+  near(f1.y - f0.y, 12, 1.5);
+  near((await hb("top")).x, t1.x, 1, "top x after the front moves");
+  near((await hb("right")).y, r0.y, 1, "right y after the front moves");
+
+  // Dragged near the row of the front view, the right view falls into it.
+  await drag('#drawprev .handle[data-grp="view:right"]', 20, 9);
+  const r1 = await hb("right");
+  near(r1.x - r0.x, 20, 1.5, "right dx");
+  near(r1.y, f1.y, 0.6, "right snapped into the row");
+  near(r1.height, f1.height, 0.6);
+
+  // With Shift, all the projected views move; the isometric view stays.
+  const i0 = await hb("iso");
+  const t2 = await hb("top");
+  await dragShift('#drawprev .handle[data-grp="view:right"]', -20, 10);
+  near((await hb("front")).x - f1.x, -20, 1.5, "front with Shift");
+  near((await hb("top")).y - t2.y, 10, 1.5, "top with Shift");
+  near((await hb("right")).x - r1.x, -20, 1.5, "right with Shift");
+  near((await hb("iso")).x, i0.x, 1, "iso stays");
   await shot("drawmove-1-views");
+
+  // A corner of the top view dragged out to twice its distance from the middle: the next standard scale up.
+  const sheetScale = await page.evaluate(() => document.querySelector("#drawprev").sheet.scale);
+  const tb = await hb("top");
+  await drag('#drawprev .grip[data-for="view:top"][data-corner="3"]', tb.width / 2, -tb.height / 2);
+  const sc = (await stored()).scales.top;
+  assert.ok(sc > sheetScale * 1.5 && sc <= sheetScale * 2.6, `top view scale ${sc} on a sheet at ${sheetScale}`);
+  assert.ok((await svgText()).some((t) => t.startsWith("SCALE ") && t !== "SCALE"), "the view names its scale");
+  const tb2 = await hb("top");
+  near(tb2.x + tb2.width / 2, tb.x + tb.width / 2, 1.5, "top keeps its middle");
+  near(tb2.width / tb.width, sc / sheetScale, 0.05, "top grows by its scale");
+  await shot("drawmove-1b-resized");
+
+  await page.click("#dd-layout");
+  assert.equal(await page.getAttribute("#dd-layout", "aria-pressed"), "false");
+  assert.equal(await page.locator("#drawprev .grip").count(), 0);
 });
 
 await step("a dimension line drags away from its view, a callout goes where it is dropped, and a click still selects", async () => {
@@ -193,16 +234,19 @@ await step("material and quantity in the title block", async () => {
   await shot("drawmove-5-title");
 });
 
-await step("Reset positions puts back everything moved by hand", async () => {
+await step("Reset layout puts back everything moved or resized by hand", async () => {
   await page.click("#dd-resetpos"); await waitPreview();
   const s = await stored();
   assert.deepEqual(s.moves, {});
+  assert.deepEqual(s.scales, {});
   assert.equal(s.notes[0].at, undefined);
   assert.ok(Object.values(s.overrides).every((o) => o.offset === undefined && o.at === undefined), JSON.stringify(s.overrides));
   assert.equal(await page.locator("#dd-resetpos").isDisabled(), true);
   assert.equal(s.notes[0].text.split("\n").length, 3, "the note itself stays");
+  await page.click("#dd-layout");
   await drag('#drawprev .handle[data-grp="view:right"]', 30, 0);
   assert.ok((await stored()).moves.right[0] > 0);
+  await page.click("#dd-layout");
 });
 
 await step("the drawing is part of the part: one undo step, the edited state, and a reload", async () => {
@@ -226,7 +270,7 @@ await step("the drawing is part of the part: one undo step, the edited state, an
   await page.click("#dd-close");
 });
 
-await step("Left and Back start unchecked; checked, the two views join the row and the right view carries the back view", async () => {
+await step("Left and Back start unchecked; checked, the two views join the row; the right view moves alone, or with the back view by Shift", async () => {
   await openDialog();
   assert.equal(await page.isChecked("#dd-left"), false);
   assert.equal(await page.isChecked("#dd-back"), false);
@@ -244,9 +288,14 @@ await step("Left and Back start unchecked; checked, the two views join the row a
   near(L.y, F.y, 1);
   near(B0.y, F.y, 1);
   await shot("drawmove-7-leftback");
+  await page.click("#dd-layout");
   await drag('#drawprev .handle[data-grp="view:right"]', -12, 0);
   const B1 = await box('#drawprev .handle[data-grp="view:back"]');
-  near(B1.x - B0.x, -12, 1.5);
+  near(B1.x, B0.x, 1, "the back view holds its place");
+  await dragShift('#drawprev .handle[data-grp="view:right"]', -12, 0);
+  const B2 = await box('#drawprev .handle[data-grp="view:back"]');
+  near(B2.x - B1.x, -12, 1.5, "the back view moves with the rest");
+  await page.click("#dd-layout");
   await page.uncheck("#dd-left"); await waitPreview();
   await page.uncheck("#dd-back"); await waitPreview();
   assert.equal(await page.locator('#drawprev .handle[data-grp="view:left"], #drawprev .handle[data-grp="view:back"]').count(), 0);

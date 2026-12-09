@@ -24,8 +24,8 @@ const viewPoint = (name, u, v) => page.evaluate(([name, u, v]) => {
   const prev = document.querySelector("#drawprev");
   const sh = prev.sheet;
   const f = sh.frames.find((q) => q.name === name);
-  const x = (u - f.u0) * sh.scale + f.x;
-  const y = sh.h - ((v - f.v0) * sh.scale + f.y);
+  const x = (u - f.u0) * f.s + f.x;
+  const y = sh.h - ((v - f.v0) * f.s + f.y);
   const p = new DOMPoint(x, y).matrixTransform(prev.querySelector("svg").getScreenCTM());
   return [p.x, p.y];
 }, [name, u, v]);

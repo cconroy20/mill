@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
 import type { SheetPrim } from "../src/dxf.ts";
-import { drawingSheet, textBox } from "../src/drawing.ts";
+import { drawingSheet, moveAll, moveAlone, textBox } from "../src/drawing.ts";
 import type { Sheet } from "../src/drawing.ts";
 import { sheetToSVG } from "../src/drawingui.ts";
 import type { DrawingSettings } from "../src/model.ts";
@@ -31,17 +31,16 @@ const handle = (sh: Sheet, g: string) => sh.handles.find((q) => q.grp === g)!;
 const ofKey = (sh: Sheet, key: string) => sh.prims.filter((p) => p.key === key);
 const firstText = (ps: SheetPrim[]) => ps.find((p): p is Extract<SheetPrim, { t: "text" }> => p.t === "text")!;
 
-test("the front view carries the top and right views; the top view moves up and down, the right view sideways", () => {
+test("the front view carries the top and right views, and each view adds its own move", () => {
   const base = sheetOf();
-  assert.deepEqual(base.handles.filter((q) => q.grp.startsWith("view:")).map((q) => [q.grp, q.drag]), [["view:front", "xy"], ["view:top", "y"], ["view:right", "x"], ["view:iso", "xy"]]);
+  assert.deepEqual(base.handles.filter((q) => q.grp.startsWith("view:")).map((q) => [q.grp, q.drag]), [["view:front", "xy"], ["view:top", "xy"], ["view:right", "xy"], ["view:iso", "xy"]]);
   const moved = sheetOf({ moves: { front: [10, -5], top: [7, 3], right: [4, 9] } });
   near(frame(moved, "front").x - frame(base, "front").x, 10);
   near(frame(moved, "front").y - frame(base, "front").y, -5);
-  // The top view keeps its column over the front view; the right view keeps its row.
-  near(frame(moved, "top").x - frame(base, "top").x, 10);
+  near(frame(moved, "top").x - frame(base, "top").x, 10 + 7);
   near(frame(moved, "top").y - frame(base, "top").y, -5 + 3);
   near(frame(moved, "right").x - frame(base, "right").x, 10 + 4);
-  near(frame(moved, "right").y - frame(base, "right").y, -5);
+  near(frame(moved, "right").y - frame(base, "right").y, -5 + 9);
   // The dimensions of a view go with the view.
   const key = base.dims.find((d) => d.grp === "view:front" && d.drag)!.key;
   const a = firstText(ofKey(base, key));
@@ -60,6 +59,58 @@ test("without the front view, the top and right views move freely", () => {
   near(frame(moved, "top").y - frame(base, "top").y, 6);
   near(frame(moved, "right").x - frame(base, "right").x, -3);
   near(frame(moved, "right").y - frame(base, "right").y, 2);
+});
+
+test("in the layout editor one view moves and the others hold their places, or all the projected views move", () => {
+  const all = { front: true, top: true, right: true, left: true, back: true, iso: true };
+  const st = (moves: DrawingSettings["moves"]) => sheetOf({ sheet: "D", views: all, moves });
+  const base = st({ iso: [700, 400] });
+  const names = ["front", "top", "right", "left", "back"] as const;
+  const shift = (sh: Sheet, n: string) => [frame(sh, n).x - frame(base, n).x, frame(sh, n).y - frame(base, n).y].map((v) => Math.round(v * 1e6) / 1e6);
+  let mv: DrawingSettings["moves"] = { iso: [700, 400] };
+  const expect: Record<string, number[]> = { front: [0, 0], top: [0, 0], right: [0, 0], left: [0, 0], back: [0, 0] };
+  const steps: [(typeof names)[number], [number, number]][] = [["front", [10, 5]], ["right", [3, -4]], ["top", [-6, 2]], ["back", [1.5, 2.5]], ["left", [-2, 0]], ["front", [-4, 1]]];
+  for (const [n, d] of steps) {
+    mv = moveAlone(mv, n, d, true);
+    expect[n] = [expect[n][0] + d[0], expect[n][1] + d[1]];
+    const sh = st(mv);
+    for (const q of names) assert.deepEqual(shift(sh, q), expect[q], `${q} after moving ${n} by ${d}`);
+    near(handle(sh, "view:iso").box.x0, handle(base, "view:iso").box.x0);
+  }
+  mv = moveAll(mv, [7, -3], true);
+  const sh = st(mv);
+  for (const q of names) assert.deepEqual(shift(sh, q), [expect[q][0] + 7, expect[q][1] - 3], q);
+  near(handle(sh, "view:iso").box.x0, handle(base, "view:iso").box.x0);
+  // Moves that come back to the start leave nothing stored.
+  assert.deepEqual(moveAlone(moveAlone({}, "top", [2, 3], true), "top", [-2, -3], true), {});
+});
+
+test("a view drawn at a scale of its own keeps its center and names its scale", () => {
+  const base = sheetOf();
+  const big = sheetOf({ scales: { top: 4 } });
+  const center = (sh: Sheet, n: string) => {
+    const b = frame(sh, n).box;
+    return [(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2];
+  };
+  assert.equal(frame(big, "top").s, 4);
+  assert.equal(frame(big, "front").s, 2);
+  assert.equal(handle(big, "view:top").scale, 4);
+  near(center(big, "top")[0], center(base, "top")[0]);
+  near(center(big, "top")[1], center(base, "top")[1]);
+  const w = (sh: Sheet) => frame(sh, "top").box.x1 - frame(sh, "top").box.x0;
+  near(w(big), 2 * w(base));
+  const texts = (sh: Sheet) => sh.prims.filter((p): p is Extract<SheetPrim, { t: "text" }> => p.t === "text");
+  assert.ok(texts(big).some((t) => t.s === "SCALE 4:1" && t.grp === "view:top"));
+  assert.ok(!texts(base).some((t) => t.s.startsWith("SCALE ") && t.grp), "no view label at the sheet scale");
+  // The dimensions read the part, not the paper.
+  const vals = (sh: Sheet) => sh.dims.filter((d) => d.grp === "view:top").map((d) => d.text).sort();
+  assert.deepEqual(vals(big), vals(base));
+  // The circles of the top view keep their callout.
+  assert.ok(big.dims.some((d) => d.key.startsWith("dia:top:")));
+  // The isometric view at a scale of its own.
+  const iso = sheetOf({ scales: { iso: 1 } });
+  assert.equal(handle(iso, "view:iso").scale, 1);
+  assert.ok(texts(iso).some((t) => t.s === "ISOMETRIC, NOT TO SCALE"));
 });
 
 test("a dimension line moves away from its view, and a callout goes where it is put with its leader on the hole", () => {
@@ -129,7 +180,7 @@ test("the preview marks what can be dragged", () => {
   const sh = sheetOf({ notes: [{ text: "NOTE" }] });
   const svg = sheetToSVG(sh);
   assert.match(svg, /<rect class="handle" data-grp="view:front" data-drag="xy"/);
-  assert.match(svg, /<rect class="handle" data-grp="view:top" data-drag="y"/);
+  assert.match(svg, /<rect class="handle" data-grp="view:top" data-drag="xy"/);
   assert.match(svg, /<rect class="handle" data-grp="note:0" data-drag="xy"/);
   assert.match(svg, /<g class="dim" data-key="dia:top:[^"]+" data-grp="view:top" data-drag="xy">/);
   assert.match(svg, /<g data-grp="view:right">/);
@@ -175,12 +226,12 @@ test("the left and back views stand in the row of the front view, seen from thei
   assert.deepEqual(hiddenX("right"), [14, 26]);
   assert.deepEqual(hiddenX("left"), [74, 86]);
   assert.ok(!sh.dims.some((d) => d.grp === "view:left" || d.grp === "view:back"), "no dimensions on the left and back views");
-  assert.deepEqual(sh.handles.filter((q) => q.grp === "view:left" || q.grp === "view:back").map((q) => q.drag), ["x", "x"]);
+  assert.deepEqual(sh.handles.filter((q) => q.grp === "view:left" || q.grp === "view:back").map((q) => q.drag), ["xy", "xy"]);
 
-  // Dragged: the front view carries both, the right view carries the back view, and each moves sideways alone.
+  // Dragged: the front view carries both, the right view carries the back view, and each adds its own move.
   const moved = drawingSheet(one.body, meta, { sheet: "B", scale: 2, views: all, moves: { front: [3, -2], right: [5, 0], left: [-4, 7], back: [6, 0] } });
   const shift = (n: string) => [frame(moved, n).x - frame(sh, n).x, frame(moved, n).y - frame(sh, n).y];
-  assert.deepEqual(shift("left").map((v) => Math.round(v * 1e6) / 1e6), [-1, -2]);
+  assert.deepEqual(shift("left").map((v) => Math.round(v * 1e6) / 1e6), [-1, 5]);
   assert.deepEqual(shift("back").map((v) => Math.round(v * 1e6) / 1e6), [14, -2]);
 
   // A detail view on the left view.

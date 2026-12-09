@@ -591,6 +591,14 @@ body.sketching #tools { display: none; }
 .ddlg-prev g[data-grp^="note:"].sel { color: var(--select); }
 .ddlg-prev.zoomed svg { cursor: grab; }
 .ddlg-prev.dragging, .ddlg-prev.dragging svg, .ddlg-prev.dragging * { cursor: grabbing; }
+/* Views and detail views move only while the layout is edited, and then the dimensions stay put. */
+.ddlg-prev:not(.layout) .handle[data-grp^="view:"], .ddlg-prev:not(.layout) .handle[data-grp^="detail:"] { pointer-events: none; }
+.ddlg-prev.layout .dim { pointer-events: none; }
+.ddlg-prev.layout .handle[data-grp^="view:"], .ddlg-prev.layout .handle[data-grp^="detail:"] { stroke: var(--accent); stroke-width: 1; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+.ddlg-prev .grip { fill: #fff; stroke: var(--accent); stroke-width: 1.2; vector-effect: non-scaling-stroke; pointer-events: all; cursor: nwse-resize; }
+.ddlg-prev .grip[data-corner="0"], .ddlg-prev .grip[data-corner="3"] { cursor: nesw-resize; }
+.ddlg-prev.dragging .grip { display: none; }
+#dd-layout.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .ddlg-note { margin: 6px 0; }
 .ddlg-note textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font: inherit; background: var(--solid); color: var(--text); resize: vertical; }
 .ddlg-note textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }

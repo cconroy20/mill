@@ -528,10 +528,12 @@ export interface DrawingSettings {
   notes: DrawingNote[];
   /**
    * Views moved by hand, paper mm. The front view carries the other projections with it, and the right view carries
-   * the back view; the top view moves only up and down and the left, right and back views only sideways, so the
-   * projections stay lined up (without the front view they move freely). The isometric view is placed by its center.
+   * the back view; each also moves by its own entry (see moveAlone in drawing.ts, which moves one view and holds the
+   * rest). The isometric view is placed by its center.
    */
   moves: { front?: V2; top?: V2; right?: V2; left?: V2; back?: V2; iso?: V2 };
+  /** Views drawn at a scale of their own (paper / model) in place of the sheet's, each about its own center. */
+  scales: { front?: number; top?: number; right?: number; left?: number; back?: number; iso?: number };
   /** How many to make, for the title block; empty leaves the box out. */
   quantity: string;
   /** A material for the title block in place of the part's own ("" keeps the part's, "none" leaves it out). */
@@ -559,6 +561,7 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   details: [...(d?.details ?? [])],
   notes: [...(d?.notes ?? [])],
   moves: { ...d?.moves },
+  scales: { ...d?.scales },
 });
 
 /** Corner radius of a rectangle, limited to what fits. */

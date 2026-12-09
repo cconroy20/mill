@@ -9,6 +9,8 @@ import { h } from "./util.ts";
 import { FIT_CLASSES } from "./fits.ts";
 import { THREAD_NAMES } from "./holes.ts";
 import { DETAIL_LETTERS } from "./detail.ts";
+import { moveAlone, moveAll, ORTHO } from "./drawlayout.ts";
+import type { Ortho } from "./drawlayout.ts";
 
 const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const num = (v: number): string => String(Math.round(v * 1000) / 1000);
@@ -152,8 +154,19 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   const preview = h("div", { id: "drawprev", class: "ddlg-prev" });
   // Zoom of the preview: 1 shows the whole sheet; the center is a point of the sheet in SVG units (y down).
   const zoom = { k: 1, cx: 0, cy: 0 };
+  // Editing the layout: the views, detail views and notes move and resize; the dimensions stay as they are.
+  let layout = false;
   const zoomBtn = (id: string, label: string, title: string, fn: () => void) => h("button", { type: "button", class: "btn", id, title, "aria-label": title, onclick: fn }, label);
+  const layoutBtn = h("button", {
+    type: "button",
+    class: "btn",
+    id: "dd-layout",
+    "aria-pressed": "false",
+    title: "Move each view on its own, or all the projected views together with Shift held, and drag a corner to resize a view",
+    onclick: () => setLayout(!layout),
+  }, "Edit layout");
   const zoomBar = h("div", { class: "ddlg-zoom" },
+    layoutBtn,
     zoomBtn("dd-zoomin", "+", "Zoom in", () => zoomBy(1.5)),
     zoomBtn("dd-zoomout", "\u2212", "Zoom out", () => zoomBy(1 / 1.5)),
     zoomBtn("dd-zoomfit", "Fit", "Show the whole sheet", () => zoomTo(1)),
@@ -288,6 +301,39 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     const hh = sheet.h / zoom.k;
     svg.setAttribute("viewBox", `${num(zoom.cx - w / 2)} ${num(zoom.cy - hh / 2)} ${num(w)} ${num(hh)}`);
     preview.classList.toggle("zoomed", zoom.k > 1);
+    drawGrips();
+  };
+  /** In layout editing, a grip at each corner of the views and detail views, about 8 pixels across on screen. */
+  const drawGrips = () => {
+    const svg = svgEl();
+    svg?.querySelector(".grips")?.remove();
+    const ctm = svg?.getScreenCTM();
+    if (!svg || !sheet || !layout || !ctm || !ctm.a) return;
+    const g = (8 / ctm.a);
+    const H = sheet.h;
+    const rects = sheet.handles
+      .filter((hd) => hd.scale)
+      .flatMap((hd) =>
+        [0, 1, 2, 3].map((i) => {
+          const x = i & 1 ? hd.box.x1 : hd.box.x0;
+          const y = i & 2 ? hd.box.y1 : hd.box.y0;
+          return `<rect class="grip" data-for="${esc(hd.grp)}" data-corner="${i}" x="${num(x - g / 2)}" y="${num(H - y - g / 2)}" width="${num(g)}" height="${num(g)}"/>`;
+        }),
+      );
+    svg.insertAdjacentHTML("beforeend", `<g class="grips">${rects.join("")}</g>`);
+  };
+  const setLayout = (on: boolean) => {
+    layout = on;
+    if (on && placing !== null) startPlacing(null);
+    preview.classList.toggle("layout", on);
+    layoutBtn.classList.toggle("on", on);
+    layoutBtn.setAttribute("aria-pressed", String(on));
+    if (on && selected) {
+      selected = null;
+      markSelected();
+      renderSelected();
+    }
+    drawGrips();
   };
   /** The point of the sheet (SVG units, y down) under a point of the screen. */
   const svgPoint = (x: number, y: number): DOMPoint | null => {
@@ -317,31 +363,40 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     zoomBy(Math.exp(-ev.deltaY * (ev.ctrlKey ? 0.01 : 0.0015)), ev.clientX, ev.clientY);
   }, { passive: false });
 
-  /** What a press on the preview would drag: a dimension, a view, a detail view or a note, or the sheet (pan). */
+  /**
+   * What a press on the preview would drag: a dimension, a view, a detail view or a note (with `all`, every projected
+   * view), the corner of a view to resize it, or the sheet (pan).
+   */
   type Grab =
     | { kind: "dim"; info: DimInfo; els: Element[] }
-    | { kind: "grp"; hd: Handle; els: Element[] }
+    | { kind: "grp"; hd: Handle; all: boolean; els: Element[] }
+    | { kind: "size"; hd: Handle; corner: V2; center: V2; s0: number; s: number; els: Element[] }
     | { kind: "pan"; cx: number; cy: number };
   let grab: { what: Grab; x: number; y: number; d: V2; id: number } | null = null;
   const handleOf = (grp: string) => sheet?.handles.find((q) => q.grp === grp);
   preview.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0 || placing !== null || !sheet) return;
     const t = ev.target as Element;
-    const g = t.closest?.(".dim") as HTMLElement | null;
-    const hd = t.closest?.(".handle") as HTMLElement | null;
+    const grip = layout ? (t.closest?.(".grip") as SVGElement | null) : null;
+    // Dimensions move only outside layout editing, views and detail views only in it; notes move in both.
+    const g = layout ? null : (t.closest?.(".dim") as HTMLElement | null);
+    let hd = t.closest?.(".handle") as HTMLElement | null;
+    if (hd && !layout && isBlock(hd.dataset.grp ?? "")) hd = null;
     let what: Grab | null = null;
     const info = g ? sheet.dims.find((d) => d.key === g.dataset.key) : undefined;
-    if (g && info?.drag) what = { kind: "dim", info, els: [g] };
+    const groupEls = (grps: string[]) => grps.flatMap((q) => [...preview.querySelectorAll(`[data-grp="${q}"]`)]);
+    if (grip?.dataset.for) {
+      const handle = handleOf(grip.dataset.for);
+      if (handle?.scale) {
+        const i = Number(grip.dataset.corner);
+        const corner: V2 = [i & 1 ? handle.box.x1 : handle.box.x0, i & 2 ? handle.box.y1 : handle.box.y0];
+        what = { kind: "size", hd: handle, corner, center: centerOf(handle), s0: handle.scale, s: handle.scale, els: groupEls([handle.grp]) };
+      }
+    } else if (g && info?.drag) what = { kind: "dim", info, els: [g] };
     else if (!g && hd?.dataset.grp) {
       const handle = handleOf(hd.dataset.grp);
-      // The front view carries the other projections and everything on them; the right view carries the back view.
-      const grps =
-        handle?.grp === "view:front"
-          ? ["view:front", "view:top", "view:right", "view:left", "view:back"]
-          : handle?.grp === "view:right" && handle.drag === "x"
-            ? ["view:right", "view:back"]
-            : [hd.dataset.grp];
-      if (handle) what = { kind: "grp", hd: handle, els: grps.flatMap((q) => [...preview.querySelectorAll(`[data-grp="${q}"]`)]) };
+      const all = ev.shiftKey && orthoOf(hd.dataset.grp) !== null;
+      if (handle) what = { kind: "grp", hd: handle, all, els: groupEls(all ? ORTHO.map((k) => `view:${k}`) : [hd.dataset.grp]) };
     } else if (!g && zoom.k > 1) what = { kind: "pan", cx: zoom.cx, cy: zoom.cy };
     if (!what) return;
     grab = { what, x: ev.clientX, y: ev.clientY, d: [0, 0], id: ev.pointerId };
@@ -368,9 +423,26 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       applyZoom();
       return;
     }
+    if (w.kind === "size") {
+      const pt = svgPoint(ev.clientX, ev.clientY);
+      if (!pt || !sheet) return;
+      const r0 = Math.hypot(w.corner[0] - w.center[0], w.corner[1] - w.center[1]);
+      const r = Math.hypot(pt.x - w.center[0], sheet.h - pt.y - w.center[1]);
+      w.s = sizeStep(w.hd.grp, (w.s0 * r) / Math.max(r0, 1e-9));
+      const k = w.s / w.s0;
+      const cx = w.center[0];
+      const cy = sheet.h - w.center[1];
+      for (const el of w.els) el.setAttribute("transform", `translate(${num(cx)} ${num(cy)}) scale(${k}) translate(${num(-cx)} ${num(-cy)})`);
+      status.classList.remove("warn");
+      status.textContent = sizeText(w.hd.grp, w.s);
+      return;
+    }
     const drag = w.kind === "dim" ? w.info.drag : w.hd.drag;
     if (drag === "x") dy = 0;
     if (drag === "y") dx = 0;
+    // A projected view dragged alone falls into line with the views it is projected from.
+    const view = w.kind === "grp" && !w.all ? orthoOf(w.hd.grp) : null;
+    if (view) [dx, dy] = snapView(view, dx, dy, 6 / ctm.a);
     grab.d = [dx, dy];
     for (const el of w.els) el.setAttribute("transform", `translate(${num(dx)} ${num(-dy)})`);
   });
@@ -380,7 +452,10 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     grab = null;
     preview.classList.remove("dragging");
     if (!dragged) return;
-    if (what.kind !== "pan" && Math.hypot(d[0], d[1]) > 1e-6) commitMove(what, d);
+    if (what.kind === "size") {
+      if (what.s !== what.s0) commitSize(what);
+      else refresh(0);
+    } else if (what.kind !== "pan" && Math.hypot(d[0], d[1]) > 1e-6) commitMove(what, d);
     // The click that ends a drag is not a selection; a pan that ends on the sheet sends no click.
     setTimeout(() => (dragged = false), 0);
   };
@@ -389,7 +464,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   const r1 = (v: number) => Math.round(v * 10) / 10;
   const plus = (a: V2 | undefined, d: V2): V2 => [r1((a?.[0] ?? 0) + d[0]), r1((a?.[1] ?? 0) + d[1])];
   const centerOf = (hd: Handle): V2 => [(hd.box.x0 + hd.box.x1) / 2, (hd.box.y0 + hd.box.y1) / 2];
-  function commitMove(what: Exclude<Grab, { kind: "pan" }>, d: V2) {
+  function commitMove(what: Exclude<Grab, { kind: "pan" } | { kind: "size" }>, d: V2) {
     change(() => {
       if (what.kind === "dim") {
         const { info } = what;
@@ -399,10 +474,26 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         return;
       }
       const g = what.hd.grp;
-      if (g === "view:front" || g === "view:top" || g === "view:right" || g === "view:left" || g === "view:back") {
-        const k = g.slice(5) as "front" | "top" | "right" | "left" | "back";
-        st.moves[k] = plus(st.moves[k], d);
-      } else if (g === "view:iso") st.moves.iso = plus(centerOf(what.hd), d);
+      const view = orthoOf(g);
+      if (view) {
+        // Placed by the sheet, the isometric view, detail views and notes would follow the projected views; they
+        // keep where they stand now.
+        for (const hd of sheet?.handles ?? []) {
+          const q = hd.grp;
+          if (q === "view:iso") {
+            st.moves.iso ??= plus(centerOf(hd), [0, 0]);
+            if (hd.scale) st.scales.iso ??= hd.scale;
+          }
+          else if (q.startsWith("detail:") && st.details[Number(q.slice(7))]) st.details[Number(q.slice(7))].at ??= plus(centerOf(hd), [0, 0]);
+          else if (q.startsWith("note:") && st.notes[Number(q.slice(5))]) st.notes[Number(q.slice(5))].at ??= plus([hd.box.x0, hd.box.y1], [0, 0]);
+        }
+        const carry = st.views.front && st.views.right;
+        st.moves = what.all ? moveAll(st.moves, d, carry) : moveAlone(st.moves, view, d, carry);
+      } else if (g === "view:iso") {
+        // Sized by the sheet, the view would take the size of the corner it came from.
+        st.moves.iso = plus(centerOf(what.hd), d);
+        if (what.hd.scale) st.scales.iso ??= what.hd.scale;
+      }
       else if (g.startsWith("detail:")) {
         const i = Number(g.slice(7));
         if (st.details[i]) st.details[i].at = plus(centerOf(what.hd), d);
@@ -411,6 +502,68 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         if (st.notes[i]) st.notes[i].at = plus([what.hd.box.x0, what.hd.box.y1], d);
       }
     });
+  }
+
+  /** A view or detail view: moved and resized only while the layout is edited. */
+  const isBlock = (grp: string) => grp.startsWith("view:") || grp.startsWith("detail:");
+  const orthoOf = (grp: string): Ortho | null => {
+    const k = grp.startsWith("view:") ? (grp.slice(5) as Ortho) : null;
+    return k && ORTHO.includes(k) ? k : null;
+  };
+  /**
+   * Snap a drag of a projected view (dx, dy, paper mm) into line with the views drawn at its scale that it is
+   * projected from: the top view over the front view, the front, right, left and back views in one row.
+   */
+  const snapView = (name: Ortho, dx: number, dy: number, tol: number): V2 => {
+    const f = sheet?.frames.find((q) => q.name === name);
+    if (!sheet || !f) return [dx, dy];
+    const others = sheet.frames.filter((q) => q.name !== name && Math.abs(q.s - f.s) < 1e-9);
+    const column = others.filter((q) => (name === "top" && q.name === "front") || (name === "front" && q.name === "top"));
+    const row = name === "top" ? [] : others.filter((q) => q.name !== "top");
+    const near = (cands: number[], v: number) => cands.reduce<number | null>((b, c) => (Math.abs(c - v) < tol && (b === null || Math.abs(c - v) < Math.abs(b - v)) ? c : b), null);
+    const x = near(column.map((q) => q.x), f.x + dx);
+    const y = near(row.map((q) => q.y), f.y + dy);
+    return [x === null ? dx : x - f.x, y === null ? dy : y - f.y];
+  };
+  const DETAIL_K = [2, 3, 4, 5, 10];
+  // The steps of a resize: the standard scales with 4:1 as well, which the sheet does not offer.
+  const VIEW_STEPS = [...SCALES, 4];
+  /**
+   * The scale a resize settles on: a standard scale for a projected view, a listed enlargement for a detail view
+   * (as a scale of the paper), any scale to three figures for the isometric view.
+   */
+  const sizeStep = (grp: string, raw: number): number => {
+    if (grp === "view:iso") return Number(Math.min(20, Math.max(0.01, raw)).toPrecision(3));
+    const s = sheet?.scale ?? 1;
+    const list = grp.startsWith("detail:") ? DETAIL_K.map((k) => k * s) : VIEW_STEPS;
+    return list.reduce((b, c) => (Math.abs(Math.log(c / raw)) < Math.abs(Math.log(b / raw)) ? c : b));
+  };
+  const ratio = (v: number) => (v >= 1 ? `${Number(v.toFixed(2))}:1` : `1:${Number((1 / v).toFixed(2))}`);
+  const sizeText = (grp: string, v: number): string => {
+    if (grp === "view:iso") return `Isometric view ${ratio(v)}`;
+    if (grp.startsWith("detail:")) return `Detail ${DETAIL_LETTERS[Number(grp.slice(7))] ?? ""} ${ratio(v)}, ${Math.round(v / (sheet?.scale ?? 1))} times`;
+    const k = grp.slice(5);
+    return `${k[0].toUpperCase()}${k.slice(1)} view ${ratio(v)}`;
+  };
+  function commitSize(w: Extract<Grab, { kind: "size" }>) {
+    const g = w.hd.grp;
+    change(() => {
+      const view = orthoOf(g);
+      if (view) {
+        if (Math.abs(w.s - (sheet?.scale ?? 0)) < 1e-9) delete st.scales[view];
+        else st.scales[view] = w.s;
+      } else if (g === "view:iso") {
+        st.scales.iso = w.s;
+        st.moves.iso ??= plus(w.center, [0, 0]);
+      } else if (g.startsWith("detail:")) {
+        const d = st.details[Number(g.slice(7))];
+        if (d) {
+          d.k = Math.round(w.s / (sheet?.scale ?? 1));
+          d.at ??= plus(w.center, [0, 0]);
+        }
+      }
+    });
+    if (g.startsWith("detail:")) build();
   }
 
   // ----- control builders -----
@@ -435,10 +588,11 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     el.value = value;
     return el;
   };
-  const moved = () => Object.keys(st.moves).length > 0 || st.details.some((d) => d.at) || st.notes.some((n) => n.at) || Object.values(st.overrides).some((o) => o.offset || o.at);
+  const moved = () => Object.keys(st.moves).length > 0 || Object.keys(st.scales).length > 0 || st.details.some((d) => d.at) || st.notes.some((n) => n.at) || Object.values(st.overrides).some((o) => o.offset || o.at);
   const resetPositions = () => {
     change(() => {
       st.moves = {};
+      st.scales = {};
       for (const d of st.details) delete d.at;
       for (const n of st.notes) delete n.at;
       for (const key of Object.keys(st.overrides)) {
@@ -616,7 +770,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       h("h4", {}, "Sheet"),
       row("Sheet size", select("dd-sheet", [{ v: "auto", label: "Auto (smallest ANSI)" }, ...SHEETS.map((s) => ({ v: s.size, label: s.label }))], st.sheet, (v) => change(() => (st.sheet = v as DrawingSettings["sheet"])))),
       row("Scale", select("dd-scale", [{ v: "auto", label: "Auto" }, ...STD_SCALES.map((s) => ({ v: String(s.v), label: s.label }))], String(st.scale), (v) => change(() => (st.scale = v === "auto" ? "auto" : Number(v))))),
-      h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-resetpos", title: "Put every view, dimension and note moved by hand back where the sheet places it", disabled: !moved(), onclick: resetPositions }, "Reset positions")),
+      h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-resetpos", title: "Put every view, dimension and note moved or resized by hand back where the sheet places it, at the sheet scale", disabled: !moved(), onclick: resetPositions }, "Reset layout")),
       h("h4", {}, "Views"),
       h("div", { class: "ddlg-checks" },
         toggle("dd-front", "Front", () => st.views.front, (v) => change(() => (st.views.front = v))),

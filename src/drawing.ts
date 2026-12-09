@@ -14,6 +14,8 @@ import { textWidth, writePDF } from "./pdf.ts";
 import { AXIS_NAME, gapsOf, Joiner } from "./drawcheck.ts";
 import type { Axis, Cover, Inventory } from "./drawcheck.ts";
 import { shadeIso } from "./shade.ts";
+import { viewOffsets } from "./drawlayout.ts";
+export { moveAlone, moveAll, viewOffsets } from "./drawlayout.ts";
 import type { Shade } from "./shade.ts";
 
 export interface PartMeta {
@@ -111,6 +113,8 @@ export interface Handle {
   grp: string;
   box: { x0: number; y0: number; x1: number; y1: number };
   drag: Drag;
+  /** The scale the part is drawn at inside it (paper / model), for the views and detail views that can be resized. */
+  scale?: number;
 }
 
 export interface Sheet {
@@ -131,9 +135,10 @@ export interface Sheet {
   cover: Cover;
   /**
    * Where each view stands on the sheet, for turning a click into the coordinates of the view: a point (u, v) of
-   * the view is drawn at ((u - u0) * scale + x, (v - v0) * scale + y). The box is the view without its dimensions.
+   * the view is drawn at ((u - u0) * s + x, (v - v0) * s + y), s the scale of the view. The box is the view without
+   * its dimensions.
    */
-  frames: { name: AnyView; u0: number; v0: number; x: number; y: number; box: { x0: number; y0: number; x1: number; y1: number } }[];
+  frames: { name: AnyView; u0: number; v0: number; x: number; y: number; s: number; box: { x0: number; y0: number; x1: number; y1: number } }[];
   handles: Handle[];
 }
 
@@ -1059,6 +1064,7 @@ function dimLine(c: Ctx, o: "h" | "v", a: number, b: number, line: number, ea: n
 /** Where a view sits on the sheet: model-to-paper maps for its two axes and its paper box. */
 interface Placed {
   name: AnyView;
+  s: number; // the scale of the view, paper / model
   tu: (u: number) => number;
   tv: (v: number) => number;
   pb: Box;
@@ -1400,41 +1406,38 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     },
   };
 
-  // Views, where the arrangement puts them and then as far as they were moved by hand. The front view carries the
-  // other projections and the right view carries the back view; the top view moves up and down and the left, right
-  // and back views sideways, unless the front view is left out, which frees them.
+  // Views, where the arrangement puts them and then as far as they were moved by hand (see viewOffsets).
   const mv = st.moves ?? {};
-  const mf = mv.front ?? [0, 0];
-  const mt = mv.top ?? [0, 0];
-  const mr = mv.right ?? [0, 0];
-  const ml = mv.left ?? [0, 0];
-  const mb = mv.back ?? [0, 0];
-  const lone = !shown.front;
-  const X0 = plan.X0 + mf[0];
-  const Y0 = plan.Y0 + mf[1];
+  const off = viewOffsets(mv, shown.front && shown.right);
   const at: Record<AnyView, V2> = {
-    front: [X0, Y0],
-    top: [X0 + (lone ? mt[0] : 0), plan.YT + mf[1] + mt[1]],
-    right: [plan.XR + mf[0] + mr[0], Y0 + (lone ? mr[1] : 0)],
-    left: [plan.XL + mf[0] + ml[0], Y0 + (lone ? ml[1] : 0)],
-    back: [plan.XB + mf[0] + (lone || !shown.right ? 0 : mr[0]) + mb[0], Y0 + (lone ? mb[1] : 0)],
+    front: [plan.X0 + off.front[0], plan.Y0 + off.front[1]],
+    top: [plan.X0 + off.top[0], plan.YT + off.top[1]],
+    right: [plan.XR + off.right[0], plan.Y0 + off.right[1]],
+    left: [plan.XL + off.left[0], plan.Y0 + off.left[1]],
+    back: [plan.XB + off.back[0], plan.Y0 + off.back[1]],
   };
-  const side: Drag = lone ? "xy" : "x";
-  const DRAG: Record<AnyView, Drag> = { front: "xy", top: lone ? "xy" : "y", right: side, left: side, back: side };
+  const scaleOf = (name: AnyView | "iso"): number | undefined => {
+    const v = st.scales?.[name];
+    return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
+  };
   const handles: Handle[] = [];
   const images: SheetImage[] = [];
   const placed: Placed[] = [];
   const frames: Sheet["frames"] = [];
-  const mk = (name: AnyView, ps: Prim[], refU: number, refV: number, [ox, oy]: V2): void => {
+  const mk = (name: AnyView, ps: Prim[], refU: number, refV: number, [x0, y0]: V2): void => {
     c.grp = `view:${name}`;
-    frames.push({ name, u0: refU, v0: refV, x: ox, y: oy, box: { x0: 0, y0: 0, x1: 0, y1: 0 } });
-    const moved = ps.map((p) => place(p, { x0: refU, y0: refV }, s, ox, oy));
     const rg = rangeOf(name, ext);
-    const tu = (u: number) => (u - refU) * s + ox;
-    const tv = (v: number) => (v - refV) * s + oy;
-    const pv: Placed = { name, tu, tv, pb: { x0: tu(rg.u[0]), x1: tu(rg.u[1]), y0: tv(rg.v[0]), y1: tv(rg.v[1]) }, prims: moved };
+    // A view at a scale of its own keeps the center the sheet scale gives it.
+    const sv = scaleOf(name) ?? s;
+    const ox = x0 + ((rg.u[0] + rg.u[1]) / 2 - refU) * (s - sv);
+    const oy = y0 + ((rg.v[0] + rg.v[1]) / 2 - refV) * (s - sv);
+    frames.push({ name, u0: refU, v0: refV, x: ox, y: oy, s: sv, box: { x0: 0, y0: 0, x1: 0, y1: 0 } });
+    const moved = ps.map((p) => place(p, { x0: refU, y0: refV }, sv, ox, oy));
+    const tu = (u: number) => (u - refU) * sv + ox;
+    const tv = (v: number) => (v - refV) * sv + oy;
+    const pv: Placed = { name, s: sv, tu, tv, pb: { x0: tu(rg.u[0]), x1: tu(rg.u[1]), y0: tv(rg.v[0]), y1: tv(rg.v[1]) }, prims: moved };
     frames[frames.length - 1].box = { ...pv.pb };
-    handles.push({ grp: c.grp, box: { ...pv.pb }, drag: DRAG[name] });
+    handles.push({ grp: c.grp, box: { ...pv.pb }, drag: "xy", scale: sv });
     placed.push(pv);
     moved.forEach((p) => c.add(p));
   };
@@ -1453,7 +1456,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     for (const f of circleFeatures(vis(viewPrims(pv.name)), rg.u[1] - rg.u[0], rg.v[1] - rg.v[0])) {
       const cx = pv.tu(f.c[0]);
       const cy = pv.tv(f.c[1]);
-      const arm = f.r * s + CENTER_ARM;
+      const arm = f.r * pv.s + CENTER_ARM;
       c.add({ t: "line", a: [cx - arm, cy], b: [cx + arm, cy], layer: "CENTER" });
       c.add({ t: "line", a: [cx, cy - arm], b: [cx, cy + arm], layer: "CENTER" });
     }
@@ -1521,8 +1524,13 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   for (const pv of placed) {
     c.grp = `view:${pv.name}`;
     for (const sd of SIDES) {
-      emitSide(c, pv, sd, stacks[pv.name][sd], st, s, ext);
+      emitSide(c, pv, sd, stacks[pv.name][sd], st, pv.s, ext);
       for (const it of stacks[pv.name][sd]) if (it.key) cover.lin.push({ ...partSpan(pv.name, sd, it), key: it.key });
+    }
+    // A view at a scale of its own names the scale below its dimensions.
+    if (Math.abs(pv.s - s) > 1e-9) {
+      const below = sideDepth(stacks[pv.name].bottom, rangeOf(pv.name, ext).u[0], st, pv.s);
+      c.add({ t: "text", p: [(pv.pb.x0 + pv.pb.x1) / 2, pv.pb.y0 - below - 6], h: TEXT_H, s: `SCALE ${scaleLabel(pv.s)}`, align: "c", layer: "TITLE" });
     }
   }
 
@@ -1561,8 +1569,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       c.grp = `view:${pv.name}`;
       const cx = pv.tu(d.c[0]);
       const cy = pv.tv(d.c[1]);
-      c.add({ t: "circle", c: [cx, cy], r: d.r * s, layer: dimLayer });
-      const out = d.r * s + 1.2;
+      c.add({ t: "circle", c: [cx, cy], r: d.r * pv.s, layer: dimLayer });
+      const out = d.r * pv.s + 1.2;
       c.add({ t: "text", p: [cx + out * Math.SQRT1_2, cy + out * Math.SQRT1_2], h: TEXT_H, s: letter, align: "l", layer: "CUTTING" });
     }
     const space = new FreeSpace(sheet.w, sheet.h);
@@ -1611,7 +1619,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       const b: Box = { x0: spot.x, y0: spot.y, x1: spot.x + w, y1: spot.y + hgt };
       space.box(b.x0, b.y0, b.x1, b.y1);
       detailBoxes.push(b);
-      handles.push({ grp: c.grp, box: b, drag: "xy" });
+      handles.push({ grp: c.grp, box: b, drag: "xy", scale: ks });
     }
   }
 
@@ -1636,26 +1644,27 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const rw = rx1 - rx0;
     const rh = ry1 - ry0 - 6;
     const isoAt = mv.iso;
-    if ((rw >= 40 && rh >= 40) || isoAt) {
+    const isoScale = scaleOf("iso");
+    if ((rw >= 40 && rh >= 40) || isoAt || isoScale) {
       c.grp = "view:iso";
       // Balloons stand in a ring around the view, so the view takes less of the free corner.
       const balloons = meta.assembly?.balloons ?? [];
       const fill = balloons.length ? 0.62 : 0.9;
       // Moved by hand into a corner too small for the view at the sheet scale: drawn about 60 mm across.
       const room = rw >= 40 && rh >= 40 ? [rw, rh] : [60 / fill, 60 / fill];
-      const si = Math.min(s, (fill * room[0]) / (bI.x1 - bI.x0), (fill * room[1]) / (bI.y1 - bI.y0));
+      const si = isoScale ?? Math.min(s, (fill * room[0]) / (bI.x1 - bI.x0), (fill * room[1]) / (bI.y1 - bI.y0));
       const iw = (bI.x1 - bI.x0) * si;
       const ih = (bI.y1 - bI.y0) * si;
       const ox = isoAt ? isoAt[0] - iw / 2 : rx0 + (rw - iw) / 2;
       const oy = isoAt ? isoAt[1] - ih / 2 : ry0 + 6 + (rh - ih) / 2;
-      handles.push({ grp: c.grp, box: { x0: ox, y0: oy, x1: ox + iw, y1: oy + ih }, drag: "xy" });
+      handles.push({ grp: c.grp, box: { x0: ox, y0: oy, x1: ox + iw, y1: oy + ih }, drag: "xy", scale: si });
       // The faces in the colors of the working 3D view, under the lines: about 300 pixels to the inch on paper.
       const px = Math.min(2400, Math.max(800, Math.ceil((Math.max(iw, ih) * 300) / 25.4 / 400) * 400));
       const sh = views.shade?.(px);
       if (sh) images.push({ grp: c.grp, x0: (sh.x0 - bI.x0) * si + ox, y0: (sh.y0 - bI.y0) * si + oy, x1: (sh.x1 - bI.x0) * si + ox, y1: (sh.y1 - bI.y0) * si + oy, shade: sh });
       isoVis.forEach((p) => c.add(place(p, bI, si, ox, oy)));
       const capY = balloons.length ? oy - 6 - 2 * BALLOON_R - 2 : oy - 6;
-      c.add({ t: "text", p: [ox + iw / 2, capY], h: 2.5, s: si < s - 1e-9 ? "ISOMETRIC, NOT TO SCALE" : "ISOMETRIC", align: "c", layer: "TITLE" });
+      c.add({ t: "text", p: [ox + iw / 2, capY], h: 2.5, s: Math.abs(si - s) > 1e-9 ? "ISOMETRIC, NOT TO SCALE" : "ISOMETRIC", align: "c", layer: "TITLE" });
       if (balloons.length) drawBalloons(c, balloons, { x0: ox, y0: oy, x1: ox + iw, y1: oy + ih }, (q) => [(q[0] - bI.x0) * si + ox, (q[1] - bI.y0) * si + oy]);
     }
   }
@@ -1769,7 +1778,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const f = frames.find((q) => q.name === pv.name)!;
     return pv.prims
       .filter((p): p is Extract<Prim, { t: "circle" }> => isFull(p) && p.layer === "VISIBLE")
-      .map((q) => ({ q, c: toPart(pv.name, (q.c[0] - f.x) / s + f.u0, (q.c[1] - f.y) / s + f.v0), r: q.r / s }));
+      .map((q) => ({ q, c: toPart(pv.name, (q.c[0] - f.x) / f.s + f.u0, (q.c[1] - f.y) / f.s + f.v0), r: q.r / f.s }));
   };
   const near3 = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-4 * Math.max(1, Math.hypot(...a));
   for (const v of placed) {
@@ -1780,7 +1789,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const circles = found.map((e) => e.q);
     const groups = new Map<string, typeof circles>();
     for (const q of circles) {
-      const k = fmtDim((2 * q.r) / s);
+      const k = fmtDim((2 * q.r) / v.s);
       groups.set(k, [...(groups.get(k) ?? []), q]);
     }
     for (const [k, cs] of groups) {
@@ -1795,9 +1804,9 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       const spec = threadName ? threadSpec(threadName) : null;
       if (spec && !st.overrides[key]?.hidden) {
         for (const q of cs) {
-          const d = (2 * q.r) / s;
+          const d = (2 * q.r) / v.s;
           const other = d < spec.major - 1e-6 ? spec.major : spec.minor;
-          if (Math.abs(other - d) > 1e-6) c.add({ t: "arc", c: q.c, r: (other / 2) * s, a0: 100, a1: 350, layer: dimLayer }, false);
+          if (Math.abs(other - d) > 1e-6) c.add({ t: "arc", c: q.c, r: (other / 2) * v.s, a0: 100, a1: 350, layer: dimLayer }, false);
         }
       }
       const base = named ? [`${count}${named}`] : noteBy.has(k) ? noteBy.get(k)!.lines.map((t, i) => (i === 0 ? count + t : t)) : [`${count}Ø${k}`];
@@ -1810,7 +1819,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   for (const [k, e] of all.radii) {
     const v = pvOf(e.view);
     if (!v) continue;
-    const arcs = v.prims.filter((p): p is Extract<Prim, { t: "arc" }> => p.t === "arc" && p.layer === "VISIBLE" && kn(p.r / s) === k);
+    const arcs = v.prims.filter((p): p is Extract<Prim, { t: "arc" }> => p.t === "arc" && p.layer === "VISIBLE" && kn(p.r / v.s) === k);
     if (!arcs.length) continue;
     const base = [`${e.count > 1 ? `${e.count}X ` : ""}R${k}`];
     const key = `rad:${k}`;
@@ -1832,9 +1841,9 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const k = kn(ch.distance);
     const key = `chamfer:${k}`;
     const desc = `Chamfer ${k} X 45\u00b0`;
-    const want = ch.distance * s * Math.SQRT2;
     let found: { v: Placed; lines: Seg[] } | null = null;
     for (const v of placed) {
+      const want = ch.distance * v.s * Math.SQRT2;
       const lines: Seg[] = [];
       for (const p of v.prims) {
         if (p.t !== "line" || p.layer !== "VISIBLE") continue;
@@ -1988,7 +1997,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
 
   // Anything moved by hand must stay inside the border.
   let inside = true;
-  if (Object.keys(mv).length || st.details.some((d) => d.at) || (st.notes ?? []).some((n) => n.at) || Object.values(st.overrides).some((o) => o.at || o.offset)) {
+  if (Object.keys(mv).length || Object.keys(st.scales ?? {}).length || st.details.some((d) => d.at) || (st.notes ?? []).some((n) => n.at) || Object.values(st.overrides).some((o) => o.at || o.offset)) {
     for (const p of c.out) {
       if (!p.grp) continue;
       const b = p.t === "text" ? textBox(p) : p.t === "tri" ? boxOfPts(p.pts) : primBox(p);
