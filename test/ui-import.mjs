@@ -190,6 +190,28 @@ await step("a SolidWorks part whose features rebuild the stored solid opens as e
   await shot("import-sldprt-features");
 });
 
+await step("a part opened from a STEP file is laid on its ground, with the Orient in the list", async () => {
+  // A plate standing on edge (drawn on YZ: 80 along y, 50 along z, 12 thick), written to a STEP file.
+  await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "edge", units: "mm", features: [
+    { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "YZ" }, profiles: [{ type: "rect", x: 0, y: 0, w: 80, h: 50 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 12, op: "add" }] }));
+  await idle();
+  const text = await page.evaluate(async () => new TextDecoder().decode(await window.mill.kernel.exportSTEP()));
+  await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "Untitled", units: "mm", features: [] }));
+  await settle(300);
+  await page.setInputFiles("#fileinput", { name: "standing.step", mimeType: "model/step", buffer: Buffer.from(text) });
+  await page.waitForFunction(() => window.mill.state.doc.name === "standing" && window.mill.state.doc.features.length === 2 && window.mill.state.result?.bbox, null, { timeout: 60000 });
+  await idle(); await settle(300);
+  const r = await page.evaluate(() => { const s = window.mill.state; return { types: s.doc.features.map((f) => f.type), errors: s.result.errors, bbox: s.result.bbox, undo: s.undo.length }; });
+  assert.deepEqual(r.types, ["import", "orient"]);
+  assert.deepEqual(Object.keys(r.errors ?? {}), []);
+  const d = r.bbox.max.map((x, k) => x - r.bbox.min[k]);
+  assert.ok(Math.abs(d[0] - 80) < 1e-3 && Math.abs(d[1] - 50) < 1e-3 && Math.abs(d[2] - 12) < 1e-3, d.join(" "));
+  assert.ok(Math.abs(r.bbox.min[2]) < 1e-6);
+  assert.equal(r.undo, 0); // the Orient comes with the file, not as an undo step
+  await shot("import-grounded");
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
 await browser.close(); await server.close();

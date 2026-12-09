@@ -75,6 +75,7 @@ import { newShapesState, renderShapesPanel } from "./shapesui.ts";
 import { earlierText, firstSentence, partBrief, runAssist } from "./assist.ts";
 import type { Turn } from "./assist.ts";
 import { groupHoles } from "./recognized.ts";
+import { groundOf } from "./ground.ts";
 import type { RecognizedHole } from "./recognized.ts";
 import { refKey } from "./refkey.ts";
 import { to3MF, toGLB, toOBJ, toPLY } from "./meshexport.ts";
@@ -5830,11 +5831,14 @@ function setDocument(doc: PartDocument, opts: { fit?: boolean; filePath?: string
   autosave();
   renderAll();
   const view = opts.view ?? opts.session?.view;
-  void rebuild().then(() => {
+  docBuilt = rebuild().then(() => {
     if (view) viewer.setView(view, false);
     else if (opts.fit !== false) viewer.view("iso", false);
   });
 }
+
+/** The first build of the document last set by setDocument. */
+let docBuilt: Promise<void> = Promise.resolve();
 
 /** Start an assembly. The part that is open, if it has features, becomes the first part of the assembly. */
 function newAssembly(): Promise<void> {
@@ -5942,7 +5946,11 @@ function openText(name: string, text: string, filePath: string | null = null, no
         addFeature(imp);
         setTimeout(() => viewer.fit(), 400);
         toast(`Imported ${name}${note}`, note ? 7000 : undefined);
-      } else void inNewTab(() => setDocument({ ...emptyDocument(base), features: [imp] })).then(() => toast(`Imported ${name}${note}`, note ? 7000 : undefined));
+      } else
+        void inNewTab(async () => {
+          setDocument({ ...emptyDocument(base), features: [imp] });
+          await layOnGround();
+        }).then(() => toast(`Imported ${name}${note}`, note ? 7000 : undefined));
       return;
     }
     const doc = parseDocument(text);
@@ -5950,6 +5958,29 @@ function openText(name: string, text: string, filePath: string | null = null, no
   } catch (err: any) {
     toast(String(err?.message ?? err), 4000);
   }
+}
+
+/**
+ * Lay a part just opened from another program's file on the ground: an Orient feature at the end of the list turns
+ * the part onto its largest resting face, the long side along X (ground.ts). The Orient belongs to the opened
+ * document, not to an undo step; a part that already rests on its bottom gets none.
+ */
+async function layOnGround(): Promise<void> {
+  await docBuilt;
+  const r = state.result;
+  if (!r?.mesh || Object.keys(r.errors).length) return;
+  const g = groundOf(r);
+  if (!g) return;
+  const f: Feature = { id: newId("or"), type: "orient", name: nextName(features(), "Orient"), face: g.face, spin: g.spin };
+  features().push(f);
+  await rebuild();
+  if (state.result?.errors[f.id]) {
+    features().splice(features().indexOf(f), 1);
+    await rebuild();
+  }
+  autosave();
+  renderTree();
+  viewer.view("iso", false);
 }
 
 // ---------- SolidWorks parts ----------
@@ -6013,7 +6044,10 @@ async function openSldprt(name: string, bytes: Uint8Array): Promise<void> {
     const f = await kernel.sldprtFeatures(bytes);
     if (f.ok) {
       const base = name.replace(/\.[^.]+$/, "");
-      void inNewTab(() => setDocument({ ...emptyDocument(base), features: f.features })).then(() => toast(`Opened ${name} as editable features`));
+      void inNewTab(async () => {
+        setDocument({ ...emptyDocument(base), features: f.features });
+        await layOnGround();
+      }).then(() => toast(`Opened ${name} as editable features`));
       return;
     }
     if (f.failed) why = f.failed.name ? `. The features stop at ${f.failed.name}: ${f.failed.reason}` : `. ${f.failed.reason}`;

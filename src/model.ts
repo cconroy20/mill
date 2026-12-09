@@ -567,6 +567,28 @@ export const unit = (a: V3): V3 => {
 };
 export const dist = (a: V3, b: V3): number => norm(sub(a, b));
 
+/** A point turned about an axis through the origin by an angle in degrees (right-hand rule). */
+export function rotateAbout(p: V3, axis: V3, deg: number): V3 {
+  const t = (deg * Math.PI) / 180;
+  const c = Math.cos(t);
+  const s = Math.sin(t);
+  const k = unit(axis);
+  const kxp = cross(k, p);
+  const kp = dot(k, p);
+  return [p[0] * c + kxp[0] * s + k[0] * kp * (1 - c), p[1] * c + kxp[1] * s + k[1] * kp * (1 - c), p[2] * c + kxp[2] * s + k[2] * kp * (1 - c)];
+}
+
+/** The turn of an Orient feature: the axis and angle (degrees) that bring the face normal `n` to -z, or to +z with `up`. */
+export function orientTurn(n: V3, up = false): { axis: V3; angle: number } {
+  const m = unit(n);
+  const to: V3 = [0, 0, up ? 1 : -1];
+  const axis = cross(m, to);
+  const c = Math.max(-1, Math.min(1, dot(m, to)));
+  const angle = (Math.acos(c) * 180) / Math.PI;
+  // Already along z: nothing to do, or a half turn about x.
+  return { axis: norm(axis) < 1e-9 ? [1, 0, 0] : unit(axis), angle };
+}
+
 // ---------- sketch frames ----------
 
 export function baseFrame(name: BasePlane, offset = 0): Frame {

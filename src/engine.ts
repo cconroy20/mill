@@ -28,8 +28,8 @@ import type {
   V2,
   V3,
 } from "./model.ts";
-import { MISSING_GEOMETRY, add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, cornerRadius, cross, dist, frameOf, norm, polySegments, profileDepths, scale, sub, turnedFrame, unit } from "./model.ts";
-import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef } from "./match.ts";
+import { MISSING_GEOMETRY, add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, cornerRadius, cross, dist, frameOf, norm, orientTurn, polySegments, profileDepths, rotateAbout, scale, sub, turnedFrame, unit } from "./model.ts";
+import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef, resolvePlane } from "./match.ts";
 import type { Hit } from "./match.ts";
 import { holeToolProfile } from "./holes.ts";
 import { letterDepths, textContours } from "./text.ts";
@@ -454,10 +454,10 @@ let nameLog: Record<string, string> = {};
 /** Projected edges whose guide shape changed in this rebuild, by sketch id and position in the shape list. */
 let externalLog: Record<string, Record<number, Profile>> = {};
 
-function locateFace(shape: any, sig: FaceSig, names: Names): Hit & { found?: { face: any; meta: FaceMeta } } {
+function locateFace(shape: any, sig: FaceSig, names: Names, plane = false): Hit & { found?: { face: any; meta: FaceMeta } } {
   const { topo, faces } = namedTopo(shape, names);
   const [bmin, bmax] = shape.boundingBox.bounds as [V3, V3];
-  const hit = resolveFaceRef(faces, sig, dist(bmin, bmax) || 1);
+  const hit = (plane ? resolvePlane : resolveFaceRef)(faces, sig, dist(bmin, bmax) || 1);
   if (hit.index >= 0 && !sig.name && faces[hit.index].name) nameLog[refKey(sig)] = faces[hit.index].name!;
   return hit.index < 0 ? hit : { ...hit, found: { face: topo.faces[hit.index], meta: topo.fmeta[hit.index] } };
 }
@@ -476,17 +476,6 @@ export function resolveEdges(shape: any, sigs: EdgeSig[], names: Names = new Map
     if (!sigs[k].name && edges[h.index].name) nameLog[refKey(sigs[k])] = edges[h.index].name!;
   });
   return hits.map((h) => topo.edges[h.index]);
-}
-
-/** A point turned about an axis through the origin by an angle in degrees (right-hand rule). */
-function rotateAbout(p: V3, axis: V3, deg: number): V3 {
-  const t = (deg * Math.PI) / 180;
-  const c = Math.cos(t);
-  const s = Math.sin(t);
-  const k = unit(axis);
-  const kxp = cross(k, p);
-  const kp = k[0] * p[0] + k[1] * p[1] + k[2] * p[2];
-  return [p[0] * c + kxp[0] * s + k[0] * kp * (1 - c), p[1] * c + kxp[1] * s + k[1] * kp * (1 - c), p[2] * c + kxp[2] * s + k[2] * kp * (1 - c)];
 }
 
 /** Merge faces that share a surface (e.g., the two halves of a drawn circle) and their edges. */
@@ -1091,15 +1080,10 @@ export class Engine {
         // The point of the face that must end on the XY plane, carried through the same turns as the body.
         let anchor: V3 | null = null;
         if (f.face) {
-          const hit = locateFace(body, f.face, names);
+          // Any face in the plane of the bottom will do.
+          const hit = locateFace(body, f.face, names, true);
           if (!hit.found) throw refError("The face chosen as the bottom", hit, "Delete this feature and choose the face again.");
-          const n = unit(hit.found.meta.n);
-          const to: V3 = [0, 0, f.up ? 1 : -1];
-          let axis = cross(n, to);
-          const c = Math.max(-1, Math.min(1, n[0] * to[0] + n[1] * to[1] + n[2] * to[2]));
-          let angle = (Math.acos(c) * 180) / Math.PI;
-          if (norm(axis) < 1e-9) axis = [1, 0, 0]; // already along z: nothing to do, or a half turn about x
-          else axis = unit(axis);
+          const { axis, angle } = orientTurn(hit.found.meta.n, f.up);
           anchor = hit.found.meta.c;
           if (angle > 1e-9) {
             const turned = shape.rotate(angle, [0, 0, 0], axis);

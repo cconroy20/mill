@@ -101,6 +101,21 @@ export function resolveFace(faces: FaceLike[], sig: FaceSig, diag?: number): Hit
   return decide(faceRank(faces, sig, all), sig.name !== undefined ? STRICT * D : 3 * D, D);
 }
 
+/**
+ * Resolve a reference that stands for the plane of a face (the bottom of an Orient). Faces in one plane are not told
+ * apart, since any of them gives the same plane: concentric faces of one plane, for one, have the same center.
+ */
+export function resolvePlane(faces: FaceLike[], sig: FaceSig, diag?: number): Hit {
+  const hit = resolveFace(faces, sig, diag);
+  if (hit.how !== "ambiguous") return hit;
+  const D = diag ?? faceScale(faces);
+  const ranked = faceRank(faces, sig, faces.map((_, i) => i));
+  const first = faces[ranked[0].i];
+  const close = ranked.filter((r) => r.c < AMBIGUITY_RATIO * ranked[0].c + AMBIGUITY_MARGIN * D);
+  const flat = close.every((r) => dot(faces[r.i].n, first.n) > 1 - 1e-9 && Math.abs(dot(sub(faces[r.i].c, first.c), first.n)) <= 1e-6 * D);
+  return flat ? { index: ranked[0].i, how: "signature" } : hit;
+}
+
 /** Index of the planar face that matches the signature, or -1 when there is none or the choice is not clear. */
 export function matchFace(faces: FaceLike[], sig: FaceSig, diag?: number): number {
   return resolveFace(faces, sig, diag).index;
