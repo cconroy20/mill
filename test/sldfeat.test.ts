@@ -242,3 +242,24 @@ test("the suppressed flag is read after the objects that a feature holds", () =>
   assert.equal(suppressedAt(record({ flag: 1, objects: [0x8004] }), 0), false);
   assert.equal(suppressedAt(record({ flag: 1, long: true }), 0), false);
 });
+
+test("ftc_10 reads a Body-Move/Copy as a Mill move of the part", async () => {
+  await initKernel();
+  const r = await importFeatures(part("nist_ftc_10_asme1_rb_sw1802.SLDPRT"));
+  // The file is read through the move and the bosses and cuts after it, and stops at a counterbore whose bore left no face.
+  assert.equal(r.failed?.name, "CBORE for #00 Binding Head Machine Screw2");
+  const m = r.features.find((g) => g.name === "Body-Move/Copy1");
+  assert.ok(m && m.type === "move", "the move");
+  assert.ok(Math.abs(m.dx - 62.5) < 1e-9 && Math.abs(m.dy) < 1e-9 && Math.abs(m.dz) < 1e-9, `shift ${m.dx} ${m.dy} ${m.dz}`);
+  assert.equal(m.angle, 0);
+  assert.ok(!m.copy, "the body moves and is not copied");
+  // The base body, 140 mm long, now lies between x = -70 and 70 as in the stored solid.
+  const eng = new Engine();
+  const list = r.features.slice(0, r.features.indexOf(m) + 1);
+  await eng.prepare(list);
+  const b = eng.rebuild(list, { mesh: false });
+  assert.equal(Object.keys(b.errors).length, 0, JSON.stringify(b.errors));
+  const [lo, hi] = eng.body.boundingBox.bounds as [number[], number[]];
+  assert.ok(Math.abs(lo[0] + 70) < 1e-6 && Math.abs(hi[0] - 70) < 1e-6, `x from ${lo[0]} to ${hi[0]}`);
+  eng.dispose();
+});

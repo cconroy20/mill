@@ -53,7 +53,7 @@ export const MATCH = 1e-5;
 type Version = { label: string; feature: Feature; other?: boolean };
 type Trial = { wrong: number; right: number; outside: number; missing: number };
 
-type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "chamfer" | "hole" | "lpattern" | "draft" | "shell" | "moveface" | "mirror" | "skip" | "other";
+type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "chamfer" | "hole" | "lpattern" | "draft" | "shell" | "moveface" | "move" | "mirror" | "skip" | "other";
 
 function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
   const c = f.record.cls;
@@ -73,6 +73,7 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (c === "moMirrorPattern_c" || /^Mirror\d+$/.test(n)) return "mirror";
   if (c === "moDraft_c" || /^Draft\d+$/.test(n)) return "draft";
   if (c === "moShell_c" || /^Shell\d+$/.test(n)) return "shell";
+  if (c === "moMoveCopyBody_c" || /^Body-Move\/Copy\d+$/.test(n)) return "move";
   if (c === "moMoveFace_c" || /^Move Face\d+$/.test(n)) return "moveface";
   // Reference geometry, folders, annotations and cosmetic threads add nothing to the solid.
   if (/Plane|Folder|Cabinet|Origin|RefPoint|RefAxis|CoordSys|CosmeticThread|PLine|Attribute|Sensor|Light|Camera|Comment|Note|Eqn/.test(c)) return "skip";
@@ -210,7 +211,12 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
     sides.set(g.id, `s${profiles.length}.0`);
     profiles.push({ type: "circle", x: c[0], y: c[1], r: Math.hypot(A[0] - C[0], A[1] - C[1]) });
   }
-  if (!profiles.length) throw new Fail(`${sk.name} holds no closed outline`);
+  if (!profiles.length) {
+    // A construction line can close a profile whose other sides are drawn (a notch whose open side lies on the edge
+    // of the part): count the construction lines as drawn, once.
+    if (sk.segments.some((g) => g.construction)) return profilesOf({ ...sk, segments: sk.segments.map((g) => ({ ...g, construction: false })) }, sw, mill, swept, thin);
+    throw new Fail(`${sk.name} holds no closed outline`);
+  }
   return { profiles, sides };
 }
 
@@ -359,12 +365,14 @@ export class FeatureImporter {
   /** Position of each feature in the tree, by node id. */
   private index = new Map<number, number>();
   private lastSw: SwFrame | null = null;
+  private stream: Uint8Array;
   /** True while the feature being read is suppressed in SolidWorks. */
   private suppressing = false;
 
   constructor(bytes: Uint8Array) {
     const stream = readStream(bytes, "Contents/Config-0-ResolvedFeatures");
     if (!stream) throw new Fail("The file holds no feature tree that Mill can read");
+    this.stream = stream;
     this.solid = solidFaces(bytes);
     this.tree = readTree(stream, this.solid);
     this.step = sldprtToStep(bytes).step;
@@ -433,6 +441,9 @@ export class FeatureImporter {
             break;
           case "moveface":
             this.moveFace(f);
+            break;
+          case "move":
+            this.moveCopy(f);
             break;
           case "mirror":
             this.mirror(f);
@@ -707,8 +718,9 @@ export class FeatureImporter {
     const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
     for (const face of this.solid?.faces ?? []) {
       if (face.type !== "PLANE" || !face.p || !face.n || Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
-      const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id);
-      if (part && part.values[0] === 1 && part.values.slice(1).every((x) => x === 0)) return Math.abs(dot(sub(face.p, fr.o), fr.n));
+      // A cap carries a name for each loop of the profile, so any of the names of the feature may be the cap's.
+      const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && x.values[0] === 1 && x.values.slice(1).every((y) => y === 0));
+      if (part) return Math.abs(dot(sub(face.p, fr.o), fr.n));
     }
     // A cap named as a start cap that lies off the profile plane is the end cap seen from the other side (a boss
     // whose profile plane is clear of the part).
@@ -1088,6 +1100,47 @@ export class FeatureImporter {
       const feature = { id: `sw${f.record.id}${k ? `_${k}` : ""}`, name: f.record.name, type: "pushpull" as const, face, distance: d, ...(alone ? { alone: true, extend: true } : {}) };
       this.choose(f, "pushpull" as Kind, [{ label: `${d > 0 ? "pushed" : "pulled"} ${Math.abs(d).toPrecision(6)}${alone ? ", the face alone" : ""}`, feature }], "both");
     });
+  }
+
+  /**
+   * A Body-Move/Copy. The record holds the transform that places the body as a SolidWorks MathTransform: the nine
+   * entries of a rotation matrix (row by row), a flag, the shift (three lengths in meters), then a scale. The part has
+   * one body, so the feature moves it. The rotation becomes the single turn of a Mill move about the axis through the
+   * origin, followed by the shift; a scale other than one, or a record that holds no such transform (a body placed by
+   * mates), is not rebuilt. The copy flag and the number of copies are not read yet: the move is taken as a move, and
+   * a copy shows in the final comparison with the stored solid.
+   */
+  private moveCopy(f: SwFeature): void {
+    const [i, j] = f.span;
+    const dv = new DataView(this.stream.buffer, this.stream.byteOffset, this.stream.byteLength);
+    let found: { m: number[]; t: V3 } | null = null;
+    for (let q = i; q + 144 <= j && !found; q++) {
+      const v = Array.from({ length: 17 }, (_, k) => dv.getFloat64(q + 8 * k, true));
+      const m = v.slice(0, 9);
+      if (!v.every(Number.isFinite) || dv.getBigUint64(q + 72, true) !== 1n) continue;
+      const rows = [m.slice(0, 3), m.slice(3, 6), m.slice(6, 9)];
+      const ortho = rows.every((r, a) => rows.every((c, b) => Math.abs(r[0] * c[0] + r[1] * c[1] + r[2] * c[2] - (a === b ? 1 : 0)) < 1e-9));
+      if (ortho && Math.abs(v[13] - 1) < 1e-6 && v.slice(10, 13).every((x) => Math.abs(x) < 10)) found = { m, t: [v[10] * 1000, v[11] * 1000, v[12] * 1000] };
+    }
+    if (!found) throw new Fail("This Move/Copy holds no transform that Mill reads (a body placed by mates cannot be rebuilt)");
+    const { m, t } = found;
+    // The turn as an axis and an angle: the angle from the trace, the axis from the part of the matrix that is
+    // antisymmetric, or from the symmetric part for a half turn.
+    const cosA = Math.max(-1, Math.min(1, (m[0] + m[4] + m[8] - 1) / 2));
+    let angle = (Math.acos(cosA) * 180) / Math.PI;
+    let axis: V3 = [0, 0, 1];
+    if (angle > 1e-9) {
+      const w: V3 = [m[7] - m[5], m[2] - m[6], m[3] - m[1]];
+      if (norm(w) > 1e-9) axis = unit(w);
+      else {
+        // A half turn: 2 k k^T = R + I, so the axis is the column of R + I with the largest entry.
+        const cols: V3[] = [[1 + m[0], m[3], m[6]], [m[1], 1 + m[4], m[7]], [m[2], m[5], 1 + m[8]]];
+        axis = unit(cols.sort((p, q) => norm(q) - norm(p))[0]);
+      }
+    } else angle = 0;
+    const feature: Feature = { id: `sw${f.record.id}`, name: f.record.name, type: "move", dx: t[0], dy: t[1], dz: t[2], angle, axis, at: [0, 0, 0] };
+    const label = `${angle ? `turned ${angle.toPrecision(6)} deg about (${axis.map((x) => x.toPrecision(4)).join(", ")}), ` : ""}shifted (${t.map((x) => x.toPrecision(6)).join(", ")})`;
+    this.choose(f, "move", [{ label, feature }], "both");
   }
 
   /**
