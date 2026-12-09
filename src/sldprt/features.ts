@@ -53,7 +53,7 @@ export const MATCH = 1e-5;
 type Version = { label: string; feature: Feature; other?: boolean };
 type Trial = { wrong: number; right: number; outside: number; missing: number };
 
-type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "chamfer" | "hole" | "lpattern" | "draft" | "shell" | "moveface" | "mirror" | "skip" | "other";
+type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "chamfer" | "hole" | "lpattern" | "draft" | "rib" | "shell" | "moveface" | "mirror" | "skip" | "other";
 
 function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
   const c = f.record.cls;
@@ -781,6 +781,38 @@ export class FeatureImporter {
     if (taper) this.taperSides(f, id, sketch, (Math.abs(taper) * 180) / Math.PI);
   }
 
+  /**
+   * The depth of an extrude that ends on a surface the stored solid does not show as a cap. Material added beyond the
+   * surface lies outside the stored solid (material cut beyond it takes from inside), so the depth is the largest one
+   * that does no wrong: found by doubling, then by halving. Zero if none does.
+   */
+  private searchDepth(base: Omit<ExtrudeFeature, "distance">, kind: "extrude" | "cut", dir: { flip?: boolean }): number {
+    const [lo, hi] = (this.eng.body ?? this.target).boundingBox.bounds as [V3, V3];
+    const diag = norm(sub(hi, lo));
+    const tol = 1e-8 * this.vt + 1e-6;
+    const ok = (d: number): { wrong: number; right: number } | null => {
+      const t = this.trial({ label: "search", feature: { ...base, distance: d, ...dir } as Feature }, kind === "extrude");
+      return t && t.wrong <= tol ? t : null;
+    };
+    let good = 0;
+    let bad = 0;
+    for (let d = diag / 1024; d < 4 * diag; d *= 2) {
+      if (ok(d)) good = d;
+      else {
+        bad = d;
+        break;
+      }
+    }
+    if (!good || !bad) return 0;
+    for (let k = 0; k < 30 && bad - good > 1e-7 * diag; k++) {
+      const m = (good + bad) / 2;
+      if (ok(m)) good = m;
+      else bad = m;
+    }
+    const t = ok(good);
+    return t && t.right > tol ? good : 0;
+  }
+
   /** The versions of an extrude or cut of the profile `sketch`: each depth, direction and end condition to try. */
   private versionsOf(f: SwFeature, kind: "extrude" | "cut", sketch: string, two: boolean, why: string, versions: Version[]): void {
     // Up to a vertex, a surface or the next face: no D1, and the depth is the height of the end cap.
@@ -806,7 +838,12 @@ export class FeatureImporter {
         if (end.type === 2 && d1 > 0) versions.push({ label: `${why}up to next, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
         versions.push({ label: `${why}through all`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, ...dir } });
       } else if (end.type >= 2 && end.type <= 7 && d1 > 0) versions.push({ label: `${why}${what}, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
-      else throw new Fail(`Mill cannot find the depth of an extrude ${what}`);
+      else if (end.type >= 3 && end.type <= 7 && end.type !== 6) {
+        // Up to a vertex, surface or body that left no cap in the stored solid: the depth that meets the stored solid.
+        const depth = this.searchDepth(base, kind, dir);
+        if (!depth) throw new Fail(`Mill cannot find the depth of an extrude ${what}`);
+        versions.push({ label: `${why}${what}, ${depth.toPrecision(6)} mm (found)`, feature: { ...base, distance: depth, ...dir } });
+      } else throw new Fail(`Mill cannot find the depth of an extrude ${what}`);
     } else if (two) versions.push({ label: `${why}${d1} mm each way`, feature: { ...base, distance: 2 * d1, symmetric: true } });
     else {
       // The end condition was not found: try each.
