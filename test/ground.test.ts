@@ -62,9 +62,9 @@ test("a long side that lies along x after the part is laid down is not turned", 
   assert.ok(Math.abs(dx - 90) < 1e-6 && Math.abs(dy - 30) < 1e-6 && Math.abs(dz - 6) < 1e-6, `${dx} ${dy} ${dz}`);
 });
 
-test("the part rests on the plane of largest area, counting all of the faces in a plane", async () => {
-  // A block 60 x 40 x 20 on XY with a slot across the bottom: the bottom is two faces of 60 x 15 (1800 in all), less
-  // than the 2400 of the top, so the part is laid on its top.
+test("of two planes with the same footprint, the part rests on the one nearer the center of mass", async () => {
+  // A block 60 x 40 x 20 on XY with a slot across the bottom: the bottom is two faces of 60 x 15 with the footprint
+  // of the top, and the slot lifts the center of mass, so the part is laid on its top.
   const { g, after } = await grounded([
     sketch("s", { kind: "base", name: "XY" }, [{ type: "rect", x: 0, y: 0, w: 60, h: 40 }]),
     extrude("e", "s", 20),
@@ -105,4 +105,32 @@ test("a bottom of concentric faces, which no face reference tells apart, is foun
   const [dx, dy, dz] = size(after!.bbox!);
   assert.ok(Math.abs(dx - 60) < 1e-3 && Math.abs(dy - 60) < 1e-3 && Math.abs(dz - 10) < 1e-6, `${dx} ${dy} ${dz}`);
   assert.ok(Math.abs(after!.bbox!.min[2]) < 1e-9);
+});
+
+test("a part on small feet stands on the feet, though a face elsewhere has more area", async () => {
+  // A column 20 x 20 x 100 on a cross of arms, with a pad under the end of each arm. The top of the column (400 mm²)
+  // has more flat area than the four pads together (144 mm²); the pads give the steadier footing.
+  const XY = { kind: "base", name: "XY" } as const;
+  const doc: Feature[] = [
+    sketch("s1", XY, [{ type: "rect", x: 0, y: 0, w: 20, h: 20 }]),
+    extrude("e1", "s1", 100),
+    sketch("s2", XY, [{ type: "rect", x: 0, y: 0, w: 84, h: 6 }]),
+    extrude("e2", "s2", 4),
+    sketch("s3", XY, [{ type: "rect", x: 0, y: 0, w: 6, h: 84 }]),
+    extrude("e3", "s3", 4),
+    sketch("s4", XY, [39, -39].flatMap((d) => [{ type: "rect", x: d, y: 0, w: 6, h: 6 }, { type: "rect", x: 0, y: d, w: 6, h: 6 }] as Profile[])),
+    extrude("e4", "s4", 3, "add", { flip: true }),
+  ];
+  const upright = await grounded(doc);
+  assert.deepEqual(upright.before.errors, {});
+  assert.equal(upright.g, null);
+  // Stood on the top of the column, the part is turned back onto the pads.
+  const onHead: Feature = { id: "oh", type: "orient", name: "oh", face: { c: [0, 0, 100], n: [0, 0, 1] }, spin: 0 };
+  const { g, after } = await grounded([...doc, onHead]);
+  assert.ok(g, "an Orient for the part stood on its head");
+  assert.deepEqual(after!.errors, {});
+  assert.ok(Math.abs(after!.bbox!.min[2]) < 1e-6);
+  // The pads are at the bottom: the smallest cross-section of the part is at the top.
+  const top = after!.faces!.filter((f) => f.planar && f.n[2] > 0.999).sort((a, b) => b.c[2] - a.c[2])[0];
+  assert.ok(Math.abs(top.area - 400) < 1e-6, `the top face has area ${top.area}`);
 });
