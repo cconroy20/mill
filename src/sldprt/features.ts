@@ -36,7 +36,7 @@ export interface FeatureImport {
   features: Feature[];
   /** The first feature that could not be carried over, and why; absent when every feature was. */
   failed?: { name: string; reason: string };
-  /** Volumes in mm3: of the stored solid, of the rebuilt part, and of their symmetric difference. */
+  /** Volumes in mm3: of the stored solid, of the rebuilt part, and of their symmetric difference (NaN after a stop at a feature, not measured). */
   target: number;
   volume: number;
   difference: number;
@@ -535,7 +535,10 @@ export class FeatureImporter {
     const volume = this.eng.body ? R.measureVolume(this.eng.body) : 0;
     // The boolean of a part with exact B-spline walls against the stored solid can stall for good: a stopped read skips it.
     if (this.splined && failed) return { features: this.doc, failed, target: this.vt, volume, difference: 0, ok: false, notes: this.notes };
-    let difference = this.difference(this.eng.body);
+    // A part that stopped at a feature is not measured against the stored solid: the two are not alike there, and a
+    // boolean between solids that differ a good deal and share many faces can run away in time and memory. The
+    // difference is NaN for a stop at a feature; only the final volume check measures it.
+    let difference = failed ? NaN : this.difference(this.eng.body);
     // A sphere on the sphere of the stored solid can fool the kernel's boolean (a cut that hands back its input).
     // Measured again with the hair standoff; the two cuts must also agree with the volumes (body - target = outside -
     // missing), and where they do not, the smaller of the two sums built on one trusted cut stands.
