@@ -51,7 +51,8 @@ export const MATCH = 1e-5;
 
 /** A way to carry a feature over; `other` marks the opposite of the direction read from the file. */
 type Version = { label: string; feature: Feature; other?: boolean };
-type Trial = { wrong: number; right: number; outside: number; missing: number };
+/** `outside` and `missing` are measured only when the trial needs them (see `trial`); the other is left undefined. */
+type Trial = { wrong: number; right: number; outside?: number; missing?: number };
 
 type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "chamfer" | "hole" | "lpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "skip" | "other";
 
@@ -75,6 +76,10 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (c === "moDraft_c" || /^Draft\d+$/.test(n)) return "draft";
   if (c === "moShell_c" || /^Shell\d+$/.test(n)) return "shell";
   if (c === "moMoveCopyBody_c" || /^Body-Move\/Copy\d+$/.test(n)) return "move";
+  // Combine bodies: the copies that a mirror makes are fused to the part in Mill already, so a combine passes over. A
+  // combine that cut or kept the common part would leave the rebuilt part off the stored solid, which the final volume
+  // check catches.
+  if (c === "moCombineBodies_c" || /^Combine\d+$/.test(n)) return "skip";
   if (c === "moMoveFace_c" || /^Move Face\d+$/.test(n)) return "moveface";
   // Reference geometry, folders, annotations and cosmetic threads add nothing to the solid.
   if (/Plane|Folder|Cabinet|Origin|RefPoint|RefAxis|CoordSys|CosmeticThread|PLine|Attribute|Sensor|Light|Camera|Comment|Note|Eqn/.test(c)) return "skip";
@@ -229,6 +234,33 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
     // A construction line can close a profile whose other sides are drawn (a notch whose open side lies on the edge
     // of the part): count the construction lines as drawn, once.
     if (sk.segments.some((g) => g.construction)) return profilesOf({ ...sk, segments: sk.segments.map((g) => ({ ...g, construction: false })) }, sw, mill, swept, thin);
+    // Two lines that meet at a corner, with nothing else drawn: the cut of a corner whose other two sides lie out in
+    // the air beyond the part. The profile is the parallelogram the two lines span (a rectangle for a right corner),
+    // and the stored solid decides in the trial whether it cuts what the file's feature cut.
+    const lines = fresh.filter((g) => g.kind === "line");
+    if (lines.length === 2 && fresh.length === 2) {
+      const [g, h] = lines;
+      const shared = [g.a, g.b].find((v) => v === h.a || v === h.b);
+      if (shared !== undefined) {
+        const ends = [g, h].map((x) => (x.a === shared ? x.b : x.a));
+        const [A, B, C] = [pt(ends[0]), pt(ends[1]), pt(shared)];
+        const D: V2 = [A[0] + B[0] - C[0], A[1] + B[1] - C[1]];
+        const maxId = Math.max(g.id, h.id);
+        const ids = [ends[0], shared, ends[1]].map((v) => maxId + 1 + v);
+        const d = maxId + 2 + Math.max(...ends, shared);
+        const q = (v: V2) => local(v);
+        const pts: PathPoint[] = [ {id: ids[0], ...xy(q(A))}, {id: ids[1], ...xy(q(C))}, {id: ids[2], ...xy(q(B))}, {id: d, ...xy(q(D))} ];
+        const segs2: PathSegment[] = [
+          { id: g.id, a: g.a === shared ? ids[1] : ids[0], b: g.a === shared ? ids[0] : ids[1] },
+          { id: h.id, a: h.a === shared ? ids[1] : ids[2], b: h.a === shared ? ids[2] : ids[1] },
+          { id: maxId + 1000, a: ids[2], b: d },
+          { id: maxId + 1001, a: d, b: ids[0] },
+        ];
+        sides.set(g.id, `s0.g${g.id}`);
+        sides.set(h.id, `s0.g${h.id}`);
+        return { profiles: [{ type: "path", pts, segs: segs2, next: d + 1 }], sides };
+      }
+    }
     throw new Fail(`${sk.name} holds no closed outline`);
   }
   return { profiles, sides };
@@ -239,6 +271,8 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
  * chain as drawn and `thin[1]` on the right (miter joins). The left edge of each line keeps the number of the line, so
  * that the face it sweeps is found again by the name of the line.
  */
+const xy = (p: V2) => ({ x: p[0], y: p[1] });
+
 function thinBands(sk: SwSketch, segs: SwSegment[], pt: (i: number) => V2, local: (p: V2) => V2, thin: [number, number], sides: Map<number, string>, rib?: { dir: V2; depth: number }): Profile[] {
   if (!segs.length) throw new Fail(`${sk.name} holds no line to thicken`);
   if (segs.some((g) => g.kind !== "line")) throw new Fail("A thin feature of a curved profile is not read yet");
@@ -377,7 +411,7 @@ export class FeatureImporter {
   private made = new Map<number, Made>();
   private last: BuildResult | null = null;
   /** Volume of the part outside the stored solid, and of the stored solid outside the part; null until needed. */
-  private base: { outside: number; missing: number } | null = null;
+  private base: { outside?: number; missing?: number } | null = null;
   notes: string[] = [];
   /** Position of each feature in the tree, by node id. */
   private index = new Map<number, number>();
@@ -783,7 +817,13 @@ export class FeatureImporter {
    */
   /** `adds` "both": a feature that can add and remove material, measured by how far the part ends from the stored solid. */
   private trial(v: Version, adds: boolean | "both", errors: string[] = []): Trial | null {
-    this.base ??= { outside: this.cutVolume(this.eng.body, this.target), missing: this.cutVolume(this.target, this.eng.body) };
+    // Each boolean against the stored solid costs seconds on a large part, so a trial measures only the side that
+    // decides it: material added outside the stored solid for a feature that adds, material removed from inside it for
+    // a cut. The other side is measured only for a feature that needs both ("both").
+    this.base ??= {};
+    const needOut = adds !== false, needMiss = adds !== true;
+    if (needOut) this.base.outside ??= this.cutVolume(this.eng.body, this.target);
+    if (needMiss) this.base.missing ??= this.cutVolume(this.target, this.eng.body);
     const v0 = this.eng.body ? R.measureVolume(this.eng.body) : 0;
     this.doc.push(v.feature);
     const r = this.build();
@@ -794,11 +834,11 @@ export class FeatureImporter {
     else {
       const body = this.eng.body;
       const v1 = body ? R.measureVolume(body) : 0;
-      const outside = this.cutVolume(body, this.target);
-      const missing = this.cutVolume(this.target, body);
-      if (adds === "both") out = { wrong: outside + missing, right: this.base.outside + this.base.missing - outside - missing, outside, missing };
+      const outside = needOut ? this.cutVolume(body, this.target) : undefined;
+      const missing = needMiss ? this.cutVolume(this.target, body) : undefined;
+      if (adds === "both") out = { wrong: outside! + missing!, right: this.base.outside! + this.base.missing! - outside! - missing!, outside, missing };
       else {
-        const wrong = adds ? outside - this.base.outside : missing - this.base.missing;
+        const wrong = adds ? outside! - this.base.outside! : missing! - this.base.missing!;
         out = { wrong, right: (adds ? v1 - v0 : v0 - v1) - wrong, outside, missing };
       }
     }
@@ -1087,6 +1127,12 @@ export class FeatureImporter {
         if (end.type === 2 && d1 > 0) versions.push({ label: `${why}up to next, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
         versions.push({ label: `${why}through all`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, ...dir } });
       } else if (end.type >= 2 && end.type <= 7 && d1 > 0) versions.push({ label: `${why}${what}, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
+      else if (end.type === 0 && kind === "cut" && !this.floorDepth(f, sketch)) {
+        // A cut with no depth in the record and no floor in the stored solid goes right through: through all, in either
+        // direction (the stored solid decides in choose).
+        versions.push({ label: `${why}through all (no depth, no floor)`, feature: { ...base, distance: 1, throughAll: true, ...dir } });
+        versions.push({ label: `${why}through all (no depth, no floor), reversed`, feature: { ...base, distance: 1, throughAll: true, ...(flip ? {} : { flip: true }) }, other: true });
+      }
       else if (end.type === 0 || (end.type >= 3 && end.type <= 7 && end.type !== 6)) {
         // A blind end with no depth in the record (an up-to-body boss stored as blind) is searched like the rest, in
         // either direction.
@@ -1217,9 +1263,11 @@ export class FeatureImporter {
     const seeds = new Set<number>();
     for (const face of this.solid?.faces ?? [])
       for (const nm of face.names) if (nm[0].feature === f.record.id && nm.length >= 2) seeds.add(nm[nm.length - 1].feature);
-    const ref = f.refs.map((r) => this.tree.planes.get(r)).find((p) => p?.frame);
-    if (!ref?.frame) throw new Fail("The plane of the mirror is not read yet");
-    const base = basePlaneOf(ref.frame);
+    // Front Plane has the model axes and stores no frame.
+    const frames = f.refs.map((r) => this.tree.planes.get(r)).map((p) => p?.frame ?? (p?.name === "Front Plane" ? { ...MODEL, o: [0, 0, 0] as V3 } : null));
+    const frame = frames.find((x) => x);
+    if (!frame) throw new Fail("The plane of the mirror is not read yet");
+    const base = basePlaneOf(frame);
     if (!base || base.kind !== "base" || Math.abs(base.offset ?? 0) > 1e-6) throw new Fail("A mirror in a plane that is not through the origin is not read yet");
     const plane = base.name;
     let k = 0;
@@ -1289,7 +1337,7 @@ export class FeatureImporter {
     const diag = norm(sub(hi, lo));
     const base = { id: `sw${f.record.id}`, name: f.record.name, type: "extrude" as const, sketch: first.id, op: "add" as const, distance: thick, ...(symmetric ? { symmetric: true } : h1 <= 1e-6 * (1 + thick) ? { flip: true } : {}) };
     const tol = 1e-6 * this.vt + 1e-6;
-    let best: { dir: V3; depth: number; wrong: number; right: number; out: number; miss: number } | null = null;
+    let best: { dir: V3; depth: number; wrong: number; right: number; out?: number; miss?: number } | null = null;
     for (const dir of cands) {
       for (let k = 0; k < 14; k++) {
         const depth = diag * Math.pow(2, (k - 13) / 2);
