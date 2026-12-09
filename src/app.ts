@@ -31,6 +31,8 @@ import type {
   EdgeSig,
   ExtrudeFeature,
   FaceSig,
+  FilletMark,
+  FilletPoint,
   Feature,
   Frame,
   HoleFeature,
@@ -2175,6 +2177,10 @@ function sketchCenter(sk: SketchFeature): V2 {
 
 let handleDrag: { pointerId: number } | null = null;
 
+/** The vertex of a variable fillet that is picked in the view, where the fillet is built, for the radius field. */
+let markSel: { fid: string; at: V3; along?: boolean } | null = null;
+const markOf = (mk: FilletMark): V3 => unplacePoint(mk.at, shownMove());
+
 function renderOverlay(): void {
   if (asm.active) return asm.drawOverlay();
   const stat = document.getElementById("ov-static")!;
@@ -2255,6 +2261,16 @@ function renderOverlay(): void {
       hand.dataset.ppm = String(pxPerMm);
     }
   }
+  // The vertices of a variable fillet, each with its radius; a click picks the vertex.
+  if (f && f.type === "fillet" && f.variable) {
+    (res.marks?.[f.id] ?? []).forEach((mk, i) => {
+      const q = viewer.project(mk.at);
+      const label = fmtLen(mk.radius, 2);
+      const lw = Math.max(40, label.length * 7.5 + 12);
+      const on = markSel?.fid === f.id && markOf(mk).every((c, k) => Math.abs(c - markSel!.at[k]) < 1e-6);
+      hs += `<g class="clickable fmark${on ? " hot" : ""}" data-i="${i}"><title>Click to set the radius at this vertex</title><circle cx="${q[0]}" cy="${q[1]}" r="9" fill="transparent"/><circle cx="${q[0]}" cy="${q[1]}" r="4.5" fill="${on ? "#f08c00" : "#fff"}" stroke="#f08c00" stroke-width="2"/><g class="sk-dim" transform="translate(${q[0] + 12 + lw / 2} ${q[1] - 12})"><rect x="${-lw / 2}" y="-10" width="${lw}" height="20" rx="5"/><text x="0" y="4" text-anchor="middle">${label}</text></g></g>`;
+    });
+  }
   // Drag handle for a pushed or pulled face: the arrow sits on the face in its new place.
   if (f && f.type === "pushpull") {
     const n = f.face.n;
@@ -2285,6 +2301,16 @@ function renderOverlay(): void {
 
 function setupHandle(): void {
   const hand = document.getElementById("ov-handle")!;
+  hand.addEventListener("pointerdown", (ev) => {
+    const g = (ev.target as Element).closest(".fmark");
+    const f = featureById(state.selFeature);
+    const mk = g && f?.type === "fillet" ? state.result?.marks?.[f.id]?.[Number((g as HTMLElement).dataset.i)] : undefined;
+    if (!f || !mk) return;
+    ev.stopPropagation();
+    markSel = { fid: f.id, at: markOf(mk), ...(mk.along ? { along: true } : {}) };
+    renderInspector();
+    renderOverlay();
+  });
   let start: { x: number; y: number; d: number } | null = null;
   hand.addEventListener("pointerdown", (ev) => {
     const knob = (ev.target as Element).closest("#extrude-knob, #pushpull-knob");
@@ -3587,6 +3613,38 @@ function renderInspectorBody(): void {
           const flip = checkField("Flip side", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
           flip.title = "Run the distance along the other face of each edge. At first the distance runs along the face that looks most nearly up";
           el.append(flip);
+        }
+      }
+      if (f.type === "fillet") {
+        const kind = segField<"constant" | "variable">(
+          "Radii",
+          [["constant", "Constant"], ["variable", "Variable"]],
+          () => (f.variable ? "variable" : "constant"),
+          (v) => {
+            edit(() => (f.variable = v === "variable" ? f.variable ?? { transition: "smooth", points: [] } : undefined));
+            markSel = null;
+          },
+        );
+        kind.title = "Variable: give the vertices of the edges radii of their own. The radius above holds where a vertex has none";
+        el.append(kind);
+        if (f.variable) {
+          const vary = f.variable;
+          const transition = segField<"smooth" | "straight">("Transition", [["smooth", "Smooth"], ["straight", "Straight"]], () => vary.transition, (v) => edit(() => (vary.transition = v)));
+          transition.title = "How the radius changes between two vertices: smoothly, with no change of slope at the vertices, or in a straight line";
+          el.append(transition);
+          if (markSel && markSel.fid === f.id) {
+            const mark = markSel;
+            const near = (q: FilletPoint) => Math.hypot(q.at[0] - mark.at[0], q.at[1] - mark.at[1], q.at[2] - mark.at[2]) < 1e-6;
+            const field = numField("vertex-radius", "Vertex radius", () => vary.points.find(near)?.radius ?? f.radius, (v, phase) =>
+              edit(() => {
+                const own = vary.points.find(near);
+                if (own) own.radius = v;
+                else vary.points.push({ at: mark.at, radius: v, ...(mark.along ? { along: true } : {}) });
+              }, phase),
+            { min: 0.001, step: 0.5, slider: lengthSlider(f.radius, 0.15) });
+            field.title = "The radius at the vertex picked in the view";
+            el.append(field);
+          }
         }
       }
       el.append(h("div", { class: "note" }, `${f.edges.length} edge${f.edges.length === 1 ? "" : "s"} selected.`));
