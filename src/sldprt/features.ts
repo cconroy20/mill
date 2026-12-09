@@ -463,6 +463,7 @@ export class FeatureImporter {
       }
     const folded = new Set<number>();
     for (const [p, s] of seeds) if ([...s].every((x) => holes.has(x))) folded.add(p);
+    this.folded = folded;
     this.index = new Map(this.tree.features.map((f, k) => [f.record.id, k]));
     for (const f of this.tree.features) {
       const kind = kindOf(f, naming, this.tree, holes, folded);
@@ -531,7 +532,12 @@ export class FeatureImporter {
     }
     this.suppressing = false;
     const volume = this.eng.body ? R.measureVolume(this.eng.body) : 0;
-    let difference = this.difference(this.eng.body);
+    let difference = Infinity;
+    try {
+      difference = this.difference(this.eng.body);
+    } catch {
+      // The kernel could not combine the part with the stored solid: the robust measure below stands in.
+    }
     // A sphere on the sphere of the stored solid can fool the kernel's boolean (a cut that hands back its input).
     // Measured again with the hair standoff; the two cuts must also agree with the volumes (body - target = outside -
     // missing), and where they do not, the smaller of the two sums built on one trusted cut stands.
@@ -611,6 +617,12 @@ export class FeatureImporter {
   private robust = false;
   /** Set when a measure saw a boolean of the kernel fail (the cut of a shape out of the stored solid gave more than the shape holds). */
   private garbage = false;
+  /** Patterns and mirrors that copy holes alone: the holes take the copies as positions. */
+  private folded = new Set<number>();
+  /** Set while the versions of a feature are measured with the hair standoff from the first pass. */
+  private robustFirst = false;
+  /** Set while cutVolume measures a shape moved by a hair after the kernel failed on it. */
+  private moving = false;
   /** Set once the drawn circles were turned to move their seams (see edges). */
   private turned = false;
 
@@ -618,7 +630,21 @@ export class FeatureImporter {
     if (!a) return 0;
     if (!b) return R.measureVolume(a);
     const once = (x: any): number => {
-      const { shape, history } = K.boolean(x, b, "cut");
+      let cut: { shape: any; history: any };
+      try {
+        cut = K.boolean(x, b, "cut");
+      } catch (err) {
+        // The two share too many surfaces for the kernel (a post as wide as a hole of the stored solid): the cut of the
+        // shape moved by a hair stands in.
+        if (this.moving) throw err;
+        this.moving = true;
+        try {
+          return once(x.translate(2e-5, 1e-5, 1.5e-5));
+        } finally {
+          this.moving = false;
+        }
+      }
+      const { shape, history } = cut;
       history.dispose();
       try {
         return R.measureVolume(shape);
@@ -796,8 +822,8 @@ export class FeatureImporter {
     let best: (Version & Trial) | null = null;
     const errors: string[] = [];
     for (let pass = 0; pass < 2 && !(best && best.right > tol); pass++) {
-      this.robust = pass === 1;
-      if (pass === 1) this.base = null;
+      this.robust = pass === 1 || this.robustFirst;
+      if (pass === 1 || this.robustFirst) this.base = null;
       best = null;
       for (const v of versions) {
         const t = this.trial(v, adds, errors);
@@ -1235,7 +1261,10 @@ export class FeatureImporter {
     }
     const spacing = (f.params.D3 ?? 0) * 1000;
     let k = 0;
-    for (const [seed, list] of copies) {
+    // Holes last: a hole drilled into a boss that the same pattern copies finds the copy of the boss.
+    const isHole = (id: number): number => (this.made.get(id)?.kind === "hole" ? 1 : 0);
+    const inOrder = [...copies].sort((p, q) => isHole(p[0]) - isHole(q[0]));
+    for (const [seed, list] of inOrder) {
       const m = this.made.get(seed);
       if (!m || m.kind === "fillet" || m.kind === "chamfer" || m.pattern) {
         const name = this.tree.features.find((g) => g.record.id === seed)?.record.name ?? "a feature";
@@ -1253,7 +1282,20 @@ export class FeatureImporter {
       else if (spacing > 0)
         for (let a = 0; a < 3; a++) for (const s of [spacing, -spacing]) versions.push({ label: `${count} along ${s < 0 ? "-" : ""}${"xyz"[a]}`, feature: { ...base, axis: "xyz"[a] as "x", spacing: s } });
       else throw new Fail("The spacing of the pattern is not read yet");
-      this.choose(f, "lpattern", versions, m.kind === "extrude" || m.kind === "revolve");
+      // Faces that leave the step open along an axis (a hole: round faces on one axis) still rule out the steps that
+      // move them off the copies in the stored solid.
+      if (!step) {
+        const fit = versions.filter((v) => stepFits(list, scale(AXES["xyz".indexOf((v.feature as { axis: string }).axis)], (v.feature as { spacing: number }).spacing)));
+        if (fit.length && fit.length < versions.length) versions.splice(0, versions.length, ...fit);
+      }
+      // The plain cuts of a part that shares many surfaces with the stored solid can hand back garbage that hides a hole
+      // of a few cubic millimeters: measure the copies of a hole with the cuts that stand off by a hair.
+      this.robustFirst = m.kind === "hole";
+      try {
+        this.choose(f, "lpattern", versions, m.kind === "extrude" || m.kind === "revolve");
+      } finally {
+        this.robustFirst = false;
+      }
       k++;
     }
     this.made.set(f.record.id, { id: `sw${f.record.id}`, kind: "lpattern", pattern: true });
@@ -1348,8 +1390,22 @@ export class FeatureImporter {
         const depth = diag * Math.pow(2, (k - 13) / 2);
         skf.profiles = profilesOf(sk, sw, fr, swept, undefined, { dir, depth }).profiles;
         const t = this.trial({ label: "rib", feature: base }, true);
-        if (!t) break;
-        if (t.wrong > tol) break;
+        if (!t || t.wrong > tol) {
+          // The wall can end between two depths of the grid: the deepest depth that still adds nothing wrong, by bisection.
+          if (t && best && best.dir === dir && Math.abs(best.depth * Math.SQRT2 - depth) < 1e-9 * depth) {
+            let a: number = best.depth, b: number = depth;
+            for (let q = 0; q < 8; q++) {
+              const mid: number = (a + b) / 2;
+              skf.profiles = profilesOf(sk, sw, fr, swept, undefined, { dir, depth: mid }).profiles;
+              const u = this.trial({ label: "rib", feature: base }, true);
+              if (u && u.wrong <= tol) {
+                a = mid;
+                if (u.right > best.right) best = { dir, depth: mid, wrong: u.wrong, right: u.right, out: u.outside, miss: u.missing };
+              } else b = mid;
+            }
+          }
+          break;
+        }
         if (!best || t.right > best.right + tol) best = { dir, depth, wrong: t.wrong, right: t.right, out: t.outside, miss: t.missing };
       }
     }
@@ -1682,7 +1738,13 @@ export class FeatureImporter {
         inst.set(key, e);
       }
     }
-    const all = [...inst.values()].sort((a, b) => a.wrap.length - b.wrap.length || a.key.localeCompare(b.key));
+    // The copies that a linear pattern made together with other features are not positions of the hole: the pattern
+    // copies the hole, and each copy finds the material at its own place (a hole up to the next material, drilled
+    // before the pattern copied the plate it runs through, would find none). Copies that a mirror or a pattern of holes
+    // alone made are positions.
+    const patterned = (w: NamePart[]): boolean => w.some((p) => this.tree.features.some((g) => g.record.id === p.feature && !this.folded.has(g.record.id) && (g.record.cls === "moLPattern_c" || /^LPattern\d+$/.test(g.record.name))));
+    const seeds = [...inst.values()].filter((e) => !patterned(e.wrap));
+    const all = (seeds.length ? seeds : [...inst.values()]).sort((a, b) => a.wrap.length - b.wrap.length || a.key.localeCompare(b.key));
     if (!all.length) throw new Fail("No face of the stored solid comes from this hole");
     type Spec = { kind: "simple" | "counterbore" | "countersink"; bore: SolidFace; point?: SolidFace; csk?: SolidFace; cb?: SolidFace; floor?: SolidFace; top: SolidFace; inst: Inst };
     const specs: Spec[] = all.map((e) => {
@@ -1818,10 +1880,44 @@ export class FeatureImporter {
         faceNames.set(nameKey(n), `${id}.h${k}.${kk - 1}`);
       }
     });
-    this.doc.push(hole);
+    // A bore with no drill point either runs through all or stops where it first comes out of the part (Up To Next).
+    // Where the two differ (the bore runs on into a cross hole or a second slab), the stored solid decides.
+    let ends = first.throughAll ? "through all" : `${(first.depth as number).toPrecision(6)} mm deep`;
+    let drilled: Feature = hole;
+    if (first.throughAll && !this.suppressing && this.eng.body) {
+      const next = { ...hole, upToNext: true } as Feature;
+      const volumeWith = (g: Feature): number => {
+        this.doc.push(g);
+        const r = this.build();
+        this.doc.pop();
+        return r.errors[g.id] || !this.eng.body ? NaN : R.measureVolume(this.eng.body);
+      };
+      const vAll = volumeWith(hole), vNext = volumeWith(next);
+      this.build();
+      if (Math.abs(vAll - vNext) > 1e-6 * this.vt) {
+        const tol = 1e-6 * this.vt + 1e-6;
+        // The cuts against the stored solid, plain first. Where the part and the stored solid share many surfaces the
+        // kernel's boolean can hand back a shape that fills the whole stored solid, and the two versions come out
+        // alike: the cuts that stand off by a hair (robust) then decide.
+        for (const robust of [false, true]) {
+          this.robust = robust;
+          this.base = null;
+          const tAll = this.trial({ label: "through all", feature: hole }, false), tNext = this.trial({ label: "up to next", feature: next }, false);
+          this.robust = false;
+          this.base = null;
+          if (!tAll || !tNext || Math.abs(tNext.wrong - tAll.wrong) <= tol) continue;
+          if (tNext.wrong < tAll.wrong) {
+            drilled = next;
+            ends = "up to next";
+          }
+          break;
+        }
+      }
+    }
+    this.doc.push(drilled);
     const err = this.build().errors[id];
     if (err) throw new Fail(err);
-    this.notes.push(`${name}: ${specs.length} ${s0.kind} holes, ${first.throughAll ? "through all" : `${(first.depth as number).toPrecision(6)} mm deep`}`);
+    this.notes.push(`${name}: ${specs.length} ${s0.kind} holes, ${ends}`);
   }
 
   private revolve(f: SwFeature, kind: "revolve" | "revcut"): void {
@@ -1913,6 +2009,12 @@ export class FeatureImporter {
       // lists again: the later blend rounds it (the stored solid shows the later blend's faces there).
       if (!kept(k) && f.edges!.some((_, j) => kept(j)) && later.has(pairKey(e))) {
         this.notes.push(`${f.record.name}: edge ${k + 1} is taken over by a later blend and is left out`);
+        return;
+      }
+      // An edge that left no face of its own, while the blend made faces on other edges, and whose two faces meet along
+      // an edge in the stored solid: SolidWorks listed the edge but did not round it.
+      if (!kept(k) && f.edges!.some((_, j) => kept(j)) && this.meet(e)) {
+        this.notes.push(`${f.record.name}: edge ${k + 1} is not rounded in the stored solid and is left out`);
         return;
       }
       this.tied = [];
@@ -2015,6 +2117,12 @@ export class FeatureImporter {
     return this.solidFaces(n)[0] ?? null;
   }
 
+  /** True if a face of each of the first two names of the edge borders the other in the stored solid. */
+  private meet(e: SwEdge): boolean {
+    const a = this.solidFaces(e.faces[0]), b = this.solidFaces(e.faces[1]);
+    return a.some((g) => b.some((h) => g.nb.includes(h.id)));
+  }
+
   /** Every face of the stored solid that bears a SolidWorks face name (copies of a feature can share one). */
   private solidFaces(n: SwFaceName): SolidFace[] {
     const key = nameKey(n);
@@ -2084,6 +2192,18 @@ const AXES: V3[] = [
   [0, 1, 0],
   [0, 0, 1],
 ];
+
+/** True if each copy face lies where the step puts the source face, across the directions the face fixes. */
+function stepFits(list: [number, SolidFace, SolidFace | undefined][], t: V3): boolean {
+  for (const [k, c, s] of list) {
+    if (!s || !c.p || !s.p || c.type !== s.type || k < 1) continue;
+    let r = sub(sub(c.p, s.p), scale(t, k));
+    if (c.type === "PLANE" && c.n) r = scale(c.n, dot(c.n, r));
+    else if ((c.type === "CYLINDER" || c.type === "CONE") && c.a) r = sub(r, scale(c.a, dot(c.a, r)));
+    if (norm(r) > 1e-6 * (1 + norm(sub(c.p, s.p)))) return false;
+  }
+  return true;
+}
 
 /**
  * The step from one copy of a pattern to the next, from copy faces and the faces of the source with the same name: a
