@@ -71,6 +71,7 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (/^mo(Extrusion|ICE)_c$/.test(c) || /^(Boss-)?Extrude\d+$/.test(n)) return "extrude";
   if (c === "moLPattern_c" || /^LPattern\d+$/.test(n)) return "lpattern";
   if (c === "moMirrorPattern_c" || /^Mirror\d+$/.test(n)) return "mirror";
+  if (c === "moRib_c" || /^Rib\d+$/.test(n)) return "rib";
   if (c === "moDraft_c" || /^Draft\d+$/.test(n)) return "draft";
   if (c === "moShell_c" || /^Shell\d+$/.test(n)) return "shell";
   if (c === "moMoveFace_c" || /^Move Face\d+$/.test(n)) return "moveface";
@@ -104,7 +105,7 @@ interface Made {
  * The SolidWorks sketch as Mill shapes in the Mill frame; `sides` maps entity ids to the name of the swept face.
  * Exported for the tests.
  */
-export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<number>, thin?: [number, number]): { profiles: Profile[]; sides: Map<number, string> } {
+export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<number>, thin?: [number, number], rib?: { dir: V3; depth: number }): { profiles: Profile[]; sides: Map<number, string> } {
   const world = (p: V2): V3 => add(sw.o, add(scale(sw.x, p[0]), scale(sw.y, p[1])));
   const local = (p: V2): V2 => toLocal(mill, world(p));
   const tol = 1e-6;
@@ -148,7 +149,7 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
   const full = (g: SwSegment) => g.kind === "arc" && g.a === g.b;
   // Entities marked as seldom bounding a region (`stale`) are left out, unless one swept a face of the stored solid.
   const fresh = segs.filter((g) => !g.stale || swept.has(g.id));
-  if (thin) return { profiles: thinBands(sk, fresh.filter((g) => !full(g)), pt, local, thin, sides), sides };
+  if (thin || rib) return { profiles: thinBands(sk, fresh.filter((g) => !full(g)), pt, local, thin ?? [0, 0], sides, rib && { dir: [dot(rib.dir, mill.x), dot(rib.dir, mill.y)], depth: rib.depth }), sides };
   const circles = fresh.filter(full);
   const degrees = (gs: SwSegment[]) => {
     const deg = new Map<number, number>();
@@ -217,7 +218,7 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
  * chain as drawn and `thin[1]` on the right (miter joins). The left edge of each line keeps the number of the line, so
  * that the face it sweeps is found again by the name of the line.
  */
-function thinBands(sk: SwSketch, segs: SwSegment[], pt: (i: number) => V2, local: (p: V2) => V2, thin: [number, number], sides: Map<number, string>): Profile[] {
+function thinBands(sk: SwSketch, segs: SwSegment[], pt: (i: number) => V2, local: (p: V2) => V2, thin: [number, number], sides: Map<number, string>, rib?: { dir: V2; depth: number }): Profile[] {
   if (!segs.length) throw new Fail(`${sk.name} holds no line to thicken`);
   if (segs.some((g) => g.kind !== "line")) throw new Fail("A thin feature of a curved profile is not read yet");
   const left = new Set(segs);
@@ -261,8 +262,10 @@ function thinBands(sk: SwSketch, segs: SwSegment[], pt: (i: number) => V2, local
       });
       return out;
     };
-    const L = side(thin[0]);
-    const R = side(-thin[1]).reverse();
+    // A rib: the chain swept along `dir` for `depth`, up to the part.
+    const along: V2[] = [chain[0].a, ...chain.map((c) => c.b)];
+    const L = rib ? along : side(thin[0]);
+    const R = rib ? along.map((q) => [q[0] + rib.dir[0] * rib.depth, q[1] + rib.dir[1] * rib.depth] as V2).reverse() : side(-thin[1]).reverse();
     const ring = [...L, ...R];
     const pts: PathPoint[] = ring.map((q, i) => ({ id: i + 1, x: q[0], y: q[1] }));
     const segsOut: PathSegment[] = ring.map((_, i) => {
@@ -423,6 +426,9 @@ export class FeatureImporter {
           case "lpattern":
             this.linearPattern(f);
             break;
+          case "rib":
+            this.rib(f);
+            break;
           case "draft":
             this.draft(f);
             break;
@@ -540,7 +546,7 @@ export class FeatureImporter {
   }
 
   /** Add a profile for the sketch and return its id and the side-face names. */
-  private sketch(sk: SwSketch, feature: number, thin?: [number, number], tag = ""): { id: string; sides: Map<number, string> } {
+  private sketch(sk: SwSketch, feature: number, thin?: [number, number], tag = "", rib?: { dir: V3; depth: number }): { id: string; sides: Map<number, string> } {
     if (!sk.on) throw new Fail(`The placement of ${sk.name} is not read yet`);
     let sw: SwFrame | null = sk.on.frame;
     if (!sw) {
@@ -563,7 +569,7 @@ export class FeatureImporter {
     if (process.env.SWDBG && sk.on.kind === "face") console.log("ON", sk.name, this.millName(sk.on.face), JSON.stringify(sw), JSON.stringify((this.last ?? this.build()).faces.filter((x) => x.name?.startsWith("sw96")).map((x) => [x.name, x.c, x.n])));
     plane ??= basePlaneOf(sw);
     if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
-    const { profiles, sides } = profilesOf(sk, sw, frameOf(plane), this.swept(feature), thin);
+    const { profiles, sides } = profilesOf(sk, sw, frameOf(plane), this.swept(feature), thin, rib);
     this.lastSw = sw;
     const id = `sw${sk.id}${tag}`;
     const name = sk.name.replace(/^Sketch(\d+)$/, "Profile$1");
@@ -923,6 +929,76 @@ export class FeatureImporter {
     }
     if (!k) this.notes.push(`${f.record.name}: no feature of the part is copied, left out`);
     this.made.set(f.record.id, { id: `sw${f.record.id}`, kind: "other", mirror: true });
+  }
+
+  /**
+   * A rib: the open profile is a wall of a given thickness (about the profile plane, on one side or the other) that
+   * runs from the profile in a direction in the plane of the profile until it meets the part. Mill reads it as an
+   * extrude (add) of the region that the profile sweeps along that direction, deeper than the part is thick; the part
+   * hides the excess. The thickness and the side come from the stored faces parallel to the profile plane; the
+   * direction (it must carry the faces of the profile away from their outward normals) and the depth by trial.
+   */
+  private rib(f: SwFeature): void {
+    const thick = (f.params.D1 ?? 0) * 1000;
+    if (!(thick > 0)) throw new Fail("The thickness of the rib is not read yet");
+    const sk = this.sketchOf(f);
+    const first = this.sketch(sk, f.record.id, undefined, "", { dir: [1, 0, 0], depth: 1 });
+    const sw = this.lastSw!;
+    const skf = this.doc.find((g) => g.id === first.id) as SketchFeature;
+    const fr = frameOf(skf.plane);
+    const swept = this.swept(f.record.id);
+    // The extent of the wall across the profile plane, from the stored faces parallel to it.
+    const hs: number[] = [];
+    const freeNormals: V3[] = [];
+    for (const face of this.solid?.faces ?? []) {
+      if (face.type !== "PLANE" || !face.p || !face.n) continue;
+      if (!face.names.some((nm) => nm[0]?.feature === f.record.id)) continue;
+      if (Math.abs(Math.abs(dot(face.n, fr.n)) - 1) < 1e-9) hs.push(dot(sub(face.p, fr.o), fr.n));
+      else if (Math.abs(dot(face.n, fr.n)) < 1e-9) freeNormals.push(face.n);
+    }
+    if (!hs.length) throw new Fail("The faces of the rib were not found in the stored solid");
+    const h0 = Math.min(...hs), h1 = Math.max(...hs);
+    if (Math.abs(h1 - h0 - thick) > 1e-6 * (1 + thick)) throw new Fail("The thickness of the rib does not match the stored solid");
+    const symmetric = Math.abs(h0 + h1) < 1e-6 * (1 + thick);
+    if (!symmetric && Math.min(Math.abs(h0), Math.abs(h1)) > 1e-6 * (1 + thick)) throw new Fail("A rib that starts off its profile plane is not read yet");
+    // Directions in the plane: along its axes and along the normals of the lines of the profile.
+    const world = (a: number, b: number): V3 => add(scale(sw.x, a), scale(sw.y, b));
+    const dirs: V3[] = [world(1, 0), world(0, 1)];
+    for (const g of sk.segments) {
+      if (g.kind !== "line" || !sk.points[g.a] || !sk.points[g.b]) continue;
+      const dx = sk.points[g.b]![0] - sk.points[g.a]![0], dy = sk.points[g.b]![1] - sk.points[g.a]![1];
+      const L = Math.hypot(dx, dy);
+      if (L > 0) dirs.push(world(-dy / L, dx / L));
+    }
+    let cands: V3[] = [];
+    for (const d of dirs) for (const u of [d, scale(d, -1)]) if (!cands.some((c) => norm(sub(c, u)) < 1e-9)) cands.push(u);
+    // The stored normals of the faces of the profile point into the wall, so the direction runs along them.
+    const behind = cands.filter((d) => freeNormals.every((n) => dot(d, n) > -1e-9) && freeNormals.some((n) => dot(d, n) > 1e-9));
+    if (behind.length) cands = behind;
+    const body = this.eng.body;
+    if (!body) throw new Fail("A rib needs a part to grow from");
+    const [lo, hi] = body.boundingBox.bounds as [V3, V3];
+    const diag = norm(sub(hi, lo));
+    const base = { id: `sw${f.record.id}`, name: f.record.name, type: "extrude" as const, sketch: first.id, op: "add" as const, distance: thick, ...(symmetric ? { symmetric: true } : h1 <= 1e-6 * (1 + thick) ? { flip: true } : {}) };
+    const tol = 1e-6 * this.vt + 1e-6;
+    let best: { dir: V3; depth: number; wrong: number; right: number; out: number; miss: number } | null = null;
+    for (const dir of cands) {
+      for (let k = 0; k < 14; k++) {
+        const depth = diag * Math.pow(2, (k - 13) / 2);
+        skf.profiles = profilesOf(sk, sw, fr, swept, undefined, { dir, depth }).profiles;
+        const t = this.trial({ label: "rib", feature: base }, true);
+        if (!t) break;
+        if (t.wrong > tol) break;
+        if (!best || t.right > best.right + tol) best = { dir, depth, wrong: t.wrong, right: t.right, out: t.outside, miss: t.missing };
+      }
+    }
+    if (!best || best.right <= tol) throw new Fail("No direction of the rib matches the stored solid");
+    skf.profiles = profilesOf(sk, sw, fr, swept, undefined, { dir: best.dir, depth: best.depth }).profiles;
+    this.made.set(f.record.id, { id: base.id, kind: "extrude", sides: first.sides });
+    this.doc.push(base);
+    this.build();
+    this.base = { outside: best.out, missing: best.miss };
+    this.notes.push(`${f.record.name}: rib ${thick} mm thick${symmetric ? " about the profile" : ""}, swept ${best.depth.toPrecision(4)} mm`);
   }
 
   /**
