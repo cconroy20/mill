@@ -248,17 +248,17 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
         const maxId = Math.max(g.id, h.id);
         const ids = [ends[0], shared, ends[1]].map((v) => maxId + 1 + v);
         const d = maxId + 2 + Math.max(...ends, shared);
-        const q = (v: V2) => local(v);
-        const pts: PathPoint[] = [ {id: ids[0], ...xy(q(A))}, {id: ids[1], ...xy(q(C))}, {id: ids[2], ...xy(q(B))}, {id: d, ...xy(q(D))} ];
+        // Points and segments share one count of ids (`next`): the two new sides take the ids after the last point.
+        const pts: PathPoint[] = [{ id: ids[0], ...xy(local(A)) }, { id: ids[1], ...xy(local(C)) }, { id: ids[2], ...xy(local(B)) }, { id: d, ...xy(local(D)) }];
         const segs2: PathSegment[] = [
           { id: g.id, a: g.a === shared ? ids[1] : ids[0], b: g.a === shared ? ids[0] : ids[1] },
           { id: h.id, a: h.a === shared ? ids[1] : ids[2], b: h.a === shared ? ids[2] : ids[1] },
-          { id: maxId + 1000, a: ids[2], b: d },
-          { id: maxId + 1001, a: d, b: ids[0] },
+          { id: d + 1, a: ids[2], b: d },
+          { id: d + 2, a: d, b: ids[0] },
         ];
         sides.set(g.id, `s0.g${g.id}`);
         sides.set(h.id, `s0.g${h.id}`);
-        return { profiles: [{ type: "path", pts, segs: segs2, next: d + 1 }], sides };
+        return { profiles: [{ type: "path", pts, segs: segs2, next: d + 3 }], sides };
       }
     }
     throw new Fail(`${sk.name} holds no closed outline`);
@@ -266,13 +266,14 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
   return { profiles, sides };
 }
 
+/** A point of a path profile from sketch coordinates. */
+const xy = (p: V2) => ({ x: p[0], y: p[1] });
+
 /**
  * A thin feature: each open chain of lines in the profile becomes a closed band, `thin[0]` thick on the left of the
  * chain as drawn and `thin[1]` on the right (miter joins). The left edge of each line keeps the number of the line, so
  * that the face it sweeps is found again by the name of the line.
  */
-const xy = (p: V2) => ({ x: p[0], y: p[1] });
-
 function thinBands(sk: SwSketch, segs: SwSegment[], pt: (i: number) => V2, local: (p: V2) => V2, thin: [number, number], sides: Map<number, string>, rib?: { dir: V2; depth: number }): Profile[] {
   if (!segs.length) throw new Fail(`${sk.name} holds no line to thicken`);
   if (segs.some((g) => g.kind !== "line")) throw new Fail("A thin feature of a curved profile is not read yet");
