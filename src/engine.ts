@@ -872,15 +872,21 @@ export class Engine {
       entry.body = n.shape;
       entry.names = n.names;
     };
-    // A reference plane or axis made by an earlier feature.
-    const datum = (id: string, kind: "plane" | "axis"): CacheEntry => {
+    // A reference plane or axis made by an earlier feature, moved with the part by each Orient since.
+    const datum = (id: string, kind: "plane" | "axis"): { frame?: Frame; axis?: Line } => {
       const j = features.findIndex((g) => g.id === id);
       const what = kind === "plane" ? "The reference plane" : "The reference axis";
       if (j < 0 || j >= index || features[j].type !== kind) throw new Error(`${what} is missing`);
       const e = this.cache[j];
       if (features[j].suppressed) throw new Error(`${what} is suppressed`);
       if (!e || e.error || !(kind === "plane" ? e.frame : e.axis)) throw new Error(`${what} has an error`);
-      return e;
+      const moves: Place[] = [];
+      for (let k = j + 1; k < index; k++) if (this.cache[k]?.place && !features[k].suppressed && !this.cache[k].error) moves.push(this.cache[k].place!);
+      if (!moves.length) return e;
+      return {
+        frame: e.frame && placeFrame(e.frame, moves),
+        axis: e.axis && { p: placePoint(e.axis.p, moves), d: placeDir(e.axis.d, moves) },
+      };
     };
     const planeFrame = (ref: PlaneRef, what: string): Frame => {
       if (ref.kind === "base") return frameOf(ref);
@@ -1549,14 +1555,15 @@ export class Engine {
 
   /** Round holes found in the current body from its geometry (see recognize.ts). */
   recognizeHoles(): RecognizedHole[] {
-    if (!this.body) return [];
-    const mesh = tessellate(this.body, this.bodyDiag(this.body));
-    return recognizeHoles(this.body, (q) => pointInMesh(mesh.positions, mesh.indices, q));
+    const body = this.shownBody;
+    if (!body) return [];
+    const mesh = tessellate(body, this.bodyDiag(body));
+    return recognizeHoles(body, (q) => pointInMesh(mesh.positions, mesh.indices, q));
   }
 
   exportSTEP(): Blob {
-    if (!this.body) throw new Error("Nothing to export");
-    return this.body.blobSTEP();
+    if (!this.shownBody) throw new Error("Nothing to export");
+    return this.shownBody.blobSTEP();
   }
 
   /**
@@ -1564,15 +1571,15 @@ export class Engine {
    * The facets stay within 0.01 mm of the true surface and turn by at most 0.05 rad from one to the next.
    */
   printMesh(): { positions: Float32Array; normals: Float32Array; indices: Uint32Array } {
-    if (!this.body) throw new Error("There is no solid to print");
-    const m = this.body.mesh({ tolerance: 0.01, angularTolerance: 0.05 });
+    if (!this.shownBody) throw new Error("There is no solid to print");
+    const m = this.shownBody.mesh({ tolerance: 0.01, angularTolerance: 0.05 });
     return { positions: new Float32Array(m.vertices), normals: new Float32Array(m.normals), indices: new Uint32Array(m.triangles) };
   }
 
   exportSTL(): Blob {
-    if (!this.body) throw new Error("Nothing to export");
-    const diag = this.bodyDiag(this.body);
-    return this.body.blobSTL({ binary: true, tolerance: diag * 2e-4, angularTolerance: 0.1 });
+    if (!this.shownBody) throw new Error("Nothing to export");
+    const diag = this.bodyDiag(this.shownBody);
+    return this.shownBody.blobSTL({ binary: true, tolerance: diag * 2e-4, angularTolerance: 0.1 });
   }
 
   dispose(): void {

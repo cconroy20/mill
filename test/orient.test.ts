@@ -5,7 +5,7 @@ import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
 import { checkMesh } from "../src/meshcheck.ts";
 import type { Feature, Frame, V3 } from "../src/model.ts";
-import { cross, dot, norm, sub, toWorld, unplaceDir, unplacePoint } from "../src/model.ts";
+import { cross, dot, norm, sub, toLocal, toWorld, unplaceDir, unplacePoint } from "../src/model.ts";
 
 before(async () => {
   await initKernel();
@@ -109,6 +109,30 @@ test("the profiles, holes, planes and axes of features before an Orient are repo
   r3.bbox!.max.forEach((v, j) => near(v, b.max[j]));
 });
 
+test("a reference plane made before an Orient turns with the part for the profiles drawn on the plane after the Orient", () => {
+  const eng = new Engine();
+  const p: Feature = { id: "p", type: "plane", name: "p", from: { kind: "base", name: "YZ" }, angle: 0, offset: 20 };
+  const r0 = eng.rebuild([...bar, p]);
+  assert.deepEqual(r0.errors, {});
+  // A round cut through the middle of the bar, drawn on the plane: the same cut before and after the Orient.
+  const mid = toLocal(r0.frames.p, [20, 7, 17.5]);
+  const cut = (id: string): Feature[] => [
+    { id: `s${id}`, type: "sketch", name: `s${id}`, plane: { kind: "datum", id: "p" }, profiles: [{ type: "circle", x: mid[0], y: mid[1], r: 1 }] },
+    { id: `c${id}`, type: "extrude", name: `c${id}`, sketch: `s${id}`, distance: 20, op: "cut", symmetric: true },
+  ];
+  const before = eng.rebuild([...bar, p, ...cut("a")]);
+  const removed = r0.volume - before.volume;
+  near(removed, Math.PI * 9, 1e-3);
+  const broad = r0.faces!.filter((f) => f.planar).sort((a, b) => b.area - a.area)[0];
+  const orient: Feature = { id: "o", type: "orient", name: "o", face: { c: broad.c, n: broad.n, name: broad.name }, spin: 90 };
+  const turned = eng.rebuild([...bar, p, orient]);
+  const after = eng.rebuild([...bar, p, orient, ...cut("b")]);
+  assert.deepEqual(after.errors, {});
+  near(turned.volume - after.volume, removed, 1e-6);
+  // The profile lies in the plane as shown.
+  for (const k of ["o", "x", "y", "n"] as const) after.frames.sb[k].forEach((v, j) => near(v, after.frames.p[k][j]));
+});
+
 test("a part rolled back above an Orient is shown where the Orient put the part, and a face picked there is stored where the features are built", () => {
   const eng = new Engine();
   const r0 = eng.rebuild(bar);
@@ -134,4 +158,28 @@ test("a part rolled back above an Orient is shown where the Orient put the part,
   const r3 = eng.rebuild([...bar, { ...orient, suppressed: true }], { upTo: 2 });
   assert.equal(r3.view, undefined);
   near(r3.bbox!.max[2], 35);
+});
+
+test("rolled back above an Orient, holes found and files written are of the part as shown", () => {
+  const eng = new Engine();
+  const r0 = eng.rebuild(bar);
+  const broad = r0.faces!.filter((f) => f.planar).sort((a, b) => b.area - a.area)[0];
+  const orient: Feature = { id: "o", type: "orient", name: "o", face: { c: broad.c, n: broad.n, name: broad.name }, spin: 90 };
+  const end = eng.rebuild([...bar, orient]);
+  const back = eng.rebuild([...bar, orient], { upTo: bar.length });
+  assert.equal(back.view?.length, 1);
+  // The hole across the bar, found on the part as shown: on the axis of the round face shown.
+  const holes = eng.recognizeHoles();
+  assert.equal(holes.length, 1);
+  const bore = back.faces!.find((f) => f.axis && Math.abs(f.axis.r - 2) < 1e-6)!.axis!;
+  assert.ok(norm(cross(sub(holes[0].at, bore.p), bore.d)) < 1e-6, "the hole on the shown axis");
+  assert.ok(Math.abs(Math.abs(dot(holes[0].dir, bore.d)) - 1) < 1e-9);
+  // The mesh for a 3D print fills the box of the part as shown, which is the box at the end of the list.
+  const m = eng.printMesh();
+  for (let k = 0; k < 3; k++) {
+    let lo = Infinity, hi = -Infinity;
+    for (let i = k; i < m.positions.length; i += 3) { lo = Math.min(lo, m.positions[i]); hi = Math.max(hi, m.positions[i]); }
+    near(lo, end.bbox!.min[k], 1e-5);
+    near(hi, end.bbox!.max[k], 1e-5);
+  }
 });

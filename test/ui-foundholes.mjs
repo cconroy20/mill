@@ -129,6 +129,31 @@ await step("a hole through a wall with more solid beyond on the same line stops 
   near(hole.depth, 6, 1e-6);
 });
 
+await step("rolled back above an Orient, holes found in the part as shown become Hole features in the right place", async () => {
+  // The imported plate stood on its long side by an Orient, with the list rolled back above the Orient.
+  await page.evaluate((text) => window.mill.setDocument({ format: "mill-part", version: 1, name: "plate on its side", units: "mm", features: [
+    { id: "i", type: "import", name: "Import 1", format: "step", data: text },
+    { id: "o", type: "orient", name: "Orient 1", face: { c: [0, -20, 6], n: [0, -1, 0] }, spin: 0 }] }), stepText);
+  await page.waitForFunction(() => window.mill.state.doc.features[0]?.type === "import" && window.mill.state.result?.faces.length > 10, null, { timeout: 60000 });
+  await waitBuild();
+  assert.deepEqual(await st("s.result.errors"), {});
+  await page.evaluate(() => window.mill.order.setRollback(1)); await waitBuild();
+  assert.equal(await st("s.result.view.length"), 1);
+  await page.evaluate(() => window.mill.actions.selectFeature("i")); await settle(200);
+  await page.click("#findholes");
+  await page.waitForFunction(() => document.querySelectorAll(".found-hole").length > 0, null, { timeout: 30000 });
+  await page.locator(".found-hole", { hasText: "2 × ⌀6 through" }).locator(".btn").first().click();
+  await page.waitForFunction(() => window.mill.state.doc.features.some((f) => f.type === "hole"), null, { timeout: 30000 });
+  await waitBuild();
+  assert.deepEqual(await st("s.result.errors"), {});
+  near(await st("s.result.volume"), volume, 3e-4);
+  // The new features stand above the Orient, and the whole part builds with the same volume.
+  assert.deepEqual(await st("s.doc.features.map((f) => f.type)"), ["import", "sketch", "extrude", "hole", "orient"]);
+  await page.evaluate(() => window.mill.order.setRollback(null)); await waitBuild();
+  assert.deepEqual(await st("s.result.errors"), {});
+  near(await st("s.result.volume"), volume, 3e-4);
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
 await browser.close(); await server.close();

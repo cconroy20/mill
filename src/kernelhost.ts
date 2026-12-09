@@ -23,8 +23,8 @@ const maxPartEngines = (): number => (K.native ? 20000 : 400);
 /** What the drawing of the part built last must call out; kept with the solid, so the holes are found once. */
 function partInventory() {
   const eng = engine;
-  if (!eng?.body) return undefined;
-  return inventoryOf(eng.body, () => eng.recognizeHoles());
+  if (!eng?.shownBody) return undefined;
+  return inventoryOf(eng.shownBody, () => eng.recognizeHoles());
 }
 
 /** The placed solids of an assembly, from the parts built last. A part with no solid is left out. */
@@ -199,7 +199,7 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         result = sketchToDXF(payload.profiles);
         break;
       case "dxfProjection":
-        result = projectionToDXF(eng.body, payload.view);
+        result = projectionToDXF(eng.shownBody, payload.view);
         break;
       case "flatPattern":
         result = eng.flatPattern();
@@ -208,16 +208,16 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         result = writeDXF(eng.flatPattern().prims);
         break;
       case "drawingSheet":
-        result = drawingSheet(eng.body, payload.meta, payload.settings, partInventory());
+        result = drawingSheet(eng.shownBody, payload.meta, payload.settings, partInventory());
         break;
       case "drawingCheck":
-        result = drawingCheck(eng.body, payload.meta, payload.settings, partInventory()!);
+        result = drawingCheck(eng.shownBody, payload.meta, payload.settings, partInventory()!);
         break;
       case "drawingDXF":
-        result = sheetToDXF(drawingSheet(eng.body, payload.meta, payload.settings, partInventory()));
+        result = sheetToDXF(drawingSheet(eng.shownBody, payload.meta, payload.settings, partInventory()));
         break;
       case "drawingPDF":
-        result = sheetToPDF(drawingSheet(eng.body, payload.meta, payload.settings, partInventory()), payload.meta.name).buffer;
+        result = sheetToPDF(drawingSheet(eng.shownBody, payload.meta, payload.settings, partInventory()), payload.meta.name).buffer;
         transfer.push(result);
         break;
       default:

@@ -1208,7 +1208,8 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Pro
   }
   const sig = faceSig(entry);
   const frame = faceFrame(sig);
-  const positions = holes.map((w) => toLocal(frame, w.at));
+  // The holes were found in the part as shown; the feature list holds them where the features before an Orient are built.
+  const positions = holes.map((w) => toLocal(frame, unplacePoint(w.at, shownMove())));
   const rMax = Math.max(h0.diameter, h0.cbore?.diameter ?? 0, h0.csink?.diameter ?? 0) / 2;
   const cskDepth = h0.csink ? (h0.csink.diameter - h0.diameter) / 2 / Math.tan((h0.csink.angle * Math.PI) / 360) : 0;
   const total = h0.depth + (h0.cbore?.depth ?? 0) + cskDepth;
