@@ -4,6 +4,8 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
+#include <Precision.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -26,12 +28,21 @@
 #include <BRep_Tool.hxx>
 #include <TopLoc_Location.hxx>
 #include <GC_MakeArcOfCircle.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <Geom_Circle.hxx>
+#include <TColStd_Array1OfInteger.hxx>
+#include <TColStd_Array1OfReal.hxx>
+#include <TColgp_Array1OfPnt.hxx>
 #include <ShapeFix_Face.hxx>
 #include <ShapeFix_Solid.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS.hxx>
+#include <TopExp.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <TColgp_Array1OfPnt2d.hxx>
+#include <gp_Pnt2d.hxx>
+#include <BRep_Tool.hxx>
 #include <TopoDS_Compound.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
@@ -91,6 +102,38 @@ static Napi::Value HistoryGenerated(const Napi::CallbackInfo& info) {
 
 // ---------- wires and faces ----------
 
+// A B-spline edge from ["b", degree, poles, weights or null, knots, multiplicities]: exact, rational with weights.
+static TopoDS_Edge bsplineEdge(Napi::Array s) {
+  const int degree = s.Get(1u).As<Napi::Number>().Int32Value();
+  Napi::Array pl = s.Get(2u).As<Napi::Array>();
+  Napi::Array kn = s.Get(4u).As<Napi::Array>();
+  Napi::Array mu = s.Get(5u).As<Napi::Array>();
+  const int np = static_cast<int>(pl.Length()), nk = static_cast<int>(kn.Length());
+  TColgp_Array1OfPnt poles(1, np);
+  for (int j = 0; j < np; j++) poles.SetValue(j + 1, toPnt(pl.Get(static_cast<uint32_t>(j))));
+  TColStd_Array1OfReal knots(1, nk);
+  TColStd_Array1OfInteger mults(1, nk);
+  for (int j = 0; j < nk; j++) {
+    knots.SetValue(j + 1, kn.Get(static_cast<uint32_t>(j)).As<Napi::Number>().DoubleValue());
+    mults.SetValue(j + 1, mu.Get(static_cast<uint32_t>(j)).As<Napi::Number>().Int32Value());
+  }
+  Handle(Geom_BSplineCurve) curve;
+  if (s.Get(3u).IsArray()) {
+    Napi::Array wl = s.Get(3u).As<Napi::Array>();
+    TColStd_Array1OfReal weights(1, np);
+    for (int j = 0; j < np; j++) weights.SetValue(j + 1, wl.Get(static_cast<uint32_t>(j)).As<Napi::Number>().DoubleValue());
+    curve = new Geom_BSplineCurve(poles, weights, knots, mults, degree);
+  } else {
+    curve = new Geom_BSplineCurve(poles, knots, mults, degree);
+  }
+  return BRepBuilderAPI_MakeEdge(curve).Edge();
+}
+
+// bspline(["b", ...]): one B-spline edge.
+static Napi::Value BSplineEdge(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value { return ShapeObj::Make(info.Env(), bsplineEdge(info[0].As<Napi::Array>())); });
+}
+
 // wire(segments): segments are ["l", a, b] (line), ["a", a, mid, b] (arc through three points) or
 // ["c", center, normal, radius] (whole circle). The segments must join end to end.
 static Napi::Value Wire(const Napi::CallbackInfo& info) {
@@ -108,6 +151,8 @@ static Napi::Value Wire(const Napi::CallbackInfo& info) {
         GC_MakeArcOfCircle arc(toPnt(s.Get(1u)), toPnt(s.Get(2u)), toPnt(s.Get(3u)));
         if (!arc.IsDone()) throw Napi::Error::New(env, "An arc could not be drawn through its three points");
         edge = BRepBuilderAPI_MakeEdge(arc.Value()).Edge();
+      } else if (t == "b") {
+        edge = bsplineEdge(s);
       } else if (t == "c") {
         gp_Circ circ(gp_Ax2(toPnt(s.Get(1u)), toDir(s.Get(2u))), s.Get(3u).As<Napi::Number>().DoubleValue());
         if (s.Length() > 4) circ = gp_Circ(gp_Ax2(toPnt(s.Get(1u)), toDir(s.Get(2u)), toDir(s.Get(4u))), s.Get(3u).As<Napi::Number>().DoubleValue());
@@ -292,15 +337,102 @@ static Napi::Value FaceOnSurface(const Napi::CallbackInfo& info) {
   });
 }
 
+// faceOnBounds(face, u0, u1, v0, v1): a face on the surface of `face` (the same surface) over the given parameter
+// ranges, which may reach past the edges of `face`; null if that fails.
+static Napi::Value FaceOnBounds(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    TopoDS_Face face = TopoDS::Face(ShapeObj::Of(info[0]));
+    TopLoc_Location loc;
+    Handle(Geom_Surface) surface = BRep_Tool::Surface(face, loc);
+    BRepBuilderAPI_MakeFace mk(surface, info[1].As<Napi::Number>().DoubleValue(), info[2].As<Napi::Number>().DoubleValue(),
+                               info[3].As<Napi::Number>().DoubleValue(), info[4].As<Napi::Number>().DoubleValue(), Precision::Confusion());
+    if (!mk.IsDone()) return info.Env().Null();
+    return ShapeObj::Make(info.Env(), mk.Face().Moved(loc));
+  });
+}
+
+// split(shape, tool): `shape` cut into pieces along the faces of `tool`, { shape, history }.
+static Napi::Value Split(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    auto mk = std::make_shared<BRepAlgoAPI_Splitter>();
+    TopTools_ListOfShape args, tools;
+    args.Append(ShapeObj::Of(info[0]));
+    tools.Append(ShapeObj::Of(info[1]));
+    mk->SetArguments(args);
+    mk->SetTools(tools);
+    mk->Build();
+    if (!mk->IsDone() || mk->HasErrors()) throw Napi::Error::New(info.Env(), "The solid could not be split");
+    return withHistory(info.Env(), mk);
+  });
+}
+
 // ---------- edges and walls ----------
 
-// fillet(shape, edges, radius) and chamfer(shape, edges, distance): { shape, history }.
+// filletPlan(shape, edges): the contours (chains of tangent edges) that a fillet of these edges rounds together, each as
+// { closed, edges, nodes: [{ at, u }] }: its edges, and its vertices with their relative position 0..1 along the contour.
+static Napi::Value FilletPlan(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    BRepFilletAPI_MakeFillet mk(ShapeObj::Of(info[0]), ChFi3d_Rational);
+    Napi::Array edges = info[1].As<Napi::Array>();
+    for (uint32_t i = 0; i < edges.Length(); i++) mk.Add(TopoDS::Edge(ShapeObj::Of(edges.Get(i))));
+    Napi::Env env = info.Env();
+    Napi::Array out = Napi::Array::New(env);
+    for (int ic = 1; ic <= mk.NbContours(); ic++) {
+      Napi::Object c = Napi::Object::New(env);
+      Napi::Array es = Napi::Array::New(env);
+      Napi::Array ns = Napi::Array::New(env);
+      std::vector<TopoDS_Vertex> seen;
+      uint32_t nn = 0;
+      for (int j = 1; j <= mk.NbEdges(ic); j++) {
+        const TopoDS_Edge& e = mk.Edge(ic, j);
+        es.Set(j - 1, ShapeObj::Make(env, e));
+        TopoDS_Vertex v1, v2;
+        TopExp::Vertices(e, v1, v2, false);
+        for (const TopoDS_Vertex& v : {v1, v2}) {
+          bool have = false;
+          for (const auto& w : seen) have = have || w.IsSame(v);
+          if (have) continue;
+          seen.push_back(v);
+          gp_Pnt p = BRep_Tool::Pnt(v);
+          Napi::Object n = Napi::Object::New(env);
+          Napi::Array at = Napi::Array::New(env, 3);
+          at.Set(0u, p.X());
+          at.Set(1u, p.Y());
+          at.Set(2u, p.Z());
+          n.Set("at", at);
+          n.Set("u", mk.RelativeAbscissa(ic, v));
+          ns.Set(nn++, n);
+        }
+      }
+      c.Set("closed", Napi::Boolean::New(env, mk.Closed(ic)));
+      c.Set("edges", es);
+      c.Set("nodes", ns);
+      out.Set(ic - 1, c);
+    }
+    return out;
+  });
+}
+
+// fillet(shape, edges, radius, laws?): { shape, history }. `laws` has one entry for each contour of filletPlan: null for
+// the constant radius, or a flat array [u0, r0, u1, r1, ...] of a radius that evolves through those pairs.
 static Napi::Value Fillet(const Napi::CallbackInfo& info) {
   return guarded(info, [&]() -> Napi::Value {
     auto mk = std::make_shared<BRepFilletAPI_MakeFillet>(ShapeObj::Of(info[0]), ChFi3d_Rational);
     Napi::Array edges = info[1].As<Napi::Array>();
     const double r = info[2].As<Napi::Number>().DoubleValue();
     for (uint32_t i = 0; i < edges.Length(); i++) mk->Add(r, TopoDS::Edge(ShapeObj::Of(edges.Get(i))));
+    if (info.Length() >= 4 && info[3].IsArray()) {
+      Napi::Array laws = info[3].As<Napi::Array>();
+      for (uint32_t k = 0; k < laws.Length() && (int)k < mk->NbContours(); k++) {
+        if (!laws.Get(k).IsArray()) continue;
+        Napi::Array flat = laws.Get(k).As<Napi::Array>();
+        const int n = (int)flat.Length() / 2;
+        if (n < 2) continue;
+        TColgp_Array1OfPnt2d pairs(1, n);
+        for (int m = 0; m < n; m++) pairs.SetValue(m + 1, gp_Pnt2d(flat.Get(2 * m).As<Napi::Number>().DoubleValue(), flat.Get(2 * m + 1).As<Napi::Number>().DoubleValue()));
+        mk->SetRadius(pairs, (int)k + 1, 1);
+      }
+    }
     mk->Build();
     if (!mk->IsDone()) {
       std::string why = "The fillet could not be built";
@@ -404,6 +536,7 @@ void initOps(Napi::Env env, Napi::Object exports) {
   addFn(env, exports, "historyModified", HistoryModified);
   addFn(env, exports, "historyGenerated", HistoryGenerated);
   addFn(env, exports, "wire", Wire);
+  addFn(env, exports, "bspline", BSplineEdge);
   addFn(env, exports, "wireOf", WireOf);
   addFn(env, exports, "face", Face);
   addFn(env, exports, "outerWire", OuterWire);
@@ -413,6 +546,8 @@ void initOps(Napi::Env env, Napi::Object exports) {
   addFn(env, exports, "located", Located);
   addFn(env, exports, "prism", Prism);
   addFn(env, exports, "faceOnSurface", FaceOnSurface);
+  addFn(env, exports, "faceOnBounds", FaceOnBounds);
+  addFn(env, exports, "split", Split);
   addFn(env, exports, "revolve", Revolve);
   addFn(env, exports, "loft", Loft);
   addFn(env, exports, "pipe", Pipe);
@@ -420,6 +555,7 @@ void initOps(Napi::Env env, Napi::Object exports) {
   addFn(env, exports, "booleanWithHistory", BooleanWithHistory);
   addFn(env, exports, "unify", Unify);
   addFn(env, exports, "fillet", Fillet);
+  addFn(env, exports, "filletPlan", FilletPlan);
   addFn(env, exports, "chamfer", Chamfer);
   addFn(env, exports, "thicken", Thicken);
   addFn(env, exports, "draft", Draft);

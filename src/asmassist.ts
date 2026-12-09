@@ -49,6 +49,10 @@ export type AsmAction =
   | { do: "finish"; where: Where; finish: "machined" | "polished" | "matte" | "black" }
   | { do: "color"; where: Where; color: string }
   | { do: "delete"; where: Where }
+  /** Put the parts under a new sub-assembly (named `name`, else "Sub-assembly N"), inside the sub-assembly they share, else at the top. */
+  | { do: "group"; where: Where; name?: string }
+  /** Dissolve a sub-assembly: its contents move up one level. `group` is its name, or text in its name when one sub-assembly has it. */
+  | { do: "dissolve"; group: string }
   /** Mill counts the placed and distinct parts and adds the numbers to the answer. */
   | { do: "count"; where: Where; label?: string }
   /** Mill adds up the mass of the parts and adds the number to the answer. */
@@ -299,6 +303,7 @@ export function assemblySystemPrompt(materials: string[]): string {
     '{"do":"finish","where":W,"finish":"machined|polished|matte|black"} (black means black anodized)',
     '{"do":"color","where":W,"color":"#rrggbb"}',
     '{"do":"delete","where":W}',
+    '{"do":"group","where":W,"name":"optional name"}  (put the parts of W under a new sub-assembly, inside the sub-assembly they all share, else at the top; to put whole sub-assemblies under one, ask for the parts inside them)  {"do":"dissolve","group":"name of a sub-assembly"}  (its parts and sub-assemblies move up one level and the sub-assembly goes)',
     '{"do":"count","where":W,"label":"M3 screws"}  {"do":"mass","where":W,"label":"the aluminum parts"}  (Mill works out the number and adds it to your note; never state counts or masses yourself)',
     '{"do":"holes","where":W,"with":W2,"tolerance":0.01,"label":"plate holes with the bracket"}  (Mill finds the holes, and the pins, shafts and screws, of the parts of W from their round faces and pairs each with the nearest parallel one of W2; without with, of every other part. Mill reports which line up within tolerance mm (default 0.01), which are off and by how much, the move of the W part that would line up its holes where one move does, and which holes have none in line. Use it whenever the user asks whether holes, screws or shafts line up; never judge that from boxes yourself. To fix an offset Mill reported earlier, move the part by the move Mill gave; where Mill said the two parts space their holes differently, no move fixes that, and the user changes a part)',
     "",
@@ -350,7 +355,7 @@ export function parseAsmReply(text: string): AsmReply {
   if (start < 0 || end < start) throw new Error("Claude's answer held no actions");
   const j = JSON.parse(text.slice(start, end + 1));
   const actions: AsmAction[] = [];
-  const DOS = ["hide", "show", "only", "showAll", "select", "material", "finish", "color", "delete", "count", "mass", "holes", "add", "addHardware", "addFile", "copy", "circle", "move", "rotate", "place", "align", "changePart"];
+  const DOS = ["hide", "show", "only", "showAll", "select", "material", "finish", "color", "delete", "group", "dissolve", "count", "mass", "holes", "add", "addHardware", "addFile", "copy", "circle", "move", "rotate", "place", "align", "changePart"];
   const bad = (a: any, why: string): never => {
     throw new Error(`Claude's ${a.do} action ${why}`);
   };
@@ -360,13 +365,19 @@ export function parseAsmReply(text: string): AsmReply {
   let added = 0;
   for (const a of Array.isArray(j.actions) ? j.actions : []) {
     if (!a || !DOS.includes(a.do)) throw new Error(`Claude asked for an action Mill does not have: ${JSON.stringify(a?.do)}`);
-    if (!["showAll", "add", "addHardware", "addFile", "changePart"].includes(a.do)) a.where = pick(a.where);
+    if (!["showAll", "dissolve", "add", "addHardware", "addFile", "changePart"].includes(a.do)) a.where = pick(a.where);
     switch (a.do) {
       case "add":
         if (typeof a.shape !== "string") bad(a, "names no shape");
         break;
       case "addHardware":
         if (typeof a.kind !== "string" || typeof a.size !== "string") bad(a, "needs a kind and a size");
+        break;
+      case "group":
+        if (a.name !== undefined && typeof a.name !== "string") bad(a, "needs a name in text");
+        break;
+      case "dissolve":
+        if (typeof a.group !== "string" || !a.group.trim()) bad(a, "needs the name of a sub-assembly");
         break;
       case "addFile":
         if (typeof a.path !== "string" || !a.path.trim()) bad(a, "needs the path of a STEP file");

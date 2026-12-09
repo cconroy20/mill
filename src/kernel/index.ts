@@ -5,7 +5,9 @@
 import * as replicad from "replicad";
 import { makeNative } from "./native.ts";
 import type { Addon } from "./native.ts";
+import type { BSpline } from "../spline.ts";
 import type { V3 } from "../model.ts";
+import type { FilletContour } from "../varfillet.ts";
 
 /** The replicad calls of the kernel in use. */
 export let R: any = replicad;
@@ -24,6 +26,10 @@ export interface KernelOps {
   native: boolean;
   /** Center line and radius of a cylindrical face, or null. */
   cylinderAxis(face: any): { p: V3; d: V3; r: number } | null;
+  /** A drawing pen (R.draw) carried along an exact B-spline in the plane of the drawing, from where the pen stands to the last pole. */
+  bsplineTo(pen: any, bs: BSpline): any;
+  /** An exact B-spline as an edge in space; `poles` are the poles already placed in space. */
+  bsplineEdge(bs: BSpline, poles: V3[]): any;
   /** Fuse or cut two solids, with faces on one surface merged. */
   boolean(a: any, b: any, op: "add" | "cut"): { shape: any; history: History };
   /** A shape pushed along a vector. */
@@ -34,7 +40,12 @@ export interface KernelOps {
    * Fillet or chamfer edges. A chamfer `along` faces (one for each edge) runs the distance along that face, at the
    * angle (radians) from that face.
    */
-  edgeFeature(type: "fillet" | "chamfer", body: any, edges: any[], size: number, along?: { faces: any[]; angle: number }): { shape: any; history: History };
+  edgeFeature(type: "fillet" | "chamfer", body: any, edges: any[], size: number, along?: { faces: any[]; angle: number }, laws?: (number[] | null)[]): { shape: any; history: History };
+  /**
+   * The contours that a fillet of these edges rounds, in the order that `laws` of edgeFeature follows: each a chain of
+   * tangent edges with its vertices and their relative position along the chain.
+   */
+  filletPlan(body: any, edges: any[]): FilletContour[];
   /** The body hollowed to a wall thickness, the given faces left open. Throws if the kernel cannot. */
   thicken(body: any, open: any[], thickness: number, join: "arc" | "intersection"): { shape: any; history: History };
   /**
@@ -52,8 +63,16 @@ export interface KernelOps {
    * the kernel cannot. The boundary must lie on that surface. Faces on one surface merge in a boolean.
    */
   faceOnSurface(face: any, onto: any): any | null;
+  /** The parameter ranges [u0, u1, v0, v1] that a face covers on its surface. */
+  faceBounds(face: any): [number, number, number, number];
+  /** A face on the surface of `face` (the same surface) over the given parameter ranges, which may reach past its edges; null if the kernel cannot. */
+  faceOnBounds(face: any, u0: number, u1: number, v0: number, v1: number): any | null;
+  /** `shape` cut into pieces (a compound of solids) along the faces of `tool`. */
+  split(shape: any, tool: any): { shape: any; history: History };
   /** The kind of curve of an edge, with the center, axis and radius of a circle. */
   curve(edge: any): CurveData;
+  /** The exact B-spline of an edge in space, trimmed to the edge and running the way the curve does; null for an edge of another kind. */
+  edgeBSpline(edge: any): { degree: number; poles: V3[]; weights?: number[]; knots: number[]; mults: number[] } | null;
   /** The smallest distance between two shapes and the two points that are that close. */
   distance(a: any, b: any): { distance: number; a: V3; b: V3 } | null;
   vertex(p: V3): any;
@@ -116,6 +135,58 @@ function wasmHistory(oc: any, builder: any, extra: { delete(): void }[] = []): H
 
 const wasmOps: KernelOps = {
   native: false,
+  bsplineEdge(bs, poles) {
+    const oc: any = replicad.getOC();
+    const [r, gc] = replicad.localGC();
+    try {
+      const pl = r(new oc.NCollection_Array1_gp_Pnt(1, poles.length));
+      poles.forEach((q, i) => pl.SetValue(i + 1, r(new oc.gp_Pnt(q[0], q[1], q[2]))));
+      const knots = r(new oc.NCollection_Array1_double(1, bs.knots.length));
+      const mults = r(new oc.NCollection_Array1_int(1, bs.knots.length));
+      bs.knots.forEach((v, i) => {
+        knots.SetValue(i + 1, v);
+        mults.SetValue(i + 1, bs.mults[i]);
+      });
+      let curve: any;
+      if (bs.weights) {
+        const w = r(new oc.NCollection_Array1_double(1, bs.poles.length));
+        bs.weights.forEach((v, i) => w.SetValue(i + 1, v));
+        curve = r(new oc.Geom_BSplineCurve(pl, w, knots, mults, bs.degree, false));
+      } else {
+        curve = r(new oc.Geom_BSplineCurve(pl, knots, mults, bs.degree, false));
+      }
+      return new replicad.Edge(new oc.BRepBuilderAPI_MakeEdge(curve).Edge());
+    } finally {
+      gc();
+    }
+  },
+  bsplineTo(pen, bs) {
+    const oc: any = replicad.getOC();
+    const [r, gc] = replicad.localGC();
+    try {
+      const poles = r(new oc.NCollection_Array1_gp_Pnt2d(1, bs.poles.length));
+      bs.poles.forEach((q, i) => poles.SetValue(i + 1, r(new oc.gp_Pnt2d(q[0], q[1]))));
+      const knots = r(new oc.NCollection_Array1_double(1, bs.knots.length));
+      const mults = r(new oc.NCollection_Array1_int(1, bs.knots.length));
+      bs.knots.forEach((v, i) => {
+        knots.SetValue(i + 1, v);
+        mults.SetValue(i + 1, bs.mults[i]);
+      });
+      let curve: any;
+      if (bs.weights) {
+        const w = r(new oc.NCollection_Array1_double(1, bs.poles.length));
+        bs.weights.forEach((v, i) => w.SetValue(i + 1, v));
+        curve = new oc.Geom2d_BSplineCurve(poles, w, knots, mults, bs.degree, false);
+      } else {
+        curve = new oc.Geom2d_BSplineCurve(poles, knots, mults, bs.degree, false);
+      }
+      pen.saveCurve(new replicad.Curve2D(curve));
+      pen.pointer = [bs.poles[bs.poles.length - 1][0], bs.poles[bs.poles.length - 1][1]];
+      return pen;
+    } finally {
+      gc();
+    }
+  },
   cylinderAxis(face) {
     const oc: any = replicad.getOC();
     const s = new oc.BRepAdaptor_Surface(face.wrapped, true);
@@ -168,12 +239,48 @@ const wasmOps: KernelOps = {
       builder.delete();
     }
   },
-  edgeFeature(type, body, edges, size, along) {
+  filletPlan(body, edges) {
+    const oc: any = replicad.getOC();
+    const builder = new oc.BRepFilletAPI_MakeFillet(body.wrapped, oc.ChFi3d_FilletShape.ChFi3d_Rational);
+    try {
+      for (const t of edges) builder.Add(t.wrapped);
+      const out: FilletContour[] = [];
+      for (let ic = 1; ic <= builder.NbContours(); ic++) {
+        const list: any[] = [];
+        for (let j = 1; j <= builder.NbEdges(ic); j++) list.push(replicad.cast(builder.Edge(ic, j)));
+        const nodes: FilletContour["nodes"] = [];
+        const seen: any[] = [];
+        for (const e of list)
+          for (const v of replicad.iterTopo(e.wrapped, "vertex") as Iterable<any>) {
+            if (seen.some((w) => w.IsSame(v))) continue;
+            seen.push(v);
+            const p = (replicad.cast(v) as any).asTuple() as V3;
+            nodes.push({ at: [p[0], p[1], p[2]], u: builder.RelativeAbscissa(ic, v) });
+          }
+        out.push({ closed: builder.Closed(ic), edges: list, nodes });
+      }
+      return out;
+    } finally {
+      builder.delete();
+    }
+  },
+  edgeFeature(type, body, edges, size, along, laws) {
     const oc: any = replicad.getOC();
     const builder = type === "fillet" ? new oc.BRepFilletAPI_MakeFillet(body.wrapped, oc.ChFi3d_FilletShape.ChFi3d_Rational) : new oc.BRepFilletAPI_MakeChamfer(body.wrapped);
     try {
       if (type === "chamfer" && along) edges.forEach((t, i) => builder.AddDA(size, along.angle, t.wrapped, along.faces[i].wrapped));
       else for (const t of edges) builder.Add(size, t.wrapped);
+      laws?.forEach((flat, k) => {
+        if (!flat || flat.length < 4) return;
+        const pairs = new oc.NCollection_Array1_gp_Pnt2d(1, flat.length / 2);
+        for (let m = 0; m < flat.length / 2; m++) {
+          const q = new oc.gp_Pnt2d(flat[2 * m], flat[2 * m + 1]);
+          pairs.SetValue(m + 1, q);
+          q.delete();
+        }
+        builder.SetRadius(pairs, k + 1, 1);
+        pairs.delete();
+      });
       return { shape: replicad.cast(builder.Shape()), history: wasmHistory(oc, builder) };
     } catch (err) {
       builder.delete();
@@ -290,6 +397,105 @@ const wasmOps: KernelOps = {
       for (const m of made) m.delete?.();
     }
   },
+  edgeBSpline(edge) {
+    const oc: any = replicad.getOC();
+    const cv = new oc.BRepAdaptor_Curve(edge.wrapped);
+    try {
+      if (cv.GetType() !== oc.GeomAbs_CurveType.GeomAbs_BSplineCurve) return null;
+      const src = cv.BSpline();
+      const bs = src.get ? src.get() : src;
+      if (bs.IsPeriodic()) return null;
+      const np = bs.NbPoles();
+      const nk = bs.NbKnots();
+      const poles = bs.Poles();
+      const knots = bs.Knots();
+      const mults = bs.Multiplicities();
+      const weights = bs.IsRational() ? bs.Weights() : null;
+      let curve: any;
+      const pt = new oc.NCollection_Array1_gp_Pnt(1, np);
+      for (let i = 1; i <= np; i++) pt.SetValue(i, poles.Value(i));
+      const kn = new oc.NCollection_Array1_double(1, nk);
+      const mu = new oc.NCollection_Array1_int(1, nk);
+      for (let i = 1; i <= nk; i++) {
+        kn.SetValue(i, knots.Value(i));
+        mu.SetValue(i, mults.Value(i));
+      }
+      if (weights) {
+        const w = new oc.NCollection_Array1_double(1, np);
+        for (let i = 1; i <= np; i++) w.SetValue(i, weights.Value(i));
+        curve = new oc.Geom_BSplineCurve(pt, w, kn, mu, bs.Degree(), false);
+        w.delete?.();
+      } else curve = new oc.Geom_BSplineCurve(pt, kn, mu, bs.Degree(), false);
+      pt.delete?.();
+      kn.delete?.();
+      mu.delete?.();
+      curve.Segment(cv.FirstParameter(), cv.LastParameter(), 1e-9);
+      const out: { degree: number; poles: V3[]; weights?: number[]; knots: number[]; mults: number[] } = { degree: curve.Degree(), poles: [], knots: [], mults: [] };
+      for (let i = 1; i <= curve.NbPoles(); i++) {
+        const q = curve.Pole(i);
+        out.poles.push([q.X(), q.Y(), q.Z()]);
+        q.delete?.();
+      }
+      if (curve.IsRational()) {
+        out.weights = [];
+        for (let i = 1; i <= curve.NbPoles(); i++) out.weights.push(curve.Weight(i));
+      }
+      for (let i = 1; i <= curve.NbKnots(); i++) {
+        out.knots.push(curve.Knot(i));
+        out.mults.push(curve.Multiplicity(i));
+      }
+      curve.delete?.();
+      return out;
+    } catch {
+      return null;
+    } finally {
+      cv.delete?.();
+    }
+  },
+  faceBounds(face) {
+    const oc: any = replicad.getOC();
+    const s = new oc.BRepAdaptor_Surface(face.wrapped, true);
+    try {
+      return [s.FirstUParameter(), s.LastUParameter(), s.FirstVParameter(), s.LastVParameter()];
+    } finally {
+      s.delete?.();
+    }
+  },
+  faceOnBounds(face, u0, u1, v0, v1) {
+    const oc: any = replicad.getOC();
+    const loc = new oc.TopLoc_Location();
+    const made: any[] = [loc];
+    try {
+      const surface = oc.BRep_Tool.Surface(face.wrapped, loc);
+      const mk = new oc.BRepBuilderAPI_MakeFace(surface, u0, u1, v0, v1, 1e-7);
+      made.push(mk);
+      if (!mk.IsDone()) return null;
+      return replicad.cast(mk.Face().Moved(loc, false));
+    } catch {
+      return null;
+    } finally {
+      for (const m of made) m.delete?.();
+    }
+  },
+  split(shape, tool) {
+    const oc: any = replicad.getOC();
+    const args = new oc.NCollection_List_TopoDS_Shape();
+    const tools = new oc.NCollection_List_TopoDS_Shape();
+    const builder = new oc.BRepAlgoAPI_Splitter();
+    try {
+      args.Append(shape.wrapped);
+      tools.Append(tool.wrapped);
+      builder.SetArguments(args);
+      builder.SetTools(tools);
+      builder.Build();
+      return { shape: replicad.cast(builder.Shape()), history: wasmHistory(oc, builder, [args, tools]) };
+    } catch (err) {
+      builder.delete();
+      args.delete();
+      tools.delete();
+      throw err;
+    }
+  },
   curve(edge) {
     const oc: any = replicad.getOC();
     const cv = new oc.BRepAdaptor_Curve(edge.wrapped);
@@ -398,6 +604,8 @@ function nativeOps(k: Addon): KernelOps {
   const withHistory = (r: { shape: object; history: object }) => ({ shape: R.cast(r.shape), history: history(r.history) });
   return {
     native: true,
+    bsplineTo: (pen, bs) => pen.bsplineTo(bs),
+    bsplineEdge: (bs, poles) => R.cast(k.bspline(["b", bs.degree, poles, bs.weights ?? null, bs.knots, bs.mults])),
     cylinderAxis(face) {
       if (k.surfaceType(face.wrapped) !== "CYLINDRE") return null;
       const d = k.surfaceData(face.wrapped);
@@ -406,8 +614,9 @@ function nativeOps(k: Addon): KernelOps {
     boolean: (a, b, op) => withHistory(k.booleanWithHistory(a.wrapped, b.wrapped, op === "add" ? "fuse" : "cut", true)),
     prism: (shape, step) => R.cast(k.prism(shape.wrapped, step)),
     pipe: (wire, face) => R.cast(k.pipe(wire.wrapped, face.wrapped)),
-    edgeFeature: (type, body, edges, size, along) =>
-      withHistory(along && type === "chamfer" ? k.chamfer(body.wrapped, edges.map((e: any) => e.wrapped), size, along.faces.map((f: any) => f.wrapped), along.angle) : k[type](body.wrapped, edges.map((e: any) => e.wrapped), size)),
+    edgeFeature: (type, body, edges, size, along, laws) =>
+      withHistory(along && type === "chamfer" ? k.chamfer(body.wrapped, edges.map((e: any) => e.wrapped), size, along.faces.map((f: any) => f.wrapped), along.angle) : k[type](body.wrapped, edges.map((e: any) => e.wrapped), size, laws)),
+    filletPlan: (body, edges) => k.filletPlan(body.wrapped, edges.map((e: any) => e.wrapped)).map((c: any) => ({ closed: c.closed, nodes: c.nodes, edges: c.edges.map((e: any) => R.cast(e)) })),
     thicken: (body, open, thickness, join) => withHistory(k.thicken(body.wrapped, open.map((o: any) => o.wrapped), -thickness, 0.001, join)),
     draft: (body, faces, pull, angle, plane) => withHistory(k.draft(body.wrapped, faces.map((f: any) => f.wrapped), pull, angle, plane.o, plane.n)),
     isValid: (shape) => k.isValid(shape.wrapped),
@@ -424,6 +633,13 @@ function nativeOps(k: Addon): KernelOps {
       const out = k.faceOnSurface(face.wrapped, onto.wrapped);
       return out ? R.cast(out) : null;
     },
+    edgeBSpline: (edge) => k.bsplineData(edge.wrapped),
+    faceBounds: (face) => k.surfaceBounds(face.wrapped),
+    faceOnBounds(face, u0, u1, v0, v1) {
+      const out = k.faceOnBounds(face.wrapped, u0, u1, v0, v1);
+      return out ? R.cast(out) : null;
+    },
+    split: (shape, tool) => withHistory(k.split(shape.wrapped, tool.wrapped)),
     curve(edge) {
       const t = k.curveType(edge.wrapped);
       if (t === "LINE") return { type: "line" };

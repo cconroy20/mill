@@ -202,7 +202,7 @@ export function makeNative(k: Addon) {
   // A drawing is one or more flat faces in the XY plane. Shapes drawn inside each other are joined and cut in
   // the plane, and the drawing is then laid on a plane in space.
 
-  type Seg = ["l", V3, V3] | ["a", V3, V3, V3] | ["c", V3, V3, number];
+  type Seg = ["l", V3, V3] | ["a", V3, V3, V3] | ["c", V3, V3, number] | ["b", number, V3[], number[] | null, number[], number[]];
   const p3 = (p: V2 | number[]): V3 => [p[0], p[1], 0];
 
   class Drawing {
@@ -277,6 +277,13 @@ export function makeNative(k: Addon) {
       const b = p3(end);
       this.segs.push(["a", this.at, p3(mid), b]);
       this.at = b;
+      return this;
+    }
+    /** An exact B-spline from where the pen stands to its last pole. */
+    bsplineTo(bs: { degree: number; poles: V2[]; weights?: number[]; knots: number[]; mults: number[] }): Pen {
+      const poles = bs.poles.map(p3);
+      this.segs.push(["b", bs.degree, poles, bs.weights ?? null, bs.knots, bs.mults]);
+      this.at = poles[poles.length - 1];
       return this;
     }
     close(): Drawing {

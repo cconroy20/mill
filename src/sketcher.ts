@@ -7,10 +7,11 @@ import { anchorPoint, anchorsOf, dropProfile, hasValue, kindOf, lineEdges, measu
 import { dimGeometry, isDimension, mirrorAxis, labelDefault, lineEnds, pointerKind, segDistance } from "./dimgeom.ts";
 import { evalLength, evalNumber, exprNames, fmtLen, getLengthUnit } from "./util.ts";
 import { pruneShapeExprs, setShapeNumber } from "./params.ts";
+import { interpolate, isThrough, moveSplineEnds, sampleSpline, splineCurve } from "./spline.ts";
 import { extend, extendTarget, nearestSegment, split, trim, trimPiece, weld } from "./pathops.ts";
 
 export type ConstraintTool = "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "tangent" | "equal" | "symmetric" | "fix";
-export type SketchTool = "select" | "rect" | "crect" | "circle" | "slot" | "text" | "poly" | "trim" | "extend" | "split" | "project" | "dim" | ConstraintTool;
+export type SketchTool = "select" | "rect" | "crect" | "circle" | "slot" | "text" | "poly" | "spline" | "trim" | "extend" | "split" | "project" | "dim" | ConstraintTool;
 
 export const CONSTRAINT_TOOLS: SketchTool[] = ["coincident", "horizontal", "vertical", "parallel", "perpendicular", "tangent", "equal", "symmetric", "fix"];
 
@@ -83,7 +84,9 @@ type Draft =
   | { tool: "circle"; c: V2; p: V2 }
   | { tool: "slot"; p1: V2; p2: V2 | null; p: V2; r?: number }
   /** bulges[k] bends the segment that leaves pts[k]; arc: the segment being placed is a tangent arc. */
-  | { tool: "poly"; pts: V2[]; p: V2; bulges: number[]; arc: boolean; tangent: number[] }; // tangent: edges drawn as tangent arcs
+  | { tool: "poly"; pts: V2[]; p: V2; bulges: number[]; arc: boolean; tangent: number[] } // tangent: edges drawn as tangent arcs
+  /** A spline through the clicked points; p follows the pointer. */
+  | { tool: "spline"; pts: V2[]; p: V2 };
 
 interface Handle {
   at: V2;
@@ -91,6 +94,8 @@ interface Handle {
   minor?: boolean;
   /** Apply a drag of this handle to the profile. */
   move: (p: Profile, to: V2) => void;
+  /** A through point (or interior pole) of the spline segment `seg`: place k of its list. */
+  spl?: { seg: number; k: number };
 }
 
 export interface SketcherCallbacks {
@@ -132,6 +137,8 @@ export class Sketcher {
   snapPoints: V2[] = [];
 
   private draft: Draft | null = null;
+  /** The through point of a spline picked by a click on its handle: Delete removes it. */
+  private selSpl: { index: number; seg: number; k: number } | null = null;
   private lineWanted: ((ends: [V2, V2]) => void) | null = null;
   private lineHover: [V2, V2] | null = null;
   private cursor: V2 | null = null;
@@ -355,6 +362,7 @@ export class Sketcher {
       return;
     }
     if (this.selected === null) return;
+    if (this.selSpl && this.selSpl.index === this.selected && this.deleteSplinePoint()) return;
     const r = dropProfile(this.profiles, this.dims, this.selected);
     this.profiles = r.profiles;
     this.dims = r.dims;
@@ -363,6 +371,26 @@ export class Sketcher {
     this.cb.onSelect();
     this.cb.onChange(true);
     this.render();
+  }
+
+  /** Delete removes the picked through point of a spline; the last one goes and the spline is a straight segment. */
+  private deleteSplinePoint(): boolean {
+    const sp = this.selSpl!;
+    this.selSpl = null;
+    const p = this.profiles[sp.index];
+    const sg = p?.type === "path" ? p.segs.find((o) => o.id === sp.seg) : undefined;
+    if (!sg?.spline) return false;
+    if (!isThrough(sg.spline)) {
+      this.notice("A spline from a file keeps its control points. Delete the whole segment, or draw a new spline");
+      this.render();
+      return true;
+    }
+    sg.spline.through.splice(sp.k, 1);
+    if (!sg.spline.through.length) delete sg.spline;
+    this.resolve();
+    this.cb.onChange(true);
+    this.render();
+    return true;
   }
 
   // ---------- geometry helpers ----------
@@ -513,11 +541,38 @@ export class Sketcher {
           at: [pt.x, pt.y] as V2,
           move: (q: Profile, to: V2) => {
             const t = q.type === "path" ? q.pts.find((o) => o.id === pt.id) : undefined;
-            if (t) [t.x, t.y] = to;
+            if (!t || q.type !== "path") return;
+            // The exact B-splines that end here follow the point.
+            const d: V2 = [to[0] - t.x, to[1] - t.y];
+            for (const sg of q.segs) {
+              if (!sg.spline || isThrough(sg.spline)) continue;
+              if (sg.a === pt.id) sg.spline = moveSplineEnds(sg.spline, d, [0, 0]);
+              else if (sg.b === pt.id) sg.spline = moveSplineEnds(sg.spline, [0, 0], d);
+            }
+            [t.x, t.y] = to;
           },
         }));
+        // A spline shows its through points (or, for an exact B-spline, its interior poles) as handles.
+        const spline: Handle[] = [];
+        for (const sg of p.segs) {
+          if (!sg.spline || !at.has(sg.a) || !at.has(sg.b)) continue;
+          const list: V2[] = isThrough(sg.spline) ? sg.spline.through : sg.spline.poles.slice(1, -1);
+          list.forEach((v, k) => {
+            spline.push({
+              at: [v[0], v[1]] as V2,
+              minor: true,
+              spl: { seg: sg.id, k },
+              move: (q: Profile, to: V2) => {
+                const t = q.type === "path" ? q.segs.find((o) => o.id === sg.id) : undefined;
+                if (!t?.spline) return;
+                if (isThrough(t.spline)) t.spline.through[k] = [to[0], to[1]];
+                else t.spline.poles[k + 1] = [to[0], to[1]];
+              },
+            });
+          });
+        }
         const bends: Handle[] = p.segs
-          .filter((sg) => at.has(sg.a) && at.has(sg.b))
+          .filter((sg) => at.has(sg.a) && at.has(sg.b) && !sg.spline)
           .map((sg) => ({
             at: bulgeMid(at.get(sg.a)!, at.get(sg.b)!, sg.bulge || 0),
             minor: true,
@@ -532,7 +587,7 @@ export class Sketcher {
               else t.bulge = Math.max(-8, Math.min(8, round6(v)));
             },
           }));
-        return [...points, ...bends];
+        return [...points, ...bends, ...spline];
       }
     }
   }
@@ -614,11 +669,14 @@ export class Sketcher {
         });
         if (hit >= 0 && this.isFixed(this.selected)) this.fixedNotice();
         else if (hit >= 0) {
+          const sp = hs[hit].spl;
+          this.selSpl = sp ? { index: this.selected, seg: sp.seg, k: sp.k } : null;
           this.drag = { kind: "handle", index: hit, moved: false };
           this.viewer.dom.setPointerCapture(ev.pointerId);
           return;
         }
       }
+      this.selSpl = null;
       const i = this.hitProfile(ev);
       if (i !== this.selected || this.selectedDim !== null) {
         this.selected = i;
@@ -637,7 +695,7 @@ export class Sketcher {
       return;
     }
 
-    const align = this.draft?.tool === "poly" ? this.draft.pts[this.draft.pts.length - 1] : null;
+    const align = (this.draft?.tool === "poly" || this.draft?.tool === "spline") ? this.draft.pts[this.draft.pts.length - 1] : null;
     const p = this.snap(ev, null, align);
     if (!p) return;
     if (!this.draft && this.tool === "text") {
@@ -655,6 +713,7 @@ export class Sketcher {
       else if (this.tool === "circle") this.draft = { tool: "circle", c: p, p };
       else if (this.tool === "slot") this.draft = { tool: "slot", p1: p, p2: null, p };
       else if (this.tool === "poly") this.draft = { tool: "poly", pts: [p], p, bulges: [], arc: false, tangent: [] };
+      else if (this.tool === "spline") this.draft = { tool: "spline", pts: [p], p };
     } else {
       this.slotRadius(ev);
       this.advance(p);
@@ -713,7 +772,7 @@ export class Sketcher {
       this.render();
       return;
     }
-    const align = this.draft?.tool === "poly" ? this.draft.pts[this.draft.pts.length - 1] : null;
+    const align = (this.draft?.tool === "poly" || this.draft?.tool === "spline") ? this.draft.pts[this.draft.pts.length - 1] : null;
     const p = this.snap(ev, null, align);
     this.cursor = p;
     const d = this.draft;
@@ -765,7 +824,7 @@ export class Sketcher {
     const moved = Math.hypot(ev.clientX - rect.left - this.downPx[0], ev.clientY - rect.top - this.downPx[1]);
     this.draftFromDown = false;
     if (moved > 6) {
-      const align = this.draft.tool === "poly" ? this.draft.pts[this.draft.pts.length - 1] : null;
+      const align = (this.draft.tool === "poly" || this.draft.tool === "spline") ? this.draft.pts[this.draft.pts.length - 1] : null;
       const p = this.snap(ev, null, align);
       this.slotRadius(ev);
       if (p) this.advance(p);
@@ -822,6 +881,16 @@ export class Sketcher {
         }
         break;
       }
+      case "spline": {
+        const first = this.px(d.pts[0]);
+        const here = this.px(p);
+        if (d.pts.length >= 3 && Math.hypot(first[0] - here[0], first[1] - here[1]) < 10) this.finishSpline(true);
+        else {
+          const last = d.pts[d.pts.length - 1];
+          if (Math.hypot(p[0] - last[0], p[1] - last[1]) > 1e-9) d.pts.push(p);
+        }
+        break;
+      }
       case "poly": {
         const first = this.px(d.pts[0]);
         const here = this.px(p);
@@ -855,6 +924,7 @@ export class Sketcher {
 
   finishPoly(closed = false): void {
     const d = this.draft;
+    if (d?.tool === "spline") return this.finishSpline(false); // Enter ends a spline open
     if (!d || d.tool !== "poly") return;
     this.draft = null;
     const bulge = d.bulges.slice(0, d.pts.length);
@@ -879,8 +949,37 @@ export class Sketcher {
    */
   finishOpen(): void {
     const d = this.draft;
+    if (d?.tool === "spline") return this.finishSpline(false);
     if (!d || d.tool !== "poly") return;
     this.draft = null;
+    this.commitChain(d.pts, (k) => (d.bulges[k] ? { bulge: d.bulges[k] } : {}));
+  }
+
+  /**
+   * End a spline: open, from the first point to the last through the ones between; or closed, as two splines that
+   * meet at the first point and at the point halfway round (each through its own points).
+   */
+  finishSpline(closed = false): void {
+    const d = this.draft;
+    if (!d || d.tool !== "spline") return;
+    this.draft = null;
+    const pts = d.pts;
+    if (pts.length < 2 || (closed && pts.length < 3)) {
+      this.render();
+      return;
+    }
+    if (closed) {
+      const m = Math.floor(pts.length / 2);
+      this.commitChain([pts[0], pts[m], pts[0]], (k) => ({ spline: { through: k === 0 ? pts.slice(1, m) : pts.slice(m + 1) } }));
+    } else this.commitChain([pts[0], pts[pts.length - 1]], () => ({ spline: { through: pts.slice(1, -1) } }));
+  }
+
+  /**
+   * A chain of segments through `verts`, added to the path the chain touches (or a new path). `piece(k)` holds what
+   * is special about the segment from vertex k to vertex k + 1: a bulge, or a spline.
+   */
+  private commitChain(verts: V2[], piece: (k: number) => Partial<Extract<Profile, { type: "path" }>["segs"][number]>): void {
+    const d = { pts: verts };
     if (d.pts.length < 2) {
       this.render();
       return;
@@ -921,8 +1020,7 @@ export class Sketcher {
     const ids = d.pts.map(idAt);
     for (let k = 0; k + 1 < ids.length; k++) {
       if (ids[k] === ids[k + 1]) continue;
-      const bulge = d.bulges[k] || 0;
-      host.segs.push(bulge ? { id: host.next++, a: ids[k], b: ids[k + 1], bulge } : { id: host.next++, a: ids[k], b: ids[k + 1] });
+      host.segs.push({ id: host.next++, a: ids[k], b: ids[k + 1], ...piece(k) });
     }
     if (hi >= 0) {
       this.resolve();
@@ -1091,7 +1189,8 @@ export class Sketcher {
       const a = at.get(sg.a);
       const b = at.get(sg.b);
       if (!a || !b) continue;
-      const d = segmentPoints(a, b, sg.bulge || 0).map((q, i) => { const v = this.px(q); return `${i ? "L" : "M"}${v[0].toFixed(1)} ${v[1].toFixed(1)}`; }).join("");
+      const along = sg.spline ? sampleSpline(splineCurve(a, b, sg.spline), 12) : segmentPoints(a, b, sg.bulge || 0);
+      const d = along.map((q, i) => { const v = this.px(q); return `${i ? "L" : "M"}${v[0].toFixed(1)} ${v[1].toFixed(1)}`; }).join("");
       out.push(`<path d="${d}" fill="none" stroke="${ink}" stroke-width="${sel ? 2.4 : 1.8}"${dash} data-seg="${sg.id}"/>`);
     }
     if (!p.construction) {
@@ -1214,6 +1313,14 @@ export class Sketcher {
         out.push(...this.dimLabels(prof, false));
       } else if (d.tool === "slot") {
         out.push(`<path d="${path([this.px(d.p1), this.px(d.p)], false)}" stroke="#1c64f2" stroke-width="1.8" stroke-dasharray="5 4"/>`);
+      } else if (d.tool === "spline") {
+        const through = [...d.pts, d.p];
+        const curve = through.length >= 2 && Math.hypot(d.p[0] - d.pts[d.pts.length - 1][0], d.p[1] - d.pts[d.pts.length - 1][1]) > 1e-9 ? sampleSpline(interpolate(through), 12) : d.pts;
+        out.push(`<path d="${path(curve.map((q) => this.px(q)), false)}" fill="none" stroke="#1c64f2" stroke-width="1.8"/>`);
+        for (const q of d.pts) {
+          const v = this.px(q);
+          out.push(`<circle cx="${v[0].toFixed(1)}" cy="${v[1].toFixed(1)}" r="${q === d.pts[0] ? 5 : 3.2}" fill="#fff" stroke="#1c64f2" stroke-width="1.5"/>`);
+        }
       } else if (d.tool === "poly") {
         const open: Profile = { type: "poly", pts: [...d.pts, d.p], bulge: [...d.bulges, d.arc ? draftBulge(d, d.p) : 0, 0] };
         const pts = profileOutline(open).map((q) => this.px(q));
@@ -1255,7 +1362,9 @@ export class Sketcher {
       out.push(...this.dimLabels(p, true));
       for (const h of this.handles(p)) {
         const q = this.px(h.at);
-        if (h.minor) out.push(`<circle cx="${q[0]}" cy="${q[1]}" r="3.6" fill="#fff" stroke="#f08c00" stroke-width="1.5"/>`);
+        const on = !!h.spl && !!this.selSpl && this.selSpl.index === this.selected && this.selSpl.seg === h.spl.seg && this.selSpl.k === h.spl.k;
+        if (on) out.push(`<circle cx="${q[0]}" cy="${q[1]}" r="4.6" fill="#f08c00" stroke="#f08c00" stroke-width="1.5"/>`);
+        else if (h.minor) out.push(`<circle cx="${q[0]}" cy="${q[1]}" r="3.6" fill="#fff" stroke="#f08c00" stroke-width="1.5"/>`);
         else out.push(`<rect x="${q[0] - 4.5}" y="${q[1] - 4.5}" width="9" height="9" rx="2" fill="#fff" stroke="#f08c00" stroke-width="1.8"/>`);
       }
     }
@@ -2252,6 +2361,7 @@ function draftProfile(d: Draft): Profile | null {
       return { type: "slot", x1: d.p1[0], y1: d.p1[1], x2: d.p2[0], y2: d.p2[1], r };
     }
     case "poly":
+    case "spline":
       return null;
   }
 }

@@ -31,6 +31,8 @@ import type {
   EdgeSig,
   ExtrudeFeature,
   FaceSig,
+  FilletMark,
+  FilletPoint,
   Feature,
   Frame,
   HoleFeature,
@@ -385,6 +387,7 @@ function adoptNames(names: Record<string, string>): boolean {
   for (const f of features()) {
     if (f.type === "fillet" || f.type === "chamfer") f.edges.forEach(take);
     else if (f.type === "shell") f.faces.forEach(take);
+    else if (f.type === "extrude" && f.upTo) take(f.upTo);
     else if (f.type === "draft") {
       f.faces.forEach(take);
       if (f.neutral.kind === "face") take(f.neutral.sig);
@@ -449,6 +452,10 @@ function refsToSelection(f: Feature | undefined): Sel[] {
     return matchEdges(res.edges, f.edges.map(shownEdgeSig), partDiag())
       .filter((i) => i >= 0)
       .map((i) => ({ kind: "edge", id: res.edges[i].id }) as Sel);
+  }
+  if (f.type === "extrude") {
+    const i = f.upTo ? matchFace(res.faces, shownFaceSig(f.upTo)) : -1;
+    return i >= 0 ? [{ kind: "face", id: res.faces[i].id }] : [];
   }
   if (f.type === "hole") {
     const i = matchFace(res.faces, shownFaceSig(f.face));
@@ -1928,7 +1935,7 @@ function wantPick(): { faces?: boolean; edges?: boolean; planes?: boolean; datum
   if (m.kind === "holePick" || m.kind === "holePlace") return { faces: true };
   if (m.kind === "pickRefs") {
     const f = featureById(m.id);
-    return f?.type === "shell" || f?.type === "draft" ? { faces: true } : { edges: true };
+    return f?.type === "shell" || f?.type === "draft" || f?.type === "extrude" ? { faces: true } : { edges: true };
   }
   if (m.kind === "idle") return { faces: true, edges: true, planes: features().length === 0, datums: true };
   return {};
@@ -2106,6 +2113,14 @@ function handleClick(ev: PointerEvent): void {
       toast("Only flat faces can be opened");
       return;
     }
+    if (f.type === "extrude") {
+      // One face ends the extrusion; the pick is done at once.
+      const meta = p.kind === "face" ? viewer.faceMeta(p.id) : null;
+      if (!meta) return;
+      edit(() => (f.upTo = { ...faceSig(meta), ...(meta.planar ? {} : { t: meta.type }) }));
+      exitPickRefs();
+      return;
+    }
     edit(() => {
       if (f.type === "fillet" || f.type === "chamfer") f.edges = next.map((s) => edgeSig(viewer.edgeMeta(s.id)!));
       else if (f.type === "shell" || f.type === "draft") f.faces = next.map((s) => faceSig(viewer.faceMeta(s.id)!));
@@ -2174,6 +2189,10 @@ function sketchCenter(sk: SketchFeature): V2 {
 }
 
 let handleDrag: { pointerId: number } | null = null;
+
+/** The vertex of a variable fillet that is picked in the view, where the fillet is built, for the radius field. */
+let markSel: { fid: string; at: V3; along?: boolean } | null = null;
+const markOf = (mk: FilletMark): V3 => unplacePoint(mk.at, shownMove());
 
 function renderOverlay(): void {
   if (asm.active) return asm.drawOverlay();
@@ -2255,6 +2274,16 @@ function renderOverlay(): void {
       hand.dataset.ppm = String(pxPerMm);
     }
   }
+  // The vertices of a variable fillet, each with its radius; a click picks the vertex.
+  if (f && f.type === "fillet" && f.variable) {
+    (res.marks?.[f.id] ?? []).forEach((mk, i) => {
+      const q = viewer.project(mk.at);
+      const label = fmtLen(mk.radius, 2);
+      const lw = Math.max(40, label.length * 7.5 + 12);
+      const on = markSel?.fid === f.id && markOf(mk).every((c, k) => Math.abs(c - markSel!.at[k]) < 1e-6);
+      hs += `<g class="clickable fmark${on ? " hot" : ""}" data-i="${i}"><title>Click to set the radius at this vertex</title><circle cx="${q[0]}" cy="${q[1]}" r="9" fill="transparent"/><circle cx="${q[0]}" cy="${q[1]}" r="4.5" fill="${on ? "#f08c00" : "#fff"}" stroke="#f08c00" stroke-width="2"/><g class="sk-dim" transform="translate(${q[0] + 12 + lw / 2} ${q[1] - 12})"><rect x="${-lw / 2}" y="-10" width="${lw}" height="20" rx="5"/><text x="0" y="4" text-anchor="middle">${label}</text></g></g>`;
+    });
+  }
   // Drag handle for a pushed or pulled face: the arrow sits on the face in its new place.
   if (f && f.type === "pushpull") {
     const n = f.face.n;
@@ -2285,6 +2314,16 @@ function renderOverlay(): void {
 
 function setupHandle(): void {
   const hand = document.getElementById("ov-handle")!;
+  hand.addEventListener("pointerdown", (ev) => {
+    const g = (ev.target as Element).closest(".fmark");
+    const f = featureById(state.selFeature);
+    const mk = g && f?.type === "fillet" ? state.result?.marks?.[f.id]?.[Number((g as HTMLElement).dataset.i)] : undefined;
+    if (!f || !mk) return;
+    ev.stopPropagation();
+    markSel = { fid: f.id, at: markOf(mk), ...(mk.along ? { along: true } : {}) };
+    renderInspector();
+    renderOverlay();
+  });
   let start: { x: number; y: number; d: number } | null = null;
   hand.addEventListener("pointerdown", (ev) => {
     const knob = (ev.target as Element).closest("#extrude-knob, #pushpull-knob");
@@ -2551,6 +2590,7 @@ function renderBanner(): void {
       t("slot", "slot", "Slot", "O"),
       tb("text", "Text", "Text (W): click to place a line of text, then type the words in the panel", () => sketcher.setTool("text"), { active: sketcher.tool === "text" }),
       tb("poly", "Line", "Line and arc outline (L). Press A while drawing for a tangent arc; click the first point or press Enter to close; Shift+Enter ends the chain open", () => sketcher.setTool("poly"), { active: sketcher.tool === "poly" }),
+      tb("spline", "Spline", "Spline (S): click the points the curve passes through; Enter ends it open, a click on the first point closes it. Select the spline to drag its points; Delete removes the picked point", () => sketcher.setTool("spline"), { active: sketcher.tool === "spline" }),
       tb("trim", "Trim", "Trim (K): click the piece of a line or arc to remove, between the nearest crossings. The crossing shapes become one path that shares the new end points", () => sketcher.setTool("trim"), { active: sketcher.tool === "trim" }),
       tb("project", "Project", "Project (Y): click an edge of the part that lies in the plane of the profile to bring the edge in as a guide that follows the part. The Dimension and constraint tools also take such an edge directly", () => sketcher.setTool("project"), { active: sketcher.tool === "project" }),
       tb("extend", "Extend", "Extend (U): click a path segment near the free end to lengthen the segment to the next crossing", () => sketcher.setTool("extend"), { active: sketcher.tool === "extend" }),
@@ -2578,7 +2618,7 @@ function renderBanner(): void {
     );
   } else if (m.kind === "pickRefs") {
     const f = featureById(m.id);
-    const what = f?.type === "shell" ? "faces to open" : f?.type === "draft" ? "faces to tilt" : "edges";
+    const what = f?.type === "shell" ? "faces to open" : f?.type === "draft" ? "faces to tilt" : f?.type === "extrude" ? "the face to end on" : "edges";
     el.append(h("span", { class: "title" }, `Click ${what} for ${f?.name ?? ""}`), tb("check", "Done", "Done (Enter)", exitPickRefs, { primary: true }));
   }
 }
@@ -3361,21 +3401,26 @@ function segField<T extends string>(label: string, options: [T, string][], get: 
   return h("div", { class: "field" }, h("label", {}, label), seg);
 }
 
-/** Where a cut or a hole ends: at its distance or depth, through all, or where it first comes out of the part. */
-function endField(blind: string, f: { throughAll?: boolean; upToNext?: boolean }): HTMLElement {
-  const field = segField<"blind" | "all" | "next">(
+/** Where an extrude or a hole ends: at its distance or depth, through all, where a cut first comes out of the part, or on a picked face. */
+function endField(blind: string, f: { throughAll?: boolean; upToNext?: boolean; upToFace?: boolean }, only?: "extrude-add" | "extrude-cut"): HTMLElement {
+  type End = "blind" | "all" | "next" | "face";
+  const options: [End, string][] = [["blind", blind]];
+  if (only !== "extrude-add") options.push(["all", "Through all"], ["next", "Up to next"]);
+  if (only) options.push(["face", "Up to face"]);
+  const field = segField<End>(
     "End",
-    [["blind", blind], ["all", "Through all"], ["next", "Up to next"]],
-    () => (f.throughAll ? (f.upToNext ? "next" : "all") : "blind"),
+    options,
+    () => (f.upToFace ? "face" : f.throughAll ? (f.upToNext ? "next" : "all") : "blind"),
     (v) =>
       edit(() => {
         // A hole keeps throughAll as a plain true or false; a cut leaves the flag out when off.
         const off = "depth" in f ? false : undefined;
-        f.throughAll = v === "blind" ? off : true;
+        f.throughAll = v === "blind" || v === "face" ? off : true;
         f.upToNext = v === "next" || undefined;
+        f.upToFace = v === "face" || undefined;
       }),
   );
-  field.title = "Up to next: through the first material in the way, stopping where the cut comes out";
+  field.title = "Up to next: through the first material in the way, stopping where the cut comes out. Up to face: to the surface of a face you pick, carried on past its edges";
   return field;
 }
 
@@ -3497,9 +3542,14 @@ function renderInspectorBody(): void {
           }),
         ),
       );
-      if (f.op === "cut") el.append(endField("Distance", f));
-      if (!(f.op === "cut" && f.throughAll)) el.append(numField("distance", "Distance", () => f.distance, set(f, "distance"), { min: 0.001, slider: lengthSlider(f.distance) }));
-      if (!(f.op === "cut" && f.throughAll && f.upToNext)) el.append(checkField("Symmetric about the profile plane", () => !!f.symmetric, (v) => edit(() => (f.symmetric = v || undefined))));
+      el.append(endField("Distance", f, f.op === "cut" ? "extrude-cut" : "extrude-add"));
+      if (f.upToFace) {
+        el.append(
+          h("div", { class: "field", "data-key": "upto-face" }, h("label", {}, "Face"),
+            h("button", { class: "btn" + (m.kind === "pickRefs" ? " primary" : ""), onclick: () => (m.kind === "pickRefs" ? exitPickRefs() : enterPickRefs(f.id)) }, m.kind === "pickRefs" ? "Done" : f.upTo ? "Change" : "Pick")),
+        );
+      } else if (!(f.op === "cut" && f.throughAll)) el.append(numField("distance", "Distance", () => f.distance, set(f, "distance"), { min: 0.001, slider: lengthSlider(f.distance) }));
+      if (!f.upToFace && !(f.op === "cut" && f.throughAll && f.upToNext)) el.append(checkField("Symmetric about the profile plane", () => !!f.symmetric, (v) => edit(() => (f.symmetric = v || undefined))));
       el.append(checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined))));
       el.append(
         h(
@@ -3587,6 +3637,38 @@ function renderInspectorBody(): void {
           const flip = checkField("Flip side", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
           flip.title = "Run the distance along the other face of each edge. At first the distance runs along the face that looks most nearly up";
           el.append(flip);
+        }
+      }
+      if (f.type === "fillet") {
+        const kind = segField<"constant" | "variable">(
+          "Radii",
+          [["constant", "Constant"], ["variable", "Variable"]],
+          () => (f.variable ? "variable" : "constant"),
+          (v) => {
+            edit(() => (f.variable = v === "variable" ? f.variable ?? { transition: "smooth", points: [] } : undefined));
+            markSel = null;
+          },
+        );
+        kind.title = "Variable: give the vertices of the edges radii of their own. The radius above holds where a vertex has none";
+        el.append(kind);
+        if (f.variable) {
+          const vary = f.variable;
+          const transition = segField<"smooth" | "straight">("Transition", [["smooth", "Smooth"], ["straight", "Straight"]], () => vary.transition, (v) => edit(() => (vary.transition = v)));
+          transition.title = "How the radius changes between two vertices: smoothly, with no change of slope at the vertices, or in a straight line";
+          el.append(transition);
+          if (markSel && markSel.fid === f.id) {
+            const mark = markSel;
+            const near = (q: FilletPoint) => Math.hypot(q.at[0] - mark.at[0], q.at[1] - mark.at[1], q.at[2] - mark.at[2]) < 1e-6;
+            const field = numField("vertex-radius", "Vertex radius", () => vary.points.find(near)?.radius ?? f.radius, (v, phase) =>
+              edit(() => {
+                const own = vary.points.find(near);
+                if (own) own.radius = v;
+                else vary.points.push({ at: mark.at, radius: v, ...(mark.along ? { along: true } : {}) });
+              }, phase),
+            { min: 0.001, step: 0.5, slider: lengthSlider(f.radius, 0.15) });
+            field.title = "The radius at the vertex picked in the view";
+            el.append(field);
+          }
         }
       }
       el.append(h("div", { class: "note" }, `${f.edges.length} edge${f.edges.length === 1 ? "" : "s"} selected.`));
@@ -4082,6 +4164,7 @@ function renderSketchInspector(el: HTMLElement): void {
       p.segs.map((o) => o.id).forEach((id) => {
         const ends = () => [pt(sgOf(id).a), pt(sgOf(id).b)];
         const chord = () => Math.hypot(ends()[1].x - ends()[0].x, ends()[1].y - ends()[0].y);
+        if (sgOf(id).spline) return; // a spline is shaped by its points, dragged in the view
         if (!sgOf(id).bulge) {
           // The length of a line: the second end moves along the line.
           box.append(F(`sl${id}`, `Line ${id} length`, chord, (v) => {
@@ -4406,7 +4489,7 @@ function shortcutList(): { title: string; rows: [string, string][] }[] {
   }
   if (state.mode.kind === "sketch") {
     return [
-      { title: "Drawing a profile", rows: [["V", "Select"], ["L", "Line (A switches the next piece to an arc)"], ["R  T", "Rectangle from a corner, from the center"], ["C", "Circle"], ["O", "Slot"], ["W", "Text"], ["D", "Dimension"], ["K  U  B", "Trim, extend, split"], ["Y", "Project an edge of the part"], ["X", "Make the selected line a construction line, or a solid line again"], ["Enter", "Close the outline; then finish the profile"], ["Shift + Enter", "End a chain of lines open (a path)"], ["Delete", "Delete the selected shape"], ["Esc", "Stop the tool; then finish the profile"]] },
+      { title: "Drawing a profile", rows: [["V", "Select"], ["L", "Line (A switches the next piece to an arc)"], ["S", "Spline through points"], ["R  T", "Rectangle from a corner, from the center"], ["C", "Circle"], ["O", "Slot"], ["W", "Text"], ["D", "Dimension"], ["K  U  B", "Trim, extend, split"], ["Y", "Project an edge of the part"], ["X", "Make the selected line a construction line, or a solid line again"], ["Enter", "Close the outline; then finish the profile"], ["Shift + Enter", "End a chain of lines open (a path)"], ["Delete", "Delete the selected shape"], ["Esc", "Stop the tool; then finish the profile"]] },
       { title: "Constraints", rows: CONSTRAINT_KEYS.map((c) => [c.key, c.label] as [string, string]) },
       { title: "View", rows: view },
     ];
@@ -5906,11 +5989,18 @@ function openPartTab(partId: string): Promise<void> {
 function openPartMenu(instId: string, x: number, y: number): void {
   const inst = asm.asm?.instances.find((i) => i.id === instId);
   if (!asm.active || !inst) return;
-  if (!inst.hidden) asm.select(instId);
+  // A right-click on one of several selected rows keeps the selection, for Make Sub-assembly.
+  const together = asm.inSelection({ part: instId }) && asm.selectedRowCount > 1;
+  if (!inst.hidden && !together) asm.select(instId);
   const placements = asm.asm!.instances.filter((i) => i.part === inst.part).map((i) => i.id);
   const menu = $("menu");
   menu.innerHTML = "";
   const entry = (label: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
+  if (together) {
+    menu.append(entry("Make Sub-assembly", () => asm.makeSubassembly()), ...faintEntries(entry));
+    placeMenu(menu, x, y);
+    return;
+  }
   menu.append(
     entry("Open", () => void openPartTab(inst.part)),
     entry("Edit", () => void asm.editPart(instId)),
@@ -5919,14 +6009,54 @@ function openPartMenu(instId: string, x: number, y: number): void {
     ...(placements.length > 1 ? [entry("Replace All…", () => replacePlacements(placements))] : []),
     h("hr"),
     inst.hidden ? entry("Show", () => asm.setHidden(instId, false)) : entry("Hide", () => asm.setHidden(instId, true)),
+    ...(inst.hidden ? [] : faintEntries(entry)),
     asm.shownAlone(instId) ? entry("Show All", () => asm.showAll()) : entry("Isolate", () => { asm.select(instId); asm.isolateSelected(); }),
+    h("hr"),
+    entry("Make Sub-assembly", () => asm.makeSubassembly([{ part: instId }])),
     h("hr"),
     entry("Delete", () => { asm.select(instId); asm.deleteSelected(); }),
   );
+  placeMenu(menu, x, y);
+}
+/** Faint (or Show, when the selection is faint already) and Faint Others, for the rows selected. */
+function faintEntries(entry: (label: string, run: () => void) => HTMLElement): HTMLElement[] {
+  return [entry(asm.selectionFaint ? "Show" : "Faint", () => asm.toggleFaintSelection()), entry("Faint Others", () => asm.faintOthers())];
+}
+/** The menu of the parts list itself: Show All brings every faint part back. */
+function openListMenu(x: number, y: number): void {
+  if (!asm.active) return;
+  const menu = $("menu");
+  menu.innerHTML = "";
+  menu.append(h("button", { onclick: () => { closeMenu(); asm.showAllFaint(); } }, h("span", {}, "Show All")));
+  placeMenu(menu, x, y);
+}
+/** Open the menu at the pointer, inside the window. */
+function placeMenu(menu: HTMLElement, x: number, y: number): void {
   menu.hidden = false;
-  // The menu opens at the pointer and stays inside the window.
   menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8))}px`;
   menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8))}px`;
+}
+/** The menu of a sub-assembly (right-click on its line in the list). */
+function openGroupMenu(groupId: string, x: number, y: number): void {
+  if (!asm.active || !asm.asm?.groups?.some((g) => g.id === groupId)) return;
+  const together = asm.inSelection({ group: groupId }) && asm.selectedRowCount > 1;
+  if (!together) asm.selectGroup(groupId);
+  const menu = $("menu");
+  menu.innerHTML = "";
+  const entry = (label: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
+  // A hidden sub-assembly has no Faint entries, as for a hidden part: its one Show unhides it.
+  const hidden = !together && asm.membersOf(groupId).every((i) => i.hidden);
+  menu.append(entry("Make Sub-assembly", () => asm.makeSubassembly()), ...(hidden ? [] : faintEntries(entry)));
+  if (!together) {
+    menu.append(
+      entry("Dissolve", () => asm.dissolveSubassembly(groupId)),
+      h("hr"),
+      entry(hidden ? "Show" : "Hide", () => asm.setGroupHidden(groupId, !hidden)),
+      h("hr"),
+      entry("Delete", () => asm.deleteGroup(groupId)),
+    );
+  }
+  placeMenu(menu, x, y);
 }
 /** Replace… in the menu of a part: the next file chosen takes the place of the part of these placements. */
 function replacePlacements(ids: string[]): void {
@@ -7147,7 +7277,7 @@ function setupKeyboard(): void {
       return;
     }
     if (m.kind === "sketch") {
-      const tools: Record<string, SketchTool> = { v: "select", r: "rect", t: "crect", c: "circle", o: "slot", w: "text", l: "poly", k: "trim", u: "extend", b: "split", y: "project", d: "dim" };
+      const tools: Record<string, SketchTool> = { v: "select", r: "rect", t: "crect", c: "circle", o: "slot", w: "text", l: "poly", s: "spline", k: "trim", u: "extend", b: "split", y: "project", d: "dim" };
       for (const c of CONSTRAINT_KEYS) tools[c.key.toLowerCase()] = c.tool;
       // While a line is being drawn, A makes the next segment a tangent arc.
       if (key === "a" && sketcher.toggleArc()) return;
@@ -7359,6 +7489,8 @@ const asm = new AssemblyUI({
   loadPart: (doc, view) => setDocument(doc, { inAssembly: true, view }),
   openPartTab: (partId) => void openPartTab(partId),
   partMenu: openPartMenu,
+  groupMenu: openGroupMenu,
+  listMenu: openListMenu,
   settlePart: () => {
     if (state.mode.kind === "sketch") finishSketch(true);
     else if (state.mode.kind !== "idle") cancelMode();

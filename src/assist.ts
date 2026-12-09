@@ -53,11 +53,11 @@ sketch: {"id","name","type":"sketch","plane":PLANE,"profiles":[PROFILE...]}
     {"type":"circle","x":cx,"y":cy,"r":radius}
     {"type":"slot","x1","y1","x2","y2","r"}  (rounded slot between two centers)
     {"type":"poly","pts":[[x,y],...],"bulge":[...],"fillet":[...]}  (closed outline, counterclockwise; edge k runs from point k to point k+1; bulge[k] bends edge k into an arc and equals tan(included angle / 4), positive for a counterclockwise arc, 0 for a line; fillet[k] rounds the corner at point k; both optional)
-    {"type":"path","pts":[{"id":1,"x":0,"y":0},...],"segs":[{"id":10,"a":1,"b":2,"bulge":0},...],"next":50}  (free lines and arcs that share points by id; every point must join exactly two segments so that the segments form closed loops (the path sketch of a sweep and the sketch of a bent sheet are the exceptions: there the segments form one open chain); "next" is larger than every id; keep the ids of a path you are given)
+    {"type":"path","pts":[{"id":1,"x":0,"y":0},...],"segs":[{"id":10,"a":1,"b":2,"bulge":0},...],"next":50}  (free lines, arcs and splines that share points by id; a segment with "spline":{"through":[[x,y],...]} is a smooth curve from point a through those interior points to point b (the points are not path points, and "bulge" is ignored); "spline":{"degree":3,"poles":[[x,y],...],"weights":[...],"knots":[...],"mults":[...]} is an exact B-spline whose first pole is point a and last pole is point b (weights optional; knots are the distinct knots with their multiplicities); a spline cannot be offset, extended or used in sheet metal; every point must join exactly two segments so that the segments form closed loops (the path sketch of a sweep and the sketch of a bent sheet are the exceptions: there the segments form one open chain); "next" is larger than every id; keep the ids of a path you are given)
   A shape drawn inside another shape of the same sketch is a hole in that shape. Add "construction": true to a shape that is only a guide.
 
 extrude: {"id","name","type":"extrude","sketch":sketchId,"distance":mm,"op":"add"|"cut"}
-  "add" grows along the sketch normal; "cut" removes material against the normal (into the part below a sketch on a face). Optional: "symmetric": true (half to each side), "throughAll": true (cuts only), "upToNext": true (with throughAll: the cut stops where it first comes out of the part), "flip": true (reverse direction). Each extrude needs its own sketch.
+  "add" grows along the sketch normal; "cut" removes material against the normal (into the part below a sketch on a face). Optional: "symmetric": true (half to each side), "throughAll": true (cuts only), "upToNext": true (with throughAll: the cut stops where it first comes out of the part), "upToFace": true with "upTo": FACE (the extrude, add or cut, runs from its sketch to the surface of that face of the part, extended past the face's edges; "distance" is then ignored), "flip": true (reverse direction). Each extrude needs its own sketch.
 
 revolve: {"id","name","type":"revolve","sketch":sketchId,"axis":"x"|"y","angle":360,"op":"add"|"cut"}  (optional "offset": mm, moves the axis across itself within the profile plane)
   Turns the sketch about the sketch x or y axis through the sketch origin. The profile must lie on one side of the axis.
@@ -70,6 +70,7 @@ sheet: {"id","name","type":"sheet","sketch":sketchId,"thickness":mm,"radius":mm,
   Sheet metal. A sketch holding one "path" profile whose segments form one open chain of lines (no arcs) makes a bent sheet: the chain is one face of the sheet, the thickness lies to the left of the chain as drawn ("flip": true for the right), the sheet is "width" wide along the sketch normal, and each corner becomes a bend with inner radius "radius". A sketch with a closed shape makes a flat plate of the thickness. Holes and cuts added afterward appear in the flat pattern (Export > Flat Pattern).
 
 fillet: {"id","name","type":"fillet","radius":mm,"edges":EDGES}
+  Optional "variable": {"transition":"smooth"|"straight","points":[{"at":[x,y,z],"radius":mm},...]} gives vertices of the chosen edges radii of their own (a vertex without a point has "radius"). A point belongs to the nearest vertex of the edges, so "at" can be the corner position; "along": true puts it on the nearest place on an edge instead. Between two vertices the radius changes smoothly or in a straight line.
 chamfer: {"id","name","type":"chamfer","distance":mm,"edges":EDGES}
 shell: {"id","name","type":"shell","thickness":mm,"faces":[FACE...]}  (hollows the body; the listed faces are removed to open it)
 draft: {"id","name","type":"draft","faces":[FACE...],"neutral":PLANE,"angle":degrees}  (tilts the faces, as on a molded part: each face turns about the line where the face meets the neutral plane, and the part narrows along the normal of the neutral plane; "flip": true narrows the part the other way)
@@ -194,6 +195,7 @@ export function describeDoc(doc: PartDocument): { text: string; kept: Map<string
     if (f.type === "shell") return { ...f, faces: f.faces.map((s, k) => keep(f.id, k, s)) };
     if (f.type === "draft") return { ...f, faces: f.faces.map((s, k) => keep(f.id, k, s)), neutral: f.neutral.kind === "face" ? { kind: "face", pick: keep(f.id, f.faces.length, f.neutral.sig) } : f.neutral };
     if (f.type === "hole") return { ...f, face: keep(f.id, 0, f.face) };
+    if (f.type === "extrude" && f.upTo) return { ...f, upTo: keep(f.id, 0, f.upTo) };
     if (f.type === "orient" && f.face) return { ...f, face: keep(f.id, 0, f.face) };
     if (f.type === "pushpull") return { ...f, face: keep(f.id, 0, f.face) };
     if (f.type === "sketch" && f.plane.kind === "face") return { ...f, plane: { kind: "face", pick: keep(f.id, 0, f.plane.sig) } };
@@ -405,6 +407,17 @@ export async function resolveFeatures(raw: any[], old: PartDocument, kept: Map<s
       }
       if (!sigs.length) return `Feature "${f.id}" selects no edges`;
       f.edges = sigs;
+      if (f.type === "fillet" && f.variable !== undefined) {
+        const v = f.variable;
+        const ok = (p: any) => p && Array.isArray(p.at) && p.at.length === 3 && p.at.every((c: unknown) => typeof c === "number") && typeof p.radius === "number" && p.radius > 0;
+        if (!v || !Array.isArray(v.points) || !v.points.every(ok)) return `Fillet "${f.id}": "variable" needs "points" of the form {"at":[x,y,z],"radius":mm}`;
+        f.variable = { transition: v.transition === "straight" ? "straight" : "smooth", points: v.points.map((p: any) => ({ at: p.at, radius: p.radius, ...(p.along ? { along: true } : {}) })) };
+      }
+    } else if (f.type === "extrude" && f.upToFace) {
+      if (f.upTo === undefined) return `Extrude "${f.id}" with "upToFace" needs an "upTo" face`;
+      const s = await face(f.upTo, `Extrude "${f.id}"`);
+      if (typeof s === "string") return s;
+      f.upTo = s;
     } else if (f.type === "pushpull") {
       const s = await face(f.face, `Push/Pull "${f.id}"`);
       if (typeof s === "string") return s;

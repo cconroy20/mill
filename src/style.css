@@ -136,9 +136,14 @@ body.native.mac #helpbtn { top: 8px; }
 .row.selected { background: var(--accent-soft); color: #1d4ed8; font-weight: 550; }
 .row.selected::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: 3px; background: var(--accent); }
 .row.selected svg.ficon { color: var(--accent); }
+/* A row dragged over a sub-assembly (or the assembly name) that can take it. */
+.row.drop, #docname.drop, #left .panel-title.drop { background: var(--accent-soft); }
 /* A hidden part or a suppressed feature: the row fades, and the closed eye stays in view. */
 .row.suppressed .name { color: var(--muted); }
 .row.suppressed > :not(.rowbtn) { opacity: 0.55; }
+/* A faint part or sub-assembly (drawn as a ghost): the name is lighter and the eye stays in view at half strength. */
+.row.faint .name { color: var(--muted); }
+.row.faint .rowbtn.eye { display: inline-flex; opacity: 0.5; }
 /* Rows inside a sub-assembly, or inside the list of a part placed many times, stand in from the left, one step for each level. */
 #tree .row { margin-left: calc(var(--depth, 0) * 14px); }
 .row.group.sub .name { font-weight: 600; }
