@@ -506,13 +506,6 @@ export class FeatureImporter {
 
   private sketchOf(f: SwFeature): SwSketch {
     // The last profile that holds an outline: a lone line among the sketches of a feature is a direction or a guide.
-    // A feature with no profile of its own reuses the profile of the one before it that had one.
-    if (!f.sketches.length) {
-      for (let k = (this.index.get(f.record.id) ?? 0) - 1; k >= 0 && !f.sketches.length; k--) {
-        const g = this.tree.features[k];
-        if (g.sketches.length && /^mo(Extrusion|ICE|Cut|RevCut|Revolution)_c$|^#/.test(g.record.cls)) return this.sketchFrom(g.sketches);
-      }
-    }
     return this.sketchFrom(f.sketches);
   }
 

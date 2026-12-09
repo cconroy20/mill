@@ -103,6 +103,16 @@ test("ctc_02 reads its Shell as a Mill shell: opened at the top, 40 mm thick, in
   // One face opens the shell: the top of Boss-Extrude1, at z = 0, facing up.
   assert.equal(sh.faces.length, 1);
   assert.ok(Math.abs(sh.faces[0].c[2]) < 1e-6 && sh.faces[0].n[2] > 0.99, JSON.stringify(sh.faces[0]));
+  // Boss-Extrude4 is the stored copy of Boss-Extrude3 on the far side of the part: a 40 mm boss from y = 780 to 820.
+  assert.equal(r.failed?.name, "Boss-Extrude5");
+  assert.match(r.failed!.reason, /placement of Sketch2<3>/);
+  const e3 = r.features.find((f) => f.name === "Boss-Extrude3");
+  const e4 = r.features.find((f) => f.name === "Boss-Extrude4");
+  assert.ok(e3?.type === "extrude" && e4?.type === "extrude");
+  assert.equal(e4.distance, e3.distance);
+  assert.notEqual(e4.sketch, e3.sketch);
+  const sk4 = r.features.find((f) => f.id === e4.sketch);
+  assert.ok(sk4?.type === "sketch" && sk4.plane.kind === "base" && Math.abs(Math.abs(sk4.plane.offset ?? 0) - 780) < 1e-9, JSON.stringify(sk4));
   // The shell follows the draft, as in the file.
   const order = r.features.map((f) => f.type);
   assert.ok(order.indexOf("draft") < order.indexOf("shell"));
@@ -121,7 +131,7 @@ test("ctc_02 reads its Shell as a Mill shell: opened at the top, 40 mm thick, in
 test("ctc_03 reads its Move Face as push/pulls of the two pocket floors", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ctc_03_asme1_rc_sw1802.SLDPRT"));
-  // Everything is read; the last cut engraves splines that Mill does not match exactly yet.
+  // Every feature is read; 49 mm3 of the part (0.015%) is left where the Move Face meets two thin walls.
   assert.equal(r.failed?.name, "");
   assert.ok(r.difference < 5e-4 * r.target, `difference ${r.difference}`);
   const mv = r.features.filter((f) => f.name === "Move Face2");
