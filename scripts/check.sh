@@ -36,6 +36,10 @@ if [ "$1" != "--no-dist" ]; then
   node test/electron-smoke.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-packaged.log 2>&1; rc=$?
   tail -1 /tmp/mill-electron-packaged.log
   note desktop-packaged-app $rc
+  # The log of each launch: the start, the kernel, ready and quit; a start that did not finish and a crash, reported by the next launch.
+  node test/electron-log.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-log.log 2>&1; rc=$?
+  tail -1 /tmp/mill-electron-log.log
+  note desktop-launch-log $rc
   # Large STEP files read from disk into the geometry cache, saved, reopened, recovered and shared.
   node test/electron-geomcache.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-geomcache.log 2>&1; rc=$?
   tail -1 /tmp/mill-electron-geomcache.log

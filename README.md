@@ -47,6 +47,10 @@ chmod +x Mill-linux-x86_64.AppImage
 
 The Mac build for Apple silicon is the build in daily use. The other three are built on GitHub for each release, where the engine tests run on both kernels and a script starts and exercises the packaged app. These three have had little use on real machines.
 
+### Logs and crash reports
+
+Each launch writes a log of the start, the kernel and graphics in use, errors and crashes. Mill keeps the logs of the last 10 launches in a folder of its own: `~/Library/Logs/Mill` on a Mac, `%APPDATA%\Mill\logs` on Windows and `~/.config/Mill/logs` on Linux. Window ▸ Show Log Folder opens the folder. Crash reports go in the folder `crashes` inside. The logs name no files, and nothing is sent anywhere. When a launch did not finish starting, the next launch says so. To report a problem, send the newest log with the report.
+
 ## A first part
 
 Mill opens with a sample plate. File > New Part (or the + beside the tabs) starts an empty part. Until the plate is changed, a new part, a new assembly or a file from File > Open takes the place of the plate in the same tab.

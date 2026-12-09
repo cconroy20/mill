@@ -1,10 +1,75 @@
 // Mill desktop shell: a native window, menus and file dialogs around the web app in dist/.
-const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, net, session, shell, screen, utilityProcess, MessageChannelMain } = require("electron");
+const { app, BrowserWindow, Menu, crashReporter, dialog, ipcMain, protocol, net, session, shell, screen, utilityProcess, MessageChannelMain } = require("electron");
 const { isShared, readShared, writeShared } = require("./shared-copy.cjs");
 const { openVendorPart } = require("./vendors.cjs");
+const applog = require("./applog.cjs");
 const path = require("node:path");
 const fs = require("node:fs");
+const os = require("node:os");
 const { pathToFileURL } = require("node:url");
+
+// ---------- the log of the launch (applog.cjs) ----------
+// The folder of the logs: the system's folder for the logs of programs (~/Library/Logs/Mill on a Mac, the folder
+// AppData/Roaming/Mill/logs on Windows), or, for a launch with a profile folder of its own (the tests), a folder in
+// that profile. Crash reports go in a folder inside it, so that one folder holds what a tester sends.
+function logFolder() {
+  if (process.env.MILL_LOG_DIR) return process.env.MILL_LOG_DIR;
+  if (app.commandLine.hasSwitch("user-data-dir")) return path.join(app.getPath("userData"), "logs");
+  try {
+    return app.getPath("logs");
+  } catch {
+    return path.join(app.getPath("userData"), "logs");
+  }
+}
+const started = Date.now();
+const earlier = applog.open(logFolder());
+try {
+  if (applog.dir) app.setPath("crashDumps", path.join(applog.dir, "crashes"));
+  crashReporter.start({ uploadToServer: false });
+} catch (err) {
+  applog.line("main", `crash reports are off: ${err.message || err}`);
+}
+{
+  const system = process.platform === "darwin" ? `macOS ${process.getSystemVersion()}` : process.platform === "win32" ? `Windows ${process.getSystemVersion()}` : `${process.platform} ${os.release()}`;
+  const cpus = os.cpus();
+  applog.line("main", `Mill ${app.getVersion()} starting${app.isPackaged ? "" : " from the source folder"}`);
+  applog.line("main", `${system} on ${process.arch}: ${cpus.length} cores (${cpus[0]?.model?.trim() ?? "unknown"}), ${Math.round(os.totalmem() / 2 ** 30)} GB of memory`);
+  applog.line("main", `Electron ${process.versions.electron}, Chromium ${process.versions.chrome}, Node ${process.versions.node}`);
+  if (earlier.unfinished) applog.line("main", `the last launch did not finish starting (its log: ${earlier.unfinished})`);
+  if (earlier.ended) applog.line("main", `the last launch stopped without quitting, in a crash or a forced quit (its log: ${earlier.ended})`);
+  if (earlier.since && applog.dir) {
+    const dumps = applog.crashesSince(path.join(applog.dir, "crashes"), earlier.since);
+    if (dumps.length) applog.line("main", `crash reports since then, in the folder crashes: ${dumps.join(", ")}`);
+  }
+}
+// Errors that nothing caught in this process: written to the log, then shown, as Electron would show them.
+process.on("uncaughtException", (err) => {
+  applog.line("main", `error not caught: ${err?.stack || err}`);
+  try {
+    dialog.showErrorBox("A JavaScript error occurred in Mill", `${err?.stack || err}${applog.dir ? `\n\nThe log of this launch is in ${applog.dir}.` : ""}`);
+  } catch {
+    // no dialog before the app is ready on some systems
+  }
+});
+process.on("unhandledRejection", (why) => applog.line("main", `promise rejected and not caught: ${why?.stack || why}`));
+// Processes that stop as Mill quits are not news.
+let quitting = false;
+app.on("before-quit", () => (quitting = true));
+app.on("child-process-gone", (_ev, d) => {
+  if (quitting || d.reason === "clean-exit") return;
+  applog.line("main", `a ${d.type} process stopped: ${d.reason}, exit code ${d.exitCode}${d.serviceName || d.name ? ` (${d.serviceName || d.name})` : ""}`);
+});
+// The window says when it is ready (after the first build) and which kernel it uses.
+ipcMain.on("mill:log", (_ev, kind, text) => {
+  if (kind === "ready") {
+    applog.ready();
+    applog.line("window", `ready, ${((Date.now() - started) / 1000).toFixed(1)} s after the start`);
+  } else applog.line("window", String(text ?? "").slice(0, 4000));
+});
+app.on("will-quit", () => {
+  applog.line("main", "quit");
+  applog.quit();
+});
 
 const DIST = path.join(__dirname, "..", "dist");
 const DEV_URL = process.env.MILL_DEV_URL || "";
@@ -179,7 +244,7 @@ function buildMenu() {
     },
     { label: "Export", submenu: exportItems },
     // Not the stock window menu: its Close Window would take Cmd+W, which closes a tab here.
-    { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }, ...(isMac ? [{ type: "separator" }, { role: "front" }] : []), { type: "separator" }, cmd("Help", "help"), cmd("Quick Tutorial", "tutorial")] },
+    { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }, ...(isMac ? [{ type: "separator" }, { role: "front" }] : []), { type: "separator" }, cmd("Help", "help"), cmd("Quick Tutorial", "tutorial"), { type: "separator" }, { label: "Show Log Folder", click: () => shell.openPath(applog.dir || app.getPath("userData")) }] },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -226,9 +291,14 @@ function trimMeshCache(limit = 4e9) {
   }
 }
 
+let kernelNoted = false;
 function startKernelHost(helper = false, once = false) {
   const addon = process.env.MILL_KERNEL === "wasm" ? null : kernelAddonPath();
   const script = path.join(__dirname, "host", "kernel-host.cjs");
+  if (!kernelNoted) {
+    kernelNoted = true;
+    applog.line("main", process.env.MILL_KERNEL === "wasm" ? "the WebAssembly kernel was asked for (MILL_KERNEL=wasm)" : !addon ? "no native kernel in the app: the window uses the WebAssembly kernel" : !fs.existsSync(script) ? "the program of the kernel process is missing: the window uses the WebAssembly kernel" : `native kernel: ${addon === path.join(process.resourcesPath || "", "millkernel.node") ? "the one in the app" : "the one in the source folder"}`);
+  }
   if (!addon || !fs.existsSync(script)) return null;
   try {
     const child = utilityProcess.fork(script, [], { serviceName: "Mill geometry kernel", stdio: ["ignore", "inherit", "pipe"], env: { ...process.env, MILL_KERNEL_ADDON: addon, MILL_CACHE_DIR: geometryCache(), ...(helper ? { MILL_KERNEL_HELPER: "1" } : {}), ...(once ? { MILL_KERNEL_ONCE: "1" } : {}) } });
@@ -239,6 +309,7 @@ function startKernelHost(helper = false, once = false) {
       last = (last + String(d)).slice(-600);
     });
     child.on("exit", (code) => {
+      if (code && !quitting && !once) applog.line("kernel", `${helper ? "a helper kernel process" : "the kernel process"} stopped, exit code ${code}${last.trim() ? `: ${last.trim()}` : ""}`);
       if (kernelHost !== child) return;
       kernelHost = null;
       // The main kernel stopped: the window is told, so that a window still waiting for the kernel does not wait in vain.
@@ -255,7 +326,8 @@ function startKernelHost(helper = false, once = false) {
       }, 200);
     });
     return child;
-  } catch {
+  } catch (err) {
+    applog.line("kernel", `the kernel process could not start: ${err?.stack || err}`);
     return null;
   }
 }
@@ -317,6 +389,9 @@ ipcMain.on("mill:kernel-once", (ev, tag, memoryGB) => {
   // A process that stops before the answer (a crash in the kernel, for one, or the memory limit): the window is told,
   // so that it does not wait in vain.
   host.on("exit", (code) => {
+    if (host.memoryStop) applog.line("kernel", `a read was stopped at its memory limit of ${host.memoryStop.toFixed(1)} GB`);
+    else if (host.stopped) applog.line("kernel", "a read was stopped by the window (its time limit, or Stop)");
+    else if (code && !quitting) applog.line("kernel", `the kernel process of a read stopped, exit code ${code}`);
     try {
       if (!ev.sender.isDestroyed()) ev.sender.send("mill:kernel-once-exit", { tag, code, memory: host.memoryStop });
     } catch {
@@ -327,7 +402,9 @@ ipcMain.on("mill:kernel-once", (ev, tag, memoryGB) => {
 });
 ipcMain.on("mill:kernel-once-stop", (ev, tag) => {
   const host = onceHosts.get(`${ev.sender.id}:${tag}`);
-  if (host) host.kill();
+  if (!host) return;
+  host.stopped = true;
+  host.kill();
 });
 
 function createWindow() {
@@ -344,6 +421,20 @@ function createWindow() {
     ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 20, y: 15 } } : {}),
     webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false },
   });
+  const wc = win.webContents;
+  wc.on("did-finish-load", () => applog.line("window", "page loaded"));
+  wc.on("did-fail-load", (_ev, code, desc, _url, mainFrame) => {
+    if (mainFrame) applog.line("window", `the page did not load: ${desc} (${code})`);
+  });
+  wc.on("preload-error", (_ev, _file, err) => applog.line("window", `the bridge to the desktop app did not load: ${err?.stack || err}`));
+  wc.on("render-process-gone", (_ev, d) => applog.line("window", `the window process stopped: ${d.reason}, exit code ${d.exitCode}`));
+  // Errors in the window's console, uncaught errors among them.
+  wc.on("console-message", (ev, level, message, lineNo, source) => {
+    const e = ev && ev.level !== undefined ? ev : { level: level === 3 ? "error" : level, message, lineNumber: lineNo, sourceId: source };
+    if (e.level === "error") applog.windowError(`${e.message}${e.sourceId ? ` (${e.sourceId}:${e.lineNumber})` : ""}`);
+  });
+  win.on("unresponsive", () => applog.line("window", "the window stopped responding"));
+  win.on("responsive", () => applog.line("window", "the window responds again"));
   win.loadURL(DEV_URL || "app://mill/index.html");
   win.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
@@ -668,6 +759,19 @@ app.whenReady().then(() => {
   if (arg) pendingOpen = path.resolve(arg);
   buildMenu();
   createWindow();
+  // The graphics card by its numbers, and its driver (Windows and Linux give both). The window names the graphics too.
+  app.getGPUInfo("basic").then((info) => {
+    const d = info?.gpuDevice?.find((x) => x.active) ?? info?.gpuDevice?.[0];
+    const hex = (n) => `0x${n.toString(16).padStart(4, "0")}`;
+    if (d?.vendorId) applog.line("main", `graphics card: vendor ${hex(d.vendorId)}${d.deviceId ? `, device ${hex(d.deviceId)}` : ""}${d.driverVersion ? `, driver ${d.driverVersion}` : ""}`);
+  }).catch(() => {});
+  // A launch that never got as far as a ready window: say so once, with the way to the log.
+  if (earlier.unfinished) {
+    global.millStartNotice = earlier.unfinished;
+    dialog.showMessageBox(win, { type: "warning", message: "Mill did not finish starting last time", detail: "The log of that start is in the log folder.", buttons: ["Show Log Folder", "OK"], defaultId: 1, cancelId: 1 })
+      .then((r) => r.response === 0 && shell.openPath(applog.dir || app.getPath("userData")))
+      .catch(() => {});
+  }
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

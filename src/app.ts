@@ -144,6 +144,8 @@ interface NativeBridge {
   setUnits?(u: string): void;
   /** Tells the Export menu of the menu bar which list applies (part or assembly) and which exports can be made now. */
   setExportState?(st: { assembly: boolean; on: string[]; check: boolean; com: boolean; match: boolean; part: boolean }): void;
+  /** A line for the log of the launch (kind "note"), or "ready" once the window has finished starting. */
+  log?(kind: "note" | "ready", text?: string): void;
 }
 const native: NativeBridge | undefined = (window as any).millNative;
 if (native) document.body.classList.add("native");
@@ -7467,6 +7469,18 @@ async function main(): Promise<void> {
   renderGizmo();
 
   await kernel.init();
+  native?.log?.("note", kernel.native ? "kernel: native" : `kernel: WebAssembly${kernel.nativeProblem ? ` (the native kernel did not load: ${kernel.nativeProblem})` : ""}`);
+  if (native?.log) {
+    let gpu = "WebGL";
+    try {
+      const gl = viewer.renderer.getContext();
+      const info = gl.getExtension("WEBGL_debug_renderer_info");
+      gpu = String(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+    } catch {
+      /* the name of the graphics stays unknown */
+    }
+    native.log("note", viewer.blind ? "3D graphics: WebGL did not start, so the view is empty" : `3D graphics: ${gpu}`);
+  }
   // Every launch starts with the default part that ships with the app.
   // (Tests ask for an empty start, and for the old part after a reload, with ?empty in the address.)
   if (!testStart) {
@@ -7490,6 +7504,7 @@ async function main(): Promise<void> {
   viewer.view("iso", false);
   renderAll();
   if (state.result?.mesh) viewer.fit();
+  native?.log?.("ready");
 }
 
 /** Open the part that ships with the app (public/default-part.mill). */

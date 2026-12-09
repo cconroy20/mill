@@ -16,6 +16,8 @@ ipcRenderer.on("mill:kernel-once-exit", (ev, info) => window.postMessage({ millK
 
 contextBridge.exposeInMainWorld("millNative", {
   platform: process.platform,
+  // A line for the log of the launch; "ready" marks a window that finished starting.
+  log: (kind, text) => ipcRenderer.send("mill:log", String(kind), text === undefined ? undefined : String(text)),
   kernelConnect: () => ipcRenderer.send("mill:kernel-connect"),
   kernelOnce: (tag, memoryGB) => ipcRenderer.send("mill:kernel-once", tag, memoryGB),
   kernelOnceStop: (tag) => ipcRenderer.send("mill:kernel-once-stop", tag),
