@@ -5645,7 +5645,11 @@ function replacePlacements(ids: string[]): void {
 }
 
 /** A part tab that holds nothing yet: a new document goes into such a tab, not beside it. */
-const blankInView = (): boolean => !asm.open && features().length === 0 && !state.filePath && state.undo.length === 0 && state.redo.length === 0;
+/** The part that ships with the app, as opened at launch: the tab counts as empty until the part is changed. */
+let startDoc: PartDocument | null = null;
+const untouched = (): boolean => !asm.open && !state.filePath && state.undo.length === 0 && state.redo.length === 0;
+const untouchedStart = (): boolean => untouched() && startDoc !== null && state.doc === startDoc;
+const blankInView = (): boolean => untouched() && (features().length === 0 || state.doc === startDoc);
 
 /** Leave any tool that is half way through, and close a part that is being edited inside an assembly. */
 async function settleInView(): Promise<void> {
@@ -5842,8 +5846,9 @@ let docBuilt: Promise<void> = Promise.resolve();
 
 /** Start an assembly. The part that is open, if it has features, becomes the first part of the assembly. */
 function newAssembly(): Promise<void> {
-  // The assembly opens in its own tab. A part in view, if the part has features, becomes the first part (a copy).
-  const first = asm.open ? emptyDocument() : (JSON.parse(JSON.stringify(state.doc)) as PartDocument);
+  // The assembly opens in its own tab. A part in view, if the part has features, becomes the first part (a copy);
+  // the untouched start part counts as empty.
+  const first = asm.open || untouchedStart() ? emptyDocument() : (JSON.parse(JSON.stringify(state.doc)) as PartDocument);
   return inNewTab(() => asm.start(assemblyFromPart(first))).then(() => toast(first.features.length ? `New assembly with ${first.name}. Add Part brings in more parts` : "New assembly. Add Part brings in a part file", 4200));
 }
 
@@ -5898,7 +5903,7 @@ function importDrawing(name: string, kind: "dxf" | "svg", text: string): void {
   const left = Object.entries(r.skipped).map(([what, n]) => `${n} ${what}`).join(", ");
   const say = `Imported ${parts} from ${name}, with lengths in ${r.units}.${left ? ` Left out: ${left}.` : ""}${r.closed ? " Extrude makes the profile a solid" : " Close the open chains to make a solid"}`;
   const profile = (list: Feature[]): Feature => ({ id: newId("sk"), type: "sketch", name: nextName(list, "Profile"), plane: { kind: "base", name: "XY" }, profiles: r.profiles });
-  if (!asm.open && state.mode.kind === "idle" && features().length > 0) {
+  if (!asm.open && state.mode.kind === "idle" && features().length > 0 && !untouchedStart()) {
     addFeature(profile(features()));
     setTimeout(() => viewer.fit(), 400);
     toast(say, 7000);
@@ -5941,8 +5946,9 @@ function openText(name: string, text: string, filePath: string | null = null, no
         return;
       }
       const imp: Feature = { id: newId("im"), type: "import", name: `Import ${base}`, format: "step", data: text };
-      // A STEP file joins the part in view (as an imported solid); from an assembly, or onto an empty part, the file is a part of its own.
-      if (!asm.open && state.mode.kind === "idle" && features().length > 0) {
+      // A STEP file joins the part in view (as an imported solid); from an assembly, onto an empty part or onto the
+      // untouched start part, the file is a part of its own.
+      if (!asm.open && state.mode.kind === "idle" && features().length > 0 && !untouchedStart()) {
         addFeature(imp);
         setTimeout(() => viewer.fit(), 400);
         toast(`Imported ${name}${note}`, note ? 7000 : undefined);
@@ -7040,6 +7046,7 @@ async function loadDefaultPart(announce = true, before?: (text: string) => void)
     const text = await r.text();
     before?.(text); // while the part of the last session is still in storage
     setDocument(parseDocument(text), { fit: true });
+    startDoc = state.doc;
   } catch (err: any) {
     if (announce) toast(String(err?.message ?? err), 4000);
   }

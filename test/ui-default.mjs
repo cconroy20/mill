@@ -50,6 +50,28 @@ await step("every start opens the default part; the part from the last session c
   await page.waitForFunction(() => window.mill.state.doc.name === "Sample Plate" && window.mill.state.result?.volume > 0, null, { timeout: 60000 });
 });
 
+await step("the untouched default part counts as an empty tab: a STEP file opens in place of the part; once the part is changed, the file joins the part", async () => {
+  await page.goto(plain); await page.evaluate(() => localStorage.clear()); await page.reload();
+  await page.waitForFunction(() => window.mill?.state.ready && window.mill.state.result?.volume > 0, null, { timeout: 90000 });
+  await settle(800);
+  const text = await page.evaluate(async () => new TextDecoder().decode(await window.mill.kernel.exportSTEP()));
+  const tabs = () => st("m.tabs.list().map((t) => t.kind + ':' + t.name)");
+  await page.setInputFiles("#fileinput", { name: "plate.step", mimeType: "model/step", buffer: Buffer.from(text) });
+  await page.waitForFunction(() => window.mill.state.doc.name === "plate" && window.mill.state.result?.volume > 0, null, { timeout: 60000 });
+  await page.evaluate(() => window.mill.tabs.settled()); await settle(600);
+  assert.deepEqual(await st("s.doc.features.map((f) => f.type)"), ["import"]);
+  assert.deepEqual(await tabs(), ["part:plate"]);
+  // A fresh start again, with the default part renamed: a changed part takes the STEP file in as one more body.
+  await page.evaluate(() => localStorage.clear()); await page.reload();
+  await page.waitForFunction(() => window.mill?.state.ready && window.mill.state.doc.name === "Sample Plate" && window.mill.state.result?.volume > 0, null, { timeout: 90000 }); await settle(600);
+  await page.fill("#docname", "My plate"); await page.press("#docname", "Enter"); await settle(300);
+  await page.setInputFiles("#fileinput", { name: "plate.step", mimeType: "model/step", buffer: Buffer.from(text) });
+  await page.waitForFunction(() => window.mill.state.doc.features.at(-1)?.type === "import", null, { timeout: 60000 }); await settle(600);
+  assert.equal(await st("s.doc.name"), "My plate");
+  assert.equal(await st("s.doc.features.length"), 14);
+  assert.deepEqual(await tabs(), ["part:My plate"]);
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
 await browser.close(); await server.close();
