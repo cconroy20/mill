@@ -59,7 +59,7 @@ sketch: {"id","name","type":"sketch","plane":PLANE,"profiles":[PROFILE...]}
 extrude: {"id","name","type":"extrude","sketch":sketchId,"distance":mm,"op":"add"|"cut"}
   "add" grows along the sketch normal; "cut" removes material against the normal (into the part below a sketch on a face). Optional: "symmetric": true (half to each side), "throughAll": true (cuts only), "flip": true (reverse direction). Each extrude needs its own sketch.
 
-revolve: {"id","name","type":"revolve","sketch":sketchId,"axis":"x"|"y","angle":360,"op":"add"|"cut"}
+revolve: {"id","name","type":"revolve","sketch":sketchId,"axis":"x"|"y","angle":360,"op":"add"|"cut"}  (optional "offset": mm, moves the axis across itself within the profile plane)
   Turns the sketch about the sketch x or y axis through the sketch origin. The profile must lie on one side of the axis.
 
 loft: {"id","name","type":"loft","sketches":[sketchId,...],"op":"add"|"cut"}

@@ -3494,6 +3494,9 @@ function renderInspectorBody(): void {
     }
     case "revolve": {
       el.append(segField("Axis", [["x", "Profile X"], ["y", "Profile Y"]], () => f.axis, (v) => edit(() => (f.axis = v))));
+      const axisOffset = numField("axisOffset", "Axis offset", () => f.offset ?? 0, (v, phase) => edit(() => (f.offset = v || undefined), phase), { min: -1e6, max: 1e6 });
+      axisOffset.title = "Move the axis across itself, within the plane of the profile: along profile Y for the X axis, along profile X for the Y axis";
+      el.append(axisOffset);
       el.append(numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: -360, max: 360, step: 5, slider: [f.angle < 0 ? -360 : 0, 360] }));
       el.append(segField("Operation", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) => edit(() => (f.op = v))));
       el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile")));

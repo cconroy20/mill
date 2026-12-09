@@ -165,6 +165,9 @@ test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async
   const c = r.features.find((g) => g.name === "Cut-Extrude-Thin1");
   assert.ok(c && c.type === "extrude" && c.op === "cut");
   assert.ok(Math.abs(c.distance - 7.62) < 1e-9, `depth ${c.distance}`);
+  // The stored faces of the cut lie on its lines, so the lines are walls of the band, not its middle; their normals
+  // settle the side without a trial.
+  assert.ok(r.notes.some((n) => /^Cut-Extrude-Thin1: thickened to the left/.test(n)), r.notes.join("; "));
   const sk = r.features.find((g) => g.id === c.sketch);
   assert.ok(sk && sk.type === "sketch");
   assert.equal(sk.profiles.length, 2);
@@ -178,6 +181,26 @@ test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async
     const lens = pr.segs.map(len).sort((u, v) => u - v);
     assert.ok(Math.abs(lens[0] - 2.54) < 1e-9 && Math.abs(lens[1] - 2.54) < 1e-9, `edges ${lens}`);
   }
+});
+
+test("ftc_06 reads a rib as an extrude of the region its profile sweeps, and a boss up to a surface", async () => {
+  await initKernel();
+  const r = await importFeatures(part("nist_ftc_06_asme1_rd_sw1802.SLDPRT"));
+  // Read through the two revolves, the posts and the cut, up to a fillet whose edges are not read yet.
+  assert.equal(r.failed?.name, "Fillet2");
+  const rib = r.features.find((g) => g.name === "Rib1");
+  assert.ok(rib && rib.type === "extrude" && rib.op === "add");
+  // The wall is 25.4 mm thick about the plane of its profile.
+  assert.ok(Math.abs(rib.distance - 25.4) < 1e-9 && rib.symmetric, `distance ${rib.distance}`);
+  // Boss-Extrude4 ends on a surface that left no cap: its depth is the one that meets the stored solid.
+  const b = r.features.find((g) => g.name === "Boss-Extrude4");
+  assert.ok(b && b.type === "extrude");
+  assert.ok(Math.abs(b.distance - 46.99) < 1e-4, `depth ${b.distance}`);
+  // Revolve1 turns about a line 158.75 mm from the origin of its profile plane; Revolve2 (a ball, 107.95 mm).
+  const r1 = r.features.find((g) => g.name === "Revolve1");
+  assert.ok(r1 && r1.type === "revolve" && Math.abs(Math.abs(r1.offset ?? 0) - 158.75) < 1e-6, `offset ${r1 && (r1 as any).offset}`);
+  const r2 = r.features.find((g) => g.name === "Revolve2");
+  assert.ok(r2 && r2.type === "revolve" && Math.abs(Math.abs(r2.offset ?? 0) - 107.95) < 1e-6);
 });
 
 test("a file with no feature tree gives a reason, never a crash", async () => {

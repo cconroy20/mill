@@ -740,7 +740,10 @@ export class Engine {
     const drawing = sketchDrawing(solvedProfiles(sk));
     const sketch = drawing.sketchOnPlane(makePlane(frame));
     const axis = f.axis === "x" ? frame.x : frame.y;
-    return unify(sketch.revolve(axis, { origin: frame.o, angle }));
+    // The axis moved across itself by the offset, within the plane of the profile.
+    const across = f.axis === "x" ? frame.y : frame.x;
+    const origin: V3 = f.offset ? add(frame.o, scale(across, f.offset)) : frame.o;
+    return unify(sketch.revolve(axis, { origin, angle }));
   }
 
   /** The solid stretched through one closed shape in each of two or more sketches. */
@@ -1009,7 +1012,7 @@ export class Engine {
         const shape = this.buildRevolveSolid(f, sk, frame);
         const profiles = solvedProfiles(sk);
         const axis = f.axis === "x" ? frame.x : frame.y;
-        const toolNames = this.nameTool(shape, (faces, hashes, info, size) => nameRevolution(faces, hashes, info, f.id, frame, axis, profiles, size));
+        const toolNames = this.nameTool(shape, (faces, hashes, info, size) => nameRevolution(faces, hashes, info, f.id, frame, axis, profiles, size, f.offset ?? 0));
         const tool: Named = { shape, names: toolNames };
         entry.tool = { ...tool, op: f.op };
         take(applyOp(named(), tool, f.op));

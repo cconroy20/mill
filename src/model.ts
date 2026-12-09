@@ -195,6 +195,8 @@ export interface RevolveFeature extends FeatureBase {
   type: "revolve";
   sketch: string;
   axis: "x" | "y"; // sketch axis through the sketch origin
+  /** The axis moved this far (mm) within the profile plane, across itself: along profile Y for axis x, along profile X for axis y. */
+  offset?: number;
   angle: number; // degrees
   op: "add" | "cut";
 }
