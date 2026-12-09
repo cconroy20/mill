@@ -6021,10 +6021,10 @@ function openGroupMenu(groupId: string, x: number, y: number): void {
   const menu = $("menu");
   menu.innerHTML = "";
   const entry = (label: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
-  menu.append(entry("Make Sub-assembly", () => asm.makeSubassembly()), ...faintEntries(entry));
+  // A hidden sub-assembly has no Faint entries, as for a hidden part: its one Show unhides it.
+  const hidden = !together && asm.membersOf(groupId).every((i) => i.hidden);
+  menu.append(entry("Make Sub-assembly", () => asm.makeSubassembly()), ...(hidden ? [] : faintEntries(entry)));
   if (!together) {
-    const members = asm.membersOf(groupId);
-    const hidden = members.every((i) => i.hidden);
     menu.append(
       entry("Dissolve", () => asm.dissolveSubassembly(groupId)),
       h("hr"),
