@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld("millNative", {
   platform: process.platform,
   kernelConnect: () => ipcRenderer.send("mill:kernel-connect"),
   kernelOnce: (tag) => ipcRenderer.send("mill:kernel-once", tag),
+  kernelOnceStop: (tag) => ipcRenderer.send("mill:kernel-once-stop", tag),
   save: (opts) => ipcRenderer.invoke("mill:save", opts),
   setTitle: (opts) => ipcRenderer.invoke("mill:set-title", opts),
   setUnits: (u) => ipcRenderer.send("mill:units", u),

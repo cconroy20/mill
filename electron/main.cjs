@@ -279,9 +279,14 @@ ipcMain.on("mill:kernel-connect", (ev) => {
 });
 // A kernel process for one long job (a SolidWorks part read as features). The process ends when the window closes
 // its port, so the memory of the job goes back to the system, and the main kernel stays free for the part in view.
+// The processes of one job, by window and tag, so that a job past its time limit can be ended.
+const onceHosts = new Map();
 ipcMain.on("mill:kernel-once", (ev, tag) => {
   const host = startKernelHost(false, true);
   if (!host) return void ev.sender.postMessage("mill:kernel-once-port", { tag, native: false });
+  const key = `${ev.sender.id}:${tag}`;
+  onceHosts.set(key, host);
+  host.on("exit", () => onceHosts.delete(key));
   const { port1, port2 } = new MessageChannelMain();
   host.postMessage({ type: "port" }, [port1]);
   // A process that stops before the answer (a crash in the kernel, for one): the window is told, so that it does not wait in vain.
@@ -293,6 +298,10 @@ ipcMain.on("mill:kernel-once", (ev, tag) => {
     }
   });
   ev.sender.postMessage("mill:kernel-once-port", { tag, native: true }, [port2]);
+});
+ipcMain.on("mill:kernel-once-stop", (ev, tag) => {
+  const host = onceHosts.get(`${ev.sender.id}:${tag}`);
+  if (host) host.kill();
 });
 
 function createWindow() {

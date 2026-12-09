@@ -134,6 +134,13 @@ for (let i = 0; i < 50 && after > before; i++) { await page.waitForTimeout(100);
 console.log(`SolidWorks features read; kernel processes before ${before}, during ${during}, after ${after}`);
 if (wantNative) assert.equal(during, before + 1, "the SolidWorks read runs on a kernel process of its own");
 assert.ok(after <= before, "the kernel process of the SolidWorks read has ended");
+// A read past its time limit is stopped, and its process ends.
+const late = await page.evaluate(async (b) => { window.mill.kernel.onceLimit = 300; try { await window.mill.kernel.sldprtFeatures(new Uint8Array(b)); return "answered"; } catch (e) { return String(e.message); } finally { window.mill.kernel.onceLimit = undefined; } }, sw);
+assert.match(late, /longer than 1 minute and was stopped/);
+let left = await utilities();
+for (let i = 0; i < 50 && left > before; i++) { await page.waitForTimeout(100); left = await utilities(); }
+assert.ok(left <= before, `the kernel process of the stopped read has ended (${left} vs ${before})`);
+console.log("a read past its time limit is stopped");
 console.log("console errors:", errors.length ? errors : "none");
 fs.rmSync(out); fs.rmSync(stepOut); fs.rmSync(pdfOut);
 // A window with changes that are not saved asks before closing. Cancel keeps the window; Close lets the window go.
