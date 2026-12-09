@@ -198,7 +198,10 @@ export interface ExtrudeFeature extends FeatureBase {
   op: "add" | "cut";
   flip?: boolean;
   throughAll?: boolean; // cuts only
-  /** With throughAll: the cut goes through the first material the cut meets and stops where it comes out (SolidWorks: Up To Next). */
+  /**
+   * With throughAll: the cut goes through the first material the cut meets and stops where it comes out (SolidWorks: Up To Next).
+   * On an add, without throughAll: the extrusion grows from its profile until it meets the part.
+   */
   upToNext?: boolean;
   /** The end is the surface of the face `upTo`, extended past its edges (SolidWorks: Up To Surface). The distance does not apply. */
   upToFace?: boolean;

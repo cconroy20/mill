@@ -437,6 +437,61 @@ test("up to face: an add or a cut ends on the surface of a picked face, planar o
   eng.dispose();
 });
 
+test("up to next for an add: the boss grows from its profile until it meets the part, a slanted face or a cylinder", () => {
+  const eng = new Engine();
+  const XZ: PlaneRef = { kind: "base", name: "XZ" };
+  const air = (z: number, profiles: Profile[]): Feature => sketch("bs", { kind: "base", name: "XY", offset: z }, profiles);
+  // The wedge of the up to face test: x -20..20, y -20..0, its top slanted, z = 15 + x/4.
+  const wedge: Feature[] = [
+    sketch("ws", XZ, [{ type: "poly", pts: [[-20, 0], [20, 0], [20, 20], [-20, 10]] } as Profile]),
+    extrude("we", "ws", 20),
+  ];
+  const boss = (profiles: Profile[], extra: object = {}): Feature[] => [...wedge, air(40, profiles), extrude("b", "bs", 1, "add", { upToNext: true, flip: true, ...extra })];
+  let r = eng.rebuild(boss([{ type: "circle", x: 0, y: -10, r: 3 }]));
+  healthy(r, "boss up to next");
+  close(r.volume, 12000 + Math.PI * 9 * (40 - 15), 1e-7, "boss volume");
+  assert.ok(r.faces.some((f) => f.name?.startsWith("b.")), "the walls of the boss are named");
+  // Rolled back to before the boss, the part is the wedge alone.
+  assert.equal(r.errors.b, undefined);
+  // The same boss when the distance field says something else: the distance does not apply.
+  r = eng.rebuild(boss([{ type: "circle", x: 0, y: -10, r: 3 }], { distance: 2 }));
+  close(r.volume, 12000 + Math.PI * 9 * 25, 1e-7, "distance ignored");
+  // Symmetric does not apply either: the boss grows one way from the profile.
+  r = eng.rebuild(boss([{ type: "circle", x: 0, y: -10, r: 3 }], { symmetric: true }));
+  close(r.volume, 12000 + Math.PI * 9 * 25, 1e-7, "symmetric ignored");
+  // A profile of two shapes: each grows to the slant at its own height.
+  r = eng.rebuild(boss([{ type: "circle", x: -10, y: -10, r: 2 }, { type: "circle", x: 10, y: -10, r: 2 }]));
+  healthy(r, "two shapes");
+  close(r.volume, 12000 + Math.PI * 4 * ((40 - 12.5) + (40 - 17.5)), 1e-7, "two bosses");
+  // The profile faces away from the part: the plain error.
+  r = eng.rebuild(boss([{ type: "circle", x: 0, y: -10, r: 3 }], { flip: false }));
+  assert.match(r.errors.b ?? "", /does not reach the part/);
+  // The profile beside the part: the prism runs past without a touch.
+  r = eng.rebuild(boss([{ type: "circle", x: 100, y: -10, r: 3 }]));
+  assert.match(r.errors.b ?? "", /does not reach the part/);
+  // A profile that starts inside the part has no gap to fill.
+  r = eng.rebuild([...wedge, sketch("bs", { kind: "base", name: "XY", offset: 5 }, [{ type: "circle", x: 0, y: -10, r: 3 }]), extrude("b", "bs", 1, "add", { upToNext: true })]);
+  assert.match(r.errors.b ?? "", /does not reach the part/);
+  // Nothing to grow to.
+  r = eng.rebuild([air(10, [{ type: "circle", x: 0, y: 0, r: 3 }]), extrude("b", "bs", 1, "add", { upToNext: true })]);
+  assert.match(r.errors.b ?? "", /no part/);
+  // A boss from above onto a cylinder lying along y (radius 10, axis at z = 0): the prism under a curved face.
+  const rod: Feature[] = [sketch("rs", XZ, [{ type: "circle", x: 0, y: 0, r: 10 }]), extrude("re", "rs", 20)];
+  r = eng.rebuild([...rod, air(30, [{ type: "poly", pts: [[-2, -15], [2, -15], [2, -5], [-2, -5]] } as Profile]), extrude("b", "bs", 1, "add", { upToNext: true, flip: true })]);
+  healthy(r, "boss onto a cylinder");
+  const area = 4 * 30 - 2 * (Math.sqrt(96) + 50 * Math.asin(0.2));
+  close(r.volume, Math.PI * 100 * 20 + 10 * area, 1e-7, "boss on a cylinder volume");
+  // A pattern and a mirror of the boss: each copy grows to the slant at its own place.
+  const one = boss([{ type: "circle", x: -10, y: -10, r: 2 }]);
+  r = eng.rebuild([...one, { id: "pt", type: "pattern", name: "pt", source: "b", kind: "linear", axis: "x", count: 2, spacing: 12 } as Feature]);
+  healthy(r, "pattern of a boss up to next");
+  close(r.volume, 12000 + Math.PI * 4 * ((40 - 12.5) + (40 - 15.5)), 1e-7, "pattern volume");
+  assert.ok(r.faces.some((f) => f.name?.startsWith("b.") && f.name.includes("@1")), "the copy keeps the names of the original's walls");
+  r = eng.rebuild([...one, { id: "mr", type: "mirror", name: "mr", plane: "YZ", source: "b" } as Feature]);
+  healthy(r, "mirror of a boss up to next");
+  close(r.volume, 12000 + Math.PI * 4 * ((40 - 12.5) + (40 - 17.5)), 1e-7, "mirror volume");
+});
+
 test("a move turns the part about a line and shifts it; a copy keeps the part and adds moved copies", () => {
   const eng = new Engine();
   const feats = box(40, 20, 10); // x -20..20, y -10..10, z 0..10
