@@ -7,3 +7,5 @@ The three `.SLDPRT` files come unchanged from the NIST MBE PMI Validation and Co
 - `nist_ctc_01_asme1_rd_sw1802.SLDPRT`: 14 features (extrudes, cuts, Hole Wizard holes, fillets and a chamfer), read as Mill features by `test/sldfeat.test.ts`.
 - `nist_ftc_09_asme1_rd_sw1802.SLDPRT`: holes, slots, angled chamfers and linear patterns, one of them a pattern of a cut that Mill reads as a Pattern feature.
 - `nist_ftc_08_asme1_rc_sw1802.SLDPRT`: a fillet that runs along the faces of an earlier fillet (the edges then join two names that each hold a "|").
+- `nist_ctc_02_asme1_rc_sw1802.SLDPRT`: a drafted extrude hollowed by a Shell feature (opened at the top, 40 mm walls), read as a Mill shell by `test/sldfeat.test.ts`.
+- `nist_ctc_03_asme1_rc_sw1802.SLDPRT`: a Move Face feature that lifts two pocket floors by 5.08 mm while the sloped walls stay in their planes, read as two Push/Pull features by `test/sldfeat.test.ts`.

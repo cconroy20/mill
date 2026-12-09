@@ -92,6 +92,48 @@ test("ctc_05 reads its draft as a Mill draft and stops at the mirror of features
   assert.ok(r.features.some((f) => f.name === "Cut-Extrude3"), "the cut after the draft is read");
 });
 
+test("ctc_02 reads its Shell as a Mill shell: opened at the top, 40 mm thick, inward", async () => {
+  await initKernel();
+  const r = await importFeatures(part("nist_ctc_02_asme1_rc_sw1802.SLDPRT"));
+  // The import goes past Shell1 (it stops at a later feature).
+  assert.notEqual(r.failed?.name, "Shell1");
+  const sh = r.features.find((f) => f.name === "Shell1");
+  assert.ok(sh && sh.type === "shell", "Shell1 is a shell");
+  assert.ok(Math.abs(sh.thickness - 40) < 1e-9, `thickness ${sh.thickness}`);
+  // One face opens the shell: the top of Boss-Extrude1, at z = 0, facing up.
+  assert.equal(sh.faces.length, 1);
+  assert.ok(Math.abs(sh.faces[0].c[2]) < 1e-6 && sh.faces[0].n[2] > 0.99, JSON.stringify(sh.faces[0]));
+  // The shell follows the draft, as in the file.
+  const order = r.features.map((f) => f.type);
+  assert.ok(order.indexOf("draft") < order.indexOf("shell"));
+  // Hollowed inward: the shell takes material from the drafted block, and the stored solid agrees as far as it goes.
+  const eng = new Engine();
+  await eng.prepare(r.features);
+  const at = (name: string) => r.features.findIndex((f) => f.name === name) + 1;
+  eng.rebuild(r.features.slice(0, at("Draft1")), { mesh: false });
+  const solid = R.measureVolume(eng.body);
+  eng.rebuild(r.features.slice(0, at("Shell1")), { mesh: false });
+  const hollow = R.measureVolume(eng.body);
+  assert.ok(hollow < 0.5 * solid && hollow > 0.1 * solid, `${hollow} of ${solid}`);
+  eng.dispose();
+});
+
+test("ctc_03 reads its Move Face as push/pulls of the two pocket floors", async () => {
+  await initKernel();
+  const r = await importFeatures(part("nist_ctc_03_asme1_rc_sw1802.SLDPRT"));
+  // Everything is read; the last cut engraves splines that Mill does not match exactly yet.
+  assert.equal(r.failed?.name, "");
+  assert.ok(r.difference < 5e-4 * r.target, `difference ${r.difference}`);
+  const mv = r.features.filter((f) => f.name === "Move Face2");
+  assert.equal(mv.length, 2);
+  for (const m of mv) {
+    assert.ok(m.type === "pushpull");
+    // 0.2 inch outward, and the sloped walls stay where they were, so only the face moves.
+    assert.ok(Math.abs(m.distance - 5.08) < 1e-9, `distance ${m.distance}`);
+    assert.equal(m.alone, true);
+  }
+});
+
 test("a file with no feature tree gives a reason, never a crash", async () => {
   await initKernel();
   const r = await importFeatures(new TextEncoder().encode("ISO-10303-21;\nHEADER;\nENDSEC;\n"));

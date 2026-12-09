@@ -53,7 +53,7 @@ export const MATCH = 1e-5;
 type Version = { label: string; feature: Feature; other?: boolean };
 type Trial = { wrong: number; right: number; outside: number; missing: number };
 
-type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "chamfer" | "hole" | "lpattern" | "draft" | "skip" | "other";
+type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "chamfer" | "hole" | "lpattern" | "draft" | "shell" | "moveface" | "skip" | "other";
 
 function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
   const c = f.record.cls;
@@ -70,6 +70,8 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (/^mo(Extrusion|ICE)_c$/.test(c) || /^(Boss-)?Extrude\d+$/.test(n)) return "extrude";
   if (c === "moLPattern_c" || /^LPattern\d+$/.test(n)) return "lpattern";
   if (c === "moDraft_c" || /^Draft\d+$/.test(n)) return "draft";
+  if (c === "moShell_c" || /^Shell\d+$/.test(n)) return "shell";
+  if (c === "moMoveFace_c" || /^Move Face\d+$/.test(n)) return "moveface";
   // Reference geometry, folders, annotations and cosmetic threads add nothing to the solid.
   if (/Plane|Folder|Cabinet|Origin|RefPoint|RefAxis|CoordSys|CosmeticThread|PLine|Attribute|Sensor|Light|Camera|Comment|Note|Eqn/.test(c)) return "skip";
   // A feature of a class the reader could not name: passed over when it makes no face of the solid (the gate at the
@@ -353,6 +355,12 @@ export class FeatureImporter {
           case "draft":
             this.draft(f);
             break;
+          case "shell":
+            this.shell(f);
+            break;
+          case "moveface":
+            this.moveFace(f);
+            break;
           default:
             throw new Fail("Mill does not read this kind of feature yet");
         }
@@ -496,8 +504,9 @@ export class FeatureImporter {
   }
 
   private sketchOf(f: SwFeature): SwSketch {
-    const name = f.sketches[f.sketches.length - 1];
-    const sk = name ? this.tree.sketches.get(name) : undefined;
+    // The last profile that holds an outline: a lone line among the sketches of a feature is a direction or a guide.
+    const all = f.sketches.map((n) => this.tree.sketches.get(n)).filter((x): x is SwSketch => !!x);
+    const sk = [...all].reverse().find((x) => x.segments.some((g) => g.kind === "arc" || x.segments.length > 1)) ?? all[all.length - 1];
     if (!sk) throw new Fail("The profile of this feature was not found");
     return sk;
   }
@@ -789,6 +798,110 @@ export class FeatureImporter {
     });
     const versions: Version[] = [{ label, feature: base }, { label: `${label}, flipped`, feature: { ...base, flip: true } }];
     this.choose(f, "draft", sides.size === 1 ? [versions[[...sides][0] ? 1 : 0]] : versions, "both");
+  }
+
+  /**
+   * The faces that a feature names in its record and that existed before it: each name once, in order, from the
+   * feature's own face groups. A face the feature made itself is left out.
+   */
+  private namedBefore(f: SwFeature): SwFaceName[] {
+    const at = this.index.get(f.record.id) ?? 0;
+    const seen = new Set<string>();
+    const out: SwFaceName[] = [];
+    for (const grp of f.faceGroups ?? [])
+      for (const n of grp.names) {
+        const k = nameKey(n);
+        if (seen.has(k) || n.inner || n.feature === f.record.id) continue;
+        seen.add(k);
+        if ((this.index.get(n.feature) ?? Infinity) < at) out.push(n);
+      }
+    return out;
+  }
+
+  /**
+   * A shell. D1 is the wall thickness. Every face of the part before the shell that the record names is either kept,
+   * and then the stored solid holds a wall face named for the shell and that face, or removed to open the shell.
+   * The walls tell the side as well: the stored wall of a flat face lies inside the face as rebuilt (Mill shells
+   * inward) and a different wall depth would be a face with its own thickness (Mill has one thickness).
+   */
+  private shell(f: SwFeature): void {
+    const t = (f.params.D1 ?? 0) * 1000;
+    if (!(t > 0)) throw new Fail("The thickness of the shell is not read yet");
+    const walled = new Set<string>();
+    for (const g of this.solid?.faces ?? [])
+      for (const nm of g.names) if (nm.length === 2 && nm[0].feature === f.record.id && !nm[0].values.length) walled.add(nameKey({ feature: nm[1].feature, values: nm[1].values }));
+    if (!walled.size) throw new Fail("No face of the stored solid comes from this shell");
+    const tol = 1e-4;
+    const open: SwFaceName[] = [];
+    let inward = 0;
+    let outward = 0;
+    let other = 0;
+    for (const n of this.namedBefore(f)) {
+      if (!walled.has(nameKey(n))) {
+        open.push(n);
+        continue;
+      }
+      const m = this.findFace(n, null);
+      const g = this.solid?.faces.find((x) => x.names.some((nm) => nm.length === 2 && nm[0].feature === f.record.id && nameKey({ feature: nm[1].feature, values: nm[1].values }) === nameKey(n)));
+      if (!m || !g || !m.planar || g.type !== "PLANE" || !g.p) continue;
+      // The wall face, in the stored solid, lies a thickness inside the face of the part before the shell.
+      const d = dot(sub(g.p, m.c), m.n);
+      if (Math.abs(d + t) < tol * (1 + t)) inward++;
+      else if (Math.abs(d - t) < tol * (1 + t)) outward++;
+      else other++;
+    }
+    if (!open.length) throw new Fail("The faces that the shell opens were not found in the stored solid");
+    if (outward) throw new Fail("Mill shells inward only, and this shell thickens outward");
+    if (other && !inward) throw new Fail("The walls of this shell have more than one thickness");
+    const faces = open.map((n, k) => {
+      const m = this.findFace(n, null);
+      if (!m) throw new Fail(`Face ${k + 1} of ${f.record.name} is not in the part as rebuilt`);
+      return { c: m.c, n: m.n, ...(m.name ? { name: m.name } : {}) } as FaceSig;
+    });
+    const label = `${faces.length} face${faces.length === 1 ? "" : "s"} open, ${t.toPrecision(6)} thick`;
+    this.choose(f, "shell", [{ label, feature: { id: `sw${f.record.id}`, name: f.record.name, type: "shell", thickness: t, faces } }], "both");
+  }
+
+  /**
+   * A Move Face. D1 is the distance. The record names the moved faces among their neighbors; the stored solid shows
+   * which moved: a flat face that lies the distance off its place in the part as rebuilt, the sign telling the side
+   * (positive adds material in front of the face). Each moved face becomes a push/pull. A neighbor that leans toward
+   * the push and kept its plane did not move with the face, so then only the face moves.
+   */
+  private moveFace(f: SwFeature): void {
+    const dist = (f.params.D1 ?? 0) * 1000;
+    if (!(dist > 0)) throw new Fail("The distance of the move is not read yet");
+    const tol = 1e-4 * (1 + dist);
+    const moved: { n: SwFaceName; m: FaceMeta; d: number }[] = [];
+    for (const n of this.namedBefore(f)) {
+      const g = this.solidFace(n);
+      const m = this.findFace(n, null);
+      if (!g || !m || g.type !== "PLANE" || !g.p || !g.n || !m.planar || Math.abs(Math.abs(dot(g.n, m.n)) - 1) > 1e-6) continue;
+      const d = dot(sub(g.p, m.c), m.n);
+      if (Math.abs(d) < tol) continue;
+      if (Math.abs(Math.abs(d) - dist) < tol) moved.push({ n, m, d });
+      else throw new Fail("A face of this move lies a different distance from where it was");
+    }
+    if (!moved.length) throw new Fail("The faces that move were not found in the stored solid");
+    // The pushes and the neighbors that kept their plane, as seen from the first moved face.
+    const N = moved[0].m.n;
+    const sign = Math.sign(moved[0].d);
+    const leaning = (n: SwFaceName): boolean => {
+      const m = this.findFace(n, null);
+      const g = this.solidFace(n);
+      if (!m || !g?.p || !g.n || !m.planar || moved.some((x) => x.m.id === m.id)) return false;
+      const d = dot(sub(g.p, m.c), m.n);
+      return Math.abs(d) < tol && dot(m.n, N) * sign > 1e-3;
+    };
+    const alone = this.namedBefore(f).some(leaning);
+    moved.forEach(({ n, d }, k) => {
+      // A face is found again after each push, as the part has changed.
+      const cur = this.findFace(n, null);
+      if (!cur) throw new Fail(`A moved face of ${f.record.name} is not in the part as rebuilt`);
+      const face: FaceSig = { c: cur.c, n: cur.n, ...(cur.name ? { name: cur.name } : {}) };
+      const feature = { id: `sw${f.record.id}${k ? `_${k}` : ""}`, name: f.record.name, type: "pushpull" as const, face, distance: d, ...(alone ? { alone: true } : {}) };
+      this.choose(f, "pushpull" as Kind, [{ label: `${d > 0 ? "pushed" : "pulled"} ${Math.abs(d).toPrecision(6)}${alone ? ", the face alone" : ""}`, feature }], "both");
+    });
   }
 
   private hole(f: SwFeature): void {
