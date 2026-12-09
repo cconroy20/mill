@@ -17,7 +17,7 @@ export function dependencies(f: OrderFeature): string[] {
   if ((f.type === "extrude" || f.type === "revolve" || f.type === "sheet") && f.sketch) return [f.sketch];
   if (f.type === "sweep") return [f.sketch, f.path].filter((v): v is string => !!v);
   if (f.type === "loft") return (f.sketches ?? []).slice();
-  if (f.type === "pattern" && f.source) return [f.source];
+  if ((f.type === "pattern" || f.type === "mirror") && f.source) return [f.source];
   return [];
 }
 

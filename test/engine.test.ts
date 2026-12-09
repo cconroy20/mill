@@ -372,6 +372,23 @@ test("mirror about a base plane", () => {
   eng.dispose();
 });
 
+test("mirror of one feature copies its tool alone", () => {
+  const eng = new Engine();
+  // A bar across the YZ plane with a hole through it at x = 15; mirroring the hole alone makes a second hole at x = -15.
+  const feats: Feature[] = [
+    sketch("s", XY, [{ type: "rect", x: 0, y: 0, w: 40, h: 10 }]),
+    extrude("e", "s", 5),
+    sketch("s2", XY, [{ type: "circle", x: 15, y: 0, r: 2 }]),
+    { id: "c", type: "extrude", name: "c", sketch: "s2", distance: 5, op: "cut", flip: true },
+    { id: "m", type: "mirror", name: "m", plane: "YZ", source: "c" },
+  ];
+  const r = eng.rebuild(feats);
+  healthy(r);
+  close(r.volume, 2000 - 2 * Math.PI * 4 * 5);
+  close(r.bbox!.min[0], -20);
+  eng.dispose();
+});
+
 test("upstream edits: downstream references are found again", () => {
   const eng = new Engine();
   const feats = box();

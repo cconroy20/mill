@@ -53,7 +53,7 @@ export const MATCH = 1e-5;
 type Version = { label: string; feature: Feature; other?: boolean };
 type Trial = { wrong: number; right: number; outside: number; missing: number };
 
-type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "chamfer" | "hole" | "lpattern" | "draft" | "skip" | "other";
+type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "chamfer" | "hole" | "lpattern" | "draft" | "mirror" | "skip" | "other";
 
 function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
   const c = f.record.cls;
@@ -69,6 +69,7 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (c === "moCut_c" || /^Cut-Extrude\d+$/.test(n)) return "cut";
   if (/^mo(Extrusion|ICE)_c$/.test(c) || /^(Boss-)?Extrude\d+$/.test(n)) return "extrude";
   if (c === "moLPattern_c" || /^LPattern\d+$/.test(n)) return "lpattern";
+  if (c === "moMirrorPattern_c" || /^Mirror\d+$/.test(n)) return "mirror";
   if (c === "moDraft_c" || /^Draft\d+$/.test(n)) return "draft";
   // Reference geometry, folders, annotations and cosmetic threads add nothing to the solid.
   if (/Plane|Folder|Cabinet|Origin|RefPoint|RefAxis|CoordSys|CosmeticThread|PLine|Attribute|Sensor|Light|Camera|Comment|Note|Eqn/.test(c)) return "skip";
@@ -92,6 +93,8 @@ interface Made {
   faces?: Map<string, string>;
   /** A pattern: copy k of a face is the face of the source named with @k. */
   pattern?: true;
+  /** A mirror of features: face copies are the faces of the source with ~m. */
+  mirror?: true;
 }
 
 /**
@@ -353,6 +356,9 @@ export class FeatureImporter {
           case "draft":
             this.draft(f);
             break;
+          case "mirror":
+            this.mirror(f);
+            break;
           default:
             throw new Fail("Mill does not read this kind of feature yet");
         }
@@ -428,6 +434,14 @@ export class FeatureImporter {
       if (n.values.slice(1).some((x) => x !== 0)) return null;
       const inner = this.millName(n.inner);
       return inner ? `${inner}@${n.values[0]}` : null;
+    }
+    if (n.inner && this.made.get(n.feature)?.mirror) {
+      // The mirror image of a face of an extrude, cut or revolve: the face of the source with ~m.
+      let inner = n;
+      while (inner.inner) inner = inner.inner;
+      if (inner !== n.inner || !/^(extrude|cut|revolve|revcut)$/.test(this.made.get(inner.feature)?.kind ?? "")) return null;
+      const name = this.millName(n.inner);
+      return name ? `${name}~m` : null;
     }
     if (n.inner) {
       // A copy that a pattern or mirror made: named by the feature of the innermost name, if that feature folded the
@@ -733,6 +747,37 @@ export class FeatureImporter {
   }
 
   /**
+   * A mirror of features: a Mill mirror of the tool of each extrude, cut or revolve that it copies, across the plane
+   * of the mirror. The faces of the copies in the stored solid name the features copied. The copies of a hole are
+   * more positions of the hole, already read with it.
+   */
+  private mirror(f: SwFeature): void {
+    const seeds = new Set<number>();
+    for (const face of this.solid?.faces ?? [])
+      for (const nm of face.names) if (nm[0].feature === f.record.id && nm.length >= 2) seeds.add(nm[nm.length - 1].feature);
+    const ref = f.refs.map((r) => this.tree.planes.get(r)).find((p) => p?.frame);
+    if (!ref?.frame) throw new Fail("The plane of the mirror is not read yet");
+    const base = basePlaneOf(ref.frame);
+    if (!base || base.kind !== "base" || Math.abs(base.offset ?? 0) > 1e-6) throw new Fail("A mirror in a plane that is not through the origin is not read yet");
+    const plane = base.name;
+    let k = 0;
+    for (const seed of seeds) {
+      const m = this.made.get(seed);
+      if (m?.kind === "hole") continue;
+      if (!m || !/^(extrude|cut|revolve|revcut)$/.test(m.kind) || m.pattern) {
+        const name = this.tree.features.find((g) => g.record.id === seed)?.record.name ?? "a feature";
+        throw new Fail(`The mirror copies ${name}, which Mill cannot mirror`);
+      }
+      const id = k ? `sw${f.record.id}_${k}` : `sw${f.record.id}`;
+      const name = k ? `${f.record.name} (${k + 1})` : f.record.name;
+      this.choose(f, "mirror", [{ label: `${name} about ${plane}`, feature: { id, name, type: "mirror", plane, source: m.id } }], "both");
+      k++;
+    }
+    if (!k) this.notes.push(`${f.record.name}: no feature of the part is copied, left out`);
+    this.made.set(f.record.id, { id: `sw${f.record.id}`, kind: "other", mirror: true });
+  }
+
+  /**
    * A draft about a neutral plane. The record names the neutral face and the faces to tilt among other faces; the
    * stored solid tells them apart: the tilted faces are the planes whose normal leans from the normal of the neutral
    * face by the angle of the draft (the cones of tilted round faces open by that angle). The neutral face is the one
@@ -990,11 +1035,20 @@ export class FeatureImporter {
     const id = `sw${f.record.id}`;
     const faces = new Map<string, string>();
     const here = this.index.get(f.record.id) ?? 0;
+    const pairKey = (e: SwEdge): string => e.faces.slice(0, 2).map(nameKey).sort().join("|");
+    const later = new Set<string>();
+    for (const g of this.tree.features) if ((this.index.get(g.record.id) ?? -1) > here && g.edges) for (const e of g.edges) later.add(pairKey(e));
     f.edges.forEach((e, k) => {
       // An edge between faces of a feature further down the tree is a stale reference (the feature was moved up
       // after the edge was picked): SolidWorks cannot use the edge either.
       if (e.faces.slice(0, 2).some((n) => (this.index.get(n.feature) ?? -1) > here)) {
         this.notes.push(`${f.record.name}: edge ${k + 1} names a later feature and is left out`);
+        return;
+      }
+      // An edge that left no face of its own, while the blend made faces on other edges, and that a later blend
+      // lists again: the later blend rounds it (the stored solid shows the later blend's faces there).
+      if (!kept(k) && f.edges!.some((_, j) => kept(j)) && later.has(pairKey(e))) {
+        this.notes.push(`${f.record.name}: edge ${k + 1} is taken over by a later blend and is left out`);
         return;
       }
       const m = this.edgeOf(e, r);

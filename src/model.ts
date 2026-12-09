@@ -323,6 +323,8 @@ export interface MirrorFeature extends FeatureBase {
   plane: BasePlane;
   /** A reference plane of the part to mirror across, in place of `plane`. */
   datum?: string;
+  /** An extrude, revolve or hole whose tool is mirrored alone: the part keeps the rest as it was. */
+  source?: string;
 }
 
 /**
