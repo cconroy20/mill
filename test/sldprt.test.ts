@@ -86,3 +86,23 @@ test("the variable-radius fillets of ftc_07 list their edges and two radii for e
   const p = vars[0].params;
   assert.ok(Math.abs(p.D0 * 1000 - 12.8995) < 1e-3 && Math.abs(p.D01 * 1000 - 12.7) < 1e-9);
 });
+
+test("a reference plane gives its offset from the plane it was made from", async () => {
+  const { readStream } = await import("../src/sldprt/container.ts");
+  const { solidFaces } = await import("../src/sldprt/faces.ts");
+  const { readTree } = await import("../src/sldprt/tree.ts");
+  const offsets = (file: string) => {
+    const bytes = part(file);
+    const tree = readTree(readStream(bytes, "Contents/Config-0-ResolvedFeatures")!, solidFaces(bytes));
+    return new Map([...tree.planes.values()].map((p) => [p.name, p.offset]));
+  };
+  const near = (a: number | undefined, b: number, tol = 1e-9) => a !== undefined && Math.abs(a - b) < tol;
+  assert.ok(near(offsets("nist_ctc_03_asme1_rc_sw1802.SLDPRT").get("Plane1"), 425.45));
+  const ftc06 = offsets("nist_ftc_06_asme1_rd_sw1802.SLDPRT");
+  assert.ok(near(ftc06.get("Plane2"), -247.65) && near(ftc06.get("Plane4"), 76.2));
+  assert.ok(near(offsets("nist_ftc_11_asme1_rb_sw1802.SLDPRT").get("Plane2"), -41.9409, 1e-4));
+  // A plane at an angle has no offset run; the standard planes have none.
+  const ftc09 = offsets("nist_ftc_09_asme1_rd_sw1802.SLDPRT");
+  assert.equal(ftc09.get("Plane1"), undefined);
+  assert.equal(ftc09.get("Front Plane"), undefined);
+});

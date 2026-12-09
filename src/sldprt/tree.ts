@@ -104,6 +104,8 @@ export interface SwPlane {
   name: string;
   id: number;
   frame: SwFrame | null;
+  /** Offset of the plane from the plane it was made from, mm: the double written before the run 0, 0, 1, 0. */
+  offset?: number;
 }
 
 export interface SwTree {
@@ -320,7 +322,12 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
       const [i, j] = span(fk);
       let frame: SwFrame | null = null;
       for (let q = i; q + 96 <= j && !frame; q++) frame = frameAt(b, q);
-      planes.set(r.id, { name: r.name, id: r.id, frame });
+      let offset: number | undefined;
+      for (let q = r.at; q + 40 <= r.end && offset === undefined; q++) {
+        const d = f64(b, q);
+        if (f64(b, q + 8) === 0 && f64(b, q + 16) === 0 && f64(b, q + 24) === 1 && f64(b, q + 32) === 0 && Number.isFinite(d) && Math.abs(d) < 100) offset = d * 1000;
+      }
+      planes.set(r.id, { name: r.name, id: r.id, frame, ...(offset !== undefined ? { offset } : {}) });
     }
   });
 

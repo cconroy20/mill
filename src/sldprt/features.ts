@@ -849,7 +849,12 @@ export class FeatureImporter {
     if (!sw) {
       // The model axes, at the height of the plane or face.
       let z = 0;
-      if (sk.on.kind === "plane") z = this.tree.planes.get(sk.on.plane)?.frame?.o[2] ?? 0;
+      if (sk.on.kind === "plane") {
+        // The height of a plane made from the Front Plane. When the frame read for the plane does not face along z, that
+        // frame is not the plane's own, so the offset written in the plane's record gives the height instead.
+        const pl = this.tree.planes.get(sk.on.plane);
+        z = pl?.frame && Math.abs(Math.abs(pl.frame.n[2]) - 1) > 1e-9 && pl.offset !== undefined ? pl.offset : (pl?.frame?.o[2] ?? 0);
+      }
       else {
         const face = this.findFace(sk.on.face, null);
         if (!face) throw new Fail(`The face under ${sk.name} is not in the part as rebuilt`);
