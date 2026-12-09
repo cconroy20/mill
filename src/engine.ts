@@ -488,6 +488,29 @@ export function resolveEdges(shape: any, sigs: EdgeSig[], names: Names = new Map
   return hits.map((h) => topo.edges[h.index]);
 }
 
+/**
+ * The face of an edge that the distance of an angled chamfer runs along: of the two faces of the edge, the one whose
+ * normal at the middle of the edge looks most nearly up (+z, then +y, then +x), or the other face with `flip`.
+ */
+function distanceFace(body: any, edge: any, flip: boolean): any {
+  const topo = topoOf(body);
+  const i = topo.edges.findIndex((e) => e.isSame(edge));
+  const [a, b] = i < 0 ? [] : topo.faceOfEdge[i];
+  if (a === undefined || b === undefined) throw new Error("An edge to chamfer has no face on one side");
+  const m = topo.emeta[i].m;
+  const na = vec(topo.faces[a].normalAt(m));
+  const nb = vec(topo.faces[b].normalAt(m));
+  let up = 0;
+  for (const k of [2, 1, 0]) {
+    if (Math.abs(na[k] - nb[k]) > 1e-6) {
+      up = na[k] > nb[k] ? a : b;
+      break;
+    }
+    up = a;
+  }
+  return topo.faces[flip === (up === a) ? b : a];
+}
+
 /** Merge faces that share a surface (e.g., the two halves of a drawn circle) and their edges. */
 function unify(shape: any): any {
   try {
@@ -1031,15 +1054,21 @@ export class Engine {
         const targets = resolveEdges(body, f.edges, names, adjective);
         if (!targets.length) throw new Error("Select at least one edge");
         const noun = f.type === "fillet" ? "The fillet" : "The chamfer";
+        // A chamfer at an angle: the face of each edge that the distance runs along, and the angle in radians.
+        let along: { faces: any[]; angle: number } | undefined;
+        if (f.type === "chamfer" && f.angle !== undefined && Math.abs(f.angle - 45) > 1e-9) {
+          if (!(f.angle > 0 && f.angle < 90)) throw new Error("The angle must be between 0 and 90 degrees");
+          along = { faces: targets.map((t) => distanceFace(body, t, !!f.flip)), angle: (f.angle * Math.PI) / 180 };
+        }
         let made: Named;
         try {
-          made = this.edgeFeature(f.id, f.type, size, { shape: body, names }, targets);
+          made = this.edgeFeature(f.id, f.type, size, { shape: body, names }, targets, along);
         } catch (err) {
           // A blend as wide as a face next to the edge takes the whole face, which the kernel cannot do: a size
           // smaller by 0.5 um leaves a strip of that face too narrow to see. The strip must stay well above the
           // 0.1 um to which the kernel fits blend surfaces, or later booleans on the part go wrong without an error.
           try {
-            made = this.edgeFeature(f.id, f.type, size - Math.min(FULL_ROUND, 0.05 * size), { shape: body, names }, targets);
+            made = this.edgeFeature(f.id, f.type, size - Math.min(FULL_ROUND, 0.05 * size), { shape: body, names }, targets, along);
           } catch {
             // The kernel gives no reason here; an edge blend nearly always fails because the size does not fit.
             throw err instanceof Error && !/WebAssembly/.test(String(err)) ? err : new Error(`${noun} could not be built. The ${f.type === "fillet" ? "radius" : "distance"} is probably too large for the edges or the faces next to the edges`);
@@ -1366,14 +1395,14 @@ export class Engine {
   }
 
   /** Fillet or chamfer the given edges. The faces made along the edges are named after the edges. */
-  private edgeFeature(id: string, type: "fillet" | "chamfer", size: number, body: Named, targets: any[]): Named {
+  private edgeFeature(id: string, type: "fillet" | "chamfer", size: number, body: Named, targets: any[], along?: { faces: any[]; angle: number }): Named {
     const topo = topoOf(body.shape);
     const { edges } = namedTopo(body.shape, body.names);
     const nameOf = (t: any): string | undefined => {
       const i = topo.edges.indexOf(t); // the targets are the edge objects of this topology
       return i < 0 ? undefined : edges[i].name;
     };
-    const { shape, history } = K.edgeFeature(type, body.shape, targets, size);
+    const { shape, history } = K.edgeFeature(type, body.shape, targets, size, along);
     try {
       if (!R.isShape3D(shape)) throw new Error(`Could not ${type} as a 3d shape`);
       const names = carryNames(history, [{ faces: topo.faces, hashes: topo.hashes, names: body.names }], topoOf(shape), (cand) => {

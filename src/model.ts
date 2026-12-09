@@ -249,6 +249,13 @@ export interface ChamferFeature extends FeatureBase {
   type: "chamfer";
   distance: number;
   edges: EdgeSig[];
+  /**
+   * The angle in degrees between the chamfer and the face that the distance runs along; absent (or 45) for two equal
+   * distances. The distance runs along the face of each edge that looks most nearly up, or along the other face with
+   * `flip`.
+   */
+  angle?: number;
+  flip?: boolean;
 }
 
 export interface ShellFeature extends FeatureBase {

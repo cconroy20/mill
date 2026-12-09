@@ -30,7 +30,11 @@ export interface KernelOps {
   prism(shape: any, step: V3): any;
   /** A flat face carried along a wire. */
   pipe(wire: any, face: any): any;
-  edgeFeature(type: "fillet" | "chamfer", body: any, edges: any[], size: number): { shape: any; history: History };
+  /**
+   * Fillet or chamfer edges. A chamfer `along` faces (one for each edge) runs the distance along that face, at the
+   * angle (radians) from that face.
+   */
+  edgeFeature(type: "fillet" | "chamfer", body: any, edges: any[], size: number, along?: { faces: any[]; angle: number }): { shape: any; history: History };
   /** The body hollowed to a wall thickness, the given faces left open. Throws if the kernel cannot. */
   thicken(body: any, open: any[], thickness: number, join: "arc" | "intersection"): { shape: any; history: History };
   isValid(shape: any): boolean;
@@ -159,11 +163,12 @@ const wasmOps: KernelOps = {
       builder.delete();
     }
   },
-  edgeFeature(type, body, edges, size) {
+  edgeFeature(type, body, edges, size, along) {
     const oc: any = replicad.getOC();
     const builder = type === "fillet" ? new oc.BRepFilletAPI_MakeFillet(body.wrapped, oc.ChFi3d_FilletShape.ChFi3d_Rational) : new oc.BRepFilletAPI_MakeChamfer(body.wrapped);
     try {
-      for (const t of edges) builder.Add(size, t.wrapped);
+      if (type === "chamfer" && along) edges.forEach((t, i) => builder.AddDA(size, along.angle, t.wrapped, along.faces[i].wrapped));
+      else for (const t of edges) builder.Add(size, t.wrapped);
       return { shape: replicad.cast(builder.Shape()), history: wasmHistory(oc, builder) };
     } catch (err) {
       builder.delete();
@@ -373,7 +378,8 @@ function nativeOps(k: Addon): KernelOps {
     boolean: (a, b, op) => withHistory(k.booleanWithHistory(a.wrapped, b.wrapped, op === "add" ? "fuse" : "cut", true)),
     prism: (shape, step) => R.cast(k.prism(shape.wrapped, step)),
     pipe: (wire, face) => R.cast(k.pipe(wire.wrapped, face.wrapped)),
-    edgeFeature: (type, body, edges, size) => withHistory(k[type](body.wrapped, edges.map((e: any) => e.wrapped), size)),
+    edgeFeature: (type, body, edges, size, along) =>
+      withHistory(along && type === "chamfer" ? k.chamfer(body.wrapped, edges.map((e: any) => e.wrapped), size, along.faces.map((f: any) => f.wrapped), along.angle) : k[type](body.wrapped, edges.map((e: any) => e.wrapped), size)),
     thicken: (body, open, thickness, join) => withHistory(k.thicken(body.wrapped, open.map((o: any) => o.wrapped), -thickness, 0.001, join)),
     isValid: (shape) => k.isValid(shape.wrapped),
     failureMessage: () => null,

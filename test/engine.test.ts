@@ -221,6 +221,31 @@ test("fillet and chamfer: exact volumes", () => {
   eng.dispose();
 });
 
+test("a chamfer at an angle: the distance runs along the upper face, or along the other face flipped", () => {
+  const eng = new Engine();
+  const feats = box(40, 20, 6);
+  const r = eng.rebuild(feats);
+  const yMax = Math.max(...r.edges.map((e) => e.m[1]));
+  const zMax = Math.max(...r.edges.map((e) => e.m[2]));
+  // The long top edge on the +y side: the top face looks up, the side face looks along +y.
+  const edge = r.edges.find((e) => e.type === "LINE" && Math.abs(e.d[0]) > 0.9 && Math.abs(e.m[1] - yMax) < 1e-6 && Math.abs(e.m[2] - zMax) < 1e-6)!;
+  const tan30 = Math.tan(Math.PI / 6);
+  for (const flip of [false, true]) {
+    const c = eng.rebuild([...feats, { id: "c", type: "chamfer", name: "c", distance: 2, angle: 30, ...(flip ? { flip } : {}), edges: [sig(edge)] }]);
+    healthy(c, "angled chamfer");
+    close(c.volume, r.volume - 0.5 * 2 * 2 * tan30 * 40);
+    // The top face loses the distance across its width, or the other leg (2 tan 30) when flipped.
+    const top = c.faces.find((f) => f.planar && f.n[2] > 0.99 && Math.abs(f.c[2] - zMax) < 1e-6)!;
+    close(top.area, 40 * (20 - (flip ? 2 * tan30 : 2)));
+  }
+  // At 45 degrees the angle changes nothing.
+  const even = eng.rebuild([...feats, { id: "c", type: "chamfer", name: "c", distance: 2, angle: 45, edges: [sig(edge)] }]);
+  close(even.volume, r.volume - 0.5 * 2 * 2 * 40);
+  const bad = eng.rebuild([...feats, { id: "c", type: "chamfer", name: "c", distance: 2, angle: 90, edges: [sig(edge)] }]);
+  assert.match(bad.errors.c, /between 0 and 90/);
+  eng.dispose();
+});
+
 // Two blends of 3 mm on the two long edges of one 6 mm side meet at mid-height and take the whole side face.
 test("a fillet or chamfer as wide as the face next to the edges (a full round) builds", () => {
   for (const type of ["fillet", "chamfer"] as const) {

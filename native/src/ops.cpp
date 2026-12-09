@@ -314,7 +314,13 @@ static Napi::Value Chamfer(const Napi::CallbackInfo& info) {
     auto mk = std::make_shared<BRepFilletAPI_MakeChamfer>(ShapeObj::Of(info[0]));
     Napi::Array edges = info[1].As<Napi::Array>();
     const double d = info[2].As<Napi::Number>().DoubleValue();
-    for (uint32_t i = 0; i < edges.Length(); i++) mk->Add(d, TopoDS::Edge(ShapeObj::Of(edges.Get(i))));
+    // chamfer(shape, edges, distance, faces, angle): the distance along the face of each edge, at the angle (radians).
+    if (info.Length() >= 5 && info[3].IsArray()) {
+      Napi::Array faces = info[3].As<Napi::Array>();
+      const double angle = info[4].As<Napi::Number>().DoubleValue();
+      for (uint32_t i = 0; i < edges.Length(); i++) mk->AddDA(d, angle, TopoDS::Edge(ShapeObj::Of(edges.Get(i))), TopoDS::Face(ShapeObj::Of(faces.Get(i))));
+    } else
+      for (uint32_t i = 0; i < edges.Length(); i++) mk->Add(d, TopoDS::Edge(ShapeObj::Of(edges.Get(i))));
     mk->Build();
     if (!mk->IsDone()) throw Napi::Error::New(info.Env(), "The chamfer could not be built");
     return withHistory(info.Env(), mk);

@@ -3521,6 +3521,16 @@ function renderInspectorBody(): void {
     case "chamfer": {
       if (f.type === "fillet") el.append(numField("radius", "Radius", () => f.radius, set(f, "radius"), { min: 0.001, step: 0.5, slider: lengthSlider(f.radius, 0.15) }));
       else el.append(numField("distance", "Distance", () => f.distance, set(f, "distance"), { min: 0.001, step: 0.5, slider: lengthSlider(f.distance, 0.15) }));
+      if (f.type === "chamfer") {
+        const angle = numField("angle", "Angle", () => f.angle ?? 45, (v, phase) => edit(() => (f.angle = Math.abs(v - 45) < 1e-9 ? undefined : v), phase), { unit: "°", min: 1, max: 89, step: 5, slider: [5, 85] });
+        angle.title = "The angle between the chamfer and the face that the distance runs along. At 45° the two distances are equal";
+        el.append(angle);
+        if (f.angle !== undefined && Math.abs(f.angle - 45) > 1e-9) {
+          const flip = checkField("Flip side", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
+          flip.title = "Run the distance along the other face of each edge. At first the distance runs along the face that looks most nearly up";
+          el.append(flip);
+        }
+      }
       el.append(h("div", { class: "note" }, `${f.edges.length} edge${f.edges.length === 1 ? "" : "s"} selected.`));
       el.append(
         h(

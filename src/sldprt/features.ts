@@ -846,8 +846,14 @@ export class FeatureImporter {
     if (!f.edges?.length) throw new Fail("The edges of this feature are not read yet");
     const size = (f.params.D1 ?? 0) * 1000;
     if (!(size > 0)) throw new Fail("The size of this feature is not read yet");
-    if (kind === "chamfer" && f.params.D2 !== undefined && Math.abs(f.params.D2 - Math.PI / 4) > 1e-9 && Math.abs(f.params.D2 * 1000 - size) > 1e-9) {
-      throw new Fail("Mill makes chamfers of equal distances only");
+    // A chamfer of a distance and an angle (D2), or of two distances (D1 and D3): the angle from the face that the
+    // distance runs along. Which face that is, and from which face SolidWorks measures the angle, the stored solid
+    // settles below.
+    let angle: number | undefined;
+    if (kind === "chamfer") {
+      if (f.params.D2 !== undefined && Math.abs(f.params.D2 - Math.PI / 4) > 1e-9 && Math.abs(f.params.D2 * 1000 - size) > 1e-9) angle = (f.params.D2 * 180) / Math.PI;
+      else if (f.params.D3 !== undefined && Math.abs(f.params.D3 * 1000 - size) > 1e-9 * size) angle = (Math.atan2(f.params.D3 * 1000, size) * 180) / Math.PI;
+      if (angle !== undefined && !(angle > 0 && angle < 90)) throw new Fail(`The angle of ${f.record.name} is not one Mill can make`);
     }
     const r = this.last ?? this.build();
     const sigs: EdgeSig[] = [];
@@ -872,6 +878,15 @@ export class FeatureImporter {
       if (m.name) faces.set(`${f.record.id}:${k + 1}`, `${id}.f:${m.name}`);
     });
     this.made.set(f.record.id, { id, kind, faces });
+    if (angle !== undefined) {
+      const a = angle;
+      const base: Feature = { id, name: f.record.name, type: "chamfer", distance: size, edges: sigs };
+      const versions: Version[] = [];
+      for (const at of a === 45 ? [a] : [a, 90 - a])
+        for (const flip of [false, true]) versions.push({ label: `${size} mm at ${at.toFixed(3)} degrees${flip ? ", flipped" : ""}`, feature: { ...base, angle: at, ...(flip ? { flip } : {}) } });
+      this.choose(f, kind, versions);
+      return;
+    }
     const make = (edges: EdgeSig[]): Feature => {
       const feat: Feature = kind === "fillet" ? { id, name: f.record.name, type: "fillet", radius: size, edges } : { id, name: f.record.name, type: "chamfer", distance: size, edges };
       if (this.suppressing) feat.suppressed = true;
