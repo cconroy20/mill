@@ -363,6 +363,26 @@ export interface OrientFeature extends FeatureBase {
 }
 
 /**
+ * Move the part, or add moved copies of the part: a turn of `angle` degrees (right-hand rule) about a line, then a
+ * shift (dx, dy, dz), mm. The line runs along `axis` through `at` (the origin when left out), or along a reference
+ * axis of the part (`datum`). With `copy`, the part stays where it is and `count` copies join the part, each moved
+ * once more than the one before.
+ */
+export interface MoveFeature extends FeatureBase {
+  type: "move";
+  dx: number;
+  dy: number;
+  dz: number;
+  angle: number;
+  /** A world axis, or any direction (from an imported part). */
+  axis: "x" | "y" | "z" | V3;
+  at?: V3;
+  datum?: string;
+  copy?: boolean;
+  count?: number;
+}
+
+/**
  * Move a flat face along its normal: a positive distance adds material in front of the face, a negative distance
  * removes material behind the face. The bevels, rounds and other faces that lean toward the same side and touch
  * the face move with the face, so a chamfered or filleted edge keeps its size; with `alone` only the face moves.
@@ -412,6 +432,7 @@ export type Feature =
   | PlaneFeature
   | AxisFeature
   | OrientFeature
+  | MoveFeature
   | PushPullFeature;
 
 export type Finish = "machined" | "polished" | "matte" | "black";

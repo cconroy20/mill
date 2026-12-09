@@ -78,6 +78,7 @@ hole: {"id","name","type":"hole","face":FACE,"positions":[[x,y],...],"kind":"sim
 pattern: {"id","name","type":"pattern","source":featureId,"kind":"linear"|"circular","axis":"x"|"y"|"z","count":n,"spacing":mm or total degrees}  (repeats an extrude, revolve or hole; count includes the original; circular turns about the world axis; add "datum": axisId to repeat along or around a reference axis instead)
 orient: {"id","name","type":"orient","face":FACE,"spin":0}  (turns the whole body so that the face lies on the XY plane as the bottom, then turns the body by spin degrees about z and centers the body over the origin; "up": true puts the face on top)
 pushpull: {"id","name","type":"pushpull","face":FACE,"distance":mm}  (moves a flat face along its outward normal: a positive distance adds material in front of the face, a negative distance removes material behind the face; chamfers and fillets around the face move with the face. Use this to make an imported or finished body longer, shorter, thicker or thinner; "alone": true moves only the flat face)
+move: {"id","name","type":"move","dx":mm,"dy":mm,"dz":mm,"angle":degrees,"axis":"x"|"y"|"z"}  (moves the whole body: turns the body by angle degrees about the world axis through the origin (right-hand rule), then shifts the body by dx, dy, dz; add "datum": axisId to turn about a reference axis instead; "copy": true keeps the body where it is and adds "count" moved copies, each moved once more than the one before)
 mirror: {"id","name","type":"mirror","plane":"XY"|"XZ"|"YZ"}  (mirrors the whole body across a world plane and unites the two halves; add "datum": planeId to mirror across a reference plane instead; add "source": featureId (an extrude, revolve or hole) to mirror that feature alone)
 plane: {"id","name","type":"plane","from":PLANE,"offset":mm,"angle":0}  (a reference plane: adds no material, but a sketch, a mirror or another plane can use the plane. The plane starts as "from" and moves "offset" along the normal of that plane. Add "about":AXIS to make the plane pass through that line, turned "angle" degrees from "from" (right-hand rule about the line); a sketch on a turned plane has sketch x along the line. Without "about", the sketch axes are those of "from")
 axis: {"id","name","type":"axis","on":{"kind":"edge","pick":EDGE}} or {"id","name","type":"axis","on":{"kind":"planes","a":PLANE,"b":PLANE}}  (a reference axis: adds no material; a pattern can repeat along or around the axis. A straight edge gives the line of the edge; a circular edge gives the center line of the circle; two planes give the line where the two cross)
@@ -298,7 +299,7 @@ export function resolveMaterial(want: NonNullable<AssistReply["material"]>): { n
   return `The material "${name}" is not on the list; give {"name", "density"} with the density in g/cm^3, or use an exact name from the list`;
 }
 
-const TYPES = new Set(["orient", "pushpull", "sweep", "sheet", "loft", "import", "sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "draft", "pattern", "hole", "mirror", "plane", "axis"]);
+const TYPES = new Set(["orient", "move", "pushpull", "sweep", "sheet", "loft", "import", "sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "draft", "pattern", "hole", "mirror", "plane", "axis"]);
 
 /**
  * Turn the features of an answer into stored features: selectors become references, taken from the body
@@ -461,6 +462,11 @@ export async function resolveFeatures(raw: any[], old: PartDocument, kept: Map<s
         if (typeof b === "string") return b;
         f.on = { kind: "planes", a, b };
       } else return `Axis "${f.id}" needs "on"`;
+    } else if (f.type === "move") {
+      for (const k of ["dx", "dy", "dz", "angle"] as const) if (typeof f[k] !== "number") f[k] = 0;
+      if (f.axis !== "x" && f.axis !== "y" && f.axis !== "z") f.axis = "z";
+      if (f.datum !== undefined && !earlier(f.datum, "axis")) return `Feature "${f.id}": "${f.datum}" is not a reference axis made earlier`;
+      if (f.copy && (typeof f.count !== "number" || !Number.isInteger(f.count) || f.count < 1)) f.count = 1;
     } else if ((f.type === "mirror" || f.type === "pattern") && f.datum !== undefined) {
       const t = f.type === "mirror" ? "plane" : "axis";
       if (!earlier(f.datum, t)) return `Feature "${f.id}": "${f.datum}" is not a reference ${t} made earlier`;

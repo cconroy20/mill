@@ -1176,6 +1176,54 @@ export class Engine {
         checkSolid(entry.body, "The orientation");
         break;
       }
+      case "move": {
+        if (!body) throw new Error("Nothing to move");
+        const nums = [f.dx, f.dy, f.dz, f.angle];
+        if (!nums.every(Number.isFinite)) throw new Error("The shift and the angle must be numbers");
+        let line: { axis: V3; at: V3 };
+        if (f.datum) {
+          const a = datum(f.datum, "axis").axis!;
+          line = { axis: a.d, at: a.p };
+        } else {
+          const axis: V3 = Array.isArray(f.axis) ? f.axis : f.axis === "x" ? [1, 0, 0] : f.axis === "y" ? [0, 1, 0] : [0, 0, 1];
+          if (!(norm(axis) > 1e-12)) throw new Error("The axis of the turn has no direction");
+          line = { axis: unit(axis), at: f.at ?? [0, 0, 0] };
+        }
+        // A turn about a line through `at` is a turn about the origin and a shift of at - R at.
+        const shift = add(sub(line.at, f.angle ? rotateAbout(line.at, line.axis, f.angle) : line.at), [f.dx, f.dy, f.dz]);
+        const place: Place = { turns: f.angle ? [{ axis: line.axis, angle: f.angle }] : [], shift };
+        if (!f.angle && norm(shift) < 1e-12) break; // nothing to move yet: the part is unchanged
+        const moved = (shape: any) => {
+          let out = shape;
+          if (f.angle) out = out.rotate(f.angle, [0, 0, 0], line.axis);
+          return out.translate(...shift);
+        };
+        const byIndex = namesByIndex(body, names);
+        if (!f.copy) {
+          const shape = moved(body.clone());
+          take({ shape, names: namesFromIndex(shape, byIndex) });
+          entry.place = place;
+          this.placed.set(f.id, place);
+          checkSolid(entry.body, "The move");
+          break;
+        }
+        const count = f.count ?? 1;
+        if (!Number.isInteger(count) || count < 1 || count > 100) throw new Error("The number of copies must be a whole number from 1 to 100");
+        let acc: Named = { shape: body, names };
+        let cur: any = body.clone();
+        for (let k = 1; k <= count; k++) {
+          cur = moved(cur);
+          const copy = cur.clone();
+          const next = boolean(acc, { shape: copy, names: namesFromIndex(copy, byIndex, (n) => `${n}~c${k}`) }, "add");
+          copy.delete();
+          if (acc.shape !== body) acc.shape.delete();
+          acc = next;
+        }
+        cur.delete();
+        take(acc);
+        checkSolid(entry.body, "The copy");
+        break;
+      }
       case "pushpull": {
         if (!body) throw new Error("Nothing to push or pull");
         if (Math.abs(f.distance) < 1e-9) break; // no distance yet: the part is unchanged
@@ -1561,7 +1609,7 @@ export class Engine {
     // Frames and axes are reported where the part ends up: moved with the part by each Orient later in the list.
     // Rolled back above an Orient, the part stays where that Orient put the part when last built.
     const view: Place[] = [];
-    for (const g of features.slice(list.length)) if (g.type === "orient" && !g.suppressed && this.placed.has(g.id)) view.push(this.placed.get(g.id)!);
+    for (const g of features.slice(list.length)) if ((g.type === "orient" || (g.type === "move" && !g.copy)) && !g.suppressed && this.placed.has(g.id)) view.push(this.placed.get(g.id)!);
     const later: Place[][] = [];
     for (let i = list.length - 1, after: Place[] = view; i >= 0; i--) {
       later[i] = after;
@@ -1665,8 +1713,8 @@ export class Engine {
     if (at.length > 1) throw new Error("The part has more than one sheet metal feature. A flat pattern needs exactly one");
     const e = this.cache[at[0]];
     if (!e?.sheet) throw new Error(e?.error ?? "The sheet metal feature has an error");
-    const later = list.slice(at[0] + 1).find((g) => !g.suppressed && (g.type === "orient" || g.type === "mirror"));
-    if (later) throw new Error(`The flat pattern cannot follow ${later.name}, which turns or mirrors the part after the bends`);
+    const later = list.slice(at[0] + 1).find((g) => !g.suppressed && (g.type === "orient" || g.type === "mirror" || g.type === "move"));
+    if (later) throw new Error(`The flat pattern cannot follow ${later.name}, which moves, turns or mirrors the part after the bends`);
     return flatPattern(this.body, e.sheet);
   }
 

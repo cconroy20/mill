@@ -875,6 +875,17 @@ function toolDraft(): void {
   else setTimeout(() => focusField(["angle"]), 30);
 }
 
+function toolMove(): void {
+  if (state.mode.kind !== "idle") return;
+  if (!state.result?.mesh) {
+    toast("There is no solid yet");
+    return;
+  }
+  const f: Feature = { id: newId("mv"), type: "move", name: nextName(features(), "Move/Copy"), dx: 0, dy: 0, dz: 0, angle: 0, axis: "z" };
+  addFeature(f);
+  setTimeout(() => focusField(["dx"]), 30);
+}
+
 function toolPattern(): void {
   if (state.mode.kind !== "idle") return;
   const sf = featureById(state.selFeature);
@@ -929,7 +940,7 @@ function usesDatum(f: Feature, ids: Set<string>): boolean {
   const plane = (r: PlaneRef | undefined) => r?.kind === "datum" && ids.has(r.id);
   const axis = (r: AxisRef | undefined) => r?.kind === "datum" && ids.has(r.id);
   if (f.type === "sketch") return plane(f.plane);
-  if (f.type === "mirror" || f.type === "pattern") return !!f.datum && ids.has(f.datum);
+  if (f.type === "mirror" || f.type === "pattern" || f.type === "move") return !!f.datum && ids.has(f.datum);
   if (f.type === "plane") return plane(f.from) || axis(f.about);
   if (f.type === "axis") return f.on.kind === "planes" && (plane(f.on.a) || plane(f.on.b));
   return false;
@@ -2573,6 +2584,7 @@ function renderBanner(): void {
 
 const FEATURE_ICON: Record<Feature["type"], string> = {
   orient: "orient",
+  move: "move",
   pushpull: "pushpull",
   import: "file",
   sketch: "sketch",
@@ -3598,6 +3610,38 @@ function renderInspectorBody(): void {
             : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change"),
         ),
       );
+      break;
+    }
+    case "move": {
+      for (const [k, label] of [["dx", "Shift x"], ["dy", "Shift y"], ["dz", "Shift z"]] as const) el.append(numField(k, label, () => f[k], set(f, k), { slider: signedSlider(f[k], 1) }));
+      const turn = numField("angle", "Turn", () => f.angle, set(f, "angle"), { unit: "°", min: -360, max: 360, step: 15, slider: [-180, 180] });
+      turn.title = "Turn the part about the axis before the shift (right-hand rule)";
+      el.append(turn);
+      const axes = datumsBefore(f, "axis");
+      const opts: [string, string][] = [["x", "X"], ["y", "Y"], ["z", "Z"], ...axes.map((g): [string, string] => [g.id, g.name])];
+      if (Array.isArray(f.axis) && !f.datum) opts.push(["other", "Other"]);
+      const about = segField<string>("About", opts, () => f.datum ?? (Array.isArray(f.axis) ? "other" : f.axis), (v) =>
+        edit(() => {
+          if (v === "x" || v === "y" || v === "z") {
+            f.axis = v;
+            delete f.datum;
+            delete f.at;
+          } else if (v !== "other") f.datum = v;
+        }),
+      );
+      about.title = "The axis of the turn: a world axis through the origin, or a reference axis";
+      el.append(about);
+      if (f.at && !f.datum) el.append(h("div", { class: "note" }, `The axis runs through (${f.at.map((v) => fmtLen(v, 3)).join(", ")}).`));
+      const copy = checkField("Copy", () => !!f.copy, (v) => {
+        edit(() => {
+          f.copy = v || undefined;
+          if (v) f.count ??= 1;
+        });
+        renderInspector();
+      });
+      copy.title = "Keep the part where it is and add moved copies, each moved once more than the one before";
+      el.append(copy);
+      if (f.copy) el.append(numField("count", "Copies", () => f.count ?? 1, set(f, "count"), { unit: "", min: 1, max: 100, integer: true, slider: [1, Math.max(6, niceCeil(f.count ?? 1))] }));
       break;
     }
     case "shell": {
@@ -6930,6 +6974,9 @@ function runCommand(command: string, arg: any): void {
     case "draft":
       if (!asm.active) toolDraft();
       break;
+    case "move":
+      if (!asm.active) toolMove();
+      break;
     case "com":
       if (asm.active) asm.toggleCom();
       break;
@@ -7369,7 +7416,7 @@ const asm = new AssemblyUI({
     result: () => measure.result(),
   },
   order: { move: moveRow, rollback: () => rollbackUpTo() ?? null, setRollback: setRollback },
-  actions: { toolSketch, startSketch, finishSketch, toolExtrude, toolEdgeFeature, toolShell, toolDraft, runCommand, toolHole, enterHolePlace, toolPattern, toolMirror, toolRevolve, editSketch, selectFeature, deleteFeature, undo, redo, enterPickRefs, exitPickRefs },
+  actions: { toolSketch, startSketch, finishSketch, toolExtrude, toolEdgeFeature, toolShell, toolDraft, toolMove, runCommand, toolHole, enterHolePlace, toolPattern, toolMirror, toolRevolve, editSketch, selectFeature, deleteFeature, undo, redo, enterPickRefs, exitPickRefs },
 };
 
 void main();

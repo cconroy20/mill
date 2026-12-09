@@ -89,8 +89,8 @@ assert.deepEqual(menu.slice(-4), ["View", "Tools", "Export", "Window"], `the men
 // The Tools menu: Draft for a part, then the checks of an assembly, which are off in a part.
 const toolsMenu = () => app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === "Tools")?.submenu.items.filter((i) => i.type !== "separator").map((i) => ({ label: i.label, enabled: i.enabled })));
 const toolsList = await toolsMenu();
-assert.equal(toolsList[0]?.label, "Draft", `the Tools menu: ${JSON.stringify(toolsList)}`);
-const checkEntry = toolsList.slice(1);
+assert.deepEqual(toolsList.slice(0, 2).map((e) => e.label), ["Draft", "Move/Copy"], `the Tools menu: ${JSON.stringify(toolsList)}`);
+const checkEntry = toolsList.slice(2);
 assert.deepEqual(checkEntry, ["Check Overlaps", "Check Clearance", "Check Hole Alignment", "Match Holes", "Show Center of Mass"].map((label) => ({ label, enabled: false })), `the Tools menu: ${JSON.stringify(checkEntry)}`);
 let exportList = [];
 for (let k = 0; k < 40; k++) {
@@ -98,13 +98,14 @@ for (let k = 0; k < 40; k++) {
   if (exportList.some((e) => e.label === "STEP…" && e.enabled)) break;
   await page.waitForTimeout(100);
 }
-// With the part built, Draft is on.
+// With the part built, Draft and Move/Copy are on.
 let draftOn = false;
 for (let k = 0; k < 40 && !draftOn; k++) {
-  draftOn = !!(await toolsMenu())[0]?.enabled;
+  const t = await toolsMenu();
+  draftOn = !!(t[0]?.enabled && t[1]?.enabled);
   if (!draftOn) await page.waitForTimeout(100);
 }
-assert.ok(draftOn, "Draft is on in a part with a solid");
+assert.ok(draftOn, "Draft and Move/Copy are on in a part with a solid");
 const exportLabels = exportList.map((e) => e.label);
 for (const want of ["For 3D Printing…", "Picture PNG…", "Movie…", "STEP…", "STL…", "3MF…", "GLB…", "DXF Top View…", "Drawing…"]) assert.ok(exportLabels.includes(want), `Export menu entry ${want}: ${exportLabels}`);
 assert.ok(!exportLabels.includes("Parts List CSV…"), "a part has no parts list");

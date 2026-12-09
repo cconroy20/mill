@@ -271,6 +271,51 @@ test("a draft tilts the side faces about the neutral plane, narrowing the part t
   eng.dispose();
 });
 
+test("a move turns the part about a line and shifts it; a copy keeps the part and adds moved copies", () => {
+  const eng = new Engine();
+  const feats = box(40, 20, 10); // x -20..20, y -10..10, z 0..10
+  const near3 = (a: number[], b: number[], label: string) => a.forEach((v, i) => close(v, b[i], 1e-9, `${label}[${i}]`));
+  // A shift alone.
+  let r = eng.rebuild([...feats, { id: "m", type: "move", name: "m", dx: 5, dy: -3, dz: 7, angle: 0, axis: "z" }]);
+  healthy(r, "shift");
+  near3(r.bbox!.min, [-15, -13, 7], "shift min");
+  near3(r.bbox!.max, [25, 7, 17], "shift max");
+  close(r.volume, 8000);
+  // Names stay with the faces, and the profile's frame moves with the part.
+  const before = eng.rebuild(feats);
+  for (const f of before.faces) if (f.name) assert.ok(r.faces.some((g) => g.name === f.name), `face ${f.name} kept its name`);
+  near3(r.frames.s1.o, [5, -3, 7], "frame");
+  // A quarter turn about z through (20, 10, 0), the corner of the box, then a shift up.
+  r = eng.rebuild([...feats, { id: "m", type: "move", name: "m", dx: 0, dy: 0, dz: 1, angle: 90, axis: "z", at: [20, 10, 0] }]);
+  healthy(r, "turn");
+  // (x, y) goes to (30 - y, x - 10).
+  near3(r.bbox!.min, [20, -30, 1], "turn min");
+  near3(r.bbox!.max, [40, 10, 11], "turn max");
+  // A reference axis along x at z = 10, y = -10 (the top front edge; the XZ plane faces -y): half a turn puts the
+  // box above the line, in front of the part's old place.
+  r = eng.rebuild([
+    ...feats,
+    { id: "ax", type: "axis", name: "ax", on: { kind: "planes", a: { kind: "base", name: "XY", offset: 10 }, b: { kind: "base", name: "XZ", offset: 10 } } },
+    { id: "m", type: "move", name: "m", dx: 0, dy: 0, dz: 0, angle: 180, axis: "z", datum: "ax" },
+  ] as Feature[]);
+  healthy(r, "datum");
+  near3(r.bbox!.min, [-20, -30, 10], "datum min");
+  near3(r.bbox!.max, [20, -10, 20], "datum max");
+  // Two copies 50 mm apart along x: three boxes, the copies named apart.
+  r = eng.rebuild([...feats, { id: "m", type: "move", name: "m", dx: 50, dy: 0, dz: 0, angle: 0, axis: "z", copy: true, count: 2 }]);
+  healthy(r, "copy");
+  close(r.volume, 3 * 8000);
+  near3(r.bbox!.max, [120, 10, 10], "copy max");
+  assert.ok(r.faces.some((f) => f.name?.endsWith("~c1")) && r.faces.some((f) => f.name?.endsWith("~c2")), "copies named ~c1 and ~c2");
+  near3(r.frames.s1.o, [0, 0, 0], "a copy leaves the profile frame in place");
+  // Copies that overlap the part join it.
+  r = eng.rebuild([...feats, { id: "m", type: "move", name: "m", dx: 20, dy: 0, dz: 0, angle: 0, axis: "z", copy: true, count: 1 }]);
+  close(r.volume, 60 * 20 * 10);
+  const bad = eng.rebuild([...feats, { id: "m", type: "move", name: "m", dx: 20, dy: 0, dz: 0, angle: 0, axis: "z", copy: true, count: 0 }]);
+  assert.match(bad.errors.m, /whole number from 1 to 100/);
+  eng.dispose();
+});
+
 // Two blends of 3 mm on the two long edges of one 6 mm side meet at mid-height and take the whole side face.
 test("a fillet or chamfer as wide as the face next to the edges (a full round) builds", () => {
   for (const type of ["fillet", "chamfer"] as const) {

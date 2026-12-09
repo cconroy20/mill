@@ -217,6 +217,23 @@ await step("draft (the Tools menu): pick two side faces, set the angle, pick a f
   await shot("flow2-draft");
 });
 
+await step("move/copy (the Tools menu): shift the part, then keep it and add two moved copies", async () => {
+  await load(block);
+  await page.evaluate(() => window.mill.actions.runCommand("move")); await waitBuild();
+  assert.equal(await st("s.doc.features[2].type"), "move");
+  await typeField("dx", "100");
+  assert.deepEqual(await st("s.result.errors"), {});
+  near(await st("s.result.bbox.min[0]"), 70, 1e-9);
+  near(await st("s.result.volume"), 48000, 1e-6);
+  await page.locator('#inspector label.check:has-text("Copy") input').check(); await waitBuild();
+  assert.equal(await st("s.doc.features[2].copy"), true);
+  near(await st("s.result.volume"), 96000, 1e-6);
+  await typeField("count", "2");
+  near(await st("s.result.volume"), 144000, 1e-6);
+  near(await st("s.result.bbox.max[0]"), 230, 1e-9);
+  await shot("flow2-move");
+});
+
 console.log(results.join("\n"));
 console.log("console errors:", errors.length ? errors : "none");
 await browser.close(); await server.close();
