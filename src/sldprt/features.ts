@@ -620,12 +620,22 @@ export class FeatureImporter {
         return R.measureVolume(shape);
       } catch {
         return 0;
+      } finally {
+        shape.delete(); // the WASM kernel frees only on delete()
       }
     };
     // Shapes that share a curved surface with the stored solid (a sphere on a sphere) can fool the kernel's boolean.
-    // The cut of the shape moved by 0.01 and by 0.02 mm, run back to no move, then gives the volume.
+    // The cut of the shape moved by 0.01 and by 0.02 mm, run back to no move, then gives the volume. A move deletes
+    // the shape it moves, so each move starts from a copy.
     if (this.robust) {
-      const moved = (d: number) => once(a.translate(d * 1.3, d * 0.7, d * 1.1));
+      const moved = (d: number) => {
+        const c = a.clone().translate(d * 1.3, d * 0.7, d * 1.1);
+        try {
+          return once(c);
+        } finally {
+          c.delete();
+        }
+      };
       return Math.max(0, 2 * moved(0.01) - moved(0.02));
     }
     const v = once(a);
