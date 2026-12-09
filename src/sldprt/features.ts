@@ -358,6 +358,7 @@ export class FeatureImporter {
   private eng = new Engine();
   private target: any = null;
   private targetEng = new Engine();
+  private backEng = new Engine();
   private vt = 0;
   private doc: Feature[] = [];
   private made = new Map<number, Made>();
@@ -389,6 +390,11 @@ export class FeatureImporter {
     this.targetEng.rebuild([imp], { mesh: false });
     this.target = this.targetEng.body;
     this.vt = R.measureVolume(this.target);
+    // The stored solid is the finished part. A Body-Move/Copy later in the tree has moved it away from where the
+    // features before the move built their part, so until the move is reached the stored solid is carried back.
+    const mover = this.tree.features.find((g) => /MoveCopy/.test(g.record.cls ?? "") && !g.suppressed);
+    const mt = mover ? this.moveTransform(mover) : null;
+    if (mover && mt) await this.carryBack(mt, imp);
     this.base = { outside: 0, missing: this.vt };
     let failed: FeatureImport["failed"];
     const naming = new Set<number>();
@@ -451,6 +457,7 @@ export class FeatureImporter {
             this.moveFace(f);
             break;
           case "move":
+            if (f === mover && this.postMove) this.carryForward();
             this.moveCopy(f);
             break;
           case "mirror":
@@ -478,9 +485,54 @@ export class FeatureImporter {
     return { features: this.doc, failed, target: this.vt, volume, difference, ok, notes: this.notes };
   }
 
+  /** The stored solid as it was before the move (target and face records), kept while the features before the move are read. */
+  private postMove: { target: any; solid: SolidFaces | null } | null = null;
+
+  /** Carry the stored solid back through the move `mt`, to compare it with the features that come before the move. */
+  private async carryBack(mt: { m: number[]; t: V3 }, imp: Feature): Promise<void> {
+    const { m, t } = mt;
+    const cosA = Math.max(-1, Math.min(1, (m[0] + m[4] + m[8] - 1) / 2));
+    const angle = (Math.acos(cosA) * 180) / Math.PI;
+    let axis: V3 = [0, 0, 1];
+    if (angle > 1e-9) {
+      const w: V3 = [m[7] - m[5], m[2] - m[6], m[3] - m[1]];
+      if (norm(w) > 1e-9) axis = unit(w);
+      else {
+        const cols: V3[] = [[1 + m[0], m[3], m[6]], [m[1], 1 + m[4], m[7]], [m[2], m[5], 1 + m[8]]];
+        axis = unit(cols.sort((p, q) => norm(q) - norm(p))[0]);
+      }
+    }
+    // The point x of the stored solid came from R^T (x - t): the turn by minus the angle, then a shift of -R^T t.
+    const rt = (v: V3): V3 => [m[0] * v[0] + m[3] * v[1] + m[6] * v[2], m[1] * v[0] + m[4] * v[1] + m[7] * v[2], m[2] * v[0] + m[5] * v[1] + m[8] * v[2]];
+    const back = rt(t);
+    const inverse: Feature = { id: "swback", name: "back", type: "move", dx: -back[0], dy: -back[1], dz: -back[2], angle: -angle, axis, at: [0, 0, 0] };
+    await this.backEng.prepare([imp]);
+    this.backEng.rebuild([imp, inverse], { mesh: false });
+    if (!this.backEng.body) return;
+    this.postMove = { target: this.target, solid: this.solid };
+    this.target = this.backEng.body;
+    if (this.solid) {
+      this.solid = {
+        ...this.solid,
+        faces: this.solid.faces.map((g) => ({ ...g, p: g.p && (sub(rt(g.p), back) as V3), n: g.n && rt(g.n), a: g.a && rt(g.a) })),
+      };
+    }
+    this.base = null;
+  }
+
+  /** Put the stored solid back as the finished part, as the features after the move compare with it. */
+  private carryForward(): void {
+    if (!this.postMove) return;
+    this.target = this.postMove.target;
+    this.solid = this.postMove.solid;
+    this.postMove = null;
+    this.base = null;
+  }
+
   dispose(): void {
     this.eng.dispose();
     this.targetEng.dispose();
+    this.backEng.dispose();
   }
 
   // ---------- helpers ----------
@@ -931,11 +983,30 @@ export class FeatureImporter {
         if (end.type === 2 && d1 > 0) versions.push({ label: `${why}up to next, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
         versions.push({ label: `${why}through all`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, ...dir } });
       } else if (end.type >= 2 && end.type <= 7 && d1 > 0) versions.push({ label: `${why}${what}, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
-      else if (end.type >= 3 && end.type <= 7 && end.type !== 6) {
+      else if (end.type === 0 || (end.type >= 3 && end.type <= 7 && end.type !== 6)) {
+        // A blind end with no depth in the record (an up-to-body boss stored as blind) is searched like the rest, in
+        // either direction.
         // Up to a vertex, surface or body that left no cap in the stored solid: the depth that meets the stored solid.
-        const depth = this.searchDepth(base, kind, dir);
-        if (!depth) throw new Fail(`Mill cannot find the depth of an extrude ${what}`);
-        versions.push({ label: `${why}${what}, ${depth.toPrecision(6)} mm (found)`, feature: { ...base, distance: depth, ...dir } });
+        let found = 0;
+        let used = dir;
+        if (end.type === 0 && kind === "extrude") {
+          // A boss with no depth in the record runs up to the nearest flat face of the part that lies across the
+          // profile plane. The later features of the file may have cut the stored solid there, so no search can say.
+          const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+          let best = Infinity;
+          for (const face of (this.last ?? this.build()).faces) {
+            if (!face.planar || Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
+            const h = dot(sub(face.c, fr.o), fr.n);
+            if (Math.abs(h) > 1e-6 && Math.abs(h) < best) {
+              best = Math.abs(h);
+              used = h < 0 ? { flip: true } : {};
+            }
+          }
+          if (best < Infinity) found = best;
+        }
+        if (!found) found = this.searchDepth(base, kind, dir);
+        if (!found) throw new Fail(`Mill cannot find the depth of an extrude ${what}`);
+        versions.push({ label: `${why}${what}, ${found.toPrecision(6)} mm (found)`, feature: { ...base, distance: found, ...used } });
       } else throw new Fail(`Mill cannot find the depth of an extrude ${what}`);
     } else if (two) versions.push({ label: `${why}${d1} mm each way`, feature: { ...base, distance: 2 * d1, symmetric: true } });
     else {
@@ -1302,7 +1373,8 @@ export class FeatureImporter {
    * mates), is not rebuilt. The copy flag and the number of copies are not read yet: the move is taken as a move, and
    * a copy shows in the final comparison with the stored solid.
    */
-  private moveCopy(f: SwFeature): void {
+  /** The transform stored in a Move/Copy record: the rotation rows (row-major) and the shift in mm, or null. */
+  private moveTransform(f: SwFeature): { m: number[]; t: V3 } | null {
     const [i, j] = f.span;
     const dv = new DataView(this.stream.buffer, this.stream.byteOffset, this.stream.byteLength);
     let found: { m: number[]; t: V3 } | null = null;
@@ -1314,6 +1386,11 @@ export class FeatureImporter {
       const ortho = rows.every((r, a) => rows.every((c, b) => Math.abs(r[0] * c[0] + r[1] * c[1] + r[2] * c[2] - (a === b ? 1 : 0)) < 1e-9));
       if (ortho && Math.abs(v[13] - 1) < 1e-6 && v.slice(10, 13).every((x) => Math.abs(x) < 10)) found = { m, t: [v[10] * 1000, v[11] * 1000, v[12] * 1000] };
     }
+    return found;
+  }
+
+  private moveCopy(f: SwFeature): void {
+    const found = this.moveTransform(f);
     if (!found) throw new Fail("This Move/Copy holds no transform that Mill reads (a body placed by mates cannot be rebuilt)");
     const { m, t } = found;
     // The turn as an axis and an angle: the angle from the trace, the axis from the part of the matrix that is
@@ -1346,6 +1423,7 @@ export class FeatureImporter {
     const prev = this.tree.features[at - 1];
     if (!prev || !this.solid) return false;
     const mid: V3[] = [];
+    const alts: { N: V3; c: number }[] = [];
     let N: V3 | null = null;
     for (const g of this.solid.faces) {
       if (g.type !== "PLANE" || !g.p || !g.n) continue;
@@ -1359,21 +1437,59 @@ export class FeatureImporter {
       N ??= n;
       mid.push(scale(add(g.p, twin.p!), 0.5));
     }
-    if (!N || !mid.length) return false;
-    const o = mid[0];
-    if (mid.some((q) => Math.abs(dot(sub(q, o), N!)) > 1e-6 * (1 + norm(o)))) return false;
+    if (!N || !mid.length) {
+      // The copy numbers its walls differently from the original: look for the base plane that carries every flat face
+      // of the copy onto a flat face of the original (the normals match up to sign).
+      const mine = this.solid.faces.filter((g) => g.type === "PLANE" && g.p && g.n && g.names.some((nm) => nm[nm.length - 1].feature === f.record.id));
+      const theirs = this.solid.faces.filter((q) => q.type === "PLANE" && q.p && q.n && q.names.some((nm) => nm.length === 1 && nm[0].feature === prev.record.id));
+      if (!mine.length || !theirs.length) return false;
+      // The plane through c with normal a turns the plane (p, n) into the plane (p - 2 (a.p - c) a, n - 2 (a.n) a).
+      const carries = (a: V3, c: number, g: SolidFace, h: SolidFace): boolean => {
+        const nr = sub(h.n!, scale(a, 2 * dot(h.n!, a)));
+        const pr = sub(h.p!, scale(a, 2 * (dot(a, h.p!) - c)));
+        return Math.abs(Math.abs(dot(nr, g.n!)) - 1) < 1e-6 && Math.abs(dot(g.n!, sub(pr, g.p!))) < 1e-6 * (1 + norm(pr));
+      };
+      // Several planes can carry the same flat faces (a slanted wall lies in the mirror of its plane about more than one
+      // base plane): each is a version, and the stored solid settles which.
+      for (const a of AXES) {
+        const g0 = mine.find((g) => Math.abs(dot(g.n!, a)) > 1e-6);
+        if (!g0) continue;
+        for (const h of theirs) {
+          const c = dot(a, h.p!) - dot(g0.n!, sub(h.p!, g0.p!)) / (2 * dot(g0.n!, a));
+          if (!mine.every((g) => theirs.some((q) => carries(a, c, g, q)))) continue;
+          if (!alts.some((q) => q.N === a && Math.abs(q.c - c) < 1e-6)) alts.push({ N: a, c });
+        }
+      }
+      if (!alts.length) return false;
+    } else {
+      const o = mid[0];
+      if (mid.some((q) => Math.abs(dot(sub(q, o), N!)) > 1e-6 * (1 + norm(o)))) return false;
+      alts.push({ N, c: dot(N, o) });
+    }
     // Mill mirrors the tool of the original alone across the plane, so an edit of the original follows into the copy.
     const src = this.made.get(prev.record.id);
     if (!src || !/^(extrude|cut|revolve|revcut)$/.test(src.kind)) return false;
-    const plane = basePlaneOf({ x: [1, 0, 0], y: [0, 1, 0], n: N, o });
-    if (!plane || plane.kind !== "base") throw new Fail("Mill mirrors across the three base planes only, and this mirror plane is slanted");
     const id = `sw${f.record.id}`;
-    const where: { plane: "XY" | "XZ" | "YZ"; datum?: string } = { plane: plane.name as "XY" };
-    if (Math.abs(plane.offset ?? 0) > 1e-6) {
-      this.doc.push({ id: `${id}p`, name: `${f.record.name} plane`, type: "plane", from: plane, angle: 0, offset: 0 } as Feature);
-      where.datum = `${id}p`;
+    const versions: Version[] = [];
+    alts.forEach((alt, k) => {
+      const plane = basePlaneOf({ x: [1, 0, 0], y: [0, 1, 0], n: alt.N, o: scale(alt.N, alt.c) });
+      if (!plane || plane.kind !== "base") throw new Fail("Mill mirrors across the three base planes only, and this mirror plane is slanted");
+      const where: { plane: "XY" | "XZ" | "YZ"; datum?: string } = { plane: plane.name as "XY" };
+      if (Math.abs(plane.offset ?? 0) > 1e-6) {
+        const pid = alts.length > 1 ? `${id}p${k}` : `${id}p`;
+        this.doc.push({ id: pid, name: `${f.record.name} plane`, type: "plane", from: plane, angle: 0, offset: 0 } as Feature);
+        where.datum = pid;
+      }
+      versions.push({ label: `${prev.record.name} about ${plane.name} ${(plane.offset ?? 0).toPrecision(6)}`, feature: { id, name: f.record.name, type: "mirror", ...where, source: src.id } as Feature });
+    });
+    this.choose(f, "mirror", versions, "both");
+    // Drop the planes of the versions that were not kept.
+    const kept = (this.doc.find((g) => g.id === id) as { datum?: string } | undefined)?.datum;
+    for (const v of versions) {
+      const pid = (v.feature as { datum?: string }).datum;
+      if (pid && pid !== kept) this.doc.splice(this.doc.findIndex((g) => g.id === pid), 1);
     }
-    this.choose(f, "mirror", [{ label: `${prev.record.name} about ${plane.name} ${(plane.offset ?? 0).toPrecision(6)}`, feature: { id, name: f.record.name, type: "mirror", ...where, source: src.id } as Feature }], "both");
+    this.build();
     this.made.set(f.record.id, { ...src, sides: new Map([...(src.sides ?? [])].map(([k, v]) => [k, v] as [number, string])), suffix: "~m" });
     return true;
   }
