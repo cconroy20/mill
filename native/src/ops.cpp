@@ -22,8 +22,11 @@
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
+#include <TopLoc_Location.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <Geom_Circle.hxx>
+#include <ShapeFix_Face.hxx>
 #include <ShapeFix_Solid.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopTools_ListOfShape.hxx>
@@ -271,6 +274,23 @@ static Napi::Value Unify(const Napi::CallbackInfo& info) {
   });
 }
 
+// faceOnSurface(face, onto): the face rebuilt on the surface of `onto` (the same surface, not a copy), its outer
+// boundary unchanged; null if that fails. Faces on one surface merge in a boolean.
+static Napi::Value FaceOnSurface(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    TopoDS_Face face = TopoDS::Face(ShapeObj::Of(info[0]));
+    TopoDS_Face onto = TopoDS::Face(ShapeObj::Of(info[1]));
+    TopLoc_Location loc;
+    Handle(Geom_Surface) surface = BRep_Tool::Surface(onto, loc);
+    TopoDS_Wire wire = TopoDS::Wire(BRepTools::OuterWire(face).Moved(loc.Inverted()));
+    BRepBuilderAPI_MakeFace mk(surface, wire, true);
+    if (!mk.IsDone()) return info.Env().Null();
+    ShapeFix_Face fix(mk.Face());
+    fix.Perform();
+    return ShapeObj::Make(info.Env(), fix.Face().Moved(loc));
+  });
+}
+
 // ---------- edges and walls ----------
 
 // fillet(shape, edges, radius) and chamfer(shape, edges, distance): { shape, history }.
@@ -366,6 +386,7 @@ void initOps(Napi::Env env, Napi::Object exports) {
   addFn(env, exports, "transform", Transform);
   addFn(env, exports, "located", Located);
   addFn(env, exports, "prism", Prism);
+  addFn(env, exports, "faceOnSurface", FaceOnSurface);
   addFn(env, exports, "revolve", Revolve);
   addFn(env, exports, "loft", Loft);
   addFn(env, exports, "pipe", Pipe);

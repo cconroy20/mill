@@ -121,7 +121,8 @@ static Napi::Value FaceNormal(const Napi::CallbackInfo& info) {
 }
 
 // surfaceData(face): the numbers of a simple surface. Cylinder: { p, d, r }. Cone: { p, d, r, angle }.
-// Sphere: { p, r }. Torus: { p, d, r, r2 }. Plane: { p, d }. Null for any other surface.
+// Sphere: { p, r }. Torus: { p, d, r, r2 }. Plane: { p, d }. A surface of linear extrusion: { d }, the direction of
+// the sweep. Null for any other surface.
 static Napi::Value SurfaceData(const Napi::CallbackInfo& info) {
   return guarded(info, [&]() -> Napi::Value {
     Napi::Env env = info.Env();
@@ -153,6 +154,11 @@ static Napi::Value SurfaceData(const Napi::CallbackInfo& info) {
         gp_Sphere c = s.Sphere();
         o.Set("p", fromPnt(env, c.Location()));
         o.Set("r", c.Radius());
+        return o;
+      }
+      case GeomAbs_SurfaceOfExtrusion: {
+        gp_Dir d = s.Direction();
+        o.Set("d", fromXYZ(env, d.X(), d.Y(), d.Z()));
         return o;
       }
       case GeomAbs_Torus: {

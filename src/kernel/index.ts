@@ -38,6 +38,11 @@ export interface KernelOps {
   failureMessage(err: unknown): string | null;
   /** The kind of surface of a face, with the numbers of a simple one: a point, an axis or normal, a radius. */
   surface(face: any): SurfaceData;
+  /**
+   * The face rebuilt on the surface of `onto` (the same surface, not a copy), its outer boundary unchanged; null if
+   * the kernel cannot. The boundary must lie on that surface. Faces on one surface merge in a boolean.
+   */
+  faceOnSurface(face: any, onto: any): any | null;
   /** The kind of curve of an edge, with the center, axis and radius of a circle. */
   curve(edge: any): CurveData;
   /** The smallest distance between two shapes and the two points that are that close. */
@@ -62,6 +67,8 @@ export interface SurfaceData {
   p?: V3;
   d?: V3;
   r?: number;
+  /** The direction in which a surface swept along a line (a surface of linear extrusion) runs. */
+  extrusion?: V3;
 }
 export interface CurveData {
   type: "line" | "circle" | "other";
@@ -216,9 +223,38 @@ const wasmOps: KernelOps = {
       }
       if (t === T.GeomAbs_Cone) return { type: "cone" };
       if (t === T.GeomAbs_Torus) return { type: "torus" };
+      if (t === T.GeomAbs_SurfaceOfExtrusion) {
+        const d = s.Direction();
+        const out: SurfaceData = { type: "other", extrusion: [d.X(), d.Y(), d.Z()] };
+        d.delete?.();
+        return out;
+      }
       return { type: "other" };
     } finally {
       s.delete?.();
+    }
+  },
+  faceOnSurface(face, onto) {
+    const oc: any = replicad.getOC();
+    const loc = new oc.TopLoc_Location();
+    const made: any[] = [loc];
+    try {
+      // The surface as stored, with the place of the face; the boundary is built on that surface where the face is.
+      const surface = oc.BRep_Tool.Surface(onto.wrapped, loc);
+      const back = loc.Inverted();
+      made.push(back);
+      const wire = oc.TopoDS.Wire(oc.BRepTools.OuterWire(face.wrapped).Moved(back, false));
+      const mk = new oc.BRepBuilderAPI_MakeFace(surface, wire, true);
+      made.push(mk);
+      if (!mk.IsDone()) return null;
+      const fix = new oc.ShapeFix_Face(mk.Face());
+      made.push(fix);
+      fix.Perform();
+      return replicad.cast(fix.Face().Moved(loc, false));
+    } catch {
+      return null;
+    } finally {
+      for (const m of made) m.delete?.();
     }
   },
   curve(edge) {
@@ -343,9 +379,15 @@ function nativeOps(k: Addon): KernelOps {
     failureMessage: () => null,
     surface(face) {
       const names: Record<string, SurfaceData["type"]> = { PLANE: "plane", CYLINDRE: "cylinder", CONE: "cone", SPHERE: "sphere", TORUS: "torus" };
-      const type = names[k.surfaceType(face.wrapped)] ?? "other";
+      const kind = k.surfaceType(face.wrapped);
+      if (kind === "EXTRUSION_SURFACE") return { type: "other", extrusion: k.surfaceData(face.wrapped).d };
+      const type = names[kind] ?? "other";
       const d = type === "cylinder" || type === "sphere" ? k.surfaceData(face.wrapped) : null;
       return d ? { type, p: d.p, d: d.d, r: d.r } : { type };
+    },
+    faceOnSurface(face, onto) {
+      const out = k.faceOnSurface(face.wrapped, onto.wrapped);
+      return out ? R.cast(out) : null;
     },
     curve(edge) {
       const t = k.curveType(edge.wrapped);

@@ -139,3 +139,22 @@ test("an imported V-block: an end face pulls out with its bevels, and the top pu
   healthy(thicker);
   near(size(thicker)[2], size(r)[2] + 1, 1e-6);
 });
+
+test("a wall swept from a spline stays one face when the top pulls out", async () => {
+  const text = fs.readFileSync(new URL("./fixtures/spline-wall.step", import.meta.url), "utf8");
+  const doc: Feature[] = [{ id: "i", type: "import", name: "i", format: "step", data: text } as Feature];
+  const e = new Engine();
+  await e.prepare(doc);
+  const r0 = e.rebuild(doc);
+  const walls = (r: BuildResult) => r.faces.filter((f) => f.type === "EXTRUSION_SURFACE").length;
+  assert.equal(walls(r0), 1);
+  for (const d of [5, -3]) {
+    const r1 = e.rebuild([...doc, pp(topOf(r0), d)]);
+    assert.deepEqual(r1.errors, {});
+    healthy(r1);
+    assert.equal(r1.faces.length, r0.faces.length, `faces after ${d}`);
+    assert.equal(walls(r1), 1, `the spline wall after ${d}`);
+    near(r1.volume, r0.volume * (10 + d) / 10, 1e-6);
+  }
+  e.dispose();
+});

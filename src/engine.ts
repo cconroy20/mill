@@ -1288,7 +1288,8 @@ export class Engine {
       return { shape, names };
     };
     const sweep = (shape: any): any => K.prism(shape, step);
-    if (moved.length === 1) return named(sweep(topo.faces[moved[0]]));
+    const finish = (shape: any): Named => named(this.onWalls(shape, topo, moved, step, size));
+    if (moved.length === 1) return finish(sweep(topo.faces[moved[0]]));
     // Faces that share an edge give blocks that share a wall. Sweeping all the faces at once makes each shared
     // wall one face, used by two blocks; the faces used once are the skin of the whole swept solid.
     try {
@@ -1304,7 +1305,7 @@ export class Engine {
       for (const fi of moved) want += norm(step) * topo.fmeta[fi].area;
       const got = R.measureVolume(solid);
       // A face sweeps at most its area times the travel, so the total is a bound from above.
-      if (isValidShape(solid) && got > 0 && got < want * (1 + 1e-6) + 1e-12) return named(solid);
+      if (isValidShape(solid) && got > 0 && got < want * (1 + 1e-6) + 1e-12) return finish(solid);
     } catch {
       /* fall through to the slow way */
     }
@@ -1320,7 +1321,48 @@ export class Engine {
         tool = joined;
       }
     }
-    return tool!;
+    return finish(tool!.shape);
+  }
+
+  /**
+   * The swept solid with each side wall that carries on a wall of the body rebuilt on the surface of that wall, so
+   * the boolean merges the two into one face. Planes and cylinders merge on their own; a wall swept from a spline
+   * (a surface of linear extrusion along the travel) would keep a seam line where the old wall ends.
+   */
+  private onWalls(tool: any, topo: Topo, moved: number[], step: V3, size: number): any {
+    const along = unit(step);
+    const tol = 1e-6 * size;
+    // The walls of the body next to the moved faces that are swept along the travel, with the edge each shares.
+    const walls: { face: any; at: any }[] = [];
+    const isMoved = new Set(moved);
+    topo.faceOfEdge.forEach((fs, ei) => {
+      if (fs.length !== 2 || isMoved.has(fs[0]) === isMoved.has(fs[1])) return;
+      const wi = isMoved.has(fs[0]) ? fs[1] : fs[0];
+      if (topo.fmeta[wi].type !== "EXTRUSION_SURFACE") return;
+      const d = K.surface(topo.faces[wi]).extrusion;
+      if (d && Math.abs(dot(d, along)) > 1 - 1e-9) walls.push({ face: topo.faces[wi], at: K.vertex(topo.emeta[ei].m) });
+    });
+    if (!walls.length) return tool;
+    const done = () => walls.forEach((w) => w.at.delete?.());
+    const faces = (tool.faces as any[]).map((g) => {
+      if (g.geomType !== "EXTRUSION_SURFACE") return g.clone();
+      // The side wall swept from the shared edge holds the middle of that edge.
+      const wall = walls.find((w) => (K.distance(w.at, g)?.distance ?? Infinity) < tol);
+      return (wall && K.faceOnSurface(g, wall.face)) || g.clone();
+    });
+    done();
+    try {
+      const rebuilt: any = R.makeSolid(faces);
+      const before = R.measureVolume(tool);
+      if (isValidShape(rebuilt) && Math.abs(R.measureVolume(rebuilt) - before) <= 1e-6 * before) {
+        tool.delete();
+        return rebuilt;
+      }
+      rebuilt.delete?.();
+    } catch {
+      /* keep the swept solid as it was */
+    }
+    return tool;
   }
 
   /** Fillet or chamfer the given edges. The faces made along the edges are named after the edges. */
