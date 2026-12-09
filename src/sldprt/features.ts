@@ -612,7 +612,15 @@ export class FeatureImporter {
       const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id);
       if (part && part.values[0] === 1 && part.values.slice(1).every((x) => x === 0)) return Math.abs(dot(sub(face.p, fr.o), fr.n));
     }
-    return 0;
+    // A cap named as a start cap that lies off the profile plane is the end cap seen from the other side (a boss
+    // whose profile plane is clear of the part).
+    let far = 0;
+    for (const face of this.solid?.faces ?? []) {
+      if (face.type !== "PLANE" || !face.p || !face.n || Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
+      const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id);
+      if (part && part.values[0] === 0 && part.values.slice(1).every((x) => x === 0)) far = Math.max(far, Math.abs(dot(sub(face.p, fr.o), fr.n)));
+    }
+    return far > 1e-6 * (1 + Math.hypot(...fr.o)) ? far : 0;
   }
 
   /** For the log: the direction of an extrude along the normal of the SolidWorks sketch. */
@@ -628,7 +636,8 @@ export class FeatureImporter {
     // D2 is the depth of a second direction, which Mill has when the two depths are equal; D3 is a draft angle.
     const two = f.params.D2 !== undefined;
     if (two && Math.abs(f.params.D2 - (f.params.D1 ?? -1)) > 1e-12) throw new Fail("Mill extrudes to equal depths on the two sides only");
-    if (f.params.D3) throw new Fail("Mill cannot draft an extrude yet");
+    const taper = f.params.D3 ?? 0;
+    if (taper && !(Math.abs(taper) < Math.PI / 2)) throw new Fail("The angle of the draft is not read yet");
     const sk = this.sketchOf(f);
     const { id: sketch, sides } = this.sketch(sk, f.record.id);
     // Up to a vertex, a surface or the next face: no D1, and the depth is the height of the end cap.
@@ -674,6 +683,27 @@ export class FeatureImporter {
     if (!versions.length) throw new Fail("The depth of this feature is not read yet");
     this.made.set(f.record.id, { id, kind, sides });
     this.choose(f, kind, versions);
+    if (taper) this.taperSides(f, id, sketch, (Math.abs(taper) * 180) / Math.PI);
+  }
+
+  /**
+   * The draft angle of an extrude: Mill has no taper on an extrude, so the side faces of the extrude just made are
+   * drafted about the plane of its profile (the profile stays as drawn). Which way the sides lean, the stored solid
+   * settles by trial.
+   */
+  private taperSides(f: SwFeature, id: string, sketch: string, angle: number): void {
+    const plane = (this.doc.find((g) => g.id === sketch) as SketchFeature).plane;
+    const N = frameOf(plane).n;
+    const faces: FaceSig[] = [];
+    for (const m of (this.last ?? this.build()).faces) {
+      if (!m.name?.startsWith(`${id}.s`)) continue;
+      if (m.planar && Math.abs(dot(m.n, N)) > 1 - 1e-9) continue;
+      faces.push({ c: m.c, n: m.n, name: m.name });
+    }
+    if (!faces.length) throw new Fail("The sides of the drafted extrude were not found");
+    const base = { id: `${id}d`, name: `${f.record.name} draft`, type: "draft" as const, faces, neutral: plane, angle };
+    const label = `draft ${angle.toPrecision(6)} degrees on ${faces.length} side${faces.length === 1 ? "" : "s"}`;
+    this.choose(f, "draft", [{ label, feature: base }, { label: `${label}, flipped`, feature: { ...base, flip: true } }], "both");
   }
 
   /**

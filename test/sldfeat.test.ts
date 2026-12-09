@@ -92,6 +92,21 @@ test("ctc_05 reads its draft as a Mill draft and stops at the mirror of features
   assert.ok(r.features.some((f) => f.name === "Cut-Extrude3"), "the cut after the draft is read");
 });
 
+test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async () => {
+  await initKernel();
+  const r = await importFeatures(part("nist_ftc_07_asme1_rd_sw1802.SLDPRT"));
+  // The file is read through its second boss and stops at a thin-wall cut, which Mill does not read yet.
+  assert.equal(r.failed?.name, "Cut-Extrude-Thin1");
+  const e = r.features.find((g) => g.name === "Boss-Extrude1");
+  assert.ok(e && e.type === "extrude");
+  const d = r.features.find((g) => g.name === "Boss-Extrude1 draft");
+  assert.ok(d && d.type === "draft", "the draft of the extrude");
+  assert.equal(d.faces.length, 4);
+  assert.ok(Math.abs(d.angle - 1) < 1e-9, `angle ${d.angle}`);
+  assert.deepEqual(d.neutral, (r.features.find((g) => g.id === e.sketch) as any).plane);
+  assert.ok(r.features.some((g) => g.name === "Boss-Extrude2"), "the second boss is read");
+});
+
 test("a file with no feature tree gives a reason, never a crash", async () => {
   await initKernel();
   const r = await importFeatures(new TextEncoder().encode("ISO-10303-21;\nHEADER;\nENDSEC;\n"));
