@@ -22,6 +22,8 @@ export interface SldprtResult {
   /** Approximations made, and other remarks, in the converter's words. */
   warnings: string[];
   solids: number;
+  /** Surface models written for a part with no solid (sheet bodies), else 0. */
+  surfaces: number;
   faces: number;
   bodies: string[];
   format: string;
@@ -112,10 +114,16 @@ function convert(buf: Uint8Array, fileName: string): SldprtResult {
   if (best && best[0] > 0) {
     const [, xt, bodies] = best;
     modeler = xt.modelerVersion;
-    const solid = bodies.filter((b) => b.f.body_type === 1);
+    let solid = bodies.filter((b) => b.f.body_type === 1);
     if (!solid.length) {
-      const kinds = [...new Set(bodies.map((b) => KINDS[b.f.body_type] ?? String(b.f.body_type)))].sort();
-      throw new ConvertError("empty_step", `the part's live partition holds ${bodies.length} bod${plural(bodies.length)} but none is a solid (body types: ${kinds.join(", ")})`);
+      // A part of surfaces only: the sheet bodies are written as surfaces (wire bodies are left out).
+      const sheets = bodies.filter((b) => b.f.body_type === 3 && faceCount(xt, b) > 0);
+      if (!sheets.length) {
+        const kinds = [...new Set(bodies.map((b) => KINDS[b.f.body_type] ?? String(b.f.body_type)))].sort();
+        throw new ConvertError("empty_step", `the part's live partition holds ${bodies.length} bod${plural(bodies.length)} but none is a solid or a surface (body types: ${kinds.join(", ")})`);
+      }
+      warnings.push(`sheet_bodies: no solid; ${sheets.length} sheet bod${plural(sheets.length)} written as surfaces`);
+      solid = sheets;
     }
     if (solid.length < bodies.length) {
       const k = bodies.length - solid.length;
@@ -145,12 +153,12 @@ function convert(buf: Uint8Array, fileName: string): SldprtResult {
     });
     warnings.push(`imported_bodies: live partition is empty; ${parts.length} solid bod${plural(parts.length)} taken from feature data (${named.slice(0, 16).map((t) => t.name).join(", ") || "unnamed"})`);
   }
-  const [text, solids, faces] = writeStep(chosen, fileName, warnings);
-  if (solids === 0) throw new ConvertError("empty_step", "conversion produced no solids");
-  return { step: text, warnings, solids, faces, bodies: chosen.map(([, , n]) => n), format: ext.format, modelerVersion: modeler };
+  const [text, solids, faces, surfaces] = writeStep(chosen, fileName, warnings);
+  if (solids === 0 && surfaces === 0) throw new ConvertError("empty_step", "conversion produced no solids");
+  return { step: text, warnings, solids, surfaces, faces, bodies: chosen.map(([, , n]) => n), format: ext.format, modelerVersion: modeler };
 }
 
-/** The solid bodies of a SolidWorks part as STEP text. Throws an SldprtError with a code when that cannot be done. */
+/** The solid bodies of a SolidWorks part as STEP text, or its surfaces when it has no solid. Throws an SldprtError with a code when that cannot be done. */
 export function sldprtToStep(bytes: Uint8Array, fileName = "output.stp"): SldprtResult {
   let res: SldprtResult;
   try {
@@ -163,6 +171,7 @@ export function sldprtToStep(bytes: Uint8Array, fileName = "output.stp"): Sldprt
     if (err instanceof RangeError && /call stack/i.test(err.message)) throw new SldprtError("convert_failed", "recursion limit reached while converting");
     throw new SldprtError("convert_failed", `${err?.name ?? "Error"}: ${String(err?.message ?? err).slice(0, 400)}`);
   }
-  if (res.solids <= 0 || !(res.step.includes("MANIFOLD_SOLID_BREP") || res.step.includes("BREP_WITH_VOIDS"))) throw new SldprtError("empty_step", "conversion produced no solid body");
+  const solid = res.solids > 0 && (res.step.includes("MANIFOLD_SOLID_BREP") || res.step.includes("BREP_WITH_VOIDS"));
+  if (!solid && !(res.surfaces > 0 && res.step.includes("SHELL_BASED_SURFACE_MODEL"))) throw new SldprtError("empty_step", "conversion produced no solid body");
   return res;
 }

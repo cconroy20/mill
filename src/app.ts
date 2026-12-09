@@ -6418,7 +6418,7 @@ let sldWorker: Worker | null = null;
 let sldSeq = 0;
 
 /** The STEP text of a SolidWorks part, and the converter's warnings. */
-function sldprtStep(name: string, bytes: Uint8Array): Promise<{ step: string; warnings: string[] }> {
+function sldprtStep(name: string, bytes: Uint8Array): Promise<{ step: string; warnings: string[]; surfaces?: number }> {
   if (!sldWorker) sldWorker = new Worker(new URL("./sldprt/worker.ts", import.meta.url), { type: "module" });
   const w = sldWorker;
   const id = ++sldSeq;
@@ -6482,7 +6482,8 @@ async function openSldprt(name: string, bytes: Uint8Array): Promise<void> {
   }
   try {
     const r = await sldprtStep(name, bytes);
-    openText(name, r.step, null, ` as a solid${why}${sldprtNote(r.warnings)}`);
+    // A part of surfaces only (no solid) opens as those surfaces.
+    openText(name, r.step, null, `${r.surfaces ? " as surfaces" : " as a solid"}${why}${sldprtNote(r.warnings)}`);
   } catch (err) {
     toast(sldprtError(name, err), 8000);
   }

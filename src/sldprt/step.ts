@@ -188,6 +188,8 @@ class Mapper {
   warned = new Map<string, number>();
   faceCount = 0;
   solidCount = 0;
+  /** Sheet bodies written as surface models. */
+  surfaceCount = 0;
 
   private xt: XtFile;
   private warnings: string[];
@@ -227,9 +229,10 @@ class Mapper {
 
   // --- bodies --------------------------------------------------------------------------------------------------
 
-  /** Every solid of a BODY; the STEP ids of the solids. */
+  /** Every solid of a BODY; the STEP ids of the solids. A sheet body gives one surface model of open shells. */
   convertBody(body: XtNode, name: string): number[] {
     const btype = body.f.body_type;
+    if (btype === 3) return [this.convertSheet(body, name)];
     if (btype !== 1) {
       const kind = ({ 2: "wire", 3: "sheet", 6: "general" } as Record<number, string>)[btype] ?? `type ${btype}`;
       throw new ConvertError("empty_step", `body '${name}' is a ${kind} body, not a solid (XT body_type=${btype})`);
@@ -257,7 +260,26 @@ class Mapper {
     return solids;
   }
 
-  private convertShell(shell: XtNode): [number, number] {
+  /**
+   * A sheet body: every shell of every region, as open shells of one SHELL_BASED_SURFACE_MODEL. The faces of a sheet
+   * have void on both sides, so the side a shell lists them from does not matter.
+   */
+  private convertSheet(body: XtNode, name: string): number {
+    const shells: number[] = [];
+    const seen = new Set<number>();
+    for (const region of this.chain(this.deref(body, "region"), "next"))
+      for (const sh of this.chain(this.deref(region, "shell"), "next")) {
+        if (seen.has(sh.index)) continue;
+        seen.add(sh.index);
+        if (!this.chain(this.deref(sh, "face"), "next").length && !this.chain(this.deref(sh, "front_face"), "next_front").length) continue;
+        shells.push(this.convertShell(sh, true)[0]);
+      }
+    if (!shells.length) throw new ConvertError("empty_step", `sheet body '${name}' has no faces`);
+    this.surfaceCount++;
+    return this.w.add(`SHELL_BASED_SURFACE_MODEL('${name.replace(/'/g, "''")}',(${refs(shells)}))`);
+  }
+
+  private convertShell(shell: XtNode, open = false): [number, number] {
     const faceIds: number[] = [];
     const lo = [Infinity, Infinity, Infinity];
     const hi = [-Infinity, -Infinity, -Infinity];
@@ -271,12 +293,12 @@ class Mapper {
     for (const face of this.chain(this.deref(shell, "front_face"), "next_front")) {
       if (seen.has(face.index)) continue;
       seen.add(face.index);
-      this.warn("front_face", "front_face: shell uses a face from its front side (flipped on output)");
+      if (!open) this.warn("front_face", "front_face: shell uses a face from its front side (flipped on output)");
       faceIds.push(this.convertFace(face, true, box));
     }
     if (!faceIds.length) throw new ConvertError("unsupported_topology", `shell #${shell.index} has no faces (acorn/wire shell)`);
     const extent = lo[0] < hi[0] ? dist(lo, hi) : 0;
-    return [this.w.add(`CLOSED_SHELL('',(${refs(faceIds)}))`), extent];
+    return [this.w.add(`${open ? "OPEN_SHELL" : "CLOSED_SHELL"}('',(${refs(faceIds)}))`), extent];
   }
 
   // --- faces ---------------------------------------------------------------------------------------------------
@@ -1448,7 +1470,8 @@ function restrictCurve(nc: G.NurbsCurve, prange: [number, number]): G.NurbsCurve
 }
 
 /** One STEP file of every solid of the given bodies: [text, solids, faces]. */
-export function writeStep(bodies: [XtFile, XtNode, string][], fileName: string, warnings: string[]): [string, number, number] {
+/** The STEP text, the number of solids, of faces and of surface models (sheet bodies; written only when no body is a solid). */
+export function writeStep(bodies: [XtFile, XtNode, string][], fileName: string, warnings: string[]): [string, number, number, number] {
   if (!bodies.length) throw new ConvertError("empty_step", "no bodies to write");
   const w = new StepWriter();
   const vertexPos = new Map<number, Vec>();
@@ -1463,19 +1486,23 @@ export function writeStep(bodies: [XtFile, XtNode, string][], fileName: string, 
   const pds = w.add(`PRODUCT_DEFINITION_SHAPE('','',#${pd})`);
   const solidIds: number[] = [];
   let faces = 0;
+  let surfaces = 0;
   for (const [xt, body, name] of bodies) {
     const m = new Mapper(xt, warnings, vertexPos);
     m.w = w;
     m.warned = first.warned;
     solidIds.push(...m.convertBody(body, name));
     faces += m.faceCount;
+    surfaces += m.surfaceCount;
   }
   first.finishWarnings();
   const o = w.point([0, 0, 0]);
   const z = w.direction([0, 0, 1]);
   const x = w.direction([1, 0, 0]);
   const origin = w.add(`AXIS2_PLACEMENT_3D('',#${o},#${z},#${x})`);
-  const rep = w.add(`ADVANCED_BREP_SHAPE_REPRESENTATION('',(#${origin},${refs(solidIds)}),#${ctx.geo})`);
+  // Surface models (sheet bodies) go in a surface representation; solids in a B-rep one. The two are not mixed.
+  const kind = surfaces ? "MANIFOLD_SURFACE_SHAPE_REPRESENTATION" : "ADVANCED_BREP_SHAPE_REPRESENTATION";
+  const rep = w.add(`${kind}('',(#${origin},${refs(solidIds)}),#${ctx.geo})`);
   w.add(`SHAPE_DEFINITION_REPRESENTATION(#${pds},#${rep})`);
   const head = [
     "ISO-10303-21;",
@@ -1487,5 +1514,5 @@ export function writeStep(bodies: [XtFile, XtNode, string][], fileName: string, 
     "ENDSEC;",
     "DATA;",
   ];
-  return [[...head, ...w.lines, "ENDSEC;", "END-ISO-10303-21;", ""].join("\n"), solidIds.length, faces];
+  return [[...head, ...w.lines, "ENDSEC;", "END-ISO-10303-21;", ""].join("\n"), solidIds.length - surfaces, faces, surfaces];
 }
