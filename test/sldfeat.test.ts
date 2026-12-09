@@ -269,8 +269,10 @@ test("the suppressed flag is read after the objects that a feature holds", () =>
 test("ftc_10 reads a Body-Move/Copy as a Mill move of the part", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ftc_10_asme1_rb_sw1802.SLDPRT"));
-  // The file is read through the move and the bosses and cuts after it, and stops at a counterbore whose bore left no face.
-  assert.equal(r.failed?.name, "CBORE for #00 Binding Head Machine Screw2");
+  // The file is read through the move and the bosses and cuts after it, and stops at a clearance hole whose start face the rebuilt part lacks.
+  // The counterbore cut into the bore of Screw1 (Screw2) reads, its bore taken from the neighboring hole.
+  assert.ok(r.features.some((g) => g.name === "CBORE for #00 Binding Head Machine Screw2"), "Screw2 reads");
+  assert.equal(r.failed?.name, "#5 Clearance Hole1");
   const m = r.features.find((g) => g.name === "Body-Move/Copy1");
   assert.ok(m && m.type === "move", "the move");
   assert.ok(Math.abs(m.dx - 62.5) < 1e-9 && Math.abs(m.dy) < 1e-9 && Math.abs(m.dz) < 1e-9, `shift ${m.dx} ${m.dy} ${m.dz}`);

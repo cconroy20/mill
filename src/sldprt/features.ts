@@ -1410,6 +1410,26 @@ export class FeatureImporter {
         sp.cb = seq[0];
         sp.floor = seq[1];
         i = 2;
+      } else if (seq.length === 2 && seq[0]?.type === "CYLINDER" && seq[1]?.type === "PLANE" && seq[0].p && seq[0].a && seq[0].r !== undefined) {
+        // A counterbore cut into a bore that an earlier hole already drilled left no bore face of its own. The bore is
+        // the widest round face of the stored solid on the same axis that is narrower than the counterbore.
+        const c = seq[0];
+        const shared = (this.solid?.faces ?? [])
+          .filter((g) => {
+            if (g.type !== "CYLINDER" || !g.p || !g.a || g.r === undefined || g.r >= c.r! - 1e-9) return false;
+            const d = sub(g.p, c.p!);
+            const along = dot(d, c.a!);
+            const off = Math.hypot(...sub(d, scale(c.a!, along)));
+            return Math.abs(Math.abs(dot(g.a, c.a!)) - 1) < 1e-9 && off < 1e-6 * (1 + Math.hypot(...c.p!));
+          })
+          .sort((g, h) => h.r! - g.r!)[0];
+        if (shared) {
+          sp.kind = "counterbore";
+          sp.cb = c;
+          sp.floor = seq[1];
+          seq.push(shared);
+          i = 2;
+        }
       }
       if (seq[i]?.type !== "CYLINDER" || !seq[i].p || !seq[i].a || seq[i].r === undefined) throw new Fail(`A hole of a kind Mill does not read yet (faces ${t})`);
       sp.bore = seq[i];
