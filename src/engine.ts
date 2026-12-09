@@ -1211,6 +1211,19 @@ export class Engine {
       case "mirror": {
         if (!body) throw new Error("Nothing to mirror");
         const plane = f.datum ? datum(f.datum, "plane").frame! : frameOf({ kind: "base", name: f.plane });
+        if (f.source) {
+          // One feature alone: its tool, mirrored, does to the part what the tool itself did.
+          const j = features.findIndex((g) => g.id === f.source);
+          if (j < 0 || j >= index) throw new Error("The mirrored feature is missing");
+          const src = this.cache[j]?.tool;
+          if (!src) throw new Error("The mirrored feature has no geometry");
+          const copy = src.shape.clone().mirror(makePlane(plane), plane.o);
+          const next = applyOp(named(), { shape: copy, names: namesFromIndex(copy, namesByIndex(src.shape, src.names), (n) => `${n}~m`) }, src.op);
+          copy.delete();
+          take(next);
+          checkSolid(entry.body, "The mirror");
+          break;
+        }
         const byIndex = namesByIndex(body, names);
         const copy = body.clone().mirror(makePlane(plane), plane.o);
         const mirrored: Named = { shape: copy, names: namesFromIndex(copy, byIndex, (n) => `${n}~m`) };
