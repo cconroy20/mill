@@ -1354,7 +1354,8 @@ export class Engine {
           const flipN = (d: V3): V3 => sub(d, scale(plane.n, 2 * dot(d, plane.n)));
           const copy = this.copyTool(j, (shape) => shape.mirror(makePlane(plane), plane.o), flipN, body, (n) => `${n}~m`);
           const next = applyOp(named(), copy, src.op);
-          copy.shape.delete();
+          // The copy stays as the tool of this mirror, so a later mirror can copy the mirror (a mirror of a mirror).
+          entry.tool = { ...copy, op: src.op };
           take(next);
           checkSolid(entry.body, "The mirror");
           break;
