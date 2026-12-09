@@ -478,16 +478,29 @@ export class FeatureImporter {
   }
 
   /** Volume of a shape minus another; zero if either is missing or the kernel fails. */
+  /** Set while a feature is tried again after no version matched, with cuts that stand off the stored solid by a hair. */
+  private robust = false;
+
   private cutVolume(a: any, b: any): number {
     if (!a) return 0;
     if (!b) return R.measureVolume(a);
-    const { shape, history } = K.boolean(a, b, "cut");
-    history.dispose();
-    try {
-      return R.measureVolume(shape);
-    } catch {
-      return 0;
+    const once = (x: any): number => {
+      const { shape, history } = K.boolean(x, b, "cut");
+      history.dispose();
+      try {
+        return R.measureVolume(shape);
+      } catch {
+        return 0;
+      }
+    };
+    // Shapes that share a curved surface with the stored solid (a sphere on a sphere) can fool the kernel's boolean.
+    // The cut of the shape moved by 0.01 and by 0.02 mm, run back to no move, then gives the volume.
+    if (this.robust) {
+      const moved = (d: number) => once(a.translate(d * 1.3, d * 0.7, d * 1.1));
+      return Math.max(0, 2 * moved(0.01) - moved(0.02));
     }
+    const v = once(a);
+    return v;
   }
 
   private difference(body: any): number {
@@ -638,12 +651,18 @@ export class FeatureImporter {
     }
     let best: (Version & Trial) | null = null;
     const errors: string[] = [];
-    for (const v of versions) {
-      const t = this.trial(v, adds, errors);
-      if (!t) continue;
-      const better = !best || t.wrong < best.wrong - tol || (Math.abs(t.wrong - best.wrong) <= tol && t.right > best.right + tol);
-      if (better) best = { ...v, ...t };
+    for (let pass = 0; pass < 2 && !(best && best.right > tol); pass++) {
+      this.robust = pass === 1;
+      if (pass === 1) this.base = null;
+      best = null;
+      for (const v of versions) {
+        const t = this.trial(v, adds, errors);
+        if (!t) continue;
+        const better = !best || t.wrong < best.wrong - tol || (Math.abs(t.wrong - best.wrong) <= tol && t.right > best.right + tol);
+        if (better) best = { ...v, ...t };
+      }
     }
+    this.robust = false;
     if (!best) throw new Fail(errors[0] ?? "No version of this feature could be built");
     if (best.right <= tol) throw new Fail("No version of this feature matches the stored solid");
     this.doc.push(best.feature);
