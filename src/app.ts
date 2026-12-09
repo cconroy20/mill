@@ -1327,6 +1327,9 @@ function exitHolePlace(drop = false): void {
 
 /** The face frame of a hole feature, from the face that the signature matches now. */
 function holeFrameOf(f: HoleFeature): Frame {
+  // The plane the holes were made on, as built (moved with the part by any later Orient).
+  const built = state.result?.frames[f.id];
+  if (built) return built;
   const faces = state.result?.faces ?? [];
   const i = matchFace(faces, f.face);
   return frameOf({ kind: "face", sig: i >= 0 ? { c: faces[i].c, n: faces[i].n } : f.face });

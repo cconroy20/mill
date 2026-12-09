@@ -115,7 +115,30 @@ interface CacheEntry {
   profiles?: Profile[];
   /** For a sheet metal feature: what its flat pattern needs. */
   sheet?: SheetInfo;
+  /** For an Orient: how the part was moved. The frames and axes of earlier features are reported moved the same way. */
+  place?: Place;
   error?: string;
+}
+
+/** How an Orient moves the part: turns (degrees) about axes through the origin, in order, then a shift. */
+interface Place {
+  turns: { axis: V3; angle: number }[];
+  shift: V3;
+}
+
+/** A point moved by each Orient in `places`, in order. */
+function placePoint(p: V3, places: Place[]): V3 {
+  for (const pl of places) {
+    for (const t of pl.turns) p = rotateAbout(p, t.axis, t.angle);
+    p = add(p, pl.shift);
+  }
+  return p;
+}
+
+/** A direction turned by each Orient in `places`, in order. */
+function placeDir(d: V3, places: Place[]): V3 {
+  for (const pl of places) for (const t of pl.turns) d = rotateAbout(d, t.axis, t.angle);
+  return d;
 }
 
 /** A line in space: a point on the line and the direction of the line. */
@@ -1064,6 +1087,7 @@ export class Engine {
         });
         const tool: Named = { shape: made.shape, names: toolNames };
         entry.tool = { ...tool, op: "cut" };
+        entry.frame = made.frame; // the plane of the hole positions, for the marks drawn on the part
         take(applyOp(named(), tool, "cut"));
         checkSolid(entry.body, "The hole");
         break;
@@ -1079,6 +1103,7 @@ export class Engine {
         let shape: any = body.clone();
         // The point of the face that must end on the XY plane, carried through the same turns as the body.
         let anchor: V3 | null = null;
+        const turns: Place["turns"] = [];
         if (f.face) {
           // Any face in the plane of the bottom will do.
           const hit = locateFace(body, f.face, names, true);
@@ -1089,16 +1114,19 @@ export class Engine {
             const turned = shape.rotate(angle, [0, 0, 0], axis);
             shape = turned;
             anchor = rotateAbout(anchor, axis, angle);
+            turns.push({ axis, angle });
           }
         }
         if (f.spin) {
           shape = shape.rotate(f.spin, [0, 0, 0], [0, 0, 1]);
           if (anchor) anchor = rotateAbout(anchor, [0, 0, 1], f.spin);
+          turns.push({ axis: [0, 0, 1], angle: f.spin });
         }
         const [lo, hi] = shape.boundingBox.bounds as [V3, V3];
-        const dz = anchor ? -anchor[2] : -lo[2];
-        shape = shape.translate(-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, dz);
+        const shift: V3 = [-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, anchor ? -anchor[2] : -lo[2]];
+        shape = shape.translate(...shift);
         take({ shape, names: namesFromIndex(shape, byIndex) });
+        entry.place = { turns, shift };
         checkSolid(entry.body, "The orientation");
         break;
       }
@@ -1410,11 +1438,19 @@ export class Engine {
     const errors: Record<string, string> = {};
     const frames: Record<string, Frame> = {};
     const axes: Record<string, Line> = {};
+    // Frames and axes are reported where the part ends up: moved with the part by each Orient later in the list.
+    const later: Place[][] = [];
+    for (let i = list.length - 1, after: Place[] = []; i >= 0; i--) {
+      later[i] = after;
+      const e = this.cache[i];
+      if (e.place && !list[i].suppressed && !e.error) after = [e.place, ...after];
+    }
     list.forEach((f, i) => {
       const e = this.cache[i];
+      const moves = later[i];
       if (e.error) errors[f.id] = e.error;
-      if (e.frame) frames[f.id] = e.frame;
-      if (e.axis) axes[f.id] = e.axis;
+      if (e.frame) frames[f.id] = moves.length ? { o: placePoint(e.frame.o, moves), x: placeDir(e.frame.x, moves), y: placeDir(e.frame.y, moves), n: placeDir(e.frame.n, moves) } : e.frame;
+      if (e.axis) axes[f.id] = moves.length ? { p: placePoint(e.axis.p, moves), d: placeDir(e.axis.d, moves) } : e.axis;
     });
 
     const body = this.body;

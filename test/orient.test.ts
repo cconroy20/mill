@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
 import { checkMesh } from "../src/meshcheck.ts";
-import type { Feature } from "../src/model.ts";
+import type { Feature, Frame, V3 } from "../src/model.ts";
+import { cross, dot, norm, sub, toWorld } from "../src/model.ts";
 
 before(async () => {
   await initKernel();
@@ -65,4 +66,43 @@ test("features after the orientation build on the moved part, and an earlier edi
   assert.deepEqual(r3.errors, {});
   near(r3.bbox!.max[0] - r3.bbox!.min[0], 45);
   near(r3.bbox!.min[2], 0);
+});
+
+test("the profiles, holes, planes and axes of features before an Orient are reported where the part ends up", () => {
+  const eng = new Engine();
+  const r0 = eng.rebuild(bar);
+  // A hole down the middle of the top, a plane through the middle (x = 20) and an axis along one upright edge.
+  const edge = r0.edges!.find((e) => e.type === "LINE" && Math.abs(e.d[2]) > 0.99 && Math.abs(e.m[0] - 15.5) < 1e-9 && Math.abs(e.m[1] - 5.5) < 1e-9)!;
+  assert.ok(edge, "an upright edge of the bar");
+  const more: Feature[] = [
+    { id: "h", type: "hole", name: "h", face: { c: [20, 7, 35], n: [0, 0, 1] }, positions: [[20, 7]], kind: "simple", standard: "iso", size: "M2", fit: "normal", diameter: 1.5, throughAll: false, depth: 10 },
+    { id: "p", type: "plane", name: "p", from: { kind: "base", name: "YZ" }, angle: 0, offset: 20 },
+    { id: "ax", type: "axis", name: "ax", on: { kind: "edge", sig: { m: edge.m, d: edge.d, type: edge.type, len: edge.len, adj: edge.adj, name: edge.name } } },
+  ];
+  const r1 = eng.rebuild([...bar, ...more]);
+  assert.deepEqual(r1.errors, {});
+  const broad = r1.faces!.filter((f) => f.planar).sort((a, b) => b.area - a.area)[0];
+  const orient: Feature = { id: "o", type: "orient", name: "o", face: { c: broad.c, n: broad.n, name: broad.name }, spin: 90 };
+  const r2 = eng.rebuild([...bar, ...more, orient]);
+  assert.deepEqual(r2.errors, {});
+  const b = r2.bbox!;
+  // The corners of the bar's profile are corners of the turned bar.
+  for (const q of [[15.5, 5.5], [24.5, 5.5], [15.5, 8.5], [24.5, 8.5]] as [number, number][]) {
+    const w = toWorld(r2.frames.s, q);
+    for (let k = 0; k < 3; k++) assert.ok(Math.abs(w[k] - b.min[k]) < 1e-6 || Math.abs(w[k] - b.max[k]) < 1e-6, `corner ${q} at ${w}`);
+  }
+  // The hole position is on the center line of the hole.
+  const at = toWorld(r2.frames.h, [20, 7]);
+  const bore = r2.faces!.find((f) => f.axis && Math.abs(f.axis.r - 0.75) < 1e-6)!.axis!;
+  assert.ok(norm(cross(sub(at, bore.p), bore.d)) < 1e-6, "the hole position on the hole axis");
+  // The plane still passes through the middle of the bar, and the axis still runs along the edge.
+  const onPlane = (f: Frame, p: V3) => Math.abs(dot(sub(p, f.o), f.n));
+  assert.ok(onPlane(r2.frames.p, at) < 1e-6 && onPlane(r2.frames.p, r2.centerOfMass!) < 1e-6);
+  const line = r2.axes.ax;
+  const off = (p: V3) => norm(cross(sub(p, line.p), line.d));
+  assert.ok(r2.edges!.some((e) => e.type === "LINE" && off(e.a) < 1e-6 && off(e.b) < 1e-6), "an edge of the turned bar on the axis");
+  // Rolled back above the Orient, the frames are where the features made them.
+  const r3 = eng.rebuild([...bar, ...more, orient], { upTo: bar.length + more.length });
+  assert.deepEqual(r3.frames.s.o, [0, 0, 0]);
+  assert.deepEqual(r3.frames.s.n, [0, 0, 1]);
 });
