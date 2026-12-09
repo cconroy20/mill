@@ -8,6 +8,7 @@ import { Engine } from "../src/engine.ts";
 import { R } from "../src/kernel/index.ts";
 import { importFeatures, MATCH, profilesOf } from "../src/sldprt/features.ts";
 import { frameOf } from "../src/model.ts";
+import { suppressedAt } from "../src/sldprt/tree.ts";
 import type { SwSketch } from "../src/sldprt/tree.ts";
 
 const dir = new URL("./fixtures/sldprt/", import.meta.url);
@@ -82,4 +83,32 @@ test("a profile reads past split corners, doubled lines and stale entities", () 
   assert.equal(p.segs.length, 4);
   assert.equal(p.pts.length, 4);
   assert.deepEqual([...sides.keys()].sort(), [1, 2, 3, 4]);
+});
+
+test("the suppressed flag is read after the objects that a feature holds", () => {
+  // A node record: tag byte, 80 FF FE FF, name length and name, eight bytes, the node id and time, then a string,
+  // six zero bytes, the count of objects held and the objects, a u32 and the flag.
+  const record = (o: { name?: string; text?: string; objects?: number[]; flag?: number; long?: boolean }) => {
+    const name = o.name ?? "Boss-Extrude1";
+    const text = o.text ?? "";
+    const out: number[] = [0x21, 0x80, 0xff, 0xfe, 0xff, name.length];
+    for (const ch of name) out.push(ch.charCodeAt(0), 0);
+    out.push(0, 0, 0, 0, 0x40, 1, 0, 0xc0, 7, 0, 0, 0, 0, 0, 0, 0);
+    out.push(0xff, 0xfe, 0xff, o.long ? 0xff : text.length);
+    for (const ch of text) out.push(ch.charCodeAt(0), 0);
+    out.push(0, 0, 0, 0, 0, 0);
+    const objects = o.objects ?? [0x1a2];
+    out.push(objects.length & 0xff, objects.length >> 8);
+    for (const t of objects) out.push(t & 0xff, t >> 8);
+    out.push(0, 0, 0, 0, o.flag ?? 0, 0, 0, 0, ...new Array(16).fill(0));
+    return new Uint8Array(out);
+  };
+  assert.equal(suppressedAt(record({ flag: 1 }), 0), true);
+  assert.equal(suppressedAt(record({ flag: 0 }), 0), false);
+  assert.equal(suppressedAt(record({ flag: 1, objects: [] }), 0), true);
+  assert.equal(suppressedAt(record({ flag: 1, objects: [0x12, 0x34] }), 0), true);
+  assert.equal(suppressedAt(record({ flag: 1, text: "note" }), 0), true);
+  // An object written in full (a class tag with the high bit set) hides where the flag is.
+  assert.equal(suppressedAt(record({ flag: 1, objects: [0x8004] }), 0), false);
+  assert.equal(suppressedAt(record({ flag: 1, long: true }), 0), false);
 });

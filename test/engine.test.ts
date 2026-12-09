@@ -3,7 +3,7 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { R } from "../src/kernel/index.ts";
 import { initKernel } from "./setup.ts";
-import { Engine } from "../src/engine.ts";
+import { Engine, FULL_ROUND } from "../src/engine.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "../src/engine.ts";
 import { checkMesh } from "../src/meshcheck.ts";
 import type { EdgeSig, Feature, FaceSig, Profile, PlaneRef } from "../src/model.ts";
@@ -233,7 +233,9 @@ test("a fillet or chamfer as wide as the face next to the edges (a full round) b
     feats.push(type === "fillet" ? { id: "f", type, name: "f", radius: 3, edges: along.map(sig) } : { id: "f", type, name: "f", distance: 3, edges: along.map(sig) });
     r = eng.rebuild(feats);
     healthy(r, type);
-    close(r.volume, 4800 - 40 * 2 * (type === "fillet" ? 9 * (1 - Math.PI / 4) : 4.5), 1e-5, type);
+    // Built smaller by FULL_ROUND, which leaves a strip of the face between the two blends.
+    const s = 3 - FULL_ROUND;
+    close(r.volume, 4800 - 40 * 2 * s * s * (type === "fillet" ? 1 - Math.PI / 4 : 0.5), 1e-7, type);
     eng.dispose();
   }
 });

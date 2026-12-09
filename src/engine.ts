@@ -131,6 +131,8 @@ interface Named {
 }
 
 const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+/** How much smaller (mm) a fillet or chamfer is built when, at its full size, it would take a whole face. */
+export const FULL_ROUND = 5e-4;
 
 const vec = (v: any): V3 => {
   const out: V3 = [v.x, v.y, v.z];
@@ -1020,9 +1022,10 @@ export class Engine {
           made = this.edgeFeature(f.id, f.type, size, { shape: body, names }, targets);
         } catch (err) {
           // A blend as wide as a face next to the edge takes the whole face, which the kernel cannot do: a size
-          // smaller by a part in 10^5 leaves a strip of that face too narrow to see.
+          // smaller by 0.5 um leaves a strip of that face too narrow to see. The strip must stay well above the
+          // 0.1 um to which the kernel fits blend surfaces, or later booleans on the part go wrong without an error.
           try {
-            made = this.edgeFeature(f.id, f.type, size * (1 - 1e-5), { shape: body, names }, targets);
+            made = this.edgeFeature(f.id, f.type, size - Math.min(FULL_ROUND, 0.05 * size), { shape: body, names }, targets);
           } catch {
             // The kernel gives no reason here; an edge blend nearly always fails because the size does not fit.
             throw err instanceof Error && !/WebAssembly/.test(String(err)) ? err : new Error(`${noun} could not be built. The ${f.type === "fillet" ? "radius" : "distance"} is probably too large for the edges or the faces next to the edges`);

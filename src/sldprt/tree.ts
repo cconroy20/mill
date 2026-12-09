@@ -21,6 +21,8 @@
 // its center. Bit 0 of byte 20 of the body marks an entity that seldom bounds a region. The side faces of an extrude
 // name the entity id that swept them.
 //
+// A suppressed feature has the flag 1 in its node record, after the objects the feature holds (suppressedAt).
+//
 // The placement of a sketch sits in a holder near the end of the record: a node reference to a plane, with the frame
 // when the flag byte 6 bytes later is 1; or the id -1 and a face reference, with the frame after the face names. The
 // frame is twelve doubles: B (rows; columns x axis, y axis and normal) and t, with sketch coordinates = B^T p + t. No
@@ -92,6 +94,8 @@ export interface SwFeature {
   /** For a fillet or chamfer: the names of the faces it makes, and the edges in the same order. */
   ownFaces?: SwFaceName[];
   edges?: SwEdge[];
+  /** True when the feature is suppressed: it is in the tree but adds nothing to the solid. */
+  suppressed?: boolean;
 }
 
 export interface SwPlane {
@@ -146,6 +150,26 @@ function frameAt(b: Uint8Array, o: number): SwFrame | null {
   // Sketch coordinates s = B^T p + t, so the sketch origin is p = -B t.
   const origin = [0, 1, 2].map((r) => -1000 * (rows[r][0] * t[0] + rows[r][1] * t[1] + rows[r][2] * t[2])) as V3;
   return { x, y, n, o: origin };
+}
+
+/**
+ * True if the feature whose node record starts at `i` is suppressed. After the node id the record holds a string, six
+ * zero bytes, the number of objects the feature holds (its sketches) and the objects, a u32, then the u32 flag 1 for a
+ * suppressed feature. Only objects written as references to earlier objects (two bytes, high bit clear) are skipped
+ * over; after an object written in full, the flag is not found and the feature counts as not suppressed.
+ */
+export function suppressedAt(b: Uint8Array, i: number): boolean {
+  const e = i + 6 + 2 * b[i + 5];
+  if (b[e + 16] !== 0xff || b[e + 17] !== 0xfe || b[e + 18] !== 0xff || b[e + 19] === 0xff) return false;
+  const c = e + 20 + 2 * b[e + 19];
+  if (c + 20 > b.length) return false;
+  const count = u16(b, c + 6);
+  if (count > 16) return false;
+  for (let k = 0; k < count; k++) {
+    const tag = u16(b, c + 8 + 2 * k);
+    if (tag === 0 || tag & 0x8000) return false;
+  }
+  return u32(b, c + 12 + 2 * count) === 1;
 }
 
 export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
@@ -318,7 +342,7 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
       const v = u32(b, m.index + m[0].length - 8), t = u32(b, m.index + m[0].length - 4);
       if (names.has(v) && v !== rec.id && PLAUSIBLE(t) && !refs.includes(v)) refs.push(v);
     }
-    const feat: SwFeature = { record: rec, span: [i, j], params, sketches: pending, refs };
+    const feat: SwFeature = { record: rec, span: [i, j], params, sketches: pending, refs, ...(suppressedAt(b, rec.at) ? { suppressed: true } : {}) };
     pending = [];
     if (/Fillet|Chamfer/.test(rec.cls + rec.name)) readEdges(feat, groups, i, j);
     features.push(feat);

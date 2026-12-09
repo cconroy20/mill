@@ -4,13 +4,17 @@
 // A feature of the tree becomes the Mill feature that builds the same geometry:
 //   sketch               profile: closed chains of lines and arcs as a path, full circles as circles, on a face of
 //                        the part as built so far or on a base plane with an offset
-//   extrude, cut         extrude by D1. The end condition is not decoded yet: each choice (either direction, both
-//                        sides, through all for a cut) is built, and the one kept adds material only where the stored
-//                        solid has material, or takes material only where the stored solid has none
+//   extrude, cut         extrude by D1, with the end condition and direction read from the file; where the caps
+//                        that survive in the stored solid lie elsewhere, the caps settle the direction. Where the end
+//                        condition is not found, each choice is built and the one kept adds material only where the
+//                        stored solid has material, or takes material only where the stored solid has none
 //   revolve              revolve about the centerline of the profile, when that line is an axis of the profile plane
-//   fillet, chamfer      the edges named by their two faces, found through the names Mill gives the faces
+//   fillet, chamfer      the edges named by their two faces, found through the names Mill gives the faces. SolidWorks
+//                        rolls a blend over a face narrower than the blend, which the kernel cannot do; an edge whose
+//                        blend fails so is left out when the stored solid holds no face of that blend
 // Reference geometry (planes, points, axes, coordinate systems) and folders add nothing to the solid and are passed
-// over. Any other feature stops the replay.
+// over. A suppressed feature is carried over suppressed, or left out when Mill cannot read it. Any other feature stops
+// the replay.
 //
 // The faces of the part carry names in both programs, and the two schemes map one to one: the side face that the
 // sketch entity k swept for feature F (FACE_ID 74, F, k) is the face Mill names F.s0.gk, the caps (40, F, 0 or 1) are
@@ -277,6 +281,8 @@ export class FeatureImporter {
   /** Position of each feature in the tree, by node id. */
   private index = new Map<number, number>();
   private lastSw: SwFrame | null = null;
+  /** True while the feature being read is suppressed in SolidWorks. */
+  private suppressing = false;
 
   constructor(bytes: Uint8Array) {
     const stream = readStream(bytes, "Contents/Config-0-ResolvedFeatures");
@@ -314,6 +320,9 @@ export class FeatureImporter {
     this.index = new Map(this.tree.features.map((f, k) => [f.record.id, k]));
     for (const f of this.tree.features) {
       const kind = kindOf(f, naming, this.tree, holes, folded);
+      // A suppressed feature is carried over suppressed, as read; left out when it cannot be.
+      this.suppressing = !!f.suppressed && kind !== "sketch" && kind !== "skip";
+      const n = this.doc.length;
       try {
         switch (kind) {
           case "skip":
@@ -338,10 +347,17 @@ export class FeatureImporter {
             throw new Fail("Mill does not read this kind of feature yet");
         }
       } catch (err: any) {
+        if (this.suppressing) {
+          this.doc.length = n;
+          this.build();
+          this.notes.push(`${f.record.name}: suppressed, and left out`);
+          continue;
+        }
         failed = { name: f.record.name, reason: err instanceof Fail ? err.message : String(err?.message ?? err) };
         break;
       }
     }
+    this.suppressing = false;
     const volume = this.eng.body ? R.measureVolume(this.eng.body) : 0;
     const difference = this.difference(this.eng.body);
     const ok = !failed && difference <= MATCH * this.vt;
@@ -475,6 +491,13 @@ export class FeatureImporter {
    * outside the stored solid or takes from inside it), then the one that changes the most material rightly.
    */
   private choose(f: SwFeature, kind: Kind, versions: Version[]): void {
+    if (this.suppressing) {
+      // Nothing in the stored solid shows how the feature was built: the version read from the file.
+      this.doc.push({ ...versions[0].feature, suppressed: true });
+      this.build();
+      this.notes.push(`${f.record.name}: ${versions[0].label}, suppressed`);
+      return;
+    }
     const adds = kind === "extrude" || kind === "revolve";
     // The caps that survive in the stored solid settle the direction and the end condition of an extrude.
     if (kind === "extrude" || kind === "cut") {
@@ -764,6 +787,7 @@ export class FeatureImporter {
       ...first,
       custom: true,
       ...(tapped ? { threadDepth: first.depth, ...(thread ? { thread } : {}) } : {}),
+      ...(this.suppressing ? { suppressed: true } : {}),
     } as Feature;
     specs.forEach((sp, k) => {
       for (const kk of sp.inst.faces.keys()) {
@@ -827,6 +851,9 @@ export class FeatureImporter {
     }
     const r = this.last ?? this.build();
     const sigs: EdgeSig[] = [];
+    // Edge k + 1 of each signature, and whether its face is in the stored solid.
+    const which: number[] = [];
+    const kept = (k: number) => (this.solid?.faces ?? []).some((g) => g.names.some((nm) => nm.some((p) => p.feature === f.record.id && p.values[0] === k + 1)));
     const id = `sw${f.record.id}`;
     const faces = new Map<string, string>();
     const here = this.index.get(f.record.id) ?? 0;
@@ -840,14 +867,31 @@ export class FeatureImporter {
       const m = this.edgeOf(e, r);
       if (!m) throw new Fail(`Edge ${k + 1} of ${f.record.name} was not found in the part as rebuilt`);
       sigs.push({ m: m.m, d: m.d, type: m.type, len: m.len, adj: m.adj, ...(m.name ? { name: m.name } : {}) });
+      which.push(k);
       // Edge k makes the face (feature, k + 1).
       if (m.name) faces.set(`${f.record.id}:${k + 1}`, `${id}.f:${m.name}`);
     });
     this.made.set(f.record.id, { id, kind, faces });
-    const feat: Feature = kind === "fillet" ? { id, name: f.record.name, type: "fillet", radius: size, edges: sigs } : { id, name: f.record.name, type: "chamfer", distance: size, edges: sigs };
-    this.doc.push(feat);
+    const make = (edges: EdgeSig[]): Feature => {
+      const feat: Feature = kind === "fillet" ? { id, name: f.record.name, type: "fillet", radius: size, edges } : { id, name: f.record.name, type: "chamfer", distance: size, edges };
+      if (this.suppressing) feat.suppressed = true;
+      return feat;
+    };
+    this.doc.push(make(sigs));
     const res = this.build();
-    if (res.errors[id]) throw new Fail(res.errors[id]);
+    if (res.errors[id]) {
+      // SolidWorks rolls a blend over a face narrower than the blend, which the kernel cannot do. When the blend of
+      // such an edge left no face in the stored solid (a later feature took that corner away), the edge is left out.
+      const keep = which.map((k, j) => (kept(k) ? j : -1)).filter((j) => j >= 0);
+      if (!keep.length || keep.length === sigs.length) throw new Fail(res.errors[id]);
+      this.doc[this.doc.length - 1] = make(keep.map((j) => sigs[j]));
+      const again = this.build();
+      if (again.errors[id]) throw new Fail(res.errors[id]);
+      const out = which.filter((k) => !kept(k)).map((k) => k + 1);
+      const those = out.length > 1 ? "those edges" : "that edge";
+      this.notes.push(`${f.record.name}: edge${out.length > 1 ? "s" : ""} ${out.join(", ")} left out; the ${kind} fails with ${those}, and the stored solid holds no face of the blend along ${those}`);
+      for (const k of out) faces.delete(`${f.record.id}:${k}`);
+    }
     this.base = null;
   }
 
