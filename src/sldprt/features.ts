@@ -22,7 +22,7 @@
 import { Engine } from "../engine.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "../engine.ts";
 import { K, R } from "../kernel/index.ts";
-import { add, bulgeThrough, cross, dot, frameOf, norm, scale, sub, toLocal } from "../model.ts";
+import { add, bulgeThrough, cross, dot, frameOf, norm, scale, sub, toLocal, unit } from "../model.ts";
 import type { EdgeSig, ExtrudeFeature, FaceSig, Feature, Frame, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, V2, V3 } from "../model.ts";
 import { readStream } from "./container.ts";
 import { solidFaces } from "./faces.ts";
@@ -339,6 +339,7 @@ export class FeatureImporter {
             break;
           case "extrude":
           case "cut":
+            if (!f.sketches.length && !Object.keys(f.params).length && this.mirrorStub(f)) break;
             this.extrude(f, kind);
             break;
           case "revolve":
@@ -519,7 +520,11 @@ export class FeatureImporter {
 
   private sketchOf(f: SwFeature): SwSketch {
     // The last profile that holds an outline: a lone line among the sketches of a feature is a direction or a guide.
-    const all = f.sketches.map((n) => this.tree.sketches.get(n)).filter((x): x is SwSketch => !!x);
+    return this.sketchFrom(f.sketches);
+  }
+
+  private sketchFrom(names: string[]): SwSketch {
+    const all = names.map((n) => this.tree.sketches.get(n)).filter((x): x is SwSketch => !!x);
     const sk = [...all].reverse().find((x) => x.segments.some((g) => g.kind === "arc" || x.segments.length > 1)) ?? all[all.length - 1];
     if (!sk) throw new Fail("The profile of this feature was not found");
     return sk;
@@ -977,6 +982,48 @@ export class FeatureImporter {
       const feature = { id: `sw${f.record.id}${k ? `_${k}` : ""}`, name: f.record.name, type: "pushpull" as const, face, distance: d, ...(alone ? { alone: true } : {}) };
       this.choose(f, "pushpull" as Kind, [{ label: `${d > 0 ? "pushed" : "pulled"} ${Math.abs(d).toPrecision(6)}${alone ? ", the face alone" : ""}`, feature }], "both");
     });
+  }
+
+  /**
+   * A feature with no profile and no values that made faces of its own is the copy that a mirror leaves of the feature
+   * before it (a boss made on both sides of a part, with the copy in the tree under a name of its own). The copy's
+   * flat faces lie opposite the faces of the original that carry the same names, so the middle between them is the
+   * plane of the mirror. Mill's mirror takes the whole part, so the copy is made as an extrude of the same profile
+   * on the other side. Returns false if the feature is not such a copy.
+   */
+  private mirrorStub(f: SwFeature): boolean {
+    const at = this.index.get(f.record.id) ?? 0;
+    const prev = this.tree.features[at - 1];
+    if (!prev || !this.solid) return false;
+    const mid: V3[] = [];
+    let N: V3 | null = null;
+    for (const g of this.solid.faces) {
+      if (g.type !== "PLANE" || !g.p || !g.n) continue;
+      const mine = g.names.map((nm) => nm[nm.length - 1]).find((x) => x.feature === f.record.id);
+      if (!mine) continue;
+      const twin = this.solid.faces.find((o) => o.type === "PLANE" && o.p && o.n && o.names.some((nm) => nm.length === 1 && nm[0].feature === prev.record.id && nm[0].values.join(",") === mine.values.join(",")));
+      if (!twin) continue;
+      if (Math.abs(Math.abs(dot(twin.n!, g.n)) - 1) > 1e-9) return false;
+      const n = unit(sub(g.p, twin.p!));
+      if (Math.abs(Math.abs(dot(n, g.n)) - 1) > 1e-9) return false;
+      N ??= n;
+      mid.push(scale(add(g.p, twin.p!), 0.5));
+    }
+    if (!N || !mid.length) return false;
+    const o = mid[0];
+    if (mid.some((q) => Math.abs(dot(sub(q, o), N!)) > 1e-6 * (1 + norm(o)))) return false;
+    // The profile of the original, laid on the other side of the plane. Only a plane parallel to the plane of the
+    // profile is read: the profile then keeps its shape and the extrusion runs the other way.
+    const sk = this.sketchOf(prev);
+    const fr = sk.on?.frame;
+    if (!sk.on || !fr) throw new Fail(`The mirror copy in ${f.record.name} needs ${sk.name} on a plane of its own`);
+    if (Math.abs(Math.abs(dot(fr.n, N)) - 1) > 1e-9) throw new Fail("Mill reads the copy of a mirror only where the mirror plane is parallel to the profile");
+    const shift = 2 * dot(sub(o, fr.o), N);
+    const copy: SwSketch = { ...sk, id: 100000 + f.record.id, name: `${sk.name}<m${f.record.id}>`, on: { ...sk.on, frame: { ...fr, o: add(fr.o, scale(N, shift)) } } as SwSketch["on"] };
+    this.tree.sketches.set(copy.name, copy);
+    const as: SwFeature = { ...f, params: prev.params, sketches: [copy.name], end: prev.end ? { ...prev.end, reverse: !prev.end.reverse } : undefined };
+    this.extrude(as, prev.record.cls === "moCut_c" ? "cut" : "extrude");
+    return true;
   }
 
   private hole(f: SwFeature): void {
