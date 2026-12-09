@@ -616,8 +616,14 @@ export class Viewer {
     this.controls.zoomSpeed = 1.4;
     this.controls.minZoom = 0.01;
     this.controls.maxZoom = 2000;
+    // A drag that starts on the part turns the view about the point under the pointer, which stays put on the screen.
+    // A drag that starts off the part turns the view about the middle of the view.
+    dom.addEventListener("pointerdown", (ev) => (this.downAt = [ev.clientX, ev.clientY]), { capture: true });
+    this.controls.addEventListener("start", () => this.startPivot());
+    this.controls.addEventListener("end", () => (this.pivot = null));
     this.controls.addEventListener("change", () => {
       this.dirty = true;
+      if (this.pivot) this.holdPivot();
       this.onCameraChange?.();
       // While the view moves, a large assembly is drawn with less detail; full detail comes back once the view rests.
       this.movingUntil = performance.now() + 250;
@@ -1230,6 +1236,51 @@ export class Viewer {
   private ndc(clientX: number, clientY: number): THREE.Vector2 {
     const r = this.renderer.domElement.getBoundingClientRect();
     return new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+  }
+
+  /** The point of the part, or of a placed part, under the pointer, if any. */
+  surfaceAt(clientX: number, clientY: number): V3 | null {
+    if (this.asmGroup.visible) return this.pickPlaced(clientX, clientY)?.point ?? null;
+    if (!this.mesh || !this.mesh.visible || !this.partGroup.visible) return null;
+    this.camera.updateMatrixWorld();
+    this.raycaster.setFromCamera(this.ndc(clientX, clientY), this.camera);
+    const hit = this.raycaster.intersectObject(this.mesh, false).find((x) => !this.clipped(x.point));
+    return hit ? (hit.point.toArray() as V3) : null;
+  }
+
+  /** Where the last press of the pointer was, and the point the view turns about while the pointer drags. */
+  private downAt: [number, number] | null = null;
+  private pivot: { p: THREE.Vector3; ndc: THREE.Vector3 } | null = null;
+
+  /** At the start of a turn of the view: the point under the pointer becomes the center of the turn. */
+  private startPivot(): void {
+    this.pivot = null;
+    // OrbitControls keeps its state out of its types: 0 is a turn (ROTATE), not a pan or a zoom.
+    if ((this.controls as unknown as { state: number }).state !== 0 || !this.downAt) return;
+    const at = this.surfaceAt(this.downAt[0], this.downAt[1]);
+    if (!at) return;
+    const p = new THREE.Vector3(...at);
+    // The center of the view moves along the line of sight to the depth of the point, which leaves the view as it was.
+    const fwd = new THREE.Vector3();
+    this.camera.getWorldDirection(fwd);
+    const along = fwd.multiplyScalar(p.clone().sub(this.controls.target).dot(fwd));
+    this.controls.target.add(along);
+    this.camera.position.add(along);
+    this.camera.updateMatrixWorld();
+    this.pivot = { p, ndc: p.clone().project(this.camera) };
+  }
+
+  /** After each step of the turn: shift the view across the screen so that the center of the turn stays put. */
+  private holdPivot(): void {
+    const pv = this.pivot!;
+    this.camera.updateMatrixWorld();
+    const now = pv.p.clone().project(this.camera);
+    const want = new THREE.Vector3(pv.ndc.x, pv.ndc.y, now.z).unproject(this.camera);
+    const shift = pv.p.clone().sub(want);
+    if (shift.lengthSq() === 0) return;
+    this.camera.position.add(shift);
+    this.controls.target.add(shift);
+    this.camera.updateMatrixWorld();
   }
 
   pick(clientX: number, clientY: number, want: { faces?: boolean; edges?: boolean; planes?: boolean; datums?: boolean }): Pick | null {

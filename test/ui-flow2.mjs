@@ -234,6 +234,35 @@ await step("move/copy (the Tools menu): shift the part, then keep it and add two
   await shot("flow2-move");
 });
 
+await step("a drag that starts on the part turns the view about the point under the pointer; off the part, about the middle of the view", async () => {
+  await load(block);
+  const w = [20, 10, 20]; // on the top face
+  const p0 = await worldPt(w);
+  const hit = await page.evaluate(([x, y]) => window.mill.viewer.surfaceAt(x, y), p0);
+  assert.ok(hit && Math.hypot(hit[0] - w[0], hit[1] - w[1], hit[2] - w[2]) < 0.5, `the point under the pointer: ${hit}`);
+  const dir0 = await st("m.viewer.controls.object.position.clone().sub(m.viewer.controls.target).normalize().toArray()");
+  await page.mouse.move(p0[0], p0[1]); await page.mouse.down();
+  for (let k = 1; k <= 6; k++) {
+    await page.mouse.move(p0[0] + 15 * k, p0[1] + 6 * k); await settle(30);
+    const p = await worldPt(w);
+    assert.ok(Math.hypot(p[0] - p0[0], p[1] - p0[1]) < 1, `the point moved on the screen by ${Math.hypot(p[0] - p0[0], p[1] - p0[1]).toFixed(2)} px`);
+  }
+  await page.mouse.up(); await idle();
+  const dir1 = await st("m.viewer.controls.object.position.clone().sub(m.viewer.controls.target).normalize().toArray()");
+  assert.ok(Math.hypot(dir1[0] - dir0[0], dir1[1] - dir0[1], dir1[2] - dir0[2]) > 0.2, "the view turned");
+  // Off the part: the middle of the view stays put, as the center of the turn.
+  const r = await page.evaluate(() => { const b = window.mill.viewer.dom.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; });
+  const e0 = [r[0] + 0.5 * r[2], r[1] + r[3] - 40];
+  assert.equal(await page.evaluate(([x, y]) => window.mill.viewer.surfaceAt(x, y), e0), null, "the drag starts off the part");
+  const t0 = await st("m.viewer.controls.target.toArray()");
+  await page.mouse.move(e0[0], e0[1]); await page.mouse.down();
+  await page.mouse.move(e0[0] + 60, e0[1] - 20, { steps: 4 }); await page.mouse.up(); await idle();
+  const t1 = await st("m.viewer.controls.target.toArray()");
+  assert.ok(Math.hypot(t1[0] - t0[0], t1[1] - t0[1], t1[2] - t0[2]) < 1e-6, "the center of the turn off the part");
+  const dir2 = await st("m.viewer.controls.object.position.clone().sub(m.viewer.controls.target).normalize().toArray()");
+  assert.ok(Math.hypot(dir2[0] - dir1[0], dir2[1] - dir1[1], dir2[2] - dir1[2]) > 0.1, "the view turned off the part too");
+});
+
 console.log(results.join("\n"));
 console.log("console errors:", errors.length ? errors : "none");
 await browser.close(); await server.close();

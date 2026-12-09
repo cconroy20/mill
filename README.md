@@ -76,7 +76,7 @@ Datum makes reference planes (offset from a plane or face, or turned about an ed
 
 ## Views
 
-- Drag to orbit, Shift-drag, Control-drag or right-drag to pan, and scroll to zoom. Space fits the part in the window. The keys 0, 1, 2 and 3 give the isometric, front, top and right views.
+- Drag to orbit, Shift-drag, Control-drag or right-drag to pan, and scroll to zoom. A drag that starts on the part turns the view about the point under the pointer; a drag that starts off the part turns the view about the middle of the window. Space fits the part in the window. The keys 0, 1, 2 and 3 give the isometric, front, top and right views.
 - Section cuts the view with a plane to show the inside. The part is unchanged.
 - Measure (M) reports distances, sizes and angles between faces, edges and corners.
 - Orient lays the part on a chosen flat face.
