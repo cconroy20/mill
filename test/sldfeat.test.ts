@@ -76,12 +76,12 @@ test("ftc_08 opens as features: a fillet along the faces of an earlier fillet fi
   assert.ok(r.difference <= MATCH * r.target, `difference ${r.difference} of ${r.target}`);
 });
 
-test("ctc_05 reads its draft and its mirror of a cut, and stops at a fillet edge", async () => {
+test("ctc_05 reads its draft, its mirror of a cut and its blends, and matches the stored solid", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ctc_05_asme1_rd_sw1802.SLDPRT"));
-  assert.equal(r.ok, false);
-  assert.equal(r.failed?.name, "Fillet1");
-  assert.match(r.failed!.reason, /Edge 10 of Fillet1/);
+  assert.equal(r.failed, undefined);
+  assert.equal(r.ok, true);
+  assert.ok(r.difference <= MATCH * r.target, `difference ${r.difference} of ${r.target}`);
   // Mirror1 mirrors Cut-Extrude3 across the YZ plane (its tapped holes follow as more hole positions).
   const m = r.features.find((f) => f.name === "Mirror1");
   assert.ok(m && m.type === "mirror", "Mirror1 is a mirror");
