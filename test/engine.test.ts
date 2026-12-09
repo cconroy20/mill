@@ -344,6 +344,88 @@ test("up to next: a cut or a hole goes through the first plate it meets and stop
   assert.ok(r.faces.some((f) => f.name?.startsWith("c.") && f.name.includes("@1")), "the copy's walls keep the names of the original's");
 });
 
+test("up to face: an add or a cut ends on the surface of a picked face, planar or curved, extended past its edges", () => {
+  const eng = new Engine();
+  const XZ: PlaneRef = { kind: "base", name: "XZ" };
+  const air = (z: number, profiles: Profile[]): Feature => sketch("bs", { kind: "base", name: "XY", offset: z }, profiles);
+  // A wedge: x -20..20, y -20..0, its top slanted, z = 15 + x/4 (10 at the left, 20 at the right).
+  const wedge: Feature[] = [
+    sketch("ws", XZ, [{ type: "poly", pts: [[-20, 0], [20, 0], [20, 20], [-20, 10]] } as Profile]),
+    extrude("we", "ws", 20),
+  ];
+  let r = eng.rebuild(wedge);
+  healthy(r, "wedge");
+  close(r.volume, 12000, 1e-9, "wedge volume");
+  const slant = r.faces.find((f) => f.planar && f.n[2] > 0.5 && f.n[2] < 0.99)!;
+  assert.ok(slant, "the slanted face");
+  // A boss from a profile in the air, flipped down onto the slanted face: the prism under a plane.
+  const boss = (extra: object = {}): Feature[] => [...wedge, air(40, [{ type: "circle", x: 0, y: -10, r: 3 }]), extrude("b", "bs", 1, "add", { upToFace: true, flip: true, upTo: fsig(slant), ...extra })];
+  r = eng.rebuild(boss());
+  healthy(r, "boss up to a slanted face");
+  close(r.volume, 12000 + Math.PI * 9 * (40 - 15), 1e-7, "boss volume");
+  // The face is found again from its name after an edit upstream.
+  r = eng.rebuild([{ ...wedge[0], profiles: [{ type: "poly", pts: [[-20, 0], [20, 0], [20, 20], [-20, 10]] } as Profile] } as Feature, ...boss().slice(1)]);
+  healthy(r, "rebuilt");
+  // A face the profile never reaches: the face lies behind the profile.
+  r = eng.rebuild(boss({ flip: false }));
+  assert.match(r.errors.b ?? "", /does not reach the face/);
+  // No face picked yet.
+  r = eng.rebuild(boss({ upTo: undefined }));
+  assert.match(r.errors.b ?? "", /Pick the face/);
+  // A parallel face: the same as the blind extrusion of that depth.
+  const slab = box(40, 20, 10);
+  const top = eng.rebuild(slab).faces.find((f) => f.planar && f.n[2] > 0.99)!;
+  const up = (extra: object): Feature[] => [...slab, air(30, [{ type: "circle", x: 0, y: 0, r: 4 }]), extrude("b", "bs", 20, "add", { flip: true, ...extra })];
+  const blind = eng.rebuild(up({}));
+  const face = eng.rebuild(up({ upToFace: true, upTo: fsig(top) }));
+  healthy(face, "up to a parallel face");
+  close(face.volume, blind.volume, 1e-9, "parallel equals blind");
+  close(face.bbox!.max[2], blind.bbox!.max[2], 1e-9, "same height");
+  // A pocket ending on the extended plane of a lower step: a flat floor at that height, named as the end cap.
+  const steps: Feature[] = [
+    sketch("ls", XY, [{ type: "rect", x: -10, y: 0, w: 20, h: 20 }]), extrude("le", "ls", 10),
+    sketch("hs", XY, [{ type: "rect", x: 10, y: 0, w: 20, h: 20 }]), extrude("he", "hs", 20),
+  ];
+  const low = eng.rebuild(steps).faces.find((f) => f.planar && f.n[2] > 0.99 && Math.abs(f.c[2] - 10) < 1e-6)!;
+  r = eng.rebuild([...steps, air(20, [{ type: "circle", x: 10, y: 0, r: 3 }]), extrude("c", "bs", 1, "cut", { upToFace: true, upTo: fsig(low) })]);
+  healthy(r, "pocket up to a step");
+  close(r.volume, 20 * 20 * 10 + 20 * 20 * 20 - Math.PI * 9 * 10, 1e-9, "pocket volume");
+  assert.ok(r.faces.some((f) => f.name === "c.end" && Math.abs(f.c[2] - 10) < 1e-6), "the floor of the pocket takes the cap name");
+  // A cut from the top down to a cylindrical bore: the surface is the bore's, extended along its axis.
+  const bore: Feature[] = [
+    ...box(40, 40, 20),
+    sketch("rs", XZ, [{ type: "circle", x: 0, y: 8, r: 5 }]),
+    extrude("re", "rs", 50, "cut", { symmetric: true }),
+  ];
+  r = eng.rebuild(bore);
+  healthy(r, "bore");
+  const wall = r.faces.find((f) => f.type === "CYLINDRE")!;
+  const v0 = r.volume;
+  const cutTo = (extra: object = {}, rad = 2): Feature[] => [...bore, air(20, [{ type: "circle", x: 0, y: 0, r: rad }]), extrude("c", "bs", 1, "cut", { upToFace: true, upTo: { ...fsig(wall), t: wall.type }, ...extra })];
+  // The tool runs from z = 20 down to the top of the bore, z = 8 + sqrt(25 - x^2); integrate over the disk.
+  const under = (cx: number, rad: number): number => {
+    let sum = 0;
+    const N = 400;
+    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+      const x = -rad + (2 * rad * (i + 0.5)) / N;
+      const y = -rad + (2 * rad * (j + 0.5)) / N;
+      if (x * x + y * y <= rad * rad) sum += (20 - (8 + Math.sqrt(25 - (x + cx) * (x + cx)))) * ((2 * rad) ** 2 / (N * N));
+    }
+    return sum;
+  };
+  r = eng.rebuild(cutTo());
+  healthy(r, "cut up to a cylinder");
+  close(v0 - r.volume, under(0, 2), 2e-4, "cut volume");
+  // A pattern of the cut: each copy ends on the same bore.
+  r = eng.rebuild([...cutTo({}, 1), { id: "pt", type: "pattern", name: "pt", source: "c", kind: "linear", axis: "x", count: 2, spacing: 2.5 } as Feature]);
+  healthy(r, "pattern up to a face");
+  close(v0 - r.volume, under(0, 1) + under(2.5, 1), 5e-4, "two copies");
+  // A cut up to a face the profile does not reach: no error from the kernel, a clear one.
+  r = eng.rebuild(cutTo({ flip: true }));
+  assert.match(r.errors.c ?? "", /does not reach the face/);
+  eng.dispose();
+});
+
 test("a move turns the part about a line and shifts it; a copy keeps the part and adds moved copies", () => {
   const eng = new Engine();
   const feats = box(40, 20, 10); // x -20..20, y -10..10, z 0..10

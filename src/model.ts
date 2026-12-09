@@ -19,6 +19,8 @@ export interface FaceSig {
   n: V3; // outward normal
   /** Persistent name from the feature that made the face (see naming.ts). Documents saved before names have none. */
   name?: string;
+  /** The surface type (FaceMeta.type) of a face that is not flat; absent for a flat face. */
+  t?: string;
 }
 
 /** One of the two faces that meet at an edge: its surface type and, if flat, its normal. */
@@ -190,6 +192,10 @@ export interface ExtrudeFeature extends FeatureBase {
   throughAll?: boolean; // cuts only
   /** With throughAll: the cut goes through the first material the cut meets and stops where it comes out (SolidWorks: Up To Next). */
   upToNext?: boolean;
+  /** The end is the surface of the face `upTo`, extended past its edges (SolidWorks: Up To Surface). The distance does not apply. */
+  upToFace?: boolean;
+  /** The face an extrude up to face ends on, once picked. */
+  upTo?: FaceSig;
   symmetric?: boolean; // extrude half the distance to each side of the plane
 }
 
