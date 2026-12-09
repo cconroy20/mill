@@ -153,8 +153,15 @@ test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async
   const r = await importFeatures(part("nist_ftc_07_asme1_rd_sw1802.SLDPRT"));
   // The file is read through the thin-wall cuts (the third is sketched on a slanted wall of the first, the fourth is the
   // mirror image of the third), through Cut-Extrude1 (up to an offset of 5.08 mm from the bottom face: its depth is the
-  // 128.27 mm to the floor, not the offset) and the drafted Boss-Extrude3, and stops at Cut-Extrude3.
-  assert.equal(r.failed?.name, "Cut-Extrude3");
+  // 128.27 mm to the floor, not the offset) and the drafted Boss-Extrude3. Cut-Extrude3 is two lines at a corner of the
+  // part (the other two sides of its profile lie out in the air) cut through all; Mirror2 and Mirror4 copy it about
+  // the Right and Front Planes (Front Plane stores no frame). The file stops at Draft5.
+  assert.equal(r.failed?.name, "Draft5");
+  const c3 = r.features.find((g) => g.name === "Cut-Extrude3");
+  assert.ok(c3 && c3.type === "extrude" && c3.throughAll, "Cut-Extrude3 cuts through all");
+  const sk3 = r.features.find((g) => g.id === (c3 as any).sketch) as any;
+  assert.equal(sk3.profiles[0].segs.length, 4, "the two lines are closed to a parallelogram");
+  assert.ok(r.features.some((g) => g.name === "Mirror4" && g.type === "mirror" && g.plane === "XY"), "Mirror4 about the Front Plane");
   const c1 = r.features.find((g) => g.name === "Cut-Extrude1");
   assert.ok(c1 && c1.type === "extrude" && Math.abs(c1.distance - 128.27) < 1e-6, `cut depth ${c1 && (c1 as any).distance}`);
   assert.ok(r.features.some((g) => g.name === "Boss-Extrude3 draft"), "the draft of the third boss");
