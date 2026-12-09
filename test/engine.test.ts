@@ -271,6 +271,53 @@ test("a draft tilts the side faces about the neutral plane, narrowing the part t
   eng.dispose();
 });
 
+test("up to next: a cut or a hole goes through the first plate it meets and stops in the gap; through all goes on", () => {
+  const eng = new Engine();
+  // Two plates 60 x 40 x 10, at z 0..10 and z 20..30, with a gap between them.
+  const plate = (id: string, z: number): Feature[] => [
+    { id: `${id}s`, type: "sketch", name: `${id}s`, plane: { kind: "base", name: "XY", offset: z }, profiles: [{ type: "rect", x: 0, y: 0, w: 60, h: 40 }] },
+    { id: `${id}e`, type: "extrude", name: `${id}e`, sketch: `${id}s`, distance: 10, op: "add" },
+  ];
+  const plates = [...plate("a", 0), ...plate("b", 20)];
+  const v0 = 2 * 60 * 40 * 10;
+  const hole = Math.PI * 25 * 10; // a circle of radius 5 through one plate
+  const cut = (extra: Partial<Feature>): Feature[] => [
+    ...plates,
+    { id: "cs", type: "sketch", name: "cs", plane: { kind: "base", name: "XY", offset: 30 }, profiles: [{ type: "circle", x: 10, y: 0, r: 5 }, { type: "circle", x: -10, y: 0, r: 5 }] },
+    { id: "c", type: "extrude", name: "c", sketch: "cs", distance: 1, op: "cut", throughAll: true, ...extra } as Feature,
+  ];
+  let r = eng.rebuild(cut({}));
+  healthy(r, "through all");
+  close(r.volume, v0 - 4 * hole, 1e-6);
+  r = eng.rebuild(cut({ upToNext: true }));
+  healthy(r, "up to next");
+  close(r.volume, v0 - 2 * hole, 1e-6);
+  // The walls of the cut keep the names of the profile's circles.
+  assert.ok(r.faces.some((f) => f.name?.startsWith("c.")), "the walls of the cut are named for the cut");
+  // A profile in the air above the part: the cut goes through the first plate it reaches.
+  const air = cut({ upToNext: true });
+  (air[4] as any).plane = { kind: "base", name: "XY", offset: 40 };
+  r = eng.rebuild(air);
+  healthy(r, "from the air");
+  close(r.volume, v0 - 2 * hole, 1e-6);
+  // One plate only: up to next cuts as through all does.
+  r = eng.rebuild([...plate("a", 0), { ...cut({ upToNext: true })[4], plane: { kind: "base", name: "XY", offset: 10 } } as Feature, cut({ upToNext: true })[5]]);
+  healthy(r, "one plate");
+  close(r.volume, 60 * 40 * 10 - 2 * hole, 1e-6);
+  // A hole from the top face.
+  const holes = (extra: object): Feature[] => [
+    ...plates,
+    { id: "h", type: "hole", name: "h", face: { c: [0, 0, 30], n: [0, 0, 1] }, positions: [[10, 0]], kind: "simple", standard: "iso", size: "M5", fit: "normal", diameter: 6, throughAll: true, depth: 5, custom: true, ...extra } as Feature,
+  ];
+  const drill = Math.PI * 9 * 10;
+  r = eng.rebuild(holes({}));
+  healthy(r, "hole through all");
+  close(r.volume, v0 - 2 * drill, 1e-6);
+  r = eng.rebuild(holes({ upToNext: true }));
+  healthy(r, "hole up to next");
+  close(r.volume, v0 - drill, 1e-6);
+});
+
 test("a move turns the part about a line and shifts it; a copy keeps the part and adds moved copies", () => {
   const eng = new Engine();
   const feats = box(40, 20, 10); // x -20..20, y -10..10, z 0..10

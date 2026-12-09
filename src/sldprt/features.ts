@@ -927,6 +927,7 @@ export class FeatureImporter {
       }
       else if (end.type === 6 && d1 > 0) versions.push({ label: `${why}mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
       else if ((end.type === 1 || end.type === 2) && kind === "cut") {
+        if (end.type === 2) versions.push({ label: `${why}up to next`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, upToNext: true, ...dir } });
         if (end.type === 2 && d1 > 0) versions.push({ label: `${why}up to next, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
         versions.push({ label: `${why}through all`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, ...dir } });
       } else if (end.type >= 2 && end.type <= 7 && d1 > 0) versions.push({ label: `${why}${what}, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });

@@ -1371,6 +1371,7 @@ async function identifyAsHole(f: ExtrudeFeature): Promise<void> {
       positions: g.at.map((p) => toLocal(hf, unplacePoint(p, v)).map(tidy) as V2),
       diameter: d,
       throughAll: !!f.throughAll,
+      ...(f.throughAll && f.upToNext ? { upToNext: true } : {}),
       depth: f.distance,
       ...(std.exact ? {} : { custom: true }),
     } as HoleFeature;
@@ -1647,7 +1648,7 @@ function holeInspector(el: HTMLElement, f: HoleFeature, m: Mode): void {
   );
   if (f.custom) el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => refill({}, true) }, "Reset")));
   el.append(num("diameter", f.kind === "tapped" ? "Tap drill" : "Diameter"));
-  el.append(checkField("Through all", () => f.throughAll, (v) => edit(() => (f.throughAll = v))));
+  el.append(endField("Depth", f));
   if (!f.throughAll) el.append(num("depth", f.kind === "tapped" ? "Drill depth" : "Depth"));
   if (f.kind === "counterbore") el.append(num("cboreDia", "Cbore diameter"), num("cboreDepth", "Cbore depth"));
   if (f.kind === "countersink") el.append(num("cskDia", "Csink diameter"), num("cskAngle", "Csink angle", { unit: "°", max: 179, step: 5 }));
@@ -2338,7 +2339,7 @@ function setupHandle(): void {
           // Keep an untouched default name in step with the operation.
           const m = /^(Extrude|Cut) \d+$/.exec(f.name);
           f.op = op;
-          if (op === "add") f.throughAll = undefined;
+          if (op === "add") f.throughAll = f.upToNext = undefined;
           if (m) {
             f.name = "";
             f.name = nextName(features(), op === "cut" ? "Cut" : "Extrude");
@@ -3360,6 +3361,24 @@ function segField<T extends string>(label: string, options: [T, string][], get: 
   return h("div", { class: "field" }, h("label", {}, label), seg);
 }
 
+/** Where a cut or a hole ends: at its distance or depth, through all, or where it first comes out of the part. */
+function endField(blind: string, f: { throughAll?: boolean; upToNext?: boolean }): HTMLElement {
+  const field = segField<"blind" | "all" | "next">(
+    "End",
+    [["blind", blind], ["all", "Through all"], ["next", "Up to next"]],
+    () => (f.throughAll ? (f.upToNext ? "next" : "all") : "blind"),
+    (v) =>
+      edit(() => {
+        // A hole keeps throughAll as a plain true or false; a cut leaves the flag out when off.
+        const off = "depth" in f ? false : undefined;
+        f.throughAll = v === "blind" ? off : true;
+        f.upToNext = v === "next" || undefined;
+      }),
+  );
+  field.title = "Up to next: through the first material in the way, stopping where the cut comes out";
+  return field;
+}
+
 function checkField(label: string, get: () => boolean, set: (v: boolean) => void): HTMLElement {
   const input = h("input", { type: "checkbox", checked: get() });
   input.addEventListener("change", () => {
@@ -3474,13 +3493,13 @@ function renderInspectorBody(): void {
         segField("Operation", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) =>
           edit(() => {
             f.op = v;
-            if (v === "add") f.throughAll = undefined;
+            if (v === "add") f.throughAll = f.upToNext = undefined;
           }),
         ),
       );
+      if (f.op === "cut") el.append(endField("Distance", f));
       if (!(f.op === "cut" && f.throughAll)) el.append(numField("distance", "Distance", () => f.distance, set(f, "distance"), { min: 0.001, slider: lengthSlider(f.distance) }));
-      if (f.op === "cut") el.append(checkField("Through all", () => !!f.throughAll, (v) => edit(() => (f.throughAll = v || undefined))));
-      el.append(checkField("Symmetric about the profile plane", () => !!f.symmetric, (v) => edit(() => (f.symmetric = v || undefined))));
+      if (!(f.op === "cut" && f.throughAll && f.upToNext)) el.append(checkField("Symmetric about the profile plane", () => !!f.symmetric, (v) => edit(() => (f.symmetric = v || undefined))));
       el.append(checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined))));
       el.append(
         h(
@@ -4761,7 +4780,7 @@ function tourSteps(): TourStep[] {
           if (!circle) return "Press C, or click Circle, and drag from a point left of the middle to draw a circle.";
           return circle.r === 5 ? "Click Finish to finish the profile." : "Type 10 in Diameter in the panel at the right, then click Finish.";
         }
-        if (cut) return state.selFeature === cut.id ? "Check Through all in the panel, so that the cut goes through the plate." : `Click ${cut.name} in the list at the left, then check Through all in the panel.`;
+        if (cut) return state.selFeature === cut.id ? "Choose Through all in the panel, so that the cut goes through the plate." : `Click ${cut.name} in the list at the left, then choose Through all in the panel.`;
         return "Press C to start a cut, then click the top face of the plate to draw on that face.";
       },
       target() {
@@ -4774,7 +4793,7 @@ function tourSteps(): TourStep[] {
         }
         if (cut && m.kind === "idle") {
           if (state.selFeature !== cut.id) return tourRow(cut);
-          return [...document.querySelectorAll("#inspector label.check")].find((l) => l.textContent === "Through all") ?? null;
+          return [...document.querySelectorAll("#inspector .seg button")].find((b) => b.textContent === "Through all") ?? null;
         }
         return null;
       },
@@ -4817,7 +4836,7 @@ function tourSteps(): TourStep[] {
         await kit.pause(1200);
         selectFeature(cut.id);
         await kit.pause(600);
-        await tourPoint(kit, [...document.querySelectorAll("#inspector label.check")].find((l) => l.textContent === "Through all") ?? null, 1300);
+        await tourPoint(kit, [...document.querySelectorAll("#inspector .seg button")].find((b) => b.textContent === "Through all") ?? null, 1300);
         edit(() => (cut.throughAll = true));
         renderInspector();
         await tourBuilt();

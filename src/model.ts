@@ -188,6 +188,8 @@ export interface ExtrudeFeature extends FeatureBase {
   op: "add" | "cut";
   flip?: boolean;
   throughAll?: boolean; // cuts only
+  /** With throughAll: the cut goes through the first material the cut meets and stops where it comes out (SolidWorks: Up To Next). */
+  upToNext?: boolean;
   symmetric?: boolean; // extrude half the distance to each side of the plane
 }
 
@@ -310,6 +312,8 @@ export interface HoleFeature extends FeatureBase {
   fit: HoleFit; // clearance fit for simple, counterbore and countersink holes
   diameter: number; // bore; for a tapped hole the tap drill
   throughAll: boolean;
+  /** With throughAll: the hole goes through the first material it meets and stops where it comes out (SolidWorks: Up To Next). */
+  upToNext?: boolean;
   depth: number; // full-diameter depth from the face (blind holes; the 118 degree drill point is extra)
   cboreDia?: number;
   cboreDepth?: number;
