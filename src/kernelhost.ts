@@ -190,10 +190,10 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         break;
       }
       case "measure":
-        result = measureRefs(eng.body, payload.refs);
+        result = measureRefs(eng.shownBody, payload.refs);
         break;
       case "dxfFace":
-        result = faceToDXF(eng.body, payload.faceId);
+        result = faceToDXF(eng.shownBody, payload.faceId);
         break;
       case "dxfSketch":
         result = sketchToDXF(payload.profiles);

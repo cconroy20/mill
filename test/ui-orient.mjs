@@ -57,6 +57,45 @@ await step("Turn 90, Flip and Undo work from the inspector", async () => {
   assert.deepEqual(await size(), [9, 3, 35]);
 });
 
+await step("a profile before the Orient is edited on the part as the Orient left the part", async () => {
+  // The bar with a hole through the broad face, laid on that face; then the profile of the hole is opened.
+  const broad = await st("(() => { const f = s.result.faces.find((q) => q.planar && q.n[1] < -0.99); return { c: f.c, n: f.n, name: f.name }; })()");
+  await page.evaluate(([d, face]) => window.mill.setDocument({ ...d, features: [...d.features,
+    { id: "s2", type: "sketch", name: "Profile 2", plane: { kind: "base", name: "XZ" }, profiles: [{ type: "circle", x: 20, y: 28, r: 2 }] },
+    { id: "c", type: "extrude", name: "Cut 1", sketch: "s2", distance: 50, op: "cut", symmetric: true },
+    { id: "o", type: "orient", name: "Orient 1", face, spin: 90 }] }), [doc, broad]);
+  await waitBuild();
+  assert.deepEqual(await size(), [35, 9, 3]);
+  const full = await st("s.result.frames.s2");
+  await page.evaluate(() => window.mill.actions.editSketch("s2")); await waitBuild();
+  assert.equal(await st("s.mode.kind"), "sketch");
+  assert.equal(await st("s.result.view?.length"), 1);
+  assert.deepEqual(await size(), [35, 9, 3]);
+  assert.deepEqual(await st("s.result.bbox.min.map((v) => +v.toFixed(4))"), [-17.5, -4.5, 0]);
+  const shown = await st("s.result.frames.s2");
+  for (const k of ["o", "x", "y", "n"]) shown[k].forEach((v, j) => assert.ok(Math.abs(v - full[k][j]) < 1e-6, `frame ${k}`));
+  await shot("orient-2-edit-profile");
+  await page.evaluate(() => window.mill.actions.finishSketch(false)); await waitBuild();
+  assert.equal(await st("s.mode.kind"), "idle");
+  assert.equal(await st("s.result.view"), undefined);
+  assert.deepEqual(await size(), [35, 9, 3]);
+});
+
+await step("a profile started on a face of the part rolled back above the Orient is stored where the features are built", async () => {
+  // Roll back above the Orient and start a profile on the face that is on top as shown: the stored face is the
+  // broad face at y = 8.5 before the turn (the far side of the bar from the face it lies on).
+  await page.evaluate(() => window.mill.order.setRollback(4)); await waitBuild();
+  assert.equal(await st("s.result.view?.length"), 1);
+  const top = await st("s.result.faces.find((q) => q.planar && q.n[2] > 0.99).id");
+  await page.evaluate((id) => { window.mill.state.sel = [{ kind: "face", id }]; window.mill.actions.toolSketch(); }, top); await settle(400);
+  assert.equal(await st("s.mode.kind"), "sketch");
+  const plane = await st("s.mode.plane");
+  assert.equal(plane.kind, "face");
+  assert.ok(Math.abs(plane.sig.n[1] - 1) < 1e-9 && Math.abs(plane.sig.c[1] - 8.5) < 1e-6, JSON.stringify(plane.sig));
+  await page.evaluate(() => window.mill.actions.finishSketch(false)); await waitBuild();
+  await page.evaluate(() => window.mill.order.setRollback(null)); await waitBuild();
+});
+
 // An optional STEP part from another CAD program: set MILL_TEST_STEP_PART to its path.
 const real = process.env.MILL_TEST_STEP_PART ?? "";
 if (real && fs.existsSync(real)) {

@@ -28,7 +28,8 @@ import type {
   V2,
   V3,
 } from "./model.ts";
-import { MISSING_GEOMETRY, add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, cornerRadius, cross, dist, frameOf, norm, orientTurn, polySegments, profileDepths, rotateAbout, scale, sub, turnedFrame, unit } from "./model.ts";
+import { MISSING_GEOMETRY, add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, cornerRadius, cross, dist, frameOf, norm, orientTurn, placeDir, placeFrame, placePoint, polySegments, profileDepths, rotateAbout, scale, sub, turnedFrame, unit } from "./model.ts";
+import type { Place } from "./model.ts";
 import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef, resolvePlane } from "./match.ts";
 import type { Hit } from "./match.ts";
 import { holeToolProfile } from "./holes.ts";
@@ -94,6 +95,12 @@ export interface BuildResult {
   valid: boolean;
   ms: number;
   rebuiltFrom: number;
+  /**
+   * For a build rolled back above one or more Orients: how those Orients moved the part when last built. The part,
+   * its faces and edges, and the frames and axes are reported moved so; a reference picked on the part is moved back
+   * before it is stored.
+   */
+  view?: Place[];
   /** Names for stored references that had none, by refKey of the reference. */
   names?: Record<string, string>;
   /** Projected edges that moved: the new guide shape, by sketch id and position in the shape list. */
@@ -120,26 +127,6 @@ interface CacheEntry {
   error?: string;
 }
 
-/** How an Orient moves the part: turns (degrees) about axes through the origin, in order, then a shift. */
-interface Place {
-  turns: { axis: V3; angle: number }[];
-  shift: V3;
-}
-
-/** A point moved by each Orient in `places`, in order. */
-function placePoint(p: V3, places: Place[]): V3 {
-  for (const pl of places) {
-    for (const t of pl.turns) p = rotateAbout(p, t.axis, t.angle);
-    p = add(p, pl.shift);
-  }
-  return p;
-}
-
-/** A direction turned by each Orient in `places`, in order. */
-function placeDir(d: V3, places: Place[]): V3 {
-  for (const pl of places) for (const t of pl.turns) d = rotateAbout(d, t.axis, t.angle);
-  return d;
-}
 
 /** A line in space: a point on the line and the direction of the line. */
 export interface Line {
@@ -616,6 +603,10 @@ function featureKey(f: Feature): string {
 
 export class Engine {
   private cache: CacheEntry[] = [];
+  /** How each Orient moved the part when last built, by feature id: a build rolled back above the Orient keeps the move. */
+  private placed = new Map<string, Place>();
+  /** The body of the last build moved by the Orients above the rollback, while there are any (see BuildResult.view). */
+  private moved: any = null;
   /** The feature list of the last build. */
   private built: Feature[] = [];
   /** Solids read from STEP files, by content hash. Reading is asynchronous, so it happens in prepare(). */
@@ -664,6 +655,11 @@ export class Engine {
   /** The current solid (after the last rebuild), or null. */
   get body(): any | null {
     return this.cache.length ? this.cache[this.cache.length - 1].body : null;
+  }
+
+  /** The body as the last build reported the part: the faces and edges of the result (by id) are its faces and edges. */
+  get shownBody(): any | null {
+    return this.moved ?? this.body;
   }
 
   private invalidateFrom(i: number): void {
@@ -1127,6 +1123,7 @@ export class Engine {
         shape = shape.translate(...shift);
         take({ shape, names: namesFromIndex(shape, byIndex) });
         entry.place = { turns, shift };
+        this.placed.set(f.id, entry.place);
         checkSolid(entry.body, "The orientation");
         break;
       }
@@ -1439,8 +1436,11 @@ export class Engine {
     const frames: Record<string, Frame> = {};
     const axes: Record<string, Line> = {};
     // Frames and axes are reported where the part ends up: moved with the part by each Orient later in the list.
+    // Rolled back above an Orient, the part stays where that Orient put the part when last built.
+    const view: Place[] = [];
+    for (const g of features.slice(list.length)) if (g.type === "orient" && !g.suppressed && this.placed.has(g.id)) view.push(this.placed.get(g.id)!);
     const later: Place[][] = [];
-    for (let i = list.length - 1, after: Place[] = []; i >= 0; i--) {
+    for (let i = list.length - 1, after: Place[] = view; i >= 0; i--) {
       later[i] = after;
       const e = this.cache[i];
       if (e.place && !list[i].suppressed && !e.error) after = [e.place, ...after];
@@ -1449,11 +1449,25 @@ export class Engine {
       const e = this.cache[i];
       const moves = later[i];
       if (e.error) errors[f.id] = e.error;
-      if (e.frame) frames[f.id] = moves.length ? { o: placePoint(e.frame.o, moves), x: placeDir(e.frame.x, moves), y: placeDir(e.frame.y, moves), n: placeDir(e.frame.n, moves) } : e.frame;
+      if (e.frame) frames[f.id] = placeFrame(e.frame, moves);
       if (e.axis) axes[f.id] = moves.length ? { p: placePoint(e.axis.p, moves), d: placeDir(e.axis.d, moves) } : e.axis;
     });
 
-    const body = this.body;
+    // The body as shown: moved by the Orients above the rollback, if any.
+    this.moved?.delete?.();
+    this.moved = null;
+    let body = this.body;
+    let names = this.cache[this.cache.length - 1]?.names ?? new Map<number, string>();
+    if (body && view.length) {
+      const byIndex = namesByIndex(body, names);
+      let shown: any = body.clone();
+      for (const pl of view) {
+        for (const t of pl.turns) shown = shown.rotate(t.angle, [0, 0, 0], t.axis);
+        shown = shown.translate(...pl.shift);
+      }
+      this.moved = body = shown;
+      names = namesFromIndex(shown, byIndex);
+    }
     const result: BuildResult = {
       mesh: null,
       faces: [],
@@ -1469,6 +1483,7 @@ export class Engine {
       ms: 0,
       rebuiltFrom: first,
     };
+    if (view.length) result.view = view;
     if (Object.keys(nameLog).length) result.names = nameLog;
     if (Object.keys(externalLog).length) result.externals = externalLog;
     if (body) {
@@ -1477,7 +1492,7 @@ export class Engine {
       const importOnly = features.length > 0 && features.every((g) => g.type === "import");
       const [bmin, bmax] = ((importOnly && body.quickBox) || body.boundingBox).bounds as [V3, V3];
       result.bbox = { min: [...bmin] as V3, max: [...bmax] as V3 };
-      const named = namedTopo(body, this.cache[this.cache.length - 1].names);
+      const named = namedTopo(body, names);
       // A surface body (an imported file of surfaces) encloses nothing: the volume is none, whatever the kernel sums up.
       const surface = importOnly && features.every((g) => g.type === "import" && this.imports.get(hashText(g.data))?.surface);
       if (surface) result.surface = true;
@@ -1561,6 +1576,8 @@ export class Engine {
   }
 
   dispose(): void {
+    this.moved?.delete?.();
+    this.moved = null;
     this.invalidateFrom(0);
   }
 }

@@ -9,8 +9,8 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
 import type { BuildResult, EdgeMeta, FaceMeta, MeshData } from "./engine.ts";
-import type { BasePlane, Frame, V2, V3 } from "./model.ts";
-import { baseFrame, dot, sub } from "./model.ts";
+import type { BasePlane, Frame, Place, V2, V3 } from "./model.ts";
+import { baseFrame, dot, placeDir, placePoint, sub } from "./model.ts";
 import { PLAIN_LOOK, type Look } from "./looks.ts";
 
 export type Pick =
@@ -841,6 +841,16 @@ export class Viewer {
         ((o.children[0] as THREE.LineLoop).material as THREE.LineBasicMaterial).opacity = on ? 1 : 0.5;
       } else if (o instanceof THREE.Line) (o.material as THREE.LineBasicMaterial).opacity = on ? 1 : 0.6;
     }
+    this.needsRender = true;
+  }
+
+  /** Move the base planes with the part: a part rolled back above an Orient is shown with the planes it was built on. */
+  placeBasePlanes(places: Place[]): void {
+    const o = placePoint([0, 0, 0], places);
+    const [ex, ey, ez] = ([[1, 0, 0], [0, 1, 0], [0, 0, 1]] as V3[]).map((e) => placeDir(e, places));
+    this.planeGroup.matrixAutoUpdate = false;
+    this.planeGroup.matrix.set(ex[0], ey[0], ez[0], o[0], ex[1], ey[1], ez[1], o[1], ex[2], ey[2], ez[2], o[2], 0, 0, 0, 1);
+    this.planeGroup.matrixWorldNeedsUpdate = true;
     this.needsRender = true;
   }
 

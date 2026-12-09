@@ -5,7 +5,7 @@ import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
 import { checkMesh } from "../src/meshcheck.ts";
 import type { Feature, Frame, V3 } from "../src/model.ts";
-import { cross, dot, norm, sub, toWorld } from "../src/model.ts";
+import { cross, dot, norm, sub, toWorld, unplaceDir, unplacePoint } from "../src/model.ts";
 
 before(async () => {
   await initKernel();
@@ -101,8 +101,37 @@ test("the profiles, holes, planes and axes of features before an Orient are repo
   const line = r2.axes.ax;
   const off = (p: V3) => norm(cross(sub(p, line.p), line.d));
   assert.ok(r2.edges!.some((e) => e.type === "LINE" && off(e.a) < 1e-6 && off(e.b) < 1e-6), "an edge of the turned bar on the axis");
-  // Rolled back above the Orient, the frames are where the features made them.
+  // Rolled back above the Orient, the part and the frames stay where the Orient put them.
   const r3 = eng.rebuild([...bar, ...more, orient], { upTo: bar.length + more.length });
-  assert.deepEqual(r3.frames.s.o, [0, 0, 0]);
-  assert.deepEqual(r3.frames.s.n, [0, 0, 1]);
+  assert.equal(r3.view?.length, 1);
+  for (const k of ["o", "x", "y", "n"] as const) r3.frames.s[k].forEach((v, j) => near(v, r2.frames.s[k][j]));
+  r3.bbox!.min.forEach((v, j) => near(v, b.min[j]));
+  r3.bbox!.max.forEach((v, j) => near(v, b.max[j]));
+});
+
+test("a part rolled back above an Orient is shown where the Orient put the part, and a face picked there is stored where the features are built", () => {
+  const eng = new Engine();
+  const r0 = eng.rebuild(bar);
+  const broad = r0.faces!.filter((f) => f.planar).sort((a, b) => b.area - a.area)[0];
+  const orient: Feature = { id: "o", type: "orient", name: "o", face: { c: broad.c, n: broad.n, name: broad.name }, spin: 90 };
+  const all = [...bar, orient];
+  const r1 = eng.rebuild(all);
+  // Back to the bar with no hole: the same box, turned and set down as the Orient left the part.
+  const r2 = eng.rebuild(all, { upTo: 2 });
+  assert.deepEqual(r2.errors, {});
+  assert.equal(r2.view?.length, 1);
+  r2.bbox!.min.forEach((v, j) => near(v, r1.bbox!.min[j]));
+  r2.bbox!.max.forEach((v, j) => near(v, r1.bbox!.max[j]));
+  near(r2.volume!, 9 * 3 * 35, 1e-9);
+  // The top of the bar as shown faces along the floor; moved back, the face is the top again (z = 35, facing up).
+  const top = r2.faces!.find((f) => f.name && r0.faces!.find((g) => g.name === f.name && g.planar && g.n[2] > 0.99))!;
+  assert.ok(top && Math.abs(top.n[2]) < 1e-9, "the top is turned");
+  const c = unplacePoint(top.c, r2.view!);
+  const n = unplaceDir(top.n, r2.view!);
+  near(c[2], 35);
+  near(n[2], 1);
+  // With the Orient suppressed, nothing is moved.
+  const r3 = eng.rebuild([...bar, { ...orient, suppressed: true }], { upTo: 2 });
+  assert.equal(r3.view, undefined);
+  near(r3.bbox!.max[2], 35);
 });

@@ -37,6 +37,7 @@ import type {
   HoleFit,
   HoleKind,
   PartDocument,
+  Place,
   PlaneFeature,
   PlaneRef,
   Profile,
@@ -68,6 +69,11 @@ import {
   edgeInPlane,
   faceFrame,
   projectEdge,
+  placeDir,
+  placeFrame,
+  placePoint,
+  unplaceDir,
+  unplacePoint,
 } from "./model.ts";
 import { download, evalLength, evalNumber, exprNames, fmtArea, fmtLen, fmtLenUnit, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow, setLengthUnit } from "./util.ts";
 import type { LengthUnit } from "./util.ts";
@@ -407,6 +413,7 @@ async function rebuild(): Promise<void> {
   if (res.externals && adoptExternals(res.externals)) autosave(); // projected edges moved with the part
   viewer.setPartLook(state.doc.material || state.doc.finish ? lookOf(state.doc.material?.name, state.doc.finish) : null);
   viewer.setResult(res, { ghost: state.mode.kind === "sketch" });
+  viewer.placeBasePlanes(res.view ?? []);
   showDatumsOf(res);
   printPanel?.refresh();
   // Keep only selections that still exist; in reference-picking mode re-derive them from the feature.
@@ -435,18 +442,18 @@ function refsToSelection(f: Feature | undefined): Sel[] {
   const res = state.result;
   if (!f || !res) return [];
   if (f.type === "fillet" || f.type === "chamfer") {
-    return matchEdges(res.edges, f.edges, partDiag())
+    return matchEdges(res.edges, f.edges.map(shownEdgeSig), partDiag())
       .filter((i) => i >= 0)
       .map((i) => ({ kind: "edge", id: res.edges[i].id }) as Sel);
   }
   if (f.type === "hole") {
-    const i = matchFace(res.faces, f.face);
+    const i = matchFace(res.faces, shownFaceSig(f.face));
     return i >= 0 ? [{ kind: "face", id: res.faces[i].id }] : [];
   }
   if (f.type === "shell") {
     const out: Sel[] = [];
     for (const sig of f.faces) {
-      const i = matchFace(res.faces, sig);
+      const i = matchFace(res.faces, shownFaceSig(sig));
       if (i >= 0 && !out.some((s) => s.id === res.faces[i].id)) out.push({ kind: "face", id: res.faces[i].id });
     }
     return out;
@@ -454,8 +461,28 @@ function refsToSelection(f: Feature | undefined): Sel[] {
   return [];
 }
 
-const edgeSig = (e: EdgeMeta): EdgeSig => ({ m: e.m, d: e.d, type: e.type, len: e.len, adj: e.adj, name: e.name });
-const faceSig = (f: FaceMeta): FaceSig => ({ c: f.c, n: f.n, name: f.name });
+// A part rolled back above an Orient is shown where the Orient puts the part (BuildResult.view). A face or edge picked
+// on the part is stored moved back, where the features at the rollback are built; a stored reference is moved to
+// the part as shown before it is matched there.
+const shownMove = (): Place[] => state.result?.view ?? [];
+const edgeSig = (e: EdgeMeta): EdgeSig => {
+  const v = shownMove();
+  return { m: unplacePoint(e.m, v), d: unplaceDir(e.d, v), type: e.type, len: e.len, adj: e.adj?.map((a) => (a.n ? { ...a, n: unplaceDir(a.n, v) } : a)), name: e.name };
+};
+const faceSig = (f: FaceMeta): FaceSig => {
+  const v = shownMove();
+  return { c: unplacePoint(f.c, v), n: unplaceDir(f.n, v), name: f.name };
+};
+const shownEdgeSig = (e: EdgeSig): EdgeSig => {
+  const v = shownMove();
+  return v.length ? { ...e, m: placePoint(e.m, v), d: placeDir(e.d, v), adj: e.adj?.map((a) => (a.n ? { ...a, n: placeDir(a.n, v) } : a)) } : e;
+};
+const shownFaceSig = (f: FaceSig): FaceSig => {
+  const v = shownMove();
+  return v.length ? { ...f, c: placePoint(f.c, v), n: placeDir(f.n, v) } : f;
+};
+/** The frame of a plane, where the part is shown. (The frames of reference planes in a build are already there.) */
+const shownFrameOf = (plane: PlaneRef): Frame => (plane.kind === "datum" ? frameOf(plane, state.result?.frames) : placeFrame(frameOf(plane), shownMove()));
 
 // ---------- toasts, hints ----------
 
@@ -568,7 +595,7 @@ function toolSketch(then?: Then): void {
 function startSketch(plane: PlaneRef, then?: Then): void {
   const id = newId("sk");
   state.mode = { kind: "sketch", id, isNew: true, plane, then, undo: [], redo: [] };
-  enterSketch(frameOf(plane, state.result?.frames), []);
+  enterSketch(shownFrameOf(plane), []);
 }
 
 async function editSketch(id: string): Promise<void> {
@@ -577,7 +604,7 @@ async function editSketch(id: string): Promise<void> {
   state.mode = { kind: "sketch", id, isNew: false, plane: f.plane, undo: [], redo: [] };
   state.selFeature = id;
   await rebuild();
-  const frame = state.result?.frames[id] ?? frameOf(f.plane, state.result?.frames);
+  const frame = state.result?.frames[id] ?? shownFrameOf(f.plane);
   enterSketch(frame, f.profiles, f.dims);
 }
 
@@ -610,7 +637,7 @@ function enterSketch(frame: Frame, profiles: Profile[], dims: SketchDim[] = []):
   for (const e of state.result?.edges ?? []) {
     if (e.seam || !edgeInPlane(e, frame, tol)) continue;
     const shape = projectEdge(e, frame);
-    if (shape) guides.push({ ...shape, external: { m: e.m, d: e.d, type: e.type, len: e.len, adj: e.adj, name: e.name } });
+    if (shape) guides.push({ ...shape, external: edgeSig(e) });
   }
   sketcher.start(frame, profiles, snaps, dims);
   sketcher.setProjectable(guides);
@@ -1331,8 +1358,9 @@ function holeFrameOf(f: HoleFeature): Frame {
   const built = state.result?.frames[f.id];
   if (built) return built;
   const faces = state.result?.faces ?? [];
-  const i = matchFace(faces, f.face);
-  return frameOf({ kind: "face", sig: i >= 0 ? { c: faces[i].c, n: faces[i].n } : f.face });
+  const i = matchFace(faces, shownFaceSig(f.face));
+  const sig = i >= 0 ? faceSig(faces[i]) : f.face;
+  return placeFrame(frameOf({ kind: "face", sig: { c: sig.c, n: sig.n } }), shownMove());
 }
 
 /** A cursor position on the face plane, snapped to edge points, circle centers, holes and the grid. */

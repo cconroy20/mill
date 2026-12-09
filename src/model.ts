@@ -578,6 +578,47 @@ export function rotateAbout(p: V3, axis: V3, deg: number): V3 {
   return [p[0] * c + kxp[0] * s + k[0] * kp * (1 - c), p[1] * c + kxp[1] * s + k[1] * kp * (1 - c), p[2] * c + kxp[2] * s + k[2] * kp * (1 - c)];
 }
 
+/** How an Orient moves the part: turns (degrees) about axes through the origin, in order, then a shift. */
+export interface Place {
+  turns: { axis: V3; angle: number }[];
+  shift: V3;
+}
+
+/** A point moved by each Orient in `places`, in order. */
+export function placePoint(p: V3, places: Place[]): V3 {
+  for (const pl of places) {
+    for (const t of pl.turns) p = rotateAbout(p, t.axis, t.angle);
+    p = add(p, pl.shift);
+  }
+  return p;
+}
+
+/** A direction turned by each Orient in `places`, in order. */
+export function placeDir(d: V3, places: Place[]): V3 {
+  for (const pl of places) for (const t of pl.turns) d = rotateAbout(d, t.axis, t.angle);
+  return d;
+}
+
+/** A point moved back through `places`: the inverse of placePoint. */
+export function unplacePoint(p: V3, places: Place[]): V3 {
+  for (let i = places.length - 1; i >= 0; i--) {
+    p = sub(p, places[i].shift);
+    for (let k = places[i].turns.length - 1; k >= 0; k--) p = rotateAbout(p, places[i].turns[k].axis, -places[i].turns[k].angle);
+  }
+  return p;
+}
+
+/** A direction turned back through `places`: the inverse of placeDir. */
+export function unplaceDir(d: V3, places: Place[]): V3 {
+  for (let i = places.length - 1; i >= 0; i--) for (let k = places[i].turns.length - 1; k >= 0; k--) d = rotateAbout(d, places[i].turns[k].axis, -places[i].turns[k].angle);
+  return d;
+}
+
+/** A frame moved by each Orient in `places`. */
+export function placeFrame(f: Frame, places: Place[]): Frame {
+  return places.length ? { o: placePoint(f.o, places), x: placeDir(f.x, places), y: placeDir(f.y, places), n: placeDir(f.n, places) } : f;
+}
+
 /** The turn of an Orient feature: the axis and angle (degrees) that bring the face normal `n` to -z, or to +z with `up`. */
 export function orientTurn(n: V3, up = false): { axis: V3; angle: number } {
   const m = unit(n);
