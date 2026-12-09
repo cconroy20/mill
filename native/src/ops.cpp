@@ -4,6 +4,8 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
+#include <Precision.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -335,6 +337,35 @@ static Napi::Value FaceOnSurface(const Napi::CallbackInfo& info) {
   });
 }
 
+// faceOnBounds(face, u0, u1, v0, v1): a face on the surface of `face` (the same surface) over the given parameter
+// ranges, which may reach past the edges of `face`; null if that fails.
+static Napi::Value FaceOnBounds(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    TopoDS_Face face = TopoDS::Face(ShapeObj::Of(info[0]));
+    TopLoc_Location loc;
+    Handle(Geom_Surface) surface = BRep_Tool::Surface(face, loc);
+    BRepBuilderAPI_MakeFace mk(surface, info[1].As<Napi::Number>().DoubleValue(), info[2].As<Napi::Number>().DoubleValue(),
+                               info[3].As<Napi::Number>().DoubleValue(), info[4].As<Napi::Number>().DoubleValue(), Precision::Confusion());
+    if (!mk.IsDone()) return info.Env().Null();
+    return ShapeObj::Make(info.Env(), mk.Face().Moved(loc));
+  });
+}
+
+// split(shape, tool): `shape` cut into pieces along the faces of `tool`, { shape, history }.
+static Napi::Value Split(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    auto mk = std::make_shared<BRepAlgoAPI_Splitter>();
+    TopTools_ListOfShape args, tools;
+    args.Append(ShapeObj::Of(info[0]));
+    tools.Append(ShapeObj::Of(info[1]));
+    mk->SetArguments(args);
+    mk->SetTools(tools);
+    mk->Build();
+    if (!mk->IsDone() || mk->HasErrors()) throw Napi::Error::New(info.Env(), "The solid could not be split");
+    return withHistory(info.Env(), mk);
+  });
+}
+
 // ---------- edges and walls ----------
 
 // filletPlan(shape, edges): the contours (chains of tangent edges) that a fillet of these edges rounds together, each as
@@ -515,6 +546,8 @@ void initOps(Napi::Env env, Napi::Object exports) {
   addFn(env, exports, "located", Located);
   addFn(env, exports, "prism", Prism);
   addFn(env, exports, "faceOnSurface", FaceOnSurface);
+  addFn(env, exports, "faceOnBounds", FaceOnBounds);
+  addFn(env, exports, "split", Split);
   addFn(env, exports, "revolve", Revolve);
   addFn(env, exports, "loft", Loft);
   addFn(env, exports, "pipe", Pipe);

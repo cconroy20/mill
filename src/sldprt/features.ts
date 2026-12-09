@@ -626,12 +626,22 @@ export class FeatureImporter {
         return R.measureVolume(shape);
       } catch {
         return 0;
+      } finally {
+        shape.delete(); // the WASM kernel frees only on delete()
       }
     };
     // Shapes that share a curved surface with the stored solid (a sphere on a sphere) can fool the kernel's boolean.
-    // The cut of the shape moved by 0.01 and by 0.02 mm, run back to no move, then gives the volume.
+    // The cut of the shape moved by 0.01 and by 0.02 mm, run back to no move, then gives the volume. A move deletes
+    // the shape it moves, so each move starts from a copy.
     if (this.robust) {
-      const moved = (d: number) => once(a.translate(d * 1.3, d * 0.7, d * 1.1));
+      const moved = (d: number) => {
+        const c = a.clone().translate(d * 1.3, d * 0.7, d * 1.1);
+        try {
+          return once(c);
+        } finally {
+          c.delete();
+        }
+      };
       return Math.max(0, 2 * moved(0.01) - moved(0.02));
     }
     const v = once(a);
@@ -919,6 +929,7 @@ export class FeatureImporter {
    * the end cap (1), as heights along the normal of the profile plane. A cut through all has no end cap.
    */
   private capsAgree(f: SwFeature, v: ExtrudeFeature): boolean {
+    if (v.upToFace) return true; // no depth to compare: the stored solid was tried against the version
     const sk = this.doc.find((g) => g.id === v.sketch) as SketchFeature;
     const fr = frameOf(sk.plane);
     const sign = (v.op === "cut" ? -1 : 1) * (v.flip ? -1 : 1);
@@ -1165,6 +1176,53 @@ export class FeatureImporter {
     return true;
   }
 
+  /**
+   * The face that an extrude up to a surface (end condition 4) ends on, as a reference to the part as rebuilt. The
+   * record holds face references (groups of face names with a header of two 1e100 values: see sldprt-re/README.md);
+   * the last of them whose first name is a face of an earlier feature is the end surface. Null if there is none, or the
+   * face is not in the part as rebuilt.
+   */
+  private endSurface(f: SwFeature): FaceSig | null {
+    const at = this.index.get(f.record.id) ?? 0;
+    const hundred = [0x7d, 0xc3, 0x94, 0x25, 0xad, 0x49, 0xb2, 0x54]; // 1e100 as a little-endian double
+    let pick: SwFaceName | null = null;
+    for (const g of f.faceGroups ?? []) {
+      const header = hundred.every((v, k) => this.stream[g.at - 18 + k] === v && this.stream[g.at - 10 + k] === v);
+      const n = g.names[0];
+      if (header && n.feature !== f.record.id && (this.index.get(n.feature) ?? Infinity) < at) pick = n;
+    }
+    if (!pick) return null;
+    let m = this.findFace(pick, null);
+    if (!m) {
+      const g = this.solidFace(pick);
+      m = g ? ((this.last ?? this.build()).faces.find((x) => onSurface(x, g)) ?? null) : null;
+    }
+    return m ? { c: m.c, n: m.n, ...(m.name ? { name: m.name } : {}), ...(m.planar ? {} : { t: m.type }) } : null;
+  }
+
+  /**
+   * An extrude or cut up to a surface as an Up to face feature, if the stored solid agrees. Later features cut into
+   * the stored solid, so the version is judged against the blind version of the depth the old way finds (`d1` from the
+   * end cap, else a search): it must put no more material in the wrong place. With no blind depth to compare, it must
+   * put some material in the right place. The direction read from the file is tried first, then the other.
+   */
+  private upToSurface(f: SwFeature, kind: "extrude" | "cut", base: Omit<ExtrudeFeature, "distance">, flip: boolean, d1: number, why: string): Version | null {
+    const up = this.endSurface(f);
+    if (!up) return null;
+    const tol = 1e-6 * this.vt + 1e-6;
+    const adds = kind === "extrude";
+    let blind: Trial | null = null;
+    const depth = d1 > 0 ? d1 : this.searchDepth(base, kind, flip ? { flip: true } : {});
+    if (depth > 0) blind = this.trial({ label: "blind", feature: { ...base, distance: depth, ...(flip ? { flip: true } : {}) } }, adds);
+    for (const turn of [flip, !flip]) {
+      const feature: ExtrudeFeature = { ...base, distance: 1, upToFace: true, upTo: up, ...(turn ? { flip: true } : {}) };
+      const label = `${why}up to surface, the face of ${up.name ?? "the part"}`;
+      const t = this.trial({ label, feature }, adds);
+      if (t && (blind ? t.wrong <= blind.wrong + tol : t.right > tol)) return { label, feature };
+    }
+    return null;
+  }
+
   /** The versions of an extrude or cut of the profile `sketch`: each depth, direction and end condition to try. */
   private versionsOf(f: SwFeature, kind: "extrude" | "cut", sketch: string, two: boolean, why: string, versions: Version[]): void {
     // Up to a vertex, a surface or the next face: no D1, and the depth is the height of the end cap.
@@ -1172,6 +1230,7 @@ export class FeatureImporter {
     const id = `sw${f.record.id}`;
     const base = { id, name: f.record.name, type: "extrude" as const, sketch, op: kind === "cut" ? ("cut" as const) : ("add" as const) };
     const end = f.end;
+    let up: Version | null = null;
     if (end && !two) {
       // The direction: a boss runs along the normal of the SolidWorks sketch, a cut against it, unless reversed. Mill
       // runs a boss along the normal of its own frame and a cut against it, unless flipped.
@@ -1191,6 +1250,7 @@ export class FeatureImporter {
         versions.push({ label: `${why}offset from surface, ${depth.toPrecision(6)} mm (floor)`, feature: { ...base, distance: depth, ...dir } });
       }
       else if (end.type === 6 && d1 > 0) versions.push({ label: `${why}mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
+      else if (end.type === 4 && (up = this.upToSurface(f, kind, base, flip, d1, why))) versions.push(up);
       else if ((end.type === 1 || end.type === 2) && kind === "cut") {
         if (end.type === 2) versions.push({ label: `${why}up to next`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, upToNext: true, ...dir } });
         if (end.type === 2 && d1 > 0) versions.push({ label: `${why}up to next, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });

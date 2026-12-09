@@ -387,6 +387,7 @@ function adoptNames(names: Record<string, string>): boolean {
   for (const f of features()) {
     if (f.type === "fillet" || f.type === "chamfer") f.edges.forEach(take);
     else if (f.type === "shell") f.faces.forEach(take);
+    else if (f.type === "extrude" && f.upTo) take(f.upTo);
     else if (f.type === "draft") {
       f.faces.forEach(take);
       if (f.neutral.kind === "face") take(f.neutral.sig);
@@ -451,6 +452,10 @@ function refsToSelection(f: Feature | undefined): Sel[] {
     return matchEdges(res.edges, f.edges.map(shownEdgeSig), partDiag())
       .filter((i) => i >= 0)
       .map((i) => ({ kind: "edge", id: res.edges[i].id }) as Sel);
+  }
+  if (f.type === "extrude") {
+    const i = f.upTo ? matchFace(res.faces, shownFaceSig(f.upTo)) : -1;
+    return i >= 0 ? [{ kind: "face", id: res.faces[i].id }] : [];
   }
   if (f.type === "hole") {
     const i = matchFace(res.faces, shownFaceSig(f.face));
@@ -1930,7 +1935,7 @@ function wantPick(): { faces?: boolean; edges?: boolean; planes?: boolean; datum
   if (m.kind === "holePick" || m.kind === "holePlace") return { faces: true };
   if (m.kind === "pickRefs") {
     const f = featureById(m.id);
-    return f?.type === "shell" || f?.type === "draft" ? { faces: true } : { edges: true };
+    return f?.type === "shell" || f?.type === "draft" || f?.type === "extrude" ? { faces: true } : { edges: true };
   }
   if (m.kind === "idle") return { faces: true, edges: true, planes: features().length === 0, datums: true };
   return {};
@@ -2106,6 +2111,14 @@ function handleClick(ev: PointerEvent): void {
     else next.push({ kind: p.kind, id: p.id });
     if (f.type === "shell" && p.kind === "face" && !viewer.faceMeta(p.id)?.planar) {
       toast("Only flat faces can be opened");
+      return;
+    }
+    if (f.type === "extrude") {
+      // One face ends the extrusion; the pick is done at once.
+      const meta = p.kind === "face" ? viewer.faceMeta(p.id) : null;
+      if (!meta) return;
+      edit(() => (f.upTo = { ...faceSig(meta), ...(meta.planar ? {} : { t: meta.type }) }));
+      exitPickRefs();
       return;
     }
     edit(() => {
@@ -2605,7 +2618,7 @@ function renderBanner(): void {
     );
   } else if (m.kind === "pickRefs") {
     const f = featureById(m.id);
-    const what = f?.type === "shell" ? "faces to open" : f?.type === "draft" ? "faces to tilt" : "edges";
+    const what = f?.type === "shell" ? "faces to open" : f?.type === "draft" ? "faces to tilt" : f?.type === "extrude" ? "the face to end on" : "edges";
     el.append(h("span", { class: "title" }, `Click ${what} for ${f?.name ?? ""}`), tb("check", "Done", "Done (Enter)", exitPickRefs, { primary: true }));
   }
 }
@@ -3388,21 +3401,26 @@ function segField<T extends string>(label: string, options: [T, string][], get: 
   return h("div", { class: "field" }, h("label", {}, label), seg);
 }
 
-/** Where a cut or a hole ends: at its distance or depth, through all, or where it first comes out of the part. */
-function endField(blind: string, f: { throughAll?: boolean; upToNext?: boolean }): HTMLElement {
-  const field = segField<"blind" | "all" | "next">(
+/** Where an extrude or a hole ends: at its distance or depth, through all, where a cut first comes out of the part, or on a picked face. */
+function endField(blind: string, f: { throughAll?: boolean; upToNext?: boolean; upToFace?: boolean }, only?: "extrude-add" | "extrude-cut"): HTMLElement {
+  type End = "blind" | "all" | "next" | "face";
+  const options: [End, string][] = [["blind", blind]];
+  if (only !== "extrude-add") options.push(["all", "Through all"], ["next", "Up to next"]);
+  if (only) options.push(["face", "Up to face"]);
+  const field = segField<End>(
     "End",
-    [["blind", blind], ["all", "Through all"], ["next", "Up to next"]],
-    () => (f.throughAll ? (f.upToNext ? "next" : "all") : "blind"),
+    options,
+    () => (f.upToFace ? "face" : f.throughAll ? (f.upToNext ? "next" : "all") : "blind"),
     (v) =>
       edit(() => {
         // A hole keeps throughAll as a plain true or false; a cut leaves the flag out when off.
         const off = "depth" in f ? false : undefined;
-        f.throughAll = v === "blind" ? off : true;
+        f.throughAll = v === "blind" || v === "face" ? off : true;
         f.upToNext = v === "next" || undefined;
+        f.upToFace = v === "face" || undefined;
       }),
   );
-  field.title = "Up to next: through the first material in the way, stopping where the cut comes out";
+  field.title = "Up to next: through the first material in the way, stopping where the cut comes out. Up to face: to the surface of a face you pick, carried on past its edges";
   return field;
 }
 
@@ -3524,9 +3542,14 @@ function renderInspectorBody(): void {
           }),
         ),
       );
-      if (f.op === "cut") el.append(endField("Distance", f));
-      if (!(f.op === "cut" && f.throughAll)) el.append(numField("distance", "Distance", () => f.distance, set(f, "distance"), { min: 0.001, slider: lengthSlider(f.distance) }));
-      if (!(f.op === "cut" && f.throughAll && f.upToNext)) el.append(checkField("Symmetric about the profile plane", () => !!f.symmetric, (v) => edit(() => (f.symmetric = v || undefined))));
+      el.append(endField("Distance", f, f.op === "cut" ? "extrude-cut" : "extrude-add"));
+      if (f.upToFace) {
+        el.append(
+          h("div", { class: "field", "data-key": "upto-face" }, h("label", {}, "Face"),
+            h("button", { class: "btn" + (m.kind === "pickRefs" ? " primary" : ""), onclick: () => (m.kind === "pickRefs" ? exitPickRefs() : enterPickRefs(f.id)) }, m.kind === "pickRefs" ? "Done" : f.upTo ? "Change" : "Pick")),
+        );
+      } else if (!(f.op === "cut" && f.throughAll)) el.append(numField("distance", "Distance", () => f.distance, set(f, "distance"), { min: 0.001, slider: lengthSlider(f.distance) }));
+      if (!f.upToFace && !(f.op === "cut" && f.throughAll && f.upToNext)) el.append(checkField("Symmetric about the profile plane", () => !!f.symmetric, (v) => edit(() => (f.symmetric = v || undefined))));
       el.append(checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined))));
       el.append(
         h(

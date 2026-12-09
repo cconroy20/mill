@@ -63,6 +63,12 @@ export interface KernelOps {
    * the kernel cannot. The boundary must lie on that surface. Faces on one surface merge in a boolean.
    */
   faceOnSurface(face: any, onto: any): any | null;
+  /** The parameter ranges [u0, u1, v0, v1] that a face covers on its surface. */
+  faceBounds(face: any): [number, number, number, number];
+  /** A face on the surface of `face` (the same surface) over the given parameter ranges, which may reach past its edges; null if the kernel cannot. */
+  faceOnBounds(face: any, u0: number, u1: number, v0: number, v1: number): any | null;
+  /** `shape` cut into pieces (a compound of solids) along the faces of `tool`. */
+  split(shape: any, tool: any): { shape: any; history: History };
   /** The kind of curve of an edge, with the center, axis and radius of a circle. */
   curve(edge: any): CurveData;
   /** The exact B-spline of an edge in space, trimmed to the edge and running the way the curve does; null for an edge of another kind. */
@@ -446,6 +452,50 @@ const wasmOps: KernelOps = {
       cv.delete?.();
     }
   },
+  faceBounds(face) {
+    const oc: any = replicad.getOC();
+    const s = new oc.BRepAdaptor_Surface(face.wrapped, true);
+    try {
+      return [s.FirstUParameter(), s.LastUParameter(), s.FirstVParameter(), s.LastVParameter()];
+    } finally {
+      s.delete?.();
+    }
+  },
+  faceOnBounds(face, u0, u1, v0, v1) {
+    const oc: any = replicad.getOC();
+    const loc = new oc.TopLoc_Location();
+    const made: any[] = [loc];
+    try {
+      const surface = oc.BRep_Tool.Surface(face.wrapped, loc);
+      const mk = new oc.BRepBuilderAPI_MakeFace(surface, u0, u1, v0, v1, 1e-7);
+      made.push(mk);
+      if (!mk.IsDone()) return null;
+      return replicad.cast(mk.Face().Moved(loc, false));
+    } catch {
+      return null;
+    } finally {
+      for (const m of made) m.delete?.();
+    }
+  },
+  split(shape, tool) {
+    const oc: any = replicad.getOC();
+    const args = new oc.NCollection_List_TopoDS_Shape();
+    const tools = new oc.NCollection_List_TopoDS_Shape();
+    const builder = new oc.BRepAlgoAPI_Splitter();
+    try {
+      args.Append(shape.wrapped);
+      tools.Append(tool.wrapped);
+      builder.SetArguments(args);
+      builder.SetTools(tools);
+      builder.Build();
+      return { shape: replicad.cast(builder.Shape()), history: wasmHistory(oc, builder, [args, tools]) };
+    } catch (err) {
+      builder.delete();
+      args.delete();
+      tools.delete();
+      throw err;
+    }
+  },
   curve(edge) {
     const oc: any = replicad.getOC();
     const cv = new oc.BRepAdaptor_Curve(edge.wrapped);
@@ -584,6 +634,12 @@ function nativeOps(k: Addon): KernelOps {
       return out ? R.cast(out) : null;
     },
     edgeBSpline: (edge) => k.bsplineData(edge.wrapped),
+    faceBounds: (face) => k.surfaceBounds(face.wrapped),
+    faceOnBounds(face, u0, u1, v0, v1) {
+      const out = k.faceOnBounds(face.wrapped, u0, u1, v0, v1);
+      return out ? R.cast(out) : null;
+    },
+    split: (shape, tool) => withHistory(k.split(shape.wrapped, tool.wrapped)),
     curve(edge) {
       const t = k.curveType(edge.wrapped);
       if (t === "LINE") return { type: "line" };

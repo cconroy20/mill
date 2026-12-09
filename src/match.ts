@@ -27,6 +27,9 @@ export interface FaceLike {
   planar: boolean;
   name?: string;
   area?: number;
+  /** Surface type (FaceMeta.type), when the faces carry it. */
+  type?: string;
+  axis?: { p: V3; d: V3; r: number };
 }
 
 export interface EdgeLike {
@@ -74,8 +77,15 @@ function decide(ranked: { i: number; c: number }[], limit: number, diag: number)
 function faceRank(faces: FaceLike[], sig: FaceSig, among: number[]): { i: number; c: number }[] {
   const n = unit(sig.n);
   const out: { i: number; c: number }[] = [];
+  const curved = !!sig.t && sig.t !== "PLANE";
   for (const i of among) {
     const m = faces[i];
+    // A face that is not flat (an end face of an extrusion up to a face): the same kind of surface, nearest by center.
+    if (curved) {
+      if (m.planar || m.type !== sig.t) continue;
+      out.push({ i, c: dist(m.c, sig.c) });
+      continue;
+    }
     if (!m.planar || dot(m.n, n) < 0.999) continue;
     // Weight the offset of the plane more heavily than a shift within the plane.
     const off = Math.abs(dot(sub(m.c, sig.c), m.n));
@@ -89,7 +99,7 @@ export function resolveFace(faces: FaceLike[], sig: FaceSig, diag?: number): Hit
   const D = diag ?? faceScale(faces);
   const all = faces.map((_, i) => i);
   if (sig.name !== undefined) {
-    const i = faces.findIndex((f) => f.planar && f.name === sig.name);
+    const i = faces.findIndex((f) => (f.planar || (sig.t && sig.t !== "PLANE")) && f.name === sig.name);
     if (i >= 0) return { index: i, how: "name" };
     const base = baseName(sig.name);
     const same = all.filter((k) => faces[k].name !== undefined && baseName(faces[k].name!) === base);

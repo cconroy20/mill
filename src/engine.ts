@@ -127,6 +127,8 @@ interface CacheEntry {
    * finds the first material at its own place.
    */
   full?: { shape: any; names: Names; dir: V3 };
+  /** For an extrude up to a face: the face's surface, extended, that a copy made by a pattern or a mirror ends on too. */
+  upToFace?: any;
   frame?: Frame;
   /** For a reference axis: a point on the line and the direction of the line. */
   axis?: Line;
@@ -550,6 +552,26 @@ function distanceFace(body: any, edge: any, flip: boolean): any {
   return topo.faces[flip === (up === a) ? b : a];
 }
 
+/**
+ * A face on the surface of `face`, extended past its edges by `reach`: a plane without limit, a cylinder without end,
+ * a sphere or torus all the way round. Other surfaces (a cone, a spline) keep the stretch the face covers.
+ */
+function extendedFace(face: any, reach: number): any {
+  const surf = K.surface(face);
+  const [u0, u1, v0, v1] = K.faceBounds(face);
+  const um = (u0 + u1) / 2;
+  const vm = (v0 + v1) / 2;
+  const TAU = 2 * Math.PI;
+  let range: [number, number, number, number] = [u0, u1, v0, v1];
+  if (surf.type === "plane") range = [um - reach, um + reach, vm - reach, vm + reach];
+  else if (surf.type === "cylinder") range = [0, TAU, vm - reach, vm + reach];
+  else if (surf.type === "sphere") range = [0, TAU, -Math.PI / 2, Math.PI / 2];
+  else if (surf.type === "torus") range = [0, TAU, 0, TAU];
+  else if (surf.type === "cone") range = [0, TAU, v0, v1];
+  const out = K.faceOnBounds(face, ...range);
+  return out ?? face.clone();
+}
+
 /** Merge faces that share a surface (e.g., the two halves of a drawn circle) and their edges. */
 function unify(shape: any): any {
   try {
@@ -730,6 +752,7 @@ export class Engine {
       if (this.cache[k].body) keep.add(this.cache[k].body);
       if (this.cache[k].tool) keep.add(this.cache[k].tool!.shape);
       if (this.cache[k].full) keep.add(this.cache[k].full!.shape);
+      if (this.cache[k].upToFace) keep.add(this.cache[k].upToFace);
     }
     const dead = new Set<any>();
     for (let k = i; k < this.cache.length; k++) {
@@ -737,6 +760,7 @@ export class Engine {
       if (e.body && !keep.has(e.body)) dead.add(e.body);
       if (e.tool && !keep.has(e.tool.shape)) dead.add(e.tool.shape);
       if (e.full && !keep.has(e.full.shape)) dead.add(e.full.shape);
+      if (e.upToFace && !keep.has(e.upToFace)) dead.add(e.upToFace);
     }
     dead.forEach((s) => {
       try {
@@ -755,13 +779,14 @@ export class Engine {
   }
 
   /** The prism of a sketch, with the numbers that name its faces. */
-  private buildSketchSolid(f: ExtrudeFeature, sk: SketchFeature, frame: Frame, body: any | null): { shape: any; origin: V3; height: number } {
+  private buildSketchSolid(f: ExtrudeFeature, sk: SketchFeature, frame: Frame, body: any | null, reach?: number): { shape: any; origin: V3; height: number } {
     const sign = (f.op === "cut" ? -1 : 1) * (f.flip ? -1 : 1);
     let d = f.distance;
     let origin = frame.o;
     // Up to next runs one way only, from the profile plane.
-    const symmetric = f.symmetric && !(f.op === "cut" && f.throughAll && f.upToNext);
-    if (f.op === "cut" && f.throughAll) {
+    const symmetric = f.symmetric && !(f.op === "cut" && f.throughAll && f.upToNext) && !reach;
+    if (reach) d = reach;
+    else if (f.op === "cut" && f.throughAll) {
       const diag = this.bodyDiag(body);
       if (symmetric) {
         d = 2 * diag + 2;
@@ -775,6 +800,40 @@ export class Engine {
     const drawing = sketchDrawing(solvedProfiles(sk));
     const sketch = drawing.sketchOnPlane(plane);
     return { shape: unify(sketch.extrude(sign * d)), origin, height: sign * d };
+  }
+
+  /**
+   * The part of `tool` (a prism running in the direction `dir`, well past a face) between its start and the surface
+   * `ext` (a face on that surface, extended), with the hashes of the faces that lie on the surface. The prism is split
+   * by the surface and the piece that touches the start is kept: the first stretch, when the surface is crossed twice.
+   * Null when the surface does not cut the prism, or cuts only some of its pieces.
+   */
+  private boundTool(tool: any, ext: any, dir: V3): { shape: any; end: number[] } | null {
+    const split = K.split(tool, ext);
+    try {
+      const topo = topoOf(tool);
+      // The start caps: one for each separate piece of the profile.
+      const starts = topo.faces.filter((_: any, i: number) => topo.fmeta[i].type === "PLANE" && dot(topo.fmeta[i].n, dir) < -(1 - 1e-9));
+      if (!starts.length) return null;
+      const onSurface = new Set<number>([...split.history.modified(ext), ...split.history.generated(ext)]);
+      const keep: any[] = [];
+      for (const cell of R.iterTopo(split.shape.wrapped, "solid")) {
+        const solid: any = R.cast(cell);
+        const reach = 1e-6 * (1 + this.bodyDiag(tool));
+        if (!starts.some((o: any) => (K.distance(solid, o)?.distance ?? Infinity) <= reach)) continue;
+        keep.push(solid);
+      }
+      if (!keep.length) return null;
+      const end: number[] = [];
+      for (const solid of keep) {
+        const mine = topoOf(solid).hashes.filter((h) => onSurface.has(h));
+        if (!mine.length) return null; // this piece of the profile never meets the surface
+        end.push(...mine);
+      }
+      return { shape: keep.length === 1 ? keep[0] : R.makeCompound(keep), end };
+    } finally {
+      split.history.dispose();
+    }
   }
 
   /**
@@ -1098,10 +1157,37 @@ export class Engine {
       }
       case "extrude": {
         const { sk, frame } = findSketch(f.sketch);
-        const made = this.buildSketchSolid(f, sk, frame, body);
+        let reach = 0;
+        let target: any = null;
+        if (f.upToFace) {
+          if (!body) throw new Error("There is no face to end on");
+          if (!f.upTo) throw new Error("Pick the face the extrusion ends on");
+          const hit = locateFace(body, f.upTo, names);
+          if (!hit.found) throw refError("The face the extrusion ends on", hit, "Pick the face again.");
+          target = hit.found.face;
+          const [bmin, bmax] = body.boundingBox.bounds as [V3, V3];
+          reach = 4 * (dist(bmin, bmax) + dist(frame.o, hit.found.meta.c)) + 10;
+        }
+        const made = this.buildSketchSolid(f, sk, frame, body, reach);
         const profiles = solvedProfiles(sk);
         const nameIt = (shape: any): Names =>
           this.nameTool(shape, (faces, hashes, info, size) => nameExtrusion(faces, hashes, info, f.id, frame, made.origin, made.height, profiles, size));
+        let endNames: Names | null = null;
+        if (target) {
+          const ext = extendedFace(target, reach);
+          const dir = scale(frame.n, Math.sign(made.height));
+          const bounded = this.boundTool(made.shape, ext, dir);
+          if (!bounded) {
+            ext.delete?.();
+            throw new Error("The profile does not reach the face. Pick a face in the direction of the extrusion, or flip the direction");
+          }
+          entry.full = { shape: made.shape, names: nameIt(made.shape), dir };
+          entry.upToFace = ext;
+          made.shape = bounded.shape;
+          endNames = new Map();
+          const hashes = topoOf(bounded.shape).hashes;
+          for (const h of bounded.end) if (hashes.includes(h)) endNames.set(h, `${f.id}.end`);
+        }
         if (f.op === "cut" && f.throughAll && f.upToNext && body) {
           const dir = scale(frame.n, Math.sign(made.height));
           const first = this.firstRun(made.shape, body, dir);
@@ -1111,6 +1197,7 @@ export class Engine {
           }
         }
         const toolNames = nameIt(made.shape);
+        if (endNames) for (const [h, n] of endNames) toolNames.set(h, n);
         const tool: Named = { shape: made.shape, names: toolNames };
         entry.tool = { ...tool, op: f.op };
         take(applyOp(named(), tool, f.op));
@@ -1714,7 +1801,7 @@ export class Engine {
 
   /**
    * The tool of feature j, copied by `move` (which takes a clone and returns the moved shape), with names marked by
-   * `tag`. A cut up to next finds the first material at the place of the copy: the moved tool where the material
+   * `tag`. An extrude up to a face ends each copy on the same face. A cut up to next finds the first material at the place of the copy: the moved tool where the material
    * there matches the original's, the tool through all where nothing lies beyond, and otherwise the first run found
    * anew, whose walls then carry no names.
    */
@@ -1723,6 +1810,21 @@ export class Engine {
     const copy = move(src.shape.clone());
     const moved: Named = { shape: copy, names: namesFromIndex(copy, namesByIndex(src.shape, src.names), tag) };
     const full = this.cache[j].full;
+    const upTo = this.cache[j].upToFace;
+    if (full && upTo) {
+      // Each copy ends on the same face as the original. A copy that never reaches that face (the face moved with
+      // the copies, as the face of a patterned boss does) keeps the moved tool of the original.
+      const through = move(full.shape.clone());
+      const here = this.boundTool(through, upTo, turn(full.dir));
+      through.delete();
+      if (!here) return moved;
+      copy.delete();
+      // The faces of the copy are the faces of the original where the two are alike face for face.
+      const a = topoOf(src.shape);
+      const b = topoOf(here.shape);
+      const alike = a.faces.length === b.faces.length && a.fmeta.every((m, i) => m.type === b.fmeta[i].type && Math.abs(m.area - b.fmeta[i].area) <= 1e-6 * (1 + m.area));
+      return { shape: here.shape, names: alike ? namesFromIndex(here.shape, namesByIndex(src.shape, src.names), tag) : new Map() };
+    }
     if (!full || !body) return moved;
     const through = move(full.shape.clone());
     const here = this.firstRun(through, body, turn(full.dir));

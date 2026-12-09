@@ -57,7 +57,7 @@ sketch: {"id","name","type":"sketch","plane":PLANE,"profiles":[PROFILE...]}
   A shape drawn inside another shape of the same sketch is a hole in that shape. Add "construction": true to a shape that is only a guide.
 
 extrude: {"id","name","type":"extrude","sketch":sketchId,"distance":mm,"op":"add"|"cut"}
-  "add" grows along the sketch normal; "cut" removes material against the normal (into the part below a sketch on a face). Optional: "symmetric": true (half to each side), "throughAll": true (cuts only), "upToNext": true (with throughAll: the cut stops where it first comes out of the part), "flip": true (reverse direction). Each extrude needs its own sketch.
+  "add" grows along the sketch normal; "cut" removes material against the normal (into the part below a sketch on a face). Optional: "symmetric": true (half to each side), "throughAll": true (cuts only), "upToNext": true (with throughAll: the cut stops where it first comes out of the part), "upToFace": true with "upTo": FACE (the extrude, add or cut, runs from its sketch to the surface of that face of the part, extended past the face's edges; "distance" is then ignored), "flip": true (reverse direction). Each extrude needs its own sketch.
 
 revolve: {"id","name","type":"revolve","sketch":sketchId,"axis":"x"|"y","angle":360,"op":"add"|"cut"}  (optional "offset": mm, moves the axis across itself within the profile plane)
   Turns the sketch about the sketch x or y axis through the sketch origin. The profile must lie on one side of the axis.
@@ -195,6 +195,7 @@ export function describeDoc(doc: PartDocument): { text: string; kept: Map<string
     if (f.type === "shell") return { ...f, faces: f.faces.map((s, k) => keep(f.id, k, s)) };
     if (f.type === "draft") return { ...f, faces: f.faces.map((s, k) => keep(f.id, k, s)), neutral: f.neutral.kind === "face" ? { kind: "face", pick: keep(f.id, f.faces.length, f.neutral.sig) } : f.neutral };
     if (f.type === "hole") return { ...f, face: keep(f.id, 0, f.face) };
+    if (f.type === "extrude" && f.upTo) return { ...f, upTo: keep(f.id, 0, f.upTo) };
     if (f.type === "orient" && f.face) return { ...f, face: keep(f.id, 0, f.face) };
     if (f.type === "pushpull") return { ...f, face: keep(f.id, 0, f.face) };
     if (f.type === "sketch" && f.plane.kind === "face") return { ...f, plane: { kind: "face", pick: keep(f.id, 0, f.plane.sig) } };
@@ -412,6 +413,11 @@ export async function resolveFeatures(raw: any[], old: PartDocument, kept: Map<s
         if (!v || !Array.isArray(v.points) || !v.points.every(ok)) return `Fillet "${f.id}": "variable" needs "points" of the form {"at":[x,y,z],"radius":mm}`;
         f.variable = { transition: v.transition === "straight" ? "straight" : "smooth", points: v.points.map((p: any) => ({ at: p.at, radius: p.radius, ...(p.along ? { along: true } : {}) })) };
       }
+    } else if (f.type === "extrude" && f.upToFace) {
+      if (f.upTo === undefined) return `Extrude "${f.id}" with "upToFace" needs an "upTo" face`;
+      const s = await face(f.upTo, `Extrude "${f.id}"`);
+      if (typeof s === "string") return s;
+      f.upTo = s;
     } else if (f.type === "pushpull") {
       const s = await face(f.face, `Push/Pull "${f.id}"`);
       if (typeof s === "string") return s;
