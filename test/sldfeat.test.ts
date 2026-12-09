@@ -111,9 +111,11 @@ test("ctc_02 reads its Shell as a Mill shell: opened at the top, 40 mm thick, in
   // Boss-Extrude4 is the stored copy of Boss-Extrude3 across y = 390: a Mill mirror of that boss alone, so an edit of
   // Boss-Extrude3 follows into the copy. The 3 degree cones on both come from later Draft features, not from the bosses.
   // Boss-Extrude5 is a contour drawn on model edges (two B-spline curves among them): read from the stored end cap as
-  // a profile with exact spline segments. The import now stops at Boss-Extrude6, the copy of it across x = 0.
-  assert.equal(r.failed?.name, "Boss-Extrude6");
-  assert.match(r.failed!.reason, /placement of Sketch2<3>/);
+  // a profile with exact spline segments. Boss-Extrude6 is the stored copy of it across x = 0 (its end cap is
+  // named with a leading 0 where the original's is named with a 1), a Mill mirror. The import now stops at Boss-Extrude7.
+  assert.equal(r.failed?.name, "Boss-Extrude7");
+  const e6 = r.features.find((f) => f.name === "Boss-Extrude6");
+  assert.ok(e6?.type === "mirror" && e6.plane === "YZ", "Boss-Extrude6 mirrors Boss-Extrude5 across YZ");
   const e5 = r.features.find((f) => f.name === "Boss-Extrude5");
   assert.ok(e5?.type === "extrude" && Math.abs(e5.distance - 35) < 1e-9, "Boss-Extrude5 is a 35 mm extrude");
   const cont = r.features.find((f) => f.type === "sketch" && f.id === e5.sketch);

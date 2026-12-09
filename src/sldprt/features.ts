@@ -2065,7 +2065,9 @@ export class FeatureImporter {
     // the same name on the original and some with none (the side faces of other outlines of the same sketch, say) is
     // a profile of its own, not a mirror. A copy whose faces all lack a twin may number its walls differently: the
     // search for a plane that carries its flat faces onto the original's settles that below.
-    const twinOf = (mine: NamePart) => this.solid!.faces.find((o) => o.names.some((nm) => nm.length === 1 && nm[0].feature === prev.record.id && nm[0].values.join(",") === mine.values.join(",")));
+    // The end cap of the copy can carry a leading 0 where the cap of the original carries a 1 (Boss-Extrude6 of ctc_02).
+    const same = (a: number[], b: number[]) => a.length === b.length && a.every((x, i) => x === b[i] || (i === 0 && a.length === 3 && x + b[0] === 1));
+    const twinOf = (mine: NamePart) => this.solid!.faces.find((o) => o.names.some((nm) => nm.length === 1 && nm[0].feature === prev.record.id && same(nm[0].values, mine.values)));
     let twinned = 0;
     let lone = 0;
     for (const g of this.solid.faces) {
@@ -2080,7 +2082,7 @@ export class FeatureImporter {
       if (g.type !== "PLANE" || !g.p || !g.n) continue;
       const mine = g.names.map((nm) => nm[nm.length - 1]).find((x) => x.feature === f.record.id);
       if (!mine) continue;
-      const twin = this.solid.faces.find((o) => o.type === "PLANE" && o.p && o.n && o.names.some((nm) => nm.length === 1 && nm[0].feature === prev.record.id && nm[0].values.join(",") === mine.values.join(",")));
+      const twin = this.solid.faces.find((o) => o.type === "PLANE" && o.p && o.n && o.names.some((nm) => nm.length === 1 && nm[0].feature === prev.record.id && same(nm[0].values, mine.values)));
       if (!twin) continue;
       if (Math.abs(Math.abs(dot(twin.n!, g.n)) - 1) > 1e-9) return false;
       const n = unit(sub(g.p, twin.p!));
