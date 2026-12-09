@@ -777,15 +777,16 @@ export class Engine {
   private boundTool(tool: any, ext: any, dir: V3): { shape: any; end: number[] } | null {
     const split = K.split(tool, ext);
     try {
-      const startFace = topoOf(tool).fmeta.findIndex((m) => m.type === "PLANE" && dot(m.n, dir) < -(1 - 1e-9));
-      if (startFace < 0) return null;
-      const origin = topoOf(tool).faces[startFace];
+      const topo = topoOf(tool);
+      // The start caps: one for each separate piece of the profile.
+      const starts = topo.faces.filter((_: any, i: number) => topo.fmeta[i].type === "PLANE" && dot(topo.fmeta[i].n, dir) < -(1 - 1e-9));
+      if (!starts.length) return null;
       const onSurface = new Set<number>([...split.history.modified(ext), ...split.history.generated(ext)]);
       const keep: any[] = [];
       for (const cell of R.iterTopo(split.shape.wrapped, "solid")) {
         const solid: any = R.cast(cell);
-        const near = K.distance(solid, origin);
-        if (!near || near.distance > 1e-6 * (1 + this.bodyDiag(tool))) continue;
+        const reach = 1e-6 * (1 + this.bodyDiag(tool));
+        if (!starts.some((o: any) => (K.distance(solid, o)?.distance ?? Infinity) <= reach)) continue;
         keep.push(solid);
       }
       if (!keep.length) return null;
@@ -1749,7 +1750,7 @@ export class Engine {
 
   /**
    * The tool of feature j, copied by `move` (which takes a clone and returns the moved shape), with names marked by
-   * `tag`. A cut up to next finds the first material at the place of the copy: the moved tool where the material
+   * `tag`. An extrude up to a face ends each copy on the same face. A cut up to next finds the first material at the place of the copy: the moved tool where the material
    * there matches the original's, the tool through all where nothing lies beyond, and otherwise the first run found
    * anew, whose walls then carry no names.
    */
@@ -1760,13 +1761,18 @@ export class Engine {
     const full = this.cache[j].full;
     const upTo = this.cache[j].upToFace;
     if (full && upTo) {
-      // Each copy ends on the same face as the original.
+      // Each copy ends on the same face as the original. A copy that never reaches that face (the face moved with
+      // the copies, as the face of a patterned boss does) keeps the moved tool of the original.
       const through = move(full.shape.clone());
       const here = this.boundTool(through, upTo, turn(full.dir));
       through.delete();
-      if (!here) throw new Error("A copy of the extrusion does not reach the face it ends on");
+      if (!here) return moved;
       copy.delete();
-      return { shape: here.shape, names: new Map() };
+      // The faces of the copy are the faces of the original where the two are alike face for face.
+      const a = topoOf(src.shape);
+      const b = topoOf(here.shape);
+      const alike = a.faces.length === b.faces.length && a.fmeta.every((m, i) => m.type === b.fmeta[i].type && Math.abs(m.area - b.fmeta[i].area) <= 1e-6 * (1 + m.area));
+      return { shape: here.shape, names: alike ? namesFromIndex(here.shape, namesByIndex(src.shape, src.names), tag) : new Map() };
     }
     if (!full || !body) return moved;
     const through = move(full.shape.clone());

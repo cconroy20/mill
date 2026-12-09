@@ -261,6 +261,46 @@ await step("the end of a cut: Distance, Through all, Up to next (through the fir
   await shot("flow2-uptonext");
 });
 
+await step("the end of an extrude: Up to face (choose it, pick a face in the view, the cut ends on that face's plane; undo)", async () => {
+  await load([
+    { id: "ls", type: "sketch", name: "ls", plane: XY, profiles: [{ type: "rect", x: -10, y: 0, w: 20, h: 20 }] },
+    { id: "le", type: "extrude", name: "le", sketch: "ls", distance: 10, op: "add" },
+    { id: "hs", type: "sketch", name: "hs", plane: XY, profiles: [{ type: "rect", x: 10, y: 0, w: 20, h: 20 }] },
+    { id: "he", type: "extrude", name: "he", sketch: "hs", distance: 20, op: "add" },
+    { id: "cs", type: "sketch", name: "cs", plane: { kind: "base", name: "XY", offset: 20 }, profiles: [{ type: "circle", x: 10, y: 0, r: 3 }] },
+    { id: "c", type: "extrude", name: "Cut 1", sketch: "cs", distance: 4, op: "cut" },
+  ]);
+  await page.evaluate(() => window.mill.actions.selectFeature("c")); await settle(200);
+  const v0 = 12000, hole = Math.PI * 9;
+  near(await st("s.result.volume"), v0 - 4 * hole, 1e-6);
+  await page.click('#inspector .seg button:text-is("Up to face")'); await waitBuild();
+  assert.equal(await st("s.doc.features[5].upToFace"), true);
+  assert.equal(await page.locator('#inspector input[data-key="distance"]').count(), 0, "no distance up to a face");
+  assert.equal(await page.locator('#inspector label.check:has-text("Symmetric")').count(), 0, "no symmetric up to a face");
+  assert.ok(await st("s.result.errors.c"), "no face yet: an error asks for one");
+  await page.click('#inspector [data-key="upto-face"] button'); await waitBuild();
+  assert.equal(await st("s.mode.kind"), "pickRefs");
+  // A point of the low step that the high step does not hide from the view.
+  let spot = null;
+  for (const w of [[-10, 3, 10], [-18, 0, 10], [-5, -8, 10], [-15, 8, 10]]) {
+    const p = await worldPt(w);
+    const hit = await page.evaluate(([x, y]) => window.mill.viewer.surfaceAt(x, y), p);
+    if (hit && Math.abs(hit[2] - 10) < 0.5 && hit[0] < -1) { spot = p; break; }
+  }
+  assert.ok(spot, "a point of the low top face is in view");
+  await click(spot); await waitBuild();
+  assert.equal(await st("s.mode.kind"), "idle");
+  assert.ok(await st("!!s.doc.features[5].upTo"), "the face is stored");
+  assert.deepEqual(await st("s.result.errors"), {});
+  near(await st("s.result.volume"), v0 - 10 * hole, 1e-6);
+  await page.click('#inspector .seg button:text-is("Distance")'); await waitBuild();
+  near(await st("s.result.volume"), v0 - 4 * hole, 1e-6);
+  await page.keyboard.press("Meta+z"); await waitBuild();
+  assert.equal(await st("s.doc.features[5].upToFace"), true);
+  near(await st("s.result.volume"), v0 - 10 * hole, 1e-6);
+  await shot("flow2-uptoface");
+});
+
 await step("a drag that starts on the part turns the view about the point under the pointer; off the part, about the middle of the view", async () => {
   await load(block);
   const w = [20, 10, 20]; // on the top face

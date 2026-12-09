@@ -381,6 +381,17 @@ test("up to face: an add or a cut ends on the surface of a picked face, planar o
   healthy(face, "up to a parallel face");
   close(face.volume, blind.volume, 1e-9, "parallel equals blind");
   close(face.bbox!.max[2], blind.bbox!.max[2], 1e-9, "same height");
+  // A profile of two separate shapes: both pieces end on the face.
+  const two = (extra: object): Feature[] => [...slab, air(30, [{ type: "circle", x: -10, y: 0, r: 4 }, { type: "circle", x: 10, y: 0, r: 4 }]), extrude("b", "bs", 20, "add", { flip: true, ...extra })];
+  const twoBlind = eng.rebuild(two({}));
+  const twoFace = eng.rebuild(two({ upToFace: true, upTo: fsig(top) }));
+  healthy(twoFace, "two shapes up to a face");
+  close(twoFace.volume, twoBlind.volume, 1e-9, "two shapes equal blind");
+  // A pattern of the boss: the copy ends on the same face and keeps the names of the original's walls, marked @1.
+  r = eng.rebuild([...slab, air(30, [{ type: "circle", x: -10, y: 0, r: 4 }]), extrude("b", "bs", 1, "add", { flip: true, upToFace: true, upTo: fsig(top) }), { id: "pt", type: "pattern", name: "pt", source: "b", kind: "linear", axis: "x", count: 2, spacing: 12 } as Feature]);
+  healthy(r, "pattern of a boss up to a face");
+  close(r.volume, 8000 + 2 * Math.PI * 16 * 20, 1e-9, "two bosses");
+  assert.ok(r.faces.some((f) => f.name?.startsWith("b.") && f.name.includes("@1")), "the copy keeps the names of the original's walls");
   // A pocket ending on the extended plane of a lower step: a flat floor at that height, named as the end cap.
   const steps: Feature[] = [
     sketch("ls", XY, [{ type: "rect", x: -10, y: 0, w: 20, h: 20 }]), extrude("le", "ls", 10),
