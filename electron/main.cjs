@@ -431,6 +431,38 @@ function claudeFolder() {
   return dir;
 }
 
+// Mill's skills for Claude Code (electron/claude/skills/<name>/SKILL.md) go into the folder where Claude works, under
+// .claude/skills, where Claude Code finds project skills. A skill file still as Mill wrote it takes the version of this
+// release; a skill file the user has edited is left as edited (the hash of what Mill wrote sits beside the file).
+function placeSkills(cwd) {
+  const src = path.join(__dirname, "claude", "skills");
+  const hash = (s) => require("node:crypto").createHash("sha256").update(s).digest("hex");
+  let names = [];
+  try {
+    names = fs.readdirSync(src);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    try {
+      const text = fs.readFileSync(path.join(src, name, "SKILL.md"), "utf8");
+      const dir = path.join(cwd, ".claude", "skills", name);
+      const to = path.join(dir, "SKILL.md");
+      const stamp = path.join(dir, ".mill-wrote");
+      if (fs.existsSync(to)) {
+        const now = fs.readFileSync(to, "utf8");
+        const wrote = fs.existsSync(stamp) ? fs.readFileSync(stamp, "utf8").trim() : "";
+        if (now === text || hash(now) !== wrote) continue;
+      }
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(to, text);
+      fs.writeFileSync(stamp, hash(text));
+    } catch {
+      // A skill that cannot be placed leaves the request as it was.
+    }
+  }
+}
+
 // One short line for the Claude box about a tool Claude is using.
 function toolLine(name, input) {
   const i = input || {};
@@ -500,6 +532,7 @@ ipcMain.handle("mill:claude", (ev, { system, prompt }) => {
     } catch {
       cwd = app.getPath("temp");
     }
+    placeSkills(cwd);
     const child = spawn(bin, args, { env, cwd });
     claudeChild = child;
     const timer = setTimeout(() => {

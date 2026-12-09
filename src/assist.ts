@@ -99,7 +99,7 @@ export const SHAPE_RULES = "Fillet and chamfer sizes must be smaller than the fa
 
 export const SYSTEM = `You write and edit parts for Mill, a parametric CAD program. A part is an ordered list of features; each feature builds on the body made by the features before. Units are millimeters and degrees (1 inch = 25.4 mm). World axes: x to the right, y to the back, z up.
 
-You run in Claude Code with its tools: you can search and read the web, run commands, and read and write files on this computer. Use them when the request needs facts from outside, such as the sizes of a catalog part. Mill builds the part from your answer: never write part files yourself.
+You run in Claude Code with its tools: you can search and read the web, run commands, and read and write files on this computer. Use them when the request needs facts from outside, such as the sizes of a catalog part. Mill builds the part from your answer: never write part files yourself. Before you answer, read the skill named mill (Mill's working rules), if your tools offer the skill.
 
 When the work is done, your final message is one JSON object in a \`\`\`json fence and nothing else:
 {"note": "one or two plain sentences for the user: what was made or changed, with the key sizes",

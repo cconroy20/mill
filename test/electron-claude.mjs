@@ -66,6 +66,13 @@ await step("Claude Code runs with its tools and no permission prompts, in the do
   assert.match(run.prompt, /Request: find the blocks/);
 });
 
+await step("Mill's skill sits in the folder where Claude works, and the prompt asks Claude to read the skill", async () => {
+  const placed = path.join(work, ".claude", "skills", "mill", "SKILL.md");
+  assert.equal(fs.readFileSync(placed, "utf8"), fs.readFileSync(path.resolve("electron/claude/skills/mill/SKILL.md"), "utf8"));
+  const run = JSON.parse(fs.readFileSync(log, "utf8").trim().split("\n")[0]);
+  assert.match(run.args[run.args.indexOf("--append-system-prompt") + 1], /read the skill named mill/);
+});
+
 await step("the downloaded STEP file comes in beside the plate, as one undo step", async () => {
   assert.equal(await page.textContent("#assist-note .assist-brief-text"), "3 parts added");
   assert.equal(await page.textContent("#assist-note .assist-done"), "Done");
@@ -97,6 +104,15 @@ await step("Stop ends a request with nothing applied, and the request returns to
   assert.equal(await st("a.asm.instances.length"), 1);
   assert.equal(await page.inputValue("#assist-input"), "add the blocks again", "a stopped request comes back to the input");
   fs.rmSync(path.join(work, "slow"));
+});
+
+await step("a skill file the user edited stays as edited", async () => {
+  const placed = path.join(work, ".claude", "skills", "mill", "SKILL.md");
+  const edited = fs.readFileSync(placed, "utf8") + "\n- My shop holds 0.05 mm.\n";
+  fs.writeFileSync(placed, edited);
+  await send("add the blocks once more");
+  await idle();
+  assert.equal(fs.readFileSync(placed, "utf8"), edited);
 });
 
 console.log(results.join("\n"));

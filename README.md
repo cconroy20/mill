@@ -169,7 +169,7 @@ The ? button in the top right corner of the window lists the keys for the tools 
 
 ## The Claude box
 
-The Claude button at the bottom right of the view opens a box for typed requests, such as "start with a 2 inch cube with chamfered edges", "make the plate 316 stainless" or "do the holes of the lid line up with the base?". The box is optional and uses the Claude Code sign-in on the computer.
+The Claude button at the bottom right of the view opens a box for typed requests, such as "start with a 2 inch cube with chamfered edges", "make the plate 316 stainless" or "do the holes of the lid line up with the base?". The box is optional and uses the Claude Code sign-in on the computer. Mill gives Claude a skill of working rules: holes made as Hole features, real part sizes taken from the maker's page, the user's units, and limits for machined parts. The copy that Claude reads is Documents/Mill/Downloads/.claude/skills/mill/SKILL.md. A copy edited by hand is kept as edited.
 
 - In a part, Claude changes the feature list. In an assembly, Claude selects, hides, adds, copies, moves and turns parts, assigns materials, counts and checks hole alignment, and changes the shape of parts. Claude does not mate parts.
 - Each request is one step that Undo reverses. A part that fails to build returns to Claude with the error, for up to three tries.
