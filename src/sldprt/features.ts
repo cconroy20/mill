@@ -736,6 +736,9 @@ export class FeatureImporter {
     // The caps that survive in the stored solid settle the direction and the end condition of an extrude.
     if (kind === "extrude" || kind === "cut") {
       const fit = versions.filter((v) => this.capsAgree(f, v.feature as ExtrudeFeature));
+      // The only version read from the file does not put its caps where the stored solid has them: a misread end
+      // condition or depth, better stopped here than left to fail in a later feature.
+      if (!fit.length && versions.length === 1) throw new Fail(`${versions[0].label} puts the caps of the feature where the stored solid has none`);
       if (fit.length && fit.length < versions.length) versions = fit;
       if (fit.length === 1) versions = [{ ...fit[0], label: fit[0].label + " (caps)" }];
     }
@@ -819,7 +822,14 @@ export class FeatureImporter {
       const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id);
       if (!part) continue;
       const vals = part.values;
-      if (!(vals.length >= 2 && (vals[0] === 0 || vals[0] === 1) && vals.slice(1).every((x) => x === 0))) continue;
+      if (!(vals.length >= 2 && (vals[0] === 0 || vals[0] === 1) && vals.slice(1).every((x) => x === 0))) {
+        // A cap of a drafted feature is named like a side face (1, -1, 0). Any face of the feature that lies across the
+        // profile plane is a cap, and lies at the start or at the end.
+        if (Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
+        const at = dot(sub(face.p, fr.o), fr.n);
+        if (Math.abs(at - s0) > tol && (v.throughAll || Math.abs(at - s1) > tol)) return false;
+        continue;
+      }
       if (Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) return false;
       const h = dot(sub(face.p, fr.o), fr.n);
       if (vals[0] === 0 && !(v.throughAll && v.symmetric) && Math.abs(h - s0) > tol) return false;
@@ -847,6 +857,22 @@ export class FeatureImporter {
       if (part && part.values[0] === 0 && part.values.slice(1).every((x) => x === 0)) far = Math.max(far, Math.abs(dot(sub(face.p, fr.o), fr.n)));
     }
     return far > 1e-6 * (1 + Math.hypot(...fr.o)) ? far : 0;
+  }
+
+  /**
+   * The depth of the farthest face of the feature that lies across the profile plane in the stored solid, or 0. A cut
+   * that ends at an offset from a surface has this floor, named like a side face when the cut is drafted.
+   */
+  private floorDepth(f: SwFeature, sketch: string): number {
+    const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+    const tol = 1e-6 * (1 + Math.hypot(...fr.o));
+    let far = 0;
+    for (const face of this.solid?.faces ?? []) {
+      if (face.type !== "PLANE" || !face.p || !face.n || Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
+      if (!face.names.some((nm) => nm[0]?.feature === f.record.id)) continue;
+      far = Math.max(far, Math.abs(dot(sub(face.p, fr.o), fr.n)));
+    }
+    return far > tol ? far : 0;
   }
 
   /** The signed height of the end cap of the feature above the profile plane (along the Mill normal), or 0 if it has none. */
@@ -1049,6 +1075,11 @@ export class FeatureImporter {
         versions.push({ label: `${why}blind ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
         // The stored solid can overrule the direction read from the file (see choose).
         versions.push({ label: `${why}blind ${d1} mm, reversed`, feature: { ...base, distance: d1, ...(flip ? {} : { flip: true }) }, other: true });
+      }
+      else if (end.type === 5 && this.floorDepth(f, sketch)) {
+        // Offset from a surface: D1 is the offset, not the depth. The floor of the feature in the stored solid gives the depth.
+        const depth = this.floorDepth(f, sketch);
+        versions.push({ label: `${why}offset from surface, ${depth.toPrecision(6)} mm (floor)`, feature: { ...base, distance: depth, ...dir } });
       }
       else if (end.type === 6 && d1 > 0) versions.push({ label: `${why}mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
       else if ((end.type === 1 || end.type === 2) && kind === "cut") {

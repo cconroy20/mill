@@ -446,8 +446,13 @@ function readEdges(feat: SwFeature, groups: { name: SwFaceName; at: number; end:
 function readEndSpecs(b: Uint8Array, s: string, features: SwFeature[]): void {
   const def = s.indexOf("\xff\xff\x01\x00\x0b\x00moEndSpec_c");
   if (def < 0) return;
-  const shaped = (q: number) =>
-    q + 20 <= b.length && b[q] === 0 && b[q + 1] === 0 && u32(b, q + 2) <= 1 && u32(b, q + 6) <= 1 && u32(b, q + 10) <= 1 && u16(b, q + 14) === 0 && u32(b, q + 16) <= 10;
+  const loose = (q: number) =>
+    q + 26 <= b.length && b[q] === 0 && b[q + 1] === 0 && u32(b, q + 2) <= 1 && u32(b, q + 6) <= 1 && u32(b, q + 10) <= 1 && u16(b, q + 14) === 0 && u32(b, q + 16) <= 10;
+  // The data end with the tag of the object that follows them, the same in every extrude of the file. Other data of
+  // the loose shape (a run of zeros and small numbers) match it by chance, and some tags are outvoted by them.
+  const after = loose(def + 6 + 11) ? u16(b, def + 6 + 11 + 24) : -1;
+  const strict = (q: number) => after >= 0 && loose(q) && u16(b, q + 24) === after && (u16(b, q - 2) & 0x8000) !== 0;
+  const shaped = loose;
   const ext = features.filter((f) => /Extru|ICE|Cut_c/.test(f.record.cls + f.record.name));
   const spans = ext.map((f) => f.span);
   const votes = new Map<number, number>();
@@ -467,7 +472,8 @@ function readEndSpecs(b: Uint8Array, s: string, features: SwFeature[]): void {
     const [i, j] = spans[k];
     let at = -1;
     if (data0 > i && data0 < j && shaped(data0)) at = data0;
-    else if (tag !== undefined) for (let q = i; q + 22 <= j && at < 0; q++) if (u16(b, q) === tag && shaped(q + 2)) at = q + 2;
+    else for (let q = i + 2; q + 26 <= j && at < 0; q++) if (strict(q)) at = q;
+    if (at < 0 && tag !== undefined) for (let q = i; q + 22 <= j && at < 0; q++) if (u16(b, q) === tag && shaped(q + 2)) at = q + 2;
     if (at >= 0) f.end = { type: u32(b, at + 16), reverse: u32(b, at + 10) === 1 };
   });
 }
