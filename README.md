@@ -53,7 +53,7 @@ Each launch writes a log of the start, the kernel and graphics in use, errors an
 
 ## A first part
 
-Mill opens with a sample plate. File > New Part (or the + beside the tabs) starts an empty part. Until the plate is changed, a new part, a new assembly or a file from File > Open takes the place of the plate in the same tab.
+Mill opens with an empty part. File > New Part (or the + beside the tabs) starts another. A new assembly or a file from File > Open takes the place of an empty part in the same tab. File > Reopen Last Session brings back the part or assembly that was open when Mill last quit.
 
 Window > Quick Tutorial goes through the main tools in twenty-one short steps, one tool to a step, on a new part and a new assembly. A card rings the control to use next. Show Me does the step slowly in the app, and a second click plays the step again from the start. A step done by hand also moves the card to the next step.
 

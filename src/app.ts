@@ -7452,7 +7452,7 @@ async function main(): Promise<void> {
     if (saved && testStart) {
       state.doc = parseDocument(saved); // tests carry a part across a reload
     } else if (saved) {
-      // Every launch opens the default part. The part from the last session is kept aside (File > Reopen Last Session).
+      // Every launch opens an empty part. The part from the last session is kept aside (File > Reopen Last Session).
       lastSaved = saved;
     }
   } catch {
@@ -7481,23 +7481,9 @@ async function main(): Promise<void> {
     }
     native.log("note", viewer.blind ? "3D graphics: WebGL did not start, so the view is empty" : `3D graphics: ${gpu}`);
   }
-  // Every launch starts with the default part that ships with the app.
-  // (Tests ask for an empty start, and for the old part after a reload, with ?empty in the address.)
-  if (!testStart) {
-    await loadDefaultPart(false, (text) => {
-      // Keep the last session only if that part was real work: not empty, and not the untouched default part.
-      try {
-        if (lastSaved && isAssemblyText(lastSaved)) {
-          if (parseAssembly(lastSaved).instances.length) keep(LAST_SESSION_KEY, lastSaved);
-          return;
-        }
-        const was = lastSaved ? parseDocument(lastSaved) : null;
-        if (was && was.features.length && JSON.stringify(was.features) !== JSON.stringify(parseDocument(text).features)) keep(LAST_SESSION_KEY, lastSaved!);
-      } catch {
-        /* an unreadable session is not worth keeping */
-      }
-    });
-  }
+  // Every launch starts with an empty part. The part of the last session is kept aside if it holds work (File > Reopen
+  // Last Session). (Tests ask for the old part after a reload with ?empty in the address.)
+  if (!testStart && lastSaved) await keepLastSession(lastSaved);
   state.ready = true;
   $("loading").classList.add("done");
   await rebuild();
@@ -7505,6 +7491,24 @@ async function main(): Promise<void> {
   renderAll();
   if (state.result?.mesh) viewer.fit();
   native?.log?.("ready");
+}
+
+/** Keeps the part or assembly of the last session for File > Reopen Last Session, if it holds work. */
+async function keepLastSession(saved: string): Promise<void> {
+  try {
+    if (isAssemblyText(saved)) {
+      if (parseAssembly(saved).instances.length) keep(LAST_SESSION_KEY, saved);
+      return;
+    }
+    const was = parseDocument(saved);
+    if (!was.features.length) return;
+    // The sample plate as an earlier version of Mill opened it at launch, unchanged, is not work to keep.
+    const sample = await fetch("default-part.mill").then((r) => (r.ok ? r.text() : "")).catch(() => "");
+    if (sample && JSON.stringify(was.features) === JSON.stringify(parseDocument(sample).features)) return;
+    keep(LAST_SESSION_KEY, saved);
+  } catch {
+    /* an unreadable session is not worth keeping */
+  }
 }
 
 /** Open the part that ships with the app (public/default-part.mill). */
