@@ -1096,7 +1096,10 @@ export class FeatureImporter {
         if (Math.abs(at - s0) > tol && (v.throughAll || Math.abs(at - s1) > tol)) return false;
         continue;
       }
-      if (Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) return false;
+      const par = Math.abs(dot(face.n, fr.n));
+      // A cap that a later Draft feature tilted (the start cap of Boss-Extrude7 of ctc_02, 5 degrees off) has no plane to compare.
+      if (par < 1 - 1e-9 && par > Math.cos((20 * Math.PI) / 180)) continue;
+      if (Math.abs(par - 1) > 1e-9) return false;
       const h = dot(sub(face.p, fr.o), fr.n);
       if (vals[0] === 0 && !(v.throughAll && v.symmetric) && Math.abs(h - s0) > tol) return false;
       if (vals[0] === 1 && (v.throughAll || Math.abs(h - s1) > tol)) return false;
