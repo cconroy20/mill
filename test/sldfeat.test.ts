@@ -187,8 +187,8 @@ test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async
 test("ftc_06 reads a rib as an extrude of the region its profile sweeps, and a boss up to a surface", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ftc_06_asme1_rd_sw1802.SLDPRT"));
-  assert.equal(r.failed?.name, "Revolve1");
-  assert.match(r.failed!.reason, /axis/);
+  // Read through the two revolves, the posts and the cut, up to a fillet whose edges are not read yet.
+  assert.equal(r.failed?.name, "Fillet2");
   const rib = r.features.find((g) => g.name === "Rib1");
   assert.ok(rib && rib.type === "extrude" && rib.op === "add");
   // The wall is 25.4 mm thick about the plane of its profile.
@@ -197,6 +197,11 @@ test("ftc_06 reads a rib as an extrude of the region its profile sweeps, and a b
   const b = r.features.find((g) => g.name === "Boss-Extrude4");
   assert.ok(b && b.type === "extrude");
   assert.ok(Math.abs(b.distance - 46.99) < 1e-4, `depth ${b.distance}`);
+  // Revolve1 turns about a line 158.75 mm from the origin of its profile plane; Revolve2 (a ball, 107.95 mm).
+  const r1 = r.features.find((g) => g.name === "Revolve1");
+  assert.ok(r1 && r1.type === "revolve" && Math.abs(Math.abs(r1.offset ?? 0) - 158.75) < 1e-6, `offset ${r1 && (r1 as any).offset}`);
+  const r2 = r.features.find((g) => g.name === "Revolve2");
+  assert.ok(r2 && r2.type === "revolve" && Math.abs(Math.abs(r2.offset ?? 0) - 107.95) < 1e-6);
 });
 
 test("a file with no feature tree gives a reason, never a crash", async () => {

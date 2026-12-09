@@ -820,6 +820,19 @@ export class FeatureImporter {
    * that does no wrong: found by doubling, then by halving. Zero if none does.
    */
   private searchDepth(base: Omit<ExtrudeFeature, "distance">, kind: "extrude" | "cut", dir: { flip?: boolean }): number {
+    // Measured again with cuts that stand off the stored solid by a hair when the first measure finds nothing.
+    for (const robust of [false, true]) {
+      this.robust = robust;
+      this.base = null;
+      const d = this.searchDepthOnce(base, kind, dir);
+      this.robust = false;
+      this.base = null;
+      if (d) return d;
+    }
+    return 0;
+  }
+
+  private searchDepthOnce(base: Omit<ExtrudeFeature, "distance">, kind: "extrude" | "cut", dir: { flip?: boolean }): number {
     const [lo, hi] = (this.eng.body ?? this.target).boundingBox.bounds as [V3, V3];
     const diag = norm(sub(hi, lo));
     const tol = 1e-8 * this.vt + 1e-6;
@@ -837,7 +850,9 @@ export class FeatureImporter {
       }
     }
     if (!good || !bad) return 0;
-    for (let k = 0; k < 30 && bad - good > 1e-7 * diag; k++) {
+    // The hair-standoff measure is good to about 0.01 mm: no need to halve below that.
+    const step = this.robust ? 2e-5 * diag : 1e-7 * diag;
+    for (let k = 0; k < 30 && bad - good > step; k++) {
       const m = (good + bad) / 2;
       if (ok(m)) good = m;
       else bad = m;
