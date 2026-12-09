@@ -95,8 +95,8 @@ test("ctc_05 reads its draft as a Mill draft and stops at the mirror of features
 test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ftc_07_asme1_rd_sw1802.SLDPRT"));
-  // The file is read through its second boss and stops at a thin-wall cut, which Mill does not read yet.
-  assert.equal(r.failed?.name, "Cut-Extrude-Thin1");
+  // The file is read through its first thin-wall cut and stops at the second, whose profile lies on a slanted face.
+  assert.equal(r.failed?.name, "Cut-Extrude-Thin3");
   const e = r.features.find((g) => g.name === "Boss-Extrude1");
   assert.ok(e && e.type === "extrude");
   const d = r.features.find((g) => g.name === "Boss-Extrude1 draft");
@@ -105,6 +105,23 @@ test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async
   assert.ok(Math.abs(d.angle - 1) < 1e-9, `angle ${d.angle}`);
   assert.deepEqual(d.neutral, (r.features.find((g) => g.id === e.sketch) as any).plane);
   assert.ok(r.features.some((g) => g.name === "Boss-Extrude2"), "the second boss is read");
+  // Cut-Extrude-Thin1: two lines, each thickened by 2.54 mm into a closed band, cut 7.62 mm deep.
+  const c = r.features.find((g) => g.name === "Cut-Extrude-Thin1");
+  assert.ok(c && c.type === "extrude" && c.op === "cut");
+  assert.ok(Math.abs(c.distance - 7.62) < 1e-9, `depth ${c.distance}`);
+  const sk = r.features.find((g) => g.id === c.sketch);
+  assert.ok(sk && sk.type === "sketch");
+  assert.equal(sk.profiles.length, 2);
+  for (const pr of sk.profiles) {
+    assert.equal(pr.type, "path");
+    if (pr.type !== "path") continue;
+    assert.equal(pr.segs.length, 4);
+    // The short edges of the band are as long as the thickness.
+    const at = (i: number) => pr.pts.find((q) => q.id === i)!;
+    const len = (sg: { a: number; b: number }) => Math.hypot(at(sg.a).x - at(sg.b).x, at(sg.a).y - at(sg.b).y);
+    const lens = pr.segs.map(len).sort((u, v) => u - v);
+    assert.ok(Math.abs(lens[0] - 2.54) < 1e-9 && Math.abs(lens[1] - 2.54) < 1e-9, `edges ${lens}`);
+  }
 });
 
 test("a file with no feature tree gives a reason, never a crash", async () => {

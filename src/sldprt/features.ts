@@ -66,6 +66,7 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (c === "Chamfer_c" || /^Chamfer\d+$/.test(n)) return "chamfer";
   if (c === "moRevCut_c" || /^Cut-Revolve\d+$/.test(n)) return "revcut";
   if (c === "moRevolution_c" || /^(Boss-)?Revolve\d+$/.test(n)) return "revolve";
+  if (c === "moCutThin_c" || /^Cut-Extrude-Thin\d+$/.test(n)) return "cut";
   if (c === "moCut_c" || /^Cut-Extrude\d+$/.test(n)) return "cut";
   if (/^mo(Extrusion|ICE)_c$/.test(c) || /^(Boss-)?Extrude\d+$/.test(n)) return "extrude";
   if (c === "moLPattern_c" || /^LPattern\d+$/.test(n)) return "lpattern";
@@ -98,7 +99,7 @@ interface Made {
  * The SolidWorks sketch as Mill shapes in the Mill frame; `sides` maps entity ids to the name of the swept face.
  * Exported for the tests.
  */
-export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<number>): { profiles: Profile[]; sides: Map<number, string> } {
+export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<number>, thin?: [number, number]): { profiles: Profile[]; sides: Map<number, string> } {
   const world = (p: V2): V3 => add(sw.o, add(scale(sw.x, p[0]), scale(sw.y, p[1])));
   const local = (p: V2): V2 => toLocal(mill, world(p));
   const tol = 1e-6;
@@ -142,6 +143,7 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
   const full = (g: SwSegment) => g.kind === "arc" && g.a === g.b;
   // Entities marked as seldom bounding a region (`stale`) are left out, unless one swept a face of the stored solid.
   const fresh = segs.filter((g) => !g.stale || swept.has(g.id));
+  if (thin) return { profiles: thinBands(sk, fresh.filter((g) => !full(g)), pt, local, thin, sides), sides };
   const circles = fresh.filter(full);
   const degrees = (gs: SwSegment[]) => {
     const deg = new Map<number, number>();
@@ -203,6 +205,71 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
   }
   if (!profiles.length) throw new Fail(`${sk.name} holds no closed outline`);
   return { profiles, sides };
+}
+
+/**
+ * A thin feature: each open chain of lines in the profile becomes a closed band, `thin[0]` thick on the left of the
+ * chain as drawn and `thin[1]` on the right (miter joins). The left edge of each line keeps the number of the line, so
+ * that the face it sweeps is found again by the name of the line.
+ */
+function thinBands(sk: SwSketch, segs: SwSegment[], pt: (i: number) => V2, local: (p: V2) => V2, thin: [number, number], sides: Map<number, string>): Profile[] {
+  if (!segs.length) throw new Fail(`${sk.name} holds no line to thicken`);
+  if (segs.some((g) => g.kind !== "line")) throw new Fail("A thin feature of a curved profile is not read yet");
+  const left = new Set(segs);
+  const profiles: Profile[] = [];
+  const ends = new Map<number, SwSegment[]>();
+  for (const g of segs) for (const v of [g.a, g.b]) ends.set(v, [...(ends.get(v) ?? []), g]);
+  if ([...ends.values()].some((l) => l.length > 2)) throw new Fail("A thin feature of a branched profile is not read yet");
+  let k = 0;
+  while (left.size) {
+    // Start at a loose end, if the chain has one.
+    const first = [...left].find((g) => ends.get(g.a)!.length === 1 || ends.get(g.b)!.length === 1);
+    if (!first) throw new Fail("A thin feature of a closed profile is not read yet");
+    let v = ends.get(first.a)!.length === 1 ? first.a : first.b;
+    const chain: { id: number; a: V2; b: V2 }[] = [];
+    let g: SwSegment | undefined = first;
+    while (g && left.has(g)) {
+      left.delete(g);
+      const w = g.a === v ? g.b : g.a;
+      chain.push({ id: g.id, a: local(pt(v)), b: local(pt(w)) });
+      v = w;
+      g = ends.get(v)!.find((h) => left.has(h));
+    }
+    // Offset lines: the line moved to its left by d.
+    const dir = chain.map((c) => {
+      const L = Math.hypot(c.b[0] - c.a[0], c.b[1] - c.a[1]);
+      return [(c.b[0] - c.a[0]) / L, (c.b[1] - c.a[1]) / L] as V2;
+    });
+    const side = (d: number): V2[] => {
+      const out: V2[] = [];
+      chain.forEach((c, i) => {
+        const nx = -dir[i][1] * d, ny = dir[i][0] * d;
+        if (i === 0) out.push([c.a[0] + nx, c.a[1] + ny]);
+        else {
+          // The corner: the two offset lines meet at a mitered point.
+          const m = (-dir[i - 1][1] * d + nx) / 2, n = (dir[i - 1][0] * d + ny) / 2;
+          const dd = dir[i - 1][0] * dir[i][0] + dir[i - 1][1] * dir[i][1];
+          const f = 1 / ((1 + dd) / 2);
+          out.push([c.a[0] + m * f, c.a[1] + n * f]);
+        }
+        if (i === chain.length - 1) out.push([c.b[0] + nx, c.b[1] + ny]);
+      });
+      return out;
+    };
+    const L = side(thin[0]);
+    const R = side(-thin[1]).reverse();
+    const ring = [...L, ...R];
+    const pts: PathPoint[] = ring.map((q, i) => ({ id: i + 1, x: q[0], y: q[1] }));
+    const segsOut: PathSegment[] = ring.map((_, i) => {
+      // Edges 0..n-1 run along the left offset (one per line), then the end, the right offset, the other end.
+      const j = i < chain.length ? chain[i].id : 100000 + k * 1000 + i;
+      return { id: j, a: i + 1, b: ((i + 1) % ring.length) + 1 };
+    });
+    chain.forEach((c, i) => sides.set(c.id, `s${k}.g${segsOut[i].id}`));
+    profiles.push({ type: "path", pts, segs: segsOut, next: ring.length + 1 });
+    k++;
+  }
+  return profiles;
 }
 
 /**
@@ -450,7 +517,7 @@ export class FeatureImporter {
   }
 
   /** Add a profile for the sketch and return its id and the side-face names. */
-  private sketch(sk: SwSketch, feature: number): { id: string; sides: Map<number, string> } {
+  private sketch(sk: SwSketch, feature: number, thin?: [number, number], tag = ""): { id: string; sides: Map<number, string> } {
     if (!sk.on) throw new Fail(`The placement of ${sk.name} is not read yet`);
     let sw: SwFrame | null = sk.on.frame;
     if (!sw) {
@@ -470,11 +537,12 @@ export class FeatureImporter {
       const face = this.findFace(sk.on.face, sw);
       if (face) plane = { kind: "face", sig: { c: face.c, n: face.n, ...(face.name ? { name: face.name } : {}) } };
     }
+    if (process.env.SWDBG && sk.on.kind === "face") console.log("ON", sk.name, this.millName(sk.on.face), JSON.stringify(sw), JSON.stringify((this.last ?? this.build()).faces.filter((x) => x.name?.startsWith("sw96")).map((x) => [x.name, x.c, x.n])));
     plane ??= basePlaneOf(sw);
     if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
-    const { profiles, sides } = profilesOf(sk, sw, frameOf(plane), this.swept(feature));
+    const { profiles, sides } = profilesOf(sk, sw, frameOf(plane), this.swept(feature), thin);
     this.lastSw = sw;
-    const id = `sw${sk.id}`;
+    const id = `sw${sk.id}${tag}`;
     const name = sk.name.replace(/^Sketch(\d+)$/, "Profile$1");
     const feat: SketchFeature = { id, name, type: "sketch", plane, profiles };
     this.doc.push(feat);
@@ -639,12 +707,52 @@ export class FeatureImporter {
     const taper = f.params.D3 ?? 0;
     if (taper && !(Math.abs(taper) < Math.PI / 2)) throw new Fail("The angle of the draft is not read yet");
     const sk = this.sketchOf(f);
-    const { id: sketch, sides } = this.sketch(sk, f.record.id);
+    // A thin feature: the profile is a line to thicken, on one side or the other or about the line; the stored solid
+    // settles which, among the versions.
+    const isThin = /Thin/.test(f.record.cls ?? "") || /-Thin\d*$/.test(f.record.name);
+    let thickness = 0;
+    if (isThin) {
+      thickness = (f.params.D6 ?? 0) * 1000;
+      if (!(thickness > 0)) throw new Fail("The thickness of the thin feature is not read yet");
+      if (f.params.D1 === undefined && f.params.D5 !== undefined) f = { ...f, params: { ...f.params, D1: f.params.D5 } };
+    }
+    const cands: { thin?: [number, number]; tag: string; label: string }[] = isThin
+      ? [
+          { thin: [thickness, 0], tag: "l", label: "thickened to the left" },
+          { thin: [0, thickness], tag: "r", label: "thickened to the right" },
+          { thin: [thickness / 2, thickness / 2], tag: "m", label: "thickened both ways" },
+        ]
+      : [{ tag: "", label: "" }];
+    const id = `sw${f.record.id}`;
+    const versions: Version[] = [];
+    let sides = new Map<number, string>();
+    let sketch = "";
+    const sketches: string[] = [];
+    for (const cand of cands) {
+      const made = this.sketch(sk, f.record.id, cand.thin, cand.tag);
+      sketch = made.id;
+      sides = made.sides;
+      sketches.push(sketch);
+      this.versionsOf(f, kind, sketch, two, cand.label ? cand.label + ", " : "", versions);
+    }
+    if (!versions.length) throw new Fail("The depth of this feature is not read yet");
+    this.made.set(f.record.id, { id, kind, sides });
+    this.choose(f, kind, versions);
+    if (isThin) {
+      // Keep only the profile that the chosen version uses.
+      const used = (this.doc[this.doc.length - 1] as ExtrudeFeature).sketch;
+      for (const sid of sketches) if (sid !== used) this.doc.splice(this.doc.findIndex((g) => g.id === sid), 1);
+      this.build();
+    }
+    if (taper) this.taperSides(f, id, sketch, (Math.abs(taper) * 180) / Math.PI);
+  }
+
+  /** The versions of an extrude or cut of the profile `sketch`: each depth, direction and end condition to try. */
+  private versionsOf(f: SwFeature, kind: "extrude" | "cut", sketch: string, two: boolean, why: string, versions: Version[]): void {
     // Up to a vertex, a surface or the next face: no D1, and the depth is the height of the end cap.
     const d1 = f.params.D1 !== undefined ? f.params.D1 * 1000 : this.capDepth(f, sketch);
     const id = `sw${f.record.id}`;
     const base = { id, name: f.record.name, type: "extrude" as const, sketch, op: kind === "cut" ? ("cut" as const) : ("add" as const) };
-    const versions: Version[] = [];
     const end = f.end;
     if (end && !two) {
       // The direction: a boss runs along the normal of the SolidWorks sketch, a cut against it, unless reversed. Mill
@@ -655,35 +763,31 @@ export class FeatureImporter {
       const dir = flip ? { flip: true } : {};
       const what = ["blind", "through all", "up to next", "up to vertex", "up to surface", "offset from surface", "mid-plane", "up to body"][end.type] ?? `end condition ${end.type}`;
       if (end.type === 0 && d1 > 0) {
-        versions.push({ label: `blind ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
+        versions.push({ label: `${why}blind ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
         // The stored solid can overrule the direction read from the file (see choose).
-        versions.push({ label: `blind ${d1} mm, reversed`, feature: { ...base, distance: d1, ...(flip ? {} : { flip: true }) }, other: true });
+        versions.push({ label: `${why}blind ${d1} mm, reversed`, feature: { ...base, distance: d1, ...(flip ? {} : { flip: true }) }, other: true });
       }
-      else if (end.type === 6 && d1 > 0) versions.push({ label: `mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
+      else if (end.type === 6 && d1 > 0) versions.push({ label: `${why}mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
       else if ((end.type === 1 || end.type === 2) && kind === "cut") {
-        if (end.type === 2 && d1 > 0) versions.push({ label: `up to next, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
-        versions.push({ label: "through all", feature: { ...base, distance: Math.max(d1, 1), throughAll: true, ...dir } });
-      } else if (end.type >= 2 && end.type <= 7 && d1 > 0) versions.push({ label: `${what}, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
+        if (end.type === 2 && d1 > 0) versions.push({ label: `${why}up to next, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
+        versions.push({ label: `${why}through all`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, ...dir } });
+      } else if (end.type >= 2 && end.type <= 7 && d1 > 0) versions.push({ label: `${why}${what}, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
       else throw new Fail(`Mill cannot find the depth of an extrude ${what}`);
-    } else if (two) versions.push({ label: `${d1} mm each way`, feature: { ...base, distance: 2 * d1, symmetric: true } });
+    } else if (two) versions.push({ label: `${why}${d1} mm each way`, feature: { ...base, distance: 2 * d1, symmetric: true } });
     else {
       // The end condition was not found: try each.
       if (d1 > 0) {
-        versions.push({ label: `blind ${d1} mm`, feature: { ...base, distance: d1 } });
-        versions.push({ label: `blind ${d1} mm, reversed`, feature: { ...base, distance: d1, flip: true } });
-        versions.push({ label: `mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
+        versions.push({ label: `${why}blind ${d1} mm`, feature: { ...base, distance: d1 } });
+        versions.push({ label: `${why}blind ${d1} mm, reversed`, feature: { ...base, distance: d1, flip: true } });
+        versions.push({ label: `${why}mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
       }
       if (kind === "cut") {
         const dist = Math.max(d1, 1);
-        versions.push({ label: "through all", feature: { ...base, distance: dist, throughAll: true } });
-        versions.push({ label: "through all, reversed", feature: { ...base, distance: dist, throughAll: true, flip: true } });
-        versions.push({ label: "through all, both sides", feature: { ...base, distance: dist, throughAll: true, symmetric: true } });
+        versions.push({ label: `${why}through all`, feature: { ...base, distance: dist, throughAll: true } });
+        versions.push({ label: `${why}through all, reversed`, feature: { ...base, distance: dist, throughAll: true, flip: true } });
+        versions.push({ label: `${why}through all, both sides`, feature: { ...base, distance: dist, throughAll: true, symmetric: true } });
       }
     }
-    if (!versions.length) throw new Fail("The depth of this feature is not read yet");
-    this.made.set(f.record.id, { id, kind, sides });
-    this.choose(f, kind, versions);
-    if (taper) this.taperSides(f, id, sketch, (Math.abs(taper) * 180) / Math.PI);
   }
 
   /**
