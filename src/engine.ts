@@ -425,7 +425,7 @@ class Topo {
 
 const topoCache = new WeakMap<object, Topo>();
 
-function topoOf(shape: any): Topo {
+export function topoOf(shape: any): Topo {
   let t = topoCache.get(shape);
   if (!t) {
     t = new Topo(shape);

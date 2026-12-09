@@ -19,10 +19,10 @@
 // The faces of the part carry names in both programs, and the two schemes map one to one: the side face that the
 // sketch entity k swept for feature F (FACE_ID 74, F, k) is the face Mill names F.s0.gk, the caps (40, F, 0 or 1) are
 // F.start and F.end, and fillet face n (72, F, n) is the face that Mill names after edge n of the fillet.
-import { Engine } from "../engine.ts";
+import { Engine, topoOf } from "../engine.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "../engine.ts";
 import { K, R } from "../kernel/index.ts";
-import { add, bulgeThrough, cross, dot, frameOf, norm, scale, sub, toLocal, unit } from "../model.ts";
+import { add, bulgeThrough, cross, dot, frameOf, norm, projectEdge, scale, sub, toLocal, unit } from "../model.ts";
 import type { EdgeSig, ExtrudeFeature, FaceSig, Feature, Frame, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, V2, V3 } from "../model.ts";
 import { readStream } from "./container.ts";
 import { solidFaces } from "./faces.ts";
@@ -527,6 +527,8 @@ export class FeatureImporter {
     }
     this.suppressing = false;
     const volume = this.eng.body ? R.measureVolume(this.eng.body) : 0;
+    // The boolean of a part with exact B-spline walls against the stored solid can stall for good: a stopped read skips it.
+    if (this.splined && failed) return { features: this.doc, failed, target: this.vt, volume, difference: 0, ok: false, notes: this.notes };
     let difference = this.difference(this.eng.body);
     // A sphere on the sphere of the stored solid can fool the kernel's boolean (a cut that hands back its input).
     // Measured again with the hair standoff; the two cuts must also agree with the volumes (body - target = outside -
@@ -632,6 +634,9 @@ export class FeatureImporter {
     return v;
   }
 
+  /** True once a contour of exact B-splines is in the part. */
+  private splined = false;
+
   private difference(body: any): number {
     return this.cutVolume(body, this.target) + this.cutVolume(this.target, body);
   }
@@ -721,6 +726,64 @@ export class FeatureImporter {
     const feat: SketchFeature = { id, name, type: "sketch", plane, profiles };
     this.doc.push(feat);
     return { id, sides };
+  }
+
+  /**
+   * A sketch with no placement (a contour chosen on model edges, in the sketch of a derived feature): its profile is
+   * the end cap of the feature in the stored solid, read edge by edge (lines, arcs, circles, exact B-splines), in the
+   * plane of the cap. The normal of the stored cap points into the material, the way the feature runs.
+   */
+  private contour(sk: SwSketch, f: SwFeature): { id: string; sides: Map<number, string> } {
+    let cap: SolidFace | undefined;
+    for (const face of this.solid?.faces ?? []) {
+      if (face.type !== "PLANE" || !face.p || !face.n) continue;
+      const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && x.values[0] === 1 && x.values.slice(1).every((y) => y === 0 || y === 100000));
+      if (part) cap = face;
+    }
+    if (!cap) throw new Fail(`The placement of ${sk.name} is not read yet`);
+    const sw: SwFrame = { ...MODEL, o: cap.p!, n: cap.n! };
+    const plane = basePlaneOf(sw);
+    if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
+    const fr = frameOf(plane);
+    const topo = topoOf(this.target);
+    const tol = 1e-6 * (1 + Math.hypot(...cap.p!));
+    let fi = -1;
+    topo.fmeta.forEach((m, i) => {
+      if (!m.planar || Math.abs(Math.abs(dot(m.n, fr.n)) - 1) > 1e-9 || Math.abs(dot(sub(m.c, fr.o), fr.n)) > tol) return;
+      if (fi < 0 || m.area > topo.fmeta[fi].area) fi = i;
+    });
+    if (fi < 0) throw new Fail(`The end cap of ${sk.name} is not in the stored solid`);
+    const profiles: Profile[] = [];
+    const pts: PathPoint[] = [];
+    const segs: PathSegment[] = [];
+    let next = 1;
+    const at = (q: V2): number => {
+      const hit = pts.find((r) => Math.hypot(r.x - q[0], r.y - q[1]) < 1e-5);
+      if (hit) return hit.id;
+      pts.push({ id: next, x: q[0], y: q[1] });
+      return next++;
+    };
+    topo.emeta.forEach((e, ei) => {
+      if (e.seam || !topo.faceOfEdge[ei].includes(fi)) return;
+      const pr = projectEdge(e, fr);
+      if (!pr) throw new Fail(`An edge of the contour of ${sk.name} (${e.type}) is not read yet`);
+      if (pr.type === "circle") profiles.push({ type: "circle", x: pr.x, y: pr.y, r: pr.r });
+      else if (pr.type === "poly") segs.push({ id: next++, a: at(pr.pts[0]), b: at(pr.pts[1]), ...(pr.bulge?.[0] ? { bulge: pr.bulge[0] } : {}) });
+      else if (pr.type === "path") {
+        const g = pr.segs[0];
+        const a = pr.pts.find((r) => r.id === g.a)!, b = pr.pts.find((r) => r.id === g.b)!;
+        segs.push({ id: next++, a: at([a.x, a.y]), b: at([b.x, b.y]), ...(g.spline ? { spline: g.spline } : {}) });
+      }
+    });
+    if (segs.length) profiles.unshift({ type: "path", pts, segs, next });
+    if (!profiles.length) throw new Fail(`The end cap of ${sk.name} has no edges`);
+    if (segs.some((g) => g.spline)) this.splined = true;
+    this.lastSw = sw;
+    let id = `sw${sk.id}c`;
+    while (this.doc.some((g) => g.id === id)) id += `_${f.record.id}`;
+    this.doc.push({ id, name: sk.name.replace(/^Sketch(\d+)/, "Profile$1"), type: "sketch", plane, profiles });
+    this.notes.push(`${sk.name}: contour read from the end cap of the stored solid`);
+    return { id, sides: new Map() };
   }
 
   /**
@@ -964,7 +1027,8 @@ export class FeatureImporter {
     let sides = new Map<number, string>();
     let sketch = "";
     const sketches: string[] = [];
-    const made = cands.map((cand) => ({ cand, ...this.sketch(sk, f.record.id, cand.thin, cand.tag) }));
+    // A contour drawn on model edges has no placement of its own: it is read from the end cap in the stored solid.
+    const made = cands.map((cand) => ({ cand, ...(!sk.on && !isThin ? this.contour(sk, f) : this.sketch(sk, f.record.id, cand.thin, cand.tag)) }));
     // A stored face named for a line of the profile shows the line is a wall of the band (not the middle) and, by
     // its normal, which side the band lies on. The normals of the stored faces point into the material.
     let use = made;
