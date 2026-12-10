@@ -2649,6 +2649,7 @@ const FEATURE_ICON: Record<Feature["type"], string> = {
   hole: "hole",
   pattern: "pattern",
   mirror: "mirror",
+  combine: "plus",
   plane: "plane",
   axis: "axis",
 };

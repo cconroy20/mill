@@ -13,6 +13,7 @@ import type {
   AdjFace,
   FilletMark,
   AxisRef,
+  BodyScope,
   EdgeSig,
   ExtrudeFeature,
   FaceSig,
@@ -85,6 +86,8 @@ export interface MeshData {
 
 export interface BuildResult {
   mesh: MeshData | null;
+  /** With more than one body: each body, by the id of the feature that started it, and the ids of its faces. */
+  bodies?: { id: string; faces: number[] }[];
   faces: FaceMeta[];
   edges: EdgeMeta[];
   errors: Record<string, string>;
@@ -116,11 +119,24 @@ export interface BuildResult {
   cached?: boolean;
 }
 
+/** A body of the part: its solid, the names of its faces, and the id of the feature that started it. */
+interface Body {
+  id: string;
+  shape: any;
+  names: Names;
+}
+
 interface CacheEntry {
   key: string;
+  /** The first body of the part (the solid of a part with one body), or null. */
   body: any | null;
   /** Face names of `body`. */
   names: Names;
+  /** Every body of the part, the first body first. */
+  bodies: Body[];
+  /** With more than one body: all of the bodies as one solid, and side by side (a compound), made when first asked for. */
+  union?: any;
+  shown?: Named;
   tool?: { shape: any; op: "add" | "cut"; names: Names };
   /**
    * For a cut or holes up to next, or an add up to next: the tool through all and the way the cut runs. A copy made by a pattern or a mirror
@@ -649,6 +665,50 @@ function finishNames(names: Names, shape: any): Names {
   return names;
 }
 
+/** True if the boxes around two shapes overlap or come within `tol`. */
+function boxesMeet(a: any, b: any, tol: number): boolean {
+  const [a0, a1] = a.boundingBox.bounds as [V3, V3];
+  const [b0, b1] = b.boundingBox.bounds as [V3, V3];
+  return [0, 1, 2].every((k) => a0[k] <= b1[k] + tol && b0[k] <= a1[k] + tol);
+}
+
+/** The solids of a shape (the shape itself when it is one). */
+function solidsOf(shape: any): any[] {
+  return [...R.iterTopo(shape.wrapped, "solid")].map((c: any) => R.cast(c));
+}
+
+/**
+ * True if two solids touch or overlap. The distance is measured solid to solid, because only from a solid does the
+ * kernel count a point inside as at no distance; from a compound it measures to the faces.
+ */
+function meets(a: any, b: any, tol: number): boolean {
+  if (!boxesMeet(a, b, tol)) return false;
+  for (const sa of solidsOf(a)) for (const sb of solidsOf(b)) if (boxesMeet(sa, sb, tol) && (K.distance(sa, sb)?.distance ?? Infinity) <= tol) return true;
+  return false;
+}
+
+/** The bodies side by side in one shape (a compound), with the names of the faces of all. */
+function compoundOf(bodies: Body[]): Named {
+  if (bodies.length === 1) return { shape: bodies[0].shape, names: bodies[0].names };
+  const names: Names = new Map();
+  for (const b of bodies) for (const [h, n] of b.names) names.set(h, n);
+  // In WebAssembly the compound takes copies, because replicad frees the shapes that it puts in a compound (a copy
+  // there shares the faces of the body, so the faces keep their names). A native copy has faces of its own.
+  return { shape: R.makeCompound(bodies.map((b) => (K.native ? b.shape : b.shape.clone()))), names };
+}
+
+/** The bodies fused into one solid (the body itself when there is one). */
+function unionOf(bodies: Body[]): any {
+  let out: any = bodies[0].shape;
+  for (const b of bodies.slice(1)) {
+    const { shape, history } = K.boolean(out, b.shape, "add");
+    history.dispose();
+    if (out !== bodies[0].shape) out.delete?.();
+    out = shape;
+  }
+  return out;
+}
+
 function applyOp(body: Named | null, tool: Named, op: "add" | "cut"): Named {
   if (!body) {
     if (op === "cut") throw new Error("There is no solid to cut");
@@ -693,6 +753,8 @@ function featureKey(f: Feature): string {
 
 export class Engine {
   private cache: CacheEntry[] = [];
+  /** Shapes made along the way in a build (unions and compounds of bodies), freed when the build ends. */
+  private temps: any[] = [];
   /** How each Orient moved the part when last built, by feature id: a build rolled back above the Orient keeps the move. */
   private placed = new Map<string, Place>();
   /** The body of the last build moved by the Orients above the rollback, while there are any (see BuildResult.view). */
@@ -742,9 +804,17 @@ export class Engine {
     }
   }
 
-  /** The current solid (after the last rebuild), or null. */
+  /** The current solid (after the last rebuild), or null. With more than one body, the bodies joined into one solid. */
   get body(): any | null {
-    return this.cache.length ? this.cache[this.cache.length - 1].body : null;
+    const e = this.cache[this.cache.length - 1];
+    if (!e?.body) return null;
+    if (e.bodies.length < 2) return e.body;
+    return (e.union ??= unionOf(e.bodies));
+  }
+
+  /** The bodies of the last build, by the id of the feature that started each. */
+  get bodyList(): { id: string; shape: any }[] {
+    return (this.cache[this.cache.length - 1]?.bodies ?? []).map((b) => ({ id: b.id, shape: b.shape }));
   }
 
   /**
@@ -758,13 +828,14 @@ export class Engine {
 
   /** The body as the last build reported the part: the faces and edges of the result (by id) are its faces and edges. */
   get shownBody(): any | null {
-    return this.moved ?? this.body;
+    return this.moved ?? this.whole?.shape ?? null;
   }
 
   private invalidateFrom(i: number): void {
     const keep = new Set<any>();
     for (let k = 0; k < i; k++) {
       if (this.cache[k].body) keep.add(this.cache[k].body);
+      for (const b of this.cache[k].bodies) keep.add(b.shape);
       if (this.cache[k].tool) keep.add(this.cache[k].tool!.shape);
       if (this.cache[k].full) keep.add(this.cache[k].full!.shape);
       if (this.cache[k].upToFace) keep.add(this.cache[k].upToFace);
@@ -772,7 +843,9 @@ export class Engine {
     const dead = new Set<any>();
     for (let k = i; k < this.cache.length; k++) {
       const e = this.cache[k];
+      this.dropWhole(e);
       if (e.body && !keep.has(e.body)) dead.add(e.body);
+      for (const b of e.bodies) if (!keep.has(b.shape)) dead.add(b.shape);
       if (e.tool && !keep.has(e.tool.shape)) dead.add(e.tool.shape);
       if (e.full && !keep.has(e.full.shape)) dead.add(e.full.shape);
       if (e.upToFace && !keep.has(e.upToFace)) dead.add(e.upToFace);
@@ -785,6 +858,27 @@ export class Engine {
       }
     });
     this.cache.length = i;
+  }
+
+  /** Free the union and the compound of the bodies of an entry. */
+  private dropWhole(e: CacheEntry): void {
+    for (const s of [e.union, e.shown?.shape]) {
+      try {
+        s?.delete?.();
+      } catch {
+        /* already freed */
+      }
+    }
+    e.union = undefined;
+    e.shown = undefined;
+  }
+
+  /** The bodies of the last build side by side, with the names of their faces: the part as shown. */
+  private get whole(): Named | null {
+    const e = this.cache[this.cache.length - 1];
+    if (!e?.body) return null;
+    if (e.bodies.length < 2) return { shape: e.body, names: e.names };
+    return (e.shown ??= compoundOf(e.bodies));
   }
 
   private bodyDiag(body: any | null): number {
@@ -1126,13 +1220,185 @@ export class Engine {
   }
 
   private buildOne(f: Feature, features: Feature[], index: number, prev: CacheEntry | null): CacheEntry {
-    const body: any | null = prev?.body ?? null;
-    const names: Names = prev?.names ?? new Map();
-    const entry: CacheEntry = { key: "", body, names };
+    let bodies: Body[] = prev?.bodies ?? [];
+    // The body the feature works on: `body`, `names`, `named` and `take` refer to it. The first body unless the
+    // feature picks faces or edges of another.
+    let slot = 0;
+    let body: any | null = bodies[0]?.shape ?? null;
+    let names: Names = bodies[0]?.names ?? new Map();
+    const entry: CacheEntry = { key: "", body, names, bodies };
     const named = (): Named | null => (body ? { shape: body, names } : null);
+    // Solids made by this feature: one that a later step of the same feature replaces is freed at once.
+    const before = new Set(bodies.map((b) => b.shape));
+    const made = new Set<any>();
+    let whole: Named | null = null;
+    const setBodies = (list: Body[]): void => {
+      const kept = new Set(list.map((b) => b.shape));
+      for (const b of bodies)
+        if (made.has(b.shape) && !kept.has(b.shape)) {
+          made.delete(b.shape);
+          b.shape.delete?.();
+        }
+      for (const b of list) if (!before.has(b.shape)) made.add(b.shape);
+      bodies = list;
+      entry.bodies = list;
+      entry.body = list[0]?.shape ?? null;
+      entry.names = list[0]?.names ?? new Map();
+      if (slot >= list.length) slot = 0;
+      body = list[slot]?.shape ?? null;
+      names = list[slot]?.names ?? new Map();
+      whole = null;
+    };
     const take = (n: Named): void => {
-      entry.body = n.shape;
-      entry.names = n.names;
+      const list = bodies.slice();
+      if (list[slot]) list[slot] = { ...list[slot], shape: n.shape, names: n.names };
+      else list.push({ id: f.id, shape: n.shape, names: n.names });
+      setBodies(list);
+    };
+    const focus = (k: number): void => {
+      slot = k;
+      body = bodies[k]?.shape ?? null;
+      names = bodies[k]?.names ?? new Map();
+    };
+    const temp = <T>(shape: T): T => {
+      this.temps.push(shape);
+      return shape;
+    };
+    /** All of the bodies side by side, for finding faces and edges on any of them. */
+    const all = (): Named | null => {
+      if (bodies.length <= 1) return bodies.length ? { shape: bodies[0].shape, names: bodies[0].names } : null;
+      if (!whole) {
+        whole = compoundOf(bodies);
+        temp(whole.shape);
+      }
+      return whole;
+    };
+    /** The bodies a feature works on, as one solid: where a tool through all or up to next meets material. */
+    const material = (scope?: string[]): any | null => {
+      const list = scope ? bodies.filter((b) => scope.includes(b.id)) : bodies;
+      if (!list.length) return null;
+      if (list.length === 1) return list[0].shape;
+      return temp(unionOf(list));
+    };
+    // A reference is found among the faces or edges of all the bodies at once, as on a part of one body (the match
+    // is the best of the whole part, and a match on two bodies alike is ambiguous); then the body that holds the face
+    // or the edge found is the body the feature works on.
+    const holder = (hash: number, kind: "faces" | "edges"): number =>
+      bodies.findIndex((b) => (kind === "faces" ? topoOf(b.shape).hashes : topoOf(b.shape).edges.map((e: any) => e.hashCode as number)).includes(hash));
+    /** A face of the part, and the body that holds it (-1 when the face is not found). */
+    const faceOn = (sig: FaceSig, plane = false): { k: number; hit: ReturnType<typeof locateFace> } => {
+      const part = all();
+      if (!part) return { k: -1, hit: { index: -1, how: "missing" } };
+      const hit = locateFace(part.shape, sig, part.names, plane);
+      if (!hit.found) return { k: -1, hit };
+      return { k: bodies.length > 1 ? holder(topoOf(part.shape).hashes[hit.index], "faces") : 0, hit };
+    };
+    /** The body that holds an edge of the part (-1 when the edge is not found). */
+    const edgeOn = (ref: EdgeSig): number => {
+      const part = all();
+      if (!part) return -1;
+      const { topo, edges } = namedTopo(part.shape, part.names);
+      const [bmin, bmax] = part.shape.boundingBox.bounds as [V3, V3];
+      const [hit] = resolveEdgeRefs(edges, [ref], dist(bmin, bmax) || 1);
+      return hit.index < 0 ? -1 : holder(topo.edges[hit.index].hashCode, "edges");
+    };
+    /** The references sorted by the body that holds each. One found on no body goes with the first, which reports it. */
+    const byBody = <R>(refs: R[], which: (r: R) => number): Map<number, R[]> => {
+      const out = new Map<number, R[]>();
+      if (bodies.length <= 1) {
+        out.set(0, refs);
+        return out;
+      }
+      for (const r of refs) {
+        const k = Math.max(0, which(r));
+        out.set(k, [...(out.get(k) ?? []), r]);
+      }
+      return out;
+    };
+    const exists = (ids: string[] | undefined, what: string): void => {
+      for (const id of ids ?? []) if (!bodies.some((b) => b.id === id)) throw new Error(`${what} works on a body that is no longer there. Pick the bodies again`);
+    };
+    /**
+     * A tool applied to the bodies. A cut takes material from each body of its scope (every body without one); a body
+     * cut away whole is gone. An add starts the first body, or a body of its own with `newBody`, or joins the bodies of
+     * its scope, or else every body it touches (and starts a body of its own when it touches none); joined bodies
+     * become one, in the place and with the name of the first.
+     */
+    const applyTool = (tool: Named, op: "add" | "cut", scope: BodyScope, what: string, check = true): void => {
+      exists(scope.bodies, what);
+      const tol = 1e-6 * (1 + this.bodyDiag(tool.shape));
+      if (op === "cut") {
+        if (!bodies.length) throw new Error("There is no solid to cut");
+        if (bodies.length === 1 && !scope.bodies) {
+          focus(0);
+          take(boolean(named()!, tool, "cut"));
+          if (check) checkSolid(body, what);
+          return;
+        }
+        const out: Body[] = [];
+        for (const b of bodies) {
+          if ((scope.bodies && !scope.bodies.includes(b.id)) || !boxesMeet(b.shape, tool.shape, tol)) {
+            out.push(b);
+            continue;
+          }
+          const r = boolean(b, tool, "cut");
+          let v = 0;
+          try {
+            v = R.measureVolume(r.shape);
+          } catch {
+            throw new Error(`${what} produced an invalid solid`);
+          }
+          if (v > 1e-9) out.push({ ...b, shape: r.shape, names: r.names });
+          else r.shape.delete?.();
+        }
+        if (!out.length) throw new Error(`${what} left no material`);
+        setBodies(out);
+        return;
+      }
+      if (!bodies.length) {
+        focus(0);
+        take(applyOp(null, tool, "add"));
+        if (check) checkSolid(body, what);
+        return;
+      }
+      if (bodies.length === 1 && !scope.newBody && !scope.bodies) {
+        // With one body the fuse that joins the tool also tells whether the tool touches the body: joined, the two
+        // make fewer separate solids than they had apart.
+        focus(0);
+        const r = boolean(named()!, tool, "add");
+        if (solidsOf(r.shape).length < solidsOf(body).length + solidsOf(tool.shape).length) {
+          take(r);
+          if (check) checkSolid(body, what);
+          return;
+        }
+        r.shape.delete?.();
+      }
+      // (With one body and no scope, the fuse above has shown that the tool does not touch the body.)
+      const join = scope.newBody || (bodies.length === 1 && !scope.bodies) ? [] : bodies.flatMap((b, k) => ((scope.bodies ? scope.bodies.includes(b.id) : meets(b.shape, tool.shape, tol)) ? [k] : []));
+      if (!join.length) {
+        const shape = tool.shape.clone();
+        let id = f.id;
+        for (let n = 2; bodies.some((b) => b.id === id); n++) id = `${f.id}:${n}`;
+        const fresh: Body = { id, shape, names: namesFromIndex(shape, namesByIndex(tool.shape, tool.names)) };
+        if (check) checkSolid(shape, what);
+        setBodies([...bodies, fresh]);
+        focus(bodies.length - 1);
+        return;
+      }
+      let acc: Named = boolean(bodies[join[0]], tool, "add");
+      for (const k of join.slice(1)) {
+        const next = boolean(acc, bodies[k], "add");
+        acc.shape.delete?.();
+        acc = next;
+      }
+      if (check) checkSolid(acc.shape, what);
+      setBodies(bodies.flatMap((b, k) => (k === join[0] ? [{ ...b, shape: acc.shape, names: acc.names }] : join.includes(k) ? [] : [b])));
+      focus(join[0]);
+    };
+    /** The scope of the bodies of a feature that adds or cuts (none for other kinds). */
+    const scopeOf = (g: Feature): BodyScope => {
+      const s = g as BodyScope;
+      return { newBody: s.newBody, bodies: s.bodies };
     };
     // A reference plane or axis made by an earlier feature, moved with the part by each Orient since.
     const datum = (id: string, kind: "plane" | "axis"): { frame?: Frame; axis?: Line } => {
@@ -1155,7 +1421,7 @@ export class Engine {
       if (ref.kind === "datum") return datum(ref.id, "plane").frame!;
       if (!body) throw new Error(`${what} no longer exists. Pick the face again.`);
       // Only the plane of the face matters here, so faces that share the plane are not told apart.
-      const hit = locateFace(body, ref.sig, names, true);
+      const { hit } = faceOn(ref.sig, true);
       if (!hit.found) throw refError(what, hit, "Pick the face again.");
       return frameOf({ kind: "face", sig: { c: hit.found.meta.c, n: hit.found.meta.n } });
     };
@@ -1163,8 +1429,9 @@ export class Engine {
       if (ref.kind === "base") return { p: [0, 0, 0], d: ref.name === "x" ? [1, 0, 0] : ref.name === "y" ? [0, 1, 0] : [0, 0, 1] };
       if (ref.kind === "datum") return datum(ref.id, "axis").axis!;
       if (!body) throw new Error(`${what} no longer exists. Pick the edge again.`);
-      const { edges } = namedTopo(body, names);
-      const [bmin, bmax] = body.boundingBox.bounds as [V3, V3];
+      const part = all()!;
+      const { edges } = namedTopo(part.shape, part.names);
+      const [bmin, bmax] = part.shape.boundingBox.bounds as [V3, V3];
       const [hit] = resolveEdgeRefs(edges, [ref.sig], dist(bmin, bmax) || 1);
       if (hit.index < 0) throw refError(what, hit, "Pick the edge again.");
       const line = edgeLine(edges[hit.index]);
@@ -1183,417 +1450,495 @@ export class Engine {
       return { sk, frame };
     };
 
-    switch (f.type) {
-      case "import": {
-        const got = this.imports.get(hashText(f.data));
-        if (!got) throw new Error("The imported file has not been read yet");
-        if (got.error || !got.shape) throw new Error(got.error ?? "The imported file could not be read");
-        // Faces of an imported solid carry no names; references to them use the geometric signature.
-        const tool: Named = { shape: got.shape.clone(), names: new Map() };
-        entry.tool = { ...tool, op: "add" };
-        take(applyOp(named(), tool, "add"));
-        if (!got.surface) checkSolid(entry.body, "The import");
-        break;
-      }
-      case "sketch": {
-        if (f.plane.kind === "base") {
-          entry.frame = frameOf(f.plane);
-        } else if (f.plane.kind === "datum") {
-          entry.frame = datum(f.plane.id, "plane").frame;
-        } else {
-          if (!body) throw new Error("The profile face no longer exists. Pick the face again.");
-          const hit = locateFace(body, f.plane.sig, names);
-          if (!hit.found) throw refError("The profile face", hit, "Pick the face again.");
-          entry.frame = frameOf({ kind: "face", sig: { c: hit.found.meta.c, n: hit.found.meta.n } });
+    try {
+      switch (f.type) {
+        case "import": {
+          const got = this.imports.get(hashText(f.data));
+          if (!got) throw new Error("The imported file has not been read yet");
+          if (got.error || !got.shape) throw new Error(got.error ?? "The imported file could not be read");
+          // Faces of an imported solid carry no names; references to them use the geometric signature.
+          const tool: Named = { shape: got.shape.clone(), names: new Map() };
+          entry.tool = { ...tool, op: "add" };
+          applyTool(tool, "add", f, "The import", !got.surface);
+          break;
         }
-        // Projected edges: find each edge on the body as built so far and redraw its guide shape.
-        if (f.profiles.some((p) => p.external)) {
-          if (!body) throw new Error("A projected edge no longer exists, because the profile now comes before any body. Edit the profile and delete the projected edges");
-          const { edges } = namedTopo(body, names);
-          const [bmin, bmax] = body.boundingBox.bounds as [V3, V3];
-          const which = f.profiles.map((p, k) => (p.external ? k : -1)).filter((k) => k >= 0);
-          const hits = resolveEdgeRefs(edges, which.map((k) => f.profiles[k].external!), dist(bmin, bmax) || 1);
-          const next = f.profiles.slice();
-          const changed: Record<number, Profile> = {};
-          hits.forEach((h, n) => {
-            const k = which[n];
-            if (h.index < 0) throw refError(which.length > 1 ? "One of the projected edges" : "The projected edge", h, "Edit the profile, delete that edge and project the edge again.");
-            const e = edges[h.index];
-            const shape = projectEdge(e, entry.frame!);
-            if (!shape) throw new Error("A projected edge is no longer a line, an arc, a circle or a spline");
-            const old = f.profiles[k];
-            const fresh = { ...shape, external: { m: e.m, d: e.d, type: e.type, len: e.len, adj: e.adj, name: e.name ?? old.external!.name } } as Profile;
-            next[k] = fresh;
-            if (JSON.stringify(fresh) !== JSON.stringify(old)) changed[k] = fresh;
-          });
-          entry.profiles = next;
-          if (Object.keys(changed).length) externalLog[f.id] = changed;
-        }
-        break;
-      }
-      case "extrude": {
-        const { sk, frame } = findSketch(f.sketch);
-        let reach = 0;
-        let target: any = null;
-        if (f.upToFace) {
-          if (!body) throw new Error("There is no face to end on");
-          if (!f.upTo) throw new Error("Pick the face the extrusion ends on");
-          const hit = locateFace(body, f.upTo, names);
-          if (!hit.found) throw refError("The face the extrusion ends on", hit, "Pick the face again.");
-          target = hit.found.face;
-          const [bmin, bmax] = body.boundingBox.bounds as [V3, V3];
-          reach = 4 * (dist(bmin, bmax) + dist(frame.o, hit.found.meta.c)) + 10;
-        }
-        if (f.op === "add" && f.upToNext && !f.upToFace && body) {
-          const [bmin, bmax] = body.boundingBox.bounds as [V3, V3];
-          reach = 4 * (dist(bmin, bmax) + dist(frame.o, scale(add(bmin, bmax), 0.5))) + 10;
-        }
-        const made = this.buildSketchSolid(f, sk, frame, body, reach);
-        const profiles = solvedProfiles(sk);
-        const nameIt = (shape: any): Names =>
-          this.nameTool(shape, (faces, hashes, info, size) => nameExtrusion(faces, hashes, info, f.id, frame, made.origin, made.height, profiles, size));
-        let endNames: Names | null = null;
-        if (target) {
-          const ext = extendedFace(target, reach);
-          const dir = scale(frame.n, Math.sign(made.height));
-          const bounded = this.boundTool(made.shape, ext, dir);
-          if (!bounded) {
-            ext.delete?.();
-            throw new Error("The profile does not reach the face. Pick a face in the direction of the extrusion, or flip the direction");
+        case "sketch": {
+          if (f.plane.kind === "base") {
+            entry.frame = frameOf(f.plane);
+          } else if (f.plane.kind === "datum") {
+            entry.frame = datum(f.plane.id, "plane").frame;
+          } else {
+            if (!body) throw new Error("The profile face no longer exists. Pick the face again.");
+            const { hit } = faceOn(f.plane.sig);
+            if (!hit.found) throw refError("The profile face", hit, "Pick the face again.");
+            entry.frame = frameOf({ kind: "face", sig: { c: hit.found.meta.c, n: hit.found.meta.n } });
           }
-          entry.full = { shape: made.shape, names: nameIt(made.shape), dir };
-          entry.upToFace = ext;
-          made.shape = bounded.shape;
-          endNames = new Map();
-          const hashes = topoOf(bounded.shape).hashes;
-          for (const h of bounded.end) if (hashes.includes(h)) endNames.set(h, `${f.id}.end`);
+          // Projected edges: find each edge on the body as built so far and redraw its guide shape.
+          if (f.profiles.some((p) => p.external)) {
+            if (!body) throw new Error("A projected edge no longer exists, because the profile now comes before any body. Edit the profile and delete the projected edges");
+            const part = all()!;
+            const { edges } = namedTopo(part.shape, part.names);
+            const [bmin, bmax] = part.shape.boundingBox.bounds as [V3, V3];
+            const which = f.profiles.map((p, k) => (p.external ? k : -1)).filter((k) => k >= 0);
+            const hits = resolveEdgeRefs(edges, which.map((k) => f.profiles[k].external!), dist(bmin, bmax) || 1);
+            const next = f.profiles.slice();
+            const changed: Record<number, Profile> = {};
+            hits.forEach((h, n) => {
+              const k = which[n];
+              if (h.index < 0) throw refError(which.length > 1 ? "One of the projected edges" : "The projected edge", h, "Edit the profile, delete that edge and project the edge again.");
+              const e = edges[h.index];
+              const shape = projectEdge(e, entry.frame!);
+              if (!shape) throw new Error("A projected edge is no longer a line, an arc, a circle or a spline");
+              const old = f.profiles[k];
+              const fresh = { ...shape, external: { m: e.m, d: e.d, type: e.type, len: e.len, adj: e.adj, name: e.name ?? old.external!.name } } as Profile;
+              next[k] = fresh;
+              if (JSON.stringify(fresh) !== JSON.stringify(old)) changed[k] = fresh;
+            });
+            entry.profiles = next;
+            if (Object.keys(changed).length) externalLog[f.id] = changed;
+          }
+          break;
         }
-        if (f.op === "add" && f.upToNext && !f.upToFace) {
-          if (!body) throw new Error("There is no part for the extrusion to grow to");
-          const dir = scale(frame.n, Math.sign(made.height));
-          const grown = this.growTo(made.shape, body, dir);
-          if (!grown) throw new Error("The profile does not reach the part. Move the profile toward the part, or flip the direction");
-          entry.full = { shape: made.shape, names: nameIt(made.shape), dir };
-          made.shape = grown;
-        }
-        if (f.op === "cut" && f.throughAll && f.upToNext && body) {
-          const dir = scale(frame.n, Math.sign(made.height));
-          const first = this.firstRun(made.shape, body, dir);
-          if (first) {
+        case "extrude": {
+          const { sk, frame } = findSketch(f.sketch);
+          let reach = 0;
+          let target: any = null;
+          if (f.upToFace) {
+            if (!body) throw new Error("There is no face to end on");
+            if (!f.upTo) throw new Error("Pick the face the extrusion ends on");
+            const { hit } = faceOn(f.upTo);
+            if (!hit.found) throw refError("The face the extrusion ends on", hit, "Pick the face again.");
+            target = hit.found.face;
+            const [bmin, bmax] = all()!.shape.boundingBox.bounds as [V3, V3];
+            reach = 4 * (dist(bmin, bmax) + dist(frame.o, hit.found.meta.c)) + 10;
+          }
+          if (f.op === "add" && f.upToNext && !f.upToFace && body) {
+            const [bmin, bmax] = all()!.shape.boundingBox.bounds as [V3, V3];
+            reach = 4 * (dist(bmin, bmax) + dist(frame.o, scale(add(bmin, bmax), 0.5))) + 10;
+          }
+          const made = this.buildSketchSolid(f, sk, frame, all()?.shape ?? null, reach);
+          const profiles = solvedProfiles(sk);
+          const nameIt = (shape: any): Names =>
+            this.nameTool(shape, (faces, hashes, info, size) => nameExtrusion(faces, hashes, info, f.id, frame, made.origin, made.height, profiles, size));
+          let endNames: Names | null = null;
+          if (target) {
+            const ext = extendedFace(target, reach);
+            const dir = scale(frame.n, Math.sign(made.height));
+            const bounded = this.boundTool(made.shape, ext, dir);
+            if (!bounded) {
+              ext.delete?.();
+              throw new Error("The profile does not reach the face. Pick a face in the direction of the extrusion, or flip the direction");
+            }
             entry.full = { shape: made.shape, names: nameIt(made.shape), dir };
-            made.shape = first;
+            entry.upToFace = ext;
+            made.shape = bounded.shape;
+            endNames = new Map();
+            const hashes = topoOf(bounded.shape).hashes;
+            for (const h of bounded.end) if (hashes.includes(h)) endNames.set(h, `${f.id}.end`);
           }
-        }
-        const toolNames = nameIt(made.shape);
-        if (endNames) for (const [h, n] of endNames) toolNames.set(h, n);
-        const tool: Named = { shape: made.shape, names: toolNames };
-        entry.tool = { ...tool, op: f.op };
-        take(applyOp(named(), tool, f.op));
-        checkSolid(entry.body, f.op === "cut" ? "The cut" : "The extrusion");
-        break;
-      }
-      case "revolve": {
-        const { sk, frame } = findSketch(f.sketch);
-        const shape = this.buildRevolveSolid(f, sk, frame);
-        const profiles = solvedProfiles(sk);
-        const axis = f.axis === "x" ? frame.x : frame.y;
-        const toolNames = this.nameTool(shape, (faces, hashes, info, size) => nameRevolution(faces, hashes, info, f.id, frame, axis, profiles, size, f.offset ?? 0));
-        const tool: Named = { shape, names: toolNames };
-        entry.tool = { ...tool, op: f.op };
-        take(applyOp(named(), tool, f.op));
-        checkSolid(entry.body, "The revolve");
-        break;
-      }
-      case "loft": {
-        const shape = this.buildLoftSolid(f, f.sketches.map((id) => findSketch(id)));
-        // The faces carry the id of the feature, so that a click on one of them opens the loft.
-        const tool: Named = { shape, names: new Map(topoOf(shape).hashes.map((hsh, k) => [hsh, `${f.id}.skin${k}`])) };
-        entry.tool = { ...tool, op: f.op };
-        take(applyOp(named(), tool, f.op));
-        checkSolid(entry.body, "The loft");
-        break;
-      }
-      case "sweep": {
-        const shape = this.buildSweepSolid(f, findSketch(f.sketch), findSketch(f.path));
-        // The faces carry the id of the feature, so that a click on one of them opens the sweep.
-        const tool: Named = { shape, names: new Map(topoOf(shape).hashes.map((hsh, k) => [hsh, `${f.id}.skin${k}`])) };
-        entry.tool = { ...tool, op: f.op };
-        take(applyOp(named(), tool, f.op));
-        checkSolid(entry.body, "The sweep");
-        break;
-      }
-      case "sheet": {
-        const { sk, frame } = findSketch(f.sketch);
-        const made = this.buildSheet(f, sk, frame);
-        const toolNames = this.nameTool(made.shape, (faces, hashes, info, size) => nameExtrusion(faces, hashes, info, f.id, frame, frame.o, made.height, made.profiles, size));
-        const tool: Named = { shape: made.shape, names: toolNames };
-        entry.tool = { ...tool, op: "add" };
-        take(applyOp(named(), tool, "add"));
-        checkSolid(entry.body, "The sheet");
-        entry.sheet = made.info;
-        break;
-      }
-      case "fillet":
-      case "chamfer": {
-        if (!body) throw new Error(f.type === "fillet" ? "Nothing to fillet" : "Nothing to chamfer");
-        const size = f.type === "fillet" ? f.radius : f.distance;
-        if (!(size > 0)) throw new Error(f.type === "fillet" ? "Radius must be positive" : "Distance must be positive");
-        const adjective = f.type === "fillet" ? "filleted" : "chamfered";
-        const targets = resolveEdges(body, f.edges, names, adjective);
-        if (!targets.length) throw new Error("Select at least one edge");
-        const noun = f.type === "fillet" ? "The fillet" : "The chamfer";
-        // A chamfer at an angle: the face of each edge that the distance runs along, and the angle in radians.
-        let along: { faces: any[]; angle: number } | undefined;
-        if (f.type === "chamfer" && f.angle !== undefined && Math.abs(f.angle - 45) > 1e-9) {
-          if (!(f.angle > 0 && f.angle < 90)) throw new Error("The angle must be between 0 and 90 degrees");
-          along = { faces: targets.map((t) => distanceFace(body, t, !!f.flip)), angle: (f.angle * Math.PI) / 180 };
-        }
-        // A variable radius: the radius law of each contour that has a radius of its own somewhere.
-        let lawsFor: ((shrink: number) => (number[] | null)[]) | undefined;
-        if (f.type === "fillet" && f.variable) {
-          const vary = f.variable;
-          const plan = K.filletPlan(body, targets);
-          const diag = this.bodyDiag(body);
-          const make = (shrink: number) => filletLaws(plan, vary.points, f.radius, vary.transition !== "straight", diag, shrink);
-          entry.marks = make(0).marks;
-          lawsFor = (shrink) => make(shrink).laws;
-        }
-        let made: Named;
-        try {
-          made = this.edgeFeature(f.id, f.type, size, { shape: body, names }, targets, along, lawsFor?.(0));
-        } catch (err) {
-          // A blend as wide as a face next to the edge takes the whole face, which the kernel cannot do: a size
-          // smaller by 0.5 um leaves a strip of that face too narrow to see. The strip must stay well above the
-          // 0.1 um to which the kernel fits blend surfaces, or later booleans on the part go wrong without an error.
-          try {
-            const less = Math.min(FULL_ROUND, 0.05 * size);
-            made = this.edgeFeature(f.id, f.type, size - less, { shape: body, names }, targets, along, lawsFor?.(less));
-          } catch {
-            // The kernel gives no reason here; an edge blend nearly always fails because the size does not fit.
-            throw err instanceof Error && !/WebAssembly/.test(String(err)) ? err : new Error(`${noun} could not be built. The ${f.type === "fillet" ? "radius" : "distance"} is probably too large for the edges or the faces next to the edges`);
+          if (f.op === "add" && f.upToNext && !f.upToFace) {
+            if (!body) throw new Error("There is no part for the extrusion to grow to");
+            const dir = scale(frame.n, Math.sign(made.height));
+            const grown = this.growTo(made.shape, material(f.bodies) ?? body, dir);
+            if (!grown) throw new Error("The profile does not reach the part. Move the profile toward the part, or flip the direction");
+            entry.full = { shape: made.shape, names: nameIt(made.shape), dir };
+            made.shape = grown;
           }
-        }
-        // A size that does not fit can also come back as a broken solid that spills outside the body.
-        const [a0, a1] = body.boundingBox.bounds as [V3, V3];
-        const [b0, b1] = made.shape.boundingBox.bounds as [V3, V3];
-        const slack = 1e-6 * (this.bodyDiag(body) + 1);
-        if ([0, 1, 2].some((k) => b0[k] < a0[k] - slack || b1[k] > a1[k] + slack)) throw new Error(`${noun} is too large for the edges or the faces next to the edges`);
-        take(made);
-        checkSolid(entry.body, noun);
-        break;
-      }
-      case "shell": {
-        if (!body) throw new Error("Nothing to shell");
-        if (!(f.thickness > 0)) throw new Error("Thickness must be positive");
-        const open = f.faces.map((s) => {
-          const hit = locateFace(body, s, names);
-          if (!hit.found) throw refError("A face to open", hit, "Pick the faces again.");
-          return hit.found.face;
-        });
-        if (!open.length) throw new Error("Select at least one face to open");
-        take(this.shellFeature(f.id, f.thickness, { shape: body, names }, open));
-        checkSolid(entry.body, "The shell");
-        break;
-      }
-      case "draft": {
-        if (!body) throw new Error("Nothing to draft");
-        if (!(f.angle > 0 && f.angle < 90)) throw new Error("The angle must be between 0 and 90 degrees");
-        const faces = f.faces.map((s) => {
-          const hit = locateFace(body, s, names);
-          if (!hit.found) throw refError("A face to draft", hit, "Pick the faces again.");
-          return hit.found.face;
-        });
-        if (!faces.length) throw new Error("Select the faces to draft");
-        const plane = planeFrame(f.neutral, "The neutral plane");
-        take(this.draftFeature({ shape: body, names }, faces, f.flip ? scale(plane.n, -1) : plane.n, (f.angle * Math.PI) / 180, plane));
-        checkSolid(entry.body, "The draft");
-        break;
-      }
-      case "hole": {
-        if (!body) throw new Error("Nothing to drill");
-        if (!f.positions.length) break; // no holes placed yet: the part is unchanged
-        const made = this.buildHoleTool(f, body, names);
-        let full: { shape: any; dir: V3 } | null = null;
-        if (f.throughAll && f.upToNext) {
-          // The holes run into the part, against the outward normal of the face.
-          const dir = scale(made.frame.n, -1);
-          const first = this.firstRun(made.shape, body, dir);
-          if (first) {
-            full = { shape: made.shape, dir };
-            made.shape = first;
+          if (f.op === "cut" && f.throughAll && f.upToNext && body) {
+            const dir = scale(frame.n, Math.sign(made.height));
+            const first = this.firstRun(made.shape, material(f.bodies) ?? body, dir);
+            if (first) {
+              entry.full = { shape: made.shape, names: nameIt(made.shape), dir };
+              made.shape = first;
+            }
           }
+          const toolNames = nameIt(made.shape);
+          if (endNames) for (const [h, n] of endNames) toolNames.set(h, n);
+          const tool: Named = { shape: made.shape, names: toolNames };
+          entry.tool = { ...tool, op: f.op };
+          applyTool(tool, f.op, f, f.op === "cut" ? "The cut" : "The extrusion");
+          break;
         }
-        const sections: RevSection[] = f.positions.map(([u, v], j) => ({
-          frame: {
-            o: add(made.frame.o, add(scale(made.frame.x, u), scale(made.frame.y, v))),
-            x: made.frame.x,
-            y: made.frame.n,
-            n: scale(made.frame.y, -1),
-          },
-          segs: polylineSegs(made.pts),
-          prefix: `h${j}.`,
-          axis2: [0, 1],
-        }));
-        const nameIt = (shape: any): Names =>
-          this.nameTool(shape, (faces, hashes, info, size) => {
-            const out: Names = new Map();
-            nameRevolvedFaces(faces, hashes, info, () => false, sections, size, out, f.id);
-            return out;
+        case "revolve": {
+          const { sk, frame } = findSketch(f.sketch);
+          const shape = this.buildRevolveSolid(f, sk, frame);
+          const profiles = solvedProfiles(sk);
+          const axis = f.axis === "x" ? frame.x : frame.y;
+          const toolNames = this.nameTool(shape, (faces, hashes, info, size) => nameRevolution(faces, hashes, info, f.id, frame, axis, profiles, size, f.offset ?? 0));
+          const tool: Named = { shape, names: toolNames };
+          entry.tool = { ...tool, op: f.op };
+          applyTool(tool, f.op, f, "The revolve");
+          break;
+        }
+        case "loft": {
+          const shape = this.buildLoftSolid(f, f.sketches.map((id) => findSketch(id)));
+          // The faces carry the id of the feature, so that a click on one of them opens the loft.
+          const tool: Named = { shape, names: new Map(topoOf(shape).hashes.map((hsh, k) => [hsh, `${f.id}.skin${k}`])) };
+          entry.tool = { ...tool, op: f.op };
+          applyTool(tool, f.op, f, "The loft");
+          break;
+        }
+        case "sweep": {
+          const shape = this.buildSweepSolid(f, findSketch(f.sketch), findSketch(f.path));
+          // The faces carry the id of the feature, so that a click on one of them opens the sweep.
+          const tool: Named = { shape, names: new Map(topoOf(shape).hashes.map((hsh, k) => [hsh, `${f.id}.skin${k}`])) };
+          entry.tool = { ...tool, op: f.op };
+          applyTool(tool, f.op, f, "The sweep");
+          break;
+        }
+        case "sheet": {
+          const { sk, frame } = findSketch(f.sketch);
+          const made = this.buildSheet(f, sk, frame);
+          const toolNames = this.nameTool(made.shape, (faces, hashes, info, size) => nameExtrusion(faces, hashes, info, f.id, frame, frame.o, made.height, made.profiles, size));
+          const tool: Named = { shape: made.shape, names: toolNames };
+          entry.tool = { ...tool, op: "add" };
+          applyTool(tool, "add", f, "The sheet");
+          entry.sheet = made.info;
+          break;
+        }
+        case "fillet":
+        case "chamfer": {
+          if (!body) throw new Error(f.type === "fillet" ? "Nothing to fillet" : "Nothing to chamfer");
+          const size = f.type === "fillet" ? f.radius : f.distance;
+          if (!(size > 0)) throw new Error(f.type === "fillet" ? "Radius must be positive" : "Distance must be positive");
+          const adjective = f.type === "fillet" ? "filleted" : "chamfered";
+          if (!f.edges.length) throw new Error("Select at least one edge");
+          // Each body blends the edges it holds.
+          const groups = byBody(f.edges, edgeOn);
+          const marks: FilletMark[] = [];
+          for (const [k, sigs] of groups) {
+            focus(k);
+            const targets = resolveEdges(body, sigs, names, adjective);
+            if (!targets.length) throw new Error("Select at least one edge");
+            const noun = f.type === "fillet" ? "The fillet" : "The chamfer";
+            // A chamfer at an angle: the face of each edge that the distance runs along, and the angle in radians.
+            let along: { faces: any[]; angle: number } | undefined;
+            if (f.type === "chamfer" && f.angle !== undefined && Math.abs(f.angle - 45) > 1e-9) {
+              if (!(f.angle > 0 && f.angle < 90)) throw new Error("The angle must be between 0 and 90 degrees");
+              along = { faces: targets.map((t) => distanceFace(body, t, !!f.flip)), angle: (f.angle * Math.PI) / 180 };
+            }
+            // A variable radius: the radius law of each contour that has a radius of its own somewhere.
+            let lawsFor: ((shrink: number) => (number[] | null)[]) | undefined;
+            if (f.type === "fillet" && f.variable) {
+              const vary = f.variable;
+              const plan = K.filletPlan(body, targets);
+              const diag = this.bodyDiag(body);
+              const make = (shrink: number) => filletLaws(plan, vary.points, f.radius, vary.transition !== "straight", diag, shrink);
+              marks.push(...make(0).marks);
+              lawsFor = (shrink) => make(shrink).laws;
+            }
+            let made: Named;
+            try {
+              made = this.edgeFeature(f.id, f.type, size, { shape: body, names }, targets, along, lawsFor?.(0));
+            } catch (err) {
+              // A blend as wide as a face next to the edge takes the whole face, which the kernel cannot do: a size
+              // smaller by 0.5 um leaves a strip of that face too narrow to see. The strip must stay well above the
+              // 0.1 um to which the kernel fits blend surfaces, or later booleans on the part go wrong without an error.
+              try {
+                const less = Math.min(FULL_ROUND, 0.05 * size);
+                made = this.edgeFeature(f.id, f.type, size - less, { shape: body, names }, targets, along, lawsFor?.(less));
+              } catch {
+                // The kernel gives no reason here; an edge blend nearly always fails because the size does not fit.
+                throw err instanceof Error && !/WebAssembly/.test(String(err)) ? err : new Error(`${noun} could not be built. The ${f.type === "fillet" ? "radius" : "distance"} is probably too large for the edges or the faces next to the edges`);
+              }
+            }
+            // A size that does not fit can also come back as a broken solid that spills outside the body.
+            const [a0, a1] = body.boundingBox.bounds as [V3, V3];
+            const [b0, b1] = made.shape.boundingBox.bounds as [V3, V3];
+            const slack = 1e-6 * (this.bodyDiag(body) + 1);
+            if ([0, 1, 2].some((k) => b0[k] < a0[k] - slack || b1[k] > a1[k] + slack)) throw new Error(`${noun} is too large for the edges or the faces next to the edges`);
+            take(made);
+            checkSolid(body, noun);
+          }
+          if (f.type === "fillet" && f.variable) entry.marks = marks;
+          break;
+        }
+        case "shell": {
+          if (!body) throw new Error("Nothing to shell");
+          if (!(f.thickness > 0)) throw new Error("Thickness must be positive");
+          if (f.faces.length) focus(Math.max(0, faceOn(f.faces[0]).k));
+          const open = f.faces.map((s) => {
+            const hit = locateFace(body, s, names);
+            if (!hit.found) throw refError("A face to open", hit, "Pick the faces again.");
+            return hit.found.face;
           });
-        const toolNames = nameIt(made.shape);
-        const tool: Named = { shape: made.shape, names: toolNames };
-        if (full) entry.full = { shape: full.shape, names: nameIt(full.shape), dir: full.dir };
-        entry.tool = { ...tool, op: "cut" };
-        entry.frame = made.frame; // the plane of the hole positions, for the marks drawn on the part
-        take(applyOp(named(), tool, "cut"));
-        checkSolid(entry.body, "The hole");
-        break;
-      }
-      case "pattern": {
-        take(this.buildPattern(f, features, index, named(), f.datum ? datum(f.datum, "axis").axis! : null));
-        checkSolid(entry.body, "The pattern");
-        break;
-      }
-      case "orient": {
-        if (!body) throw new Error("Nothing to orient");
-        const byIndex = namesByIndex(body, names);
-        let shape: any = body.clone();
-        // The point of the face that must end on the XY plane, carried through the same turns as the body.
-        let anchor: V3 | null = null;
-        const turns: Place["turns"] = [];
-        if (f.face) {
-          // Any face in the plane of the bottom will do.
-          const hit = locateFace(body, f.face, names, true);
-          if (!hit.found) throw refError("The face chosen as the bottom", hit, "Delete this feature and choose the face again.");
-          const { axis, angle } = orientTurn(hit.found.meta.n, f.up);
-          anchor = hit.found.meta.c;
-          if (angle > 1e-9) {
-            const turned = shape.rotate(angle, [0, 0, 0], axis);
-            shape = turned;
-            anchor = rotateAbout(anchor, axis, angle);
-            turns.push({ axis, angle });
+          if (!open.length) throw new Error("Select at least one face to open");
+          take(this.shellFeature(f.id, f.thickness, { shape: body, names }, open));
+          checkSolid(body, "The shell");
+          break;
+        }
+        case "draft": {
+          if (!body) throw new Error("Nothing to draft");
+          if (!(f.angle > 0 && f.angle < 90)) throw new Error("The angle must be between 0 and 90 degrees");
+          if (!f.faces.length) throw new Error("Select the faces to draft");
+          const plane = planeFrame(f.neutral, "The neutral plane");
+          // Each body drafts the faces it holds.
+          const groups = byBody(f.faces, (s) => faceOn(s).k);
+          for (const [k, sigs] of groups) {
+            focus(k);
+            const faces = sigs.map((s) => {
+              const hit = locateFace(body, s, names);
+              if (!hit.found) throw refError("A face to draft", hit, "Pick the faces again.");
+              return hit.found.face;
+            });
+            take(this.draftFeature({ shape: body, names }, faces, f.flip ? scale(plane.n, -1) : plane.n, (f.angle * Math.PI) / 180, plane));
+            checkSolid(body, "The draft");
           }
-        }
-        if (f.spin) {
-          shape = shape.rotate(f.spin, [0, 0, 0], [0, 0, 1]);
-          if (anchor) anchor = rotateAbout(anchor, [0, 0, 1], f.spin);
-          turns.push({ axis: [0, 0, 1], angle: f.spin });
-        }
-        const [lo, hi] = shape.boundingBox.bounds as [V3, V3];
-        const shift: V3 = [-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, anchor ? -anchor[2] : -lo[2]];
-        shape = shape.translate(...shift);
-        take({ shape, names: namesFromIndex(shape, byIndex) });
-        entry.place = { turns, shift };
-        this.placed.set(f.id, entry.place);
-        checkSolid(entry.body, "The orientation");
-        break;
-      }
-      case "move": {
-        if (!body) throw new Error("Nothing to move");
-        const nums = [f.dx, f.dy, f.dz, f.angle];
-        if (!nums.every(Number.isFinite)) throw new Error("The shift and the angle must be numbers");
-        let line: { axis: V3; at: V3 };
-        if (f.datum) {
-          const a = datum(f.datum, "axis").axis!;
-          line = { axis: a.d, at: a.p };
-        } else {
-          const axis: V3 = Array.isArray(f.axis) ? f.axis : f.axis === "x" ? [1, 0, 0] : f.axis === "y" ? [0, 1, 0] : [0, 0, 1];
-          if (!(norm(axis) > 1e-12)) throw new Error("The axis of the turn has no direction");
-          line = { axis: unit(axis), at: f.at ?? [0, 0, 0] };
-        }
-        // A turn about a line through `at` is a turn about the origin and a shift of at - R at.
-        const shift = add(sub(line.at, f.angle ? rotateAbout(line.at, line.axis, f.angle) : line.at), [f.dx, f.dy, f.dz]);
-        const place: Place = { turns: f.angle ? [{ axis: line.axis, angle: f.angle }] : [], shift };
-        if (!f.angle && norm(shift) < 1e-12) break; // nothing to move yet: the part is unchanged
-        const moved = (shape: any) => {
-          let out = shape;
-          if (f.angle) out = out.rotate(f.angle, [0, 0, 0], line.axis);
-          return out.translate(...shift);
-        };
-        const byIndex = namesByIndex(body, names);
-        if (!f.copy) {
-          const shape = moved(body.clone());
-          take({ shape, names: namesFromIndex(shape, byIndex) });
-          entry.place = place;
-          this.placed.set(f.id, place);
-          checkSolid(entry.body, "The move");
           break;
         }
-        const count = f.count ?? 1;
-        if (!Number.isInteger(count) || count < 1 || count > 100) throw new Error("The number of copies must be a whole number from 1 to 100");
-        let acc: Named = { shape: body, names };
-        let cur: any = body.clone();
-        for (let k = 1; k <= count; k++) {
-          cur = moved(cur);
-          const copy = cur.clone();
-          const next = boolean(acc, { shape: copy, names: namesFromIndex(copy, byIndex, (n) => `${n}~c${k}`) }, "add");
-          copy.delete();
-          if (acc.shape !== body) acc.shape.delete();
-          acc = next;
+        case "hole": {
+          if (!body) throw new Error("Nothing to drill");
+          if (!f.positions.length) break; // no holes placed yet: the part is unchanged
+          const part = all()!;
+          const made = this.buildHoleTool(f, part.shape, part.names);
+          let full: { shape: any; dir: V3 } | null = null;
+          if (f.throughAll && f.upToNext) {
+            // The holes run into the part, against the outward normal of the face.
+            const dir = scale(made.frame.n, -1);
+            const first = this.firstRun(made.shape, material(f.bodies) ?? body, dir);
+            if (first) {
+              full = { shape: made.shape, dir };
+              made.shape = first;
+            }
+          }
+          const sections: RevSection[] = f.positions.map(([u, v], j) => ({
+            frame: {
+              o: add(made.frame.o, add(scale(made.frame.x, u), scale(made.frame.y, v))),
+              x: made.frame.x,
+              y: made.frame.n,
+              n: scale(made.frame.y, -1),
+            },
+            segs: polylineSegs(made.pts),
+            prefix: `h${j}.`,
+            axis2: [0, 1],
+          }));
+          const nameIt = (shape: any): Names =>
+            this.nameTool(shape, (faces, hashes, info, size) => {
+              const out: Names = new Map();
+              nameRevolvedFaces(faces, hashes, info, () => false, sections, size, out, f.id);
+              return out;
+            });
+          const toolNames = nameIt(made.shape);
+          const tool: Named = { shape: made.shape, names: toolNames };
+          if (full) entry.full = { shape: full.shape, names: nameIt(full.shape), dir: full.dir };
+          entry.tool = { ...tool, op: "cut" };
+          entry.frame = made.frame; // the plane of the hole positions, for the marks drawn on the part
+          applyTool(tool, "cut", f, "The hole");
+          break;
         }
-        cur.delete();
-        take(acc);
-        checkSolid(entry.body, "The copy");
-        break;
-      }
-      case "pushpull": {
-        if (!body) throw new Error("Nothing to push or pull");
-        if (Math.abs(f.distance) < 1e-9) break; // no distance yet: the part is unchanged
-        take(this.pushPull(f, { shape: body, names }));
-        checkSolid(entry.body, "The push/pull");
-        break;
-      }
-      case "plane": {
-        const base = planeFrame(f.from, "The face of the plane");
-        const line = f.about ? axisLine(f.about, "The edge to turn about") : null;
-        if (!Number.isFinite(f.angle) || !Number.isFinite(f.offset)) throw new Error("The angle and the offset must be numbers");
-        entry.frame = turnedFrame(base, line, f.angle, f.offset);
-        break;
-      }
-      case "axis": {
-        if (f.on.kind === "edge") {
-          entry.axis = axisLine(f.on, "The edge of the axis");
-        } else {
-          const a = planeFrame(f.on.a, "The first face");
-          const b = planeFrame(f.on.b, "The second face");
-          const along = cross(a.n, b.n);
-          if (norm(along) < 1e-6) throw new Error("The two planes are parallel and do not cross");
-          // The point of the line nearest the origin of the first plane.
-          const d = unit(along);
-          const c = dot(a.n, b.n);
-          const ha = dot(a.n, a.o);
-          const hb = dot(b.n, b.o);
-          const p0 = scale(add(scale(a.n, ha - hb * c), scale(b.n, hb - ha * c)), 1 / (1 - c * c));
-          entry.axis = { p: add(p0, scale(d, dot(sub(a.o, p0), d))), d };
-        }
-        break;
-      }
-      case "mirror": {
-        if (!body) throw new Error("Nothing to mirror");
-        const plane = f.datum ? datum(f.datum, "plane").frame! : frameOf({ kind: "base", name: f.plane });
-        if (f.source) {
-          // One feature alone: its tool, mirrored, does to the part what the tool itself did.
+        case "pattern": {
           const j = features.findIndex((g) => g.id === f.source);
-          if (j < 0 || j >= index) throw new Error("The mirrored feature is missing");
-          const src = this.cache[j]?.tool;
-          if (!src) throw new Error("The mirrored feature has no geometry");
-          const flipN = (d: V3): V3 => sub(d, scale(plane.n, 2 * dot(d, plane.n)));
-          const copy = this.copyTool(j, (shape) => shape.mirror(makePlane(plane), plane.o), flipN, body, (n) => `${n}~m`);
-          const next = applyOp(named(), copy, src.op);
-          // The copy stays as the tool of this mirror, so a later mirror can copy the mirror (a mirror of a mirror).
-          entry.tool = { ...copy, op: src.op };
-          take(next);
-          checkSolid(entry.body, "The mirror");
+          const scope = j >= 0 ? scopeOf(features[j]) : {};
+          this.buildPattern(f, features, index, f.datum ? datum(f.datum, "axis").axis! : null, () => material(scope.bodies), (copy, op) => applyTool(copy, op, scope, "The pattern", false));
+          checkSolid(body, "The pattern");
           break;
         }
-        const byIndex = namesByIndex(body, names);
-        const copy = body.clone().mirror(makePlane(plane), plane.o);
-        const mirrored: Named = { shape: copy, names: namesFromIndex(copy, byIndex, (n) => `${n}~m`) };
-        take(boolean({ shape: body, names }, mirrored, "add"));
-        copy.delete();
-        checkSolid(entry.body, "The mirror");
-        break;
+        case "orient": {
+          if (!body) throw new Error("Nothing to orient");
+          // The point of the face that must end on the XY plane, carried through the same turns as the part.
+          let anchor: V3 | null = null;
+          const turns: Place["turns"] = [];
+          if (f.face) {
+            // Any face in the plane of the bottom will do.
+            const { hit } = faceOn(f.face, true);
+            if (!hit.found) throw refError("The face chosen as the bottom", hit, "Delete this feature and choose the face again.");
+            const { axis, angle } = orientTurn(hit.found.meta.n, f.up);
+            anchor = hit.found.meta.c;
+            if (angle > 1e-9) {
+              anchor = rotateAbout(anchor, axis, angle);
+              turns.push({ axis, angle });
+            }
+          }
+          if (f.spin) {
+            if (anchor) anchor = rotateAbout(anchor, [0, 0, 1], f.spin);
+            turns.push({ axis: [0, 0, 1], angle: f.spin });
+          }
+          const turned = bodies.map((b) => {
+            let shape: any = b.shape.clone();
+            for (const t of turns) shape = shape.rotate(t.angle, [0, 0, 0], t.axis);
+            return shape;
+          });
+          const lo: V3 = [Infinity, Infinity, Infinity];
+          const hi: V3 = [-Infinity, -Infinity, -Infinity];
+          for (const shape of turned) {
+            const [a, b] = shape.boundingBox.bounds as [V3, V3];
+            for (let k = 0; k < 3; k++) {
+              lo[k] = Math.min(lo[k], a[k]);
+              hi[k] = Math.max(hi[k], b[k]);
+            }
+          }
+          const shift: V3 = [-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, anchor ? -anchor[2] : -lo[2]];
+          setBodies(
+            bodies.map((b, k) => {
+              const shape = turned[k].translate(...shift);
+              return { ...b, shape, names: namesFromIndex(shape, namesByIndex(b.shape, b.names)) };
+            }),
+          );
+          entry.place = { turns, shift };
+          this.placed.set(f.id, entry.place);
+          checkSolid(body, "The orientation");
+          break;
+        }
+        case "move": {
+          if (!body) throw new Error("Nothing to move");
+          const nums = [f.dx, f.dy, f.dz, f.angle];
+          if (!nums.every(Number.isFinite)) throw new Error("The shift and the angle must be numbers");
+          let line: { axis: V3; at: V3 };
+          if (f.datum) {
+            const a = datum(f.datum, "axis").axis!;
+            line = { axis: a.d, at: a.p };
+          } else {
+            const axis: V3 = Array.isArray(f.axis) ? f.axis : f.axis === "x" ? [1, 0, 0] : f.axis === "y" ? [0, 1, 0] : [0, 0, 1];
+            if (!(norm(axis) > 1e-12)) throw new Error("The axis of the turn has no direction");
+            line = { axis: unit(axis), at: f.at ?? [0, 0, 0] };
+          }
+          // A turn about a line through `at` is a turn about the origin and a shift of at - R at.
+          const shift = add(sub(line.at, f.angle ? rotateAbout(line.at, line.axis, f.angle) : line.at), [f.dx, f.dy, f.dz]);
+          const place: Place = { turns: f.angle ? [{ axis: line.axis, angle: f.angle }] : [], shift };
+          if (!f.angle && norm(shift) < 1e-12) break; // nothing to move yet: the part is unchanged
+          const moved = (shape: any) => {
+            let out = shape;
+            if (f.angle) out = out.rotate(f.angle, [0, 0, 0], line.axis);
+            return out.translate(...shift);
+          };
+          if (!f.copy) {
+            setBodies(
+              bodies.map((b) => {
+                const shape = moved(b.shape.clone());
+                return { ...b, shape, names: namesFromIndex(shape, namesByIndex(b.shape, b.names)) };
+              }),
+            );
+            entry.place = place;
+            this.placed.set(f.id, place);
+            checkSolid(body, "The move");
+            break;
+          }
+          const count = f.count ?? 1;
+          if (!Number.isInteger(count) || count < 1 || count > 100) throw new Error("The number of copies must be a whole number from 1 to 100");
+          // Each body joins its own copies.
+          setBodies(
+            bodies.map((b) => {
+              const byIndex = namesByIndex(b.shape, b.names);
+              let acc: Named = { shape: b.shape, names: b.names };
+              let cur: any = b.shape.clone();
+              for (let k = 1; k <= count; k++) {
+                cur = moved(cur);
+                const copy = cur.clone();
+                const next = boolean(acc, { shape: copy, names: namesFromIndex(copy, byIndex, (n) => `${n}~c${k}`) }, "add");
+                copy.delete();
+                if (acc.shape !== b.shape) acc.shape.delete();
+                acc = next;
+              }
+              cur.delete();
+              return { ...b, shape: acc.shape, names: acc.names };
+            }),
+          );
+          checkSolid(body, "The copy");
+          break;
+        }
+        case "pushpull": {
+          if (!body) throw new Error("Nothing to push or pull");
+          if (Math.abs(f.distance) < 1e-9) break; // no distance yet: the part is unchanged
+          focus(Math.max(0, faceOn(f.face).k));
+          take(this.pushPull(f, { shape: body, names }));
+          checkSolid(body, "The push/pull");
+          break;
+        }
+        case "plane": {
+          const base = planeFrame(f.from, "The face of the plane");
+          const line = f.about ? axisLine(f.about, "The edge to turn about") : null;
+          if (!Number.isFinite(f.angle) || !Number.isFinite(f.offset)) throw new Error("The angle and the offset must be numbers");
+          entry.frame = turnedFrame(base, line, f.angle, f.offset);
+          break;
+        }
+        case "axis": {
+          if (f.on.kind === "edge") {
+            entry.axis = axisLine(f.on, "The edge of the axis");
+          } else {
+            const a = planeFrame(f.on.a, "The first face");
+            const b = planeFrame(f.on.b, "The second face");
+            const along = cross(a.n, b.n);
+            if (norm(along) < 1e-6) throw new Error("The two planes are parallel and do not cross");
+            // The point of the line nearest the origin of the first plane.
+            const d = unit(along);
+            const c = dot(a.n, b.n);
+            const ha = dot(a.n, a.o);
+            const hb = dot(b.n, b.o);
+            const p0 = scale(add(scale(a.n, ha - hb * c), scale(b.n, hb - ha * c)), 1 / (1 - c * c));
+            entry.axis = { p: add(p0, scale(d, dot(sub(a.o, p0), d))), d };
+          }
+          break;
+        }
+        case "mirror": {
+          if (!body) throw new Error("Nothing to mirror");
+          const plane = f.datum ? datum(f.datum, "plane").frame! : frameOf({ kind: "base", name: f.plane });
+          if (f.source) {
+            // One feature alone: its tool, mirrored, does to the part what the tool itself did.
+            const j = features.findIndex((g) => g.id === f.source);
+            if (j < 0 || j >= index) throw new Error("The mirrored feature is missing");
+            const src = this.cache[j]?.tool;
+            if (!src) throw new Error("The mirrored feature has no geometry");
+            const flipN = (d: V3): V3 => sub(d, scale(plane.n, 2 * dot(d, plane.n)));
+            const scope = scopeOf(features[j]);
+            const copy = this.copyTool(j, (shape) => shape.mirror(makePlane(plane), plane.o), flipN, () => material(scope.bodies), (n) => `${n}~m`);
+            // The copy stays as the tool of this mirror, so a later mirror can copy the mirror (a mirror of a mirror).
+            entry.tool = { ...copy, op: src.op };
+            applyTool(copy, src.op, scope, "The mirror");
+            break;
+          }
+          const image = (b: Body): Named => {
+            const copy = b.shape.clone().mirror(makePlane(plane), plane.o);
+            return { shape: copy, names: namesFromIndex(copy, namesByIndex(b.shape, b.names), (n) => `${n}~m`) };
+          };
+          if (f.bodies) {
+            // Whole bodies: each image is a body of its own.
+            exists(f.bodies, "The mirror");
+            if (!f.bodies.length) throw new Error("Pick the bodies to mirror");
+            const images = f.bodies.map((id) => ({ id: `${f.id}:${id}`, ...image(bodies.find((b) => b.id === id)!) }));
+            setBodies([...bodies, ...images]);
+            break;
+          }
+          // The whole part: each body joins its own image.
+          setBodies(
+            bodies.map((b) => {
+              const mirrored = image(b);
+              const joined = boolean(b, mirrored, "add");
+              mirrored.shape.delete();
+              return { ...b, shape: joined.shape, names: joined.names };
+            }),
+          );
+          checkSolid(body, "The mirror");
+          break;
+        }
+        case "combine": {
+          exists([f.target, ...f.tools], "The combine");
+          if (!f.tools.length) throw new Error("Pick the bodies to combine");
+          if (f.tools.includes(f.target)) throw new Error("A body cannot be combined with itself");
+          const t = bodies.findIndex((b) => b.id === f.target);
+          let acc: Named = bodies[t];
+          for (const id of f.tools) {
+            const b = bodies.find((x) => x.id === id)!;
+            let next: Named;
+            if (f.op === "common") {
+              // What the two share, as the target less what the target holds outside the tool: the faces keep their names.
+              const outside = boolean(acc, b, "cut");
+              next = boolean(acc, outside, "cut");
+              outside.shape.delete?.();
+            } else next = boolean(acc, b, f.op);
+            if (acc !== bodies[t]) acc.shape.delete?.();
+            acc = next;
+          }
+          focus(t);
+          take(acc);
+          setBodies(bodies.filter((b) => !f.tools.includes(b.id)));
+          focus(bodies.findIndex((b) => b.id === f.target));
+          checkSolid(body, "The combine");
+          break;
+        }
       }
+    } finally {
+      // The unions and compounds made to find faces and material.
+      for (const s of this.temps.splice(0)) s.delete?.();
     }
     return entry;
   }
@@ -1894,7 +2239,7 @@ export class Engine {
    * there matches the original's, the tool through all where nothing lies beyond, and otherwise the first run found
    * anew, whose walls then carry no names.
    */
-  private copyTool(j: number, move: (shape: any) => any, turn: (d: V3) => V3, body: any | null, tag: (n: string) => string): Named {
+  private copyTool(j: number, move: (shape: any) => any, turn: (d: V3) => V3, part: () => any | null, tag: (n: string) => string): Named {
     const src = this.cache[j].tool!;
     const copy = move(src.shape.clone());
     const moved: Named = { shape: copy, names: namesFromIndex(copy, namesByIndex(src.shape, src.names), tag) };
@@ -1914,6 +2259,7 @@ export class Engine {
       const alike = a.faces.length === b.faces.length && a.fmeta.every((m, i) => m.type === b.fmeta[i].type && Math.abs(m.area - b.fmeta[i].area) <= 1e-6 * (1 + m.area));
       return { shape: here.shape, names: alike ? namesFromIndex(here.shape, namesByIndex(src.shape, src.names), tag) : new Map() };
     }
+    const body = full ? part() : null;
     if (!full || !body) return moved;
     if (src.op === "add") {
       // An add up to next grows at the place of the copy; a copy that meets nothing there is the moved tool.
@@ -1949,7 +2295,11 @@ export class Engine {
     return { shape: here, names: new Map() };
   }
 
-  private buildPattern(f: PatternFeature, features: Feature[], index: number, body: Named | null, line: Line | null): Named {
+  /**
+   * The copies of a pattern, each handed to `apply` with the operation of the patterned feature. `part` gives the
+   * material that a copy up to next runs into, as built so far.
+   */
+  private buildPattern(f: PatternFeature, features: Feature[], index: number, line: Line | null, part: () => any | null, apply: (copy: Named, op: "add" | "cut") => void): void {
     const j = features.findIndex((g) => g.id === f.source);
     if (j < 0 || j >= index) throw new Error("The patterned feature is missing");
     const src = this.cache[j]?.tool;
@@ -1959,7 +2309,6 @@ export class Engine {
     if (count > 200) throw new Error("Count is limited to 200");
     const ax: V3 = line ? unit(line.d) : f.axis === "x" ? [1, 0, 0] : f.axis === "y" ? [0, 1, 0] : [0, 0, 1];
     const center: V3 = line ? line.p : [0, 0, 0];
-    let out = body;
     for (let k = 1; k < count; k++) {
       // Evenly spaced over the total angle; a full circle does not repeat the first copy.
       const round = Math.abs(Math.abs(f.spacing) - 360) < 1e-9;
@@ -1967,13 +2316,10 @@ export class Engine {
       const t = scale(ax, f.spacing * k);
       const move = (shape: any): any => (f.kind === "linear" ? shape.translate(t[0], t[1], t[2]) : shape.rotate(angle, center, ax));
       const turn = (d: V3): V3 => (f.kind === "linear" ? d : rotateAbout(d, ax, angle));
-      const copy = this.copyTool(j, move, turn, out?.shape ?? null, (n) => `${n}@${k}`);
-      const next = applyOp(out, copy, src.op);
+      const copy = this.copyTool(j, move, turn, part, (n) => `${n}@${k}`);
+      apply(copy, src.op);
       copy.shape.delete();
-      if (out && out !== body) out.shape.delete();
-      out = next;
     }
-    return out!;
   }
 
   /** Rebuild the part. Features unchanged since the last call are reused from the cache. */
@@ -1993,17 +2339,20 @@ export class Engine {
       const prev = i > 0 ? this.cache[i - 1] : null;
       const body = prev?.body ?? null;
       const names = prev?.names ?? new Map<number, string>();
-      let entry: CacheEntry = { key: keys[i], body, names };
+      const bodies = prev?.bodies ?? [];
+      let entry: CacheEntry = { key: keys[i], body, names, bodies };
       if (!f.suppressed) {
         try {
           entry = this.buildOne(f, list, i, prev);
           entry.key = keys[i];
         } catch (err: any) {
-          entry = { key: keys[i], body, names, error: cleanError(err) };
+          entry = { key: keys[i], body, names, bodies, error: cleanError(err) };
         }
       }
       this.cache.push(entry);
     }
+    // Only the last entry keeps the bodies joined and side by side.
+    for (const e of this.cache.slice(0, -1)) this.dropWhole(e);
 
     const errors: Record<string, string> = {};
     const frames: Record<string, Frame> = {};
@@ -2028,11 +2377,20 @@ export class Engine {
       if (e.axis) axes[f.id] = moves.length ? { p: placePoint(e.axis.p, moves), d: placeDir(e.axis.d, moves) } : e.axis;
     });
 
+    const result0: Partial<BuildResult> = {};
     // The body as shown: moved by the Orients above the rollback, if any.
     this.moved?.delete?.();
     this.moved = null;
-    let body = this.body;
-    let names = this.cache[this.cache.length - 1]?.names ?? new Map<number, string>();
+    const whole = this.whole;
+    let body = whole?.shape ?? null;
+    let names = whole?.names ?? new Map<number, string>();
+    const last = this.cache[this.cache.length - 1];
+    const many = !!last && last.bodies.length > 1;
+    if (many) {
+      // The faces of each body, by their place in the faces of the part (moving the part keeps the order).
+      const at = new Map(topoOf(body).hashes.map((h, i) => [h, i]));
+      result0.bodies = last.bodies.map((b) => ({ id: b.id, faces: topoOf(b.shape).hashes.flatMap((h) => (at.has(h) ? [at.get(h)!] : [])) }));
+    }
     if (body && view.length) {
       const byIndex = namesByIndex(body, names);
       let shown: any = body.clone();
@@ -2044,6 +2402,7 @@ export class Engine {
       names = namesFromIndex(shown, byIndex);
     }
     const result: BuildResult = {
+      ...result0,
       mesh: null,
       faces: [],
       edges: [],
@@ -2072,17 +2431,19 @@ export class Engine {
       // A surface body (an imported file of surfaces) encloses nothing: the volume is none, whatever the kernel sums up.
       const surface = importOnly && features.every((g) => g.type === "import" && this.imports.get(hashText(g.data))?.surface);
       if (surface) result.surface = true;
-      result.volume = surface ? 0 : R.measureVolume(body);
+      // With more than one body, the mass and the check are of the bodies joined (where two overlap, they count once).
+      const solid = many ? this.body : body;
+      result.volume = surface ? 0 : R.measureVolume(solid);
       // The area of the solid is the sum of the areas of its faces, which the face list already holds.
       result.area = named.faces.reduce((sum, f) => sum + f.area, 0);
       try {
-        const props = R.measureShapeVolumeProperties(body);
-        result.centerOfMass = props.centerOfMass;
+        const props = R.measureShapeVolumeProperties(solid);
+        result.centerOfMass = many && view.length ? placePoint(props.centerOfMass, view) : props.centerOfMass;
         props.delete?.();
       } catch {
         result.centerOfMass = null;
       }
-      result.valid = isValidShape(body);
+      result.valid = isValidShape(solid);
       result.faces = named.faces;
       result.edges = named.edges;
       if (opts.mesh !== false) {
@@ -2141,15 +2502,17 @@ export class Engine {
    * The facets stay within 0.01 mm of the true surface and turn by at most 0.05 rad from one to the next.
    */
   printMesh(): { positions: Float32Array; normals: Float32Array; indices: Uint32Array } {
-    if (!this.shownBody) throw new Error("There is no solid to print");
-    const m = this.shownBody.mesh({ tolerance: 0.01, angularTolerance: 0.05 });
+    const solid = this.moved ?? this.body;
+    if (!solid) throw new Error("There is no solid to print");
+    const m = solid.mesh({ tolerance: 0.01, angularTolerance: 0.05 });
     return { positions: new Float32Array(m.vertices), normals: new Float32Array(m.normals), indices: new Uint32Array(m.triangles) };
   }
 
   exportSTL(): Blob {
-    if (!this.shownBody) throw new Error("Nothing to export");
-    const diag = this.bodyDiag(this.shownBody);
-    return this.shownBody.blobSTL({ binary: true, tolerance: diag * 2e-4, angularTolerance: 0.1 });
+    const solid = this.moved ?? this.body;
+    if (!solid) throw new Error("Nothing to export");
+    const diag = this.bodyDiag(solid);
+    return solid.blobSTL({ binary: true, tolerance: diag * 2e-4, angularTolerance: 0.1 });
   }
 
   dispose(): void {
