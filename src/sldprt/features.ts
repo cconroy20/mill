@@ -1843,6 +1843,18 @@ export class FeatureImporter {
         versions.push({ label: `${why}blind ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
         // The stored solid can overrule the direction read from the file (see choose).
         versions.push({ label: `${why}blind ${d1} mm, reversed`, feature: { ...base, distance: d1, ...(flip ? {} : { flip: true }) }, other: true });
+        // A boss with no depth in the record that has faces of the part the same distance away on both sides of its
+        // profile plane: it can run both ways to them, and the stored solid says.
+        if (kind === "extrude" && f.params.D1 === undefined) {
+          const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+          const sides = [false, false];
+          for (const face of (this.last ?? this.build()).faces) {
+            if (!face.planar || Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
+            const h = dot(sub(face.c, fr.o), fr.n);
+            if (Math.abs(Math.abs(h) - d1) <= 1e-6 * (1 + d1)) sides[h < 0 ? 1 : 0] = true;
+          }
+          if (sides[0] && sides[1]) versions.push({ label: `${why}mid-plane ${2 * d1} mm`, feature: { ...base, distance: 2 * d1, symmetric: true } });
+        }
       }
       else if (end.type === 5 && this.floorDepth(f, sketch)) {
         // Offset from a surface: D1 is the offset, not the depth. The floor of the feature in the stored solid gives the depth.
