@@ -4865,6 +4865,8 @@ type TourKind = "quick" | "part";
 function startTour(kind: TourKind = "quick"): void {
   tour?.close();
   toggleHelp(false);
+  // The tutorials point at the feature list.
+  foldLeft(false);
   const part = kind === "part";
   void inNewTab(() => setDocument({ ...emptyDocument(), name: part ? "Thruster" : "Plate", units: "mm" })).then(() => {
     tourPart = activeTab;
@@ -9427,6 +9429,16 @@ function renderAll(): void {
   renderOverlay();
 }
 
+const LEFT_FOLD_KEY = "mill-left-fold";
+/** Folds the left panel (the feature list) to a narrow strip, or opens it again; the choice is kept for the next session. */
+function foldLeft(on: boolean): void {
+  $("app").classList.toggle("leftfolded", on);
+  const b = $("leftfold");
+  b.title = on ? "Show the feature list" : "Hide the feature list";
+  b.setAttribute("aria-label", b.title);
+  localStorage.setItem(LEFT_FOLD_KEY, on ? "1" : "0");
+}
+
 async function main(): Promise<void> {
   setupViewportEvents();
   setupHandle();
@@ -9440,6 +9452,8 @@ async function main(): Promise<void> {
     renderOverlay();
     refreshHover();
   };
+  $("leftfold").addEventListener("click", () => foldLeft(!$("app").classList.contains("leftfolded")));
+  if (localStorage.getItem(LEFT_FOLD_KEY) === "1") foldLeft(true);
   $<HTMLInputElement>("docname").addEventListener("change", (ev) => {
     const v = (ev.target as HTMLInputElement).value.trim() || "Untitled";
     if (asm.active) return asm.rename(v);
