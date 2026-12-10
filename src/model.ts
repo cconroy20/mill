@@ -392,6 +392,8 @@ export interface HoleFeature extends FeatureBase, BodyScope {
   /** With throughAll: the hole goes through the first material it meets and stops where it comes out (SolidWorks: Up To Next). */
   upToNext?: boolean;
   depth: number; // full-diameter depth from the face (blind holes; the 118 degree drill point is extra)
+  /** A blind hole with a flat bottom and no drill point, as an end mill or a SolidWorks cut leaves it. */
+  flatBottom?: boolean;
   cboreDia?: number;
   cboreDepth?: number;
   cskDia?: number;

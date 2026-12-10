@@ -160,6 +160,8 @@ async function chooseAndOpen() {
 let exportState = { assembly: false, on: null, check: false, com: false, match: false, part: false };
 // The units checked under View > Units, kept for a menu built again.
 let menuUnits = "mm";
+// File > Identify Holes on Import, kept for a menu built again; the window reports the saved setting at start.
+let menuIdentifyHoles = true;
 const PART_EXPORTS = [
   ["For 3D Printing…", "print"], ["Picture PNG…", "png"], ["Movie…", "movie"], null,
   ["STEP…", "step"], ["STL…", "stl"], ["3MF…", "3mf"], ["OBJ…", "obj"], ["GLB…", "glb"], ["PLY…", "ply"], null,
@@ -190,6 +192,8 @@ function buildMenu() {
         { label: "Open…", accelerator: "CmdOrCtrl+O", click: chooseAndOpen },
         { label: "Open Recent", role: "recentDocuments", submenu: [{ label: "Clear Menu", role: "clearRecentDocuments" }] },
         cmd("Reopen Last Session", "last-session"),
+        { type: "separator" },
+        { id: "identify-holes-import", label: "Identify Holes on Import", type: "checkbox", checked: menuIdentifyHoles, click: (item) => { menuIdentifyHoles = item.checked; send("identify-holes-import", item.checked); } },
         { type: "separator" },
         cmd("Materials from Parts List…", "parts-list-materials"),
         { type: "separator" },
@@ -236,6 +240,7 @@ function buildMenu() {
         { label: "Move/Copy", enabled: exportState.part, click: () => send("move") },
         { label: "Combine", enabled: exportState.part, click: () => send("combine") },
         { label: "Delete Bodies", enabled: exportState.part, click: () => send("deletebodies") },
+        { label: "Identify Holes", enabled: exportState.part, click: () => send("identify-holes") },
         { type: "separator" },
         { label: "Check Overlaps", enabled: exportState.check, click: () => send("check") },
         { label: "Check Clearance", enabled: exportState.check, click: () => send("clearance") },
@@ -585,6 +590,12 @@ ipcMain.on("mill:units", (_ev, u) => {
   menuUnits = u === "in" ? "in" : "mm";
   const item = Menu.getApplicationMenu()?.getMenuItemById(menuUnits === "in" ? "units-in" : "units-mm");
   if (item) item.checked = true;
+});
+
+ipcMain.on("mill:identify-holes", (_ev, on) => {
+  menuIdentifyHoles = !!on;
+  const item = Menu.getApplicationMenu()?.getMenuItemById("identify-holes-import");
+  if (item) item.checked = menuIdentifyHoles;
 });
 
 ipcMain.on("mill:export-state", (_ev, st) => {

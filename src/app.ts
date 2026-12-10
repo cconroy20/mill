@@ -73,6 +73,7 @@ import {
   sweepSpine,
   edgeInPlane,
   faceFrame,
+  baseFrame,
   projectEdge,
   placeDir,
   placeFrame,
@@ -86,6 +87,7 @@ import { newShapesState, renderShapesPanel } from "./shapesui.ts";
 import { earlierText, firstSentence, partBrief, runAssist } from "./assist.ts";
 import type { Turn } from "./assist.ts";
 import { groupHoles } from "./recognized.ts";
+import { identifyHoles as cutsToHoles, standardSize as holeSize } from "./cutholes.ts";
 import { groundOf } from "./ground.ts";
 import type { RecognizedHole } from "./recognized.ts";
 import { refKey } from "./refkey.ts";
@@ -100,7 +102,7 @@ import { openTour } from "./tutorial.ts";
 import type { ShowKit, Tour, TourStep } from "./tutorial.ts";
 import { canMove, featureBlocks, moveBlock, moveFeature } from "./order.ts";
 import type { FeatureBlock } from "./order.ts";
-import { applyHoleNumbers, chamferNotes, defaultHole, drillPointLength, HOLE_STANDARDS, holeNotes, holeNumbers, INSERT_SOURCE, INSERTS, insertOf, sizeOf, standardOf } from "./holes.ts";
+import { applyHoleNumbers, chamferNotes, defaultHole, HOLE_STANDARDS, holeNotes, holeNumbers, INSERT_SOURCE, INSERTS, insertOf, sizeOf, standardOf } from "./holes.ts";
 
 /**
  * What a new sketch becomes when finished: an extrude or a cut, a revolve, or (for a profile started from the guide of
@@ -155,6 +157,7 @@ interface NativeBridge {
   /** The full path of a file the user chose or dropped. */
   pathOf?(file: File): string;
   setUnits?(u: string): void;
+  setIdentifyHoles?(on: boolean): void;
   /** Tells the Export menu of the menu bar which list applies (part or assembly) and which exports can be made now. */
   setExportState?(st: { assembly: boolean; on: string[]; check: boolean; com: boolean; match: boolean; part: boolean }): void;
   /** A line for the log of the launch (kind "note"), or "ready" once the window has finished starting. */
@@ -1410,6 +1413,7 @@ async function identifyAsHole(f: ExtrudeFeature): Promise<void> {
       throughAll: !!f.throughAll,
       ...(f.throughAll && f.upToNext ? { upToNext: true } : {}),
       depth: f.distance,
+      ...(f.throughAll ? {} : { flatBottom: true }),
       ...(std.exact ? {} : { custom: true }),
     } as HoleFeature;
     holes.push(hole);
@@ -1428,9 +1432,8 @@ async function identifyAsHole(f: ExtrudeFeature): Promise<void> {
   await rebuild();
   const after = state.result;
   const errs = after ? holes.map((h) => after.errors[h.id]).filter(Boolean) : ["no result"];
-  // A blind hole ends in a drill point, which the flat bottom of the cut did not have.
-  const points = f.throughAll ? 0 : holes.reduce((sum, h) => sum + h.positions.length * (Math.PI / 3) * (h.diameter / 2) ** 2 * drillPointLength(h.diameter / 2), 0);
-  if (errs.length || !after || Math.abs(after.volume - before) > points + 1e-6 * Math.max(before, 1)) {
+  // A blind hole keeps the flat bottom of the cut, so the part keeps its volume.
+  if (errs.length || !after || Math.abs(after.volume - before) > 1e-6 * Math.max(before, 1)) {
     undo();
     return toast(errs[0] ?? "The holes did not match the cut, so the cut stays a cut", 5000);
   }
@@ -1438,19 +1441,55 @@ async function identifyAsHole(f: ExtrudeFeature): Promise<void> {
   toast(holes.length === 1 ? `${f.name} is now ${holes[0].name}` : `${f.name} is now ${holes.map((h) => h.name).join(", ")}`);
 }
 
-/** The screw size of a round hole: the size and fit whose clearance hole has the diameter, else the nearest size. */
-function standardSize(d: number): { standard: "iso" | "inch"; size: string; fit: HoleFit; exact: boolean } {
-  const order = getLengthUnit() === "in" ? [...HOLE_STANDARDS].reverse() : HOLE_STANDARDS;
-  for (const st of order)
-    for (const z of st.sizes)
-      for (const fit of st.fits) if (Math.abs((z.clearance[fit] ?? Infinity) - d) < 5e-3) return { standard: st.id, size: z.id, fit, exact: true };
-  // No clearance hole has the diameter: the size whose clearance or tap drill comes nearest, keeping the diameter.
-  let best = { standard: order[0].id, size: order[0].sizes[0].id, err: Infinity };
-  for (const st of order)
-    for (const z of st.sizes)
-      for (const v of [...Object.values(z.clearance), z.tapDrill]) if (v !== undefined && Math.abs(v - d) < best.err) best = { standard: st.id, size: z.id, err: Math.abs(v - d) };
-  return { standard: best.standard, size: best.size, fit: "normal", exact: false };
+const IDENTIFY_HOLES_KEY = "mill-identify-holes";
+/** File > Identify Holes on Import: on unless turned off. */
+const identifyHolesOnImport = (): boolean => localStorage.getItem(IDENTIFY_HOLES_KEY) !== "0";
+
+/**
+ * Make the cuts of circles in the part into Hole features where the part comes out the same, face for face
+ * (cutholes.ts). Tools > Identify Holes runs it, and so does a SolidWorks part that opens as features with
+ * File > Identify Holes on Import checked. Returns the names of the cuts that became holes.
+ */
+async function identifyHoles(quiet = false): Promise<string[]> {
+  const say = (text: string, ms = 5000): void => void (quiet || toast(text, ms));
+  if (asm.active || state.mode.kind !== "idle") return [];
+  if (rollback !== null) return say("Drag the rollback bar to the end of the list first"), [];
+  const before = state.result;
+  if (!before?.mesh || Object.keys(before.errors).length) return say("Holes are identified in a part that builds without errors"), [];
+  const list = features();
+  // The frame of a profile on a reference plane comes from a build. Frames are reported where the part ends up, so
+  // a build stopped at the first Orient or Move gives them where the features are built, with the moves to undo.
+  const stop = list.findIndex((g) => !g.suppressed && (g.type === "orient" || (g.type === "move" && !g.copy)));
+  const onDatum = list.some((g) => g.type === "sketch" && g.plane.kind === "datum");
+  const early = stop < 0 || !onDatum ? before : await kernel.rebuild(list, stop);
+  const view = early?.view ?? [];
+  const built = (sk: SketchFeature): Frame | null => {
+    if (sk.plane.kind === "face") return faceFrame(sk.plane.sig);
+    if (sk.plane.kind === "base") return baseFrame(sk.plane.name, sk.plane.offset ?? 0);
+    const fr = early?.frames[sk.id];
+    if (!fr || (stop >= 0 && indexOf(sk.id) >= stop)) return null;
+    return { o: unplacePoint(fr.o, view), x: unplaceDir(fr.x, view), y: unplaceDir(fr.y, view), n: unplaceDir(fr.n, view) };
+  };
+  const names = new Map(list.map((g) => [g.id, g.name]));
+  if (!quiet) toast("Identifying holes…", 600000);
+  let out: Awaited<ReturnType<typeof cutsToHoles>> | null = null;
+  try {
+    out = await cutsToHoles(list, before, built, (l) => kernel.rebuild(l), getLengthUnit() === "in");
+  } catch (err: any) {
+    say(`Holes could not be identified: ${err?.message ?? err}`);
+  }
+  if (out?.made.length) {
+    const next = out.list;
+    edit(() => features().splice(0, list.length, ...next));
+  }
+  await rebuild();
+  const made = (out?.made ?? []).map((m) => names.get(m.cut) ?? m.cut);
+  if (out) say(made.length ? `${someNames(made)} ${made.length === 1 ? "is now a hole" : "are now holes"}` : "No cut of circles could become a hole");
+  return made;
 }
+
+/** The screw size of a round hole, inch sizes first where lengths show in inches. */
+const standardSize = (d: number) => holeSize(d, getLengthUnit() === "in");
 
 // ---------- Hole tool ----------
 
@@ -1687,6 +1726,11 @@ function holeInspector(el: HTMLElement, f: HoleFeature, m: Mode): void {
   el.append(num("diameter", f.kind === "tapped" ? "Tap drill" : "Diameter"));
   el.append(endField("Depth", f));
   if (!f.throughAll) el.append(num("depth", f.kind === "tapped" ? "Drill depth" : "Depth"));
+  if (!f.throughAll && f.kind !== "insert") {
+    const flat = checkField("Flat bottom", () => !!f.flatBottom, (v) => edit(() => (f.flatBottom = v || undefined)));
+    flat.title = "End the hole in a flat bottom, as an end mill cuts it, in place of a 118° drill point";
+    el.append(flat);
+  }
   if (f.kind === "counterbore") el.append(num("cboreDia", "Cbore diameter"), num("cboreDepth", "Cbore depth"));
   if (f.kind === "countersink") el.append(num("cskDia", "Csink diameter"), num("cskAngle", "Csink angle", { unit: "°", max: 179, step: 5 }));
   if (insert) el.append(h("div", { class: "note" }, `Inserts of this thread are ${fmtLen(insert.length[0], 2)} to ${fmtLen(insert.length[1], 2)} ${getLengthUnit()} long, with a boss of ${fmtLen(insert.boss, 2)} ${getLengthUnit()} or more.`));
@@ -8418,10 +8462,15 @@ async function openSldprt(name: string, bytes: Uint8Array): Promise<void> {
     const f = await kernel.sldprtFeatures(bytes);
     if (f.ok) {
       const base = name.replace(/\.[^.]+$/, "");
+      let holes: string[] = [];
       void inNewTab(async () => {
         setDocument({ ...emptyDocument(base), features: f.features });
+        if (identifyHolesOnImport()) {
+          await docBuilt;
+          holes = await identifyHoles(true);
+        }
         await layOnGround();
-      }).then(() => toast(`Opened ${name} as editable features`));
+      }).then(() => toast(`Opened ${name} as editable features${holes.length === 1 ? ". 1 cut is now a hole" : holes.length ? `. ${holes.length} cuts are now holes` : ""}`, 5000));
       return;
     }
     if (f.failed) why = f.failed.name ? `. The features stop at ${f.failed.name}: ${f.failed.reason}` : `. ${f.failed.reason}`;
@@ -9253,6 +9302,12 @@ function runCommand(command: string, arg: any): void {
     case "units":
       setUnits(arg === "in" ? "in" : "mm");
       break;
+    case "identify-holes-import":
+      localStorage.setItem(IDENTIFY_HOLES_KEY, arg ? "1" : "0");
+      break;
+    case "identify-holes":
+      if (!asm.active) void identifyHoles();
+      break;
     case "view":
       if (arg === "params") toggleParams();
       else if (arg === "render") toggleQuickRender();
@@ -9545,6 +9600,7 @@ async function main(): Promise<void> {
   if ((state.doc.units as string) !== "in") state.doc.units = "mm";
   setLengthUnit(state.doc.units);
   native?.setUnits?.(state.doc.units);
+  native?.setIdentifyHoles?.(identifyHolesOnImport());
   renderFileButtons();
   renderTabs();
   viewer.view("iso", false);
