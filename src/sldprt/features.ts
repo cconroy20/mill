@@ -632,7 +632,9 @@ export class FeatureImporter {
       const o = this.cutVolume(this.eng.body, this.target), m = this.cutVolume(this.target, this.eng.body);
       this.robust = false;
       const gap = R.measureVolume(this.eng.body) - this.vt;
-      const tolv = 1e-5 * this.vt;
+      // The hair measure of a part with many curved faces is good to a few cubic millimeters per cut and sometimes
+      // worse, so two cuts that disagree with the volumes by more than a millionth of the volume are not both trusted.
+      const tolv = 1e-6 * this.vt;
       const sum = Math.abs(o - m - gap) <= tolv ? o + m : Math.min(2 * m + gap, 2 * o - gap);
       difference = Math.min(difference, Math.max(0, sum));
     }
@@ -2721,6 +2723,8 @@ export class FeatureImporter {
     }
     // A variable-radius fillet gives each edge two radii, D0, D01, D02, ...: edge k takes the pair 2k and 2k + 1.
     const radiusAt = (i: number): number => (f.params[i === 0 ? "D0" : `D0${i}`] ?? NaN) * 1000;
+    // The edges the record lists, and the edges that the stored solid's blend faces add (see blendEdges).
+    const listed: (SwEdge | null)[] = kind === "fillet" && !vary ? this.blendEdges(f) : [...f.edges];
     const size = vary ? radiusAt(0) : (f.params.D1 ?? 0) * 1000;
     if (!(size > 0)) throw new Fail("The size of this feature is not read yet");
     // A chamfer of a distance and an angle (D2), or of two distances (D1 and D3): the angle from the face that the
@@ -2745,7 +2749,8 @@ export class FeatureImporter {
     const later = new Set<string>();
     for (const g of this.tree.features) if ((this.index.get(g.record.id) ?? -1) > here && g.edges) for (const e of g.edges) later.add(pairKey(e));
     const taken = new Set<EdgeMeta>();
-    f.edges.forEach((e, k) => {
+    listed.forEach((e, k) => {
+      if (!e) return;
       // An edge between faces of a feature further down the tree is a stale reference (the feature was moved up
       // after the edge was picked): SolidWorks cannot use the edge either.
       if (e.faces.slice(0, 2).some((n) => (this.index.get(n.feature) ?? -1) > here)) {
@@ -2754,13 +2759,13 @@ export class FeatureImporter {
       }
       // An edge that left no face of its own, while the blend made faces on other edges, and that a later blend
       // lists again: the later blend rounds it (the stored solid shows the later blend's faces there).
-      if (!kept(k) && f.edges!.some((_, j) => kept(j)) && later.has(pairKey(e))) {
+      if (!kept(k) && listed.some((_, j) => kept(j)) && later.has(pairKey(e))) {
         this.notes.push(`${f.record.name}: edge ${k + 1} is taken over by a later blend and is left out`);
         return;
       }
       // An edge that left no face of its own, while the blend made faces on other edges, and whose two faces meet along
       // an edge in the stored solid: SolidWorks listed the edge but did not round it.
-      if (!kept(k) && f.edges!.some((_, j) => kept(j)) && this.meet(e)) {
+      if (!kept(k) && listed.some((_, j) => kept(j)) && this.meet(e)) {
         this.notes.push(`${f.record.name}: edge ${k + 1} is not rounded in the stored solid and is left out`);
         return;
       }
@@ -2864,6 +2869,57 @@ export class FeatureImporter {
     return this.solidFaces(n)[0] ?? null;
   }
 
+  /**
+   * The edges of a fillet: the edges the record lists, then an edge for each further blend face of the fillet in the
+   * stored solid. A record can list fewer edges than the blend made faces on (the edges of a rib that the blend rounds
+   * are left out of the list), and the faces of the stored solid are numbered after the edges, so the further faces
+   * carry the numbers after the last listed edge. An edge comes from the two faces that a further face blends: its
+   * neighbors that its surface touches along a line (a plane at the radius from the axis, a cylinder at the sum or the
+   * difference of the radii), with the faces at its ends. An entry is null where no face of that number exists.
+   */
+  private blendEdges(f: SwFeature): (SwEdge | null)[] {
+    const out: (SwEdge | null)[] = [...f.edges!];
+    const mine = new Map<number, SolidFace>();
+    for (const g of this.solid?.faces ?? [])
+      for (const nm of g.names) if (nm.length === 1 && nm[0].feature === f.record.id && nm[0].values.length === 1 && nm[0].values[0] > out.length) mine.set(nm[0].values[0], g);
+    if (!mine.size) return out;
+    const byId = new Map((this.solid?.faces ?? []).map((g) => [g.id, g]));
+    const named = (g: SolidFace): SwFaceName => {
+      const parts = g.names[0];
+      let n: SwFaceName | undefined;
+      for (let k = parts.length - 1; k >= 0; k--) n = { feature: parts[k].feature, values: parts[k].values, ...(n ? { inner: n } : {}) };
+      return n!;
+    };
+    const rounded = (g: SolidFace): boolean => g.names.some((nm) => nm.some((p) => p.feature === f.record.id));
+    for (let v = out.length + 1; v <= Math.max(...mine.keys()); v++) {
+      const g = mine.get(v);
+      if (!g || g.type !== "CYLINDER" || !g.a || g.r === undefined || !g.p) {
+        out.push(null);
+        continue;
+      }
+      const a = g.a, r = g.r, p = g.p;
+      const near = (x: number, y: number) => Math.abs(x - y) < 1e-6 * (1 + y);
+      const around = g.nb.map((id) => byId.get(id)).filter((h): h is SolidFace => !!h && !rounded(h) && h.names.length > 0);
+      // The faces the blend rounds touch it along a line.
+      const sides = around.filter((h) => {
+        if (h.type === "PLANE" && h.n && h.p) return near(dot(h.n, a), 0) && near(Math.abs(dot(h.n, sub(p, h.p))), r);
+        if (h.type === "CYLINDER" && h.a && h.p && h.r !== undefined && near(Math.abs(dot(h.a, a)), 1)) {
+          const d = sub(sub(p, h.p), scale(h.a, dot(h.a, sub(p, h.p))));
+          return near(norm(d), r + h.r) || near(norm(d), Math.abs(h.r - r));
+        }
+        return false;
+      });
+      if (sides.length !== 2) {
+        out.push(null);
+        continue;
+      }
+      const ends = around.filter((h) => !sides.includes(h));
+      const [e0, e1] = [ends[0] ?? sides[0], ends[1] ?? ends[0] ?? sides[0]];
+      out.push({ faces: [named(sides[0]), named(sides[1]), named(e0), named(e1)] });
+    }
+    return out;
+  }
+
   /** True if a face of each of the first two names of the edge borders the other in the stored solid. */
   private meet(e: SwEdge): boolean {
     const a = this.solidFaces(e.faces[0]), b = this.solidFaces(e.faces[1]);
@@ -2902,11 +2958,12 @@ export class FeatureImporter {
     // A face matches by its Mill name (2) or else by its surface (1).
     const matcher = (n: SwFaceName) => {
       const name = this.millName(n);
-      const g = this.solidFace(n);
+      // Faces of one name (the two walls of a rib share the name of the profile line) are all candidates.
+      const gs = this.solidFaces(n);
       return (f: FaceMeta | undefined): number => {
         if (!f) return 0;
         if (name && (f.name === name || f.name?.startsWith(name + "#"))) return 2;
-        return g && onSurface(f, g) ? 1 : 0;
+        return gs.some((g) => onSurface(f, g)) ? 1 : 0;
       };
     };
     const [A, B] = [matcher(e.faces[0]), matcher(e.faces[1])];

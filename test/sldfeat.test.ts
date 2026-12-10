@@ -238,10 +238,12 @@ test("ftc_06 reads a rib as an add up to next, and a boss up to a face", async (
     assert.equal(r.failed?.name, "Fillet2", JSON.stringify(r.failed));
     return;
   }
-  // Every feature reads, Fillet2 included (its edges meet a cylinder seam, which the import moves off the edge). About
-  // 0.04% of the volume still differs from the stored solid.
+  // Every feature reads, Fillet2 included (its edges meet a cylinder seam, which the import moves off the edge; the
+  // record lists 15 edges and the stored solid rounds 7 more, along the rib, which the import adds), and the rebuilt
+  // part matches the stored solid.
   assert.ok(r.features.some((g) => g.name === "Fillet2"), "Fillet2 reads");
-  assert.ok(!r.failed || r.failed.name === "", JSON.stringify(r.failed));
+  assert.ok(r.ok, JSON.stringify(r.failed));
+  assert.ok(r.difference <= MATCH * r.target, `difference ${r.difference} of ${r.target}`);
   // The rib grows from the back of its profile to the part: an add up to next.
   const rib = r.features.find((g) => g.name === "Rib1");
   assert.ok(rib && rib.type === "extrude" && rib.op === "add" && rib.upToNext, JSON.stringify(rib));
