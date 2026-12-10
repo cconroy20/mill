@@ -90,11 +90,11 @@ test("a hole that lands elsewhere fails the face match although the volume is th
   eng.dispose();
 });
 
-test("a cut whose faces a later feature names stays a cut; a pattern of a cut repeats its hole", async () => {
-  const named = [...part(), { id: "k1", type: "chamfer", name: "Chamfer", distance: 0.5, edges: [{ name: "c2.s0.0|e1.end" }] } as unknown as Feature];
+test("a pattern of a cut repeats its hole; a name of the cut that a hole does not make keeps the cut a cut", async () => {
+  const odd = [...part(), { id: "k1", type: "chamfer", name: "Chamfer", distance: 0.5, edges: [{ name: "c2.s0.0|e1.end|e1.s0.1" }] } as unknown as Feature];
   const skipped: { cut: string; why: string }[] = [];
-  assert.deepEqual(planCutHoles(named, frameOf, false, skipped).map((p) => p.cut), ["c3"]);
-  assert.deepEqual(skipped.find((s) => s.cut === "c2"), { cut: "c2", why: "faces named by chamfer" });
+  assert.deepEqual(planCutHoles(odd, frameOf, false, skipped).map((p) => p.cut), ["c3"]);
+  assert.deepEqual(skipped.find((s) => s.cut === "c2"), { cut: "c2", why: "names a hole does not make, in chamfer" });
   const eng = new Engine();
   const list: Feature[] = [...part(), { id: "p1", type: "pattern", name: "Pattern", source: "c3", kind: "linear", axis: "y", count: 2, spacing: 15 }];
   const r0 = eng.rebuild(list);
@@ -103,6 +103,34 @@ test("a cut whose faces a later feature names stays a cut; a pattern of a cut re
   assert.deepEqual(out.made.map((m) => m.cut), ["c2", "c3"]);
   const hole = holesOf(out.list).find((h) => h.fromPlane)!;
   assert.equal(out.list.find((g) => g.id === "p1")?.type === "pattern" && (out.list.find((g) => g.id === "p1") as { source: string }).source, hole.id);
+  assert.ok(sameSolid(r0, out.result));
+  eng.dispose();
+});
+
+test("a chamfer on the rim of a hole and a profile on the floor of a hole name the faces of the holes", async () => {
+  const eng = new Engine();
+  const base = part();
+  // The ring groove splits the top face in two, so the top face around the hole is e1.end#1.
+  const rim = eng.rebuild(base).edges.find((e) => e.name === "c2.s0.0|e1.end#1")!;
+  assert.ok(rim, "the rim of the first hole");
+  const list: Feature[] = [
+    ...base,
+    { id: "k1", type: "chamfer", name: "Chamfer", distance: 0.5, edges: [{ m: rim.m, d: rim.d, type: rim.type, len: rim.len, adj: rim.adj, name: rim.name }] },
+    // A pilot hole from the floor of the tap drill, the third circle of the cut and the third floor by place.
+    { id: "s9", type: "sketch", name: "s9", plane: { kind: "face", sig: { c: [22, 5, 12], n: [0, 0, 1], name: "c2.end#2" } }, profiles: [{ type: "circle", x: 22, y: 5, r: 0.8 }] },
+    { id: "c9", type: "extrude", name: "Pilot", sketch: "s9", distance: 2, op: "cut" },
+  ];
+  const r0 = eng.rebuild(list);
+  assert.deepEqual(r0.errors, {});
+  const out = await identifyHoles(list, r0, frameOf, async (l) => eng.rebuild(l));
+  assert.deepEqual(out.made.map((m) => m.cut).sort(), ["c2", "c3", "c9"]);
+  assert.deepEqual(out.kept, []);
+  const [clear, tap] = holesOf(out.list);
+  const chamfer = out.list.find((g) => g.id === "k1") as unknown as { edges: { name: string }[] };
+  assert.equal(chamfer.edges[0].name, `e1.end#1|${clear.id}.h0.1`);
+  const pilot = holesOf(out.list).find((h) => h.diameter === 1.6)!;
+  assert.equal(pilot.face.name, `${tap.id}.h0.2`);
+  assert.deepEqual(out.result.errors, {});
   assert.ok(sameSolid(r0, out.result));
   eng.dispose();
 });
