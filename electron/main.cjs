@@ -91,7 +91,7 @@ function remember(file) {
     const real = fs.realpathSync(file);
     const tmp = fs.realpathSync(os.tmpdir());
     if (real.startsWith(tmp) || real.startsWith("/tmp/") || real.startsWith("/private/tmp/")) return;
-    if (/\.(mill|millasm|step|stp|sldprt)$/i.test(real)) app.addRecentDocument(real);
+    if (/\.(mill|millasm|step|stp|sldprt|sldasm)$/i.test(real)) app.addRecentDocument(real);
   } catch {
     /* a file that cannot be resolved is not remembered */
   }
@@ -114,9 +114,11 @@ function openPath(file) {
         .catch((err) => dialog.showErrorBox("Could not open the file", String(err.message || err)));
     }
     const size = fs.statSync(file).size;
-    // A SolidWorks part goes to the window as its bytes, which the window turns into STEP text.
-    if (/\.sldprt$/i.test(file) && size <= LARGEST_FILE) {
-      send("open-document", { path: null, name: path.basename(file), text: null, bytes: fs.readFileSync(file) });
+    // A SolidWorks part goes to the window as its bytes, which the window turns into STEP text. A SolidWorks
+    // assembly goes as its bytes and its path: the window asks for the part files beside it (mill:find-parts).
+    if (/\.(sldprt|sldasm)$/i.test(file) && size <= LARGEST_FILE) {
+      const asm = /\.sldasm$/i.test(file);
+      send("open-document", { path: asm ? file : null, name: path.basename(file), text: null, bytes: fs.readFileSync(file) });
       remember(file);
       return;
     }
@@ -146,7 +148,7 @@ async function chooseAndOpen() {
     title: "Open part",
     properties: ["openFile"],
     filters: [
-      { name: "Parts, assemblies, STEP files and drawings", extensions: ["mill", "millasm", "json", "step", "stp", "sldprt", "dxf", "svg"] },
+      { name: "Parts, assemblies, STEP files and drawings", extensions: ["mill", "millasm", "json", "step", "stp", "sldprt", "sldasm", "dxf", "svg"] },
     ],
   });
   if (!r.canceled && r.filePaths[0]) openPath(r.filePaths[0]);
@@ -494,6 +496,51 @@ ipcMain.handle("mill:read", async (_ev, filePath) => {
   }
 });
 
+// The part files of a SolidWorks assembly. The assembly names each file by the path it had on the computer where it
+// was saved, so the files are looked for by name in the folder of the assembly and the folders inside it, without
+// regard to case or to how accented letters are written. The answer has a path, or null, for each name.
+ipcMain.handle("mill:find-parts", async (_ev, asmPath, names) => {
+  if (typeof asmPath !== "string" || !Array.isArray(names) || !/\.sldasm$/i.test(asmPath)) return [];
+  const key = (n) => String(n).normalize("NFC").toLowerCase();
+  const want = new Map(names.map((n) => [key(n), null]));
+  // Breadth first, so that a file beside the assembly comes before a copy deeper down; at most 6 folders deep and
+  // 100,000 entries, so that an assembly saved at the top of a disk does not search the whole disk.
+  let queue = [path.dirname(asmPath)];
+  let seen = 0;
+  for (let depth = 0; depth <= 6 && queue.length && seen < 100000; depth++) {
+    const next = [];
+    for (const dir of queue) {
+      let entries = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const e of entries) {
+        if (++seen > 100000) break;
+        if (e.name.startsWith(".")) continue;
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) next.push(full);
+        else if (want.has(key(e.name)) && want.get(key(e.name)) === null) want.set(key(e.name), full);
+      }
+    }
+    queue = next;
+  }
+  return names.map((n) => want.get(key(n)) ?? null);
+});
+
+// The bytes of a SolidWorks part, by its full path, or null if the file cannot be read.
+ipcMain.handle("mill:read-part", async (_ev, filePath) => {
+  try {
+    if (typeof filePath !== "string" || !/\.sldprt$/i.test(filePath)) return null;
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size > LARGEST_FILE) return null;
+    return fs.readFileSync(filePath);
+  } catch {
+    return null;
+  }
+});
+
 // A copy of an assembly for sharing, with the geometry of the parts inside (shared-copy.cjs): the path and the size, or null.
 ipcMain.handle("mill:save-shared", async (_ev, { defaultName, text, refs }) => {
   const r = await dialog.showSaveDialog(win, { title: "Save a Copy for Sharing", defaultPath: defaultName, filters: [{ name: "Mill assembly", extensions: ["millasm"] }] });
@@ -504,7 +551,7 @@ ipcMain.handle("mill:save-shared", async (_ev, { defaultName, text, refs }) => {
 
 // A file the window was given (dropped, or chosen in the page), opened as File > Open would open the file.
 ipcMain.on("mill:open-path", (_ev, file) => {
-  if (typeof file === "string" && /\.(mill|millasm|json|step|stp|sldprt|dxf|svg)$/i.test(file) && fs.existsSync(file)) openPath(file);
+  if (typeof file === "string" && /\.(mill|millasm|json|step|stp|sldprt|sldasm|dxf|svg)$/i.test(file) && fs.existsSync(file)) openPath(file);
 });
 
 // A part by vendor part number: the vendor's page opens in a window of its own, and the STEP file downloaded there
@@ -761,7 +808,7 @@ app.whenReady().then(() => {
     if (!file.startsWith(DIST)) return new Response("Forbidden", { status: 403 });
     return net.fetch(pathToFileURL(file).toString());
   });
-  const arg = process.argv.slice(1).find((a) => /\.(mill|json|step|stp|sldprt)$/i.test(a) && fs.existsSync(a));
+  const arg = process.argv.slice(1).find((a) => /\.(mill|json|step|stp|sldprt|sldasm)$/i.test(a) && fs.existsSync(a));
   if (arg) pendingOpen = path.resolve(arg);
   buildMenu();
   createWindow();

@@ -192,7 +192,8 @@ const CLEARANCE_KEY = "mill-clearance-mm";
 /** The tip of a faint row. */
 const FAINT_TIP = "Faint: drawn as a ghost, clicks pass through";
 
-const stepPart = (label: string, data: string, format: "step" | "brep" | "ref" = "step", source?: string): PartDocument => ({
+/** A part document holding one imported solid (STEP text, or geometry the kernel keeps). */
+export const stepPart = (label: string, data: string, format: "step" | "brep" | "ref" = "step", source?: string): PartDocument => ({
   ...emptyDocument(label),
   features: [{ id: newId("im"), type: "import", name: `Import ${label}`, format, data, ...(source ? { source } : {}) }],
 });

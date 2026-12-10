@@ -40,6 +40,10 @@ if [ "$1" != "--no-dist" ]; then
   node test/electron-log.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-log.log 2>&1; rc=$?
   tail -1 /tmp/mill-electron-log.log
   note desktop-launch-log $rc
+  # A SolidWorks assembly: its part files found beside it, read as features and placed (the parts are NIST parts).
+  node test/electron-sldasm.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-sldasm.log 2>&1; rc=$?
+  tail -1 /tmp/mill-electron-sldasm.log
+  note desktop-sldasm $rc
   # Large STEP files read from disk into the geometry cache, saved, reopened, recovered and shared.
   node test/electron-geomcache.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-geomcache.log 2>&1; rc=$?
   tail -1 /tmp/mill-electron-geomcache.log

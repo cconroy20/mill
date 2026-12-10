@@ -1,8 +1,10 @@
 // Mill application: state, toolbar, feature tree, inspector, and the modes of the viewport.
 import { keep, recall, settled } from "./store.ts";
-import { AssemblyUI, HARDWARE_SET, assemblyFromPart } from "./asmui.ts";
+import { AssemblyUI, HARDWARE_SET, assemblyFromPart, stepPart } from "./asmui.ts";
 import type { AsmSession } from "./asmui.ts";
-import { emptyAssembly, isAssemblyText, parseAssembly, partOf } from "./assembly.ts";
+import { bulkPlacer, emptyAssembly, isAssemblyText, parseAssembly, partOf } from "./assembly.ts";
+import { fileKey, partFiles, placements, readAssembly } from "./sldprt/assembly.ts";
+import type { SwComponent } from "./sldprt/assembly.ts";
 import type { AsmInstance } from "./assembly.ts";
 import { hardwareFamily, sizeForBore } from "./hardware.ts";
 import type { HardwareKind } from "./hardware.ts";
@@ -131,6 +133,10 @@ interface NativeBridge {
   onClaudeStep?(fn: (text: string) => void): void;
   /** The text of a file by its full path, or null if the file cannot be read. */
   read?(path: string): Promise<string | null>;
+  /** The part files of a SolidWorks assembly, looked for by name in the folder of the assembly: a path or null for each name. */
+  findParts?(asmPath: string, names: string[]): Promise<(string | null)[]>;
+  /** The bytes of a SolidWorks part by its full path, or null. */
+  readPart?(path: string): Promise<Uint8Array | null>;
   /** The path of a STEP file the user picks, or null. */
   chooseStep?(title: string): Promise<string | null>;
   /** The vendor's page of a part in a window of its own; the STEP file downloaded there, or null if none. */
@@ -6474,7 +6480,7 @@ function sldprtNote(warnings: string[]): string {
 function sldprtError(name: string, err: any): string {
   switch (err?.code) {
     case "no_parasolid_geometry":
-      return `${name} holds no solid that Mill can read. Mill reads SolidWorks parts (.SLDPRT); assemblies and drawings are not read`;
+      return `${name} holds no solid that Mill can read. Mill reads SolidWorks parts (.SLDPRT) and assemblies (.SLDASM); drawings are not read`;
     case "empty_step":
       return `${name} holds no solid body`;
     case "unsupported_surface":
@@ -6528,7 +6534,133 @@ async function sldprtToAssembly(file: File, replace: string[] | null): Promise<v
   }
 }
 
-async function openFile(file: File): Promise<void> {
+/**
+ * A SolidWorks part as a part document: Mill features where the features of the file rebuild the solid stored in the
+ * file, else the stored solid. `why` says why the features were not used.
+ */
+async function sldprtDocument(name: string, bytes: Uint8Array): Promise<{ doc: PartDocument; features: boolean; why: string }> {
+  const base = name.replace(/\.[^.]+$/, "");
+  let why = "";
+  try {
+    const f = await kernel.sldprtFeatures(bytes);
+    if (f.ok) return { doc: { ...emptyDocument(base), features: f.features }, features: true, why };
+    if (f.failed) why = f.failed.name ? `the features stop at ${f.failed.name}: ${f.failed.reason}` : f.failed.reason;
+  } catch (err: any) {
+    why = `the features could not be read: ${err?.message ?? err}`;
+  }
+  const r = await sldprtStep(name, bytes);
+  return { doc: stepPart(base, r.step), features: false, why };
+}
+
+/** A list of names for a message: the first few, then how many more. */
+function someNames(names: string[], most = 4): string {
+  const shown = names.slice(0, most).join(", ");
+  return names.length > most ? `${shown} and ${names.length - most} more` : shown;
+}
+
+/**
+ * Open a SolidWorks assembly. Each part file it names is read once (as Mill features where they rebuild the part,
+ * else as the stored solid) and placed wherever SolidWorks placed it. Sub-assemblies become sub-assemblies, a
+ * suppressed component is left out and a hidden one comes in hidden. The desktop app looks for the part files in
+ * the folder of the assembly and the folders inside it; in a browser the part files are chosen with the assembly.
+ */
+async function openSldasm(name: string, bytes: Uint8Array, from: { path?: string | null; files?: File[] }): Promise<void> {
+  const base = name.replace(/\.[^.]+$/, "");
+  let list;
+  try {
+    list = placements(readAssembly(bytes));
+  } catch (err: any) {
+    return void toast(`Mill could not read ${name}: ${err?.message ?? err}`, 8000);
+  }
+  if (!list.length) return void toast(`${name} places no parts`, 6000);
+  const files = partFiles(list);
+  // Where each part file is: by path beside the assembly (desktop app), or among the files chosen with it.
+  const read = new Map<string, () => Promise<Uint8Array | null>>();
+  if (from.path && native?.findParts && native.readPart) {
+    toast(`Looking for the parts of ${name}…`, 600000);
+    const paths = await native.findParts(from.path, files);
+    files.forEach((f, k) => {
+      const p = paths[k];
+      if (p) read.set(fileKey(f), async () => {
+        const b = await native!.readPart!(p);
+        return b ? new Uint8Array(b) : null;
+      });
+    });
+  } else for (const file of from.files ?? []) read.set(fileKey(file.name), async () => new Uint8Array(await file.arrayBuffer()));
+  const docs = new Map<string, PartDocument>();
+  const missing: string[] = [];
+  const unread: string[] = [];
+  const empty: string[] = [];
+  let features = 0;
+  for (const [k, f] of files.entries()) {
+    const get = read.get(fileKey(f));
+    const got = get ? await get() : null;
+    if (!got) {
+      missing.push(f);
+      continue;
+    }
+    toast(`Reading ${name}: part ${k + 1} of ${files.length}, ${f}…`, 600000);
+    try {
+      const r = await sldprtDocument(f, got);
+      docs.set(fileKey(f), r.doc);
+      if (r.features) features++;
+    } catch (err: any) {
+      // A part of sketches or reference geometry alone holds no body.
+      if (err?.code === "empty_step" || err?.code === "no_parasolid_geometry") empty.push(f);
+      else unread.push(f);
+      native?.log?.("note", sldprtError(f, err));
+    }
+  }
+  if (!docs.size) {
+    const how = from.path ? "beside the assembly" : "among the files chosen with it. Choose the assembly and its part files together";
+    return void toast(`None of the ${files.length} part files of ${name} were found ${how}`, 10000);
+  }
+  // The assembly: one part per file, placed once per component; a sub-assembly becomes a group the first time one of
+  // its parts is placed.
+  const doc = emptyAssembly(base);
+  const placer = bulkPlacer(doc);
+  const partIds = new Map<string, string>();
+  const groupIds = new Map<SwComponent, string>();
+  const configs = new Map<string, Set<string>>();
+  let placed = 0;
+  for (const p of list) {
+    const key = fileKey(p.component.file);
+    const part = docs.get(key);
+    if (!part) continue;
+    let id = partIds.get(key);
+    if (!id) partIds.set(key, (id = placer.part(part, p.component.file).id));
+    const inst = placer.place(id);
+    inst.pos = p.pos;
+    inst.quat = p.quat;
+    if (p.hidden) inst.hidden = true;
+    let parent: string | undefined;
+    for (const c of p.within) {
+      let g = groupIds.get(c);
+      if (!g) {
+        groupIds.set(c, (g = newId("gr")));
+        (doc.groups ??= []).push({ id: g, name: c.name.replace(/<1>$/, ""), ...(parent ? { parent } : {}) });
+      }
+      parent = g;
+    }
+    if (parent) inst.group = parent;
+    if (!configs.has(key)) configs.set(key, new Set());
+    configs.get(key)!.add(p.component.configuration);
+    placed++;
+  }
+  const virtual = list.filter((p) => p.component.virtual).map((p) => p.component.name);
+  const sizes = files.filter((f) => (configs.get(fileKey(f))?.size ?? 0) > 1);
+  let note = `${placed} placed part${placed === 1 ? "" : "s"} from ${docs.size} part file${docs.size === 1 ? "" : "s"}, ${features} as editable features`;
+  if (missing.length) note += `. Not found ${from.path ? "beside the assembly" : "among the chosen files"}: ${someNames(missing)}`;
+  if (empty.length) note += `. No solid in: ${someNames(empty)}`;
+  if (unread.length) note += `. Could not be read: ${someNames(unread)}`;
+  if (virtual.length) note += `. Parts stored inside the assembly are not read yet: ${someNames(virtual)}`;
+  if (sizes.length) note += `. Used in more than one configuration, shown as saved: ${someNames(sizes)}`;
+  await inNewTab(() => asm.start(doc));
+  toast(`Opened ${name}: ${note}`, missing.length || unread.length || empty.length || virtual.length || sizes.length ? 12000 : 5000);
+}
+
+async function openFile(file: File, others: File[] = []): Promise<void> {
+  if (/\.sldasm$/i.test(file.name)) return openSldasm(file.name, new Uint8Array(await file.arrayBuffer()), { path: native?.pathOf?.(file) || null, files: others });
   if (isSldprt(file.name)) return openSldprt(file.name, new Uint8Array(await file.arrayBuffer()));
   // The desktop app opens an assembly file by path: a copy for sharing holds geometry that the main process unpacks.
   const at = /\.millasm$/i.test(file.name) && native?.openPath ? native.pathOf?.(file) : "";
@@ -7124,7 +7256,8 @@ function runCommand(command: string, arg: any): void {
       break;
     case "open-document":
       // A SolidWorks part comes as its bytes; a large STEP file comes by path alone: the kernel reads the file from disk.
-      if (arg.bytes) void openSldprt(arg.name, new Uint8Array(arg.bytes));
+      if (arg.bytes && /\.sldasm$/i.test(arg.name)) void openSldasm(arg.name, new Uint8Array(arg.bytes), { path: arg.path });
+      else if (arg.bytes) void openSldprt(arg.name, new Uint8Array(arg.bytes));
       else if (arg.text === null && arg.path) openStepPath(arg.name, arg.path, arg.size ?? 0);
       else openText(arg.name, arg.text, arg.path);
       break;
@@ -7405,6 +7538,16 @@ async function main(): Promise<void> {
   });
   $<HTMLInputElement>("fileinput").addEventListener("change", (ev) => {
     const input = ev.target as HTMLInputElement;
+    // A SolidWorks assembly can be chosen together with its part files (in a browser, where Mill cannot look beside it).
+    const chosen = [...(input.files ?? [])];
+    const sldasm = chosen.find((f) => /\.sldasm$/i.test(f.name));
+    if (sldasm) {
+      addToAssembly = false;
+      replaceTarget = null;
+      void openFile(sldasm, chosen.filter((f) => f !== sldasm));
+      input.value = "";
+      return;
+    }
     const file = input.files?.[0];
     const add = addToAssembly && asm.active;
     const replace = asm.active ? replaceTarget : null;
@@ -7432,6 +7575,10 @@ async function main(): Promise<void> {
   window.addEventListener("dragover", (ev) => ev.preventDefault());
   window.addEventListener("drop", (ev) => {
     ev.preventDefault();
+    const dropped = [...(ev.dataTransfer?.files ?? [])];
+    // A SolidWorks assembly dropped with its part files opens with them.
+    const sldasm = dropped.find((f) => /\.sldasm$/i.test(f.name));
+    if (sldasm) return void openFile(sldasm, dropped.filter((f) => f !== sldasm));
     const file = ev.dataTransfer?.files?.[0];
     // A part or STEP file dropped on an assembly is added to the assembly; an assembly file is opened.
     const big = file ? largeStepPath(file) : null;

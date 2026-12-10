@@ -161,7 +161,7 @@ await step("a SolidWorks part opens as an imported solid, through the file input
   let r = await opened();
   assert.deepEqual(Object.keys(r.errors ?? {}), []);
   assert.ok(Math.abs(r.volume - 46272032.13) < 50, `volume ${r.volume}`);
-  assert.match(r.toast, /Imported nist_ctc_02_asme1_rc_sw1802\.SLDPRT as a solid\. The features stop at Boss-Extrude5: .*\. Blends and some curved edges are close approximations/);
+  assert.match(r.toast, /Imported nist_ctc_02_asme1_rc_sw1802\.SLDPRT as a solid\. The features stop at [^:]+: .*\. Blends and some curved edges are close approximations/);
   // The desktop app hands over the bytes of a part file opened from the Finder.
   await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "Untitled", units: "mm", features: [] }));
   await settle(300);

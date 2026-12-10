@@ -30,6 +30,9 @@ contextBridge.exposeInMainWorld("millNative", {
   // A short line about each tool Claude uses while a request runs.
   onClaudeStep: (fn) => ipcRenderer.on("mill:claude-step", (_ev, text) => fn(String(text))),
   read: (path) => ipcRenderer.invoke("mill:read", path),
+  // The part files of a SolidWorks assembly, looked for by name beside it: a path or null for each name.
+  findParts: (asmPath, names) => ipcRenderer.invoke("mill:find-parts", asmPath, names),
+  readPart: (path) => ipcRenderer.invoke("mill:read-part", path),
   chooseStep: (title) => ipcRenderer.invoke("mill:choose-step", title),
   // The vendor's page of a part opens; the STEP file downloaded there comes back as { path, name }, or null.
   vendorPart: (vendor, pn) => ipcRenderer.invoke("mill:vendor-part", { vendor, pn }),

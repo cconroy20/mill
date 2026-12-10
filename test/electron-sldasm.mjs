@@ -1,0 +1,70 @@
+// Opens a SolidWorks assembly in the desktop app: the part files are found beside the assembly by name (in a folder
+// below it, under another case and another way of writing an accent), read as features, and placed where the
+// assembly places them, with a sub-assembly, a hidden part, a suppressed part and a missing file.
+import { _electron as electron } from "playwright";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { makeSldasm, treeXml } from "./sldasm-make.mjs";
+
+const appPath = process.argv[2]; // optional: path to a packaged executable
+const here = path.dirname(fileURLToPath(import.meta.url));
+const fixtures = path.join(here, "fixtures", "sldprt");
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), "mill-sldasm-profile-"));
+const folder = fs.mkdtempSync(path.join(os.tmpdir(), "mill-sldasm-"));
+fs.mkdirSync(path.join(folder, "parts"));
+// The assembly names "Block.SLDPRT" and "Plaque é.SLDPRT" (é as one letter); the files are block.sldprt, beside
+// it, and parts/Plaque e + accent.SLDPRT.
+fs.copyFileSync(path.join(fixtures, "nist_ctc_01_asme1_rd_sw1802.SLDPRT"), path.join(folder, "block.sldprt"));
+fs.copyFileSync(path.join(fixtures, "nist_ftc_11_asme1_rb_sw1802.SLDPRT"), path.join(folder, "parts", "Plaque é.SLDPRT"));
+const one = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+// A quarter turn about z (x goes to y), then 200 mm along x.
+const turn = [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0.2, 0, 0, 1];
+const xml = treeXml(
+  [["Block", "Block.SLDPRT", one], ["Block", "Block.SLDPRT", turn, "hidden"], ["Away", "Away.SLDPRT", one, "suppressed"], ["Gone", "Gone.SLDPRT", one]],
+  { name: "Sub", transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0.1, 1], parts: [["Plaque é", "Plaque é.SLDPRT", turn]] },
+);
+const asmPath = path.join(folder, "Top.SLDASM");
+fs.writeFileSync(asmPath, makeSldasm(xml));
+
+const extra = process.platform === "linux" ? ["--no-sandbox"] : [];
+if (process.env.MILL_SOFT_GL) extra.push("--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist");
+const app = await electron.launch(appPath ? { executablePath: appPath, args: [`--user-data-dir=${profile}`, ...extra] } : { args: [".", `--user-data-dir=${profile}`, ...extra] });
+const page = await app.firstWindow();
+const errors = [];
+page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+page.on("pageerror", (e) => errors.push("PAGEERROR " + e.message));
+try {
+  await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 240000 });
+  await page.evaluate((p) => window.millNative.openPath(p), asmPath);
+  await page.waitForFunction(() => window.mill.asm.asm?.name === "Top" && /^Opened Top/.test(document.getElementById("toast")?.textContent ?? ""), null, { timeout: 300000 });
+  const seen = await page.evaluate(() => {
+    const a = window.mill.asm.asm;
+    const group = (id) => a.groups?.find((g) => g.id === id)?.name ?? "";
+    return {
+      parts: a.parts.map((p) => ({ name: p.name, source: p.source, features: p.doc.features.map((f) => f.type) })),
+      instances: a.instances.map((i) => ({ part: a.parts.find((p) => p.id === i.part).name, pos: i.pos, quat: i.quat, hidden: !!i.hidden, group: group(i.group) })),
+      toast: document.getElementById("toast").textContent,
+    };
+  });
+  console.log(seen.toast);
+  assert.deepEqual(seen.parts.map((p) => [p.name, p.source]), [["Block", "Block.SLDPRT"], ["Plaque é", "Plaque é.SLDPRT"]]);
+  // Both NIST parts rebuild as features: no part is an imported solid.
+  for (const p of seen.parts) assert.ok(!p.features.includes("import") && p.features.length > 1, `${p.name}: ${p.features}`);
+  const near = (a, b) => a.every((v, k) => Math.abs(v - b[k]) < 1e-9);
+  const s = Math.SQRT1_2;
+  const [b1, b2, pl] = seen.instances;
+  assert.equal(seen.instances.length, 3);
+  assert.ok(b1.part === "Block" && near(b1.pos, [0, 0, 0]) && near(b1.quat, [0, 0, 0, 1]) && !b1.hidden && b1.group === "", JSON.stringify(b1));
+  assert.ok(b2.part === "Block" && near(b2.pos, [200, 0, 0]) && near(b2.quat, [0, 0, s, s]) && b2.hidden, JSON.stringify(b2));
+  assert.ok(pl.part === "Plaque é" && near(pl.pos, [200, 0, 100]) && near(pl.quat, [0, 0, s, s]) && pl.group === "Sub", JSON.stringify(pl));
+  assert.match(seen.toast, /^Opened Top\.SLDASM: 3 placed parts from 2 part files, 2 as editable features\. Not found beside the assembly: Gone\.SLDPRT$/);
+  assert.deepEqual(errors, []);
+  console.log("SolidWorks assembly test passed");
+} finally {
+  // The new assembly is not saved to a file: Close answers the question on the way out.
+  await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1; });
+  await app.close();
+}
