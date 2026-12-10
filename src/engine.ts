@@ -1751,7 +1751,12 @@ export class Engine {
         }
         case "pattern": {
           const j = features.findIndex((g) => g.id === f.source);
-          const scope = j >= 0 ? scopeOf(features[j]) : {};
+          const own = j >= 0 ? scopeOf(features[j]) : {};
+          // A copy is not a new body: it joins the bodies it touches, and starts a body only where it touches none. The
+          // source may name bodies that later features joined into one: the copies then work on whichever of them are
+          // still there.
+          const live = own.bodies?.filter((id) => bodies.some((b) => b.id === id));
+          const scope: BodyScope = live?.length === own.bodies?.length && live?.length ? { bodies: live } : {};
           this.buildPattern(f, features, index, f.datum ? datum(f.datum, "axis").axis! : null, () => material(scope.bodies), (copy, op) => applyTool(copy, op, scope, "The pattern", false));
           checkSolid(body, "The pattern");
           break;
