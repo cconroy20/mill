@@ -519,6 +519,10 @@ export class Viewer {
   private faceVertexRange = new Map<number, [number, number]>();
   private hover: Sel | null = null;
   private selection: Sel[] = [];
+  /** The faces of a body picked out from the list of bodies. */
+  private bodyFaces: number[] = [];
+  /** The faces of that body drawn again a little nearer the camera, so they win over the faces of a body that overlaps. */
+  private bodyMesh: THREE.Mesh | null = null;
   private planeMeshes: THREE.Mesh[] = [];
   /** The reference planes and axes of the part (setDatums). Drawn with the grid, so a picture leaves them out. */
   private datumGroup = new THREE.Group();
@@ -931,6 +935,7 @@ export class Viewer {
     this.hoverLines?.geometry.dispose();
     this.selectLines?.geometry.dispose();
     this.mesh = null;
+    this.bodyMesh = null;
     this.edgeLines = this.hoverLines = this.selectLines = null;
     this.lineMaterials = [];
     this.faces.clear();
@@ -1145,6 +1150,34 @@ export class Viewer {
 
   setSelection(sel: Sel[]): void {
     this.selection = sel.slice();
+    this.applyHighlights();
+  }
+
+  /** Tint the faces of one body (the list of bodies hovers over it); none clears. */
+  setBodyHighlight(faces: number[]): void {
+    if (!faces.length && !this.bodyFaces.length) return;
+    this.bodyFaces = faces.slice();
+    if (this.bodyMesh) {
+      this.partGroup.remove(this.bodyMesh);
+      this.bodyMesh.geometry.dispose();
+      this.bodyMesh = null;
+    }
+    const md = this.meshData;
+    if (faces.length && this.mesh && md) {
+      const want = new Set(faces);
+      const idx: number[] = [];
+      for (const g of md.faceGroups) if (want.has(g.faceId)) for (let i = g.start; i < g.start + g.count; i++) idx.push(md.indices[i]);
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute("position", this.mesh.geometry.getAttribute("position"));
+      geom.setAttribute("normal", this.mesh.geometry.getAttribute("normal"));
+      geom.setIndex(idx);
+      const m = this.mesh.material as THREE.MeshStandardMaterial;
+      const mat = new THREE.MeshStandardMaterial({ color: SELECT_COLOR, metalness: m.metalness, roughness: m.roughness, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide });
+      mat.clippingPlanes = this.activeClip();
+      this.bodyMesh = new THREE.Mesh(geom, mat);
+      this.bodyMesh.raycast = () => {};
+      this.partGroup.add(this.bodyMesh);
+    }
     this.applyHighlights();
   }
 

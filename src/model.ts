@@ -545,6 +545,8 @@ export interface PartDocument {
   units: "mm" | "in";
   features: Feature[];
   material?: Material;
+  /** The names of bodies the user renamed, by body id; the others are Body 1, Body 2, ... in order. */
+  bodyNames?: Record<string, string>;
   /** The surface finish, for the quick render only: nothing about the shape or the mass. Machined if absent. */
   finish?: Finish;
   /** Named values that expressions in feature fields and sketch dimensions can use. */

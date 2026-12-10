@@ -443,6 +443,15 @@ async function rebuild(): Promise<void> {
   viewer.showBasePlanes(planesWanted());
   renderTree();
   renderPartInfo();
+  // The panel of the picked feature lists the bodies it starts from, which a rebuild can change (parts of one body show none).
+  const pool = state.result?.bodiesBefore?.[state.selFeature ?? ""] ?? [];
+  const poolKey = `${state.selFeature}${JSON.stringify(pool)}`;
+  if (poolKey !== lastPoolKey) {
+    const was = lastPoolSize;
+    lastPoolKey = poolKey;
+    lastPoolSize = pool.length;
+    if (pool.length >= 2 || was >= 2) renderInspector();
+  }
   renderStatus();
   renderOverlay();
   renderInspectorErrors();
@@ -2845,6 +2854,7 @@ function openFeatureMenu(f: Feature, x: number, y: number): void {
 
 function renderPartInfo(): void {
   if (asm.active) return;
+  renderBodies();
   const el = $("partinfo");
   const r = state.result;
   if (!r || !r.bbox) {
@@ -3856,6 +3866,29 @@ function renderInspectorBody(): void {
           }),
         ),
       );
+      const pool = bodiesBefore(f.id);
+      if (!f.source && pool.length >= 2) {
+        el.append(segField("Mirror", [["part", "Part"], ["bodies", "Bodies"]], () => (f.bodies ? "bodies" : "part"), (v) => edit(() => (f.bodies = v === "bodies" ? [pool[0]] : undefined))));
+        if (f.bodies) el.append(bodyChecks("Bodies", pool, () => f.bodies ?? [], (ids) => edit(() => (f.bodies = ids)), 1));
+      }
+      break;
+    }
+    case "combine": {
+      const pool = bodiesBefore(f.id);
+      const target = h("select", { "data-key": "combine-target" });
+      for (const id of pool) target.append(h("option", { value: id, selected: f.target === id }, bodyName(id)));
+      target.addEventListener("change", () => {
+        edit(() => {
+          f.target = target.value;
+          f.tools = f.tools.filter((id) => id !== f.target);
+        });
+        renderInspector();
+      });
+      const op = segField("Operation", [["add", "Add"], ["cut", "Subtract"], ["common", "Common"]], () => f.op, (v) => edit(() => (f.op = v)));
+      op.classList.add("stack");
+      el.append(op);
+      el.append(h("div", { class: "field" }, h("label", {}, "Target"), target));
+      el.append(bodyChecks("Tools", pool.filter((id) => id !== f.target), () => f.tools, (ids) => edit(() => (f.tools = ids)), 1));
       break;
     }
     case "plane": {
@@ -3868,6 +3901,7 @@ function renderInspectorBody(): void {
       break;
     }
   }
+  bodyFields(el, f);
   el.append(
     h(
       "div",
@@ -3883,6 +3917,144 @@ function renderInspectorBody(): void {
     ),
   );
   renderInspectorErrors();
+}
+
+// ---------- bodies ----------
+
+/** The ids of the bodies a feature starts from. */
+function bodiesBefore(featureId: string): string[] {
+  return state.result?.bodiesBefore?.[featureId] ?? [];
+}
+
+/** The name of a body: the one it was given, or Body 1, Body 2, ... in the order the bodies first appear. */
+function bodyName(id: string): string {
+  const given = state.doc.bodyNames?.[id];
+  if (given) return given;
+  const seen: string[] = [];
+  const see = (ids: string[]) => ids.forEach((b) => seen.includes(b) || seen.push(b));
+  for (const f of features()) see(state.result?.bodiesBefore?.[f.id] ?? []);
+  see((state.result?.bodies ?? []).map((b) => b.id));
+  return `Body ${Math.max(0, seen.indexOf(id)) + 1}`;
+}
+
+/** A list of bodies to tick; at least `min` stay ticked. */
+function bodyChecks(label: string, pool: string[], get: () => string[], set: (ids: string[]) => void, min: number): HTMLElement {
+  const box = h("div", { class: "field stack" }, h("label", {}, label));
+  const list = h("div", { class: "bodychecks" });
+  for (const id of pool) {
+    list.append(
+      checkField(bodyName(id), () => get().includes(id), (on) => {
+        const next = pool.filter((b) => (b === id ? on : get().includes(b)));
+        if (next.length >= min) set(next);
+      }),
+    );
+  }
+  box.append(list);
+  return box;
+}
+
+/** On an add, New body; on a cut or a hole, which bodies it works on (with more than one body). */
+function bodyFields(el: HTMLElement, f: Feature): void {
+  if (f.type !== "extrude" && f.type !== "revolve" && f.type !== "sweep" && f.type !== "loft" && f.type !== "sheet" && f.type !== "import" && f.type !== "hole") return;
+  const pool = bodiesBefore(f.id);
+  const cut = f.type === "hole" || (f.type !== "sheet" && f.type !== "import" && f.op === "cut");
+  if (cut) {
+    if (pool.length < 2) return;
+    el.append(bodyChecks("Bodies", pool, () => f.bodies ?? pool, (ids) => edit(() => (f.bodies = ids.length === pool.length ? undefined : ids)), 1));
+    return;
+  }
+  // The first solid of a part has no body to stand apart from.
+  const k = features().indexOf(f);
+  const solidBefore = features().slice(0, k).some((g) => ["extrude", "revolve", "sweep", "loft", "sheet", "import"].includes(g.type) && (g as { op?: string }).op !== "cut");
+  if (!solidBefore) return;
+  const box = checkField("New body", () => !!f.newBody, (v) => edit(() => (f.newBody = v || undefined)));
+  box.title = "Keep the result as a body of its own, apart from the bodies it meets. Without it, the result joins every body it touches";
+  el.append(box);
+}
+
+let lastPoolKey = "";
+let lastPoolSize = 0;
+let hoverBody: string | null = null;
+let pickedBody: string | null = null;
+let renamingBody: { id: string; draft: string } | null = null;
+
+/** The list of bodies in the left panel, for a part of two bodies or more. */
+function renderBodies(): void {
+  const el = $("bodies");
+  const list = state.result?.bodies;
+  if (asm.active || !list || list.length < 2) {
+    el.hidden = true;
+    el.innerHTML = "";
+    pickedBody = hoverBody = null;
+    viewer.setBodyHighlight([]);
+    return;
+  }
+  if (pickedBody && !list.some((b) => b.id === pickedBody)) pickedBody = null;
+  el.hidden = false;
+  el.innerHTML = "";
+  el.append(h("div", { class: "panel-title" }, h("span", {}, "Bodies"), h("span", { class: "count" }, String(list.length))));
+  const shine = () => {
+    const id = hoverBody ?? pickedBody;
+    viewer.setBodyHighlight((list.find((b) => b.id === id)?.faces ?? []).map((i) => state.result!.faces[i].id));
+  };
+  const box = h("div", { class: "bodylist" });
+  for (const b of list) {
+    const typing = renamingBody?.id === b.id;
+    let name: HTMLElement;
+    if (typing) {
+      const input = h("input", { class: "rename", value: renamingBody!.draft, spellcheck: false, "aria-label": "Name of the body" }) as HTMLInputElement;
+      let done = false;
+      const finish = (keep: boolean) => {
+        if (done) return;
+        done = true;
+        const v = input.value.trim();
+        renamingBody = null;
+        if (keep && v && v !== bodyName(b.id)) edit(() => ((state.doc.bodyNames ??= {})[b.id] = v));
+        else renderBodies();
+      };
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") finish(true);
+        else if (ev.key === "Escape") finish(false);
+      });
+      input.addEventListener("blur", () => finish(true));
+      for (const type of ["pointerdown", "click", "dblclick"]) input.addEventListener(type, (ev) => ev.stopPropagation());
+      name = input;
+    } else name = h("span", { class: "name" }, bodyName(b.id));
+    box.append(
+      h(
+        "div",
+        {
+          class: `row${b.id === pickedBody ? " selected" : ""}`,
+          "data-body": b.id,
+          onpointerenter: () => { hoverBody = b.id; shine(); },
+          onpointerleave: () => { hoverBody = null; shine(); },
+          onclick: () => { if (!typing) { pickedBody = pickedBody === b.id ? null : b.id; renderBodies(); } },
+          ondblclick: () => { if (!typing) { renamingBody = { id: b.id, draft: bodyName(b.id) }; renderBodies(); } },
+        },
+        h("span", { html: ICONS.extrude.replace("<svg", '<svg class="ficon"') }),
+        name,
+      ),
+    );
+  }
+  el.append(box);
+  const input = el.querySelector<HTMLInputElement>("input.rename");
+  if (input) {
+    input.focus();
+    input.select();
+  }
+  shine();
+}
+
+/** Combine: bodies added together, cut away, or kept where they overlap (Tools menu). */
+function toolCombine(): void {
+  if (state.mode.kind !== "idle") return;
+  const ids = (state.result?.bodies ?? []).map((b) => b.id);
+  if (ids.length < 2) {
+    toast("The part has one body");
+    return;
+  }
+  addFeature({ id: newId("cb"), type: "combine", name: nextName(features(), "Combine"), op: "add", target: ids[0], tools: [ids[1]] });
 }
 
 function typeLabel(f: Feature): string {
@@ -7293,6 +7465,9 @@ function runCommand(command: string, arg: any): void {
     case "move":
       if (!asm.active) toolMove();
       break;
+    case "combine":
+      if (!asm.active) toolCombine();
+      break;
     case "com":
       if (asm.active) asm.toggleCom();
       break;
@@ -7765,7 +7940,7 @@ const asm = new AssemblyUI({
     result: () => measure.result(),
   },
   order: { move: moveRow, rollback: () => rollbackUpTo() ?? null, setRollback: setRollback },
-  actions: { toolSketch, startSketch, finishSketch, toolExtrude, toolEdgeFeature, toolShell, toolDraft, toolMove, runCommand, toolHole, enterHolePlace, toolPattern, toolMirror, toolRevolve, editSketch, selectFeature, deleteFeature, undo, redo, enterPickRefs, exitPickRefs },
+  actions: { toolSketch, startSketch, finishSketch, toolExtrude, toolEdgeFeature, toolShell, toolDraft, toolMove, runCommand, toolHole, enterHolePlace, toolPattern, toolMirror, toolCombine, toolRevolve, editSketch, selectFeature, deleteFeature, undo, redo, enterPickRefs, exitPickRefs },
 };
 
 void main();

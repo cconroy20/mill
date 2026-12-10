@@ -88,6 +88,8 @@ export interface BuildResult {
   mesh: MeshData | null;
   /** With more than one body: each body, by the id of the feature that started it, and the ids of its faces. */
   bodies?: { id: string; faces: number[] }[];
+  /** With more than one body at the end or on the way: the ids of the bodies each feature starts from, by feature id. */
+  bodiesBefore?: Record<string, string[]>;
   faces: FaceMeta[];
   edges: EdgeMeta[];
   errors: Record<string, string>;
@@ -2386,6 +2388,7 @@ export class Engine {
     let names = whole?.names ?? new Map<number, string>();
     const last = this.cache[this.cache.length - 1];
     const many = !!last && last.bodies.length > 1;
+    if (this.cache.some((e) => e.bodies.length > 1)) result0.bodiesBefore = Object.fromEntries(list.map((f, i) => [f.id, i > 0 ? this.cache[i - 1].bodies.map((b) => b.id) : []]));
     if (many) {
       // The faces of each body, by their place in the faces of the part (moving the part keeps the order).
       const at = new Map(topoOf(body).hashes.map((h, i) => [h, i]));
