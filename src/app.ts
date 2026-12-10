@@ -3615,7 +3615,7 @@ function renderInspectorBody(): void {
       }
       if (blind && f.distance2 === undefined && !f.symmetric && !f.along) {
         const taper = numField("taper", "Taper", () => f.taper ?? 0, (v, phase) => edit(() => (f.taper = v ? v : undefined), phase), { unit: "°", min: -89, max: 89, step: 1, slider: [-15, 15] });
-        taper.title = "The walls lean in by this angle toward the far end (0 = straight). Negative leans out";
+        taper.title = "The angle by which the walls lean inward toward the far end (0: straight walls). A negative angle leans the walls outward";
         el.append(taper);
       }
       const dirField = segField("Direction", [["normal", "Normal"], ["edge", "Edge"]], () => (f.along || (m.kind === "pickRefs" && m.slot === "along") ? "edge" : "normal"), (v) => {
