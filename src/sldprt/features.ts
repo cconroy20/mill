@@ -61,7 +61,8 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   const n = f.record.name;
   if (folded.has(f.record.id)) return "skip";
   if (tree.planes.has(f.record.id) || /^Plane\d+$/.test(n)) return "skip";
-  if (c === "moProfileFeature_c" || /^(3D)?Sketch\d+$/.test(n)) return "sketch";
+  // A 3D sketch (a set of connection points or a path) adds nothing to the solid by itself.
+  if (c === "moProfileFeature_c" || c === "mo3DProfileFeature_c" || /^(3D)?Sketch\d+$/.test(n)) return "sketch";
   if (/HoleWzd/.test(c) || holes.has(f.record.id)) return "hole";
   if (c === "VarFillet_c" || /^VarFillet\d+$/.test(n)) return "varfillet";
   if (c === "Fillet_c" || /^Fillet\d+$/.test(n)) return "fillet";
@@ -84,8 +85,8 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   // combine that mattered).
   if (c === "moCombineBodies_c" || /^Combine\d+$/.test(n)) return f.bodies ? "combine" : "skip";
   if (c === "moMoveFace_c" || /^Move Face\d+$/.test(n)) return "moveface";
-  // Reference geometry, folders, annotations and cosmetic threads add nothing to the solid.
-  if (/Plane|Folder|Cabinet|Origin|RefPoint|RefAxis|CoordSys|CosmeticThread|PLine|Attribute|Sensor|Light|Camera|Comment|Note|Eqn/.test(c)) return "skip";
+  // Reference geometry, folders, annotations, cosmetic threads and the freeze bar add nothing to the solid.
+  if (/Plane|Folder|Cabinet|Origin|RefPoint|RefAxis|CoordSys|CosmeticThread|LockFeature|PLine|Attribute|Sensor|Light|Camera|Comment|Note|Eqn/.test(c)) return "skip";
   // A feature of a class the reader could not name: passed over when it makes no face of the solid (the gate at the
   // end catches a feature that changed the solid all the same).
   if (c.startsWith("#") && !naming.has(f.record.id)) return "skip";
