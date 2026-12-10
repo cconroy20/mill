@@ -174,10 +174,11 @@ await step("a dimension line drags away from its view, a callout goes where it i
   const call = await page.evaluate(() => document.querySelector('#drawprev .dim[data-key^="dia:top:"]').dataset.key);
   const sel = `#drawprev .dim[data-key="${call}"]`;
   assert.equal(await page.getAttribute(sel, "data-drag"), "xy");
-  const c0 = await box(`${sel} text`);
+  // The first line of the callout: a hole callout carries its position frame under it.
+  const c0 = await page.locator(`${sel} text`).first().boundingBox();
   await drag(sel, 36, 28);
   assert.ok((await stored()).overrides[call].at, "the callout keeps its place");
-  const c1 = await box(`${sel} text`);
+  const c1 = await page.locator(`${sel} text`).first().boundingBox();
   near(c1.x - c0.x, 36, 3);
   near(c1.y - c0.y, 28, 3);
 

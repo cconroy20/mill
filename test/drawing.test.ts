@@ -10,6 +10,7 @@ import { holeNotes, chamferNotes } from "../src/holes.ts";
 import { drawingSheet, fmtDim, layoutSheet, sheetToDXF, sheetToPDF, textBox } from "../src/drawing.ts";
 import { sheetToSVG } from "../src/drawingui.ts";
 import { drawingOf } from "../src/model.ts";
+import type { V2 } from "../src/model.ts";
 import type { Sheet } from "../src/drawing.ts";
 import { textWidth } from "../src/pdf.ts";
 import { gapsOf, inventory } from "../src/drawcheck.ts";
@@ -787,4 +788,62 @@ test("revision block, numbered notes and zones", () => {
   const zoneLabels = (q: Sheet) => q.prims.filter((p) => p.t === "text" && p.layer === "TITLE" && (p.p[1] < 10 || p.p[1] > q.h - 10 || p.p[0] < 10 || p.p[0] > q.w - 10)).map((p: any) => p.s).sort();
   assert.deepEqual(zoneLabels(sh), ["1", "1", "2", "2", "3", "3", "4", "4", "A", "A", "B", "B", "C", "C"]);
   assert.deepEqual(zoneLabels(layoutSheet(box, { name: "t", date: "x" }, { ...st, zones: false })), []);
+});
+
+test("geometric tolerancing: datums, position frames, basic positions and the profile note, on a new drawing only", () => {
+  const eng = build(holeFeatures(6));
+  const inv = inventory(eng.body, eng.recognizeHoles());
+  const meta = { name: "g", date: "x" };
+  const sh = drawingSheet(eng.body, meta, undefined, inv);
+  const byKey = new Map(sh.dims.map((d) => [d.key, d.text]));
+  const frame = (n: string) => sh.frames!.find((f) => f.name === n)!.box;
+  const onEdge = (key: string, at: (q: V2) => boolean) => sh.prims.some((p) => p.t === "tri" && p.key === key && p.pts.some(at));
+  // A is the bottom face, flat; B and C are the faces the positions run from, the larger first, each square to those before.
+  assert.equal(byKey.get("datum:A"), "⏥ | 0.13");
+  assert.ok(onEdge("datum:A", (q) => Math.abs(q[1] - frame("front").y0) < 0.01), "A on the bottom edge of the front view");
+  assert.ok(["B", "⟂ | 0.13 | A"].includes(byKey.get("datum:B")!));
+  assert.ok(onEdge("datum:B", (q) => Math.abs(q[1] - frame("top").y0) < 0.01), "B on the edge y = 0 of the top view");
+  assert.ok(["C", "⟂ | 0.13 | A | B"].includes(byKey.get("datum:C")!));
+  assert.ok(onEdge("datum:C", (q) => Math.abs(q[0] - frame("top").x0) < 0.01), "C on the edge x = 0");
+  // A frame under each hole callout; the positions from the datums in boxes, the 0 of the ordinates not.
+  const keyed = (key: string, t: string) => sh.prims.filter((p) => p.key === key && p.t === t);
+  for (const k of ["dia:top:6", "dia:top:12"]) assert.deepEqual(keyed(k, "text").slice(1).map((p: any) => p.s), ["Ø0.25", "A", "B", "C"]);
+  assert.equal(keyed("pos:top:x:10", "line").length, 5, "the extension line and the four sides of the box");
+  assert.deepEqual(texts(sh.prims, "NOTES").slice(-2), ["3. PROFILE OF ALL SURFACES", "0.25 TO DATUMS A, B AND C."]);
+  // A saved drawing has none of it.
+  const saved = drawingSheet(eng.body, meta, {}, inv);
+  assert.ok(!saved.dims.some((d) => d.key.startsWith("datum:")));
+  assert.deepEqual(saved.prims.filter((p) => p.key === "dia:top:6" && p.t === "text").map((p: any) => p.s), ["4X Ø6"]);
+  assert.equal(saved.prims.filter((p) => p.key === "pos:top:x:10" && p.t === "line").length, 1);
+  // Without form tolerances the datums stand alone; inch drawings give the tolerances in inches.
+  const alone = drawingSheet(eng.body, meta, { gdt: true, gdtForm: 0 }, inv);
+  assert.deepEqual(["A", "B", "C"].map((l) => alone.dims.find((d) => d.key === `datum:${l}`)?.text), ["A", "B", "C"]);
+  const inch = drawingSheet(eng.body, meta, { gdt: true, units: "inch" }, inv);
+  assert.equal(inch.dims.find((d) => d.key === "datum:A")?.text, "⏥ | .005");
+  assert.ok(texts(inch.prims, "DIMENSIONS").includes("Ø.010"));
+  eng.dispose();
+});
+
+test("geometric tolerancing of a turned part: the end face is A, the outline B; a bolt circle is basic", () => {
+  const holes = [0, 72, 144, 216, 288].map((a) => ({ type: "circle", x: 40 * Math.cos((a * Math.PI) / 180), y: 40 * Math.sin((a * Math.PI) / 180), r: 2.5 }));
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "circle", x: 0, y: 0, r: 50 }, ...holes] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 8, op: "add" },
+  ]);
+  const inv = inventory(eng.body, eng.recognizeHoles());
+  const meta = { name: "f", date: "x" };
+  const sh = drawingSheet(eng.body, meta, { gdt: true }, inv);
+  const plain = drawingSheet(eng.body, meta, {}, inv);
+  const byKey = new Map(sh.dims.map((d) => [d.key, d.text]));
+  assert.equal(byKey.get("datum:A"), "⏥ | 0.13");
+  assert.ok(!byKey.has("datum:B"), "B hangs from the callout of the outline");
+  const textsOfKey = (q: Sheet, key: string) => q.prims.filter((p) => p.key === key && p.t === "text").map((p: any) => p.s);
+  assert.deepEqual(textsOfKey(sh, "dia:top:100"), ["Ø100", "Ø0.13", "A", "B"]);
+  assert.deepEqual(textsOfKey(sh, "dia:top:5").slice(1), ["Ø0.25", "A", "B"]);
+  assert.deepEqual(texts(sh.prims, "NOTES").slice(-1), ["0.25 TO DATUMS A AND B."]);
+  // The diameter and the angle of the bolt circle stand in boxes.
+  const lines = (q: Sheet, key: string) => q.prims.filter((p) => p.key === key && p.t === "line").length;
+  assert.equal(lines(sh, "bc:top:80") - lines(plain, "bc:top:80"), 4);
+  assert.equal(lines(sh, "bca:top:80") - lines(plain, "bca:top:80"), 4);
+  eng.dispose();
 });

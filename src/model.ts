@@ -708,6 +708,18 @@ export interface DrawingSettings {
   generalNotes: string;
   /** Zone ticks and labels around the border: columns numbered from the right, rows lettered from the bottom. */
   zones: boolean;
+  /**
+   * Geometric tolerancing (ASME Y14.5): datums A, B and C on the faces the part is measured from, a position frame
+   * under each hole callout, hole positions and bolt circles as basic dimensions, and a general profile note. A new
+   * drawing takes it; a saved drawing without this field does not.
+   */
+  gdt: boolean;
+  /** Position tolerance of holes, a diameter at maximum material condition, mm. */
+  gdtPosition: number;
+  /** Flatness of datum A and perpendicularity of datums B and C, mm; 0 leaves the frames out. */
+  gdtForm: number;
+  /** The general profile of the surfaces to the datums, mm; 0 leaves the note out. */
+  gdtProfile: number;
   overrides: Record<string, DimOverride>;
   details: DetailView[];
   notes: DrawingNote[];
@@ -746,6 +758,10 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   revision: "",
   generalNotes: d === undefined ? GENERAL_NOTES_DEFAULT : "",
   zones: true,
+  gdt: d === undefined,
+  gdtPosition: 0.25,
+  gdtForm: 0.13,
+  gdtProfile: 0.25,
   quantity: "",
   material: "",
   ...d,

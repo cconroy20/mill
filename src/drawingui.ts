@@ -729,6 +729,14 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     const key = selected;
     const o = st.overrides[key] ?? {};
     selBox.append(h("div", { class: "ddlg-sel" }, h("b", { id: "drawseltext" }, info.text), h("span", {}, info.desc)));
+    // A datum feature symbol has no value of its own: its tolerances are those of the sheet (Geometric tolerancing).
+    if (key.startsWith("datum:")) {
+      selBox.append(
+        h("button", { type: "button", class: "btn", id: "dd-hide", onclick: () => { change(() => (overrideOf(key).hidden = true)); selected = null; renderSelected(); } }, "Hide"),
+        h("button", { type: "button", class: "btn", id: "dd-reset", onclick: () => { change(() => delete st.overrides[key]); renderSelected(); } }, "Reset"),
+      );
+      return;
+    }
     const tolBox = h("div", { class: "ddlg-tol" });
     const paintTol = () => {
       const t = st.overrides[key]?.tol;
@@ -896,6 +904,22 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     const k = REV_LETTERS.indexOf(last);
     return k >= 0 && last.length === 1 ? (REV_LETTERS[k + 1] ?? "") : "";
   };
+  /** The tolerances of geometric tolerancing, shown in the drawing's units and kept in millimeters; an empty field is 0. */
+  const gdtRows = () => {
+    const inch = st.units === "inch";
+    const u = inch ? "in" : "mm";
+    const show = (mm: number) => (mm > 0 ? num(inch ? mm / 25.4 : mm) : "");
+    const field = (id: string, label: string, get: () => number, set: (mm: number) => void, zero: boolean) =>
+      row(`${label} (${u})`, text(id, show(get()), (v) => {
+        const n = v.trim() === "" && zero ? 0 : numOf(v);
+        if (n !== null && (n > 0 || (zero && n === 0))) change(() => set(inch ? n * 25.4 : n));
+      }, "short"));
+    return [
+      field("dd-gdtpos", "Hole position \u00d8", () => st.gdtPosition, (mm) => (st.gdtPosition = mm), false),
+      field("dd-gdtform", "Datum flatness, squareness", () => st.gdtForm, (mm) => (st.gdtForm = mm), true),
+      field("dd-gdtprof", "Profile of all surfaces", () => st.gdtProfile, (mm) => (st.gdtProfile = mm), true),
+    ];
+  };
   const build = () => {
     side.replaceChildren(
       checkBox,
@@ -935,6 +959,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       row("Tolerances", seg([{ v: "block", label: "By decimals" }, { v: "note", label: "One note" }], () => st.tolStyle, (v) => { change(() => (st.tolStyle = v as DrawingSettings["tolStyle"])); build(); }, "dd-tolstyle")),
       row("Decimal places", select("dd-decimals", decimalOptions(), String(st.decimals), (v) => change(() => (st.decimals = Number(v))))),
       row("Units", seg([{ v: "mm", label: "mm" }, { v: "inch", label: "inch [mm]" }], () => st.units, (v) => { setUnits(v as DrawingSettings["units"]); build(); }, "dd-units")),
+      toggle("dd-gdt", "Geometric tolerancing: datums, frames, basic positions", () => st.gdt, (v) => { change(() => (st.gdt = v)); build(); }),
+      ...(st.gdt ? gdtRows() : []),
       selBox,
       hiddenBox,
       h("h4", {}, "Notes"),
