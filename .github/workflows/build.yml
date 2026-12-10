@@ -74,10 +74,12 @@ jobs:
           node scripts/ci-run.mjs "kernel configure" cmake -S native -B native/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl "-DCMAKE_PREFIX_PATH=$occ" "-DNODE_INCLUDE_DIR=$inc" "-DNODE_LIB=$lib"
       - name: Build the native kernel
         run: node scripts/ci-run.mjs "kernel build" cmake --build native/build
+      # One test file at a time: the kernel's memory is out of sight of the garbage collector, and three files at once
+      # (one fewer than the cores) passed 16 GB on the Linux and Windows machines.
       - name: Engine tests on the native kernel
         env:
           MILL_KERNEL: native
-        run: node scripts/ci-run.mjs "engine tests (native)" node --test --test-timeout=900000 "test/*.test.ts"
+        run: node scripts/ci-run.mjs "engine tests (native)" node --test --test-concurrency=1 --test-timeout=900000 "test/*.test.ts"
 
       - name: Build the interface
         run: node scripts/ci-run.mjs "interface build" npx vite build
