@@ -430,11 +430,17 @@ function readEdges(feat: SwFeature, groups: { name: SwFaceName; at: number; end:
   mine.forEach((g, k) => {
     if (g.every((x) => x.name.feature === id) && (own < 0 || g.length > mine[own].length)) own = k;
   });
-  if (own < 0) return;
+  const nameKey = (n: SwFaceName): string => `${n.feature}:${n.values.join(",")}` + (n.inner ? `(${nameKey(n.inner)})` : "");
+  const seen = new Set<string>();
+  if (own < 0) {
+    // A blend whose record does not list the faces it made (seen in a chamfer of a single edge): the edge is the
+    // four-name group of the record, which the stored solid's blend face then confirms.
+    const g = mine.find((q) => q.length === 4 && q.every((x) => x.name.feature !== id));
+    if (g) feat.edges = [{ faces: [g[0].name, g[1].name, g[2].name, g[3].name] }];
+    return;
+  }
   feat.ownFaces = mine[own].map((x) => x.name);
   feat.edges = [];
-  const seen = new Set<string>();
-  const nameKey = (n: SwFaceName): string => `${n.feature}:${n.values.join(",")}` + (n.inner ? `(${nameKey(n.inner)})` : "");
   for (const g of mine.slice(own + 1)) {
     if (g.length !== 4 || g.some((x) => x.name.feature === id)) break;
     const k = g.map((x) => nameKey(x.name)).join("|");
