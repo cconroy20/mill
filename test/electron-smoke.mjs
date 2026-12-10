@@ -86,11 +86,12 @@ for (const gone of ["Export…", "Isometric", "Quick Render", "Next Tab", "Reloa
 // selection is off until the selection is made.
 const exportMenu = () => app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === "Export")?.submenu.items.filter((i) => i.type !== "separator").map((i) => ({ label: i.label, enabled: i.enabled })));
 assert.deepEqual(menu.slice(-4), ["View", "Tools", "Export", "Window"], `the menus: ${menu.join(", ")}`);
-// The Tools menu: Draft for a part, then the checks of an assembly, which are off in a part.
+// The Tools menu: the tools of a part (Draft, Move/Copy, Combine, Delete Bodies), then the checks of an assembly,
+// which are off in a part.
 const toolsMenu = () => app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === "Tools")?.submenu.items.filter((i) => i.type !== "separator").map((i) => ({ label: i.label, enabled: i.enabled })));
 const toolsList = await toolsMenu();
-assert.deepEqual(toolsList.slice(0, 2).map((e) => e.label), ["Draft", "Move/Copy"], `the Tools menu: ${JSON.stringify(toolsList)}`);
-const checkEntry = toolsList.slice(2);
+assert.deepEqual(toolsList.slice(0, 4).map((e) => e.label), ["Draft", "Move/Copy", "Combine", "Delete Bodies"], `the Tools menu: ${JSON.stringify(toolsList)}`);
+const checkEntry = toolsList.slice(4);
 assert.deepEqual(checkEntry, ["Check Overlaps", "Check Clearance", "Check Hole Alignment", "Match Holes", "Show Center of Mass"].map((label) => ({ label, enabled: false })), `the Tools menu: ${JSON.stringify(checkEntry)}`);
 let exportList = [];
 for (let k = 0; k < 40; k++) {

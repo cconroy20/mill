@@ -976,3 +976,35 @@ test("an extrude with a second depth runs different distances on the two sides o
   }
   eng.dispose();
 });
+
+test("an extrude along a direction of its own runs along that line, on the side the normal points to", () => {
+  const eng = new Engine();
+  // A 10 x 10 profile on XY, 10 mm along (1, 0, 1): a slanted prism of volume 100 x 10 / sqrt(2) between z = 0 and z = 10 / sqrt(2).
+  const s = sketch("s", XY, [{ type: "rect", x: 0, y: 0, w: 10, h: 10 }]);
+  let r = eng.rebuild([s, extrude("e", "s", 10, "add", { along: [1, 0, 1] })]);
+  healthy(r, "slanted add");
+  const h = 10 / Math.SQRT2;
+  close(r.volume, 100 * h);
+  assert.deepEqual([r.bbox!.min[0], r.bbox!.max[0], r.bbox!.max[2]].map((v) => +v.toFixed(6)), [-5, +(5 + h).toFixed(6), +h.toFixed(6)]);
+  // The end cap is named at its height above the profile; the sides keep the names of their segments.
+  const end = r.faces.filter((f) => f.name === "e.end");
+  assert.equal(end.length, 1);
+  close(end[0].c[2], h);
+  assert.equal(r.faces.filter((f) => f.name?.startsWith("e.") && f.name !== "e.start" && f.name !== "e.end").length, 4);
+  // Only the line counts: the opposite vector gives the same prism; Flip direction puts the prism below the plane.
+  r = eng.rebuild([s, extrude("e", "s", 10, "add", { along: [-1, 0, -1] })]);
+  close(r.volume, 100 * h);
+  close(r.bbox!.max[2], h);
+  r = eng.rebuild([s, extrude("e", "s", 10, "add", { along: [1, 0, 1], flip: true })]);
+  close(r.bbox!.min[2], -h);
+  close(r.bbox!.min[0], -5 - h);
+  // A cut through all along the line: a slot slanted through a 10 mm plate.
+  const plate = [sketch("p", XY, [{ type: "rect", x: 0, y: 0, w: 100, h: 100 }]), extrude("pe", "p", 10)];
+  r = eng.rebuild([...plate, sketch("h", { kind: "base", name: "XY", offset: 10 }, [{ type: "rect", x: 0, y: 0, w: 4, h: 4 }]), extrude("c", "h", 1, "cut", { throughAll: true, along: [1, 0, 1] })]);
+  healthy(r, "slanted cut");
+  close(r.volume, 100000 - 16 * 10);
+  // A direction in the plane of the profile is refused.
+  r = eng.rebuild([s, extrude("e", "s", 10, "add", { along: [1, 0, 0] })]);
+  assert.ok(r.errors.e, "a direction in the profile plane is refused");
+  eng.dispose();
+});

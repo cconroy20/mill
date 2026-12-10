@@ -96,8 +96,30 @@ export interface SwFeature {
   edges?: SwEdge[];
   /** The groups of face names written in the bytes of the feature, in order, with their offsets in the stream. */
   faceGroups?: { names: SwFaceName[]; at: number }[];
+  /**
+   * A direction of its own (SolidWorks: Direction of Extrusion), written as a moDirectionSpec_c object and then a
+   * reference: to an edge (moLineRef_w), whose two faces and two end faces are named in `names`, or to a plane
+   * (moPlaneRef_w). The names are absent when no group of face names follows the reference.
+   */
+  direction?: { kind: "line" | "plane"; names?: SwFaceName[] };
   /** True when the feature is suppressed: it is in the tree but adds nothing to the solid. */
   suppressed?: boolean;
+  /** The bodies the feature makes and works on, where the record holds them (see readBodies). */
+  bodies?: SwBodies;
+}
+
+/**
+ * The bodies of a feature, as versions of bodies: the versions it makes (`out`) and the versions it works on (`in`). A
+ * feature that works on no body starts one (SolidWorks: Merge result off, or a mirror of bodies). `tags` numbers each
+ * version made, in the order of `out` (when there are as many tags as versions made; a feature can list more tags);
+ * for a mirror of bodies, `pairs` gives each copy by its tag and the tag of the
+ * version it copies.
+ */
+export interface SwBodies {
+  out: number[];
+  in: number[];
+  tags: number[];
+  pairs?: [number, number][];
 }
 
 export interface SwPlane {
@@ -134,9 +156,9 @@ function byteString(b: Uint8Array): string {
 const NREF = /\xff{16}(?:\x00{20}[\s\S][\x40-\x7f]\x00\x00|\x00{8})([\s\S]{4})([\s\S]{4})/g;
 const BIG2 = "\x7d\xc3\x94\x25\xad\x49\xb2\x54\x7d\xc3\x94\x25\xad\x49\xb2\x54\x00\x00";
 const FREF = new RegExp("\\x00\\x02\\x00\\x00[\\s\\S]{4}" + BIG2.replace(/[\s\S]/g, (c) => "\\x" + c.charCodeAt(0).toString(16).padStart(2, "0")), "g");
-const ENTITY = /\xff\xff\x1f\x00[\s\S]\xff{8}\x00\x00\x80\xbf/g;
+const ENTITY = /\xff\xff[\x07\x1f]\x00[\s\S]\xff{8}\x00\x00\x80\xbf/g;
 const SKIP = /^(D\d+|CW .*|DetailItem\d+|.*@.*|.*EndTag.*)$/;
-const PLAUSIBLE = (t: number) => t > 1.2e9 && t < 1.9e9;
+const PLAUSIBLE = (t: number) => t > 9e8 && t < 1.9e9;
 
 /** Twelve doubles at `o` that form a rotation (rows of B) and a translation, or null. */
 function frameAt(b: Uint8Array, o: number): SwFrame | null {
@@ -355,10 +377,93 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
     pending = [];
     if (/Fillet|Chamfer/.test(rec.cls + rec.name)) readEdges(feat, groups, i, j);
     else feat.faceGroups = groups.filter((g) => g[0].at >= i && g[0].at < j).map((g) => ({ names: g.map((x) => x.name), at: g[0].at }));
+    // The class is written out in full where the file first uses it; a later use names it by class index, which is
+    // not read here.
+    const dirAt = s.indexOf("moDirectionSpec_c", i);
+    if (dirAt >= 0 && dirAt < j) {
+      const ref = s.slice(dirAt + 17, dirAt + 17 + 40);
+      const kind = ref.includes("moLineRef_w") ? "line" : ref.includes("moPlaneRef_w") ? "plane" : null;
+      if (kind) {
+        const g = feat.faceGroups?.find((x) => x.at > dirAt && x.at < dirAt + 400);
+        feat.direction = { kind, ...(g ? { names: g.names } : {}) };
+      }
+    }
     features.push(feat);
   });
   readEndSpecs(b, s, features);
+  for (const f of features) {
+    const bodies = readBodies(b, f.record, f.span[1]);
+    if (bodies) f.bodies = bodies;
+  }
   return { records, features, sketches, planes, names };
+}
+
+/** A list of body versions: a u32 count of groups, each a u16 count and that many u16 versions. */
+function versionList(b: Uint8Array, p: number, end: number): { ids: number[]; end: number } | null {
+  if (p + 4 > end) return null;
+  const n = u32(b, p);
+  if (n > 16) return null;
+  p += 4;
+  const ids: number[] = [];
+  for (let g = 0; g < n; g++) {
+    if (p + 2 > end) return null;
+    const k = u16(b, p);
+    if (k < 1 || k > 32 || p + 2 + 2 * k > end) return null;
+    p += 2;
+    for (let t = 0; t < k; t++, p += 2) ids.push(u16(b, p));
+  }
+  return { ids, end: p };
+}
+
+/**
+ * The body versions of a feature. The lists sit a fixed distance after the end of the feature's name: 153 bytes for
+ * a pattern, mirror, combine or body move, 155 for an extrude, cut, revolve or sweep, and up to about 230 for a split
+ * line (the distance does not depend on the length of the name, as the distance from the start of the span does).
+ * There come the versions the feature makes, the versions it works on, two zero bytes, and a u32 count with that many
+ * u32 tags. The count can be larger than the number of versions made (an extrude that works on two bodies lists two
+ * tags for one version); only for a count equal to the number of versions made does tag k go with version k. A
+ * Body-Delete/Keep lists no version made and no tags, only the versions it works on. A mirror of bodies then lists,
+ * some way on, a u32 count of pairs (u32 tag of a copy, u32 tag of the version copied). A short record (one whose
+ * contents are stored elsewhere), a suppressed feature and a feature that made nothing hold no lists (both lists are
+ * empty); so do holes, fillets, chamfers, drafts, shells, ribs and moves of faces.
+ */
+function readBodies(b: Uint8Array, rec: SwRecord, j: number): SwBodies | null {
+  const nameEnd = rec.at + 6 + 2 * rec.name.length;
+  const from = nameEnd + 140, to = Math.min(j - 14, nameEnd + 260);
+  // A list of versions made that is empty is four zero bytes, which also read as an empty list just before the real
+  // one. So a list that makes versions is looked for first, and a feature that makes none (Body-Delete/Keep) second.
+  return bodiesIn(b, from, to, j, true) ?? bodiesIn(b, from, to, j, false);
+}
+
+function bodiesIn(b: Uint8Array, from: number, to: number, j: number, makes: boolean): SwBodies | null {
+  for (let q = from; q < to; q++) {
+    if (u32(b, q) > 16) continue;
+    const made = versionList(b, q, j);
+    if (!made || !!made.ids.length !== makes) continue;
+    const used = versionList(b, made.end, j);
+    if (!used || (!made.ids.length && !used.ids.length)) continue;
+    const p = used.end;
+    if (p + 6 > j || u16(b, p) !== 0) continue;
+    const count = u32(b, p + 2);
+    if (count > 32 || p + 6 + 4 * count > j || (count === 0 && made.ids.length)) continue;
+    const tags: number[] = [];
+    for (let t = 0; t < count; t++) tags.push(u32(b, p + 6 + 4 * t));
+    if (tags.some((t) => t < 1 || t > 0xffff)) continue;
+    const out: SwBodies = { out: made.ids, in: used.ids, tags };
+    // The pairs of a mirror of bodies: every copy made, each with the tag of the version it copies.
+    const end = p + 6 + 4 * count;
+    for (let r = end; count && r + 4 + 8 * count <= Math.min(j, end + 200); r++) {
+      if (u32(b, r) !== count) continue;
+      const pairs: [number, number][] = [];
+      for (let t = 0; t < count; t++) pairs.push([u32(b, r + 4 + 8 * t), u32(b, r + 8 + 8 * t)]);
+      if (pairs.every(([copy, of]) => tags.includes(copy) && of >= 1 && of <= 0xffff && !tags.includes(of)) && new Set(pairs.map((x) => x[0])).size === count) {
+        out.pairs = pairs;
+        break;
+      }
+    }
+    return out;
+  }
+  return null;
 }
 
 function readSketch(b: Uint8Array, s: string, rec: SwRecord, i: number, j: number, names: Map<number, string>, groupAt: Map<number, { name: SwFaceName; at: number; end: number }[]>): SwSketch {
@@ -430,11 +535,23 @@ function readEdges(feat: SwFeature, groups: { name: SwFaceName; at: number; end:
   mine.forEach((g, k) => {
     if (g.every((x) => x.name.feature === id) && (own < 0 || g.length > mine[own].length)) own = k;
   });
-  if (own < 0) return;
+  const nameKey = (n: SwFaceName): string => `${n.feature}:${n.values.join(",")}` + (n.inner ? `(${nameKey(n.inner)})` : "");
+  const seen = new Set<string>();
+  if (own < 0) {
+    // A blend whose record does not list the faces it made (seen in a chamfer of a single edge): the edge is the
+    // four-name groups of the record, which the stored solid's blend face then confirms.
+    const gs = mine.filter((q) => q.length === 4 && q.every((x) => x.name.feature !== id));
+    if (gs.length) feat.edges = [];
+    for (const g of gs) {
+      const k = g.map((x) => nameKey(x.name)).join("|");
+      if (seen.has(k)) continue;
+      seen.add(k);
+      feat.edges!.push({ faces: [g[0].name, g[1].name, g[2].name, g[3].name] });
+    }
+    return;
+  }
   feat.ownFaces = mine[own].map((x) => x.name);
   feat.edges = [];
-  const seen = new Set<string>();
-  const nameKey = (n: SwFaceName): string => `${n.feature}:${n.values.join(",")}` + (n.inner ? `(${nameKey(n.inner)})` : "");
   for (const g of mine.slice(own + 1)) {
     if (g.length !== 4 || g.some((x) => x.name.feature === id)) break;
     const k = g.map((x) => nameKey(x.name)).join("|");

@@ -315,3 +315,16 @@ export function extractTransmits(buf: Uint8Array): Extraction | null {
   }
   return ext.transmits.length ? ext : null;
 }
+
+/**
+ * The configuration whose partition is the live solid (the largest partition, as `solidFaces` takes it): the feature
+ * tree that built that solid is the one of the same configuration. 0 when the file does not say.
+ */
+export function liveConfig(buf: Uint8Array): number {
+  const ext = extractTransmits(buf);
+  const part = ext?.transmits.filter((t) => t.kind === "partition").sort((a, b) => b.data.length - a.data.length)[0];
+  if (!part) return 0;
+  const name = part.format === "sw3d" ? sw3dName(buf, Number(part.location.replace(/^section@/, ""))) : part.location;
+  const m = /Config-(\d+)-Partition/.exec(name);
+  return m ? Number(m[1]) : 0;
+}

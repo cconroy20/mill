@@ -105,6 +105,17 @@ export interface PathSegment {
 }
 export type PathProfile = Extract<Profile, { type: "path" }>;
 
+/**
+ * The bodies a feature works on. A part starts with one body. An add with `newBody` starts a body of its own
+ * (SolidWorks: Merge result off); an add without it joins `bodies`, or else every body it touches, and starts a body
+ * of its own when it touches none. A cut works on `bodies`, or else on every body. A body is named by the id of the
+ * feature that started it.
+ */
+export interface BodyScope {
+  newBody?: boolean;
+  bodies?: string[];
+}
+
 interface FeatureBase {
   id: string;
   name: string;
@@ -191,7 +202,7 @@ export interface SketchFeature extends FeatureBase {
   dims?: SketchDim[];
 }
 
-export interface ExtrudeFeature extends FeatureBase {
+export interface ExtrudeFeature extends FeatureBase, BodyScope {
   type: "extrude";
   sketch: string;
   distance: number;
@@ -210,9 +221,15 @@ export interface ExtrudeFeature extends FeatureBase {
   symmetric?: boolean; // extrude half the distance to each side of the plane
   /** A second blind depth (mm) on the other side of the profile plane, so the extrude runs `distance` one way and `distance2` the other (SolidWorks: Direction 2). Absent for one direction. Needs a blind End; excludes `symmetric`. */
   distance2?: number;
+  /**
+   * The direction the extrusion runs along, in place of the normal of the profile plane (SolidWorks: Direction of
+   * Extrusion): a vector in part coordinates, taken from an edge. Only its line counts: the extrusion runs to the side
+   * of the plane the normal points to, or the other side with `flip`. Must leave the profile plane.
+   */
+  along?: V3;
 }
 
-export interface RevolveFeature extends FeatureBase {
+export interface RevolveFeature extends FeatureBase, BodyScope {
   type: "revolve";
   sketch: string;
   axis: "x" | "y"; // sketch axis through the sketch origin
@@ -227,7 +244,7 @@ export interface RevolveFeature extends FeatureBase {
  * follows: an open chain of lines and arcs, a closed loop of them, or a circle. The cross-section should be drawn
  * where the path starts, on a plane the path leaves squarely.
  */
-export interface SweepFeature extends FeatureBase {
+export interface SweepFeature extends FeatureBase, BodyScope {
   type: "sweep";
   sketch: string;
   path: string;
@@ -241,7 +258,7 @@ export interface SweepFeature extends FeatureBase {
  * thickness, along the normal (against it with `flip`). The flat pattern unrolls a bend of angle θ to a length of
  * θ (radius + kFactor × thickness).
  */
-export interface SheetFeature extends FeatureBase {
+export interface SheetFeature extends FeatureBase, BodyScope {
   type: "sheet";
   sketch: string;
   thickness: number;
@@ -255,7 +272,7 @@ export interface SheetFeature extends FeatureBase {
  * A solid stretched through two or more profiles on different planes, in the order listed. Each profile holds one
  * closed shape. With `ruled` the sides between neighboring profiles are straight; otherwise one smooth skin.
  */
-export interface LoftFeature extends FeatureBase {
+export interface LoftFeature extends FeatureBase, BodyScope {
   type: "loft";
   sketches: string[];
   op: "add" | "cut";
@@ -344,7 +361,7 @@ export type HoleFit = "close" | "normal" | "loose";
  * run into the part, against the outward normal. Choosing a standard size fills in the numbers; an edit
  * to any number then sets `custom`. Threads of a tapped hole are not modeled: the bore is the tap drill.
  */
-export interface HoleFeature extends FeatureBase {
+export interface HoleFeature extends FeatureBase, BodyScope {
   type: "hole";
   face: FaceSig;
   /** The holes start on the plane through `face.c` square to `face.n` (a Hole Wizard hole placed on a datum plane), not on a face of the part. */
@@ -375,6 +392,29 @@ export interface MirrorFeature extends FeatureBase {
   datum?: string;
   /** An extrude, revolve or hole whose tool is mirrored alone: the part keeps the rest as it was. */
   source?: string;
+  /** Whole bodies to mirror, in place of `source`: each mirror image is a body of its own (SolidWorks: Mirror of bodies). */
+  bodies?: string[];
+}
+
+/**
+ * Bodies combined into one: `target` with the bodies of `tools` added, cut away, or kept where all overlap
+ * ("common"). The result keeps the place and the name of `target`; the tool bodies are used up.
+ */
+export interface CombineFeature extends FeatureBase {
+  type: "combine";
+  op: "add" | "cut" | "common";
+  target: string;
+  tools: string[];
+}
+
+/**
+ * Bodies removed from the part: the bodies of `bodies` are deleted, or with `keep` every body except those. The part
+ * must keep at least one body.
+ */
+export interface DeleteBodiesFeature extends FeatureBase {
+  type: "deletebodies";
+  bodies: string[];
+  keep?: boolean;
 }
 
 /**
@@ -456,7 +496,7 @@ export interface PushPullFeature extends FeatureBase {
 export const MISSING_GEOMETRY = "The geometry of this part is not in the cache of this computer";
 
 /** A solid brought in from a STEP file; later features cut, fillet and add to it. */
-export interface ImportFeature extends FeatureBase {
+export interface ImportFeature extends FeatureBase, BodyScope {
   type: "import";
   /**
    * "step": the text of a STEP file. "brep": the solid in the kernel's own text form, which reads back many times
@@ -484,6 +524,8 @@ export type Feature =
   | PatternFeature
   | HoleFeature
   | MirrorFeature
+  | CombineFeature
+  | DeleteBodiesFeature
   | PlaneFeature
   | AxisFeature
   | OrientFeature
@@ -520,6 +562,8 @@ export interface PartDocument {
   units: "mm" | "in";
   features: Feature[];
   material?: Material;
+  /** The names of bodies the user renamed, by body id; the others are Body 1, Body 2, ... in order. */
+  bodyNames?: Record<string, string>;
   /** The surface finish, for the quick render only: nothing about the shape or the mass. Machined if absent. */
   finish?: Finish;
   /** Named values that expressions in feature fields and sketch dimensions can use. */

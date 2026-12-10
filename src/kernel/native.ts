@@ -250,8 +250,11 @@ export function makeNative(k: Addon) {
     face(): Shape {
       return new Shape(k.kind(this.shape) === "face" ? this.shape : (k.sub(this.shape, "face") as Handle[])[0]);
     }
-    extrude(distance: number): Shape {
-      const n = this.plane.zDir;
+    /** Along the normal of the plane, or along `extrusionDirection` (any length: it is made a unit vector). */
+    extrude(distance: number, opts: { extrusionDirection?: V3 } = {}): Shape {
+      let n = this.plane.zDir;
+      const d = opts.extrusionDirection;
+      if (d && Math.hypot(...d) > 0) n = [d[0] / Math.hypot(...d), d[1] / Math.hypot(...d), d[2] / Math.hypot(...d)];
       return new Shape(k.prism(this.shape, [n[0] * distance, n[1] * distance, n[2] * distance]));
     }
     revolve(axis?: V3, config: { origin?: V3; angle?: number } = {}): Shape {

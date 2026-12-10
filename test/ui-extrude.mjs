@@ -69,6 +69,36 @@ await step("the first extrude cannot become a cut", async () => {
   assert.ok(f.distance > 0);
 });
 
+await step("Direction: Edge runs the extrusion along a picked straight edge, Normal goes back to the profile normal", async () => {
+  await page.evaluate((features) => { window.__r = window.mill.state.result; window.mill.setDocument({ format: "mill-part", version: 1, name: "extrude", units: "mm", features }); }, doc);
+  await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__r, null, { timeout: 30000 }); await waitBuild();
+  await page.evaluate(() => window.mill.actions.selectFeature("e2")); await waitBuild();
+  const before = await vol();
+  await page.locator('#inspector .field:has(> label:text-is("Direction")) button:text-is("Edge")').click();
+  assert.equal(await page.evaluate(() => window.mill.state.mode.slot), "along", "Edge starts the edge pick");
+  // Click one of the vertical edges of the block: an edge square to the profile plane leaves the pad as it was.
+  const box = await page.evaluate(() => { const r = window.mill.viewer.dom.getBoundingClientRect(); return [r.left, r.top]; });
+  for (const [x, y] of [[-20, -20], [20, -20], [-20, 20], [20, 20]]) {
+    const at = await page.evaluate((p) => window.mill.viewer.project(p), [x, y, 10]);
+    await page.mouse.click(box[0] + at[0], box[1] + at[1]);
+    await settle(300);
+    if (await page.evaluate(() => window.mill.state.mode.kind) !== "pickRefs") break;
+  }
+  await waitBuild();
+  const along = await page.evaluate(() => window.mill.state.doc.features.find((g) => g.id === "e2").along);
+  assert.ok(along && Math.abs(Math.abs(along[2]) - 1) < 1e-9, `the edge sets the direction: ${JSON.stringify(along)}`);
+  assert.ok(Math.abs(await vol() - before) < 1e-6, "a direction square to the profile keeps the pad");
+  // A slanted direction: the pad, 10 x 10 mm and d long along (1, 0, 1), is 100 d / sqrt 2 in volume.
+  const d = (await feat("e2")).distance;
+  await page.evaluate(() => { window.__r = window.mill.state.result; const f = window.mill.state.doc.features.find((g) => g.id === "e2"); f.along = [1, 0, 1]; window.mill.setDocument(JSON.parse(JSON.stringify(window.mill.state.doc))); });
+  await page.waitForFunction(() => window.mill.state.result !== window.__r, null, { timeout: 30000 }); await waitBuild();
+  assert.ok(Math.abs(await vol() - (before - 100 * d + (100 * d) / Math.SQRT2)) < 1e-3, "the slanted pad");
+  await page.evaluate(() => window.mill.actions.selectFeature("e2")); await waitBuild();
+  await page.locator('#inspector .field:has(> label:text-is("Direction")) button:text-is("Normal")').click(); await waitBuild();
+  assert.equal(await page.evaluate(() => window.mill.state.doc.features.find((g) => g.id === "e2").along), undefined);
+  assert.ok(Math.abs(await vol() - before) < 1e-3, "back along the normal");
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
 await browser.close(); await server.close();

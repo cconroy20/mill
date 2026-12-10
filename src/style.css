@@ -794,3 +794,12 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 #configrow { padding: 0 14px 6px; }
 #configrow[hidden] { display: none; }
 #configrow select { width: 100%; height: 28px; border: 1px solid var(--line); border-radius: 7px; background: var(--solid); padding: 0 6px; font: inherit; color: var(--text); }
+
+/* The list of bodies in the left panel, for a part of two bodies or more. */
+#bodies { border-top: 1px solid var(--line); padding: 0 8px 6px; max-height: 148px; overflow-y: auto; flex: none; }
+#bodies[hidden] { display: none; }
+#bodies .bodylist .row { margin-left: 0; }
+.field.stack { display: block; }
+.field.stack label.check { margin: 2px 0; }
+.field.stack > label:first-child { display: block; margin-bottom: 2px; }
+.bodychecks { display: flex; flex-direction: column; }
