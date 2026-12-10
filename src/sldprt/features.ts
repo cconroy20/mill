@@ -23,7 +23,7 @@ import { Engine, topoOf } from "../engine.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "../engine.ts";
 import { K, R } from "../kernel/index.ts";
 import { add, bulgeThrough, cross, dot, frameOf, norm, projectEdge, scale, sub, toLocal, unit } from "../model.ts";
-import type { EdgeSig, ExtrudeFeature, FaceSig, FilletPoint, Feature, Frame, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, V2, V3 } from "../model.ts";
+import type { BodyScope, EdgeSig, ExtrudeFeature, FaceSig, FilletPoint, Feature, Frame, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, V2, V3 } from "../model.ts";
 import { readStream } from "./container.ts";
 import { solidFaces } from "./faces.ts";
 import type { NamePart, SolidFace, SolidFaces } from "./faces.ts";
@@ -54,7 +54,7 @@ type Version = { label: string; feature: Feature; other?: boolean };
 /** `outside` and `missing` are measured only when the trial needs them (see `trial`); the other is left undefined. */
 type Trial = { wrong: number; right: number; outside?: number; missing?: number };
 
-type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "varfillet" | "chamfer" | "hole" | "lpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "skip" | "other";
+type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "varfillet" | "chamfer" | "hole" | "lpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "bodymirror" | "combine" | "skip" | "other";
 
 function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
   const c = f.record.cls;
@@ -72,15 +72,17 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (c === "moCut_c" || /^Cut-Extrude\d+$/.test(n)) return "cut";
   if (/^mo(Extrusion|ICE)_c$/.test(c) || /^(Boss-)?Extrude\d+$/.test(n)) return "extrude";
   if (c === "moLPattern_c" || /^LPattern\d+$/.test(n)) return "lpattern";
+  // A mirror of bodies whose record says which body each copy mirrors; otherwise read as a mirror of the features whose
+  // faces it copies.
+  if (c === "moMirrorSolid_c" && f.bodies?.pairs) return "bodymirror";
   if (c === "moMirrorPattern_c" || /^Mirror\d+$/.test(n)) return "mirror";
   if (c === "moRib_c" || /^Rib\d+$/.test(n)) return "rib";
   if (c === "moDraft_c" || /^Draft\d+$/.test(n)) return "draft";
   if (c === "moShell_c" || /^Shell\d+$/.test(n)) return "shell";
   if (c === "moMoveCopyBody_c" || /^Body-Move\/Copy\d+$/.test(n)) return "move";
-  // Combine bodies: the copies that a mirror makes are fused to the part in Mill already, so a combine passes over. A
-  // combine that cut or kept the common part would leave the rebuilt part off the stored solid, which the final volume
-  // check catches.
-  if (c === "moCombineBodies_c" || /^Combine\d+$/.test(n)) return "skip";
+  // Combine bodies: read when the record lists the bodies; otherwise passed over (the final volume check catches a
+  // combine that mattered).
+  if (c === "moCombineBodies_c" || /^Combine\d+$/.test(n)) return f.bodies ? "combine" : "skip";
   if (c === "moMoveFace_c" || /^Move Face\d+$/.test(n)) return "moveface";
   // Reference geometry, folders, annotations and cosmetic threads add nothing to the solid.
   if (/Plane|Folder|Cabinet|Origin|RefPoint|RefAxis|CoordSys|CosmeticThread|PLine|Attribute|Sensor|Light|Camera|Comment|Note|Eqn/.test(c)) return "skip";
@@ -453,6 +455,14 @@ export class FeatureImporter {
   private tied: EdgeMeta[] = [];
   /** True while the feature being read is suppressed in SolidWorks. */
   private suppressing = false;
+  /** The Mill body of each SolidWorks body version, and of the tag of each version (see SwBodies). */
+  private swBody = new Map<number, string>();
+  private swTag = new Map<number, string>();
+  /**
+   * The SolidWorks feature being read: where its Mill features start in the document, the Mill bodies before it, and
+   * the bodies its adds and cuts work on (null for Mill's own rule: an add joins what it touches, a cut cuts all).
+   */
+  private cur: { f: SwFeature; from: number; before: string[]; scope: BodyScope | null } | null = null;
 
   constructor(bytes: Uint8Array) {
     const stream = readStream(bytes, "Contents/Config-0-ResolvedFeatures");
@@ -500,6 +510,7 @@ export class FeatureImporter {
       // A suppressed feature is carried over suppressed, as read; left out when it cannot be.
       this.suppressing = !!f.suppressed && kind !== "sketch" && kind !== "skip";
       const n = this.doc.length;
+      this.startBodies(f, n);
       try {
         switch (kind) {
           case "skip":
@@ -546,10 +557,18 @@ export class FeatureImporter {
           case "mirror":
             this.mirror(f);
             break;
+          case "bodymirror":
+            this.bodyMirror(f);
+            break;
+          case "combine":
+            this.combine(f);
+            break;
           default:
             throw new Fail("Mill does not read this kind of feature yet");
         }
+        this.endBodies(f);
       } catch (err: any) {
+        this.cur = null;
         if (this.suppressing) {
           this.doc.length = n;
           this.build();
@@ -644,8 +663,71 @@ export class FeatureImporter {
   // ---------- helpers ----------
 
   private build(): BuildResult {
+    this.applyScope();
     this.last = this.eng.rebuild(this.doc, { mesh: false });
     return this.last;
+  }
+
+  /** Note the bodies of the part before a feature, and the bodies the feature's adds and cuts work on. */
+  private startBodies(f: SwFeature, from: number): void {
+    const before = this.eng.bodyList.map((b) => b.id);
+    let scope: BodyScope | null = null;
+    const L = f.bodies;
+    if (L && !f.suppressed && before.length) {
+      if (!L.in.length) scope = { newBody: true };
+      else if (before.length > 1) {
+        // Kept to the bodies named, when every version the feature works on is known; otherwise Mill's own rule.
+        const ids = [...new Set(L.in.map((v) => this.swBody.get(v)))];
+        if (ids.every((x): x is string => !!x && before.includes(x))) scope = { bodies: ids };
+      }
+    }
+    this.cur = { f, from, before, scope };
+  }
+
+  /**
+   * Give the adds and cuts of the feature being read the bodies they work on: New body for the first add of a feature
+   * that starts a body, or the bodies named.
+   */
+  private applyScope(): void {
+    const c = this.cur;
+    if (!c?.scope) return;
+    let first = true;
+    for (let k = c.from; k < this.doc.length; k++) {
+      const g = this.doc[k] as Feature & BodyScope;
+      if (!/^(extrude|revolve|sweep|loft|sheet|hole)$/.test(g.type)) continue;
+      if (c.scope.newBody) {
+        if (first) g.newBody = true;
+        first = false;
+      } else g.bodies = c.scope.bodies;
+    }
+  }
+
+  /** After a feature: the Mill body of each body version it made. */
+  private endBodies(f: SwFeature): void {
+    const c = this.cur;
+    this.cur = null;
+    const L = f.bodies;
+    if (!c || !L || f.suppressed) return;
+    const now = this.eng.bodyList.map((b) => b.id);
+    let ids: (string | undefined)[];
+    if (!L.in.length) {
+      // A feature that starts bodies: the bodies new since, in the order made.
+      const fresh = now.filter((id) => !c.before.includes(id));
+      ids = L.out.map((_, k) => fresh[k]);
+      if (c.before.length && fresh.length) this.notes.push(`${f.record.name}: ${fresh.length === 1 ? "a body" : `${fresh.length} bodies`} of its own`);
+    } else {
+      // A feature that works on bodies: the body that holds the result, or the one body of the part.
+      const was = [...new Set(L.in.map((v) => this.swBody.get(v)))].filter((x): x is string => !!x && now.includes(x));
+      const one = was[0] ?? (now.length === 1 ? now[0] : undefined);
+      ids = L.out.map(() => one);
+      if (c.scope?.bodies && c.before.length > 1) this.notes.push(`${f.record.name}: on ${c.scope.bodies.length} of the ${c.before.length} bodies`);
+    }
+    L.out.forEach((v, k) => {
+      const id = ids[k];
+      if (!id) return;
+      this.swBody.set(v, id);
+      this.swTag.set(L.tags[k], id);
+    });
   }
 
   /** Volume of a shape minus another; zero if either is missing or the kernel fails. */
@@ -1601,13 +1683,7 @@ export class FeatureImporter {
         if (via) seeds.set(seed * 1e6 + nm[1].feature, via);
         else if (nm.length === 2 || !this.made.get(nm[1].feature)?.mirror) seeds.set(seed, this.made.get(seed)?.id ?? "");
       }
-    // Front Plane has the model axes and stores no frame.
-    const frames = f.refs.map((r) => this.tree.planes.get(r)).map((p) => p?.frame ?? (p?.name === "Front Plane" ? { ...MODEL, o: [0, 0, 0] as V3 } : null));
-    const frame = frames.find((x) => x);
-    if (!frame) throw new Fail("The plane of the mirror is not read yet");
-    const base = basePlaneOf(frame);
-    if (!base || base.kind !== "base" || Math.abs(base.offset ?? 0) > 1e-6) throw new Fail("A mirror in a plane that is not through the origin is not read yet");
-    const plane = base.name;
+    const plane = this.mirrorPlane(f);
     let k = 0;
     const copies = new Map<number, string>();
     // In the order the features were made: a cut copies after the boss it cuts.
@@ -1628,6 +1704,56 @@ export class FeatureImporter {
     }
     if (!k) this.notes.push(`${f.record.name}: no feature of the part is copied, left out`);
     this.made.set(f.record.id, { id: `sw${f.record.id}`, kind: "other", mirror: true, copies });
+  }
+
+  /** The base plane of a mirror: one through the origin. */
+  private mirrorPlane(f: SwFeature): "XY" | "XZ" | "YZ" {
+    // Front Plane has the model axes and stores no frame.
+    const frames = f.refs.map((r) => this.tree.planes.get(r)).map((p) => p?.frame ?? (p?.name === "Front Plane" ? { ...MODEL, o: [0, 0, 0] as V3 } : null));
+    const frame = frames.find((x) => x);
+    if (!frame) throw new Fail("The plane of the mirror is not read yet");
+    const base = basePlaneOf(frame);
+    if (!base || base.kind !== "base" || Math.abs(base.offset ?? 0) > 1e-6) throw new Fail("A mirror in a plane that is not through the origin is not read yet");
+    return base.name;
+  }
+
+  /**
+   * A mirror of bodies: each copy is a body of its own, the mirror image of the body version that the record pairs it
+   * with. The faces of a copy are named as for a mirror of features (the face of the source with ~m).
+   */
+  private bodyMirror(f: SwFeature): void {
+    const L = f.bodies!;
+    const plane = this.mirrorPlane(f);
+    const bodies = L.tags.map((t) => {
+      const of = L.pairs!.find(([copy]) => copy === t)?.[1];
+      return of === undefined ? undefined : this.swTag.get(of);
+    });
+    if (!bodies.every((b): b is string => !!b)) throw new Fail("The bodies that the mirror copies are not known");
+    const id = `sw${f.record.id}`;
+    const label = `${bodies.length === 1 ? "a body" : `${bodies.length} bodies`} about ${plane}`;
+    this.choose(f, "mirror", [{ label, feature: { id, name: f.record.name, type: "mirror", plane, bodies } as Feature }], "both");
+    this.made.set(f.record.id, { id, kind: "other", mirror: true, copies: new Map() });
+  }
+
+  /**
+   * Combine bodies: the first body listed with the others added. The record's choice of operation (add, subtract or
+   * common) is not read yet, and trying each against the stored solid is no way to tell: a subtraction or a common part
+   * far from the stored solid shares many faces with it, and the boolean of the two can run away in time and memory.
+   * The final volume check catches a combine that was not an add.
+   */
+  private combine(f: SwFeature): void {
+    const L = f.bodies!;
+    const ids = [...new Set(L.in.map((v) => this.swBody.get(v)))];
+    if (!ids.every((x): x is string => !!x)) throw new Fail("The bodies of the combine are not known");
+    const now = this.eng.bodyList.map((b) => b.id);
+    const live = ids.filter((x) => now.includes(x));
+    if (live.length < 2) {
+      this.notes.push(`${f.record.name}: the bodies are one already, left out`);
+      return;
+    }
+    const [target, ...tools] = live;
+    const feature = { id: `sw${f.record.id}`, name: f.record.name, type: "combine", op: "add", target, tools } as Feature;
+    this.choose(f, "other", [{ label: `${live.length} bodies added`, feature }], "both");
   }
 
   /**

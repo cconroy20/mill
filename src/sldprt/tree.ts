@@ -98,6 +98,21 @@ export interface SwFeature {
   faceGroups?: { names: SwFaceName[]; at: number }[];
   /** True when the feature is suppressed: it is in the tree but adds nothing to the solid. */
   suppressed?: boolean;
+  /** The bodies the feature makes and works on, where the record holds them (see readBodies). */
+  bodies?: SwBodies;
+}
+
+/**
+ * The bodies of a feature, as versions of bodies: the versions it makes (`out`) and the versions it works on (`in`). A
+ * feature that works on no body starts one (SolidWorks: Merge result off, or a mirror of bodies). `tags` numbers each
+ * version made, in the order of `out`; for a mirror of bodies, `pairs` gives each copy by its tag and the tag of the
+ * version it copies.
+ */
+export interface SwBodies {
+  out: number[];
+  in: number[];
+  tags: number[];
+  pairs?: [number, number][];
 }
 
 export interface SwPlane {
@@ -358,7 +373,65 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
     features.push(feat);
   });
   readEndSpecs(b, s, features);
+  for (const f of features) {
+    const bodies = readBodies(b, f.span[0], f.span[1]);
+    if (bodies) f.bodies = bodies;
+  }
   return { records, features, sketches, planes, names };
+}
+
+/** A list of body versions: a u32 count of groups, each a u16 count and that many u16 versions. */
+function versionList(b: Uint8Array, p: number, end: number): { ids: number[]; end: number } | null {
+  if (p + 4 > end) return null;
+  const n = u32(b, p);
+  if (n > 16) return null;
+  p += 4;
+  const ids: number[] = [];
+  for (let g = 0; g < n; g++) {
+    if (p + 2 > end) return null;
+    const k = u16(b, p);
+    if (k < 1 || k > 32 || p + 2 + 2 * k > end) return null;
+    p += 2;
+    for (let t = 0; t < k; t++, p += 2) ids.push(u16(b, p));
+  }
+  return { ids, end: p };
+}
+
+/**
+ * The body versions of a feature. About 175 bytes into the record (later by the length of a longer name) come the
+ * versions the feature makes, the versions it works on, two zero bytes, and a u32 count with that many u32 tags, one
+ * for each version made. A mirror of bodies then lists, some way on, a u32 count of pairs (u32 tag of a copy, u32 tag
+ * of the version copied). A record whose contents are stored elsewhere (a short record) holds no lists.
+ */
+function readBodies(b: Uint8Array, i: number, j: number): SwBodies | null {
+  for (let q = i + 150; q < Math.min(j - 24, i + 300); q++) {
+    if (u32(b, q) < 1 || u32(b, q) > 16) continue;
+    const made = versionList(b, q, j);
+    if (!made || !made.ids.length) continue;
+    const used = versionList(b, made.end, j);
+    if (!used) continue;
+    const p = used.end;
+    if (p + 6 > j || u16(b, p) !== 0) continue;
+    const count = u32(b, p + 2);
+    if (count !== made.ids.length || p + 6 + 4 * count > j) continue;
+    const tags: number[] = [];
+    for (let t = 0; t < count; t++) tags.push(u32(b, p + 6 + 4 * t));
+    if (tags.some((t) => t < 1 || t > 0xffff)) continue;
+    const out: SwBodies = { out: made.ids, in: used.ids, tags };
+    // The pairs of a mirror of bodies: every copy made, each with the tag of the version it copies.
+    const end = p + 6 + 4 * count;
+    for (let r = end; r + 4 + 8 * count <= Math.min(j, end + 200); r++) {
+      if (u32(b, r) !== count) continue;
+      const pairs: [number, number][] = [];
+      for (let t = 0; t < count; t++) pairs.push([u32(b, r + 4 + 8 * t), u32(b, r + 8 + 8 * t)]);
+      if (pairs.every(([copy, of]) => tags.includes(copy) && of >= 1 && of <= 0xffff && !tags.includes(of)) && new Set(pairs.map((x) => x[0])).size === count) {
+        out.pairs = pairs;
+        break;
+      }
+    }
+    return out;
+  }
+  return null;
 }
 
 function readSketch(b: Uint8Array, s: string, rec: SwRecord, i: number, j: number, names: Map<number, string>, groupAt: Map<number, { name: SwFaceName; at: number; end: number }[]>): SwSketch {
