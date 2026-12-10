@@ -150,9 +150,9 @@ function byteString(b: Uint8Array): string {
 const NREF = /\xff{16}(?:\x00{20}[\s\S][\x40-\x7f]\x00\x00|\x00{8})([\s\S]{4})([\s\S]{4})/g;
 const BIG2 = "\x7d\xc3\x94\x25\xad\x49\xb2\x54\x7d\xc3\x94\x25\xad\x49\xb2\x54\x00\x00";
 const FREF = new RegExp("\\x00\\x02\\x00\\x00[\\s\\S]{4}" + BIG2.replace(/[\s\S]/g, (c) => "\\x" + c.charCodeAt(0).toString(16).padStart(2, "0")), "g");
-const ENTITY = /\xff\xff\x1f\x00[\s\S]\xff{8}\x00\x00\x80\xbf/g;
+const ENTITY = /\xff\xff[\x07\x1f]\x00[\s\S]\xff{8}\x00\x00\x80\xbf/g;
 const SKIP = /^(D\d+|CW .*|DetailItem\d+|.*@.*|.*EndTag.*)$/;
-const PLAUSIBLE = (t: number) => t > 1.2e9 && t < 1.9e9;
+const PLAUSIBLE = (t: number) => t > 9e8 && t < 1.9e9;
 
 /** Twelve doubles at `o` that form a rotation (rows of B) and a translation, or null. */
 function frameAt(b: Uint8Array, o: number): SwFrame | null {
