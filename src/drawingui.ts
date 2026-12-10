@@ -3,7 +3,7 @@
 import type { SheetPrim } from "./dxf.ts";
 import type { CheckResult, CheckRow, DimInfo, Handle, Sheet } from "./drawing.ts";
 import type { DimOverride, DrawingSettings, V2 } from "./model.ts";
-import { drawingOf, SCALES, SHEETS, scaleLabel } from "./model.ts";
+import { drawingOf, SCALES, SHEETS, scaleLabel, TOL_CLASSES } from "./model.ts";
 import { STYLE, textWidth } from "./pdf.ts";
 import { h } from "./util.ts";
 import { FIT_CLASSES } from "./fits.ts";
@@ -705,7 +705,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   const overrideOf = (key: string): DimOverride => (st.overrides[key] ??= {});
   const tidy = (key: string) => {
     const o = st.overrides[key];
-    if (o && !o.hidden && !o.tol && !o.fit && !o.thread && !o.prefix && !o.suffix && !o.offset && !o.at) delete st.overrides[key];
+    if (o && !o.hidden && !o.tol && !o.fit && !o.thread && !o.prefix && !o.suffix && !o.offset && !o.at && o.dp === undefined) delete st.overrides[key];
   };
   const numOf = (v: string): number | null => {
     const n = Number(v.replace(/^\+/, ""));
@@ -763,6 +763,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         paintTol();
       }, "dd-tolkind")),
       tolBox,
+      row("Decimal places", select("dd-dimdp", [{ v: "", label: "Sheet" }, ...decimalOptions()], o.dp === undefined ? "" : String(o.dp), (v) => change(() => { if (v === "") delete overrideOf(key).dp; else overrideOf(key).dp = Number(v); tidy(key); }))),
       ...(key.startsWith("dia:") ? [row("Thread", threadField(key, o.thread ?? ""))] : []),
       row("Prefix", text("dd-prefix", o.prefix ?? "", (v) => change(() => { if (v) overrideOf(key).prefix = v; else delete overrideOf(key).prefix; tidy(key); }), "wide")),
       row("Suffix", text("dd-suffix", o.suffix ?? "", (v) => change(() => { if (v) overrideOf(key).suffix = v; else delete overrideOf(key).suffix; tidy(key); }), "wide")),
@@ -860,6 +861,41 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     const own = host.partMaterial();
     return [{ v: "", label: own ?? "None" }, ...(own ? [{ v: "none", label: "None" }] : []), ...host.materials().filter((m) => m !== own).map((m) => ({ v: m, label: m }))];
   };
+  /** A class of decimals as the tolerance block names it: X.XX in millimeters, .XX in inches. */
+  const classLabel = (d: number) => (st.units === "inch" ? "" : "X") + (d ? "." + "X".repeat(d) : "");
+  /** The choices of decimals: the classes of the tolerance block with their tolerances, or 0 to 4. */
+  const decimalOptions = () =>
+    st.tolStyle === "block"
+      ? TOL_CLASSES[st.units].map((d, i) => {
+          const t = st.tolBlock[st.units][i];
+          return { v: String(d), label: t > 0 ? `${classLabel(d)}  \u00b1${t.toFixed(Math.max(d, (String(t).split(".")[1] ?? "").length))}` : classLabel(d) };
+        })
+      : [0, 1, 2, 3, 4].map((n) => ({ v: String(n), label: String(n) }));
+  const UNIT_NOTES = { mm: "ALL DIMENSIONS ARE IN MILLIMETERS.", inch: "ALL DIMENSIONS ARE IN INCHES; VALUES IN [ ] ARE IN MILLIMETERS." };
+  const setUnits = (u: DrawingSettings["units"]) =>
+    change(() => {
+      const was = st.units;
+      st.units = u;
+      // The default class follows the units, and so does the note that names them.
+      if (st.tolStyle === "block" && !TOL_CLASSES[u].includes(st.decimals)) st.decimals = u === "inch" ? 3 : 1;
+      st.generalNotes = st.generalNotes
+        .split("\n")
+        .map((t) => (t.trim().toUpperCase() === UNIT_NOTES[was] ? UNIT_NOTES[u] : t))
+        .join("\n");
+    });
+  const today = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  // Revision letters leave out I, O, Q, S, X and Z (ASME Y14.35).
+  const REV_LETTERS = "ABCDEFGHJKLMNPRTUVWY";
+  const nextRev = () => {
+    const last = st.revisions[st.revisions.length - 1]?.rev.trim().toUpperCase() ?? "";
+    if (!last) return "A";
+    if (/^\d+$/.test(last)) return String(Number(last) + 1);
+    const k = REV_LETTERS.indexOf(last);
+    return k >= 0 && last.length === 1 ? (REV_LETTERS[k + 1] ?? "") : "";
+  };
   const build = () => {
     side.replaceChildren(
       checkBox,
@@ -867,6 +903,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       row("Sheet size", select("dd-sheet", [{ v: "auto", label: "Auto (smallest ANSI)" }, ...SHEETS.map((s) => ({ v: s.size, label: s.label }))], st.sheet, (v) => change(() => (st.sheet = v as DrawingSettings["sheet"])))),
       row("Scale", select("dd-scale", scaleOptions(), String(st.scale), (v) => change(() => (st.scale = v === "auto" ? "auto" : Number(v))))),
       h("div", { class: "ddlg-row ddlg-slider" }, scaleSlider()),
+      toggle("dd-zones", "Zones around the border", () => st.zones, (v) => change(() => (st.zones = v))),
       h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-resetpos", title: "Put every view, dimension and note moved or resized by hand back where the sheet places it, at the sheet scale", disabled: !moved(), onclick: resetPositions }, "Reset layout")),
       h("h4", {}, "Views"),
       h("div", { class: "ddlg-checks" },
@@ -895,11 +932,16 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       h("button", { type: "button", class: "btn", id: "dd-detadd", onclick: () => startPlacing(st.details.length) }, "Add detail view"),
       h("h4", {}, "Dimensions"),
       row("Positions", seg([{ v: "baseline", label: "Baseline" }, { v: "ordinate", label: "Ordinate" }], () => st.dimStyle, (v) => change(() => (st.dimStyle = v as DrawingSettings["dimStyle"])), "dd-style")),
-      row("Decimal places", select("dd-decimals", [0, 1, 2, 3, 4].map((n) => ({ v: String(n), label: String(n) })), String(st.decimals), (v) => change(() => (st.decimals = Number(v))))),
-      row("Units", seg([{ v: "mm", label: "mm" }, { v: "inch", label: "inch [mm]" }], () => st.units, (v) => change(() => (st.units = v as DrawingSettings["units"])), "dd-units")),
+      row("Tolerances", seg([{ v: "block", label: "By decimals" }, { v: "note", label: "One note" }], () => st.tolStyle, (v) => { change(() => (st.tolStyle = v as DrawingSettings["tolStyle"])); build(); }, "dd-tolstyle")),
+      row("Decimal places", select("dd-decimals", decimalOptions(), String(st.decimals), (v) => change(() => (st.decimals = Number(v))))),
+      row("Units", seg([{ v: "mm", label: "mm" }, { v: "inch", label: "inch [mm]" }], () => st.units, (v) => { setUnits(v as DrawingSettings["units"]); build(); }, "dd-units")),
       selBox,
       hiddenBox,
       h("h4", {}, "Notes"),
+      h("div", { class: "ddlg-note" },
+        h("label", { for: "dd-gnotes" }, "General notes, one per line, numbered on the sheet"),
+        area("dd-gnotes", st.generalNotes, (v) => change(() => (st.generalNotes = v))),
+      ),
       ...st.notes.map((n, i) =>
         h("div", { class: "ddlg-note", "data-note": String(i) },
           area(`dd-note${i}`, n.text, (v) => change(() => (st.notes[i].text = v))),
@@ -914,10 +956,49 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       h("h4", {}, "Title block"),
       row("Material", select("dd-material", materialOptions(), st.material, (v) => change(() => (st.material = v)))),
       row("Quantity", text("dd-qty", st.quantity, (v) => change(() => (st.quantity = v)), "short")),
-      row("General tolerance", text("dd-tol", st.tolerance, (v) => change(() => (st.tolerance = v)), "wide")),
+      ...(st.tolStyle === "block"
+        ? [
+            ...TOL_CLASSES[st.units].map((d, i) =>
+              row(`${classLabel(d)} \u00b1 (${st.units === "inch" ? "in" : "mm"})`, text(`dd-tolc${i}`, st.tolBlock[st.units][i] > 0 ? String(st.tolBlock[st.units][i]) : "", (v) => {
+                const n = v.trim() === "" ? 0 : numOf(v);
+                if (n !== null && n >= 0) change(() => (st.tolBlock[st.units][i] = n));
+              }, "short")),
+            ),
+            row("Angles \u00b1 (\u00b0)", text("dd-tolang", st.tolAngle > 0 ? String(st.tolAngle) : "", (v) => {
+              const n = v.trim() === "" ? 0 : numOf(v);
+              if (n !== null && n >= 0) change(() => (st.tolAngle = n));
+            }, "short")),
+          ]
+        : [row("General tolerance", text("dd-tol", st.tolerance, (v) => change(() => (st.tolerance = v)), "wide"))]),
       row("Drawn by", text("dd-by", st.drawnBy, (v) => change(() => (st.drawnBy = v)), "wide")),
       row("Drawing number", text("dd-num", st.number, (v) => change(() => (st.number = v)), "wide")),
       row("Revision", text("dd-rev", st.revision, (v) => change(() => (st.revision = v)), "short")),
+      h("h4", {}, "Revisions"),
+      ...st.revisions.map((r, i) =>
+        h("div", { class: "ddlg-detail", "data-rev": String(i) },
+          row("Rev", text(`dd-revr${i}`, r.rev, (v) => change(() => {
+            // The revision of the title block follows the latest line of the block.
+            if (i === st.revisions.length - 1 && st.revision === st.revisions[i].rev) {
+              st.revision = v;
+              const f = side.querySelector("#dd-rev") as HTMLInputElement | null;
+              if (f) f.value = v;
+            }
+            st.revisions[i].rev = v;
+          }), "short")),
+          row("Description", text(`dd-revd${i}`, r.description, (v) => change(() => (st.revisions[i].description = v)), "wide")),
+          row("Date", text(`dd-revt${i}`, r.date, (v) => change(() => (st.revisions[i].date = v)), "wide")),
+          row("Approved", text(`dd-reva${i}`, r.approved, (v) => change(() => (st.revisions[i].approved = v)), "wide")),
+          h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: `dd-revdel${i}`, onclick: () => { change(() => st.revisions.splice(i, 1)); build(); } }, "Delete")),
+        ),
+      ),
+      h("button", { type: "button", class: "btn", id: "dd-revadd", title: "A line of the revision block in the upper right corner", onclick: () => {
+        change(() => {
+          st.revisions.push({ rev: nextRev(), description: "", date: today(), approved: "" });
+          st.revision = st.revisions[st.revisions.length - 1].rev;
+        });
+        build();
+        (side.querySelector(`#dd-revd${st.revisions.length - 1}`) as HTMLInputElement | null)?.focus();
+      } }, "Add revision"),
     );
     renderSelected();
     renderHidden();

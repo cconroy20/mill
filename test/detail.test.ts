@@ -7,6 +7,7 @@ import { Engine } from "../src/engine.ts";
 import type { Prim, SheetPrim } from "../src/dxf.ts";
 import { clipToCircle } from "../src/detail.ts";
 import { drawingSheet } from "../src/drawing.ts";
+import { drawingOf } from "../src/model.ts";
 import { holeNotes } from "../src/holes.ts";
 
 before(async () => {
@@ -88,6 +89,11 @@ test("fit classes: a size gets the class and its limits; a diameter callout the 
   assert.equal(sheet.dims.find((d) => d.key === "dia:top:12")?.text, "Ø12 H7 (+0.018/0)");
   const of = (k: string) => texts(sheet.prims.filter((p) => p.key === k));
   assert.deepEqual(of("overall:x"), ["80 h9", "0", "-0.074"]);
+  // With a tolerance block a fitted size stays a plain basic size; a size with limits of its own takes their decimals.
+  const block = drawingSheet(eng.body, { name: "f", date: "x" }, { ...drawingOf(), overrides: { "dia:top:12": { fit: "H7" }, "dia:top:6": { tol: { sym: 0.05 } }, "overall:x": { fit: "h9" } } });
+  assert.equal(block.dims.find((d) => d.key === "dia:top:12")?.text, "Ø12 H7 (+0.018/0)");
+  assert.equal(block.dims.find((d) => d.key === "dia:top:6")?.text, "4X Ø6.00 ±0.05");
+  assert.deepEqual(texts(block.prims.filter((p) => p.key === "overall:x")), ["80 h9", "0", "-0.074"]);
   eng.dispose();
 });
 
