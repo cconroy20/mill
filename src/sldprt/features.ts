@@ -3321,6 +3321,10 @@ export class FeatureImporter {
       if (this.suppressing) feat.suppressed = true;
       return feat;
     };
+    if (kind === "fillet" && !this.suppressing && this.inTurn(f, id, size, listed, sigs, metas, which, faces, make)) {
+      this.base = null;
+      return;
+    }
     this.doc.push(make(sigs));
     const res = this.build();
     if (res.errors[id] && /faulty vertices/.test(res.errors[id]) && !this.turned) {
@@ -3348,6 +3352,91 @@ export class FeatureImporter {
       for (const k of out) faces.delete(`${f.record.id}:${k}`);
     }
     this.base = null;
+  }
+
+  /**
+   * Edges of a fillet that end at one vertex, at an angle (the round of a corner of a block, and above it the round of
+   * the flared corner of a flange: ftc_07 Fillet1). The kernel rounds such edges together and puts a patch at the
+   * vertex; SolidWorks rounds them as if one after the other, so that each round runs into the faces of the other edge
+   * and the two rounds meet. Later blends name the edges between those faces. Each way is built: all edges at once, and
+   * in steps, the edges between older faces first or the edges between newer faces first. The way whose part holds the
+   * most of the edges that later blends name is kept, the single fillet when no way holds more. True if a way in steps
+   * was kept (its fillets are in the document and the part is built).
+   */
+  private inTurn(f: SwFeature, id: string, radius: number, listed: (SwEdge | null)[], sigs: EdgeSig[], metas: EdgeMeta[], which: number[], faces: Map<string, string>, make: (edges: EdgeSig[]) => Feature): boolean {
+    const near = (p: V3, q: V3): boolean => norm(sub(p, q)) < 1e-6 * (1 + norm(p));
+    // The vertices where edges of the blend end. A junction is a vertex where exactly two straight edges of the blend
+    // meet at an angle; edges that meet at any other vertex (three rounds at the corner of a block) are rounded together.
+    const verts: V3[] = [];
+    for (const m of metas) for (const p of [m.a, m.b]) if (!verts.some((q) => near(p, q))) verts.push(p);
+    const group = metas.map((_, j) => j);
+    const root = (j: number): number => (group[j] === j ? j : (group[j] = root(group[j])));
+    let junctions = 0;
+    for (const p of verts) {
+      const at = metas.map((m, j) => (near(m.a, p) || near(m.b, p) ? j : -1)).filter((j) => j >= 0);
+      const [x, y] = at.map((j) => metas[j]);
+      if (at.length === 2 && x.type === "LINE" && y.type === "LINE" && Math.abs(dot(unit(x.d), unit(y.d))) < 1 - 1e-6) junctions++;
+      else for (const j of at.slice(1)) group[root(j)] = root(at[0]);
+    }
+    if (!junctions) return false;
+    const here = this.index.get(f.record.id) ?? 0;
+    const probes: SwEdge[] = [];
+    for (const g of this.tree.features) {
+      if ((this.index.get(g.record.id) ?? -1) <= here || !g.edges) continue;
+      for (const e of g.edges) if (e.faces.slice(0, 2).some((n) => n.feature === f.record.id)) probes.push(e);
+    }
+    if (!probes.length) return false;
+    // Each group of edges rounded together takes the age of its newest edge: the later of the features of the two
+    // faces of an edge. The steps run through the ages, oldest or newest first.
+    const age = (j: number): number => Math.max(...(listed[which[j]]?.faces.slice(0, 2).map((n) => this.index.get(n.feature) ?? -1) ?? [-1]));
+    const groupAge = new Map<number, number>();
+    metas.forEach((_, j) => groupAge.set(root(j), Math.max(groupAge.get(root(j)) ?? -1, age(j))));
+    const stepsOf = (olderFirst: boolean): number[][] => {
+      const ages = [...new Set(groupAge.values())].sort((u, v) => (olderFirst ? u - v : v - u));
+      return ages.map((g) => metas.map((_, j) => j).filter((j) => groupAge.get(root(j)) === g));
+    };
+    // The features of a way in steps, and the face names of the blend (each face is named by the fillet of its step).
+    const wayOf = (steps: number[][]): { feats: Feature[]; names: Map<string, string> } => {
+      const stepId = (s: number): string => (s === 0 ? id : `${id}t${s}`);
+      const feats = steps.map((js, s): Feature => ({ id: stepId(s), name: s === 0 ? f.record.name : `${f.record.name} (${s + 1})`, type: "fillet", radius, edges: js.map((j) => sigs[j]) }));
+      const names = new Map(faces);
+      steps.forEach((js, s) => {
+        for (const j of js) {
+          const key = `${f.record.id}:${which[j] + 1}`;
+          const was = names.get(key);
+          if (was?.startsWith(`${id}.f:`) && metas[j].name && was === `${id}.f:${metas[j].name}`) names.set(key, `${stepId(s)}.f:${metas[j].name}`);
+        }
+      });
+      return { feats, names };
+    };
+    // The edges that later blends name, found in the part built with these features; -1 if the part cannot be built.
+    const found = (feats: Feature[], names: Map<string, string>): number => {
+      this.made.set(f.record.id, { id, kind: "fillet", faces: names });
+      this.doc.push(...feats);
+      const r = this.build();
+      const n = feats.some((x) => r.errors[x.id]) ? -1 : probes.filter((e) => this.edgeOf(e, r)).length;
+      this.doc.splice(this.doc.length - feats.length, feats.length);
+      return n;
+    };
+    const together = found([make(sigs)], faces);
+    let best: { feats: Feature[]; names: Map<string, string>; n: number; label: string } | null = null;
+    for (const olderFirst of [true, false]) {
+      const steps = stepsOf(olderFirst);
+      if (steps.length < 2) continue;
+      const way = wayOf(steps);
+      const n = found(way.feats, way.names);
+      if (n > together && (!best || n > best.n)) best = { ...way, n, label: `in ${steps.length} steps, the edges between ${olderFirst ? "older" : "newer"} faces first` };
+    }
+    if (!best) {
+      this.made.set(f.record.id, { id, kind: "fillet", faces });
+      this.build();
+      return false;
+    }
+    this.made.set(f.record.id, { id, kind: "fillet", faces: best.names });
+    this.doc.push(...best.feats);
+    this.build();
+    this.notes.push(`${f.record.name}: rounded ${best.label} (the part then holds ${best.n} of the ${probes.length} edges that later blends name, ${Math.max(together, 0)} with one fillet)`);
+    return true;
   }
 
   /**
