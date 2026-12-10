@@ -156,3 +156,64 @@ test("a move and an orient carry every body", () => {
   near(oriented.bbox!.max[0], 35);
   near(oriented.volume, 12000);
 });
+
+/** One extrude of two rectangles apart: x 0-10 and x 30-40, y 0-10, 5 high. */
+const pair = (id: string, x0: number, h: number, more: Partial<Feature> = {}): Feature[] => [
+  { id: `${id}s`, type: "sketch", name: `${id}s`, plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: x0 + 5, y: 5, w: 10, h: 10 }, { type: "rect", x: x0 + 35, y: 5, w: 10, h: 10 }] },
+  { id, type: "extrude", name: id, sketch: `${id}s`, distance: h, op: "add", ...more } as Feature,
+];
+
+test("one add of separate solids makes a body of each", () => {
+  const eng = new Engine();
+  const r = eng.rebuild(pair("p", 0, 5));
+  assert.deepEqual(r.errors, {});
+  assert.deepEqual(r.bodies!.map((b) => b.id), ["p", "p:2"]);
+  near(r.volume, 1000);
+  const v = volumes(eng);
+  near(v.p, 500);
+  near(v["p:2"], 500);
+});
+
+test("a later add of separate solids joins the body each touches and makes a body of the one that touches none", () => {
+  // Block A (x 0-20, 5 high); the pair is 8 high: one rectangle stands on A, the other (x 55-65) apart.
+  const eng = new Engine();
+  const feats: Feature[] = [
+    ...block("a", 0, 0, 20, 10, 5),
+    { id: "qs", type: "sketch", name: "qs", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 10, y: 5, w: 10, h: 10 }, { type: "rect", x: 60, y: 5, w: 10, h: 10 }] },
+    { id: "q", type: "extrude", name: "q", sketch: "qs", distance: 8, op: "add" } as Feature,
+  ];
+  const r = eng.rebuild(feats);
+  assert.deepEqual(r.errors, {});
+  assert.equal(r.bodies!.length, 2);
+  const v = volumes(eng);
+  const sorted = Object.values(v).sort((x, y) => x - y);
+  near(sorted[0], 800);
+  near(sorted[1], 1300);
+});
+
+test("Delete Bodies removes the picked bodies, or with keep all the others", () => {
+  const eng = new Engine();
+  const base = [...block("a", 0, 0, 10, 10, 5), ...block("b", 20, 0, 30, 10, 5, { newBody: true }), ...block("c", 40, 0, 50, 10, 5, { newBody: true })];
+  let r = eng.rebuild([...base, { id: "d", type: "deletebodies", name: "d", bodies: ["b"] } as Feature]);
+  assert.deepEqual(r.errors, {});
+  assert.deepEqual(r.bodies!.map((b) => b.id), ["a", "c"]);
+  near(r.volume, 1000);
+  r = eng.rebuild([...base, { id: "d", type: "deletebodies", name: "d", bodies: ["b"], keep: true } as Feature]);
+  assert.deepEqual(r.errors, {});
+  assert.equal(r.bodies, undefined);
+  near(r.volume, 500);
+  // A later cut sees only the bodies left.
+  r = eng.rebuild([...base, { id: "d", type: "deletebodies", name: "d", bodies: ["a", "c"] } as Feature, ...hole("k", 25, 5, 2)]);
+  assert.deepEqual(r.errors, {});
+  assert.ok(r.volume < 500);
+});
+
+test("Delete Bodies reports a missing body, an empty pick and the removal of every body", () => {
+  const eng = new Engine();
+  const base = [...block("a", 0, 0, 10, 10, 5), ...block("b", 20, 0, 30, 10, 5, { newBody: true })];
+  const err = (f: Partial<Feature>): string => Object.values(eng.rebuild([...base, { id: "d", type: "deletebodies", name: "d", ...f } as Feature]).errors).join("|");
+  assert.match(err({ bodies: ["zz"] }), /no longer there/);
+  assert.match(err({ bodies: [] }), /Pick the bodies/);
+  assert.match(err({ bodies: ["a", "b"] }), /at least one body/);
+  assert.match(err({ bodies: ["zz"], keep: true } as Partial<Feature>), /no longer there/);
+});

@@ -402,6 +402,16 @@ export interface CombineFeature extends FeatureBase {
 }
 
 /**
+ * Bodies removed from the part: the bodies of `bodies` are deleted, or with `keep` every body except those. The part
+ * must keep at least one body.
+ */
+export interface DeleteBodiesFeature extends FeatureBase {
+  type: "deletebodies";
+  bodies: string[];
+  keep?: boolean;
+}
+
+/**
  * A reference plane: a plane to draw a profile on and to mirror across. The plane starts as `from`. With `about`,
  * the plane passes through that line and is turned about the line by `angle` degrees (0 keeps the tilt of `from`);
  * a line that crosses `from` is first laid along it. `offset` then moves the plane along its own normal. A
@@ -509,6 +519,7 @@ export type Feature =
   | HoleFeature
   | MirrorFeature
   | CombineFeature
+  | DeleteBodiesFeature
   | PlaneFeature
   | AxisFeature
   | OrientFeature

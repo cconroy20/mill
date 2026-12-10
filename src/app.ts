@@ -2659,6 +2659,7 @@ const FEATURE_ICON: Record<Feature["type"], string> = {
   pattern: "pattern",
   mirror: "mirror",
   combine: "plus",
+  deletebodies: "cut",
   plane: "plane",
   axis: "axis",
 };
@@ -3891,6 +3892,12 @@ function renderInspectorBody(): void {
       el.append(bodyChecks("Tools", pool.filter((id) => id !== f.target), () => f.tools, (ids) => edit(() => (f.tools = ids)), 1));
       break;
     }
+    case "deletebodies": {
+      const pool = bodiesBefore(f.id);
+      el.append(segField("Mode", [["delete", "Delete"], ["keep", "Keep"]], () => (f.keep ? "keep" : "delete"), (v) => edit(() => (f.keep = v === "keep" || undefined))));
+      el.append(bodyChecks("Bodies", pool, () => f.bodies, (ids) => edit(() => (f.bodies = ids)), 1));
+      break;
+    }
     case "plane": {
       planeInspector(el, f, set);
       break;
@@ -4057,9 +4064,21 @@ function toolCombine(): void {
   addFeature({ id: newId("cb"), type: "combine", name: nextName(features(), "Combine"), op: "add", target: ids[0], tools: [ids[1]] });
 }
 
+/** Delete Bodies: bodies removed from the part, or every body but the picked ones (Tools menu). */
+function toolDeleteBodies(): void {
+  if (state.mode.kind !== "idle") return;
+  const ids = (state.result?.bodies ?? []).map((b) => b.id);
+  if (ids.length < 2) {
+    toast("The part has one body");
+    return;
+  }
+  addFeature({ id: newId("db"), type: "deletebodies", name: nextName(features(), "Delete Bodies"), bodies: [ids[ids.length - 1]] });
+}
+
 function typeLabel(f: Feature): string {
   if (f.type === "extrude") return f.op === "cut" ? "Cut" : "Extrude";
   if (f.type === "pushpull") return "Push/Pull";
+  if (f.type === "deletebodies") return "Delete Bodies";
   return f.type === "sketch" ? "Profile" : f.type[0].toUpperCase() + f.type.slice(1);
 }
 
@@ -7468,6 +7487,9 @@ function runCommand(command: string, arg: any): void {
     case "combine":
       if (!asm.active) toolCombine();
       break;
+    case "deletebodies":
+      if (!asm.active) toolDeleteBodies();
+      break;
     case "com":
       if (asm.active) asm.toggleCom();
       break;
@@ -7940,7 +7962,7 @@ const asm = new AssemblyUI({
     result: () => measure.result(),
   },
   order: { move: moveRow, rollback: () => rollbackUpTo() ?? null, setRollback: setRollback },
-  actions: { toolSketch, startSketch, finishSketch, toolExtrude, toolEdgeFeature, toolShell, toolDraft, toolMove, runCommand, toolHole, enterHolePlace, toolPattern, toolMirror, toolCombine, toolRevolve, editSketch, selectFeature, deleteFeature, undo, redo, enterPickRefs, exitPickRefs },
+  actions: { toolSketch, startSketch, finishSketch, toolExtrude, toolEdgeFeature, toolShell, toolDraft, toolMove, runCommand, toolHole, enterHolePlace, toolPattern, toolMirror, toolCombine, toolDeleteBodies, toolRevolve, editSketch, selectFeature, deleteFeature, undo, redo, enterPickRefs, exitPickRefs },
 };
 
 void main();
