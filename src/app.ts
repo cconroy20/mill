@@ -102,8 +102,15 @@ import { canMove, featureBlocks, moveBlock, moveFeature } from "./order.ts";
 import type { FeatureBlock } from "./order.ts";
 import { applyHoleNumbers, chamferNotes, defaultHole, drillPointLength, HOLE_STANDARDS, holeNotes, holeNumbers, INSERT_SOURCE, INSERTS, insertOf, sizeOf, standardOf } from "./holes.ts";
 
-/** What a new sketch turns into when it is finished. */
-type Then = "add" | "cut" | "revolve";
+/**
+ * What a new sketch becomes when finished: an extrude or a cut, a revolve, or (for a profile started from the guide of
+ * Loft, Sweep or Sheet) a plain profile, after which that tool runs again.
+ */
+type Then = "add" | "cut" | "revolve" | ProfileFor;
+/** A tool that is built from profiles drawn first. */
+type ProfileFor = "loft" | "sweep" | "sheet";
+const PROFILE_FOR: Record<string, ProfileFor> = { Loft: "loft", Sweep: "sweep", "Sheet metal": "sheet" };
+const profileFor = (then: Then | undefined): then is ProfileFor => then === "loft" || then === "sweep" || then === "sheet";
 
 type Mode =
   | { kind: "idle" }
@@ -679,6 +686,15 @@ function finishSketch(save: boolean): void {
     const sk: SketchFeature = { id: m.id, type: "sketch", name: nextName(features(), "Profile"), plane: m.plane, profiles, ...(dims.length ? { dims } : {}) };
     edit(() => insertAtBar(sk));
     selectFeature(sk.id);
+  } else if (save && m.isNew && profiles.length && profileFor(m.then)) {
+    // A profile for a loft, a sweep or a sheet is kept unchanged. The tool then runs again. With the profiles complete
+    // the tool builds the feature; otherwise the side panel lists the missing profiles.
+    const sk: SketchFeature = { id: m.id, type: "sketch", name: nextName(features(), "Profile"), plane: m.plane, profiles, ...(dims.length ? { dims } : {}) };
+    edit(() => insertAtBar(sk));
+    state.selFeature = null;
+    if (m.then === "loft") toolLoft();
+    else if (m.then === "sweep") toolSweep();
+    else toolSheet();
   } else if (save && m.isNew && profiles.length) {
     const sk: SketchFeature = { id: m.id, type: "sketch", name: nextName(features(), "Profile"), plane: m.plane, profiles, ...(dims.length ? { dims } : {}) };
     const hasBody = !!state.result?.mesh;
@@ -686,7 +702,7 @@ function finishSketch(save: boolean): void {
     if (m.then === "revolve") {
       made = { id: newId("rv"), type: "revolve", name: nextName(features(), "Revolve"), sketch: sk.id, axis: "y", angle: 360, op: "add" };
     } else {
-      const op = m.then ?? "add";
+      const op = m.then === "cut" ? "cut" : "add";
       made = {
         id: newId("ex"),
         type: "extrude",
@@ -741,9 +757,8 @@ function toolLoft(): void {
       lines: [
         "A loft is one solid through two or more profiles that lie on different planes.",
         free.length === 1 ? `This part has one profile a loft can use (${free[0].name}). One more is needed.` : "This part has no profile a loft can use yet.",
-        "1. Draw the first profile: one closed shape.",
-        "2. Draw the second profile. In the panel of that profile, set Plane offset to lift the profile off the first.",
-        "3. Click Loft.",
+        "1. Click Profile and draw the first profile: one closed shape.",
+        "2. Click Profile again and draw the next profile on another plane, such as a reference plane or a face. The loft is built when two profiles are ready.",
       ],
     });
     return;
@@ -773,9 +788,8 @@ function toolSweep(): void {
       lines: [
         "A sweep carries a cross-section along a path.",
         path ? `The path is there (${path.name}). The cross-section is needed next.` : section ? "A cross-section is there. The path is needed next." : "This part has no path and no cross-section yet.",
-        "1. Draw the path in one profile: lines and arcs, ended with Shift+Enter, or one circle for a ring.",
-        "2. Draw the cross-section in a second profile, where the path starts, on a plane the path leaves squarely.",
-        "3. Click Sweep.",
+        "1. Click Profile and draw the path: lines and arcs, ended with Shift+Enter, or one circle for a ring.",
+        "2. Click Profile again and draw the cross-section where the path starts, on a plane that the path leaves squarely. The sweep is built when both are ready.",
       ],
     });
     return;
@@ -803,8 +817,7 @@ function toolSheet(): void {
       title: "Sheet metal",
       lines: [
         "A sheet metal part is bent along a chain of lines, or cut flat from a closed shape.",
-        "1. Draw the profile: lines ended with Shift+Enter for a bent sheet, or a closed shape for a flat plate.",
-        "2. Click Sheet.",
+        "1. Click Profile and draw the profile: lines ended with Shift+Enter for a bent sheet, or a closed shape for a flat plate. The sheet is built when the profile is finished.",
       ],
     });
     return;
@@ -2457,9 +2470,9 @@ function renderToolbar(): void {
     sep(),
     t("extrude", "Extrude", "Extrude a profile. Drag the arrow away from the part to add material, or into the part to cut (E)", () => toolExtrude("add"), { active: then === "add" || then === "cut" }),
     t("revolve", "Revolve", "Revolve a profile around an axis", () => toolRevolve(), { active: then === "revolve" }),
-    t("loft", "Loft", "Loft: a solid through two or more profiles on different planes", () => toolLoft(), { active: guide?.title === "Loft" }),
-    t("sweep", "Sweep", "Sweep: carry the cross-section drawn in one profile along the path drawn in another", () => toolSweep(), { active: guide?.title === "Sweep" }),
-    t("sheet", "Sheet", "Sheet metal: bend a sheet along a chain of lines, or make a flat plate from a closed shape. Export > Flat Pattern lays the sheet flat", () => toolSheet(), { active: guide?.title === "Sheet metal" }),
+    t("loft", "Loft", "Loft: a solid through two or more profiles on different planes", () => toolLoft(), { active: guide?.title === "Loft" || then === "loft" }),
+    t("sweep", "Sweep", "Sweep: carry the cross-section drawn in one profile along the path drawn in another", () => toolSweep(), { active: guide?.title === "Sweep" || then === "sweep" }),
+    t("sheet", "Sheet", "Sheet metal: bend a sheet along a chain of lines, or make a flat plate from a closed shape. Export > Flat Pattern lays the sheet flat", () => toolSheet(), { active: guide?.title === "Sheet metal" || then === "sheet" }),
     sep(),
     t("fillet", "Fillet", "Round edges: click Fillet, then the edges (F)", () => toolEdgeFeature("fillet"), { body: true, active: picking === "fillet" }),
     t("chamfer", "Chamfer", "Bevel edges: click Chamfer, then the edges", () => toolEdgeFeature("chamfer"), { body: true, active: picking === "chamfer" }),
@@ -2584,7 +2597,12 @@ function renderBanner(): void {
   renderHistoryButtons();
   if (m.kind === "pickPlane") {
     // A tool that was started with no profile says why a plane is asked for.
-    const why = m.then === "revolve" ? "Revolve starts with a profile: pick a plane or a flat face" : m.then ? "Extrude starts with a profile: pick a plane or a flat face" : "Pick a plane or a flat face";
+    const why =
+      m.then === "revolve" ? "Revolve starts with a profile: pick a plane or a flat face"
+      : m.then === "loft" ? "A profile for the loft: pick a plane, a reference plane or a flat face"
+      : m.then === "sweep" ? "A profile for the sweep: pick a plane, a reference plane or a flat face"
+      : m.then === "sheet" ? "The profile of the sheet: pick a plane or a flat face"
+      : m.then ? "Extrude starts with a profile: pick a plane or a flat face" : "Pick a plane or a flat face";
     el.append(h("span", { class: "title" }, why), tb("close", "Cancel", "Cancel (Esc)", cancelMode));
   } else if (m.kind === "sketch") {
     const t = (tool: SketchTool, icon: string, label: string, key: string) =>
@@ -3476,7 +3494,7 @@ function renderInspectorBody(): void {
     el.append(h("h3", { html: ICONS[g.icon] ?? "" }, h("span", {}, g.title)));
     el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => { guide = null; renderInspector(); } }, "✕"));
     g.lines.forEach((line, i) => el.append(h("div", { class: i === 1 ? "note guide-now" : "note", "data-key": i === 1 ? "guide-now" : undefined }, line)));
-    el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "guide-profile", onclick: () => { guide = null; toolSketch(); } }, "Profile")));
+    el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "guide-profile", onclick: () => { guide = null; toolSketch(PROFILE_FOR[g.title]); } }, "Profile")));
     return;
   }
   if (shapesOpen && m.kind === "idle") {
@@ -3843,8 +3861,20 @@ function renderInspectorBody(): void {
     }
     case "mirror": {
       const planes = datumsBefore(f, "plane");
-      const from = f.source ? features().find((g) => g.id === f.source) : undefined;
-      if (f.source) el.append(h("div", { class: "field" }, h("label", {}, "Feature"), h("span", { class: "refname" }, from?.name ?? "missing")));
+      // The whole part or a single feature: an extrude, revolve, loft, sweep or hole made before the mirror.
+      const sources = features().slice(0, features().indexOf(f)).filter((g) => g.type === "extrude" || g.type === "revolve" || g.type === "loft" || g.type === "sweep" || g.type === "hole");
+      const what = h("select", { "data-key": "mirror-source", title: "Mirror the whole part or a single feature. The copy lies on the other side of the plane" });
+      what.append(h("option", { value: "", selected: !f.source }, "The whole part"));
+      for (const g of sources) what.append(h("option", { value: g.id, selected: f.source === g.id }, g.name));
+      if (f.source && !sources.some((g) => g.id === f.source)) what.append(h("option", { value: f.source, selected: true }, "A missing feature"));
+      what.addEventListener("change", () => {
+        edit(() => {
+          if (what.value) f.source = what.value;
+          else delete f.source;
+        });
+        renderInspector();
+      });
+      el.append(h("div", { class: "field" }, h("label", {}, "Mirror"), what));
       el.append(
         segField<string>("About", [["YZ", "YZ"], ["XZ", "XZ"], ["XY", "XY"], ...planes.map((g): [string, string] => [g.id, g.name])], () => f.datum ?? f.plane, (v) =>
           edit(() => {
