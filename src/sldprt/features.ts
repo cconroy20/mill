@@ -1827,6 +1827,17 @@ export class FeatureImporter {
     return 0;
   }
 
+  /** The signed height of the start cap of the feature above the profile plane (along the Mill normal), or 0 if it has none. */
+  private startHeight(f: SwFeature, sketch: string): number {
+    const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+    for (const face of this.solid?.faces ?? []) {
+      if (face.type !== "PLANE" || !face.p || !face.n || Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
+      const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && x.values[0] === 0 && x.values.slice(1).every((y) => y === 0));
+      if (part) return dot(sub(face.p, fr.o), fr.n);
+    }
+    return 0;
+  }
+
   /**
    * The profile `id` as a hole in a larger rectangle (the cut of what lies outside the outline), when the one outline
    * of the profile spans the whole section of the part in its plane; null otherwise. The new profile is added to the
@@ -2249,6 +2260,12 @@ export class FeatureImporter {
         if (end.type === 2 && d1 > 0) versions.push({ label: `${why}up to next, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
         versions.push({ label: `${why}through all`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, ...dir } });
       } else if (end.type >= 2 && end.type <= 7 && d1 > 0) {
+        // A boss with no depth in the record whose caps lie the same distance on either side of its profile plane ran up
+        // to a vertex, surface or body both ways.
+        if (kind === "extrude" && f.params.D1 === undefined && [3, 4, 7].includes(end.type)) {
+          const top = this.capHeight(f, sketch), start = this.startHeight(f, sketch);
+          if (top && start && Math.abs(top + start) <= 1e-6 * (1 + d1)) versions.push({ label: `${why}${what}, ${d1} mm each way`, feature: { ...base, distance: 2 * d1, symmetric: true } });
+        }
         versions.push({ label: `${why}${what}, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
         // Up to a surface with a depth in the record that the end cap of the stored solid does not have (the depth is
         // an offset or a leftover): the cap is the depth, and the caps decide (see choose).
