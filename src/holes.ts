@@ -294,8 +294,8 @@ export function holeToolProfile(f: HoleFeature, through: number): V2[] {
     pts.push([r, OVERSHOOT]);
   }
   pts.push([r, -d]);
-  // A hole for an insert is printed, not drilled: the bottom is flat.
-  if (!f.throughAll && f.kind !== "insert") pts.push([0, -d - drillPointLength(r)]);
+  // A hole for an insert is printed, not drilled: the bottom is flat, as is the bottom of a flat-bottom hole.
+  if (!f.throughAll && f.kind !== "insert" && !f.flatBottom) pts.push([0, -d - drillPointLength(r)]);
   else pts.push([0, -d]);
   return pts;
 }
@@ -308,7 +308,7 @@ export function holeVolume(f: HoleFeature, through: number): number {
   const r = f.diameter / 2;
   const d = f.throughAll ? through : f.depth;
   let v = Math.PI * r * r * d;
-  if (!f.throughAll && f.kind !== "insert") v += (Math.PI * r * r * drillPointLength(r)) / 3;
+  if (!f.throughAll && f.kind !== "insert" && !f.flatBottom) v += (Math.PI * r * r * drillPointLength(r)) / 3;
   if (f.kind === "counterbore") {
     const R = (f.cboreDia ?? 0) / 2;
     v += Math.PI * (R * R - r * r) * (f.cboreDepth ?? 0);
@@ -346,13 +346,13 @@ const num = (v: number): string => {
  */
 export function holeCallout(f: HoleFeature): string[] {
   const dia = `Ø${num(f.diameter)}`;
-  const depth = f.throughAll ? "THRU" : `${DEPTH} ${num(f.depth)}`;
+  const depth = f.throughAll ? "THRU" : `${DEPTH} ${num(f.depth)}${f.flatBottom && f.kind !== "insert" ? " FLAT BTM" : ""}`;
   const lines: string[] = [];
   if (f.kind === "tapped") {
     const thread = (f.thread ?? `Ø${num(f.diameter)}`).toUpperCase();
     const td = f.threadDepth ?? f.depth;
     lines.push(f.throughAll ? `${thread} THRU` : `${thread} ${DEPTH} ${num(td)}`);
-    if (!f.throughAll) lines.push(`${dia} ${DEPTH} ${num(f.depth)}`);
+    if (!f.throughAll) lines.push(`${dia} ${DEPTH} ${num(f.depth)}${f.flatBottom ? " FLAT BTM" : ""}`);
     return lines;
   }
   lines.push(`${dia} ${depth}`);
