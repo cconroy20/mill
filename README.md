@@ -4,12 +4,11 @@ Mill is a parametric CAD program for the desktop. A part is built from a list of
 
 ## Installation
 
-Each release has a download for four platforms.
+Each release has downloads for the Mac with Apple silicon, Windows and Linux.
 
 | Platform | Download |
 | --- | --- |
 | Mac, Apple silicon | [Mill-mac-arm64.zip](https://github.com/cconroy20/mill/releases/latest/download/Mill-mac-arm64.zip) |
-| Mac, Intel | [Mill-mac-x64.zip](https://github.com/cconroy20/mill/releases/latest/download/Mill-mac-x64.zip) |
 | Windows | [Mill-windows-x64-setup.exe](https://github.com/cconroy20/mill/releases/latest/download/Mill-windows-x64-setup.exe) |
 | Linux | [Mill-linux-x86_64.AppImage](https://github.com/cconroy20/mill/releases/latest/download/Mill-linux-x86_64.AppImage) or [Mill-linux-amd64.deb](https://github.com/cconroy20/mill/releases/latest/download/Mill-linux-amd64.deb) |
 
