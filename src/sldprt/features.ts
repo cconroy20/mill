@@ -238,7 +238,7 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
   if (!profiles.length) {
     // A construction line can close a profile whose other sides are drawn (a notch whose open side lies on the edge
     // of the part): count the construction lines as drawn, once.
-    if (sk.segments.some((g) => g.construction)) return profilesOf({ ...sk, segments: sk.segments.map((g) => ({ ...g, construction: false })) }, sw, mill, swept, thin);
+    if (sk.segments.some((g) => g.construction)) return profilesOf({ ...sk, segments: sk.segments.map((g) => ({ ...g, construction: false })) }, sw, mill, swept, thin, rib, opposite);
     // Two lines that meet at a corner, with nothing else drawn: the cut of a corner whose other two sides lie out in
     // the air beyond the part. The profile is the parallelogram the two lines span (a rectangle for a right corner),
     // and the stored solid decides in the trial whether it cuts what the file's feature cut.
@@ -249,13 +249,41 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
       if (shared !== undefined) {
         const ends = [g, h].map((x) => (x.a === shared ? x.b : x.a));
         const [A0, B0, C] = [pt(ends[0]), pt(ends[1]), pt(shared)];
-        // `opposite`: the parallelogram on the other side of the corner (each line run back through the corner).
-        const A: V2 = opposite ? [2 * C[0] - A0[0], 2 * C[1] - A0[1]] : A0;
-        const B: V2 = opposite ? [2 * C[0] - B0[0], 2 * C[1] - B0[1]] : B0;
-        const D: V2 = [A[0] + B[0] - C[0], A[1] + B[1] - C[1]];
         const maxId = Math.max(g.id, h.id);
         const ids = [ends[0], shared, ends[1]].map((v) => maxId + 1 + v);
         const d = maxId + 2 + Math.max(...ends, shared);
+        sides.set(g.id, `s0.g${g.id}`);
+        sides.set(h.id, `s0.g${h.id}`);
+        if (opposite) {
+          // `opposite`: the cut removes the side of the two lines away from the corner they span. SolidWorks runs the
+          // lines of an open profile on to the edge of the part, so that side is everything but the span: an L-shaped
+          // outline around the corner (three quarters of a parallelogram far larger than the part), whose two inner
+          // sides lie along the lines as drawn.
+          const u: V2 = [A0[0] - C[0], A0[1] - C[1]], v: V2 = [B0[0] - C[0], B0[1] - C[1]];
+          const lu = Math.hypot(...u), lv = Math.hypot(...v);
+          const M = 10 * (Math.hypot(...C) + lu + lv);
+          const at = (a: number, b: number): V2 => [C[0] + (a * M * u[0]) / lu + (b * M * v[0]) / lv, C[1] + (a * M * u[1]) / lu + (b * M * v[1]) / lv];
+          // Points and segments share one count of ids (`next`): the new points and sides take the ids after the last point.
+          const pts: PathPoint[] = [
+            { id: ids[1], ...xy(local(C)) },
+            { id: ids[0], ...xy(local(at(1, 0))) },
+            { id: d, ...xy(local(at(1, -1))) },
+            { id: d + 1, ...xy(local(at(-1, -1))) },
+            { id: d + 2, ...xy(local(at(-1, 1))) },
+            { id: ids[2], ...xy(local(at(0, 1))) },
+          ];
+          const segs2: PathSegment[] = [
+            { id: g.id, a: ids[1], b: ids[0] },
+            { id: d + 3, a: ids[0], b: d },
+            { id: d + 4, a: d, b: d + 1 },
+            { id: d + 5, a: d + 1, b: d + 2 },
+            { id: d + 6, a: d + 2, b: ids[2] },
+            { id: h.id, a: ids[2], b: ids[1] },
+          ];
+          return { profiles: [{ type: "path", pts, segs: segs2, next: d + 7 }], sides };
+        }
+        const [A, B] = [A0, B0];
+        const D: V2 = [A[0] + B[0] - C[0], A[1] + B[1] - C[1]];
         // Points and segments share one count of ids (`next`): the two new sides take the ids after the last point.
         const pts: PathPoint[] = [{ id: ids[0], ...xy(local(A)) }, { id: ids[1], ...xy(local(C)) }, { id: ids[2], ...xy(local(B)) }, { id: d, ...xy(local(D)) }];
         const segs2: PathSegment[] = [
@@ -264,8 +292,6 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
           { id: d + 1, a: ids[2], b: d },
           { id: d + 2, a: d, b: ids[0] },
         ];
-        sides.set(g.id, `s0.g${g.id}`);
-        sides.set(h.id, `s0.g${h.id}`);
         return { profiles: [{ type: "path", pts, segs: segs2, next: d + 3 }], sides };
       }
     }
@@ -462,7 +488,12 @@ export class FeatureImporter {
    * The SolidWorks feature being read: where its Mill features start in the document, the Mill bodies before it, and
    * the bodies its adds and cuts work on (null for Mill's own rule: an add joins what it touches, a cut cuts all).
    */
-  private cur: { f: SwFeature; from: number; before: string[]; scope: BodyScope | null } | null = null;
+  private cur: { f: SwFeature; from: number; before: string[]; scope: BodyScope | null; vol?: Map<string, number> } | null = null;
+  /**
+   * Drafts of extrudes whose lean the stored faces left open (no side face of the extrude is left in the stored solid):
+   * the Mill draft, its name and the body it drafts. A later cut kept to that body that removes nothing turns the lean.
+   */
+  private openDrafts: { id: string; name: string; body: string | undefined }[] = [];
 
   constructor(bytes: Uint8Array) {
     const stream = readStream(bytes, "Contents/Config-0-ResolvedFeatures");
@@ -510,7 +541,7 @@ export class FeatureImporter {
       // A suppressed feature is carried over suppressed, as read; left out when it cannot be.
       this.suppressing = !!f.suppressed && kind !== "sketch" && kind !== "skip";
       const n = this.doc.length;
-      this.startBodies(f, n);
+      this.startBodies(f, n, kind);
       try {
         switch (kind) {
           case "skip":
@@ -669,7 +700,7 @@ export class FeatureImporter {
   }
 
   /** Note the bodies of the part before a feature, and the bodies the feature's adds and cuts work on. */
-  private startBodies(f: SwFeature, from: number): void {
+  private startBodies(f: SwFeature, from: number, kind: Kind): void {
     const before = this.eng.bodyList.map((b) => b.id);
     let scope: BodyScope | null = null;
     const L = f.bodies;
@@ -681,7 +712,9 @@ export class FeatureImporter {
         if (ids.every((x): x is string => !!x && before.includes(x))) scope = { bodies: ids };
       }
     }
-    this.cur = { f, from, before, scope };
+    // The volume of each body a cut works on: a cut that SolidWorks kept to named bodies changed each of them.
+    const vol = scope?.bodies && /^(cut|revcut|hole)$/.test(kind) ? new Map(this.eng.bodyList.filter((b) => scope!.bodies!.includes(b.id)).map((b) => [b.id, R.measureVolume(b.shape)])) : undefined;
+    this.cur = { f, from, before, scope, vol };
   }
 
   /**
@@ -708,6 +741,7 @@ export class FeatureImporter {
     this.cur = null;
     const L = f.bodies;
     if (!c || !L || f.suppressed) return;
+    if (c.vol) for (const [id, v] of c.vol) if (this.cutNothing(id, v)) this.turnDraft(f, id, c.from, v);
     const now = this.eng.bodyList.map((b) => b.id);
     let ids: (string | undefined)[];
     if (!L.in.length) {
@@ -728,6 +762,41 @@ export class FeatureImporter {
       this.swBody.set(v, id);
       this.swTag.set(L.tags[k], id);
     });
+  }
+
+  /** True when the body `id` still holds the volume `v` it held before the feature just read. */
+  private cutNothing(id: string, v: number): boolean {
+    const b = this.eng.bodyList.find((x) => x.id === id);
+    return !!b && Math.abs(R.measureVolume(b.shape) - v) <= 1e-7 * (1 + v);
+  }
+
+  /**
+   * A cut that SolidWorks kept to a body and that removed nothing from that body in Mill: SolidWorks refuses a cut that
+   * removes nothing, so an open draft of the body leans the other way. Turn the latest open draft of the body, and keep
+   * the turn only if the cut then removes material.
+   */
+  private turnDraft(f: SwFeature, body: string, from: number, v: number): void {
+    for (let k = this.openDrafts.length - 1; k >= 0; k--) {
+      const d = this.openDrafts[k];
+      if (d.body !== body) continue;
+      const g = this.doc.find((x) => x.id === d.id) as (Feature & { flip?: boolean }) | undefined;
+      if (!g) continue;
+      const was = g.flip;
+      g.flip = !was;
+      const cut = this.doc.splice(from);
+      this.build();
+      const before = this.eng.bodyList.find((b) => b.id === body);
+      const v0 = before ? R.measureVolume(before.shape) : v;
+      this.doc.push(...cut);
+      this.build();
+      if (!this.cutNothing(body, v0)) {
+        this.openDrafts.splice(k, 1);
+        this.notes.push(`${d.name}: leans the other way, since ${f.record.name} removes nothing from the body otherwise`);
+        return;
+      }
+      g.flip = was;
+      this.build();
+    }
   }
 
   /** Volume of a shape minus another; zero if either is missing or the kernel fails. */
@@ -859,8 +928,8 @@ export class FeatureImporter {
    * profile is the parallelogram on one side of the corner, and the cut runs one way from the profile plane. The faces
    * of the feature in the stored solid settle both, with no boolean: each line is the wall of a stored face, and the
    * outward normal of that face (from the oriented face of the stored solid) points into the material that the cut
-   * removed. The parallelogram spanned by the two lines lies on the removed side of both lines, or the other
-   * parallelogram does. The walls lie on one side of the profile plane, and the cut runs to that side. `opposite` is
+   * removed. The parallelogram spanned by the two lines lies on the removed side of both lines, or the removed side is
+   * everything around the corner but that parallelogram (`opposite`). The walls lie on one side of the profile plane, and the cut runs to that side. `opposite` is
    * null and `side` 0 where the stored faces do not decide (the caller then keeps the parallelogram the lines span and
    * tries both directions).
    */
@@ -954,7 +1023,7 @@ export class FeatureImporter {
     if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
     const corner = thin || rib ? null : this.cornerOf(sk, sw, feature);
     this.cornerHint = corner;
-    if (corner) this.notes.push(`${sk.name}: corner profile ${corner.opposite === null ? "spanned by its lines" : corner.opposite ? "on the far side of the corner" : "spanned by its lines"} by the stored walls${corner.side ? `, cut toward ${corner.side > 0 ? "+" : "-"}n` : ""}`);
+    if (corner) this.notes.push(`${sk.name}: corner profile ${corner.opposite === null ? "spanned by its lines" : corner.opposite ? "around the corner, away from the span of its lines" : "spanned by its lines"} by the stored walls${corner.side ? `, cut toward ${corner.side > 0 ? "+" : "-"}n` : ""}`);
     const { profiles, sides } = profilesOf(sk, sw, frameOf(plane), this.swept(feature), thin, rib, !!corner?.opposite);
     this.lastSw = sw;
     // A sketch that a second feature extrudes in other outlines (a feature with no sketch of its own) gets a new profile.
@@ -1576,6 +1645,7 @@ export class FeatureImporter {
     const base = { id: `${id}d`, name: `${f.record.name} draft`, type: "draft" as const, faces, neutral: plane, angle };
     const label = `draft ${angle.toPrecision(6)} degrees on ${faces.length} side${faces.length === 1 ? "" : "s"}`;
     let versions: Version[] = [{ label, feature: base }, { label: `${label}, flipped`, feature: { ...base, flip: true } }];
+    let open = false;
     // A taper of a degree or two hardly changes the volume, so the trial cannot tell the two ways apart. The planes of
     // the stored faces of the feature do: the way that puts the most side faces on them is the way the sides lean.
     const mine = (this.solid?.faces ?? []).filter((g) => g.type === "PLANE" && g.names.some((nm) => nm[0].feature === f.record.id));
@@ -1588,10 +1658,21 @@ export class FeatureImporter {
       });
       this.build();
       if (hits[0] !== hits[1]) versions = [versions[hits[0] > hits[1] ? 0 : 1]];
-      // Faces that later features took over show nothing: a positive angle leans the way the stored faces of the others do.
-      else if ((f.params.D3 ?? 0) > 0) versions = [versions[0]];
+      // Faces that later features took over show nothing: a positive angle leans the way the stored faces of the others do,
+      // until a later cut says otherwise (see turnDraft).
+      else if ((f.params.D3 ?? 0) > 0) {
+        versions = [versions[0]];
+        open = true;
+      }
     }
     this.choose(f, "draft", versions, "both");
+    if (open) {
+      // The body that holds the drafted sides.
+      const r = this.last ?? this.build();
+      const k = r.faces.findIndex((m) => m.name?.startsWith(`${id}.s`));
+      const body = r.bodies ? r.bodies.find((b) => b.faces.includes(k))?.id : this.eng.bodyList[0]?.id;
+      this.openDrafts.push({ id: base.id, name: f.record.name, body });
+    }
   }
 
   /**
