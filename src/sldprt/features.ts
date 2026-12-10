@@ -24,7 +24,7 @@ import type { BuildResult, EdgeMeta, FaceMeta } from "../engine.ts";
 import { K, R } from "../kernel/index.ts";
 import { add, bulgeThrough, cross, dot, frameOf, norm, projectEdge, scale, sub, toLocal, unit } from "../model.ts";
 import type { BodyScope, EdgeSig, ExtrudeFeature, FaceSig, FilletPoint, Feature, Frame, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, V2, V3 } from "../model.ts";
-import { readStream } from "./container.ts";
+import { liveConfig, readStream } from "./container.ts";
 import { solidFaces } from "./faces.ts";
 import type { NamePart, SolidFace, SolidFaces } from "./faces.ts";
 import { sldprtToStep } from "./index.ts";
@@ -497,7 +497,9 @@ export class FeatureImporter {
   private openDrafts: { id: string; name: string; body: string | undefined }[] = [];
 
   constructor(bytes: Uint8Array) {
-    const stream = readStream(bytes, "Contents/Config-0-ResolvedFeatures");
+    // A part with several configurations stores one feature tree for each: the tree of the configuration that holds the
+    // live solid is the one that built it.
+    const stream = readStream(bytes, `Contents/Config-${liveConfig(bytes)}-ResolvedFeatures`) ?? readStream(bytes, "Contents/Config-0-ResolvedFeatures");
     if (!stream) throw new Fail("The file holds no feature tree that Mill can read");
     this.stream = stream;
     this.solid = solidFaces(bytes);
