@@ -434,9 +434,15 @@ function readEdges(feat: SwFeature, groups: { name: SwFaceName; at: number; end:
   const seen = new Set<string>();
   if (own < 0) {
     // A blend whose record does not list the faces it made (seen in a chamfer of a single edge): the edge is the
-    // four-name group of the record, which the stored solid's blend face then confirms.
-    const g = mine.find((q) => q.length === 4 && q.every((x) => x.name.feature !== id));
-    if (g) feat.edges = [{ faces: [g[0].name, g[1].name, g[2].name, g[3].name] }];
+    // four-name groups of the record, which the stored solid's blend face then confirms.
+    const gs = mine.filter((q) => q.length === 4 && q.every((x) => x.name.feature !== id));
+    if (gs.length) feat.edges = [];
+    for (const g of gs) {
+      const k = g.map((x) => nameKey(x.name)).join("|");
+      if (seen.has(k)) continue;
+      seen.add(k);
+      feat.edges!.push({ faces: [g[0].name, g[1].name, g[2].name, g[3].name] });
+    }
     return;
   }
   feat.ownFaces = mine[own].map((x) => x.name);
