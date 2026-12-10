@@ -107,6 +107,32 @@ test("a cut whose faces a later feature names stays a cut; a pattern of a cut re
   eng.dispose();
 });
 
+test("a blind cut that comes out of the part becomes a through hole; one that passes through two slabs stays blind", async () => {
+  const FRONT: FaceSig = { c: [0, -20, 10], n: [0, -1, 0] };
+  const list: Feature[] = [
+    ...part().slice(0, 2),
+    // A slot through the block from the front, which leaves a slab above (z 10 to 20) and one below (z 0 to 5).
+    { id: "s6", type: "sketch", name: "s6", plane: { kind: "face", sig: FRONT }, profiles: [{ type: "rect", x: -5, y: 7.5, w: 50, h: 5 }] },
+    { id: "c6", type: "extrude", name: "Slot", sketch: "s6", distance: 1, op: "cut", throughAll: true },
+    // 25 deep in a block 20 thick, beside the slot: out at the bottom.
+    { id: "s7", type: "sketch", name: "s7", plane: { kind: "face", sig: TOP }, profiles: [{ type: "circle", x: 25, y: 10, r: 1.65 }] },
+    { id: "c7", type: "extrude", name: "Out", sketch: "s7", distance: 25, op: "cut" },
+    // 22 deep over the slot: through both slabs, which a hole up to next would not be.
+    { id: "s8", type: "sketch", name: "s8", plane: { kind: "face", sig: TOP }, profiles: [{ type: "circle", x: 0, y: 0, r: 2.25 }] },
+    { id: "c8", type: "extrude", name: "Both", sketch: "s8", distance: 22, op: "cut" },
+  ];
+  const eng = new Engine();
+  const r0 = eng.rebuild(list);
+  assert.deepEqual(r0.errors, {});
+  const out = await identifyHoles(list, r0, frameOf, async (l) => eng.rebuild(l));
+  assert.deepEqual(out.made.map((m) => m.cut), ["c7", "c8"]);
+  const [a, b] = holesOf(out.list);
+  assert.deepEqual([a.throughAll, a.upToNext, a.flatBottom], [true, true, undefined]);
+  assert.deepEqual([b.throughAll, b.upToNext, b.flatBottom, b.depth], [false, undefined, true, 22]);
+  assert.ok(sameSolid(r0, out.result));
+  eng.dispose();
+});
+
 test("a blind hole with a flat bottom has no drill point, and its callout says so", () => {
   const h = { id: "h1", type: "hole", name: "Hole 1", face: TOP, positions: [[0, 0], [10, 5]], ...defaultHole("simple", "iso", "M4", "normal"), throughAll: false, depth: 6, flatBottom: true } as HoleFeature;
   assert.ok(Math.abs(holeVolume(h, 99) - Math.PI * 2.25 ** 2 * 6) < 1e-9);

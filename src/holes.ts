@@ -263,7 +263,9 @@ export function defaultHole(kind: HoleKind, standard: string, size: string, fit:
   return base;
 }
 
-const OVERSHOOT = 1; // the tool starts this far outside the face so the cut is clean
+// The tool starts this far outside the face so the cut is clean. A hole on a plane starts on the plane, as a cut does:
+// material on the far side of the plane stays.
+const OVERSHOOT = 1;
 
 /**
  * Half cross-section of the drill tool as a closed polygon in (radius, height) with height measured
@@ -274,14 +276,15 @@ export function holeToolProfile(f: HoleFeature, through: number): V2[] {
   if (!(r > 0)) throw new Error("Diameter must be positive");
   const d = f.throughAll ? through : f.depth;
   if (!(d > 0)) throw new Error("Depth must be positive");
-  const pts: V2[] = [[0, OVERSHOOT]];
+  const over = f.fromPlane ? 0 : OVERSHOOT;
+  const pts: V2[] = [[0, over]];
   if (f.kind === "counterbore") {
     const R = (f.cboreDia ?? 0) / 2;
     const cd = f.cboreDepth ?? 0;
     if (!(R > r)) throw new Error("The counterbore must be wider than the hole");
     if (!(cd > 0)) throw new Error("Counterbore depth must be positive");
     if (!f.throughAll && !(cd < d)) throw new Error("The counterbore is deeper than the hole");
-    pts.push([R, OVERSHOOT], [R, -cd], [r, -cd]);
+    pts.push([R, over], [R, -cd], [r, -cd]);
   } else if (f.kind === "countersink") {
     const R = (f.cskDia ?? 0) / 2;
     const half = (((f.cskAngle ?? 0) / 2) * Math.PI) / 180;
@@ -289,9 +292,9 @@ export function holeToolProfile(f: HoleFeature, through: number): V2[] {
     if (!(half > 0.01 && half < Math.PI / 2 - 0.01)) throw new Error("Countersink angle must be between 1 and 179 degrees");
     const depth = (R - r) / Math.tan(half);
     if (!f.throughAll && !(depth < d)) throw new Error("The countersink is deeper than the hole");
-    pts.push([R + OVERSHOOT * Math.tan(half), OVERSHOOT], [r, -depth]);
+    pts.push([R + over * Math.tan(half), over], [r, -depth]);
   } else {
-    pts.push([r, OVERSHOOT]);
+    pts.push([r, over]);
   }
   pts.push([r, -d]);
   // A hole for an insert is printed, not drilled: the bottom is flat, as is the bottom of a flat-bottom hole.

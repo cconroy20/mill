@@ -4,11 +4,13 @@
 // A cut becomes holes when it runs one way from a flat face or a plane, blind, through all or up to next, and its
 // profile holds only circles that stand apart, none wider than the clearance hole of the largest screw in the hole
 // tables. Each diameter of the profile becomes one Hole feature in the place of the cut, and a blind hole keeps the
-// flat bottom of the cut. The profile goes too, unless another feature uses the profile. The part must come out the
-// same, face for face: a cut whose holes would change the part stays a cut.
+// flat bottom of the cut. A blind cut that leaves no floor in the part comes out of the part, so its holes go through.
+// The holes start on the face of the profile, or on the plane of the profile where a hole on the face would change the
+// part. The profile goes too, unless another feature uses the profile. The part must come out the same, face for face:
+// a cut whose holes would change the part stays a cut.
 
 import type { BuildResult } from "./engine.ts";
-import type { ExtrudeFeature, FaceSig, Feature, Frame, HoleFeature, HoleFit, SketchFeature, V2 } from "./model.ts";
+import type { ExtrudeFeature, FaceSig, Feature, Frame, HoleFeature, HoleFit, SketchFeature, V2, V3 } from "./model.ts";
 import { dist, faceFrame, newId, nextName, scale, toLocal, toWorld } from "./model.ts";
 import { defaultHole, HOLE_STANDARDS } from "./holes.ts";
 
@@ -17,6 +19,8 @@ export interface CutHoles {
   cut: string;
   sketch: string;
   holes: HoleFeature[];
+  /** Holes to try in turn when `holes` change the part: blind in place of through, then on the plane of the profile. */
+  others?: HoleFeature[][];
   /** The profile is used by the cut only, so the profile goes with the cut. */
   dropSketch: boolean;
 }
@@ -43,11 +47,25 @@ const tidy = (x: number): number => Math.round(x * 1e9) / 1e9 || 0;
 
 const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** The number of faces of a build that the end of a cut made: the floors of the cut, named `<id>.end` (naming.ts). */
+export function floorsOf(result: BuildResult, cut: string): number {
+  const floor = new RegExp(`^${escape(cut)}\\.end(#\\d+)?$`);
+  return result.faces.filter((q) => q.name && floor.test(q.name)).length;
+}
+
 /**
  * The cuts of `list` that can become holes, each with its Hole features. `frameOf` gives the frame of a profile where
- * the features are built (before an Orient moves the part), or null to leave that cut alone.
+ * the features are built (before an Orient moves the part), or null to leave that cut alone. `floors` gives the number
+ * of floors a cut left in the part: a blind cut with none comes out of the part, so the holes go through, up to the
+ * far side of the material they meet first, with blind holes in reserve.
  */
-export function planCutHoles(list: Feature[], frameOf: (sk: SketchFeature) => Frame | null, inchFirst = false, skipped?: { cut: string; why: string }[]): CutHoles[] {
+export function planCutHoles(
+  list: Feature[],
+  frameOf: (sk: SketchFeature) => Frame | null,
+  inchFirst = false,
+  skipped?: { cut: string; why: string }[],
+  floors?: (cut: string) => number,
+): CutHoles[] {
   const byId = new Map(list.map((g) => [g.id, g]));
   const text = new Map(list.map((g) => [g.id, JSON.stringify(g)]));
   const plans: CutHoles[] = [];
@@ -91,9 +109,10 @@ export function planCutHoles(list: Feature[], frameOf: (sk: SketchFeature) => Fr
     }
     // The holes run into the part against the outward normal of the face or plane they start on.
     const out = f.flip ? scale(frame.n, -1) : frame.n;
+    // On the face of the profile when the cut starts on that face; else, or when a hole on the face (whose tool starts
+    // above the face) changes the part, on the plane of the profile.
     const onFace = sk.plane.kind === "face" && !f.flip;
-    const face: FaceSig = onFace ? (sk.plane as { sig: FaceSig }).sig : { c: frame.o.map(tidy) as FaceSig["c"], n: out.map(tidy) as FaceSig["n"] };
-    const hf = faceFrame(face);
+    const plane: FaceSig = { c: frame.o.map(tidy) as FaceSig["c"], n: out.map(tidy) as FaceSig["n"] };
     // Other features may use the cut only as the source of a pattern or mirror, and no feature may name a face or
     // an edge that the cut made: the faces of a hole carry other names.
     const self = `"${f.id}"`;
@@ -114,11 +133,11 @@ export function planCutHoles(list: Feature[], frameOf: (sk: SketchFeature) => Fr
       skip(f.id, blocked);
       continue;
     }
-    const groups = new Map<string, { r: number; at: V2[] }>();
+    const groups = new Map<string, { r: number; at: V3[] }>();
     for (const c of circles) {
       const key = c.r.toFixed(6);
       const grp = groups.get(key) ?? { r: c.r, at: [] };
-      grp.at.push(toLocal(hf, toWorld(frame, [c.x, c.y])).map(tidy) as V2);
+      grp.at.push(toWorld(frame, [c.x, c.y]));
       groups.set(key, grp);
     }
     // A pattern or mirror repeats one feature: the cut must become one Hole.
@@ -126,30 +145,35 @@ export function planCutHoles(list: Feature[], frameOf: (sk: SketchFeature) => Fr
       skip(f.id, "repeated with diameters");
       continue;
     }
-    const holes: HoleFeature[] = [];
-    for (const grp of groups.values()) {
-      const d = 2 * grp.r;
+    const make = (through: boolean, face: FaceSig, fromPlane: boolean): HoleFeature[] => [...groups.values()].map((grp) => {
+      const d = tidy(2 * grp.r);
+      const hf = faceFrame(face);
       const std = standardSize(d, inchFirst);
-      holes.push({
+      return {
         ...defaultHole("simple", std.standard, std.size, std.fit),
         id: newId("ho"),
         type: "hole",
         name: "Hole",
         face,
-        ...(onFace ? {} : { fromPlane: true }),
-        positions: grp.at,
+        ...(fromPlane ? { fromPlane: true } : {}),
+        positions: grp.at.map((p) => toLocal(hf, p).map(tidy) as V2),
         diameter: d,
-        throughAll: !!f.throughAll,
-        ...(f.throughAll && f.upToNext ? { upToNext: true } : {}),
-        depth: f.distance > 0 ? f.distance : 1,
-        ...(f.throughAll ? {} : { flatBottom: true }),
+        throughAll: through,
+        ...((f.throughAll && f.upToNext) || (through && !f.throughAll) ? { upToNext: true } : {}),
+        depth: f.distance > 0 ? tidy(f.distance) : 1,
+        ...(through ? {} : { flatBottom: true }),
         ...(std.exact ? {} : { custom: true }),
         ...(f.bodies ? { bodies: [...f.bodies] } : {}),
-        ...(!f.throughAll && f.exprs?.distance ? { exprs: { depth: f.exprs.distance } } : {}),
-      } as HoleFeature);
-    }
+        ...(!through && f.exprs?.distance ? { exprs: { depth: f.exprs.distance } } : {}),
+      } as HoleFeature;
+    });
+    const exits = !f.throughAll && floors?.(f.id) === 0;
+    const ends = exits ? [true, false] : [!!f.throughAll];
+    const variants: HoleFeature[][] = [];
+    if (onFace) for (const through of ends) variants.push(make(through, (sk.plane as { sig: FaceSig }).sig, false));
+    for (const through of ends) variants.push(make(through, plane, true));
     const dropSketch = !list.some((h) => h.id !== f.id && h.id !== sk.id && text.get(h.id)!.includes(`"${sk.id}"`));
-    plans.push({ cut: f.id, sketch: sk.id, holes, dropSketch });
+    plans.push({ cut: f.id, sketch: sk.id, holes: variants[0], ...(variants.length > 1 ? { others: variants.slice(1) } : {}), dropSketch });
   }
   return plans;
 }
@@ -219,7 +243,7 @@ export async function identifyHoles(
   build: (list: Feature[]) => Promise<BuildResult | null>,
   inchFirst = false,
 ): Promise<{ list: Feature[]; result: BuildResult; made: { cut: string; holes: string[] }[]; kept: string[] }> {
-  const plans = planCutHoles(list, frameOf, inchFirst);
+  const plans = planCutHoles(list, frameOf, inchFirst, undefined, (cut) => floorsOf(before, cut));
   let current = list;
   let result = before;
   const made: { cut: string; holes: string[] }[] = [];
@@ -235,6 +259,8 @@ export async function identifyHoles(
     }
     if (!r) throw new Error("The part could not be built");
     if (set.length === 1) {
+      const [next, ...rest] = set[0].others ?? [];
+      if (next) return attempt([{ ...set[0], holes: next, others: rest }]);
       kept.push(set[0].cut);
       return;
     }
