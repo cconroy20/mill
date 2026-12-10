@@ -1,6 +1,6 @@
 // SolidWorks parts read as Mill features (src/sldprt/features.ts): NIST parts that rebuild the solid stored in the
 // file, and one that stops at a mirror of features, which Mill does not read yet.
-import { test } from "node:test";
+import { test as nodeTest } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { initKernel, NATIVE } from "./setup.ts";
@@ -10,6 +10,13 @@ import { importFeatures, MATCH, profilesOf } from "../src/sldprt/features.ts";
 import { frameOf } from "../src/model.ts";
 import { suppressedAt } from "../src/sldprt/tree.ts";
 import type { SwSketch } from "../src/sldprt/tree.ts";
+
+// On the GitHub machines other than mac-arm64 (MILL_SW_NATIVE=0) the native kernel's runs of these parts are left out:
+// there they passed the memory of the machine or the time of the step. The WebAssembly step runs them on every machine.
+const leftOut = NATIVE && process.env.MILL_SW_NATIVE === "0";
+const test = (name: string, fn: () => void | Promise<void>): void => {
+  void nodeTest(name, leftOut ? { skip: "native SolidWorks parts run on mac-arm64 only" } : {}, fn);
+};
 
 const dir = new URL("./fixtures/sldprt/", import.meta.url);
 const part = (name: string) => new Uint8Array(readFileSync(new URL(name, dir)));
