@@ -443,11 +443,14 @@ async function rebuild(): Promise<void> {
   viewer.showBasePlanes(planesWanted());
   renderTree();
   renderPartInfo();
-  // The panel of the picked feature lists the bodies it starts from, which a rebuild can change.
-  const poolKey = `${state.selFeature}${JSON.stringify(state.result?.bodiesBefore?.[state.selFeature ?? ""] ?? null)}`;
+  // The panel of the picked feature lists the bodies it starts from, which a rebuild can change (parts of one body show none).
+  const pool = state.result?.bodiesBefore?.[state.selFeature ?? ""] ?? [];
+  const poolKey = `${state.selFeature}${JSON.stringify(pool)}`;
   if (poolKey !== lastPoolKey) {
+    const was = lastPoolSize;
     lastPoolKey = poolKey;
-    renderInspector();
+    lastPoolSize = pool.length;
+    if (pool.length >= 2 || was >= 2) renderInspector();
   }
   renderStatus();
   renderOverlay();
@@ -3970,6 +3973,7 @@ function bodyFields(el: HTMLElement, f: Feature): void {
 }
 
 let lastPoolKey = "";
+let lastPoolSize = 0;
 let hoverBody: string | null = null;
 let pickedBody: string | null = null;
 let renamingBody: { id: string; draft: string } | null = null;
