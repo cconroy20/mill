@@ -8,6 +8,7 @@ import { Engine } from "../src/engine.ts";
 import { profileArea, profileContains, profileOutline } from "../src/model.ts";
 import type { Feature, Profile } from "../src/model.ts";
 import { missingChars, textBox } from "../src/text.ts";
+import { checkMesh } from "../src/meshcheck.ts";
 
 before(async () => {
   await initKernel();
@@ -52,6 +53,20 @@ test("raised and engraved text on a plate: the volume changes by the area of the
   const turned = eng.rebuild([...plate, { ...top, profiles: [word("Mill 8", { rot: 90, x: 30, y: 10, size: 3 })] } as Feature, { id: "r", type: "extrude", name: "r", sketch: "t", distance: 1, op: "add" }]);
   assert.deepEqual(turned.errors, {});
   near(turned.volume - base, area * 0.36, 0.01);
+});
+
+test("each letter and digit engraves as a valid solid with a closed mesh (no outline of the font crosses itself)", () => {
+  const plate: Feature[] = [
+    { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 40, h: 20 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 4, op: "add" },
+  ];
+  const eng = new Engine();
+  const bad: string[] = [];
+  for (const ch of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789&@#%$?!") {
+    const r = eng.rebuild([...plate, { id: "t", type: "sketch", name: "t", plane: { kind: "base", name: "XY", offset: 4 }, profiles: [word(ch, { x: 0, y: 0 })] }, { id: "c", type: "extrude", name: "c", sketch: "t", distance: 0.5, op: "cut" }]);
+    if (!r.valid || Object.keys(r.errors).length || checkMesh(r.mesh!).openEdges) bad.push(ch);
+  }
+  assert.deepEqual(bad, []);
 });
 
 test("an empty text or a height of zero is an error of the feature", () => {
