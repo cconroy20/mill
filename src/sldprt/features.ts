@@ -1993,6 +1993,9 @@ export class FeatureImporter {
     if (taper) this.taperSides(f, id, sketch, (Math.abs(taper) * 180) / Math.PI);
   }
 
+  /** Set by searchDepthOnce when a cut removes material at every depth and never takes from the stored solid. */
+  private openCut = false;
+
   /**
    * The depth of an extrude that ends on a surface the stored solid does not show as a cap. Material added beyond the
    * surface lies outside the stored solid (material cut beyond it takes from inside), so the depth is the largest one
@@ -2038,6 +2041,12 @@ export class FeatureImporter {
         bad = d;
         break;
       }
+    }
+    if (good && !bad) {
+      // Every depth up to four diagonals does no wrong: a cut that removes material and never leaves the stored solid
+      // has no end the stored solid can show, so it runs right through the part.
+      const t = ok(good);
+      if (kind === "cut" && t && t.right > tol) this.openCut = true;
     }
     if (!good || !bad) return 0;
     // The hair-standoff measure is good to about 0.01 mm: no need to halve below that.
@@ -2311,12 +2320,21 @@ export class FeatureImporter {
           }
           if (best < Infinity) found = best;
         }
+        this.openCut = false;
         if (!found) found = this.searchDepth(base, kind, dir);
+        let open = !found && this.openCut;
         // The direction in the file can disagree with the stored solid: the other way is searched when this one finds nothing.
-        if (!found && kind === "cut") {
+        if (!found && !open && kind === "cut") {
           const turned = dir.flip ? {} : { flip: true };
+          this.openCut = false;
           found = this.searchDepth(base, kind, turned);
-          if (found) used = turned;
+          open = !found && this.openCut;
+          if (found || open) used = turned;
+        }
+        if (open) {
+          // An end that left no cap and no depth: the cut is right through the part, in the direction that removes material.
+          versions.push({ label: `${why}${what}, through the part (no cap, no depth)`, feature: { ...base, distance: 1, throughAll: true, ...used } });
+          return;
         }
         if (!found) throw new Fail(`Mill cannot find the depth of an extrude ${what}`);
         versions.push({ label: `${why}${what}, ${found.toPrecision(6)} mm (found)`, feature: { ...base, distance: found, ...used } });
