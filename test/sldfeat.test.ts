@@ -199,10 +199,15 @@ test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async
   // and the walls lie above the profile plane, so the cut runs that way (through the boss, as in the stored solid). With
   // the walls where the stored solid has them, Draft5 drafts. The Clearance Holes after it drill from the datum planes
   // they are placed on; the four #17 holes stop where they first come out of the part, as the stored solid shows. The
-  // file is read through the counterbores and the Body-Move/Copy and stops at Fillet2: SolidWorks carries the corner
-  // rounds of Fillet1 on up into the flared flange walls, which meet the top edges of the block exactly, while
-  // OpenCASCADE ends them at the top of the block, so the edges Fillet2 rounds between the two are not there.
-  assert.equal(r.failed?.name, "Fillet2", JSON.stringify(r.failed));
+  // file is read through the counterbores and the Body-Move/Copy. Fillet1 rounds the vertical corners of the block and,
+  // above them, the corners of the flared flange: SolidWorks rounds each pair as if one after the other (the two rounds
+  // meet, and each runs into the walls of the other edge), so Mill rounds them in steps, the edges between older faces
+  // first, and the edges Fillet2 names are there. Fillet3 lists two edges on one edge of the part (rounded once). The
+  // file stops at VarFillet3: measured against the stored solid, its versions all come out wrong, as the cut of the
+  // stored solid and the part gives inconsistent volumes on this part.
+  assert.equal(r.failed?.name, "VarFillet3", JSON.stringify(r.failed));
+  assert.ok(r.notes.some((n) => /^Fillet1: rounded in 3 steps, the edges between older faces first/.test(n)), r.notes.join("; "));
+  for (const name of ["Fillet2", "VarFillet1", "Fillet3", "Fillet4"]) assert.ok(r.features.some((g) => g.name === name), `${name} is read`);
   assert.ok(r.notes.includes("CBORE for 1/4 Binding Head Machine Screw1: 4 counterbore holes, through all"), r.notes.join("; "));
   assert.ok(r.notes.includes("9/16 Clearance Hole1: 2 simple holes, through all"), r.notes.join("; "));
   assert.ok(r.notes.includes("#17 (0.173) Diameter Hole1: 4 simple holes, up to next"), r.notes.join("; "));
