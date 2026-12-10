@@ -105,7 +105,8 @@ export interface SwFeature {
 /**
  * The bodies of a feature, as versions of bodies: the versions it makes (`out`) and the versions it works on (`in`). A
  * feature that works on no body starts one (SolidWorks: Merge result off, or a mirror of bodies). `tags` numbers each
- * version made, in the order of `out`; for a mirror of bodies, `pairs` gives each copy by its tag and the tag of the
+ * version made, in the order of `out` (when there are as many tags as versions made; a feature can list more tags);
+ * for a mirror of bodies, `pairs` gives each copy by its tag and the tag of the
  * version it copies.
  */
 export interface SwBodies {
@@ -374,7 +375,7 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
   });
   readEndSpecs(b, s, features);
   for (const f of features) {
-    const bodies = readBodies(b, f.span[0], f.span[1]);
+    const bodies = readBodies(b, f.record, f.span[1]);
     if (bodies) f.bodies = bodies;
   }
   return { records, features, sketches, planes, names };
@@ -398,29 +399,43 @@ function versionList(b: Uint8Array, p: number, end: number): { ids: number[]; en
 }
 
 /**
- * The body versions of a feature. About 175 bytes into the record (later by the length of a longer name) come the
- * versions the feature makes, the versions it works on, two zero bytes, and a u32 count with that many u32 tags, one
- * for each version made. A mirror of bodies then lists, some way on, a u32 count of pairs (u32 tag of a copy, u32 tag
- * of the version copied). A record whose contents are stored elsewhere (a short record) holds no lists.
+ * The body versions of a feature. The lists sit a fixed distance after the end of the feature's name: 153 bytes for
+ * a pattern, mirror, combine or body move, 155 for an extrude, cut, revolve or sweep, and up to about 230 for a split
+ * line (the distance does not depend on the length of the name, as the distance from the start of the span does).
+ * There come the versions the feature makes, the versions it works on, two zero bytes, and a u32 count with that many
+ * u32 tags. The count can be larger than the number of versions made (an extrude that works on two bodies lists two
+ * tags for one version); only for a count equal to the number of versions made does tag k go with version k. A
+ * Body-Delete/Keep lists no version made and no tags, only the versions it works on. A mirror of bodies then lists,
+ * some way on, a u32 count of pairs (u32 tag of a copy, u32 tag of the version copied). A short record (one whose
+ * contents are stored elsewhere), a suppressed feature and a feature that made nothing hold no lists (both lists are
+ * empty); so do holes, fillets, chamfers, drafts, shells, ribs and moves of faces.
  */
-function readBodies(b: Uint8Array, i: number, j: number): SwBodies | null {
-  for (let q = i + 150; q < Math.min(j - 24, i + 300); q++) {
-    if (u32(b, q) < 1 || u32(b, q) > 16) continue;
+function readBodies(b: Uint8Array, rec: SwRecord, j: number): SwBodies | null {
+  const nameEnd = rec.at + 6 + 2 * rec.name.length;
+  const from = nameEnd + 140, to = Math.min(j - 14, nameEnd + 260);
+  // A list of versions made that is empty is four zero bytes, which also read as an empty list just before the real
+  // one. So a list that makes versions is looked for first, and a feature that makes none (Body-Delete/Keep) second.
+  return bodiesIn(b, from, to, j, true) ?? bodiesIn(b, from, to, j, false);
+}
+
+function bodiesIn(b: Uint8Array, from: number, to: number, j: number, makes: boolean): SwBodies | null {
+  for (let q = from; q < to; q++) {
+    if (u32(b, q) > 16) continue;
     const made = versionList(b, q, j);
-    if (!made || !made.ids.length) continue;
+    if (!made || !!made.ids.length !== makes) continue;
     const used = versionList(b, made.end, j);
-    if (!used) continue;
+    if (!used || (!made.ids.length && !used.ids.length)) continue;
     const p = used.end;
     if (p + 6 > j || u16(b, p) !== 0) continue;
     const count = u32(b, p + 2);
-    if (count !== made.ids.length || p + 6 + 4 * count > j) continue;
+    if (count > 32 || p + 6 + 4 * count > j || (count === 0 && made.ids.length)) continue;
     const tags: number[] = [];
     for (let t = 0; t < count; t++) tags.push(u32(b, p + 6 + 4 * t));
     if (tags.some((t) => t < 1 || t > 0xffff)) continue;
     const out: SwBodies = { out: made.ids, in: used.ids, tags };
     // The pairs of a mirror of bodies: every copy made, each with the tag of the version it copies.
     const end = p + 6 + 4 * count;
-    for (let r = end; r + 4 + 8 * count <= Math.min(j, end + 200); r++) {
+    for (let r = end; count && r + 4 + 8 * count <= Math.min(j, end + 200); r++) {
       if (u32(b, r) !== count) continue;
       const pairs: [number, number][] = [];
       for (let t = 0; t < count; t++) pairs.push([u32(b, r + 4 + 8 * t), u32(b, r + 8 + 8 * t)]);

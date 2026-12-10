@@ -760,7 +760,7 @@ export class FeatureImporter {
       const id = ids[k];
       if (!id) return;
       this.swBody.set(v, id);
-      this.swTag.set(L.tags[k], id);
+      if (L.tags.length === L.out.length) this.swTag.set(L.tags[k], id);
     });
   }
 
