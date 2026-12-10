@@ -3,7 +3,7 @@
 import type { SheetPrim } from "./dxf.ts";
 import type { CheckResult, CheckRow, DimInfo, Handle, Sheet } from "./drawing.ts";
 import type { DimOverride, DrawingSettings, V2 } from "./model.ts";
-import { drawingOf, SCALES, SHEETS } from "./model.ts";
+import { drawingOf, SCALES, SHEETS, scaleLabel } from "./model.ts";
 import { STYLE, textWidth } from "./pdf.ts";
 import { h } from "./util.ts";
 import { FIT_CLASSES } from "./fits.ts";
@@ -131,7 +131,7 @@ export interface DrawingHost {
   check?(s: DrawingSettings): Promise<CheckResult>;
 }
 
-const STD_SCALES = SCALES.map((s) => ({ v: s, label: s >= 1 ? `${s}:1` : `1:${Math.round(1 / s)}` }));
+const STD_SCALES = SCALES.map((s) => ({ v: s, label: scaleLabel(s) }));
 
 export interface DrawingDialog {
   close(): void;
@@ -222,6 +222,9 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     if (checked) runCheck(400);
     const reset = side.querySelector("#dd-resetpos") as HTMLButtonElement | null;
     if (reset) reset.disabled = !moved();
+    // A resize of the projected views sets the scale of the sheet: the menu follows.
+    const scale = side.querySelector("#dd-scale") as HTMLSelectElement | null;
+    if (scale) scale.value = String(st.scale);
   };
 
   // ----- preview selection -----
@@ -370,7 +373,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   type Grab =
     | { kind: "dim"; info: DimInfo; els: Element[] }
     | { kind: "grp"; hd: Handle; all: boolean; els: Element[] }
-    | { kind: "size"; hd: Handle; corner: V2; center: V2; s0: number; s: number; els: Element[] }
+    | { kind: "size"; hd: Handle; corner: V2; center: V2; pivot: V2; s0: number; s: number; els: Element[] }
     | { kind: "pan"; cx: number; cy: number };
   let grab: { what: Grab; x: number; y: number; d: V2; id: number } | null = null;
   const handleOf = (grp: string) => sheet?.handles.find((q) => q.grp === grp);
@@ -390,7 +393,11 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       if (handle?.scale) {
         const i = Number(grip.dataset.corner);
         const corner: V2 = [i & 1 ? handle.box.x1 : handle.box.x0, i & 2 ? handle.box.y1 : handle.box.y0];
-        what = { kind: "size", hd: handle, corner, center: centerOf(handle), s0: handle.scale, s: handle.scale, els: groupEls([handle.grp]) };
+        // The projected views grow and shrink together, about the middle of the group they form.
+        const group = orthoOf(handle.grp) ? ORTHO.map((k) => handleOf(`view:${k}`)).filter((q): q is Handle => !!q) : [handle];
+        const box = { x0: Math.min(...group.map((q) => q.box.x0)), y0: Math.min(...group.map((q) => q.box.y0)), x1: Math.max(...group.map((q) => q.box.x1)), y1: Math.max(...group.map((q) => q.box.y1)) };
+        const pivot: V2 = [(box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2];
+        what = { kind: "size", hd: handle, corner, center: centerOf(handle), pivot, s0: handle.scale, s: handle.scale, els: groupEls(group.map((q) => q.grp)) };
       }
     } else if (g && info?.drag) what = { kind: "dim", info, els: [g] };
     else if (!g && hd?.dataset.grp) {
@@ -430,8 +437,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       const r = Math.hypot(pt.x - w.center[0], sheet.h - pt.y - w.center[1]);
       w.s = sizeStep(w.hd.grp, (w.s0 * r) / Math.max(r0, 1e-9));
       const k = w.s / w.s0;
-      const cx = w.center[0];
-      const cy = sheet.h - w.center[1];
+      const cx = w.pivot[0];
+      const cy = sheet.h - w.pivot[1];
       for (const el of w.els) el.setAttribute("transform", `translate(${num(cx)} ${num(cy)}) scale(${k}) translate(${num(-cx)} ${num(-cy)})`);
       status.classList.remove("warn");
       status.textContent = sizeText(w.hd.grp, w.s);
@@ -526,8 +533,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     return [x === null ? dx : x - f.x, y === null ? dy : y - f.y];
   };
   const DETAIL_K = [2, 3, 4, 5, 10];
-  // The steps of a resize: the standard scales with 4:1 as well, which the sheet does not offer.
-  const VIEW_STEPS = [...SCALES, 4];
+  // The steps of a resize of the projected views: the standard scales.
+  const VIEW_STEPS = SCALES;
   /**
    * The scale a resize settles on: a standard scale for a projected view, a listed enlargement for a detail view
    * (as a scale of the paper), any scale to three figures for the isometric view.
@@ -542,16 +549,15 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   const sizeText = (grp: string, v: number): string => {
     if (grp === "view:iso") return `Isometric view ${ratio(v)}`;
     if (grp.startsWith("detail:")) return `Detail ${DETAIL_LETTERS[Number(grp.slice(7))] ?? ""} ${ratio(v)}, ${Math.round(v / (sheet?.scale ?? 1))} times`;
-    const k = grp.slice(5);
-    return `${k[0].toUpperCase()}${k.slice(1)} view ${ratio(v)}`;
+    return `Projected views ${scaleLabel(v)}`;
   };
   function commitSize(w: Extract<Grab, { kind: "size" }>) {
     const g = w.hd.grp;
     change(() => {
-      const view = orthoOf(g);
-      if (view) {
-        if (Math.abs(w.s - (sheet?.scale ?? 0)) < 1e-9) delete st.scales[view];
-        else st.scales[view] = w.s;
+      // A projected view resized resizes them all: the scale of the sheet changes.
+      if (orthoOf(g)) {
+        st.scale = w.s;
+        for (const k of ORTHO) delete st.scales[k];
       } else if (g === "view:iso") {
         st.scales.iso = w.s;
         st.moves.iso ??= plus(w.center, [0, 0]);
