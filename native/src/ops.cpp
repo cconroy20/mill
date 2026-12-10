@@ -313,10 +313,10 @@ static TopoDS_Wire offsetWire(Napi::Env env, const TopoDS_Wire& w, double d) {
 static TopoDS_Shape taperedPiece(Napi::Env env, const TopoDS_Wire& w, double d, const gp_Vec& step) {
   gp_Trsf mv;
   mv.SetTranslation(step);
-  TopoDS_Wire far = TopoDS::Wire(BRepBuilderAPI_Transform(offsetWire(env, w, d), mv, true).Shape());
+  TopoDS_Wire top = TopoDS::Wire(BRepBuilderAPI_Transform(offsetWire(env, w, d), mv, true).Shape());
   BRepOffsetAPI_ThruSections mk(true, true, 1e-6);
   mk.AddWire(w);
-  mk.AddWire(far);
+  mk.AddWire(top);
   mk.Build();
   if (!mk.IsDone()) throw Napi::Error::New(env, "The tapered extrusion could not be built");
   return mk.Shape();
