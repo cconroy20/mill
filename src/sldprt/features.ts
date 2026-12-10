@@ -1407,7 +1407,11 @@ export class FeatureImporter {
         if (end.type === 2) versions.push({ label: `${why}up to next`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, upToNext: true, ...dir } });
         if (end.type === 2 && d1 > 0) versions.push({ label: `${why}up to next, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
         versions.push({ label: `${why}through all`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, ...dir } });
-      } else if (end.type >= 2 && end.type <= 7 && d1 > 0) versions.push({ label: `${why}${what}, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
+      } else if (end.type >= 2 && end.type <= 7 && d1 > 0) {
+        versions.push({ label: `${why}${what}, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
+        // Up to a vertex, surface or body, the direction in the file can disagree with the stored solid: the caps decide (see choose).
+        if ([3, 4, 7].includes(end.type)) versions.push({ label: `${why}${what}, ${d1} mm, reversed`, feature: { ...base, distance: d1, ...(flip ? {} : { flip: true }) }, other: true });
+      }
       else if (end.type === 0 && kind === "cut" && !this.floorDepth(f, sketch)) {
         // A cut with no depth in the record and no floor in the stored solid goes right through: through all, in either
         // direction (the stored solid decides in choose).
@@ -1456,7 +1460,12 @@ export class FeatureImporter {
       const flip = (kind === "cut" ? -1 : 1) * Math.sign(dot(millN, this.lastSw!.n)) !== swSign;
       versions.push({ label: `${why}blind ${d1} mm and ${d2} mm the other way`, feature: { ...base, distance: d1, distance2: d2, ...(flip ? { flip: true } : {}) } });
       versions.push({ label: `${why}blind ${d1} mm and ${d2} mm the other way, reversed`, feature: { ...base, distance: d1, distance2: d2, ...(flip ? {} : { flip: true }) }, other: true });
-    } else if (two) versions.push({ label: `${why}${d1} mm each way`, feature: { ...base, distance: 2 * d1, symmetric: true } });
+    } else if (two) {
+      // Equal depths both ways. The shape is the same either way round, but SolidWorks names the start cap on the side
+      // its direction 1 points to, so the reversed version is the one whose caps agree when the file says reversed.
+      versions.push({ label: `${why}${d1} mm each way`, feature: { ...base, distance: 2 * d1, symmetric: true } });
+      versions.push({ label: `${why}${d1} mm each way, reversed`, feature: { ...base, distance: 2 * d1, symmetric: true, flip: true }, other: true });
+    }
     else {
       // The end condition was not found. A feature with no depth of its own (the other outlines of a sketch) has the
       // end cap in the stored solid, and the side of the profile plane it lies on gives the direction; else try each.
