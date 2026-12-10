@@ -211,11 +211,11 @@ test("the drawing sheet uses the hole callouts and keeps plain circle callouts o
   const views = projectViews(eng.body);
   const texts = (meta: any) => layoutSheet(views, meta).prims.filter((p: any) => p.t === "text").map((p: any) => p.s as string);
   const plain = texts({ name: "p" });
-  assert.ok(plain.includes("4X Ø4.5") && plain.includes("4X Ø8"), `plain callouts: ${plain.join(" | ")}`);
+  assert.ok(plain.includes("4X Ø4.5") && plain.includes("4X Ø8.0"), `plain callouts: ${plain.join(" | ")}`);
   const withHoles = texts({ name: "p", holes: holeNotes([cb]) });
   assert.ok(withHoles.includes("4X Ø4.5 THRU"), withHoles.join(" | "));
   // The counterbore and depth symbols are drawn as lines, so the second line reaches the sheet as runs of text.
-  assert.ok(withHoles.includes("Ø8") && withHoles.includes("4"), withHoles.join(" | "));
-  assert.ok(!withHoles.includes("4X Ø8"), "the counterbore circle has no callout of its own");
+  assert.ok(withHoles.includes("Ø8.0") && withHoles.includes("4.0"), withHoles.join(" | "));
+  assert.ok(!withHoles.includes("4X Ø8.0"), "the counterbore circle has no callout of its own");
   eng.dispose();
 });

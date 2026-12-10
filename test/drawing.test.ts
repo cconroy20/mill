@@ -109,9 +109,9 @@ test("drawing DXF: block with holes", () => {
 
   // Dimensions and callouts.
   const dim = texts(prims, "DIMENSIONS");
-  for (const v of ["80", "50", "12"]) assert.ok(dim.includes(v), `dimension ${v}`);
-  assert.ok(dim.includes("4X DIA 6"), dim.join("|"));
-  assert.ok(dim.includes("DIA 12"), dim.join("|"));
+  for (const v of ["80.0", "50.0", "12.0"]) assert.ok(dim.includes(v), `dimension ${v}`);
+  assert.ok(dim.includes("4X DIA 6.0"), dim.join("|"));
+  assert.ok(dim.includes("DIA 12.0"), dim.join("|"));
   assert.equal(dim.filter((t) => t.includes("DIA")).length, 2, "one callout per diameter in the top view");
   assert.ok(prims.some((p) => p.t === "tri" && p.layer === "DIMENSIONS"), "arrowheads");
 
@@ -123,15 +123,22 @@ test("drawing DXF: block with holes", () => {
   // Holes in the top view are true circles.
   assert.equal(prims.filter((p) => p.t === "circle" && p.layer === "VISIBLE").length, 5);
 
-  // Everything lies inside the border, and the title block carries the metadata.
+  // Everything lies inside the border but the zone ticks and labels, which stand in the margin; the title block
+  // carries the metadata.
   const bd = box(prims.filter((p) => p.layer === "BORDER"));
   near(bd.x0, 10);
   near(bd.x1, sheet.w - 10);
   near(bd.y1, sheet.h - 10);
+  let zones = 0;
   for (const p of prims.filter((q) => q.layer !== "BORDER")) {
     const b = box([p]);
-    assert.ok(b.x0 >= bd.x0 - 1e-6 && b.x1 <= bd.x1 + 1e-6 && b.y0 >= bd.y0 - 1e-6 && b.y1 <= bd.y1 + 1e-6, `${p.t} inside border`);
+    if (b.x0 >= bd.x0 - 1e-6 && b.x1 <= bd.x1 + 1e-6 && b.y0 >= bd.y0 - 1e-6 && b.y1 <= bd.y1 + 1e-6) continue;
+    assert.equal(p.layer, "TITLE", `${p.t} inside border`);
+    assert.ok(b.x0 >= 0 && b.y0 >= 0 && b.x1 <= sheet.w && b.y1 <= sheet.h, `${p.t} on the sheet`);
+    zones++;
   }
+  // A B sheet has 4 columns and 3 rows of zones: ticks and labels on all four sides.
+  assert.equal(zones, 2 * 3 + 2 * 2 + 2 * 4 + 2 * 3);
   const title = texts(prims, "TITLE");
   for (const t of ["MOUNTING BLOCK", "6061-T6 ALUMINUM", "2:1", "MM", "2026-12-04", "B", "122.3 g"]) assert.ok(title.includes(t), `title block has ${t}`);
 
@@ -162,7 +169,7 @@ test("drawing: sheet and scale for a meter-long part", () => {
   assert.equal(sheet.scaleLabel, "1:6");
   assert.equal(sheet.size, "B");
   const dim = texts(sheet.prims, "DIMENSIONS");
-  for (const v of ["1000", "400", "600"]) assert.ok(dim.includes(v), `dimension ${v}`);
+  for (const v of ["1000.0", "400.0", "600.0"]) assert.ok(dim.includes(v), `dimension ${v}`);
   const vs = views(sheet.prims);
   const bd = box(sheet.prims.filter((p) => p.layer === "BORDER"));
   for (const v of vs) assert.ok(v.x0 > bd.x0 && v.x1 < bd.x1 && v.y0 > bd.y0 && v.y1 < bd.y1);
@@ -213,7 +220,7 @@ test("drawing PDF: structure, page size and text", () => {
   const s0 = text.indexOf("stream\n") + 7;
   assert.equal(text.indexOf("endstream") - s0, len);
   // Dimension strings, with the diameter symbol as WinAnsi 0xD8 (octal 330).
-  for (const t of ["(80)", "(50)", "(12)", "(4X \\3306)", "(\\33012)", "(Mounting block)"]) assert.ok(text.includes(t), `PDF has ${t}`);
+  for (const t of ["(80.0)", "(50.0)", "(12.0)", "(4X \\3306.0)", "(\\33012.0)", "(MOUNTING BLOCK)"]) assert.ok(text.includes(t), `PDF has ${t}`);
   assert.ok(text.includes("[") && text.includes("] 0 d"), "dash pattern for hidden lines");
   assert.ok(/ c\n/.test(text), "circles as Beziers");
   near(textWidth("80", 3.5), 3.5 * 1.112, 1e-9);
@@ -292,7 +299,7 @@ test("no dimension is drawn twice, and no two dimension texts overlap", () => {
   const eng = build(stepped as any[]);
   const sheet = drawingSheet(eng.body, { name: "s", date: "x" });
   assert.equal(sheet.dims.filter((d) => d.key === "step:z:10").length, 1);
-  assert.deepEqual(sheet.dims.filter((d) => d.key.startsWith("rad:")).map((d) => d.text), ["4X R6"]);
+  assert.deepEqual(sheet.dims.filter((d) => d.key.startsWith("rad:")).map((d) => d.text), ["4X R6.0"]);
   assert.ok(sheet.dims.some((d) => d.key.startsWith("pocket:z:") || d.key.startsWith("step:z:4")), "pocket depth");
   eng.dispose();
 });
@@ -305,7 +312,7 @@ test("pocket depth is measured from the surface around the pocket", () => {
     { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 8, op: "cut" },
   ]);
   const sheet = drawingSheet(eng.body, { name: "p", date: "x" });
-  assert.equal(sheet.dims.find((d) => d.key === "pocket:z:12")?.text, "8");
+  assert.equal(sheet.dims.find((d) => d.key === "pocket:z:12")?.text, "8.0");
   eng.dispose();
 });
 
@@ -567,10 +574,10 @@ test("tapped hole callout carries the thread designation and depth", () => {
   const eng = build(steppedFull());
   const notes = holeNotes([{ id: "h", type: "hole", kind: "tapped", positions: [[20, 15]], diameter: 6, thread: "M8x1.25", threadDepth: 10, depth: 12, throughAll: false } as any]);
   const sheet = drawingSheet(eng.body, { name: "t", date: "x", holes: notes });
-  assert.equal(sheet.dims.find((d) => d.key === "dia:top:6")?.text, `4X M8X1.25 ${DEPTH} 10`);
+  assert.equal(sheet.dims.find((d) => d.key === "dia:top:6")?.text, `4X M8X1.25 ${DEPTH} 10.0`);
   // The depth symbol is drawn as lines, so the second line reaches the sheet as two runs of text.
   const runs = textsOf(sheet.prims).map((t) => t.s);
-  assert.ok(runs.includes("Ø6") && runs.includes("12"), runs.join(" | "));
+  assert.ok(runs.includes("Ø6.0") && runs.includes("12.0"), runs.join(" | "));
   eng.dispose();
 });
 
@@ -630,10 +637,10 @@ test("ordinates: a count on a shared ordinate, the overall size as the last one,
   const eng = build(holeFeatures());
   const sheet = drawingSheet(eng.body, { name: "o", date: "x" });
   const byKey = new Map(sheet.dims.map((d) => [d.key, d.text]));
-  assert.equal(byKey.get("pos:top:x:10"), "2X 10", "two holes on x = 10");
-  assert.equal(byKey.get("pos:top:x:40"), "40");
+  assert.equal(byKey.get("pos:top:x:10"), "2X 10.0", "two holes on x = 10");
+  assert.equal(byKey.get("pos:top:x:40"), "40.0");
   // The overall width is the last ordinate of the set above the top view: no arrowheads, and its line in that set.
-  assert.equal(byKey.get("overall:x"), "80");
+  assert.equal(byKey.get("overall:x"), "80.0");
   assert.equal(sheet.prims.filter((p) => p.t === "tri" && p.key === "overall:x").length, 0);
   const tops = (k: string) => Math.max(...sheet.prims.filter((p) => p.t === "line" && p.key === k).map((p) => Math.max(lineOf(p).a[1], lineOf(p).b[1])));
   near(tops("overall:x"), tops("pos:top:x:10"), 1e-6);
@@ -718,4 +725,66 @@ test("a new drawing of a plate leaves out the right view; a block and a drawing 
   const binv = inventory(block.body, block.recognizeHoles());
   assert.equal(drawingSheet(block.body, meta, undefined, binv).views!.right, true);
   block.dispose();
+});
+
+test("tolerance block: values keep the decimals of their class; a saved drawing keeps its general note", () => {
+  const rect = (wd: number, ht: number): Prim[] => [{ t: "poly", pts: [[0, 0], [wd, 0], [wd, ht], [0, ht]], closed: true, layer: "OUTLINE" }];
+  const box = { top: rect(80, 6.35), front: rect(80, 12.5), right: rect(6.35, 12.5) };
+  const meta = { name: "t", date: "x" };
+  const dims = (sh: Sheet) => texts(sh.prims, "DIMENSIONS");
+  // A new drawing: X.X by default, trailing zeros kept, more decimals where the value needs them.
+  const fresh = layoutSheet(box, meta);
+  for (const v of ["80.0", "6.35", "12.5"]) assert.ok(dims(fresh).includes(v), `${v} in ${dims(fresh).join("|")}`);
+  const title = texts(fresh.prims, "TITLE");
+  for (const t of ["TOLERANCES, UNLESS OTHERWISE SPECIFIED", "X", "±1", "X.X", "±0.2", "X.XX", "±0.13", "X.XXX", "±0.050", "ANGLES", "±0.5°", "SHEET", "1 OF 1"]) assert.ok(title.includes(t), `title block has ${t}`);
+  assert.ok(!title.includes("GENERAL TOLERANCE"));
+  const notes = texts(fresh.prims, "NOTES");
+  assert.deepEqual(notes, ["NOTES, UNLESS OTHERWISE SPECIFIED:", "1. INTERPRET DIMENSIONS AND TOLERANCES PER ASME Y14.5-2018.", "2. ALL DIMENSIONS ARE IN MILLIMETERS."]);
+  // A tolerance of its own: the size takes the decimals of its limits.
+  const tolSt = { ...drawingOf(), overrides: { "overall:x": { tol: { sym: 0.05 } }, "overall:z": { tol: { upper: 0.1, lower: 0 } } } };
+  const tol = layoutSheet(box, meta, tolSt);
+  assert.equal(tol.dims.find((d) => d.key === "overall:x")?.text, "80.00 ±0.05");
+  assert.equal(tol.dims.find((d) => d.key === "overall:z")?.text, "12.5 +0.1/0");
+  // One class for one dimension.
+  const dpSt = { ...drawingOf(), overrides: { "overall:x": { dp: 3 } } };
+  assert.equal(layoutSheet(box, meta, dpSt).dims.find((d) => d.key === "overall:x")?.text, "80.000");
+  // Inches: the inch classes, no leading zero, the millimeters in brackets; a zero limit keeps its decimals.
+  const inchSt = { ...drawingOf(), units: "inch" as const, decimals: 3, overrides: { "overall:z": { tol: { upper: 0.127, lower: 0 } } } };
+  const inch = layoutSheet(box, meta, inchSt);
+  for (const v of ["3.150 [80]", ".250 [6.35]"]) assert.ok(dims(inch).includes(v), `${v} in ${dims(inch).join("|")}`);
+  assert.equal(inch.dims.find((d) => d.key === "overall:z")?.text, ".492 [12.5] +.005/-.000");
+  for (const t of [".X", "±.1", ".XXXX", "±.0005"]) assert.ok(texts(inch.prims, "TITLE").includes(t), `inch block has ${t}`);
+  // Saved settings without the new fields: one general note, trailing zeros dropped, no general notes.
+  const saved = layoutSheet(box, meta, {});
+  for (const v of ["80", "6.35", "12.5"]) assert.ok(dims(saved).includes(v), `${v} in ${dims(saved).join("|")}`);
+  assert.ok(texts(saved.prims, "TITLE").includes("GENERAL TOLERANCE") && texts(saved.prims, "TITLE").includes("±0.1 UNLESS NOTED"));
+  assert.deepEqual(texts(saved.prims, "NOTES"), []);
+});
+
+test("revision block, numbered notes and zones", () => {
+  const rect = (wd: number, ht: number): Prim[] => [{ t: "poly", pts: [[0, 0], [wd, 0], [wd, ht], [0, ht]], closed: true, layer: "OUTLINE" }];
+  const box = { top: rect(60, 40), front: rect(60, 20), right: rect(40, 20) };
+  const st = {
+    ...drawingOf(),
+    revisions: [
+      { rev: "A", description: "Initial release", date: "2026-12-01", approved: "cc" },
+      { rev: "B", description: "Surface 3.2 µm", date: "2026-12-10", approved: "cc" },
+    ],
+    generalNotes: "interpret per ASME Y14.5-2018.\n\nRoughness 3.2 µm unless noted.",
+  };
+  const sh = layoutSheet(box, { name: "t", date: "x" }, st);
+  const title = texts(sh.prims, "TITLE");
+  for (const t of ["REVISIONS", "REV", "DESCRIPTION", "DATE", "APPROVED", "INITIAL RELEASE", "SURFACE 3.2 µm", "2026-12-10", "CC"]) assert.ok(title.includes(t), `revision block has ${t}`);
+  // The revision block stands in the upper right corner; the title block shows the latest revision.
+  const revText = sh.prims.find((p): p is Extract<SheetPrim, { t: "text" }> => p.t === "text" && p.s === "REVISIONS")!;
+  assert.ok(revText.p[0] > sh.w / 2 && revText.p[1] > sh.h - 20);
+  const revCell = title.indexOf("REV", title.indexOf("DRAWING NUMBER"));
+  assert.equal(title[revCell + 1], "B");
+  // Notes: numbered, blank lines skipped, in capitals but for the unit after the micro sign.
+  assert.deepEqual(texts(sh.prims, "NOTES"), ["NOTES, UNLESS OTHERWISE SPECIFIED:", "1. INTERPRET PER ASME Y14.5-2018.", "2. ROUGHNESS 3.2 µm UNLESS NOTED."]);
+  // Zones: a B sheet has 4 columns and 3 rows, labeled on all four sides; none without zones.
+  assert.equal(sh.size, "B");
+  const zoneLabels = (q: Sheet) => q.prims.filter((p) => p.t === "text" && p.layer === "TITLE" && (p.p[1] < 10 || p.p[1] > q.h - 10 || p.p[0] < 10 || p.p[0] > q.w - 10)).map((p: any) => p.s).sort();
+  assert.deepEqual(zoneLabels(sh), ["1", "1", "2", "2", "3", "3", "4", "4", "A", "A", "B", "B", "C", "C"]);
+  assert.deepEqual(zoneLabels(layoutSheet(box, { name: "t", date: "x" }, { ...st, zones: false })), []);
 });

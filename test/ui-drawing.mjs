@@ -22,6 +22,8 @@ const dim = (key) => page.locator(`#drawprev .dim[data-key="${key}"]`);
 const svgText = () => page.evaluate(() => [...document.querySelectorAll("#drawprev svg text")].map((t) => t.textContent));
 const dimText = (key) => page.evaluate((k) => [...document.querySelectorAll(`#drawprev .dim[data-key="${k}"] text`)].map((t) => t.textContent).join(" "), key);
 const stored = () => page.evaluate(() => JSON.parse(JSON.stringify(window.mill.state.doc.drawing ?? null)));
+// The letters of the cutting line, set in the large lettering of view labels (zone letters are smaller).
+const cutMarks = () => page.evaluate(() => [...document.querySelectorAll("#drawprev svg text")].filter((t) => t.textContent === "A" && Number(t.getAttribute("font-size")) > 6).length);
 const openDialog = async () => {
   await page.click('[data-tool="Export"]');
   await page.click("#menu >> text=Drawing");
@@ -52,7 +54,7 @@ await step("Export menu has one Drawing item and opens the dialog", async () => 
   assert.ok(panel.width > 900 && panel.height > 600, `a large panel: ${JSON.stringify(panel)}`);
   assert.ok(await dim("overall:x").count() === 1 && await dim("pos:top:x:10").count() === 1, "automatic dimensions are in the preview");
   const t = await svgText();
-  assert.ok(t.includes("4X Ø6") && t.includes("MP") === false, t.join("|"));
+  assert.ok(t.includes("4X Ø6.0") && t.includes("MP") === false, t.join("|"));
   // A plate: a new drawing leaves out the right view, which shows only an edge.
   assert.equal(await page.isChecked("#dd-right"), false, "the right view of a plate starts off");
   assert.equal(await page.locator('#drawprev .handle[data-grp="view:right"]').count(), 0);
@@ -89,7 +91,7 @@ await step("views and the section toggle", async () => {
   assert.ok(s.views.right && s.autoViews === false, "the views are the drawing's own once chosen");
   await page.check("#dd-section"); await waitPreview();
   const t = await svgText();
-  assert.ok(t.includes("SECTION A-A") && t.filter((x) => x === "A").length === 2, "section label and the two A marks of the cutting line");
+  assert.ok(t.includes("SECTION A-A") && (await cutMarks()) === 2, "section label and the two A marks of the cutting line");
   await shot("drawing-3-section");
   await page.uncheck("#dd-section"); await waitPreview();
   assert.ok(!(await svgText()).includes("SECTION A-A"));
@@ -98,7 +100,7 @@ await step("views and the section toggle", async () => {
 await step("click a dimension, hide it, and show it again", async () => {
   await dim("overall:x").locator(".fillhit").first().click();
   assert.ok((await page.getAttribute('#drawprev .dim[data-key="overall:x"]', "class")).includes("sel"), "selected dimension is marked");
-  assert.equal((await page.innerText("#drawseltext")).trim(), "80");
+  assert.equal((await page.innerText("#drawseltext")).trim(), "80.00");
   await shot("drawing-4-selected");
   await page.click("#dd-hide"); await waitPreview();
   assert.equal(await dim("overall:x").count(), 0, "hidden dimension is gone from the preview");
@@ -130,12 +132,60 @@ await step("tolerance, prefix and suffix on a dimension", async () => {
 });
 
 await step("title block fields", async () => {
-  assert.equal(await page.inputValue("#dd-tol"), "±0.1 unless noted");
-  await page.fill("#dd-by", "C. Conroy"); await page.fill("#dd-num", "MP-007"); await page.fill("#dd-rev", "B");
-  await page.fill("#dd-tol", "±0.05 unless noted"); await waitPreview();
+  await page.fill("#dd-by", "C. Conroy"); await page.fill("#dd-num", "MP-007"); await page.fill("#dd-rev", "B"); await waitPreview();
   const t = await svgText();
   // The title block prints in capitals.
-  for (const v of ["C. CONROY", "MP-007", "B", "±0.05 UNLESS NOTED"]) assert.ok(t.includes(v), `${v} in ${t.slice(-14).join("|")}`);
+  for (const v of ["C. CONROY", "MP-007", "B", "1 OF 1"]) assert.ok(t.includes(v), `${v} in ${t.slice(-14).join("|")}`);
+});
+
+await step("tolerance block, general note, general notes and revisions", async () => {
+  // A new drawing: a tolerance for each class of decimals; values keep their trailing zeros.
+  assert.equal(await page.locator('#dd-tolstyle .on').getAttribute("data-v"), "block");
+  assert.deepEqual(await Promise.all([0, 1, 2, 3].map((i) => page.inputValue(`#dd-tolc${i}`))), ["1", "0.2", "0.13", "0.05"]);
+  assert.equal(await page.inputValue("#dd-tolang"), "0.5");
+  await page.fill("#dd-tolc1", "0.25"); await waitPreview();
+  let t = await svgText();
+  for (const v of ["TOLERANCES, UNLESS OTHERWISE SPECIFIED", "X.X", "±0.25", "X.XXX", "±0.050", "ANGLES", "±0.5°"]) assert.ok(t.includes(v), `${v} in the tolerance block`);
+  assert.equal((await stored()).tolBlock.mm[1], 0.25);
+  assert.equal(await dimText("overall:x"), "80.00");
+  // One general note instead: trailing zeros dropped.
+  await page.click('#dd-tolstyle [data-v="note"]'); await waitPreview();
+  assert.equal(await page.inputValue("#dd-tol"), "±0.1 unless noted");
+  await page.fill("#dd-tol", "±0.05 unless noted"); await waitPreview();
+  t = await svgText();
+  assert.ok(t.includes("±0.05 UNLESS NOTED") && !t.includes("±0.25"), t.slice(-20).join("|"));
+  assert.equal(await dimText("overall:x"), "80");
+  await page.click('#dd-tolstyle [data-v="block"]'); await waitPreview();
+  assert.equal(await dimText("overall:x"), "80.00");
+  // One dimension in a class of its own.
+  await dim("overall:x").locator(".fillhit").first().click();
+  await page.selectOption("#dd-dimdp", "3"); await waitPreview();
+  assert.equal(await dimText("overall:x"), "80.000");
+  assert.equal((await stored()).overrides["overall:x"].dp, 3);
+  await page.selectOption("#dd-dimdp", ""); await waitPreview();
+  assert.equal((await stored()).overrides["overall:x"], undefined, "override removed");
+  // General notes: numbered in capitals; the note that names the units follows them.
+  assert.ok((await page.inputValue("#dd-gnotes")).includes("ASME Y14.5-2018"));
+  await page.fill("#dd-gnotes", "Interpret dimensions and tolerances per ASME Y14.5-2018.\nALL DIMENSIONS ARE IN MILLIMETERS.\nBreak sharp edges."); await waitPreview();
+  t = await svgText();
+  for (const v of ["NOTES, UNLESS OTHERWISE SPECIFIED:", "1. INTERPRET DIMENSIONS AND TOLERANCES PER ASME Y14.5-2018.", "3. BREAK SHARP EDGES."]) assert.ok(t.includes(v), `${v} in the notes`);
+  await page.click('#dd-units [data-v="inch"]'); await waitPreview();
+  assert.ok((await page.inputValue("#dd-gnotes")).includes("INCHES"), "units note in inches");
+  assert.ok((await svgText()).includes(".XXXX"), "inch classes in the block");
+  await page.click('#dd-units [data-v="mm"]'); await waitPreview();
+  assert.ok((await page.inputValue("#dd-gnotes")).includes("MILLIMETERS"));
+  assert.equal(await page.inputValue("#dd-decimals"), "2", "the class of decimals survives the trip through inches");
+  // Revisions: a line each, lettered in turn; the title block shows the latest.
+  await page.click("#dd-revadd"); await page.fill("#dd-revd0", "Initial release");
+  await page.click("#dd-revadd"); await page.fill("#dd-revd1", "Hole size"); await waitPreview();
+  assert.equal(await page.inputValue("#dd-revr1"), "B");
+  assert.equal(await page.inputValue("#dd-rev"), "B");
+  t = await svgText();
+  for (const v of ["REVISIONS", "DESCRIPTION", "APPROVED", "INITIAL RELEASE", "HOLE SIZE"]) assert.ok(t.includes(v), `${v} in the revision block`);
+  const s = await stored();
+  assert.deepEqual(s.revisions.map((r) => [r.rev, r.description]), [["A", "Initial release"], ["B", "Hole size"]]);
+  assert.equal(s.revision, "B");
+  await shot("drawing-6b-furniture");
 });
 
 await step("Save PDF and Save DXF match the preview", async () => {
@@ -145,13 +195,13 @@ await step("Save PDF and Save DXF match the preview", async () => {
   assert.match(pdf.name, /drawing\.pdf$/);
   const ptxt = pdf.data.toString("latin1");
   assert.ok(ptxt.startsWith("%PDF-"));
-  for (const v of ["(C. CONROY)", "(MP-007)", "(MOUNTING BLOCK)", "(REF 40 \\2610.05 TYP)"]) assert.ok(ptxt.includes(v), `PDF has ${v}`);
+  for (const v of ["(C. CONROY)", "(MP-007)", "(MOUNTING BLOCK)", "(REF 40.00 \\2610.05 TYP)", "(REVISIONS)"]) assert.ok(ptxt.includes(v), `PDF has ${v}`);
   const dxf = await grab("#dd-dxfbtn");
   assert.match(dxf.name, /drawing\.dxf$/);
   const { parseDXFSheet } = await import("../src/dxf.ts");
   const prims = parseDXFSheet(dxf.data.toString("utf8"));
   const texts = prims.filter((p) => p.t === "text").map((p) => p.s);
-  for (const v of ["C. CONROY", "MP-007", "MOUNTING BLOCK", "REF 40 +/-0.05 TYP", "4X DIA 6"]) assert.ok(texts.includes(v), `DXF has ${v}: ${texts.join("|")}`);
+  for (const v of ["C. CONROY", "MP-007", "MOUNTING BLOCK", "REF 40.00 +/-0.05 TYP", "4X DIA 6.00"]) assert.ok(texts.includes(v), `DXF has ${v}: ${texts.join("|")}`);
   assert.ok(prims.some((p) => p.layer === "HIDDEN"), "hidden layer");
   assert.ok(!texts.includes("80") || previewDims.includes("overall:x"), "dimension list follows the preview");
   // Same primitives: the dimension texts of the DXF are the dimension texts of the preview.
@@ -166,7 +216,7 @@ await step("hidden dimensions stay out of the files", async () => {
   const dxf = await grab("#dd-dxfbtn");
   const { parseDXFSheet } = await import("../src/dxf.ts");
   const dims = parseDXFSheet(dxf.data.toString("utf8")).filter((p) => p.t === "text" && p.layer === "DIMENSIONS").map((p) => p.s);
-  assert.ok(!dims.includes("12"), `no height dimension: ${dims.join("|")}`);
+  assert.ok(!dims.includes("12.00"), `no height dimension: ${dims.join("|")}`);
 });
 
 await step("close, reopen and reload keep the choices", async () => {
@@ -202,7 +252,7 @@ await step("section plane controls: axis, offset and clamping", async () => {
   await page.check("#dd-section"); await waitPreview();
   assert.equal(await page.locator("#dd-secaxis .on").getAttribute("data-v"), "y");
   assert.equal(await page.inputValue("#dd-secoff"), "0");
-  const aMarks = async () => (await svgText()).filter((x) => x === "A").length;
+  const aMarks = cutMarks;
   assert.equal(await aMarks(), 2);
   const hatchCount = () => page.evaluate(() => document.querySelectorAll("#drawprev svg line").length);
   const base = await hatchCount();
@@ -239,12 +289,12 @@ await step("chamfer callout appears with a count and can be hidden", async () =>
   await settle(600);
   await openDialog();
   assert.equal(await dim("chamfer:2").count(), 1, "chamfer callout in the preview");
-  assert.equal(await dimText("chamfer:2"), "4X 2 X 45\u00b0");
+  assert.equal(await dimText("chamfer:2"), "4X 2.00 X 45\u00b0");
   await shot("drawing-10-chamfer");
   await dim("chamfer:2").locator(".fillhit").first().click();
-  assert.equal((await page.innerText("#drawseltext")).trim(), "4X 2 X 45\u00b0");
+  assert.equal((await page.innerText("#drawseltext")).trim(), "4X 2.00 X 45\u00b0");
   await page.fill("#dd-suffix", " TYP"); await waitPreview();
-  assert.equal(await dimText("chamfer:2"), "4X 2 X 45\u00b0 TYP");
+  assert.equal(await dimText("chamfer:2"), "4X 2.00 X 45\u00b0 TYP");
   await page.click("#dd-hide"); await waitPreview();
   assert.equal(await dim("chamfer:2").count(), 0);
   assert.equal(await page.locator('#drawhidden .ddlg-hid[data-key="chamfer:2"]').count(), 1);

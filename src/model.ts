@@ -634,7 +634,27 @@ export interface DimOverride {
   offset?: number;
   /** A callout moved by hand: the bend of its leader, paper mm from the origin of the view it points into. */
   at?: V2;
+  /** With a tolerance block: the decimals of this dimension, which choose its tolerance class (default: the sheet's). */
+  dp?: number;
 }
+/** A line of the revision block. */
+export interface DrawingRevision {
+  rev: string;
+  description: string;
+  date: string;
+  approved: string;
+}
+/**
+ * The tolerance block: the tolerance of each class of decimals, in the drawing's units. Millimeters list the classes
+ * X, X.X, X.XX and X.XXX; inches list .X, .XX, .XXX and .XXXX. A class of 0 is left out of the block.
+ */
+export interface ToleranceBlock {
+  mm: number[];
+  inch: number[];
+}
+export const TOL_CLASSES = { mm: [0, 1, 2, 3], inch: [1, 2, 3, 4] };
+export const TOL_DEFAULT: ToleranceBlock = { mm: [1, 0.2, 0.13, 0.05], inch: [0.1, 0.01, 0.005, 0.0005] };
+export const GENERAL_NOTES_DEFAULT = "INTERPRET DIMENSIONS AND TOLERANCES PER ASME Y14.5-2018.\nALL DIMENSIONS ARE IN MILLIMETERS.";
 /** A detail view: a circle on one of the views, drawn again larger elsewhere on the sheet. */
 export interface DetailView {
   view: "front" | "top" | "right" | "left" | "back" | "bottom";
@@ -669,10 +689,25 @@ export interface DrawingSettings {
   dimStyle: "baseline" | "ordinate";
   decimals: number; // 0 to 4
   units: "mm" | "inch"; // inch shows the millimeter value in brackets
-  tolerance: string; // general tolerance note of the title block
+  /**
+   * "block": the title block lists a tolerance for each number of decimals, and each value keeps its trailing zeros
+   * to show its class (25.0, 12.50). "note": one general tolerance note covers the sheet, and trailing zeros are
+   * dropped. A new drawing takes the block; a saved drawing without this field keeps its note.
+   */
+  tolStyle: "block" | "note";
+  tolBlock: ToleranceBlock;
+  /** The tolerance of angles in the tolerance block, degrees. */
+  tolAngle: number;
+  tolerance: string; // general tolerance note of the title block (tolStyle "note")
   drawnBy: string;
   number: string;
   revision: string;
+  /** The revision block in the upper right corner of the sheet; empty leaves the block out. */
+  revisions: DrawingRevision[];
+  /** The general notes in the lower left corner, one per line, numbered under NOTES, UNLESS OTHERWISE SPECIFIED. */
+  generalNotes: string;
+  /** Zone ticks and labels around the border: columns numbered from the right, rows lettered from the bottom. */
+  zones: boolean;
   overrides: Record<string, DimOverride>;
   details: DetailView[];
   notes: DrawingNote[];
@@ -701,15 +736,21 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   sectionOffset: 0,
   dimStyle: "ordinate",
   autoViews: d === undefined,
-  decimals: 2,
+  decimals: d === undefined ? 1 : 2,
   units: "mm",
+  tolStyle: d === undefined ? "block" : "note",
+  tolAngle: 0.5,
   tolerance: "\u00b10.1 unless noted",
   drawnBy: "",
   number: "",
   revision: "",
+  generalNotes: d === undefined ? GENERAL_NOTES_DEFAULT : "",
+  zones: true,
   quantity: "",
   material: "",
   ...d,
+  tolBlock: { mm: [...(d?.tolBlock?.mm ?? TOL_DEFAULT.mm)], inch: [...(d?.tolBlock?.inch ?? TOL_DEFAULT.inch)] },
+  revisions: (d?.revisions ?? []).map((r) => ({ ...r })),
   views: { front: true, top: true, right: true, left: false, back: false, bottom: false, iso: true, ...d?.views },
   overrides: { ...d?.overrides },
   details: [...(d?.details ?? [])],

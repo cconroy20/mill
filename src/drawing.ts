@@ -5,7 +5,7 @@ import { R } from "./kernel/index.ts";
 import type { Prim, SheetPrim, TextPrim } from "./dxf.ts";
 import { primSegments, projectionPrims, writeDXF } from "./dxf.ts";
 import type { DimOverride, DrawingSettings, SheetSize, V2, V3 } from "./model.ts";
-import { drawingOf, SCALES, SHEETS, scaleLabel } from "./model.ts";
+import { drawingOf, SCALES, SHEETS, scaleLabel, TOL_CLASSES } from "./model.ts";
 import type { ChamferNote, HoleNote } from "./holes.ts";
 import { threadSpec } from "./holes.ts";
 import { fitDeviations } from "./fits.ts";
@@ -176,7 +176,7 @@ const CM_OVER = 2;
 const CL_LONG = 15.24;
 const CL_SHORT = 1.27;
 const CL_GAP = 1.27;
-const TB_W = 130;
+const TB_W = 150; // title block, parts list and revision block
 
 
 /** Number format of the drawing: up to 2 decimals, trailing zeros dropped. */
@@ -189,6 +189,34 @@ const trimNum = (v: number, dp: number): string => {
   const s = Number(v.toFixed(dp)).toString();
   return s === "-0" ? "0" : s;
 };
+
+/** The fewest decimals (up to `max`) that write `v` exactly, or -1 when none do. */
+const exactDecimals = (v: number, max: number): number => {
+  for (let d = 0; d <= max; d++) if (Math.abs(Number(v.toFixed(d)) - v) < 5e-7 * Math.max(1, Math.abs(v))) return d;
+  return -1;
+};
+
+/**
+ * A value in the drawing's units as the sheet writes it. With a tolerance block the value takes the decimals of its
+ * class `dp`, trailing zeros kept, or more when the value is exact with more (6.35 in the X.X class), up to three in
+ * millimeters and four in inches; inches drop the leading zero (.250). Without the block, `dp` decimals at most and
+ * trailing zeros dropped.
+ */
+function numText(v: number, dp: number, st: DrawingSettings): string {
+  if (st.tolStyle !== "block") return trimNum(v, dp);
+  const inch = st.units === "inch";
+  const exact = exactDecimals(v, inch ? 4 : 3);
+  const d = Math.max(dp, exact);
+  let s = v.toFixed(d);
+  if (Number(s) === 0) s = s.replace("-", "");
+  return inch ? s.replace(/^(-?)0\./, "$1.") : s;
+}
+
+/** The decimals of a dimension: its own choice, or the sheet's. */
+const dpOf = (ov: DimOverride | undefined, st: DrawingSettings): number => ov?.dp ?? st.decimals;
+
+/** Capitals, as the sheet letters its notes and blocks. A unit after the micro sign stays as typed (3.2 µm). */
+const caps = (s: string): string => s.replace(/\u00b5[A-Za-z]*|[^\u00b5]+/g, (m) => (m[0] === "\u00b5" ? m : m.toUpperCase()));
 
 // ---------- geometry helpers ----------
 
@@ -444,23 +472,44 @@ interface Label {
 
 const signed = (v: number, dp: number): string => (v > 0 ? "+" : v < 0 ? "-" : "") + trimNum(Math.abs(v), dp);
 
+/**
+ * The limits of a tolerance in the drawing's units: "±0.05", or the upper and lower deviations. With a tolerance
+ * block the two deviations share their decimals, padded with zeros, and the size takes them too (`dp`).
+ */
+function limitsOf(tol: { sym: number } | { upper: number; lower: number }, st: DrawingSettings, dp: number): { sym?: string; upper?: string; lower?: string; dp: number } {
+  const conv = (v: number) => (st.units === "inch" ? v / 25.4 : v);
+  const vals = "sym" in tol ? [Math.abs(tol.sym)] : [tol.upper, tol.lower];
+  if (st.tolStyle !== "block") {
+    return "sym" in tol ? { sym: `±${trimNum(conv(vals[0]), 4)}`, dp } : { upper: signed(conv(vals[0]), 4), lower: signed(conv(vals[1]), 4), dp };
+  }
+  const d = Math.max(dp, ...vals.map((v) => exactDecimals(conv(v), 4)));
+  const fmt = (v: number) => numText(conv(v), d, st);
+  // A zero limit is a plain 0 in millimeters; in inches it keeps the decimals and the sign of its side (-.000).
+  const sgn = (v: number, upper: boolean) => (Math.abs(v) < 1e-12 ? (st.units === "inch" ? (upper ? "+" : "-") + fmt(0) : "0") : (v > 0 ? "+" : "-") + fmt(Math.abs(v)));
+  return "sym" in tol ? { sym: `±${fmt(vals[0])}`, dp: d } : { upper: sgn(vals[0], true), lower: sgn(vals[1], false), dp: d };
+}
+
 /** Text of a dimension of `mm` millimeters in the chosen units, with the override applied. */
 function labelOf(mm: number, ov: DimOverride | undefined, st: DrawingSettings): Label {
   const inch = st.units === "inch";
   const conv = (v: number) => (inch ? v / 25.4 : v);
-  let main = (ov?.prefix ?? "") + trimNum(conv(mm), st.decimals);
-  const label: Label = { main };
   // A fit class takes the place of a tolerance: the class follows the size, its limits stand stacked after it.
   const fit = ov?.fit ? fitDeviations(mm, ov.fit) : null;
   const tol = fit && typeof fit === "object" ? fit : ov?.tol;
+  const lim = tol ? limitsOf(tol, st, dpOf(ov, st)) : null;
+  // The origin of a set of ordinates is a plain 0; a size with a fit class is a basic size, written plainly (12 H7).
+  const basic = !!fit && typeof fit === "object" && !inch;
+  const value = st.tolStyle === "block" && Math.abs(mm) < 1e-9 ? "0" : basic ? trimNum(mm, 4) : numText(conv(mm), lim?.dp ?? dpOf(ov, st), st);
+  let main = (ov?.prefix ?? "") + value;
+  const label: Label = { main };
   if (fit && typeof fit === "object") main += ` ${ov!.fit!.trim()}`;
-  if (tol && "sym" in tol) main += ` ±${trimNum(conv(Math.abs(tol.sym)), 4)}`;
+  if (lim?.sym) main += ` ${lim.sym}`;
   if (inch) main += ` [${trimNum(mm, st.decimals)}]`;
   main += ov?.suffix ?? "";
   label.main = main;
-  if (tol && "upper" in tol) {
-    label.upper = signed(conv(tol.upper), 4);
-    label.lower = signed(conv(tol.lower), 4);
+  if (lim?.upper !== undefined) {
+    label.upper = lim.upper;
+    label.lower = lim.lower;
   }
   return label;
 }
@@ -470,23 +519,36 @@ const labelWidth = (l: Label): number =>
 
 const labelPlain = (l: Label): string => (l.upper !== undefined ? `${l.main} ${l.upper}/${l.lower}` : l.main);
 
-/** Convert the millimeter numbers of a hole callout to the chosen units, with the override applied. */
+/**
+ * The numbers of a hole callout (after Ø, R, ↧ and "X ") in the chosen units and decimals, with the override
+ * applied. Inches keep the millimeter value in brackets.
+ */
 function calloutLines(lines: string[], ov: DimOverride | undefined, st: DrawingSettings): string[] {
   const inch = st.units === "inch";
-  const out = lines.map((t) =>
-    inch
-      ? t.replace(/(Ø|R|X |\u21a7 )(\d+(?:\.\d+)?)(?![\d.])(?!°)/g, (_m, p: string, v: string) => `${p}${trimNum(Number(v) / 25.4, st.decimals)} [${v}]`)
-      : t,
-  );
+  const dp = dpOf(ov, st);
   // The size of a fit class is the first diameter or radius of the callout, in millimeters.
   const size = Number(/(?:Ø|R)(\d+(?:\.\d+)?)/.exec(lines[0])?.[1] ?? NaN);
   const fit = ov?.fit && size > 0 ? fitDeviations(size, ov.fit) : null;
   const tol = fit && typeof fit === "object" ? fit : ov?.tol;
-  if (tol) {
-    const conv = (v: number) => (inch ? v / 25.4 : v);
-    const lims = "sym" in tol ? ` ±${trimNum(conv(Math.abs(tol.sym)), 4)}` : ` ${signed(conv(tol.upper), 4)}/${signed(conv(tol.lower), 4)}`;
+  const lim = tol ? limitsOf(tol, st, dp) : null;
+  // That size is a basic size, written plainly, under a fit class; with limits of its own it takes their decimals.
+  const basic = !!fit && typeof fit === "object" && !inch;
+  let first = true;
+  const out = lines.map((t, li) =>
+    inch || st.tolStyle === "block"
+      ? t.replace(/(Ø|R|X |\u21a7 )(\d+(?:\.\d+)?)(?![\d.])(?!°)/g, (_m, p: string, v: string) => {
+          const isSize = li === 0 && first && (p === "Ø" || p === "R");
+          if (isSize) first = false;
+          if (isSize && basic) return `${p}${v}`;
+          const d = isSize && lim ? lim.dp : dp;
+          return inch ? `${p}${numText(Number(v) / 25.4, d, st)} [${v}]` : `${p}${numText(Number(v), d, st)}`;
+        })
+      : t,
+  );
+  if (lim) {
+    const lims = lim.sym ? ` ${lim.sym}` : ` ${lim.upper}/${lim.lower}`;
     const add = fit && typeof fit === "object" ? ` ${ov!.fit!.trim()} (${lims.trim()})` : lims;
-    out[0] = out[0].replace(/((?:Ø|R)\d+(?:\.\d+)?(?: \[[\d.]+\])?)/, `$1${add}`);
+    out[0] = out[0].replace(/((?:Ø|R)\.?\d+(?:\.\d+)?(?: \[[\d.]+\])?)/, `$1${add}`);
   }
   if (ov?.prefix) out[0] = ov.prefix + out[0];
   if (ov?.suffix) out[out.length - 1] += ov.suffix;
@@ -654,10 +716,11 @@ function loopsOf(prims: Prim[]): Loops {
 function chamferLines(distance: number, count: number, ov: DimOverride | undefined, st: DrawingSettings): string[] {
   const inch = st.units === "inch";
   const conv = (v: number) => (inch ? v / 25.4 : v);
-  let t = `${count > 1 ? `${count}X ` : ""}${trimNum(conv(distance), st.decimals)}`;
-  if (inch) t += ` [${trimNum(distance, st.decimals)}]`;
   const tol = ov?.tol;
-  if (tol) t += "sym" in tol ? ` ±${trimNum(conv(Math.abs(tol.sym)), 4)}` : ` ${signed(conv(tol.upper), 4)}/${signed(conv(tol.lower), 4)}`;
+  const lim = tol ? limitsOf(tol, st, dpOf(ov, st)) : null;
+  let t = `${count > 1 ? `${count}X ` : ""}${numText(conv(distance), lim?.dp ?? dpOf(ov, st), st)}`;
+  if (inch) t += ` [${trimNum(distance, st.decimals)}]`;
+  if (lim) t += lim.sym ? ` ${lim.sym}` : ` ${lim.upper}/${lim.lower}`;
   return [(ov?.prefix ?? "") + t + " X 45°" + (ov?.suffix ?? "")];
 }
 
@@ -1321,14 +1384,22 @@ function rowStep(rows: Item[], horizontal: boolean, st: DrawingSettings, s: numb
   return { step: meet ? Math.max(SP, Math.ceil(wide + 2)) : step, reach: wide / 2 + 2 };
 }
 
+/**
+ * The offset of the first dimension line of a side from the view, past the ordinates of that side (`ordDepth`, or
+ * null without them). On a left or right side the labels stand across the line, so the line keeps half the widest
+ * label clear of the view.
+ */
+const rowStart = (ordDepth: number | null, horizontal: boolean, reach: number): number =>
+  ordDepth === null ? Math.max(DIM_OFF0, horizontal ? 0 : reach) : ordDepth + (horizontal ? 2 : Math.max(2, reach));
+
 function sideDepth(items: Item[], datum: number, st: DrawingSettings, s: number, horizontal: boolean): number {
   if (!items.length) return 0;
   const pos = ordinatesOf(items, st.dimStyle);
   const rows = rowsOf(items, st.dimStyle);
-  let start = DIM_OFF0;
-  if (pos.length) start = ordinatePlan(withDatum(pos, datum), st, s).depth + 2;
+  const ordDepth = pos.length ? ordinatePlan(withDatum(pos, datum), st, s).depth : null;
   const { step, reach } = rowStep(rows, horizontal, st, s);
-  return rows.length ? start + (rows.length - 1) * step + reach : start - 2;
+  if (!rows.length) return ordDepth ?? 0;
+  return rowStart(ordDepth, horizontal, reach) + (rows.length - 1) * step + reach;
 }
 
 // ---------- drawing context ----------
@@ -1474,11 +1545,11 @@ function emitSide(c: Ctx, pv: Placed, side: Side, items: Item[], st: DrawingSett
   const datum = (horizontal ? rg.u : rg.v)[0];
   const ov = (it: Item) => (it.key ? st.overrides[it.key] : undefined);
   const pos = ordinatesOf(items, st.dimStyle);
-  let start = DIM_OFF0;
+  let ordDepth: number | null = null;
   if (pos.length) {
     const set = withDatum(pos, datum);
     const plan = ordinatePlan(set, st, s);
-    start = plan.depth + 2;
+    ordDepth = plan.depth;
     for (const it of set) {
       let lineAt = edge + sg * (plan.end + (ov(it)?.offset ?? 0));
       const q = along(it.b);
@@ -1501,7 +1572,8 @@ function emitSide(c: Ctx, pv: Placed, side: Side, items: Item[], st: DrawingSett
     }
   }
   const rows = rowsOf(items, st.dimStyle);
-  const { step } = rowStep(rows, horizontal, st, s);
+  const { step, reach } = rowStep(rows, horizontal, st, s);
+  const start = rowStart(ordDepth, horizontal, reach);
   rows.forEach((it, k) => {
     const line = edge + sg * (start + k * step + (ov(it)?.offset ?? 0));
     const a = along(it.a);
@@ -1538,8 +1610,98 @@ interface Plan {
 }
 
 function titleBlockHeight(meta: PartMeta, st: DrawingSettings): number {
-  return 14 + (meta.material || st.quantity.trim() ? 11 : 0) + 11 + 11 + (st.tolerance.trim() ? 11 : 0);
+  return 14 + (meta.material || st.quantity.trim() ? 11 : 0) + tolRowHeight(st) + 11 + 11;
 }
+
+const TOLBLOCK_H = 3.5; // entries of the tolerance block: capitals 2.5 mm tall
+const TOLBLOCK_GAP = 4; // baseline to baseline
+
+/** The entries of the tolerance block: ["X.X", "±0.2"] for each class with a tolerance, then the angles. */
+function tolEntries(st: DrawingSettings): [string, string][] {
+  const inch = st.units === "inch";
+  const classes = TOL_CLASSES[st.units];
+  const tols = st.tolBlock[st.units];
+  const out: [string, string][] = [];
+  classes.forEach((d, i) => {
+    const t = tols[i];
+    if (!(t > 0)) return;
+    const pattern = (inch ? "" : "X") + (d ? "." + "X".repeat(d) : "");
+    // The tolerance takes the decimals of its class, or more where it needs them (X.X ±0.25).
+    const tt = t.toFixed(Math.max(d, exactDecimals(t, 4)));
+    out.push([pattern, `\u00b1${inch ? tt.replace(/^0\./, ".") : tt}`]);
+  });
+  if (st.tolAngle > 0) out.push(["ANGLES", `\u00b1${trimNum(st.tolAngle, 2)}\u00b0`]);
+  return out;
+}
+
+const TOLBLOCK_TOP = 7.2; // top of the cell to the baseline of the first entry, below the field label
+
+/** Height of the row of the title block with the tolerances: the block in two lines, or the general note. */
+function tolRowHeight(st: DrawingSettings): number {
+  if (st.tolStyle !== "block") return st.tolerance.trim() ? 11 : 0;
+  const n = tolEntries(st).length;
+  return n ? Math.max(11, TOLBLOCK_TOP + TOLBLOCK_GAP * (Math.min(n, 2) - 1) + 2.4) : 0;
+}
+
+const REV_HEAD = 6; // the REVISIONS heading of the revision block
+const REV_COLS = 5; // the row of column names
+const REV_ROW = 7; // one revision
+const REV_W = [14, 78, 30, 28]; // REV, DESCRIPTION, DATE, APPROVED; they add up to TB_W
+
+const revisionsOf = (st: DrawingSettings) => (st.revisions ?? []).filter((r) => r.rev.trim() || r.description.trim() || r.date.trim() || r.approved.trim());
+const revBlockHeight = (st: DrawingSettings): number => {
+  const n = revisionsOf(st).length;
+  return n ? REV_HEAD + REV_COLS + REV_ROW * n : 0;
+};
+
+const NOTE_GAP = TEXT_H * 1.3; // baseline to baseline of the lines of a note
+const NOTE_PAD = 5; // the general notes keep this far from the border
+
+/**
+ * The general notes as the sheet prints them: NOTES, UNLESS OTHERWISE SPECIFIED: over the notes numbered 1, 2...,
+ * each wrapped to `maxW` with its later lines under the text of its first line. Null without notes.
+ */
+function generalNoteLines(st: DrawingSettings, maxW: number): { lines: { x: number; s: string }[]; w: number; h: number } | null {
+  const notes = caps(st.generalNotes ?? "").split("\n").map((t) => t.trim()).filter(Boolean);
+  if (!notes.length) return null;
+  const lines: { x: number; s: string }[] = [{ x: 0, s: "NOTES, UNLESS OTHERWISE SPECIFIED:" }];
+  notes.forEach((t, i) => {
+    const num = `${i + 1}. `;
+    const ind = textWidth(`${notes.length}. `, TEXT_H);
+    let line = "";
+    let first = true;
+    const flush = () => {
+      lines.push({ x: first ? ind - textWidth(num, TEXT_H) : ind, s: first ? num + line : line });
+      first = false;
+      line = "";
+    };
+    for (const word of t.split(/\s+/)) {
+      const next = line ? `${line} ${word}` : word;
+      if (line && ind + textWidth(next, TEXT_H) > maxW) flush();
+      line = line ? `${line} ${word}` : word;
+    }
+    if (line) flush();
+  });
+  const w = Math.max(...lines.map((l) => l.x + textWidth(l.s, TEXT_H)));
+  return { lines, w, h: (lines.length - 1) * NOTE_GAP + CAP * TEXT_H };
+}
+
+/**
+ * The blocks of the sheet the views keep clear of: the title block with the parts list over it (lower right), the
+ * revision block (upper right) and the general notes (lower left).
+ */
+function sheetBlocks(meta: PartMeta, st: DrawingSettings, w: number, h: number): { title: Box; rev: Box | null; notes: Box | null } {
+  const lstH = listHeight(meta);
+  const reserveH = titleBlockHeight(meta, st) + (lstH ? lstH + LIST_GAP : 0);
+  const revH = revBlockHeight(st);
+  const gn = generalNoteLines(st, Math.min(160, w - 2 * MARGIN - TB_W - 40));
+  return {
+    title: { x0: w - MARGIN - TB_W, y0: MARGIN, x1: w - MARGIN, y1: MARGIN + reserveH },
+    rev: revH ? { x0: w - MARGIN - TB_W, y0: h - MARGIN - revH, x1: w - MARGIN, y1: h - MARGIN } : null,
+    notes: gn ? { x0: MARGIN, y0: MARGIN, x1: MARGIN + 2 * NOTE_PAD + gn.w, y1: MARGIN + 2 * NOTE_PAD + gn.h } : null,
+  };
+}
+const blockList = (b: ReturnType<typeof sheetBlocks>): Box[] => [b.title, ...(b.rev ? [b.rev] : []), ...(b.notes ? [b.notes] : [])];
 
 const LIST_ROW = 7; // height of a row of the parts list
 const LIST_MAX = 12; // the rows of the list, the header and the row that counts the rest not included
@@ -1560,7 +1722,7 @@ function listHeight(meta: PartMeta): number {
 }
 
 /** Arrange the shown views for one sheet and scale; null when they do not fit outside the title block. */
-function arrange(sh: { size: SheetSize; w: number; h: number }, s: number, geo: Geo, dp: Depths, shown: Record<AnyView, boolean>, tbH: number, loose: boolean, secLabel: boolean): Plan | null {
+function arrange(sh: { size: SheetSize; w: number; h: number }, s: number, geo: Geo, dp: Depths, shown: Record<AnyView, boolean>, blocksAt: (w: number, h: number) => Box[], loose: boolean, secLabel: boolean): Plan | null {
   const W = geo.W * s;
   const D = geo.D * s;
   const H = geo.H * s;
@@ -1596,20 +1758,28 @@ function arrange(sh: { size: SheetSize; w: number; h: number }, s: number, geo: 
   if (shown.bottom) parts.push({ x0: X0 - dp.bottom.left, y0: 0, x1: X0 + W + dp.bottom.right, y1: YB + D + dp.bottom.top });
   const gw = Math.max(...parts.map((p) => p.x1));
   const gh = Math.max(...parts.map((p) => p.y1));
-  const tb: Box = inflate({ x0: sh.w - MARGIN - TB_W, y0: MARGIN, x1: sh.w - MARGIN, y1: MARGIN + tbH }, 5);
+  const blocks = blocksAt(sh.w, sh.h).map((b) => inflate(b, 5));
   const fitsArea = gw <= area.x1 - area.x0 && gh <= area.y1 - area.y0;
   if (!fitsArea && !loose) return null;
-  // Center the views in the free sheet area; when that runs into the title block, slide them left, then up or down.
-  // Room is kept to the right of the top view for the isometric view when the views leave enough of it.
+  // Center the views in the free sheet area; when that runs into a block of the sheet, slide them left, then up or
+  // down, or beside the block. Room is kept to the right of the top view for the isometric view when the views leave
+  // enough of it.
   const free = area.x1 - area.x0 - gw;
   const isoRoom = Math.min(free, Math.max(0, 60 - (dp.top.right + 8)));
+  const inX = (x: number) => x >= area.x0 - 1e-9 && x + gw <= area.x1 + 1e-9;
+  const inY = (y: number) => y >= area.y0 - 1e-9 && y + gh <= area.y1 + 1e-9;
   const xs = [(area.x0 + area.x1 - gw) / 2 - isoRoom / 2, area.x0, area.x1 - gw].map((x) => Math.max(area.x0, x));
   const ys = [(area.y0 + area.y1 - gh) / 2, area.y1 - gh, area.y0];
+  for (const b of blocks) {
+    xs.push(...[b.x1, b.x0 - gw].filter(inX));
+    ys.push(...[b.y1, b.y0 - gh].filter(inY));
+  }
+  const hits = (moved: Box[]) => moved.some((p) => blocks.some((b) => boxesHit(p, b)));
   for (const y of ys) {
     for (const x of xs) {
       const moved = parts.map((p) => ({ x0: p.x0 + x, y0: p.y0 + y, x1: p.x1 + x, y1: p.y1 + y }));
-      if (!moved.some((p) => boxesHit(p, tb)) || (loose && x === xs[0] && y === ys[0])) {
-        return { X0: X0 + x, Y0: Y0 + y, XR: XR + x, XL: XL + x, XB: XB + x, YT: YT + y, YB: YB + y, sheet: sh, scale: s, fits: fitsArea && !moved.some((p) => boxesHit(p, tb)) };
+      if (!hits(moved) || (loose && x === xs[0] && y === ys[0])) {
+        return { X0: X0 + x, Y0: Y0 + y, XR: XR + x, XL: XL + x, XB: XB + x, YT: YT + y, YB: YB + y, sheet: sh, scale: s, fits: fitsArea && !hits(moved) };
       }
     }
   }
@@ -1810,11 +1980,14 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   };
 
   const tbH = titleBlockHeight(meta, st);
-  // The views keep clear of the title block and of the parts list above it.
+  // The views keep clear of the title block with the parts list above it, the revision block and the general notes.
   const lstH = listHeight(meta);
-  const reserveH = tbH + (lstH ? lstH + LIST_GAP : 0);
+  const blocksAt = (w: number, h: number, notes: boolean) => {
+    const b = sheetBlocks(meta, st, w, h);
+    return blockList(notes ? b : { ...b, notes: null });
+  };
   const secLabel = !!sec;
-  const tryAt = (sh: (typeof SHEETS)[number], s: number, loose = false) => arrange(sh, s, geo, depthsAt(s), fitShown, reserveH, loose, secLabel);
+  const tryAt = (sh: { size: SheetSize; w: number; h: number }, s: number, loose = false, notes = false) => arrange(sh, s, geo, depthsAt(s), fitShown, (w, h) => blocksAt(w, h, notes), loose, secLabel);
   const ansi = SHEETS.slice(0, 4);
   const scales = st.scale === "auto" ? SCALES : [st.scale];
   let plan: Plan | null = null;
@@ -1840,8 +2013,17 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     if (!plan) plan = tryAt(sh, scales[scales.length - 1], true);
   }
   if (!plan) throw new Error("The part is too large for a drawing sheet");
+  // The general notes take the lower left corner when the views at this scale leave the corner free; otherwise they
+  // go into the free space nearest the corner once the views are drawn. Notes never cost the views a scale.
+  const blocks = sheetBlocks(meta, st, plan.sheet.w, plan.sheet.h);
+  if (blocks.notes) {
+    const withNotes = plan.fits ? tryAt(plan.sheet, plan.scale, false, true) : null;
+    if (withNotes) plan = withNotes;
+    else blocks.notes = null;
+  }
   const { scale: s, sheet } = plan;
   const dp = depthsAt(s);
+  const blockBoxes = blockList(blocks);
 
   const c: Ctx = {
     out: [],
@@ -2028,7 +2210,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const isoVis = st.views.iso && views.iso ? vis(clean(views.iso)) : [];
   const sheetArea: Box = { x0: MARGIN + PAD, y0: MARGIN + PAD, x1: sheet.w - MARGIN - PAD, y1: sheet.h - MARGIN - PAD };
   const isoRegion = (): Box => {
-    const tbBox: Box = { x0: sheet.w - MARGIN - TB_W, y0: MARGIN, x1: sheet.w - MARGIN, y1: MARGIN + reserveH };
+    const tbBox = blocks.title;
     const area = sheetArea;
     let rx0 = area.x0;
     let ry0 = area.y0;
@@ -2044,7 +2226,10 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     }
     const rx1 = area.x1;
     if (rx1 > tbBox.x0 && ry0 < tbBox.y1 + 12) ry0 = tbBox.y1 + 12;
-    return { x0: rx0, y0: ry0, x1: rx1, y1: area.y1 };
+    // Below the revision block, and clear of the general notes.
+    const ry1 = blocks.rev && rx1 > blocks.rev.x0 ? Math.min(area.y1, blocks.rev.y0 - 8) : area.y1;
+    if (blocks.notes && rx0 < blocks.notes.x1 && ry0 < blocks.notes.y1 + 8) ry0 = blocks.notes.y1 + 8;
+    return { x0: rx0, y0: ry0, x1: rx1, y1: ry1 };
   };
 
   // Detail views: a circle with its letter on the view, and the lines inside the circle drawn again larger in free
@@ -2052,6 +2237,46 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // isometric view, which then keeps clear of them.
   const detailBoxes: Box[] = [];
   let detailsFit = true;
+
+  // The general notes, in their corner or in the free space nearest it; the details, the isometric view and the
+  // callouts keep clear of them.
+  const gnMaxW = Math.min(160, sheet.w - 2 * MARGIN - TB_W - 40);
+  let gn = generalNoteLines(st, gnMaxW);
+  let notesBox = blocks.notes;
+  if (gn && !notesBox) {
+    const space = new FreeSpace(sheet.w, sheet.h);
+    for (const o of c.obstacles) space.segment(o.seg[0], o.seg[1]);
+    for (const t of c.texts) space.box(t.box.x0, t.box.y0, t.box.x1, t.box.y1);
+    for (const pv of placed) space.box(pv.pb.x0, pv.pb.y0, pv.pb.x1, pv.pb.y1);
+    for (const b of blockBoxes) space.box(b.x0 - 5, b.y0 - 5, b.x1 + 5, b.y1 + 5);
+    const border: Box = { x0: MARGIN, y0: MARGIN, x1: sheet.w - MARGIN, y1: sheet.h - MARGIN };
+    const M = 4; // clearance beyond the padding of the block
+    let best: { box: Box; g: NonNullable<typeof gn>; clear: boolean } | null = null;
+    for (const maxW of [gnMaxW, 120, 90, 70]) {
+      const g = generalNoteLines(st, Math.min(maxW, gnMaxW))!;
+      const w = g.w + 2 * NOTE_PAD;
+      const h = g.h + 2 * NOTE_PAD;
+      // Nearest the lower left corner, or right above the title block (and the parts list), flush with the border.
+      const above: V2 = [blocks.title.x1 + M - (w + 2 * M), blocks.title.y1 + 5 - M];
+      const spot = space.find(w + 2 * M, h + 2 * M, { x0: border.x0 - M, y0: border.y0 - M, x1: border.x1 + M, y1: border.y1 + M }, (x, y) => Math.min(Math.hypot(x - (MARGIN - M), y - (MARGIN - M)), Math.hypot(x - above[0], y - above[1])) / 1000);
+      if (!spot) continue;
+      const box = { x0: spot.x + M, y0: spot.y + M, x1: spot.x + M + w, y1: spot.y + M + h };
+      if (!best || (spot.clear && !best.clear)) best = { box, g, clear: spot.clear };
+      if (spot.clear) break;
+    }
+    if (best) {
+      notesBox = best.box;
+      gn = best.g;
+      if (!best.clear) detailsFit = false;
+    }
+  }
+  if (gn && notesBox) {
+    c.grp = undefined;
+    const x = notesBox.x0 + NOTE_PAD;
+    const yTop = notesBox.y1 - NOTE_PAD - CAP * TEXT_H;
+    gn.lines.forEach((l, k) => c.add({ t: "text", p: [x + l.x, yTop - k * NOTE_GAP], h: TEXT_H, s: l.s, layer: "NOTES" }));
+    detailBoxes.push(notesBox);
+  }
   const asked = st.details.map((d, i) => ({ d, i, letter: DETAIL_LETTERS[i] ?? "?" })).filter(({ d }) => d.r > 0 && d.k > 0 && pvOf(d.view));
   if (asked.length) {
     for (const { d, letter } of asked) {
@@ -2067,7 +2292,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     for (const o of c.obstacles) space.segment(o.seg[0], o.seg[1]);
     for (const t of c.texts) space.box(t.box.x0, t.box.y0, t.box.x1, t.box.y1);
     for (const pv of placed) space.box(pv.pb.x0, pv.pb.y0, pv.pb.x1, pv.pb.y1);
-    space.box(sheet.w - MARGIN - TB_W - 5, MARGIN, sheet.w - MARGIN, MARGIN + reserveH + 5);
+    for (const b of blockBoxes) space.box(b.x0 - 5, b.y0 - 5, b.x1 + 5, b.y1 + 5);
     const iso = isoVis.length ? isoRegion() : null;
     for (const { d, i, letter } of asked) {
       const pv = pvOf(d.view)!;
@@ -2167,7 +2392,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // counterbore or countersink circle does not get a callout of its own.
   const noteBy = new Map((meta.holes ?? []).map((n) => [noteKey(n.dia), n] as const));
   const noteAux = new Set((meta.holes ?? []).flatMap((n) => n.aux.map(noteKey)));
-  const TB_BOX: Box = inflate({ x0: sheet.w - MARGIN - TB_W, y0: MARGIN, x1: sheet.w - MARGIN, y1: MARGIN + reserveH }, 1);
+  const BLOCK_BOXES = blockBoxes.map((b) => inflate(b, 1));
   const CALL_AREA: Box = { x0: MARGIN + 3, y0: MARGIN + 3, x1: sheet.w - MARGIN - 3, y1: sheet.h - MARGIN - 3 };
   const originOf = (pv: Placed): V2 => {
     const f = frames.find((q) => q.name === pv.name)!;
@@ -2213,7 +2438,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
               // Length costs a little, and a long leader more for each millimeter past 30.
               let cost = len * 0.02 + Math.max(0, len - 30) * 0.05 + ti * 0.002 + ci * 0.0005 + (cand.inward ? 0.3 : 0);
               if (tbx.x0 < CALL_AREA.x0 || tbx.x1 > CALL_AREA.x1 || tbx.y0 < CALL_AREA.y0 || tbx.y1 > CALL_AREA.y1) cost += 100;
-              if (boxesHit(tbx, TB_BOX)) cost += 100;
+              if (BLOCK_BOXES.some((b) => boxesHit(tbx, b))) cost += 100;
               if (best && cost >= best.cost) continue;
               const hitBox = inflate(tbx, 0.8);
               const textHit = inflate(tbx, 0.5);
@@ -2453,39 +2678,103 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   };
   rect(bx0, by0, bx1, by1, "BORDER");
 
+  // Zones: ticks from the border out into the margin, the columns numbered from 1 at the right and the rows lettered
+  // from A at the bottom, on all four sides.
+  if (st.zones) {
+    const ncol = Math.max(2, Math.round(sheet.w / 108));
+    const nrow = Math.max(2, Math.round(sheet.h / 110));
+    const zw = (bx1 - bx0) / ncol;
+    const zh = (by1 - by0) / nrow;
+    const tick = MARGIN * 0.6;
+    const mid = MARGIN / 2;
+    for (let i = 1; i < ncol; i++) {
+      const x = bx0 + i * zw;
+      c.add({ t: "line", a: [x, by0], b: [x, by0 - tick], layer: "TITLE" }, false);
+      c.add({ t: "line", a: [x, by1], b: [x, by1 + tick], layer: "TITLE" }, false);
+    }
+    for (let j = 1; j < nrow; j++) {
+      const y = by0 + j * zh;
+      c.add({ t: "line", a: [bx0, y], b: [bx0 - tick, y], layer: "TITLE" }, false);
+      c.add({ t: "line", a: [bx1, y], b: [bx1 + tick, y], layer: "TITLE" }, false);
+    }
+    const zy = (CAP * TEXT_H) / 2;
+    for (let i = 0; i < ncol; i++) {
+      const x = bx0 + (i + 0.5) * zw;
+      const label = String(ncol - i);
+      c.add({ t: "text", p: [x, mid - zy], h: TEXT_H, s: label, align: "c", layer: "TITLE" }, false);
+      c.add({ t: "text", p: [x, sheet.h - mid - zy], h: TEXT_H, s: label, align: "c", layer: "TITLE" }, false);
+    }
+    for (let j = 0; j < nrow; j++) {
+      const y = by0 + (j + 0.5) * zh - zy;
+      const label = String.fromCharCode(65 + j);
+      c.add({ t: "text", p: [mid, y], h: TEXT_H, s: label, align: "c", layer: "TITLE" }, false);
+      c.add({ t: "text", p: [sheet.w - mid, y], h: TEXT_H, s: label, align: "c", layer: "TITLE" }, false);
+    }
+  }
+
   const tx0 = bx1 - TB_W;
-  const rows: { h: number; cells: { w: number; label: string; value: string }[] }[] = [];
+  type Cell = { w: number; label: string; value: string; big?: boolean; draw?: (x0: number, y0: number, x1: number, y1: number) => void };
+  const rows: { h: number; cells: Cell[] }[] = [];
   const date = meta.date ?? isoDate();
-  rows.push({ h: 14, cells: [{ w: TB_W, label: meta.assembly ? "ASSEMBLY" : "PART", value: (meta.name || "Untitled").toUpperCase() }] });
+  rows.push({ h: 14, cells: [{ w: TB_W, label: meta.assembly ? "ASSEMBLY" : "PART", value: caps(meta.name || "Untitled"), big: true }] });
   const qty = st.quantity.trim();
   if (meta.material || qty) {
     const mass = meta.material && meta.volumeMm3 !== undefined ? fmtMass((meta.volumeMm3 / 1000) * meta.material.density) : "";
-    const material = (meta.material?.name ?? "").toUpperCase();
+    const material = caps(meta.material?.name ?? "");
     rows.push({
       h: 11,
       cells: qty
-        ? [{ w: 66, label: "MATERIAL", value: material }, { w: 40, label: "MASS", value: mass }, { w: 24, label: "QTY", value: qty }]
-        : [{ w: 80, label: "MATERIAL", value: material }, { w: 50, label: "MASS", value: mass }],
+        ? [{ w: 76, label: "MATERIAL", value: material }, { w: 46, label: "MASS", value: mass }, { w: 28, label: "QTY", value: qty }]
+        : [{ w: 92, label: "MATERIAL", value: material }, { w: 58, label: "MASS", value: mass }],
     });
   }
+  // The tolerances: a block of one tolerance for each class of decimals, in columns of two, or the general note.
+  const entries = st.tolStyle === "block" ? tolEntries(st) : [];
+  if (entries.length) {
+    rows.push({
+      h: tolRowHeight(st),
+      cells: [
+        {
+          w: TB_W,
+          label: "TOLERANCES, UNLESS OTHERWISE SPECIFIED",
+          value: "",
+          draw: (x0, _y0, _x1, y1) => {
+            let gx = x0 + 1.5;
+            for (let g = 0; g < entries.length; g += 2) {
+              const group = entries.slice(g, g + 2);
+              const pw = Math.max(...group.map(([a]) => textWidth(a, TOLBLOCK_H))) + 2;
+              const tw = Math.max(...group.map(([, b]) => textWidth(b, TOLBLOCK_H)));
+              group.forEach(([a, b], row) => {
+                const y = y1 - TOLBLOCK_TOP - row * TOLBLOCK_GAP;
+                c.add({ t: "text", p: [gx, y], h: TOLBLOCK_H, s: a, layer: "TITLE" }, false);
+                c.add({ t: "text", p: [gx + pw, y], h: TOLBLOCK_H, s: b, layer: "TITLE" }, false);
+              });
+              gx += pw + tw + 7;
+            }
+          },
+        },
+      ],
+    });
+  } else if (st.tolStyle !== "block" && st.tolerance.trim()) rows.push({ h: 11, cells: [{ w: TB_W, label: "GENERAL TOLERANCE", value: caps(st.tolerance.trim()) }] });
   rows.push({
     h: 11,
     cells: [
-      { w: 30, label: "SCALE", value: scaleLabel(s) },
-      { w: 30, label: "UNITS", value: st.units === "inch" ? "IN [MM]" : "MM" },
-      { w: 40, label: "DATE", value: date },
-      { w: 30, label: "SIZE", value: sheet.size },
+      { w: 28, label: "SCALE", value: scaleLabel(s) },
+      { w: 28, label: "UNITS", value: st.units === "inch" ? "IN [MM]" : "MM" },
+      { w: 38, label: "DATE", value: date },
+      { w: 24, label: "SIZE", value: sheet.size },
+      { w: 32, label: "SHEET", value: "1 OF 1" },
     ],
   });
+  const revs = revisionsOf(st);
   rows.push({
     h: 11,
     cells: [
-      { w: 50, label: "DRAWN BY", value: st.drawnBy.toUpperCase() },
-      { w: 50, label: "DRAWING NUMBER", value: st.number.toUpperCase() },
-      { w: 30, label: "REV", value: st.revision.toUpperCase() },
+      { w: 55, label: "DRAWN BY", value: caps(st.drawnBy) },
+      { w: 65, label: "DRAWING NUMBER", value: caps(st.number), big: true },
+      { w: 30, label: "REV", value: caps(st.revision.trim() || (revs.length ? revs[revs.length - 1].rev : "")) },
     ],
   });
-  if (st.tolerance.trim()) rows.push({ h: 11, cells: [{ w: TB_W, label: "GENERAL TOLERANCE", value: st.tolerance.toUpperCase() }] });
   rect(tx0, by0, bx1, by0 + tbH, "TITLE");
   let ytop = by0 + tbH;
   rows.forEach((row, ri) => {
@@ -2495,19 +2784,53 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     row.cells.forEach((cell, ci) => {
       if (ci > 0) c.add({ t: "line", a: [cx, ytop], b: [cx, ybot], layer: "TITLE" }, false);
       c.add({ t: "text", p: [cx + 1.5, ytop - 3.2], h: LABEL_H, s: cell.label, layer: "TITLE" }, false);
-      let h = ri === 0 ? 6.35 : TEXT_H;
-      while (h > 2.2 && textWidth(cell.value, h) > cell.w - 3) h -= 0.25;
-      let value = cell.value;
-      while (value.length > 1 && textWidth(value, h) > cell.w - 3) value = value.slice(0, -2) + "~";
-      c.add({ t: "text", p: [cx + 1.5, ybot + 2.6], h, s: value, layer: "TITLE" }, false);
+      if (cell.draw) cell.draw(cx, ybot, cx + cell.w, ytop);
+      else {
+        let h = cell.big ? 6.35 : TEXT_H;
+        while (h > 2.2 && textWidth(cell.value, h) > cell.w - 3) h -= 0.25;
+        let value = cell.value;
+        while (value.length > 1 && textWidth(value, h) > cell.w - 3) value = value.slice(0, -2) + "~";
+        c.add({ t: "text", p: [cx + 1.5, ybot + 2.6], h, s: value, layer: "TITLE" }, false);
+      }
       cx += cell.w;
     });
     ytop = ybot;
   });
+
+  // The revision block in the upper right corner: REVISIONS over the columns REV, DESCRIPTION, DATE and APPROVED.
+  if (blocks.rev) {
+    const r = blocks.rev;
+    rect(r.x0, r.y0, r.x1, r.y1, "TITLE");
+    c.add({ t: "line", a: [r.x0, r.y1 - REV_HEAD], b: [r.x1, r.y1 - REV_HEAD], layer: "TITLE" }, false);
+    c.add({ t: "text", p: [(r.x0 + r.x1) / 2, r.y1 - REV_HEAD + (REV_HEAD - CAP * TEXT_H) / 2], h: TEXT_H, s: "REVISIONS", align: "c", layer: "TITLE" }, false);
+    const heads = ["REV", "DESCRIPTION", "DATE", "APPROVED"];
+    const yh = r.y1 - REV_HEAD;
+    c.add({ t: "line", a: [r.x0, yh - REV_COLS], b: [r.x1, yh - REV_COLS], layer: "TITLE" }, false);
+    let cx = r.x0;
+    REV_W.forEach((w, ci) => {
+      if (ci > 0) c.add({ t: "line", a: [cx, yh], b: [cx, r.y0], layer: "TITLE" }, false);
+      c.add({ t: "text", p: [cx + w / 2, yh - REV_COLS + (REV_COLS - CAP * LABEL_H) / 2], h: LABEL_H, s: heads[ci], align: "c", layer: "TITLE" }, false);
+      revs.forEach((rv, ri) => {
+        const value = caps([rv.rev, rv.description, rv.date, rv.approved][ci].trim());
+        if (!value) return;
+        let h = TEXT_H;
+        while (h > 2.2 && textWidth(value, h) > w - 3) h -= 0.25;
+        let text = value;
+        while (text.length > 1 && textWidth(text, h) > w - 3) text = text.slice(0, -2) + "~";
+        const yb = yh - REV_COLS - (ri + 1) * REV_ROW;
+        c.add({ t: "text", p: ci === 1 ? [cx + 1.5, yb + (REV_ROW - CAP * h) / 2] : [cx + w / 2, yb + (REV_ROW - CAP * h) / 2], h, s: text, align: ci === 1 ? undefined : "c", layer: "TITLE" }, false);
+      });
+      cx += w;
+    });
+    revs.forEach((_rv, ri) => {
+      if (ri < revs.length - 1) c.add({ t: "line", a: [r.x0, yh - REV_COLS - (ri + 1) * REV_ROW], b: [r.x1, yh - REV_COLS - (ri + 1) * REV_ROW], layer: "TITLE" }, false);
+    });
+  }
+
   const lst = listLines(meta);
   if (lst) {
     const cols = [{ w: 14, head: "ITEM" }, { w: 72, head: "PART" }, { w: 12, head: "QTY" }, { w: TB_W - 98, head: "MATERIAL" }];
-    const lines: string[][] = [cols.map((k) => k.head), ...lst.rows.map((r) => [String(r.item), r.name.toUpperCase(), String(r.qty), r.material.toUpperCase()])];
+    const lines: string[][] = [cols.map((k) => k.head), ...lst.rows.map((r) => [String(r.item), caps(r.name), String(r.qty), caps(r.material)])];
     if (lst.more) lines.push(["", `AND ${lst.more} MORE PART${lst.more === 1 ? "" : "S"} (SEE THE CSV PARTS LIST)`, "", ""]);
     const ltop = by0 + tbH + LIST_GAP + lstH;
     rect(tx0, ltop - lstH, bx1, ltop, "TITLE");
@@ -2531,14 +2854,13 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   }
 
   // Notes: lines of text in the free space nearest the lower left corner of the sheet, or where they were put.
-  const notes = (st.notes ?? []).map((n, i) => ({ n, i, lines: n.text.toUpperCase().split("\n").map((t) => t.trimEnd()) })).filter((q) => q.lines.some((t) => t.trim()));
+  const notes = (st.notes ?? []).map((n, i) => ({ n, i, lines: caps(n.text).split("\n").map((t) => t.trimEnd()) })).filter((q) => q.lines.some((t) => t.trim()));
   if (notes.length) {
-    const NOTE_GAP = TEXT_H * 1.3;
     const space = new FreeSpace(sheet.w, sheet.h);
     for (const o of c.obstacles) space.segment(o.seg[0], o.seg[1]);
     for (const t of c.texts) space.box(t.box.x0, t.box.y0, t.box.x1, t.box.y1);
     for (const hd of handles) space.box(hd.box.x0 - 2, hd.box.y0 - 2, hd.box.x1 + 2, hd.box.y1 + 2);
-    space.box(sheet.w - MARGIN - TB_W - 5, MARGIN, sheet.w - MARGIN, MARGIN + reserveH + 5);
+    for (const b of blockBoxes) space.box(b.x0 - 5, b.y0 - 5, b.x1 + 5, b.y1 + 5);
     for (const { n, i, lines } of notes) {
       const w = Math.max(...lines.map((t) => textWidth(t, TEXT_H))) + 2;
       const hgt = lines.length * NOTE_GAP + 1;
