@@ -1,4 +1,4 @@
-// The button at the top of the feature list folds the left panel to a narrow strip, so the view gets the room.
+// The button at the top of the feature list folds the left panel to a small square at the upper left, so the view gets the room.
 import assert from "node:assert/strict";
 import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
 
@@ -15,12 +15,15 @@ await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 6000
 await settle(500);
 const open = { left: await width("left"), view: await width("viewport") };
 
-await step("the button folds the panel to a strip and the view widens", async () => {
+await step("the button folds the panel to a small square at the upper left and the view takes the whole width", async () => {
   assert.equal(await page.getAttribute("#leftfold", "title"), "Hide the feature list");
   await page.click("#leftfold"); await settle(400);
   assert.equal(await folded(), true);
-  assert.ok(await width("left") < 50, `the strip is ${await width("left")} px wide`);
-  assert.ok(await width("viewport") > open.view + 150, "the view is wider");
+  const sq = await page.evaluate(() => document.getElementById("left").getBoundingClientRect().toJSON());
+  assert.ok(sq.width < 50 && sq.height < 50, `the square is ${sq.width} x ${sq.height} px`);
+  const vp = await page.evaluate(() => document.getElementById("viewport").getBoundingClientRect().toJSON());
+  assert.ok(vp.left < 2 && vp.top >= sq.bottom, `the view starts at the left edge, below the square (${JSON.stringify(vp)})`);
+  assert.ok(await width("viewport") > open.view + 200, "the view is wider");
   assert.equal(await page.locator("#tree").isVisible(), false);
   assert.equal(await page.locator("#docname").isVisible(), false);
   assert.equal(await page.locator("#leftfold").isVisible(), true);

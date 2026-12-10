@@ -92,7 +92,7 @@ Datum makes reference planes (offset from a plane or face, or turned about an ed
 - Orient lays the part on a chosen flat face.
 - Render shows the finished part in the look of the chosen material and finish, over a soft shadow that the Shadow button turns on and off.
 - View > Units switches between millimeters and inches.
-- The arrow at the top right of the left panel folds the feature list to a narrow strip, which leaves more room for the view. A second click opens the list again. Mill keeps the choice for the next session.
+- The arrow at the top right of the left panel folds the feature list to a small square at the upper left, which gives the view the whole width. A second click opens the list again. Mill keeps the choice for the next session.
 
 ## Materials
 

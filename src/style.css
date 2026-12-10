@@ -120,13 +120,15 @@ body.native.mac #helpbtn { top: 8px; }
 .sep { width: 1px; height: 18px; background: var(--line); margin: 0 5px; }
 
 #left { grid-area: left; margin: 6px 0 0 10px; border-radius: var(--radius); display: flex; flex-direction: column; min-height: 0; overflow: hidden; position: relative; }
-/* The button at the top right of the left panel folds the panel to a narrow strip, which leaves more room for the view. */
+/* The button at the top right of the left panel folds the panel to a small square at the left end of the toolbar row,
+   and the view takes the whole width below the row. */
 #leftfold { position: absolute; top: 12px; right: 8px; z-index: 1; width: 26px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
 #leftfold:hover { background: var(--hover); color: var(--text); }
 #leftfold svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-#app.leftfolded { grid-template-columns: 46px minmax(0, 1fr); }
+#app.leftfolded { grid-template-columns: 54px minmax(0, 1fr); grid-template-areas: "tabs tabs" "left top" "view view" "status status"; }
+#app.leftfolded #left { align-self: start; width: 44px; height: 44px; }
 #app.leftfolded #left > :not(#leftfold) { display: none !important; }
-#app.leftfolded #leftfold { right: 5px; }
+#app.leftfolded #leftfold { top: 9px; right: 9px; }
 #app.leftfolded #leftfold svg { transform: scaleX(-1); }
 .panel-title { padding: 8px 16px 6px; font-size: 11px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); display: flex; align-items: center; gap: 8px; }
 .panel-title > span { flex: 1; }
