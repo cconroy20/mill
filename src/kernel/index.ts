@@ -393,9 +393,12 @@ const wasmOps: KernelOps = {
   isValid(shape) {
     const oc: any = replicad.getOC();
     const analyzer = new oc.BRepCheck_Analyzer(shape.wrapped, true, false);
-    const ok = analyzer.IsValid_2();
-    analyzer.delete();
-    return !!ok;
+    try {
+      // This build of OpenCASCADE picks an overload by its arguments: IsValid() with none checks the whole shape.
+      return !!analyzer.IsValid();
+    } finally {
+      analyzer.delete();
+    }
   },
   failureMessage(err) {
     if (typeof err !== "number") return null;
