@@ -890,8 +890,17 @@ export class Engine {
   }
 
   /** The prism of a sketch, with the numbers that name its faces. */
-  private buildSketchSolid(f: ExtrudeFeature, sk: SketchFeature, frame: Frame, body: any | null, reach?: number): { shape: any; origin: V3; height: number } {
+  private buildSketchSolid(f: ExtrudeFeature, sk: SketchFeature, frame: Frame, body: any | null, reach?: number): { shape: any; origin: V3; height: number; dir: V3 } {
     const sign = (f.op === "cut" ? -1 : 1) * (f.flip ? -1 : 1);
+    // The line the extrusion runs along: the normal of the profile plane, or a direction of its own, taken on the side
+    // the normal points to (Flip direction then picks the side, as for an extrusion along the normal).
+    let u: V3 = frame.n;
+    if (f.along) {
+      const len = Math.hypot(...f.along);
+      const a = len > 0 ? scale(f.along, 1 / len) : frame.n;
+      if (Math.abs(dot(a, frame.n)) < 1e-6) throw new Error("The direction lies in the plane of the profile. Pick an edge that leaves the plane");
+      u = dot(a, frame.n) < 0 ? scale(a, -1) : a;
+    }
     let d = f.distance;
     let origin = frame.o;
     // Up to next runs one way only, from the profile plane.
@@ -908,18 +917,20 @@ export class Engine {
     if (!(d > 0)) throw new Error("Distance must be positive");
     let total = d;
     if (f.distance2 !== undefined && f.symmetric) throw new Error("Symmetric and a second depth exclude each other. Turn one off");
-    if (symmetric) origin = add(frame.o, scale(frame.n, (-sign * d) / 2));
+    if (symmetric) origin = add(frame.o, scale(u, (-sign * d) / 2));
     else if (f.distance2 !== undefined) {
       // Two blind depths: d on the side of the extrusion, distance2 on the other side. The prism starts distance2 behind the plane.
       if (f.upToFace || f.throughAll || f.upToNext) throw new Error("A second depth needs a blind first depth. Set End to Distance");
       if (!(f.distance2 > 0)) throw new Error("The second distance must be positive");
-      origin = add(frame.o, scale(frame.n, -sign * f.distance2));
+      origin = add(frame.o, scale(u, -sign * f.distance2));
       total = d + f.distance2;
     }
     const plane = makePlane({ ...frame, o: origin });
     const drawing = sketchDrawing(solvedProfiles(sk));
     const sketch = drawing.sketchOnPlane(plane);
-    return { shape: unify(sketch.extrude(sign * total)), origin, height: sign * total };
+    const shape = unify(f.along ? sketch.extrude(sign * total, { extrusionDirection: u }) : sketch.extrude(sign * total));
+    // The height is measured along the normal: the end cap lies that far from the start.
+    return { shape, origin, height: sign * total * dot(u, frame.n), dir: scale(u, sign) };
   }
 
   /**
@@ -1525,7 +1536,7 @@ export class Engine {
           let endNames: Names | null = null;
           if (target) {
             const ext = extendedFace(target, reach);
-            const dir = scale(frame.n, Math.sign(made.height));
+            const dir = made.dir;
             const bounded = this.boundTool(made.shape, ext, dir);
             if (!bounded) {
               ext.delete?.();
@@ -1540,14 +1551,14 @@ export class Engine {
           }
           if (f.op === "add" && f.upToNext && !f.upToFace) {
             if (!body) throw new Error("There is no part for the extrusion to grow to");
-            const dir = scale(frame.n, Math.sign(made.height));
+            const dir = made.dir;
             const grown = this.growTo(made.shape, material(f.bodies) ?? body, dir);
             if (!grown) throw new Error("The profile does not reach the part. Move the profile toward the part, or flip the direction");
             entry.full = { shape: made.shape, names: nameIt(made.shape), dir };
             made.shape = grown;
           }
           if (f.op === "cut" && f.throughAll && f.upToNext && body) {
-            const dir = scale(frame.n, Math.sign(made.height));
+            const dir = made.dir;
             const first = this.firstRun(made.shape, material(f.bodies) ?? body, dir);
             if (first) {
               entry.full = { shape: made.shape, names: nameIt(made.shape), dir };

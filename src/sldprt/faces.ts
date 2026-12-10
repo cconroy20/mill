@@ -30,8 +30,10 @@ export interface SolidFace {
   type: string;
   /** A point of the surface (plane, cylinder, cone) or its center (sphere, torus). */
   p?: V3;
-  /** Plane normal. */
+  /** Plane normal: the normal of the surface, which may point into the solid or out of it. */
   n?: V3;
+  /** Plane normal pointing out of the solid. */
+  out?: V3;
   /** Axis of a cylinder, cone or torus. */
   a?: V3;
   /** Radius of a cylinder or sphere, minor radius of a torus. */
@@ -98,6 +100,8 @@ export function solidFaces(bytes: Uint8Array): SolidFaces | null {
     const face: SolidFace = { id: n.f.node_id, names: [], raw: intAttributes(xt, n, "FACE_ID_2001"), type: s ? nodeName(s.type) : "NONE", nb: [...nb] };
     face.p = mm(f.pvec ?? f.center);
     face.n = dir(f.normal);
+    // The face can use its surface either way round: the normal turned by both senses points out of the solid.
+    if (face.n) face.out = (n.f.sense === "-") !== (f.sense === "-") ? [-face.n[0], -face.n[1], -face.n[2]] : face.n;
     face.a = dir(f.axis);
     if (f.radius !== undefined) face.r = f.radius * 1000;
     if (f.sin_half_angle !== undefined) face.half = Math.atan2(f.sin_half_angle, f.cos_half_angle);

@@ -1329,9 +1329,10 @@ export class FeatureImporter {
     const isThin = /Thin/.test(f.record.cls ?? "") || /-Thin\d*$/.test(f.record.name);
     let thickness = 0;
     if (isThin) {
-      thickness = (f.params.D6 ?? 0) * 1000;
+      // D5 is the thickness (D6 the thickness of a second direction, D7 the radius of the corner fillets); D1 the
+      // depth, absent for an end condition with no depth of its own.
+      thickness = (f.params.D5 ?? 0) * 1000;
       if (!(thickness > 0)) throw new Fail("The thickness of the thin feature is not read yet");
-      if (f.params.D1 === undefined && f.params.D5 !== undefined) f = { ...f, params: { ...f.params, D1: f.params.D5 } };
     }
     const cands: { thin?: [number, number]; tag: string; label: string }[] = isThin
       ? [
@@ -1348,12 +1349,12 @@ export class FeatureImporter {
     // A contour drawn on model edges has no placement of its own: it is read from the end cap in the stored solid.
     const made = cands.map((cand) => ({ cand, ...(!sk.on && !isThin ? this.contour(sk, f) : this.sketch(sk, f.record.id, cand.thin, cand.tag)) }));
     // A stored face named for a line of the profile shows the line is a wall of the band (not the middle) and, by
-    // its normal, which side the band lies on. The normals of the stored faces point into the material.
+    // its outward normal, which side the band lies on: outside the material for a cut, inside it for a boss.
     let use = made;
     if (isThin) {
       const walls = this.lineWalls(f, sk);
       if (walls.length) {
-        const sign = kind === "cut" ? -1 : 1;
+        const sign = kind === "cut" ? 1 : -1;
         const side = made.filter((m) => m.cand.tag !== "m" && walls.every((w) => this.bandAgrees(m.id, w, sign)));
         if (side.length) use = side;
         else this.notes.push(`${f.record.name}: the stored faces do not settle the side of the band`);
@@ -1461,7 +1462,7 @@ export class FeatureImporter {
       const g = sk.segments.find((q) => q.id === part.values[0] && q.kind === "line");
       const A = g && sk.points[g.a];
       if (!g || !A) continue;
-      out.push({ id: g.id, point: add(sw.o, add(scale(sw.x, A[0]), scale(sw.y, A[1]))), n: face.n });
+      out.push({ id: g.id, point: add(sw.o, add(scale(sw.x, A[0]), scale(sw.y, A[1]))), n: face.out ?? face.n });
     }
     return out;
   }
@@ -1526,12 +1527,38 @@ export class FeatureImporter {
     return null;
   }
 
+  /**
+   * The direction of an extrude that runs along a direction of its own (see SwFeature.direction): along the named
+   * edge of the part as rebuilt, else where the two named faces of the stored solid meet; or across the named plane.
+   * Undefined, with a note, when the reference is not read.
+   */
+  private alongOf(f: SwFeature): V3 | undefined {
+    const d = f.direction;
+    if (!d) return undefined;
+    const lengthOf = (v: V3): number => Math.hypot(...v);
+    let v: V3 | undefined;
+    if (d.kind === "line" && d.names && d.names.length >= 4) {
+      const e = this.edgeOf({ faces: [d.names[0], d.names[1], d.names[2], d.names[3]] }, this.last ?? this.build());
+      if (e?.type === "LINE" && lengthOf(e.d) > 1e-9) v = unit(e.d);
+      else {
+        const a = this.solidFace(d.names[0]), b = this.solidFace(d.names[1]);
+        if (a?.n && b?.n && lengthOf(cross(a.n, b.n)) > 1e-9) v = unit(cross(a.n, b.n));
+      }
+    } else if (d.kind === "plane" && d.names?.length) {
+      const m = this.findFace(d.names[0], null), g = this.solidFace(d.names[0]);
+      v = m?.planar ? m.n : g?.type === "PLANE" && g.n ? g.n : undefined;
+    }
+    if (!v) this.notes.push(`${f.record.name}: the direction of extrusion is not read, so the extrusion runs along the normal of the profile`);
+    return v;
+  }
+
   /** The versions of an extrude or cut of the profile `sketch`: each depth, direction and end condition to try. */
   private versionsOf(f: SwFeature, kind: "extrude" | "cut", sketch: string, two: boolean, why: string, versions: Version[]): void {
     // Up to a vertex, a surface or the next face: no D1, and the depth is the height of the end cap.
     const d1 = f.params.D1 !== undefined ? f.params.D1 * 1000 : this.capDepth(f, sketch);
     const id = `sw${f.record.id}`;
-    const base = { id, name: f.record.name, type: "extrude" as const, sketch, op: kind === "cut" ? ("cut" as const) : ("add" as const) };
+    const along = this.alongOf(f);
+    const base = { id, name: f.record.name, type: "extrude" as const, sketch, op: kind === "cut" ? ("cut" as const) : ("add" as const), ...(along ? { along } : {}) };
     const end = f.end;
     let up: Version | null = null;
     if (end && !two) {

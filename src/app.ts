@@ -109,7 +109,7 @@ type Mode =
   | { kind: "idle" }
   | { kind: "pickPlane"; then?: Then }
   | { kind: "sketch"; id: string; isNew: boolean; plane: PlaneRef; then?: Then; undo: string[]; redo: string[] }
-  | { kind: "pickRefs"; id: string; isNew?: boolean }
+  | { kind: "pickRefs"; id: string; isNew?: boolean; slot?: "along" }
   /** Waiting for a click on a flat face: for the holes of the Hole tool, or (with `then`) for Push/Pull or Orient. */
   | { kind: "holePick"; then?: "pushpull" | "orient" }
   | { kind: "holePlace"; id: string }
@@ -1701,8 +1701,8 @@ function holeInspector(el: HTMLElement, f: HoleFeature, m: Mode): void {
   );
 }
 
-function enterPickRefs(id: string, isNew = false): void {
-  state.mode = { kind: "pickRefs", id, isNew };
+function enterPickRefs(id: string, isNew = false, slot?: "along"): void {
+  state.mode = { kind: "pickRefs", id, isNew, ...(slot ? { slot } : {}) };
   state.selFeature = id;
   renderAll();
   void rebuild();
@@ -1952,6 +1952,7 @@ function wantPick(): { faces?: boolean; edges?: boolean; planes?: boolean; datum
   if (m.kind === "holePick" || m.kind === "holePlace") return { faces: true };
   if (m.kind === "pickRefs") {
     const f = featureById(m.id);
+    if (m.slot === "along") return { edges: true };
     return f?.type === "shell" || f?.type === "draft" || f?.type === "extrude" ? { faces: true } : { edges: true };
   }
   if (m.kind === "idle") return { faces: true, edges: true, planes: features().length === 0, datums: true };
@@ -2130,6 +2131,17 @@ function handleClick(ev: PointerEvent): void {
       toast("Only flat faces can be opened");
       return;
     }
+    if (f.type === "extrude" && m.slot === "along") {
+      // A straight edge gives the direction; the pick is done at once.
+      const meta = p.kind === "edge" ? viewer.edgeMeta(p.id) : null;
+      if (!meta || meta.type !== "LINE") {
+        toast("Pick a straight edge");
+        return;
+      }
+      edit(() => (f.along = [...meta.d] as V3));
+      exitPickRefs();
+      return;
+    }
     if (f.type === "extrude") {
       // One face ends the extrusion; the pick is done at once.
       const meta = p.kind === "face" ? viewer.faceMeta(p.id) : null;
@@ -2266,10 +2278,16 @@ function renderOverlay(): void {
     const side = f.op === "cut" ? -1 : 1;
     const base = toWorld(frame, sketchCenter(sk));
     const reach = f.symmetric ? f.distance / 2 : f.distance;
-    const tip = add(base, scale(frame.n, dir * side * reach));
+    // An extrusion along a direction of its own runs along that line, on the side the normal points to.
+    let axis: V3 = frame.n;
+    if (f.along && Math.hypot(...f.along) > 0) {
+      const a0 = scale(f.along, 1 / Math.hypot(...f.along));
+      axis = dot(a0, frame.n) < 0 ? scale(a0, -1) : a0;
+    }
+    const tip = add(base, scale(axis, dir * side * reach));
     const a = viewer.project(base);
     const b = viewer.project(tip);
-    const unit1 = viewer.project(add(base, scale(frame.n, dir)));
+    const unit1 = viewer.project(add(base, scale(axis, dir)));
     const pxPerMm = Math.hypot(unit1[0] - a[0], unit1[1] - a[1]);
     if (pxPerMm > 0.15 * viewer.pixelsPerUnit()) {
       const ux = (unit1[0] - a[0]) / pxPerMm;
@@ -2635,7 +2653,7 @@ function renderBanner(): void {
     );
   } else if (m.kind === "pickRefs") {
     const f = featureById(m.id);
-    const what = f?.type === "shell" ? "faces to open" : f?.type === "draft" ? "faces to tilt" : f?.type === "extrude" ? "the face to end on" : "edges";
+    const what = f?.type === "shell" ? "faces to open" : f?.type === "draft" ? "faces to tilt" : f?.type === "extrude" ? (m.slot === "along" ? "the edge to extrude along" : "the face to end on") : "edges";
     el.append(h("span", { class: "title" }, `Click ${what} for ${f?.name ?? ""}`), tb("check", "Done", "Done (Enter)", exitPickRefs, { primary: true }));
   }
 }
@@ -3569,7 +3587,7 @@ function renderInspectorBody(): void {
       if (f.upToFace) {
         el.append(
           h("div", { class: "field", "data-key": "upto-face" }, h("label", {}, "Face"),
-            h("button", { class: "btn" + (m.kind === "pickRefs" ? " primary" : ""), onclick: () => (m.kind === "pickRefs" ? exitPickRefs() : enterPickRefs(f.id)) }, m.kind === "pickRefs" ? "Done" : f.upTo ? "Change" : "Pick")),
+            h("button", { class: "btn" + (m.kind === "pickRefs" && !m.slot ? " primary" : ""), onclick: () => (m.kind === "pickRefs" ? exitPickRefs() : enterPickRefs(f.id)) }, m.kind === "pickRefs" && !m.slot ? "Done" : f.upTo ? "Change" : "Pick")),
         );
       } else if (!(f.op === "cut" && f.throughAll) && !(f.op === "add" && f.upToNext)) el.append(numField("distance", "Distance", () => f.distance, set(f, "distance"), { min: 0.001, slider: lengthSlider(f.distance) }));
       const blind = !f.upToFace && !f.throughAll && !(f.op === "add" && f.upToNext);
@@ -3593,6 +3611,20 @@ function renderInspectorBody(): void {
         dir2.title = "Also extrude to the other side of the profile plane, to a second distance of its own. The first distance runs the way the arrow points";
         el.append(dir2);
         if (f.distance2 !== undefined) el.append(numField("distance2", "Distance 2", () => f.distance2 ?? 0, set(f, "distance2"), { min: 0.001, slider: lengthSlider(f.distance2) }));
+      }
+      const dirField = segField("Direction", [["normal", "Normal"], ["edge", "Edge"]], () => (f.along || (m.kind === "pickRefs" && m.slot === "along") ? "edge" : "normal"), (v) => {
+        if (v === "normal") {
+          if (m.kind === "pickRefs") exitPickRefs();
+          edit(() => (f.along = undefined));
+        } else enterPickRefs(f.id, false, "along");
+      });
+      dirField.title = "Normal: square to the profile plane. Edge: along a straight edge you pick";
+      el.append(dirField);
+      if (f.along) {
+        el.append(
+          h("div", { class: "field", "data-key": "along-edge" }, h("label", {}, "Edge"),
+            h("button", { class: "btn" + (m.kind === "pickRefs" && m.slot === "along" ? " primary" : ""), onclick: () => (m.kind === "pickRefs" ? exitPickRefs() : enterPickRefs(f.id, false, "along")) }, m.kind === "pickRefs" && m.slot === "along" ? "Done" : "Change")),
+        );
       }
       el.append(checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined))));
       el.append(

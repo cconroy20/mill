@@ -221,6 +221,12 @@ export interface ExtrudeFeature extends FeatureBase, BodyScope {
   symmetric?: boolean; // extrude half the distance to each side of the plane
   /** A second blind depth (mm) on the other side of the profile plane, so the extrude runs `distance` one way and `distance2` the other (SolidWorks: Direction 2). Absent for one direction. Needs a blind End; excludes `symmetric`. */
   distance2?: number;
+  /**
+   * The direction the extrusion runs along, in place of the normal of the profile plane (SolidWorks: Direction of
+   * Extrusion): a vector in part coordinates, taken from an edge. Only its line counts: the extrusion runs to the side
+   * of the plane the normal points to, or the other side with `flip`. Must leave the profile plane.
+   */
+  along?: V3;
 }
 
 export interface RevolveFeature extends FeatureBase, BodyScope {

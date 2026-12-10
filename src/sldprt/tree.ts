@@ -96,6 +96,12 @@ export interface SwFeature {
   edges?: SwEdge[];
   /** The groups of face names written in the bytes of the feature, in order, with their offsets in the stream. */
   faceGroups?: { names: SwFaceName[]; at: number }[];
+  /**
+   * A direction of its own (SolidWorks: Direction of Extrusion), written as a moDirectionSpec_c object and then a
+   * reference: to an edge (moLineRef_w), whose two faces and two end faces are named in `names`, or to a plane
+   * (moPlaneRef_w). The names are absent when no group of face names follows the reference.
+   */
+  direction?: { kind: "line" | "plane"; names?: SwFaceName[] };
   /** True when the feature is suppressed: it is in the tree but adds nothing to the solid. */
   suppressed?: boolean;
   /** The bodies the feature makes and works on, where the record holds them (see readBodies). */
@@ -371,6 +377,17 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
     pending = [];
     if (/Fillet|Chamfer/.test(rec.cls + rec.name)) readEdges(feat, groups, i, j);
     else feat.faceGroups = groups.filter((g) => g[0].at >= i && g[0].at < j).map((g) => ({ names: g.map((x) => x.name), at: g[0].at }));
+    // The class is written out in full where the file first uses it; a later use names it by class index, which is
+    // not read here.
+    const dirAt = s.indexOf("moDirectionSpec_c", i);
+    if (dirAt >= 0 && dirAt < j) {
+      const ref = s.slice(dirAt + 17, dirAt + 17 + 40);
+      const kind = ref.includes("moLineRef_w") ? "line" : ref.includes("moPlaneRef_w") ? "plane" : null;
+      if (kind) {
+        const g = feat.faceGroups?.find((x) => x.at > dirAt && x.at < dirAt + 400);
+        feat.direction = { kind, ...(g ? { names: g.names } : {}) };
+      }
+    }
     features.push(feat);
   });
   readEndSpecs(b, s, features);
