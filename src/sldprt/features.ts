@@ -105,6 +105,8 @@ interface Made {
   sides?: Map<number, string>;
   /** Fillet and chamfer faces: the Mill face name of each face of the feature, by SolidWorks name. */
   faces?: Map<string, string>;
+  /** The profile was read from the end cap of the stored solid: the start cap of Mill is the end cap of the file. */
+  contour?: true;
   /** A pattern: copy k of a face is the face of the source named with @k. */
   pattern?: true;
   /** A mirror of features: face copies are the faces of the source with ~m. */
@@ -494,6 +496,8 @@ export class FeatureImporter {
    * Drafts of extrudes whose lean the stored faces left open (no side face of the extrude is left in the stored solid):
    * the Mill draft, its name and the body it drafts. A later cut kept to that body that removes nothing turns the lean.
    */
+  /** The profiles read from an end cap of the stored solid (see contour). */
+  private contoured = new Set<string>();
   private openDrafts: { id: string; name: string; body: string | undefined }[] = [];
 
   constructor(bytes: Uint8Array) {
@@ -920,7 +924,7 @@ export class FeatureImporter {
       // numbers the separate outlines of the profile; Mill names the caps of the second and later outlines with #k.
       const v = n.values;
       if ((v.length === 1 || v[1] === -1) && m.sides?.has(v[0])) return `${m.id}.${m.sides.get(v[0])}${m.suffix ?? ""}`;
-      if (v.length >= 2 && (v[0] === 0 || v[0] === 1) && v[1] >= 0 && v.slice(2).every((x) => x === 0)) return `${m.id}.${v[0] === 0 ? "start" : "end"}${m.suffix ?? ""}`;
+      if (v.length >= 2 && (v[0] === 0 || v[0] === 1) && v[1] >= 0 && v.slice(2).every((x) => x === 0)) return `${m.id}.${(v[0] === 0) !== !!m.contour ? "start" : "end"}${m.suffix ?? ""}`;
       return null;
     }
     return m.faces?.get(nameKey(n)) ?? null;
@@ -1085,12 +1089,27 @@ export class FeatureImporter {
         segs.push({ id: next++, a: at([a.x, a.y]), b: at([b.x, b.y]), ...(g.spline ? { spline: g.spline } : {}) });
       }
     });
+    // The end cap of the finished part also borders holes that later features cut through it. A circle is a loop of the
+    // profile only if the feature has a round wall of that radius about the center: the stored walls of the feature say.
+    const walls = (this.solid?.faces ?? []).filter((g) => g.type === "CYLINDER" && g.p && g.a && g.r !== undefined && g.names.some((nm) => nm[0]?.feature === f.record.id));
+    const own = (q: { x: number; y: number; r: number }): boolean => {
+      const c = add(fr.o, add(scale(fr.x, q.x), scale(fr.y, q.y)));
+      return walls.some((g) => {
+        const v = sub(c, g.p!);
+        return Math.abs(g.r! - q.r) < 1e-6 * (1 + q.r) && norm(sub(v, scale(g.a!, dot(g.a!, v)))) < 1e-6 * (1 + q.r);
+      });
+    };
+    for (let k = profiles.length - 1; k >= 0; k--) {
+      const q = profiles[k];
+      if (q.type === "circle" && !own(q)) profiles.splice(k, 1);
+    }
     if (segs.length) profiles.unshift({ type: "path", pts, segs, next });
     if (!profiles.length) throw new Fail(`The end cap of ${sk.name} has no edges`);
     if (segs.some((g) => g.spline)) this.splined = true;
     this.lastSw = sw;
     let id = `sw${sk.id}c`;
     while (this.doc.some((g) => g.id === id)) id += `_${f.record.id}`;
+    this.contoured.add(id);
     this.doc.push({ id, name: sk.name.replace(/^Sketch(\d+)/, "Profile$1"), type: "sketch", plane, profiles });
     this.notes.push(`${sk.name}: contour read from the end cap of the stored solid`);
     return { id, sides: new Map() };
@@ -1234,8 +1253,10 @@ export class FeatureImporter {
     const sk = this.doc.find((g) => g.id === v.sketch) as SketchFeature;
     const fr = frameOf(sk.plane);
     const sign = (v.op === "cut" ? -1 : 1) * (v.flip ? -1 : 1);
-    const s0 = v.symmetric ? (-sign * v.distance) / 2 : v.distance2 !== undefined ? -sign * v.distance2 : 0;
-    const s1 = s0 + sign * (v.distance + (v.distance2 ?? 0));
+    // A profile read from the end cap (see contour) lies on that cap: the extrude runs from the end cap to the start cap.
+    const fromEnd = this.contoured.has(v.sketch) && !v.symmetric && v.distance2 === undefined;
+    const s0 = fromEnd ? sign * v.distance : v.symmetric ? (-sign * v.distance) / 2 : v.distance2 !== undefined ? -sign * v.distance2 : 0;
+    const s1 = fromEnd ? 0 : s0 + sign * (v.distance + (v.distance2 ?? 0));
     const tol = 1e-6 * (1 + v.distance + Math.hypot(...fr.o));
     for (const face of this.solid?.faces ?? []) {
       if (face.type !== "PLANE" || !face.p || !face.n) continue;
@@ -1382,6 +1403,8 @@ export class FeatureImporter {
     if (!versions.length) throw new Fail("The depth of this feature is not read yet");
     this.made.set(f.record.id, { id, kind, sides });
     this.choose(f, kind, versions);
+    // A profile read from the end cap runs from the end cap to the start cap: Mill's start cap is the end cap of the file.
+    if (this.contoured.has(sketch)) this.made.get(f.record.id)!.contour = true;
     if (isThin) {
       // Keep only the profile that the chosen version uses.
       const used = (this.doc[this.doc.length - 1] as ExtrudeFeature).sketch;
