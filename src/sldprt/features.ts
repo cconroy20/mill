@@ -1729,7 +1729,7 @@ export class FeatureImporter {
    * True if the caps of the version lie where the caps of the feature lie in the stored solid: the start cap (0) and
    * the end cap (1), as heights along the normal of the profile plane. A cut through all has no end cap.
    */
-  private capsAgree(f: SwFeature, v: ExtrudeFeature): boolean {
+  private capsAgree(f: SwFeature, v: ExtrudeFeature, seen?: { n: number }): boolean {
     if (v.upToFace) return true; // no depth to compare: the stored solid was tried against the version
     const sk = this.doc.find((g) => g.id === v.sketch) as SketchFeature;
     const fr = frameOf(sk.plane);
@@ -1749,6 +1749,7 @@ export class FeatureImporter {
         // profile plane is a cap, and lies at the start or at the end.
         if (Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
         const at = dot(sub(face.p, fr.o), fr.n);
+        if (seen) seen.n++;
         if (Math.abs(at - s0) > tol && (v.throughAll || Math.abs(at - s1) > tol)) return false;
         continue;
       }
@@ -1756,6 +1757,7 @@ export class FeatureImporter {
       // A cap that a later Draft feature tilted (the start cap of Boss-Extrude7 of ctc_02, 5 degrees off) has no plane to compare.
       if (par < 1 - 1e-9 && par > Math.cos((20 * Math.PI) / 180)) continue;
       if (Math.abs(par - 1) > 1e-9) return false;
+      if (seen) seen.n++;
       const h = dot(sub(face.p, fr.o), fr.n);
       if (vals[0] === 0 && !(v.throughAll && v.symmetric) && Math.abs(h - s0) > tol) return false;
       if (vals[0] === 1 && (v.throughAll || Math.abs(h - s1) > tol)) return false;
@@ -2135,14 +2137,30 @@ export class FeatureImporter {
     const tol = 1e-6 * this.vt + 1e-6;
     const adds = kind === "extrude";
     let blind: Trial | null = null;
+    // The depth of the record can be the true one: when the end cap of the feature in the stored solid lies at that
+    // depth, the blind versions stand and the surface (which may be a face that stops short of it) does not.
+    if (d1 > 0) {
+      for (const turn of [flip, !flip]) {
+        const seen = { n: 0 };
+        if (this.capsAgree(f, { ...base, distance: d1, ...(turn ? { flip: true } : {}) }, seen) && seen.n > 0) return null;
+      }
+    }
     const depth = d1 > 0 ? d1 : this.searchDepth(base, kind, flip ? { flip: true } : {});
     if (depth > 0) blind = this.trial({ label: "blind", feature: { ...base, distance: depth, ...(flip ? { flip: true } : {}) } }, adds);
     let only: Version | null = null;
+    // A blind depth that does nothing the way the file has it (the file's direction can disagree with the stored
+    // solid) is measured the other way too: the surface is judged against the better of the two.
+    if (depth > 0 && (!blind || blind.right <= tol)) {
+      const other = this.trial({ label: "blind, reversed", feature: { ...base, distance: depth, ...(flip ? {} : { flip: true }) } }, adds);
+      if (other && (!blind || other.right > blind.right + tol)) blind = other;
+    }
     for (const turn of [flip, !flip]) {
       const feature: ExtrudeFeature = { ...base, distance: 1, upToFace: true, upTo: up, ...(turn ? { flip: true } : {}) };
       const label = `${why}up to surface, the face of ${up.name ?? "the part"}`;
       const t = this.trial({ label, feature }, adds);
-      if (t && (blind ? t.wrong <= blind.wrong + tol : t.right > tol)) return { label, feature };
+      // Against a blind depth the record gives, the surface must do better: fewer wrong, or as many right (a surface
+      // that stops short of the recorded depth leaves material the stored solid does not have).
+      if (t && (blind ? t.wrong < blind.wrong - tol || (t.wrong <= blind.wrong + tol && t.right >= blind.right - tol) : t.right > tol)) return { label, feature };
       // Later features can take away all the material of the extrude. With no blind depth to compare, the direction read
       // from the file stands when the extrude builds that way and not the other (the final check judges the part).
       if (turn === flip && t && !blind) only = { label: `${label} (no trace of it is left in the stored solid)`, feature };
@@ -2229,6 +2247,13 @@ export class FeatureImporter {
         versions.push({ label: `${why}through all`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, ...dir } });
       } else if (end.type >= 2 && end.type <= 7 && d1 > 0) {
         versions.push({ label: `${why}${what}, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
+        // Up to a surface with a depth in the record that the end cap of the stored solid does not have (the depth is
+        // an offset or a leftover): the cap is the depth, and the caps decide (see choose).
+        const cap = end.type === 4 ? this.capDepth(f, sketch) : 0;
+        if (cap > 0 && Math.abs(cap - d1) > 1e-6 * (1 + d1)) {
+          versions.push({ label: `${why}${what}, ${cap.toPrecision(6)} mm (end cap)`, feature: { ...base, distance: cap, ...dir } });
+          versions.push({ label: `${why}${what}, ${cap.toPrecision(6)} mm (end cap), reversed`, feature: { ...base, distance: cap, ...(flip ? {} : { flip: true }) }, other: true });
+        }
         // Up to a vertex, surface or body, the direction in the file can disagree with the stored solid: the caps decide (see choose).
         if ([3, 4, 7].includes(end.type)) versions.push({ label: `${why}${what}, ${d1} mm, reversed`, feature: { ...base, distance: d1, ...(flip ? {} : { flip: true }) }, other: true });
       }
