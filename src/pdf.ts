@@ -1,6 +1,7 @@
 // Minimal vector PDF writer for drawing sheets: one page, stroked lines and arcs, filled triangles, text in the
 // standard Helvetica font (not embedded), and pictures (the shaded isometric view) under the lines. No dependencies.
 import type { SheetPrim } from "./dxf.ts";
+import { symbolAdvance } from "./symbols.ts";
 
 // Advance widths of Helvetica for characters 32..126, in 1/1000 em (Adobe core-14 AFM).
 const HELV = [
@@ -10,27 +11,32 @@ const HELV = [
   556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
 ];
 
-/** Width of a string in Helvetica at the given text height (same units as `h`). */
+/** Width of a string in Helvetica at the given text height (same units as `h`); the symbols of symbols.ts at their own widths. */
 export function textWidth(s: string, h: number): number {
   let w = 0;
   for (const ch of s) {
     const c = ch.charCodeAt(0);
-    w += c === 0xd8 ? 778 : c >= 32 && c <= 126 ? HELV[c - 32] : 556;
+    const sym = symbolAdvance(ch);
+    w += sym !== undefined ? sym * 1000 : c === 0xd8 ? 778 : c === 0xb0 ? 400 : c === 0xb1 ? 584 : c >= 32 && c <= 126 ? HELV[c - 32] : 556;
   }
   return (w * h) / 1000;
 }
 
 const PT = 72 / 25.4; // points per millimeter
 
-/** Line weights (mm) and dashes (mm) per layer: thick visible edges, thin hidden and dimension lines. */
-export const STYLE: Record<string, { w: number; dash?: [number, number] }> = {
-  VISIBLE: { w: 0.5 },
-  HIDDEN: { w: 0.25, dash: [2, 1] },
+/**
+ * Line weights (mm) and dashes (mm, dash and gap in turn) per layer, as in the SolidWorks drawing defaults: visible
+ * edges 0.25, thin lines 0.18, title block 0.35, border 0.5. Center lines and the cutting line are
+ * drawn as separate dashes by the sheet layout (drawing.ts).
+ */
+export const STYLE: Record<string, { w: number; dash?: number[] }> = {
+  VISIBLE: { w: 0.25 },
+  HIDDEN: { w: 0.18, dash: [1.27, 0.64] },
   DIMENSIONS: { w: 0.18 },
-  HATCH: { w: 0.13 },
-  CENTER: { w: 0.13 },
-  CUTTING: { w: 0.45 },
-  BORDER: { w: 0.7 },
+  HATCH: { w: 0.18 },
+  CENTER: { w: 0.18 },
+  CUTTING: { w: 0.35 },
+  BORDER: { w: 0.5 },
   TITLE: { w: 0.35 },
   // Flat patterns of sheet metal
   OUTLINE: { w: 0.35 },
@@ -113,7 +119,7 @@ export function writePDF(prims: SheetPrim[], width: number, height: number, titl
     lastStyle = layer;
     const st = STYLE[layer] ?? { w: 0.25 };
     c += `${f(st.w * PT)} w\n`;
-    c += st.dash ? `[${f(st.dash[0] * PT)} ${f(st.dash[1] * PT)}] 0 d\n` : "[] 0 d\n";
+    c += st.dash ? `[${st.dash.map((d) => f(d * PT)).join(" ")}] 0 d\n` : "[] 0 d\n";
   };
   c += "0 G 0 g 1 J 1 j\n"; // black, round caps and joins
   for (const p of prims) {

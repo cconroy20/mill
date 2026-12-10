@@ -257,7 +257,8 @@ await step("material and quantity in the title block", async () => {
   await page.selectOption("#dd-material", pick); await waitPreview();
   await page.fill("#dd-qty", "4"); await waitPreview();
   const t = await svgText();
-  assert.ok(t.includes("MATERIAL") && t.includes(pick) && t.includes("QTY") && t.includes("4"), t.join("|"));
+  // The title block prints in capitals.
+  assert.ok(t.includes("MATERIAL") && t.includes(pick.toUpperCase()) && t.includes("QTY") && t.includes("4"), t.join("|"));
   const s = await stored();
   assert.equal(s.material, pick);
   assert.equal(s.quantity, "4");
@@ -329,6 +330,30 @@ await step("Left and Back start unchecked; checked, the two views join the row; 
   await page.uncheck("#dd-left"); await waitPreview();
   await page.uncheck("#dd-back"); await waitPreview();
   assert.equal(await page.locator('#drawprev .handle[data-grp="view:left"], #drawprev .handle[data-grp="view:back"]').count(), 0);
+  await page.click("#dd-close");
+});
+
+await step("Bottom starts unchecked; checked, the bottom view stands under the front view and snaps into its column", async () => {
+  await openDialog();
+  assert.equal(await page.isChecked("#dd-bottom"), false);
+  assert.equal(await page.locator('#drawprev .handle[data-grp="view:bottom"]').count(), 0);
+  await page.check("#dd-bottom"); await waitPreview();
+  assert.equal((await stored()).views.bottom, true);
+  const F = await hb("front");
+  const U0 = await hb("bottom");
+  assert.ok(U0.y > F.y + F.height, "under the front view");
+  near(U0.x, F.x, 1);
+  near(U0.width, F.width, 1);
+  await shot("drawmove-8-bottom");
+  await page.click("#dd-layout");
+  // Dragged near the column of the front view, the bottom view falls into it.
+  await drag('#drawprev .handle[data-grp="view:bottom"]', 4, 15);
+  const U1 = await hb("bottom");
+  near(U1.x, (await hb("front")).x, 0.6, "bottom snapped into the column");
+  near(U1.y - U0.y, 15, 1.5, "bottom dy");
+  await page.click("#dd-layout");
+  await page.uncheck("#dd-bottom"); await waitPreview();
+  assert.equal(await page.locator('#drawprev .handle[data-grp="view:bottom"]').count(), 0);
   await page.click("#dd-close");
 });
 

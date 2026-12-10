@@ -6,7 +6,7 @@ import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
 import { assemblySheet } from "../src/asmkernel.ts";
 import type { PlacedBody } from "../src/asmkernel.ts";
-import { sheetToDXF, sheetToPDF } from "../src/drawing.ts";
+import { BALLOON_R, sheetToDXF, sheetToPDF } from "../src/drawing.ts";
 import type { AsmRow, PartMeta } from "../src/drawing.ts";
 import { hardwareDoc } from "../src/hardware.ts";
 import { emptyDocument } from "../src/model.ts";
@@ -56,10 +56,10 @@ test("an assembly sheet reads ASSEMBLY, lists the parts with quantities, and has
   const t = texts(sheet);
   assert.ok(t.includes("ASSEMBLY"));
   assert.ok(!t.includes("PART") || t.filter((s) => s === "PART").length === 1, "PART appears only as the column heading of the list");
-  for (const want of ["ITEM", "QTY", "MATERIAL", "Base plate", "Socket head cap screw ISO 4762 M5 x 16", "Plain washer ISO 7089 M5", "Aluminum 6061", "Steel 4140"]) assert.ok(t.includes(want), want);
+  for (const want of ["ITEM", "QTY", "MATERIAL", "BASE PLATE", "SOCKET HEAD CAP SCREW ISO 4762 M5 X 16", "PLAIN WASHER ISO 7089 M5", "ALUMINUM 6061", "STEEL 4140"]) assert.ok(t.includes(want), want);
   const pdf = pdfText(sheetToPDF(sheet, "Test assembly"));
   const dxf = sheetToDXF(sheet);
-  for (const want of ["ASSEMBLY", "Base plate", "Socket head cap screw ISO 4762 M5 x 16", "Plain washer ISO 7089 M5"]) {
+  for (const want of ["ASSEMBLY", "BASE PLATE", "SOCKET HEAD CAP SCREW ISO 4762 M5 X 16", "PLAIN WASHER ISO 7089 M5"]) {
     assert.ok(pdf.includes(`(${want}) Tj`), `PDF: ${want}`);
     assert.ok(dxf.includes(want), `DXF: ${want}`);
   }
@@ -70,24 +70,24 @@ test("an assembly sheet reads ASSEMBLY, lists the parts with quantities, and has
 test("one balloon per part, numbered as the parts list, with a leader that ends on a visible edge of that part", () => {
   const { items, meta } = fixture();
   const sheet = assemblySheet(items, meta);
-  const balloons = sheet.prims.filter((p) => p.t === "circle" && Math.abs(p.r - 3.2) < 1e-9);
+  const balloons = sheet.prims.filter((p) => p.t === "circle" && Math.abs(p.r - BALLOON_R) < 1e-9);
   assert.equal(balloons.length, 3);
   const dots = sheet.prims.filter((p) => p.t === "circle" && Math.abs(p.r - 0.5) < 1e-9);
   assert.equal(dots.length, 3);
   for (const b of balloons) {
     if (b.t !== "circle") continue;
     // The number inside the circle is an item of the list, and its leader runs from the circle to a dot.
-    const num = sheet.prims.find((p) => p.t === "text" && Math.abs(p.p[0] - b.c[0]) < 1e-6 && Math.abs(p.p[1] - b.c[1]) < 1.5);
+    const num = sheet.prims.find((p) => p.t === "text" && Math.abs(p.p[0] - b.c[0]) < 1e-6 && Math.abs(p.p[1] - b.c[1]) < 2.5);
     assert.ok(num && num.t === "text" && ["1", "2", "3"].includes(num.s), "a balloon number");
-    const leader = sheet.prims.find((p) => p.t === "line" && Math.abs(Math.hypot(p.a[0] - b.c[0], p.a[1] - b.c[1]) - 3.2) < 1e-6);
+    const leader = sheet.prims.find((p) => p.t === "line" && Math.abs(Math.hypot(p.a[0] - b.c[0], p.a[1] - b.c[1]) - BALLOON_R) < 1e-6);
     assert.ok(leader && leader.t === "line" && dots.some((d) => d.t === "circle" && Math.hypot(d.c[0] - leader.b[0], d.c[1] - leader.b[1]) < 1e-9));
   }
-  const nums = balloons.map((b) => (b.t === "circle" ? (sheet.prims.find((p) => p.t === "text" && Math.abs(p.p[0] - b.c[0]) < 1e-6 && Math.abs(p.p[1] - b.c[1]) < 1.5) as any).s : "")).sort();
+  const nums = balloons.map((b) => (b.t === "circle" ? (sheet.prims.find((p) => p.t === "text" && Math.abs(p.p[0] - b.c[0]) < 1e-6 && Math.abs(p.p[1] - b.c[1]) < 2.5) as any).s : "")).sort();
   assert.deepEqual(nums, ["1", "2", "3"]);
   // Balloons do not touch each other.
   for (let i = 0; i < balloons.length; i++) for (let j = i + 1; j < balloons.length; j++) {
     const a = balloons[i], b = balloons[j];
-    if (a.t === "circle" && b.t === "circle") assert.ok(Math.hypot(a.c[0] - b.c[0], a.c[1] - b.c[1]) >= 6.4);
+    if (a.t === "circle" && b.t === "circle") assert.ok(Math.hypot(a.c[0] - b.c[0], a.c[1] - b.c[1]) >= 2 * BALLOON_R);
   }
   if (process.env.ASMDRAW_OUT) {
     fs.writeFileSync(`${process.env.ASMDRAW_OUT}/asm.pdf`, sheetToPDF(sheet, "Test assembly"));
@@ -99,8 +99,8 @@ test("a long parts list is cut with a last row that counts the rest", () => {
   const rows: AsmRow[] = Array.from({ length: 25 }, (_, k) => ({ item: k + 1, name: `Part number ${k + 1}`, qty: 1, material: "Steel 4140" }));
   const sheet = assemblySheet(items, { ...meta, assembly: { ...meta.assembly!, rows } });
   const t = texts(sheet);
-  assert.ok(t.includes("and 14 more parts (see the CSV parts list)"));
-  assert.ok(t.includes("Part number 11") && !t.includes("Part number 12"));
+  assert.ok(t.includes("AND 14 MORE PARTS (SEE THE CSV PARTS LIST)"));
+  assert.ok(t.includes("PART NUMBER 11") && !t.includes("PART NUMBER 12"));
 });
 
 test("a part drawing still reads PART and has no list", () => {

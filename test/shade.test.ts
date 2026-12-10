@@ -106,7 +106,7 @@ test("drawing: the isometric view is shaded under its lines, in the PDF and in t
   assert.ok(svg.startsWith('<image href="data:image/png;base64,', g + '<g data-grp="view:iso">'.length));
 
   // Without the isometric view, and for the check, no picture.
-  assert.deepEqual(drawingSheet(eng.body, meta, { views: { front: true, top: true, right: true, back: false, left: false, iso: false } }).images, []);
+  assert.deepEqual(drawingSheet(eng.body, meta, { views: { front: true, top: true, right: true, back: false, left: false, bottom: false, iso: false } }).images, []);
   assert.deepEqual(drawingSheet(eng.body, meta, {}, undefined, false).images, []);
   eng.dispose();
 });

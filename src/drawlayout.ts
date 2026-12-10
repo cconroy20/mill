@@ -2,9 +2,9 @@
 // they give each view. Shared by the sheet layout (drawing.ts) and the drawing dialog (drawingui.ts).
 import type { DrawingSettings, V2 } from "./model.ts";
 
-export type Ortho = "front" | "top" | "right" | "left" | "back";
+export type Ortho = "front" | "top" | "right" | "left" | "back" | "bottom";
 type Moves = DrawingSettings["moves"];
-export const ORTHO: Ortho[] = ["front", "top", "right", "left", "back"];
+export const ORTHO: Ortho[] = ["front", "top", "right", "left", "back", "bottom"];
 
 /**
  * How far each projected view stands from where the arrangement puts it, paper mm. The front view carries the other
@@ -22,6 +22,7 @@ export function viewOffsets(mv: Moves, carry: boolean): Record<Ortho, V2> {
     right: add(f, r),
     left: add(f, mv.left ?? z),
     back: add(f, carry ? r : z, mv.back ?? z),
+    bottom: add(f, mv.bottom ?? z),
   };
 }
 
@@ -32,7 +33,7 @@ function movesFor(off: Record<Ortho, V2>, carry: boolean, iso: V2 | undefined): 
   const f = off.front;
   const sub = (a: V2, ...bs: V2[]): V2 => [r1(a[0] - bs.reduce((t, b) => t + b[0], 0)), r1(a[1] - bs.reduce((t, b) => t + b[1], 0))];
   const r = sub(off.right, f);
-  const out: Moves = { front: sub(f), top: sub(off.top, f), right: r, left: sub(off.left, f), back: sub(off.back, f, carry ? r : [0, 0]) };
+  const out: Moves = { front: sub(f), top: sub(off.top, f), right: r, left: sub(off.left, f), back: sub(off.back, f, carry ? r : [0, 0]), bottom: sub(off.bottom, f) };
   for (const k of ORTHO) if (out[k]![0] === 0 && out[k]![1] === 0) delete out[k];
   if (iso) out.iso = iso;
   return out;

@@ -128,7 +128,8 @@ await step("title block fields", async () => {
   await page.fill("#dd-by", "C. Conroy"); await page.fill("#dd-num", "MP-007"); await page.fill("#dd-rev", "B");
   await page.fill("#dd-tol", "±0.05 unless noted"); await waitPreview();
   const t = await svgText();
-  for (const v of ["C. Conroy", "MP-007", "B", "±0.05 unless noted"]) assert.ok(t.includes(v), `${v} in ${t.slice(-14).join("|")}`);
+  // The title block prints in capitals.
+  for (const v of ["C. CONROY", "MP-007", "B", "±0.05 UNLESS NOTED"]) assert.ok(t.includes(v), `${v} in ${t.slice(-14).join("|")}`);
 });
 
 await step("Save PDF and Save DXF match the preview", async () => {
@@ -138,13 +139,13 @@ await step("Save PDF and Save DXF match the preview", async () => {
   assert.match(pdf.name, /drawing\.pdf$/);
   const ptxt = pdf.data.toString("latin1");
   assert.ok(ptxt.startsWith("%PDF-"));
-  for (const v of ["(C. Conroy)", "(MP-007)", "(Mounting block)", "(REF 40 \\2610.05 TYP)"]) assert.ok(ptxt.includes(v), `PDF has ${v}`);
+  for (const v of ["(C. CONROY)", "(MP-007)", "(MOUNTING BLOCK)", "(REF 40 \\2610.05 TYP)"]) assert.ok(ptxt.includes(v), `PDF has ${v}`);
   const dxf = await grab("#dd-dxfbtn");
   assert.match(dxf.name, /drawing\.dxf$/);
   const { parseDXFSheet } = await import("../src/dxf.ts");
   const prims = parseDXFSheet(dxf.data.toString("utf8"));
   const texts = prims.filter((p) => p.t === "text").map((p) => p.s);
-  for (const v of ["C. Conroy", "MP-007", "Mounting block", "REF 40 +/-0.05 TYP", "4X DIA 6"]) assert.ok(texts.includes(v), `DXF has ${v}: ${texts.join("|")}`);
+  for (const v of ["C. CONROY", "MP-007", "MOUNTING BLOCK", "REF 40 +/-0.05 TYP", "4X DIA 6"]) assert.ok(texts.includes(v), `DXF has ${v}: ${texts.join("|")}`);
   assert.ok(prims.some((p) => p.layer === "HIDDEN"), "hidden layer");
   assert.ok(!texts.includes("80") || previewDims.includes("overall:x"), "dimension list follows the preview");
   // Same primitives: the dimension texts of the DXF are the dimension texts of the preview.

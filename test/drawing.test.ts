@@ -12,6 +12,7 @@ import { sheetToSVG } from "../src/drawingui.ts";
 import { drawingOf } from "../src/model.ts";
 import type { Sheet } from "../src/drawing.ts";
 import { textWidth } from "../src/pdf.ts";
+import { DEPTH } from "../src/symbols.ts";
 
 before(async () => {
   await initKernel();
@@ -131,11 +132,11 @@ test("drawing DXF: block with holes", () => {
     assert.ok(b.x0 >= bd.x0 - 1e-6 && b.x1 <= bd.x1 + 1e-6 && b.y0 >= bd.y0 - 1e-6 && b.y1 <= bd.y1 + 1e-6, `${p.t} inside border`);
   }
   const title = texts(prims, "TITLE");
-  for (const t of ["Mounting block", "6061-T6 aluminum", "2:1", "mm", "2026-12-04", "B", "122.3 g"]) assert.ok(title.includes(t), `title block has ${t}`);
+  for (const t of ["MOUNTING BLOCK", "6061-T6 ALUMINUM", "2:1", "MM", "2026-12-04", "B", "122.3 g"]) assert.ok(title.includes(t), `title block has ${t}`);
 
-  // Text stays at a constant size on paper.
+  // Text stays at a constant size on paper: a 4.2 mm em gives capitals 3 mm high, the ASME Y14.2 minimum.
   const sizes = new Set(prims.filter((p) => p.t === "text" && p.layer === "DIMENSIONS").map((p: any) => p.h));
-  assert.deepEqual([...sizes], [3.5]);
+  assert.deepEqual([...sizes], [4.2]);
 
   // Save one example for a look.
   mkdirSync("test/shots", { recursive: true });
@@ -149,7 +150,7 @@ test("drawing: no material leaves out material and mass", () => {
   const sheet = drawingSheet(eng.body, { name: "Plain", date: "2026-01-02" });
   const t = texts(sheet.prims, "TITLE");
   assert.ok(!t.includes("MATERIAL") && !t.includes("MASS"));
-  assert.ok(t.includes("Plain"));
+  assert.ok(t.includes("PLAIN"));
   eng.dispose();
 });
 
@@ -325,7 +326,8 @@ test("hidden, toleranced and annotated dimensions follow the overrides", () => {
   assert.deepEqual(t("pos:top:x:40"), ["40 \u00b10.05"]);
   assert.deepEqual(t("pos:top:x:70"), ["REF 70", "+0.2", "-0.1"]);
   assert.deepEqual(t("pos:top:y:25"), ["25 TYP"]);
-  assert.ok(textsOf(sheet.prims).filter((x) => x.s === "+0.2")[0].h < 3.5, "limits are set smaller");
+  // Limits are set at the height of the dimension, as ASME Y14.5 asks.
+  assert.equal(textsOf(sheet.prims).filter((x) => x.s === "+0.2")[0].h, textsOf(sheet.prims).filter((x) => x.s === "REF 70")[0].h, "limits at the dimension height");
   // The files carry the same texts.
   const dxf = parseDXFSheet(sheetToDXF(sheet));
   assert.ok(texts(dxf, "DIMENSIONS").includes("40 +/-0.05"));
@@ -560,8 +562,10 @@ test("tapped hole callout carries the thread designation and depth", () => {
   const eng = build(steppedFull());
   const notes = holeNotes([{ id: "h", type: "hole", kind: "tapped", positions: [[20, 15]], diameter: 6, thread: "M8x1.25", threadDepth: 10, depth: 12, throughAll: false } as any]);
   const sheet = drawingSheet(eng.body, { name: "t", date: "x", holes: notes });
-  assert.equal(sheet.dims.find((d) => d.key === "dia:top:6")?.text, "4X M8x1.25 X 10 DEEP");
-  assert.ok(textsOf(sheet.prims).some((t) => t.s === "Ø6 DRILL X 12 DEEP"));
+  assert.equal(sheet.dims.find((d) => d.key === "dia:top:6")?.text, `4X M8X1.25 ${DEPTH} 10`);
+  // The depth symbol is drawn as lines, so the second line reaches the sheet as two runs of text.
+  const runs = textsOf(sheet.prims).map((t) => t.s);
+  assert.ok(runs.includes("Ø6") && runs.includes("12"), runs.join(" | "));
   eng.dispose();
 });
 

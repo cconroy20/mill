@@ -51,10 +51,10 @@ test("the front view carries the top and right views, and each view adds its own
 });
 
 test("without the front view, the top and right views move freely", () => {
-  const base = sheetOf({ views: { front: false, top: true, right: true, left: false, back: false, iso: false } });
+  const base = sheetOf({ views: { front: false, top: true, right: true, left: false, back: false, bottom: false, iso: false } });
   assert.equal(handle(base, "view:top").drag, "xy");
   assert.equal(handle(base, "view:right").drag, "xy");
-  const moved = sheetOf({ views: { front: false, top: true, right: true, left: false, back: false, iso: false }, moves: { top: [5, 6], right: [-3, 2] } });
+  const moved = sheetOf({ views: { front: false, top: true, right: true, left: false, back: false, bottom: false, iso: false }, moves: { top: [5, 6], right: [-3, 2] } });
   near(frame(moved, "top").x - frame(base, "top").x, 5);
   near(frame(moved, "top").y - frame(base, "top").y, 6);
   near(frame(moved, "right").x - frame(base, "right").x, -3);
@@ -62,14 +62,14 @@ test("without the front view, the top and right views move freely", () => {
 });
 
 test("in the layout editor one view moves and the others hold their places, or all the projected views move", () => {
-  const all = { front: true, top: true, right: true, left: true, back: true, iso: true };
+  const all = { front: true, top: true, right: true, left: true, back: true, bottom: true, iso: true };
   const st = (moves: DrawingSettings["moves"]) => sheetOf({ sheet: "D", views: all, moves });
   const base = st({ iso: [700, 400] });
-  const names = ["front", "top", "right", "left", "back"] as const;
+  const names = ["front", "top", "right", "left", "back", "bottom"] as const;
   const shift = (sh: Sheet, n: string) => [frame(sh, n).x - frame(base, n).x, frame(sh, n).y - frame(base, n).y].map((v) => Math.round(v * 1e6) / 1e6);
   let mv: DrawingSettings["moves"] = { iso: [700, 400] };
-  const expect: Record<string, number[]> = { front: [0, 0], top: [0, 0], right: [0, 0], left: [0, 0], back: [0, 0] };
-  const steps: [(typeof names)[number], [number, number]][] = [["front", [10, 5]], ["right", [3, -4]], ["top", [-6, 2]], ["back", [1.5, 2.5]], ["left", [-2, 0]], ["front", [-4, 1]]];
+  const expect: Record<string, number[]> = { front: [0, 0], top: [0, 0], right: [0, 0], left: [0, 0], back: [0, 0], bottom: [0, 0] };
+  const steps: [(typeof names)[number], [number, number]][] = [["front", [10, 5]], ["right", [3, -4]], ["top", [-6, 2]], ["back", [1.5, 2.5]], ["left", [-2, 0]], ["bottom", [4, -3]], ["front", [-4, 1]]];
   for (const [n, d] of steps) {
     mv = moveAlone(mv, n, d, true);
     expect[n] = [expect[n][0] + d[0], expect[n][1] + d[1]];
@@ -161,7 +161,7 @@ test("detail views, the isometric view and notes stand where they are put", () =
 test("the title block takes a quantity, and the material the drawing names", () => {
   const titles = (sh: Sheet) => sh.prims.filter((p) => p.t === "text" && p.layer === "TITLE").map((p) => (p as any).s as string);
   let t = titles(sheetOf({ quantity: "4" }));
-  assert.ok(t.includes("QTY") && t.includes("4") && t.includes("6061-T6 aluminum") && t.includes("MASS"));
+  assert.ok(t.includes("QTY") && t.includes("4") && t.includes("6061-T6 ALUMINUM") && t.includes("MASS"));
   t = titles(sheetOf());
   assert.ok(!t.includes("QTY"));
   // A part with no material and a quantity still has the row, with the material left blank.
@@ -194,8 +194,8 @@ test("the left and back views stand in the row of the front view, seen from thei
   ] as any);
   assert.deepEqual(r.errors, {});
   const plain = drawingSheet(one.body, meta, { sheet: "B", scale: 2 });
-  assert.deepEqual(plain.frames.map((f) => f.name), ["front", "top", "right"], "left and back start off");
-  const all = { front: true, top: true, right: true, left: true, back: true, iso: true };
+  assert.deepEqual(plain.frames.map((f) => f.name), ["front", "top", "right"], "left, back and bottom start off");
+  const all = { front: true, top: true, right: true, left: true, back: true, bottom: false, iso: true };
   const sh = drawingSheet(one.body, meta, { sheet: "B", scale: 2, views: all });
   assert.deepEqual(sh.frames.map((f) => f.name), ["front", "top", "right", "left", "back"]);
   const box = (n: string) => frame(sh, n).box;
@@ -230,5 +230,45 @@ test("the left and back views stand in the row of the front view, seen from thei
   // A detail view on the left view.
   const det = drawingSheet(one.body, meta, { sheet: "B", scale: 2, views: all, details: [{ view: "left", c: [-10, 6], r: 5, k: 2 }] });
   assert.ok(det.handles.some((q) => q.grp === "detail:0"));
-  assert.ok(det.prims.some((p) => p.t === "text" && p.s === "DETAIL B (4:1)"));
+  assert.ok(det.prims.some((p) => p.t === "text" && p.s === "DETAIL B") && det.prims.some((p) => p.t === "text" && p.s === "SCALE 4:1"));
+});
+
+test("the bottom view stands under the front view, seen from below with the front edge up, and calls out the holes the top view misses", () => {
+  // An 80 x 50 x 12 plate with a 6 mm hole 5 deep drilled into the bottom face at (15, 10) and a 4 mm hole through
+  // at (60, 35).
+  const one = new Engine();
+  const r = one.rebuild([
+    { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 40, y: 25, w: 80, h: 50 }, { type: "circle", x: 60, y: 35, r: 2 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 12, op: "add" },
+    { id: "s2", type: "sketch", name: "s2", plane: { kind: "base", name: "XY" }, profiles: [{ type: "circle", x: 15, y: 10, r: 3 }] },
+    { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 10, op: "cut", symmetric: true },
+  ] as any);
+  assert.deepEqual(r.errors, {});
+  const views = { front: true, top: true, right: true, left: false, back: false, bottom: true, iso: false };
+  const sh = drawingSheet(one.body, meta, { sheet: "B", scale: 2, views });
+  assert.deepEqual(sh.frames.map((f) => f.name), ["front", "top", "right", "bottom"]);
+  const box = (n: string) => frame(sh, n).box;
+  // Third-angle: in the column of the front view, under the front view and its dimensions.
+  near(box("bottom").x0, box("front").x0);
+  near(box("bottom").x1 - box("bottom").x0, 160);
+  near(box("bottom").y1 - box("bottom").y0, 100);
+  const frontDims = sh.prims.filter((p) => p.grp === "view:front" && p.layer === "DIMENSIONS" && p.t === "line").flatMap((p: any) => [p.a[1], p.b[1]]);
+  assert.ok(box("bottom").y1 < Math.min(...frontDims) - 8, "clear of the dimensions under the front view");
+  // Seen from below with the front edge (y = 0) up: the blind hole at x 15 and 40 mm below the top edge of the view.
+  const circles = sh.prims.filter((p): p is Extract<SheetPrim, { t: "circle" }> => p.t === "circle" && p.grp === "view:bottom" && p.layer === "VISIBLE");
+  const at = (x: number, y: number, rr: number) => circles.some((c) => Math.hypot(c.c[0] - (box("bottom").x0 + 2 * x), c.c[1] - (box("bottom").y1 - 2 * y)) < 1e-6 && Math.abs(c.r - 2 * rr) < 1e-6);
+  assert.ok(at(15, 10, 3), "the blind hole");
+  assert.ok(at(60, 35, 2), "the through hole, seen from the other side");
+  // The blind hole is called out and located in the bottom view; the through hole only in the top view.
+  const keys = sh.dims.map((d) => d.key);
+  assert.ok(keys.includes("dia:bottom:6") && !keys.includes("dia:bottom:4") && keys.includes("dia:top:4"), keys.join(" "));
+  assert.ok(sh.dims.some((d) => d.grp === "view:bottom" && d.key.startsWith("pos:bottom:x:")), "x position of the blind hole");
+  // Dragged: the front view carries the bottom view, which adds its own move.
+  const moved = drawingSheet(one.body, meta, { sheet: "B", scale: 2, views, moves: { front: [3, -2], bottom: [-4, 7] } });
+  near(frame(moved, "bottom").x - frame(sh, "bottom").x, -1);
+  near(frame(moved, "bottom").y - frame(sh, "bottom").y, 5);
+  // A detail view on the bottom view.
+  const det = drawingSheet(one.body, meta, { sheet: "B", scale: 2, views, details: [{ view: "bottom", c: [15, -10], r: 6, k: 2 }] });
+  assert.ok(det.handles.some((q) => q.grp === "detail:0"));
+  one.dispose();
 });

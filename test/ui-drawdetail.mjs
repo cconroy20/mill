@@ -51,7 +51,8 @@ await step("Add detail view, then a click on the top view at a corner hole place
   assert.equal(d[0].view, "top");
   assert.ok(Math.hypot(d[0].c[0] - 10, d[0].c[1] - 10) < 1, JSON.stringify(d[0].c));
   assert.equal(d[0].k, 2);
-  assert.ok((await svgText()).some((t) => /^DETAIL B \(/.test(t)));
+  const t = await svgText();
+  assert.ok(t.includes("DETAIL B") && t.some((s) => /^SCALE \d/.test(s)), t.join("|"));
   assert.doesNotMatch(await page.textContent("#drawstatus"), /Click a view/);
 });
 
@@ -75,7 +76,7 @@ await step("a fit class on the middle hole: the callout gives the class and its 
 await step("a thread named on the corner holes replaces the diameter in the callout", async () => {
   await page.locator(`#drawprev .dim[data-key="dia:top:6"] .fillhit`).first().click();
   await page.fill("#dd-thread", "M6x1"); await waitPreview();
-  assert.ok((await svgText()).includes("4X M6x1"));
+  assert.ok((await svgText()).includes("4X M6X1"));
   assert.equal((await stored()).overrides["dia:top:6"].thread, "M6x1");
   await shot("drawdetail-2-fit-thread");
 });

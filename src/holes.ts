@@ -4,6 +4,7 @@
 // Sizes without a confirmed source are left out (M2, M2.5, #0 to #3, #5, 9/16 and larger).
 
 import type { HoleFeature, HoleFit, HoleKind, V2 } from "./model.ts";
+import { COUNTERBORE, COUNTERSINK, DEPTH } from "./symbols.ts";
 
 export interface HoleSize {
   id: string;
@@ -338,22 +339,26 @@ const num = (v: number): string => {
   return s === "-0" ? "0" : s;
 };
 
-/** Callout lines of one hole feature in standard drawing form. */
+/**
+ * Callout lines of one hole feature in the form of ASME Y14.5, in capitals: Ø5 ↧ 10 for a blind hole, M6X1 ↧ 12 over
+ * the tap drill for a tapped hole, ⌴ Ø8 ↧ 4 for a counterbore and ⌵ Ø8.96 X 90° for a countersink. The symbols are
+ * those of symbols.ts, drawn as lines on the sheet.
+ */
 export function holeCallout(f: HoleFeature): string[] {
   const dia = `Ø${num(f.diameter)}`;
-  const depth = f.throughAll ? "THRU" : `X ${num(f.depth)} DEEP`;
+  const depth = f.throughAll ? "THRU" : `${DEPTH} ${num(f.depth)}`;
   const lines: string[] = [];
   if (f.kind === "tapped") {
-    const thread = f.thread ?? `Ø${num(f.diameter)}`;
+    const thread = (f.thread ?? `Ø${num(f.diameter)}`).toUpperCase();
     const td = f.threadDepth ?? f.depth;
-    lines.push(f.throughAll ? `${thread} THRU` : `${thread} X ${num(td)} DEEP`);
-    if (!f.throughAll) lines.push(`${dia} DRILL X ${num(f.depth)} DEEP`);
+    lines.push(f.throughAll ? `${thread} THRU` : `${thread} ${DEPTH} ${num(td)}`);
+    if (!f.throughAll) lines.push(`${dia} ${DEPTH} ${num(f.depth)}`);
     return lines;
   }
   lines.push(`${dia} ${depth}`);
-  if (f.kind === "insert") lines.push(`FOR ${f.thread ?? "HEAT-SET INSERT"}`);
-  if (f.kind === "counterbore") lines.push(`CBORE Ø${num(f.cboreDia ?? 0)} X ${num(f.cboreDepth ?? 0)} DEEP`);
-  if (f.kind === "countersink") lines.push(`CSK Ø${num(f.cskDia ?? 0)} X ${num(f.cskAngle ?? 0)} DEG`);
+  if (f.kind === "insert") lines.push(`FOR ${(f.thread ?? "HEAT-SET INSERT").toUpperCase()}`);
+  if (f.kind === "counterbore") lines.push(`${COUNTERBORE} Ø${num(f.cboreDia ?? 0)} ${DEPTH} ${num(f.cboreDepth ?? 0)}`);
+  if (f.kind === "countersink") lines.push(`${COUNTERSINK} Ø${num(f.cskDia ?? 0)} X ${num(f.cskAngle ?? 0)}°`);
   return lines;
 }
 

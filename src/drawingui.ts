@@ -50,7 +50,7 @@ export function sheetToSVG(sheet: Sheet): string {
   }
   const style = (layer: string) => {
     const st = STYLE[layer] ?? { w: 0.25 };
-    return `stroke-width="${st.w}"${st.dash ? ` stroke-dasharray="${st.dash[0]} ${st.dash[1]}"` : ""}`;
+    return `stroke-width="${st.w}"${st.dash ? ` stroke-dasharray="${st.dash.join(" ")}"` : ""}`;
   };
   for (const p of sheet.prims) {
     const layer = p.layer ?? "VISIBLE";
@@ -519,14 +519,15 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   };
   /**
    * Snap a drag of a projected view (dx, dy, paper mm) into line with the views drawn at its scale that it is
-   * projected from: the top view over the front view, the front, right, left and back views in one row.
+   * projected from: the top, front and bottom views in one column, the front, right, left and back views in one row.
    */
   const snapView = (name: Ortho, dx: number, dy: number, tol: number): V2 => {
     const f = sheet?.frames.find((q) => q.name === name);
     if (!sheet || !f) return [dx, dy];
     const others = sheet.frames.filter((q) => q.name !== name && Math.abs(q.s - f.s) < 1e-9);
-    const column = others.filter((q) => (name === "top" && q.name === "front") || (name === "front" && q.name === "top"));
-    const row = name === "top" ? [] : others.filter((q) => q.name !== "top");
+    const plan = (n: string) => n === "top" || n === "bottom";
+    const column = others.filter((q) => (plan(name) && q.name === "front") || (name === "front" && plan(q.name)));
+    const row = plan(name) ? [] : others.filter((q) => !plan(q.name));
     const near = (cands: number[], v: number) => cands.reduce<number | null>((b, c) => (Math.abs(c - v) < tol && (b === null || Math.abs(c - v) < Math.abs(b - v)) ? c : b), null);
     const x = near(column.map((q) => q.x), f.x + dx);
     const y = near(row.map((q) => q.y), f.y + dy);
@@ -856,6 +857,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         toggle("dd-right", "Right", () => st.views.right, (v) => change(() => (st.views.right = v))),
         toggle("dd-left", "Left", () => st.views.left, (v) => change(() => (st.views.left = v))),
         toggle("dd-back", "Back", () => st.views.back, (v) => change(() => (st.views.back = v))),
+        toggle("dd-bottom", "Bottom", () => st.views.bottom, (v) => change(() => (st.views.bottom = v))),
         toggle("dd-iso", "Isometric", () => st.views.iso, (v) => change(() => (st.views.iso = v))),
       ),
       toggle("dd-section", "Section A-A", () => st.section, (v) => change(() => (st.section = v))),
