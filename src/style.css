@@ -713,8 +713,9 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 #help .helprow span { color: #475467; }
 #help .insp-close { position: absolute; right: 10px; top: 8px; }
 #help .help-tour { margin-top: 14px; flex: none; padding: 0 14px; }
+#help .help-tour + .help-tour { margin-top: 8px; }
 
-/* ---------- Quick Tutorial: the card, and the ring round the control to use next ---------- */
+/* ---------- Tutorials: the card, and the ring around the control to use next ---------- */
 #tour { position: fixed; z-index: 76; width: 320px; padding: 14px 16px 12px; border-radius: var(--radius); background: rgba(255, 255, 255, 0.96); transition: left 220ms cubic-bezier(0.2, 0.7, 0.2, 1), top 220ms cubic-bezier(0.2, 0.7, 0.2, 1); }
 #tour.dragging { transition: none; }
 #tour .tour-head { padding-right: 24px; cursor: grab; touch-action: none; user-select: none; }
@@ -727,6 +728,19 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 #tour footer .btn { flex: none; height: 30px; padding: 0 14px; }
 #tour footer .grow { flex: 1; }
 #tour footer .btn:disabled { opacity: 0.4; cursor: default; box-shadow: none; }
+/* Make a Part: a wider card, with the purpose of each step above the instructions, and a menu of the chapters. */
+#tour.long { width: 380px; }
+#tour .tour-pic { margin: 10px 0 2px; display: flex; justify-content: center; }
+#tour .tour-pic svg { width: 100%; max-height: 230px; }
+#tour .tour-about { margin: 8px 0 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
+#tour .tour-about + .tour-text { margin-top: 6px; }
+#tour .tour-menu { margin: -4px 0 12px; padding: 6px; border-radius: 8px; background: rgba(16, 24, 40, 0.04); display: flex; flex-direction: column; gap: 2px; }
+#tour .tour-menu-note { padding: 2px 6px 6px; font-size: 12px; line-height: 1.4; color: var(--muted); }
+#tour .tour-menu-item { display: flex; align-items: center; gap: 10px; padding: 5px 6px; border: 0; border-radius: 6px; background: none; font: inherit; font-size: 13px; text-align: left; color: #344054; cursor: pointer; }
+#tour .tour-menu-item:hover { background: rgba(16, 24, 40, 0.07); }
+#tour .tour-menu-item.here { font-weight: 650; color: var(--accent); }
+#tour .tour-menu-n { width: 18px; text-align: right; font-size: 12px; color: var(--muted); }
+#tour .tour-pic[hidden], #tour .tour-about[hidden], #tour .tour-menu[hidden] { display: none; }
 #tourring { position: fixed; z-index: 75; display: none; pointer-events: none; border: 2px solid var(--accent); border-radius: 10px; animation: tourpulse 1.6s ease-in-out infinite; }
 @keyframes tourpulse {
   0%, 100% { box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.25); }
