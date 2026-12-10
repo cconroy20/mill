@@ -1266,7 +1266,18 @@ export class FeatureImporter {
       if (face.type !== "PLANE" || !face.p || !face.n || Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
       // A cap carries a name for each loop of the profile, so any of the names of the feature may be the cap's.
       const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && x.values[0] === 1 && x.values.slice(1).every((y) => y === 0 || y === 100000));
-      if (part) return Math.abs(dot(sub(face.p, fr.o), fr.n));
+      if (part) {
+        const h = Math.abs(dot(sub(face.p, fr.o), fr.n));
+        if (h > 1e-6 * (1 + Math.hypot(...fr.o))) return h;
+        // A profile read from the end cap itself lies on it: the depth is the gap to the start cap.
+        let gap = 0;
+        for (const g of this.solid?.faces ?? []) {
+          if (g.type !== "PLANE" || !g.p || !g.n || Math.abs(Math.abs(dot(g.n, fr.n)) - 1) > 1e-9) continue;
+          const st = g.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && x.values[0] === 0 && x.values.slice(1).every((y) => y === 0));
+          if (st) gap = Math.max(gap, Math.abs(dot(sub(g.p, fr.o), fr.n)));
+        }
+        return gap;
+      }
     }
     // A cap named as a start cap that lies off the profile plane is the end cap seen from the other side (a boss
     // whose profile plane is clear of the part).
