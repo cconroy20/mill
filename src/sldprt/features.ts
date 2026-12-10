@@ -310,6 +310,37 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
         return { profiles: [{ type: "path", pts, segs: segs2, next: d + 3 }], sides };
       }
     }
+    // One open chain whose two ends lie on the edge of the part (a notch drawn from the edge in): the part closes it
+    // by the straight line between the ends, once the end pieces that run along that line are left out.
+    const chain = openChain(fresh.filter((g) => !full(g)), pt);
+    if (chain) {
+      const { order } = chain;
+      const used = new Set<number>();
+      for (const g of order) used.add(g.a).add(g.b);
+      const maxId = Math.max(...order.map((g) => g.id));
+      const pid = (i: number) => maxId + 1 + i;
+      const closing = pid(Math.max(...used)) + 1;
+      const pts: PathPoint[] = [...used].map((i) => {
+        const q = local(pt(i));
+        return { id: pid(i), x: q[0], y: q[1] };
+      });
+      const out: PathSegment[] = order.map((g) => {
+        const s: PathSegment = { id: g.id, a: pid(g.a), b: pid(g.b) };
+        if (g.kind === "arc") {
+          const A = pt(g.a), B = pt(g.b), C = pt(g.c);
+          const a0 = Math.atan2(A[1] - C[1], A[0] - C[0]);
+          let sweep = Math.atan2(B[1] - C[1], B[0] - C[0]) - a0;
+          if (g.ccw) while (sweep <= tol) sweep += 2 * Math.PI;
+          else while (sweep >= -tol) sweep -= 2 * Math.PI;
+          const r = Math.hypot(A[0] - C[0], A[1] - C[1]);
+          s.bulge = bulgeThrough(local(A), local(B), local([C[0] + r * Math.cos(a0 + sweep / 2), C[1] + r * Math.sin(a0 + sweep / 2)]));
+        }
+        sides.set(g.id, `s0.g${g.id}`);
+        return s;
+      });
+      out.push({ id: closing, a: pid(chain.last), b: pid(chain.first) });
+      return { profiles: [{ type: "path", pts, segs: out, next: closing + 1 }], sides };
+    }
     throw new Fail(`${sk.name} holds no closed outline`);
   }
   return { profiles, sides };
@@ -414,6 +445,51 @@ function thinBands(sk: SwSketch, segs: SwSegment[], pt: (i: number) => V2, local
     k++;
   }
   return profiles;
+}
+
+/**
+ * The drawn segments as one open chain (two ends, no branch), trimmed for a closing line: an end piece that runs
+ * along the line between the two ends of what is left is dropped (it lies on the edge of the part). Null when the
+ * segments are not one chain, or when fewer than two segments are left. `first` and `last` are the points of the
+ * closing line.
+ */
+export function openChain(segs: SwSegment[], pt: (i: number) => V2): { order: SwSegment[]; first: number; last: number } | null {
+  if (segs.length < 3) return null;
+  const deg = new Map<number, number>();
+  for (const g of segs) for (const v of [g.a, g.b]) deg.set(v, (deg.get(v) ?? 0) + 1);
+  const ends = [...deg].filter(([, d]) => d === 1).map(([v]) => v);
+  if (ends.length !== 2 || [...deg.values()].some((d) => d > 2)) return null;
+  const order: SwSegment[] = [];
+  const left = new Set(segs);
+  let at = ends[0];
+  while (left.size) {
+    const g = [...left].find((x) => x.a === at || x.b === at);
+    if (!g) return null;
+    left.delete(g);
+    order.push(g);
+    at = g.a === at ? g.b : g.a;
+  }
+  const ptsOf = (g: SwSegment, from: number): [number, number] => (g.a === from ? [g.a, g.b] : [g.b, g.a]);
+  let first = ends[0], last = at;
+  const along = (g: SwSegment, u: V2): boolean => {
+    if (g.kind !== "line") return false;
+    const A = pt(g.a), B = pt(g.b);
+    const d: V2 = [B[0] - A[0], B[1] - A[1]];
+    const len = Math.hypot(...d) * Math.hypot(...u);
+    return len > 0 && Math.abs(d[0] * u[1] - d[1] * u[0]) < 1e-9 * len;
+  };
+  while (order.length >= 3) {
+    const P = pt(first), Q = pt(last);
+    const u: V2 = [Q[0] - P[0], Q[1] - P[1]];
+    if (!Math.hypot(...u)) return null;
+    if (along(order[0], u)) first = ptsOf(order[0], first)[1], order.shift();
+    else if (along(order[order.length - 1], u)) last = ptsOf(order[order.length - 1], last)[1], order.pop();
+    else break;
+  }
+  if (order.length < 2) return null;
+  const P = pt(first), Q = pt(last);
+  if (!Math.hypot(Q[0] - P[0], Q[1] - P[1])) return null;
+  return { order, first, last };
 }
 
 /**
@@ -1084,7 +1160,7 @@ export class FeatureImporter {
       const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && x.values[0] === 1 && x.values.slice(1).every((y) => y === 0 || y === 100000));
       if (part) cap = face;
     }
-    if (!cap) throw new Fail(`The placement of ${sk.name} is not read yet`);
+    if (!cap) return this.wallContour(sk, f);
     const sw: SwFrame = { ...MODEL, o: cap.p!, n: cap.n! };
     const plane = basePlaneOf(sw);
     if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
@@ -1142,6 +1218,35 @@ export class FeatureImporter {
     this.contoured.add(id);
     this.doc.push({ id, name: sk.name.replace(/^Sketch(\d+)/, "Profile$1"), type: "sketch", plane, profiles });
     this.notes.push(`${sk.name}: contour read from the end cap of the stored solid`);
+    return { id, sides: new Map() };
+  }
+
+  /**
+   * A contour that is one full circle, for a feature that left no end cap in the stored solid (a cut through the
+   * part): the round wall the feature made gives the plane (through the point of the wall, square to its axis) and
+   * the circle. The depth and the side are left to the versions of the feature.
+   */
+  private wallContour(sk: SwSketch, f: SwFeature): { id: string; sides: Map<number, string> } {
+    const fail = new Fail(`The placement of ${sk.name} is not read yet`);
+    const g = sk.segments.filter((x) => !x.construction);
+    if (g.length !== 1 || g[0].kind !== "arc" || g[0].a !== g[0].b) throw fail;
+    const rim = sk.points[g[0].a], mid = sk.points[g[0].c] ?? [0, 0];
+    if (!rim) throw fail;
+    const radius = Math.hypot(rim[0] - mid[0], rim[1] - mid[1]);
+    const walls = (this.solid?.faces ?? []).filter((w) => w.type === "CYLINDER" && w.p && w.a && w.r !== undefined && Math.abs(w.r - radius) < 1e-6 * (1 + radius) && w.names.some((nm) => nm[0]?.feature === f.record.id));
+    if (walls.length !== 1) throw fail;
+    const wall = walls[0];
+    const sw: SwFrame = { ...MODEL, o: wall.p!, n: wall.a! };
+    const plane = basePlaneOf(sw);
+    if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
+    const fr = frameOf(plane);
+    const v = sub(wall.p!, fr.o);
+    const profiles: Profile[] = [{ type: "circle", x: dot(v, fr.x), y: dot(v, fr.y), r: radius }];
+    this.lastSw = sw;
+    let id = `sw${sk.id}c`;
+    while (this.doc.some((q) => q.id === id)) id += `_${f.record.id}`;
+    this.doc.push({ id, name: sk.name.replace(/^Sketch(\d+)/, "Profile$1"), type: "sketch", plane, profiles });
+    this.notes.push(`${sk.name}: circle read from the round wall of the stored solid`);
     return { id, sides: new Map() };
   }
 
@@ -1225,7 +1330,11 @@ export class FeatureImporter {
       for (const v of versions) {
         const t = this.trial(v, adds, errors);
         if (!t) continue;
-        const better = !best || t.wrong < best.wrong - tol || (Math.abs(t.wrong - best.wrong) <= tol && t.right > best.right + tol);
+        // Two versions that are one cut at two extents (one way and both ways) are wrong in the same proportion when
+        // later features give back a sliver of what the cut removes: the one that does more right stands.
+        const rate = (u: Trial): number => (u.right > tol ? u.wrong / u.right : Infinity);
+        const sameRate = !!best && rate(t) < 0.02 && rate(best) < 0.02 && Math.abs(rate(t) - rate(best)) <= 0.01 * Math.max(rate(t), rate(best));
+        const better = !best || (sameRate ? t.right > best.right + tol : t.wrong < best.wrong - tol || (Math.abs(t.wrong - best.wrong) <= tol && t.right > best.right + tol));
         if (better) best = { ...v, ...t };
       }
     }
@@ -1371,6 +1480,38 @@ export class FeatureImporter {
     return 0;
   }
 
+  /**
+   * The profile `id` as a hole in a larger rectangle (the cut of what lies outside the outline), when the one outline
+   * of the profile spans the whole section of the part in its plane; null otherwise. The new profile is added to the
+   * document.
+   */
+  private outsideOf(id: string): string | null {
+    const sk = this.doc.find((g) => g.id === id) as SketchFeature | undefined;
+    const body = this.eng.body;
+    if (!sk || !body || sk.profiles.length !== 1 || sk.profiles[0].type !== "path") return null;
+    const fr = frameOf(sk.plane);
+    const [lo, hi] = body.boundingBox.bounds as [V3, V3];
+    const box = [Infinity, -Infinity, Infinity, -Infinity];
+    for (const x of [lo[0], hi[0]])
+      for (const y of [lo[1], hi[1]])
+        for (const z of [lo[2], hi[2]]) {
+          const v = sub([x, y, z], fr.o);
+          const a = dot(v, fr.x), b = dot(v, fr.y);
+          box[0] = Math.min(box[0], a); box[1] = Math.max(box[1], a); box[2] = Math.min(box[2], b); box[3] = Math.max(box[3], b);
+        }
+    const path = sk.profiles[0];
+    const xs = path.pts.map((q) => q.x), ys = path.pts.map((q) => q.y);
+    const w = box[1] - box[0], h = box[3] - box[2];
+    const tol = 1e-6 * (1 + Math.max(w, h));
+    if (Math.min(...xs) > box[0] + tol || Math.max(...xs) < box[1] - tol || Math.min(...ys) > box[2] + tol || Math.max(...ys) < box[3] - tol) return null;
+    const pad = 0.1 * Math.max(w, h) + 1;
+    const rect: Profile = { type: "rect", x: (box[0] + box[1]) / 2, y: (box[2] + box[3]) / 2, w: w + 2 * pad, h: h + 2 * pad };
+    let out = `${id}o`;
+    while (this.doc.some((g) => g.id === out)) out += "o";
+    this.doc.push({ ...sk, id: out, name: `${sk.name} outside`, profiles: [rect, path] });
+    return out;
+  }
+
   /** For the log: the direction of an extrude along the normal of the SolidWorks sketch. */
   private swSense(v: Feature): string {
     if (v.type !== "extrude" || !this.lastSw) return "";
@@ -1449,10 +1590,31 @@ export class FeatureImporter {
       sides = m.sides;
       this.versionsOf(f, kind, sketch, two, m.cand.label ? m.cand.label + ", " : "", versions);
     }
+    // A cut whose one outline spans the whole section of the part: SolidWorks can have cut what lies outside the outline.
+    // The outline as read stands unless it takes a good deal from inside the stored solid.
+    let outside = kind === "cut" && !isThin && use.length === 1 && versions.length ? this.outsideOf(use[0].id) : null;
+    if (outside) {
+      const t = this.trial(versions[0], false);
+      const before = versions.length;
+      if (t && t.wrong > 1e-2 * this.vt) this.versionsOf(f, kind, outside, two, "outside the outline, ", versions);
+      if (versions.length === before) {
+        this.doc.splice(this.doc.findIndex((g) => g.id === outside), 1);
+        outside = null;
+      }
+    }
     for (const m of made) if (this.doc.some((g) => g.id === m.id)) sketches.push(m.id);
     if (!versions.length) throw new Fail("The depth of this feature is not read yet");
     this.made.set(f.record.id, { id, kind, sides });
     this.choose(f, kind, versions);
+    if (outside && this.doc.some((g) => g.id === outside)) {
+      const used = (this.doc[this.doc.length - 1] as ExtrudeFeature).sketch;
+      if (used === outside) {
+        // The outline became a hole of a larger shape: its side faces are the second profile's.
+        this.made.get(f.record.id)!.sides = new Map([...sides].map(([k, v]) => [k, v.replace(/^s0\./, "s1.")]));
+        this.doc.splice(this.doc.findIndex((g) => g.id === sketch), 1);
+      } else this.doc.splice(this.doc.findIndex((g) => g.id === outside), 1);
+      this.build();
+    }
     // A profile read from the end cap runs from the end cap to the start cap: Mill's start cap is the end cap of the file.
     if (this.contoured.has(sketch)) this.made.get(f.record.id)!.contour = true;
     if (isThin) {
@@ -1733,6 +1895,12 @@ export class FeatureImporter {
           if (best < Infinity) found = best;
         }
         if (!found) found = this.searchDepth(base, kind, dir);
+        // The direction in the file can disagree with the stored solid: the other way is searched when this one finds nothing.
+        if (!found && kind === "cut") {
+          const turned = dir.flip ? {} : { flip: true };
+          found = this.searchDepth(base, kind, turned);
+          if (found) used = turned;
+        }
         if (!found) throw new Fail(`Mill cannot find the depth of an extrude ${what}`);
         versions.push({ label: `${why}${what}, ${found.toPrecision(6)} mm (found)`, feature: { ...base, distance: found, ...used } });
       } else throw new Fail(`Mill cannot find the depth of an extrude ${what}`);

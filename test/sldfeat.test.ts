@@ -298,6 +298,31 @@ test("a profile reads past split corners, doubled lines and stale entities", () 
   assert.deepEqual([...sides.keys()].sort(), [1, 2, 3, 4]);
 });
 
+// A notch drawn in from the edge of the part: the open chain is closed by the straight line between the ends of what
+// is left once the pieces that run along the edge are dropped.
+test("a profile of an open notch is closed along the edge of the part", () => {
+  const sk: SwSketch = {
+    name: "Sketch1",
+    id: 1,
+    points: [[10, 5], [10, 1], [0, 1], [0, -1], [10, -1], [10, -5]],
+    segments: [
+      { kind: "line", id: 1, a: 0, b: 1, construction: false },
+      { kind: "line", id: 2, a: 1, b: 2, construction: false },
+      { kind: "line", id: 3, a: 2, b: 3, construction: false },
+      { kind: "line", id: 4, a: 3, b: 4, construction: false },
+      { kind: "line", id: 5, a: 4, b: 5, construction: false },
+    ],
+    on: null,
+  };
+  const frame = { x: [1, 0, 0], y: [0, 1, 0], n: [0, 0, 1], o: [0, 0, 0] } as any;
+  const { profiles } = profilesOf(sk, frame, frameOf({ kind: "base", name: "XY" }), new Set([2, 3, 4]));
+  assert.equal(profiles.length, 1);
+  const p = profiles[0] as any;
+  assert.equal(p.type, "path");
+  assert.equal(p.segs.length, 4);
+  assert.deepEqual(p.pts.map((q: any) => [q.x, q.y]).sort(), [[0, -1], [0, 1], [10, -1], [10, 1]]);
+});
+
 test("the suppressed flag is read after the objects that a feature holds", () => {
   // A node record: tag byte, 80 FF FE FF, name length and name, eight bytes, the node id and time, then a string,
   // six zero bytes, the count of objects held and the objects, a u32 and the flag.
