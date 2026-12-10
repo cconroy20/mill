@@ -677,11 +677,12 @@ export class FeatureImporter {
   constructor(bytes: Uint8Array) {
     // A part with several configurations stores one feature tree for each: the tree of the configuration that holds the
     // live solid is the one that built it.
-    const stream = readStream(bytes, `Contents/Config-${liveConfig(bytes)}-ResolvedFeatures`) ?? readStream(bytes, "Contents/Config-0-ResolvedFeatures");
+    const cfg = liveConfig(bytes);
+    const stream = readStream(bytes, `Contents/Config-${cfg}-ResolvedFeatures`) ?? readStream(bytes, "Contents/Config-0-ResolvedFeatures");
     if (!stream) throw new Fail("The file holds no feature tree that Mill can read");
     this.stream = stream;
     this.solid = solidFaces(bytes);
-    this.tree = readTree(stream, this.solid);
+    this.tree = readTree(stream, this.solid, readStream(bytes, `Contents/Config-${cfg}`));
     this.step = sldprtToStep(bytes).step;
   }
 
