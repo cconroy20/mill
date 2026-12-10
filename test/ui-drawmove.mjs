@@ -112,17 +112,47 @@ await step("views stay put outside Edit layout; in it each view moves alone, sna
   near((await hb("iso")).x, i0.x, 1, "iso stays");
   await shot("drawmove-1-views");
 
-  // A corner of the top view dragged out to twice its distance from the middle: the next standard scale up.
+  // A corner of the top view dragged out to twice its distance from the middle: the sheet goes to a scale near twice
+  // its own, and every projected view grows by that much. The isometric view keeps its size.
   const sheetScale = await page.evaluate(() => document.querySelector("#drawprev").sheet.scale);
+  // Widths of the views on the paper (mm), since a larger scale can take a larger sheet.
+  const fw = (n) => page.evaluate((v) => { const f = document.querySelector("#drawprev").sheet.frames.find((q) => q.name === v); return f.box.x1 - f.box.x0; }, n);
+  const before = { top: await fw("top"), front: await fw("front"), right: await fw("right") };
   const tb = await hb("top");
   await drag('#drawprev .grip[data-for="view:top"][data-corner="3"]', tb.width / 2, -tb.height / 2);
-  const sc = (await stored()).scales.top;
-  assert.ok(sc > sheetScale * 1.5 && sc <= sheetScale * 2.6, `top view scale ${sc} on a sheet at ${sheetScale}`);
-  assert.ok((await svgText()).some((t) => t.startsWith("SCALE ") && t !== "SCALE"), "the view names its scale");
-  const tb2 = await hb("top");
-  near(tb2.x + tb2.width / 2, tb.x + tb.width / 2, 1.5, "top keeps its middle");
-  near(tb2.width / tb.width, sc / sheetScale, 0.05, "top grows by its scale");
+  const st1 = await stored();
+  const sc = st1.scale;
+  assert.ok(sc > sheetScale * 1.5 && sc <= sheetScale * 2.6, `sheet scale ${sc}, was ${sheetScale}`);
+  assert.equal(st1.scales.top, undefined, "no scale of its own for the top view");
+  assert.equal(await page.inputValue("#dd-scale"), String(sc), "the Scale menu shows the new scale");
+  assert.equal(await page.evaluate(() => document.querySelector("#drawprev").sheet.scale), sc);
+  assert.ok(!(await svgText()).some((t) => t.startsWith("SCALE ") && t !== "SCALE"), "no view names a scale of its own");
+  for (const n of ["top", "front", "right"]) near((await fw(n)) / before[n], sc / sheetScale, 1e-6, `${n} grows with the sheet scale`);
   await shot("drawmove-1b-resized");
+  // Back to the automatic scale for the steps that follow.
+  await page.selectOption("#dd-scale", "auto"); await waitPreview();
+  for (const n of ["top", "front", "right"]) near(await fw(n), before[n], 1e-6, `${n} back at its size`);
+
+  // The slider sits at the scale Auto took. Moved to 1.1 times that, between two standard scales, it grows the
+  // projected views on the sheet as it moves; let go, the sheet takes the new scale, and the menu lists it.
+  near(10 ** Number(await page.inputValue("#dd-scaleslider")), sheetScale, sheetScale * 0.01, "the slider shows the automatic scale");
+  const target = Math.log10(sheetScale * 1.1);
+  await page.$eval("#dd-scaleslider", (el, v) => { el.value = String(v); el.dispatchEvent(new Event("input", { bubbles: true })); }, target);
+  const tf = await page.getAttribute('#drawprev [data-grp="view:front"]', "transform");
+  const grow = Number((tf ?? "").match(/scale\(([\d.]+)\)/)?.[1]);
+  near(grow, 1.1, 0.012, `the front view grows while the slider moves: ${tf}`);
+  await page.$eval("#dd-scaleslider", (el) => el.dispatchEvent(new Event("change", { bubbles: true })));
+  await waitPreview();
+  const sc2 = (await stored()).scale;
+  near(sc2 / sheetScale, 1.1, 0.012, "the sheet takes the scale of the slider");
+  const label = await page.evaluate(() => document.querySelector("#drawprev").sheet.scaleLabel);
+  assert.equal(await page.inputValue("#dd-scale"), String(sc2), "the Scale menu shows the slider's scale");
+  assert.equal(await page.$eval("#dd-scale", (el) => el.selectedOptions[0].textContent), label, `the menu names ${label}`);
+  assert.ok((await page.textContent("#drawstatus")).includes(`scale ${label}`), "the status line names the scale");
+  for (const n of ["top", "front", "right"]) near((await fw(n)) / before[n], sc2 / sheetScale, 1e-6, `${n} at the slider's scale`);
+  await shot("drawmove-1c-slider");
+  await page.selectOption("#dd-scale", "auto"); await waitPreview();
+  assert.equal(await page.$$eval("#dd-scale option", (os) => os.length), 23, "the in-between scale leaves the menu with Auto");
 
   await page.click("#dd-layout");
   assert.equal(await page.getAttribute("#dd-layout", "aria-pressed"), "false");

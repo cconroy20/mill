@@ -611,8 +611,13 @@ export const SHEETS: { size: SheetSize; w: number; h: number; label: string }[] 
   { size: "A2", w: 594, h: 420, label: "ISO A2 (594 x 420 mm)" },
   { size: "A1", w: 841, h: 594, label: "ISO A1 (841 x 594 mm)" },
 ];
-/** Standard drawing scales, paper / model. */
-export const SCALES = [10, 5, 2, 1, 0.5, 0.25, 0.2, 0.1, 0.05];
+/**
+ * Standard drawing scales, paper / model, largest first. Neighboring scales differ by at most a factor of 1.5, so
+ * the views at the scale chosen automatically fill most of the sheet.
+ */
+export const SCALES = [20, 15, 10, 8, 6, 5, 4, 3, 2, 1.5, 1, 1 / 1.5, 1 / 2, 1 / 2.5, 1 / 3, 1 / 4, 1 / 5, 1 / 6, 1 / 8, 1 / 10, 1 / 15, 1 / 20];
+/** A scale as a drawing names it: 3:1, 1:1, 1:2.5. */
+export const scaleLabel = (s: number): string => (s >= 1 ? `${Number(s.toPrecision(3))}:1` : `1:${Number((1 / s).toPrecision(3))}`);
 /** Changes to one automatic dimension of the drawing, keyed by what the dimension measures. */
 export interface DimOverride {
   hidden?: boolean;
@@ -670,7 +675,10 @@ export interface DrawingSettings {
    * rest). The isometric view is placed by its center.
    */
   moves: { front?: V2; top?: V2; right?: V2; left?: V2; back?: V2; iso?: V2 };
-  /** Views drawn at a scale of their own (paper / model) in place of the sheet's, each about its own center. */
+  /**
+   * The isometric view at a scale of its own (paper / model), about its center. The projected views all take the
+   * sheet's scale: entries for them, from older files, are not used.
+   */
   scales: { front?: number; top?: number; right?: number; left?: number; back?: number; iso?: number };
   /** How many to make, for the title block; empty leaves the box out. */
   quantity: string;

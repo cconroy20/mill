@@ -156,9 +156,9 @@ test("drawing: no material leaves out material and mass", () => {
 test("drawing: sheet and scale for a meter-long part", () => {
   const eng = block(1000, 600, 400);
   const sheet = drawingSheet(eng.body, { name: "Big", date: "2026-01-02" });
-  // 1:5 does not fit on A or B (the right view runs into the title block); 1:10 fits A.
-  assert.equal(sheet.scaleLabel, "1:10");
-  assert.equal(sheet.size, "A");
+  // 1:5 does not fit on A or B (the right view runs into the title block); 1:6 fits B.
+  assert.equal(sheet.scaleLabel, "1:6");
+  assert.equal(sheet.size, "B");
   const dim = texts(sheet.prims, "DIMENSIONS");
   for (const v of ["1000", "400", "600"]) assert.ok(dim.includes(v), `dimension ${v}`);
   const vs = views(sheet.prims);
@@ -170,12 +170,12 @@ test("drawing: sheet and scale for a meter-long part", () => {
 test("drawing: sheet choice from synthetic views", () => {
   const rect = (wd: number, ht: number): Prim[] => [{ t: "poly", pts: [[0, 0], [wd, 0], [wd, ht], [0, ht]], closed: true, layer: "OUTLINE" }];
   const mk = (a: number, b: number, c: number) => ({ top: rect(a, b), front: rect(a, c), right: rect(b, c) });
-  assert.equal(layoutSheet(mk(8, 5, 2), { name: "t", date: "x" }).scaleLabel, "10:1");
+  assert.equal(layoutSheet(mk(8, 5, 2), { name: "t", date: "x" }).scaleLabel, "20:1");
   assert.equal(layoutSheet(mk(20, 20, 20), { name: "t", date: "x" }).scaleLabel, "5:1");
-  // Too big for A and B at 1:20 falls to C, then D.
+  // Too big for A and B at the smallest scale falls to C, then D.
   const big = layoutSheet(mk(7000, 3000, 2000), { name: "t", date: "x" });
   assert.ok(["C", "D"].includes(big.size));
-  assert.equal(big.scaleLabel, "1:20");
+  assert.equal(big.scaleLabel, "1:15");
   assert.throws(() => layoutSheet(mk(60000, 30000, 20000), { name: "t", date: "x" }), /too large/);
 });
 
@@ -507,8 +507,9 @@ test("callouts stay clear of dimension lines, dimension texts, other callouts an
         for (const sg of segsOfPrims(mine)) for (const o of segsOfPrims(others)) if (crossSeg(sg, o)) crossings++;
         assert.ok(crossings <= 2, `${label}: leader crosses ${crossings} dimension lines`);
         for (const t of textsOf(others)) for (const sg of segsOfPrims(mine)) assert.ok(!segInBox(sg, textBox(t)), `${label}: leader runs through "${t.s}"`);
-        // Text stays out of holes and slots: its center is not inside any visible circle or slot end.
-        const vis = sheet.prims.filter((p) => p.layer === "VISIBLE");
+        // Text stays out of holes and slots: its center is not inside any visible circle or slot end. The outline of the
+        // disc (radius 40) is the edge of the part, not a hole: a callout may stand on the face of the part.
+        const vis = sheet.prims.filter((p) => p.layer === "VISIBLE" && !(name === "disc" && p.t === "circle" && Math.abs(p.r - 40 * sheet.scale) < 1e-6));
         for (const b of myTexts) {
           const cx = (b.x0 + b.x1) / 2;
           const cy = (b.y0 + b.y1) / 2;

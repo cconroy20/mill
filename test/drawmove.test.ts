@@ -85,28 +85,21 @@ test("in the layout editor one view moves and the others hold their places, or a
   assert.deepEqual(moveAlone(moveAlone({}, "top", [2, 3], true), "top", [-2, -3], true), {});
 });
 
-test("a view drawn at a scale of its own keeps its center and names its scale", () => {
+test("the projected views all take the scale of the sheet; the isometric view can take one of its own", () => {
   const base = sheetOf();
-  const big = sheetOf({ scales: { top: 4 } });
-  const center = (sh: Sheet, n: string) => {
-    const b = frame(sh, n).box;
-    return [(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2];
-  };
-  assert.equal(frame(big, "top").s, 4);
-  assert.equal(frame(big, "front").s, 2);
-  assert.equal(handle(big, "view:top").scale, 4);
-  near(center(big, "top")[0], center(base, "top")[0]);
-  near(center(big, "top")[1], center(base, "top")[1]);
-  const w = (sh: Sheet) => frame(sh, "top").box.x1 - frame(sh, "top").box.x0;
-  near(w(big), 2 * w(base));
   const texts = (sh: Sheet) => sh.prims.filter((p): p is Extract<SheetPrim, { t: "text" }> => p.t === "text");
-  assert.ok(texts(big).some((t) => t.s === "SCALE 4:1" && t.grp === "view:top"));
-  assert.ok(!texts(base).some((t) => t.s.startsWith("SCALE ") && t.grp), "no view label at the sheet scale");
-  // The dimensions read the part, not the paper.
-  const vals = (sh: Sheet) => sh.dims.filter((d) => d.grp === "view:top").map((d) => d.text).sort();
+  // A scale for one projected view, from an older file, is not used.
+  const old = sheetOf({ scales: { top: 4 } });
+  for (const n of ["front", "top", "right"]) assert.equal(frame(old, n).s, 2);
+  assert.deepEqual(frame(old, "top").box, frame(base, "top").box);
+  assert.equal(handle(old, "view:top").scale, 2);
+  assert.ok(!texts(old).some((t) => t.s.startsWith("SCALE ") && t.grp), "no view names a scale of its own");
+  // A sheet at a larger scale draws every projected view larger, with the same dimensions.
+  const big = sheetOf({ sheet: "D", scale: 4 });
+  const w = (sh: Sheet, n: string) => frame(sh, n).box.x1 - frame(sh, n).box.x0;
+  for (const n of ["front", "top", "right"]) near(w(big, n), 2 * w(base, n));
+  const vals = (sh: Sheet) => sh.dims.map((d) => d.text).sort();
   assert.deepEqual(vals(big), vals(base));
-  // The circles of the top view keep their callout.
-  assert.ok(big.dims.some((d) => d.key.startsWith("dia:top:")));
   // The isometric view at a scale of its own.
   const iso = sheetOf({ scales: { iso: 1 } });
   assert.equal(handle(iso, "view:iso").scale, 1);

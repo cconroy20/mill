@@ -1,9 +1,9 @@
 // Headless geometry checks. Run with: npm test
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { R } from "../src/kernel/index.ts";
+import { K, R } from "../src/kernel/index.ts";
 import { initKernel } from "./setup.ts";
-import { Engine, FULL_ROUND } from "../src/engine.ts";
+import { Engine, FULL_ROUND, topoOf } from "../src/engine.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "../src/engine.ts";
 import { checkMesh } from "../src/meshcheck.ts";
 import type { EdgeSig, Feature, FaceSig, Profile, PlaneRef } from "../src/model.ts";
@@ -77,6 +77,16 @@ test("box: volume, area, bounding box, center of mass", () => {
   assert.equal(r.faces.length, 6);
   assert.equal(r.edges.length, 12);
   assert.equal(r.edges.filter((e) => e.seam).length, 0);
+  eng.dispose();
+});
+
+test("the validity check runs on both kernels: a box passes, a box missing a face does not", () => {
+  const eng = new Engine();
+  eng.rebuild(box());
+  // On the WebAssembly kernel the check once threw on every shape, and a throw counted as valid.
+  assert.equal(K.isValid(eng.body), true);
+  const open = R.makeSolid(topoOf(eng.body).faces.slice(0, 5).map((f: any) => f.clone()));
+  assert.equal(K.isValid(open), false);
   eng.dispose();
 });
 

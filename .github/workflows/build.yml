@@ -1,5 +1,5 @@
-# Builds Mill for the Mac (Apple silicon and Intel), Linux and Windows, runs the engine tests on each, and on a
-# version tag (v1.2) publishes the four downloads as a release. OpenCASCADE comes from conda-forge at one fixed
+# Builds Mill for the Mac (Apple silicon), Linux and Windows, runs the engine tests on each, and on a version tag
+# (v1.2) publishes the downloads as a release. OpenCASCADE comes from conda-forge at one fixed
 # version, so that every platform has the same kernel.
 name: Build
 
@@ -26,8 +26,6 @@ jobs:
       matrix:
         include:
           - { name: mac-arm64, os: macos-15, packages: "" }
-          # The Intel test machine has no graphics hardware: the desktop test draws in software there.
-          - { name: mac-x64, os: macos-15-intel, packages: "", softgl: "1" }
           - { name: linux-x64, os: ubuntu-24.04, packages: "cxx-compiler patchelf", softgl: "1" }
           - { name: windows-x64, os: windows-2022, packages: "" }
     steps:
@@ -63,6 +61,10 @@ jobs:
       - name: Configure the native kernel (Windows)
         if: runner.os == 'Windows'
         run: |
+          # A command that fails stops the step: PowerShell otherwise goes on to the next line, and only the last line
+          # decides whether the step passes.
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $v = (node -p "process.version")
           New-Item -ItemType Directory -Force native/node | Out-Null
           Invoke-WebRequest "https://nodejs.org/dist/$v/node-$v-headers.tar.gz" -OutFile native/node/headers.tar.gz
@@ -93,8 +95,8 @@ jobs:
         env:
           MILL_SOFT_GL: ${{ matrix.softgl }}
         run: |
-          arch=${{ matrix.name == 'mac-arm64' && 'arm64' || 'x64' }}
-          dir=${{ matrix.name == 'mac-arm64' && 'mac-arm64' || 'mac' }}
+          arch=arm64
+          dir=mac-arm64
           node scripts/ci-run.mjs "package" npx electron-builder --mac dir --$arch --publish never
           node scripts/ci-run.mjs "kernel libraries" sh scripts/bundle-kernel.sh release/$dir/Mill.app
           node scripts/ci-run.mjs "desktop test" node test/electron-smoke.mjs release/$dir/Mill.app/Contents/MacOS/Mill
@@ -120,10 +122,15 @@ jobs:
       - name: Package (Windows)
         if: runner.os == 'Windows'
         run: |
+          # A command that fails stops the step: PowerShell otherwise goes on to the next line, and only the last line
+          # decides whether the step passes.
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           node scripts/ci-run.mjs "kernel libraries" node scripts/bundle-kernel-win.mjs "$env:OCCT_LIBS"
           node scripts/ci-run.mjs "package" npx electron-builder --win nsis --x64 --publish never
           node scripts/ci-run.mjs "desktop test" node test/electron-smoke.mjs release/win-unpacked/Mill.exe
           node scripts/ci-run.mjs "launch log test" node test/electron-log.mjs release/win-unpacked/Mill.exe
+          node scripts/ci-run.mjs "desktop launch test" node test/electron-desktop.mjs release/win-unpacked/Mill.exe
           node scripts/ci-run.mjs "SolidWorks assembly test" node test/electron-sldasm.mjs release/win-unpacked/Mill.exe
           node scripts/ci-run.mjs "geometry cache test" node test/electron-geomcache.mjs release/win-unpacked/Mill.exe
           New-Item -ItemType Directory -Force out | Out-Null

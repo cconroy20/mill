@@ -5,7 +5,7 @@ import { R } from "./kernel/index.ts";
 import type { Prim, SheetPrim, TextPrim } from "./dxf.ts";
 import { primSegments, projectionPrims, writeDXF } from "./dxf.ts";
 import type { DimOverride, DrawingSettings, SheetSize, V2, V3 } from "./model.ts";
-import { drawingOf, SCALES, SHEETS } from "./model.ts";
+import { drawingOf, SCALES, SHEETS, scaleLabel } from "./model.ts";
 import type { ChamferNote, HoleNote } from "./holes.ts";
 import { threadSpec } from "./holes.ts";
 import { fitDeviations } from "./fits.ts";
@@ -142,7 +142,7 @@ export interface Sheet {
   handles: Handle[];
 }
 
-export { SHEETS, SCALES };
+export { SHEETS, SCALES, scaleLabel };
 
 // Sizes on paper, millimeters. They do not change with the drawing scale.
 const MARGIN = 10; // sheet edge to border
@@ -161,7 +161,6 @@ const GAP_Y = 14; // clearance between the front and top views beyond their dime
 const CENTER_ARM = 1.5; // center marks reach this far beyond a circle
 const TB_W = 130;
 
-export const scaleLabel = (s: number): string => (s >= 1 ? `${s}:1` : `1:${Math.round(1 / s)}`);
 
 /** Number format of the drawing: up to 2 decimals, trailing zeros dropped. */
 export function fmtDim(v: number): string {
@@ -1427,10 +1426,10 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const mk = (name: AnyView, ps: Prim[], refU: number, refV: number, [x0, y0]: V2): void => {
     c.grp = `view:${name}`;
     const rg = rangeOf(name, ext);
-    // A view at a scale of its own keeps the center the sheet scale gives it.
-    const sv = scaleOf(name) ?? s;
-    const ox = x0 + ((rg.u[0] + rg.u[1]) / 2 - refU) * (s - sv);
-    const oy = y0 + ((rg.v[0] + rg.v[1]) / 2 - refV) * (s - sv);
+    // The projected views all take the scale of the sheet.
+    const sv = s;
+    const ox = x0;
+    const oy = y0;
     frames.push({ name, u0: refU, v0: refV, x: ox, y: oy, s: sv, box: { x0: 0, y0: 0, x1: 0, y1: 0 } });
     const moved = ps.map((p) => place(p, { x0: refU, y0: refV }, sv, ox, oy));
     const tu = (u: number) => (u - refU) * sv + ox;
@@ -1526,11 +1525,6 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     for (const sd of SIDES) {
       emitSide(c, pv, sd, stacks[pv.name][sd], st, pv.s, ext);
       for (const it of stacks[pv.name][sd]) if (it.key) cover.lin.push({ ...partSpan(pv.name, sd, it), key: it.key });
-    }
-    // A view at a scale of its own names the scale below its dimensions.
-    if (Math.abs(pv.s - s) > 1e-9) {
-      const below = sideDepth(stacks[pv.name].bottom, rangeOf(pv.name, ext).u[0], st, pv.s);
-      c.add({ t: "text", p: [(pv.pb.x0 + pv.pb.x1) / 2, pv.pb.y0 - below - 6], h: TEXT_H, s: `SCALE ${scaleLabel(pv.s)}`, align: "c", layer: "TITLE" });
     }
   }
 

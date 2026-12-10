@@ -3,7 +3,7 @@
 import type { SheetPrim } from "./dxf.ts";
 import type { CheckResult, CheckRow, DimInfo, Handle, Sheet } from "./drawing.ts";
 import type { DimOverride, DrawingSettings, V2 } from "./model.ts";
-import { drawingOf, SCALES, SHEETS } from "./model.ts";
+import { drawingOf, SCALES, SHEETS, scaleLabel } from "./model.ts";
 import { STYLE, textWidth } from "./pdf.ts";
 import { h } from "./util.ts";
 import { FIT_CLASSES } from "./fits.ts";
@@ -131,7 +131,7 @@ export interface DrawingHost {
   check?(s: DrawingSettings): Promise<CheckResult>;
 }
 
-const STD_SCALES = SCALES.map((s) => ({ v: s, label: s >= 1 ? `${s}:1` : `1:${Math.round(1 / s)}` }));
+const STD_SCALES = SCALES.map((s) => ({ v: s, label: scaleLabel(s) }));
 
 export interface DrawingDialog {
   close(): void;
@@ -191,6 +191,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         const sh = await host.sheet(JSON.parse(JSON.stringify(st)));
         if (mine !== seq) return;
         sheet = sh;
+        syncScale();
         preview.innerHTML = sheetToSVG(sh);
         applyZoom();
         (preview as HTMLElement & { sheet?: Sheet }).sheet = sh; // for the tests, which aim clicks at the views
@@ -222,6 +223,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     if (checked) runCheck(400);
     const reset = side.querySelector("#dd-resetpos") as HTMLButtonElement | null;
     if (reset) reset.disabled = !moved();
+    // A resize of the projected views sets the scale of the sheet: the menu and the slider follow.
+    syncScale();
   };
 
   // ----- preview selection -----
@@ -370,7 +373,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   type Grab =
     | { kind: "dim"; info: DimInfo; els: Element[] }
     | { kind: "grp"; hd: Handle; all: boolean; els: Element[] }
-    | { kind: "size"; hd: Handle; corner: V2; center: V2; s0: number; s: number; els: Element[] }
+    | { kind: "size"; hd: Handle; corner: V2; center: V2; pivot: V2; s0: number; s: number; els: Element[] }
     | { kind: "pan"; cx: number; cy: number };
   let grab: { what: Grab; x: number; y: number; d: V2; id: number } | null = null;
   const handleOf = (grp: string) => sheet?.handles.find((q) => q.grp === grp);
@@ -390,7 +393,11 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       if (handle?.scale) {
         const i = Number(grip.dataset.corner);
         const corner: V2 = [i & 1 ? handle.box.x1 : handle.box.x0, i & 2 ? handle.box.y1 : handle.box.y0];
-        what = { kind: "size", hd: handle, corner, center: centerOf(handle), s0: handle.scale, s: handle.scale, els: groupEls([handle.grp]) };
+        // The projected views grow and shrink together, about the middle of the group they form.
+        const group = orthoOf(handle.grp) ? ORTHO.map((k) => handleOf(`view:${k}`)).filter((q): q is Handle => !!q) : [handle];
+        const box = { x0: Math.min(...group.map((q) => q.box.x0)), y0: Math.min(...group.map((q) => q.box.y0)), x1: Math.max(...group.map((q) => q.box.x1)), y1: Math.max(...group.map((q) => q.box.y1)) };
+        const pivot: V2 = [(box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2];
+        what = { kind: "size", hd: handle, corner, center: centerOf(handle), pivot, s0: handle.scale, s: handle.scale, els: groupEls(group.map((q) => q.grp)) };
       }
     } else if (g && info?.drag) what = { kind: "dim", info, els: [g] };
     else if (!g && hd?.dataset.grp) {
@@ -430,8 +437,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       const r = Math.hypot(pt.x - w.center[0], sheet.h - pt.y - w.center[1]);
       w.s = sizeStep(w.hd.grp, (w.s0 * r) / Math.max(r0, 1e-9));
       const k = w.s / w.s0;
-      const cx = w.center[0];
-      const cy = sheet.h - w.center[1];
+      const cx = w.pivot[0];
+      const cy = sheet.h - w.pivot[1];
       for (const el of w.els) el.setAttribute("transform", `translate(${num(cx)} ${num(cy)}) scale(${k}) translate(${num(-cx)} ${num(-cy)})`);
       status.classList.remove("warn");
       status.textContent = sizeText(w.hd.grp, w.s);
@@ -526,8 +533,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     return [x === null ? dx : x - f.x, y === null ? dy : y - f.y];
   };
   const DETAIL_K = [2, 3, 4, 5, 10];
-  // The steps of a resize: the standard scales with 4:1 as well, which the sheet does not offer.
-  const VIEW_STEPS = [...SCALES, 4];
+  // The steps of a resize of the projected views: the standard scales.
+  const VIEW_STEPS = SCALES;
   /**
    * The scale a resize settles on: a standard scale for a projected view, a listed enlargement for a detail view
    * (as a scale of the paper), any scale to three figures for the isometric view.
@@ -542,16 +549,15 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   const sizeText = (grp: string, v: number): string => {
     if (grp === "view:iso") return `Isometric view ${ratio(v)}`;
     if (grp.startsWith("detail:")) return `Detail ${DETAIL_LETTERS[Number(grp.slice(7))] ?? ""} ${ratio(v)}, ${Math.round(v / (sheet?.scale ?? 1))} times`;
-    const k = grp.slice(5);
-    return `${k[0].toUpperCase()}${k.slice(1)} view ${ratio(v)}`;
+    return `Projected views ${scaleLabel(v)}`;
   };
   function commitSize(w: Extract<Grab, { kind: "size" }>) {
     const g = w.hd.grp;
     change(() => {
-      const view = orthoOf(g);
-      if (view) {
-        if (Math.abs(w.s - (sheet?.scale ?? 0)) < 1e-9) delete st.scales[view];
-        else st.scales[view] = w.s;
+      // A projected view resized resizes them all: the scale of the sheet changes.
+      if (orthoOf(g)) {
+        st.scale = w.s;
+        for (const k of ORTHO) delete st.scales[k];
       } else if (g === "view:iso") {
         st.scales.iso = w.s;
         st.moves.iso ??= plus(w.center, [0, 0]);
@@ -565,6 +571,77 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     });
     if (g.startsWith("detail:")) build();
   }
+
+  // ----- the scale slider -----
+  const LOG_MAX = Math.log10(20);
+  /** A scale from the slider, to three figures in the ratio it prints as (1:1.73, 2.45:1), within 1:20 to 20:1. */
+  const fineScale = (s: number): number => {
+    const c = Math.min(20, Math.max(1 / 20, s));
+    // Within 1.5% of a standard scale, the slider takes the standard one.
+    const std = SCALES.find((q) => Math.abs(Math.log(q / c)) < 0.015);
+    if (std) return std;
+    return c >= 1 ? Number(c.toPrecision(3)) : 1 / Number((1 / c).toPrecision(3));
+  };
+  const isStd = (s: number) => SCALES.some((q) => Math.abs(q / s - 1) < 1e-9);
+  /** Auto, the standard scales, and the scale of the sheet when it lies between two of them. */
+  const scaleOptions = () => {
+    const opts = STD_SCALES.map((q) => ({ v: String(q.v), label: q.label }));
+    if (typeof st.scale === "number" && !isStd(st.scale)) {
+      const s = st.scale;
+      const at = STD_SCALES.findIndex((q) => q.v < s);
+      opts.splice(at < 0 ? opts.length : at, 0, { v: String(s), label: scaleLabel(s) });
+    }
+    return [{ v: "auto", label: "Auto" }, ...opts];
+  };
+  /** The Scale menu and the slider show the scale of the sheet; under Auto the slider sits at the scale it took. */
+  function syncScale() {
+    const menu = side.querySelector("#dd-scale") as HTMLSelectElement | null;
+    if (menu) {
+      const opts = scaleOptions();
+      if (menu.options.length !== opts.length || opts.some((o, i) => menu.options[i].value !== o.v)) menu.replaceChildren(...opts.map((o) => h("option", { value: o.v }, o.label)));
+      menu.value = String(st.scale);
+    }
+    const slider = side.querySelector("#dd-scaleslider") as HTMLInputElement | null;
+    const s = typeof st.scale === "number" ? st.scale : sheet?.scale;
+    if (slider && s && document.activeElement !== slider) slider.value = String(Math.log10(s));
+  }
+  /** While the slider moves, the projected views grow and shrink on the sheet about the middle of their group. */
+  const slideTo = (s: number) => {
+    if (!sheet) return;
+    const group = ORTHO.map((k) => handleOf(`view:${k}`)).filter((q): q is Handle => !!q);
+    if (!group.length) return;
+    const x0 = Math.min(...group.map((q) => q.box.x0));
+    const x1 = Math.max(...group.map((q) => q.box.x1));
+    const y0 = Math.min(...group.map((q) => q.box.y0));
+    const y1 = Math.max(...group.map((q) => q.box.y1));
+    const cx = (x0 + x1) / 2;
+    const cy = sheet.h - (y0 + y1) / 2;
+    const k = s / sheet.scale;
+    for (const el of group.flatMap((q) => [...preview.querySelectorAll(`[data-grp="${q.grp}"]`)])) el.setAttribute("transform", `translate(${num(cx)} ${num(cy)}) scale(${k}) translate(${num(-cx)} ${num(-cy)})`);
+    status.classList.remove("warn");
+    status.textContent = sizeText("view:front", s);
+  };
+  const scaleSlider = () => {
+    const el = h("input", {
+      id: "dd-scaleslider",
+      type: "range",
+      min: String(-LOG_MAX),
+      max: String(LOG_MAX),
+      step: "0.004",
+      title: "Any scale from 1:20 to 20:1 for the projected views",
+      oninput: () => slideTo(fineScale(10 ** Number(el.value))),
+      onchange: () => {
+        const s = fineScale(10 ** Number(el.value));
+        change(() => {
+          st.scale = s;
+          for (const k of ORTHO) delete st.scales[k];
+        });
+      },
+    }) as HTMLInputElement;
+    const s = typeof st.scale === "number" ? st.scale : sheet?.scale;
+    if (s) el.value = String(Math.log10(s));
+    return el;
+  };
 
   // ----- control builders -----
   const seg = <T extends string | number | boolean>(options: { v: T; label: string }[], get: () => T, set: (v: T) => void, id?: string) => {
@@ -769,7 +846,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       checkBox,
       h("h4", {}, "Sheet"),
       row("Sheet size", select("dd-sheet", [{ v: "auto", label: "Auto (smallest ANSI)" }, ...SHEETS.map((s) => ({ v: s.size, label: s.label }))], st.sheet, (v) => change(() => (st.sheet = v as DrawingSettings["sheet"])))),
-      row("Scale", select("dd-scale", [{ v: "auto", label: "Auto" }, ...STD_SCALES.map((s) => ({ v: String(s.v), label: s.label }))], String(st.scale), (v) => change(() => (st.scale = v === "auto" ? "auto" : Number(v))))),
+      row("Scale", select("dd-scale", scaleOptions(), String(st.scale), (v) => change(() => (st.scale = v === "auto" ? "auto" : Number(v))))),
+      h("div", { class: "ddlg-row ddlg-slider" }, scaleSlider()),
       h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-resetpos", title: "Put every view, dimension and note moved or resized by hand back where the sheet places it, at the sheet scale", disabled: !moved(), onclick: resetPositions }, "Reset layout")),
       h("h4", {}, "Views"),
       h("div", { class: "ddlg-checks" },
