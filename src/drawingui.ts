@@ -142,7 +142,9 @@ let current: DrawingDialog | null = null;
 
 export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   current?.close();
-  const st: DrawingSettings = drawingOf(JSON.parse(JSON.stringify(host.settings() ?? {})));
+  // A drawing never saved takes the defaults of a new one, which choose the views of a thin part.
+  const saved = host.settings();
+  const st: DrawingSettings = drawingOf(saved ? JSON.parse(JSON.stringify(saved)) : undefined);
   let sheet: Sheet | null = null;
   let selected: string | null = null;
   // A detail view waiting for a click on a view: its index, or the length of the list for a new one.
@@ -191,6 +193,13 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         const sh = await host.sheet(JSON.parse(JSON.stringify(st)));
         if (mine !== seq) return;
         sheet = sh;
+        // The views chosen for a new drawing become the drawing's own: the boxes show them.
+        if (st.autoViews && sh.views) {
+          st.autoViews = false;
+          const was = JSON.stringify(st.views);
+          Object.assign(st.views, sh.views);
+          if (JSON.stringify(st.views) !== was) build();
+        }
         syncScale();
         preview.innerHTML = sheetToSVG(sh);
         applyZoom();
@@ -685,6 +694,12 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     const el = h("label", { class: "check" }, h("input", { id, type: "checkbox", checked: get(), onchange: (e: Event) => set((e.target as HTMLInputElement).checked) }), label);
     return el;
   };
+  /** A view turned on or off by hand: the drawing's views are chosen. */
+  const viewToggle = (id: string, label: string, k: keyof DrawingSettings["views"]) =>
+    toggle(id, label, () => st.views[k], (v) => change(() => {
+      st.autoViews = false;
+      st.views[k] = v;
+    }));
 
   // ----- selected dimension -----
   const overrideOf = (key: string): DimOverride => (st.overrides[key] ??= {});
@@ -814,7 +829,10 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         delete overrideOf(f.show).hidden;
         tidy(f.show);
       }
-      if (f.views) Object.assign(st.views, f.views);
+      if (f.views) {
+        st.autoViews = false;
+        Object.assign(st.views, f.views);
+      }
     });
     if (f.views) build();
   };
@@ -852,13 +870,13 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-resetpos", title: "Put every view, dimension and note moved or resized by hand back where the sheet places it, at the sheet scale", disabled: !moved(), onclick: resetPositions }, "Reset layout")),
       h("h4", {}, "Views"),
       h("div", { class: "ddlg-checks" },
-        toggle("dd-front", "Front", () => st.views.front, (v) => change(() => (st.views.front = v))),
-        toggle("dd-top", "Top", () => st.views.top, (v) => change(() => (st.views.top = v))),
-        toggle("dd-right", "Right", () => st.views.right, (v) => change(() => (st.views.right = v))),
-        toggle("dd-left", "Left", () => st.views.left, (v) => change(() => (st.views.left = v))),
-        toggle("dd-back", "Back", () => st.views.back, (v) => change(() => (st.views.back = v))),
-        toggle("dd-bottom", "Bottom", () => st.views.bottom, (v) => change(() => (st.views.bottom = v))),
-        toggle("dd-iso", "Isometric", () => st.views.iso, (v) => change(() => (st.views.iso = v))),
+        viewToggle("dd-front", "Front", "front"),
+        viewToggle("dd-top", "Top", "top"),
+        viewToggle("dd-right", "Right", "right"),
+        viewToggle("dd-left", "Left", "left"),
+        viewToggle("dd-back", "Back", "back"),
+        viewToggle("dd-bottom", "Bottom", "bottom"),
+        viewToggle("dd-iso", "Isometric", "iso"),
       ),
       toggle("dd-section", "Section A-A", () => st.section, (v) => change(() => (st.section = v))),
       row("Section replaces", seg([{ v: "y", label: "Front view" }, { v: "x", label: "Right view" }], () => st.sectionAxis, (v) => change(() => (st.sectionAxis = v as DrawingSettings["sectionAxis"])), "dd-secaxis")),

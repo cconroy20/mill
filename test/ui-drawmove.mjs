@@ -17,7 +17,7 @@ const doc = [
     { type: "rect", x: 40, y: 25, w: 80, h: 50 },
     ...[[10, 10], [70, 10], [10, 40], [70, 40]].map(([x, y]) => ({ type: "circle", x, y, r: 3 })),
     { type: "circle", x: 40, y: 25, r: 6 } ] },
-  { id: "e1", type: "extrude", name: "Extrude 1", sketch: "s1", distance: 12, op: "add" },
+  { id: "e1", type: "extrude", name: "Extrude 1", sketch: "s1", distance: 16, op: "add" },
 ];
 const waitPreview = async () => { await settle(250); await page.waitForFunction(() => document.querySelector("#drawprev svg") && !document.querySelector("#drawstatus")?.textContent.startsWith("Updating"), null, { timeout: 30000 }); };
 const svgText = () => page.evaluate(() => [...document.querySelectorAll("#drawprev svg text")].map((t) => t.textContent));

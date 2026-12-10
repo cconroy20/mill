@@ -654,6 +654,11 @@ export interface DrawingSettings {
   scale: "auto" | number; // paper / model
   /** The left, back and bottom views start off. */
   views: { front: boolean; top: boolean; right: boolean; left: boolean; back: boolean; bottom: boolean; iso: boolean };
+  /**
+   * A new drawing: a thin part (a plate, a ring) leaves out the edge view at the side when the drawing check finds
+   * nothing missing without it. The sheet reports the views it drew; once they are chosen the flag is false.
+   */
+  autoViews: boolean;
   section: boolean;
   /** Axis the section plane is normal to: y replaces the front view, x replaces the right view. */
   sectionAxis: "x" | "y";
@@ -692,7 +697,8 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   section: false,
   sectionAxis: "y",
   sectionOffset: 0,
-  dimStyle: "baseline",
+  dimStyle: "ordinate",
+  autoViews: d === undefined,
   decimals: 2,
   units: "mm",
   tolerance: "\u00b10.1 unless noted",
