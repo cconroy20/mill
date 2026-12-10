@@ -1,7 +1,7 @@
 // Mesh export formats: OBJ, PLY, GLB and 3MF written from the mesh of a block.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,7 +42,7 @@ test("PLY and GLB have the right sizes and headers", () => {
   assert.ok(Math.abs(json.accessors[0].max[0] - json.accessors[0].min[0] - 0.04) < 1e-6);
 });
 
-test("3MF is a zip that unzip accepts, and the welded mesh is closed", () => {
+test("3MF is a zip that unzip accepts, and the welded mesh is closed", (t) => {
   const m = block();
   assert.equal(crc32(new TextEncoder().encode("123456789")), 0xcbf43926);
   const { verts, tris } = weld(m);
@@ -60,6 +60,8 @@ test("3MF is a zip that unzip accepts, and the welded mesh is closed", () => {
   assert.ok(Math.abs(vol - (8000 - Math.PI * 16 * 10)) < 8, `volume ${vol}`);
   const file = join(mkdtempSync(join(tmpdir(), "mill-")), "block.3mf");
   writeFileSync(file, new Uint8Array(to3MF(m, "block")));
+  // Some build machines have no unzip.
+  if (spawnSync("unzip", ["-v"]).error) return t.diagnostic("no unzip on this machine: the zip is not tested");
   const out = execFileSync("unzip", ["-t", file]).toString();
   assert.match(out, /No errors detected/);
   assert.match(out, /3D\/3dmodel\.model/);
