@@ -747,6 +747,15 @@ export class Engine {
     return this.cache.length ? this.cache[this.cache.length - 1].body : null;
   }
 
+  /**
+   * What the last feature built cut or added, with the tool through all for holes or a cut up to next; null if it has
+   * no tool. The shapes belong to the engine and last until the next rebuild changes that feature.
+   */
+  get lastTool(): { shape: any; full?: any } | null {
+    const e = this.cache[this.cache.length - 1];
+    return e?.tool ? { shape: e.tool.shape, full: e.full?.shape } : null;
+  }
+
   /** The body as the last build reported the part: the faces and edges of the result (by id) are its faces and edges. */
   get shownBody(): any | null {
     return this.moved ?? this.body;

@@ -2353,6 +2353,8 @@ export class FeatureImporter {
     let drilled: Feature = hole;
     if (first.throughAll && !this.suppressing && this.eng.body) {
       const next = { ...hole, upToNext: true } as Feature;
+      const before = this.eng.body;
+      let pick: "through all" | "up to next" | null = null;
       const volumeWith = (g: Feature): number => {
         this.doc.push(g);
         const r = this.build();
@@ -2360,9 +2362,14 @@ export class FeatureImporter {
         return r.errors[g.id] || !this.eng.body ? NaN : R.measureVolume(this.eng.body);
       };
       const vAll = volumeWith(hole), vNext = volumeWith(next);
+      const tool = Number.isNaN(vNext) ? null : this.eng.lastTool;
+      const tol = 1e-6 * this.vt + 1e-6;
+      if (Math.abs(vAll - vNext) > 1e-6 * this.vt && tool?.full) pick = this.boreEnds(before, tool.shape, tool.full, tol);
       this.build();
-      if (Math.abs(vAll - vNext) > 1e-6 * this.vt) {
-        const tol = 1e-6 * this.vt + 1e-6;
+      if (pick) {
+        if (pick === "up to next") drilled = next;
+        ends = pick;
+      } else if (Math.abs(vAll - vNext) > 1e-6 * this.vt) {
         // The cuts against the stored solid, plain first. Where the part and the stored solid share many surfaces the
         // kernel's boolean can hand back a shape that fills the whole stored solid, and the two versions come out
         // alike: the cuts that stand off by a hair (robust) then decide.
@@ -2385,6 +2392,63 @@ export class FeatureImporter {
     const err = this.build().errors[id];
     if (err) throw new Fail(err);
     this.notes.push(`${name}: ${specs.length} ${s0.kind} holes, ${ends}`);
+  }
+
+  /**
+   * Holes through all or up to next, decided from the stored solid without a boolean against the whole of it (on a
+   * large part that boolean takes gigabytes). The material the bores meet, the pieces of the part inside the tool
+   * through all, is cut by both versions (the first run, `first`) or by the version through all only. A point inside
+   * each piece, its center of mass, tells whether the stored solid keeps the piece. Through all is wrong by the pieces
+   * past the first run that the stored solid keeps, up to next by the pieces past the first run that it does not.
+   * Null when a piece has its center outside itself, or when the two versions are wrong alike.
+   */
+  private boreEnds(before: any, first: any, full: any, tol: number): "through all" | "up to next" | null {
+    const a = full.clone();
+    const b = before.clone();
+    let inside: any;
+    try {
+      inside = a.intersect(b);
+    } finally {
+      for (const s of [a, b]) {
+        try {
+          s.delete?.();
+        } catch {
+          /* already freed */
+        }
+      }
+    }
+    try {
+      const solids = (s: any): any[] => [...R.iterTopo(s.wrapped, "solid")].map((c: any) => R.cast(c));
+      // A solid stands for itself only: the distance to a compound is the distance to its faces.
+      const stored = solids(this.target);
+      const firstBoxes = solids(first).map((s) => s.boundingBox.bounds as [V3, V3]);
+      const sameBox = (p: [V3, V3], q: [V3, V3]): boolean => {
+        const tolBox = 1e-7 * (1 + Math.hypot(...sub(p[1], p[0])));
+        return [0, 1].every((i) => [0, 1, 2].every((j) => Math.abs(p[i][j] - q[i][j]) <= tolBox));
+      };
+      let wrongAll = 0;
+      let wrongNext = 0;
+      for (const piece of solids(inside)) {
+        const props = R.measureShapeVolumeProperties(piece);
+        const v: number = props.volume;
+        const c = props.centerOfMass as V3;
+        props.delete?.();
+        if (v <= tol || firstBoxes.some((box) => sameBox(box, piece.boundingBox.bounds))) continue;
+        const pt = K.vertex(c);
+        try {
+          // The distance from a solid to a point inside it is 0.
+          if ((K.distance(piece, pt)?.distance ?? Infinity) > 0) return null;
+          if (stored.some((s) => (K.distance(s, pt)?.distance ?? Infinity) === 0)) wrongAll += v;
+          else wrongNext += v;
+        } finally {
+          pt.delete?.();
+        }
+      }
+      if (Math.abs(wrongAll - wrongNext) <= tol) return null;
+      return wrongNext < wrongAll ? "up to next" : "through all";
+    } finally {
+      inside.delete?.();
+    }
   }
 
   private revolve(f: SwFeature, kind: "revolve" | "revcut"): void {

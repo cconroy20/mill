@@ -171,8 +171,12 @@ test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async
   // Cut-Extrude1) and its eight corner walls. Cut-Extrude3 is an open profile of two lines at a corner: the outward
   // normals of its stored walls put the closed profile on the far side of the corner, and the walls lie above the
   // profile plane, so the cut runs that way (through the boss, as in the stored solid). With the walls where the stored
-  // solid has them, Draft5 drafts; the file stops at the Clearance Hole after it (the face the holes start on).
-  assert.equal(r.failed?.name, "9/16 Clearance Hole1");
+  // solid has them, Draft5 drafts. The Clearance Holes after it drill from the datum planes they are placed on; the four
+  // #17 holes stop where they first come out of the part, as the stored solid shows. The file stops at the counterbore
+  // after them (the face the holes start on).
+  assert.equal(r.failed?.name, "CBORE for 1/4 Binding Head Machine Screw1");
+  assert.ok(r.notes.includes("9/16 Clearance Hole1: 2 simple holes, through all"), r.notes.join("; "));
+  assert.ok(r.notes.includes("#17 (0.173) Diameter Hole1: 4 simple holes, up to next"), r.notes.join("; "));
   assert.ok(r.features.some((g) => g.name === "Draft5" && g.type === "draft"), "Draft5 drafts the corner walls");
   assert.ok(r.features.some((g) => g.type === "mirror" && (g as any).source === "sw298"), "Mirror4 copies the copy that Mirror2 made");
   const c3 = r.features.find((g) => g.name === "Cut-Extrude3");
