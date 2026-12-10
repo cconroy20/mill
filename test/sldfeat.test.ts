@@ -120,8 +120,16 @@ test("ctc_02 reads its Shell as a Mill shell: opened at the top, 40 mm thick, in
   // Boss-Extrude5 is a contour drawn on model edges (two B-spline curves among them): read from the stored end cap as
   // a profile with exact spline segments. Boss-Extrude6 is the stored copy of it across x = 0 (its end cap is
   // named with a leading 0 where the original's is named with a 1), a Mill mirror. Boss-Extrude7 (40 mm each way) reads although a later
-  // Draft tilts its start cap; the import now stops at Draft2.
-  assert.equal(r.failed?.name, "Draft2");
+  // Draft tilts its start cap. Drafts 2 and 3 tilt the start caps of its two regions about the end faces (a later Draft4
+  // turns those end faces too, so the neutral face is told apart by the part as rebuilt). The import then reads Cut-Extrude1,
+  // Draft4 (20 faces), the holes and counterbores (a counterbore whose floor a split line cut into pieces, a bore with the
+  // start face above its reference point), Cut-Extrude2 to 4 and Drafts 5 and 6. It stops at Draft7: that draft tilts the
+  // free-form (extruded spline) wall of Boss-Extrude5, which the kernel cannot draft.
+  assert.equal(r.failed?.name, "Draft7");
+  if (NATIVE) assert.match(r.failed?.reason ?? "", /cannot be drafted/);
+  for (const name of ["Draft2", "Draft3", "Draft4", "Draft5", "Draft6", "Cut-Extrude4", "Diameter Hole7"]) assert.ok(r.features.some((f) => f.name.endsWith(name)), `${name} is read`);
+  const d2 = r.features.find((f) => f.name === "Draft2");
+  assert.ok(d2?.type === "draft" && Math.abs(d2.angle - 5) < 1e-9 && d2.faces.length === 1, "Draft2 tilts one cap by 5 degrees");
   assert.ok(r.features.some((f) => f.name === "Boss-Extrude7"), "Boss-Extrude7 is read");
   const e6 = r.features.find((f) => f.name === "Boss-Extrude6");
   assert.ok(e6?.type === "mirror" && e6.plane === "YZ", "Boss-Extrude6 mirrors Boss-Extrude5 across YZ");

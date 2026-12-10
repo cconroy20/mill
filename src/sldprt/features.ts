@@ -2047,12 +2047,31 @@ export class FeatureImporter {
     type Entry = { n: SwFaceName; g: SolidFace; m: FaceMeta | null };
     const parallel = (m: FaceMeta, g: SolidFace): boolean => !!g.n && m.planar && Math.abs(dot(m.n, g.n)) > Math.cos((5 * Math.PI) / 180);
     const millFor = (n: SwFaceName, g: SolidFace): FaceMeta | null => {
-      const m = this.findFace(n, null, g);
-      if (g.type !== "PLANE" || !g.n || (m && parallel(m, g)) || n.inner || !g.p) return m;
+      let m = this.findFace(n, null, g);
+      // Faces of one feature can share a name (the caps of the regions of one profile). A face of the part as rebuilt
+      // may already be turned by an earlier draft that the stored face went through too, so the one that lies nearest
+      // the stored face stands in.
+      const nm = this.millName(n)?.replace(/#\d+$/, "");
+      if (m && nm && g.p) {
+        const same = (this.last ?? this.build()).faces.filter((x) => x.name === nm || x.name?.startsWith(nm + "#"));
+        const dist = (x: FaceMeta): number => norm(sub(x.c, g.p!));
+        if (same.length > 1) return [...same].sort((a, b) => dist(a) - dist(b))[0];
+      }
+      if (!m && g.type === "B_SURFACE" && !n.inner) {
+        // The curved wall of a contour read from the stored cap has no side name in Mill: the only curved wall that is
+        // not round is the face.
+        const walls = (this.last ?? this.build()).faces.filter((x) => x.name?.startsWith(`sw${n.feature}.s`) && !x.name.endsWith("~m") && !x.planar && x.type !== "CYLINDRE" && x.type !== "CYLINDER");
+        return walls.length === 1 ? walls[0] : null;
+      }
+      if (g.type !== "PLANE" || !g.n || n.inner || !g.p) return m;
+      const gap = (x: FaceMeta): number => Math.abs(dot(sub(x.c, g.p!), g.n!));
+      // A face as rebuilt that is parallel to the stored face but a good way off it (the caps of an extrude that Mill
+      // built the other way round carry each other's names) is not the face: another face of the feature may lie on it.
+      if (m && parallel(m, g) && gap(m) < 1) return m;
       const prefix = `sw${n.feature}.`;
       const near = (this.last ?? this.build()).faces.filter((x) => x.name?.startsWith(prefix) && parallel(x, g));
-      const gap = (x: FaceMeta): number => Math.abs(dot(sub(x.c, g.p!), g.n!));
-      return near.sort((a, b) => gap(a) - gap(b))[0] ?? m;
+      const best = near.sort((a, b) => gap(a) - gap(b))[0];
+      return best && (!m || !parallel(m, g) || gap(best) < gap(m)) ? best : m;
     };
     const seen = new Set<string>();
     const named: Entry[] = [];
@@ -2088,17 +2107,42 @@ export class FeatureImporter {
     let bestScore = [-1, -1];
     for (const c of named) {
       if (c.g.type !== "PLANE" || !c.g.n || !unturned(c)) continue;
-      const faces = named.filter((o) => o !== c && leans(o.g, c.g.n!) && !unturned(o));
+      const faces = named.filter((o) => o !== c && ((leans(o.g, c.g.n!) && !unturned(o)) || (o.g.type === "B_SURFACE" && !!o.m && !o.m.planar && o.n.feature === c.n.feature)));
       const score = [faces.filter((o) => pivots(c, o)).length, faces.length];
       if (faces.length && (score[0] > bestScore[0] || (score[0] === bestScore[0] && score[1] > bestScore[1]))) {
         best = { neutral: c, faces };
         bestScore = score;
       }
     }
+    // A later draft can turn the neutral face too (a draft takes its angle from the pull direction, so a later draft of
+    // the same face replaces this one's turn). Then the neutral face is told apart by the part as rebuilt: a flat face
+    // whose rebuilt normal is the pull direction and in whose plane the tilted faces pivot.
+    if (!best) {
+      const pivotsRebuilt = (c: Entry, o: Entry): boolean => {
+        const m = o.m, cm = c.m;
+        if (!m || !cm || !m.planar || !o.g.n || !o.g.p) return false;
+        const d = cross(m.n, o.g.n);
+        const dd = dot(d, d);
+        if (dd < 1e-12) return false;
+        const q = scale(add(scale(cross(o.g.n, d), dot(m.n, m.c)), scale(cross(d, m.n), dot(o.g.n, o.g.p))), 1 / dd);
+        return Math.abs(dot(cm.n, d)) < 1e-6 && Math.abs(dot(sub(q, cm.c), cm.n)) < 1e-6 * (1 + norm(q));
+      };
+      let score2 = [-1, -1];
+      for (const c of named) {
+        if (!c.m || !c.m.planar) continue;
+        const N = c.m.n;
+        const faces = named.filter((o) => o !== c && o.m && o.g.type === "PLANE" && !!o.g.n && Math.abs(Math.abs(dot(o.g.n, N)) - Math.sin(rad)) < tol && pivotsRebuilt(c, o));
+        const sc = [faces.length, 0];
+        if (faces.length && (sc[0] > score2[0] || (sc[0] === score2[0] && sc[1] > score2[1]))) {
+          best = { neutral: c, faces };
+          score2 = sc;
+        }
+      }
+    }
     if (!best) throw new Fail("The faces of the draft were not found in the stored solid");
     const sigOf = (x: Entry, what: string): FaceSig => {
       if (!x.m) throw new Fail(`${what} of ${f.record.name} is not in the part as rebuilt`);
-      return { c: x.m.c, n: x.m.n, ...(x.m.name ? { name: x.m.name } : {}) };
+      return { c: x.m.c, n: x.m.n, ...(x.m.name ? { name: x.m.name } : {}), ...(x.m.planar ? {} : { t: x.m.type }) };
     };
     const neutral: PlaneRef = { kind: "face", sig: sigOf(best.neutral, "The neutral face") };
     const faces = best.faces.map((x, k) => sigOf(x, `Face ${k + 1}`));
@@ -2111,11 +2155,70 @@ export class FeatureImporter {
     const sides = new Set<boolean>();
     best.faces.forEach((x, k) => {
       const g = x.g;
+      if (g.type === "CONE" && g.a && g.half) {
+        // A tilted cone: the normal that points out of the material leans to the side that the radius grows to
+        // (toward the axis for the wall of a hole, which has the material outside it).
+        const hole = x.n.feature !== undefined && this.made.get(x.n.inner ? (() => { let q = x.n; while (q.inner) q = q.inner; return q.feature; })() : x.n.feature)?.kind === "hole";
+        const grow = dot(scale(g.a, Math.sign(g.half)), N);
+        sides.add((hole ? grow : -grow) < 0);
+        return;
+      }
       if (g.type !== "PLANE" || !g.n) return;
       const out = dot(g.n, faces[k].n) >= 0 ? g.n : scale(g.n, -1);
       sides.add(dot(out, N) < 0);
     });
     const versions: Version[] = [{ label, feature: base }, { label: `${label}, flipped`, feature: { ...base, flip: true } }];
+    if (sides.size === 0 && best.faces.some((x) => x.g.type === "B_SURFACE")) {
+      // Curved walls of free form give no normal to read the lean from, and the boolean of a part with such walls against
+      // the stored solid can stall: the side is told by points of the drafted wall, which lie on the stored solid for the
+      // right side of the draft only.
+      const names = best.faces.filter((x) => x.g.type === "B_SURFACE" && x.m?.name).map((x) => x.m!.name!);
+      let failure = "";
+      const score = (v: Version): number => {
+        this.doc.push(v.feature);
+        const r = this.build();
+        this.doc.pop();
+        let total = 0;
+        if (r.errors[v.feature.id]) {
+          failure = r.errors[v.feature.id];
+          total = Infinity;
+        }
+        else {
+          const topo = topoOf(this.eng.body);
+          for (const nm of names) {
+            const i = r.faces.findIndex((q) => q.name === nm);
+            if (i < 0 || !topo.faces[i]) {
+              total = Infinity;
+              continue;
+            }
+            const vs = topo.faces[i].mesh({ tolerance: 0.5, angularTolerance: 0.3 }).vertices as ArrayLike<number>;
+            const count = Math.floor(vs.length / 3);
+            const step = Math.max(1, Math.floor(count / 40));
+            let sum = 0, k = 0;
+            for (let j = 0; j < count; j += step) {
+              const pt = K.vertex([vs[3 * j], vs[3 * j + 1], vs[3 * j + 2]]);
+              try {
+                sum += K.distance(pt, this.target)?.distance ?? Infinity;
+              } finally {
+                pt.delete?.();
+              }
+              k++;
+            }
+            total += k ? sum / k : Infinity;
+          }
+        }
+        return total;
+      };
+      const sc = versions.map(score);
+      this.build();
+      // Neither side builds: the kernel cannot draft this wall (an extrusion of a free-form curve), and the stored solid
+      // is not asked, since a boolean of the part against it can stall.
+      if (!Number.isFinite(sc[0]) && !Number.isFinite(sc[1]) && failure) throw new Fail(failure);
+      if (Number.isFinite(sc[0]) || Number.isFinite(sc[1])) {
+        this.choose(f, "draft", [sc[0] <= sc[1] ? versions[0] : versions[1]], "both");
+        return;
+      }
+    }
     this.choose(f, "draft", sides.size === 1 ? [versions[[...sides][0] ? 1 : 0]] : versions, "both");
   }
 
@@ -2387,6 +2490,9 @@ export class FeatureImporter {
     // before the pattern copied the plate it runs through, would find none). Copies that a mirror or a pattern of holes
     // alone made are positions.
     const patterned = (w: NamePart[]): boolean => w.some((p) => this.tree.features.some((g) => g.record.id === p.feature && !this.folded.has(g.record.id) && (g.record.cls === "moLPattern_c" || /^LPattern\d+$/.test(g.record.name))));
+    // A split line cuts a face of the hole into pieces and names each piece after itself: the pieces are no holes.
+    const pieced = (w: NamePart[]): boolean => w.some((p) => this.tree.features.some((g) => g.record.id === p.feature && (g.record.cls === "moPLine_c" || /^Split Line\d*$/.test(g.record.name))));
+    for (const [k, e] of [...inst]) if (pieced(e.wrap) && inst.size > 1) inst.delete(k);
     const seeds = [...inst.values()].filter((e) => !patterned(e.wrap));
     const all = (seeds.length ? seeds : [...inst.values()]).sort((a, b) => a.wrap.length - b.wrap.length || a.key.localeCompare(b.key));
     if (!all.length) throw new Fail("No face of the stored solid comes from this hole");
@@ -2424,6 +2530,22 @@ export class FeatureImporter {
           sp.floor = seq[1];
           seq.push(shared);
           i = 2;
+        }
+      }
+      else if (seq.length === 2 && seq[0]?.type === "CYLINDER" && seq[1]?.type === "CYLINDER" && seq[0].r !== undefined && seq[1].r !== undefined && seq[0].r > seq[1].r && seq[0].a && seq[1].a && Math.abs(Math.abs(dot(seq[0].a, seq[1].a)) - 1) < 1e-9) {
+        // A counterbore whose floor a later feature gave to another face (the floor lies in the plane of a face of the
+        // part): the floor is the flat face across the edges of both round faces, square to the axis.
+        const c = seq[0], b = seq[1];
+        const flat = (ids: number[]) => (this.solid?.faces ?? []).filter((g) => ids.includes(g.id) && g.type === "PLANE" && !!g.n && !!g.p && Math.abs(Math.abs(dot(g.n, c.a!)) - 1) < 1e-9);
+        // The floor may be split into several faces (by a split line, say): the face across the edge of the wide bore
+        // that lies in the plane of a face across the edge of the narrow one.
+        const narrow = flat(b.nb);
+        const floor = flat(c.nb).find((g) => narrow.some((h) => Math.abs(dot(sub(h.p!, g.p!), c.a!)) < 1e-6 * (1 + Math.hypot(...g.p!))));
+        if (floor) {
+          sp.kind = "counterbore";
+          sp.cb = c;
+          sp.floor = floor;
+          i = 1;
         }
       }
       if (seq[i]?.type !== "CYLINDER" || !seq[i].p || !seq[i].a || seq[i].r === undefined) throw new Fail(`A hole of a kind Mill does not read yet (faces ${t})`);
@@ -2502,7 +2624,25 @@ export class FeatureImporter {
       (g) => g.planar && Math.abs(Math.abs(dot(g.n, a0)) - 1) < 1e-9 && Math.abs(dot(sub(g.c, p0), g.n)) < 1e-6 * (1 + Math.hypot(...p0)) && (!into || dot(g.n, into) < 0),
     );
     faces.sort((g, h) => Math.hypot(...sub(g.c, p0)) - Math.hypot(...sub(h.c, p0)));
-    const face = faces[0];
+    let face = faces[0];
+    // The point that stored round faces keep is a point of the axis, not always of the plane the hole starts on. A
+    // counterbore floor lies inside the material below the start face: when it lies on the wrong side of the face found,
+    // the start is the nearest face above the floor that opens toward it.
+    const floorAt = s0.floor?.p;
+    if (face && floorAt && dot(face.n, sub(floorAt, face.c)) >= 0) {
+      const above = (this.last ?? this.build()).faces
+        .filter((g) => g.planar && Math.abs(Math.abs(dot(g.n, a0)) - 1) < 1e-9 && dot(g.n, a0) > 0 === dot(face!.n, a0) < 0 && dot(g.n, sub(floorAt, g.c)) < -1e-6)
+        .sort((g, h) => Math.abs(dot(sub(g.c, floorAt), a0)) - Math.abs(dot(sub(h.c, floorAt), a0)));
+      if (above[0]) face = above[0];
+    }
+    // The point that stored round faces keep can lie inside the material, short of the face the hole starts on (the
+    // drill point of a blind hole is below it): the start is then the nearest face above that point that opens away from
+    // the drill point.
+    if (!face && into) {
+      face = (this.last ?? this.build()).faces
+        .filter((g) => g.planar && Math.abs(Math.abs(dot(g.n, a0)) - 1) < 1e-9 && dot(g.n, into) < 0 && dot(sub(g.c, p0), into) < 0)
+        .sort((g, h) => Math.abs(dot(sub(g.c, p0), a0)) - Math.abs(dot(sub(h.c, p0), a0)))[0];
+    }
     // A Hole Wizard hole placed on a datum plane has no face to start on: it drills from the plane.
     const startPlane = face ? null : this.holeStartPlane(f, s0, a0);
     if (!face && !startPlane) throw new Fail("The face the holes start on is not in the part as rebuilt");
@@ -2569,7 +2709,8 @@ export class FeatureImporter {
     let drilled: Feature = hole;
     if (first.throughAll && !this.suppressing && this.eng.body) {
       const next = { ...hole, upToNext: true } as Feature;
-      const before = this.eng.body;
+      // The part as it stands: a rebuild below frees the shape the engine holds, so the shape is kept as a copy.
+      const before = this.eng.body.clone();
       let pick: "through all" | "up to next" | null = null;
       const volumeWith = (g: Feature): number => {
         this.doc.push(g);
@@ -2577,10 +2718,19 @@ export class FeatureImporter {
         this.doc.pop();
         return r.errors[g.id] || !this.eng.body ? NaN : R.measureVolume(this.eng.body);
       };
-      const vAll = volumeWith(hole), vNext = volumeWith(next);
+      const vAll = volumeWith(hole);
+      const vNext = volumeWith(next);
       const tool = Number.isNaN(vNext) ? null : this.eng.lastTool;
       const tol = 1e-6 * this.vt + 1e-6;
-      if (Math.abs(vAll - vNext) > 1e-6 * this.vt && tool?.full) pick = this.boreEnds(before, tool.shape, tool.full, tol);
+      try {
+        if (Math.abs(vAll - vNext) > 1e-6 * this.vt && tool?.full) pick = this.boreEnds(before, tool.shape, tool.full, tol);
+      } finally {
+        try {
+          before.delete?.();
+        } catch {
+          /* already freed */
+        }
+      }
       this.build();
       if (pick) {
         if (pick === "up to next") drilled = next;
@@ -2650,14 +2800,37 @@ export class FeatureImporter {
         const c = props.centerOfMass as V3;
         props.delete?.();
         if (v <= tol || firstBoxes.some((box) => sameBox(box, piece.boundingBox.bounds))) continue;
-        const pt = K.vertex(c);
+        let pt: any = K.vertex(c);
         try {
           // The distance from a solid to a point inside it is 0.
-          if ((K.distance(piece, pt)?.distance ?? Infinity) > 0) return null;
+          if ((K.distance(piece, pt)?.distance ?? Infinity) > 0) {
+            // A piece bent round a curved wall has its center of mass outside itself: the point of a grid over its box that
+            // lies inside it and nearest the center of mass stands in.
+            pt.delete?.();
+            pt = null;
+            let found: any = null;
+            {
+              const [lo, hi] = piece.boundingBox.bounds as [V3, V3];
+              const N = 6;
+              const grid: V3[] = [];
+              for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) for (let k = 0; k < N; k++) grid.push([lo[0] + ((i + 0.5) / N) * (hi[0] - lo[0]), lo[1] + ((j + 0.5) / N) * (hi[1] - lo[1]), lo[2] + ((k + 0.5) / N) * (hi[2] - lo[2])]);
+              grid.sort((u, w) => norm(sub(u, c)) - norm(sub(w, c)));
+              for (const g of grid) {
+                const q = K.vertex(g);
+                if ((K.distance(piece, q)?.distance ?? Infinity) === 0) {
+                  found = q;
+                  break;
+                }
+                q.delete?.();
+              }
+            }
+            if (!found) return null;
+            pt = found;
+          }
           if (stored.some((s) => (K.distance(s, pt)?.distance ?? Infinity) === 0)) wrongAll += v;
           else wrongNext += v;
         } finally {
-          pt.delete?.();
+          pt?.delete?.();
         }
       }
       if (Math.abs(wrongAll - wrongNext) <= tol) return null;
