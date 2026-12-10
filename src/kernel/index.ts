@@ -37,6 +37,12 @@ export interface KernelOps {
   /** A flat face carried along a wire. */
   pipe(wire: any, face: any): any;
   /**
+   * A flat face extruded along `step` (normal to the face) with its walls leaning by the angle (radians; positive narrows
+   * the far end, negative widens it): ruled walls between the face and its offset in the plane. Throws when the taper is
+   * too large for the profile.
+   */
+  taper(face: any, step: V3, angle: number): any;
+  /**
    * Fillet or chamfer edges. A chamfer `along` faces (one for each edge) runs the distance along that face, at the
    * angle (radians) from that face.
    */
@@ -237,6 +243,66 @@ const wasmOps: KernelOps = {
       return replicad.cast(builder.Shape());
     } finally {
       builder.delete();
+    }
+  },
+  taper(face, step, angle) {
+    const oc: any = replicad.getOC();
+    const d = -Math.hypot(...step) * Math.tan(angle);
+    const vec = new oc.gp_Vec(step[0], step[1], step[2]);
+    const trsf = new oc.gp_Trsf();
+    trsf.SetTranslation(vec);
+    const keep: any[] = [vec, trsf];
+    const bye = () => keep.forEach((x) => x.delete?.());
+    const area = (wire: any): number => {
+      const mf = new oc.BRepBuilderAPI_MakeFace(wire, true);
+      const props = new oc.GProp_GProps();
+      keep.push(mf, props);
+      if (!mf.IsDone()) throw new Error("The profile is not flat");
+      oc.BRepGProp.SurfaceProperties(mf.Face(), props, false, false);
+      return props.Mass();
+    };
+    // The side that a lone wire offsets to depends on its direction: the result with the wrong change of area is made again with the sign turned.
+    const offset = (wire: any, off: number): any => {
+      const a0 = area(wire);
+      for (const sign of [1, -1]) {
+        const mf = new oc.BRepBuilderAPI_MakeFace(wire, true);
+        keep.push(mf);
+        const mk = new oc.BRepOffsetAPI_MakeOffset(mf.Face(), oc.GeomAbs_JoinType.GeomAbs_Intersection, false);
+        keep.push(mk);
+        mk.Perform(sign * off);
+        if (!mk.IsDone()) throw new Error("The taper is too large for the profile");
+        const ex = new oc.TopExp_Explorer(mk.Shape(), oc.TopAbs_ShapeEnum.TopAbs_WIRE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
+        keep.push(ex);
+        if (!ex.More()) throw new Error("The taper is too large for the profile");
+        const out = oc.TopoDS.Wire(ex.Current());
+        if ((area(out) - a0) * off > 0) return out;
+      }
+      throw new Error("The taper is too large for the profile");
+    };
+    const piece = (wire: any, off: number): any => {
+      const far = offset(wire, off);
+      const shifted = new oc.BRepBuilderAPI_Transform(far, trsf, true);
+      keep.push(shifted);
+      const loft = new oc.BRepOffsetAPI_ThruSections(true, true, 1e-6);
+      keep.push(loft);
+      loft.AddWire(wire);
+      loft.AddWire(oc.TopoDS.Wire(shifted.Shape()));
+      loft.Build();
+      if (!loft.IsDone()) throw new Error("The tapered extrusion could not be built");
+      return replicad.cast(loft.Shape());
+    };
+    try {
+      const outer = face.clone().outerWire();
+      let out: any = piece(outer.wrapped, d);
+      for (const w of face.clone().innerWires()) {
+        out = out.cut(piece(w.wrapped, -d));
+      }
+      return out;
+    } catch (err) {
+      if (err instanceof Error) throw err;
+      throw new Error("The tapered extrusion could not be built");
+    } finally {
+      bye();
     }
   },
   filletPlan(body, edges) {
@@ -615,6 +681,7 @@ function nativeOps(k: Addon): KernelOps {
     boolean: (a, b, op) => withHistory(k.booleanWithHistory(a.wrapped, b.wrapped, op === "add" ? "fuse" : "cut", true)),
     prism: (shape, step) => R.cast(k.prism(shape.wrapped, step)),
     pipe: (wire, face) => R.cast(k.pipe(wire.wrapped, face.wrapped)),
+    taper: (face, step, angle) => R.cast(k.taper(face.wrapped, step, angle)),
     edgeFeature: (type, body, edges, size, along, laws) =>
       withHistory(along && type === "chamfer" ? k.chamfer(body.wrapped, edges.map((e: any) => e.wrapped), size, along.faces.map((f: any) => f.wrapped), along.angle) : k[type](body.wrapped, edges.map((e: any) => e.wrapped), size, laws)),
     filletPlan: (body, edges) => k.filletPlan(body.wrapped, edges.map((e: any) => e.wrapped)).map((c: any) => ({ closed: c.closed, nodes: c.nodes, edges: c.edges.map((e: any) => R.cast(e)) })),

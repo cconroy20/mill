@@ -928,7 +928,20 @@ export class Engine {
     const plane = makePlane({ ...frame, o: origin });
     const drawing = sketchDrawing(solvedProfiles(sk));
     const sketch = drawing.sketchOnPlane(plane);
-    const shape = unify(f.along ? sketch.extrude(sign * total, { extrusionDirection: u }) : sketch.extrude(sign * total));
+    let shape: any;
+    if (f.taper) {
+      if (f.along || f.symmetric || f.distance2 !== undefined || f.throughAll || f.upToNext || f.upToFace || reach) throw new Error("A taper needs a blind End, one direction and the direction of the profile normal");
+      if (!(Math.abs(f.taper) < 90)) throw new Error("The taper must be between -90 and 90 degrees");
+      const parts: any[] = Array.isArray((sketch as any).sketches) ? (sketch as any).sketches : [sketch];
+      const step: V3 = scale(frame.n, sign * total);
+      let out: any = null;
+      for (const part of parts) {
+        const face: any = part.face();
+        const piece = K.taper(face, step, (f.taper * Math.PI) / 180);
+        out = out ? out.fuse(piece) : piece;
+      }
+      shape = unify(out);
+    } else shape = unify(f.along ? sketch.extrude(sign * total, { extrusionDirection: u }) : sketch.extrude(sign * total));
     // The height is measured along the normal: the end cap lies that far from the start.
     return { shape, origin, height: sign * total * dot(u, frame.n), dir: scale(u, sign) };
   }

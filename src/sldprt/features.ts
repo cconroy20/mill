@@ -1200,6 +1200,7 @@ export class FeatureImporter {
       const fit = versions.filter((v) => this.capsAgree(f, v.feature as ExtrudeFeature));
       // The only version read from the file does not put its caps where the stored solid has them: a misread end
       // condition or depth, better stopped here than left to fail in a later feature.
+      if (process.env.ZZ_DEBUG) console.error("CHOOSE", f.record.name, versions.map((v) => v.label + (this.capsAgree(f, v.feature as ExtrudeFeature) ? " FIT" : " nofit")));
       if (!fit.length && versions.length === 1) throw new Fail(`${versions[0].label} puts the caps of the feature where the stored solid has none`);
       if (fit.length && fit.length < versions.length) versions = fit;
       if (fit.length === 1) versions = [{ ...fit[0], label: fit[0].label + " (caps)" }];
@@ -1224,6 +1225,7 @@ export class FeatureImporter {
       best = null;
       for (const v of versions) {
         const t = this.trial(v, adds, errors);
+        if (process.env.ZZ_DEBUG) console.error("TRIAL", f.record.name, v.label, JSON.stringify(t), "adds", adds);
         if (!t) continue;
         const better = !best || t.wrong < best.wrong - tol || (Math.abs(t.wrong - best.wrong) <= tol && t.right > best.right + tol);
         if (better) best = { ...v, ...t };
@@ -2256,6 +2258,9 @@ export class FeatureImporter {
       const q = scale(add(scale(cross(o.g.n, d), dot(m.n, m.c)), scale(cross(d, m.n), dot(o.g.n, o.g.p))), 1 / dd);
       return Math.abs(dot(c.g.n, d)) < 1e-6 && Math.abs(dot(sub(q, c.g.p), c.g.n)) < 1e-6 * (1 + norm(q));
     };
+    // Every wall of a free-form extrude drafted about its start cap: the kernel cannot draft such walls, but the extrude
+    // itself can be tapered (Extrude, Taper).
+    if (this.foldTaper(f, named, rad)) return;
     let best: { neutral: Entry; faces: Entry[] } | null = null;
     let bestScore = [-1, -1];
     for (const c of named) {
@@ -2291,6 +2296,14 @@ export class FeatureImporter {
           score2 = sc;
         }
       }
+    }
+    if (!best && process.env.ZZ_DEBUG) {
+      console.error("DRAFT", f.record.name, rad, "named", named.length);
+      if (process.env.ZZ_DEBUG === "2") {
+        for (const x of (this.last ?? this.build()).faces) if (x.name?.startsWith("sw110")) console.error(" REB", x.name, x.type, x.planar, x.n.map((v) => +v.toFixed(3)), x.c.map((v) => +v.toFixed(1)), x.area);
+        for (const g of this.solid?.faces ?? []) if (g.names.some((nm) => nm[0]?.feature === 110)) console.error(" STO", g.id, g.type, g.names.map((nm) => nm.map((q) => `${q.feature}:${q.values.join(",")}`).join("/")).join(" ; "), g.n, g.p, "nb", g.nb.map((id) => { const o = (this.solid?.faces ?? []).find((q) => q.id === id); return `${id}:${o?.type}:${o?.names.map((nm) => nm[0]?.feature + ":" + nm[0]?.values.join(",")).join("|")}`; }).join(" "));
+      }
+      for (const x of named) console.error(" ", x.n.feature, x.g.type, x.g.n?.map((v) => +v.toFixed(4)), x.g.p?.map((v) => +v.toFixed(2)), "->", x.m ? `${x.m.name} ${x.m.planar} ${x.m.n.map((v) => +v.toFixed(4))} ${x.m.c.map((v) => +v.toFixed(2))}` : null);
     }
     if (!best) throw new Fail("The faces of the draft were not found in the stored solid");
     const sigOf = (x: Entry, what: string): FaceSig => {
@@ -2373,6 +2386,71 @@ export class FeatureImporter {
       }
     }
     this.choose(f, "draft", sides.size === 1 ? [versions[[...sides][0] ? 1 : 0]] : versions, "both");
+  }
+
+  /**
+   * A draft that tilts every side wall of one extrude, all of them free-form (extruded splines), about its start cap:
+   * the extrude is tapered instead, since the kernel cannot draft such walls. Which way the walls lean the stored solid
+   * settles: the wall of the part as rebuilt lies on the stored solid for the right sign only. False when the draft is
+   * of another kind (the caller then drafts as usual).
+   */
+  private foldTaper(f: SwFeature, named: { n: SwFaceName; g: SolidFace }[], rad: number): boolean {
+    const walls = named.filter((x) => x.g.type === "B_SURFACE" && !x.n.inner);
+    if (!walls.length) return false;
+    const owner = walls[0].n.feature;
+    if (walls.some((x) => x.n.feature !== owner)) return false;
+    const made = this.made.get(owner);
+    if (made?.kind !== "extrude") return false;
+    // The neutral face is the start cap of the extrude.
+    const startName = `${made.id}.start`;
+    if (!named.some((x) => x.g.type === "PLANE" && !x.n.inner && x.n.feature === owner && this.millName(x.n) === startName)) return false;
+    // All the side walls of the extrude in the stored solid are among the faces drafted.
+    const sides = (this.solid?.faces ?? []).filter((g) => g.names.some((nm) => nm[0]?.feature === owner && nm[0].values.length === 3 && nm[0].values[1] === -1));
+    if (!sides.length || sides.some((g) => g.type !== "B_SURFACE" || !walls.some((x) => x.g === g))) return false;
+    const ext = this.doc.find((g) => g.id === made.id && g.type === "extrude") as ExtrudeFeature | undefined;
+    if (!ext || ext.taper || !this.contoured.has(ext.sketch)) return false;
+    const rebuilt = (): string[] => (this.last ?? this.build()).faces.filter((x) => x.name?.startsWith(`${made.id}.s`) && !x.name.endsWith("~m")).map((x) => x.name!);
+    const names = rebuilt();
+    if (!names.length) return false;
+    const score = (sign: number): number => {
+      ext.taper = sign * ((rad * 180) / Math.PI);
+      const r = this.build();
+      if (process.env.ZZ_DEBUG) console.error("TAPERBUILD", sign, JSON.stringify(r.errors).slice(0, 300), r.faces.filter((q) => q.name?.startsWith(made.id + ".s")).map((q) => q.name).join(","));
+      if (r.errors[ext.id]) return Infinity;
+      const topo = topoOf(this.eng.body);
+      let total = 0;
+      for (const nm of names) {
+        const i = r.faces.findIndex((q) => q.name === nm);
+        if (i < 0 || !topo.faces[i]) return Infinity;
+        const vs = topo.faces[i].mesh({ tolerance: 0.5, angularTolerance: 0.3 }).vertices as ArrayLike<number>;
+        const count = Math.floor(vs.length / 3);
+        const step = Math.max(1, Math.floor(count / 40));
+        let sum = 0, k = 0;
+        for (let j = 0; j < count; j += step) {
+          const pt = K.vertex([vs[3 * j], vs[3 * j + 1], vs[3 * j + 2]]);
+          try {
+            sum += K.distance(pt, this.target)?.distance ?? Infinity;
+          } finally {
+            pt.delete?.();
+          }
+          k++;
+        }
+        total += k ? sum / k : Infinity;
+      }
+      return total;
+    };
+    const sc = [score(1), score(-1)];
+    if (process.env.ZZ_DEBUG) console.error("TAPER", f.record.name, sc);
+    if (!Number.isFinite(sc[0]) && !Number.isFinite(sc[1])) {
+      ext.taper = undefined;
+      this.build();
+      return false;
+    }
+    ext.taper = (sc[0] <= sc[1] ? 1 : -1) * ((rad * 180) / Math.PI);
+    this.build();
+    this.base = null;
+    this.notes.push(`${f.record.name}: tapers ${ext.name} by ${Math.abs(ext.taper).toPrecision(6)} degrees (its walls are free-form)`);
+    return true;
   }
 
   /**
