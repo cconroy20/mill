@@ -124,6 +124,7 @@ jobs:
           node scripts/ci-run.mjs "package" npx electron-builder --win nsis --x64 --publish never
           node scripts/ci-run.mjs "desktop test" node test/electron-smoke.mjs release/win-unpacked/Mill.exe
           node scripts/ci-run.mjs "launch log test" node test/electron-log.mjs release/win-unpacked/Mill.exe
+          node scripts/ci-run.mjs "desktop launch test" node test/electron-desktop.mjs release/win-unpacked/Mill.exe
           node scripts/ci-run.mjs "SolidWorks assembly test" node test/electron-sldasm.mjs release/win-unpacked/Mill.exe
           node scripts/ci-run.mjs "geometry cache test" node test/electron-geomcache.mjs release/win-unpacked/Mill.exe
           New-Item -ItemType Directory -Force out | Out-Null
