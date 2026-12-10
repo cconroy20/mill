@@ -79,6 +79,8 @@ jobs:
       - name: Engine tests on the native kernel
         env:
           MILL_KERNEL: native
+          # The SolidWorks feature tests run natively on mac-arm64 only (see test/sldfeat.test.ts).
+          MILL_SW_NATIVE: ${{ matrix.name == 'mac-arm64' && '1' || '0' }}
         run: node scripts/ci-run.mjs "engine tests (native)" node --test --test-concurrency=1 --test-timeout=900000 "test/*.test.ts"
 
       - name: Build the interface
