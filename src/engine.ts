@@ -1368,6 +1368,16 @@ export class Engine {
         setBodies(out);
         return;
       }
+      // An add of several separate solids (a revolve of profiles apart) makes a body of each solid that touches no body.
+      const parts = solidsOf(tool.shape);
+      if (parts.length > 1) {
+        for (const part of parts) {
+          const own = new Set(topoOf(part).hashes);
+          const names: Names = new Map([...tool.names].filter(([h]) => own.has(h)));
+          applyTool({ shape: part, names }, "add", scope, what, check);
+        }
+        return;
+      }
       if (!bodies.length) {
         focus(0);
         take(applyOp(null, tool, "add"));
@@ -1946,6 +1956,14 @@ export class Engine {
           setBodies(bodies.filter((b) => !f.tools.includes(b.id)));
           focus(bodies.findIndex((b) => b.id === f.target));
           checkSolid(body, "The combine");
+          break;
+        }
+        case "deletebodies": {
+          exists(f.bodies, "The delete");
+          if (!f.bodies.length) throw new Error("Pick the bodies to delete");
+          const gone = bodies.filter((b) => (f.keep ? !f.bodies.includes(b.id) : f.bodies.includes(b.id)));
+          if (gone.length === bodies.length) throw new Error("A part keeps at least one body");
+          setBodies(bodies.filter((b) => !gone.includes(b)));
           break;
         }
       }

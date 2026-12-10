@@ -54,7 +54,7 @@ type Version = { label: string; feature: Feature; other?: boolean };
 /** `outside` and `missing` are measured only when the trial needs them (see `trial`); the other is left undefined. */
 type Trial = { wrong: number; right: number; outside?: number; missing?: number };
 
-type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "varfillet" | "chamfer" | "hole" | "lpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "bodymirror" | "combine" | "skip" | "other";
+type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "varfillet" | "chamfer" | "hole" | "lpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "bodymirror" | "combine" | "deletebodies" | "skip" | "other";
 
 function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
   const c = f.record.cls;
@@ -83,6 +83,8 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   // Combine bodies: read when the record lists the bodies; otherwise passed over (the final volume check catches a
   // combine that mattered).
   if (c === "moCombineBodies_c" || /^Combine\d+$/.test(n)) return f.bodies ? "combine" : "skip";
+  // Body-Delete/Keep: the record lists the versions it removes (a delete; how a keep is stored is not known).
+  if (c === "moDeleteBody_c" || /^Body-Delete\/Keep\s*\d*$/.test(n)) return f.bodies ? "deletebodies" : "skip";
   if (c === "moMoveFace_c" || /^Move Face\d+$/.test(n)) return "moveface";
   // Reference geometry, folders, annotations and cosmetic threads add nothing to the solid.
   if (/Plane|Folder|Cabinet|Origin|RefPoint|RefAxis|CoordSys|CosmeticThread|PLine|Attribute|Sensor|Light|Camera|Comment|Note|Eqn/.test(c)) return "skip";
@@ -118,7 +120,7 @@ interface Made {
  * The SolidWorks sketch as Mill shapes in the Mill frame; `sides` maps entity ids to the name of the swept face.
  * Exported for the tests.
  */
-export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<number>, thin?: [number, number], rib?: { dir: V3; depth: number; align?: boolean }, opposite = false): { profiles: Profile[]; sides: Map<number, string> } {
+export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<number>, thin?: [number, number], rib?: { dir: V3; depth: number; align?: boolean }, opposite = false, all = false): { profiles: Profile[]; sides: Map<number, string> } {
   const world = (p: V2): V3 => add(sw.o, add(scale(sw.x, p[0]), scale(sw.y, p[1])));
   const local = (p: V2): V2 => toLocal(mill, world(p));
   const tol = 1e-6;
@@ -200,9 +202,19 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
       comp.push(merged);
     }
     const mine = comp.filter((c) => c.some((g) => swept.has(g.id)));
-    if (mine.length && mine.length < comp.length) open = mine.flat();
+    if (!all && mine.length && mine.length < comp.length) open = mine.flat();
   }
-  if (open.length) {
+  // A feature that makes several bodies extrudes every outline: one profile each.
+  const groups: SwSegment[][] = [];
+  if (all && open.length) {
+    for (const g of open) {
+      const hit = groups.filter((c) => c.some((h) => [h.a, h.b].some((v) => v === g.a || v === g.b)));
+      const merged = [g, ...hit.flat()];
+      for (const c of hit) groups.splice(groups.indexOf(c), 1);
+      groups.push(merged);
+    }
+  } else if (open.length) groups.push(open);
+  for (const open of groups) {
     const used = new Set<number>();
     for (const g of open) used.add(g.a).add(g.b);
     const maxId = Math.max(...open.map((g) => g.id));
@@ -223,7 +235,7 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
         const m: V2 = [C[0] + r * Math.cos(a0 + sweep / 2), C[1] + r * Math.sin(a0 + sweep / 2)];
         s.bulge = bulgeThrough(local(A), local(B), local(m));
       }
-      sides.set(g.id, `s0.g${g.id}`);
+      sides.set(g.id, `s${profiles.length}.g${g.id}`);
       return s;
     });
     profiles.push({ type: "path", pts, segs: out, next: pid(Math.max(...used)) + 1 });
@@ -594,6 +606,9 @@ export class FeatureImporter {
           case "combine":
             this.combine(f);
             break;
+          case "deletebodies":
+            this.deleteBodies(f);
+            break;
           default:
             throw new Fail("Mill does not read this kind of feature yet");
         }
@@ -753,7 +768,9 @@ export class FeatureImporter {
       // A feature that works on bodies: the body that holds the result, or the one body of the part.
       const was = [...new Set(L.in.map((v) => this.swBody.get(v)))].filter((x): x is string => !!x && now.includes(x));
       const one = was[0] ?? (now.length === 1 ? now[0] : undefined);
-      ids = L.out.map(() => one);
+      // Bodies made by a feature that also works on bodies: each body new since takes a version, in the order made.
+      const fresh = now.filter((id) => !c.before.includes(id));
+      ids = L.out.length > 1 && fresh.length >= L.out.length ? L.out.map((_, k) => fresh[k]) : L.out.map(() => one);
       if (c.scope?.bodies && c.before.length > 1) this.notes.push(`${f.record.name}: on ${c.scope.bodies.length} of the ${c.before.length} bodies`);
     }
     L.out.forEach((v, k) => {
@@ -1024,7 +1041,8 @@ export class FeatureImporter {
     const corner = thin || rib ? null : this.cornerOf(sk, sw, feature);
     this.cornerHint = corner;
     if (corner) this.notes.push(`${sk.name}: corner profile ${corner.opposite === null ? "spanned by its lines" : corner.opposite ? "around the corner, away from the span of its lines" : "spanned by its lines"} by the stored walls${corner.side ? `, cut toward ${corner.side > 0 ? "+" : "-"}n` : ""}`);
-    const { profiles, sides } = profilesOf(sk, sw, frameOf(plane), this.swept(feature), thin, rib, !!corner?.opposite);
+    const several = (this.tree.features[this.index.get(feature) ?? -1]?.bodies?.out.length ?? 0) > 1 && !thin && !rib;
+    const { profiles, sides } = profilesOf(sk, sw, frameOf(plane), this.swept(feature), thin, rib, !!corner?.opposite, several);
     this.lastSw = sw;
     // A sketch that a second feature extrudes in other outlines (a feature with no sketch of its own) gets a new profile.
     let id = `sw${sk.id}${tag}`;
@@ -1871,6 +1889,21 @@ export class FeatureImporter {
     const [target, ...tools] = live;
     const feature = { id: `sw${f.record.id}`, name: f.record.name, type: "combine", op: "add", target, tools } as Feature;
     this.choose(f, "other", [{ label: `${live.length} bodies added`, feature }], "both");
+  }
+
+  /** Body-Delete/Keep: the bodies the record lists are removed (read as a delete; Mill's keep is not written by the reader). */
+  private deleteBodies(f: SwFeature): void {
+    const L = f.bodies!;
+    const ids = [...new Set(L.in.map((v) => this.swBody.get(v)))];
+    if (!ids.every((x): x is string => !!x)) throw new Fail("The bodies of the delete are not known");
+    const now = this.eng.bodyList.map((b) => b.id);
+    const live = ids.filter((x) => now.includes(x));
+    if (!live.length || live.length >= now.length) {
+      this.notes.push(`${f.record.name}: no body left to remove, left out`);
+      return;
+    }
+    const feature = { id: `sw${f.record.id}`, name: f.record.name, type: "deletebodies", bodies: live, keep: false } as Feature;
+    this.choose(f, "other", [{ label: `${live.length} bodies deleted`, feature }], "both");
   }
 
   /**

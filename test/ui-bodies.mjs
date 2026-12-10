@@ -1,5 +1,5 @@
 // Parts of more than one body: the Bodies list in the left panel (names, rename, highlight), New body on an add,
-// the Bodies picker on a cut, Mirror of bodies and Combine (Tools menu command). Screenshots go to PREVIEW_DIR if set.
+// the Bodies picker on a cut, Mirror of bodies, Combine and Delete Bodies (Tools menu commands). Screenshots go to PREVIEW_DIR if set.
 import assert from "node:assert/strict";
 import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
 
@@ -122,6 +122,22 @@ await step("Combine adds one body to another", async () => {
   assert.equal(before, 4, "one tool body is used up");
   await page.locator("#inspector .seg button", { hasText: "Common" }).click(); await waitBuild();
   assert.equal((await mill(() => window.mill.state.doc.features.at(-1))).op, "common");
+});
+
+await step("Delete Bodies removes the picked bodies, or keeps them", async () => {
+  const n = (await bodyIds()).length;
+  await rebuilt(() => window.mill.runCommand("deletebodies"));
+  await settle(300);
+  const f = await mill(() => window.mill.state.doc.features.at(-1));
+  assert.equal(f.type, "deletebodies");
+  assert.equal((await bodyIds()).length, n - 1);
+  assert.equal(await page.locator("#inspector .bodychecks label.check").count(), n);
+  await snap("12-delete-bodies");
+  await page.locator("#inspector .seg button", { hasText: "Keep" }).click(); await waitBuild();
+  assert.equal((await bodyIds()).length, 0, "one body left: no list");
+  assert.equal((await mill(() => window.mill.state.doc.features.at(-1))).keep, true);
+  await page.locator("#inspector .seg button", { hasText: "Delete" }).first().click(); await waitBuild();
+  assert.equal((await bodyIds()).length, n - 1);
 });
 
 await step("Combine is not a button of the top bar", async () => {
