@@ -50,7 +50,7 @@ export function sheetToSVG(sheet: Sheet): string {
   }
   const style = (layer: string) => {
     const st = STYLE[layer] ?? { w: 0.25 };
-    return `stroke-width="${st.w}"${st.dash ? ` stroke-dasharray="${st.dash[0]} ${st.dash[1]}"` : ""}`;
+    return `stroke-width="${st.w}"${st.dash ? ` stroke-dasharray="${st.dash.join(" ")}"` : ""}`;
   };
   for (const p of sheet.prims) {
     const layer = p.layer ?? "VISIBLE";
@@ -142,7 +142,9 @@ let current: DrawingDialog | null = null;
 
 export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   current?.close();
-  const st: DrawingSettings = drawingOf(JSON.parse(JSON.stringify(host.settings() ?? {})));
+  // A drawing never saved takes the defaults of a new one, which choose the views of a thin part.
+  const saved = host.settings();
+  const st: DrawingSettings = drawingOf(saved ? JSON.parse(JSON.stringify(saved)) : undefined);
   let sheet: Sheet | null = null;
   let selected: string | null = null;
   // A detail view waiting for a click on a view: its index, or the length of the list for a new one.
@@ -191,6 +193,13 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         const sh = await host.sheet(JSON.parse(JSON.stringify(st)));
         if (mine !== seq) return;
         sheet = sh;
+        // The views chosen for a new drawing become the drawing's own: the boxes show them.
+        if (st.autoViews && sh.views) {
+          st.autoViews = false;
+          const was = JSON.stringify(st.views);
+          Object.assign(st.views, sh.views);
+          if (JSON.stringify(st.views) !== was) build();
+        }
         syncScale();
         preview.innerHTML = sheetToSVG(sh);
         applyZoom();
@@ -519,14 +528,15 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   };
   /**
    * Snap a drag of a projected view (dx, dy, paper mm) into line with the views drawn at its scale that it is
-   * projected from: the top view over the front view, the front, right, left and back views in one row.
+   * projected from: the top, front and bottom views in one column, the front, right, left and back views in one row.
    */
   const snapView = (name: Ortho, dx: number, dy: number, tol: number): V2 => {
     const f = sheet?.frames.find((q) => q.name === name);
     if (!sheet || !f) return [dx, dy];
     const others = sheet.frames.filter((q) => q.name !== name && Math.abs(q.s - f.s) < 1e-9);
-    const column = others.filter((q) => (name === "top" && q.name === "front") || (name === "front" && q.name === "top"));
-    const row = name === "top" ? [] : others.filter((q) => q.name !== "top");
+    const plan = (n: string) => n === "top" || n === "bottom";
+    const column = others.filter((q) => (plan(name) && q.name === "front") || (name === "front" && plan(q.name)));
+    const row = plan(name) ? [] : others.filter((q) => !plan(q.name));
     const near = (cands: number[], v: number) => cands.reduce<number | null>((b, c) => (Math.abs(c - v) < tol && (b === null || Math.abs(c - v) < Math.abs(b - v)) ? c : b), null);
     const x = near(column.map((q) => q.x), f.x + dx);
     const y = near(row.map((q) => q.y), f.y + dy);
@@ -684,6 +694,12 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     const el = h("label", { class: "check" }, h("input", { id, type: "checkbox", checked: get(), onchange: (e: Event) => set((e.target as HTMLInputElement).checked) }), label);
     return el;
   };
+  /** A view turned on or off by hand: the drawing's views are chosen. */
+  const viewToggle = (id: string, label: string, k: keyof DrawingSettings["views"]) =>
+    toggle(id, label, () => st.views[k], (v) => change(() => {
+      st.autoViews = false;
+      st.views[k] = v;
+    }));
 
   // ----- selected dimension -----
   const overrideOf = (key: string): DimOverride => (st.overrides[key] ??= {});
@@ -813,7 +829,10 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         delete overrideOf(f.show).hidden;
         tidy(f.show);
       }
-      if (f.views) Object.assign(st.views, f.views);
+      if (f.views) {
+        st.autoViews = false;
+        Object.assign(st.views, f.views);
+      }
     });
     if (f.views) build();
   };
@@ -851,12 +870,13 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-resetpos", title: "Put every view, dimension and note moved or resized by hand back where the sheet places it, at the sheet scale", disabled: !moved(), onclick: resetPositions }, "Reset layout")),
       h("h4", {}, "Views"),
       h("div", { class: "ddlg-checks" },
-        toggle("dd-front", "Front", () => st.views.front, (v) => change(() => (st.views.front = v))),
-        toggle("dd-top", "Top", () => st.views.top, (v) => change(() => (st.views.top = v))),
-        toggle("dd-right", "Right", () => st.views.right, (v) => change(() => (st.views.right = v))),
-        toggle("dd-left", "Left", () => st.views.left, (v) => change(() => (st.views.left = v))),
-        toggle("dd-back", "Back", () => st.views.back, (v) => change(() => (st.views.back = v))),
-        toggle("dd-iso", "Isometric", () => st.views.iso, (v) => change(() => (st.views.iso = v))),
+        viewToggle("dd-front", "Front", "front"),
+        viewToggle("dd-top", "Top", "top"),
+        viewToggle("dd-right", "Right", "right"),
+        viewToggle("dd-left", "Left", "left"),
+        viewToggle("dd-back", "Back", "back"),
+        viewToggle("dd-bottom", "Bottom", "bottom"),
+        viewToggle("dd-iso", "Isometric", "iso"),
       ),
       toggle("dd-section", "Section A-A", () => st.section, (v) => change(() => (st.section = v))),
       row("Section replaces", seg([{ v: "y", label: "Front view" }, { v: "x", label: "Right view" }], () => st.sectionAxis, (v) => change(() => (st.sectionAxis = v as DrawingSettings["sectionAxis"])), "dd-secaxis")),

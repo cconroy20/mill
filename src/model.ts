@@ -635,7 +635,7 @@ export interface DimOverride {
 }
 /** A detail view: a circle on one of the views, drawn again larger elsewhere on the sheet. */
 export interface DetailView {
-  view: "front" | "top" | "right" | "left" | "back";
+  view: "front" | "top" | "right" | "left" | "back" | "bottom";
   /** Center and radius of the circle in the coordinates of that view, mm of the part. */
   c: V2;
   r: number;
@@ -652,8 +652,13 @@ export interface DrawingNote {
 export interface DrawingSettings {
   sheet: DrawingSheetName;
   scale: "auto" | number; // paper / model
-  /** The back and left views are drawn without dimensions; they start off. */
-  views: { front: boolean; top: boolean; right: boolean; left: boolean; back: boolean; iso: boolean };
+  /** The left, back and bottom views start off. */
+  views: { front: boolean; top: boolean; right: boolean; left: boolean; back: boolean; bottom: boolean; iso: boolean };
+  /**
+   * A new drawing: a thin part (a plate, a ring) leaves out the edge view at the side when the drawing check finds
+   * nothing missing without it. The sheet reports the views it drew; once they are chosen the flag is false.
+   */
+  autoViews: boolean;
   section: boolean;
   /** Axis the section plane is normal to: y replaces the front view, x replaces the right view. */
   sectionAxis: "x" | "y";
@@ -674,12 +679,12 @@ export interface DrawingSettings {
    * the back view; each also moves by its own entry (see moveAlone in drawing.ts, which moves one view and holds the
    * rest). The isometric view is placed by its center.
    */
-  moves: { front?: V2; top?: V2; right?: V2; left?: V2; back?: V2; iso?: V2 };
+  moves: { front?: V2; top?: V2; right?: V2; left?: V2; back?: V2; bottom?: V2; iso?: V2 };
   /**
    * The isometric view at a scale of its own (paper / model), about its center. The projected views all take the
    * sheet's scale: entries for them, from older files, are not used.
    */
-  scales: { front?: number; top?: number; right?: number; left?: number; back?: number; iso?: number };
+  scales: { front?: number; top?: number; right?: number; left?: number; back?: number; bottom?: number; iso?: number };
   /** How many to make, for the title block; empty leaves the box out. */
   quantity: string;
   /** A material for the title block in place of the part's own ("" keeps the part's, "none" leaves it out). */
@@ -692,7 +697,8 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   section: false,
   sectionAxis: "y",
   sectionOffset: 0,
-  dimStyle: "baseline",
+  dimStyle: "ordinate",
+  autoViews: d === undefined,
   decimals: 2,
   units: "mm",
   tolerance: "\u00b10.1 unless noted",
@@ -702,7 +708,7 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   quantity: "",
   material: "",
   ...d,
-  views: { front: true, top: true, right: true, left: false, back: false, iso: true, ...d?.views },
+  views: { front: true, top: true, right: true, left: false, back: false, bottom: false, iso: true, ...d?.views },
   overrides: { ...d?.overrides },
   details: [...(d?.details ?? [])],
   notes: [...(d?.notes ?? [])],

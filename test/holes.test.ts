@@ -8,6 +8,7 @@ import { checkMesh } from "../src/meshcheck.ts";
 import type { FaceSig, Feature, HoleFeature, HoleKind, V2 } from "../src/model.ts";
 import { defaultHole, drillPointLength, HOLE_STANDARDS, holeCallout, holeNotes, holeVolume, INSERT_SOURCE, INSERTS, insertOf, sizeOf, THREAD_NAMES, threadSpec } from "../src/holes.ts";
 import { layoutSheet } from "../src/drawing.ts";
+import { COUNTERBORE, COUNTERSINK, DEPTH } from "../src/symbols.ts";
 import { projectViews } from "../src/drawing.ts";
 
 before(async () => {
@@ -91,8 +92,8 @@ test("tapped holes are cut at the tap-drill diameter and carry the thread", () =
   assert.equal(h.thread, "M6x1");
   const each = Math.PI * 2.5 * 2.5 * h.depth + (Math.PI * 2.5 * 2.5 * drillPointLength(2.5)) / 3;
   close(run(h, "tapped"), BLOCK_V - 2 * each, 1e-7);
-  assert.deepEqual(holeCallout(h), ["M6x1 X 12 DEEP", "Ø5 DRILL X 15 DEEP"]);
-  assert.deepEqual(holeCallout({ ...h, throughAll: true }), ["M6x1 THRU"]);
+  assert.deepEqual(holeCallout(h), [`M6X1 ${DEPTH} 12`, `Ø5 ${DEPTH} 15`]);
+  assert.deepEqual(holeCallout({ ...h, throughAll: true }), ["M6X1 THRU"]);
 });
 
 test("a hole for a heat-set insert takes its size from the insert chart and has a flat bottom", () => {
@@ -105,7 +106,7 @@ test("a hole for a heat-set insert takes its size from the insert chart and has 
   // Printed, not drilled: no drill point.
   close(run(h, "insert"), BLOCK_V - 2 * Math.PI * 4 * 6, 1e-7);
   close(holeVolume(h, 20), Math.PI * 4 * 6);
-  assert.deepEqual(holeCallout(h), ["Ø4 X 6 DEEP", "FOR M3 HEAT-SET INSERT"]);
+  assert.deepEqual(holeCallout(h), [`Ø4 ${DEPTH} 6`, "FOR M3 HEAT-SET INSERT"]);
   // The whole metric column of the chart, and one inch row turned into millimeters.
   assert.deepEqual(INSERTS.iso.map((z) => [z.label, z.hole]), [["M2", 3.2], ["M2.5", 3.7], ["M3", 4], ["M4", 5.3], ["M5", 6.4], ["M6", 7.6], ["M8", 10.2]]);
   close(insertOf("inch", "4-40").hole, 0.129 * 25.4, 1e-4);
@@ -192,11 +193,11 @@ test("a pattern repeats a hole feature", () => {
 test("callouts are in standard form", () => {
   const simple = hole(TOP, [[0, 0]], { diameter: 3.4, throughAll: true });
   assert.deepEqual(holeCallout(simple), ["Ø3.4 THRU"]);
-  assert.deepEqual(holeCallout({ ...simple, throughAll: false, depth: 8 }), ["Ø3.4 X 8 DEEP"]);
+  assert.deepEqual(holeCallout({ ...simple, throughAll: false, depth: 8 }), [`Ø3.4 ${DEPTH} 8`]);
   const cb = hole(TOP, [[0, 0]], {}, "counterbore", "iso", "M4");
-  assert.deepEqual(holeCallout(cb), ["Ø4.5 THRU", "CBORE Ø8 X 4 DEEP"]);
+  assert.deepEqual(holeCallout(cb), ["Ø4.5 THRU", `${COUNTERBORE} Ø8 ${DEPTH} 4`]);
   const cs = hole(TOP, [[0, 0]], {}, "countersink", "iso", "M4");
-  assert.deepEqual(holeCallout(cs), ["Ø4.5 THRU", "CSK Ø8.96 X 90 DEG"]);
+  assert.deepEqual(holeCallout(cs), ["Ø4.5 THRU", `${COUNTERSINK} Ø8.96 X 90°`]);
   const notes = holeNotes([simple, { ...cb, id: "h2", suppressed: true }, { ...cs, id: "h3", positions: [] }]);
   assert.equal(notes.length, 1);
   assert.equal(notes[0].dia, 3.4);
@@ -213,7 +214,8 @@ test("the drawing sheet uses the hole callouts and keeps plain circle callouts o
   assert.ok(plain.includes("4X Ø4.5") && plain.includes("4X Ø8"), `plain callouts: ${plain.join(" | ")}`);
   const withHoles = texts({ name: "p", holes: holeNotes([cb]) });
   assert.ok(withHoles.includes("4X Ø4.5 THRU"), withHoles.join(" | "));
-  assert.ok(withHoles.includes("CBORE Ø8 X 4 DEEP"));
+  // The counterbore and depth symbols are drawn as lines, so the second line reaches the sheet as runs of text.
+  assert.ok(withHoles.includes("Ø8") && withHoles.includes("4"), withHoles.join(" | "));
   assert.ok(!withHoles.includes("4X Ø8"), "the counterbore circle has no callout of its own");
   eng.dispose();
 });

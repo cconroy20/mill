@@ -53,6 +53,9 @@ await step("Export menu has one Drawing item and opens the dialog", async () => 
   assert.ok(await dim("overall:x").count() === 1 && await dim("pos:top:x:10").count() === 1, "automatic dimensions are in the preview");
   const t = await svgText();
   assert.ok(t.includes("4X Ø6") && t.includes("MP") === false, t.join("|"));
+  // A plate: a new drawing leaves out the right view, which shows only an edge.
+  assert.equal(await page.isChecked("#dd-right"), false, "the right view of a plate starts off");
+  assert.equal(await page.locator('#drawprev .handle[data-grp="view:right"]').count(), 0);
 });
 
 await step("sheet size, scale, units, style and decimals change the preview", async () => {
@@ -81,6 +84,9 @@ await step("views and the section toggle", async () => {
   const a = (await svgText()).length;
   await page.check("#dd-right"); await waitPreview();
   assert.ok((await svgText()).length >= a);
+  assert.equal(await page.locator('#drawprev .handle[data-grp="view:right"]').count(), 1, "the right view turned on by hand");
+  const s = await stored();
+  assert.ok(s.views.right && s.autoViews === false, "the views are the drawing's own once chosen");
   await page.check("#dd-section"); await waitPreview();
   const t = await svgText();
   assert.ok(t.includes("SECTION A-A") && t.filter((x) => x === "A").length === 2, "section label and the two A marks of the cutting line");
@@ -128,7 +134,8 @@ await step("title block fields", async () => {
   await page.fill("#dd-by", "C. Conroy"); await page.fill("#dd-num", "MP-007"); await page.fill("#dd-rev", "B");
   await page.fill("#dd-tol", "±0.05 unless noted"); await waitPreview();
   const t = await svgText();
-  for (const v of ["C. Conroy", "MP-007", "B", "±0.05 unless noted"]) assert.ok(t.includes(v), `${v} in ${t.slice(-14).join("|")}`);
+  // The title block prints in capitals.
+  for (const v of ["C. CONROY", "MP-007", "B", "±0.05 UNLESS NOTED"]) assert.ok(t.includes(v), `${v} in ${t.slice(-14).join("|")}`);
 });
 
 await step("Save PDF and Save DXF match the preview", async () => {
@@ -138,13 +145,13 @@ await step("Save PDF and Save DXF match the preview", async () => {
   assert.match(pdf.name, /drawing\.pdf$/);
   const ptxt = pdf.data.toString("latin1");
   assert.ok(ptxt.startsWith("%PDF-"));
-  for (const v of ["(C. Conroy)", "(MP-007)", "(Mounting block)", "(REF 40 \\2610.05 TYP)"]) assert.ok(ptxt.includes(v), `PDF has ${v}`);
+  for (const v of ["(C. CONROY)", "(MP-007)", "(MOUNTING BLOCK)", "(REF 40 \\2610.05 TYP)"]) assert.ok(ptxt.includes(v), `PDF has ${v}`);
   const dxf = await grab("#dd-dxfbtn");
   assert.match(dxf.name, /drawing\.dxf$/);
   const { parseDXFSheet } = await import("../src/dxf.ts");
   const prims = parseDXFSheet(dxf.data.toString("utf8"));
   const texts = prims.filter((p) => p.t === "text").map((p) => p.s);
-  for (const v of ["C. Conroy", "MP-007", "Mounting block", "REF 40 +/-0.05 TYP", "4X DIA 6"]) assert.ok(texts.includes(v), `DXF has ${v}: ${texts.join("|")}`);
+  for (const v of ["C. CONROY", "MP-007", "MOUNTING BLOCK", "REF 40 +/-0.05 TYP", "4X DIA 6"]) assert.ok(texts.includes(v), `DXF has ${v}: ${texts.join("|")}`);
   assert.ok(prims.some((p) => p.layer === "HIDDEN"), "hidden layer");
   assert.ok(!texts.includes("80") || previewDims.includes("overall:x"), "dimension list follows the preview");
   // Same primitives: the dimension texts of the DXF are the dimension texts of the preview.

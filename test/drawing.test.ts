@@ -12,6 +12,8 @@ import { sheetToSVG } from "../src/drawingui.ts";
 import { drawingOf } from "../src/model.ts";
 import type { Sheet } from "../src/drawing.ts";
 import { textWidth } from "../src/pdf.ts";
+import { gapsOf, inventory } from "../src/drawcheck.ts";
+import { DEPTH } from "../src/symbols.ts";
 
 before(async () => {
   await initKernel();
@@ -131,11 +133,11 @@ test("drawing DXF: block with holes", () => {
     assert.ok(b.x0 >= bd.x0 - 1e-6 && b.x1 <= bd.x1 + 1e-6 && b.y0 >= bd.y0 - 1e-6 && b.y1 <= bd.y1 + 1e-6, `${p.t} inside border`);
   }
   const title = texts(prims, "TITLE");
-  for (const t of ["Mounting block", "6061-T6 aluminum", "2:1", "mm", "2026-12-04", "B", "122.3 g"]) assert.ok(title.includes(t), `title block has ${t}`);
+  for (const t of ["MOUNTING BLOCK", "6061-T6 ALUMINUM", "2:1", "MM", "2026-12-04", "B", "122.3 g"]) assert.ok(title.includes(t), `title block has ${t}`);
 
-  // Text stays at a constant size on paper.
+  // Text stays at a constant size on paper: a 4.2 mm em gives capitals 3 mm high, the ASME Y14.2 minimum.
   const sizes = new Set(prims.filter((p) => p.t === "text" && p.layer === "DIMENSIONS").map((p: any) => p.h));
-  assert.deepEqual([...sizes], [3.5]);
+  assert.deepEqual([...sizes], [4.2]);
 
   // Save one example for a look.
   mkdirSync("test/shots", { recursive: true });
@@ -149,7 +151,7 @@ test("drawing: no material leaves out material and mass", () => {
   const sheet = drawingSheet(eng.body, { name: "Plain", date: "2026-01-02" });
   const t = texts(sheet.prims, "TITLE");
   assert.ok(!t.includes("MATERIAL") && !t.includes("MASS"));
-  assert.ok(t.includes("Plain"));
+  assert.ok(t.includes("PLAIN"));
   eng.dispose();
 });
 
@@ -238,9 +240,10 @@ test("hole positions are dimensioned from two datum edges, baseline and ordinate
   for (const style of ["baseline", "ordinate"] as const) {
     const sheet = drawingSheet(eng.body, { name: "b", date: "x" }, { dimStyle: style });
     const byKey = new Map(sheet.dims.map((d) => [d.key, d.text]));
-    // Distinct x and y of the five holes, measured from the left and bottom edges of the top view.
+    // Distinct x and y of the five holes, measured from the left and bottom edges of the top view, with the count of
+    // the holes on each.
     for (const [axis, vals] of [["x", [10, 40, 70]], ["y", [10, 25, 40]]] as const) {
-      for (const v of vals) assert.equal(byKey.get(`pos:top:${axis}:${v}`), String(v), `${style} ${axis}=${v}`);
+      for (const v of vals) assert.equal(byKey.get(`pos:top:${axis}:${v}`), v === 25 || v === 40 && axis === "x" ? String(v) : `2X ${v}`, `${style} ${axis}=${v}`);
     }
     assert.equal([...byKey.keys()].filter((k) => k.startsWith("pos:")).length, 6, "one dimension per distinct coordinate");
     // The extension line of each x dimension sits at the paper x of a hole center.
@@ -323,9 +326,13 @@ test("hidden, toleranced and annotated dimensions follow the overrides", () => {
   assert.ok(!sheet.prims.some((p) => p.key === "overall:x"), "no primitive of the hidden dimension");
   const t = (k: string) => textsOf(sheet.prims.filter((p) => p.key === k)).map((x) => x.s);
   assert.deepEqual(t("pos:top:x:40"), ["40 \u00b10.05"]);
-  assert.deepEqual(t("pos:top:x:70"), ["REF 70", "+0.2", "-0.1"]);
+  assert.deepEqual(t("pos:top:x:70"), ["2X REF 70", "+0.2", "-0.1"]);
   assert.deepEqual(t("pos:top:y:25"), ["25 TYP"]);
-  assert.ok(textsOf(sheet.prims).filter((x) => x.s === "+0.2")[0].h < 3.5, "limits are set smaller");
+  // Limits are set at the height of the dimension, as ASME Y14.5 asks, and read the same way as the value.
+  const main = textsOf(sheet.prims).filter((x) => x.s === "2X REF 70")[0];
+  const upper = textsOf(sheet.prims).filter((x) => x.s === "+0.2")[0];
+  assert.equal(upper.h, main.h, "limits at the dimension height");
+  assert.equal(upper.rot, main.rot, "limits turned with the value");
   // The files carry the same texts.
   const dxf = parseDXFSheet(sheetToDXF(sheet));
   assert.ok(texts(dxf, "DIMENSIONS").includes("40 +/-0.05"));
@@ -381,7 +388,7 @@ test("inch units show the millimeter value in brackets", () => {
   const byKey = new Map(sheet.dims.map((d) => [d.key, d.text]));
   assert.equal(byKey.get("overall:x"), "3.15 [80]");
   assert.equal(byKey.get("overall:z"), "0.472 [12]");
-  assert.equal(byKey.get("pos:top:x:10"), "0.394 [10]");
+  assert.equal(byKey.get("pos:top:x:10"), "2X 0.394 [10]");
   assert.equal(byKey.get("dia:top:6"), "4X \u00d80.236 [6] THRU");
   assert.equal(byKey.get("dia:top:12"), "\u00d80.472 [12]");
   assert.ok(texts(sheet.prims, "TITLE").includes("IN [MM]"));
@@ -560,8 +567,10 @@ test("tapped hole callout carries the thread designation and depth", () => {
   const eng = build(steppedFull());
   const notes = holeNotes([{ id: "h", type: "hole", kind: "tapped", positions: [[20, 15]], diameter: 6, thread: "M8x1.25", threadDepth: 10, depth: 12, throughAll: false } as any]);
   const sheet = drawingSheet(eng.body, { name: "t", date: "x", holes: notes });
-  assert.equal(sheet.dims.find((d) => d.key === "dia:top:6")?.text, "4X M8x1.25 X 10 DEEP");
-  assert.ok(textsOf(sheet.prims).some((t) => t.s === "Ø6 DRILL X 12 DEEP"));
+  assert.equal(sheet.dims.find((d) => d.key === "dia:top:6")?.text, `4X M8X1.25 ${DEPTH} 10`);
+  // The depth symbol is drawn as lines, so the second line reaches the sheet as two runs of text.
+  const runs = textsOf(sheet.prims).map((t) => t.s);
+  assert.ok(runs.includes("Ø6") && runs.includes("12"), runs.join(" | "));
   eng.dispose();
 });
 
@@ -613,4 +622,100 @@ test("section plane: axis and offset choose the replaced view, the cut and the c
   const none = drawingSheet(eng.body, { name: "s", date: "x" }, { section: true, sectionAxis: "x", views: { right: false } as any });
   assert.equal(none.prims.filter((p) => p.layer === "HATCH").length, 0);
   eng.dispose();
+});
+
+const lineOf = (p: SheetPrim) => p as Extract<SheetPrim, { t: "line" }>;
+
+test("ordinates: a count on a shared ordinate, the overall size as the last one, and jogs for close ones", () => {
+  const eng = build(holeFeatures());
+  const sheet = drawingSheet(eng.body, { name: "o", date: "x" });
+  const byKey = new Map(sheet.dims.map((d) => [d.key, d.text]));
+  assert.equal(byKey.get("pos:top:x:10"), "2X 10", "two holes on x = 10");
+  assert.equal(byKey.get("pos:top:x:40"), "40");
+  // The overall width is the last ordinate of the set above the top view: no arrowheads, and its line in that set.
+  assert.equal(byKey.get("overall:x"), "80");
+  assert.equal(sheet.prims.filter((p) => p.t === "tri" && p.key === "overall:x").length, 0);
+  const tops = (k: string) => Math.max(...sheet.prims.filter((p) => p.t === "line" && p.key === k).map((p) => Math.max(lineOf(p).a[1], lineOf(p).b[1])));
+  near(tops("overall:x"), tops("pos:top:x:10"), 1e-6);
+  eng.dispose();
+  // Two holes a millimeter apart: their ordinates spread and their extension lines jog, and no texts meet.
+  const close = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [rectProfile(80, 50), { type: "circle", x: 10, y: 10, r: 0.4 }, { type: "circle", x: 11, y: 40, r: 0.4 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 20, op: "add" },
+  ]);
+  const sh = drawingSheet(close.body, { name: "c", date: "x" });
+  const slanted = (k: string) => sh.prims.some((p) => p.t === "line" && p.key === k && Math.abs(p.a[0] - p.b[0]) > 0.1 && Math.abs(p.a[1] - p.b[1]) > 0.1);
+  assert.ok(slanted("pos:top:x:10") && slanted("pos:top:x:11"), "both extension lines jog");
+  const boxes = textsOf(sh.prims).map((t) => textBox(t));
+  for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+    const [a, b] = [boxes[i], boxes[j]];
+    assert.ok(!(a.x0 < b.x1 - 0.05 && b.x0 < a.x1 - 0.05 && a.y0 < b.y1 - 0.05 && b.y0 < a.y1 - 0.05), "dimension texts do not overlap");
+  }
+  close.dispose();
+});
+
+test("slots: one center, one length and one width for each size, with full radii", () => {
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [rectProfile(80, 50)] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 20, op: "add" },
+    { id: "s2", type: "sketch", name: "s2", plane: { kind: "base", name: "XY", offset: 20 }, profiles: [15, 35].map((y) => ({ type: "slot", x1: 25, y1: y, x2: 35, y2: y, r: 5 })) },
+    { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 3, op: "cut" },
+  ]);
+  const inv = inventory(eng.body, eng.recognizeHoles());
+  const sheet = drawingSheet(eng.body, { name: "p", date: "x" }, {}, inv);
+  const byKey = new Map(sheet.dims.map((d) => [d.key, d.text]));
+  assert.equal(byKey.get("pos:top:x:30"), "2X 30", "the centers of the two slots");
+  assert.equal(byKey.get("pos:top:y:15"), "15");
+  assert.equal(byKey.get("pos:top:y:35"), "35");
+  assert.ok(!byKey.has("pos:top:x:25") && !byKey.has("pos:top:x:35"), "no positions of the end arcs");
+  assert.equal(byKey.get("slot:top:20x10:x"), "2X 20");
+  assert.equal(byKey.get("slot:top:20x10:y"), "2X 10");
+  assert.equal(byKey.get("rad:5"), "4X R", "the ends are full radii, sized by the width");
+  // The sizes are linear dimensions with arrowheads; the check finds every face placed.
+  assert.equal(sheet.prims.filter((p) => p.t === "tri" && p.key === "slot:top:20x10:x").length, 2);
+  assert.deepEqual(gapsOf(inv, sheet.cover).map((g) => g.text), []);
+  eng.dispose();
+});
+
+test("bolt circle: a diameter and an angle place the holes; a round part takes its size from its diameter", () => {
+  const holes = [0, 72, 144, 216, 288].map((a) => ({ type: "circle", x: 40 * Math.cos((a * Math.PI) / 180), y: 40 * Math.sin((a * Math.PI) / 180), r: 2.5 }));
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "circle", x: 0, y: 0, r: 50 }, { type: "circle", x: 0, y: 0, r: 15 }, ...holes] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 8, op: "add" },
+  ]);
+  const inv = inventory(eng.body, eng.recognizeHoles());
+  const meta = { name: "f", date: "x" };
+  const sheet = drawingSheet(eng.body, meta, {}, inv);
+  const byKey = new Map(sheet.dims.map((d) => [d.key, d.text]));
+  assert.equal(byKey.get("bca:top:80"), "5X 72\u00b0");
+  assert.equal(byKey.get("bc:top:80"), "\u00d880");
+  assert.equal(byKey.get("dia:top:100"), "\u00d8100");
+  assert.ok(![...byKey.keys()].some((k) => k.startsWith("pos:top:")), `no linear positions: ${[...byKey.keys()].join(" ")}`);
+  assert.ok(!byKey.has("overall:x") && !byKey.has("overall:y"), "the outer diameter gives the size");
+  assert.equal(sheet.cover.polar?.length, 1);
+  near(sheet.cover.polar![0].R, 40, 1e-6);
+  // The bolt circle is a center line; each hole has a radial center line in place of a cross.
+  assert.ok(sheet.prims.some((p) => p.t === "arc" && p.layer === "CENTER"));
+  assert.deepEqual(gapsOf(inv, sheet.cover).map((g) => g.text), []);
+  // Without the angle the holes are not placed.
+  const hid = drawingSheet(eng.body, meta, { overrides: { "bca:top:80": { hidden: true } } }, inv);
+  assert.ok(gapsOf(inv, hid.cover).some((g) => g.text.includes("position not given")));
+  eng.dispose();
+});
+
+test("a new drawing of a plate leaves out the right view; a block and a drawing with its own views keep it", () => {
+  const meta = { name: "t", date: "x" };
+  const plate = build(holeFeatures(6));
+  const inv = inventory(plate.body, plate.recognizeHoles());
+  const auto = drawingSheet(plate.body, meta, undefined, inv);
+  assert.deepEqual([auto.views!.front, auto.views!.top, auto.views!.right], [true, true, false]);
+  assert.deepEqual(gapsOf(inv, auto.cover).map((g) => g.text), [], "nothing is lost");
+  assert.equal(drawingSheet(plate.body, meta, {}, inv).views!.right, true, "saved settings keep their views");
+  assert.equal(drawingOf(undefined).autoViews, true);
+  assert.equal(drawingOf({}).autoViews, false);
+  plate.dispose();
+  const block = build(holeFeatures(30));
+  const binv = inventory(block.body, block.recognizeHoles());
+  assert.equal(drawingSheet(block.body, meta, undefined, binv).views!.right, true);
+  block.dispose();
 });

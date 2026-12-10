@@ -55,6 +55,11 @@ const PARTS: Record<string, any[]> = {
     { id: "s2", type: "sketch", name: "s2", plane: { kind: "base", name: "XZ", offset: -50 }, profiles: [{ type: "circle", x: 20, y: 6, r: 2 }] },
     { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 20, op: "cut", symmetric: true },
   ]),
+  // A blind hole drilled into the bottom face: the top view draws the hole only dashed.
+  bottomhole: plate([
+    { id: "s2", type: "sketch", name: "s2", plane: XY(), profiles: [{ type: "circle", x: 20, y: 15, r: 2 }] },
+    { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 10, op: "cut", symmetric: true },
+  ]),
   // A step along the back edge: dashed in the front view, solid in the back and side views.
   backstep: plate([
     { id: "s2", type: "sketch", name: "s2", plane: XY(12), profiles: [{ type: "rect", x: 40, y: 45, w: 90, h: 10 }] },
@@ -98,6 +103,16 @@ test("check: a hole the front view draws dashed needs the back view, and the fix
   assert.ok(texts.some((t) => t.endsWith("position not given")), JSON.stringify(texts));
   for (const q of r.rows) assert.deepEqual(q.fix, { label: "Turn On Back", views: { back: true } });
   assert.deepEqual(drawingCheck(eng.body, meta, { views: { back: true } } as any, inv).rows, []);
+  eng.dispose();
+});
+
+test("check: a hole drilled into the bottom face needs the bottom view, and the fix turns it on", () => {
+  const { eng, inv, meta } = build("bottomhole");
+  const r = drawingCheck(eng.body, meta, {}, inv);
+  const texts = r.rows.map((q) => q.text);
+  assert.ok(texts.some((t) => t.includes("Ø4") && t.endsWith("no size callout")), JSON.stringify(texts));
+  for (const q of r.rows) assert.deepEqual(q.fix, { label: "Turn On Bottom", views: { bottom: true } });
+  assert.deepEqual(drawingCheck(eng.body, meta, { views: { bottom: true } } as any, inv).rows, []);
   eng.dispose();
 });
 

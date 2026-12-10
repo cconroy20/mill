@@ -61,8 +61,9 @@ test("a detail view of a corner hole: circle and letter on the view, the enlarge
   const sheet = drawingSheet(eng.body, { name: "d", date: "x" }, { details: [{ view: "top", c: [10, 10], r: 7, k: 2 }] });
   const s = sheet.scale;
   assert.ok(sheet.fits);
-  const label = texts(sheet.prims, "TITLE").find((t) => t.startsWith("DETAIL B"));
-  assert.equal(label, `DETAIL B (${s * 2 >= 1 ? `${s * 2}:1` : `1:${Math.round(1 / (s * 2))}`})`);
+  const title = texts(sheet.prims, "TITLE");
+  assert.ok(title.includes("DETAIL B"));
+  assert.ok(title.includes(`SCALE ${s * 2 >= 1 ? `${s * 2}:1` : `1:${Math.round(1 / (s * 2))}`}`));
   assert.ok(texts(sheet.prims, "CUTTING").includes("B"));
   const top = sheet.frames.find((f) => f.name === "top")!;
   const at = (u: number, v: number): [number, number] => [(u - top.u0) * s + top.x, (v - top.v0) * s + top.y];
@@ -93,7 +94,7 @@ test("fit classes: a size gets the class and its limits; a diameter callout the 
 test("threads: a named thread replaces the diameter and adds the minor diameter; a tapped hole shows the major", () => {
   const eng = build(plate());
   const sheet = drawingSheet(eng.body, { name: "t", date: "x" }, { overrides: { "dia:top:6": { thread: "M6x1" } } });
-  assert.equal(sheet.dims.find((d) => d.key === "dia:top:6")?.text, "4X M6x1");
+  assert.equal(sheet.dims.find((d) => d.key === "dia:top:6")?.text, "4X M6X1");
   const s = sheet.scale;
   const minor = 6 - 2 * (5 / 8) * (Math.sqrt(3) / 2) * 1;
   const arcs = sheet.prims.filter((p): p is Extract<Prim, { t: "arc" }> => p.t === "arc" && p.layer === "DIMENSIONS" && Math.abs(p.r - (minor / 2) * s) < 1e-6);

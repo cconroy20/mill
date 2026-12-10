@@ -150,16 +150,17 @@ await step("the drawing of the assembly saves as PDF and as DXF", async () => {
   assert.equal(bytes.subarray(0, 5).toString(), "%PDF-");
   assert.ok(bytes.length > 3000, `a real drawing: ${bytes.length} bytes`);
   fs.writeFileSync(new URL("./shots/asmcheck-assembly-drawing.pdf", import.meta.url), bytes);
-  // The title block reads ASSEMBLY; the parts list names each part with its quantity; the balloons carry the item numbers.
+  // The title block reads ASSEMBLY; the parts list names each part in capitals with its quantity; the balloons carry
+  // the item numbers.
   const pdfText = bytes.toString("latin1");
-  for (const want of ["ASSEMBLY", "ITEM", "QTY", "Sample Plate", "Bar", "1", "2"]) assert.ok(pdfText.includes(`(${want}) Tj`), `the PDF shows ${want}`);
+  for (const want of ["ASSEMBLY", "ITEM", "QTY", "SAMPLE PLATE", "BAR", "1", "2"]) assert.ok(pdfText.includes(`(${want}) Tj`), `the PDF shows ${want}`);
   assert.ok((pdfText.match(/\(2\) Tj/g) ?? []).length >= 2, "the quantity 2 of the bars and the balloon of item 2");
   await page.click('#filebtns [data-tool="Export"]'); await settle(200);
   const [dxf] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.locator("#menu button", { hasText: "Drawing DXF" }).click()]);
   const text = fs.readFileSync(await dxf.path(), "utf8");
   assert.match(text, /SECTION/);
   assert.match(text, /ENTITIES/);
-  for (const want of ["ASSEMBLY", "Sample Plate", "Bar", "QTY"]) assert.ok(text.includes(want), `the DXF shows ${want}`);
+  for (const want of ["ASSEMBLY", "SAMPLE PLATE", "BAR", "QTY"]) assert.ok(text.includes(want), `the DXF shows ${want}`);
 });
 
 await step("a STEP file with several solids comes in as separate parts, each in its place", async () => {

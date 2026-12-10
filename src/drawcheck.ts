@@ -225,6 +225,8 @@ export interface Cover {
   circles: { axis: Axis; c: V3; r: number; key: string; note: boolean }[];
   radii: { r: number; key: string }[];
   chamfers: { d: number; key: string }[];
+  /** Bolt circles given by a diameter and an angle: seen along `axis`, radius R about c. */
+  polar?: { axis: Axis; c: V3; R: number; key: string }[];
 }
 
 /** A gap: what is not called out, as one line of the report. `id` names the gap across layouts. */
@@ -307,7 +309,9 @@ export function gapsOf(inv: Inventory, cover: Cover): Gap[] {
     if (whole) continue;
     const base = `${f.kind}:${f.axis}:${fmt(f.r)}:${f.through ? 1 : 0}`;
     if (!call) add(`${base}:size`, f, "no size callout");
-    if (!other.every((k) => located(k, f.c[k]))) add(`${base}:place`, f, "position not given");
+    // A hole on a bolt circle is placed by the circle, once the circle's center is.
+    const onCircle = (cover.polar ?? []).some((p) => p.axis === f.axis && Math.abs(Math.hypot(...other.map((k) => f.c[k] - p.c[k])) - p.R) < tol && other.every((k) => located(k, p.c[k])));
+    if (!onCircle && !other.every((k) => located(k, f.c[k]))) add(`${base}:place`, f, "position not given");
     if (f.ends && !call?.note && !f.ends.every((e) => located(f.axis, e))) add(`${base}:depth`, f, "depth not given");
   }
   for (const [id, { f, miss, n }] of groups) {
