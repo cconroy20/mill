@@ -2729,6 +2729,7 @@ const FEATURE_ICON: Record<Feature["type"], string> = {
   extrude: "extrude",
   revolve: "revolve",
   sweep: "sweep",
+  helix: "sweep",
   sheet: "sheet",
   loft: "loft",
   fillet: "fillet",

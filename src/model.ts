@@ -258,8 +258,33 @@ export interface RevolveFeature extends FeatureBase, BodyScope {
 export interface SweepFeature extends FeatureBase, BodyScope {
   type: "sweep";
   sketch: string;
+  /** A profile holding the path, or a helix feature. Along a helix the cross-section keeps its place relative to the axis of the helix, as a thread or a spring does. */
   path: string;
   op: "add" | "cut";
+}
+
+/**
+ * A helix, the path of a sweep. The helix turns about the line through the center of the circle in `sketch`, square
+ * to the plane of that profile, and starts on the circle. A helix adds nothing to the part by itself.
+ */
+export interface HelixFeature extends FeatureBase {
+  type: "helix";
+  /** A profile holding one circle, which sets the radius, the axis and the start of the helix. */
+  sketch: string;
+  /** Rise per turn, mm. */
+  pitch: number;
+  /** Number of turns, which need not be whole. */
+  turns: number;
+  /** Where the helix starts on the circle: degrees from the x axis of the profile, counterclockwise about its normal. */
+  start?: number;
+  /** Turns clockwise looking along the direction of rise (a left-hand helix); otherwise counterclockwise (right-hand). */
+  clockwise?: boolean;
+  /** Rises against the normal of the profile plane. */
+  reverse?: boolean;
+  /** Degrees: the radius grows along the rise by tan(taper) per unit of rise (shrinks for a negative angle). */
+  taper?: number;
+  /** Further sections, each continuing from the end of the one before with a pitch and turns of its own (the closed ends of a spring). */
+  more?: { pitch: number; turns: number }[];
 }
 
 /**
@@ -533,6 +558,7 @@ export type Feature =
   | ExtrudeFeature
   | RevolveFeature
   | SweepFeature
+  | HelixFeature
   | SheetFeature
   | LoftFeature
   | FilletFeature
