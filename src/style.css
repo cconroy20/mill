@@ -582,6 +582,8 @@ body.sketching #tools { display: none; }
 .ddlg-side h4:first-child { margin-top: 2px; }
 .ddlg-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 5px 0; min-height: 28px; }
 .ddlg-row label { color: #475467; flex: none; }
+.ddlg-slider { min-height: 20px; margin-top: 0; }
+.ddlg-side input[type="range"] { width: 100%; margin: 0; accent-color: var(--accent); }
 .ddlg-side select, .ddlg-side input[type="text"] { height: 28px; border: 1px solid var(--line); border-radius: 8px; padding: 0 9px; font: inherit; background: var(--solid); color: var(--text); min-width: 0; }
 .ddlg-side select { max-width: 190px; }
 .ddlg-side input[type="text"].wide { width: 180px; }

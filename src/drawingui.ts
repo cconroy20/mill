@@ -191,6 +191,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         const sh = await host.sheet(JSON.parse(JSON.stringify(st)));
         if (mine !== seq) return;
         sheet = sh;
+        syncScale();
         preview.innerHTML = sheetToSVG(sh);
         applyZoom();
         (preview as HTMLElement & { sheet?: Sheet }).sheet = sh; // for the tests, which aim clicks at the views
@@ -222,9 +223,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     if (checked) runCheck(400);
     const reset = side.querySelector("#dd-resetpos") as HTMLButtonElement | null;
     if (reset) reset.disabled = !moved();
-    // A resize of the projected views sets the scale of the sheet: the menu follows.
-    const scale = side.querySelector("#dd-scale") as HTMLSelectElement | null;
-    if (scale) scale.value = String(st.scale);
+    // A resize of the projected views sets the scale of the sheet: the menu and the slider follow.
+    syncScale();
   };
 
   // ----- preview selection -----
@@ -572,6 +572,77 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     if (g.startsWith("detail:")) build();
   }
 
+  // ----- the scale slider -----
+  const LOG_MAX = Math.log10(20);
+  /** A scale from the slider, to three figures in the ratio it prints as (1:1.73, 2.45:1), within 1:20 to 20:1. */
+  const fineScale = (s: number): number => {
+    const c = Math.min(20, Math.max(1 / 20, s));
+    // Within 1.5% of a standard scale, the slider takes the standard one.
+    const std = SCALES.find((q) => Math.abs(Math.log(q / c)) < 0.015);
+    if (std) return std;
+    return c >= 1 ? Number(c.toPrecision(3)) : 1 / Number((1 / c).toPrecision(3));
+  };
+  const isStd = (s: number) => SCALES.some((q) => Math.abs(q / s - 1) < 1e-9);
+  /** Auto, the standard scales, and the scale of the sheet when it lies between two of them. */
+  const scaleOptions = () => {
+    const opts = STD_SCALES.map((q) => ({ v: String(q.v), label: q.label }));
+    if (typeof st.scale === "number" && !isStd(st.scale)) {
+      const s = st.scale;
+      const at = STD_SCALES.findIndex((q) => q.v < s);
+      opts.splice(at < 0 ? opts.length : at, 0, { v: String(s), label: scaleLabel(s) });
+    }
+    return [{ v: "auto", label: "Auto" }, ...opts];
+  };
+  /** The Scale menu and the slider show the scale of the sheet; under Auto the slider sits at the scale it took. */
+  function syncScale() {
+    const menu = side.querySelector("#dd-scale") as HTMLSelectElement | null;
+    if (menu) {
+      const opts = scaleOptions();
+      if (menu.options.length !== opts.length || opts.some((o, i) => menu.options[i].value !== o.v)) menu.replaceChildren(...opts.map((o) => h("option", { value: o.v }, o.label)));
+      menu.value = String(st.scale);
+    }
+    const slider = side.querySelector("#dd-scaleslider") as HTMLInputElement | null;
+    const s = typeof st.scale === "number" ? st.scale : sheet?.scale;
+    if (slider && s && document.activeElement !== slider) slider.value = String(Math.log10(s));
+  }
+  /** While the slider moves, the projected views grow and shrink on the sheet about the middle of their group. */
+  const slideTo = (s: number) => {
+    if (!sheet) return;
+    const group = ORTHO.map((k) => handleOf(`view:${k}`)).filter((q): q is Handle => !!q);
+    if (!group.length) return;
+    const x0 = Math.min(...group.map((q) => q.box.x0));
+    const x1 = Math.max(...group.map((q) => q.box.x1));
+    const y0 = Math.min(...group.map((q) => q.box.y0));
+    const y1 = Math.max(...group.map((q) => q.box.y1));
+    const cx = (x0 + x1) / 2;
+    const cy = sheet.h - (y0 + y1) / 2;
+    const k = s / sheet.scale;
+    for (const el of group.flatMap((q) => [...preview.querySelectorAll(`[data-grp="${q.grp}"]`)])) el.setAttribute("transform", `translate(${num(cx)} ${num(cy)}) scale(${k}) translate(${num(-cx)} ${num(-cy)})`);
+    status.classList.remove("warn");
+    status.textContent = sizeText("view:front", s);
+  };
+  const scaleSlider = () => {
+    const el = h("input", {
+      id: "dd-scaleslider",
+      type: "range",
+      min: String(-LOG_MAX),
+      max: String(LOG_MAX),
+      step: "0.004",
+      title: "Any scale from 1:20 to 20:1 for the projected views",
+      oninput: () => slideTo(fineScale(10 ** Number(el.value))),
+      onchange: () => {
+        const s = fineScale(10 ** Number(el.value));
+        change(() => {
+          st.scale = s;
+          for (const k of ORTHO) delete st.scales[k];
+        });
+      },
+    }) as HTMLInputElement;
+    const s = typeof st.scale === "number" ? st.scale : sheet?.scale;
+    if (s) el.value = String(Math.log10(s));
+    return el;
+  };
+
   // ----- control builders -----
   const seg = <T extends string | number | boolean>(options: { v: T; label: string }[], get: () => T, set: (v: T) => void, id?: string) => {
     const box = h("div", { class: "seg", id });
@@ -775,7 +846,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       checkBox,
       h("h4", {}, "Sheet"),
       row("Sheet size", select("dd-sheet", [{ v: "auto", label: "Auto (smallest ANSI)" }, ...SHEETS.map((s) => ({ v: s.size, label: s.label }))], st.sheet, (v) => change(() => (st.sheet = v as DrawingSettings["sheet"])))),
-      row("Scale", select("dd-scale", [{ v: "auto", label: "Auto" }, ...STD_SCALES.map((s) => ({ v: String(s.v), label: s.label }))], String(st.scale), (v) => change(() => (st.scale = v === "auto" ? "auto" : Number(v))))),
+      row("Scale", select("dd-scale", scaleOptions(), String(st.scale), (v) => change(() => (st.scale = v === "auto" ? "auto" : Number(v))))),
+      h("div", { class: "ddlg-row ddlg-slider" }, scaleSlider()),
       h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-resetpos", title: "Put every view, dimension and note moved or resized by hand back where the sheet places it, at the sheet scale", disabled: !moved(), onclick: resetPositions }, "Reset layout")),
       h("h4", {}, "Views"),
       h("div", { class: "ddlg-checks" },

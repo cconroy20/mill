@@ -133,6 +133,27 @@ await step("views stay put outside Edit layout; in it each view moves alone, sna
   await page.selectOption("#dd-scale", "auto"); await waitPreview();
   for (const n of ["top", "front", "right"]) near(await fw(n), before[n], 1e-6, `${n} back at its size`);
 
+  // The slider sits at the scale Auto took. Moved to 1.1 times that, between two standard scales, it grows the
+  // projected views on the sheet as it moves; let go, the sheet takes the new scale, and the menu lists it.
+  near(10 ** Number(await page.inputValue("#dd-scaleslider")), sheetScale, sheetScale * 0.01, "the slider shows the automatic scale");
+  const target = Math.log10(sheetScale * 1.1);
+  await page.$eval("#dd-scaleslider", (el, v) => { el.value = String(v); el.dispatchEvent(new Event("input", { bubbles: true })); }, target);
+  const tf = await page.getAttribute('#drawprev [data-grp="view:front"]', "transform");
+  const grow = Number((tf ?? "").match(/scale\(([\d.]+)\)/)?.[1]);
+  near(grow, 1.1, 0.012, `the front view grows while the slider moves: ${tf}`);
+  await page.$eval("#dd-scaleslider", (el) => el.dispatchEvent(new Event("change", { bubbles: true })));
+  await waitPreview();
+  const sc2 = (await stored()).scale;
+  near(sc2 / sheetScale, 1.1, 0.012, "the sheet takes the scale of the slider");
+  const label = await page.evaluate(() => document.querySelector("#drawprev").sheet.scaleLabel);
+  assert.equal(await page.inputValue("#dd-scale"), String(sc2), "the Scale menu shows the slider's scale");
+  assert.equal(await page.$eval("#dd-scale", (el) => el.selectedOptions[0].textContent), label, `the menu names ${label}`);
+  assert.ok((await page.textContent("#drawstatus")).includes(`scale ${label}`), "the status line names the scale");
+  for (const n of ["top", "front", "right"]) near((await fw(n)) / before[n], sc2 / sheetScale, 1e-6, `${n} at the slider's scale`);
+  await shot("drawmove-1c-slider");
+  await page.selectOption("#dd-scale", "auto"); await waitPreview();
+  assert.equal(await page.$$eval("#dd-scale option", (os) => os.length), 23, "the in-between scale leaves the menu with Auto");
+
   await page.click("#dd-layout");
   assert.equal(await page.getAttribute("#dd-layout", "aria-pressed"), "false");
   assert.equal(await page.locator("#drawprev .grip").count(), 0);
