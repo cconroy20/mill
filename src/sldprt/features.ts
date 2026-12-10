@@ -2781,7 +2781,15 @@ export class FeatureImporter {
       this.tied = [];
       const m = this.edgeOf(e, r, taken);
       const extra = this.tied.filter((x) => !taken.has(x));
-      if (!m) throw new Fail(`Edge ${k + 1} of ${f.record.name} was not found in the part as rebuilt`);
+      if (!m) {
+        // An edge that left no face in the stored solid and is not in the part as rebuilt (a wall that Mill merged into
+        // an older face, or a corner that later features took away) is left out: the final volume check catches a blend that mattered.
+        if (!kept(k)) {
+          this.notes.push(`${f.record.name}: edge ${k + 1} is not in the part as rebuilt and left no face in the stored solid, so it is left out`);
+          return;
+        }
+        throw new Fail(`Edge ${k + 1} of ${f.record.name} was not found in the part as rebuilt`);
+      }
       for (const x of [m, ...extra]) {
         taken.add(x);
         sigs.push({ m: x.m, d: x.d, type: x.type, len: x.len, adj: x.adj, ...(x.name ? { name: x.name } : {}) });
@@ -2791,6 +2799,10 @@ export class FeatureImporter {
       // Edge k makes the face (feature, k + 1).
       if (m.name) faces.set(`${f.record.id}:${k + 1}`, `${id}.f:${m.name}`);
     });
+    if (!sigs.length) {
+      this.notes.push(`${f.record.name}: no edge of this ${kind} is left, so it is left out`);
+      return;
+    }
     this.made.set(f.record.id, { id, kind, faces });
     if (angle !== undefined) {
       const a = angle;
