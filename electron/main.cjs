@@ -305,9 +305,12 @@ function startKernelHost(helper = false, once = false) {
   }
   if (!addon || !fs.existsSync(script)) return null;
   try {
-    const child = utilityProcess.fork(script, [], { serviceName: "Mill geometry kernel", stdio: ["ignore", "inherit", "pipe"], env: { ...process.env, MILL_KERNEL_ADDON: addon, MILL_CACHE_DIR: geometryCache(), ...(helper ? { MILL_KERNEL_HELPER: "1" } : {}), ...(once ? { MILL_KERNEL_ONCE: "1" } : {}) } });
+    // The output of the kernel comes through pipes. A Windows app opened from the Start menu has no output of its own,
+    // and Chromium stops the whole app when asked to pass that missing output on to a child process.
+    const child = utilityProcess.fork(script, [], { serviceName: "Mill geometry kernel", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, MILL_KERNEL_ADDON: addon, MILL_CACHE_DIR: geometryCache(), ...(helper ? { MILL_KERNEL_HELPER: "1" } : {}), ...(once ? { MILL_KERNEL_ONCE: "1" } : {}) } });
     // The last lines the process wrote before a stop, for the message below.
     let last = "";
+    child.stdout?.on("data", (d) => process.stdout.write(d));
     child.stderr?.on("data", (d) => {
       process.stderr.write(d);
       last = (last + String(d)).slice(-600);
