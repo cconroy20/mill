@@ -519,6 +519,8 @@ export class Viewer {
   private faceVertexRange = new Map<number, [number, number]>();
   private hover: Sel | null = null;
   private selection: Sel[] = [];
+  /** The faces of a body picked out from the list of bodies. */
+  private bodyFaces: number[] = [];
   private planeMeshes: THREE.Mesh[] = [];
   /** The reference planes and axes of the part (setDatums). Drawn with the grid, so a picture leaves them out. */
   private datumGroup = new THREE.Group();
@@ -1148,6 +1150,12 @@ export class Viewer {
     this.applyHighlights();
   }
 
+  /** Tint the faces of one body (the list of bodies hovers over it); none clears. */
+  setBodyHighlight(faces: number[]): void {
+    this.bodyFaces = faces.slice();
+    this.applyHighlights();
+  }
+
   setHover(h: Sel | null, plane: BasePlane | null = null): void {
     const same = (h === null && this.hover === null) || (h && this.hover && h.kind === this.hover.kind && h.id === this.hover.id);
     if (same && plane === this.hoverPlane) return;
@@ -1204,6 +1212,7 @@ export class Viewer {
       }
     }
     for (const s of this.selection) if (s.kind === "face") paint(s.id, SELECT_COLOR);
+    for (const id of this.bodyFaces) paint(id, SELECT_COLOR);
     if (this.hover?.kind === "face") {
       const selected = this.selection.some((s) => s.kind === "face" && s.id === this.hover!.id);
       paint(this.hover.id, selected ? SELECT_COLOR.clone().lerp(HOVER_COLOR, 0.35) : HOVER_COLOR);

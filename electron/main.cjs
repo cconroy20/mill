@@ -234,6 +234,7 @@ function buildMenu() {
       submenu: [
         { label: "Draft", enabled: exportState.part, click: () => send("draft") },
         { label: "Move/Copy", enabled: exportState.part, click: () => send("move") },
+        { label: "Combine", enabled: exportState.part, click: () => send("combine") },
         { type: "separator" },
         { label: "Check Overlaps", enabled: exportState.check, click: () => send("check") },
         { label: "Check Clearance", enabled: exportState.check, click: () => send("clearance") },
