@@ -1549,6 +1549,9 @@ export class FeatureImporter {
   private upToSurface(f: SwFeature, kind: "extrude" | "cut", base: Omit<ExtrudeFeature, "distance">, flip: boolean, d1: number, why: string): Version | null {
     const up = this.endSurface(f);
     if (!up) return null;
+    // A flat surface that the extrude runs along cannot end it: the depth of the record stands.
+    const along = frameOf((this.doc.find((g) => g.id === base.sketch) as SketchFeature).plane).n;
+    if (!up.t && Math.abs(dot(up.n, along)) < 1e-6) return null;
     const tol = 1e-6 * this.vt + 1e-6;
     const adds = kind === "extrude";
     let blind: Trial | null = null;
