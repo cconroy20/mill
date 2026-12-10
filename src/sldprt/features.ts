@@ -3293,6 +3293,9 @@ export class FeatureImporter {
         throw new Fail(`Edge ${k + 1} of ${f.record.name} was not found in the part as rebuilt`);
       }
       for (const x of [m, ...extra]) {
+        // Two edges of the record on one edge of the part (an edge that SolidWorks splits and Mill does not): the edge
+        // is rounded once, and both faces of the record are its round.
+        if (taken.has(x)) continue;
         taken.add(x);
         sigs.push({ m: x.m, d: x.d, type: x.type, len: x.len, adj: x.adj, ...(x.name ? { name: x.name } : {}) });
         metas.push(x);
