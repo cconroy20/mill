@@ -172,24 +172,28 @@ test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async
   // mirror image of the third), through Cut-Extrude1 (up to an offset of 5.08 mm from the bottom face: its depth is the
   // 128.27 mm to the floor, not the offset) and the drafted Boss-Extrude3. Cut-Extrude3 is two lines at a corner of the
   // part (the other two sides of its profile lie out in the air) cut through all; Mirror2 and Mirror4 copy it about
-  // the Right and Front Planes (Front Plane stores no frame); Mirror4 also copies the copies of Mirror2 (a mirror of a mirror,
+  // the Right and Front Planes (Front Plane stores no frame); Mirror4 also copies the copy of Mirror2 (a mirror of a mirror,
   // named 300:(298:...) in the stored solid), so the corner notch has four images. The tapers of the three drafted
   // extrudes lean the way the planes of their stored faces do. Draft5 finds the neutral face (the floor of
   // Cut-Extrude1) and its eight corner walls. Cut-Extrude3 is an open profile of two lines at a corner: the outward
-  // normals of its stored walls put the closed profile on the far side of the corner, and the walls lie above the
-  // profile plane, so the cut runs that way (through the boss, as in the stored solid). With the walls where the stored
-  // solid has them, Draft5 drafts. The Clearance Holes after it drill from the datum planes they are placed on; the four
-  // #17 holes stop where they first come out of the part, as the stored solid shows. The file stops at the counterbore
-  // after them (the face the holes start on).
-  assert.equal(r.failed?.name, "CBORE for 1/4 Binding Head Machine Screw1");
+  // normals of its stored walls put the cut on the far side of the corner, an L-shaped outline of six sides around it,
+  // and the walls lie above the profile plane, so the cut runs that way (through the boss, as in the stored solid). With
+  // the walls where the stored solid has them, Draft5 drafts. The Clearance Holes after it drill from the datum planes
+  // they are placed on; the four #17 holes stop where they first come out of the part, as the stored solid shows. The
+  // file is read through the counterbores and the Body-Move/Copy and stops at Fillet2: SolidWorks carries the corner
+  // rounds of Fillet1 on up into the flared flange walls, which meet the top edges of the block exactly, while
+  // OpenCASCADE ends them at the top of the block, so the edges Fillet2 rounds between the two are not there.
+  assert.equal(r.failed?.name, "Fillet2", JSON.stringify(r.failed));
+  assert.ok(r.notes.includes("CBORE for 1/4 Binding Head Machine Screw1: 4 counterbore holes, through all"), r.notes.join("; "));
   assert.ok(r.notes.includes("9/16 Clearance Hole1: 2 simple holes, through all"), r.notes.join("; "));
   assert.ok(r.notes.includes("#17 (0.173) Diameter Hole1: 4 simple holes, up to next"), r.notes.join("; "));
   assert.ok(r.features.some((g) => g.name === "Draft5" && g.type === "draft"), "Draft5 drafts the corner walls");
-  assert.ok(r.features.some((g) => g.type === "mirror" && (g as any).source === "sw298"), "Mirror4 copies the copy that Mirror2 made");
+  const m4 = r.features.find((g) => g.name === "Mirror4") as any;
+  assert.ok(m4 && m4.type === "mirror" && m4.bodies.includes("sw298:sw252"), "Mirror4 copies the copy that Mirror2 made");
   const c3 = r.features.find((g) => g.name === "Cut-Extrude3");
   assert.ok(c3 && c3.type === "extrude" && c3.throughAll, "Cut-Extrude3 cuts through all");
   const sk3 = r.features.find((g) => g.id === (c3 as any).sketch) as any;
-  assert.equal(sk3.profiles[0].segs.length, 4, "the two lines are closed to a parallelogram");
+  assert.equal(sk3.profiles[0].segs.length, 6, "the two lines are closed around the corner");
   assert.ok(r.features.some((g) => g.name === "Mirror4" && g.type === "mirror" && g.plane === "XY"), "Mirror4 about the Front Plane");
   const c1 = r.features.find((g) => g.name === "Cut-Extrude1");
   assert.ok(c1 && c1.type === "extrude" && Math.abs(c1.distance - 128.27) < 1e-6, `cut depth ${c1 && (c1 as any).distance}`);
@@ -207,10 +211,11 @@ test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async
   assert.ok(Math.abs(d.angle - 1) < 1e-9, `angle ${d.angle}`);
   assert.deepEqual(d.neutral, (r.features.find((g) => g.id === e.sketch) as any).plane);
   assert.ok(r.features.some((g) => g.name === "Boss-Extrude2"), "the second boss is read");
-  // Cut-Extrude-Thin1: two lines, each thickened by 2.54 mm into a closed band, cut 7.62 mm deep.
+  // Cut-Extrude-Thin1: two lines, each thickened by 7.62 mm (D5) into a closed band, cut through all: the feature
+  // stores no depth of its own (no D1).
   const c = r.features.find((g) => g.name === "Cut-Extrude-Thin1");
   assert.ok(c && c.type === "extrude" && c.op === "cut");
-  assert.ok(Math.abs(c.distance - 7.62) < 1e-9, `depth ${c.distance}`);
+  assert.ok(c.throughAll, "through all");
   // The stored faces of the cut lie on its lines, so the lines are walls of the band, not its middle; their normals
   // settle the side without a trial.
   assert.ok(r.notes.some((n) => /^Cut-Extrude-Thin1: thickened to the left/.test(n)), r.notes.join("; "));
@@ -225,7 +230,7 @@ test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async
     const at = (i: number) => pr.pts.find((q) => q.id === i)!;
     const len = (sg: { a: number; b: number }) => Math.hypot(at(sg.a).x - at(sg.b).x, at(sg.a).y - at(sg.b).y);
     const lens = pr.segs.map(len).sort((u, v) => u - v);
-    assert.ok(Math.abs(lens[0] - 2.54) < 1e-9 && Math.abs(lens[1] - 2.54) < 1e-9, `edges ${lens}`);
+    assert.ok(Math.abs(lens[0] - 7.62) < 1e-9 && Math.abs(lens[1] - 7.62) < 1e-9, `edges ${lens}`);
   }
 });
 
