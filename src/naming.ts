@@ -6,6 +6,7 @@
 //   e1.s0.c1                    the side face made by the corner fillet at vertex 1
 //   h1.h0.3                     segment 3 of the drill profile of hole 0 of a hole feature
 //   f1.f:<edge name>            the face a fillet or chamfer makes along that edge
+//   f1.cap:<edge name>          the flat face where a fillet stops, at the end of a face shorter than its radius
 //   sh.in:<face name>           the inner wall of a shell behind that outer face
 // A face keeps its name through later features: a boolean, fillet, chamfer or shell reports which
 // result faces came from which input faces (Generated, Modified, IsDeleted on the kernel builder).
@@ -21,7 +22,7 @@ import type { History } from "./kernel/index.ts";
 import type { Frame, Profile, V2, V3 } from "./model.ts";
 import { closestOnSpline } from "./spline.ts";
 import type { BSpline } from "./spline.ts";
-import { bulgeArc, cornerRadius, dot, pathChains, polySegments, sub } from "./model.ts";
+import { add, bulgeArc, cornerRadius, dot, pathChains, polySegments, scale as scale3, sub } from "./model.ts";
 
 /** Face names of one solid, by the hash code of the face. */
 export type Names = Map<number, string>;
@@ -374,7 +375,11 @@ export function nameExtrusion(
     else return;
     cap.add(i);
   });
-  nameSideFaces(faces, hashes, (i) => cap.has(i), [{ frame: { ...frame, o: origin }, segs: profileSegs(profiles), prefix: "" }], scale, names, featureId);
+  // A wall is named from its edge in the start plane, or, where a later step cut the start away (a second direction
+  // grown to the part), from its edge in the plane of the end cap.
+  const segs = profileSegs(profiles);
+  const end = add(origin, scale3(frame.n, height));
+  nameSideFaces(faces, hashes, (i) => cap.has(i), [{ frame: { ...frame, o: origin }, segs, prefix: "" }, { frame: { ...frame, o: end }, segs, prefix: "" }], scale, names, featureId);
   return names;
 }
 

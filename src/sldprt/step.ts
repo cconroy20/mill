@@ -1071,6 +1071,11 @@ class Mapper {
       const kept: Entry[] = [ents[0]];
       for (const e of ents.slice(1)) if (dist(e[0], kept[kept.length - 1][0]) > 1e-10) kept.push(e);
       ents.splice(0, ents.length, ...kept);
+      // A spine that closes on itself: the last cross-section is the first, exactly. Two cross-sections found apart can
+      // differ by more than the kernel's tolerance for one point, and the kernel then takes the surface for an open
+      // one, splits the face of the blend and cannot mesh either piece.
+      const n = ents.length - 1;
+      if (n > 1 && dist(ents[0][0], ents[n][0]) < 1e-9) ents[n] = [ents[0][0], ents[0][1], ents[n][2]];
       const params = [0];
       for (let i = 1; i < ents.length; i++) params.push(params[params.length - 1] + dist(ents[i - 1][0], ents[i][0]));
       try {

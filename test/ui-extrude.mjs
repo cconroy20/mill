@@ -116,6 +116,25 @@ await step("Taper leans the walls in toward the far end of a blind extrude", asy
   assert.ok(Math.abs(await vol() - before) < 1e-3, "no taper, the straight pad");
 });
 
+await step("End 2 Up to next grows the second direction of a pad until it meets the part", async () => {
+  // The pad drawn 8 mm above the block, 5 mm high. Direction 2 at its first distance (5 mm) leaves a gap of 3 mm;
+  // Up to next fills the gap.
+  const above = [...doc.slice(0, 2), { ...doc[2], plane: { kind: "base", name: "XY", offset: 28 } }, doc[3]];
+  await page.evaluate((features) => { window.__r = window.mill.state.result; window.mill.setDocument({ format: "mill-part", version: 1, name: "extrude", units: "mm", features }); }, above);
+  await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__r, null, { timeout: 30000 }); await waitBuild();
+  await page.evaluate(() => window.mill.actions.selectFeature("e2")); await waitBuild();
+  await page.locator('#inspector label.check:has-text("Direction 2") input').check(); await waitBuild();
+  assert.equal(await page.locator('#inspector .field:has(> label:text-is("End 2"))').count(), 1, "the panel has End 2");
+  await page.locator('#inspector .field:has(> label:text-is("End 2")) button:text-is("Up to next")').click(); await waitBuild();
+  assert.equal(await page.evaluate(() => window.mill.state.doc.features.find((g) => g.id === "e2").upToNext2), true);
+  assert.equal(await page.locator('#inspector input[data-key="distance2"]').count(), 0, "no Distance 2 field");
+  assert.ok(Math.abs(await vol() - (32000 + 100 * 13)) < 1e-3, "the pad reaches the block");
+  await page.locator('#inspector .field:has(> label:text-is("End 2")) button:text-is("Distance")').click(); await waitBuild();
+  assert.equal(await page.evaluate(() => window.mill.state.doc.features.find((g) => g.id === "e2").upToNext2), undefined);
+  assert.equal(await page.locator('#inspector input[data-key="distance2"]').count(), 1, "Distance 2 is back");
+  assert.ok(Math.abs(await vol() - (32000 + 100 * 10)) < 1e-3, "5 mm each way, short of the block");
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
 await browser.close(); await server.close();

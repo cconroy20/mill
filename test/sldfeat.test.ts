@@ -107,8 +107,6 @@ test("ctc_05 reads its draft, its mirror of a cut and its blends, and matches th
 test("ctc_02 reads its Shell as a Mill shell: opened at the top, 40 mm thick, inward", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ctc_02_asme1_rc_sw1802.SLDPRT"));
-  // The import goes past Shell1 (it stops at a later feature).
-  assert.notEqual(r.failed?.name, "Shell1");
   const sh = r.features.find((f) => f.name === "Shell1");
   assert.ok(sh && sh.type === "shell", "Shell1 is a shell");
   assert.ok(Math.abs(sh.thickness - 40) < 1e-9, `thickness ${sh.thickness}`);
@@ -125,10 +123,10 @@ test("ctc_02 reads its Shell as a Mill shell: opened at the top, 40 mm thick, in
   // Draft4 (20 faces), the holes and counterbores (a counterbore whose floor a split line cut into pieces, a bore with the
   // start face above its reference point), Cut-Extrude2 to 4 and Drafts 5 and 6. Draft7 tilts every wall of
   // Boss-Extrude5 (two extruded splines, which the kernel cannot draft): the import tapers that extrude instead (Taper
-  // of Extrude), and Draft8, the same draft of its mirror, follows. Boss-Extrude8, Cut-Extrude7 and Hole8 are read. It
-  // stops at Cut-Extrude8: two versions fit its caps, and a part with free-form walls cannot be measured against the stored
-  // solid to tell them apart (that boolean can stall for good).
-  assert.equal(r.failed?.name, "Cut-Extrude8", JSON.stringify(r.failed));
+  // of Extrude), and Draft8, the same draft of its mirror, follows. Cut-Extrude8 and the features after it are read. The
+  // rebuilt part matches the stored solid by volume, integrated to a millionth, and by points on the faces of each.
+  assert.equal(r.failed, undefined, JSON.stringify(r.failed));
+  assert.ok(r.ok);
   const tapered5 = r.features.find((f) => f.name === "Boss-Extrude5");
   assert.ok(tapered5?.type === "extrude" && Math.abs(Math.abs(tapered5.taper ?? 0) - 3) < 1e-9, "Boss-Extrude5 is tapered by 3 degrees");
   for (const name of ["Draft2", "Draft3", "Draft4", "Draft5", "Draft6", "Cut-Extrude4", "Diameter Hole7"]) assert.ok(r.features.some((f) => f.name.endsWith(name)), `${name} is read`);
@@ -180,13 +178,6 @@ test("ctc_03 reads its Move Face as push/pulls of the two pocket floors and rebu
 test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ftc_07_asme1_rd_sw1802.SLDPRT"));
-  // On the older OpenCASCADE of the WASM kernel the import stops at Cut-Extrude-Thin4: measured against the stored solid,
-  // the mirrored thin cut there adds material outside the stored solid (a cut cannot), a boolean that fails. The checks
-  // below run on the native kernel.
-  if (!NATIVE) {
-    assert.equal(r.failed?.name, "Cut-Extrude-Thin4", JSON.stringify(r.failed));
-    return;
-  }
   // The file is read through the thin-wall cuts (the third is sketched on a slanted wall of the first, the fourth is the
   // mirror image of the third), through Cut-Extrude1 (up to an offset of 5.08 mm from the bottom face: its depth is the
   // 128.27 mm to the floor, not the offset) and the drafted Boss-Extrude3. Cut-Extrude3 is two lines at a corner of the
@@ -202,10 +193,15 @@ test("ftc_07 reads a drafted boss as an extrude and a draft of its sides", async
   // file is read through the counterbores and the Body-Move/Copy. Fillet1 rounds the vertical corners of the block and,
   // above them, the corners of the flared flange: SolidWorks rounds each pair as if one after the other (the two rounds
   // meet, and each runs into the walls of the other edge), so Mill rounds them in steps, the edges between older faces
-  // first, and the edges Fillet2 names are there. Fillet3 lists two edges on one edge of the part (rounded once). The
-  // file stops at VarFillet3: measured against the stored solid, its versions all come out wrong, as the cut of the
-  // stored solid and the part gives inconsistent volumes on this part.
-  assert.equal(r.failed?.name, "VarFillet3", JSON.stringify(r.failed));
+  // first, and the edges Fillet2 names are there. Fillet3 lists two edges on one edge of the part (rounded once). Both
+  // kernels read every feature. On this part the booleans with the stored solid give volumes that cannot be right, so
+  // the later choices are made by distances to the stored faces. The rebuilt part differs from the stored solid by
+  // 0.055% of the volume, at corners of Fillet2: SolidWorks and OpenCASCADE blend those corners differently, with
+  // faces up to 0.5 mm apart.
+  assert.equal(r.failed?.name, "", JSON.stringify(r.failed));
+  assert.match(r.failed?.reason ?? "", /differs from the stored solid by 0\.05\d% of the volume/);
+  assert.ok(r.difference / r.target < 1e-3, `difference ${r.difference / r.target}`);
+  assert.ok(r.features.some((g) => g.name === "VarFillet3"), "VarFillet3 is read");
   assert.ok(r.notes.some((n) => /^Fillet1: rounded in 3 steps, the edges between older faces first/.test(n)), r.notes.join("; "));
   for (const name of ["Fillet2", "VarFillet1", "Fillet3", "Fillet4"]) assert.ok(r.features.some((g) => g.name === name), `${name} is read`);
   assert.ok(r.notes.includes("CBORE for 1/4 Binding Head Machine Screw1: 4 counterbore holes, through all"), r.notes.join("; "));

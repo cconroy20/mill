@@ -32,7 +32,7 @@ import type {
   V2,
   V3,
 } from "./model.ts";
-import { MISSING_GEOMETRY, add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, cornerRadius, cross, dist, frameOf, norm, orientTurn, placeDir, placeFrame, placePoint, polySegments, profileDepths, rotateAbout, scale, sub, turnedFrame, unit } from "./model.ts";
+import { MISSING_GEOMETRY, add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, bulgeThrough, cornerRadius, cross, dist, frameOf, norm, orientTurn, placeDir, placeFrame, placePoint, polySegments, profileDepths, rotateAbout, scale, sub, turnedFrame, unit } from "./model.ts";
 import type { Place } from "./model.ts";
 import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef, resolvePlane } from "./match.ts";
 import type { Hit } from "./match.ts";
@@ -98,6 +98,8 @@ export interface BuildResult {
   axes: Record<string, Line>;
   /** For a variable fillet, by feature id: the vertices of its edges and the radius at each, where the part is shown. */
   marks?: Record<string, FilletMark[]>;
+  /** For a fillet or chamfer that would take a whole face, by feature id: how much smaller (mm) it was built. */
+  short?: Record<string, number>;
   volume: number;
   /** True for a surface body: faces that enclose no volume (a file of surfaces). Volume and mass do not apply. */
   surface?: boolean;
@@ -156,6 +158,8 @@ interface CacheEntry {
   sheet?: SheetInfo;
   /** For a variable fillet: its vertices and the radius at each. */
   marks?: FilletMark[];
+  /** For a fillet or chamfer that would take a whole face: how much smaller (mm) it was built. */
+  short?: number;
   /** For an Orient: how the part was moved. The frames and axes of earlier features are reported moved the same way. */
   place?: Place;
   error?: string;
@@ -922,8 +926,10 @@ export class Engine {
       // Two blind depths: d on the side of the extrusion, distance2 on the other side. The prism starts distance2 behind the plane.
       if (f.upToFace || f.throughAll || f.upToNext) throw new Error("A second depth needs a blind first depth. Set End to Distance");
       if (!(f.distance2 > 0)) throw new Error("The second distance must be positive");
-      origin = add(frame.o, scale(u, -sign * f.distance2));
-      total = d + f.distance2;
+      // Up to next the other way: the prism runs past the far side of the part, and is cut back where it meets the part.
+      const d2 = this.grows2(f) && body ? this.bodyDiag(body) * 2 + dist(frame.o, scale(add(...(body.boundingBox.bounds as [V3, V3])), 0.5)) + 10 : f.distance2;
+      origin = add(frame.o, scale(u, -sign * d2));
+      total = d + d2;
     }
     const plane = makePlane({ ...frame, o: origin });
     const drawing = sketchDrawing(solvedProfiles(sk));
@@ -1038,6 +1044,11 @@ export class Engine {
    * touch a start cap of the profile. Null when the profile starts inside the body, or when a piece runs on without
    * ever meeting the body.
    */
+  /** An add whose second direction runs up to the part. */
+  private grows2(f: ExtrudeFeature): boolean {
+    return f.op === "add" && f.distance2 !== undefined && !!f.upToNext2 && !f.upToFace && !f.throughAll && !f.upToNext;
+  }
+
   private growTo(tool: any, body: any, dir: V3): any | null {
     const topo = topoOf(tool);
     const starts = topo.faces.filter((_: any, i: number) => topo.fmeta[i].type === "PLANE" && dot(topo.fmeta[i].n, dir) < -(1 - 1e-9));
@@ -1580,6 +1591,15 @@ export class Engine {
             entry.full = { shape: made.shape, names: nameIt(made.shape), dir };
             made.shape = grown;
           }
+          if (this.grows2(f)) {
+            if (!body) throw new Error("There is no part for the second direction to grow to");
+            const grows = scale(made.dir, -1);
+            const grown = this.growTo(made.shape, material(f.bodies) ?? body, grows);
+            if (!grown) throw new Error("The second direction does not reach the part. Move the profile toward the part, or set its End to Distance");
+            // A copy made by a pattern or a mirror grows the same way at its own place.
+            entry.full = { shape: made.shape, names: nameIt(made.shape), dir: grows };
+            made.shape = grown;
+          }
           if (f.op === "cut" && f.throughAll && f.upToNext && body) {
             const dir = made.dir;
             const first = this.firstRun(made.shape, material(f.bodies) ?? body, dir);
@@ -1673,9 +1693,21 @@ export class Engine {
               try {
                 const less = Math.min(FULL_ROUND, 0.05 * size);
                 made = this.edgeFeature(f.id, f.type, size - less, { shape: body, names }, targets, along, lawsFor?.(less));
+                entry.short = less;
               } catch {
+                // A fillet of straight inside corners that runs past a narrow face: each corner is filled instead.
+                let filled: Named | null = null;
+                if (f.type === "fillet" && !f.variable) {
+                  try {
+                    filled = this.cornerFill(f.id, size, { shape: body, names }, targets);
+                  } catch {
+                    // Not a corner that a fill can make: the kernel's failure stands.
+                    filled = null;
+                  }
+                }
+                if (filled) made = filled;
                 // The kernel gives no reason here; an edge blend nearly always fails because the size does not fit.
-                throw err instanceof Error && !/WebAssembly/.test(String(err)) ? err : new Error(`${noun} could not be built. The ${f.type === "fillet" ? "radius" : "distance"} is probably too large for the edges or the faces next to the edges`);
+                else throw err instanceof Error && !/WebAssembly/.test(String(err)) ? err : new Error(`${noun} could not be built. The ${f.type === "fillet" ? "radius" : "distance"} is probably too large for the edges or the faces next to the edges`);
               }
             }
             // A size that does not fit can also come back as a broken solid that spills outside the body.
@@ -1699,7 +1731,7 @@ export class Engine {
             return hit.found.face;
           });
           if (!open.length) throw new Error("Select at least one face to open");
-          take(this.shellFeature(f.id, f.thickness, { shape: body, names }, open));
+          take(this.shellFeature(f.id, f.thickness, { shape: body, names }, open, f.join));
           checkSolid(body, "The shell");
           break;
         }
@@ -2232,6 +2264,117 @@ export class Engine {
     }
   }
 
+  /**
+   * A fillet of straight inside corners between flat faces, made by filling each corner: the region between the two
+   * faces and the arc of the radius, swept along the edge. Where a face next to the edge is narrower than the fillet,
+   * the fill stops where the face ends (SolidWorks keeps the fillet surface and trims it there). For the fillets the
+   * kernel cannot build because a face is too narrow; throws for any other edge.
+   */
+  private cornerFill(id: string, radius: number, body: Named, targets: any[]): Named {
+    const topo = topoOf(body.shape);
+    const { edges } = namedTopo(body.shape, body.names);
+    const fills: { shape: any; name?: string; c: V3; d: V3; a: V3; caps: { n: V3; o: V3 }[] }[] = [];
+    for (const t of targets) {
+      const ei = topo.edges.indexOf(t);
+      if (ei < 0) throw new Error("edge not found");
+      const em = topo.emeta[ei];
+      const fs = topo.faceOfEdge[ei];
+      if (em.type !== "LINE" || fs.length !== 2 || fs.some((fi) => topo.fmeta[fi].type !== "PLANE")) throw new Error("not a straight edge between flat faces");
+      const [a, b] = [em.a, em.b];
+      const u = unit(sub(b, a));
+      const [m1, m2] = fs.map((fi) => topo.fmeta[fi]);
+      const n1 = m1.n, n2 = m2.n;
+      // The direction across each face away from the edge: the side on which a point just off the edge lies on the face.
+      const onFace = (fi: number, p: V3) => {
+        const v = K.vertex(p);
+        try {
+          return (K.distance(v, topo.faces[fi])?.distance ?? Infinity) < 1e-7 * (1 + radius);
+        } finally {
+          v.delete?.();
+        }
+      };
+      const step = Math.min(1e-3, radius / 100);
+      const across = (n: V3, fi: number): V3 => {
+        const t = unit(cross(u, n));
+        if (onFace(fi, add(em.m, scale(t, step)))) return t;
+        if (onFace(fi, add(em.m, scale(t, -step)))) return scale(t, -1);
+        throw new Error("no face beside the edge");
+      };
+      const t1 = across(n1, fs[0]);
+      const t2 = across(n2, fs[1]);
+      // An inside corner: each face rises from the outer side of the other.
+      if (!(dot(t2, n1) > 1e-6 && dot(t1, n2) > 1e-6)) throw new Error("not an inside corner");
+      const k = 1 + dot(n1, n2);
+      if (k < 1e-6) throw new Error("faces back to back");
+      const c = add(a, scale(add(n1, n2), radius / k));
+      const p1 = sub(c, scale(n1, radius)), p2 = sub(c, scale(n2, radius));
+      const x = t1, y = unit(cross(u, x));
+      const frame = { o: a, x, y, n: u };
+      const loc = (p: V3): [number, number] => [dot(sub(p, a), x), dot(sub(p, a), y)];
+      const q1 = loc(p1), q2 = loc(p2), qc = loc(c);
+      // The arc bulges toward the corner: its middle is the point of the circle nearest the edge.
+      const toward = unit(sub(a, c));
+      const mid = loc(add(c, scale(toward, radius)));
+      void qc;
+      const profile = { type: "path", pts: [{ id: 0, x: 0, y: 0 }, { id: 1, x: q1[0], y: q1[1] }, { id: 2, x: q2[0], y: q2[1] }], segs: [{ id: 0, a: 0, b: 1 }, { id: 1, a: 1, b: 2, bulge: bulgeThrough(q1, q2, mid) }, { id: 2, a: 2, b: 0 }] } as unknown as Profile;
+      const len = dist(a, b);
+      let fill: any = sketchDrawing([profile]).sketchOnPlane(makePlane(frame)).extrude(len);
+      const caps: { n: V3; o: V3 }[] = [];
+      // A face narrower than the fillet: the fill stops where the face ends.
+      for (const [t, fi, reach] of [[t1, fs[0], dot(sub(p1, a), t1)], [t2, fs[1], dot(sub(p2, a), t2)]] as [V3, number, number][]) {
+        if (onFace(fi, add(em.m, scale(t, reach)))) continue;
+        // Where the face ends, by halving the span between a point on the face and one past its end.
+        let lo = step, hi = reach;
+        for (let j = 0; j < 40 && hi - lo > 1e-9 * (1 + radius); j++) {
+          const s = (lo + hi) / 2;
+          if (onFace(fi, add(em.m, scale(t, s)))) lo = s;
+          else hi = s;
+        }
+        const h = (lo + hi) / 2;
+        const L = 4 * (len + radius);
+        const w = unit(cross(t, u));
+        const cut = sketchDrawing([{ type: "rect", x: 0, y: 0, w: L, h: L } as Profile]).sketchOnPlane(makePlane({ o: add(add(a, scale(u, len / 2)), scale(t, h)), x: u, y: w, n: t })).extrude(2 * radius + 1);
+        fill = K.boolean(fill, cut, "cut").shape;
+        caps.push({ n: t, o: add(a, scale(t, h)) });
+      }
+      fills.push({ shape: fill, name: edges[ei].name, c, d: u, a, caps });
+    }
+    let shape = body.shape;
+    let names = body.names;
+    for (const f of fills) {
+      const t0 = topoOf(shape);
+      const { shape: next, history } = K.boolean(shape, f.shape, "add");
+      try {
+        if (!R.isShape3D(next)) throw new Error("The fill did not give a solid");
+        const t1 = topoOf(next);
+        names = carryNames(history, [{ faces: t0.faces, hashes: t0.hashes, names }], t1, (cand) => {
+          if (!f.name) return;
+          // The round face of the fill: on the circle of the radius about the line of centers.
+          t1.fmeta.forEach((m, i) => {
+            if (!m.axis || Math.abs(m.axis.r - radius) > 1e-6 * (1 + radius)) return;
+            const off = sub(m.axis.p, f.c);
+            if (norm(cross(m.axis.d, f.d)) < 1e-6 && norm(sub(off, scale(f.d, dot(off, f.d)))) < 1e-6 * (1 + radius)) cand.add(t1.hashes[i], `${id}.f:${f.name}`, 0);
+          });
+          // The flat face where the fill stops, at the end of a face shorter than the radius. A face of the solid on
+          // the same plane keeps its own name, which ranks first.
+          for (const cap of f.caps)
+            t1.fmeta.forEach((m, i) => {
+              if (m.type !== "PLANE" || dot(m.n, cap.n) < 1 - 1e-9) return;
+              const p = t1.centerOf(i);
+              const off = sub(p, f.a);
+              if (Math.abs(dot(sub(p, cap.o), cap.n)) > 1e-7 * (1 + radius) || norm(sub(off, scale(f.d, dot(off, f.d)))) > 2 * radius) return;
+              cand.add(t1.hashes[i], `${id}.cap:${f.name}`, 2);
+            });
+        });
+        names = finishNames(names, next);
+        shape = next;
+      } finally {
+        history.dispose();
+      }
+    }
+    return { shape, names };
+  }
+
   /** Tilt faces of the solid; a tilted face keeps its name. */
   private draftFeature(body: Named, faces: any[], pull: V3, angle: number, plane: Frame): Named {
     const topo = topoOf(body.shape);
@@ -2252,12 +2395,12 @@ export class Engine {
   }
 
   /** Hollow the solid, opening the given faces. Inner walls are named after the outer faces they sit behind. */
-  private shellFeature(id: string, thickness: number, body: Named, open: any[]): Named {
+  private shellFeature(id: string, thickness: number, body: Named, open: any[], first: "arc" | "intersection" = "arc"): Named {
     const topo = topoOf(body.shape);
     const before = R.measureVolume(body.shape);
     // The kernel can hand back the body unchanged when the offset fails (chamfered corners, thin regions),
     // so each join type is tried and the result must hold less material than the body.
-    for (const join of ["arc", "intersection"] as const) {
+    for (const join of first === "intersection" ? (["intersection", "arc"] as const) : (["arc", "intersection"] as const)) {
       let made: ReturnType<typeof K.thicken> | null = null;
       try {
         made = K.thicken(body.shape, open, thickness, join);
@@ -2407,6 +2550,7 @@ export class Engine {
     const frames: Record<string, Frame> = {};
     const axes: Record<string, Line> = {};
     const marks: Record<string, FilletMark[]> = {};
+    const short: Record<string, number> = {};
     // Frames and axes are reported where the part ends up: moved with the part by each Orient later in the list.
     // Rolled back above an Orient, the part stays where that Orient put the part when last built.
     const view: Place[] = [];
@@ -2423,6 +2567,7 @@ export class Engine {
       if (e.error) errors[f.id] = e.error;
       if (e.frame) frames[f.id] = placeFrame(e.frame, moves);
       if (e.marks) marks[f.id] = e.marks.map((m) => ({ ...m, at: placePoint(m.at, moves) }));
+      if (e.short && !e.error) short[f.id] = e.short;
       if (e.axis) axes[f.id] = moves.length ? { p: placePoint(e.axis.p, moves), d: placeDir(e.axis.d, moves) } : e.axis;
     });
 
@@ -2459,6 +2604,7 @@ export class Engine {
       errors,
       frames,
       marks,
+      ...(Object.keys(short).length ? { short } : {}),
       axes,
       volume: 0,
       area: 0,

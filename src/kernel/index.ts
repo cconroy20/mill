@@ -81,6 +81,11 @@ export interface KernelOps {
   edgeBSpline(edge: any): { degree: number; poles: V3[]; weights?: number[]; knots: number[]; mults: number[] } | null;
   /** The smallest distance between two shapes and the two points that are that close. */
   distance(a: any, b: any): { distance: number; a: V3; b: V3 } | null;
+  /**
+   * The volume of a solid by adaptive integration to the relative error `eps`. The plain measure integrates each face at
+   * a fixed order, which can miss the volume under a B-spline face by a few parts in 100,000.
+   */
+  preciseVolume(solid: any, eps: number): number;
   vertex(p: V3): any;
   /** The stretch of its surface that a round face covers (hole recognition). `dispose` when done. */
   surfaceRange(face: any): { type: "cylinder" | "cone" | "other"; u0: number; u1: number; v0: number; v1: number; cylinder?: { p: V3; d: V3; r: number }; value(u: number, v: number): V3; dispose(): void };
@@ -598,6 +603,16 @@ const wasmOps: KernelOps = {
       d.delete?.();
     }
   },
+  preciseVolume(solid, eps) {
+    const oc: any = replicad.getOC();
+    const p = new oc.GProp_GProps();
+    try {
+      oc.BRepGProp.VolumeProperties(solid.wrapped, p, eps, false, false);
+      return p.Mass();
+    } finally {
+      p.delete?.();
+    }
+  },
   vertex: (p) => replicad.makeVertex(p),
   surfaceRange(face) {
     const oc: any = replicad.getOC();
@@ -719,6 +734,7 @@ function nativeOps(k: Addon): KernelOps {
       return { type: "circle", p: d.p, d: d.d, r: d.r };
     },
     distance: (a, b) => k.distance(a.wrapped, b.wrapped),
+    preciseVolume: (solid, eps) => k.volume(solid.wrapped, eps),
     vertex: (p) => R.cast(k.vertex(p)),
     surfaceRange(face) {
       const t = k.surfaceType(face.wrapped);

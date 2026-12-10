@@ -67,11 +67,14 @@ static Napi::Value Sub(const Napi::CallbackInfo& info) {
   });
 }
 
-// volume(shape), area(shape)
+// volume(shape, eps?), area(shape). With eps, the volume is integrated adaptively to that relative error.
 static Napi::Value Volume(const Napi::CallbackInfo& info) {
   return guarded(info, [&]() -> Napi::Value {
     GProp_GProps props;
-    BRepGProp::VolumeProperties(ShapeObj::Of(info[0]), props);
+    if (info.Length() > 1 && info[1].IsNumber())
+      BRepGProp::VolumeProperties(ShapeObj::Of(info[0]), props, info[1].As<Napi::Number>().DoubleValue(), Standard_False, Standard_False);
+    else
+      BRepGProp::VolumeProperties(ShapeObj::Of(info[0]), props);
     return Napi::Number::New(info.Env(), props.Mass());
   });
 }
