@@ -18,7 +18,12 @@
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepOffsetAPI_DraftAngle.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
+#include <BRepOffsetAPI_MakeOffset.hxx>
 #include <BRepOffsetAPI_MakePipe.hxx>
+#include <GeomAbs_JoinType.hxx>
+#include <TopExp_Explorer.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
@@ -274,6 +279,64 @@ static Napi::Value Loft(const Napi::CallbackInfo& info) {
     mk.Build();
     if (!mk.IsDone()) throw Napi::Error::New(info.Env(), "The loft could not be built");
     return ShapeObj::Make(info.Env(), mk.Shape());
+  });
+}
+
+// taper(face, step, angle): the prism of a flat face along `step` (normal to the face) whose walls lean by the angle
+// (radians; positive narrows the far end). The far end is the face offset in its plane by |step| * tan(angle), with
+// holes offset the other way; the walls are ruled surfaces between the two.
+static double areaOf(const TopoDS_Shape& face) {
+  GProp_GProps props;
+  BRepGProp::SurfaceProperties(face, props);
+  return props.Mass();
+}
+
+// The wire offset in its plane by d: outward (a larger area) for a positive d. The side that a lone wire offsets to
+// depends on its direction, so the result that has the wrong change of area is made again with the sign turned.
+static TopoDS_Wire offsetWire(Napi::Env env, const TopoDS_Wire& w, double d) {
+  BRepBuilderAPI_MakeFace mf(w, true);
+  if (!mf.IsDone()) throw Napi::Error::New(env, "The profile is not flat");
+  const double a0 = areaOf(mf.Face());
+  for (const double sign : {1.0, -1.0}) {
+    BRepOffsetAPI_MakeOffset mk(mf.Face(), GeomAbs_Intersection, false);
+    mk.Perform(sign * d);
+    if (!mk.IsDone()) throw Napi::Error::New(env, "The taper is too large for the profile");
+    TopExp_Explorer ex(mk.Shape(), TopAbs_WIRE);
+    if (!ex.More()) throw Napi::Error::New(env, "The taper is too large for the profile");
+    const TopoDS_Wire out = TopoDS::Wire(ex.Current());
+    BRepBuilderAPI_MakeFace of(out, true);
+    if (of.IsDone() && (areaOf(of.Face()) - a0) * d > 0) return out;
+  }
+  throw Napi::Error::New(env, "The taper is too large for the profile");
+}
+
+static TopoDS_Shape taperedPiece(Napi::Env env, const TopoDS_Wire& w, double d, const gp_Vec& step) {
+  gp_Trsf mv;
+  mv.SetTranslation(step);
+  TopoDS_Wire far = TopoDS::Wire(BRepBuilderAPI_Transform(offsetWire(env, w, d), mv, true).Shape());
+  BRepOffsetAPI_ThruSections mk(true, true, 1e-6);
+  mk.AddWire(w);
+  mk.AddWire(far);
+  mk.Build();
+  if (!mk.IsDone()) throw Napi::Error::New(env, "The tapered extrusion could not be built");
+  return mk.Shape();
+}
+
+static Napi::Value Taper(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    const TopoDS_Face face = TopoDS::Face(ShapeObj::Of(info[0]));
+    const gp_Vec step = toVec(info[1]);
+    const double d = -step.Magnitude() * std::tan(info[2].As<Napi::Number>().DoubleValue());
+    const TopoDS_Wire outer = BRepTools::OuterWire(face);
+    TopoDS_Shape out = taperedPiece(info.Env(), outer, d, step);
+    for (TopExp_Explorer ex(face, TopAbs_WIRE); ex.More(); ex.Next()) {
+      const TopoDS_Wire w = TopoDS::Wire(ex.Current());
+      if (w.IsSame(outer)) continue;
+      BRepAlgoAPI_Cut cut(out, taperedPiece(info.Env(), w, -d, step));
+      if (!cut.IsDone()) throw Napi::Error::New(info.Env(), "The tapered extrusion could not be built");
+      out = cut.Shape();
+    }
+    return ShapeObj::Make(info.Env(), out);
   });
 }
 
@@ -551,6 +614,7 @@ void initOps(Napi::Env env, Napi::Object exports) {
   addFn(env, exports, "revolve", Revolve);
   addFn(env, exports, "loft", Loft);
   addFn(env, exports, "pipe", Pipe);
+  addFn(env, exports, "taper", Taper);
   addFn(env, exports, "boolean", Boolean);
   addFn(env, exports, "booleanWithHistory", BooleanWithHistory);
   addFn(env, exports, "unify", Unify);

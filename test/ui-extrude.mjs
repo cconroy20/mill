@@ -99,6 +99,23 @@ await step("Direction: Edge runs the extrusion along a picked straight edge, Nor
   assert.ok(Math.abs(await vol() - before) < 1e-3, "back along the normal");
 });
 
+await step("Taper leans the walls in toward the far end of a blind extrude", async () => {
+  await page.evaluate((features) => { window.__r = window.mill.state.result; window.mill.setDocument({ format: "mill-part", version: 1, name: "extrude", units: "mm", features }); }, doc);
+  await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__r, null, { timeout: 30000 }); await waitBuild();
+  await page.evaluate(() => window.mill.actions.selectFeature("e2")); await waitBuild();
+  const before = await vol();
+  const d = (await feat("e2")).distance;
+  assert.equal(await page.locator('#inspector input[data-key="taper"]').count(), 1, "the panel has one Taper field");
+  await page.click('#inspector input[data-key="taper"]'); await page.keyboard.press("Meta+a"); await page.keyboard.type("10"); await page.keyboard.press("Enter"); await waitBuild();
+  assert.equal(await page.evaluate(() => window.mill.state.doc.features.find((g) => g.id === "e2").taper), 10);
+  // A 10 mm square pad d high whose far end is smaller by 2 d tan(10 degrees): a frustum.
+  const b = 10 - 2 * d * Math.tan((10 * Math.PI) / 180);
+  assert.ok(Math.abs(await vol() - (before - 100 * d + (d / 3) * (100 + 10 * b + b * b))) < 1e-3, "the frustum");
+  await page.click('#inspector input[data-key="taper"]'); await page.keyboard.press("Meta+a"); await page.keyboard.type("0"); await page.keyboard.press("Enter"); await waitBuild();
+  assert.equal(await page.evaluate(() => window.mill.state.doc.features.find((g) => g.id === "e2").taper), undefined);
+  assert.ok(Math.abs(await vol() - before) < 1e-3, "no taper, the straight pad");
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
 await browser.close(); await server.close();

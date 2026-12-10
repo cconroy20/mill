@@ -1008,3 +1008,26 @@ test("an extrude along a direction of its own runs along that line, on the side 
   assert.ok(r.errors.e, "a direction in the profile plane is refused");
   eng.dispose();
 });
+
+test("an extrude with a taper leans its walls in toward the far end", () => {
+  const eng = new Engine();
+  const t = Math.tan((8 * Math.PI) / 180);
+  const frustum = (a: number, h: number) => {
+    const b = a - 2 * h * t;
+    return (h / 3) * (a * a + a * b + b * b);
+  };
+  // A 20 mm square, 12 mm high: a square frustum whose far end is smaller by 2 h tan(8 degrees).
+  let r = eng.rebuild([sketch("s", XY, [{ type: "rect", x: 0, y: 0, w: 20, h: 20 }]), extrude("e", "s", 12, "add", { taper: 8 })]);
+  healthy(r, "taper");
+  close(r.volume, frustum(20, 12), 1e-6);
+  // A negative taper widens it, and a cut takes the same frustum from a block.
+  r = eng.rebuild([sketch("s", XY, [{ type: "rect", x: 0, y: 0, w: 20, h: 20 }]), extrude("e", "s", 12, "add", { taper: -8 })]);
+  healthy(r, "taper out");
+  close(r.volume, (12 / 3) * (400 + 20 * (20 + 2 * 12 * t) + (20 + 2 * 12 * t) ** 2), 1e-6);
+  // A hole in the profile widens as the walls lean in; a circle gives a cone.
+  r = eng.rebuild([sketch("s", XY, [{ type: "circle", x: 0, y: 0, r: 10 }, { type: "circle", x: 0, y: 0, r: 4 }]), extrude("e", "s", 10, "add", { taper: 8 })]);
+  healthy(r, "taper with a hole");
+  const cone = (r1: number, r2: number) => ((Math.PI * 10) / 3) * (r1 * r1 + r1 * r2 + r2 * r2);
+  close(r.volume, cone(10, 10 - 10 * t) - cone(4, 4 + 10 * t), 1e-6);
+  eng.dispose();
+});
