@@ -24,7 +24,7 @@ import type { BuildResult, EdgeMeta, FaceMeta } from "../engine.ts";
 import { K, R } from "../kernel/index.ts";
 import { add, bulgeThrough, cross, dot, frameOf, norm, projectEdge, scale, sub, toLocal, unit } from "../model.ts";
 import type { BodyScope, EdgeSig, ExtrudeFeature, FaceSig, FilletPoint, Feature, Frame, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, V2, V3 } from "../model.ts";
-import { readStream } from "./container.ts";
+import { liveConfig, readStream } from "./container.ts";
 import { solidFaces } from "./faces.ts";
 import type { NamePart, SolidFace, SolidFaces } from "./faces.ts";
 import { sldprtToStep } from "./index.ts";
@@ -61,7 +61,8 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   const n = f.record.name;
   if (folded.has(f.record.id)) return "skip";
   if (tree.planes.has(f.record.id) || /^Plane\d+$/.test(n)) return "skip";
-  if (c === "moProfileFeature_c" || /^(3D)?Sketch\d+$/.test(n)) return "sketch";
+  // A 3D sketch (a set of connection points or a path) adds nothing to the solid by itself.
+  if (c === "moProfileFeature_c" || c === "mo3DProfileFeature_c" || /^(3D)?Sketch\d+$/.test(n)) return "sketch";
   if (/HoleWzd/.test(c) || holes.has(f.record.id)) return "hole";
   if (c === "VarFillet_c" || /^VarFillet\d+$/.test(n)) return "varfillet";
   if (c === "Fillet_c" || /^Fillet\d+$/.test(n)) return "fillet";
@@ -86,8 +87,8 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   // Body-Delete/Keep: the record lists the versions it removes (a delete; how a keep is stored is not known).
   if (c === "moDeleteBody_c" || /^Body-Delete\/Keep\s*\d*$/.test(n)) return f.bodies ? "deletebodies" : "skip";
   if (c === "moMoveFace_c" || /^Move Face\d+$/.test(n)) return "moveface";
-  // Reference geometry, folders, annotations and cosmetic threads add nothing to the solid.
-  if (/Plane|Folder|Cabinet|Origin|RefPoint|RefAxis|CoordSys|CosmeticThread|PLine|Attribute|Sensor|Light|Camera|Comment|Note|Eqn/.test(c)) return "skip";
+  // Reference geometry, folders, annotations, cosmetic threads and the freeze bar add nothing to the solid.
+  if (/Plane|Folder|Cabinet|Origin|RefPoint|RefAxis|CoordSys|CosmeticThread|LockFeature|PLine|Attribute|Sensor|Light|Camera|Comment|Note|Eqn/.test(c)) return "skip";
   // A feature of a class the reader could not name: passed over when it makes no face of the solid (the gate at the
   // end catches a feature that changed the solid all the same).
   if (c.startsWith("#") && !naming.has(f.record.id)) return "skip";
@@ -106,6 +107,8 @@ interface Made {
   sides?: Map<number, string>;
   /** Fillet and chamfer faces: the Mill face name of each face of the feature, by SolidWorks name. */
   faces?: Map<string, string>;
+  /** The profile was read from the end cap of the stored solid: the start cap of Mill is the end cap of the file. */
+  contour?: true;
   /** A pattern: copy k of a face is the face of the source named with @k. */
   pattern?: true;
   /** A mirror of features: face copies are the faces of the source with ~m. */
@@ -515,10 +518,14 @@ export class FeatureImporter {
    * Drafts of extrudes whose lean the stored faces left open (no side face of the extrude is left in the stored solid):
    * the Mill draft, its name and the body it drafts. A later cut kept to that body that removes nothing turns the lean.
    */
+  /** The profiles read from an end cap of the stored solid (see contour). */
+  private contoured = new Set<string>();
   private openDrafts: { id: string; name: string; body: string | undefined }[] = [];
 
   constructor(bytes: Uint8Array) {
-    const stream = readStream(bytes, "Contents/Config-0-ResolvedFeatures");
+    // A part with several configurations stores one feature tree for each: the tree of the configuration that holds the
+    // live solid is the one that built it.
+    const stream = readStream(bytes, `Contents/Config-${liveConfig(bytes)}-ResolvedFeatures`) ?? readStream(bytes, "Contents/Config-0-ResolvedFeatures");
     if (!stream) throw new Fail("The file holds no feature tree that Mill can read");
     this.stream = stream;
     this.solid = solidFaces(bytes);
@@ -944,7 +951,7 @@ export class FeatureImporter {
       // numbers the separate outlines of the profile; Mill names the caps of the second and later outlines with #k.
       const v = n.values;
       if ((v.length === 1 || v[1] === -1) && m.sides?.has(v[0])) return `${m.id}.${m.sides.get(v[0])}${m.suffix ?? ""}`;
-      if (v.length >= 2 && (v[0] === 0 || v[0] === 1) && v[1] >= 0 && v.slice(2).every((x) => x === 0)) return `${m.id}.${v[0] === 0 ? "start" : "end"}${m.suffix ?? ""}`;
+      if (v.length >= 2 && (v[0] === 0 || v[0] === 1) && v[1] >= 0 && v.slice(2).every((x) => x === 0)) return `${m.id}.${(v[0] === 0) !== !!m.contour ? "start" : "end"}${m.suffix ?? ""}`;
       return null;
     }
     return m.faces?.get(nameKey(n)) ?? null;
@@ -1110,12 +1117,27 @@ export class FeatureImporter {
         segs.push({ id: next++, a: at([a.x, a.y]), b: at([b.x, b.y]), ...(g.spline ? { spline: g.spline } : {}) });
       }
     });
+    // The end cap of the finished part also borders holes that later features cut through it. A circle is a loop of the
+    // profile only if the feature has a round wall of that radius about the center: the stored walls of the feature say.
+    const walls = (this.solid?.faces ?? []).filter((g) => g.type === "CYLINDER" && g.p && g.a && g.r !== undefined && g.names.some((nm) => nm[0]?.feature === f.record.id));
+    const own = (q: { x: number; y: number; r: number }): boolean => {
+      const c = add(fr.o, add(scale(fr.x, q.x), scale(fr.y, q.y)));
+      return walls.some((g) => {
+        const v = sub(c, g.p!);
+        return Math.abs(g.r! - q.r) < 1e-6 * (1 + q.r) && norm(sub(v, scale(g.a!, dot(g.a!, v)))) < 1e-6 * (1 + q.r);
+      });
+    };
+    for (let k = profiles.length - 1; k >= 0; k--) {
+      const q = profiles[k];
+      if (q.type === "circle" && !own(q)) profiles.splice(k, 1);
+    }
     if (segs.length) profiles.unshift({ type: "path", pts, segs, next });
     if (!profiles.length) throw new Fail(`The end cap of ${sk.name} has no edges`);
     if (segs.some((g) => g.spline)) this.splined = true;
     this.lastSw = sw;
     let id = `sw${sk.id}c`;
     while (this.doc.some((g) => g.id === id)) id += `_${f.record.id}`;
+    this.contoured.add(id);
     this.doc.push({ id, name: sk.name.replace(/^Sketch(\d+)/, "Profile$1"), type: "sketch", plane, profiles });
     this.notes.push(`${sk.name}: contour read from the end cap of the stored solid`);
     return { id, sides: new Map() };
@@ -1259,8 +1281,10 @@ export class FeatureImporter {
     const sk = this.doc.find((g) => g.id === v.sketch) as SketchFeature;
     const fr = frameOf(sk.plane);
     const sign = (v.op === "cut" ? -1 : 1) * (v.flip ? -1 : 1);
-    const s0 = v.symmetric ? (-sign * v.distance) / 2 : v.distance2 !== undefined ? -sign * v.distance2 : 0;
-    const s1 = s0 + sign * (v.distance + (v.distance2 ?? 0));
+    // A profile read from the end cap (see contour) lies on that cap: the extrude runs from the end cap to the start cap.
+    const fromEnd = this.contoured.has(v.sketch) && !v.symmetric && v.distance2 === undefined;
+    const s0 = fromEnd ? sign * v.distance : v.symmetric ? (-sign * v.distance) / 2 : v.distance2 !== undefined ? -sign * v.distance2 : 0;
+    const s1 = fromEnd ? 0 : s0 + sign * (v.distance + (v.distance2 ?? 0));
     const tol = 1e-6 * (1 + v.distance + Math.hypot(...fr.o));
     for (const face of this.solid?.faces ?? []) {
       if (face.type !== "PLANE" || !face.p || !face.n) continue;
@@ -1294,7 +1318,18 @@ export class FeatureImporter {
       if (face.type !== "PLANE" || !face.p || !face.n || Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
       // A cap carries a name for each loop of the profile, so any of the names of the feature may be the cap's.
       const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && x.values[0] === 1 && x.values.slice(1).every((y) => y === 0 || y === 100000));
-      if (part) return Math.abs(dot(sub(face.p, fr.o), fr.n));
+      if (part) {
+        const h = Math.abs(dot(sub(face.p, fr.o), fr.n));
+        if (h > 1e-6 * (1 + Math.hypot(...fr.o))) return h;
+        // A profile read from the end cap itself lies on it: the depth is the gap to the start cap.
+        let gap = 0;
+        for (const g of this.solid?.faces ?? []) {
+          if (g.type !== "PLANE" || !g.p || !g.n || Math.abs(Math.abs(dot(g.n, fr.n)) - 1) > 1e-9) continue;
+          const st = g.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && x.values[0] === 0 && x.values.slice(1).every((y) => y === 0));
+          if (st) gap = Math.max(gap, Math.abs(dot(sub(g.p, fr.o), fr.n)));
+        }
+        return gap;
+      }
     }
     // A cap named as a start cap that lies off the profile plane is the end cap seen from the other side (a boss
     // whose profile plane is clear of the part).
@@ -1416,6 +1451,8 @@ export class FeatureImporter {
     if (!versions.length) throw new Fail("The depth of this feature is not read yet");
     this.made.set(f.record.id, { id, kind, sides });
     this.choose(f, kind, versions);
+    // A profile read from the end cap runs from the end cap to the start cap: Mill's start cap is the end cap of the file.
+    if (this.contoured.has(sketch)) this.made.get(f.record.id)!.contour = true;
     if (isThin) {
       // Keep only the profile that the chosen version uses.
       const used = (this.doc[this.doc.length - 1] as ExtrudeFeature).sketch;
@@ -1577,6 +1614,9 @@ export class FeatureImporter {
   private upToSurface(f: SwFeature, kind: "extrude" | "cut", base: Omit<ExtrudeFeature, "distance">, flip: boolean, d1: number, why: string): Version | null {
     const up = this.endSurface(f);
     if (!up) return null;
+    // A flat surface that the extrude runs along cannot end it: the depth of the record stands.
+    const along = frameOf((this.doc.find((g) => g.id === base.sketch) as SketchFeature).plane).n;
+    if (!up.t && Math.abs(dot(up.n, along)) < 1e-6) return null;
     const tol = 1e-6 * this.vt + 1e-6;
     const adds = kind === "extrude";
     let blind: Trial | null = null;
@@ -1709,6 +1749,9 @@ export class FeatureImporter {
       // its direction 1 points to, so the reversed version is the one whose caps agree when the file says reversed.
       versions.push({ label: `${why}${d1} mm each way`, feature: { ...base, distance: 2 * d1, symmetric: true } });
       versions.push({ label: `${why}${d1} mm each way, reversed`, feature: { ...base, distance: 2 * d1, symmetric: true, flip: true }, other: true });
+      // The second direction can be switched off in the record while its depth stays: one way, in either direction.
+      versions.push({ label: `${why}${d1} mm one way`, feature: { ...base, distance: d1 } });
+      versions.push({ label: `${why}${d1} mm one way, reversed`, feature: { ...base, distance: d1, flip: true }, other: true });
     }
     else {
       // The end condition was not found. A feature with no depth of its own (the other outlines of a sketch) has the
@@ -2878,7 +2921,15 @@ export class FeatureImporter {
       this.tied = [];
       const m = this.edgeOf(e, r, taken);
       const extra = this.tied.filter((x) => !taken.has(x));
-      if (!m) throw new Fail(`Edge ${k + 1} of ${f.record.name} was not found in the part as rebuilt`);
+      if (!m) {
+        // An edge that left no face in the stored solid and is not in the part as rebuilt (a wall that Mill merged into
+        // an older face, or a corner that later features took away) is left out: the final volume check catches a blend that mattered.
+        if (!kept(k)) {
+          this.notes.push(`${f.record.name}: edge ${k + 1} is not in the part as rebuilt and left no face in the stored solid, so it is left out`);
+          return;
+        }
+        throw new Fail(`Edge ${k + 1} of ${f.record.name} was not found in the part as rebuilt`);
+      }
       for (const x of [m, ...extra]) {
         taken.add(x);
         sigs.push({ m: x.m, d: x.d, type: x.type, len: x.len, adj: x.adj, ...(x.name ? { name: x.name } : {}) });
@@ -2888,6 +2939,10 @@ export class FeatureImporter {
       // Edge k makes the face (feature, k + 1).
       if (m.name) faces.set(`${f.record.id}:${k + 1}`, `${id}.f:${m.name}`);
     });
+    if (!sigs.length) {
+      this.notes.push(`${f.record.name}: no edge of this ${kind} is left, so it is left out`);
+      return;
+    }
     this.made.set(f.record.id, { id, kind, faces });
     if (angle !== undefined) {
       const a = angle;

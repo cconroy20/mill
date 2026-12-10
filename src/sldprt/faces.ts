@@ -117,7 +117,7 @@ export function solidFaces(bytes: Uint8Array): SolidFaces | null {
   // Inner levels may name features that start no name of their own.
   for (const f of faces)
     for (const L of f.raw)
-      for (let p = 4; p + 3 < L.length; p++) if (L[p + 3] === 0 && L[p + 2] > 1.2e9 && L[p + 2] < 1.9e9 && !times.has(L[p + 1])) times.set(L[p + 1], L[p + 2]);
+      for (let p = 4; p + 3 < L.length; p++) if (L[p + 3] === 0 && L[p + 2] > 9e8 && L[p + 2] < 1.9e9 && !times.has(L[p + 1])) times.set(L[p + 1], L[p + 2]);
   for (const f of faces) f.names = f.raw.map((L) => splitName(L, times));
   return { faces, times };
 }
