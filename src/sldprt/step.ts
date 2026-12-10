@@ -521,7 +521,7 @@ class Mapper {
         }
       }
       if (!nc) {
-        const [pts, tangents] = this.intersectionCurve(c);
+        const [pts, tangents] = this.intersectionCurve(c, pStart, pEnd, sensePos);
         nc = G.interpolateCubic(pts, tangents);
       }
       this.warn("intersection_curve", "intersection_curve: surface/surface intersection edges approximated by interpolating cubic splines through the XT chart points");
@@ -748,9 +748,13 @@ class Mapper {
     return nc;
   }
 
-  /** Chart points (with terminators), refined on the two surfaces when possible. */
-  private intersectionCurve(c: XtNode): [Vec[], Vec[] | null] {
-    const pts = this.intersectionPoints(c);
+  /**
+   * Chart points (with terminators), refined on the two surfaces when possible. Of a closed curve, with the ends of the
+   * edge given, only the run between them: two edges can share one closed curve, each along a part of the loop.
+   */
+  private intersectionCurve(c: XtNode, pStart: Vec | null = null, pEnd: Vec | null = null, along = true): [Vec[], Vec[] | null] {
+    let pts = this.intersectionPoints(c);
+    if (pStart && pEnd) pts = (along ? runOfLoop(pts, pStart, pEnd) : runOfLoop(pts, pEnd, pStart)) ?? pts;
     const evs = this.intersectionEvaluators(c);
     if (!evs) return [pts, null];
     const tans = tangentsFromSurfaces(pts, evs);
@@ -1198,6 +1202,42 @@ class Mapper {
     const geo = w.add(`(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#${unc}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#${mm},#${rad},#${sr}))REPRESENTATION_CONTEXT('Context3D','3D'))`);
     return { app, pc, pdc, geo };
   }
+}
+
+/**
+ * The run of a closed chain of points (first point = last) from `a` forward to `b`, each placed on the chain where it
+ * lies nearest; null for an open chain, or for ends too close together to tell the run apart.
+ */
+function runOfLoop(pts: Vec[], a: Vec, b: Vec): Vec[] | null {
+  const n = pts.length - 1;
+  if (n < 3 || dist(pts[0], pts[n]) > 1e-9 || dist(a, b) < 1e-9) return null;
+  // Where a point lies along the chain: the index of its segment plus the fraction of the way along it.
+  const at = (p: Vec): number => {
+    let best = Infinity;
+    let pos = 0;
+    for (let i = 0; i < n; i++) {
+      const q = pts[i];
+      const d = sub(pts[i + 1], q);
+      const len2 = dot(d, d);
+      const t = len2 > 0 ? Math.max(0, Math.min(1, dot(sub(p, q), d) / len2)) : 0;
+      const e = dist(p, add(q, mul(d, t)));
+      if (e < best) {
+        best = e;
+        pos = i + t;
+      }
+    }
+    return pos;
+  };
+  const sa = at(a);
+  let sb = at(b);
+  if (sb <= sa) sb += n;
+  const out: Vec[] = [a];
+  for (let k = Math.floor(sa) + 1; k < sb; k++) {
+    const q = pts[k % n];
+    if (dist(q, a) > 1e-9 && dist(q, b) > 1e-9) out.push(q);
+  }
+  out.push(b);
+  return out;
 }
 
 function boxAdd(box: Box, p: Vec): void {
