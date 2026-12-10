@@ -227,6 +227,12 @@ export interface ExtrudeFeature extends FeatureBase, BodyScope {
    * of the plane the normal points to, or the other side with `flip`. Must leave the profile plane.
    */
   along?: V3;
+  /**
+   * The walls lean in by this angle (degrees) from the profile to the far end, so that the far end is smaller by
+   * depth x tan(angle) all round (SolidWorks: Draft outward off). Negative leans out. Needs a blind End, one direction,
+   * and the direction of the profile normal.
+   */
+  taper?: number;
 }
 
 export interface RevolveFeature extends FeatureBase, BodyScope {

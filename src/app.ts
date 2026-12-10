@@ -3596,7 +3596,7 @@ function renderInspectorBody(): void {
         const sym = checkField("Symmetric about the profile plane", () => !!f.symmetric, (v) =>
           edit(() => {
             f.symmetric = v || undefined;
-            if (v) f.distance2 = undefined;
+            if (v) f.distance2 = f.taper = undefined;
           }),
         );
         el.append(sym);
@@ -3605,13 +3605,18 @@ function renderInspectorBody(): void {
         const dir2 = checkField("Direction 2", () => f.distance2 !== undefined, (v) =>
           edit(() => {
             f.distance2 = v ? f.distance : undefined;
-            if (v) f.symmetric = undefined;
+            if (v) f.symmetric = f.taper = undefined;
             dropExpr(f, "distance2");
           }),
         );
         dir2.title = "Also extrude to the other side of the profile plane, to a second distance of its own. The first distance runs the way the arrow points";
         el.append(dir2);
         if (f.distance2 !== undefined) el.append(numField("distance2", "Distance 2", () => f.distance2 ?? 0, set(f, "distance2"), { min: 0.001, slider: lengthSlider(f.distance2) }));
+      }
+      if (blind && f.distance2 === undefined && !f.symmetric && !f.along) {
+        const taper = numField("taper", "Taper", () => f.taper ?? 0, (v, phase) => edit(() => (f.taper = v ? v : undefined), phase), { unit: "°", min: -89, max: 89, step: 1, slider: [-15, 15] });
+        taper.title = "The walls lean in by this angle toward the far end (0 = straight). Negative leans out";
+        el.append(taper);
       }
       const dirField = segField("Direction", [["normal", "Normal"], ["edge", "Edge"]], () => (f.along || (m.kind === "pickRefs" && m.slot === "along") ? "edge" : "normal"), (v) => {
         if (v === "normal") {

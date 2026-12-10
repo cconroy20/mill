@@ -1151,7 +1151,7 @@ export class FeatureImporter {
   /**
    * A sketch with no placement (a contour chosen on model edges, in the sketch of a derived feature): its profile is
    * the end cap of the feature in the stored solid, read edge by edge (lines, arcs, circles, exact B-splines), in the
-   * plane of the cap. The normal of the stored cap points into the material, the way the feature runs.
+   * plane of the cap. The feature runs into the material, against the outward normal of the stored cap.
    */
   private contour(sk: SwSketch, f: SwFeature): { id: string; sides: Map<number, string> } {
     let cap: SolidFace | undefined;
@@ -1161,7 +1161,8 @@ export class FeatureImporter {
       if (part) cap = face;
     }
     if (!cap) return this.wallContour(sk, f);
-    const sw: SwFrame = { ...MODEL, o: cap.p!, n: cap.n! };
+    // The stored normal of a plane can point either way: the extrude runs into the material, against the normal that points out.
+    const sw: SwFrame = { ...MODEL, o: cap.p!, n: cap.out ? scale(cap.out, -1) : cap.n! };
     const plane = basePlaneOf(sw);
     if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
     const fr = frameOf(plane);
@@ -1321,6 +1322,8 @@ export class FeatureImporter {
       this.notes.push(`${f.record.name}: ${v.label}${this.swSense(v.feature)}`);
       return;
     }
+    // A trial measures the part against the stored solid with booleans, which can stall for good on exact B-spline walls.
+    if (this.splined) throw new Fail(`${f.record.name}: ${versions.length} versions fit the caps, and a part with free-form walls cannot be measured against the stored solid to tell them apart`);
     let best: (Version & Trial) | null = null;
     const errors: string[] = [];
     for (let pass = 0; pass < 2 && !(best && best.right > tol); pass++) {
@@ -2440,6 +2443,9 @@ export class FeatureImporter {
       const q = scale(add(scale(cross(o.g.n, d), dot(m.n, m.c)), scale(cross(d, m.n), dot(o.g.n, o.g.p))), 1 / dd);
       return Math.abs(dot(c.g.n, d)) < 1e-6 && Math.abs(dot(sub(q, c.g.p), c.g.n)) < 1e-6 * (1 + norm(q));
     };
+    // Every wall of a free-form extrude drafted about its start cap: the kernel cannot draft such walls, but the extrude
+    // itself can be tapered (Extrude, Taper).
+    if (this.foldTaper(f, named, rad)) return;
     let best: { neutral: Entry; faces: Entry[] } | null = null;
     let bestScore = [-1, -1];
     for (const c of named) {
@@ -2557,6 +2563,79 @@ export class FeatureImporter {
       }
     }
     this.choose(f, "draft", sides.size === 1 ? [versions[[...sides][0] ? 1 : 0]] : versions, "both");
+  }
+
+  /**
+   * A draft that tilts every side wall of one extrude, all of them free-form (extruded splines), about its start cap:
+   * the extrude is tapered instead, since the kernel cannot draft such walls. Which way the walls lean the stored solid
+   * settles: the wall of the part as rebuilt lies on the stored solid for the right sign only. False when the draft is
+   * of another kind (the caller then drafts as usual).
+   */
+  private foldTaper(f: SwFeature, named: { n: SwFaceName; g: SolidFace }[], rad: number): boolean {
+    const walls = named.filter((x) => x.g.type === "B_SURFACE" && !x.n.inner);
+    if (!walls.length) return false;
+    const owner = walls[0].n.feature;
+    if (walls.some((x) => x.n.feature !== owner)) return false;
+    const made = this.made.get(owner);
+    if (made?.kind !== "extrude") return false;
+    // The neutral face is the start cap of the extrude.
+    const startName = `${made.id}.start${made.suffix ?? ""}`;
+    if (!named.some((x) => x.g.type === "PLANE" && !x.n.inner && x.n.feature === owner && (this.millName(x.n) === startName || (!!made.suffix && this.millName(x.n) === `${made.id}.end${made.suffix}`)))) return false;
+    // All the side walls of the extrude in the stored solid are among the faces drafted.
+    const sides = (this.solid?.faces ?? []).filter((g) => g.names.some((nm) => nm[0]?.feature === owner && nm[0].values.length === 3 && nm[0].values[1] === -1));
+    if (!sides.length || sides.some((g) => g.type !== "B_SURFACE" || !walls.some((x) => x.g === g))) return false;
+    const ext = this.doc.find((g) => g.id === made.id && g.type === "extrude") as ExtrudeFeature | undefined;
+    if (!ext || !this.contoured.has(ext.sketch)) return false;
+    if (ext.taper) {
+      // The mirror image of an extrude already tapered: the mirror follows the taper, so the draft is done.
+      if (!made.suffix || Math.abs(Math.abs(ext.taper) - (rad * 180) / Math.PI) > 1e-9) return false;
+      this.notes.push(`${f.record.name}: the mirror of ${ext.name} follows its taper`);
+      return true;
+    }
+    const rebuilt = (): string[] => (this.last ?? this.build()).faces.filter((x) => x.name?.startsWith(`${made.id}.s`) && !x.name.endsWith("~m")).map((x) => x.name!);
+    const names = rebuilt();
+    if (!names.length) return false;
+    const score = (sign: number): number => {
+      ext.taper = sign * ((rad * 180) / Math.PI);
+      const r = this.build();
+      if (r.errors[ext.id]) return Infinity;
+      // A wall tilted the right way lies on the stored solid, the other way it lies off it: the sample points of the walls
+      // that are clear of the start cap (the pivot) say which, by their mean gap to the stored solid.
+      const start = r.faces.find((q) => q.name === startName);
+      if (!start) return Infinity;
+      const topo = topoOf(this.eng.body);
+      const here = r.faces.map((q, i) => (q.name?.startsWith(`${made.id}.s`) && !q.name.endsWith("~m") ? i : -1)).filter((i) => i >= 0);
+      let sum = 0, count = 0;
+      for (const i of here) {
+        if (!topo.faces[i]) return Infinity;
+        const vs = topo.faces[i].mesh({ tolerance: 0.5, angularTolerance: 0.3 }).vertices as ArrayLike<number>;
+        const n = Math.floor(vs.length / 3);
+        const step = Math.max(1, Math.floor(n / 150));
+        for (let j = 0; j < n; j += step) {
+          const q: V3 = [vs[3 * j], vs[3 * j + 1], vs[3 * j + 2]];
+          if (Math.abs(dot(sub(q, start.c), start.n)) < 5) continue;
+          const pt = K.vertex(q);
+          try {
+            sum += K.distance(pt, this.target)?.distance ?? Infinity;
+          } finally {
+            pt.delete?.();
+          }
+          count++;
+        }
+      }
+      return count ? sum / count : Infinity;
+    };
+    const sc = [score(1), score(-1)];
+    if (!Number.isFinite(sc[0]) && !Number.isFinite(sc[1])) {
+      ext.taper = undefined;
+      this.build();
+      return false;
+    }
+    ext.taper = (sc[0] <= sc[1] ? 1 : -1) * ((rad * 180) / Math.PI);
+    this.build();
+    this.base = null;
+    this.notes.push(`${f.record.name}: tapers ${ext.name} by ${Math.abs(ext.taper).toPrecision(6)} degrees (its walls are free-form)`);
+    return true;
   }
 
   /**
