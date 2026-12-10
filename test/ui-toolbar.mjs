@@ -116,10 +116,12 @@ await step("Push/Pull with no face asks for one; Loft clicked too early explains
   assert.match(await page.textContent("#inspector"), /A loft is one solid through two or more profiles/);
   assert.match(await page.textContent('#inspector [data-key="guide-now"]'), /no profile a loft can use yet/);
   assert.equal(await page.evaluate(() => window.mill.state.doc.features.length), n);
-  // The button of the panel starts a profile.
+  // The button of the panel starts a profile for the loft. Loft stays lit, and the prompt names the loft.
   await page.click('#inspector [data-key="guide-profile"]'); await settle(300);
   assert.equal(await page.evaluate(() => window.mill.state.mode.kind), "pickPlane");
-  assert.ok(await page.evaluate(() => document.querySelector('#tools [data-tool="Profile"]').classList.contains("active")));
+  assert.equal(await page.evaluate(() => window.mill.state.mode.then), "loft");
+  assert.ok(await page.evaluate(() => document.querySelector('#tools [data-tool="Loft"]').classList.contains("active") && !document.querySelector('#tools [data-tool="Profile"]').classList.contains("active")));
+  assert.match(await page.textContent("#banner"), /A profile for the loft/);
   await page.keyboard.press("Escape"); await settle(200);
   // Extrude asking for a plane lights Extrude, not Profile.
   await page.click('#tools [data-tool="Extrude"]'); await settle(300);

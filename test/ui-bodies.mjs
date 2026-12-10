@@ -99,9 +99,10 @@ await step("a cut has a Bodies picker, all bodies ticked", async () => {
 await step("Mirror can copy chosen bodies", async () => {
   await rebuilt(() => window.mill.actions.toolMirror());
   await settle(300);
-  assert.ok(await page.locator("#inspector .seg button", { hasText: "Bodies" }).count());
+  // Picked bodies is a choice of the Mirror menu, beside the whole part and the single features.
+  assert.ok(await page.locator('#inspector [data-key="mirror-source"] option', { hasText: "Picked bodies" }).count());
   await snap("08-mirror-part");
-  await page.locator("#inspector .seg button", { hasText: "Bodies" }).click(); await waitBuild();
+  await page.selectOption('#inspector [data-key="mirror-source"]', { label: "Picked bodies" }); await waitBuild();
   const f = await mill(() => window.mill.state.doc.features.at(-1));
   assert.deepEqual(f.bodies, ["a"]);
   assert.equal((await bodyIds()).length, 4);

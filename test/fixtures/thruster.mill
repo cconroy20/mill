@@ -1,0 +1,630 @@
+{
+ "format": "mill-part",
+ "version": 1,
+ "name": "Thruster",
+ "units": "mm",
+ "features": [
+  {
+   "id": "sk_mxhi8g472",
+   "type": "sketch",
+   "name": "Profile 1",
+   "plane": {
+    "kind": "base",
+    "name": "XZ"
+   },
+   "profiles": [
+    {
+     "type": "path",
+     "pts": [
+      {
+       "id": 1,
+       "x": 0,
+       "y": 0
+      },
+      {
+       "id": 2,
+       "x": 35,
+       "y": 0
+      },
+      {
+       "id": 3,
+       "x": 35,
+       "y": 10
+      },
+      {
+       "id": 6,
+       "x": 15,
+       "y": 80
+      },
+      {
+       "id": 8,
+       "x": 30,
+       "y": 105
+      },
+      {
+       "id": 9,
+       "x": 30,
+       "y": 145
+      },
+      {
+       "id": 10,
+       "x": 0,
+       "y": 145
+      }
+     ],
+     "segs": [
+      {
+       "id": 4,
+       "a": 1,
+       "b": 2
+      },
+      {
+       "id": 5,
+       "a": 2,
+       "b": 3
+      },
+      {
+       "id": 7,
+       "a": 3,
+       "b": 6,
+       "spline": {
+        "through": [
+         [
+          30,
+          35
+         ],
+         [
+          21,
+          60
+         ]
+        ]
+       }
+      },
+      {
+       "id": 11,
+       "a": 6,
+       "b": 8
+      },
+      {
+       "id": 12,
+       "a": 8,
+       "b": 9
+      },
+      {
+       "id": 13,
+       "a": 9,
+       "b": 10
+      },
+      {
+       "id": 14,
+       "a": 10,
+       "b": 1
+      }
+     ],
+     "next": 15
+    }
+   ]
+  },
+  {
+   "id": "rv_mxhi8g573",
+   "type": "revolve",
+   "name": "Revolve 1",
+   "sketch": "sk_mxhi8g472",
+   "axis": "y",
+   "angle": 360,
+   "op": "add"
+  },
+  {
+   "id": "sh_mxhi8he64",
+   "type": "shell",
+   "name": "Shell 1",
+   "thickness": 3,
+   "faces": [
+    {
+     "c": [
+      7.105427357601002e-15,
+      7.795668872339382e-15,
+      0
+     ],
+     "n": [
+      0,
+      0,
+      -1
+     ],
+     "name": "rv_mxhi8g573.s0.g4"
+    }
+   ],
+   "exprs": {
+    "thickness": "t"
+   }
+  },
+  {
+   "id": "sk_mxhi8huc5",
+   "type": "sketch",
+   "name": "Profile 2",
+   "plane": {
+    "kind": "face",
+    "sig": {
+     "c": [
+      0,
+      3.8600154000813544e-15,
+      145
+     ],
+     "n": [
+      0,
+      0,
+      1
+     ],
+     "name": "rv_mxhi8g573.s0.g13"
+    }
+   },
+   "profiles": [
+    {
+     "type": "circle",
+     "x": 0,
+     "y": 0,
+     "r": 50
+    }
+   ]
+  },
+  {
+   "id": "ex_mxhi8hun6",
+   "type": "extrude",
+   "name": "Extrude 1",
+   "sketch": "sk_mxhi8huc5",
+   "distance": 10,
+   "op": "add"
+  },
+  {
+   "id": "pp_mxhi8ima7",
+   "type": "pushpull",
+   "name": "Push/Pull 1",
+   "face": {
+    "c": [
+     -1.2434497875801753e-14,
+     8.058917261265746e-15,
+     145
+    ],
+    "n": [
+     0,
+     0,
+     -1
+    ],
+    "name": "ex_mxhi8hun6.start"
+   },
+   "distance": 4
+  },
+  {
+   "id": "fl_mxhi8iy68",
+   "name": "Fillet 1",
+   "edges": [
+    {
+     "m": [
+      -30,
+      3.67394039744206e-15,
+      141
+     ],
+     "d": [
+      -1.2246467991473532e-16,
+      -1,
+      0
+     ],
+     "type": "CIRCLE",
+     "len": 188.4955592153876,
+     "adj": [
+      {
+       "t": "PLANE",
+       "n": [
+        0,
+        0,
+        -1
+       ]
+      },
+      {
+       "t": "CYLINDRE"
+      }
+     ],
+     "name": "ex_mxhi8hun6.start|rv_mxhi8g573.s0.g12"
+    }
+   ],
+   "type": "fillet",
+   "radius": 4
+  },
+  {
+   "id": "ch_mxhi8jnp9",
+   "name": "Chamfer 1",
+   "edges": [
+    {
+     "m": [
+      50,
+      6.123233995736766e-15,
+      155
+     ],
+     "d": [
+      1.2246467991473532e-16,
+      -1,
+      0
+     ],
+     "type": "CIRCLE",
+     "len": 314.15926535897927,
+     "adj": [
+      {
+       "t": "CYLINDRE"
+      },
+      {
+       "t": "PLANE",
+       "n": [
+        0,
+        0,
+        1
+       ]
+      }
+     ],
+     "name": "ex_mxhi8hun6.end|ex_mxhi8hun6.s0.0"
+    }
+   ],
+   "type": "chamfer",
+   "distance": 1
+  },
+  {
+   "id": "ho_mxhi8kooa",
+   "type": "hole",
+   "name": "Hole 1",
+   "face": {
+    "c": [
+     -7.105427357601002e-15,
+     3.858407730193773e-15,
+     155
+    ],
+    "n": [
+     0,
+     0,
+     1
+    ],
+    "name": "ex_mxhi8hun6.end"
+   },
+   "positions": [
+    [
+     42,
+     0
+    ]
+   ],
+   "kind": "counterbore",
+   "standard": "iso",
+   "size": "M5",
+   "fit": "normal",
+   "diameter": 5.5,
+   "throughAll": true,
+   "depth": 12.5,
+   "cboreDia": 10,
+   "cboreDepth": 5
+  },
+  {
+   "id": "pt_mxhi8l80b",
+   "type": "pattern",
+   "name": "Pattern 1",
+   "source": "ho_mxhi8kooa",
+   "kind": "circular",
+   "axis": "z",
+   "count": 6,
+   "spacing": 360
+  },
+  {
+   "id": "sk_mxhi8ma9c",
+   "type": "sketch",
+   "name": "Profile 3",
+   "plane": {
+    "kind": "face",
+    "sig": {
+     "c": [
+      8.881784197001252e-16,
+      7.946183021887696e-15,
+      155
+     ],
+     "n": [
+      0,
+      0,
+      1
+     ],
+     "name": "ex_mxhi8hun6.end"
+    }
+   },
+   "profiles": [
+    {
+     "type": "circle",
+     "x": 0,
+     "y": 0,
+     "r": 24
+    }
+   ]
+  },
+  {
+   "id": "pl_mxhi8mayd",
+   "type": "plane",
+   "name": "Plane 1",
+   "from": {
+    "kind": "face",
+    "sig": {
+     "c": [
+      8.881784197001252e-16,
+      7.946183021887696e-15,
+      155
+     ],
+     "n": [
+      0,
+      0,
+      1
+     ],
+     "name": "ex_mxhi8hun6.end"
+    }
+   },
+   "angle": 0,
+   "offset": 30
+  },
+  {
+   "id": "sk_mxhi8neke",
+   "type": "sketch",
+   "name": "Profile 4",
+   "plane": {
+    "kind": "datum",
+    "id": "pl_mxhi8mayd"
+   },
+   "profiles": [
+    {
+     "type": "rect",
+     "x": 0,
+     "y": 0,
+     "w": 36,
+     "h": 36,
+     "cr": 6
+    }
+   ]
+  },
+  {
+   "id": "lf_mxhi8nf1f",
+   "type": "loft",
+   "name": "Loft 1",
+   "sketches": [
+    "sk_mxhi8ma9c",
+    "sk_mxhi8neke"
+   ],
+   "op": "add"
+  },
+  {
+   "id": "ho_mxhi8o79g",
+   "type": "hole",
+   "name": "Hole 2",
+   "face": {
+    "c": [
+     -2.358932713223996e-16,
+     -1.0773229789400681e-15,
+     185
+    ],
+    "n": [
+     0,
+     0,
+     1
+    ],
+    "name": "lf_mxhi8nf1f.skin11"
+   },
+   "positions": [
+    [
+     0,
+     0
+    ]
+   ],
+   "kind": "tapped",
+   "standard": "iso",
+   "size": "M10",
+   "fit": "normal",
+   "diameter": 8.5,
+   "throughAll": false,
+   "depth": 25,
+   "cboreDia": 10,
+   "cboreDepth": 5,
+   "threadDepth": 20,
+   "thread": "M10x1.5"
+  },
+  {
+   "id": "sk_mxhi8ou1h",
+   "type": "sketch",
+   "name": "Profile 5",
+   "plane": {
+    "kind": "base",
+    "name": "XZ"
+   },
+   "profiles": [
+    {
+     "type": "circle",
+     "x": 40,
+     "y": 10,
+     "r": 6
+    }
+   ]
+  },
+  {
+   "id": "rv_mxhi8oudi",
+   "type": "revolve",
+   "name": "Revolve 2",
+   "sketch": "sk_mxhi8ou1h",
+   "axis": "y",
+   "angle": 360,
+   "op": "add"
+  },
+  {
+   "id": "sk_mxhi8q80j",
+   "type": "sketch",
+   "name": "Profile 6",
+   "plane": {
+    "kind": "base",
+    "name": "YZ"
+   },
+   "profiles": [
+    {
+     "type": "path",
+     "pts": [
+      {
+       "id": 1,
+       "x": 40,
+       "y": 155
+      },
+      {
+       "id": 2,
+       "x": 40,
+       "y": 165
+      },
+      {
+       "id": 3,
+       "x": 70,
+       "y": 165
+      },
+      {
+       "id": 4,
+       "x": 70,
+       "y": 25
+      },
+      {
+       "id": 5,
+       "x": 55,
+       "y": 10
+      },
+      {
+       "id": 6,
+       "x": 40,
+       "y": 10
+      }
+     ],
+     "segs": [
+      {
+       "id": 7,
+       "a": 1,
+       "b": 2
+      },
+      {
+       "id": 8,
+       "a": 2,
+       "b": 3,
+       "bulge": -1
+      },
+      {
+       "id": 9,
+       "a": 3,
+       "b": 4
+      },
+      {
+       "id": 10,
+       "a": 4,
+       "b": 5,
+       "bulge": -0.41421356237309503
+      },
+      {
+       "id": 11,
+       "a": 5,
+       "b": 6
+      }
+     ],
+     "next": 12
+    }
+   ]
+  },
+  {
+   "id": "sk_mxhi8q97k",
+   "type": "sketch",
+   "name": "Profile 7",
+   "plane": {
+    "kind": "face",
+    "sig": {
+     "c": [
+      -4.884981308350689e-15,
+      5.530768334444929e-15,
+      155
+     ],
+     "n": [
+      0,
+      0,
+      1
+     ],
+     "name": "ex_mxhi8hun6.end"
+    }
+   },
+   "profiles": [
+    {
+     "type": "circle",
+     "x": 0,
+     "y": 40,
+     "r": 4
+    },
+    {
+     "type": "circle",
+     "x": 0,
+     "y": 40,
+     "r": 2.5
+    }
+   ]
+  },
+  {
+   "id": "sw_mxhi8q9tl",
+   "type": "sweep",
+   "name": "Sweep 1",
+   "sketch": "sk_mxhi8q97k",
+   "path": "sk_mxhi8q80j",
+   "op": "add"
+  },
+  {
+   "id": "mr_mxhi8rrqm",
+   "type": "mirror",
+   "name": "Mirror 1",
+   "plane": "XZ",
+   "source": "sw_mxhi8q9tl"
+  },
+  {
+   "id": "sk_mxhi8tmen",
+   "type": "sketch",
+   "name": "Profile 8",
+   "plane": {
+    "kind": "face",
+    "sig": {
+     "c": [
+      -5.773159728050814e-15,
+      7.091239527220761e-15,
+      155
+     ],
+     "n": [
+      0,
+      0,
+      1
+     ],
+     "name": "ex_mxhi8hun6.end#0#1"
+    }
+   },
+   "profiles": [
+    {
+     "text": "MILL-1",
+     "size": 5,
+     "x": 32,
+     "y": -18.5,
+     "rot": 60,
+     "type": "text"
+    }
+   ]
+  },
+  {
+   "id": "ex_mxhi8tmuo",
+   "type": "extrude",
+   "name": "Cut 1",
+   "sketch": "sk_mxhi8tmen",
+   "distance": 0.6,
+   "op": "cut"
+  }
+ ],
+ "params": [
+  {
+   "name": "t",
+   "expr": "3"
+  }
+ ],
+ "material": {
+  "name": "Inconel 718",
+  "density": 8.22
+ }
+}

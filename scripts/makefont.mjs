@@ -1,6 +1,11 @@
 // Writes src/fontdata.ts from fonts/Inter-Medium.ttf: the outlines of the characters that sketch text can use, in
 // font units with y up, their advance widths and the kerning between pairs. Run with: node scripts/makefont.mjs
 // Inter is by The Inter Project Authors, under the SIL Open Font License 1.1 (fonts/OFL.txt).
+// The outlines of fonts/Inter-Medium.ttf hold no overlaps. The instance of the variable font had strokes that cross
+// one another (the legs of an M, the bowl of a P running into the stem), and a crossing outline makes an invalid face
+// in the kernel. The overlaps were removed with fontTools and skia-pathops (pip install fonttools skia-pathops):
+//   python3 -c "from fontTools.ttLib import TTFont; from fontTools.ttLib.removeOverlaps import removeOverlaps;
+//     f = TTFont('fonts/Inter-Medium.ttf'); removeOverlaps(f, removeHinting=True); f.save('fonts/Inter-Medium.ttf')"
 import fs from "node:fs";
 import opentype from "opentype.js"; // installed with replicad
 
