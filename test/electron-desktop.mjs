@@ -1,11 +1,13 @@
-// A launch as from the Windows Start menu: the packaged app opened through the shell, with no console and no standard
-// output of its own. The window must get ready with the native kernel, and no crash report may appear.
+// A launch as from the Windows Start menu: the packaged app started with no console and no standard handles, as
+// Explorer starts it (test/no-std-launch.ps1). The window must get ready with the native kernel, and no crash report
+// may appear.
 // Windows only; elsewhere the test passes over. Usage: node test/electron-desktop.mjs release/win-unpacked/Mill.exe
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 if (process.platform !== "win32") {
   console.log("desktop launch test: Windows only, passed over");
@@ -15,11 +17,11 @@ const exe = path.resolve(process.argv[2] ?? "release/win-unpacked/Mill.exe");
 assert.ok(fs.existsSync(exe), `no app at ${exe}`);
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "mill-desktop-profile-"));
 const logs = path.join(profile, "logs");
-const ps = (cmd) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", cmd], { encoding: "utf8" }).trim();
-const q = (s) => `'${s.replace(/'/g, "''")}'`;
 
-// Start-Process opens the app through the shell (ShellExecute), as Explorer does: no standard handles are passed on.
-const pid = Number(ps(`(Start-Process -FilePath ${q(exe)} -ArgumentList ${q(`--user-data-dir="${profile}"`)} -PassThru).Id`));
+// Start-Process from a console still passes handles that work, so the app is started by CreateProcess with three null
+// standard handles instead.
+const launcher = path.join(path.dirname(fileURLToPath(import.meta.url)), "no-std-launch.ps1");
+const pid = Number(execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", launcher, "-Exe", exe, "-Arguments", `--user-data-dir="${profile}"`], { encoding: "utf8" }).trim());
 assert.ok(pid > 0, "the process id of the app");
 const alive = () => {
   try {
