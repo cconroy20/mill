@@ -1457,8 +1457,11 @@ export class FeatureImporter {
     const rim = sk.points[g[0].a], mid = sk.points[g[0].c] ?? [0, 0];
     if (!rim) throw fail;
     const radius = Math.hypot(rim[0] - mid[0], rim[1] - mid[1]);
-    const walls = (this.solid?.faces ?? []).filter((w) => w.type === "CYLINDER" && w.p && w.a && w.r !== undefined && Math.abs(w.r - radius) < 1e-6 * (1 + radius) && w.names.some((nm) => nm[0]?.feature === f.record.id));
-    if (walls.length !== 1) throw fail;
+    const walls = (this.solid?.faces ?? []).filter((w) => (w.type === "CYLINDER" || w.type === "CONE") && w.p && w.a && w.r !== undefined && Math.abs(w.r - radius) < 1e-6 * (1 + radius) && w.names.some((nm) => nm[0]?.feature === f.record.id));
+    // A cylinder the part cuts into several faces (a round cut through a hex bar leaves one arc face per side) has all
+    // its faces on one axis.
+    const same = (u: SolidFace): boolean => !!walls.length && Math.abs(Math.abs(dot(u.a!, walls[0].a!)) - 1) < 1e-9 && norm(cross(sub(u.p!, walls[0].p!), walls[0].a!)) < 1e-6 * (1 + radius);
+    if (!walls.length || !walls.every(same)) throw fail;
     const wall = walls[0];
     const sw: SwFrame = { ...MODEL, o: wall.p!, n: wall.a! };
     const plane = basePlaneOf(sw);
