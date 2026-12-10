@@ -1653,6 +1653,9 @@ export class FeatureImporter {
       // its direction 1 points to, so the reversed version is the one whose caps agree when the file says reversed.
       versions.push({ label: `${why}${d1} mm each way`, feature: { ...base, distance: 2 * d1, symmetric: true } });
       versions.push({ label: `${why}${d1} mm each way, reversed`, feature: { ...base, distance: 2 * d1, symmetric: true, flip: true }, other: true });
+      // The second direction can be switched off in the record while its depth stays: one way, in either direction.
+      versions.push({ label: `${why}${d1} mm one way`, feature: { ...base, distance: d1 } });
+      versions.push({ label: `${why}${d1} mm one way, reversed`, feature: { ...base, distance: d1, flip: true }, other: true });
     }
     else {
       // The end condition was not found. A feature with no depth of its own (the other outlines of a sketch) has the
