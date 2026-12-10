@@ -18,10 +18,11 @@ assert.ok(fs.existsSync(exe), `no app at ${exe}`);
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "mill-desktop-profile-"));
 const logs = path.join(profile, "logs");
 
-// Start-Process from a console still passes handles that work, so the app is started by CreateProcess with three null
-// standard handles instead.
+// Started from a console, Electron attaches to the console of its parent and has working standard handles. Explorer has
+// no console, so the app is started by CreateProcess with three null standard handles and without that attachment
+// (ELECTRON_NO_ATTACH_CONSOLE).
 const launcher = path.join(path.dirname(fileURLToPath(import.meta.url)), "no-std-launch.ps1");
-const pid = Number(execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", launcher, "-Exe", exe, "-Arguments", `--user-data-dir="${profile}"`], { encoding: "utf8" }).trim());
+const pid = Number(execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", launcher, "-Exe", exe, "-Arguments", `--user-data-dir="${profile}"`], { encoding: "utf8", env: { ...process.env, ELECTRON_NO_ATTACH_CONSOLE: "1" } }).trim());
 assert.ok(pid > 0, "the process id of the app");
 const alive = () => {
   try {
