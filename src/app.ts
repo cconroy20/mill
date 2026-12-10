@@ -3458,7 +3458,7 @@ function endField(blind: string, f: { throughAll?: boolean; upToNext?: boolean; 
         f.upToNext = v === "next" || undefined;
         f.upToFace = v === "face" || undefined;
         // A second depth goes with a blind end only.
-        if (v !== "blind" && !("depth" in f)) (f as { distance2?: number }).distance2 = undefined;
+        if (v !== "blind" && !("depth" in f)) (f as { distance2?: number; upToNext2?: boolean }).distance2 = (f as { upToNext2?: boolean }).upToNext2 = undefined;
       }),
   );
   field.title = "Up to next: for a cut, through the first material in the way, stopping where the cut comes out; for an add, from the profile until the extrusion meets the part. Up to face: to the surface of a face you pick, carried on past its edges";
@@ -3580,7 +3580,10 @@ function renderInspectorBody(): void {
           edit(() => {
             f.op = v;
             if (v === "add") f.throughAll = f.upToNext = undefined;
-            else if (!f.throughAll) f.upToNext = undefined;
+            else {
+              if (!f.throughAll) f.upToNext = undefined;
+              f.upToNext2 = undefined;
+            }
           }),
         ),
       );
@@ -3606,12 +3609,18 @@ function renderInspectorBody(): void {
           edit(() => {
             f.distance2 = v ? f.distance : undefined;
             if (v) f.symmetric = f.taper = undefined;
+            else f.upToNext2 = undefined;
             dropExpr(f, "distance2");
           }),
         );
         dir2.title = "Also extrude to the other side of the profile plane, to a second distance of its own. The first distance runs the way the arrow points";
         el.append(dir2);
-        if (f.distance2 !== undefined) el.append(numField("distance2", "Distance 2", () => f.distance2 ?? 0, set(f, "distance2"), { min: 0.001, slider: lengthSlider(f.distance2) }));
+        if (f.distance2 !== undefined && f.op === "add") {
+          const end2 = segField("End 2", [["blind", "Distance"], ["next", "Up to next"]], () => (f.upToNext2 ? "next" : "blind"), (v) => edit(() => (f.upToNext2 = v === "next" || undefined)));
+          end2.title = "Up to next: from the profile until the extrusion meets the part";
+          el.append(end2);
+        }
+        if (f.distance2 !== undefined && !(f.op === "add" && f.upToNext2)) el.append(numField("distance2", "Distance 2", () => f.distance2 ?? 0, set(f, "distance2"), { min: 0.001, slider: lengthSlider(f.distance2) }));
       }
       if (blind && f.distance2 === undefined && !f.symmetric && !f.along) {
         const taper = numField("taper", "Taper", () => f.taper ?? 0, (v, phase) => edit(() => (f.taper = v ? v : undefined), phase), { unit: "°", min: -89, max: 89, step: 1, slider: [-15, 15] });

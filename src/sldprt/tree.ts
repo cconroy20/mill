@@ -40,6 +40,8 @@ export interface SwRecord {
   name: string;
   id: number;
   cls: string;
+  /** The word after the name: its low byte is 0xca for a cut and 0x40 for a boss among the extrudes. */
+  word?: number;
 }
 
 /** A face name: the feature that made the face and its values; a wrapper holds the name it wraps in `inner`. */
@@ -91,6 +93,8 @@ export interface SwFeature {
    * 5 offset from surface, 6 mid-plane, 7 up to body, as in the SolidWorks API) and whether the direction is reversed.
    */
   end?: { type: number; reverse: boolean };
+  /** The end condition of a second direction other than blind (a blind one has its depth in D2), in the same terms. */
+  end2?: number;
   /** For a fillet or chamfer: the names of the faces it makes, and the edges in the same order. */
   ownFaces?: SwFaceName[];
   edges?: SwEdge[];
@@ -206,7 +210,7 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
   const tagCount = new Map<number, number>();
   for (let i = s.indexOf("\x80\xff\xfe\xff"); i > 0; i = s.indexOf("\x80\xff\xfe\xff", i + 1)) tagCount.set(b[i - 1], (tagCount.get(b[i - 1]) ?? 0) + 1);
   const NODE = [...tagCount].sort((p, q) => q[1] - p[1])[0]?.[0];
-  type Raw = { at: number; name: string; id: number; cls: string | null; ref: number; value: number | null };
+  type Raw = { at: number; name: string; id: number; cls: string | null; ref: number; value: number | null; word: number };
   const raw: Raw[] = [];
   if (NODE !== undefined) {
     const lead = String.fromCharCode(NODE) + "\x80\xff\xfe\xff";
@@ -227,13 +231,20 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
       }
       let value: number | null = null;
       if (e + 30 <= b.length && b[e + 7] === 0x40 && u32(b, e + 8) === 0xffffffff && b[e + 16] === 0xff && b[e + 17] === 0xfe && b[e + 18] === 0xff) value = f64(b, e + 22);
-      raw.push({ at: i, name, id: u32(b, e + 8), cls, ref: u16(b, i - 2) & 0x7fff, value });
+      raw.push({ at: i, name, id: u32(b, e + 8), cls, ref: u16(b, i - 2) & 0x7fff, value, word: u16(b, e + 4) });
     }
   }
   const prefix = (x: string) => x.replace(/[\d\s]+$/, "");
   const known = new Map<string, string>();
   for (const r of raw) if (r.cls && !known.has(prefix(r.name))) known.set(prefix(r.name), r.cls);
-  const records: SwRecord[] = raw.map((r, k) => ({ at: r.at, end: k + 1 < raw.length ? raw[k + 1].at : b.length, name: r.name, id: r.id, cls: r.cls ?? known.get(prefix(r.name)) ?? `#${r.ref.toString(16)}` }));
+  // A record of a class written before refers back to the class by its index in the archive. The records named as
+  // SolidWorks names them tell which class an index stands for, so a feature the user renamed gets its class too.
+  const byRef = new Map<number, string>();
+  for (const r of raw) {
+    const c = r.cls ? null : known.get(prefix(r.name));
+    if (c && !byRef.has(r.ref)) byRef.set(r.ref, c);
+  }
+  const records: SwRecord[] = raw.map((r, k) => ({ at: r.at, end: k + 1 < raw.length ? raw[k + 1].at : b.length, name: r.name, id: r.id, cls: r.cls ?? known.get(prefix(r.name)) ?? byRef.get(r.ref) ?? `#${r.ref.toString(16)}`, word: r.word }));
   const names = new Map<number, string>();
   for (const r of records) if (r.id < 0x10000000) names.set(r.id, r.name);
 
@@ -599,5 +610,8 @@ function readEndSpecs(b: Uint8Array, s: string, features: SwFeature[]): void {
     else for (let q = i + 2; q + 26 <= j && at < 0; q++) if (strict(q)) at = q;
     if (at < 0 && tag !== undefined) for (let q = i; q + 22 <= j && at < 0; q++) if (u16(b, q) === tag && shaped(q + 2)) at = q + 2;
     if (at >= 0) f.end = { type: u32(b, at + 16), reverse: u32(b, at + 10) === 1 };
+    // The word before the reverse flag is 0 for an extrude that runs both ways (1 for one way); the word after the end
+    // condition is then the end condition of the second direction.
+    if (at >= 0 && u32(b, at + 2) === 0 && u32(b, at + 20) >= 1 && u32(b, at + 20) <= 7) f.end2 = u32(b, at + 20);
   });
 }

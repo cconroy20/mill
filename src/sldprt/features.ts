@@ -70,6 +70,12 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (c === "moRevCut_c" || /^Cut-Revolve\d+$/.test(n)) return "revcut";
   if (c === "moRevolution_c" || /^(Boss-)?Revolve\d+$/.test(n)) return "revolve";
   if (c === "moCutThin_c" || /^Cut-Extrude-Thin\d+$/.test(n)) return "cut";
+  // Among the extrudes the record itself tells a cut from a boss, whatever the name (a feature the user renamed, or a
+  // cut named Extrude).
+  if (/^mo(Extrusion|ICE|Cut|Boss)_c$/.test(c) && f.record.word !== undefined) {
+    if ((f.record.word & 0xff) === 0xca) return "cut";
+    if ((f.record.word & 0xff) === 0x40) return "extrude";
+  }
   if (c === "moCut_c" || /^Cut-Extrude\d+$/.test(n)) return "cut";
   if (/^mo(Extrusion|ICE)_c$/.test(c) || /^(Boss-)?Extrude\d+$/.test(n)) return "extrude";
   if (c === "moLPattern_c" || /^LPattern\d+$/.test(n)) return "lpattern";
@@ -163,8 +169,28 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
     const had = copies.get(key);
     if (!had || (!swept.has(had.id) && swept.has(g.id))) copies.set(key, g);
   }
-  const segs = [...copies.values()];
+  let segs = [...copies.values()];
   const full = (g: SwSegment) => g.kind === "arc" && g.a === g.b;
+  // A line that swept a face of the stored solid but names a point the reader could not place (an out-of-date record):
+  // its unplaced end is the nearest loose end of the outline of the other segments.
+  const oneEnd = (g: SwSegment) => g.kind === "line" && swept.has(g.id) && placed(g.a) !== placed(g.b);
+  if (segs.some(oneEnd)) {
+    const good = segs.filter((g) => (!g.stale || swept.has(g.id)) && !full(g) && placed(g.a) && placed(g.b) && (g.kind === "line" || placed(g.c)));
+    const deg = new Map<number, number>();
+    for (const g of good) for (const v of [g.a, g.b]) deg.set(v, (deg.get(v) ?? 0) + 1);
+    const loose = [...deg].filter(([, d]) => d === 1).map(([v]) => v);
+    const taken = new Set<number>();
+    segs = segs.map((g) => {
+      if (!oneEnd(g)) return g;
+      const known = placed(g.a) ? g.a : g.b;
+      let best = -1;
+      for (const v of loose)
+        if (v !== known && !taken.has(v) && (best < 0 || Math.hypot(pt(v)[0] - pt(known)[0], pt(v)[1] - pt(known)[1]) < Math.hypot(pt(best)[0] - pt(known)[0], pt(best)[1] - pt(known)[1]))) best = v;
+      if (best < 0) return g;
+      taken.add(best).add(known);
+      return placed(g.a) ? { ...g, b: best } : { ...g, a: best };
+    });
+  }
   // Entities marked as seldom bounding a region (`stale`) are left out, unless one swept a face of the stored solid.
   const fresh = segs.filter((g) => !g.stale || swept.has(g.id));
   if (thin || rib) return { profiles: thinBands(sk, fresh.filter((g) => !full(g)), pt, local, thin ?? [0, 0], sides, rib && { dir: [dot(rib.dir, mill.x), dot(rib.dir, mill.y)], depth: rib.depth, align: rib.align }, flipLines), sides };
@@ -193,6 +219,48 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
     const others = segs.filter((g) => !full(g) && !swept.has(g.id));
     const closed = closeGaps(outline, others.filter((g) => !g.stale), pt) ?? closeGaps(outline, others, pt);
     open = closed ?? prune(open.filter((g) => [g.a, g.b].every((v) => degrees(open).get(v)! <= 2) || swept.has(g.id)));
+  }
+  // A segment that swept a face of the stored solid but bounds no region of the segments kept: its region closes
+  // through segments marked `stale` (the shared side of two rectangles drawn side by side, say). The gaps close as
+  // above, and the regions found before stay.
+  const lost = outline.filter((g) => !open.includes(g));
+  if (lost.length) {
+    const others = segs.filter((g) => !full(g) && !open.includes(g) && !lost.includes(g));
+    const closed = closeGaps(lost, others.filter((g) => !g.stale), pt) ?? closeGaps(lost, others, pt);
+    if (closed && ![...degrees([...open, ...closed]).values()].some((d) => d > 2)) open = [...open, ...closed];
+  }
+  if (!open.length) {
+    // No closed outline at all: the gaps of the outline drawn close through the segments marked `stale` (an edge drawn
+    // again over the same two points, say).
+    const kept = fresh.filter((g) => !full(g));
+    const others = segs.filter((g) => !full(g) && !kept.includes(g));
+    // Last, through construction lines and arcs (edges of the part brought into the sketch and set to construction,
+    // say), each with an id of its own past those of the sketch.
+    const top = Math.max(0, ...sk.segments.map((g) => g.id)) + 1;
+    const guides: SwSegment[] = sk.segments
+      .filter((g) => g.construction && !g.stale)
+      .map((g, k) => (g.kind === "arc" ? { ...g, id: top + k, a: one(g.a), b: one(g.b), c: one(g.c) } : { ...g, id: top + k, a: one(g.a), b: one(g.b) }))
+      .filter((g) => g.a !== g.b && placed(g.a) && placed(g.b) && (g.kind === "line" || placed(g.c)));
+    let closed = kept.length ? closeGaps(kept, others, pt) ?? closeGaps(kept, [...others, ...guides], pt) : null;
+    if (!closed && kept.length) {
+      // Last of all, short gaps between loose ends close with straight lines: the records of the edges there point at
+      // points the sketch no longer holds. A gap may be at most a quarter of the outline.
+      const len = (a: number, b: number) => Math.hypot(pt(a)[0] - pt(b)[0], pt(a)[1] - pt(b)[1]);
+      const loose = [...degrees(kept)].filter(([, d]) => d === 1).map(([v]) => v);
+      const total = kept.reduce((t, g) => t + len(g.a, g.b), 0);
+      const bridges: SwSegment[] = [];
+      const left = new Set(loose);
+      while (left.size >= 2) {
+        let best: [number, number, number] | null = null;
+        for (const a of left) for (const b of left) if (a < b && (!best || len(a, b) < best[2])) best = [a, b, len(a, b)];
+        if (!best || best[2] > 0.25 * total || best[2] < 1e-9) break;
+        bridges.push({ kind: "line", id: top + sk.segments.length + bridges.length, a: best[0], b: best[1], construction: false });
+        left.delete(best[0]);
+        left.delete(best[1]);
+      }
+      if (!left.size && bridges.length && ![...degrees([...kept, ...bridges]).values()].some((d) => d > 2)) closed = [...kept, ...bridges];
+    }
+    if (closed) open = prune(closed);
   }
   if (open.length && swept.size) {
     // Separate outlines of one sketch: a feature extrudes the outlines whose entities swept faces of its own and leaves
@@ -580,6 +648,14 @@ export class FeatureImporter {
   private stream: Uint8Array;
   /** Edges that matched an edge of a blend as well as the one returned, by edgeOf. */
   private tied: EdgeMeta[] = [];
+  /** Mill walls that are pieces of one wall of the stored solid (a closed spline that the end cap splits), by the name of the first piece. */
+  private pieces = new Map<string, string[]>();
+
+  /** The Mill name of a face and of the other pieces of the same stored face, in a copy too (with its suffix). */
+  private withPieces(name: string): string[] {
+    const m = /^(.*?)((?:~m|@\d+)*)$/.exec(name)!;
+    return [name, ...(this.pieces.get(m[1]) ?? []).map((p) => p + m[2])];
+  }
   /** True while the feature being read is suppressed in SolidWorks. */
   private suppressing = false;
   /** The Mill body of each SolidWorks body version, and of the tag of each version (see SwBodies). */
@@ -726,7 +802,23 @@ export class FeatureImporter {
     // boolean between solids that differ a good deal and share many faces can run away in time and memory. The
     // difference is NaN for a stop at a feature; only the final volume check measures it.
     let difference = failed ? NaN : Infinity;
-    if (!failed)
+    // A blend that would take a whole face is built a hair smaller (the engine leaves a strip of the face 0.5 um wide):
+    // the strip is part of the difference, at most the hair times the size of the blend along each edge.
+    const strips = this.strips();
+    const allowed = MATCH * this.vt + strips;
+    // A part with exact B-spline walls is first compared with no boolean, which can stall on such walls: the part
+    // matches when the volumes agree and every sampled point of the faces of each solid lies on the other.
+    // The volumes of such a part are integrated to a millionth: the measure at a fixed order can miss the volume under a
+    // B-spline face by a few parts in 100,000, differently in the two solids.
+    const [pv, pvt] = this.splined && !failed && this.eng.body ? [K.preciseVolume(this.eng.body, 1e-6), K.preciseVolume(this.target, 1e-6)] : [volume, this.vt];
+    if (!failed && (this.splined || this.unmeasurable) && this.eng.body && this.alike(pv, pvt, allowed)) difference = Math.abs(pv - pvt);
+    // Where the booleans failed on the way, they are not run here either: the part does not match. Nor are they run on
+    // a part with exact B-spline walls, where the boolean with the stored solid can stall for good.
+    if (!failed && difference > allowed && (this.unmeasurable || this.splined)) {
+      difference = Math.max(Math.abs(pv - pvt), allowed * (1 + 1e-9));
+      failed = { name: "", reason: Math.abs(pv - pvt) > allowed ? `The rebuilt part differs from the stored solid by ${((100 * Math.abs(pv - pvt)) / pvt).toPrecision(2)}% of the volume` : "Faces of the rebuilt part lie off the stored solid" };
+    }
+    if (!failed && difference > allowed)
       try {
         difference = this.difference(this.eng.body);
       } catch {
@@ -735,7 +827,7 @@ export class FeatureImporter {
     // A sphere on the sphere of the stored solid can fool the kernel's boolean (a cut that hands back its input).
     // Measured again with the hair standoff; the two cuts must also agree with the volumes (body - target = outside -
     // missing), and where they do not, the smaller of the two sums built on one trusted cut stands.
-    if (!failed && difference > MATCH * this.vt && this.eng.body) {
+    if (!failed && difference > allowed && this.eng.body) {
       this.robust = true;
       const o = this.cutVolume(this.eng.body, this.target), m = this.cutVolume(this.target, this.eng.body);
       this.robust = false;
@@ -745,8 +837,10 @@ export class FeatureImporter {
       const tolv = 1e-6 * this.vt;
       const sum = Math.abs(o - m - gap) <= tolv ? o + m : Math.min(2 * m + gap, 2 * o - gap);
       difference = Math.min(difference, Math.max(0, sum));
+      // The boolean can also be wrong while its two cuts agree with the volumes: the comparison with no boolean stands in.
+      if (difference > allowed && !this.splined && this.alike(volume, this.vt, allowed)) difference = Math.abs(volume - this.vt);
     }
-    const ok = !failed && difference <= MATCH * this.vt;
+    const ok = !failed && difference <= allowed;
     if (!failed && !ok) failed = { name: "", reason: `The rebuilt part differs from the stored solid by ${((100 * difference) / this.vt).toPrecision(2)}% of the volume` };
     return { features: this.doc, failed, target: this.vt, volume, difference, ok, notes: this.notes };
   }
@@ -784,6 +878,47 @@ export class FeatureImporter {
       };
     }
     this.base = null;
+  }
+
+  /**
+   * The most volume that the strips left by blends built a hair smaller than a whole face can hold: for each such
+   * blend, twice the hair times its size times the length of its edges.
+   */
+  private strips(): number {
+    let sum = 0;
+    for (const [id, hair] of Object.entries(this.last?.short ?? {})) {
+      const g = this.doc.find((x) => x.id === id);
+      if (!g || (g.type !== "fillet" && g.type !== "chamfer")) continue;
+      const size = g.type === "fillet" ? g.radius : g.distance;
+      const lengths = g.edges.reduce((acc, e) => acc + (e.len ?? 0), 0);
+      sum += 2 * hair * size * lengths;
+    }
+    return sum;
+  }
+
+  /**
+   * The part and the stored solid are alike, by a test with no boolean: the volumes agree within `allowed`, and sample
+   * points of the faces of each (the vertices of a coarse mesh, up to 800) lie within 0.01 mm of the other solid.
+   */
+  private alike(volume: number, target: number, allowed: number): boolean {
+    if (Math.abs(volume - target) > allowed || !this.eng.body) return false;
+    const on = (a: any, b: any): boolean => {
+      const vs = a.mesh({ tolerance: 0.5, angularTolerance: 0.3 }).vertices as ArrayLike<number>;
+      const count = Math.floor(vs.length / 3);
+      const step = Math.max(1, Math.floor(count / 800));
+      for (let j = 0; j < count; j += step) {
+        const pt = K.vertex([vs[3 * j], vs[3 * j + 1], vs[3 * j + 2]]);
+        try {
+          if (!((K.distance(pt, b)?.distance ?? Infinity) <= 0.01)) return false;
+        } finally {
+          pt.delete?.();
+        }
+      }
+      return count > 0;
+    };
+    const ok = on(this.eng.body, this.target) && on(this.target, this.eng.body);
+    if (ok) this.notes.push("The rebuilt part matches the stored solid by volume and by points of the faces of each, which lie on the other");
+    return ok;
   }
 
   /** Put the stored solid back as the finished part, as the features after the move compare with it. */
@@ -1015,6 +1150,11 @@ export class FeatureImporter {
       const name = this.millName(n.inner);
       return name ? `${name}~m` : null;
     }
+    if (n.inner && !n.values.length && this.made.get(n.feature)?.kind === "shell") {
+      // An inner wall of a shell: Mill names the wall after the face of the part it sits behind.
+      const outer = this.millName(n.inner);
+      return outer ? `${this.made.get(n.feature)!.id}.in:${outer}` : null;
+    }
     if (n.inner) {
       // A copy that a pattern or mirror made: named by the feature of the innermost name, if that feature folded the
       // copies in (holes do).
@@ -1105,8 +1245,11 @@ export class FeatureImporter {
     return { opposite, side };
   }
 
-  /** Add a profile for the sketch and return its id and the side-face names. */
-  private sketch(sk: SwSketch, feature: number, thin?: [number, number], tag = "", rib?: { dir: V3; depth: number }, flipLines?: Set<number>): { id: string; sides: Map<number, string> } {
+  /**
+   * Add a profile for the sketch and return its id and the side-face names. With `shift`, the profile lies that far
+   * (mm) along the normal of the SolidWorks sketch from the sketch's own plane (an extrude whose start is offset).
+   */
+  private sketch(sk: SwSketch, feature: number, thin?: [number, number], tag = "", rib?: { dir: V3; depth: number }, flipLines?: Set<number>, shift = 0): { id: string; sides: Map<number, string> } {
     if (!sk.on) throw new Fail(`The placement of ${sk.name} is not read yet`);
     let sw: SwFrame | null = sk.on.frame;
     if (!sw) {
@@ -1126,8 +1269,9 @@ export class FeatureImporter {
       }
       sw = { ...MODEL, o: [0, 0, z] };
     }
+    if (shift) sw = { ...sw, o: add(sw.o, scale(sw.n, shift)) };
     let plane: PlaneRef | null = null;
-    if (sk.on.kind === "face") {
+    if (sk.on.kind === "face" && !shift) {
       const face = this.findFace(sk.on.face, sw);
       if (face) plane = { kind: "face", sig: { c: face.c, n: face.n, ...(face.name ? { name: face.name } : {}) } };
     }
@@ -1219,7 +1363,86 @@ export class FeatureImporter {
     this.contoured.add(id);
     this.doc.push({ id, name: sk.name.replace(/^Sketch(\d+)/, "Profile$1"), type: "sketch", plane, profiles });
     this.notes.push(`${sk.name}: contour read from the end cap of the stored solid`);
-    return { id, sides: new Map() };
+    return { id, sides: this.contourSides(f, fr, profiles) };
+  }
+
+  /**
+   * The names of the walls of a contour read from the end cap: each stored wall of the feature (named for an entity of
+   * the sketch) stands on one edge of the contour. A plane wall holds both ends of a line, a round wall holds a
+   * circle or both ends of an arc at its radius, and a free-form wall stands on the one spline left (by elimination).
+   */
+  private contourSides(f: SwFeature, fr: Frame, profiles: Profile[]): Map<number, string> {
+    const sides = new Map<number, string>();
+    const walls: { g: SolidFace; e: number }[] = [];
+    for (const g of this.solid?.faces ?? [])
+      for (const nm of g.names)
+        if (nm.length === 1 && nm[0].feature === f.record.id && (nm[0].values.length === 1 || nm[0].values[1] === -1)) walls.push({ g, e: nm[0].values[0] });
+    const world = (x: number, y: number): V3 => add(fr.o, add(scale(fr.x, x), scale(fr.y, y)));
+    const tol = 1e-6 * (1 + Math.hypot(...fr.o));
+    const onPlane = (g: SolidFace, q: V3): boolean => !!g.p && !!g.n && Math.abs(dot(sub(q, g.p), g.n)) < tol;
+    const fromAxis = (g: SolidFace, q: V3): number => {
+      const v = sub(q, g.p!);
+      return norm(sub(v, scale(g.a!, dot(g.a!, v))));
+    };
+    const onRound = (g: SolidFace, q: V3): boolean => g.type === "CYLINDER" && !!g.p && !!g.a && g.r !== undefined && Math.abs(fromAxis(g, q) - g.r) < tol;
+    const left = new Set(walls);
+    const free: { seg: PathSegment; k: number; ends: number[] }[] = [];
+    // The stored wall each matched segment stands on, by the points at its ends.
+    const atEnd = new Map<number, SolidFace[]>();
+    const hold = (pt: number, g: SolidFace): void => {
+      atEnd.set(pt, [...(atEnd.get(pt) ?? []), g]);
+    };
+    profiles.forEach((pr, k) => {
+      if (pr.type === "circle") {
+        const q = world(pr.x + pr.r, pr.y), c = world(pr.x, pr.y);
+        const w = [...left].find((x) => onRound(x.g, q) && fromAxis(x.g, c) < tol);
+        if (w) {
+          sides.set(w.e, `s${k}.0`);
+          left.delete(w);
+        }
+        return;
+      }
+      if (pr.type !== "path") return;
+      for (const seg of pr.segs) {
+        if (seg.spline) {
+          free.push({ seg, k, ends: [seg.a, seg.b] });
+          continue;
+        }
+        const a = pr.pts.find((r) => r.id === seg.a), b = pr.pts.find((r) => r.id === seg.b);
+        if (!a || !b) continue;
+        const A = world(a.x, a.y), B = world(b.x, b.y);
+        const w = [...left].find((x) => (seg.bulge ? onRound(x.g, A) && onRound(x.g, B) : x.g.type === "PLANE" && onPlane(x.g, A) && onPlane(x.g, B)));
+        if (w) {
+          sides.set(w.e, `s${k}.g${seg.id}`);
+          left.delete(w);
+          hold(seg.a, w.g);
+          hold(seg.b, w.g);
+        }
+      }
+    });
+    // A spline stands on the free-form wall that borders the walls of the segments at its ends; one spline left takes
+    // the one free-form wall left.
+    let rest = [...left].filter((x) => x.g.type === "B_SURFACE");
+    const open: typeof free = [];
+    for (const fr of free) {
+      const by = fr.ends.flatMap((pt) => atEnd.get(pt) ?? []);
+      const hits = by.length ? rest.filter((x) => by.every((g) => x.g.nb.includes(g.id))) : [];
+      const w = hits.length === 1 ? hits[0] : free.length === 1 && rest.length === 1 ? rest[0] : null;
+      if (!w) {
+        open.push(fr);
+        continue;
+      }
+      sides.set(w.e, `s${fr.k}.g${fr.seg.id}`);
+      rest = rest.filter((x) => x !== w);
+    }
+    // The splines left over and one free-form wall left over: one closed spline of the sketch that the end cap splits
+    // into pieces, each a wall of its own in Mill. The wall is named for the first piece; the others are its pieces.
+    if (open.length > 1 && rest.length === 1) {
+      const id = `sw${f.record.id}`;
+      sides.set(rest[0].e, `s${open[0].k}.g${open[0].seg.id}`);
+      this.pieces.set(`${id}.s${open[0].k}.g${open[0].seg.id}`, open.slice(1).map((fr) => `${id}.s${fr.k}.g${fr.seg.id}`));
+    }
+    return sides;
   }
 
   /**
@@ -1322,8 +1545,18 @@ export class FeatureImporter {
       this.notes.push(`${f.record.name}: ${v.label}${this.swSense(v.feature)}`);
       return;
     }
-    // A trial measures the part against the stored solid with booleans, which can stall for good on exact B-spline walls.
-    if (this.splined) throw new Fail(`${f.record.name}: ${versions.length} versions fit the caps, and a part with free-form walls cannot be measured against the stored solid to tell them apart`);
+    // A trial measures the part against the stored solid with booleans, which can stall for good on exact B-spline walls,
+    // and which fail on some parts (see measureFails). The faces each version makes tell the versions apart instead:
+    // the right one's faces lie on the stored solid.
+    if (this.splined || this.measureFails(adds)) {
+      const v = this.onStored(versions);
+      if (!v) throw new Fail(`${f.record.name}: ${versions.length} versions fit the caps, and a part with free-form walls cannot be measured against the stored solid to tell them apart`);
+      this.doc.push(v.feature);
+      this.build();
+      this.base = null;
+      this.notes.push(`${f.record.name}: ${v.label} (its faces lie on the stored solid)${this.swSense(v.feature)}`);
+      return;
+    }
     let best: (Version & Trial) | null = null;
     const errors: string[] = [];
     for (let pass = 0; pass < 2 && !(best && best.right > tol); pass++) {
@@ -1343,11 +1576,117 @@ export class FeatureImporter {
     }
     this.robust = false;
     if (!best) throw new Fail(errors[0] ?? "No version of this feature could be built");
-    if (best.right <= tol) throw new Fail("No version of this feature matches the stored solid");
+    if (best.right <= tol) {
+      // The boolean of the part and the stored solid fails where their faces nearly coincide at a small angle (ftc_07
+      // after its first draft: each cut comes out as if the two did not overlap). The faces each version makes tell the
+      // versions apart instead, if the best of them lies on the stored solid.
+      const v = this.onStored(versions, true);
+      if (!v) throw new Fail("No version of this feature matches the stored solid");
+      this.doc.push(v.feature);
+      this.build();
+      this.base = null;
+      this.notes.push(`${f.record.name}: ${v.label} (its faces lie on the stored solid)${this.swSense(v.feature)}`);
+      return;
+    }
     this.doc.push(best.feature);
     this.build();
     this.base = { outside: best.outside, missing: best.missing };
     this.notes.push(`${f.record.name}: ${best.label}${this.swSense(best.feature)}`);
+  }
+
+  /**
+   * True once the booleans of the part and the stored solid have come out impossible: more of the stored solid outside
+   * the part than the stored solid holds, or than the box around both leaves room for beside the part (or the same of the
+   * part outside the stored solid). The kernel fails so where the faces of the two nearly coincide at a small angle
+   * (ftc_07 after its first draft: each cut comes out as if the two did not overlap). From then on no boolean is run
+   * against the stored solid.
+   */
+  private measureFails(adds: boolean | "both"): boolean {
+    if (this.unmeasurable) return true;
+    if (!this.eng.body || !this.target) return false;
+    this.base ??= {};
+    if (adds !== false) this.base.outside ??= this.cutVolume(this.eng.body, this.target);
+    if (adds !== true) this.base.missing ??= this.cutVolume(this.target, this.eng.body);
+    const vp = R.measureVolume(this.eng.body);
+    const [a0, a1] = this.eng.body.boundingBox.bounds as [V3, V3];
+    const [b0, b1] = this.target.boundingBox.bounds as [V3, V3];
+    const room = [0, 1, 2].reduce((acc, k) => acc * (Math.max(a1[k], b1[k]) - Math.min(a0[k], b0[k])), 1);
+    const slack = 1e-6 * (this.vt + vp) + 1e-3;
+    const { outside, missing } = this.base;
+    const bad = (missing !== undefined && (missing > this.vt + slack || missing > room - vp + slack)) || (outside !== undefined && (outside > vp + slack || outside > room - this.vt + slack));
+    if (bad) {
+      this.unmeasurable = true;
+      this.notes.push("The kernel cannot combine the part with the stored solid from here on: the versions of each feature are told apart by their faces");
+    }
+    return bad;
+  }
+
+  /** Set once the booleans of the part and the stored solid have come out impossible (see measureFails). */
+  private unmeasurable = false;
+
+  /**
+   * The version whose own faces lie on the stored solid, found with no boolean: the median distance to the stored solid
+   * of sample points of the faces a version makes (named for the feature, else new to the part; for a draft, the faces
+   * it tilts). The best version stands if the next is at least twice as far off and 5 um farther. Versions on the
+   * stored solid alike (within 2 um of the best, which is within 10 um) differ by faces that the others lack, and the
+   * one that changes the part most stands; where no version changes the part, the first stands. Null if the faces do
+   * not decide, or with `onIt` if the best version's faces lie more than 0.05 mm off the stored solid (median).
+   */
+  private onStored(versions: Version[], onIt = false): Version | null {
+    const v0 = this.eng.body ? R.measureVolume(this.eng.body) : 0;
+    // A face is known by its name and its center (the copies a mirror makes carry the names of the faces they copy).
+    const key = (q: FaceMeta): string => `${q.name ?? ""}@${q.c.map((x) => x.toFixed(3)).join(",")}`;
+    const before = new Set(this.build().faces.map(key));
+    const scored: { v: Version; gap: number; change: number }[] = [];
+    let idle = 0;
+    for (const v of versions) {
+      this.doc.push(v.feature);
+      try {
+        const r = this.build();
+        if (r.errors[v.feature.id] || !this.eng.body) continue;
+        const topo = topoOf(this.eng.body);
+        // The faces the version makes: named for the feature, or where none is (a mirror names its faces for the
+        // source), the faces new to the part. A drafted face keeps the name it had.
+        const prefix = `${v.feature.id}.`;
+        const tilted = v.feature.type === "draft" ? new Set(v.feature.faces.map((x) => x.name).filter((x) => x)) : null;
+        const own = r.faces.some((q) => q.name?.startsWith(prefix));
+        const made = (q: FaceMeta): boolean => (tilted ? !!q.name && tilted.has(q.name) : own ? !!q.name?.startsWith(prefix) : !before.has(key(q)));
+        const gaps: number[] = [];
+        r.faces.forEach((q, i) => {
+          if (!made(q) || !topo.faces[i]) return;
+          const vs = topo.faces[i].mesh({ tolerance: 0.5, angularTolerance: 0.3 }).vertices as ArrayLike<number>;
+          const n = Math.floor(vs.length / 3);
+          const step = Math.max(1, Math.floor(n / 40));
+          for (let j = 0; j < n; j += step) {
+            const pt = K.vertex([vs[3 * j], vs[3 * j + 1], vs[3 * j + 2]]);
+            try {
+              gaps.push(K.distance(pt, this.target)?.distance ?? Infinity);
+            } finally {
+              pt.delete?.();
+            }
+          }
+        });
+        // The median gap: later features reshape parts of the faces (a later blend trims a blend), which the median passes over.
+        gaps.sort((x, y) => x - y);
+        const gap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : NaN;
+        const change = Math.abs(R.measureVolume(this.eng.body) - v0);
+        const count = gaps.length;
+        if (count) scored.push({ v, gap, change });
+        else if (change <= 1e-9 * (1 + v0)) idle++;
+      } finally {
+        this.doc.pop();
+      }
+    }
+    this.build();
+    // Versions that each leave the part as it was (a mirror copy that lands where the source already cut) are one part.
+    if (idle === versions.length) return versions[0];
+    scored.sort((a, b) => a.gap - b.gap);
+    const [a, b] = scored;
+    if (!a || !Number.isFinite(a.gap) || (onIt && a.gap > 0.05)) return null;
+    if (!b || (b.gap >= 2 * a.gap && b.gap - a.gap >= 0.005)) return a.v;
+    if (a.gap > 0.01) return null;
+    const alike = scored.filter((s) => s.gap <= a.gap + 0.002);
+    return alike.sort((p, q) => q.change - p.change)[0].v;
   }
 
   /**
@@ -1588,6 +1927,15 @@ export class FeatureImporter {
         }
       }
     }
+    // D19 is the offset of the start from the plane of the sketch (SolidWorks: From, Offset), to either side: the
+    // profile is read again on the two planes at that distance, and the stored solid settles among the versions.
+    const startOffset = (f.params.D19 ?? 0) * 1000;
+    if (startOffset > 0 && sk.on && !isThin && use.length === 1)
+      for (const [sign, tag] of [[1, "o+"], [-1, "o-"]] as const) {
+        const m = this.sketch(sk, f.record.id, undefined, tag, undefined, undefined, sign * startOffset);
+        use = [...use, { cand: { tag, label: `started ${startOffset} mm ${sign > 0 ? "above" : "below"} the sketch` }, ...m }];
+        made.push(use[use.length - 1]);
+      }
     for (const m of use) {
       sketch = m.id;
       sides = m.sides;
@@ -1620,7 +1968,7 @@ export class FeatureImporter {
     }
     // A profile read from the end cap runs from the end cap to the start cap: Mill's start cap is the end cap of the file.
     if (this.contoured.has(sketch)) this.made.get(f.record.id)!.contour = true;
-    if (isThin) {
+    if (isThin || (startOffset > 0 && sketches.length > 1)) {
       // Keep only the profile that the chosen version uses.
       const used = (this.doc[this.doc.length - 1] as ExtrudeFeature).sketch;
       for (const sid of sketches) if (sid !== used) this.doc.splice(this.doc.findIndex((g) => g.id === sid), 1);
@@ -1789,13 +2137,18 @@ export class FeatureImporter {
     let blind: Trial | null = null;
     const depth = d1 > 0 ? d1 : this.searchDepth(base, kind, flip ? { flip: true } : {});
     if (depth > 0) blind = this.trial({ label: "blind", feature: { ...base, distance: depth, ...(flip ? { flip: true } : {}) } }, adds);
+    let only: Version | null = null;
     for (const turn of [flip, !flip]) {
       const feature: ExtrudeFeature = { ...base, distance: 1, upToFace: true, upTo: up, ...(turn ? { flip: true } : {}) };
       const label = `${why}up to surface, the face of ${up.name ?? "the part"}`;
       const t = this.trial({ label, feature }, adds);
       if (t && (blind ? t.wrong <= blind.wrong + tol : t.right > tol)) return { label, feature };
+      // Later features can take away all the material of the extrude. With no blind depth to compare, the direction read
+      // from the file stands when the extrude builds that way and not the other (the final check judges the part).
+      if (turn === flip && t && !blind) only = { label: `${label} (no trace of it is left in the stored solid)`, feature };
+      else if (turn !== flip && t) only = null;
     }
-    return null;
+    return only;
   }
 
   /**
@@ -1842,7 +2195,11 @@ export class FeatureImporter {
       const flip = (kind === "cut" ? -1 : 1) * Math.sign(dot(millN, this.lastSw!.n)) !== swSign;
       const dir = flip ? { flip: true } : {};
       const what = ["blind", "through all", "up to next", "up to vertex", "up to surface", "offset from surface", "mid-plane", "up to body"][end.type] ?? `end condition ${end.type}`;
-      if (end.type === 0 && d1 > 0) {
+      if (end.type === 0 && d1 > 0 && kind === "extrude" && f.end2 === 2) {
+        // A second direction up to next: the boss also grows the other way from its profile until it meets the part.
+        versions.push({ label: `${why}blind ${d1} mm, and up to next the other way`, feature: { ...base, distance: d1, distance2: d1, upToNext2: true, ...dir } });
+        versions.push({ label: `${why}blind ${d1} mm, and up to next the other way, reversed`, feature: { ...base, distance: d1, distance2: d1, upToNext2: true, ...(flip ? {} : { flip: true }) }, other: true });
+      } else if (end.type === 0 && d1 > 0) {
         versions.push({ label: `${why}blind ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
         // The stored solid can overrule the direction read from the file (see choose).
         versions.push({ label: `${why}blind ${d1} mm, reversed`, feature: { ...base, distance: d1, ...(flip ? {} : { flip: true }) }, other: true });
@@ -2119,6 +2476,41 @@ export class FeatureImporter {
     }
     if (!k) this.notes.push(`${f.record.name}: no feature of the part is copied, left out`);
     this.made.set(f.record.id, { id: `sw${f.record.id}`, kind: "other", mirror: true, copies });
+    if (k) this.mirrorDrafts(f, plane, new Set(seeds.values()));
+  }
+
+  /**
+   * The drafts that tilt faces of the features a mirror copies, made again on the copies: SolidWorks copies the faces
+   * as tilted (ctc_02 Mirror1 copies Boss-Extrude7, whose caps Draft2 and Draft3 tilt), while a Mill mirror copies the
+   * feature as made. Each draft takes the mirror images of its faces and of its neutral plane.
+   */
+  private mirrorDrafts(f: SwFeature, plane: "XY" | "XZ" | "YZ", sources: Set<string>): void {
+    const ax = plane === "YZ" ? 0 : plane === "XZ" ? 1 : 2;
+    const flipped = (v: V3): V3 => v.map((x, i) => (i === ax ? -x : x)) as V3;
+    const sig = (q: FaceSig): FaceSig => ({ ...q, c: flipped(q.c), n: flipped(q.n), ...(q.name ? { name: `${q.name}~m` } : {}) });
+    const ours = (q: FaceSig): boolean => !!q.name && [...sources].some((id) => q.name!.startsWith(`${id}.`));
+    for (const g of [...this.doc]) {
+      if (g.type !== "draft" || g.suppressed || !g.faces.length || !g.faces.every(ours)) continue;
+      let neutral: PlaneRef;
+      let flip = !!g.flip;
+      if (g.neutral.kind === "face") neutral = { kind: "face", sig: sig(g.neutral.sig) };
+      else if (g.neutral.kind === "base") {
+        // A base plane across the mirror lies at the opposite offset, and its normal (the pull) turns over.
+        const across = Math.abs(frameOf(g.neutral).n[ax]) > 0.5;
+        neutral = { ...g.neutral, ...(across && g.neutral.offset ? { offset: -g.neutral.offset } : {}) };
+        if (across) flip = !flip;
+      } else continue;
+      const id = `${g.id}_m${f.record.id}`;
+      const name = `${g.name} (${f.record.name})`;
+      this.doc.push({ ...g, id, name, faces: g.faces.map(sig), neutral, ...(flip ? { flip: true } : { flip: undefined }) });
+      const err = this.build().errors[id];
+      if (err) {
+        this.doc.pop();
+        this.build();
+        this.notes.push(`${f.record.name}: ${g.name} is not made again on the copy (${err})`);
+      } else this.notes.push(`${f.record.name}: ${g.name} made again on the copy`);
+      this.base = null;
+    }
   }
 
   /** The base plane of a mirror: one through the origin. */
@@ -2595,6 +2987,9 @@ export class FeatureImporter {
     const rebuilt = (): string[] => (this.last ?? this.build()).faces.filter((x) => x.name?.startsWith(`${made.id}.s`) && !x.name.endsWith("~m")).map((x) => x.name!);
     const names = rebuilt();
     if (!names.length) return false;
+    // Distances are taken to the skin of the stored solid: a point inside the solid is 0 from the solid itself, so a
+    // wall that leans into the material would seem to lie on it.
+    const skin = R.makeCompound(topoOf(this.target).faces.map((g: any) => g.clone()));
     const score = (sign: number): number => {
       ext.taper = sign * ((rad * 180) / Math.PI);
       const r = this.build();
@@ -2616,7 +3011,7 @@ export class FeatureImporter {
           if (Math.abs(dot(sub(q, start.c), start.n)) < 5) continue;
           const pt = K.vertex(q);
           try {
-            sum += K.distance(pt, this.target)?.distance ?? Infinity;
+            sum += K.distance(pt, skin)?.distance ?? Infinity;
           } finally {
             pt.delete?.();
           }
@@ -2626,6 +3021,7 @@ export class FeatureImporter {
       return count ? sum / count : Infinity;
     };
     const sc = [score(1), score(-1)];
+    skin.delete?.();
     if (!Number.isFinite(sc[0]) && !Number.isFinite(sc[1])) {
       ext.taper = undefined;
       this.build();
@@ -2697,7 +3093,9 @@ export class FeatureImporter {
       return { c: m.c, n: m.n, ...(m.name ? { name: m.name } : {}) } as FaceSig;
     });
     const label = `${faces.length} face${faces.length === 1 ? "" : "s"} open, ${t.toPrecision(6)} thick`;
-    this.choose(f, "shell", [{ label, feature: { id: `sw${f.record.id}`, name: f.record.name, type: "shell", thickness: t, faces } }], "both");
+    this.made.set(f.record.id, { id: `sw${f.record.id}`, kind: "shell" });
+    // SolidWorks runs the inner walls on until they meet where they part at a corner (ctc_02 Fillet1 rounds such an edge).
+    this.choose(f, "shell", [{ label, feature: { id: `sw${f.record.id}`, name: f.record.name, type: "shell", thickness: t, faces, join: "intersection" } }], "both");
   }
 
   /**
@@ -3433,6 +3831,8 @@ export class FeatureImporter {
       this.notes.push(`${f.record.name}: edge${out.length > 1 ? "s" : ""} ${out.join(", ")} left out; the ${kind} fails with ${those}, and the stored solid holds no face of the blend along ${those}`);
       for (const k of out) faces.delete(`${f.record.id}:${k}`);
     }
+    const hair = this.last?.short?.[id];
+    if (hair) this.notes.push(`${f.record.name}: ${(hair * 1000).toPrecision(2)} um smaller than drawn, as at full size the ${kind} takes a whole face`);
     this.base = null;
   }
 
@@ -3654,9 +4054,11 @@ export class FeatureImporter {
       const name = this.millName(n);
       // Faces of one name (the two walls of a rib share the name of the profile line) are all candidates.
       const gs = this.solidFaces(n);
+      const names = name ? this.withPieces(name) : [];
       return (f: FaceMeta | undefined): number => {
         if (!f) return 0;
-        if (name && (f.name === name || f.name?.startsWith(name + "#"))) return 2;
+        // The cap of a later outline is named with #k, also in a copy (sw190.start#1~m).
+        if (names.some((nm) => f.name === nm || f.name?.startsWith(nm + "#") || f.name?.replace(/#\d+((?:~m|@\d+)+)$/, "$1") === nm)) return 2;
         return gs.some((g) => onSurface(f, g)) ? 1 : 0;
       };
     };
@@ -3671,6 +4073,13 @@ export class FeatureImporter {
     // Mirror-image edges are named alike: an edge that an earlier edge of the blend took is not taken twice.
     if (hits.some((m) => !taken.has(m))) hits = hits.filter((m) => !taken.has(m));
     if (hits.length <= 1) return hits[0] ?? null;
+    // A closed edge (both its ends lie on one of its own faces: a round boss that meets a wall all around) that Mill
+    // splits at the seam of a face is two or more pieces: the blend takes them all.
+    const own = new Set([nameKey(e.faces[0]), nameKey(e.faces[1])]);
+    if (e.faces.length >= 4 && own.has(nameKey(e.faces[2])) && own.has(nameKey(e.faces[3]))) {
+      this.tied = hits.slice(1);
+      return hits[0];
+    }
     // The end faces are the faces of the stored solid of that name (mirror-image corners hold one each).
     const ends = [this.solidFaces(e.faces[2]), this.solidFaces(e.faces[3])];
     const at = (p: V3, gs: SolidFace[]) => !gs.length || gs.some((g) => pointOn(p, g));

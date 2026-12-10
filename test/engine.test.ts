@@ -492,6 +492,35 @@ test("up to next for an add: the boss grows from its profile until it meets the 
   close(r.volume, 12000 + Math.PI * 4 * ((40 - 12.5) + (40 - 17.5)), 1e-7, "mirror volume");
 });
 
+test("a second direction up to next: the boss runs its distance one way and grows the other way until it meets the part", () => {
+  const eng = new Engine();
+  const XZ: PlaneRef = { kind: "base", name: "XZ" };
+  // The wedge of the test above (top z = 15 + x/4) and a circle 3 mm across at z = 40 over the middle of the slant.
+  const wedge: Feature[] = [
+    sketch("ws", XZ, [{ type: "poly", pts: [[-20, 0], [20, 0], [20, 20], [-20, 10]] } as Profile]),
+    extrude("we", "ws", 20),
+  ];
+  const at = (x: number): Feature => sketch("bs", { kind: "base", name: "XY", offset: 40 }, [{ type: "circle", x, y: -10, r: 3 }]);
+  let r = eng.rebuild([...wedge, at(0), extrude("b", "bs", 5, "add", { distance2: 1, upToNext2: true })]);
+  healthy(r, "second direction up to next");
+  // 5 mm up from the profile and down to the slant, 15 mm high under the center of the circle (the mean over the circle).
+  close(r.volume, 12000 + Math.PI * 9 * (45 - 15), 1e-7, "boss volume");
+  assert.equal(r.faces.filter((f) => f.name === "b.end").length, 1);
+  close(r.faces.find((f) => f.name === "b.end")!.c[2], 45);
+  assert.ok(r.faces.some((f) => f.name?.startsWith("b.s0")), "the wall of the boss is named");
+  // Distance 2 does not apply.
+  r = eng.rebuild([...wedge, at(0), extrude("b", "bs", 5, "add", { distance2: 7, upToNext2: true })]);
+  close(r.volume, 12000 + Math.PI * 9 * 30, 1e-7, "distance 2 ignored");
+  // Off the part, the second direction meets nothing.
+  r = eng.rebuild([...wedge, at(100), extrude("b", "bs", 5, "add", { distance2: 1, upToNext2: true })]);
+  assert.match(r.errors.b ?? "", /does not reach the part/);
+  // A mirror copies the grown boss: the copy at x = 0 mirrored in YZ lands on itself, so a boss at x = -10 is used.
+  r = eng.rebuild([...wedge, at(-10), extrude("b", "bs", 5, "add", { distance2: 1, upToNext2: true }), { id: "mr", type: "mirror", name: "mr", plane: "YZ", source: "b" } as Feature]);
+  healthy(r, "mirror of the boss");
+  close(r.volume, 12000 + Math.PI * 9 * ((45 - 12.5) + (45 - 17.5)), 1e-7, "mirror volume");
+  eng.dispose();
+});
+
 test("a move turns the part about a line and shifts it; a copy keeps the part and adds moved copies", () => {
   const eng = new Engine();
   const feats = box(40, 20, 10); // x -20..20, y -10..10, z 0..10
@@ -552,8 +581,35 @@ test("a fillet or chamfer as wide as the face next to the edges (a full round) b
     // Built smaller by FULL_ROUND, which leaves a strip of the face between the two blends.
     const s = 3 - FULL_ROUND;
     close(r.volume, 4800 - 40 * 2 * s * s * (type === "fillet" ? 1 - Math.PI / 4 : 0.5), 1e-7, type);
+    assert.deepEqual(r.short, { f: FULL_ROUND }, "the result says how much smaller the blend was built");
     eng.dispose();
   }
+});
+
+// A 2 mm fillet at the foot of a pad 1.5 mm tall runs past the top of the pad, which the kernel cannot build: the
+// corner is filled and the fill trimmed at the top of the pad. Its section is the 2 mm square less the quarter circle,
+// less the sliver above the pad: 4 - pi - (1 - (0.25 sqrt(3.75) + 2 asin(0.25))).
+test("a fillet taller than the face it starts on fills the corner and stops where the face ends", () => {
+  const eng = new Engine();
+  const feats: Feature[] = [
+    ...box(40, 20, 10),
+    sketch("s2", { kind: "face", sig: { c: [0, 0, 10], n: [0, 0, 1] } }, [{ type: "rect", x: 0, y: 0, w: 10, h: 6 }]),
+    extrude("e2", "s2", 1.5),
+  ];
+  let r = eng.rebuild(feats);
+  healthy(r, "pad");
+  const foot = r.edges.filter((e) => e.type === "LINE" && Math.abs(e.d[1]) > 0.9 && Math.abs(e.m[0] - 5) < 1e-6 && Math.abs(e.m[2] - 10) < 1e-6);
+  assert.equal(foot.length, 1);
+  feats.push({ id: "f", type: "fillet", name: "f", radius: 2, edges: foot.map(sig) });
+  r = eng.rebuild(feats);
+  healthy(r, "fillet");
+  const section = 4 - Math.PI - (1 - (0.25 * Math.sqrt(3.75) + 2 * Math.asin(0.25)));
+  close(r.volume, 8000 + 90 + 6 * section, 1e-7, "volume");
+  // The round face is named after the edge, as a fillet that the kernel builds.
+  assert.ok(r.faces.some((f) => f.type === "CYLINDRE" && f.name?.startsWith("f.f:")), "the round face is named for the fillet");
+  assert.ok(r.faces.some((f) => f.planar && f.name?.startsWith("f.cap:")), "the flat face where the fillet stops is named");
+  assert.ok(r.faces.every((f) => f.name), "every face has a name");
+  eng.dispose();
 });
 
 test("fillet of all top edges (chain with corners)", () => {

@@ -222,6 +222,11 @@ export interface ExtrudeFeature extends FeatureBase, BodyScope {
   /** A second blind depth (mm) on the other side of the profile plane, so the extrude runs `distance` one way and `distance2` the other (SolidWorks: Direction 2). Absent for one direction. Needs a blind End; excludes `symmetric`. */
   distance2?: number;
   /**
+   * With distance2 on an add: the second direction grows from the profile until it meets the part, and distance2 does
+   * not apply (SolidWorks: Direction 2, Up To Next).
+   */
+  upToNext2?: boolean;
+  /**
    * The direction the extrusion runs along, in place of the normal of the profile plane (SolidWorks: Direction of
    * Extrusion): a vector in part coordinates, taken from an edge. Only its line counts: the extrusion runs to the side
    * of the plane the normal points to, or the other side with `flip`. Must leave the profile plane.
@@ -331,6 +336,11 @@ export interface ShellFeature extends FeatureBase {
   type: "shell";
   thickness: number;
   faces: FaceSig[]; // faces removed to open the shell
+  /**
+   * Where two inner walls part at a corner, the gap is rounded ("arc", the default) or the walls run on until they meet
+   * ("intersection", as SolidWorks makes them). The other way is tried if the first cannot be built.
+   */
+  join?: "arc" | "intersection";
 }
 
 /**
