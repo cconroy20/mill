@@ -211,6 +211,28 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
     return gs;
   };
   let open = prune(fresh.filter((g) => !full(g)));
+  {
+    // A closed outline that the later features of the file broke open: the entity that closes it is marked `stale` and
+    // swept no face of the stored solid, but the others of the outline are drawn and swept (a block of a boss whose far
+    // wall a cut took away). The stale entities are taken in where they close a loop with entities that would otherwise
+    // be left out as loose ends.
+    const kept = new Set(open);
+    const loose = fresh.filter((g) => !full(g) && !kept.has(g));
+    if (loose.some((g) => swept.has(g.id))) {
+      const wide = prune(segs.filter((g) => !full(g)));
+      const hold = new Set<number>(); // points of the components that hold a loose swept entity
+      for (const g of loose) if (swept.has(g.id) && wide.includes(g)) {
+        const seen = new Set<number>([g.a, g.b]);
+        for (let grew = true; grew; ) {
+          grew = false;
+          for (const h of wide) if ((seen.has(h.a) || seen.has(h.b)) && !(seen.has(h.a) && seen.has(h.b))) { seen.add(h.a); seen.add(h.b); grew = true; }
+        }
+        for (const v of seen) hold.add(v);
+      }
+      const add = wide.filter((g) => !kept.has(g) && hold.has(g.a) && hold.has(g.b));
+      if (add.length) open = [...open, ...add];
+    }
+  }
   const outline = segs.filter((g) => !full(g) && swept.has(g.id));
   if ([...degrees(open).values()].some((d) => d > 2) || (!open.length && outline.length)) {
     // Where three or more segments meet, SolidWorks extruded some of the regions only. The outline is then the
@@ -2177,13 +2199,18 @@ export class FeatureImporter {
       const other = this.trial({ label: "blind, reversed", feature: { ...base, distance: depth, ...(flip ? {} : { flip: true }) } }, adds);
       if (other && (!blind || other.right > blind.right + tol)) blind = other;
     }
+    // A flat surface with no blind depth to compare with (later features took the material away, so the stored solid
+    // shows nothing of the extrude): the extrude runs toward the surface, from the profile plane.
+    const fr = frameOf((this.doc.find((g) => g.id === base.sketch) as SketchFeature).plane);
+    const toward = !up.t ? dot(sub(up.c, fr.o), fr.n) : 0;
     for (const turn of [flip, !flip]) {
       const feature: ExtrudeFeature = { ...base, distance: 1, upToFace: true, upTo: up, ...(turn ? { flip: true } : {}) };
       const label = `${why}up to surface, the face of ${up.name ?? "the part"}`;
       const t = this.trial({ label, feature }, adds);
+      const runs = (kind === "cut" ? -1 : 1) * (turn ? -1 : 1) * toward > 0;
       // Against a blind depth the record gives, the surface must do better: fewer wrong, or as many right (a surface
       // that stops short of the recorded depth leaves material the stored solid does not have).
-      if (t && (blind ? t.wrong < blind.wrong - tol || (t.wrong <= blind.wrong + tol && t.right >= blind.right - tol) : t.right > tol)) return { label, feature };
+      if (t && (blind ? t.wrong < blind.wrong - tol || (t.wrong <= blind.wrong + tol && t.right >= blind.right - tol) : t.right > tol || (adds && runs))) return { label, feature };
       // Later features can take away all the material of the extrude. With no blind depth to compare, the direction read
       // from the file stands when the extrude builds that way and not the other (the final check judges the part).
       if (turn === flip && t && !blind) only = { label: `${label} (no trace of it is left in the stored solid)`, feature };
