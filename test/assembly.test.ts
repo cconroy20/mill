@@ -169,7 +169,9 @@ test("copies of many placements take about as long as reading the assembly", () 
   const ms = performance.now() - t0;
   assert.equal(made.length, 20000);
   assert.equal(new Set(asm.instances.map((i) => i.name)).size, asm.instances.length, "every name once");
-  assert.ok(ms < 2000, `20,000 copies in ${ms.toFixed(0)} ms`);
+  // 15 ms on a recent Mac; a build machine busy with the other test files took 2.9 s. A name search over the whole
+  // assembly for each copy would take minutes, so 10 s still tells the two apart.
+  assert.ok(ms < 10000, `20,000 copies in ${ms.toFixed(0)} ms`);
 });
 
 /** A placement with no name search, for a large test assembly. */
