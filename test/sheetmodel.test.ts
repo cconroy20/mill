@@ -148,3 +148,150 @@ test("a sheet feature after a feature that changed the solid is refused with the
   assert.match(r.errors.ef, /changed the solid/);
   eng.dispose();
 });
+
+test("a hole drilled in a flange enters the flat at the hand-computed place, and a counterbore goes in at its through diameter", () => {
+  // The flange wall of the plate stands at x = 38 to 40 from z = 0 to 20; its outer face is the plane x = 40.
+  // The hole is at y = 5, z = 12 on that face. The face frame has y along +z and x along +y.
+  const hole = (id: string, extra: object = {}): Feature =>
+    ({ id, type: "hole", name: "Hole 1", face: { c: [40, 0, 10], n: [1, 0, 0] }, positions: [[5, 12]], kind: "simple", standard: "iso", size: "M4", fit: "normal", diameter: 4.5, throughAll: true, depth: 10, ...extra }) as Feature;
+  const { eng, r } = build([...plate(), flange(), hole("h")]);
+  assert.deepEqual(r.errors, {});
+  const flat = eng.flatPattern();
+  const c = flat.prims.filter((p): p is Extract<Prim, { t: "circle" }> => p.t === "circle");
+  assert.equal(c.length, 1);
+  near(c[0].r, 2.25);
+  // Flat: plate from -40, the panel to 36, the strip, then the flange straight from z = 4; shifted so the sheet starts at 0.
+  near(c[0].c[0], 76 + quarter + (12 - 4));
+  near(c[0].c[1], 25);
+  eng.dispose();
+  const cb = build([...plate(), flange(), hole("h", { kind: "counterbore", cboreDia: 8, cboreDepth: 1 })]);
+  assert.deepEqual(cb.r.errors, {});
+  const cf = cb.eng.flatPattern().prims.filter((p): p is Extract<Prim, { t: "circle" }> => p.t === "circle");
+  assert.equal(cf.length, 1);
+  near(cf[0].r, 2.25);
+  cb.eng.dispose();
+});
+
+test("a cut square to a panel through the sheet enters the flat; a slanted cut makes the flat pattern refuse", () => {
+  const square = build([...plate(), flange(), sketch([{ type: "circle", x: 10, y: 5, r: 3 }], "XY", "q"), { id: "xc", type: "extrude", name: "Cut 1", sketch: "q", distance: 2, op: "cut", throughAll: true, symmetric: true } as Feature]);
+  assert.deepEqual(square.r.errors, {});
+  assert.equal(square.eng.flatPattern().prims.filter((p) => p.t === "circle").length, 1);
+  square.eng.dispose();
+  // A cut from the side runs along the plate, not through it.
+  const side = build([...plate(), flange(), sketch([{ type: "rect", x: 0, y: 1, w: 10, h: 1 }], "XZ", "w"), { id: "sc", type: "extrude", name: "Cut 1", sketch: "w", distance: 5, op: "cut", throughAll: true, symmetric: true } as Feature]);
+  assert.deepEqual(side.r.errors, {});
+  assert.throws(() => side.eng.flatPattern(), /cannot follow Cut 1/);
+  assert.throws(() => side.eng.flatResult(), /cannot follow Cut 1/);
+  side.eng.dispose();
+  // A blind cut that leaves the far face is not through the sheet.
+  const blind = build([...plate(), sketch([{ type: "circle", x: 0, y: 0, r: 3 }], "XY", "b"), { id: "bc", type: "extrude", name: "Pocket", sketch: "b", distance: 0.5, op: "cut" } as Feature]);
+  assert.throws(() => blind.eng.flatPattern(), /cannot follow Pocket/);
+  blind.eng.dispose();
+});
+
+test("a corner where two flanges meet: both stop short of the corner, with a relief in the panel", () => {
+  // The first flange took the strip x = 36 to 40 from the edge, so the edge left to the second is 76 long.
+  const second = flange({ id: "ef2", name: "Edge Flange 2", edge: edge([-2, 20, 2], [1, 0, 0], 76) });
+  const corner = (o: object = {}): Feature => ({ id: "co", type: "corner", name: "Corner 1", a: "ef", b: "ef2", relief: "rect", close: "gap", gap: 1, ...o }) as Feature;
+  // The second flange ends where the first begins (4 from the corner of the panel); the gap of 1 trims 1 more. The first
+  // is shortened by the bend zone of the second (4) and the gap (1). A square relief of 2 at the corner of the bend lines.
+  const { eng, r } = build([...plate(), flange(), second, corner()]);
+  assert.deepEqual(r.errors, {});
+  assert.ok(r.valid);
+  near(r.volume, (2756 + 110 * quarter + 16 * 110) * 2, 1e-5);
+  assert.equal(eng.flatPattern().bends.length, 2);
+  eng.dispose();
+  // A tear takes no relief; with overlap only the second flange stops short.
+  const tear = build([...plate(), flange(), second, corner({ relief: "tear" })]);
+  near(tear.r.volume, (2760 + 110 * quarter + 16 * 110) * 2, 1e-5);
+  tear.eng.dispose();
+  const over = build([...plate(), flange(), second, corner({ close: "overlap", relief: "tear" })]);
+  assert.deepEqual(over.r.errors, {});
+  // A: 40 long (to the corner), B: 75 long.
+  near(over.r.volume, (3200 - 4 * 40 - 4 * 75 + (quarter + 16) * 115) * 2, 1e-5);
+  over.eng.dispose();
+  // Flanges on opposite edges do not meet.
+  const opposite = flange({ id: "ef3", name: "Edge Flange 3", edge: edge([-40, 0, 2], [0, 1, 0], 40) });
+  const bad = build([...plate(), flange(), opposite, corner({ b: "ef3" })]);
+  assert.match(bad.r.errors.co, /parallel edges/);
+  bad.eng.dispose();
+});
+
+test("the sheet check: shop limits only where set, overlaps in the flat, and flanges that fold into the part", async () => {
+  const hole = sketch([{ type: "circle", x: 33, y: 0, r: 1.5 }], "XY", "h");
+  const cut: Feature = { id: "sc", type: "sheetcut", name: "Sheet Cut 1", sketch: "h" };
+  // No limits set: only the geometry is checked, and one flange alone passes.
+  const quiet = build([...plate(), flange(), hole, cut]);
+  assert.deepEqual(quiet.eng.sheetCheck(), []);
+  quiet.eng.dispose();
+  // Limits: the flange is 16 long past its bend; the hole edge is 1.5 mm from the bend.
+  const limited = build([sketch([{ type: "rect", x: 0, y: 0, w: 80, h: 40 }]), sheet({ limits: { minFlange: 20, holeToBend: 5 } }), flange(), hole, cut]);
+  const issues = limited.eng.sheetCheck();
+  assert.equal(issues.length, 2, issues.join(" | "));
+  assert.match(issues.join(" "), /Edge Flange 1 is 16 mm long/);
+  assert.match(issues.join(" "), /1\.5 mm from the bend/);
+  limited.eng.dispose();
+  // A flange that folds back at 175 degrees from the far edge runs into the wall of the first flange.
+  const far = flange({ id: "ef2", name: "Edge Flange 2", edge: edge([-40, 0, 2], [0, 1, 0], 40), angle: 175, length: 200, position: "bend" });
+  const crowded = build([...plate(), flange(), far]);
+  assert.deepEqual(crowded.r.errors, {});
+  assert.match(crowded.eng.sheetCheck().join(" | "), /folds into the part/);
+  crowded.eng.dispose();
+  // Two parts that overlap in the flat: a panel put over the flange.
+  const { checkModel } = await import("../src/sheetcheck.ts");
+  const ok = build([...plate(), flange()]);
+  const model = structuredClone((ok.eng as any).cache.at(-1).model);
+  assert.deepEqual(checkModel(model, {}, (id: string) => id), []);
+  model.panels.push({ id: "x.w9", shapes: [{ type: "rect", x: 60, y: 0, w: 10, h: 10 }], clips: [] });
+  assert.match(checkModel(model, {}, (id: string) => id).map((q) => q.text).join(" "), /overlap in the flat/);
+  ok.eng.dispose();
+});
+
+test("a jog carries the part beyond a line the offset up, with two bends", () => {
+  const line = chain([[0, -30], [0, 30]]);
+  const { eng, r } = build([...plate(), sketch([line], "XY", "l"), { id: "jg", type: "jog", name: "Jog 1", sketch: "l", angle: 90, side: -1, offset: 10 } as Feature]);
+  assert.deepEqual(r.errors, {});
+  assert.ok(r.valid);
+  near(r.volume, 80 * 40 * 2, 1e-6);
+  near(r.bbox!.max[2], 12);
+  assert.equal(eng.flatPattern().bends.length, 2);
+  eng.dispose();
+  // The two bends need 6 mm of rise in themselves.
+  const small = build([...plate(), sketch([line], "XY", "l"), { id: "jg", type: "jog", name: "Jog 1", sketch: "l", angle: 90, side: -1, offset: 5 } as Feature]);
+  assert.match(small.r.errors.jg, /must be more than 6 mm/);
+  small.eng.dispose();
+});
+
+test("a closed hem folds the edge back flat; an open hem has a bend radius of half the gap", () => {
+  const hem = (o: object = {}): Feature => ({ id: "hm", type: "hem", name: "Hem 1", edge: edge([40, 0, 2], [0, 1, 0], 40), kind: "closed", length: 8, gap: 1, ...o }) as Feature;
+  const closed = build([...plate(), hem()]);
+  assert.deepEqual(closed.r.errors, {});
+  assert.ok(closed.r.valid);
+  // Bend radius 0.2 (a tenth of the thickness): the bend starts r + t = 2.2 in from the end.
+  const len = Math.PI * (0.2 + 0.5 * 2);
+  near(closed.r.volume, 40 * (77.8 + len + 8) * 2, 1e-5);
+  const flat = closed.eng.flatPattern();
+  assert.deepEqual(flat.bends, [{ angle: 180, up: true, r: 0.2 }]);
+  closed.eng.dispose();
+  const open = build([...plate(), hem({ kind: "open", gap: 2 })]);
+  assert.deepEqual(open.r.errors, {});
+  assert.deepEqual(open.eng.flatPattern().bends, [{ angle: 180, up: true, r: 1 }]);
+  open.eng.dispose();
+});
+
+test("the flat pattern on a drawing sheet: the view, numbered bends, and a table of the bends", async () => {
+  const { flatSheet } = await import("../src/flatdrawing.ts");
+  const { eng } = build([...plate(), flange()]);
+  const sheet = flatSheet(eng.flatPattern(), { name: "tray" });
+  assert.equal(sheet.size, "A4");
+  assert.equal(sheet.scaleLabel, "1:1");
+  const texts = sheet.prims.filter((p) => p.t === "text").map((p) => (p as { s: string }).s);
+  for (const word of ["BEND", "DIRECTION", "ANGLE", "RADIUS", "UP", "90°", "R2", "1"]) assert.ok(texts.includes(word), word);
+  assert.ok(texts.some((x) => x.startsWith("FLAT PATTERN  tray")));
+  assert.ok(texts.some((x) => x.startsWith("THICKNESS 2 mm")));
+  // The outline is drawn inside the border.
+  const outline = sheet.prims.filter((p) => p.layer === "OUTLINE" && p.t === "line") as { a: [number, number]; b: [number, number] }[];
+  assert.ok(outline.length >= 4);
+  assert.ok(outline.every((l) => [l.a, l.b].every((q) => q[0] > 10 && q[0] < sheet.w - 10 && q[1] > 10 && q[1] < sheet.h - 10)));
+  eng.dispose();
+});

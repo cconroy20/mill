@@ -60,6 +60,10 @@ export interface SBend {
   up: boolean;
   /** Length of the strip: angle × (r + K t). */
   len: number;
+  /** The inner radius of this bend where it is not the radius of the sheet (a hem). */
+  r?: number;
+  /** For the bend of an edge flange: the straight length of the flange, the index of the clip it took from the parent, and how far in from the end of the parent the bend starts. */
+  flange?: { wall: number; clip?: number; d: number };
   /** Where the strip has material: only inside these shapes and outside these clips (a bend cut into a panel). */
   mask?: { shapes: Profile[]; clips: Profile[][] };
 }
@@ -203,7 +207,8 @@ export interface BendPlace {
 
 export function bendPlace(set: SheetSettings, b: SBend, F: Frame): BendPlace {
   const sigma: 1 | -1 = b.up ? 1 : -1;
-  const rA = b.up ? set.r : set.r + set.t;
+  const r = b.r ?? set.r;
+  const rA = b.up ? r : r + set.t;
   const m3 = add(scale(F.x, b.m[0]), scale(F.y, b.m[1]));
   const l3 = add(scale(F.x, -b.m[1]), scale(F.y, b.m[0]));
   const at = (s: number): V3 => add(F.o, add(scale(F.x, b.p[0] - b.m[1] * s), scale(F.y, b.p[1] + b.m[0] * s)));
@@ -285,6 +290,10 @@ export interface EdgeFlangeOptions {
   end?: number;
   /** The relief to cut where the flange is narrower than its edge (the model's default when absent). */
   relief?: Relief;
+  /** An inner radius for this bend in place of the radius of the sheet. */
+  radius?: number;
+  /** A hem: the flange folds flat against the panel (angle 180); `length` is then the straight length past the bend. */
+  hem?: boolean;
 }
 
 /** How far into the panel the bend of a flange starts, for each position of the flange. */
@@ -299,8 +308,9 @@ export function bendInset(position: EdgeFlangeOptions["position"], angle: number
  */
 export function addEdgeFlange(m0: SheetModel, id: string, pick: { a: V3; b: V3 }, o: EdgeFlangeOptions): SheetModel {
   const m = cloneModel(m0);
-  const { t, r, k } = m.set;
-  if (!(o.angle > 0 && o.angle < 180)) throw new Error("The angle must be between 0 and 180 degrees");
+  const { t, k } = m.set;
+  const r = o.radius ?? m.set.r;
+  if (!(o.angle > 0 && o.angle < 180) && !(o.hem && o.angle === 180)) throw new Error("The angle must be between 0 and 180 degrees");
   if (!(o.length > 0)) throw new Error("Length must be positive");
   const alpha = (o.angle * Math.PI) / 180;
   const folds = foldsOf(m);
@@ -331,13 +341,14 @@ export function addEdgeFlange(m0: SheetModel, id: string, pick: { a: V3; b: V3 }
   if (dot2(sub2(b, a), l) < 0) [a, b] = [b, a];
   const L = dot2(sub2(b, a), l);
   const up = !found.onB !== !!o.flip;
-  const tn = Math.tan(alpha / 2);
-  const wall = o.length - (r + t) * tn;
+  const tn = o.hem ? 0 : Math.tan(alpha / 2);
+  // A hem folds all the way back: its bend ends where the panel ends, and the length is the straight part.
+  const wall = o.hem ? o.length : o.length - (r + t) * tn;
   if (!(wall > 1e-6)) throw new Error(`The flange is too short for its bend. The length must be more than ${mm((r + t) * tn)} mm`);
   const s0 = o.start ?? 0;
   const s1 = L - (o.end ?? 0);
   if (!(s1 - s0 > 1e-6)) throw new Error("The flange has no width. Shorten the ends that it stops short of");
-  const d = bendInset(o.position, alpha, r, t);
+  const d = o.hem ? r + t : bendInset(o.position, alpha, r, t);
   const p = at2(a, mm2, -d);
   const len = alpha * (r + k * t);
   // The probes beside each end of the flange, on the edge line just inside the panel, before the flange takes its part.
@@ -356,11 +367,95 @@ export function addEdgeFlange(m0: SheetModel, id: string, pick: { a: V3; b: V3 }
     }
   }
   const sm = (s0 + s1) / 2;
-  if (d > 1e-9) pn.clips.push([rectAlong(at2(at2(p, mm2, (d + 1) / 2), l, sm), mm2, d + 1, s1 - s0)]);
+  let clip: number | undefined;
+  if (d > 1e-9) {
+    pn.clips.push([rectAlong(at2(at2(p, mm2, (d + 1) / 2), l, sm), mm2, d + 1, s1 - s0)]);
+    clip = pn.clips.length - 1;
+  }
   for (const rg of reliefs) pn.clips.push(rg);
   const child: SPanel = { id: `${id}.p`, shapes: [rectAlong(at2(at2(p, mm2, len + wall / 2), l, sm), mm2, wall, s1 - s0)], clips: [] };
   m.panels.push(child);
-  m.bends.push({ id: `${id}.b`, parent: pn.id, child: child.id, p, m: mm2, s0, s1, angle: alpha, up, len });
+  m.bends.push({ id: `${id}.b`, parent: pn.id, child: child.id, p, m: mm2, s0, s1, angle: alpha, up, len, ...(o.radius !== undefined ? { r: o.radius } : {}), flange: { wall, clip, d } });
+  return m;
+}
+
+// ---------- corners ----------
+
+/** The span of the bend of an edge flange changed to s0..s1: the flange and the part it took from its panel follow. */
+function setFlangeSpan(m: SheetModel, b: SBend, s0: number, s1: number): void {
+  if (!b.flange) throw new Error("The bend is not the bend of an edge flange");
+  const l = left2(b.m);
+  const sm = (s0 + s1) / 2;
+  b.s0 = s0;
+  b.s1 = s1;
+  panelOf(m, b.child).shapes = [rectAlong(at2(at2(b.p, b.m, b.len + b.flange.wall / 2), l, sm), b.m, b.flange.wall, s1 - s0)];
+  if (b.flange.clip !== undefined) {
+    const d = b.flange.d;
+    const parent = panelOf(m, b.parent);
+    parent.clips[b.flange.clip] = [rectAlong(at2(at2(b.p, b.m, (d + 1) / 2), l, sm), b.m, d + 1, s1 - s0)];
+  }
+}
+
+export interface CornerOptions {
+  /** The relief cut in the panel at the corner: a square, a circle, or none (a tear: the bends part with no material taken). */
+  relief: "rect" | "round" | "tear";
+  /** Side of the square or diameter of the circle; the model's relief width when absent. */
+  size?: number;
+  /** "gap": both flanges stop short of the corner. "overlap": the first runs to the corner, the second stops short. */
+  close: "gap" | "overlap";
+  /** The clearance (mm) between the bend zones of the two flanges at the corner. */
+  gap: number;
+}
+
+/**
+ * A corner where two edge flanges of one panel meet. Each bend starts a distance d (see `bendInset`) in from the end of
+ * its panel, so at the corner the bend zones can overlap in the flat. Each flange is shortened at the corner, if it is not
+ * short enough already, so that the bend zones part by the clearance `gap`. A relief is cut in the panel where the two
+ * bend lines cross.
+ */
+export function addCorner(m0: SheetModel, aId: string, bId: string, o: CornerOptions): SheetModel {
+  const m = cloneModel(m0);
+  const a = m.bends.find((q) => q.id === `${aId}.b`);
+  const b = m.bends.find((q) => q.id === `${bId}.b`);
+  if (!a?.flange || !b?.flange) throw new Error("A corner joins two edge flanges");
+  if (a.parent !== b.parent) throw new Error("The two flanges are not on the same panel");
+  if (!(o.gap >= 0)) throw new Error("The gap cannot be negative");
+  const la = left2(a.m);
+  const lb = left2(b.m);
+  const det = la[0] * lb[1] - la[1] * lb[0];
+  if (Math.abs(det) < 1e-9) throw new Error("The two flanges are on parallel edges, which do not meet at a corner");
+  // The corner of the panel: where the two edge lines cross, and the corner of the bend lines, where the two tangent lines cross.
+  const cross2 = (pa: V2, pb: V2): { sa: number; sb: number } => {
+    const dp = sub2(pb, pa);
+    return { sa: (dp[0] * lb[1] - dp[1] * lb[0]) / det, sb: (dp[0] * la[1] - dp[1] * la[0]) / det };
+  };
+  const edgeA = at2(a.p, a.m, a.flange.d);
+  const edgeB = at2(b.p, b.m, b.flange.d);
+  const k = cross2(edgeA, edgeB);
+  const tolerance = 1e-3 * (1 + m.set.t);
+  // How far short of the corner of the panel a flange ends, at the end near it (negative: it runs past the corner).
+  const shortOf = (bd: SBend, sCorner: number): { end: "lo" | "hi"; e: number } => {
+    const hi = sCorner - bd.s1;
+    const lo = bd.s0 - sCorner;
+    return Math.abs(hi) <= Math.abs(lo) ? { end: "hi", e: hi } : { end: "lo", e: lo };
+  };
+  const ea = shortOf(a, k.sa);
+  const eb = shortOf(b, k.sb);
+  if (ea.e > a.flange.d + b.flange.d + 1e-6 + tolerance || eb.e > a.flange.d + b.flange.d + 1e-6 + tolerance) throw new Error("The flanges do not both reach the corner");
+  const trim = (bd: SBend, cur: { end: "lo" | "hi"; e: number }, need: number): void => {
+    const by = Math.max(0, need - cur.e);
+    if (by <= 1e-9) return;
+    if (cur.end === "lo") setFlangeSpan(m, bd, bd.s0 + by, bd.s1);
+    else setFlangeSpan(m, bd, bd.s0, bd.s1 - by);
+  };
+  if (o.close === "gap") trim(a, ea, b.flange.d + o.gap);
+  trim(b, eb, a.flange.d + o.gap);
+  const t2 = cross2(a.p, b.p);
+  const tangentCorner = at2(a.p, la, t2.sa);
+  const size = o.size ?? m.set.relief.width;
+  const pn = panelOf(m, a.parent);
+  if (o.relief === "rect" && size > 0) pn.clips.push([rectAlong(tangentCorner, [1, 0], size, size)]);
+  if (o.relief === "round" && size > 0) pn.clips.push([{ type: "circle", x: tangentCorner[0], y: tangentCorner[1], r: size / 2 }]);
   return m;
 }
 
@@ -374,7 +469,6 @@ export function addEdgeFlange(m0: SheetModel, id: string, pick: { a: V3; b: V3 }
  */
 export function addSketchedBend(m0: SheetModel, id: string, line: { a: V3; b: V3 }, o: { angle: number; side: 1 | -1 }): SheetModel {
   const m = cloneModel(m0);
-  const { t, r, k } = m.set;
   const ang = Math.abs(o.angle);
   if (!(ang > 0 && ang < 180)) throw new Error("The angle must be between 0 and 180 degrees, either way");
   const alpha = (ang * Math.PI) / 180;
@@ -396,12 +490,22 @@ export function addSketchedBend(m0: SheetModel, id: string, line: { a: V3; b: V3
   const lineDir = unit2(sub2(host.b, host.a));
   // The flat is seen from side A, whichever face the line was drawn on, so left is left as seen from side A.
   const mm2: V2 = o.side > 0 ? left2(lineDir) : [-left2(lineDir)[0], -left2(lineDir)[1]];
+  const c: V2 = [(host.a[0] + host.b[0]) / 2, (host.a[1] + host.b[1]) / 2];
+  splitBend(m, pn, c, mm2, alpha, o.angle > 0, `${id}.p`, `${id}.b`);
+  return m;
+}
+
+/**
+ * Bend the panel `pn` along the line through c square to the unit vector mm2, which points to the part that moves. The
+ * line is the middle of the strip of the bend. The stationary part keeps the panel and its name; the moving part is
+ * the new panel `moveId`. Changes the model.
+ */
+function splitBend(m: SheetModel, pn: SPanel, c: V2, mm2: V2, alpha: number, up: boolean, moveId: string, bendId: string): SPanel {
+  const { t, r, k } = m.set;
   const l = left2(mm2);
   const len = alpha * (r + k * t);
-  const c: V2 = [(host.a[0] + host.b[0]) / 2, (host.a[1] + host.b[1]) / 2];
   const p = at2(c, mm2, -len / 2);
-  const sMid = 0;
-  const chord = panelSpans(pn, p, mm2, len / 2).find(([x0, x1]) => x0 <= sMid && sMid <= x1);
+  const chord = panelSpans(pn, p, mm2, len / 2).find(([x0, x1]) => x0 <= 0 && 0 <= x1);
   if (!chord) throw new Error("The line is not on the material of the panel");
   const [s0, s1] = chord;
   // The side that moves cannot hold the base: the bend through which the panel hangs on the base stays on the other side.
@@ -412,15 +516,42 @@ export function addSketchedBend(m0: SheetModel, id: string, line: { a: V3; b: V3
   const all = loops.flat();
   const diag = all.length ? Math.hypot(Math.max(...all.map((q) => q[0])) - Math.min(...all.map((q) => q[0])), Math.max(...all.map((q) => q[1])) - Math.min(...all.map((q) => q[1]))) : 100;
   const big = 2 * diag + 2 * len + 20;
-  // The stationary part keeps the panel and its name; the moving part is new.
   const keep: SPanel = { id: pn.id, shapes: pn.shapes, clips: [...pn.clips, [rectAlong(at2(at2(p, mm2, big / 2), l, 0), mm2, big, 2 * big)]] };
-  const move: SPanel = { id: `${id}.p`, shapes: pn.shapes, clips: [...pn.clips, [rectAlong(at2(at2(p, mm2, len - big / 2), l, 0), mm2, big, 2 * big)]] };
+  const move: SPanel = { id: moveId, shapes: pn.shapes, clips: [...pn.clips, [rectAlong(at2(at2(p, mm2, len - big / 2), l, 0), mm2, big, 2 * big)]] };
   const mask = { shapes: pn.shapes, clips: pn.clips };
   m.panels[m.panels.indexOf(pn)] = keep;
   m.panels.push(move);
   for (const b of m.bends) if (b.parent === pn.id && dot2(sub2(centroid(b), c), mm2) > 0) b.parent = move.id;
-  m.bends.push({ id: `${id}.b`, parent: pn.id, child: move.id, p, m: mm2, s0, s1, angle: alpha, up: o.angle > 0, len, mask });
-  return m;
+  m.bends.push({ id: bendId, parent: pn.id, child: move.id, p, m: mm2, s0, s1, angle: alpha, up, len, mask });
+  return move;
+}
+
+/**
+ * A jog: two bends of one angle in opposite senses along parallel lines, which carry the part beyond the line a height
+ * `offset` (mm, along the normal, between the two flat parts) up (a positive angle) or down. The line is the middle of the first
+ * bend; the second follows, with the straight slope between them as long as the offset needs.
+ */
+export function addJog(m0: SheetModel, id: string, line: { a: V3; b: V3 }, o: { angle: number; side: 1 | -1; offset: number }): SheetModel {
+  const m = cloneModel(m0);
+  const { t, r, k } = m.set;
+  const ang = Math.abs(o.angle);
+  if (!(ang > 0 && ang < 180)) throw new Error("The angle must be between 0 and 180 degrees, either way");
+  if (!(o.offset > 0)) throw new Error("The offset must be positive");
+  const alpha = (ang * Math.PI) / 180;
+  const need = (2 * r + t) * (1 - Math.cos(alpha));
+  const slope = (o.offset - need) / Math.sin(alpha);
+  if (!(slope > 1e-6)) throw new Error(`The offset is too small for the two bends. It must be more than ${mm(need)} mm`);
+  const first = addSketchedBend(m0, id, line, { angle: o.angle, side: o.side });
+  // The second bend runs on from the first: the strip, the slope and half of the second strip along the moving direction.
+  const b1 = first.bends[first.bends.length - 1];
+  const c1 = at2(b1.p, b1.m, b1.len / 2);
+  const c2 = at2(c1, b1.m, b1.len + slope);
+  const out = first;
+  const moving = panelOf(out, b1.child);
+  splitBend(out, moving, c2, b1.m, alpha, !(o.angle > 0), `${id}.q`, `${id}.c`);
+  void m;
+  void k;
+  return out;
 }
 
 const unit2 = (v: V2): V2 => {
@@ -481,23 +612,21 @@ export function addCut(m0: SheetModel, sketch: { frame: Frame; profiles: Profile
   if (!shapes.length) throw new Error("The profile has no closed shape to cut");
   const tol = 1e-4 * (1 + m.set.t);
   const sample = loopsOf(shapes).flatMap((lp) => lp.slice(0, 1));
-  let best: { map: Map2 } | null = null;
+  // A cut square to a panel reaches every panel parallel to its plane that lies under it; the plane need not be a face.
+  const maps: Map2[] = [];
+  let first: Map2 | null = null;
   for (const pn of m.panels) {
     const F = folds.get(pn.id);
     if (!F || Math.abs(Math.abs(dot(f.n, F.n)) - 1) > 1e-6) continue;
-    const w = dot(sub(f.o, F.o), F.n);
-    if (Math.abs(w) > tol && Math.abs(w + m.set.t) > tol) continue;
     const d = sub(f.o, F.o);
     const map: Map2 = { a: [dot(f.x, F.x), dot(f.y, F.x), dot(f.x, F.y), dot(f.y, F.y)], c: [dot(d, F.x), dot(d, F.y)] };
-    // The panel the profile lies over: one whose material holds a point of a shape; else the first panel in its plane.
-    if (sample.some((q) => inPanel(pn, mapPoint(map, q)))) {
-      best = { map };
-      break;
-    }
-    best ??= { map };
+    const w = dot(d, F.n);
+    if (!first && (Math.abs(w) <= tol || Math.abs(w + m.set.t) <= tol)) first = map;
+    if (sample.some((q) => inPanel(pn, mapPoint(map, q)))) maps.push(map);
   }
-  if (!best) throw new Error("The profile is not on a flat panel of the sheet. Draw it on a flat face");
-  m.cuts.push(shapes.map((s) => mapShape(s, best!.map)));
+  if (!maps.length && first) maps.push(first);
+  if (!maps.length) throw new Error("The profile is not over a flat panel of the sheet. Draw it on a flat face");
+  for (const map of maps) m.cuts.push(shapes.map((s) => mapShape(s, map)));
   return m;
 }
 
@@ -576,7 +705,7 @@ export function bendLines(m: SheetModel): BendLine[] {
     if (b.mask) sp = meet(sp, panelSpans(b.mask, b.p, b.m, z));
     sp = without(sp, m.cuts.flatMap((c) => spans(loopsOf(c), b.p, b.m, z)));
     const l = left2(b.m);
-    for (const [x0, x1] of sp) out.push({ bend: bi, a: at2(at2(b.p, b.m, z), l, x0), b: at2(at2(b.p, b.m, z), l, x1), angle: b.angle, up: b.up, r: m.set.r });
+    for (const [x0, x1] of sp) out.push({ bend: bi, a: at2(at2(b.p, b.m, z), l, x0), b: at2(at2(b.p, b.m, z), l, x1), angle: b.angle, up: b.up, r: b.r ?? m.set.r });
   });
   return out;
 }

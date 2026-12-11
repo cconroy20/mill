@@ -782,14 +782,14 @@ function defaultDistance(profiles: Profile[]): number {
 }
 
 function unusedSketch(): SketchFeature | undefined {
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
   return [...features()].reverse().find((f) => f.type === "sketch" && !used.has(f.id)) as SketchFeature | undefined;
 }
 
 /** Loft: a solid through the unused profiles that hold one closed shape each, in the order they were drawn. */
 function toolLoft(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id) && builtShapes(solvedProfiles(f)).shapes.length === 1);
   if (free.length < 2) {
     showGuide({
@@ -814,7 +814,7 @@ function toolLoft(): void {
  */
 function toolSweep(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id)).reverse();
   const spineOf = (sk: SketchFeature) => sweepSpine(solvedProfiles(sk));
   const sf = featureById(state.selFeature);
@@ -844,7 +844,7 @@ function toolSweep(): void {
  */
 function toolSheet(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id)).reverse();
   const chainOf = (sk: SketchFeature) => {
     const sp = sweepSpine(solvedProfiles(sk));
@@ -873,7 +873,7 @@ function toolSheet(): void {
 
 /** A profile for a sketched bend or a sheet cut: the selected one, or the newest one not used yet that holds `wanted`. */
 function sheetProfile(wanted: (sk: SketchFeature) => boolean): SketchFeature | undefined {
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
   const sf = featureById(state.selFeature);
   if (sf?.type === "sketch" && wanted(sf)) return sf;
   return features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id) && wanted(f)).reverse()[0];
@@ -905,6 +905,48 @@ function toolSketchBend(): void {
   }
   addFeature({ id: newId("sb"), type: "sketchbend", name: nextName(features(), "Sketched Bend"), sketch: sk.id, angle: 90, side: 1 });
   setTimeout(() => focusField(["angle"]), 30);
+}
+
+function toolHem(): void {
+  if (state.mode.kind !== "idle") return;
+  if (!features().some((f) => f.type === "sheet" && !f.suppressed)) {
+    showGuide({ icon: "sheet", title: "Hem", lines: ["A hem needs a sheet metal part.", "1. Click Sheet and make the base flange.", "2. Click Hem, then a straight outer edge of the sheet."] });
+    return;
+  }
+  const picked = selectedEdges().filter((e) => e.type === "LINE");
+  const f: Feature = { id: newId("hm"), type: "hem", name: nextName(features(), "Hem"), edge: picked.length ? edgeSig(picked[0]) : { m: [0, 0, 0], d: [1, 0, 0], type: "LINE", len: 0 }, kind: "closed", length: 8, gap: 1 };
+  addFeature(f);
+  if (!picked.length) enterPickRefs(f.id, true);
+  else setTimeout(() => focusField(["length"]), 30);
+}
+
+function toolJog(): void {
+  if (state.mode.kind !== "idle") return;
+  if (!features().some((f) => f.type === "sheet" && !f.suppressed)) {
+    showGuide({ icon: "sheet", title: "Jog", lines: ["A jog needs a sheet metal part.", "1. Click Sheet and make the base flange."] });
+    return;
+  }
+  const sk = sheetProfile((g) => solvedProfiles(g).some((p) => !p.construction && (p.type === "path" ? p.segs.length > 0 : p.type === "poly")));
+  if (!sk) {
+    showGuide({ icon: "sheet", title: "Jog", lines: ["A jog is made along a line across a flat panel.", "1. Click Profile, pick a flat face of the sheet and draw one line across it.", "2. Click Jog."] });
+    return;
+  }
+  addFeature({ id: newId("jg"), type: "jog", name: nextName(features(), "Jog"), sketch: sk.id, angle: 90, side: 1, offset: 10 });
+  setTimeout(() => focusField(["offset"]), 30);
+}
+
+function toolCorner(): void {
+  if (state.mode.kind !== "idle") return;
+  const flanges = features().filter((f) => f.type === "edgeflange" && !f.suppressed);
+  if (flanges.length < 2) {
+    showGuide({ icon: "sheet", title: "Corner", lines: ["A corner joins two edge flanges that meet at a corner of the sheet.", "1. Click Edge Flange and make the first flange.", "2. Make the second flange on the next edge, as far as the corner.", "3. Click Corner."] });
+    return;
+  }
+  const sel = featureById(state.selFeature);
+  const a = sel?.type === "edgeflange" ? sel : flanges[flanges.length - 2];
+  const b = flanges.filter((f) => f.id !== a.id).reverse()[0];
+  addFeature({ id: newId("co"), type: "corner", name: nextName(features(), "Corner"), a: a.id, b: b.id, relief: "rect", close: "gap", gap: 0 });
+  setTimeout(() => focusField(["gap"]), 30);
 }
 
 function toolSheetCut(): void {
@@ -1073,6 +1115,29 @@ function refName(r: PlaneRef): string {
 }
 
 /** The Datum menu, under the Datum button: a new reference plane or axis. */
+function sheetMenu(): void {
+  const menu = $("menu");
+  if (!menu.hidden && menu.dataset.owner === "sheet") return closeMenu();
+  menu.innerHTML = "";
+  menu.dataset.owner = "sheet";
+  const entry = (label: string, tip: string, run: () => void) => h("button", { title: tip, onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
+  menu.append(
+    entry("Sheet", "Bend a sheet along a chain of lines, or make a flat plate from a closed shape. Export > Flat Pattern lays the sheet flat", toolSheet),
+    entry("Edge Flange", "A flange on a straight outer edge of the sheet. Click the tool, then the edge", toolEdgeFlange),
+    entry("Sketched Bend", "Bend the sheet along a line of a profile drawn on a flat face", toolSketchBend),
+    entry("Hem", "Fold the edge of the sheet back flat against the panel. Click the tool, then the edge", toolHem),
+    entry("Jog", "Two opposite bends along a line of a profile on a flat face, which move the sheet beyond the line up or down", toolJog),
+    entry("Corner", "Where two edge flanges meet at a corner: shorten them so that their bends do not overlap, and cut a relief in the panel", toolCorner),
+    entry("Sheet Cut", "Cut or drill the sheet square to its face with the shapes of a profile; the cut shows in the flat pattern", toolSheetCut),
+    entry(flatView ? "Show Folded" : "Show Flat", "Show the sheet metal part laid flat in the 3D view, or folded again", toggleFlatView),
+  );
+  const btn = document.querySelector('[data-tool="Sheet"]') as HTMLElement | null;
+  const r = btn?.getBoundingClientRect();
+  menu.hidden = false;
+  menu.style.top = `${(r?.bottom ?? 60) + 6}px`;
+  menu.style.left = `${Math.max(8, Math.min(r?.left ?? 8, window.innerWidth - menu.offsetWidth - 8))}px`;
+}
+
 function datumMenu(): void {
   const menu = $("menu");
   if (!menu.hidden && menu.dataset.owner === "datum") return closeMenu();
@@ -1903,7 +1968,7 @@ function exitPickRefs(): void {
   viewer.setSelection([]);
   // A new fillet or chamfer that was given no edges is not kept: an empty one would only show as an error.
   const f = features().find((q) => q.id === id);
-  if (isNew && f && f.type === "edgeflange" && !f.edge.len) {
+  if (isNew && f && (f.type === "edgeflange" || f.type === "hem") && !f.edge.len) {
     deleteFeature(id);
     toast(`${f.name} was not kept: no edge was chosen`, 3200);
     return;
@@ -1925,7 +1990,7 @@ function deleteFeature(id: string): void {
     grew = false;
     for (const f of features()) {
       if (doomed.has(f.id)) continue;
-      const dep = ((f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "sheetcut") && doomed.has(f.sketch)) || (f.type === "sweep" && (doomed.has(f.sketch) || doomed.has(f.path))) || (f.type === "loft" && f.sketches.some((id) => doomed.has(id)));
+      const dep = ((f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut") && doomed.has(f.sketch)) || (f.type === "sweep" && (doomed.has(f.sketch) || doomed.has(f.path))) || (f.type === "loft" && f.sketches.some((id) => doomed.has(id)));
       const dep2 = ((f.type === "pattern" || f.type === "mirror") && !!f.source && doomed.has(f.source)) || usesDatum(f, doomed);
       if (dep || dep2) {
         doomed.add(f.id);
@@ -2323,7 +2388,7 @@ function handleClick(ev: PointerEvent): void {
       toast("Only flat faces can be opened");
       return;
     }
-    if (f.type === "edgeflange") {
+    if (f.type === "edgeflange" || f.type === "hem") {
       // One straight edge is the edge of the flange; the pick is done at once.
       const meta = p.kind === "edge" ? viewer.edgeMeta(p.id) : null;
       if (!meta || meta.type !== "LINE") {
@@ -2461,7 +2526,7 @@ function renderOverlay(): void {
   const f = featureById(state.selFeature);
   const res = state.result;
   let out = "";
-  const sk = f?.type === "sketch" ? f : f && (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "sketchbend" || f.type === "sheetcut") ? (featureById(f.sketch) as SketchFeature | undefined) : f?.type === "loft" ? (featureById(f.sketches[0]) as SketchFeature | undefined) : undefined;
+  const sk = f?.type === "sketch" ? f : f && (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut") ? (featureById(f.sketch) as SketchFeature | undefined) : f?.type === "loft" ? (featureById(f.sketches[0]) as SketchFeature | undefined) : undefined;
   const frame = sk ? res.frames[sk.id] : undefined;
   if (sk && frame) {
     const d = builtShapes(solvedProfiles(sk))
@@ -2689,11 +2754,7 @@ function renderToolbar(): void {
     t("revolve", "Revolve", "Revolve a profile around an axis", () => toolRevolve(), { active: then === "revolve" }),
     t("loft", "Loft", "Loft: a solid through two or more profiles on different planes", () => toolLoft(), { active: guide?.title === "Loft" || then === "loft" }),
     t("sweep", "Sweep", "Sweep: carry the cross-section drawn in one profile along the path drawn in another", () => toolSweep(), { active: guide?.title === "Sweep" || then === "sweep" }),
-    t("sheet", "Sheet", "Sheet metal: bend a sheet along a chain of lines, or make a flat plate from a closed shape. Export > Flat Pattern lays the sheet flat", () => toolSheet(), { active: guide?.title === "Sheet metal" || then === "sheet" }),
-    t("edgeflange", "Edge Flange", "Edge Flange: a flange on a straight outer edge of the sheet. Click the tool, then the edge", () => toolEdgeFlange(), { body: true, active: picking === "edgeflange" }),
-    t("sketchbend", "Sketched Bend", "Sketched Bend: bend the sheet along a line of a profile drawn on a flat face", () => toolSketchBend()),
-    t("sheetcut", "Sheet Cut", "Sheet Cut: cut or drill the sheet square to its face with the shapes of a profile; the cut shows in the flat pattern", () => toolSheetCut()),
-    t("flatview", "Show Flat", "Show the sheet metal part laid flat in the 3D view. Click again to fold it", () => toggleFlatView(), { body: true, active: flatView }),
+    t("sheet", "Sheet", "Sheet metal: a menu of the sheet metal tools", () => sheetMenu(), { active: guide?.title === "Sheet metal" || then === "sheet" || picking === "edgeflange" || picking === "hem" || flatView }),
     sep(),
     t("fillet", "Fillet", "Round edges: click Fillet, then the edges (F)", () => toolEdgeFeature("fillet"), { body: true, active: picking === "fillet" }),
     t("chamfer", "Chamfer", "Bevel edges: click Chamfer, then the edges", () => toolEdgeFeature("chamfer"), { body: true, active: picking === "chamfer" }),
@@ -2882,6 +2943,9 @@ const FEATURE_ICON: Record<Feature["type"], string> = {
   sheet: "sheet",
   edgeflange: "edgeflange",
   sketchbend: "sketchbend",
+  corner: "corner",
+  hem: "hem",
+  jog: "jog",
   sheetcut: "sheetcut",
   loft: "loft",
   fillet: "fillet",
@@ -2942,7 +3006,7 @@ function renderTree(): void {
         ondblclick: () => {
           if (typing) return;
           if (f.type === "sketch") void editSketch(f.id);
-          else if (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "sketchbend" || f.type === "sheetcut") void editSketch(f.sketch);
+          else if (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut") void editSketch(f.sketch);
         },
         oncontextmenu: (ev: MouseEvent) => {
           ev.preventDefault();
@@ -3066,7 +3130,7 @@ function openFeatureMenu(f: Feature, x: number, y: number): void {
   const menu = $("menu");
   menu.innerHTML = "";
   const entry = (label: string, run: () => void, key = "") => h("button", { "data-key": key, onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
-  const sketchOf = f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "sketchbend" || f.type === "sheetcut" ? f.sketch : null;
+  const sketchOf = f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? f.sketch : null;
   const at = rollbackUpTo();
   menu.append(
     f.type === "sketch" ? entry("Edit Profile", () => void editSketch(f.id), "edit-profile") : entry("Edit", () => selectFeature(f.id), "edit"),
@@ -3932,10 +3996,31 @@ function renderInspectorBody(): void {
       const rd = numField("reliefDepth", "Relief depth", () => relief().depth, (v, phase) => edit(() => (f.relief = { ...relief(), depth: v }), phase), { min: 0, step: 0.1, slider: lengthSlider(f.thickness, 0.15) });
       rd.title = "How far the relief reaches back from the bend line into the panel";
       el.append(rd);
+      // The limits of the shop. Zero is no limit: that check stays off.
+      const limit = (key: "minFlange" | "holeToBend", label: string, tip: string) => {
+        const fld = numField(key, label, () => f.limits?.[key] ?? 0, (v, phase) => edit(() => {
+          const l = { ...f.limits, [key]: v > 0 ? v : undefined };
+          f.limits = l.minFlange || l.holeToBend ? l : undefined;
+        }, phase), { min: 0, step: 0.5, slider: [0, 20] });
+        fld.title = tip;
+        return fld;
+      };
+      el.append(limit("minFlange", "Shortest flange", "The shortest straight flange the shop bends. Zero leaves the check off"));
+      el.append(limit("holeToBend", "Hole to bend", "The least distance from the edge of a hole to a bend. Zero leaves the check off"));
+      const checked = h("div", { class: "note", id: "sheet-check" });
       el.append(
         h("div", { class: "btnrow" },
           h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
-          h("button", { class: "btn", "data-key": "flat-pattern", onclick: () => openFlat() }, "Flat Pattern")),
+          h("button", { class: "btn", "data-key": "flat-pattern", onclick: () => openFlat() }, "Flat Pattern"),
+          h("button", { class: "btn", "data-key": "sheet-check", title: "Check the sheet: the limits above, parts that overlap in the flat, and flanges that fold into the part", onclick: async () => {
+            try {
+              const issues = await kernel.sheetCheck();
+              checked.textContent = issues.length ? issues.join(". ") + "." : "The sheet passes the check.";
+            } catch (err: any) {
+              checked.textContent = String(err?.message ?? err);
+            }
+          } }, "Check")),
+        checked,
       );
       break;
     }
@@ -3965,6 +4050,45 @@ function renderInspectorBody(): void {
       );
       break;
     }
+    case "hem": {
+      const kind = segField<"closed" | "open">("Hem", [["closed", "Closed"], ["open", "Open"]], () => f.kind, (v) => { edit(() => (f.kind = v)); renderInspector(); });
+      kind.title = "Closed: the flange lies against the panel. Open: the flange leaves a gap";
+      el.append(kind);
+      const length = numField("length", "Length", () => f.length, set(f, "length"), { min: 0.01, slider: lengthSlider(f.length) });
+      length.title = "The straight length of the flange past the bend";
+      el.append(length);
+      if (f.kind === "open") {
+        const gap = numField("gap", "Gap", () => f.gap, set(f, "gap"), { min: 0.01, step: 0.1, slider: lengthSlider(f.gap) });
+        gap.title = "The room between the flange and the panel. The inner radius of the bend is half of it";
+        el.append(gap);
+      }
+      const flip = checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
+      flip.title = "Fold the edge toward the other face of the sheet";
+      el.append(flip);
+      el.append(
+        h("div", { class: "btnrow" },
+          m.kind === "pickRefs" ? h("button", { class: "btn primary", onclick: exitPickRefs }, "Done") : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change Edge"),
+          h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
+      );
+      break;
+    }
+    case "jog": {
+      const offset = numField("offset", "Offset", () => f.offset, set(f, "offset"), { min: 0.01, slider: lengthSlider(f.offset) });
+      offset.title = "How far the two flat parts are apart, along the normal of the panel";
+      el.append(offset);
+      const angle = numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: -179, max: 179, step: 5, slider: [-175, 175] });
+      angle.title = "The angle of both bends. A positive angle moves the part beyond the line toward the face the normal of the panel points out of, a negative angle away from it";
+      el.append(angle);
+      const side = segField<"1" | "-1">("Moving side", [["1", "Left"], ["-1", "Right"]], () => (f.side > 0 ? "1" : "-1"), (v) => edit(() => (f.side = v === "1" ? 1 : -1)));
+      side.title = "The part that moves: left or right of the line, going from its first end to its second, seen from the face the normal points out of";
+      el.append(side);
+      el.append(
+        h("div", { class: "btnrow" },
+          h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
+          h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
+      );
+      break;
+    }
     case "sketchbend": {
       const angle = numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: -179, max: 179, step: 5, slider: [-175, 175] });
       angle.title = "How far the moving part turns. A positive angle turns it toward the face the normal of the panel points out of, a negative angle away from it";
@@ -3977,6 +4101,31 @@ function renderInspectorBody(): void {
           h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
           h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
       );
+      break;
+    }
+    case "corner": {
+      const flanges = features().slice(0, features().indexOf(f)).filter((g) => g.type === "edgeflange");
+      const pickFlange = (key: "a" | "b", label: string) => {
+        const select = h("select", { "data-key": `corner-${key}` });
+        for (const g of flanges) select.append(h("option", { value: g.id, selected: f[key] === g.id }, g.name));
+        select.addEventListener("change", () => { edit(() => (f[key] = select.value)); renderInspector(); });
+        return h("div", { class: "field" }, h("label", {}, label), select);
+      };
+      el.append(pickFlange("a", "First flange"), pickFlange("b", "Second flange"));
+      const relief = segField<"rect" | "round" | "tear">("Relief", [["rect", "Square"], ["round", "Round"], ["tear", "Tear"]], () => f.relief, (v) => { edit(() => (f.relief = v)); renderInspector(); });
+      relief.title = "The relief cut in the panel at the corner. A tear cuts nothing: the two bends part with no material taken";
+      el.append(relief);
+      if (f.relief !== "tear") {
+        const size = numField("size", "Relief size", () => f.size ?? 0, (v, phase) => edit(() => (f.size = v || undefined), phase), { min: 0, step: 0.1, slider: [0, 10] });
+        size.title = "The side of the square or the diameter of the circle. Zero takes the relief width of the sheet";
+        el.append(size);
+      }
+      const close = segField<"gap" | "overlap">("Close", [["gap", "Gap"], ["overlap", "Overlap"]], () => f.close, (v) => edit(() => (f.close = v)));
+      close.title = "Gap: both flanges stop short of the corner. Overlap: the first flange runs to the corner and the second stops short of it";
+      el.append(close);
+      const gap = numField("gap", "Gap", () => f.gap, set(f, "gap"), { min: 0, step: 0.1, slider: [0, 5] });
+      gap.title = "The clearance between the bend zones of the two flanges at the corner";
+      el.append(gap);
       break;
     }
     case "sheetcut": {
@@ -6209,7 +6358,7 @@ const ptName = (): ExtrudeFeature | undefined =>
   ptAll("extrude").find((f) => f.op === "cut" && ((featureById(f.sketch) as SketchFeature | undefined)?.profiles ?? []).some((p) => p.type === "text"));
 /** The profiles that no feature uses yet. */
 function ptFree(): SketchFeature[] {
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
   return ptAll("sketch").filter((f) => !used.has(f.id));
 }
 /** The value of the parameter t, or null with no such parameter. */
@@ -8901,7 +9050,7 @@ function exportAvailable(kind: ExportKind): boolean {
   const hasBody = !!state.result?.mesh && state.mode.kind === "idle";
   if (kind === "dxf-sketch") return featureById(state.selFeature)?.type === "sketch";
   if (kind === "dxf-face") return hasBody && selectedFaces().some((f) => f.planar);
-  if (kind === "flat") return hasBody && features().some((f) => f.type === "sheet" && !f.suppressed && !state.result?.errors[f.id]) && !features().some((f) => (f.type === "edgeflange" || f.type === "sketchbend" || f.type === "sheetcut") && !f.suppressed && state.result?.errors[f.id]);
+  if (kind === "flat") return hasBody && features().some((f) => f.type === "sheet" && !f.suppressed && !state.result?.errors[f.id]) && !features().some((f) => (f.type === "edgeflange" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut") && !f.suppressed && state.result?.errors[f.id]);
   return hasBody;
 }
 
@@ -9328,7 +9477,7 @@ function openDrawing(): void {
 }
 
 function openFlat(): void {
-  openFlatDialog({ pattern: () => kernel.flatPattern(), dxf: () => kernel.flatDXF(), write: saveAs, baseName: safeName, toast: (m) => toast(m) });
+  openFlatDialog({ pattern: () => kernel.flatPattern(), dxf: () => kernel.flatDXF(), drawing: () => kernel.flatDrawing(safeName(), state.doc.material?.name), write: saveAs, baseName: safeName, toast: (m) => toast(m) });
 }
 
 function openExportMenu(): void {

@@ -19,6 +19,7 @@ const open = async (features) => {
   await page.evaluate((fs) => window.mill.setDocument({ format: "mill-part", version: 1, name: "tray", units: "mm", features: fs }), features);
   await waitBuild();
 };
+const menu = async (item) => { await page.click('#tools [data-tool="Sheet"]'); await settle(150); await page.locator("#menu button", { hasText: new RegExp(`^${item}$`) }).click(); };
 const near = (a, b, tol = 1e-3) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
 
 await page.goto(url);
@@ -26,12 +27,15 @@ await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 6000
 
 await step("Edge Flange on the picked edge of a plate turns the end of the plate up", async () => {
   await open(base);
-  for (const label of ["Edge Flange", "Sketched Bend", "Sheet Cut", "Show Flat"]) assert.equal(await page.locator(`#tools [data-tool="${label}"]`).count(), 1, label);
+  assert.equal(await page.locator('#tools [data-tool="Sheet"]').count(), 1);
+  await page.click('#tools [data-tool="Sheet"]');
+  assert.deepEqual(await page.$$eval("#menu button", (b) => b.map((x) => x.textContent)), ["Sheet", "Edge Flange", "Sketched Bend", "Hem", "Jog", "Corner", "Sheet Cut", "Show Flat"]);
+  await page.keyboard.press("Escape");
   await page.evaluate(() => {
     const e = window.mill.state.result.edges.find((q) => q.type === "LINE" && Math.abs(q.m[0] - 40) < 1e-6 && Math.abs(q.m[1]) < 1e-6 && Math.abs(q.m[2] - 2) < 1e-6);
     window.mill.state.sel = [{ kind: "edge", id: e.id }];
   });
-  await page.click('#tools [data-tool="Edge Flange"]');
+  await menu("Edge Flange");
   await waitBuild();
   assert.deepEqual(await st("s.result.errors"), {});
   near(await st("s.result.volume"), 40 * (76 + quarter + 16) * 2);
@@ -48,12 +52,12 @@ await step("the position of the flange moves the bend", async () => {
 });
 
 await step("Show Flat lays the part flat in the 3D view and a second click folds it", async () => {
-  await page.click('#tools [data-tool="Show Flat"]');
+  await menu("Show Flat");
   await page.waitForFunction(() => window.mill.viewer.lastResult && Math.abs(window.mill.viewer.lastResult.bbox.max[2]) < 1e-6, null, { timeout: 20000 });
   const b = await st("m.viewer.lastResult.bbox");
   near(b.max[0] - b.min[0], 78 + quarter + 16, 1e-3);
   await shot("sheetmetal-2-flat-view");
-  await page.click('#tools [data-tool="Show Flat"]');
+  await menu("Show Folded");
   await settle(600);
   assert.ok((await st("m.viewer.lastResult.bbox.max[2]")) > 19);
 });
@@ -71,7 +75,7 @@ await step("Sketched Bend turns the part of a plate beyond a line", async () => 
     ...base,
     { id: "l", type: "sketch", name: "Profile 2", plane: { kind: "base", name: "XY" }, profiles: [{ type: "path", pts: [{ id: 1, x: 0, y: -30 }, { id: 2, x: 0, y: 30 }], segs: [{ id: 10, a: 1, b: 2 }], next: 20 }] },
   ]);
-  await page.click('#tools [data-tool="Sketched Bend"]');
+  await menu("Sketched Bend");
   await waitBuild();
   const f = await st("s.doc.features.find((q) => q.type === 'sketchbend')");
   assert.deepEqual([f.angle, f.side], [90, 1]);
@@ -88,7 +92,7 @@ await step("Sheet Cut makes a hole that shows in the flat pattern", async () => 
     ...base,
     { id: "h", type: "sketch", name: "Profile 2", plane: { kind: "base", name: "XY" }, profiles: [{ type: "circle", x: 10, y: 5, r: 3 }] },
   ]);
-  await page.click('#tools [data-tool="Sheet Cut"]');
+  await menu("Sheet Cut");
   await waitBuild();
   assert.deepEqual(await st("s.result.errors"), {});
   near(await st("s.result.volume"), (80 * 40 - Math.PI * 9) * 2, 1e-4);

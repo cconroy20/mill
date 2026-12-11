@@ -3,6 +3,7 @@
 import { Engine, forgetSharedImports } from "./engine.ts";
 import type { BuildResult } from "./engine.ts";
 import { withHoleClearance } from "./printcheck.ts";
+import { flatSheet } from "./flatdrawing.ts";
 import { K } from "./kernel/index.ts";
 import { measureRefs } from "./measurekernel.ts";
 import { assemblySheet, assemblySTEP, clearances, overlaps, splitSTEP } from "./asmkernel.ts";
@@ -203,6 +204,12 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         break;
       case "flatPattern":
         result = eng.flatPattern();
+        break;
+      case "flatDrawing":
+        result = flatSheet(eng.flatPattern(), { name: payload.name, material: payload.material });
+        break;
+      case "sheetCheck":
+        result = eng.sheetCheck();
         break;
       case "flatResult":
         result = eng.flatResult();

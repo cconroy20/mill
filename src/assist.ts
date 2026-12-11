@@ -72,6 +72,12 @@ edgeflange: {"id","name","type":"edgeflange","edge":{"m":[x,y,z],"d":[dx,dy,dz],
   A flange on a straight outer edge of a sheet (the edge as it lies on the sheet built before this feature). It turns toward the face the edge lies on. "length" runs from the outer virtual sharp to the free end.
 sketchbend: {"id","name","type":"sketchbend","sketch":sketchId,"angle":deg,"side":1|-1}
   A bend along the first line of the sketch, drawn on a flat face of the sheet. "side" 1 moves the part left of the line.
+hem: {"id","name","type":"hem","edge":{...as for edgeflange},"kind":"closed"|"open","length":mm,"gap":mm}
+  The edge of a sheet folded back flat against the panel; "length" is the straight part past the bend, "gap" the room of an open hem.
+jog: {"id","name","type":"jog","sketch":sketchId,"angle":deg,"side":1|-1,"offset":mm}
+  Two opposite bends along the first line of the sketch, which move the part beyond the line "offset" mm up or down.
+corner: {"id","name","type":"corner","a":edgeFlangeId,"b":edgeFlangeId,"relief":"rect"|"round"|"tear","size"?:mm,"close":"gap"|"overlap","gap":mm}
+  A corner where the two edge flanges meet: each is shortened at the corner so that the bend zones do not overlap, and a relief is cut in the panel.
 sheetcut: {"id","name","type":"sheetcut","sketch":sketchId}
   The closed shapes of the sketch, drawn on a flat face of the sheet, cut through the sheet square to the face and laid on the flat sheet.
 
@@ -307,7 +313,7 @@ export function resolveMaterial(want: NonNullable<AssistReply["material"]>): { n
   return `The material "${name}" is not on the list; give {"name", "density"} with the density in g/cm^3, or use an exact name from the list`;
 }
 
-const TYPES = new Set(["orient", "move", "pushpull", "sweep", "sheet", "edgeflange", "sketchbend", "sheetcut", "loft", "import", "sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "draft", "pattern", "hole", "mirror", "plane", "axis"]);
+const TYPES = new Set(["orient", "move", "pushpull", "sweep", "sheet", "edgeflange", "sketchbend", "corner", "hem", "jog", "sheetcut", "loft", "import", "sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "draft", "pattern", "hole", "mirror", "plane", "axis"]);
 
 /**
  * Turn the features of an answer into stored features: selectors become references, taken from the body

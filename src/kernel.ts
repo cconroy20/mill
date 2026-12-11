@@ -12,6 +12,7 @@ export interface PlacedRef {
   color?: string;
 }
 import type { BuildResult } from "./engine.ts";
+import type { FlatSheet } from "./flatdrawing.ts";
 import type { MeasureReply, Ref } from "./measure.ts";
 import type { Feature, Profile } from "./model.ts";
 import type { CheckResult, PartMeta, Sheet } from "./drawing.ts";
@@ -333,6 +334,14 @@ export class Kernel {
   /** The sheet metal part laid flat: outline, bend lines and notes. */
   flatPattern(): Promise<FlatPattern> {
     return this.call("flatPattern");
+  }
+  /** The flat pattern drawn on a sheet, with its table of bends. */
+  flatDrawing(name: string, material?: string): Promise<FlatSheet> {
+    return this.call("flatDrawing", { name, material });
+  }
+  /** The messages of the sheet metal check. */
+  sheetCheck(): Promise<string[]> {
+    return this.call("sheetCheck");
   }
   /** The sheet metal part laid flat as a solid, for the 3D view. */
   flatResult(): Promise<BuildResult> {

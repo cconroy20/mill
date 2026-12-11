@@ -279,6 +279,8 @@ export interface SheetFeature extends FeatureBase, BodyScope {
   flip?: boolean;
   /** The relief cut where a flange is narrower than its edge (default: rectangular, one thickness wide and deep). */
   relief?: { kind: "rect" | "round"; width: number; depth: number };
+  /** What the sheet metal check enforces. A limit that is absent is not checked. */
+  limits?: { minFlange?: number; holeToBend?: number };
 }
 
 /**
@@ -297,6 +299,49 @@ export interface EdgeFlangeFeature extends FeatureBase {
   flip?: boolean;
   start?: number;
   end?: number;
+}
+
+/**
+ * A hem on a straight outer edge of a sheet metal panel: the edge folds back flat against the panel, `length` long past
+ * the bend. A closed hem has no room between the flange and the panel; an open hem leaves `gap`.
+ */
+export interface HemFeature extends FeatureBase {
+  type: "hem";
+  edge: EdgeSig;
+  kind: "closed" | "open";
+  length: number;
+  gap: number;
+  flip?: boolean;
+  start?: number;
+  end?: number;
+}
+
+/**
+ * A jog: two bends of one angle in opposite senses along the first line of a profile on a panel, which carry the part
+ * on the `side` of the line a height `offset` (mm, between the two flat parts) up (a positive angle) or down.
+ */
+export interface JogFeature extends FeatureBase {
+  type: "jog";
+  sketch: string;
+  angle: number;
+  side: 1 | -1;
+  offset: number;
+}
+
+/**
+ * A corner where two edge flanges `a` and `b` (ids of edge flange features) of one panel meet. Each flange is shortened
+ * at the corner so that the bend zones of the two do not overlap in the flat, `gap` apart. "gap" shortens both
+ * flanges; "overlap" lets `a` run to the corner and shortens `b`. `relief` cuts a square or a circle of `size` in the
+ * panel at the corner, or none (a tear).
+ */
+export interface CornerFeature extends FeatureBase {
+  type: "corner";
+  a: string;
+  b: string;
+  relief: "rect" | "round" | "tear";
+  size?: number;
+  close: "gap" | "overlap";
+  gap: number;
 }
 
 /**
@@ -577,6 +622,9 @@ export type Feature =
   | SheetFeature
   | EdgeFlangeFeature
   | SketchBendFeature
+  | CornerFeature
+  | HemFeature
+  | JogFeature
   | SheetCutFeature
   | LoftFeature
   | FilletFeature

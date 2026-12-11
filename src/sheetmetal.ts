@@ -151,6 +151,10 @@ export interface FlatPattern {
   w: number;
   h: number;
   bends: { angle: number; up: boolean; r: number }[];
+  /** Where each bend is numbered in a drawing: the bend number (from 1, as in `bends`) and a point at the middle of its line. */
+  labels?: { n: number; at: V2 }[];
+  /** The thickness of the sheet (mm). */
+  thickness?: number;
 }
 
 const tuple = (v: any): V3 => {
