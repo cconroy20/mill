@@ -104,6 +104,10 @@ import { openTour } from "./tutorial.ts";
 import type { ShowKit, Tour, TourStep } from "./tutorial.ts";
 import { canMove, featureBlocks, moveBlock, moveFeature } from "./order.ts";
 import type { FeatureBlock } from "./order.ts";
+import { HATCH_DEFAULT, shapeHatch } from "./twodhatch.ts";
+import { LAYER_COLORS, emptyTwoD, TWOD_ID, TWOD_NAME, addLayer, layerById, makePartFeatures, moveToLayer, parseTwoD, partToTwod, removeLayer, renameLayer, serializeTwoD, shapesOf, sheetOf, twodFromDXF, twodSheet, twodSheetToDXF, twodToDXF, twodToPDF, twodToPart, twodToSVG } from "./twod.ts";
+import type { Layer, TwoDSheet } from "./model.ts";
+import { SCALES, SHEETS, scaleLabel } from "./model.ts";
 import { applyHoleNumbers, chamferNotes, defaultHole, HOLE_STANDARDS, holeNotes, holeNumbers, INSERT_SOURCE, INSERTS, insertOf, sizeOf, standardOf } from "./holes.ts";
 
 /**
@@ -161,7 +165,7 @@ interface NativeBridge {
   setUnits?(u: string): void;
   setIdentifyHoles?(on: boolean): void;
   /** Tells the Export menu of the menu bar which list applies (part or assembly) and which exports can be made now. */
-  setExportState?(st: { assembly: boolean; on: string[]; check: boolean; com: boolean; match: boolean; part: boolean }): void;
+  setExportState?(st: { assembly: boolean; on: string[]; check: boolean; com: boolean; match: boolean; part: boolean; twod?: boolean }): void;
   /** A line for the log of the launch (kind "note"), or "ready" once the window has finished starting. */
   log?(kind: "note" | "ready", text?: string): void;
 }
@@ -203,6 +207,10 @@ const sketcher = new Sketcher(viewer, document.getElementById("ov-sketch") as un
     }
     // Live drag steps keep the snapshot from before the drag, so one undo step undoes the whole drag.
     if (committed || m.kind !== "sketch") sketcherSnapshot = sketcher.state();
+    if (committed && twodActive()) {
+      syncTwoD();
+      autosave();
+    }
     syncInspector();
     renderBanner();
   },
@@ -237,6 +245,7 @@ function indexOf(id: string): number {
 }
 
 function pushUndo(): void {
+  if (twodInView()) return; // the history of a 2D design holds states of the profile editor (enterTwoD)
   state.undo.push(JSON.stringify(state.doc));
   if (state.undo.length > 200) state.undo.shift();
   state.redo = [];
@@ -244,6 +253,12 @@ function pushUndo(): void {
 
 /** Change the document. "live" edits (scrubbing, dragging) share one undo step until a "commit". */
 function edit(fn: () => void, phase: "live" | "commit" = "commit"): void {
+  if (twodInView()) {
+    // A 2D design has no features to rebuild: a change here is the name, the units or the sheet.
+    fn();
+    autosave();
+    return;
+  }
   if (!state.editing) pushUndo();
   state.editing = phase === "live";
   fn();
@@ -291,8 +306,10 @@ function undo(): void {
     sketcher.render();
     renderInspector();
     renderBanner();
+    if (twodActive()) twodRestored();
     return;
   }
+  if (twodInView()) return;
   const prev = state.undo.pop();
   if (prev === undefined) return;
   state.redo.push(JSON.stringify(state.doc));
@@ -312,8 +329,10 @@ function redo(): void {
     sketcher.render();
     renderInspector();
     renderBanner();
+    if (twodActive()) twodRestored();
     return;
   }
+  if (twodInView()) return;
   const next = state.redo.pop();
   if (next === undefined) return;
   state.undo.push(JSON.stringify(state.doc));
@@ -336,6 +355,7 @@ function restore(json: string): void {
 const AUTOSAVE_LIMIT = 60e6;
 let autosaveSkipped = false;
 function autosave(): void {
+  syncTwoD();
   const weight = asm.open ? asm.weight() : features().reduce((n, f) => n + (f.type === "import" ? f.data.length : 0), 0);
   if (weight > AUTOSAVE_LIMIT) {
     if (!autosaveSkipped) toast("This document is too large to be kept automatically between sessions. Save the document to a file", 6000);
@@ -428,8 +448,36 @@ function viewUpTo(): number | undefined {
 }
 
 let rebuildCount = 0;
+/** True while the sheet metal part is shown laid flat in the 3D view. */
+let flatView = false;
+async function showFlatView(): Promise<void> {
+  try {
+    const flat = await kernel.flatResult();
+    if (!flatView) return;
+    viewer.setResult(flat);
+    viewer.fit();
+  } catch (err: any) {
+    flatView = false;
+    renderToolbar();
+    toast(String(err?.message ?? err));
+  }
+}
+function toggleFlatView(): void {
+  if (state.mode.kind !== "idle") return;
+  if (!features().some((f) => f.type === "sheet" && !f.suppressed)) {
+    toast("The part has no sheet metal feature. Make one with the Sheet tool");
+    return;
+  }
+  flatView = !flatView;
+  renderToolbar();
+  if (flatView) void showFlatView();
+  else {
+    viewer.setResult(state.result);
+    viewer.fit();
+  }
+}
 async function rebuild(): Promise<void> {
-  if (!state.ready || asm.active) return;
+  if (!state.ready || asm.active || twodInView()) return;
   const res = await kernel.rebuild(features(), viewUpTo());
   if (!res) return;
   rebuildCount++;
@@ -440,6 +488,7 @@ async function rebuild(): Promise<void> {
   if (res.externals && adoptExternals(res.externals)) autosave(); // projected edges moved with the part
   viewer.setPartLook(state.doc.material || state.doc.finish ? lookOf(state.doc.material?.name, state.doc.finish) : null);
   viewer.setResult(res, { ghost: state.mode.kind === "sketch" });
+  if (flatView && state.mode.kind !== "sketch") void showFlatView();
   viewer.placeBasePlanes(res.view ?? []);
   showDatumsOf(res);
   printPanel?.refresh();
@@ -685,9 +734,18 @@ function enterSketch(frame: Frame, profiles: Profile[], dims: SketchDim[] = []):
   renderAll();
 }
 
-function finishSketch(save: boolean): void {
+function finishSketch(save: boolean, stay = false): void {
   const m = state.mode;
   if (m.kind !== "sketch") return;
+  // A 2D design is always in the profile editor: Enter and Escape keep their shapes and stay; leaving ends the editor.
+  if (m.id === TWOD_ID && twodInView()) {
+    if (stay) {
+      sketcher.finishPoly();
+      syncTwoD();
+      autosave();
+    } else leaveTwoD();
+    return;
+  }
   sketcher.finishPoly();
   const profiles: Profile[] = JSON.parse(JSON.stringify(sketcher.profiles));
   const dims: SketchDim[] = JSON.parse(JSON.stringify(sketcher.dims));
@@ -746,6 +804,115 @@ function finishSketch(save: boolean): void {
   renderAll();
 }
 
+
+// ---------- 2D designs ----------
+// A 2D design is held as a document with one sketch feature (twod.ts). While the tab is in view the profile editor
+// stays open on the XY plane, seen from above: its undo history is the history of the design. The layers live in
+// `sketcher.extra` while the editor is open, so that undo restores them with the shapes.
+
+/** The tab in view holds a 2D design. */
+const twodInView = (): boolean => !asm.open && !!state.doc.twod;
+/** The profile editor is open on the 2D design in view. */
+const twodActive = (): boolean => twodInView() && state.mode.kind === "sketch" && state.mode.id === TWOD_ID;
+
+interface TwoDLive {
+  layers: Layer[];
+  current: string;
+}
+const twodLive = (): TwoDLive => (twodActive() ? (sketcher.extra as TwoDLive) : { layers: state.doc.twod?.layers ?? [], current: state.doc.twod?.current ?? "" });
+const twodLayers = (): Layer[] => twodLive().layers;
+
+/** Copy the shapes and the layers of the editor into the document. */
+function syncTwoD(): void {
+  if (!twodActive()) return;
+  const f = state.doc.features.find((q) => q.id === TWOD_ID);
+  if (!f || f.type !== "sketch") return;
+  f.profiles = JSON.parse(JSON.stringify(sketcher.profiles));
+  if (sketcher.dims.length) f.dims = JSON.parse(JSON.stringify(sketcher.dims));
+  else delete f.dims;
+  const live = sketcher.extra as TwoDLive;
+  state.doc.twod = { ...state.doc.twod!, layers: JSON.parse(JSON.stringify(live.layers)), current: live.current };
+}
+
+/** The editor took back an undo or redo step: the layers came back with the shapes. */
+function twodRestored(): void {
+  sketcher.currentLayer = (sketcher.extra as TwoDLive).current;
+  syncTwoD();
+  autosave();
+  renderAll();
+}
+
+/** A change to the layers, as one step of undo. */
+function twodEdit(fn: (live: TwoDLive) => void): void {
+  const m = state.mode;
+  if (!twodActive() || m.kind !== "sketch") return;
+  sketcher.finishPoly();
+  m.undo.push(JSON.stringify(sketcher.state()));
+  m.redo = [];
+  fn(sketcher.extra as TwoDLive);
+  sketcher.currentLayer = (sketcher.extra as TwoDLive).current;
+  sketcher.resolve();
+  sketcherSnapshot = sketcher.state();
+  syncTwoD();
+  autosave();
+  sketcher.render();
+  renderAll();
+}
+
+/** Put the shape picked in the view on a layer. */
+function twodMoveSelection(id: string): void {
+  const i = sketcher.selected;
+  if (i === null) return void toast("Pick a shape first");
+  twodEdit(() => moveToLayer(sketcher.profiles, [i], id));
+}
+
+/** Open the profile editor on the design in view. */
+function enterTwoD(): void {
+  const t = state.doc.twod!;
+  const sk = shapesOf(state.doc);
+  const plane: PlaneRef = { kind: "base", name: "XY" };
+  state.mode = { kind: "sketch", id: TWOD_ID, isNew: false, plane, undo: state.undo, redo: state.redo };
+  sketcher.extra = { layers: JSON.parse(JSON.stringify(t.layers)), current: t.current } as TwoDLive;
+  sketcher.currentLayer = t.current;
+  sketcher.layerLook = (id) => {
+    const l = layerById(twodLayers(), id);
+    return l ? { color: l.color, visible: l.visible, locked: l.locked } : null;
+  };
+  document.body.classList.add("twod");
+  viewer.controls.enableRotate = false; // the design is flat: the view pans and zooms
+  enterSketch(shownFrameOf(plane), sk.profiles, sk.dims);
+  sketcherSnapshot = sketcher.state();
+}
+
+/** Close the profile editor on a 2D design, keeping what was drawn in the document and the history for the tab. */
+function leaveTwoD(): void {
+  const m = state.mode;
+  if (!twodActive() || m.kind !== "sketch") return;
+  sketcher.finishPoly();
+  syncTwoD();
+  state.undo = m.undo;
+  state.redo = m.redo;
+  sketcher.stop();
+  viewer.setSketchGrid(null);
+  state.mode = { kind: "idle" };
+  document.body.classList.remove("twod");
+  viewer.controls.enableRotate = true;
+  viewer.rightInset = 0;
+  $("inspector").classList.remove("show");
+}
+
+/** A 2D design is edited when it holds shapes that its file does not. */
+function twodEdited(): boolean {
+  if (!shapesOf(state.doc).profiles.length) return false;
+  return JSON.stringify(state.doc) !== state.savedJson;
+}
+
+/** A new, empty 2D design in a tab of its own. */
+function newTwoD(): void {
+  const units = getLengthUnit();
+  void inNewTab(() => setDocument({ ...twodToPart(emptyTwoD()), units }));
+}
+
 function defaultDistance(profiles: Profile[]): number {
   const a = Math.max(...profiles.filter((p) => !p.construction).map(profileArea), 1);
   const size = Math.sqrt(a);
@@ -755,14 +922,14 @@ function defaultDistance(profiles: Profile[]): number {
 }
 
 function unusedSketch(): SketchFeature | undefined {
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   return [...features()].reverse().find((f) => f.type === "sketch" && !used.has(f.id)) as SketchFeature | undefined;
 }
 
 /** Loft: a solid through the unused profiles that hold one closed shape each, in the order they were drawn. */
 function toolLoft(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id) && builtShapes(solvedProfiles(f)).shapes.length === 1);
   if (free.length < 2) {
     showGuide({
@@ -787,7 +954,7 @@ function toolLoft(): void {
  */
 function toolSweep(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id)).reverse();
   const spineOf = (sk: SketchFeature) => sweepSpine(solvedProfiles(sk));
   const sf = featureById(state.selFeature);
@@ -831,7 +998,7 @@ function toolHelix(): void {
       lines: [
         "A helix is the path of a sweep for a spring or a thread. It turns about the center of a circle.",
         "1. Click Profile and draw one circle, on the plane the helix starts from.",
-        "2. Click Helix. Then draw the cross-section where the helix starts and click Sweep.",
+        "2. Click Datum > Helix. Then draw the cross-section where the helix starts and click Sweep.",
       ],
     });
     return;
@@ -846,7 +1013,7 @@ function toolHelix(): void {
  */
 function toolSheet(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id)).reverse();
   const chainOf = (sk: SketchFeature) => {
     const sp = sweepSpine(solvedProfiles(sk));
@@ -871,6 +1038,111 @@ function toolSheet(): void {
   const width = [5, 10, 20, 25, 30, 40, 50, 100, 200, 500].reduce((best, v) => (Math.abs(v - size / 2) < Math.abs(best - size / 2) ? v : best), 20);
   addFeature({ id: newId("sm"), type: "sheet", name: nextName(features(), "Sheet"), sketch: sk.id, thickness: 2, radius: 2, width, kFactor: 0.44 });
   setTimeout(() => focusField(["thickness"]), 30);
+}
+
+/** A profile for a sketched bend or a sheet cut: the selected one, or the newest one not used yet that holds `wanted`. */
+function sheetProfile(wanted: (sk: SketchFeature) => boolean): SketchFeature | undefined {
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const sf = featureById(state.selFeature);
+  if (sf?.type === "sketch" && wanted(sf)) return sf;
+  return features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id) && wanted(f)).reverse()[0];
+}
+
+function toolEdgeFlange(): void {
+  if (state.mode.kind !== "idle") return;
+  if (!features().some((f) => f.type === "sheet" && !f.suppressed)) {
+    showGuide({ icon: "sheet", title: "Edge Flange", lines: ["An edge flange needs a sheet metal part.", "1. Click Sheet and make the base flange.", "2. Click Edge Flange, then a straight outer edge of the sheet."] });
+    return;
+  }
+  const picked = selectedEdges().filter((e) => e.type === "LINE");
+  const f: Feature = { id: newId("ef"), type: "edgeflange", name: nextName(features(), "Edge Flange"), edge: picked.length ? edgeSig(picked[0]) : { m: [0, 0, 0], d: [1, 0, 0], type: "LINE", len: 0 }, angle: 90, length: 20, position: "inside" };
+  addFeature(f);
+  if (!picked.length) enterPickRefs(f.id, true);
+  else setTimeout(() => focusField(["angle"]), 30);
+}
+
+function toolMiterFlange(): void {
+  if (state.mode.kind !== "idle") return;
+  if (!features().some((f) => f.type === "sheet" && !f.suppressed)) {
+    showGuide({ icon: "sheet", title: "Miter Flange", lines: ["A miter flange needs a sheet metal part.", "1. Click Sheet and make the base flange.", "2. Click Miter Flange, then the straight outer edges in order, each meeting the next at a corner."] });
+    return;
+  }
+  const picked = selectedEdges().filter((e) => e.type === "LINE");
+  const f: Feature = { id: newId("mf"), type: "miterflange", name: nextName(features(), "Miter Flange"), edges: picked.map((e) => edgeSig(e)), angle: 90, length: 20, position: "inside" };
+  addFeature(f);
+  if (picked.length < 2) enterPickRefs(f.id, true);
+  else setTimeout(() => focusField(["angle"]), 30);
+}
+
+function toolSketchBend(): void {
+  if (state.mode.kind !== "idle") return;
+  if (!features().some((f) => f.type === "sheet" && !f.suppressed)) {
+    showGuide({ icon: "sheet", title: "Sketched Bend", lines: ["A sketched bend needs a sheet metal part.", "1. Click Sheet and make the base flange."] });
+    return;
+  }
+  const sk = sheetProfile((g) => solvedProfiles(g).some((p) => !p.construction && (p.type === "path" ? p.segs.length > 0 : p.type === "poly")));
+  if (!sk) {
+    showGuide({ icon: "sheet", title: "Sketched Bend", lines: ["A sketched bend is a line across a flat panel.", "1. Click Profile, pick a flat face of the sheet and draw one line across it.", "2. Click Sketched Bend."] });
+    return;
+  }
+  addFeature({ id: newId("sb"), type: "sketchbend", name: nextName(features(), "Sketched Bend"), sketch: sk.id, angle: 90, side: 1 });
+  setTimeout(() => focusField(["angle"]), 30);
+}
+
+function toolHem(): void {
+  if (state.mode.kind !== "idle") return;
+  if (!features().some((f) => f.type === "sheet" && !f.suppressed)) {
+    showGuide({ icon: "sheet", title: "Hem", lines: ["A hem needs a sheet metal part.", "1. Click Sheet and make the base flange.", "2. Click Hem, then a straight outer edge of the sheet."] });
+    return;
+  }
+  const picked = selectedEdges().filter((e) => e.type === "LINE");
+  const f: Feature = { id: newId("hm"), type: "hem", name: nextName(features(), "Hem"), edge: picked.length ? edgeSig(picked[0]) : { m: [0, 0, 0], d: [1, 0, 0], type: "LINE", len: 0 }, kind: "closed", length: 8, gap: 1 };
+  addFeature(f);
+  if (!picked.length) enterPickRefs(f.id, true);
+  else setTimeout(() => focusField(["length"]), 30);
+}
+
+function toolJog(): void {
+  if (state.mode.kind !== "idle") return;
+  if (!features().some((f) => f.type === "sheet" && !f.suppressed)) {
+    showGuide({ icon: "sheet", title: "Jog", lines: ["A jog needs a sheet metal part.", "1. Click Sheet and make the base flange."] });
+    return;
+  }
+  const sk = sheetProfile((g) => solvedProfiles(g).some((p) => !p.construction && (p.type === "path" ? p.segs.length > 0 : p.type === "poly")));
+  if (!sk) {
+    showGuide({ icon: "sheet", title: "Jog", lines: ["A jog is made along a line across a flat panel.", "1. Click Profile, pick a flat face of the sheet and draw one line across it.", "2. Click Jog."] });
+    return;
+  }
+  addFeature({ id: newId("jg"), type: "jog", name: nextName(features(), "Jog"), sketch: sk.id, angle: 90, side: 1, offset: 10 });
+  setTimeout(() => focusField(["offset"]), 30);
+}
+
+function toolCorner(): void {
+  if (state.mode.kind !== "idle") return;
+  const flanges = features().filter((f) => f.type === "edgeflange" && !f.suppressed);
+  if (flanges.length < 2) {
+    showGuide({ icon: "sheet", title: "Corner", lines: ["A corner joins two edge flanges that meet at a corner of the sheet.", "1. Click Edge Flange and make the first flange.", "2. Make the second flange on the next edge, as far as the corner.", "3. Click Corner."] });
+    return;
+  }
+  const sel = featureById(state.selFeature);
+  const a = sel?.type === "edgeflange" ? sel : flanges[flanges.length - 2];
+  const b = flanges.filter((f) => f.id !== a.id).reverse()[0];
+  addFeature({ id: newId("co"), type: "corner", name: nextName(features(), "Corner"), a: a.id, b: b.id, relief: "rect", close: "gap", gap: 0 });
+  setTimeout(() => focusField(["gap"]), 30);
+}
+
+function toolSheetCut(): void {
+  if (state.mode.kind !== "idle") return;
+  if (!features().some((f) => f.type === "sheet" && !f.suppressed)) {
+    showGuide({ icon: "sheet", title: "Sheet Cut", lines: ["A sheet cut needs a sheet metal part.", "1. Click Sheet and make the base flange."] });
+    return;
+  }
+  const sk = sheetProfile((g) => builtShapes(solvedProfiles(g)).shapes.length > 0);
+  if (!sk) {
+    showGuide({ icon: "sheet", title: "Sheet Cut", lines: ["A sheet cut takes the closed shapes of a profile drawn on a flat face of the sheet.", "1. Click Profile, pick a flat face of the sheet and draw the shapes.", "2. Click Sheet Cut."] });
+    return;
+  }
+  addFeature({ id: newId("sc"), type: "sheetcut", name: nextName(features(), "Sheet Cut"), sketch: sk.id });
 }
 
 function toolExtrude(op: "add" | "cut"): void {
@@ -1025,6 +1297,30 @@ function refName(r: PlaneRef): string {
 }
 
 /** The Datum menu, under the Datum button: a new reference plane or axis. */
+function sheetMenu(): void {
+  const menu = $("menu");
+  if (!menu.hidden && menu.dataset.owner === "sheet") return closeMenu();
+  menu.innerHTML = "";
+  menu.dataset.owner = "sheet";
+  const entry = (label: string, tip: string, run: () => void) => h("button", { title: tip, onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
+  menu.append(
+    entry("Sheet", "Bend a sheet along a chain of lines, or make a flat plate from a closed shape. Export > Flat Pattern lays the sheet flat", toolSheet),
+    entry("Edge Flange", "A flange on a straight outer edge of the sheet. Click the tool, then the edge", toolEdgeFlange),
+    entry("Miter Flange", "Flanges along a chain of edges, with a miter at each corner. Click the tool, then the edges in order", toolMiterFlange),
+    entry("Sketched Bend", "Bend the sheet along a line of a profile drawn on a flat face", toolSketchBend),
+    entry("Hem", "Fold the edge of the sheet back flat against the panel. Click the tool, then the edge", toolHem),
+    entry("Jog", "Two opposite bends along a line of a profile on a flat face, which move the sheet beyond the line up or down", toolJog),
+    entry("Corner", "Where two edge flanges meet at a corner: shorten them so that their bends do not overlap, and cut a relief in the panel", toolCorner),
+    entry("Sheet Cut", "Cut or drill the sheet square to its face with the shapes of a profile; the cut shows in the flat pattern", toolSheetCut),
+    entry(flatView ? "Show Folded" : "Show Flat", "Show the sheet metal part laid flat in the 3D view, or folded again", toggleFlatView),
+  );
+  const btn = document.querySelector('[data-tool="Sheet"]') as HTMLElement | null;
+  const r = btn?.getBoundingClientRect();
+  menu.hidden = false;
+  menu.style.top = `${(r?.bottom ?? 60) + 6}px`;
+  menu.style.left = `${Math.max(8, Math.min(r?.left ?? 8, window.innerWidth - menu.offsetWidth - 8))}px`;
+}
+
 function datumMenu(): void {
   const menu = $("menu");
   if (!menu.hidden && menu.dataset.owner === "datum") return closeMenu();
@@ -1034,6 +1330,7 @@ function datumMenu(): void {
   menu.append(
     entry("Plane", "A plane offset from a plane or a flat face, or turned about an edge of the face", toolPlane),
     entry("Axis", "A line along a straight edge, through the center of a round edge, or where two flat faces cross", toolAxis),
+    entry("Helix", "A spring or thread path that turns about the center of a circle. Sweep a cross-section along it", toolHelix),
   );
   const btn = document.querySelector('[data-tool="Datum"]') as HTMLElement | null;
   const r = btn?.getBoundingClientRect();
@@ -1873,6 +2170,16 @@ function exitPickRefs(): void {
   viewer.setSelection([]);
   // A new fillet or chamfer that was given no edges is not kept: an empty one would only show as an error.
   const f = features().find((q) => q.id === id);
+  if (isNew && f && (f.type === "edgeflange" || f.type === "hem") && !f.edge.len) {
+    deleteFeature(id);
+    toast(`${f.name} was not kept: no edge was chosen`, 3200);
+    return;
+  }
+  if (isNew && f && f.type === "miterflange" && f.edges.length < 2) {
+    deleteFeature(id);
+    toast(`${f.name} was not kept: it needs two or more edges`, 3200);
+    return;
+  }
   if (isNew && f && (f.type === "fillet" || f.type === "chamfer") && !f.edges.length) {
     deleteFeature(id);
     toast(`${f.name} was not kept: no edges were chosen`, 3200);
@@ -1890,7 +2197,7 @@ function deleteFeature(id: string): void {
     grew = false;
     for (const f of features()) {
       if (doomed.has(f.id)) continue;
-      const dep = ((f.type === "extrude" || f.type === "revolve" || f.type === "sheet") && doomed.has(f.sketch)) || (f.type === "helix" && doomed.has(f.sketch)) || (f.type === "sweep" && (doomed.has(f.sketch) || doomed.has(f.path))) || (f.type === "loft" && f.sketches.some((id) => doomed.has(id)));
+      const dep = ((f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut") && doomed.has(f.sketch)) || (f.type === "helix" && doomed.has(f.sketch)) || (f.type === "sweep" && (doomed.has(f.sketch) || doomed.has(f.path))) || (f.type === "loft" && f.sketches.some((id) => doomed.has(id)));
       const dep2 = ((f.type === "pattern" || f.type === "mirror") && !!f.source && doomed.has(f.source)) || usesDatum(f, doomed);
       if (dep || dep2) {
         doomed.add(f.id);
@@ -2288,6 +2595,17 @@ function handleClick(ev: PointerEvent): void {
       toast("Only flat faces can be opened");
       return;
     }
+    if (f.type === "edgeflange" || f.type === "hem") {
+      // One straight edge is the edge of the flange; the pick is done at once.
+      const meta = p.kind === "edge" ? viewer.edgeMeta(p.id) : null;
+      if (!meta || meta.type !== "LINE") {
+        toast("Pick a straight edge along the end of a panel");
+        return;
+      }
+      edit(() => (f.edge = edgeSig(meta)));
+      exitPickRefs();
+      return;
+    }
     if (f.type === "extrude" && m.slot === "along") {
       // A straight edge gives the direction; the pick is done at once.
       const meta = p.kind === "edge" ? viewer.edgeMeta(p.id) : null;
@@ -2307,8 +2625,13 @@ function handleClick(ev: PointerEvent): void {
       exitPickRefs();
       return;
     }
+    if (f.type === "miterflange" && (p.kind !== "edge" || viewer.edgeMeta(p.id)?.type !== "LINE")) {
+      toast("Pick straight edges along the ends of a panel");
+      return;
+    }
     edit(() => {
-      if (f.type === "fillet" || f.type === "chamfer") f.edges = next.map((s) => edgeSig(viewer.edgeMeta(s.id)!));
+      if (f.type === "miterflange") f.edges = next.map((s) => edgeSig(viewer.edgeMeta(s.id)!));
+      else if (f.type === "fillet" || f.type === "chamfer") f.edges = next.map((s) => edgeSig(viewer.edgeMeta(s.id)!));
       else if (f.type === "shell" || f.type === "draft") f.faces = next.map((s) => faceSig(viewer.faceMeta(s.id)!));
     });
     state.sel = next;
@@ -2415,7 +2738,7 @@ function renderOverlay(): void {
   const f = featureById(state.selFeature);
   const res = state.result;
   let out = "";
-  const sk = f?.type === "sketch" ? f : f && (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "helix") ? (featureById(f.sketch) as SketchFeature | undefined) : f?.type === "loft" ? (featureById(f.sketches[0]) as SketchFeature | undefined) : undefined;
+  const sk = f?.type === "sketch" ? f : f && (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" || f.type === "helix") ? (featureById(f.sketch) as SketchFeature | undefined) : f?.type === "loft" ? (featureById(f.sketches[0]) as SketchFeature | undefined) : undefined;
   const frame = sk ? res.frames[sk.id] : undefined;
   if (sk && frame) {
     const d = builtShapes(solvedProfiles(sk))
@@ -2631,6 +2954,7 @@ function renderToolbar(): void {
   if (asm.active) return;
   const el = $("tools");
   el.innerHTML = "";
+  if (twodInView()) return; // the tools of a 2D design are in the bar of the profile editor
   const idle = state.mode.kind === "idle";
   const hasBody = !!state.result?.mesh;
   const sep = () => h("div", { class: "sep" });
@@ -2648,14 +2972,13 @@ function renderToolbar(): void {
   };
   el.append(
     t("sketch", "Profile", "Draw a profile on a plane or flat face (S)", () => toolSketch(), { active: m.kind === "pickPlane" && !then }),
-    t("datum", "Datum", "Reference planes and axes: planes to draw a profile on or mirror across, and axes to pattern around", () => datumMenu(), { active: m.kind === "pickDatum" }),
+    t("datum", "Datum", "Reference planes, axes and helixes: planes to draw a profile on or mirror across, axes to pattern around, and helixes to sweep a spring or a thread along", () => datumMenu(), { active: m.kind === "pickDatum" || guide?.title === "Helix" }),
     sep(),
     t("extrude", "Extrude", "Extrude a profile. Drag the arrow away from the part to add material, or into the part to cut (E)", () => toolExtrude("add"), { active: then === "add" || then === "cut" }),
     t("revolve", "Revolve", "Revolve a profile around an axis", () => toolRevolve(), { active: then === "revolve" }),
     t("loft", "Loft", "Loft: a solid through two or more profiles on different planes", () => toolLoft(), { active: guide?.title === "Loft" || then === "loft" }),
     t("sweep", "Sweep", "Sweep: carry the cross-section drawn in one profile along the path drawn in another", () => toolSweep(), { active: guide?.title === "Sweep" || then === "sweep" }),
-    t("helix", "Helix", "Helix: a spring or thread path that turns about the center of a circle. Sweep a cross-section along it", () => toolHelix(), { active: guide?.title === "Helix" }),
-    t("sheet", "Sheet", "Sheet metal: bend a sheet along a chain of lines, or make a flat plate from a closed shape. Export > Flat Pattern lays the sheet flat", () => toolSheet(), { active: guide?.title === "Sheet metal" || then === "sheet" }),
+    t("sheet", "Sheet", "Sheet metal: a sheet bent along lines, flanges on its edges, hems, jogs, corners and the flat pattern", () => sheetMenu(), { active: guide?.title === "Sheet metal" || then === "sheet" || picking === "edgeflange" || picking === "miterflange" || picking === "hem" || flatView }),
     sep(),
     t("fillet", "Fillet", "Round edges: click Fillet, then the edges (F)", () => toolEdgeFeature("fillet"), { body: true, active: picking === "fillet" }),
     t("chamfer", "Chamfer", "Bevel edges: click Chamfer, then the edges", () => toolEdgeFeature("chamfer"), { body: true, active: picking === "chamfer" }),
@@ -2790,8 +3113,9 @@ function renderBanner(): void {
   } else if (m.kind === "sketch") {
     const t = (tool: SketchTool, icon: string, label: string, key: string) =>
       tb(icon, label, `${label} (${key})`, () => sketcher.setTool(tool), { active: sketcher.tool === tool });
+    const flat = twodInView();
     el.append(
-      h("span", { class: "title" }, "Profile"),
+      h("span", { class: "title" }, flat ? TWOD_NAME : "Profile"),
       t("select", "select", "Select", "V"),
       t("rect", "rect", "Rectangle", "R"),
       t("crect", "crect", "Center rect", "T"),
@@ -2801,15 +3125,20 @@ function renderBanner(): void {
       tb("poly", "Line", "Line and arc outline (L). Press A while drawing for a tangent arc; click the first point or press Enter to close; Shift+Enter ends the chain open", () => sketcher.setTool("poly"), { active: sketcher.tool === "poly" }),
       tb("spline", "Spline", "Spline (S): click the points the curve passes through; Enter ends it open, a click on the first point closes it. Select the spline to drag its points; Delete removes the picked point", () => sketcher.setTool("spline"), { active: sketcher.tool === "spline" }),
       tb("trim", "Trim", "Trim (K): click the piece of a line or arc to remove, between the nearest crossings. The crossing shapes become one path that shares the new end points", () => sketcher.setTool("trim"), { active: sketcher.tool === "trim" }),
-      tb("project", "Project", "Project (Y): click an edge of the part that lies in the plane of the profile to bring the edge in as a guide that follows the part. The Dimension and constraint tools also take such an edge directly", () => sketcher.setTool("project"), { active: sketcher.tool === "project" }),
+      ...(flat ? [] : [tb("project", "Project", "Project (Y): click an edge of the part that lies in the plane of the profile to bring the edge in as a guide that follows the part. The Dimension and constraint tools also take such an edge directly", () => sketcher.setTool("project"), { active: sketcher.tool === "project" })]),
       tb("extend", "Extend", "Extend (U): click a path segment near the free end to lengthen the segment to the next crossing", () => sketcher.setTool("extend"), { active: sketcher.tool === "extend" }),
       tb("split", "Split", "Split (B): click a line or arc to put a point there. The two parts stay in line", () => sketcher.setTool("split"), { active: sketcher.tool === "split" }),
       t("dim", "dim", "Dimension", "D"),
       constrainMenu(),
+      ...(flat ? [tb("hatch", "Hatch", "Hatch the picked closed shape: lines or crossed lines at a spacing and an angle. The region is the shape less the shapes inside it", () => openHatchMenu())] : []),
       tb("construction", "Construction", "Construction (X): a guide for dimensions and constraints that is not built. With the Select tool, changes the selected shape; with a drawing tool, changes the shapes drawn next. With the Line tool, two clicks make a centerline", () => { sketcher.toggleConstruction(); renderBanner(); renderInspector(); }, { active: sketcher.constructionOn }),
       h("div", { class: "sep" }),
-      Object.assign(tb("close", "Cancel", "Leave the profile and discard changes", () => finishSketch(false)), { id: "sketch-cancel" }),
-      tb("check", "Finish", "Finish the profile (Enter). An empty profile is not kept", () => finishSketch(true), { primary: true }),
+      ...(flat
+        ? [tb("extrude", "Make Part", "Make a part in a new tab: the closed shapes of the visible layers, extruded to a thickness. Shapes inside a closed shape become holes", () => openMakePartMenu(), { primary: true })]
+        : [
+            Object.assign(tb("close", "Cancel", "Leave the profile and discard changes", () => finishSketch(false)), { id: "sketch-cancel" }),
+            tb("check", "Finish", "Finish the profile (Enter). An empty profile is not kept", () => finishSketch(true), { primary: true }),
+          ]),
     );
   } else if (m.kind === "pickDatum") {
     const ask = m.slot === "plane" ? "Plane: click a plane, a flat face or a reference plane to start from" : m.slot === "from" ? "Click a plane, a flat face or a reference plane" : m.slot === "axis" ? "Axis: click a straight or round edge" : "Click a straight or round edge";
@@ -2843,6 +3172,13 @@ const FEATURE_ICON: Record<Feature["type"], string> = {
   sweep: "sweep",
   helix: "helix",
   sheet: "sheet",
+  edgeflange: "edgeflange",
+  miterflange: "miterflange",
+  sketchbend: "sketchbend",
+  corner: "corner",
+  hem: "hem",
+  jog: "jog",
+  sheetcut: "sheetcut",
   loft: "loft",
   fillet: "fillet",
   chamfer: "chamfer",
@@ -2867,10 +3203,11 @@ let revealedFeature: string | null = null;
 
 function renderTree(): void {
   if (asm.active) return;
+  if (twodInView()) return renderLayers();
   $("treefind").hidden = true;
   const el = $("tree");
   el.innerHTML = "";
-  el.classList.remove("nested");
+  el.classList.remove("nested", "layers");
   if (features().length === 0) {
     el.append(
       h("div", { class: "empty" }, "No features yet."),
@@ -2903,7 +3240,7 @@ function renderTree(): void {
         ondblclick: () => {
           if (typing) return;
           if (f.type === "sketch") void editSketch(f.id);
-          else if (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "helix") void editSketch(f.sketch);
+          else if (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" || f.type === "helix") void editSketch(f.sketch);
         },
         oncontextmenu: (ev: MouseEvent) => {
           ev.preventDefault();
@@ -3027,7 +3364,7 @@ function openFeatureMenu(f: Feature, x: number, y: number): void {
   const menu = $("menu");
   menu.innerHTML = "";
   const entry = (label: string, run: () => void, key = "") => h("button", { "data-key": key, onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
-  const sketchOf = f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "helix" ? f.sketch : null;
+  const sketchOf = f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" || f.type === "helix" ? f.sketch : null;
   const at = rollbackUpTo();
   menu.append(
     f.type === "sketch" ? entry("Edit Profile", () => void editSketch(f.id), "edit-profile") : entry("Edit", () => selectFeature(f.id), "edit"),
@@ -3049,6 +3386,11 @@ function openFeatureMenu(f: Feature, x: number, y: number): void {
 
 function renderPartInfo(): void {
   if (asm.active) return;
+  if (twodInView()) {
+    $("partinfo").innerHTML = "";
+    $("bodies").hidden = true;
+    return;
+  }
   renderBodies();
   const el = $("partinfo");
   const r = state.result;
@@ -3227,7 +3569,7 @@ function toggleParams(on = !paramsShown): void {
 
 function renderParams(): void {
   const el = $("params");
-  el.hidden = !paramsShown || (asm.active && !asm.editing);
+  el.hidden = !paramsShown || (asm.active && !asm.editing) || twodInView();
   if (el.hidden || asm.active && !asm.editing) return;
   const list = state.doc.params ?? [];
   const idle = state.mode.kind === "idle";
@@ -3403,7 +3745,7 @@ function configSection(): HTMLElement[] {
 function renderConfigRow(): void {
   const el = $("configrow");
   const list = state.doc.configs ?? [];
-  el.hidden = !list.length || (asm.active && !asm.editing);
+  el.hidden = !list.length || (asm.active && !asm.editing) || twodInView();
   if (el.hidden) return;
   if (el.contains(document.activeElement)) return;
   const select = h("select", { "data-key": "config", title: "The configuration in use. View > Parameters adds, renames and deletes configurations" }) as HTMLSelectElement;
@@ -3912,10 +4254,177 @@ function renderInspectorBody(): void {
         el.append(numField("kFactor", "K-factor", () => f.kFactor, set(f, "kFactor"), { unit: "", min: 0, max: 1, step: 0.01, slider: [0, 1] }));
       }
       el.append(checkField(bent ? "Flip side" : "Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined))));
+      // The relief that edge flanges cut where they are narrower than their edge.
+      const relief = () => f.relief ?? { kind: "rect" as const, width: f.thickness, depth: f.thickness };
+      const kind = segField<"rect" | "round">("Relief", [["rect", "Rectangular"], ["round", "Round"]], () => relief().kind, (v) => edit(() => (f.relief = { ...relief(), kind: v })));
+      kind.title = "The shape of the relief cut beside an edge flange that is narrower than its edge, so that the sheet does not tear at the end of the bend";
+      el.append(kind);
+      const rw = numField("reliefWidth", "Relief width", () => relief().width, (v, phase) => edit(() => (f.relief = { ...relief(), width: v }), phase), { min: 0.01, step: 0.1, slider: lengthSlider(f.thickness, 0.15) });
+      rw.title = "How wide the relief is, measured along the bend, beside the flange";
+      el.append(rw);
+      const rd = numField("reliefDepth", "Relief depth", () => relief().depth, (v, phase) => edit(() => (f.relief = { ...relief(), depth: v }), phase), { min: 0, step: 0.1, slider: lengthSlider(f.thickness, 0.15) });
+      rd.title = "How far the relief reaches back from the bend line into the panel";
+      el.append(rd);
+      // The limits of the shop. Zero uses the published value (Protolabs, see sheetlimits.ts).
+      type LimitKey = "minFlange" | "holeToBend" | "minHole" | "holeToEdge";
+      const limit = (key: LimitKey, label: string, tip: string) => {
+        const fld = numField(key, label, () => f.limits?.[key] ?? 0, (v, phase) => edit(() => {
+          const l = { ...f.limits, [key]: v > 0 ? v : undefined };
+          f.limits = l.minFlange || l.holeToBend || l.minHole || l.holeToEdge ? l : undefined;
+        }, phase), { min: 0, step: 0.5, slider: [0, 20] });
+        fld.title = tip + ". Zero uses the Protolabs value (published design guidelines, read 2026-12-11)";
+        return fld;
+      };
+      el.append(limit("minFlange", "Shortest flange", "The shortest straight flange the shop bends: k times the thickness plus the bend radius, with k from the thickness and the material"));
+      el.append(limit("holeToBend", "Hole to bend", "The least distance from the edge of a hole to a bend, measured from the bend tangent line, the edge of the bend where the flat part starts: k times the thickness plus the bend radius"));
+      el.append(limit("minHole", "Smallest hole", "The narrowest hole: the thickness of the sheet"));
+      el.append(limit("holeToEdge", "Hole to edge", "The least distance from the edge of a hole to the edge of the sheet: 1.574 mm for a sheet up to 0.914 mm thick, 3.175 mm for a thicker one"));
+      const checked = h("div", { class: "note", id: "sheet-check" });
       el.append(
         h("div", { class: "btnrow" },
           h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
-          h("button", { class: "btn", "data-key": "flat-pattern", onclick: () => openFlat() }, "Flat Pattern")),
+          h("button", { class: "btn", "data-key": "flat-pattern", onclick: () => openFlat() }, "Flat Pattern"),
+          h("button", { class: "btn", "data-key": "sheet-check", title: "Check the sheet: the limits above, parts that overlap in the flat, and flanges that fold into the part", onclick: async () => {
+            try {
+              const issues = await kernel.sheetCheck(state.doc.material?.name);
+              checked.textContent = issues.length ? issues.join(". ") + "." : "The sheet passes the check.";
+            } catch (err: any) {
+              checked.textContent = String(err?.message ?? err);
+            }
+          } }, "Check")),
+        checked,
+      );
+      break;
+    }
+    case "edgeflange": {
+      const angle = numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: 1, max: 179, step: 5, slider: [5, 175] });
+      angle.title = "How far the flange turns from the plane of the panel";
+      el.append(angle);
+      const length = numField("length", "Length", () => f.length, set(f, "length"), { min: 0.01, slider: lengthSlider(f.length) });
+      length.title = "From the outer virtual sharp of the bend, where the outer faces of the panel and the flange would meet, to the free end of the flange";
+      el.append(length);
+      const pos = segField<"inside" | "outside" | "bend">("Position", [["inside", "Material inside"], ["outside", "Material outside"], ["bend", "Bend outside"]], () => f.position, (v) => edit(() => (f.position = v)));
+      pos.title = "Material inside: the outer face of the flange is flush with the end of the panel. Material outside: the inner face is. Bend outside: the bend starts at the end of the panel";
+      el.append(pos);
+      const start = numField("start", "Start inset", () => f.start ?? 0, (v, phase) => edit(() => (f.start = v || undefined), phase), { min: 0, slider: lengthSlider(Math.max(f.edge.len / 4, 1)) });
+      start.title = "How far the flange stops short of the first end of the edge. A relief is cut where the flange is narrower than the edge";
+      el.append(start);
+      const end = numField("end", "End inset", () => f.end ?? 0, (v, phase) => edit(() => (f.end = v || undefined), phase), { min: 0, slider: lengthSlider(Math.max(f.edge.len / 4, 1)) });
+      end.title = "How far the flange stops short of the second end of the edge";
+      el.append(end);
+      const flip = checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
+      flip.title = "Turn the flange toward the other face of the sheet. At first it turns toward the face the edge was picked on";
+      el.append(flip);
+      el.append(
+        h("div", { class: "btnrow" },
+          m.kind === "pickRefs" ? h("button", { class: "btn primary", onclick: exitPickRefs }, "Done") : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change Edge"),
+          h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
+      );
+      break;
+    }
+    case "miterflange": {
+      const angle = numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: 1, max: 179, step: 5, slider: [5, 175] });
+      angle.title = "How far the flanges turn from the plane of the panel";
+      el.append(angle);
+      const length = numField("length", "Length", () => f.length, set(f, "length"), { min: 0.01, slider: lengthSlider(f.length) });
+      length.title = "From the outer virtual sharp of the bend, where the outer faces of the panel and a flange would meet, to the free end of the flange";
+      el.append(length);
+      const pos = segField<"inside" | "outside" | "bend">("Position", [["inside", "Material inside"], ["outside", "Material outside"], ["bend", "Bend outside"]], () => f.position, (v) => edit(() => (f.position = v)));
+      pos.title = "Material inside: the outer face of the flange is flush with the end of the panel. Material outside: the inner face is. Bend outside: the bend starts at the end of the panel";
+      el.append(pos);
+      const flip = checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
+      flip.title = "Turn the flanges toward the other face of the sheet. At first they turn toward the face the edges were picked on";
+      el.append(flip);
+      el.append(
+        h("div", { class: "btnrow" },
+          m.kind === "pickRefs" ? h("button", { class: "btn primary", onclick: exitPickRefs }, "Done") : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change Edges"),
+          h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
+      );
+      break;
+    }
+    case "hem": {
+      const kind = segField<"closed" | "open">("Hem", [["closed", "Closed"], ["open", "Open"]], () => f.kind, (v) => { edit(() => (f.kind = v)); renderInspector(); });
+      kind.title = "Closed: the flange lies against the panel. Open: the flange leaves a gap";
+      el.append(kind);
+      const length = numField("length", "Length", () => f.length, set(f, "length"), { min: 0.01, slider: lengthSlider(f.length) });
+      length.title = "The straight length of the flange past the bend";
+      el.append(length);
+      if (f.kind === "open") {
+        const gap = numField("gap", "Gap", () => f.gap, set(f, "gap"), { min: 0.01, step: 0.1, slider: lengthSlider(f.gap) });
+        gap.title = "The room between the flange and the panel. The inner radius of the bend is half of it";
+        el.append(gap);
+      }
+      const flip = checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
+      flip.title = "Fold the edge toward the other face of the sheet";
+      el.append(flip);
+      el.append(
+        h("div", { class: "btnrow" },
+          m.kind === "pickRefs" ? h("button", { class: "btn primary", onclick: exitPickRefs }, "Done") : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change Edge"),
+          h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
+      );
+      break;
+    }
+    case "jog": {
+      const offset = numField("offset", "Offset", () => f.offset, set(f, "offset"), { min: 0.01, slider: lengthSlider(f.offset) });
+      offset.title = "How far the two flat parts are apart, along the normal of the panel";
+      el.append(offset);
+      const angle = numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: -179, max: 179, step: 5, slider: [-175, 175] });
+      angle.title = "The angle of both bends. A positive angle moves the part beyond the line toward the face the normal of the panel points out of, a negative angle away from it";
+      el.append(angle);
+      const side = segField<"1" | "-1">("Moving side", [["1", "Left"], ["-1", "Right"]], () => (f.side > 0 ? "1" : "-1"), (v) => edit(() => (f.side = v === "1" ? 1 : -1)));
+      side.title = "The part that moves: left or right of the line, going from its first end to its second, seen from the face the normal points out of";
+      el.append(side);
+      el.append(
+        h("div", { class: "btnrow" },
+          h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
+          h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
+      );
+      break;
+    }
+    case "sketchbend": {
+      const angle = numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: -179, max: 179, step: 5, slider: [-175, 175] });
+      angle.title = "How far the moving part turns. A positive angle turns it toward the face the normal of the panel points out of, a negative angle away from it";
+      el.append(angle);
+      const side = segField<"1" | "-1">("Moving side", [["1", "Left"], ["-1", "Right"]], () => (f.side > 0 ? "1" : "-1"), (v) => edit(() => (f.side = v === "1" ? 1 : -1)));
+      side.title = "The part of the panel that moves: left or right of the line, going from its first end to its second, seen from the face the normal points out of";
+      el.append(side);
+      el.append(
+        h("div", { class: "btnrow" },
+          h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
+          h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
+      );
+      break;
+    }
+    case "corner": {
+      const flanges = features().slice(0, features().indexOf(f)).filter((g) => g.type === "edgeflange");
+      const pickFlange = (key: "a" | "b", label: string) => {
+        const select = h("select", { "data-key": `corner-${key}` });
+        for (const g of flanges) select.append(h("option", { value: g.id, selected: f[key] === g.id }, g.name));
+        select.addEventListener("change", () => { edit(() => (f[key] = select.value)); renderInspector(); });
+        return h("div", { class: "field" }, h("label", {}, label), select);
+      };
+      el.append(pickFlange("a", "First flange"), pickFlange("b", "Second flange"));
+      const relief = segField<"rect" | "round" | "tear">("Relief", [["rect", "Square"], ["round", "Round"], ["tear", "Tear"]], () => f.relief, (v) => { edit(() => (f.relief = v)); renderInspector(); });
+      relief.title = "The relief cut in the panel at the corner. A tear cuts nothing: the two bends part with no material taken";
+      el.append(relief);
+      if (f.relief !== "tear") {
+        const size = numField("size", "Relief size", () => f.size ?? 0, (v, phase) => edit(() => (f.size = v || undefined), phase), { min: 0, step: 0.1, slider: [0, 10] });
+        size.title = "The side of the square or the diameter of the circle. Zero takes the relief width of the sheet";
+        el.append(size);
+      }
+      const close = segField<"gap" | "overlap">("Close", [["gap", "Gap"], ["overlap", "Overlap"]], () => f.close, (v) => edit(() => (f.close = v)));
+      close.title = "Gap: both flanges stop short of the corner. Overlap: the first flange runs to the corner and the second stops short of it";
+      el.append(close);
+      const gap = numField("gap", "Gap", () => f.gap, set(f, "gap"), { min: 0, step: 0.1, slider: [0, 5] });
+      gap.title = "The clearance between the bend zones of the two flanges at the corner";
+      el.append(gap);
+      break;
+    }
+    case "sheetcut": {
+      el.append(
+        h("div", { class: "btnrow" },
+          h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
+          h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
       );
       break;
     }
@@ -4468,6 +4977,10 @@ function renderSketchInspector(el: HTMLElement): void {
     sketcherSnapshot = sketcher.state();
     sketcher.render();
     renderBanner();
+    if (twodActive() && phase === "commit") {
+      syncTwoD();
+      autosave();
+    }
   };
   /** A change to a dimension's value, same undo rule. */
   const dimChange = (id: string, patch: Partial<SketchDim>, phase: "live" | "commit") => {
@@ -4480,6 +4993,10 @@ function renderSketchInspector(el: HTMLElement): void {
     sketcher.updateDim(id, patch, false);
     sketcherSnapshot = sketcher.state();
     syncInspector();
+    if (twodActive() && phase === "commit") {
+      syncTwoD();
+      autosave();
+    }
   };
   /** Wrap a number field so that leaving it ends the undo group. */
   const endGroup = (f: HTMLElement) => {
@@ -4533,6 +5050,7 @@ function renderSketchInspector(el: HTMLElement): void {
     const add = (made: Profile[] | string) => {
       if (typeof made === "string") return void toast(made, 4200);
       sketchLive = false;
+      for (const q of made) if (p.layer && !q.layer) q.layer = p.layer;
       sketcher.addShapes(made);
       renderInspector();
       renderStatus();
@@ -4614,6 +5132,8 @@ function renderSketchInspector(el: HTMLElement): void {
       );
     };
     const box = h("div", { class: "dp-fields" });
+    if (twodActive()) box.append(layerField(i, p));
+    if (twodActive() && (p.type === "circle" || p.type === "slot" || (p.type === "rect" && p.cr))) box.append(calloutField(i, p));
     if (p.type === "rect") {
       box.append(
         F("x", "Center X", () => p.x, (v) => (p.x = v)),
@@ -6168,7 +6688,7 @@ const ptName = (): ExtrudeFeature | undefined =>
   ptAll("extrude").find((f) => f.op === "cut" && ((featureById(f.sketch) as SketchFeature | undefined)?.profiles ?? []).some((p) => p.type === "text"));
 /** The profiles that no feature uses yet. */
 function ptFree(): SketchFeature[] {
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   return ptAll("sketch").filter((f) => !used.has(f.id));
 }
 /** The value of the parameter t, or null with no such parameter. */
@@ -8114,7 +8634,7 @@ const linkInView = (): Tab["link"] => tabs.find((q) => q.id === activeTab)?.link
  * True if the part in view holds work that a file does not: something was changed here since the part was opened,
  * saved or made. A part of an assembly, open in a tab of its own, keeps its changes in the assembly.
  */
-const partEdited = (): boolean => !linkInView() && state.undo.length > 0 && features().length > 0 && JSON.stringify(state.doc) !== state.savedJson;
+const partEdited = (): boolean => (twodInView() ? twodEdited() : !linkInView() && state.undo.length > 0 && features().length > 0 && JSON.stringify(state.doc) !== state.savedJson);
 
 /** Hand the part in view to the assembly the part belongs to (a linked tab that is being left or closed). */
 function sendLinked(t: Tab): void {
@@ -8376,6 +8896,7 @@ function renderTabs(): void {
   for (const t of tabs) {
     const inView = t.id === activeTab;
     const kind = inView ? (asm.open ? "assembly" : "part") : t.kind;
+    const flat = inView ? twodInView() : !!t.part?.doc.twod;
     const name = inView ? (asm.open ? asm.asm!.name || "Assembly" : state.doc.name || "Untitled") : t.name;
     const edited = inView ? (asm.open ? asm.edited && asm.asm!.instances.length > 0 : partEdited()) : t.edited;
     el.append(
@@ -8384,10 +8905,10 @@ function renderTabs(): void {
         {
           class: `tab${inView ? " active" : ""}${t.link ? " linked" : ""}`,
           "data-tab": t.id,
-          title: t.link ? `Part of the assembly ${tabs.find((q) => q.id === t.link!.tab)?.name ?? ""}: ${name}. Changes made in this tab go back to the assembly` : `${kind === "assembly" ? "Assembly" : "Part"}: ${name}${edited ? " (changes not saved)" : ""}`,
+          title: t.link ? `Part of the assembly ${tabs.find((q) => q.id === t.link!.tab)?.name ?? ""}: ${name}. Changes made in this tab go back to the assembly` : `${kind === "assembly" ? "Assembly" : flat ? TWOD_NAME : "Part"}: ${name}${edited ? " (changes not saved)" : ""}`,
           onclick: () => void switchTab(t.id),
         },
-        h("span", { class: "tabicon", html: ICONS[kind === "assembly" ? "assembly" : "file"] }),
+        h("span", { class: "tabicon", html: ICONS[kind === "assembly" ? "assembly" : flat ? "sketch" : "file"] }),
         h("span", { class: "tabname" }, name),
         edited ? h("span", { class: "tabdot", title: "Changes not saved" }) : null,
         h("button", { class: "tabclose", title: "Close this tab", "aria-label": `Close ${name}`, onclick: (ev: Event) => { ev.stopPropagation(); void closeTab(t.id); } }, "✕"),
@@ -8395,12 +8916,15 @@ function renderTabs(): void {
     );
   }
   el.append(h("button", { class: "tabadd", title: "New part in a new tab", "aria-label": "New part", onclick: () => newDocument() }, "+"));
+  // The tab bar knows the kind of the tab in view for the interface tests.
+  el.dataset.kind = twodInView() ? "twod" : asm.open ? "assembly" : "part";
   // The Claude box, if open, follows the tab in view: each tab has a conversation of its own.
   if (!$("assist").hidden) refreshAssist();
 }
 
 function setDocument(doc: PartDocument, opts: { fit?: boolean; filePath?: string | null; inAssembly?: boolean; view?: PartSession["view"]; session?: { undo: string[]; redo: string[]; savedJson: string; view: PartSession["view"] | null } } = {}): void {
   if (!opts.inAssembly) asm.close(); // a part opened by itself replaces an open assembly
+  if (twodActive()) leaveTwoD();
   state.doc = doc;
   state.filePath = opts.filePath ?? null;
   state.savedJson = opts.session ? opts.session.savedJson : opts.filePath ? JSON.stringify(doc) : "";
@@ -8415,6 +8939,15 @@ function setDocument(doc: PartDocument, opts: { fit?: boolean; filePath?: string
   native?.setUnits?.(doc.units);
   renderFileButtons();
   $<HTMLInputElement>("docname").value = doc.name;
+  if (doc.twod) {
+    // A 2D design has no solid to build: the profile editor opens at once, on the shapes of the design.
+    state.result = null;
+    viewer.setResult(null);
+    enterTwoD();
+    autosave();
+    docBuilt = Promise.resolve();
+    return;
+  }
   autosave();
   renderAll();
   const view = opts.view ?? opts.session?.view;
@@ -8446,12 +8979,13 @@ async function saveDocument(forceDialog = false): Promise<void> {
   // A part of an assembly is kept by the assembly. Save As still writes the part to a file of its own.
   const link = linkInView();
   if (link && !forceDialog) return toast(`This part belongs to ${tabs.find((q) => q.id === link.tab)?.name ?? "an assembly"} and is saved with that assembly. Save As writes a separate part file`, 5200);
-  const text = JSON.stringify(state.doc, null, 2);
+  syncTwoD();
+  const text = twodInView() ? serializeTwoD(state.doc) : JSON.stringify(state.doc, null, 2);
   if (native) {
     const path = await native.save({
       defaultName: `${safeName()}.mill`,
       data: text,
-      filters: [{ name: "Mill part", extensions: ["mill"] }],
+      filters: [{ name: twodInView() ? `Mill ${TWOD_NAME}` : "Mill part", extensions: ["mill"] }],
       filePath: forceDialog ? undefined : (state.filePath ?? undefined),
     });
     if (!path) return;
@@ -8472,6 +9006,7 @@ function safeName(): string {
 
 export function parseDocument(text: string): PartDocument {
   const doc = JSON.parse(text);
+  if (doc?.format === "mill-2d") return twodToPart(parseTwoD(text));
   if (!doc || doc.format !== "mill-part" || !Array.isArray(doc.features)) throw new Error("This is not a Mill part file");
   return doc as PartDocument;
 }
@@ -8498,6 +9033,21 @@ function importDrawing(name: string, kind: "dxf" | "svg", text: string): void {
   });
 }
 
+/** Open a DXF file as a 2D design in a tab of its own, with the layers of the file. */
+function openDxfAsTwoD(name: string, text: string): void {
+  try {
+    const r = twodFromDXF(text, name.replace(/\.[^.]+$/, ""));
+    if (!r.doc.profiles.length) throw new Error(`No lines, arcs or circles were found in ${name}`);
+    const doc = twodToPart(r.doc);
+    const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+    const parts = [r.closed ? count(r.closed, "closed outline", "closed outlines") : "", r.open ? count(r.open, "open chain", "open chains") : ""].filter(Boolean).join(" and ");
+    const left = Object.entries(r.skipped).map(([what, n]) => `${n} ${what}`).join(", ");
+    void inNewTab(() => setDocument(doc)).then(() => toast(`Opened ${parts} on ${count(r.doc.layers.length, "layer", "layers")} from ${name}, with lengths in ${r.units}.${left ? ` Left out: ${left}.` : ""}`, 7000));
+  } catch (err: any) {
+    toast(String(err?.message ?? err), 4000);
+  }
+}
+
 /** True if a STEP file holds more than one solid, or places a solid more than once (looked up in the text, without the kernel). */
 function stepHasManySolids(text: string): boolean {
   const twice = (word: string) => {
@@ -8519,6 +9069,7 @@ function openText(name: string, text: string, filePath: string | null = null, no
     }
     // A flat drawing (DXF or SVG) comes in as the shapes of one profile, ready to extrude.
     const drawing = outlineKind(name, text.slice(0, 4000));
+    if (drawing === "dxf" && twodInView()) return openDxfAsTwoD(name, text);
     if (drawing) return importDrawing(name, drawing, text);
     if (/\.(step|stp)$/i.test(name) || text.trimStart().startsWith("ISO-10303-21")) {
       if (!kernel.native && text.length > 30e6) throw new Error("This STEP file is too large for the built-in kernel (limit 30 MB). The desktop app with the native kernel has no limit");
@@ -8858,13 +9409,15 @@ function closeMenu(): void {
   $("menu").dataset.owner = "";
 }
 
-type ExportKind = "print" | "png" | "png-noshadow" | "movie" | "bom" | "step" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf" | "flat";
+type ExportKind = "print" | "png" | "png-noshadow" | "movie" | "bom" | "step" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf" | "flat" | "twod-dxf" | "twod-svg" | "twod-pdf" | "twod-sheet-dxf";
 
 function exportAvailable(kind: ExportKind): boolean {
+  if (kind.startsWith("twod-")) return twodInView() && shapesOf(state.doc).profiles.length > 0;
+  if (twodInView()) return false;
   const hasBody = !!state.result?.mesh && state.mode.kind === "idle";
   if (kind === "dxf-sketch") return featureById(state.selFeature)?.type === "sketch";
   if (kind === "dxf-face") return hasBody && selectedFaces().some((f) => f.planar);
-  if (kind === "flat") return hasBody && features().some((f) => f.type === "sheet" && !f.suppressed && !state.result?.errors[f.id]);
+  if (kind === "flat") return hasBody && features().some((f) => f.type === "sheet" && !f.suppressed && !state.result?.errors[f.id]) && !features().some((f) => (f.type === "edgeflange" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut") && !f.suppressed && state.result?.errors[f.id]);
   return hasBody;
 }
 
@@ -9184,6 +9737,7 @@ function togglePrint(on = !printPanel): void {
 }
 
 async function exportFile(kind: ExportKind): Promise<void> {
+  if (kind.startsWith("twod-")) return exportTwoD(kind);
   if (kind === "png") return openPictureMenu();
   if (kind === "movie") return openMovieMenu();
   if (kind === "png-noshadow") return openPictureMenu(false);
@@ -9254,6 +9808,280 @@ async function exportFile(kind: ExportKind): Promise<void> {
   }
 }
 
+
+// ---------- 2D design: layers panel, exports, Make Part ----------
+
+/** The layers panel: in the place of the feature list while a 2D design is in view. */
+function renderLayers(): void {
+  $("treefind").hidden = true;
+  const el = $("tree");
+  el.innerHTML = "";
+  el.classList.remove("nested");
+  el.classList.add("layers");
+  const live = twodLive();
+  const profiles = twodActive() ? sketcher.profiles : shapesOf(state.doc).profiles;
+  for (const l of live.layers) {
+    const n = profiles.filter((q) => q.layer === l.id).length;
+    const edit = (fn: (x: Layer) => void) => twodEdit((lv) => fn(lv.layers.find((q) => q.id === l.id)!));
+    const color = h("input", { type: "color", class: "layercolor", value: l.color, title: "The color of the layer", "aria-label": `Color of ${l.name}`, "data-layer-color": l.id }) as HTMLInputElement;
+    color.addEventListener("click", (ev) => ev.stopPropagation());
+    color.addEventListener("change", () => edit((x) => (x.color = color.value)));
+    const name = h("span", { class: "name", title: "Click to make this the current layer. Double-click to rename" }, l.name);
+    name.addEventListener("dblclick", (ev) => {
+      ev.stopPropagation();
+      const input = h("input", { class: "rename", value: l.name, spellcheck: false, "data-layer-name": l.id }) as HTMLInputElement;
+      let done = false;
+      const commit = (keep: boolean) => {
+        if (done) return;
+        done = true;
+        if (keep && input.value.trim() !== l.name) {
+          let why: string | null = null;
+          twodEdit((lv) => {
+            why = renameLayer(lv.layers, l.id, input.value);
+          });
+          if (why) toast(why);
+        } else renderLayers();
+      };
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") commit(true);
+        else if (ev.key === "Escape") commit(false);
+      });
+      input.addEventListener("blur", () => commit(true));
+      name.replaceWith(input);
+      input.focus();
+      input.select();
+    });
+    const button = (cls: string, title: string, html: string, run: () => void) =>
+      h("button", { class: `rowbtn ${cls}`, title, "aria-label": title, html, onclick: (ev: Event) => { ev.stopPropagation(); run(); } });
+    el.append(
+      h(
+        "div",
+        {
+          class: `row layer${l.id === live.current ? " selected" : ""}${l.visible ? "" : " suppressed"}${l.locked ? " locked" : ""}`,
+          "data-layer": l.id,
+          onclick: () => {
+            if (l.id !== live.current) twodEdit((lv) => (lv.current = l.id));
+          },
+        },
+        color,
+        name,
+        h("small", { class: "count", title: "Shapes on the layer" }, String(n)),
+        button("eye", l.visible ? "Hide the layer" : "Show the layer", ICONS[l.visible ? "eye" : "eyeoff"], () => edit((x) => (x.visible = !x.visible))),
+        button("lock", l.locked ? "Unlock the layer" : "Lock the layer: its shapes cannot be picked", ICONS[l.locked ? "lock" : "unlock"], () => edit((x) => (x.locked = !x.locked))),
+        button("del", "Delete the layer. Its shapes move to the layer before it", ICONS.trash, () => {
+          let why: string | null = null;
+          twodEdit((lv) => {
+            why = removeLayer(lv.layers, sketcher.profiles, l.id);
+            if (!why && lv.current === l.id) lv.current = lv.layers[0].id;
+          });
+          if (why) toast(why);
+        }),
+      ),
+    );
+  }
+  el.append(
+    h(
+      "div",
+      { class: "btnrow layerbtns" },
+      h("button", { class: "btn", "data-key": "add-layer", title: "Add a layer after the others and make it current", onclick: () => twodEdit((lv) => (lv.current = addLayer(lv.layers).id)) }, "Add Layer"),
+      h("button", { class: "btn", "data-key": "move-selection", title: "Move the picked shape to the current layer", onclick: () => twodMoveSelection(live.current) }, "Move Selection"),
+    ),
+  );
+}
+
+/** The layer of the picked shape, as a field of the shape. */
+function layerField(i: number, p: Profile): HTMLElement {
+  const sel = h("select", { "data-key": "layer", title: "The layer of the shape" }) as HTMLSelectElement;
+  for (const l of twodLayers()) sel.append(h("option", { value: l.id, selected: l.id === p.layer }, l.name));
+  sel.addEventListener("change", () => twodEdit(() => moveToLayer(sketcher.profiles, [i], sel.value)));
+  return h("div", { class: "field" }, h("label", {}, "Layer"), sel);
+}
+
+/** The callout of a round shape on the sheet: none, a diameter or a radius. */
+function calloutField(i: number, p: Profile): HTMLElement {
+  const sel = h("select", { "data-key": "callout", title: "A leader with the size, on the sheet" }) as HTMLSelectElement;
+  for (const [v, label] of [["", "None"], ["d", "Diameter"], ["r", "Radius"]]) if (v !== "d" || p.type !== "rect") sel.append(h("option", { value: v, selected: (p.callout ?? "") === v }, label));
+  sel.addEventListener("change", () =>
+    twodEdit(() => {
+      const q = sketcher.profiles[i];
+      if (sel.value) q.callout = sel.value as "d" | "r";
+      else delete q.callout;
+    }),
+  );
+  return h("div", { class: "field" }, h("label", {}, "Callout"), sel);
+}
+
+/** The panel of Hatch: the pattern, the spacing and the angle for the picked closed shape. */
+function openHatchMenu(): void {
+  const i = sketcher.selected;
+  const p = i === null ? null : sketcher.profiles[i];
+  if (i === null || !p) return void toast("Pick a closed shape first");
+  if (!shapeHatch([{ ...p, hatch: HATCH_DEFAULT }], 0).length) return void toast("Hatch needs a closed shape. Close the outline first");
+  const menu = $("menu");
+  menu.innerHTML = "";
+  const cur = p.hatch ?? HATCH_DEFAULT;
+  const pattern = h("select", { "data-key": "hatch-pattern", title: "Lines, or two sets of crossing lines" }, ...[["lines", "Lines"], ["cross", "Cross"], ["none", "None"]].map(([v, l]) => h("option", { value: v, selected: v === (p.hatch ? cur.pattern : "lines") }, l))) as HTMLSelectElement;
+  const spacing = h("input", { type: "text", value: fmtLen(cur.spacing), "data-key": "hatch-spacing", title: "The distance between lines" }) as HTMLInputElement;
+  const angle = h("input", { type: "text", value: String(cur.angle), "data-key": "hatch-angle", title: "The direction of the lines, from the x axis" }) as HTMLInputElement;
+  const go = (): void => {
+    const s = evalLength(spacing.value);
+    const a = Number(angle.value);
+    if (pattern.value !== "none" && (s === null || !(s > 0))) return void toast("Give a spacing greater than zero");
+    if (!Number.isFinite(a)) return void toast("Give an angle in degrees");
+    closeMenu();
+    twodEdit(() => {
+      const q = sketcher.profiles[i];
+      if (pattern.value === "none") delete q.hatch;
+      else q.hatch = { pattern: pattern.value as "lines" | "cross", spacing: s!, angle: a };
+    });
+  };
+  for (const el of [spacing, angle])
+    el.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Enter") go();
+      else if (ev.key === "Escape") closeMenu();
+    });
+  const row = (label: string, el: HTMLElement, unit = "") => h("label", { class: "picture-row" }, h("span", {}, label), el, h("span", { class: "unit" }, unit));
+  menu.append(
+    h("div", { class: "picture-menu" }, h("div", { class: "picture-title" }, "Hatch"), row("Pattern", pattern), row("Spacing", spacing, getLengthUnit()), row("Angle", angle, "°"), h("button", { class: "btn primary", "data-key": "hatch-apply", onclick: go }, "Apply")),
+  );
+  menu.hidden = false;
+  menu.style.top = `${Math.max(8, (window.innerHeight - menu.offsetHeight) / 2)}px`;
+  menu.style.left = `${Math.max(8, (window.innerWidth - menu.offsetWidth) / 2)}px`;
+  spacing.focus();
+  spacing.select();
+}
+
+async function exportTwoD(kind: ExportKind): Promise<void> {
+  if (!twodInView()) return void toast(`Open a ${TWOD_NAME} first`);
+  syncTwoD();
+  if (!shapesOf(state.doc).profiles.length) return void toast("Draw a shape first: the design is empty");
+  const d = partToTwod(state.doc);
+  const base = safeName();
+  try {
+    if (kind === "twod-pdf") return openTwoDPdfMenu();
+    const ok =
+      kind === "twod-dxf"
+        ? await saveAs(`${base}.dxf`, twodToDXF(d), "image/vnd.dxf", "DXF", "dxf")
+        : kind === "twod-sheet-dxf"
+        ? await saveAs(`${base}-sheet.dxf`, twodSheetToDXF(d), "image/vnd.dxf", "DXF", "dxf")
+        : await saveAs(`${base}.svg`, twodToSVG(d), "image/svg+xml", "SVG", "svg");
+    if (ok) toast(`Exported ${base}${kind === "twod-sheet-dxf" ? "-sheet.dxf" : kind === "twod-dxf" ? ".dxf" : ".svg"}`);
+  } catch (err: any) {
+    toast(String(err?.message ?? err), 4000);
+  }
+}
+
+/** The panel of the PDF of a 2D design: the sheet, the scale and the words of the title block. */
+function openTwoDPdfMenu(): void {
+  const menu = $("menu");
+  menu.innerHTML = "";
+  const st = sheetOf(state.doc.twod!);
+  const input = (key: string, value: string, wide = false) => h("input", { type: "text", value, "data-key": key, spellcheck: false, style: wide ? "width:140px;text-align:left" : "" }) as HTMLInputElement;
+  const size = h("select", { "data-key": "pdf-size", title: "The sheet" }, ...SHEETS.map((x) => h("option", { value: x.size, selected: x.size === st.size }, x.label))) as HTMLSelectElement;
+  const scale = h("select", { "data-key": "pdf-scale", title: "Paper size over design size. Fit takes the largest standard scale that fits" }, h("option", { value: "0", selected: st.scale === 0 }, "Fit"), ...SCALES.map((x) => h("option", { value: String(x), selected: Math.abs(x - st.scale) < 1e-9 }, scaleLabel(x)))) as HTMLSelectElement;
+  const drawnBy = input("pdf-drawn", st.drawnBy, true);
+  const number = input("pdf-number", st.number, true);
+  const revision = input("pdf-revision", st.revision, true);
+  const note = h("div", { class: "picture-row", "data-key": "pdf-note" });
+  const dimsBox = h("input", { type: "checkbox", checked: st.dimensions, "data-key": "pdf-dims" }) as HTMLInputElement;
+  const choice = (): TwoDSheet => ({ size: size.value as TwoDSheet["size"], scale: Number(scale.value), drawnBy: drawnBy.value, number: number.value, revision: revision.value, dimensions: dimsBox.checked });
+  const paint = () => {
+    const d = partToTwod(state.doc);
+    d.sheet = choice();
+    const r = twodSheet(d);
+    note.textContent = r.fits ? `Drawn at ${r.scaleLabel}` : `Does not fit at ${r.scaleLabel}: choose a larger sheet or a smaller scale`;
+  };
+  for (const el of [size, scale, drawnBy, number, revision, dimsBox]) el.addEventListener("change", paint);
+  const go = (): void => {
+    const d = partToTwod(state.doc);
+    d.sheet = choice();
+    state.doc.twod = { ...state.doc.twod!, sheet: d.sheet };
+    autosave();
+    const { pdf, sheet } = twodToPDF(d);
+    closeMenu();
+    void saveAs(`${safeName()}.pdf`, pdf.buffer.slice(pdf.byteOffset, pdf.byteOffset + pdf.byteLength) as ArrayBuffer, "application/pdf", "PDF", "pdf").then((ok) => {
+      if (ok) toast(`Exported ${safeName()}.pdf at ${sheet.scaleLabel} on ${sheet.size}`);
+    });
+  };
+  for (const el of [drawnBy, number, revision])
+    el.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if ((ev as KeyboardEvent).key === "Enter") go();
+      else if ((ev as KeyboardEvent).key === "Escape") closeMenu();
+    });
+  const row = (label: string, el: HTMLElement) => h("label", { class: "picture-row" }, h("span", {}, label), el);
+  menu.append(
+    h(
+      "div",
+      { class: "picture-menu" },
+      h("div", { class: "picture-title" }, "PDF"),
+      row("Sheet", size),
+      row("Scale", scale),
+      row("Drawn by", drawnBy),
+      row("Drawing number", number),
+      row("Revision", revision),
+      h("label", { class: "check", title: "Draw the dimensions and callouts of the design on the sheet" }, dimsBox, "Dimensions"),
+      note,
+      h("button", { class: "btn primary", "data-key": "pdf-save", onclick: go }, "Save…"),
+    ),
+  );
+  paint();
+  menu.hidden = false;
+  menu.style.top = `${Math.max(8, (window.innerHeight - menu.offsetHeight) / 2)}px`;
+  menu.style.left = `${Math.max(8, (window.innerWidth - menu.offsetWidth) / 2)}px`;
+}
+
+const THICKNESS_KEY = "mill-twod-thickness";
+
+/** The panel of Make Part: the thickness of the plate. */
+function openMakePartMenu(): void {
+  const menu = $("menu");
+  menu.innerHTML = "";
+  const last = Number(localStorage.getItem(THICKNESS_KEY));
+  const field = h("input", { type: "text", value: fmtLen(last > 0 ? last : 3), "data-key": "thickness", title: "How thick the part is" }) as HTMLInputElement;
+  const go = (): void => {
+    const t = evalLength(field.value);
+    if (t === null || !(t > 0)) return void toast("Give a thickness greater than zero");
+    localStorage.setItem(THICKNESS_KEY, String(t));
+    closeMenu();
+    makePart(t);
+  };
+  field.addEventListener("keydown", (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Enter") go();
+    else if (ev.key === "Escape") closeMenu();
+  });
+  menu.append(
+    h(
+      "div",
+      { class: "picture-menu" },
+      h("div", { class: "picture-title" }, "Make Part"),
+      h("label", { class: "picture-row" }, h("span", {}, "Thickness"), field, h("span", { class: "unit" }, getLengthUnit())),
+      h("button", { class: "btn primary", "data-key": "make-part", onclick: go }, "Make Part"),
+    ),
+  );
+  menu.hidden = false;
+  menu.style.top = `${Math.max(8, (window.innerHeight - menu.offsetHeight) / 2)}px`;
+  menu.style.left = `${Math.max(8, (window.innerWidth - menu.offsetWidth) / 2)}px`;
+  field.focus();
+  field.select();
+}
+
+/** A part in a new tab: the closed shapes of the visible layers extruded `thickness` mm, the shapes inside them cut out. */
+function makePart(thickness: number): void {
+  if (!twodInView()) return void toast(`Open a ${TWOD_NAME} first`);
+  syncTwoD();
+  const d = partToTwod(state.doc);
+  const feats = makePartFeatures(d, thickness);
+  const sk = feats[0] as SketchFeature;
+  const closed = builtShapes(sk.profiles.filter((q) => !q.construction)).shapes.length;
+  if (!closed) return void toast("No closed shape on a visible layer. Close the outlines or show the layer first");
+  const doc: PartDocument = { ...emptyDocument(d.name), units: d.units, features: feats };
+  void inNewTab(() => setDocument(doc)).then(() => toast(`Made ${doc.name}: ${closed} closed ${closed === 1 ? "shape" : "shapes"}, ${fmtLenUnit(thickness)} thick`, 4200));
+}
+
 // ---------- drawing dialog ----------
 
 /** What the title block shows of the part: the material may be another from the library, or none, for the drawing. */
@@ -9291,7 +10119,7 @@ function openDrawing(): void {
 }
 
 function openFlat(): void {
-  openFlatDialog({ pattern: () => kernel.flatPattern(), dxf: () => kernel.flatDXF(), write: saveAs, baseName: safeName, toast: (m) => toast(m) });
+  openFlatDialog({ pattern: () => kernel.flatPattern(), dxf: () => kernel.flatDXF(), drawing: () => kernel.flatDrawing(safeName(), state.doc.material?.name), write: saveAs, baseName: safeName, toast: (m) => toast(m) });
 }
 
 function openExportMenu(): void {
@@ -9316,6 +10144,18 @@ function openExportMenu(): void {
       entry("Drawing DXF", "The same sheet, for CAD", () => void asm.exportDrawing("dxf")),
       h("hr"),
       entry("Parts list CSV", "Count, material and mass of each part", () => void asm.exportBom()),
+    );
+    placeExportMenu();
+    return;
+  }
+  if (twodInView()) {
+    const entry = (label: string, note: string, kind: ExportKind) =>
+      h("button", { title: note, disabled: !exportAvailable(kind), onclick: () => { closeMenu(); void exportFile(kind); } }, h("span", {}, label));
+    menu.append(
+      entry("DXF", "Each layer as a DXF layer, in millimeters", "twod-dxf"),
+      entry("SVG", "Each layer as a group of its color, in millimeters", "twod-svg"),
+      entry("PDF", "A sheet at a chosen scale, with a title block, the dimensions and the hatching", "twod-pdf"),
+      entry("Sheet DXF", "The same sheet as DXF, in millimeters of paper", "twod-sheet-dxf"),
     );
     placeExportMenu();
     return;
@@ -9359,6 +10199,7 @@ function openExportMenu(): void {
 // The exports of a part and of an assembly, as the Export menu of the desktop app lists them (electron/main.cjs).
 const PART_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "stl", "3mf", "obj", "glb", "ply", "dxf-face", "dxf-sketch", "dxf-top", "dxf-front", "dxf-right", "drawing", "flat"];
 const ASSEMBLY_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "glb", "drawing-pdf", "drawing-dxf", "bom"];
+const TWOD_EXPORTS: ExportKind[] = ["twod-dxf", "twod-svg", "twod-pdf", "twod-sheet-dxf"];
 let sentExportState = "";
 /**
  * Tells the Export menu of the desktop app which list applies and which exports can be made now. The check runs a few
@@ -9368,6 +10209,8 @@ let sentExportState = "";
 function syncExportMenu(): void {
   const st = asm.active
     ? { assembly: true, on: ASSEMBLY_EXPORTS, check: asm.asm!.instances.length > 1, com: asm.showCom, match: asm.asm!.instances.length > 1 && !!asm.selected, part: false }
+    : twodInView()
+    ? { assembly: false, on: TWOD_EXPORTS.filter(exportAvailable), check: false, com: false, match: false, part: false, twod: true }
     : { assembly: false, on: PART_EXPORTS.filter(exportAvailable), check: false, com: false, match: false, part: !!state.result?.mesh };
   const key = JSON.stringify(st);
   if (key === sentExportState) return;
@@ -9409,6 +10252,13 @@ function runCommand(command: string, arg: any): void {
     case "new-assembly":
       void newAssembly();
       break;
+    case "new-twod":
+      newTwoD();
+      break;
+    case "twod-make-part":
+      if (twodInView()) openMakePartMenu();
+      else toast(`Make Part works on a ${TWOD_NAME}. Start one with File > New ${TWOD_NAME}`, 4200);
+      break;
     case "parts-list-materials":
       // A parts list gives materials to the parts of an assembly.
       if (asm.active) asm.pickPartsList();
@@ -9416,7 +10266,8 @@ function runCommand(command: string, arg: any): void {
       break;
     case "open-document":
       // A SolidWorks part comes as its bytes; a large STEP file comes by path alone: the kernel reads the file from disk.
-      if (arg.bytes && /\.sldasm$/i.test(arg.name)) void openSldasm(arg.name, new Uint8Array(arg.bytes), { path: arg.path });
+      if (arg.twod) openDxfAsTwoD(arg.name, arg.text);
+      else if (arg.bytes && /\.sldasm$/i.test(arg.name)) void openSldasm(arg.name, new Uint8Array(arg.bytes), { path: arg.path });
       else if (arg.bytes) void openSldprt(arg.name, new Uint8Array(arg.bytes));
       else if (arg.text === null && arg.path) openStepPath(arg.name, arg.path, arg.size ?? 0);
       else openText(arg.name, arg.text, arg.path);
@@ -9599,7 +10450,7 @@ function setupKeyboard(): void {
       if (printPanel && m.kind === "idle") return void printPanel.close();
       if (m.kind === "sketch") {
         constrainOpen = false;
-        if (!sketcher.cancel()) finishSketch(true);
+        if (!sketcher.cancel()) finishSketch(true, true);
         renderBanner();
       } else if (m.kind !== "idle") cancelMode();
       else if (shapesOpen) toggleShapes(false);
@@ -9635,7 +10486,7 @@ function setupKeyboard(): void {
           else sketcher.finishPoly();
           sketcher.cancel();
           sketcher.setTool("poly");
-        } else finishSketch(true);
+        } else finishSketch(true, true);
       } else if (ev.key === "Delete" || ev.key === "Backspace") sketcher.deleteSelected();
       return;
     }
@@ -9678,7 +10529,7 @@ function renderAll(): void {
   viewer.setDatumLit(open && (open.type === "plane" || open.type === "axis") ? open.id : null);
   document.getElementById("measurebtn")?.classList.toggle("on", measure.active);
   if (asm.active) return asm.render();
-  document.querySelector("#left .panel-title")!.textContent = "Features";
+  document.querySelector("#left .panel-title")!.textContent = twodInView() ? "Layers" : "Features";
   renderHistoryButtons();
   renderToolbar();
   renderBanner();
@@ -9824,8 +10675,14 @@ async function main(): Promise<void> {
   if (!testStart && lastSaved) await keepLastSession(lastSaved);
   state.ready = true;
   $("loading").classList.add("done");
-  await rebuild();
-  viewer.view("iso", false);
+  if (state.doc.twod) {
+    // A 2D design carried across a reload (tests): the profile editor opens on it.
+    state.result = null;
+    enterTwoD();
+  } else {
+    await rebuild();
+    viewer.view("iso", false);
+  }
   renderAll();
   if (state.result?.mesh) viewer.fit();
   native?.log?.("ready");
@@ -9839,7 +10696,7 @@ async function keepLastSession(saved: string): Promise<void> {
       return;
     }
     const was = parseDocument(saved);
-    if (!was.features.length) return;
+    if (!was.features.length || (was.twod && !shapesOf(was).profiles.length)) return;
     // The sample plate as an earlier version of Mill opened it at launch, unchanged, is not work to keep.
     const sample = await fetch("default-part.mill").then((r) => (r.ok ? r.text() : "")).catch(() => "");
     if (sample && JSON.stringify(was.features) === JSON.stringify(parseDocument(sample).features)) return;
@@ -9940,6 +10797,7 @@ const asm = new AssemblyUI({
   runCommand,
   exportFile,
   drawing: { open: openDrawing },
+  twod: { newDesign: newTwoD, active: twodActive, layers: twodLayers, sync: syncTwoD, makePart, openDxf: openDxfAsTwoD, moveSelection: twodMoveSelection },
   tour: { start: startTour, jump: (i: number) => tour?.jump(i), index: () => tour?.index ?? null, tabs: () => ({ part: tourPart, assembly: tourAsm }), pace: (f: number) => (tourPace = f) },
   section: { toggle: toggleSection, set: setSection, get: () => section },
   quickRender: { toggle: toggleQuickRender, on: () => viewer.quickRender, shadow: toggleShadow },
