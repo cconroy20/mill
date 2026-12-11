@@ -2059,7 +2059,14 @@ export class FeatureImporter {
       for (const sid of sketches) if (sid !== used) this.doc.splice(this.doc.findIndex((g) => g.id === sid), 1);
       this.build();
     }
-    if (taper) this.taperSides(f, id, sketch, (Math.abs(taper) * 180) / Math.PI);
+    if (taper) {
+      try {
+        this.taperSides(f, id, sketch, (Math.abs(taper) * 180) / Math.PI);
+      } catch (e) {
+        // A round boss or cut whose extrude and draft will not build: a revolve of the trapezoid, if it lies on the stored cone.
+        if (!(e instanceof Fail) || !this.revolveTaper(f, kind, id, sketch, (Math.abs(taper) * 180) / Math.PI)) throw e;
+      }
+    }
   }
 
   /** Set by searchDepthOnce when a cut removes material at every depth and never takes from the stored solid. */
@@ -2350,6 +2357,83 @@ export class FeatureImporter {
       }
     }
     return best || null;
+  }
+
+  /**
+   * A single circle on a plane square to the z axis, extruded and drafted, as a revolve of the trapezoid it sweeps: the
+   * radius at the start and `distance * tan(angle)` more or less at the end, closed to the axis. Both leans are tried and
+   * the one whose cone lies within 0.05 mm of a stored cone of the feature is kept. False (nothing changed) when the
+   * feature is not of that kind or no lean fits.
+   */
+  private revolveTaper(f: SwFeature, kind: "extrude" | "cut", id: string, sketch: string, angle: number): boolean {
+    const cones = (this.solid?.faces ?? []).filter((g) => g.type === "CONE" && g.p && g.a && g.r !== undefined && g.half !== undefined && g.names.some((nm) => nm[0].feature === f.record.id));
+    const sk = this.doc.find((g) => g.id === sketch) as SketchFeature | undefined;
+    const ext = this.doc.find((g) => g.id === id && g.type === "extrude") as ExtrudeFeature | undefined;
+    if (!cones.length || !sk || !ext || ext.distance2 !== undefined || ext.symmetric || ext.throughAll || ext.upToNext) return false;
+    const circles = sk.profiles.filter((q) => !q.construction);
+    if (circles.length !== 1 || circles[0].type !== "circle") return false;
+    const fr = frameOf(sk.plane);
+    if (Math.abs(Math.abs(fr.n[2]) - 1) > 1e-9) return false;
+    const c = circles[0];
+    const centre = add(fr.o, add(scale(fr.x, c.x), scale(fr.y, c.y)));
+    if (Math.hypot(centre[0], centre[1]) > 1e-6) return false;
+    const dz = (ext.flip ? -1 : 1) * (kind === "cut" ? -1 : 1) * fr.n[2];
+    const z0 = centre[2], z1 = z0 + dz * ext.distance;
+    const index = this.doc.findIndex((g) => g.id === id);
+    const saved = this.doc.splice(index);
+    const sid = `${id}r`;
+    let kept = false;
+    const tries: { lean: number; gap: number }[] = [];
+    for (const lean of [-1, 1]) {
+      const r1 = c.r + lean * ext.distance * Math.tan((angle * Math.PI) / 180);
+      if (!(r1 > 0)) continue;
+      const pts = [{ id: 1, x: 0, y: z0 }, { id: 2, x: c.r, y: z0 }, { id: 3, x: r1, y: z1 }, { id: 4, x: 0, y: z1 }];
+      const segs = [{ id: 5, a: 1, b: 2 }, { id: 6, a: 2, b: 3 }, { id: 7, a: 3, b: 4 }, { id: 8, a: 4, b: 1 }];
+      const prof: SketchFeature = { id: sid, name: sk.name, type: "sketch", plane: { kind: "base", name: "XZ", offset: 0 }, profiles: [{ type: "path", pts, segs, next: 9 }] };
+      const rev = { id, name: f.record.name, type: "revolve" as const, sketch: sid, axis: "y" as const, angle: 360, op: kind === "cut" ? ("cut" as const) : ("add" as const) };
+      this.doc.push(prof, rev);
+      try {
+        const r = this.build();
+        let gap = Infinity;
+        if (!r.errors[rev.id] && !r.errors[sid] && this.eng.body) {
+          const topo = topoOf(this.eng.body);
+          const dev: number[] = [];
+          r.faces.forEach((m, i) => {
+            if (!m.name?.startsWith(`${id}.`) || m.planar || !topo.faces[i]) return;
+            const vs = topo.faces[i].mesh({ tolerance: 0.5, angularTolerance: 0.3 }).vertices as ArrayLike<number>;
+            for (let j = 0; j + 2 < vs.length; j += 3) {
+              const q: V3 = [vs[j], vs[j + 1], vs[j + 2]];
+              dev.push(Math.min(...cones.map((g) => {
+                const rel = sub(q, g.p!);
+                const h = dot(rel, g.a!);
+                return Math.abs(norm(sub(rel, scale(g.a!, h))) - (g.r! + h * Math.tan(g.half!)));
+              })));
+            }
+          });
+          dev.sort((x, y) => x - y);
+          if (dev.length) gap = dev[Math.floor(dev.length / 2)];
+        }
+        tries.push({ lean, gap });
+      } finally {
+        this.doc.splice(index);
+      }
+    }
+    tries.sort((x, y) => x.gap - y.gap);
+    const win = tries[0];
+    if (win && win.gap <= 0.05) {
+      const r1 = c.r + win.lean * ext.distance * Math.tan((angle * Math.PI) / 180);
+      const pts = [{ id: 1, x: 0, y: z0 }, { id: 2, x: c.r, y: z0 }, { id: 3, x: r1, y: z1 }, { id: 4, x: 0, y: z1 }];
+      const segs = [{ id: 5, a: 1, b: 2 }, { id: 6, a: 2, b: 3 }, { id: 7, a: 3, b: 4 }, { id: 8, a: 4, b: 1 }];
+      this.doc.push({ id: sid, name: sk.name, type: "sketch", plane: { kind: "base", name: "XZ", offset: 0 }, profiles: [{ type: "path", pts, segs, next: 9 }] }, { id, name: f.record.name, type: "revolve", sketch: sid, axis: "y", angle: 360, op: kind === "cut" ? "cut" : "add" });
+      this.build();
+      this.notes.push(`${f.record.name}: a revolve of the cone (the extrude and draft would not build)`);
+      kept = true;
+    }
+    if (!kept) {
+      this.doc.push(...saved);
+      this.build();
+    }
+    return kept;
   }
 
   /** The depth at which a draft of a single circle closes to a point (the radius over the tangent of the angle), or 0. */
