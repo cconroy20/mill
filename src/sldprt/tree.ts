@@ -266,15 +266,22 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null, config: U
   }
   // The holder: the four bytes most often in front of a (feature id, time) pair.
   const holderCount = new Map<string, number>();
+  const tagCount2 = new Map<string, number>();
   for (let q = 4; q + 8 <= b.length; q++) {
     if (!(b[q - 3] & 0x80)) continue;
     const v = u32(b, q);
     if (v > 5 && times.get(v) === u32(b, q + 4) && names.has(v)) {
       const key = s.slice(q - 4, q);
       holderCount.set(key, (holderCount.get(key) ?? 0) + 1);
+      const tag = s.slice(q - 4, q - 2);
+      tagCount2.set(tag, (tagCount2.get(tag) ?? 0) + 1);
     }
   }
-  const H = [...holderCount].sort((p, q) => q[1] - p[1])[0]?.[0];
+  let H = [...holderCount].sort((p, q) => q[1] - p[1])[0]?.[0];
+  // Files from newer SolidWorks write a new holder object in front of each name, so the last two bytes (its index in the
+  // archive) differ from name to name: the class tag alone is then the mark.
+  const best2 = [...tagCount2].sort((p, q) => q[1] - p[1])[0];
+  if (H && best2 && (holderCount.get(H) ?? 0) < 0.5 * best2[1]) H = best2[0];
   type Rep = { start: number; end: number; cls: number; feature: number; values: number[] };
   const reps: Rep[] = [];
   if (H) {
@@ -495,28 +502,41 @@ function bodiesIn(b: Uint8Array, from: number, to: number, j: number, makes: boo
 }
 
 /**
- * The depth of an extrude whose dimension the user renamed. Such a dimension is named in the KeyWords XML under its
- * feature (<Extrusion Name="Boss-Extrude1"><Dimension Name="Lg">) and its value is an object of the base stream (name,
- * the double 2.0, FF FF FF FF, four zeros, an empty string, two zeros, the value in meters). The feature record holds
- * no D1 then. Only a feature with no parameter and one length that is not an angle is read.
+ * Dimensions that the feature record does not hold: one the user renamed (<Extrusion Name="Boss-Extrude1"><Dimension
+ * Name="Lg">) or one that an equation drives (D1 = "Pitch" * .75). Such a dimension is an object of the base stream (name,
+ * the double 2.0, FF FF FF FF, four zeros, an empty string, two zeros, the value in meters), and the KeyWords XML names
+ * the feature that owns it and gives its value in the units of the document. Every object of that name whose value is
+ * the value of the XML, in meters or in inches, stands for it. Only lengths are read (angles carry a degree sign).
  */
 function readRenamedLengths(features: SwFeature[], config: Uint8Array, keywords: Uint8Array): void {
   const xml = byteString(keywords);
   const cs = byteString(config);
-  for (const m of xml.matchAll(/<(?:Extrusion|Feature)[^>]*? Name="([^"]+)"[^>]*>((?:<Dimension [^>]*>[^<]*<\/Dimension>)+)/g)) {
-    const f = features.find((g) => g.record.name === m[1]);
-    if (!f || Object.keys(f.params).length || !/Extru|ICE|Cut_c/.test(f.record.cls + f.record.name)) continue;
-    const dims = [...m[2].matchAll(/<Dimension Name="([^"]+)">([^<]*)</g)].filter((d) => !/[^\d.eE+-]/.test(d[2]));
-    if (dims.length !== 1) continue;
-    const name = dims[0][1];
+  const valuesOf = (name: string): number[] => {
     let want = "\xff\xfe\xff" + String.fromCharCode(name.length);
     for (const c of name) want += c + "\0";
-    const at = cs.indexOf(want);
-    if (at < 0 || cs.indexOf(want, at + 1) >= 0) continue;
-    const e = at + want.length;
-    if (f64(config, e) !== 2 || u32(config, e + 8) !== 0xffffffff) continue;
-    const v = f64(config, e + 22);
-    if (Number.isFinite(v) && v > 0) f.params.D1 = v;
+    const out: number[] = [];
+    for (let at = cs.indexOf(want); at >= 0; at = cs.indexOf(want, at + 1)) {
+      const e = at + want.length;
+      if (f64(config, e) !== 2 || u32(config, e + 8) !== 0xffffffff) continue;
+      const v = f64(config, e + 22);
+      if (Number.isFinite(v) && v > 0) out.push(v);
+    }
+    return out;
+  };
+  for (const m of xml.matchAll(/<(?:Extrusion|Feature)[^>]*? Name="([^"]+)"[^>]*>((?:<Dimension [^>]*>[^<]*<\/Dimension>)+)/g)) {
+    const f = features.find((g) => g.record.name === m[1]);
+    if (!f) continue;
+    for (const d of m[2].matchAll(/<Dimension Name="([^"]+)">([^<]*)</g)) {
+      const name = d[1], x = Number(d[2]);
+      if (name in f.params || /[^\d.eE+-]/.test(d[2]) || !(x > 0)) continue;
+      const found = valuesOf(name).find((v) => [x, x * 0.0254].some((w) => Math.abs(v - w) <= 1e-6 * w));
+      if (found === undefined) continue;
+      // A renamed depth stands for D1 when the feature holds no other length.
+      const lengths = [...m[2].matchAll(/<Dimension Name="[^"]+">([^<]*)</g)].filter((q) => !/[^\d.eE+-]/.test(q[1]));
+      if (!/^D\d+$/.test(name)) {
+        if (lengths.length === 1 && !("D1" in f.params) && /Extru|ICE|Cut_c/.test(f.record.cls + f.record.name)) f.params.D1 = found;
+      } else f.params[name] = found;
+    }
   }
 }
 
