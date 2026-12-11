@@ -2113,7 +2113,14 @@ export class FeatureImporter {
       for (const sid of sketches) if (sid !== used) this.doc.splice(this.doc.findIndex((g) => g.id === sid), 1);
       this.build();
     }
-    if (taper) this.taperSides(f, id, sketch, (Math.abs(taper) * 180) / Math.PI);
+    if (taper) {
+      try {
+        this.taperSides(f, id, sketch, (Math.abs(taper) * 180) / Math.PI);
+      } catch (e) {
+        // A round boss or cut whose extrude and draft will not build: a revolve of the trapezoid, if it lies on the stored cone.
+        if (!(e instanceof Fail) || !this.revolveTaper(f, kind, id, sketch, (Math.abs(taper) * 180) / Math.PI)) throw e;
+      }
+    }
   }
 
   /** Set by searchDepthOnce when a cut removes material at every depth and never takes from the stored solid. */
@@ -2377,6 +2384,115 @@ export class FeatureImporter {
     return v;
   }
 
+  /**
+   * The signed height, above the profile plane along its Mill normal, of the far end of a stored cone that the feature
+   * owns: the flat faces across its edges that lie square to its axis. Null when the feature owns no cone or none of its
+   * neighbors is flat and square to the axis off the profile plane.
+   */
+  private ownConeReach(f: SwFeature, sketch: string): number | null {
+    const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+    const faces = this.solid?.faces ?? [];
+    let best = 0;
+    for (const g of faces) {
+      if (g.type !== "CONE" || !g.a || !g.names.some((nm) => nm[0]?.feature === f.record.id) || Math.abs(Math.abs(dot(g.a, fr.n)) - 1) > 1e-9) continue;
+      for (const id of g.nb) {
+        const o = faces.find((q) => q.id === id);
+        if (o?.type === "CYLINDER" && o.r !== undefined && g.r !== undefined && g.half && g.p && o.a && Math.abs(Math.abs(dot(o.a, g.a)) - 1) < 1e-9 && Math.abs(o.r - g.r) > 1e-6) {
+          // A cylinder across an edge of the cone (the root of a thread): the cone ends where its radius is the cylinder's.
+          // The radius of the cone grows by tan(half) along its axis from the point p, where it is g.r.
+          const h = ((o.r - g.r) / Math.tan(g.half)) * dot(g.a, fr.n);
+          const start = dot(sub(g.p, fr.o), fr.n);
+          // 0.001 mm short of the cylinder: a face that ends exactly on the swept faces of a thread defeats the kernel's boolean.
+          const reach = h + start;
+          const short = reach - Math.sign(reach - start) * 0.001;
+          if (Math.abs(h) > 1e-6 && Math.abs(short) > Math.abs(best)) best = short;
+          continue;
+        }
+        if (!o || o.type !== "PLANE" || !o.p || !o.n || Math.abs(Math.abs(dot(o.n, fr.n)) - 1) > 1e-9) continue;
+        const h = dot(sub(o.p, fr.o), fr.n);
+        if (Math.abs(h) > 1e-6 && Math.abs(h) > Math.abs(best)) best = h;
+      }
+    }
+    return best || null;
+  }
+
+  /**
+   * A single circle on a plane square to the z axis, extruded and drafted, as a revolve of the trapezoid it sweeps: the
+   * radius at the start and `distance * tan(angle)` more or less at the end, closed to the axis. Both leans are tried and
+   * the one whose cone lies within 0.05 mm of a stored cone of the feature is kept. False (nothing changed) when the
+   * feature is not of that kind or no lean fits.
+   */
+  private revolveTaper(f: SwFeature, kind: "extrude" | "cut", id: string, sketch: string, angle: number): boolean {
+    const cones = (this.solid?.faces ?? []).filter((g) => g.type === "CONE" && g.p && g.a && g.r !== undefined && g.half !== undefined && g.names.some((nm) => nm[0].feature === f.record.id));
+    const sk = this.doc.find((g) => g.id === sketch) as SketchFeature | undefined;
+    const ext = this.doc.find((g) => g.id === id && g.type === "extrude") as ExtrudeFeature | undefined;
+    if (!cones.length || !sk || !ext || ext.distance2 !== undefined || ext.symmetric || ext.throughAll || ext.upToNext) return false;
+    const circles = sk.profiles.filter((q) => !q.construction);
+    if (circles.length !== 1 || circles[0].type !== "circle") return false;
+    const fr = frameOf(sk.plane);
+    if (Math.abs(Math.abs(fr.n[2]) - 1) > 1e-9) return false;
+    const c = circles[0];
+    const centre = add(fr.o, add(scale(fr.x, c.x), scale(fr.y, c.y)));
+    if (Math.hypot(centre[0], centre[1]) > 1e-6) return false;
+    const dz = (ext.flip ? -1 : 1) * (kind === "cut" ? -1 : 1) * fr.n[2];
+    const z0 = centre[2], z1 = z0 + dz * ext.distance;
+    const index = this.doc.findIndex((g) => g.id === id);
+    const saved = this.doc.splice(index);
+    const sid = `${id}r`;
+    let kept = false;
+    const tries: { lean: number; gap: number }[] = [];
+    for (const lean of [-1, 1]) {
+      const r1 = c.r + lean * ext.distance * Math.tan((angle * Math.PI) / 180);
+      if (!(r1 > 0)) continue;
+      const pts = [{ id: 1, x: 0, y: z0 }, { id: 2, x: c.r, y: z0 }, { id: 3, x: r1, y: z1 }, { id: 4, x: 0, y: z1 }];
+      const segs = [{ id: 5, a: 1, b: 2 }, { id: 6, a: 2, b: 3 }, { id: 7, a: 3, b: 4 }, { id: 8, a: 4, b: 1 }];
+      const prof: SketchFeature = { id: sid, name: sk.name, type: "sketch", plane: { kind: "base", name: "XZ", offset: 0 }, profiles: [{ type: "path", pts, segs, next: 9 }] };
+      const rev = { id, name: f.record.name, type: "revolve" as const, sketch: sid, axis: "y" as const, angle: 360, op: kind === "cut" ? ("cut" as const) : ("add" as const) };
+      this.doc.push(prof, rev);
+      try {
+        const r = this.build();
+        let gap = Infinity;
+        if (!r.errors[rev.id] && !r.errors[sid] && this.eng.body) {
+          const topo = topoOf(this.eng.body);
+          const dev: number[] = [];
+          r.faces.forEach((m, i) => {
+            if (!m.name?.startsWith(`${id}.`) || m.planar || !topo.faces[i]) return;
+            const vs = topo.faces[i].mesh({ tolerance: 0.5, angularTolerance: 0.3 }).vertices as ArrayLike<number>;
+            for (let j = 0; j + 2 < vs.length; j += 3) {
+              const q: V3 = [vs[j], vs[j + 1], vs[j + 2]];
+              dev.push(Math.min(...cones.map((g) => {
+                const rel = sub(q, g.p!);
+                const h = dot(rel, g.a!);
+                return Math.abs(norm(sub(rel, scale(g.a!, h))) - (g.r! + h * Math.tan(g.half!)));
+              })));
+            }
+          });
+          dev.sort((x, y) => x - y);
+          if (dev.length) gap = dev[Math.floor(dev.length / 2)];
+        }
+        tries.push({ lean, gap });
+      } finally {
+        this.doc.splice(index);
+      }
+    }
+    tries.sort((x, y) => x.gap - y.gap);
+    const win = tries[0];
+    if (win && win.gap <= 0.05) {
+      const r1 = c.r + win.lean * ext.distance * Math.tan((angle * Math.PI) / 180);
+      const pts = [{ id: 1, x: 0, y: z0 }, { id: 2, x: c.r, y: z0 }, { id: 3, x: r1, y: z1 }, { id: 4, x: 0, y: z1 }];
+      const segs = [{ id: 5, a: 1, b: 2 }, { id: 6, a: 2, b: 3 }, { id: 7, a: 3, b: 4 }, { id: 8, a: 4, b: 1 }];
+      this.doc.push({ id: sid, name: sk.name, type: "sketch", plane: { kind: "base", name: "XZ", offset: 0 }, profiles: [{ type: "path", pts, segs, next: 9 }] }, { id, name: f.record.name, type: "revolve", sketch: sid, axis: "y", angle: 360, op: kind === "cut" ? "cut" : "add" });
+      this.build();
+      this.notes.push(`${f.record.name}: a revolve of the cone (the extrude and draft would not build)`);
+      kept = true;
+    }
+    if (!kept) {
+      this.doc.push(...saved);
+      this.build();
+    }
+    return kept;
+  }
+
   /** The depth at which a draft of a single circle closes to a point (the radius over the tangent of the angle), or 0. */
   private coneDepth(f: SwFeature, sketch: string): number {
     const sk = this.doc.find((g) => g.id === sketch) as SketchFeature;
@@ -2436,6 +2552,12 @@ export class FeatureImporter {
         versions.push({ label: `${why}offset from surface, ${depth.toPrecision(6)} mm (floor)`, feature: { ...base, distance: depth, ...dir } });
       }
       else if (end.type === 6 && d1 > 0) versions.push({ label: `${why}mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
+      else if (end.type === 4 && kind === "extrude" && f.params.D1 === undefined && f.params.D3 && this.ownConeReach(f, sketch)) {
+        // A drafted boss up to a surface whose stored solid keeps a cone of its own: the flat faces next to the cone lie at
+        // its ends, and the far one gives the depth (the face the file names can lie far beyond, on another part).
+        const reach = this.ownConeReach(f, sketch)!;
+        versions.push({ label: `${why}blind ${Math.abs(reach).toPrecision(6)} mm (end of the stored cone)`, feature: { ...base, distance: Math.abs(reach), ...(reach < 0 ? { flip: true } : {}) } });
+      }
       else if (end.type === 4 && kind === "cut" && f.params.D1 === undefined && f.params.D3 && this.coneDepth(f, sketch) > 0) {
         // A tapered cut of one circle with no depth in the record, up to a surface: a countersink cone that ends at its
         // apex, r / tan(angle) deep. The drafted walls and the stored cone decide (see choose and taperSides).
@@ -2662,7 +2784,7 @@ export class FeatureImporter {
         this.doc.push(v.feature);
         try {
           const r = this.build();
-              if (r.errors[v.feature.id] || !this.eng.body) return Infinity;
+          if (r.errors[v.feature.id] || !this.eng.body) return Infinity;
           const topo = topoOf(this.eng.body);
           const dev: number[] = [];
           r.faces.forEach((m, i) => {
