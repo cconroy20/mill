@@ -70,6 +70,8 @@ sheet: {"id","name","type":"sheet","sketch":sketchId,"thickness":mm,"radius":mm,
   Sheet metal. A sketch holding one "path" profile whose segments form one open chain of lines (no arcs) makes a bent sheet: the chain is one face of the sheet, the thickness lies to the left of the chain as drawn ("flip": true for the right), the sheet is "width" wide along the sketch normal, and each corner becomes a bend with inner radius "radius". A sketch with a closed shape makes a flat plate of the thickness. Holes and cuts made with a sheetcut feature appear in the flat pattern (Export > Flat Pattern); a plain cut made after the sheet appears in it only while no edgeflange, sketchbend or sheetcut feature is present.
 edgeflange: {"id","name","type":"edgeflange","edge":{"m":[x,y,z],"d":[dx,dy,dz],"type":"LINE","len":mm},"angle":deg,"length":mm,"position":"inside"|"outside"|"bend","flip"?:true,"start"?:mm,"end"?:mm}
   A flange on a straight outer edge of a sheet (the edge as it lies on the sheet built before this feature). It turns toward the face the edge lies on. "length" runs from the outer virtual sharp to the free end.
+miterflange: {"id","name","type":"miterflange","edges":[{...as for edgeflange},...],"angle":deg,"length":mm,"position":"inside"|"outside"|"bend","flip"?:true}
+  Edge flanges along a chain of straight edges of a sheet, in order, each edge meeting the next at a convex corner, with a miter at each corner. Give the edges of a closed outline in order to flange all of it.
 sketchbend: {"id","name","type":"sketchbend","sketch":sketchId,"angle":deg,"side":1|-1}
   A bend along the first line of the sketch, drawn on a flat face of the sheet. "side" 1 moves the part left of the line.
 hem: {"id","name","type":"hem","edge":{...as for edgeflange},"kind":"closed"|"open","length":mm,"gap":mm}
@@ -313,7 +315,7 @@ export function resolveMaterial(want: NonNullable<AssistReply["material"]>): { n
   return `The material "${name}" is not on the list; give {"name", "density"} with the density in g/cm^3, or use an exact name from the list`;
 }
 
-const TYPES = new Set(["orient", "move", "pushpull", "sweep", "sheet", "edgeflange", "sketchbend", "corner", "hem", "jog", "sheetcut", "loft", "import", "sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "draft", "pattern", "hole", "mirror", "plane", "axis"]);
+const TYPES = new Set(["orient", "move", "pushpull", "sweep", "sheet", "edgeflange", "miterflange", "sketchbend", "corner", "hem", "jog", "sheetcut", "loft", "import", "sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "draft", "pattern", "hole", "mirror", "plane", "axis"]);
 
 /**
  * Turn the features of an answer into stored features: selectors become references, taken from the body

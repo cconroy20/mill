@@ -66,6 +66,15 @@ export interface SBend {
   flange?: { wall: number; clip?: number; d: number };
   /** Where the strip has material: only inside these shapes and outside these clips (a bend cut into a panel). */
   mask?: { shapes: Profile[]; clips: Profile[][] };
+  /** Mitered ends of an edge flange: the flange stops at the vertical plane through the corner (see `addMiterFlange`). */
+  miter?: MiterEnd[];
+}
+
+/** The end of a flange cut at the plane through the corner c of the sheet, vertical to the panel: the side nu points to is cut away. */
+export interface MiterEnd {
+  end: "lo" | "hi";
+  c: V2;
+  nu: V2;
 }
 
 export interface SheetModel {
@@ -456,6 +465,112 @@ export function addCorner(m0: SheetModel, aId: string, bId: string, o: CornerOpt
   const pn = panelOf(m, a.parent);
   if (o.relief === "rect" && size > 0) pn.clips.push([rectAlong(tangentCorner, [1, 0], size, size)]);
   if (o.relief === "round" && size > 0) pn.clips.push([{ type: "circle", x: tangentCorner[0], y: tangentCorner[1], r: size / 2 }]);
+  return m;
+}
+
+// ---------- the miter flange ----------
+
+/** The distance from the start of the bend, in the plan of the parent, of the neutral surface of the flange at flat distance mf from the start of the bend. */
+function planOffset(set: SheetSettings, b: SBend, mf: number): number {
+  const rho = (b.r ?? set.r) + set.k * set.t;
+  return mf <= b.len ? rho * Math.sin(mf / rho) : rho * Math.sin(b.angle) + (mf - b.len) * Math.cos(b.angle);
+}
+
+/** Where the plane of a miter end meets the neutral surface of the flange at flat distance mf from the start of the bend: the coordinate s along the bend. */
+function seamS(set: SheetSettings, b: SBend, e: MiterEnd, mf: number): number {
+  const q = at2(b.p, b.m, planOffset(set, b, mf));
+  return dot2(sub2(e.c, q), e.nu) / dot2(left2(b.m), e.nu);
+}
+
+/** A point of the flat, from the distance s along the bend and the distance mf across it from the start of the bend. */
+const flatAt = (b: SBend, s: number, mf: number): V2 => at2(at2(b.p, b.m, mf), left2(b.m), s);
+
+/** The rectangle of the wall of an edge flange before its miters cut it: the folded solid is cut at the planes. */
+export function flangeRect(b: SBend): Profile {
+  return rectAlong(flatAt(b, (b.s0 + b.s1) / 2, b.len + b.flange!.wall / 2), b.m, b.flange!.wall, b.s1 - b.s0);
+}
+
+/** The flat shapes of a flange with mitered ends: the wall and the strip are cut at the seam of the neutral surface. */
+function applyMiter(m: SheetModel, b: SBend, s0: number, s1: number): void {
+  const fl = b.flange!;
+  const lo = b.miter!.find((e) => e.end === "lo");
+  const hi = b.miter!.find((e) => e.end === "hi");
+  const sLo = (mf: number): number => (lo ? seamS(m.set, b, lo, mf) : s0);
+  const sHi = (mf: number): number => (hi ? seamS(m.set, b, hi, mf) : s1);
+  const N = 24;
+  const zs = Array.from({ length: N + 1 }, (_, i) => (b.len * i) / N);
+  const all = [...zs, b.len + fl.wall];
+  b.s0 = Math.min(s0, ...(lo ? all.map(sLo) : []));
+  b.s1 = Math.max(s1, ...(hi ? all.map(sHi) : []));
+  for (const mf of all) if (sHi(mf) - sLo(mf) < 1e-6) throw new Error("The flange is too short for its miter. Make the flange longer or the angle smaller");
+  const wall = (mf: number, s: number): V2 => flatAt(b, s, mf);
+  const a = b.len;
+  const c = b.len + fl.wall;
+  panelOf(m, b.child).shapes = [{ type: "poly", pts: [wall(a, sLo(a)), wall(a, sHi(a)), wall(c, sHi(c)), wall(c, sLo(c))] }];
+  b.mask = { shapes: [{ type: "poly", pts: [...zs.map((z) => flatAt(b, sLo(z), z)), ...zs.slice().reverse().map((z) => flatAt(b, sHi(z), z))] }], clips: [] };
+}
+
+/**
+ * Edge flanges along a chain of edges, each meeting the next at a corner of the sheet, with a miter at each corner. The
+ * folded solid is cut at the vertical plane through the corner that halves the angle between the two edges, so that the
+ * two flanges meet along that plane without a gap or an overlap. In the flat, each flange is cut where the plane meets
+ * its neutral surface: the wall at a straight line, the bend at a curve. A chain whose last edge meets the first closes.
+ * The flanges are numbered `${id}#1`, `${id}#2` and so on.
+ */
+export function addMiterFlange(m0: SheetModel, id: string, picks: { a: V3; b: V3 }[], o: Omit<EdgeFlangeOptions, "start" | "end" | "hem">): SheetModel {
+  if (picks.length < 2) throw new Error("A miter flange needs two or more edges, each meeting the next at a corner");
+  if (!(o.angle > 0 && o.angle < 180)) throw new Error("The angle must be between 0 and 180 degrees");
+  let m = m0;
+  const ids = picks.map((_, i) => `${id}#${i + 1}`);
+  picks.forEach((pk, i) => {
+    m = addEdgeFlange(m, ids[i], pk, { ...o });
+  });
+  m = cloneModel(m);
+  const bends = ids.map((q) => m.bends.find((b) => b.id === `${q}.b`)!);
+  const span = bends.map((b) => [b.s0, b.s1] as [number, number]);
+  const tol = 0.01 * (1 + m.set.t);
+  const join = (ia: number, ib: number, must: boolean): void => {
+    const a = bends[ia];
+    const b = bends[ib];
+    if (a.parent !== b.parent) throw new Error("The edges are not edges of one panel");
+    const la = left2(a.m);
+    const lb = left2(b.m);
+    if (Math.abs(la[0] * lb[1] - la[1] * lb[0]) < 1e-9) {
+      if (must) throw new Error("The edges are not a chain. Pick them in order, each meeting the next at a corner of the sheet");
+      return;
+    }
+    const ea = at2(a.p, a.m, a.flange!.d);
+    const eb = at2(b.p, b.m, b.flange!.d);
+    let best: { da: number; ca: "lo" | "hi"; cb: "lo" | "hi" } | null = null;
+    for (const ca of ["lo", "hi"] as const) {
+      for (const cb of ["lo", "hi"] as const) {
+        const d = Math.hypot(...(sub2(at2(ea, la, ca === "lo" ? span[ia][0] : span[ia][1]), at2(eb, lb, cb === "lo" ? span[ib][0] : span[ib][1])) as V2));
+        if (!best || d < best.da) best = { da: d, ca, cb };
+      }
+    }
+    if (!best || best.da > tol) {
+      if (must) throw new Error("The edges are not a chain. Pick them in order, each meeting the next at a corner of the sheet");
+      return;
+    }
+    const C = at2(ea, la, best.ca === "lo" ? span[ia][0] : span[ia][1]);
+    const dirA: V2 = best.ca === "lo" ? la : [-la[0], -la[1]];
+    const dirB: V2 = best.cb === "lo" ? lb : [-lb[0], -lb[1]];
+    const sum: V2 = [dirA[0] + dirB[0], dirA[1] + dirB[1]];
+    const sl = Math.hypot(sum[0], sum[1]);
+    if (sl < 1e-6) throw new Error("Two edges of the chain are collinear. Pick the straight run as one edge");
+    const bis: V2 = [sum[0] / sl, sum[1] / sl];
+    const inside = loopsOf(panelOf(m, a.parent).shapes);
+    if (!inLoops(inside, at2(C, bis, 10 * tol))) throw new Error("A miter needs a corner that points out of the sheet. Pick edges that meet at a convex corner");
+    const pv = left2(bis);
+    const nuA: V2 = dot2(pv, dirB) > 0 ? pv : [-pv[0], -pv[1]];
+    (a.miter ??= []).push({ end: best.ca, c: C, nu: nuA });
+    (b.miter ??= []).push({ end: best.cb, c: C, nu: [-nuA[0], -nuA[1]] });
+  };
+  for (let i = 0; i + 1 < bends.length; i++) join(i, i + 1, true);
+  if (bends.length >= 3) join(bends.length - 1, 0, false);
+  bends.forEach((b, i) => {
+    if (b.miter?.length) applyMiter(m, b, span[i][0], span[i][1]);
+  });
   return m;
 }
 

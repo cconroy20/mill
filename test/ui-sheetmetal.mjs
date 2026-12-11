@@ -29,7 +29,7 @@ await step("Edge Flange on the picked edge of a plate turns the end of the plate
   await open(base);
   assert.equal(await page.locator('#tools [data-tool="Sheet"]').count(), 1);
   await page.click('#tools [data-tool="Sheet"]');
-  assert.deepEqual(await page.$$eval("#menu button", (b) => b.map((x) => x.textContent)), ["Sheet", "Edge Flange", "Sketched Bend", "Hem", "Jog", "Corner", "Sheet Cut", "Show Flat"]);
+  assert.deepEqual(await page.$$eval("#menu button", (b) => b.map((x) => x.textContent)), ["Sheet", "Edge Flange", "Miter Flange", "Sketched Bend", "Hem", "Jog", "Corner", "Sheet Cut", "Show Flat"]);
   await page.keyboard.press("Escape");
   await page.evaluate(() => {
     const e = window.mill.state.result.edges.find((q) => q.type === "LINE" && Math.abs(q.m[0] - 40) < 1e-6 && Math.abs(q.m[1]) < 1e-6 && Math.abs(q.m[2] - 2) < 1e-6);
@@ -96,6 +96,22 @@ await step("Sheet Cut makes a hole that shows in the flat pattern", async () => 
   await waitBuild();
   assert.deepEqual(await st("s.result.errors"), {});
   near(await st("s.result.volume"), (80 * 40 - Math.PI * 9) * 2, 1e-4);
+});
+
+await step("Miter Flange on two picked edges makes both flanges and meets them at the corner", async () => {
+  await open(base);
+  await page.evaluate(() => {
+    const at = (x, y) => window.mill.state.result.edges.find((q) => q.type === "LINE" && Math.abs(q.m[0] - x) < 1e-6 && Math.abs(q.m[1] - y) < 1e-6 && Math.abs(q.m[2] - 2) < 1e-6);
+    window.mill.state.sel = [{ kind: "edge", id: at(40, 0).id }, { kind: "edge", id: at(0, 20).id }];
+  });
+  await menu("Miter Flange");
+  await waitBuild();
+  assert.deepEqual(await st("s.result.errors"), {});
+  assert.equal(await st("s.doc.features.find((f) => f.type === 'miterflange').edges.length"), 2);
+  near(await st("s.result.bbox.max[0]"), 40);
+  near(await st("s.result.bbox.max[1]"), 20);
+  assert.ok((await st("s.result.bbox.max[2]")) > 19.9);
+  await shot("sheetmetal-4-miter");
 });
 
 console.log(results.join("\n"));

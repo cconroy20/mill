@@ -138,7 +138,7 @@ export function checkModel(m: SheetModel, limits: SheetLimits, names: (id: strin
   // Parts that overlap in the flat: each panel and each bend strip against the others.
   const parts: { id: string; pn: SPanel }[] = [
     ...m.panels.map((pn) => ({ id: pn.id, pn })),
-    ...m.bends.map((b) => ({ id: b.id, pn: { id: b.id, shapes: [stripRect(b)], clips: b.mask ? [] : [] } as SPanel })),
+    ...m.bends.map((b) => ({ id: b.id, pn: { id: b.id, shapes: b.miter?.length && b.mask ? b.mask.shapes : [stripRect(b)], clips: [] } as SPanel })),
   ];
   const seen = new Set<string>();
   for (let i = 0; i < parts.length; i++) {

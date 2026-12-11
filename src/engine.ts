@@ -45,7 +45,7 @@ import { edgePrim, primSegments } from "./dxf.ts";
 import type { Prim, SheetPrim } from "./dxf.ts";
 import { joinLines, sheetSection, shiftPrim } from "./sheetmetal.ts";
 import { checkModel } from "./sheetcheck.ts";
-import { DEFAULT_RELIEF, addCorner, addCut, addJog, addEdgeFlange, addSketchedBend, bendLines, bendPlace, coversStrip, foldsOf, loopsOf, modelFromPlate, modelFromSection, panelOf, stripRect, stripWedges } from "./sheetmodel.ts";
+import { DEFAULT_RELIEF, addMiterFlange, addCorner, flangeRect, addCut, addJog, addEdgeFlange, addSketchedBend, bendLines, bendPlace, coversStrip, foldsOf, loopsOf, modelFromPlate, modelFromSection, panelOf, stripRect, stripWedges } from "./sheetmodel.ts";
 import type { SBend, SheetModel } from "./sheetmodel.ts";
 import type { FlatPattern, SheetInfo } from "./sheetmetal.ts";
 import { carryNames, edgeNameList, nameExtrusion, nameRevolution, nameRevolvedFaces, polylineSegs, uniqueNames } from "./naming.ts";
@@ -1747,6 +1747,21 @@ export class Engine {
           entry.model = next;
           break;
         }
+        case "miterflange": {
+          const model = sheetPrev("The miter flange");
+          if (!body) throw new Error("There is no solid to put a flange on");
+          const edges = resolveEdges(body, f.edges, names, "flange");
+          const topo = topoOf(body);
+          const picks = edges.map((edge) => {
+            const em = topo.emeta[topo.edges.findIndex((q) => q.isSame(edge))];
+            if (!em || em.type !== "LINE") throw new Error("An edge of the miter flange is not straight. Pick straight edges along the ends of a panel");
+            return { a: em.a, b: em.b };
+          });
+          const next = addMiterFlange(model, f.id, picks, { angle: f.angle, length: f.length, position: f.position, flip: f.flip });
+          take(this.buildSheetSolid(next, f.id));
+          entry.model = next;
+          break;
+        }
         case "hem": {
           const model = sheetPrev("The hem");
           if (!body) throw new Error("There is no solid to put a hem on");
@@ -2884,12 +2899,27 @@ export class Engine {
       }
       return acc;
     };
+    // The half-space beyond the plane of a miter, vertical to the parent panel, as a big prism.
+    let big = 100;
+    for (const pn of model.panels) for (const lp of loopsOf(pn.shapes)) for (const q of lp) big = Math.max(big, 4 * Math.hypot(q[0], q[1]));
+    for (const b of model.bends) big += 4 * (b.len + (b.flange?.wall ?? 0));
+    const miterTool = (b: SBend, me: { c: V2; nu: V2 }): Named => {
+      const Fp = folds.get(b.parent)!;
+      const pv: V2 = [-me.nu[1], me.nu[0]];
+      const pt = (u: number, v: number): V2 => [me.c[0] + pv[0] * u + me.nu[0] * v, me.c[1] + pv[1] * u + me.nu[1] * v];
+      const region: Profile = { type: "poly", pts: [pt(-big, 0), pt(big, 0), pt(big, big), pt(-big, big)] };
+      return none(sketchDrawing([region]).sketchOnPlane(makePlane({ ...Fp, o: add(Fp.o, scale(Fp.n, big)) })).extrude(-2 * big));
+    };
     let acc: Named | null = null;
     // Panels.
     for (const pn of model.panels) {
       const F = flat ? FLAT : folds.get(pn.id);
       if (!F) throw new Error("A panel of the sheet is not joined to the others");
-      let piece = named(unify(sketchDrawing(pn.shapes).sketchOnPlane(makePlane(F)).extrude(-t)), pn.id, F, pn.shapes);
+      // The wall of a mitered flange is cut at the planes of its miters in the folded solid, and at the seam of its neutral surface in the flat.
+      const mb = flat ? undefined : model.bends.find((q) => q.child === pn.id && q.miter?.length);
+      const shapes = mb ? [flangeRect(mb)] : pn.shapes;
+      let piece = named(unify(sketchDrawing(shapes).sketchOnPlane(makePlane(F)).extrude(-t)), pn.id, F, shapes);
+      if (mb) for (const me of mb.miter!) piece = sub(piece, miterTool(mb, me));
       for (const c of pn.clips) piece = sub(piece, regionTool(c, F));
       for (const c of model.cuts) piece = sub(piece, regionTool(c, F));
       acc = join(acc, piece);
@@ -2897,7 +2927,7 @@ export class Engine {
     // Bends.
     for (const b of model.bends) {
       const F = flat ? FLAT : folds.get(b.parent)!;
-      const masked = !!b.mask && !coversStrip(b, b.mask.shapes, b.mask.clips);
+      const masked = !!b.mask && !coversStrip(b, b.mask.shapes, b.mask.clips) && (flat || !b.miter?.length);
       let strip: Named;
       if (flat) {
         const rect = [stripRect(b)];
@@ -2916,6 +2946,7 @@ export class Engine {
         const shape = unify(sketchDrawing([outline]).sketchOnPlane(makePlane(sec)).extrude(b.s1 - b.s0));
         strip = { shape, names: this.nameTool(shape, (faces, hashes, info, size) => nameExtrusion(faces, hashes, info, b.id, sec, sec.o, b.s1 - b.s0, [outline], size)) };
       }
+      if (!flat && b.miter) for (const me of b.miter) strip = sub(strip, miterTool(b, me));
       const cutWith = (shapes: Profile[]): void => {
         if (flat) {
           strip = sub(strip, regionTool(shapes, FLAT));
@@ -3067,7 +3098,7 @@ export class Engine {
     this.flatRefusal();
     const base = this.built.find((g) => g.type === "sheet" && !g.suppressed);
     const limits = base?.type === "sheet" ? (base.limits ?? {}) : {};
-    const name = (id: string): string => this.built.find((g) => g.id === id)?.name ?? id;
+    const name = (id: string): string => this.built.find((g) => g.id === id.split("#")[0])?.name ?? id;
     const out = checkModel(last.model, limits, name, material).map((q) => q.text);
     // A flange that folds into the part: the folded pieces together weigh more than the solid they make.
     const tally: number[] = [];

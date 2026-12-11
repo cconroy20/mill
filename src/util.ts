@@ -204,6 +204,7 @@ export const ICONS: Record<string, string> = {
   flatview: P('<path d="M3 15h18v3H3z"/><path d="M3 15l4-6h14l-4 6" opacity=".55"/>'),
   edgeflange: P('<path d="M4 17h11a4 4 0 0 0 4-4V4"/><path d="M4 20h11a7 7 0 0 0 7-7V4" opacity=".55"/>'),
   sketchbend: P('<path d="M3 15h7l4-4h7"/><path d="M12 4l-3 14" stroke-dasharray="2 2" opacity=".55"/>'),
+  miterflange: P('<path d="M3 20h13a4 4 0 0 0 4-4V3"/><path d="M3 20L10 13" opacity=".55"/><path d="M13 3l7 7" opacity=".55"/>'),
   hem: P('<path d="M4 8h13a3 3 0 0 1 0 6H8"/>'),
   jog: P('<path d="M3 17h7l4-8h7"/>'),
   corner: P('<path d="M4 4v16h16"/><path d="M9 9v6h6" opacity=".55"/>'),

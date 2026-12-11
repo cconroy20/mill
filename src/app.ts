@@ -923,6 +923,19 @@ function toolEdgeFlange(): void {
   else setTimeout(() => focusField(["angle"]), 30);
 }
 
+function toolMiterFlange(): void {
+  if (state.mode.kind !== "idle") return;
+  if (!features().some((f) => f.type === "sheet" && !f.suppressed)) {
+    showGuide({ icon: "sheet", title: "Miter Flange", lines: ["A miter flange needs a sheet metal part.", "1. Click Sheet and make the base flange.", "2. Click Miter Flange, then the straight outer edges in order, each meeting the next at a corner."] });
+    return;
+  }
+  const picked = selectedEdges().filter((e) => e.type === "LINE");
+  const f: Feature = { id: newId("mf"), type: "miterflange", name: nextName(features(), "Miter Flange"), edges: picked.map((e) => edgeSig(e)), angle: 90, length: 20, position: "inside" };
+  addFeature(f);
+  if (picked.length < 2) enterPickRefs(f.id, true);
+  else setTimeout(() => focusField(["angle"]), 30);
+}
+
 function toolSketchBend(): void {
   if (state.mode.kind !== "idle") return;
   if (!features().some((f) => f.type === "sheet" && !f.suppressed)) {
@@ -1155,6 +1168,7 @@ function sheetMenu(): void {
   menu.append(
     entry("Sheet", "Bend a sheet along a chain of lines, or make a flat plate from a closed shape. Export > Flat Pattern lays the sheet flat", toolSheet),
     entry("Edge Flange", "A flange on a straight outer edge of the sheet. Click the tool, then the edge", toolEdgeFlange),
+    entry("Miter Flange", "Flanges along a chain of edges, with a miter at each corner. Click the tool, then the edges in order", toolMiterFlange),
     entry("Sketched Bend", "Bend the sheet along a line of a profile drawn on a flat face", toolSketchBend),
     entry("Hem", "Fold the edge of the sheet back flat against the panel. Click the tool, then the edge", toolHem),
     entry("Jog", "Two opposite bends along a line of a profile on a flat face, which move the sheet beyond the line up or down", toolJog),
@@ -2021,6 +2035,11 @@ function exitPickRefs(): void {
     toast(`${f.name} was not kept: no edge was chosen`, 3200);
     return;
   }
+  if (isNew && f && f.type === "miterflange" && f.edges.length < 2) {
+    deleteFeature(id);
+    toast(`${f.name} was not kept: it needs two or more edges`, 3200);
+    return;
+  }
   if (isNew && f && (f.type === "fillet" || f.type === "chamfer") && !f.edges.length) {
     deleteFeature(id);
     toast(`${f.name} was not kept: no edges were chosen`, 3200);
@@ -2466,8 +2485,13 @@ function handleClick(ev: PointerEvent): void {
       exitPickRefs();
       return;
     }
+    if (f.type === "miterflange" && (p.kind !== "edge" || viewer.edgeMeta(p.id)?.type !== "LINE")) {
+      toast("Pick straight edges along the ends of a panel");
+      return;
+    }
     edit(() => {
-      if (f.type === "fillet" || f.type === "chamfer") f.edges = next.map((s) => edgeSig(viewer.edgeMeta(s.id)!));
+      if (f.type === "miterflange") f.edges = next.map((s) => edgeSig(viewer.edgeMeta(s.id)!));
+      else if (f.type === "fillet" || f.type === "chamfer") f.edges = next.map((s) => edgeSig(viewer.edgeMeta(s.id)!));
       else if (f.type === "shell" || f.type === "draft") f.faces = next.map((s) => faceSig(viewer.faceMeta(s.id)!));
     });
     state.sel = next;
@@ -2814,7 +2838,7 @@ function renderToolbar(): void {
     t("loft", "Loft", "Loft: a solid through two or more profiles on different planes", () => toolLoft(), { active: guide?.title === "Loft" || then === "loft" }),
     t("sweep", "Sweep", "Sweep: carry the cross-section drawn in one profile along the path drawn in another", () => toolSweep(), { active: guide?.title === "Sweep" || then === "sweep" }),
     t("helix", "Helix", "Helix: a spring or thread path that turns about the center of a circle. Sweep a cross-section along it", () => toolHelix(), { active: guide?.title === "Helix" }),
-    t("sheet", "Sheet", "Sheet metal: a menu of the sheet metal tools", () => sheetMenu(), { active: guide?.title === "Sheet metal" || then === "sheet" || picking === "edgeflange" || picking === "hem" || flatView }),
+    t("sheet", "Sheet", "Sheet metal: a menu of the sheet metal tools", () => sheetMenu(), { active: guide?.title === "Sheet metal" || then === "sheet" || picking === "edgeflange" || picking === "miterflange" || picking === "hem" || flatView }),
     sep(),
     t("fillet", "Fillet", "Round edges: click Fillet, then the edges (F)", () => toolEdgeFeature("fillet"), { body: true, active: picking === "fillet" }),
     t("chamfer", "Chamfer", "Bevel edges: click Chamfer, then the edges", () => toolEdgeFeature("chamfer"), { body: true, active: picking === "chamfer" }),
@@ -3003,6 +3027,7 @@ const FEATURE_ICON: Record<Feature["type"], string> = {
   helix: "helix",
   sheet: "sheet",
   edgeflange: "edgeflange",
+  miterflange: "miterflange",
   sketchbend: "sketchbend",
   corner: "corner",
   hem: "hem",
@@ -4140,6 +4165,26 @@ function renderInspectorBody(): void {
       el.append(
         h("div", { class: "btnrow" },
           m.kind === "pickRefs" ? h("button", { class: "btn primary", onclick: exitPickRefs }, "Done") : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change Edge"),
+          h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
+      );
+      break;
+    }
+    case "miterflange": {
+      const angle = numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: 1, max: 179, step: 5, slider: [5, 175] });
+      angle.title = "How far the flanges turn from the plane of the panel";
+      el.append(angle);
+      const length = numField("length", "Length", () => f.length, set(f, "length"), { min: 0.01, slider: lengthSlider(f.length) });
+      length.title = "From the outer virtual sharp of the bend, where the outer faces of the panel and a flange would meet, to the free end of the flange";
+      el.append(length);
+      const pos = segField<"inside" | "outside" | "bend">("Position", [["inside", "Material inside"], ["outside", "Material outside"], ["bend", "Bend outside"]], () => f.position, (v) => edit(() => (f.position = v)));
+      pos.title = "Material inside: the outer face of the flange is flush with the end of the panel. Material outside: the inner face is. Bend outside: the bend starts at the end of the panel";
+      el.append(pos);
+      const flip = checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
+      flip.title = "Turn the flanges toward the other face of the sheet. At first they turn toward the face the edges were picked on";
+      el.append(flip);
+      el.append(
+        h("div", { class: "btnrow" },
+          m.kind === "pickRefs" ? h("button", { class: "btn primary", onclick: exitPickRefs }, "Done") : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change Edges"),
           h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
       );
       break;

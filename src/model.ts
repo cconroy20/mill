@@ -329,6 +329,19 @@ export interface EdgeFlangeFeature extends FeatureBase {
 }
 
 /**
+ * Edge flanges along a chain of straight outer edges of a sheet metal panel, each edge meeting the next at a corner, with a
+ * miter at each corner. `edges` lie in order along the chain; the angle, length and position are those of an edge flange.
+ */
+export interface MiterFlangeFeature extends FeatureBase {
+  type: "miterflange";
+  edges: EdgeSig[];
+  angle: number;
+  length: number;
+  position: "inside" | "outside" | "bend";
+  flip?: boolean;
+}
+
+/**
  * A hem on a straight outer edge of a sheet metal panel: the edge folds back flat against the panel, `length` long past
  * the bend. A closed hem has no room between the flange and the panel; an open hem leaves `gap`.
  */
@@ -649,6 +662,7 @@ export type Feature =
   | HelixFeature
   | SheetFeature
   | EdgeFlangeFeature
+  | MiterFlangeFeature
   | SketchBendFeature
   | CornerFeature
   | HemFeature

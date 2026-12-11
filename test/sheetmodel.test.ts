@@ -343,3 +343,70 @@ test("the Protolabs table: k by thickness and material class, between rows the l
   assert.equal(protolabsEdge(0.914), 1.574);
   assert.equal(protolabsEdge(1), 3.175);
 });
+
+const miter = (o: Partial<Extract<Feature, { type: "miterflange" }>> = {}): Feature => ({
+  id: "mf",
+  type: "miterflange",
+  name: "Miter Flange 1",
+  edges: [edge([40, 0, 2], [0, 1, 0], 40), edge([0, 20, 2], [1, 0, 0], 80)],
+  angle: 90,
+  length: 20,
+  position: "inside",
+  ...o,
+});
+
+test("a miter flange along two edges: the walls meet at the corner, the flat holds the seam", () => {
+  const { eng, r } = build([...plate(), miter()]);
+  assert.deepEqual(r.errors, {});
+  assert.ok(r.valid);
+  assert.equal(checkMesh(r.mesh!).openEdges, 0);
+  // The outer faces of the walls are flush with the ends of the plate, and the two walls meet at the corner (40, 20).
+  near(r.bbox!.max[0], 40);
+  near(r.bbox!.max[1], 20);
+  near(r.bbox!.max[2], 20);
+  // Hand count of the flat, in mm^2: the plate (80 x 40) less the two bands, 4 deep inside the plate (464, overlapping in a 4 x 4 square); the walls, 16 long, at the
+  // neutral surface 1 mm in from each end of the plate: 39 and 79 long; the strips 40 + o(z) and 80 + o(z) long with o(z) = 3 sin(z/3) - 4.
+  const strip = (len: number) => len * quarter + 9 - 4 * quarter;
+  const area = 3200 - 464 + 16 * 39 + 16 * 79 + strip(40) + strip(80);
+  const model = (eng as any).cache.at(-1).model;
+  const flat = (eng as any).buildSheetSolid(model, "x", true);
+  near(R.measureVolume(flat.shape), area * 2, 2e-4);
+  flat.shape.delete?.();
+  // The folded solid has the same volume to the order of the bevel of the miter.
+  near(r.volume, area * 2, 2e-3);
+  assert.deepEqual(eng.sheetCheck(), []);
+  // Two bends in the flat, each a line with its end at the seam.
+  assert.equal(eng.flatPatternModel().bends.length, 2);
+  eng.dispose();
+});
+
+test("a miter flange round a closed outline, and at another angle", () => {
+  const four = [edge([40, 0, 2], [0, 1, 0], 40), edge([0, 20, 2], [1, 0, 0], 80), edge([-40, 0, 2], [0, 1, 0], 40), edge([0, -20, 2], [1, 0, 0], 80)];
+  const box = build([...plate(), miter({ edges: four })]);
+  assert.deepEqual(box.r.errors, {});
+  assert.ok(box.r.valid);
+  assert.equal(checkMesh(box.r.mesh!).openEdges, 0);
+  near(box.r.bbox!.max[0], 40);
+  near(box.r.bbox!.min[1], -20);
+  assert.deepEqual(box.eng.sheetCheck(), []);
+  const model = (box.eng as any).cache.at(-1).model;
+  const flat = (box.eng as any).buildSheetSolid(model, "x", true);
+  near(box.r.volume, R.measureVolume(flat.shape), 3e-3);
+  flat.shape.delete?.();
+  box.eng.dispose();
+  // A flange that leans: the seam in the wall is slanted.
+  const lean = build([...plate(), miter({ angle: 60, length: 30 })]);
+  assert.deepEqual(lean.r.errors, {});
+  assert.ok(lean.r.valid);
+  assert.equal(checkMesh(lean.r.mesh!).openEdges, 0);
+  const lm = (lean.eng as any).cache.at(-1).model;
+  const lflat = (lean.eng as any).buildSheetSolid(lm, "x", true);
+  near(lean.r.volume, R.measureVolume(lflat.shape), 6e-3);
+  lflat.shape.delete?.();
+  assert.deepEqual(lean.eng.sheetCheck(), []);
+  lean.eng.dispose();
+  // Edges that do not make a chain.
+  const apart = build([...plate(), miter({ edges: [four[0], four[2]] })]);
+  assert.match(apart.r.errors.mf, /not a chain/);
+  apart.eng.dispose();
+});
