@@ -2068,6 +2068,43 @@ function emitSide(c: Ctx, pv: Placed, side: Side, items: Item[], st: DrawingSett
   const ov = (it: Item) => (it.key ? st.overrides[it.key] : undefined);
   const pos = ordinatesOf(items, st.dimStyle);
   let ordDepth: number | null = null;
+  // The outline of the view nearest the side, along the line of an ordinate at q (paper mm along the side): where no
+  // line comes within 1.5 mm of the ordinate at the view edge (the top of a leg, seen from the end), the extension line
+  // starts at the outline. A face drafted a little short of the edge keeps the start at the edge.
+  const outline = pos.length ? pv.prims.filter((p) => p.layer === "VISIBLE").flatMap((p) => segsOf(p)) : [];
+  const touchesEdge = (q: number): boolean => {
+    const lo = Math.min(edge, edge - sg);
+    const hi = Math.max(edge, edge - sg);
+    return outline.some(([a, b]) => {
+      const [A, B] = horizontal ? [a[0], b[0]] : [a[1], b[1]];
+      const [ca, cb] = horizontal ? [a[1], b[1]] : [a[0], b[0]];
+      let t0 = 0;
+      let t1 = 1;
+      if (Math.abs(cb - ca) < 1e-9) {
+        if (ca < lo - 1e-6 || ca > hi + 1e-6) return false;
+      } else {
+        const ta = (lo - ca) / (cb - ca);
+        const tb = (hi - ca) / (cb - ca);
+        t0 = Math.max(0, Math.min(ta, tb));
+        t1 = Math.min(1, Math.max(ta, tb));
+        if (t0 > t1) return false;
+      }
+      const x0 = A + (B - A) * t0;
+      const x1 = A + (B - A) * t1;
+      return q >= Math.min(x0, x1) - 1.5 && q <= Math.max(x0, x1) + 1.5;
+    });
+  };
+  const outlineAt = (q: number): number => {
+    let best: number | null = null;
+    for (const [a, b] of outline) {
+      const [A, B] = horizontal ? [a[0], b[0]] : [a[1], b[1]];
+      const [ca, cb] = horizontal ? [a[1], b[1]] : [a[0], b[0]];
+      if (Math.min(A, B) > q + 0.05 || Math.max(A, B) < q - 0.05) continue;
+      const c = Math.abs(B - A) < 1e-9 ? (sg > 0 ? Math.max(ca, cb) : Math.min(ca, cb)) : ca + (cb - ca) * Math.max(0, Math.min(1, (q - A) / (B - A)));
+      if (best === null || sg * (c - best) > 0) best = c;
+    }
+    return best === null || sg * (edge - best) < 1 ? edge : best;
+  };
   if (pos.length) {
     const set = withDatum(pos, datum);
     const plan = ordinatePlan(set, st, s);
@@ -2077,7 +2114,7 @@ function emitSide(c: Ctx, pv: Placed, side: Side, items: Item[], st: DrawingSett
       const q = along(it.b);
       const d = plan.shift.get(it) ?? 0;
       const p = q + d;
-      const from = it.eb === null ? edge : across(it.eb) + sg * (it.pad ?? 0);
+      const from = it.eb === null ? (touchesEdge(q) ? edge : outlineAt(q)) : across(it.eb) + sg * (it.pad ?? 0);
       const label = itemLabel(it, st);
       const key = it.key;
       const P = (al: number, cr: number): V2 => (horizontal ? [al, cr] : [cr, al]);

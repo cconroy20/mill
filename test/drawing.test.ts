@@ -664,6 +664,32 @@ test("ordinates: a count on a shared ordinate, the overall size as the last one,
   close.dispose();
 });
 
+test("ordinates: an extension line starts at the outline where the feature stands short of the view edge", () => {
+  // An L seen from its end: the top of the upright leg stands far from the side where the heights are given.
+  const YZ = { kind: "base", name: "YZ" };
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: YZ, profiles: [{ type: "poly", pts: [[0, 0], [29.8, 0], [29.8, 3.4], [3.4, 3.4], [3.4, 23.76], [0, 23.76]] }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 25, op: "add" },
+  ]);
+  const sh = drawingSheet(eng.body, { name: "l", date: "x" });
+  const d = sh.dims.find((q) => q.text === "23.76");
+  assert.ok(d, sh.dims.map((q) => q.text).join(" "));
+  const frame = sh.frames.find((f) => f.name === d.grp?.slice(5));
+  assert.ok(frame, d.grp);
+  // The paper height of the top of the leg, and the visible line along it.
+  const ends = (p: SheetPrim) => [lineOf(p).a, lineOf(p).b];
+  const top = sh.prims.filter((p) => p.t === "line" && p.layer === "VISIBLE" && p.grp === d.grp && ends(p).every((q) => Math.abs(q[1] - frame.box.y1) < 1e-3));
+  assert.equal(top.length, 1, "the top of the leg");
+  const leg = ends(top[0]).map((q) => q[0]);
+  // The extension line runs at that height, from just beside the leg.
+  const ext = sh.prims.filter((p) => p.t === "line" && p.key === d.key);
+  const xs = ext.flatMap((p) => ends(p).filter((q) => Math.abs(q[1] - frame.box.y1) < 1e-3).map((q) => q[0]));
+  const side = Math.min(...xs) > Math.max(...leg) ? 1 : -1;
+  const near = side > 0 ? Math.min(...xs) - Math.max(...leg) : Math.min(...leg) - Math.max(...xs);
+  assert.ok(near > 0 && near < 2, `the extension line starts ${near} mm from the leg`);
+  eng.dispose();
+});
+
 test("slots: one center, one length and one width for each size, with full radii", () => {
   const eng = build([
     { id: "s", type: "sketch", name: "s", plane: XY, profiles: [rectProfile(80, 50)] },
