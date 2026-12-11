@@ -530,6 +530,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
             if (hd.scale) st.scales.iso ??= hd.scale;
           }
           else if (q.startsWith("detail:") && st.details[Number(q.slice(7))]) st.details[Number(q.slice(7))].at ??= plus(centerOf(hd), [0, 0]);
+          else if (q.startsWith("gdet:")) overrideOf(q).at ??= plus(centerOf(hd), [0, 0]);
           else if (q.startsWith("note:") && st.notes[Number(q.slice(5))]) st.notes[Number(q.slice(5))].at ??= plus([hd.box.x0, hd.box.y1], [0, 0]);
         }
         const carry = st.views.front && st.views.right;
@@ -545,15 +546,15 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       else if (g.startsWith("detail:")) {
         const i = Number(g.slice(7));
         if (st.details[i]) st.details[i].at = plus(centerOf(what.hd), d);
-      } else if (g.startsWith("note:")) {
+      } else if (g.startsWith("gdet:")) overrideOf(g).at = plus(centerOf(what.hd), d); else if (g.startsWith("note:")) {
         const i = Number(g.slice(5));
         if (st.notes[i]) st.notes[i].at = plus([what.hd.box.x0, what.hd.box.y1], d);
       }
     });
   }
 
-  /** A view or detail view: moved and resized only while the layout is edited. */
-  const isBlock = (grp: string) => grp.startsWith("view:") || grp.startsWith("detail:");
+  /** A view or detail view (one added by hand, or one of a set of grooves): moved and resized only while the layout is edited. */
+  const isBlock = (grp: string) => grp.startsWith("view:") || grp.startsWith("detail:") || grp.startsWith("gdet:");
   const orthoOf = (grp: string): Ortho | null => {
     const k = grp.startsWith("view:") ? (grp.slice(5) as Ortho) : null;
     return k && ORTHO.includes(k) ? k : null;
@@ -762,7 +763,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     const o = st.overrides[key] ?? {};
     selBox.append(h("div", { class: "ddlg-sel" }, h("b", { id: "drawseltext" }, info.text), h("span", {}, info.desc)));
     // A datum feature symbol has no value of its own: its tolerances are those of the sheet (Geometric tolerancing).
-    if (key.startsWith("datum:")) {
+    // The detail of a set of grooves has none either; hidden, its angles go back to the view.
+    if (key.startsWith("datum:") || key.startsWith("gdet:")) {
       selBox.append(
         h("button", { type: "button", class: "btn", id: "dd-hide", onclick: () => { change(() => (overrideOf(key).hidden = true)); selected = null; renderSelected(); } }, "Hide"),
         h("button", { type: "button", class: "btn", id: "dd-reset", onclick: () => { change(() => delete st.overrides[key]); renderSelected(); } }, "Reset"),
@@ -899,7 +901,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       h("h4", {}, "Check"),
       h("div", { id: "dd-checkres", class: n ? "ddlg-checkres warn" : "ddlg-checkres" }, n ? `${n} ${n === 1 ? "item" : "items"} not called out` : "Every feature is called out"),
       ...r.rows.map((q) => h("div", { class: "ddlg-hid", "data-check": q.id }, h("span", {}, q.text, q.hint ? h("small", { class: "check-hint" }, q.hint) : null), q.fix ? h("button", { type: "button", class: "btn", onclick: () => applyFix(q) }, q.fix.label) : null)),
-      ...(r.notChecked ? [h("div", { class: "note", title: "Sloped and curved faces other than holes, bosses, rounded edges and chamfers" }, `${r.notChecked} ${r.notChecked === 1 ? "face" : "faces"} not checked`)] : []),
+      ...(r.notChecked ? [h("div", { class: "note", title: "Faces sloped to all three axes, the faces of a profile sloped many ways, and curved faces other than holes, bosses and rounded edges" }, `${r.notChecked} ${r.notChecked === 1 ? "face" : "faces"} not checked`)] : []),
       h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-checkdone", onclick: () => { checkSeq++; clearTimeout(checkTimer); checked = null; checkBtn.disabled = false; renderCheck(); } }, "Done")),
     );
   };
