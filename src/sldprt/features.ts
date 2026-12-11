@@ -52,6 +52,8 @@ export interface FeatureImport {
 
 /** The rebuilt part matches the stored solid when the symmetric difference is below this share of its volume. */
 export const MATCH = 1e-5;
+/** The most that a sample point of a face may lie from the other solid, for a part with a sweep along a helix (mm). */
+const HELIX_POINTS = 0.005;
 
 /** A way to carry a feature over; `other` marks the opposite of the direction read from the file. */
 type Version = { label: string; feature: Feature; other?: boolean };
@@ -868,6 +870,13 @@ export class FeatureImporter {
     // matches when the volumes agree and every sampled point of the faces of each solid lies on the other.
     // The volumes of such a part are integrated to a millionth: the measure at a fixed order can miss the volume under a
     // B-spline face by a few parts in 100,000, differently in the two solids.
+    // A part with a sweep along a helix is checked by points, and by the volumes to the spread of the stored volume.
+    if (!failed && this.helixSwept && this.eng.body) {
+      const r = helixCheck(this.eng.body, this.target, allowed);
+      this.notes.push(r.note);
+      if (r.ok) return { features: this.doc, failed: undefined, target: this.vt, volume, difference: r.gap, ok: true, notes: this.notes };
+      return { features: this.doc, failed: { name: "", reason: r.reason }, target: this.vt, volume, difference: Math.max(r.gap, allowed * (1 + 1e-9)), ok: false, notes: this.notes };
+    }
     const [pv, pvt] = this.splined && !failed && this.eng.body ? [K.preciseVolume(this.eng.body, 1e-6), K.preciseVolume(this.target, 1e-6)] : [volume, this.vt];
     if (!failed && (this.splined || this.unmeasurable) && this.eng.body && this.alike(pv, pvt, allowed)) difference = Math.abs(pv - pvt);
     // Where the booleans failed on the way, they are not run here either: the part does not match. Nor are they run on
@@ -1172,6 +1181,8 @@ export class FeatureImporter {
 
   /** True once a contour of exact B-splines is in the part. */
   private splined = false;
+  /** A sweep along a helix was read: the part is checked by points on its faces (see helixAlike). */
+  private helixSwept = false;
 
   private difference(body: any): number {
     return this.cutVolume(body, this.target) + this.cutVolume(this.target, body);
@@ -1665,7 +1676,7 @@ export class FeatureImporter {
     // the right one's faces lie on the stored solid.
     if (this.splined || this.measureFails(adds)) {
       const v = this.onStored(versions);
-      if (!v) throw new Fail(`${f.record.name}: ${versions.length} versions fit the caps, and a part with free-form walls cannot be measured against the stored solid to tell them apart`);
+      if (!v) throw new Fail(`${f.record.name}: ${versions.length} versions fit the caps (${versions.map((v) => v.label).join("; ")}), and a part with free-form walls cannot be measured against the stored solid to tell them apart`);
       this.doc.push(v.feature);
       this.build();
       this.base = null;
@@ -1994,6 +2005,11 @@ export class FeatureImporter {
   private extrude(f: SwFeature, kind: "extrude" | "cut"): void {
     // D2 is the depth of a second direction: equal depths become a symmetric extrude, unequal ones an extrude with a
     // second depth (see versionsOf); D3 is a draft angle.
+    // A record with a D2 but no D1 and no second end condition has the one depth under the name D2.
+    if (f.params.D2 !== undefined && f.params.D1 === undefined && f.end2 === undefined) {
+      f.params = { ...f.params, D1: f.params.D2 };
+      delete f.params.D2;
+    }
     const two = f.params.D2 !== undefined;
     if (two && Math.abs(f.params.D2 - (f.params.D1 ?? -1)) > 1e-12 && !(f.params.D1 > 0 && f.params.D2 > 0)) throw new Fail("The depths of the two directions are not read yet");
     const taper = f.params.D3 ?? 0;
@@ -2114,6 +2130,9 @@ export class FeatureImporter {
    * that does no wrong: found by doubling, then by halving. Zero if none does.
    */
   private searchDepth(base: Omit<ExtrudeFeature, "distance">, kind: "extrude" | "cut", dir: { flip?: boolean }): number {
+    // Each trial of the search is a boolean of the part against the stored solid; with free-form (swept) walls in either it
+    // can grow past any memory (the thread of a screw), so such a part is not searched.
+    if (this.splined) return 0;
     // Measured again with cuts that stand off the stored solid by a hair when the first measure finds nothing.
     for (const robust of [false, true]) {
       this.robust = robust;
@@ -2369,7 +2388,8 @@ export class FeatureImporter {
     const ps = sk.profiles.filter((p) => !p.construction);
     const angle = Math.abs(f.params.D3 ?? 0);
     if (ps.length !== 1 || ps[0].type !== "circle" || !(angle > 0 && angle < Math.PI / 2)) return 0;
-    return ps[0].r / Math.tan(angle);
+    // A hair short of the apex: the kernel cannot draft a face down to a point.
+    return (ps[0].r / Math.tan(angle)) * (1 - 1e-3);
   }
 
   /** The versions of an extrude or cut of the profile `sketch`: each depth, direction and end condition to try. */
@@ -2500,6 +2520,13 @@ export class FeatureImporter {
               used = h < 0 ? { flip: true } : {};
             }
           }
+          for (const g of (this.solid?.faces ?? []).filter((x) => x.type === "PLANE" && x.p && x.n && Math.abs(Math.abs(dot(x.n, fr.n)) - 1) < 1e-9 && x.names.some((nm) => nm[0]?.feature === f.record.id))) {
+            const h = dot(sub(g.p!, fr.o), fr.n);
+            if (Math.abs(h) > 1e-6 * (1 + Math.abs(h)) && Math.abs(h) > ownDepth) {
+              ownDepth = Math.abs(h);
+              used = h < 0 ? { flip: true } : {};
+            }
+          }
           if (ownDepth) best = ownDepth;
           if (best < Infinity) found = best;
           // Faces the same distance away on both sides of the profile plane: the boss can run both ways to them.
@@ -2606,7 +2633,10 @@ export class FeatureImporter {
       faces.push({ c: m.c, n: m.n, name: m.name, ...(m.planar ? {} : { t: m.type }) });
     }
     if (!faces.length) throw new Fail("The sides of the drafted extrude were not found");
-    const base = { id: `${id}d`, name: `${f.record.name} draft`, type: "draft" as const, faces, neutral: plane, angle };
+    // A neutral plane on a face of the part is a plane that the boss itself can swallow (the face lies under the boss): an
+    // axis plane at the same height stands in for it.
+    const neutral: PlaneRef = plane.kind === "face" ? (() => { const fr = frameOf(plane); return basePlaneThrough(fr.o, fr.n); })() ?? plane : plane;
+    const base = { id: `${id}d`, name: `${f.record.name} draft`, type: "draft" as const, faces, neutral, angle };
     const label = `draft ${angle.toPrecision(6)} degrees on ${faces.length} side${faces.length === 1 ? "" : "s"}`;
     let versions: Version[] = [{ label, feature: base }, { label: `${label}, flipped`, feature: { ...base, flip: true } }];
     let open = false;
@@ -2628,6 +2658,42 @@ export class FeatureImporter {
         versions = [versions[0]];
         open = true;
       }
+    }
+    // The sides of a boss that are cones (no flat face to lie on the stored solid): each way is measured by how near the
+    // mesh of its cone sides lies to the stored cones of the feature.
+    const cones = (this.solid?.faces ?? []).filter((g) => g.type === "CONE" && g.p && g.a && g.r !== undefined && g.half !== undefined && g.names.some((nm) => nm[0].feature === f.record.id));
+    if (!mine.length && cones.length && versions.length === 2 && !this.suppressing) {
+      const gaps = versions.map((v) => {
+        this.doc.push(v.feature);
+        try {
+          const r = this.build();
+              if (r.errors[v.feature.id] || !this.eng.body) return Infinity;
+          const topo = topoOf(this.eng.body);
+          const dev: number[] = [];
+          r.faces.forEach((m, i) => {
+            if (!m.name?.startsWith(`${id}.s`) || m.planar || !topo.faces[i]) return;
+            const vs = topo.faces[i].mesh({ tolerance: 0.5, angularTolerance: 0.3 }).vertices as ArrayLike<number>;
+            for (let j = 0; j + 2 < vs.length; j += 3) {
+              const q: V3 = [vs[j], vs[j + 1], vs[j + 2]];
+              dev.push(Math.min(...cones.map((g) => {
+                const rel = sub(q, g.p!);
+                const h = dot(rel, g.a!);
+                const rad = norm(sub(rel, scale(g.a!, h)));
+                return Math.abs(rad - (g.r! + h * Math.tan(g.half!)));
+              })));
+            }
+          });
+          dev.sort((x, y) => x - y);
+          return dev.length ? dev[Math.floor(dev.length / 2)] : Infinity;
+        } finally {
+          this.doc.pop();
+        }
+      });
+      this.build();
+      const best = Math.min(...gaps);
+      // The only way that builds leans the wrong way: the cone does not lie on the stored cone.
+      if (Number.isFinite(best) && best > 0.05) throw new Fail(`${f.record.name}: the drafted sides do not lie on the stored cone (${best.toPrecision(3)} mm off)`);
+      if (Number.isFinite(Math.min(...gaps)) && Math.abs(gaps[0] - gaps[1]) > 1e-4) versions = [versions[gaps[0] < gaps[1] ? 0 : 1]];
     }
     this.choose(f, "draft", versions, "both");
     if (open) {
@@ -4083,7 +4149,14 @@ export class FeatureImporter {
     if (!rec) throw new Fail(`The numbers of ${f.record.name} were not found in the file`);
     const wire = rec.wire;
     if (!wire) throw new Fail(`The curve of ${f.record.name} was not found in the file`);
-    const withCircle = f.sketches.map((n) => this.tree.sketches.get(n)).filter((x): x is SwSketch => !!x && x.segments.some((g) => g.kind === "arc" && g.a === g.b));
+    let withCircle = f.sketches.map((n) => this.tree.sketches.get(n)).filter((x): x is SwSketch => !!x && x.segments.some((g) => g.kind === "arc" && g.a === g.b));
+    // The circle of a helix can lie in a sketch that the file lists with a later feature (the nodes of the record refer to
+    // none): the sketch with a circle made last before the helix, since the nodes are numbered in the order they were made.
+    if (!withCircle.length) {
+      const before = [...this.tree.sketches.values()].filter((x) => x.id < f.record.id && x.segments.some((g) => g.kind === "arc" && g.a === g.b));
+      before.sort((p, q) => q.id - p.id);
+      withCircle = before.slice(0, 1);
+    }
     const sk = withCircle[withCircle.length - 1];
     if (!sk) throw new Fail(`The sketch of ${f.record.name} holds no circle`);
     const sw = this.swFrameOf(sk);
@@ -4204,6 +4277,7 @@ export class FeatureImporter {
       if (!made) throw new Fail(`The helix of ${f.record.name} was not made`);
       path = made.id;
       this.splined = true;
+      this.helixSwept = true;
     } else if (kind === "composite") {
       const pieces = this.composites.get(pathId)!.map((h) => this.helixPiece(this.helixFeature(h)!).piece);
       const ch = chainHelices(pieces, this.sketchMiddle(profile));
@@ -4218,6 +4292,7 @@ export class FeatureImporter {
       added.push(hid);
       path = hid;
       this.splined = true;
+      this.helixSwept = true;
     } else {
       path = this.sketch(this.tree.sketches.get(this.tree.names.get(pathId)!)!, f.record.id, undefined, "p").id;
     }
@@ -4612,11 +4687,39 @@ const feat: SweepFeature = { id, name: f.record.name, type: "sweep", sketch, pat
     const out: SwEdge[] = [];
     for (let v = 1; v <= Math.max(...mine.keys()); v++) {
       const g = mine.get(v);
-      const around = (g?.nb ?? []).map((id) => byId.get(id)).filter((h): h is SolidFace => !!h && !rounded(h) && h.names.length > 0);
+      // A face of the chamfer that a later feature took away leaves no edge to read.
+      if (!g) continue;
+      let around = (g?.nb ?? []).map((id) => byId.get(id)).filter((h): h is SolidFace => !!h && !rounded(h) && h.names.length > 0);
+      // A chamfer that a slot or a cut interrupts also touches the wall of that cut. The two faces of the edge it chamfered
+      // lie apart on either side of it, so they are the one pair of the faces around that do not border each other; the wall
+      // borders both.
+      // A face of a later feature (a thread cut across the chamfer) is no face of the edge: the edge was there before it.
+      if (around.length > 2) {
+        const earlier = around.filter((h) => h.names.some((nm) => nm[0].feature < f.record.id));
+        if (earlier.length >= 2) around = earlier;
+      }
+      if (around.length > 2) {
+        const apart: SolidFace[][] = [];
+        for (let a = 0; a < around.length; a++) for (let b = a + 1; b < around.length; b++) if (!around[a].nb.includes(around[b].id) && !around[b].nb.includes(around[a].id)) apart.push([around[a], around[b]]);
+        if (apart.length === 1) around = apart[0];
+      }
+      // A chamfer round the opening of a notch, along the faces of one feature that meet the one face of another: an edge for
+      // each of the faces of the notch, with the face it opens in.
+      if (around.length > 2) {
+        const feat = new Map<number, SolidFace[]>();
+        for (const h of around) feat.set(h.names[0][0].feature, [...(feat.get(h.names[0][0].feature) ?? []), h]);
+        const groups = [...feat.values()];
+        const hub = groups.length === 2 ? groups.find((x) => x.length === 1) : undefined;
+        const spokes = hub ? groups.find((x) => x.length > 1) : undefined;
+        if (hub && spokes) {
+          for (const x of spokes) out.push({ faces: [named(hub[0]), named(x), named(hub[0]), named(x)] });
+          continue;
+        }
+      }
       if (around.length !== 2) return null;
       out.push({ faces: [named(around[0]), named(around[1]), named(around[0]), named(around[1])] });
     }
-    return out;
+    return out.length ? out : null;
   }
 
   /** True if a face of each of the first two names of the edge borders the other in the stored solid. */
@@ -4787,6 +4890,62 @@ export function circularParams(params: Record<string, number>): { count: number 
   }
   return { count, angles };
 }
+
+/**
+ * The check of a part with a sweep along a helix (a spring, a thread). The walls are swept B-splines, and the volume of
+ * the stored solid measures differently by about 0.1% with the precision asked of the integral, so a fixed small limit
+ * on the volume cannot tell a right part from a wrong one. The part matches when (1) sample points of every face of each
+ * solid, the vertices of a fine mesh with several on every face (at least eight a turn along a swept wall, and several
+ * across it), lie within 0.005 mm of the surface of the other solid, so that a missing turn or a pitch 2% off fails, and
+ * (2) the volumes agree to twice the spread of the stored volume between two precisions plus the usual allowance.
+ */
+export function helixCheck(body: any, target: any, allowed: number): { ok: boolean; reason: string; note: string; gap: number; maxDist: number } {
+  const rebuilt = K.preciseVolume(body, 1e-6);
+  const v6 = K.preciseVolume(target, 1e-6), v8 = K.preciseVolume(target, 1e-8);
+  const gap = Math.abs(rebuilt - v6);
+  const tol = allowed + 2 * Math.abs(v6 - v8);
+  const maxDist = Math.max(surfaceGap(body, target), surfaceGap(target, body));
+  const note = `Helix part: points of the faces lie at most ${maxDist.toPrecision(2)} mm from the other solid; the volumes differ by ${((100 * gap) / v6).toPrecision(2)}% (the stored volume is good to ${((100 * Math.abs(v6 - v8)) / v6).toPrecision(2)}%)`;
+  if (!(maxDist <= HELIX_POINTS)) return { ok: false, reason: `Points of the faces of the rebuilt part and of the stored solid lie up to ${maxDist.toPrecision(2)} mm from each other's surface`, note, gap, maxDist };
+  if (gap > tol) return { ok: false, reason: `The rebuilt part differs from the stored solid by ${((100 * gap) / v6).toPrecision(2)}% of the volume`, note, gap, maxDist };
+  return { ok: true, reason: "", note, gap, maxDist };
+}
+
+/** The most that sample points of the faces of `a` lie from the faces of `b` (Infinity when a face cannot be sampled). */
+export function surfaceGap(a: any, b: any): number {
+  // The distance to the faces of b, not to the solid, which says 0 for a point inside it.
+  const shell = R.makeCompound(b.faces);
+  let worst = 0;
+  try {
+    const faces: any[] = a.faces;
+    const pts: V3[][] = faces.map((f) => {
+      const vs = f.mesh({ tolerance: 0.002, angularTolerance: 0.25 }).vertices as ArrayLike<number>;
+      const out: V3[] = [];
+      for (let i = 0; i + 2 < vs.length; i += 3) out.push([vs[i], vs[i + 1], vs[i + 2]]);
+      return out;
+    });
+    const total = pts.reduce((t, p) => t + p.length, 0);
+    const step = Math.max(1, Math.floor(total / 2500));
+    for (const list of pts) {
+      // At least a few on every face; a long face is thinned to the step.
+      const k = Math.max(1, Math.min(step, Math.floor(list.length / 6)));
+      for (let i = 0; i < list.length; i += k) {
+        const pt = K.vertex(list[i]);
+        try {
+          const d = K.distance(pt, shell)?.distance ?? Infinity;
+          if (d > worst) worst = d;
+        } finally {
+          pt.delete?.();
+        }
+      }
+      if (!list.length) return Infinity;
+    }
+  } finally {
+    if (!K.native) shell.delete?.();
+  }
+  return worst;
+}
+
 
 /** Read a SolidWorks part as Mill features. The geometry kernel must be loaded. */
 export async function importFeatures(bytes: Uint8Array): Promise<FeatureImport> {
