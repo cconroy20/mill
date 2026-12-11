@@ -792,7 +792,7 @@ function calloutBlock(lines: string[], p0: V2, p1: V2, side: number): { stack: B
 function faceTarget(a: V2, b: V2, out: V2, square: boolean): Target {
   const cands: Cand[] = [];
   const at = (f: number): V2 => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
-  for (const f of [0.5, 0.35, 0.65, 0.25, 0.75]) for (const deg of square ? [0] : [0, 30, -30, 45, -45]) {
+  for (const f of [0.5, 0.35, 0.65, 0.25, 0.75, 0.1, 0.9]) for (const deg of square ? [0] : [0, 30, -30, 45, -45]) {
     const r = (deg * Math.PI) / 180;
     cands.push({ p0: at(f), d: [out[0] * Math.cos(r) - out[1] * Math.sin(r), out[0] * Math.sin(r) + out[1] * Math.cos(r)] });
   }
@@ -1922,6 +1922,8 @@ interface Obstacle {
 interface TextObstacle {
   box: Box;
   key?: string;
+  /** The name of a view or a detail: a leader never runs through it. */
+  title?: boolean;
 }
 
 interface Ctx {
@@ -2130,6 +2132,8 @@ interface Plan {
   /** The size of the arrangement with the dimensions, paper mm. */
   gw: number;
   gh: number;
+  /** Each view with its dimensions, where the arrangement puts it on the sheet, paper mm. */
+  parts: Box[];
 }
 
 function titleBlockHeight(meta: PartMeta, st: DrawingSettings): number {
@@ -2323,7 +2327,7 @@ function arrange(sh: { size: SheetSize; w: number; h: number }, s: number, geo: 
     for (const x of xs) {
       const moved = parts.map((p) => ({ x0: p.x0 + x, y0: p.y0 + y, x1: p.x1 + x, y1: p.y1 + y }));
       if (!hits(moved) || (loose && x === xs[0] && y === ys[0])) {
-        return { X0: X0 + x, Y0: Y0 + y, XR: XR + x, XL: XL + x, XB: XB + x, YT: YT + y, YB: YB + y, sheet: sh, scale: s, fits: fitsArea && !hits(moved), gw, gh };
+        return { X0: X0 + x, Y0: Y0 + y, XR: XR + x, XL: XL + x, XB: XB + x, YT: YT + y, YB: YB + y, sheet: sh, scale: s, fits: fitsArea && !hits(moved), gw, gh, parts: moved };
       }
     }
   }
@@ -2593,7 +2597,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   };
   /** The arrangement of the views `members` on sheet k; null when they do not fit (unless `loose`). */
   const arrangeSheet = (k: number, sh: { size: SheetSize; w: number; h: number }, s: number, members: AnyView[], loose: boolean, notes: boolean): Plan | null => {
-    if (!members.length) return { X0: 0, Y0: 0, XR: 0, XL: 0, XB: 0, YT: 0, YB: 0, sheet: sh, scale: s, fits: true, gw: 0, gh: 0 };
+    if (!members.length) return { X0: 0, Y0: 0, XR: 0, XL: 0, XB: 0, YT: 0, YB: 0, sheet: sh, scale: s, fits: true, gw: 0, gh: 0, parts: [] };
     const here = new Set(members);
     const d0 = depthsOf(s);
     const under = (v: AnyView) => (labeled(v, here) ? LABEL_ROOM : v === secName ? LABEL_ROOM + (cutHost && !here.has(cutHost) ? TITLE_LINE : 0) : 0);
@@ -2695,6 +2699,97 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   }
   const dp = depthsAt(s);
 
+  // A projected view whose positions crowd at the sheet scale, six or more of the ordinates of a side (and most of
+  // them) spreading apart on jogged extension lines, is drawn by itself at the smallest standard scale at which they
+  // stand straight, from 1.5 to four times the sheet scale. It stands out of projection, under its name and scale (ASME Y14.3), and the other views on
+  // its sheet are arranged without it. The front view and the section keep the sheet scale. A scale chosen for a view
+  // by hand is kept; 0 keeps the view in projection.
+  const BIG_LABEL = LABEL_GAP + CAP * VIEW_H + TITLE_LINE + 3; // the name and scale under an enlarged view
+  const BIG_ROOM = 8; // paper mm kept clear around an enlarged view and its dimensions
+  /** The size of view v at scale q with its dimensions and the name and scale under them, paper mm. */
+  const bigSize = (v: AnyView, q: number) => {
+    const rg = rangeOf(v, ext);
+    const dv = depthsOf(q)[v];
+    return { w: (rg.u[1] - rg.u[0]) * q + dv.left + dv.right, h: (rg.v[1] - rg.v[0]) * q + dv.bottom + dv.top + BIG_LABEL, dv };
+  };
+  /** The scale chosen for a view by hand, if any (0: in projection). */
+  const viewScaleOf = (v: AnyView): number | undefined => (st.viewScales as Partial<Record<AnyView, number>> | undefined)?.[v];
+  /** The lower left corner of each enlarged view as placed, before any move by hand. */
+  const bigAt = new Map<AnyView, V2>();
+  const crowdedAt = (v: AnyView, q: number): boolean => {
+    const rg = rangeOf(v, ext);
+    return SIDES.some((sd) => {
+      const pos = ordinatesOf(stacks[v][sd], "ordinate");
+      if (pos.length < 3) return false;
+      const plan = ordinatePlan(withDatum(pos, (sd === "top" || sd === "bottom" ? rg.u : rg.v)[0]), st, q);
+      const jogged = [...plan.shift.values()].filter((d) => d !== 0).length;
+      return jogged >= 6 && 2 * jogged >= plan.shift.size;
+    });
+  };
+  const enlarged = new Map<AnyView, number>();
+  if (anyOrtho) {
+    for (const v of drawn) {
+      if (v === "front" || v === secName) continue;
+      const asked = viewScaleOf(v);
+      if (typeof asked === "number" && Number.isFinite(asked)) {
+        if (asked > s * (1 + 1e-9)) enlarged.set(v, asked);
+        continue;
+      }
+      if (!crowdedAt(v, s)) continue;
+      const q = [...SCALES].reverse().find((x) => x >= 1.5 * s * (1 - 1e-9) && x <= 4 * s * (1 + 1e-9) && !crowdedAt(v, x));
+      if (q) enlarged.set(v, q);
+    }
+    // Each enlarged view takes the clear space of its sheet nearest the place it would have in projection, with its
+    // dimensions and its name and scale under them; an automatic enlargement steps down, to no less than 1.5 times
+    // the sheet scale, to find room. A view that finds none stays in projection.
+    const area: Box = { x0: MARGIN + PAD, y0: MARGIN + PAD, x1: sheet.w - MARGIN - PAD, y1: sheet.h - MARGIN - PAD };
+    const HOME: Record<AnyView, V2> = { front: [0, 0], top: [0, 1], bottom: [0, -1], right: [1, 0], back: [1, 0], left: [-1, 0] };
+    for (const k of new Set([...enlarged.keys()].map((v) => sheetOf[v]))) {
+      for (let pass = 0; pass < 3; pass++) {
+        const mine = [...enlarged.keys()].filter((v) => sheetOf[v] === k);
+        if (!mine.length) break;
+        const p = arrangeSheet(k, sheet, s, membersOf(k).filter((v) => !enlarged.has(v)), false, k === 0 && !!blocks.notes);
+        if (!p) {
+          for (const v of mine) enlarged.delete(v);
+          break;
+        }
+        const space = new FreeSpace(sheet.w, sheet.h);
+        for (const b of blockList(k ? contBlocks(sheet.w) : blocks)) space.box(b.x0 - 5, b.y0 - 5, b.x1 + 5, b.y1 + 5);
+        for (const b of p.parts) space.box(b.x0 - GAP_X / 2, b.y0 - GAP_Y / 2, b.x1 + GAP_X / 2, b.y1 + GAP_Y / 2);
+        const front: Box | null = membersOf(k).includes("front") ? { x0: p.X0, y0: p.Y0, x1: p.X0 + geo.W * s, y1: p.Y0 + geo.H * s } : null;
+        let dropped = false;
+        for (const v of mine) {
+          const asked = typeof viewScaleOf(v) === "number";
+          const steps = asked ? [enlarged.get(v)!] : [...SCALES].reverse().filter((x) => x >= 1.5 * s * (1 - 1e-9) && x <= enlarged.get(v)! * (1 + 1e-9)).reverse();
+          let found = false;
+          for (const q of steps) {
+            // With room around it for the callouts placed later (a datum frame, the letter of a detail).
+            const { w: w0, h: h0, dv } = bigSize(v, q);
+            const w = w0 + 2 * BIG_ROOM;
+            const h = h0 + 2 * BIG_ROOM;
+            const d = HOME[v];
+            const home: V2 = front ? [(front.x0 + front.x1) / 2 + d[0] * ((front.x1 - front.x0 + w) / 2 + 20), (front.y0 + front.y1) / 2 + d[1] * ((front.y1 - front.y0 + h) / 2 + 20)] : [(area.x0 + area.x1) / 2, (area.y0 + area.y1) / 2];
+            const spot = space.find(w, h, area, (x, y) => Math.hypot(x + w / 2 - home[0], y + h / 2 - home[1]) / 1000);
+            if (!spot?.clear) continue;
+            space.box(spot.x, spot.y, spot.x + w, spot.y + h);
+            enlarged.set(v, q);
+            bigAt.set(v, [spot.x + BIG_ROOM + dv.left, spot.y + BIG_ROOM + BIG_LABEL + dv.bottom]);
+            found = true;
+            break;
+          }
+          if (!found) {
+            enlarged.delete(v);
+            dropped = true;
+          }
+        }
+        if (!dropped) {
+          plans[k] = p;
+          break;
+        }
+      }
+    }
+  }
+
   /** A sheet as it is drawn: its arrangement, its primitives and the parts of it that can be dragged. */
   interface Page {
     k: number;
@@ -2720,7 +2815,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
           const [text, leader, clr] = cost ?? LAYER_COST[p.layer ?? "VISIBLE"] ?? LAYER_COST.VISIBLE;
           for (const seg of segsOf(p)) self.obstacles.push({ seg, id: seg.toString(), text, leader, clr, key });
         }
-        if (p.t === "text" && obstacle) self.texts.push({ box: textBox(p), key });
+        if (p.t === "text" && obstacle) self.texts.push({ box: textBox(p), key, ...(p.layer === "TITLE" ? { title: true } : {}) });
       },
     };
     return self;
@@ -2739,7 +2834,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
 
   // Views, where the arrangement of their sheet puts them and then as far as they were moved by hand (see viewOffsets).
   const mv = st.moves ?? {};
-  const off = viewOffsets(mv, shown.front && shown.right, (a, b) => sheetOf[a] !== sheetOf[b]);
+  // An enlarged view stands apart from the others: no view carries it, and it carries none.
+  const off = viewOffsets(mv, shown.front && shown.right, (a, b) => sheetOf[a] !== sheetOf[b] || enlarged.has(a) || enlarged.has(b));
   const planOfView = (v: AnyView) => pages[sheetOf[v]].plan;
   const at: Record<AnyView, V2> = {
     front: [planOfView("front").X0 + off.front[0], planOfView("front").Y0 + off.front[1]],
@@ -2749,6 +2845,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     back: [planOfView("back").XB + off.back[0], planOfView("back").Y0 + off.back[1]],
     bottom: [planOfView("bottom").X0 + off.bottom[0], planOfView("bottom").YB + off.bottom[1]],
   };
+  for (const [v, p] of bigAt) at[v] = [p[0] + off[v][0], p[1] + off[v][1]];
   const scaleOf = (name: AnyView | "iso"): number | undefined => {
     const v = st.scales?.[name];
     return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
@@ -2760,8 +2857,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     use(sheetOf[name]);
     c.grp = `view:${name}`;
     const rg = rangeOf(name, ext);
-    // The projected views all take the scale of the sheet.
-    const sv = s;
+    // The projected views take the scale of the sheet, but for an enlarged view.
+    const sv = enlarged.get(name) ?? s;
     const ox = x0;
     const oy = y0;
     const fr = { name, u0: refU, v0: refV, x: ox, y: oy, s: sv, box: { x0: 0, y0: 0, x1: 0, y1: 0 } };
@@ -2929,16 +3026,20 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     return low;
   };
 
-  // The name under a view on a sheet without the front view, in the room kept for it under the dimensions. The
-  // callouts, placed later, keep clear of it.
+  // The name under a view on a sheet without the front view, in the room kept for it under the dimensions, and the
+  // name and scale under an enlarged view (TOP VIEW, SCALE 6:1). The callouts, placed later, keep clear of them.
   for (const pv of placed) {
-    const here = new Set(placed.filter((q) => q.pg === pv.pg).map((q) => q.name));
-    if (!labeled(pv.name, here)) continue;
+    const here = new Set(placed.filter((q) => q.pg === pv.pg && !enlarged.has(q.name)).map((q) => q.name));
+    const big = enlarged.has(pv.name);
+    if (!big && !labeled(pv.name, here)) continue;
     use(pv.pg);
     c.grp = `view:${pv.name}`;
-    const name = VIEW_LABEL[pv.name];
-    const low = lowUnder(pv, textWidth(name, VIEW_H) / 2 + 2);
-    c.add({ t: "text", p: [(pv.pb.x0 + pv.pb.x1) / 2, low - LABEL_GAP - CAP * VIEW_H], h: VIEW_H, s: name, align: "c", layer: "TITLE" });
+    const lines = [{ s: VIEW_LABEL[pv.name], h: VIEW_H }, ...(big ? [{ s: `SCALE ${scaleLabel(pv.s)}`, h: TEXT_H }] : [])];
+    let y = lowUnder(pv, Math.max(...lines.map((l) => textWidth(l.s, l.h))) / 2 + 2) - LABEL_GAP - CAP * VIEW_H;
+    for (const l of lines) {
+      c.add({ t: "text", p: [(pv.pb.x0 + pv.pb.x1) / 2, y], h: l.h, s: l.s, align: "c", layer: "TITLE" });
+      y -= TITLE_LINE;
+    }
   }
 
   // The section label under the section view: SECTION A-A and, when the cutting line stands on another sheet, where.
@@ -2958,7 +3059,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // title block.
   const isoVis = hasIso ? vis(clean(views.iso!)) : [];
   const sheetArea: Box = { x0: MARGIN + PAD, y0: MARGIN + PAD, x1: sheet.w - MARGIN - PAD, y1: sheet.h - MARGIN - PAD };
-  const pvOn = (k: number, n: AnyView) => placed.find((p) => p.name === n && p.pg === k);
+  // The corner is found from the views in projection; the enlarged views keep it clear as detail views do.
+  const pvOn = (k: number, n: AnyView) => placed.find((p) => p.name === n && p.pg === k && !enlarged.has(n));
   const isoRegion = (k: number): Box => {
     const bl = pages[k].blocks;
     const tbBox = bl.title;
@@ -2990,6 +3092,15 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // space near the view, inside a circle of their own, over the label DETAIL B (2:1). They are placed before the
   // isometric view, which then keeps clear of them. A detail stands on the sheet of its view unless put on another.
   const detailBoxes: Box[][] = pages.map(() => []);
+  // An enlarged view with its dimensions, its label and the room kept around them for its callouts.
+  const bigBoxes: Box[][] = pages.map(() => []);
+  for (const pv of placed) {
+    if (!enlarged.has(pv.name)) continue;
+    const d = depthsOf(pv.s)[pv.name];
+    const b = inflate({ x0: pv.pb.x0 - d.left, y0: pv.pb.y0 - d.bottom - BIG_LABEL, x1: pv.pb.x1 + d.right, y1: pv.pb.y1 + d.top }, BIG_ROOM);
+    detailBoxes[pv.pg].push(b);
+    bigBoxes[pv.pg].push(b);
+  }
   let detailsFit = true;
   /** Free space on sheet k: clear of its lines, texts, views and blocks. */
   const freeSpace = (k: number): FreeSpace => {
@@ -2999,6 +3110,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     for (const t of pg.c.texts) space.box(t.box.x0, t.box.y0, t.box.x1, t.box.y1);
     for (const pv of placed) if (pv.pg === k) space.box(pv.pb.x0, pv.pb.y0, pv.pb.x1, pv.pb.y1);
     for (const b of pg.blockBoxes) space.box(b.x0 - 5, b.y0 - 5, b.x1 + 5, b.y1 + 5);
+    for (const b of bigBoxes[k]) space.box(b.x0, b.y0, b.x1, b.y1);
     return space;
   };
 
@@ -3099,13 +3211,19 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
         let k = 0;
         if (b.x0 < sheetArea.x0 || b.x1 > sheetArea.x1 || b.y0 < sheetArea.y0 || b.y1 > sheetArea.y1) k += 100;
         if (P.blockBoxes.some((q) => boxesHit(b, q))) k += 100;
+        // Inside the outline of the view, the letter reads as a mark on the part.
+        if (boxesHit(b, inflate(pv.pb, -0.5))) k += 6;
         const hit = inflate(b, 0.5);
         for (const o of c.obstacles) {
           if (segHitsBox(o.seg[0], o.seg[1], hit)) k += o.text;
           // A leader may cross extension lines; across the lines of the part it would read as part of the view.
           if (lead && segsCross(o.seg, lead)) k += o.text < 10 ? 2 : 0.6;
+          // Along a line, it reads as part of that line.
+          if (lead && segsAlong(lead, o.seg)) k += 4;
         }
-        for (const t of c.texts) if (boxesHit(hit, t.box) || (lead && segHitsBox(lead[0], lead[1], inflate(t.box, 0.3)))) k += 10;
+        // A leader through a value strikes the value out.
+        for (const t of c.texts) if (boxesHit(hit, t.box)) k += 10;
+        else if (lead && segHitsBox(lead[0], lead[1], inflate(t.box, 0.3))) k += 20;
         return k;
       };
       const out = R0 + 1.2;
@@ -3212,6 +3330,25 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       const above = { ...reg, y0: Math.max(reg.y0, b.y1) };
       reg = [left, rightOf, below, above].reduce((m, q) => (roomOf(q) > roomOf(m) ? q : m));
     }
+    // A corner too small for the view, as where an enlarged view stands in it, gives way to the clear space nearest
+    // the corner, at the largest size that finds one. The callouts placed later keep room beside the views.
+    if (!(reg.x1 - reg.x0 >= 40 && reg.y1 - reg.y0 - 8 >= 40) && !mv.iso && !scaleOf("iso") && !(meta.assembly?.balloons ?? []).length) {
+      const space = freeSpace(isoK);
+      for (const pv of placed) if (pv.pg === isoK) space.box(pv.pb.x0 - 12, pv.pb.y0 - 12, pv.pb.x1 + 12, pv.pb.y1 + 12);
+      for (const b of detailBoxes[isoK]) space.box(b.x0 - 4, b.y0 - 4, b.x1 + 4, b.y1 + 4);
+      const bw = bI.x1 - bI.x0;
+      const bh = bI.y1 - bI.y0;
+      for (let si = s; Math.min(bw, bh) * si >= 0.9 * 40 || si === s; si *= 0.85) {
+        const W = Math.max(40, (bw * si) / 0.9);
+        const H = Math.max(40, (bh * si) / 0.9) + 8;
+        const spot = space.find(W, H, sheetArea, (x, y) => Math.hypot(x + W - sheetArea.x1, y + H - sheetArea.y1) / 1000);
+        if (spot?.clear) {
+          reg = { x0: spot.x, y0: spot.y, x1: spot.x + W, y1: spot.y + H };
+          break;
+        }
+        if (Math.min(bw, bh) * si * 0.85 < 0.9 * 40) break;
+      }
+    }
     const rx0 = reg.x0;
     const ry0 = reg.y0;
     const rx1 = reg.x1;
@@ -3308,8 +3445,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
             }
             if (best && cost >= best.cost) continue;
             for (const o of c.texts) {
-              if (textHits.some((b) => boxesHit(b, o.box))) cost += 10;
-              else if (segHitsBox(cand.p0, p1, inflate(o.box, 0.4)) || (!opt.term && segHitsBox(p1, p2, inflate(o.box, 0.4)))) cost += 6;
+              if (textHits.some((b) => boxesHit(b, o.box))) cost += o.title ? 30 : 10;
+              else if (segHitsBox(cand.p0, p1, inflate(o.box, 0.4)) || (!opt.term && segHitsBox(p1, p2, inflate(o.box, 0.4)))) cost += o.title ? 20 : 6;
             }
             // Text inside a hole, slot or pocket is worse than text over the plain part, which is worse than text outside.
             const pts: V2[] = [[(tbx.x0 + tbx.x1) / 2, (tbx.y0 + tbx.y1) / 2], [tbx.x0, tbx.y0], [tbx.x1, tbx.y0], [tbx.x0, tbx.y1], [tbx.x1, tbx.y1]];
@@ -4229,7 +4366,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
 
   // Anything moved by hand must stay inside the border.
   let inside = true;
-  if (Object.keys(mv).length || Object.keys(st.scales ?? {}).length || st.details.some((d) => d.at) || (st.notes ?? []).some((n) => n.at) || Object.values(st.overrides).some((o) => o.at || o.offset)) {
+  if (Object.keys(mv).length || Object.keys(st.scales ?? {}).length || Object.keys(st.viewScales ?? {}).length || st.details.some((d) => d.at) || (st.notes ?? []).some((n) => n.at) || Object.values(st.overrides).some((o) => o.at || o.offset)) {
     outside: for (const pg of pages) {
       for (const p of pg.c.out) {
         if (!p.grp) continue;

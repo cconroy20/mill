@@ -9,7 +9,7 @@ import type { Prim, SheetPrim } from "../src/dxf.ts";
 import { holeNotes, chamferNotes } from "../src/holes.ts";
 import { drawingCheck, drawingSheet, fmtDim, layoutSheet, sheetToDXF, sheetToPDF, textBox } from "../src/drawing.ts";
 import { sheetToSVG } from "../src/drawingui.ts";
-import { drawingOf } from "../src/model.ts";
+import { drawingOf, scaleLabel } from "../src/model.ts";
 import type { V2 } from "../src/model.ts";
 import type { Sheet } from "../src/drawing.ts";
 import { textWidth } from "../src/pdf.ts";
@@ -977,6 +977,41 @@ test("a set of grooves too narrow on the sheet gets a detail view of one groove,
   // A detail added by hand keeps its letter; the detail of the grooves takes the next.
   const both = drawingSheet(eng.body, meta, { ...drawingOf(), details: [{ view: "top", c: [2, 2], r: 2, k: 2 }] }, inv);
   assert.ok(texts(both.prims, "TITLE").includes("DETAIL C"));
+  eng.dispose();
+});
+
+test("a view whose positions crowd at the sheet scale is drawn apart at a larger scale, under its name and scale", () => {
+  // Eleven grooves 0.8 apart across the 9.3 mm end of a bar 35 long: the end view is crowded at the scale of the bar.
+  const d = 0.2 / Math.tan(Math.PI / 8);
+  const pts: number[][] = [[0, 0], [9.3, 0], [9.3, 2.75]];
+  for (let i = 10; i >= 0; i--) pts.push([0.8 + 0.8 * i, 2.75], [0.6 + 0.8 * i, 2.75 - d], [0.4 + 0.8 * i, 2.75]);
+  pts.push([0, 2.75]);
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "poly", pts }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 35, op: "add" },
+  ]);
+  const inv = inventory(eng.body, eng.recognizeHoles());
+  const meta = { name: "g", date: "x" };
+  const frame = (q: Sheet, v: string) => q.frames.find((f) => f.name === v)!;
+  const sh = drawingSheet(eng.body, meta, undefined, inv);
+  const top = frame(sh, "top");
+  assert.ok(top.s >= 1.5 * sh.scale, `top ${top.s}, sheet ${sh.scale}`);
+  assert.equal(frame(sh, "right").s, sh.scale, "the right view stays at the sheet scale");
+  const title = texts(sh.prims, "TITLE");
+  assert.ok(title.includes("TOP VIEW") && title.includes(`SCALE ${scaleLabel(top.s)}`), title.join(" | "));
+  assert.ok(title.some((t) => t.startsWith("ISOMETRIC")), "the isometric view finds room elsewhere");
+  assert.deepEqual(gapsOf(inv, sh.cover), []);
+  // 0 keeps the view in projection at the sheet scale; a scale given by hand is kept.
+  const flat = drawingSheet(eng.body, meta, { ...drawingOf(), viewScales: { top: 0 } }, inv);
+  assert.equal(frame(flat, "top").s, flat.scale);
+  assert.ok(Math.abs(frame(flat, "top").x - frame(flat, "front").x) < 1e-6, "above the front view");
+  assert.ok(!texts(flat.prims, "TITLE").includes("TOP VIEW"));
+  const eight = drawingSheet(eng.body, meta, { ...drawingOf(), viewScales: { top: 8 } }, inv);
+  assert.equal(frame(eight, "top").s, 8);
+  // A move of the front view carries the right view but not the enlarged view.
+  const mv = drawingSheet(eng.body, meta, { ...drawingOf(), moves: { front: [10, 0] } }, inv);
+  assert.ok(Math.abs(frame(mv, "front").x - frame(sh, "front").x - 10) < 1e-6 && Math.abs(frame(mv, "right").x - frame(sh, "right").x - 10) < 1e-6);
+  assert.ok(Math.abs(frame(mv, "top").x - top.x) < 1e-6 && Math.abs(frame(mv, "top").y - top.y) < 1e-6);
   eng.dispose();
 });
 
