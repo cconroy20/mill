@@ -202,7 +202,7 @@ export function suppressedAt(b: Uint8Array, i: number): boolean {
   return u32(b, c + 12 + 2 * count) === 1;
 }
 
-export function readTree(stream: Uint8Array, solid: SolidFaces | null, config: Uint8Array | null = null): SwTree {
+export function readTree(stream: Uint8Array, solid: SolidFaces | null, config: Uint8Array | null = null, keywords: Uint8Array | null = null): SwTree {
   const b = stream;
   const s = byteString(b);
   const configured = new Map<string, { b: Uint8Array; s: string; lo: number; hi: number }>();
@@ -416,6 +416,7 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null, config: U
     }
     features.push(feat);
   });
+  if (config && keywords) readRenamedLengths(features, config, keywords);
   readEndSpecs(b, s, features);
   for (const f of features) {
     const bodies = readBodies(b, f.record, f.span[1]);
@@ -490,6 +491,32 @@ function bodiesIn(b: Uint8Array, from: number, to: number, j: number, makes: boo
     return out;
   }
   return null;
+}
+
+/**
+ * The depth of an extrude whose dimension the user renamed. Such a dimension is named in the KeyWords XML under its
+ * feature (<Extrusion Name="Boss-Extrude1"><Dimension Name="Lg">) and its value is an object of the base stream (name,
+ * the double 2.0, FF FF FF FF, four zeros, an empty string, two zeros, the value in meters). The feature record holds
+ * no D1 then. Only a feature with no parameter and one length that is not an angle is read.
+ */
+function readRenamedLengths(features: SwFeature[], config: Uint8Array, keywords: Uint8Array): void {
+  const xml = byteString(keywords);
+  const cs = byteString(config);
+  for (const m of xml.matchAll(/<(?:Extrusion|Feature)[^>]*? Name="([^"]+)"[^>]*>((?:<Dimension [^>]*>[^<]*<\/Dimension>)+)/g)) {
+    const f = features.find((g) => g.record.name === m[1]);
+    if (!f || Object.keys(f.params).length || !/Extru|ICE|Cut_c/.test(f.record.cls + f.record.name)) continue;
+    const dims = [...m[2].matchAll(/<Dimension Name="([^"]+)">([^<]*)</g)].filter((d) => !/[^\d.eE+-]/.test(d[2]));
+    if (dims.length !== 1) continue;
+    const name = dims[0][1];
+    let want = "\xff\xfe\xff" + String.fromCharCode(name.length);
+    for (const c of name) want += c + "\0";
+    const at = cs.indexOf(want);
+    if (at < 0 || cs.indexOf(want, at + 1) >= 0) continue;
+    const e = at + want.length;
+    if (f64(config, e) !== 2 || u32(config, e + 8) !== 0xffffffff) continue;
+    const v = f64(config, e + 22);
+    if (Number.isFinite(v) && v > 0) f.params.D1 = v;
+  }
 }
 
 /** The points and segments of the entity records between two offsets. */
