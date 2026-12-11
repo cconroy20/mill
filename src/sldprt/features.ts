@@ -2925,7 +2925,16 @@ export class FeatureImporter {
     const at = s.indexOf("moSingleFaceRef_w", f.span[0]);
     const group = at >= 0 && at < f.span[1] ? f.faceGroups?.find((g) => g.at > at) : undefined;
     const name = group?.names[0];
-    if (!name) throw new Fail("The face that the split goes through is not read yet");
+    if (!name) {
+      const plane = this.splitPlane(f);
+      if (!plane) throw new Fail("The face that the split goes through is not read yet");
+      const id = `sw${f.record.id}`;
+      const feature = { id, name: f.record.name, type: "splitbody", body, at: plane } as Feature;
+      this.choose(f, "other", [{ label: `${body} split by a plane`, feature }], "both");
+      this.made.set(f.record.id, { id, kind: "other", split: true });
+      this.splitPieces.set(f.record.id, [body, id, `${id}:2`]);
+      return;
+    }
     const m = this.solidFaces(name).map((g) => this.findFace(name, null, g)).find((x): x is FaceMeta => !!x) ?? this.findFace(name, null);
     if (!m) throw new Fail("The face that the split goes through was not found");
     const id = `sw${f.record.id}`;
@@ -2934,6 +2943,29 @@ export class FeatureImporter {
     this.choose(f, "other", [{ label: `${body} split by a face`, feature }], "both");
     this.made.set(f.record.id, { id, kind: "other", split: true });
     this.splitPieces.set(f.record.id, [body, id, `${id}:2`]);
+  }
+
+  /**
+   * A split by a reference plane (the record holds a plane reference, no face): the stored solid keeps the face the cut
+   * made, and its plane is the tool. The piece on the side the tool's normal points to is the first version; a face of
+   * the second piece (cut value 1) has its outward normal along the tool's normal. Only a plane square to an axis, with
+   * a normal along the base plane's own, is read; the version order would be wrong otherwise.
+   */
+  private splitPlane(f: SwFeature): { kind: "base"; name: "XY" | "XZ" | "YZ"; offset: number } | null {
+    for (const g of this.solid?.faces ?? []) {
+      if (g.type !== "PLANE" || !g.p || !g.n) continue;
+      const nm = g.names.find((x) => x.some((p) => p.feature === f.record.id));
+      const mine = nm?.find((p) => p.feature === f.record.id);
+      if (!mine) continue;
+      const second = mine.values[1] === 1;
+      const n = second ? g.n : scale(g.n, -1);
+      const bases = [["XY", [0, 0, 1]], ["XZ", [0, -1, 0]], ["YZ", [1, 0, 0]]] as const;
+      for (const [name, bn] of bases) {
+        if (dot(n, bn as unknown as V3) < 1 - 1e-9) continue;
+        return { kind: "base", name, offset: dot(g.p, bn as unknown as V3) };
+      }
+    }
+    return null;
   }
 
   /** Body-Delete/Keep: the bodies the record lists are removed (read as a delete; Mill's keep is not written by the reader). */
