@@ -831,7 +831,7 @@ function toolHelix(): void {
       lines: [
         "A helix is the path of a sweep for a spring or a thread. It turns about the center of a circle.",
         "1. Click Profile and draw one circle, on the plane the helix starts from.",
-        "2. Click Helix. Then draw the cross-section where the helix starts and click Sweep.",
+        "2. Click Datum > Helix. Then draw the cross-section where the helix starts and click Sweep.",
       ],
     });
     return;
@@ -1034,6 +1034,7 @@ function datumMenu(): void {
   menu.append(
     entry("Plane", "A plane offset from a plane or a flat face, or turned about an edge of the face", toolPlane),
     entry("Axis", "A line along a straight edge, through the center of a round edge, or where two flat faces cross", toolAxis),
+    entry("Helix", "A spring or thread path that turns about the center of a circle. Sweep a cross-section along it", toolHelix),
   );
   const btn = document.querySelector('[data-tool="Datum"]') as HTMLElement | null;
   const r = btn?.getBoundingClientRect();
@@ -2648,13 +2649,12 @@ function renderToolbar(): void {
   };
   el.append(
     t("sketch", "Profile", "Draw a profile on a plane or flat face (S)", () => toolSketch(), { active: m.kind === "pickPlane" && !then }),
-    t("datum", "Datum", "Reference planes and axes: planes to draw a profile on or mirror across, and axes to pattern around", () => datumMenu(), { active: m.kind === "pickDatum" }),
+    t("datum", "Datum", "Reference planes, axes and helixes: planes to draw a profile on or mirror across, axes to pattern around, and helixes to sweep a spring or a thread along", () => datumMenu(), { active: m.kind === "pickDatum" || guide?.title === "Helix" }),
     sep(),
     t("extrude", "Extrude", "Extrude a profile. Drag the arrow away from the part to add material, or into the part to cut (E)", () => toolExtrude("add"), { active: then === "add" || then === "cut" }),
     t("revolve", "Revolve", "Revolve a profile around an axis", () => toolRevolve(), { active: then === "revolve" }),
     t("loft", "Loft", "Loft: a solid through two or more profiles on different planes", () => toolLoft(), { active: guide?.title === "Loft" || then === "loft" }),
     t("sweep", "Sweep", "Sweep: carry the cross-section drawn in one profile along the path drawn in another", () => toolSweep(), { active: guide?.title === "Sweep" || then === "sweep" }),
-    t("helix", "Helix", "Helix: a spring or thread path that turns about the center of a circle. Sweep a cross-section along it", () => toolHelix(), { active: guide?.title === "Helix" }),
     t("sheet", "Sheet", "Sheet metal: bend a sheet along a chain of lines, or make a flat plate from a closed shape. Export > Flat Pattern lays the sheet flat", () => toolSheet(), { active: guide?.title === "Sheet metal" || then === "sheet" }),
     sep(),
     t("fillet", "Fillet", "Round edges: click Fillet, then the edges (F)", () => toolEdgeFeature("fillet"), { body: true, active: picking === "fillet" }),
