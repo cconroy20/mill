@@ -2441,6 +2441,18 @@ export class FeatureImporter {
               used = h < 0 ? { flip: true } : {};
             }
           }
+          // The side of the boss in the stored solid (a cylinder about the profile normal that the feature owns) is
+          // stored at the far end of the boss: a boss that grew into a later one has no cap, but still has that point.
+          const own = (this.solid?.faces ?? []).filter((g) => g.type === "CYLINDER" && g.p && g.names.some((nm) => nm[0]?.feature === f.record.id));
+          let ownDepth = 0;
+          for (const g of own) {
+            const h = dot(sub(g.p!, fr.o), fr.n);
+            if (Math.abs(h) > 1e-6 * (1 + Math.abs(h)) && Math.abs(h) > ownDepth) {
+              ownDepth = Math.abs(h);
+              used = h < 0 ? { flip: true } : {};
+            }
+          }
+          if (ownDepth) best = ownDepth;
           if (best < Infinity) found = best;
           // Faces the same distance away on both sides of the profile plane: the boss can run both ways to them.
           if (found && candidates.some((face) => face.planar && Math.abs(Math.abs(dot(face.n, fr.n)) - 1) < 1e-9 && Math.abs(dot(sub(face.c, fr.o), fr.n) + (used.flip ? -1 : 1) * found) < 1e-6 * (1 + found))) both = true;
