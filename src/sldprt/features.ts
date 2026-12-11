@@ -2071,6 +2071,9 @@ export class FeatureImporter {
    * that does no wrong: found by doubling, then by halving. Zero if none does.
    */
   private searchDepth(base: Omit<ExtrudeFeature, "distance">, kind: "extrude" | "cut", dir: { flip?: boolean }): number {
+    // Each trial of the search is a boolean of the part against the stored solid; with free-form (swept) walls in either it
+    // can grow past any memory (the thread of a screw), so such a part is not searched.
+    if (this.splined) return 0;
     // Measured again with cuts that stand off the stored solid by a hair when the first measure finds nothing.
     for (const robust of [false, true]) {
       this.robust = robust;
@@ -2326,7 +2329,8 @@ export class FeatureImporter {
     const ps = sk.profiles.filter((p) => !p.construction);
     const angle = Math.abs(f.params.D3 ?? 0);
     if (ps.length !== 1 || ps[0].type !== "circle" || !(angle > 0 && angle < Math.PI / 2)) return 0;
-    return ps[0].r / Math.tan(angle);
+    // A hair short of the apex: the kernel cannot draft a face down to a point.
+    return (ps[0].r / Math.tan(angle)) * (1 - 1e-3);
   }
 
   /** The versions of an extrude or cut of the profile `sketch`: each depth, direction and end condition to try. */
@@ -2451,6 +2455,13 @@ export class FeatureImporter {
           const own = (this.solid?.faces ?? []).filter((g) => g.type === "CYLINDER" && g.p && g.names.some((nm) => nm[0]?.feature === f.record.id));
           let ownDepth = 0;
           for (const g of own) {
+            const h = dot(sub(g.p!, fr.o), fr.n);
+            if (Math.abs(h) > 1e-6 * (1 + Math.abs(h)) && Math.abs(h) > ownDepth) {
+              ownDepth = Math.abs(h);
+              used = h < 0 ? { flip: true } : {};
+            }
+          }
+          for (const g of (this.solid?.faces ?? []).filter((x) => x.type === "PLANE" && x.p && x.n && Math.abs(Math.abs(dot(x.n, fr.n)) - 1) < 1e-9 && x.names.some((nm) => nm[0]?.feature === f.record.id))) {
             const h = dot(sub(g.p!, fr.o), fr.n);
             if (Math.abs(h) > 1e-6 * (1 + Math.abs(h)) && Math.abs(h) > ownDepth) {
               ownDepth = Math.abs(h);
@@ -2604,6 +2615,9 @@ export class FeatureImporter {
         }
       });
       this.build();
+      const best = Math.min(...gaps);
+      // The only way that builds leans the wrong way: the cone does not lie on the stored cone.
+      if (Number.isFinite(best) && best > 0.05) throw new Fail(`${f.record.name}: the drafted sides do not lie on the stored cone (${best.toPrecision(3)} mm off)`);
       if (Number.isFinite(Math.min(...gaps)) && Math.abs(gaps[0] - gaps[1]) > 1e-4) versions = [versions[gaps[0] < gaps[1] ? 0 : 1]];
     }
     this.choose(f, "draft", versions, "both");
@@ -4053,7 +4067,14 @@ export class FeatureImporter {
     if (!rec) throw new Fail(`The numbers of ${f.record.name} were not found in the file`);
     const wire = rec.wire;
     if (!wire) throw new Fail(`The curve of ${f.record.name} was not found in the file`);
-    const withCircle = f.sketches.map((n) => this.tree.sketches.get(n)).filter((x): x is SwSketch => !!x && x.segments.some((g) => g.kind === "arc" && g.a === g.b));
+    let withCircle = f.sketches.map((n) => this.tree.sketches.get(n)).filter((x): x is SwSketch => !!x && x.segments.some((g) => g.kind === "arc" && g.a === g.b));
+    // The circle of a helix can lie in a sketch that the file lists with a later feature (the nodes of the record refer to
+    // none): the sketch with a circle made last before the helix, since the nodes are numbered in the order they were made.
+    if (!withCircle.length) {
+      const before = [...this.tree.sketches.values()].filter((x) => x.id < f.record.id && x.segments.some((g) => g.kind === "arc" && g.a === g.b));
+      before.sort((p, q) => q.id - p.id);
+      withCircle = before.slice(0, 1);
+    }
     const sk = withCircle[withCircle.length - 1];
     if (!sk) throw new Fail(`The sketch of ${f.record.name} holds no circle`);
     const sw = this.swFrameOf(sk);
