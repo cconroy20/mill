@@ -9,7 +9,7 @@ import type { Prim, SheetPrim } from "../src/dxf.ts";
 import { holeNotes, chamferNotes } from "../src/holes.ts";
 import { drawingCheck, drawingSheet, fmtDim, layoutSheet, sheetToDXF, sheetToPDF, textBox } from "../src/drawing.ts";
 import { sheetToSVG } from "../src/drawingui.ts";
-import { drawingOf } from "../src/model.ts";
+import { drawingOf, scaleLabel } from "../src/model.ts";
 import type { V2 } from "../src/model.ts";
 import type { Sheet } from "../src/drawing.ts";
 import { textWidth } from "../src/pdf.ts";
@@ -664,6 +664,32 @@ test("ordinates: a count on a shared ordinate, the overall size as the last one,
   close.dispose();
 });
 
+test("ordinates: an extension line starts at the outline where the feature stands short of the view edge", () => {
+  // An L seen from its end: the top of the upright leg stands far from the side where the heights are given.
+  const YZ = { kind: "base", name: "YZ" };
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: YZ, profiles: [{ type: "poly", pts: [[0, 0], [29.8, 0], [29.8, 3.4], [3.4, 3.4], [3.4, 23.76], [0, 23.76]] }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 25, op: "add" },
+  ]);
+  const sh = drawingSheet(eng.body, { name: "l", date: "x" });
+  const d = sh.dims.find((q) => q.text === "23.76");
+  assert.ok(d, sh.dims.map((q) => q.text).join(" "));
+  const frame = sh.frames.find((f) => f.name === d.grp?.slice(5));
+  assert.ok(frame, d.grp);
+  // The paper height of the top of the leg, and the visible line along it.
+  const ends = (p: SheetPrim) => [lineOf(p).a, lineOf(p).b];
+  const top = sh.prims.filter((p) => p.t === "line" && p.layer === "VISIBLE" && p.grp === d.grp && ends(p).every((q) => Math.abs(q[1] - frame.box.y1) < 1e-3));
+  assert.equal(top.length, 1, "the top of the leg");
+  const leg = ends(top[0]).map((q) => q[0]);
+  // The extension line runs at that height, from just beside the leg.
+  const ext = sh.prims.filter((p) => p.t === "line" && p.key === d.key);
+  const xs = ext.flatMap((p) => ends(p).filter((q) => Math.abs(q[1] - frame.box.y1) < 1e-3).map((q) => q[0]));
+  const side = Math.min(...xs) > Math.max(...leg) ? 1 : -1;
+  const near = side > 0 ? Math.min(...xs) - Math.max(...leg) : Math.min(...leg) - Math.max(...xs);
+  assert.ok(near > 0 && near < 2, `the extension line starts ${near} mm from the leg`);
+  eng.dispose();
+});
+
 test("slots: one center, one length and one width for each size, with full radii", () => {
   const eng = build([
     { id: "s", type: "sketch", name: "s", plane: XY, profiles: [rectProfile(80, 50)] },
@@ -977,6 +1003,41 @@ test("a set of grooves too narrow on the sheet gets a detail view of one groove,
   // A detail added by hand keeps its letter; the detail of the grooves takes the next.
   const both = drawingSheet(eng.body, meta, { ...drawingOf(), details: [{ view: "top", c: [2, 2], r: 2, k: 2 }] }, inv);
   assert.ok(texts(both.prims, "TITLE").includes("DETAIL C"));
+  eng.dispose();
+});
+
+test("a view whose positions crowd at the sheet scale is drawn apart at a larger scale, under its name and scale", () => {
+  // Eleven grooves 0.8 apart across the 9.3 mm end of a bar 35 long: the end view is crowded at the scale of the bar.
+  const d = 0.2 / Math.tan(Math.PI / 8);
+  const pts: number[][] = [[0, 0], [9.3, 0], [9.3, 2.75]];
+  for (let i = 10; i >= 0; i--) pts.push([0.8 + 0.8 * i, 2.75], [0.6 + 0.8 * i, 2.75 - d], [0.4 + 0.8 * i, 2.75]);
+  pts.push([0, 2.75]);
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "poly", pts }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 35, op: "add" },
+  ]);
+  const inv = inventory(eng.body, eng.recognizeHoles());
+  const meta = { name: "g", date: "x" };
+  const frame = (q: Sheet, v: string) => q.frames.find((f) => f.name === v)!;
+  const sh = drawingSheet(eng.body, meta, undefined, inv);
+  const top = frame(sh, "top");
+  assert.ok(top.s >= 1.5 * sh.scale, `top ${top.s}, sheet ${sh.scale}`);
+  assert.equal(frame(sh, "right").s, sh.scale, "the right view stays at the sheet scale");
+  const title = texts(sh.prims, "TITLE");
+  assert.ok(title.includes("TOP VIEW") && title.includes(`SCALE ${scaleLabel(top.s)}`), title.join(" | "));
+  assert.ok(title.some((t) => t.startsWith("ISOMETRIC")), "the isometric view finds room elsewhere");
+  assert.deepEqual(gapsOf(inv, sh.cover), []);
+  // 0 keeps the view in projection at the sheet scale; a scale given by hand is kept.
+  const flat = drawingSheet(eng.body, meta, { ...drawingOf(), viewScales: { top: 0 } }, inv);
+  assert.equal(frame(flat, "top").s, flat.scale);
+  assert.ok(Math.abs(frame(flat, "top").x - frame(flat, "front").x) < 1e-6, "above the front view");
+  assert.ok(!texts(flat.prims, "TITLE").includes("TOP VIEW"));
+  const eight = drawingSheet(eng.body, meta, { ...drawingOf(), viewScales: { top: 8 } }, inv);
+  assert.equal(frame(eight, "top").s, 8);
+  // A move of the front view carries the right view but not the enlarged view.
+  const mv = drawingSheet(eng.body, meta, { ...drawingOf(), moves: { front: [10, 0] } }, inv);
+  assert.ok(Math.abs(frame(mv, "front").x - frame(sh, "front").x - 10) < 1e-6 && Math.abs(frame(mv, "right").x - frame(sh, "right").x - 10) < 1e-6);
+  assert.ok(Math.abs(frame(mv, "top").x - top.x) < 1e-6 && Math.abs(frame(mv, "top").y - top.y) < 1e-6);
   eng.dispose();
 });
 

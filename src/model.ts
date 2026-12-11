@@ -793,6 +793,12 @@ export interface DrawingSettings {
   sheetCount: number;
   /** Views put on a sheet by hand, numbered from 1; a view without an entry goes where the layout puts it. */
   onSheet: Partial<Record<SheetView, number>>;
+  /**
+   * Projected views drawn by themselves at a scale of their own, larger than the sheet's, out of projection and under
+   * their name and scale. A view without an entry is enlarged when its positions crowd at the sheet scale; 0 keeps it
+   * in projection at the sheet scale. The front view is not enlarged.
+   */
+  viewScales: Partial<Record<"top" | "right" | "left" | "back" | "bottom", number>>;
   /** The left, back and bottom views start off. */
   views: { front: boolean; top: boolean; right: boolean; left: boolean; back: boolean; bottom: boolean; iso: boolean };
   /**
@@ -889,6 +895,7 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   revisions: (d?.revisions ?? []).map((r) => ({ ...r })),
   views: { front: true, top: true, right: true, left: false, back: false, bottom: false, iso: true, ...d?.views },
   onSheet: { ...d?.onSheet },
+  viewScales: { ...d?.viewScales },
   overrides: { ...d?.overrides },
   details: [...(d?.details ?? [])],
   notes: [...(d?.notes ?? [])],

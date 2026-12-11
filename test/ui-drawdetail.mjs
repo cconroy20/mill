@@ -1,5 +1,6 @@
 // Drawing upgrades in the dialog: a detail view placed by a click on a view, then sized; a fit class on a diameter;
-// a thread named on a diameter callout; the detail the sheet makes of a set of narrow grooves, moved and hidden.
+// a thread named on a diameter callout; the detail the sheet makes of a set of narrow grooves, moved and hidden; a
+// crowded view drawn apart at a larger scale, set back to the sheet scale in the panel and moved by itself.
 import assert from "node:assert/strict";
 import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
 
@@ -97,6 +98,29 @@ const grooved = [
   { id: "e1", type: "extrude", name: "Extrude 1", sketch: "s1", distance: 8, op: "add" },
 ];
 
+// A point where a press lands on the handle of a view or detail itself, not on a line or label above it; dragged
+// by six steps of (dx, dy) screen pixels.
+const dragHandle = async (grp, dx, dy) => {
+  const at = await page.evaluate((grp) => {
+    const el = document.querySelector(`#drawprev .handle[data-grp="${grp}"]`);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    for (let i = 1; i < 16; i++) for (let j = 1; j < 16; j++) {
+      const x = r.left + (r.width * i) / 16;
+      const y = r.top + (r.height * j) / 16;
+      if (document.elementFromPoint(x, y) === el) return { x, y };
+    }
+    return null;
+  }, grp);
+  assert.ok(at, `${grp} can be grabbed`);
+  const { x, y } = at;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (let k = 1; k <= 6; k++) await page.mouse.move(x + dx * k, y + dy * k);
+  await page.mouse.up();
+  await waitPreview();
+};
+
 await step("a bar with eleven narrow grooves gets a detail of one groove with its angles; Edit layout moves it, Hide takes it away", async () => {
   await page.click("#dd-close");
   await page.waitForSelector("#drawdlg", { state: "detached" });
@@ -112,25 +136,7 @@ await step("a bar with eleven narrow grooves gets a detail of one groove with it
   await shot("drawdetail-3-grooves");
   // Moved under Edit layout, the detail keeps its new place.
   await page.click("#dd-layout");
-  // A point where a press lands on the detail itself, not on a line or label above it.
-  const at = await page.evaluate(() => {
-    const el = document.querySelector('#drawprev .handle[data-grp="gdet:top:45"]');
-    if (!el) return null;
-    const r = el.getBoundingClientRect();
-    for (let i = 1; i < 16; i++) for (let j = 1; j < 16; j++) {
-      const x = r.left + (r.width * i) / 16;
-      const y = r.top + (r.height * j) / 16;
-      if (document.elementFromPoint(x, y) === el) return { x, y };
-    }
-    return null;
-  });
-  assert.ok(at, "the detail can be grabbed");
-  const { x, y } = at;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  for (let k = 1; k <= 6; k++) await page.mouse.move(x + 5 * k, y + 3 * k);
-  await page.mouse.up();
-  await waitPreview();
+  await dragHandle("gdet:top:45", 5, 3);
   assert.ok((await stored()).overrides["gdet:top:45"]?.at, JSON.stringify((await stored()).overrides));
   await page.click("#dd-layout");
   // Selected by its label, the detail can be hidden: the angles go back to the view with the count.
@@ -140,6 +146,48 @@ await step("a bar with eleven narrow grooves gets a detail of one groove with it
   assert.equal((await stored()).overrides["gdet:top:45"].hidden, true);
   t = await svgText();
   assert.ok(!t.includes("DETAIL B") && t.includes("11X 45.0°") && t.includes("11X 22.5°"), t.join("|"));
+});
+
+// The same grooves 0.8 apart across the 9.3 mm end of a bar 35 long: the end view crowds at the scale of the bar.
+const epts = [[0, 0], [9.3, 0], [9.3, 2.75]];
+for (let i = 10; i >= 0; i--) epts.push([0.8 + 0.8 * i, 2.75], [0.6 + 0.8 * i, 2.75 - dv], [0.4 + 0.8 * i, 2.75]);
+epts.push([0, 2.75]);
+const endGrooved = [
+  { id: "s1", type: "sketch", name: "Sketch 1", plane: XY, profiles: [{ type: "poly", pts: epts }] },
+  { id: "e1", type: "extrude", name: "Extrude 1", sketch: "s1", distance: 35, op: "add" },
+];
+
+await step("a crowded end view is drawn apart at a larger scale; the panel sets it back to the sheet scale; it moves by itself", async () => {
+  await page.click("#dd-close");
+  await page.waitForSelector("#drawdlg", { state: "detached" });
+  await page.evaluate((features) => { window.__r = window.mill.state.result; window.mill.setDocument({ format: "mill-part", version: 1, name: "Fiber bar", units: "mm", features }); }, endGrooved);
+  await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__r, null, { timeout: 30000 });
+  await settle(800);
+  await page.click('[data-tool="Export"]');
+  await page.click("#menu >> text=Drawing");
+  await page.waitForSelector("#drawdlg");
+  await waitPreview();
+  let t = await svgText();
+  const scaleLine = t[t.indexOf("TOP VIEW") + 1];
+  assert.ok(t.includes("TOP VIEW") && /^SCALE \d+:1$/.test(scaleLine ?? ""), t.join("|"));
+  await shot("drawdetail-4-enlarged");
+  assert.match(await page.locator("#dd-vscale-top option").first().textContent(), /^Auto \(\d+:1\)$/);
+  await page.selectOption("#dd-vscale-top", "0"); await waitPreview();
+  assert.equal((await stored()).viewScales.top, 0);
+  assert.ok(!(await svgText()).includes("TOP VIEW"));
+  await page.selectOption("#dd-vscale-top", "auto"); await waitPreview();
+  assert.equal((await stored()).viewScales.top, undefined);
+  assert.ok((await svgText()).includes("TOP VIEW"));
+  // Under Edit layout the enlarged view moves by itself, and a move of the front view leaves it where it stands.
+  await page.click("#dd-layout");
+  await dragHandle("view:top", -4, 3);
+  const m1 = (await stored()).moves;
+  assert.ok(m1.top && !m1.front && !m1.right, JSON.stringify(m1));
+  await dragHandle("view:front", 3, 0);
+  const m2 = (await stored()).moves;
+  assert.ok(m2.front, JSON.stringify(m2));
+  assert.deepEqual(m2.top, m1.top);
+  await page.click("#dd-layout");
 });
 
 console.log(results.join("\n"));
