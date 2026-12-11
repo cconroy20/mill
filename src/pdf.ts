@@ -106,8 +106,21 @@ function latin1(b: Uint8Array): string {
   return s;
 }
 
+/** One page of a PDF: the primitives and the pictures under them, in sheet millimeters with the origin at the lower left. */
+export interface PDFPage {
+  prims: SheetPrim[];
+  width: number;
+  height: number;
+  images?: PDFImage[];
+}
+
 /** One-page PDF of the primitives; coordinates are sheet millimeters with the origin at the lower left. */
 export function writePDF(prims: SheetPrim[], width: number, height: number, title = "Drawing", images: PDFImage[] = []): Uint8Array {
+  return writePDFPages([{ prims, width, height, images }], title);
+}
+
+/** The content stream of one page; its pictures are named Im0, Im1... in their order. */
+function pageContent(prims: SheetPrim[], images: PDFImage[]): string {
   let c = "";
   // Pictures first, so the lines fall on top.
   images.forEach((im, i) => {
@@ -161,26 +174,33 @@ export function writePDF(prims: SheetPrim[], width: number, height: number, titl
       }
     }
   }
+  return c;
+}
 
-  const wpt = f(width * PT);
-  const hpt = f(height * PT);
-  // Objects 7 on: each picture, then its soft mask.
-  const xobj = images.map((_, i) => `/Im${i} ${7 + 2 * i} 0 R`).join(" ");
-  const objs: string[] = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${wpt} ${hpt}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >>${xobj ? ` /XObject << ${xobj} >>` : ""} >> >>`,
-    `<< /Length ${c.length} >>\nstream\n${c}endstream`,
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-    `<< /Title ${pdfString(title)} /Producer (Mill) >>`,
-  ];
-  images.forEach((im, i) => {
-    const head = (colors: number, space: string, n: number) =>
-      `<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /${space} /BitsPerComponent 8 /Interpolate true ` +
-      `/Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors ${colors} /BitsPerComponent 8 /Columns ${im.w} >> /Length ${n}`;
-    objs.push(`${head(3, "DeviceRGB", im.rgbZ.length)} /SMask ${8 + 2 * i} 0 R >>\nstream\n${latin1(im.rgbZ)}\nendstream`);
-    objs.push(`${head(1, "DeviceGray", im.alphaZ.length)} >>\nstream\n${latin1(im.alphaZ)}\nendstream`);
-  });
+/** A PDF of one page for each sheet, all pages in one file. */
+export function writePDFPages(pages: PDFPage[], title = "Drawing"): Uint8Array {
+  // Objects: the catalog, the page tree, the font and the information, then each page with its content and its
+  // pictures, each picture followed by its soft mask.
+  const objs: string[] = ["<< /Type /Catalog /Pages 2 0 R >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>", `<< /Title ${pdfString(title)} /Producer (Mill) >>`];
+  const kids: number[] = [];
+  for (const pg of pages) {
+    const images = pg.images ?? [];
+    const pageNo = objs.length + 1;
+    const first = pageNo + 2;
+    const xobj = images.map((_, i) => `/Im${i} ${first + 2 * i} 0 R`).join(" ");
+    const c = pageContent(pg.prims, images);
+    kids.push(pageNo);
+    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${f(pg.width * PT)} ${f(pg.height * PT)}] /Contents ${pageNo + 1} 0 R /Resources << /Font << /F1 3 0 R >>${xobj ? ` /XObject << ${xobj} >>` : ""} >> >>`);
+    objs.push(`<< /Length ${c.length} >>\nstream\n${c}endstream`);
+    images.forEach((im, i) => {
+      const head = (colors: number, space: string, n: number) =>
+        `<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /${space} /BitsPerComponent 8 /Interpolate true ` +
+        `/Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors ${colors} /BitsPerComponent 8 /Columns ${im.w} >> /Length ${n}`;
+      objs.push(`${head(3, "DeviceRGB", im.rgbZ.length)} /SMask ${first + 2 * i + 1} 0 R >>\nstream\n${latin1(im.rgbZ)}\nendstream`);
+      objs.push(`${head(1, "DeviceGray", im.alphaZ.length)} >>\nstream\n${latin1(im.alphaZ)}\nendstream`);
+    });
+  }
+  objs[1] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(" ")}] /Count ${kids.length} >>`;
   let out = "%PDF-1.4\n%\xe2\xe3\xcf\xd3\n";
   const offsets: number[] = [];
   objs.forEach((o, i) => {
@@ -190,7 +210,7 @@ export function writePDF(prims: SheetPrim[], width: number, height: number, titl
   const xref = out.length;
   out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
   for (const o of offsets) out += `${String(o).padStart(10, "0")} 00000 n \n`;
-  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R /Info 6 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R /Info 4 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   const bytes = new Uint8Array(out.length);
   for (let i = 0; i < out.length; i++) bytes[i] = out.charCodeAt(i) & 255;
   return bytes;

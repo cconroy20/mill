@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+// The app runs out of sight (no window in view, no Dock icon); MILL_SHOW=1 shows it.
+if (!process.env.MILL_SHOW) process.env.MILL_HIDDEN = "1";
 
 const appPath = process.argv[2];
 const fixture = path.resolve("test/fixtures/blocks.step");

@@ -258,8 +258,35 @@ export interface RevolveFeature extends FeatureBase, BodyScope {
 export interface SweepFeature extends FeatureBase, BodyScope {
   type: "sweep";
   sketch: string;
+  /** A profile holding the path, or a helix feature. Along a helix the cross-section keeps its place relative to the axis of the helix, as a thread or a spring does. */
   path: string;
   op: "add" | "cut";
+  /** Along a helix: the cross-section is turned square to the path at its start and kept square to it, so that a round wire is a true tube. Otherwise it keeps its place relative to the axis. */
+  square?: boolean;
+}
+
+/**
+ * A helix, the path of a sweep. The helix turns about the line through the center of the circle in `sketch`, square
+ * to the plane of that profile, and starts on the circle. A helix adds nothing to the part by itself.
+ */
+export interface HelixFeature extends FeatureBase {
+  type: "helix";
+  /** A profile holding one circle, which sets the radius, the axis and the start of the helix. */
+  sketch: string;
+  /** Rise per turn, mm. */
+  pitch: number;
+  /** Number of turns, which need not be whole. */
+  turns: number;
+  /** Where the helix starts on the circle: degrees from the x axis of the profile, counterclockwise about its normal. */
+  start?: number;
+  /** A left-hand helix: it turns clockwise as seen looking back along the rise from its end. Otherwise it turns counterclockwise about the rise (right-hand). */
+  clockwise?: boolean;
+  /** Rises against the normal of the profile plane. */
+  reverse?: boolean;
+  /** Degrees: the radius grows along the rise by tan(taper) per unit of rise (shrinks for a negative angle). */
+  taper?: number;
+  /** Further sections, each continuing from the end of the one before with a pitch and turns of its own (the closed ends of a spring). */
+  more?: { pitch: number; turns: number }[];
 }
 
 /**
@@ -546,6 +573,7 @@ export type Feature =
   | ExtrudeFeature
   | RevolveFeature
   | SweepFeature
+  | HelixFeature
   | SheetFeature
   | LoftFeature
   | FilletFeature
@@ -679,15 +707,30 @@ export interface DetailView {
   k: number;
   /** Moved by hand: the center of the enlarged view with its label, paper mm on the sheet. */
   at?: V2;
+  /** The sheet the enlarged view stands on, numbered from 1; without it, the sheet of the view it enlarges. */
+  sheet?: number;
 }
 /** A note on the sheet: lines of text, at the top left corner given (paper mm), or in free space when not moved. */
 export interface DrawingNote {
   text: string;
   at?: V2;
+  /** The sheet the note stands on, numbered from 1 (default 1). */
+  sheet?: number;
 }
+/** The views a drawing can show, each on one of its sheets. */
+export type SheetView = "front" | "top" | "right" | "left" | "back" | "bottom" | "iso";
+/** The most sheets a drawing can have. */
+export const MAX_SHEETS = 4;
 export interface DrawingSettings {
   sheet: DrawingSheetName;
   scale: "auto" | number; // paper / model
+  /**
+   * How many sheets the drawing has, 1 to MAX_SHEETS, all of one size and scale. The projected views go on the sheets
+   * in the way that gives the largest scale; the first sheet carries the general notes and the full title block.
+   */
+  sheetCount: number;
+  /** Views put on a sheet by hand, numbered from 1; a view without an entry goes where the layout puts it. */
+  onSheet: Partial<Record<SheetView, number>>;
   /** The left, back and bottom views start off. */
   views: { front: boolean; top: boolean; right: boolean; left: boolean; back: boolean; bottom: boolean; iso: boolean };
   /**
@@ -722,6 +765,18 @@ export interface DrawingSettings {
   generalNotes: string;
   /** Zone ticks and labels around the border: columns numbered from the right, rows lettered from the bottom. */
   zones: boolean;
+  /**
+   * Geometric tolerancing (ASME Y14.5): datums A, B and C on the faces the part is measured from, a position frame
+   * under each hole callout, hole positions and bolt circles as basic dimensions, and a general profile note. A new
+   * drawing takes it; a saved drawing without this field does not.
+   */
+  gdt: boolean;
+  /** Position tolerance of holes, a diameter at maximum material condition, mm. */
+  gdtPosition: number;
+  /** Flatness of datum A and perpendicularity of datums B and C, mm; 0 leaves the frames out. */
+  gdtForm: number;
+  /** The general profile of the surfaces to the datums, mm; 0 leaves the note out. */
+  gdtProfile: number;
   overrides: Record<string, DimOverride>;
   details: DetailView[];
   notes: DrawingNote[];
@@ -745,6 +800,7 @@ export interface DrawingSettings {
 export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   sheet: "auto",
   scale: "auto",
+  sheetCount: 1,
   section: false,
   sectionAxis: "y",
   sectionOffset: 0,
@@ -760,12 +816,17 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   revision: "",
   generalNotes: d === undefined ? GENERAL_NOTES_DEFAULT : "",
   zones: true,
+  gdt: d === undefined,
+  gdtPosition: 0.25,
+  gdtForm: 0.13,
+  gdtProfile: 0.25,
   quantity: "",
   material: "",
   ...d,
   tolBlock: { mm: [...(d?.tolBlock?.mm ?? TOL_DEFAULT.mm)], inch: [...(d?.tolBlock?.inch ?? TOL_DEFAULT.inch)] },
   revisions: (d?.revisions ?? []).map((r) => ({ ...r })),
   views: { front: true, top: true, right: true, left: false, back: false, bottom: false, iso: true, ...d?.views },
+  onSheet: { ...d?.onSheet },
   overrides: { ...d?.overrides },
   details: [...(d?.details ?? [])],
   notes: [...(d?.notes ?? [])],

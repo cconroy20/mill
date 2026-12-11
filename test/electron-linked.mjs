@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+// The app runs out of sight (no window in view, no Dock icon); MILL_SHOW=1 shows it.
+if (!process.env.MILL_SHOW) process.env.MILL_HIDDEN = "1";
 
 const appPath = process.argv[2];
 // A profile folder of its own: the test must not read or overwrite what is open in the real app.

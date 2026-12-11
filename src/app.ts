@@ -17,6 +17,7 @@ import type { PrintPanel } from "./printui.ts";
 import { Kernel } from "./kernel.ts";
 import { Viewer, COLORS } from "./viewer.ts";
 import { MOVIE_DEFAULTS, MOVIE_FPS, SWEEP_ENDS, makeMovie } from "./movie.ts";
+import { helixGeom, helixPolyline } from "./helix.ts";
 import type { MovieKind, MovieSettings, SweepFrom, SweepMode } from "./movie.ts";
 import type { Sel, Section } from "./viewer.ts";
 import { Sketcher, fmt } from "./sketcher.ts";
@@ -37,6 +38,7 @@ import type {
   FilletPoint,
   Feature,
   Frame,
+  HelixFeature,
   HoleFeature,
   HoleFit,
   HoleKind,
@@ -753,14 +755,14 @@ function defaultDistance(profiles: Profile[]): number {
 }
 
 function unusedSketch(): SketchFeature | undefined {
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   return [...features()].reverse().find((f) => f.type === "sketch" && !used.has(f.id)) as SketchFeature | undefined;
 }
 
 /** Loft: a solid through the unused profiles that hold one closed shape each, in the order they were drawn. */
 function toolLoft(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id) && builtShapes(solvedProfiles(f)).shapes.length === 1);
   if (free.length < 2) {
     showGuide({
@@ -780,17 +782,20 @@ function toolLoft(): void {
 
 /**
  * Sweep: carry the closed shapes of one profile along the path drawn in another. The path is the selected
- * profile, or else the newest profile with an open chain of lines and arcs; the cross-section is the newest
- * other profile with a closed shape.
+ * profile or helix, or else the newest profile with an open chain of lines and arcs, or else a helix that nothing
+ * sweeps along; the cross-section is the newest other profile with a closed shape.
  */
 function toolSweep(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id)).reverse();
   const spineOf = (sk: SketchFeature) => sweepSpine(solvedProfiles(sk));
   const sf = featureById(state.selFeature);
-  let path = sf?.type === "sketch" && typeof spineOf(sf) !== "string" ? sf : free.find((sk) => { const sp = spineOf(sk); return typeof sp !== "string" && !sp.closed; });
+  // A helix that nothing sweeps along yet is the path.
+  const helixPath = sf?.type === "helix" ? sf : features().filter((f): f is HelixFeature => f.type === "helix" && !features().some((g) => g.type === "sweep" && g.path === f.id)).reverse()[0];
+  let path: { id: string; name: string } | undefined = sf?.type === "helix" ? sf : sf?.type === "sketch" && typeof spineOf(sf) !== "string" ? sf : free.find((sk) => { const sp = spineOf(sk); return typeof sp !== "string" && !sp.closed; });
   // With no open chain anywhere, the older of two closed profiles is taken as the path (a circle makes a ring).
+  if (!path && helixPath && free.length >= 1) path = helixPath;
   if (!path && free.length >= 2) path = [...free].reverse().find((sk) => typeof spineOf(sk) !== "string");
   const section = free.find((sk) => sk.id !== path?.id && builtShapes(solvedProfiles(sk)).shapes.length > 0);
   if (!path || !section) {
@@ -810,12 +815,38 @@ function toolSweep(): void {
 }
 
 /**
+ * Helix: the path of a sweep, turning about the center of a circle. The circle is in the selected profile, or else
+ * in the newest unused profile that holds one.
+ */
+function toolHelix(): void {
+  if (state.mode.kind !== "idle") return;
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
+  const circleOf = (sk: SketchFeature) => sk.profiles.find((p): p is Extract<Profile, { type: "circle" }> => p.type === "circle" && !p.external);
+  const sf = featureById(state.selFeature);
+  const sk = sf?.type === "sketch" && circleOf(sf) ? sf : features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id) && !!circleOf(f)).reverse()[0];
+  if (!sk) {
+    showGuide({
+      icon: "helix",
+      title: "Helix",
+      lines: [
+        "A helix is the path of a sweep for a spring or a thread. It turns about the center of a circle.",
+        "1. Click Profile and draw one circle, on the plane the helix starts from.",
+        "2. Click Helix. Then draw the cross-section where the helix starts and click Sweep.",
+      ],
+    });
+    return;
+  }
+  const r = circleOf(sk)!.r;
+  addFeature({ id: newId("hx"), type: "helix", name: nextName(features(), "Helix"), sketch: sk.id, pitch: Math.max(0.1, +(r / 2).toPrecision(2)), turns: 5 });
+}
+
+/**
  * Sheet metal: a sheet bent along an open chain of lines, or a flat plate from a closed shape. The profile is the
  * selected one, or else the newest unused profile with an open chain, or else the newest with a closed shape.
  */
 function toolSheet(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id)).reverse();
   const chainOf = (sk: SketchFeature) => {
     const sp = sweepSpine(solvedProfiles(sk));
@@ -1261,9 +1292,10 @@ function foundHolesSection(el: HTMLElement): void {
  * part) fills them, then a Hole feature drills the same sizes at the same places. The volume must come out the
  * same; if not, the change is undone.
  */
-async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Promise<void> {
+async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false, quiet = false): Promise<boolean> {
+  const tell = (text: string, ms?: number): void => void (quiet || toast(text, ms));
   const res = state.result;
-  if (!res?.bbox || state.mode.kind !== "idle") return;
+  if (!res?.bbox || state.mode.kind !== "idle") return false;
   const h0 = holes[0];
   const diag = partDiag();
   const tol = 1e-5 * diag;
@@ -1272,8 +1304,8 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Pro
     .filter((q) => q.planar && dot(q.n, h0.dir) < -0.9999 && holes.every((w) => Math.abs(dot(sub(w.at, q.c), q.n)) < tol))
     .sort((a, b) => b.area - a.area)[0];
   if (!entry) {
-    toast("These holes do not start on one flat face and cannot be made editable yet", 4500);
-    return;
+    tell("These holes do not start on one flat face and cannot be made editable yet", 4500);
+    return false;
   }
   const sig = faceSig(entry);
   const frame = faceFrame(sig);
@@ -1282,8 +1314,10 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Pro
   const rMax = Math.max(h0.diameter, h0.cbore?.diameter ?? 0, h0.csink?.diameter ?? 0) / 2;
   const cskDepth = h0.csink ? (h0.csink.diameter - h0.diameter) / 2 / Math.tan((h0.csink.angle * Math.PI) / 360) : 0;
   const total = h0.depth + (h0.cbore?.depth ?? 0) + cskDepth;
-  // A blind hole may end in a drill point; the plug runs on into solid material, where the plug changes nothing.
-  const plugDepth = h0.through ? total : total + h0.diameter * 0.35;
+  // A blind hole may end in a drill point; the plug runs on into solid material, where the plug changes nothing. A
+  // blind hole with a flat bottom comes back with a flat bottom.
+  const flat = !h0.through && !h0.point;
+  const plugDepth = h0.through || flat ? total : total + h0.diameter * 0.35;
   const before = res.volume;
   const plugSketch: SketchFeature = { id: newId("sk"), type: "sketch", name: nextName(features(), "Profile"), plane: { kind: "face", sig }, profiles: positions.map((q) => ({ type: "circle", x: q[0], y: q[1], r: rMax })) };
   const plug: Feature = { id: newId("ex"), type: "extrude", name: "Fill holes", sketch: plugSketch.id, distance: plugDepth, op: "add", flip: true };
@@ -1294,6 +1328,7 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Pro
     ...defaultHole(kind, "iso", size.id, "normal"),
     id: newId("ho"), type: "hole", name: nextName(features(), "Hole"), face: sig, positions,
     diameter: h0.diameter, throughAll: h0.through, depth: h0.cbore ? h0.depth + h0.cbore.depth : h0.csink ? total : h0.depth, custom: true,
+    ...(flat ? { flatBottom: true } : {}),
     ...(h0.cbore ? { cboreDia: h0.cbore.diameter, cboreDepth: h0.cbore.depth } : {}),
     ...(h0.csink ? { cskDia: h0.csink.diameter, cskAngle: h0.csink.angle } : {}),
   } as HoleFeature;
@@ -1305,13 +1340,13 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Pro
     const bad = filled ? [plugSketch.id, plug.id].map((id) => filled.errors[id]).filter(Boolean) : ["no result"];
     if (bad.length || !filled || !(filled.volume > before + 1e-9)) {
       undo();
-      toast(bad[0] ?? "The holes could not be filled, so nothing was changed", 5000);
-      return;
+      tell(bad[0] ?? "The holes could not be filled, so nothing was changed", 5000);
+      return false;
     }
     foundHoles = null;
     selectFeature(plug.id);
-    toast(`${holes.length} hole${holes.length === 1 ? "" : "s"} filled`);
-    return;
+    tell(`${holes.length} hole${holes.length === 1 ? "" : "s"} filled`);
+    return true;
   }
   const drill = async (blind: boolean): Promise<string | null> => {
     edit(() => insertAtBar(plugSketch, plug, hole));
@@ -1323,7 +1358,7 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Pro
     undo();
     return errs[0] ?? "The drilled holes did not match the holes in the solid, so nothing was changed";
   };
-  let failed = await drill(!h0.through);
+  let failed = await drill(!h0.through && !flat);
   if (failed && h0.through) {
     // A through hole in a wall with more material farther along the same line: Through All would drill on into
     // that material, so the hole stops at the far side of the wall instead (its drill point lies in the air beyond).
@@ -1332,12 +1367,13 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Pro
     failed = await drill(true);
   }
   if (failed) {
-    toast(failed, 5000);
-    return;
+    tell(failed, 5000);
+    return false;
   }
   foundHoles = null;
-  selectFeature(hole.id);
-  toast(`${holes.length} hole${holes.length === 1 ? " is" : "s are"} now a Hole feature`);
+  if (!quiet) selectFeature(hole.id);
+  tell(`${holes.length} hole${holes.length === 1 ? " is" : "s are"} now a Hole feature`);
+  return true;
 }
 
 /**
@@ -1448,16 +1484,81 @@ const identifyHolesOnImport = (): boolean => localStorage.getItem(IDENTIFY_HOLES
 
 /**
  * Make the cuts of circles in the part into Hole features where the part comes out the same, face for face
- * (cutholes.ts). Tools > Identify Holes runs it, and so does a SolidWorks part that opens as features with
- * File > Identify Holes on Import checked. Returns the names of the cuts that became holes.
+ * (cutholes.ts), and the round holes of an imported solid into Hole features (each group of equal holes filled and
+ * drilled again, as Make Editable does). Tools > Identify Holes runs it, and so does a part opened from a SolidWorks
+ * or STEP file with File > Identify Holes on Import checked. The whole pass is one step of Undo. Returns the names
+ * of the cuts that became holes and the number of holes of the solid that became Hole features.
  */
-async function identifyHoles(quiet = false): Promise<string[]> {
+/**
+ * On opening a file, the round holes of a solid of more faces than this, or the groups left after this many
+ * milliseconds, stay as they are: each group rebuilds the part twice, which takes minutes on a large solid. Tools >
+ * Identify Holes converts them all.
+ */
+const OPENING_HOLE_FACES = 150;
+const OPENING_HOLE_MS = 8000;
+
+/** What a pass of Identify Holes changed: the cuts that became holes, and the holes of the solid made Hole features or left. */
+type HolesMade = { cuts: string[]; solid: number; left: number };
+
+async function identifyHoles(quiet = false, opening = false): Promise<HolesMade> {
+  const none = { cuts: [], solid: 0, left: 0 };
   const say = (text: string, ms = 5000): void => void (quiet || toast(text, ms));
-  if (asm.active || state.mode.kind !== "idle") return [];
-  if (rollback !== null) return say("Drag the rollback bar to the end of the list first"), [];
+  if (asm.active || state.mode.kind !== "idle") return none;
+  if (rollback !== null) return say("Drag the rollback bar to the end of the list first"), none;
   const before = state.result;
-  if (!before?.mesh || Object.keys(before.errors).length) return say("Holes are identified in a part that builds without errors"), [];
+  if (!before?.mesh || Object.keys(before.errors).length) return say("Holes are identified in a part that builds without errors"), none;
   const list = features();
+  const names = new Map(list.map((g) => [g.id, g.name]));
+  if (!quiet) toast("Identifying holes…", 600000);
+  const base = state.undo.length;
+  let out: Awaited<ReturnType<typeof cutsToHoles>> | null = null;
+  let failed = "";
+  try {
+    out = await holePass(list, before);
+  } catch (err: any) {
+    failed = `Holes could not be identified: ${err?.message ?? err}`;
+  }
+  if (out?.made.length) {
+    const next = out.list;
+    edit(() => features().splice(0, list.length, ...next));
+  }
+  await rebuild();
+  const cuts = (out?.made ?? []).map((m) => names.get(m.cut) ?? m.cut);
+  // The round holes of an imported solid, one group of equal holes at a time.
+  let solid = 0;
+  let left = 0;
+  const now = state.result;
+  if (features().some((g) => g.type === "import" && !g.suppressed) && now?.mesh && !Object.keys(now.errors).length) {
+    try {
+      const named = new Set(now.faces.filter((q) => q.name).map((q) => q.id));
+      const groups = groupHoles((await kernel.recognizeHoles()).filter((w) => !w.faces.some((id) => named.has(id))));
+      const t0 = performance.now();
+      const large = opening && now.faces.length > OPENING_HOLE_FACES;
+      for (const g of groups) {
+        if (large || (opening && performance.now() - t0 > OPENING_HOLE_MS)) left += g.holes.length;
+        else if (await makeHolesEditable(g.holes, false, true)) solid += g.holes.length;
+      }
+    } catch (err: any) {
+      failed ||= `Holes could not be identified: ${err?.message ?? err}`;
+    }
+  }
+  // One step of Undo takes back the whole pass.
+  if (state.undo.length > base + 1) {
+    state.undo.splice(base + 1);
+    renderHistoryButtons();
+  }
+  const parts: string[] = [];
+  if (cuts.length) parts.push(`${someNames(cuts)} ${cuts.length === 1 ? "is now a hole" : "are now holes"}`);
+  if (solid) parts.push(`${solid} ${solid === 1 ? "hole of the solid is now a Hole feature" : "holes of the solid are now Hole features"}`);
+  say(parts.length ? parts.join(". ") : failed || "No cut of circles or round hole could become a Hole feature");
+  return { cuts, solid, left };
+}
+
+/**
+ * The hole pass of cutholes.ts on a list of features that builds as `before`: the part in view, or a part of an
+ * assembly as the assembly opens.
+ */
+async function holePass(list: Feature[], before: BuildResult): Promise<Awaited<ReturnType<typeof cutsToHoles>>> {
   // The frame of a profile on a reference plane comes from a build. Frames are reported where the part ends up, so
   // a build stopped at the first Orient or Move gives them where the features are built, with the moves to undo.
   const stop = list.findIndex((g) => !g.suppressed && (g.type === "orient" || (g.type === "move" && !g.copy)));
@@ -1468,25 +1569,23 @@ async function identifyHoles(quiet = false): Promise<string[]> {
     if (sk.plane.kind === "face") return faceFrame(sk.plane.sig);
     if (sk.plane.kind === "base") return baseFrame(sk.plane.name, sk.plane.offset ?? 0);
     const fr = early?.frames[sk.id];
-    if (!fr || (stop >= 0 && indexOf(sk.id) >= stop)) return null;
+    if (!fr || (stop >= 0 && list.findIndex((g) => g.id === sk.id) >= stop)) return null;
     return { o: unplacePoint(fr.o, view), x: unplaceDir(fr.x, view), y: unplaceDir(fr.y, view), n: unplaceDir(fr.n, view) };
   };
-  const names = new Map(list.map((g) => [g.id, g.name]));
-  if (!quiet) toast("Identifying holes…", 600000);
-  let out: Awaited<ReturnType<typeof cutsToHoles>> | null = null;
+  return cutsToHoles(list, before, built, (l) => kernel.rebuild(l), getLengthUnit() === "in");
+}
+
+/** File > Identify Holes on Import for a part of an assembly: the cuts of the part that became holes. */
+async function partHoles(doc: PartDocument): Promise<number> {
   try {
-    out = await cutsToHoles(list, before, built, (l) => kernel.rebuild(l), getLengthUnit() === "in");
-  } catch (err: any) {
-    say(`Holes could not be identified: ${err?.message ?? err}`);
+    const before = await kernel.rebuild(doc.features);
+    if (!before?.mesh || Object.keys(before.errors).length) return 0;
+    const out = await holePass(doc.features, before);
+    if (out.made.length) doc.features = out.list;
+    return out.made.length;
+  } catch {
+    return 0;
   }
-  if (out?.made.length) {
-    const next = out.list;
-    edit(() => features().splice(0, list.length, ...next));
-  }
-  await rebuild();
-  const made = (out?.made ?? []).map((m) => names.get(m.cut) ?? m.cut);
-  if (out) say(made.length ? `${someNames(made)} ${made.length === 1 ? "is now a hole" : "are now holes"}` : "No cut of circles could become a hole");
-  return made;
 }
 
 /** The screw size of a round hole, inch sizes first where lengths show in inches. */
@@ -1791,7 +1890,7 @@ function deleteFeature(id: string): void {
     grew = false;
     for (const f of features()) {
       if (doomed.has(f.id)) continue;
-      const dep = ((f.type === "extrude" || f.type === "revolve" || f.type === "sheet") && doomed.has(f.sketch)) || (f.type === "sweep" && (doomed.has(f.sketch) || doomed.has(f.path))) || (f.type === "loft" && f.sketches.some((id) => doomed.has(id)));
+      const dep = ((f.type === "extrude" || f.type === "revolve" || f.type === "sheet") && doomed.has(f.sketch)) || (f.type === "helix" && doomed.has(f.sketch)) || (f.type === "sweep" && (doomed.has(f.sketch) || doomed.has(f.path))) || (f.type === "loft" && f.sketches.some((id) => doomed.has(id)));
       const dep2 = ((f.type === "pattern" || f.type === "mirror") && !!f.source && doomed.has(f.source)) || usesDatum(f, doomed);
       if (dep || dep2) {
         doomed.add(f.id);
@@ -2316,7 +2415,7 @@ function renderOverlay(): void {
   const f = featureById(state.selFeature);
   const res = state.result;
   let out = "";
-  const sk = f?.type === "sketch" ? f : f && (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet") ? (featureById(f.sketch) as SketchFeature | undefined) : f?.type === "loft" ? (featureById(f.sketches[0]) as SketchFeature | undefined) : undefined;
+  const sk = f?.type === "sketch" ? f : f && (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "helix") ? (featureById(f.sketch) as SketchFeature | undefined) : f?.type === "loft" ? (featureById(f.sketches[0]) as SketchFeature | undefined) : undefined;
   const frame = sk ? res.frames[sk.id] : undefined;
   if (sk && frame) {
     const d = builtShapes(solvedProfiles(sk))
@@ -2324,6 +2423,17 @@ function renderOverlay(): void {
       .map((loop) => loop.map((q, i) => { const s = viewer.project(toWorld(frame, q)); return `${i ? "L" : "M"}${s[0].toFixed(1)} ${s[1].toFixed(1)}`; }).join("") + "Z")
       .join(" ");
     out += `<path class="ghost-sketch" fill-rule="evenodd" d="${d}"/>`;
+  }
+  // A helix is drawn as a curve, the way a path profile is.
+  const hx = f?.type === "helix" ? f : f?.type === "sweep" ? featureById(f.path) : undefined;
+  if (hx?.type === "helix") {
+    const hs = featureById(hx.sketch);
+    const hf = hs?.type === "sketch" ? res.frames[hs.id] : undefined;
+    const g = hs?.type === "sketch" && hf && !res.errors[hx.id] ? helixGeom(hx, hf, solvedProfiles(hs)) : null;
+    if (g && typeof g !== "string") {
+      const d = helixPolyline(g, 24).map((q, i) => { const s2 = viewer.project(q); return `${i ? "L" : "M"}${s2[0].toFixed(1)} ${s2[1].toFixed(1)}`; }).join("");
+      out += `<path class="ghost-sketch" d="${d}"/>`;
+    }
   }
   if (f?.type === "hole" && !res.errors[f.id]) out += holeMarks(f, null);
   stat.innerHTML = out;
@@ -2544,6 +2654,7 @@ function renderToolbar(): void {
     t("revolve", "Revolve", "Revolve a profile around an axis", () => toolRevolve(), { active: then === "revolve" }),
     t("loft", "Loft", "Loft: a solid through two or more profiles on different planes", () => toolLoft(), { active: guide?.title === "Loft" || then === "loft" }),
     t("sweep", "Sweep", "Sweep: carry the cross-section drawn in one profile along the path drawn in another", () => toolSweep(), { active: guide?.title === "Sweep" || then === "sweep" }),
+    t("helix", "Helix", "Helix: a spring or thread path that turns about the center of a circle. Sweep a cross-section along it", () => toolHelix(), { active: guide?.title === "Helix" }),
     t("sheet", "Sheet", "Sheet metal: bend a sheet along a chain of lines, or make a flat plate from a closed shape. Export > Flat Pattern lays the sheet flat", () => toolSheet(), { active: guide?.title === "Sheet metal" || then === "sheet" }),
     sep(),
     t("fillet", "Fillet", "Round edges: click Fillet, then the edges (F)", () => toolEdgeFeature("fillet"), { body: true, active: picking === "fillet" }),
@@ -2730,6 +2841,7 @@ const FEATURE_ICON: Record<Feature["type"], string> = {
   extrude: "extrude",
   revolve: "revolve",
   sweep: "sweep",
+  helix: "helix",
   sheet: "sheet",
   loft: "loft",
   fillet: "fillet",
@@ -2791,7 +2903,7 @@ function renderTree(): void {
         ondblclick: () => {
           if (typing) return;
           if (f.type === "sketch") void editSketch(f.id);
-          else if (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet") void editSketch(f.sketch);
+          else if (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "helix") void editSketch(f.sketch);
         },
         oncontextmenu: (ev: MouseEvent) => {
           ev.preventDefault();
@@ -2915,7 +3027,7 @@ function openFeatureMenu(f: Feature, x: number, y: number): void {
   const menu = $("menu");
   menu.innerHTML = "";
   const entry = (label: string, run: () => void, key = "") => h("button", { "data-key": key, onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
-  const sketchOf = f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" ? f.sketch : null;
+  const sketchOf = f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "helix" ? f.sketch : null;
   const at = rollbackUpTo();
   menu.append(
     f.type === "sketch" ? entry("Edit Profile", () => void editSketch(f.id), "edit-profile") : entry("Edit", () => selectFeature(f.id), "edit"),
@@ -3740,10 +3852,10 @@ function renderInspectorBody(): void {
       break;
     }
     case "sweep": {
-      const before = features().slice(0, features().indexOf(f)).filter((g): g is SketchFeature => g.type === "sketch");
+      const before = features().slice(0, features().indexOf(f)).filter((g): g is SketchFeature | HelixFeature => g.type === "sketch" || g.type === "helix");
       const pick = (key: "sketch" | "path", label: string) => {
         const select = h("select", { "data-key": `sweep-${key}` });
-        for (const sk of before) select.append(h("option", { value: sk.id, selected: f[key] === sk.id }, sk.name));
+        for (const sk of key === "path" ? before : before.filter((g) => g.type === "sketch")) select.append(h("option", { value: sk.id, selected: f[key] === sk.id }, sk.name));
         select.addEventListener("change", () => {
           edit(() => (f[key] = select.value));
           renderInspector();
@@ -3752,11 +3864,41 @@ function renderInspectorBody(): void {
       };
       el.append(pick("sketch", "Cross-section"), pick("path", "Path"));
       el.append(segField("Result", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) => edit(() => (f.op = v))));
+      if (featureById(f.path)?.type === "helix") {
+        const square = checkField("Square to path", () => !!f.square, (v) => edit(() => (f.square = v || undefined)));
+        square.title = "Turn the cross-section square to the helix where it starts and keep it square, so that a round wire is a true tube. Off: the cross-section keeps its place relative to the axis of the helix, as a thread does";
+        el.append(square);
+      }
       el.append(
         h("div", { class: "btnrow" },
           h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
-          h("button", { class: "btn", onclick: () => void editSketch(f.path) }, "Edit Path")),
+          h("button", { class: "btn", onclick: () => { const pf = featureById(f.path); void editSketch(pf?.type === "helix" ? pf.sketch : f.path); } }, "Edit Path")),
       );
+      break;
+    }
+    case "helix": {
+      const circles = features().slice(0, features().indexOf(f)).filter((g): g is SketchFeature => g.type === "sketch" && g.profiles.some((p) => p.type === "circle" && !p.external));
+      const select = h("select", { "data-key": "helix-sketch" });
+      for (const sk of circles) select.append(h("option", { value: sk.id, selected: f.sketch === sk.id }, sk.name));
+      select.addEventListener("change", () => {
+        edit(() => (f.sketch = select.value));
+        renderInspector();
+      });
+      const profile = h("div", { class: "field", title: "The profile that holds the circle: its radius sets the radius of the helix, its center and the normal of its plane set the axis, and the helix starts on the circle" }, h("label", {}, "Profile"), select);
+      const pitch = numField("pitch", "Pitch", () => f.pitch, set(f, "pitch"), { min: 0.001, step: 0.5, slider: lengthSlider(f.pitch, 0.15) });
+      pitch.title = "The rise of the helix in one full turn";
+      const turns = numField("turns", "Turns", () => f.turns, set(f, "turns"), { unit: "", min: 0.01, step: 0.5, slider: [0, Math.max(10, Math.ceil(f.turns * 2))] });
+      turns.title = "The number of turns, which need not be whole";
+      const start = numField("start", "Start angle", () => f.start ?? 0, (v, phase) => edit(() => (f.start = v ? v : undefined), phase), { unit: "°", min: -360, max: 360, step: 15, slider: [0, 360] });
+      start.title = "Where the helix starts on the circle, counterclockwise from the x axis of the profile";
+      const cw = checkField("Clockwise", () => !!f.clockwise, (v) => edit(() => (f.clockwise = v || undefined)));
+      cw.title = "Turn clockwise, as seen looking back along the rise from its end (a left-hand helix). Otherwise the helix turns counterclockwise (right-hand)";
+      const rev = checkField("Reverse", () => !!f.reverse, (v) => edit(() => (f.reverse = v || undefined)));
+      rev.title = "Rise against the normal of the plane of the profile";
+      const taper = numField("taper", "Taper", () => f.taper ?? 0, (v, phase) => edit(() => (f.taper = v ? v : undefined), phase), { unit: "°", min: -89, max: 89, step: 1, slider: [-15, 15] });
+      taper.title = "The angle by which the radius grows along the rise (0: a cylinder). A negative angle makes the radius shrink";
+      el.append(profile, pitch, turns, start, cw, rev, taper);
+      el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile")));
       break;
     }
     case "sheet": {
@@ -6026,7 +6168,7 @@ const ptName = (): ExtrudeFeature | undefined =>
   ptAll("extrude").find((f) => f.op === "cut" && ((featureById(f.sketch) as SketchFeature | undefined)?.profiles ?? []).some((p) => p.type === "text"));
 /** The profiles that no feature uses yet. */
 function ptFree(): SketchFeature[] {
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   return ptAll("sketch").filter((f) => !used.has(f.id));
 }
 /** The value of the parameter t, or null with no such parameter. */
@@ -8393,11 +8535,14 @@ function openText(name: string, text: string, filePath: string | null = null, no
         addFeature(imp);
         setTimeout(() => viewer.fit(), 400);
         toast(`Imported ${name}${note}`, note ? 7000 : undefined);
-      } else
+      } else {
+        let holes: HolesMade = { cuts: [], solid: 0, left: 0 };
         void inNewTab(async () => {
           setDocument({ ...emptyDocument(base), features: [imp] });
+          if (identifyHolesOnImport()) holes = await importHoles();
           await layOnGround();
-        }).then(() => toast(`Imported ${name}${note}`, note ? 7000 : undefined));
+        }).then(() => toast(`Imported ${name}${note}${holesNote(holes)}`, note ? 7000 : undefined));
+      }
       return;
     }
     const doc = parseDocument(text);
@@ -8484,6 +8629,28 @@ function sldprtError(name: string, err: any): string {
  * Open a SolidWorks part: as Mill features when the features of the file rebuild the solid stored in the file, and
  * otherwise as an imported solid, the way a STEP file opens, with the feature that stopped the rebuild named.
  */
+/** File > Identify Holes on Import, on a part just opened: the holes belong to the opened document, not to an undo step. */
+async function importHoles(): Promise<HolesMade> {
+  await docBuilt;
+  const base = state.undo.length;
+  const made = await identifyHoles(true, true);
+  state.undo.splice(base);
+  renderHistoryButtons();
+  return made;
+}
+
+/** The end of the note on opening a file: the cuts and holes of the solid that became Hole features, and the holes left. */
+function holesNote(h: HolesMade): string {
+  const n = h.cuts.length;
+  let t = n === 1 ? ". 1 cut is now a hole" : n ? `. ${n} cuts are now holes` : "";
+  if (h.solid) t += h.solid === 1 ? ". 1 hole of the solid is now a Hole feature" : `. ${h.solid} holes of the solid are now Hole features`;
+  if (h.left) {
+    const which = h.solid ? (h.left === 1 ? "the other round hole" : `the other ${h.left} round holes`) : h.left === 1 ? "the round hole of the solid" : `the ${h.left} round holes of the solid`;
+    t += `. Tools > Identify Holes makes Hole features of ${which}`;
+  }
+  return t;
+}
+
 async function openSldprt(name: string, bytes: Uint8Array): Promise<void> {
   toast(`Reading ${name}…`, 600000);
   let why = "";
@@ -8491,15 +8658,12 @@ async function openSldprt(name: string, bytes: Uint8Array): Promise<void> {
     const f = await kernel.sldprtFeatures(bytes);
     if (f.ok) {
       const base = name.replace(/\.[^.]+$/, "");
-      let holes: string[] = [];
+      let holes: HolesMade = { cuts: [], solid: 0, left: 0 };
       void inNewTab(async () => {
         setDocument({ ...emptyDocument(base), features: f.features });
-        if (identifyHolesOnImport()) {
-          await docBuilt;
-          holes = await identifyHoles(true);
-        }
+        if (identifyHolesOnImport()) holes = await importHoles();
         await layOnGround();
-      }).then(() => toast(`Opened ${name} as editable features${holes.length === 1 ? ". 1 cut is now a hole" : holes.length ? `. ${holes.length} cuts are now holes` : ""}`, 5000));
+      }).then(() => toast(`Opened ${name} as editable features${holesNote(holes)}`, 5000));
       return;
     }
     if (f.failed) why = f.failed.name ? `. The features stop at ${f.failed.name}: ${f.failed.reason}` : `. ${f.failed.reason}`;
@@ -8585,6 +8749,7 @@ async function openSldasm(name: string, bytes: Uint8Array, from: { path?: string
   const unread: string[] = [];
   const empty: string[] = [];
   let features = 0;
+  let holes = 0;
   for (const [k, f] of files.entries()) {
     const get = read.get(fileKey(f));
     const got = get ? await get() : null;
@@ -8595,6 +8760,7 @@ async function openSldasm(name: string, bytes: Uint8Array, from: { path?: string
     toast(`Reading ${name}: part ${k + 1} of ${files.length}, ${f}…`, 600000);
     try {
       const r = await sldprtDocument(f, got);
+      if (r.features && identifyHolesOnImport()) holes += await partHoles(r.doc);
       docs.set(fileKey(f), r.doc);
       if (r.features) features++;
     } catch (err: any) {
@@ -8643,6 +8809,7 @@ async function openSldasm(name: string, bytes: Uint8Array, from: { path?: string
   const virtual = list.filter((p) => p.component.virtual).map((p) => p.component.name);
   const sizes = files.filter((f) => (configs.get(fileKey(f))?.size ?? 0) > 1);
   let note = `${placed} placed part${placed === 1 ? "" : "s"} from ${docs.size} part file${docs.size === 1 ? "" : "s"}, ${features} as editable features`;
+  if (holes) note += `. ${holes === 1 ? "1 cut is now a hole" : `${holes} cuts are now holes`}`;
   if (missing.length) note += `. Not found ${from.path ? "beside the assembly" : "among the chosen files"}: ${someNames(missing)}`;
   if (empty.length) note += `. No solid in: ${someNames(empty)}`;
   if (unread.length) note += `. Could not be read: ${someNames(unread)}`;
