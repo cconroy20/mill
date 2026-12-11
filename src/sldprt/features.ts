@@ -1659,7 +1659,7 @@ export class FeatureImporter {
     // the right one's faces lie on the stored solid.
     if (this.splined || this.measureFails(adds)) {
       const v = this.onStored(versions);
-      if (!v) throw new Fail(`${f.record.name}: ${versions.length} versions fit the caps, and a part with free-form walls cannot be measured against the stored solid to tell them apart`);
+      if (!v) throw new Fail(`${f.record.name}: ${versions.length} versions fit the caps (${versions.map((v) => v.label).join("; ")}), and a part with free-form walls cannot be measured against the stored solid to tell them apart`);
       this.doc.push(v.feature);
       this.build();
       this.base = null;
@@ -1988,6 +1988,11 @@ export class FeatureImporter {
   private extrude(f: SwFeature, kind: "extrude" | "cut"): void {
     // D2 is the depth of a second direction: equal depths become a symmetric extrude, unequal ones an extrude with a
     // second depth (see versionsOf); D3 is a draft angle.
+    // A record with a D2 but no D1 and no second end condition has the one depth under the name D2.
+    if (f.params.D2 !== undefined && f.params.D1 === undefined && f.end2 === undefined) {
+      f.params = { ...f.params, D1: f.params.D2 };
+      delete f.params.D2;
+    }
     const two = f.params.D2 !== undefined;
     if (two && Math.abs(f.params.D2 - (f.params.D1 ?? -1)) > 1e-12 && !(f.params.D1 > 0 && f.params.D2 > 0)) throw new Fail("The depths of the two directions are not read yet");
     const taper = f.params.D3 ?? 0;
@@ -2108,6 +2113,9 @@ export class FeatureImporter {
    * that does no wrong: found by doubling, then by halving. Zero if none does.
    */
   private searchDepth(base: Omit<ExtrudeFeature, "distance">, kind: "extrude" | "cut", dir: { flip?: boolean }): number {
+    // Each trial of the search is a boolean of the part against the stored solid; with free-form (swept) walls in either it
+    // can grow past any memory (the thread of a screw), so such a part is not searched.
+    if (this.splined) return 0;
     // Measured again with cuts that stand off the stored solid by a hair when the first measure finds nothing.
     for (const robust of [false, true]) {
       this.robust = robust;
@@ -2363,7 +2371,8 @@ export class FeatureImporter {
     const ps = sk.profiles.filter((p) => !p.construction);
     const angle = Math.abs(f.params.D3 ?? 0);
     if (ps.length !== 1 || ps[0].type !== "circle" || !(angle > 0 && angle < Math.PI / 2)) return 0;
-    return ps[0].r / Math.tan(angle);
+    // A hair short of the apex: the kernel cannot draft a face down to a point.
+    return (ps[0].r / Math.tan(angle)) * (1 - 1e-3);
   }
 
   /** The versions of an extrude or cut of the profile `sketch`: each depth, direction and end condition to try. */
@@ -2494,6 +2503,13 @@ export class FeatureImporter {
               used = h < 0 ? { flip: true } : {};
             }
           }
+          for (const g of (this.solid?.faces ?? []).filter((x) => x.type === "PLANE" && x.p && x.n && Math.abs(Math.abs(dot(x.n, fr.n)) - 1) < 1e-9 && x.names.some((nm) => nm[0]?.feature === f.record.id))) {
+            const h = dot(sub(g.p!, fr.o), fr.n);
+            if (Math.abs(h) > 1e-6 * (1 + Math.abs(h)) && Math.abs(h) > ownDepth) {
+              ownDepth = Math.abs(h);
+              used = h < 0 ? { flip: true } : {};
+            }
+          }
           if (ownDepth) best = ownDepth;
           if (best < Infinity) found = best;
           // Faces the same distance away on both sides of the profile plane: the boss can run both ways to them.
@@ -2584,7 +2600,10 @@ export class FeatureImporter {
       faces.push({ c: m.c, n: m.n, name: m.name, ...(m.planar ? {} : { t: m.type }) });
     }
     if (!faces.length) throw new Fail("The sides of the drafted extrude were not found");
-    const base = { id: `${id}d`, name: `${f.record.name} draft`, type: "draft" as const, faces, neutral: plane, angle };
+    // A neutral plane on a face of the part is a plane that the boss itself can swallow (the face lies under the boss): an
+    // axis plane at the same height stands in for it.
+    const neutral: PlaneRef = plane.kind === "face" ? (() => { const fr = frameOf(plane); return basePlaneThrough(fr.o, fr.n); })() ?? plane : plane;
+    const base = { id: `${id}d`, name: `${f.record.name} draft`, type: "draft" as const, faces, neutral, angle };
     const label = `draft ${angle.toPrecision(6)} degrees on ${faces.length} side${faces.length === 1 ? "" : "s"}`;
     let versions: Version[] = [{ label, feature: base }, { label: `${label}, flipped`, feature: { ...base, flip: true } }];
     let open = false;
@@ -2606,6 +2625,42 @@ export class FeatureImporter {
         versions = [versions[0]];
         open = true;
       }
+    }
+    // The sides of a boss that are cones (no flat face to lie on the stored solid): each way is measured by how near the
+    // mesh of its cone sides lies to the stored cones of the feature.
+    const cones = (this.solid?.faces ?? []).filter((g) => g.type === "CONE" && g.p && g.a && g.r !== undefined && g.half !== undefined && g.names.some((nm) => nm[0].feature === f.record.id));
+    if (!mine.length && cones.length && versions.length === 2 && !this.suppressing) {
+      const gaps = versions.map((v) => {
+        this.doc.push(v.feature);
+        try {
+          const r = this.build();
+              if (r.errors[v.feature.id] || !this.eng.body) return Infinity;
+          const topo = topoOf(this.eng.body);
+          const dev: number[] = [];
+          r.faces.forEach((m, i) => {
+            if (!m.name?.startsWith(`${id}.s`) || m.planar || !topo.faces[i]) return;
+            const vs = topo.faces[i].mesh({ tolerance: 0.5, angularTolerance: 0.3 }).vertices as ArrayLike<number>;
+            for (let j = 0; j + 2 < vs.length; j += 3) {
+              const q: V3 = [vs[j], vs[j + 1], vs[j + 2]];
+              dev.push(Math.min(...cones.map((g) => {
+                const rel = sub(q, g.p!);
+                const h = dot(rel, g.a!);
+                const rad = norm(sub(rel, scale(g.a!, h)));
+                return Math.abs(rad - (g.r! + h * Math.tan(g.half!)));
+              })));
+            }
+          });
+          dev.sort((x, y) => x - y);
+          return dev.length ? dev[Math.floor(dev.length / 2)] : Infinity;
+        } finally {
+          this.doc.pop();
+        }
+      });
+      this.build();
+      const best = Math.min(...gaps);
+      // The only way that builds leans the wrong way: the cone does not lie on the stored cone.
+      if (Number.isFinite(best) && best > 0.05) throw new Fail(`${f.record.name}: the drafted sides do not lie on the stored cone (${best.toPrecision(3)} mm off)`);
+      if (Number.isFinite(Math.min(...gaps)) && Math.abs(gaps[0] - gaps[1]) > 1e-4) versions = [versions[gaps[0] < gaps[1] ? 0 : 1]];
     }
     this.choose(f, "draft", versions, "both");
     if (open) {
@@ -4054,7 +4109,14 @@ export class FeatureImporter {
     if (!rec) throw new Fail(`The numbers of ${f.record.name} were not found in the file`);
     const wire = rec.wire;
     if (!wire) throw new Fail(`The curve of ${f.record.name} was not found in the file`);
-    const withCircle = f.sketches.map((n) => this.tree.sketches.get(n)).filter((x): x is SwSketch => !!x && x.segments.some((g) => g.kind === "arc" && g.a === g.b));
+    let withCircle = f.sketches.map((n) => this.tree.sketches.get(n)).filter((x): x is SwSketch => !!x && x.segments.some((g) => g.kind === "arc" && g.a === g.b));
+    // The circle of a helix can lie in a sketch that the file lists with a later feature (the nodes of the record refer to
+    // none): the sketch with a circle made last before the helix, since the nodes are numbered in the order they were made.
+    if (!withCircle.length) {
+      const before = [...this.tree.sketches.values()].filter((x) => x.id < f.record.id && x.segments.some((g) => g.kind === "arc" && g.a === g.b));
+      before.sort((p, q) => q.id - p.id);
+      withCircle = before.slice(0, 1);
+    }
     const sk = withCircle[withCircle.length - 1];
     if (!sk) throw new Fail(`The sketch of ${f.record.name} holds no circle`);
     const sw = this.swFrameOf(sk);
