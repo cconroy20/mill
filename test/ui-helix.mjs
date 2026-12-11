@@ -54,7 +54,10 @@ await step("the fields edit the helix", async () => {
 await step("Sweep takes the helix as its path and builds the coil", async () => {
   await page.evaluate((d) => window.mill.setDocument(d), doc([axis, { id: "h", type: "helix", name: "Helix 1", sketch: "a", pitch: 5, turns: 5 }, section])); await waitBuild();
   await page.evaluate(() => window.mill.actions.selectFeature("h")); await settle(200);
-  await page.click('[data-tool="Sweep"]'); await waitBuild();
+  // The coil takes a few seconds to build on the WASM kernel: wait for the build that holds the sweep.
+  await page.click('[data-tool="Sweep"]');
+  await page.waitForFunction(() => { const s = window.mill.state; return s.doc.features[3]?.type === "sweep" && (s.result?.volume > 0 || Object.keys(s.result?.errors ?? {}).length > 0); }, null, { timeout: 60000 });
+  await waitBuild();
   assert.deepEqual(await st("(({ type, sketch, path }) => ({ type, sketch, path }))(s.doc.features[3])"), { type: "sweep", sketch: "s", path: "h" });
   assert.deepEqual(await st("s.result.errors"), {});
   const want = Math.PI * 0.25 * 5 * Math.hypot(2 * Math.PI * R, 5);
