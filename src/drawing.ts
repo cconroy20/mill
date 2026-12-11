@@ -173,6 +173,26 @@ const DIM_OFF0 = 10; // view edge to the first dimension line
 const SP = 8; // between stacked dimension lines
 const EXT_GAP = 1.3; // between the part and an extension line
 const EXT_OVER = 3.2; // an extension line runs this far past its dimension line
+const GROOVE_DETAIL_OPEN = 5; // paper mm: grooves narrower than this on the sheet get a detail view
+const GROOVE_DETAIL_R = 36; // paper mm: the largest radius of the circle of a groove detail, at the largest round scale
+const GROOVE_DETAIL_PAD = 12; // paper mm: room beside and above the circle of a groove detail for its angles
+const GROOVE_DETAIL_DESC = "Detail view of one groove, with the angles of the grooves";
+
+/** A detail view made for a set of grooves, and where it stands once placed (paper mm). */
+interface GrooveDetail {
+  pv: Placed;
+  vee: Vee;
+  n: number;
+  key: string;
+  d: DetailView;
+  placed?: { pg: number; ox: number; oy: number; ks: number; box: Box };
+}
+
+/** The largest scale of a detail, 1, 2, 2.5, 4, 5 or 8 times a power of ten, at most `v`. */
+function detailScale(v: number): number {
+  const p = 10 ** Math.floor(Math.log10(v));
+  return [8, 5, 4, 2.5, 2, 1].map((k) => k * p).find((q) => q <= v + 1e-9) ?? p;
+}
 const TEXT_CLR = 1; // a dimension line stops this far short of its text
 const SHOULDER = 6; // horizontal end of a leader
 const GAP_X = 12; // clearance between the dimensions of the front view and of the right view
@@ -3018,25 +3038,99 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     gn.lines.forEach((l, k) => c.add({ t: "text", p: [x + l.x, yTop - k * NOTE_GAP], h: TEXT_H, s: l.s, layer: "NOTES" }));
     detailBoxes[0].push(notesBox);
   }
-  const asked = st.details.map((d, i) => ({ d, i, letter: DETAIL_LETTERS[i] ?? "?" })).filter(({ d }) => d.r > 0 && d.k > 0 && pvOf(d.view));
+  // A set of grooves too narrow on the sheet for their angles gets a detail view of its own, lettered after the details
+  // added by hand: a circle about the groove nearest the middle of the set, that groove drawn again at a round scale in
+  // a circle up to 72 mm across, and the number of grooves under the label ("11 PLACES"). The angles of the grooves
+  // stand in the detail.
+  const grooveDetails = new Map<string, GrooveDetail>();
+  {
+    const seen = new Set<string>();
+    const order: AnyView[] = ["front", "top", "right", "left", "back", "bottom"];
+    for (const pv of [...placed].sort((p, q) => order.indexOf(p.name) - order.indexOf(q.name))) {
+      const sets = new Map<string, Vee[]>();
+      for (const q of veesOf(pv.prims.filter((p) => p.layer === "VISIBLE"), 0.02, 0.2).vees) {
+        const id = String(Math.round(q.inc * 100) / 100);
+        sets.set(id, [...(sets.get(id) ?? []), q]);
+      }
+      for (const [id, vs] of sets) {
+        // The angle pass gives a set once for the views along one axis, in the first of them.
+        const along = `${AXMAP[pv.name].look}:${id}`;
+        if (seen.has(along)) continue;
+        seen.add(along);
+        const open = Math.max(...vs.map((q) => Math.hypot(q.fa[0] - q.fb[0], q.fa[1] - q.fb[1])));
+        if (open >= GROOVE_DETAIL_OPEN) continue;
+        const key = `gdet:${pv.name}:${id}`;
+        if (st.overrides[key]?.hidden) {
+          hiddenDims.push({ key, desc: GROOVE_DETAIL_DESC, text: "DETAIL" });
+          continue;
+        }
+        const mid: V2 = [vs.reduce((t, q) => t + q.X[0], 0) / vs.length, vs.reduce((t, q) => t + q.X[1], 0) / vs.length];
+        const vee = vs.reduce((b, q) => (Math.hypot(q.X[0] - mid[0], q.X[1] - mid[1]) < Math.hypot(b.X[0] - mid[0], b.X[1] - mid[1]) - 1e-6 ? q : b));
+        const toView = (p: V2): V2 => [(p[0] - pv.tu(0)) / pv.s, (p[1] - pv.tv(0)) / pv.s];
+        const pts = [vee.X, vee.fa, vee.fb].map(toView);
+        const c0: V2 = [(Math.min(...pts.map((p) => p[0])) + Math.max(...pts.map((p) => p[0]))) / 2, (Math.min(...pts.map((p) => p[1])) + Math.max(...pts.map((p) => p[1]))) / 2];
+        const r = 1.3 * Math.max(...pts.map((p) => Math.hypot(p[0] - c0[0], p[1] - c0[1])));
+        const ks = detailScale(GROOVE_DETAIL_R / r);
+        if (ks < 2 * s) continue;
+        grooveDetails.set(`ang:${pv.name}:v:${id}`, { pv, vee, n: vs.length, key, d: { view: pv.name, c: c0, r, k: ks / s, at: st.overrides[key]?.at } });
+      }
+    }
+  }
+  const asked: { d: DetailView; i: number; letter: string; grp: string; g?: GrooveDetail }[] = st.details.map((d, i) => ({ d, i, letter: DETAIL_LETTERS[i] ?? "?", grp: `detail:${i}` })).filter(({ d }) => d.r > 0 && d.k > 0 && pvOf(d.view));
+  {
+    let i = st.details.length;
+    for (const g of grooveDetails.values()) asked.push({ d: g.d, i: -1, letter: DETAIL_LETTERS[i++] ?? "?", grp: g.key, g });
+  }
+  const letterSpots = new Map<DetailView, V2>();
   if (asked.length) {
-    for (const { d, letter } of asked) {
+    for (const { d, letter, g } of asked) {
       const pv = pvOf(d.view)!;
       use(pv.pg);
       c.grp = `view:${pv.name}`;
       const cx = pv.tu(d.c[0]);
       const cy = pv.tv(d.c[1]);
-      c.add({ t: "circle", c: [cx, cy], r: d.r * pv.s, layer: dimLayer });
-      const out = d.r * pv.s + 1.2;
-      c.add({ t: "text", p: [cx + out * Math.SQRT1_2, cy + out * Math.SQRT1_2], h: VIEW_H, s: letter, align: "l", layer: "CUTTING" });
+      const R0 = d.r * pv.s;
+      c.add({ t: "circle", c: [cx, cy], r: R0, layer: dimLayer }, true, g?.key);
+      // The letter stands up and to the right of the circle, or where it touches the fewest lines and labels around
+      // the circle, on a leader where it stands off the circle.
+      const lw = textWidth(letter, VIEW_H);
+      const lh = CAP * VIEW_H;
+      const costOf = (b: Box, lead: Seg | null): number => {
+        let k = 0;
+        if (b.x0 < sheetArea.x0 || b.x1 > sheetArea.x1 || b.y0 < sheetArea.y0 || b.y1 > sheetArea.y1) k += 100;
+        if (P.blockBoxes.some((q) => boxesHit(b, q))) k += 100;
+        const hit = inflate(b, 0.5);
+        for (const o of c.obstacles) {
+          if (segHitsBox(o.seg[0], o.seg[1], hit)) k += o.text;
+          // A leader may cross extension lines; across the lines of the part it would read as part of the view.
+          if (lead && segsCross(o.seg, lead)) k += o.text < 10 ? 2 : 0.6;
+        }
+        for (const t of c.texts) if (boxesHit(hit, t.box) || (lead && segHitsBox(lead[0], lead[1], inflate(t.box, 0.3)))) k += 10;
+        return k;
+      };
+      const out = R0 + 1.2;
+      const p0: V2 = [cx + out * Math.SQRT1_2, cy + out * Math.SQRT1_2];
+      let best = { p: p0, lead: null as Seg | null, cost: costOf({ x0: p0[0], y0: p0[1], x1: p0[0] + lw, y1: p0[1] + lh }, null) };
+      if (best.cost > 0) {
+        for (const gap of [1.2, 5, 10, 16, 24, 32, 40]) {
+          for (const deg of [45, 135, -45, -135, 90, -90, 0, 180, 67.5, 112.5, -67.5, -112.5]) {
+            const u: V2 = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
+            const half = Math.min(Math.abs(u[0]) > 1e-6 ? lw / 2 / Math.abs(u[0]) : Infinity, Math.abs(u[1]) > 1e-6 ? lh / 2 / Math.abs(u[1]) : Infinity);
+            const m: V2 = [cx + u[0] * (R0 + gap + half), cy + u[1] * (R0 + gap + half)];
+            const lead: Seg | null = gap > 1.5 ? [[cx + u[0] * R0, cy + u[1] * R0], [cx + u[0] * (R0 + gap - 0.8), cy + u[1] * (R0 + gap - 0.8)]] : null;
+            const cost = costOf({ x0: m[0] - lw / 2, y0: m[1] - lh / 2, x1: m[0] + lw / 2, y1: m[1] + lh / 2 }, lead) + gap * 0.05;
+            if (cost < best.cost - 1e-9) best = { p: [m[0] - lw / 2, m[1] - lh / 2], lead, cost };
+          }
+        }
+      }
+      if (best.lead) c.add({ t: "line", a: best.lead[0], b: best.lead[1], layer: dimLayer }, true, g?.key);
+      c.add({ t: "text", p: best.p, h: VIEW_H, s: letter, align: "l", layer: "CUTTING" }, true, g?.key);
+      letterSpots.set(d, [best.p[0] + lw / 2, best.p[1] + lh / 2]);
     }
     /** The center of the letter by the circle of a detail. */
-    const letterAt = (d: (typeof st.details)[number], letter: string, pv: Placed): V2 => {
-      const out = d.r * pv.s + 1.2;
-      return [pv.tu(d.c[0]) + out * Math.SQRT1_2 + textWidth(letter, VIEW_H) / 2, pv.tv(d.c[1]) + out * Math.SQRT1_2 + (CAP * VIEW_H) / 2];
-    };
+    const letterAt = (d: (typeof st.details)[number]): V2 => letterSpots.get(d)!;
     const spaces = new Map<number, FreeSpace>();
-    for (const { d, i, letter } of asked) {
+    for (const { d, letter, grp, g } of asked) {
       const pv = pvOf(d.view)!;
       const dk = typeof d.sheet === "number" && d.sheet >= 1 ? Math.min(N, Math.floor(d.sheet)) - 1 : pv.pg;
       if (!spaces.has(dk)) spaces.set(dk, freeSpace(dk));
@@ -3051,10 +3145,14 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       // On a sheet apart from its circle, a third line says where the circle stands.
       const from = dk !== pv.pg ? `FROM ${whereIs(pv.pg, [cx, cy])}` : "";
       const fromH = from ? TITLE_LINE : 0;
-      const labH = CAP * VIEW_H + TITLE_LINE + fromH; // the label and the lines under it
+      // A detail of a set of grooves says how many there are, and keeps room beside and above its circle for the angles.
+      const places = g && g.n > 1 ? `${g.n} PLACES` : "";
+      const placesH = places ? TITLE_LINE : 0;
+      const pad = g ? GROOVE_DETAIL_PAD : 0;
+      const labH = CAP * VIEW_H + TITLE_LINE + placesH + fromH; // the label and the lines under it
       const gap = 3;
-      const w = Math.max(2 * R, textWidth(label, VIEW_H), textWidth(scaleLine, TEXT_H), from ? textWidth(from, TEXT_H) : 0) + 2 * gap;
-      const hgt = 2 * R + labH + 3 + 2 * gap;
+      const w = Math.max(2 * R + 2 * pad, textWidth(label, VIEW_H), textWidth(scaleLine, TEXT_H), from ? textWidth(from, TEXT_H) : 0) + 2 * gap;
+      const hgt = 2 * R + pad + labH + 3 + 2 * gap;
       // A detail moved by hand stands where it was put.
       const spot = d.at
         ? { x: d.at[0] - w / 2, y: d.at[1] - hgt / 2, clear: true }
@@ -3069,7 +3167,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       }
       if (!spot.clear) detailsFit = false;
       use(dk);
-      c.grp = `detail:${i}`;
+      c.grp = grp;
       const ox = spot.x + w / 2;
       const oy = spot.y + gap + labH + 3 + R;
       const toDetail = (p: Prim) => place(p, { x0: d.c[0], y0: d.c[1] }, ks, ox, oy);
@@ -3081,15 +3179,22 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
         const lines: Prim[] = hatchLines(segs, 3).map(([a, b]) => ({ t: "line", a, b, layer: "HATCH" }));
         for (const p of clipToCircle(lines, [ox, oy], R)) c.add(p, false);
       }
-      c.add({ t: "circle", c: [ox, oy], r: R, layer: dimLayer });
-      c.add({ t: "text", p: [ox, spot.y + gap + fromH + TITLE_LINE], h: VIEW_H, s: label, align: "c", layer: "TITLE" });
-      c.add({ t: "text", p: [ox, spot.y + gap + fromH], h: TEXT_H, s: scaleLine, align: "c", layer: "TITLE" });
+      // The angles of a groove detail may cross its circle, as they would an outline of the part.
+      c.add({ t: "circle", c: [ox, oy], r: R, layer: dimLayer }, true, g?.key, g ? LAYER_COST.VISIBLE : undefined);
+      c.add({ t: "text", p: [ox, spot.y + gap + fromH + placesH + TITLE_LINE], h: VIEW_H, s: label, align: "c", layer: "TITLE" }, true, g?.key);
+      c.add({ t: "text", p: [ox, spot.y + gap + fromH + placesH], h: TEXT_H, s: scaleLine, align: "c", layer: "TITLE" }, true, g?.key);
+      if (places) c.add({ t: "text", p: [ox, spot.y + gap + fromH], h: TEXT_H, s: places, align: "c", layer: "TITLE" }, true, g?.key);
       if (from) c.add({ t: "text", p: [ox, spot.y + gap], h: TEXT_H, s: from, align: "c", layer: "TITLE" });
       const b: Box = { x0: spot.x, y0: spot.y, x1: spot.x + w, y1: spot.y + hgt };
       space.box(b.x0, b.y0, b.x1, b.y1);
       detailBoxes[dk].push(b);
-      P.handles.push({ grp: c.grp, box: b, drag: "xy", scale: ks });
-      if (from) crossRefs.push({ k: pv.pg, grp: `view:${pv.name}`, near: [letterAt(d, letter, pv)], s: `SEE ${whereIs(dk, [ox, oy])}` });
+      // A groove detail keeps the scale it was made at; it moves, and its angles move with it.
+      P.handles.push({ grp: c.grp, box: b, drag: "xy", ...(g ? {} : { scale: ks }) });
+      if (g) {
+        g.placed = { pg: dk, ox, oy, ks, box: b };
+        c.dims.push({ key: g.key, desc: GROOVE_DETAIL_DESC, text: label, grp: c.grp });
+      }
+      if (from) crossRefs.push({ k: pv.pg, grp: `view:${pv.name}`, near: [letterAt(d)], s: `SEE ${whereIs(dk, [ox, oy])}` });
     }
   }
 
@@ -3348,6 +3453,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       /** Where the extension line along each side starts, when the side's line ends short of the arc. */
       from1: number;
       from2: number;
+      /** The smallest radius of the arc: the sides of a groove with a round root start this far from the apex. */
+      min?: number;
     }
     /**
      * The way to draw an angle at radius Rd: its arcs, extension lines, arrows and label box. The label stands on the
@@ -3440,6 +3547,35 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       arrow(c, L.at(Rd, L.a2), [-s * Math.sin(rad(L.a2)), s * Math.cos(rad(L.a2))], key);
       putLabel(c, label, L.lc[0], L.lc[1], key);
     };
+    /** The angle between the sides of a groove or ridge, from its apex. */
+    const veeCand = (q: Vee): AngleCand => {
+      const len = (p: V2) => Math.hypot(p[0] - q.X[0], p[1] - q.X[1]);
+      return { X: q.X, d1: unit(q.X, q.fa), d2: unit(q.X, q.fb), reach1: len(q.fa), reach2: len(q.fb), from1: len(q.fa) + EXT_GAP, from2: len(q.fb) + EXT_GAP, min: Math.max(len(q.na), len(q.nb)) + 1 };
+    };
+    /** The cheapest way to draw an angle in a view or a detail, off the arcs of angles drawn at radii `taken`; null if none. */
+    const bestAngle = (host: Placed, cands: AngleCand[], label: Label, ov: DimOverride | undefined, taken: number[] = [], detail = false) => {
+      let best: { L: NonNullable<ReturnType<typeof layoutAngle>>; Rd: number; cost: number } | null = null;
+      for (const k of cands.slice(0, 24)) {
+        const near = Math.max(k.reach1 < 1e8 ? k.reach1 : 0, k.reach2);
+        const lo = Math.max(2, k.min ?? 0);
+        // Where the sides start well away from the apex, also between there and their far ends, and just past them.
+        const own = k.min && k.min > 4 ? [k.min + 2, (k.min + near) / 2, near + 4] : [];
+        const radii = [8, 12, 17, 24, ...(near > 16 ? [near * 0.6, near * 0.85] : []), ...own].map((r) => r + (ov?.offset ?? 0)).filter((r) => r > lo);
+        for (const Rd of radii) {
+          // The bisector first; off the bisector where it is taken, as by the center line of a groove.
+          // Beyond a narrow angle the label may stand further out, clear of a crowded band.
+          for (const [by, far] of [["mid", 0], ["mid", 6], ["mid", 12], ["q1", 0], ["q2", 0], ["a1", 0], ["a2", 0]] as const) {
+            // A detail has no crowded band of ordinates to clear: its labels stay by their arcs.
+            if (far && detail) continue;
+            const L = layoutAngle(k, Rd, label, by, far);
+            if (!L || (far && L.room)) continue;
+            const cost = angleCost(host, L, Rd) + (by === "mid" ? far / 6 : 4) + (taken.some((r) => Math.abs(r - Rd) < 4) ? 20 : 0);
+            if (!best || cost < best.cost) best = { L, Rd, cost };
+          }
+        }
+      }
+      return best;
+    };
     const look = (pv: Placed) => AXMAP[pv.name].look;
     /** A direction of a view in part coordinates, unit length, its sign fixed so a line has one direction. */
     const dir3 = (pv: Placed, d: V2): V3 => {
@@ -3458,22 +3594,22 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       c.grp = `view:${pv.name}`;
       const { vees, rest: others } = veesOf(pv.prims.filter((p) => p.layer === "VISIBLE"), EPS, 0.2);
       if (!vees.length && !others.length) continue;
-      const grooves = new Map<string, { k: AngleCand; n: number; cands: AngleCand[]; deg: number }>();
+      const grooves = new Map<string, { k: AngleCand; n: number; cands: AngleCand[]; deg: number; vees: Vee[] }>();
       for (const q of vees) {
-        const len = (p: V2) => Math.hypot(p[0] - q.X[0], p[1] - q.X[1]);
-        const k: AngleCand = { X: q.X, d1: unit(q.X, q.fa), d2: unit(q.X, q.fb), reach1: len(q.fa), reach2: len(q.fb), from1: len(q.fa) + EXT_GAP, from2: len(q.fb) + EXT_GAP };
+        const k = veeCand(q);
         const id = String(Math.round(q.inc * 100) / 100);
         const g = grooves.get(id);
         if (g) {
           g.n++;
           g.cands.push(k);
-        } else grooves.set(id, { k, n: 1, cands: [k], deg: q.inc });
+          g.vees.push(q);
+        } else grooves.set(id, { k, n: 1, cands: [k], deg: q.inc, vees: [q] });
       }
-      type Ask = { cands: AngleCand[]; n: number; deg: number; key: string; desc: string; dirs: V3[] };
+      type Ask = { cands: AngleCand[]; n: number; deg: number; key: string; desc: string; dirs: V3[]; id: string; vees?: Vee[] };
       const asks: Ask[] = [];
       for (const [id, g] of grooves) {
         const dirs = [dir3(pv, g.k.d1), dir3(pv, g.k.d2)];
-        asks.push({ cands: g.cands, n: g.n, deg: g.deg, key: `ang:${pv.name}:v:${id}`, desc: `${VIEW_TITLE[pv.name]} view: angle between the sides of a groove or ridge`, dirs });
+        asks.push({ cands: g.cands, n: g.n, deg: g.deg, key: `ang:${pv.name}:v:${id}`, desc: `${VIEW_TITLE[pv.name]} view: angle between the sides of a groove or ridge`, dirs, id, vees: g.vees });
       }
       // Other sloped lines, one angle for each slope from the nearer axis of the view: mirrored faces share one ("2X 30.0°").
       const rest = new Map<string, SLine[]>();
@@ -3508,36 +3644,82 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
           }
         }
         const dirs = ls.map((l) => dir3(pv, unit(l.a, l.b)));
-        asks.push({ cands, n: ls.length, deg: Math.min(fromH, fromV), key: `ang:${pv.name}:s:${id}`, desc: `${VIEW_TITLE[pv.name]} view: angle of a sloped face`, dirs });
+        asks.push({ cands, n: ls.length, deg: Math.min(fromH, fromV), key: `ang:${pv.name}:s:${id}`, desc: `${VIEW_TITLE[pv.name]} view: angle of a sloped face`, dirs, id });
       }
       for (const ask of asks) {
         // A face whose angle another view along the same axis already gives is not given again.
         if (seenOf(pv, ask.dirs).every((s) => given.has(s))) continue;
         const ov = st.overrides[ask.key];
-        const count = ask.n > 1 ? `${ask.n}X ` : "";
+        // The angles of a set of grooves with a detail view stand in the detail, whose label gives their number.
+        const det = grooveDetails.get(ask.key);
+        const at = det?.placed;
+        let host: Placed = pv;
+        let vs = ask.vees ?? [];
+        let cands = ask.cands;
+        if (det && at) {
+          const m = at.ks / pv.s;
+          const cx = pv.tu(det.d.c[0]);
+          const cy = pv.tv(det.d.c[1]);
+          const T = (p: V2): V2 => [at.ox + (p[0] - cx) * m, at.oy + (p[1] - cy) * m];
+          host = { name: pv.name, pg: at.pg, s: at.ks, tu: (u) => at.ox + (u - det.d.c[0]) * at.ks, tv: (v) => at.oy + (v - det.d.c[1]) * at.ks, pb: at.box, prims: [] };
+          const q = det.vee;
+          vs = [{ ...q, X: T(q.X), na: T(q.na), fa: T(q.fa), nb: T(q.nb), fb: T(q.fb) }];
+          cands = vs.map(veeCand);
+          use(at.pg);
+          c.grp = det.key;
+        }
+        const count = ask.n > 1 && !at ? `${ask.n}X ` : "";
         const label: Label = { main: `${count}${ov?.prefix ?? ""}${angleText(ask.deg)}°${ov?.suffix ?? ""}`, ...(gd ? { box: count.length } : {}) };
         angleFaces.push({ axis: look(pv), dirs: ask.dirs });
-        if (wantHide(ask.key, ask.desc, label.main)) continue;
-        let best: { L: NonNullable<ReturnType<typeof layoutAngle>>; Rd: number; cost: number } | null = null;
-        for (const k of ask.cands.slice(0, 24)) {
-          const near = Math.max(k.reach1, k.reach2);
-          const radii = [8, 12, 17, 24, ...(near > 16 ? [near * 0.6, near * 0.85] : [])].map((r) => r + (ov?.offset ?? 0)).filter((r) => r > 2);
-          for (const Rd of radii) {
-            // The bisector first; off the bisector where it is taken, as by the center line of a groove.
-            // Beyond a narrow angle the label may stand further out, clear of a crowded band.
-            for (const [by, far] of [["mid", 0], ["mid", 6], ["mid", 12], ["q1", 0], ["q2", 0], ["a1", 0], ["a2", 0]] as const) {
-              const L = layoutAngle(k, Rd, label, by, far);
-              if (!L || (far && L.room)) continue;
-              const cost = angleCost(pv, L, Rd) + (by === "mid" ? far / 6 : 4);
-              if (!best || cost < best.cost) best = { L, Rd, cost };
+        // A groove square to an edge of the view also takes half its angle, from its center line ("22.5°").
+        const bis = vs.map((q) => {
+          const a = unit(q.X, q.fa);
+          const b = unit(q.X, q.fb);
+          return unit([0, 0], [a[0] + b[0], a[1] + b[1]]);
+        });
+        const halved = vs.length > 0 && vs.every((q) => q.groove) && bis.every((d) => Math.min(Math.abs(d[0]), Math.abs(d[1])) < 1e-4);
+        const hkey = `ang:${pv.name}:h:${ask.id}`;
+        // A detail draws the center line of its groove first, from beyond the apex to past the arcs; the angles keep off it.
+        if (at && halved) {
+          const X = vs[0].X;
+          const b = bis[0];
+          const top = Math.max(24, Math.hypot(vs[0].fa[0] - X[0], vs[0].fa[1] - X[1]) + 4) + Math.max(0, ov?.offset ?? 0, st.overrides[hkey]?.offset ?? 0) + EXT_OVER;
+          for (const [p0, p1] of chainSegs([X[0] - 3 * b[0], X[1] - 3 * b[1]], [X[0] + top * b[0], X[1] + top * b[1]])) c.add({ t: "line", a: p0, b: p1, layer: "CENTER" }, true, hkey, [14, 0.3, 0]);
+        }
+        const taken: number[] = [];
+        if (!wantHide(ask.key, ask.desc, label.main)) {
+          const best = bestAngle(host, cands, label, ov, [], !!at);
+          if (best) {
+            drawAngle(best.L, best.Rd, label, ask.key);
+            c.dims.push({ key: ask.key, desc: ask.desc, text: label.main, grp: c.grp });
+            (cover.angles ??= []).push({ axis: look(pv), dirs: ask.dirs, key: ask.key });
+            for (const s of seenOf(pv, ask.dirs)) given.add(s);
+            taken.push(best.Rd);
+          }
+        }
+        if (halved) {
+          const hov = st.overrides[hkey];
+          const hlabel: Label = { main: `${count}${hov?.prefix ?? ""}${angleText(ask.deg / 2)}°${hov?.suffix ?? ""}`, ...(gd ? { box: count.length } : {}) };
+          const hdesc = `${VIEW_TITLE[pv.name]} view: half the angle of a groove, from its center line`;
+          if (!wantHide(hkey, hdesc, hlabel.main)) {
+            // In a view the center line is an extension line from the apex; a detail draws the center line itself.
+            const hc: AngleCand[] = vs.flatMap((q, i) =>
+              [[q.na, q.fa], [q.nb, q.fb]].map(([n, f]) => {
+                const len = Math.hypot(f[0] - q.X[0], f[1] - q.X[1]);
+                return { X: q.X, d1: bis[i], d2: unit(q.X, f), reach1: at ? 1e9 : 0, reach2: len, from1: at ? 1e9 : EXT_GAP, from2: len + EXT_GAP, min: Math.hypot(n[0] - q.X[0], n[1] - q.X[1]) + 1 };
+              }),
+            );
+            const best = bestAngle(host, hc, hlabel, hov, taken, !!at);
+            if (best) {
+              drawAngle(best.L, best.Rd, hlabel, hkey);
+              c.dims.push({ key: hkey, desc: hdesc, text: hlabel.main, grp: c.grp });
             }
           }
         }
-        if (!best) continue;
-        drawAngle(best.L, best.Rd, label, ask.key);
-        c.dims.push({ key: ask.key, desc: ask.desc, text: label.main, grp: c.grp });
-        (cover.angles ??= []).push({ axis: look(pv), dirs: ask.dirs, key: ask.key });
-        for (const s of seenOf(pv, ask.dirs)) given.add(s);
+        if (at) {
+          use(pv.pg);
+          c.grp = `view:${pv.name}`;
+        }
       }
     }
   }
