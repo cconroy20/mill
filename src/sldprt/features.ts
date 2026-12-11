@@ -842,6 +842,8 @@ export class FeatureImporter {
       }
     }
     this.suppressing = false;
+    // Nothing was built (a tree of folders and planes only, or features passed over): the stored solid is the geometry.
+    if (!failed && !this.doc.length) failed = { name: "", reason: "The part holds no feature that Mill reads: its stored solid is the geometry" };
     const volume = this.eng.body ? R.measureVolume(this.eng.body) : 0;
     // The boolean of a part with exact B-spline walls against the stored solid can stall for good: a stopped read skips it.
     if (this.splined && failed) return { features: this.doc, failed, target: this.vt, volume, difference: 0, ok: false, notes: this.notes };
