@@ -256,11 +256,11 @@ await step("Save PDF and Save DXF match the preview", async () => {
   const { parseDXFSheet } = await import("../src/dxf.ts");
   const prims = parseDXFSheet(dxf.data.toString("utf8"));
   const texts = prims.filter((p) => p.t === "text").map((p) => p.s);
-  for (const v of ["C. CONROY", "MP-007", "MOUNTING BLOCK", "REF 40.00 +/-0.05 TYP", "4X DIA 6.00"]) assert.ok(texts.includes(v), `DXF has ${v}: ${texts.join("|")}`);
+  for (const v of ["C. CONROY", "MP-007", "MOUNTING BLOCK", "REF 40.00 \u00b10.05 TYP", "4X \u00d86.00"]) assert.ok(texts.includes(v), `DXF has ${v}: ${texts.join("|")}`);
   assert.ok(prims.some((p) => p.layer === "HIDDEN"), "hidden layer");
   assert.ok(!texts.includes("80") || previewDims.includes("overall:x"), "dimension list follows the preview");
   // Same primitives: the dimension texts of the DXF are the dimension texts of the preview.
-  const dimTexts = await page.evaluate(() => [...document.querySelectorAll("#drawprev .dim text")].map((t) => t.textContent.replace(/Ø/g, "DIA ").replace(/±/g, "+/-")));
+  const dimTexts = await page.evaluate(() => [...document.querySelectorAll("#drawprev .dim text")].map((t) => t.textContent));
   for (const t of dimTexts) assert.ok(texts.includes(t), `preview text ${t} is in the DXF`);
   assert.equal(dimTexts.length, prims.filter((p) => p.t === "text" && p.layer === "DIMENSIONS").length, "same count of dimension texts");
 });

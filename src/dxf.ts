@@ -182,7 +182,7 @@ export function writeDXF(prims: FilePrim[], opts: { noDefaultLayer?: boolean; la
         g(51, n(((p.a1 % 360) + 360) % 360));
         break;
       case "text": {
-        const ascii = p.s.replace(/\u00d8/g, "DIA ").replace(/\u00b1/g, "+/-").replace(/[^\x20-\x7e]/g, "?");
+        const ascii = p.s.replace(/\u00d8/g, "%%c").replace(/\u00b0/g, "%%d").replace(/\u00b1/g, "%%p").replace(/[^\x20-\x7e]/g, "?");
         const al = p.align === "c" ? 1 : p.align === "r" ? 2 : 0;
         g(0, "TEXT");
         g(8, layer);
@@ -348,7 +348,7 @@ export function parseDXFFile(text: string): FilePrim[] {
     } else if (kind === "TEXT") {
       const al = num(f, 72);
       const at: V2 = f.has(11) ? [num(f, 11), num(f, 21)] : [num(f, 10), num(f, 20)];
-      prims.push({ t: "text", p: at, h: num(f, 40), s: f.get(1) ?? "", rot: num(f, 50), align: al === 1 ? "c" : al === 2 ? "r" : "l", layer });
+      prims.push({ t: "text", p: at, h: num(f, 40), s: (f.get(1) ?? "").replace(/%%[cC]/g, "\u00d8").replace(/%%[dD]/g, "\u00b0").replace(/%%[pP]/g, "\u00b1"), rot: num(f, 50), align: al === 1 ? "c" : al === 2 ? "r" : "l", layer });
     } else if (kind === "SOLID")
       prims.push({ t: "tri", pts: [[num(f, 10), num(f, 20)], [num(f, 11), num(f, 21)], [num(f, 12), num(f, 22)]], layer });
     else if (kind === "POLYLINE") {

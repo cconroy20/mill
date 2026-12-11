@@ -228,7 +228,7 @@ await step("Hatch fills a picked closed shape; a callout and the dimensions go t
   assert.equal(f.name, "plate-sheet.dxf");
   const text = readFileSync(f.path, "utf8");
   assert.match(text, /\nTEXT\n8\nDIMENSIONS\n/);
-  assert.match(text, /DIA 16/);
+  assert.match(text, /%%c16/);
   assert.match(text, /\nLINE\n8\nHATCH\n/);
   // The plain DXF keeps the hatch and has no dimensions.
   const g = await downloaded(() => page.evaluate(() => window.mill.runCommand("export", "twod-dxf")));
@@ -236,6 +236,39 @@ await step("Hatch fills a picked closed shape; a callout and the dimensions go t
   assert.match(plainText, /\nLINE\n8\nHATCH\n/);
   assert.doesNotMatch(plainText, /DIMENSIONS/);
   await shot("twod-6-hatch");
+});
+
+await step("a distance and an angle dimension appear in the sheet DXF as TEXT with the control code for the degree sign", async () => {
+  const dimsBefore = await st("m.sketcher.dims.length");
+  await page.keyboard.press("l");
+  for (const [x, y] of [[20, -20], [35, -20], [20, -8]]) await click(await skPt(x, y));
+  await page.keyboard.press("Enter"); await settle(150);
+  await page.keyboard.press("v");
+  const tri = await st("m.sketcher.profiles.length") - 1;
+  assert.equal(await st("m.sketcher.profiles[" + tri + "].type"), "poly");
+  await page.keyboard.press("d");
+  const dimAt = async (pts, to, value) => {
+    for (const p of pts) await click(await skPt(...p));
+    const at = await skPt(...to);
+    await page.mouse.move(at[0], at[1]); await settle(100);
+    await page.mouse.click(at[0], at[1]); await settle(150);
+    await page.keyboard.press("Meta+a"); await page.keyboard.type(value); await page.keyboard.press("Enter"); await settle(200);
+  };
+  await dimAt([[20, -20], [35, -20]], [27, -30], "20");
+  await dimAt([[24, -20], [20, -12]], [12, -26], "60");
+  await page.keyboard.press("v");
+  assert.ok((await st("m.sketcher.dims.some((d) => d.kind === 'angle')")), "an angle dimension: " + JSON.stringify(await st("m.sketcher.dims")) + JSON.stringify(await st("m.sketcher.profiles.map((p) => p.type)")));
+  const f = await downloaded(() => page.evaluate(() => window.mill.runCommand("export", "twod-sheet-dxf")));
+  const text = readFileSync(f.path, "utf8");
+  const { parseDXFSheet } = await import("../src/dxf.ts");
+  const texts = parseDXFSheet(text).filter((p) => p.t === "text" && p.layer === "DIMENSIONS").map((p) => p.s);
+  assert.ok(texts.some((t) => /^\d+(\.\d+)?$/.test(t)), `a distance: ${texts.join("|")}`);
+  assert.ok(texts.some((t) => /^60(\.0+)?\u00b0$/.test(t)), `an angle: ${texts.join("|")}`);
+  assert.match(text, /60(\.0+)?%%d/);
+  // The shapes and dimensions added here go again.
+  for (let i = 0; i < 8 && (await st("m.sketcher.profiles.length")) > 2; i++) { await page.evaluate(() => window.mill.actions.undo()); await settle(150); }
+  assert.equal(await st("m.sketcher.profiles.length"), 2);
+  assert.equal(await st("m.sketcher.dims.length"), dimsBefore);
 });
 
 await step("PDF export asks for the sheet and the scale and writes a page with a title block", async () => {
