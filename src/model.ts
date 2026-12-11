@@ -63,6 +63,8 @@ type ShapeExprs = {
    * edge again on every rebuild and rewrites the shape, so dimensions to the shape follow the part.
    */
   external?: EdgeSig;
+  /** The layer of a shape of a 2D design, by layer id (see TwoDSettings). */
+  layer?: string;
 };
 
 export type Profile = ShapeExprs & ProfileShape;
@@ -596,6 +598,53 @@ export interface PartDocument {
   config?: string;
   /** Drawing sheet choices (Export > Drawing); missing fields take the defaults of drawingOf. */
   drawing?: Partial<DrawingSettings>;
+  /**
+   * Present when the document in memory is a 2D design (twod.ts): the one sketch feature holds its shapes, and this
+   * holds the layers and the sheet choices. A 2D design is written to a file as a TwoDDocument.
+   */
+  twod?: TwoDSettings;
+}
+
+// ---------- 2D designs ----------
+
+/** A layer of a 2D design. Shapes name their layer by `id`; the name is what a DXF file carries. */
+export interface Layer {
+  id: string;
+  name: string;
+  /** Display color, "#rrggbb". */
+  color: string;
+  visible: boolean;
+  locked: boolean;
+}
+
+/** The choices for the sheet of the PDF of a 2D design. A scale of 0 fits the design to the sheet. */
+export interface TwoDSheet {
+  size: SheetSize;
+  scale: number;
+  number: string;
+  drawnBy: string;
+  revision: string;
+}
+
+/** What a 2D design holds besides its shapes. */
+export interface TwoDSettings {
+  layers: Layer[];
+  /** The id of the layer that new shapes go to. */
+  current: string;
+  sheet?: Partial<TwoDSheet>;
+}
+
+/** The file format of a 2D design: shapes and dimensions as a profile holds them, and the layers. */
+export interface TwoDDocument {
+  format: "mill-2d";
+  version: 1;
+  name: string;
+  units: "mm" | "in";
+  profiles: Profile[];
+  dims?: SketchDim[];
+  layers: Layer[];
+  current: string;
+  sheet?: Partial<TwoDSheet>;
 }
 
 // ---------- drawing sheet settings ----------

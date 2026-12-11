@@ -58,14 +58,47 @@ const n = (v: number): string => {
 /** A number of a spline to 15 digits: the curve must come back exact. */
 const nx = (v: number): string => String(Number(v.toPrecision(15)));
 
-/** Serialize primitives to a DXF file (R12, or R2000 when a spline is in it). */
-export function writeDXF(prims: FilePrim[], opts: { noDefaultLayer?: boolean } = {}): string {
+/** The nine standard colors of a DXF file (AutoCAD color index 1 to 9), as "#rrggbb". Index 7 is white or black, by the background. */
+const ACI: Record<number, string> = { 1: "#ff0000", 2: "#ffff00", 3: "#00ff00", 4: "#00ffff", 5: "#0000ff", 6: "#ff00ff", 7: "#222222", 8: "#808080", 9: "#c0c0c0" };
+
+/** The color index nearest to a color. */
+export function aciOf(hex: string): number {
+  const v = parseInt(hex.slice(1), 16);
+  const rgb = [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+  let best = 7;
+  let low = Infinity;
+  for (const [k, c] of Object.entries(ACI)) {
+    const w = parseInt(c.slice(1), 16);
+    const d = (rgb[0] - ((w >> 16) & 255)) ** 2 + (rgb[1] - ((w >> 8) & 255)) ** 2 + (rgb[2] - (w & 255)) ** 2;
+    if (d < low) {
+      low = d;
+      best = Number(k);
+    }
+  }
+  return best;
+}
+
+/** A layer named in a file: its color, whether it is shown, and whether it is locked. */
+export interface DXFLayer {
+  name: string;
+  color?: string;
+  visible: boolean;
+  locked: boolean;
+}
+
+/**
+ * Serialize primitives to a DXF file (R12, or R2000 when a spline is in it). `layers` lists layers to write whether
+ * or not a primitive lies on them, with their color (a true color is kept beside the nearest standard color),
+ * and the frozen and locked flags.
+ */
+export function writeDXF(prims: FilePrim[], opts: { noDefaultLayer?: boolean; layers?: DXFLayer[] } = {}): string {
   const out: string[] = [];
   const g = (code: number, value: string | number) => {
     out.push(String(code), String(value));
   };
-  const layers = Array.from(new Set(prims.map((p) => p.layer ?? "OUTLINE")));
-  if (!layers.includes("OUTLINE") && !opts.noDefaultLayer) layers.unshift("OUTLINE");
+  const table = opts.layers ?? [];
+  const layers = Array.from(new Set([...table.map((l) => l.name), ...prims.map((p) => p.layer ?? "OUTLINE")]));
+  if (!layers.includes("OUTLINE") && !opts.noDefaultLayer && !table.length) layers.unshift("OUTLINE");
 
   g(0, "SECTION");
   g(2, "HEADER");
@@ -104,10 +137,12 @@ export function writeDXF(prims: FilePrim[], opts: { noDefaultLayer?: boolean } =
   g(2, "LAYER");
   g(70, layers.length);
   for (const l of layers) {
+    const tl = table.find((q) => q.name === l);
     g(0, "LAYER");
     g(2, l);
-    g(70, 0);
-    g(62, l === "HIDDEN" ? 8 : l === "DIMENSIONS" ? 3 : l === "BEND" ? 5 : 7);
+    g(70, tl ? (tl.visible ? 0 : 1) | (tl.locked ? 4 : 0) : 0);
+    g(62, tl?.color ? aciOf(tl.color) : l === "HIDDEN" ? 8 : l === "DIMENSIONS" ? 3 : l === "BEND" ? 5 : 7);
+    if (tl?.color) g(420, parseInt(tl.color.slice(1), 16));
     g(6, l === "HIDDEN" || l === "BEND" ? "HIDDEN" : "CONTINUOUS");
   }
   g(0, "ENDTAB");
@@ -222,6 +257,30 @@ export function writeDXF(prims: FilePrim[], opts: { noDefaultLayer?: boolean } =
   g(0, "ENDSEC");
   g(0, "EOF");
   return out.join("\n") + "\n";
+}
+
+/** The layers of the layer table of a DXF file, in order. A true color (code 420) wins over the color index. */
+export function parseDXFLayers(text: string): DXFLayer[] {
+  const lines = text.split(/\r?\n/);
+  const pairs: [number, string][] = [];
+  for (let i = 0; i + 1 < lines.length; i += 2) pairs.push([parseInt(lines[i].trim(), 10), lines[i + 1].trim()]);
+  const out: DXFLayer[] = [];
+  const start = pairs.findIndex((p, k) => p[0] === 2 && p[1] === "LAYER" && pairs[k - 1]?.[1] === "TABLE");
+  if (start < 0) return out;
+  let i = start + 1;
+  while (i < pairs.length && !(pairs[i][0] === 0 && pairs[i][1] === "ENDTAB")) {
+    if (pairs[i][0] === 0 && pairs[i][1] === "LAYER") {
+      const f = new Map<number, string>();
+      i++;
+      while (i < pairs.length && pairs[i][0] !== 0) f.set(pairs[i][0], pairs[i++][1]);
+      const flags = parseInt(f.get(70) ?? "0", 10) || 0;
+      const aci = parseInt(f.get(62) ?? "7", 10) || 7;
+      const rgb = f.has(420) ? parseInt(f.get(420)!, 10) : NaN;
+      const color = Number.isFinite(rgb) ? `#${(rgb & 0xffffff).toString(16).padStart(6, "0")}` : ACI[Math.abs(aci)];
+      if (f.has(2)) out.push({ name: f.get(2)!, color, visible: !(flags & 1) && aci >= 0, locked: !!(flags & 4) });
+    } else i++;
+  }
+  return out;
 }
 
 /** Read back the entities of a DXF written by writeDXF (used by the tests). */

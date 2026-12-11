@@ -19,6 +19,15 @@ export const CONSTRAINT_TOOLS: SketchTool[] = ["coincident", "horizontal", "vert
 export interface SketchState {
   profiles: Profile[];
   dims: SketchDim[];
+  /** What the host keeps beside the shapes (the layers of a 2D design), so that undo restores it with them. */
+  extra?: unknown;
+}
+
+/** How a layer shows its shapes: the color, whether they are drawn, and whether they can be picked. */
+export interface LayerLook {
+  color: string;
+  visible: boolean;
+  locked: boolean;
 }
 
 interface AnchorSpot {
@@ -135,6 +144,12 @@ export class Sketcher {
   selected: number | null = null;
   selectedDim: string | null = null;
   snapPoints: V2[] = [];
+  /** The host's own record, copied into every state for undo (see SketchState.extra). */
+  extra: unknown = null;
+  /** For a 2D design: how a layer looks, by the layer id of a shape. A shape of a hidden layer is not drawn or picked; a locked one is drawn but not picked. */
+  layerLook: ((id: string | undefined) => LayerLook | null) | null = null;
+  /** The layer that new shapes without a layer go to. */
+  currentLayer = "";
 
   private draft: Draft | null = null;
   /** The through point of a spline picked by a click on its handle: Delete removes it. */
@@ -212,14 +227,20 @@ export class Sketcher {
     this.render();
   }
 
+  /** How the layer of a shape looks, or null outside a 2D design. */
+  private look(p: Profile): LayerLook | null {
+    return this.layerLook ? this.layerLook(p.layer) : null;
+  }
+
   /** A copy of the editable state, for undo. */
   state(): SketchState {
-    return JSON.parse(JSON.stringify({ profiles: this.profiles, dims: this.dims }));
+    return JSON.parse(JSON.stringify({ profiles: this.profiles, dims: this.dims, ...(this.extra != null ? { extra: this.extra } : {}) }));
   }
 
   setState(s: SketchState): void {
     this.profiles = JSON.parse(JSON.stringify(s.profiles));
     this.dims = JSON.parse(JSON.stringify(s.dims ?? []));
+    if (s.extra !== undefined) this.extra = JSON.parse(JSON.stringify(s.extra));
     this.selectedDim = null;
     this.dimReset();
     this.resolve();
@@ -231,6 +252,8 @@ export class Sketcher {
    */
   resolve(hold: number[] = []): void {
     this.problems = new Map();
+    // A shape without a layer joins the current layer (a trim or a split may have made a new shape).
+    if (this.layerLook && this.currentLayer) for (const p of this.profiles) if (!p.layer) p.layer = this.currentLayer;
     const r = solveSketch(this.profiles, this.dims, { hold });
     r.profiles.forEach((q, i) => Object.assign(this.profiles[i], q));
     pruneShapeExprs(this.profiles, this.vars());
@@ -305,6 +328,8 @@ export class Sketcher {
     for (const [name, fn, target] of this.listeners) target.removeEventListener(name, fn);
     this.listeners = [];
     this.draft = null;
+    this.layerLook = null;
+    this.extra = null;
     this.svg.innerHTML = "";
   }
 
@@ -409,7 +434,7 @@ export class Sketcher {
   private keyPoints(skip: number | null): V2[] {
     const pts: V2[] = [[0, 0], ...this.snapPoints];
     this.profiles.forEach((p, i) => {
-      if (i === skip) return;
+      if (i === skip || this.look(p)?.visible === false) return;
       if (p.type === "circle" || p.type === "text") pts.push([p.x, p.y]);
       else if (p.type === "slot") pts.push([p.x1, p.y1], [p.x2, p.y2]);
       else if (p.type === "rect") pts.push([p.x, p.y], ...profileOutline(p));
@@ -599,6 +624,8 @@ export class Sketcher {
     let best: number | null = null;
     let bestArea = Infinity;
     this.profiles.forEach((p, i) => {
+      const lk = this.look(p);
+      if (lk && (!lk.visible || lk.locked)) return;
       const pts = profileOutline(p).map((q) => this.px(q));
       let near = false;
       // A path is hit on its segments; the run of sample points is not one closed outline.
@@ -1180,10 +1207,10 @@ export class Sketcher {
   }
 
   /** A path: each segment as a line or arc; open ends and branch points marked in the select color. */
-  private pathGraphics(p: Extract<Profile, { type: "path" }>, sel: boolean): string[] {
+  private pathGraphics(p: Extract<Profile, { type: "path" }>, sel: boolean, color = "#1c64f2"): string[] {
     const out: string[] = [];
     const at = new Map(p.pts.map((q) => [q.id, [q.x, q.y] as V2]));
-    const ink = p.construction ? (sel ? "#f08c00" : "#52606d") : sel ? "#f08c00" : "#1c64f2";
+    const ink = p.construction ? (sel ? "#f08c00" : "#52606d") : sel ? "#f08c00" : color;
     const dash = p.construction ? ` stroke-dasharray="9 4 2 4"` : "";
     for (const sg of p.segs) {
       const a = at.get(sg.a);
@@ -1261,6 +1288,7 @@ export class Sketcher {
 
   private create(p: Profile): void {
     if (this.constructionMode) p.construction = true;
+    if (this.layerLook && this.currentLayer && !p.layer) p.layer = this.currentLayer;
     this.profiles.push(p);
     this.resolve();
     this.selected = this.profiles.length - 1;
@@ -1283,13 +1311,16 @@ export class Sketcher {
       profileLoops(p).map((loop) => path(loop.map((q) => this.px(q)), closed)).join("");
 
     // Filled region: nested profiles punch holes (even-odd rule), as they will in the solid.
-    const all = builtShapes(this.profiles).shapes.map((b) => outline(b.profile)).join(" ");
+    const all = builtShapes(this.profiles.filter((p) => this.look(p)?.visible !== false)).shapes.map((b) => outline(b.profile)).join(" ");
     if (all) out.push(`<path d="${all}" fill="rgba(61,139,253,0.13)" fill-rule="evenodd" stroke="none"/>`);
 
     this.profiles.forEach((p, i) => {
       const sel = i === this.selected;
+      const lk = this.look(p);
+      if (lk && !lk.visible) return;
+      const ink = lk ? lk.color : "#1c64f2";
       if (p.type === "path") {
-        out.push(...this.pathGraphics(p, sel));
+        out.push(...this.pathGraphics(p, sel, lk?.color));
         return;
       }
       if (p.type === "text" && sel) out.push(`<path d="${path(profileOutline(p).map((q) => this.px(q)))}" fill="none" stroke="#f08c00" stroke-width="1" stroke-dasharray="4 3"/>`);
@@ -1299,7 +1330,7 @@ export class Sketcher {
           ? `<path d="${outline(p, p.type === "circle")}" fill="none" stroke="${sel ? "#f08c00" : "#7048e8"}" stroke-width="${sel ? 2.2 : 1.6}" stroke-dasharray="4 3"/>`
           : p.construction
           ? `<path d="${outline(p)}" fill="none" stroke="${sel ? "#f08c00" : "#52606d"}" stroke-width="${(sel ? 2 : 1.3) * thin}" stroke-dasharray="9 4 2 4"/>`
-          : `<path d="${outline(p)}" fill="none" stroke="${sel ? "#f08c00" : "#1c64f2"}" stroke-width="${(sel ? 2.4 : 1.8) * thin}"/>`,
+          : `<path d="${outline(p)}" fill="none" stroke="${sel ? "#f08c00" : ink}" stroke-width="${(sel ? 2.4 : 1.8) * thin}"${lk?.locked ? ' stroke-opacity="0.6"' : ""}/>`,
       );
     });
 

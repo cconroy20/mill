@@ -3884,6 +3884,84 @@ function viewsOf(body: any, opts: { section: boolean; axis: "x" | "y"; offset: n
   return v;
 }
 
+/** The words of the title block of a sheet that has no views: a flat layout, drawn at one scale. */
+export interface FrameInfo {
+  name: string;
+  size: string;
+  scale: number;
+  number?: string;
+  drawnBy?: string;
+  revision?: string;
+  /** ISO date; today by default. */
+  date?: string;
+  units?: "mm" | "in";
+}
+
+/** The height of the title block of `sheetFrame`, mm. */
+export const FRAME_TB_H = 14 + 11 + 11;
+
+/**
+ * The border and the title block of a sheet of the given size (landscape, mm), as the drawing sheets of parts have
+ * them: the border, then the part name over a row of scale, units, date, size and sheet, over a row of drawn by,
+ * drawing number and revision, lower right. `drawing` is the area inside the border and above the title block.
+ */
+export function sheetFrame(w: number, h: number, info: FrameInfo): { prims: SheetPrim[]; drawing: { x0: number; y0: number; x1: number; y1: number } } {
+  const prims: SheetPrim[] = [];
+  const line = (a: V2, b: V2, layer: string) => prims.push({ t: "line", a, b, layer });
+  const rect = (x0: number, y0: number, x1: number, y1: number, layer: string) => {
+    line([x0, y0], [x1, y0], layer);
+    line([x1, y0], [x1, y1], layer);
+    line([x1, y1], [x0, y1], layer);
+    line([x0, y1], [x0, y0], layer);
+  };
+  const bx0 = MARGIN;
+  const by0 = MARGIN;
+  const bx1 = w - MARGIN;
+  const by1 = h - MARGIN;
+  rect(bx0, by0, bx1, by1, "BORDER");
+  const tx0 = bx1 - TB_W;
+  const rows: { h: number; cells: { w: number; label: string; value: string; big?: boolean }[] }[] = [
+    { h: 14, cells: [{ w: TB_W, label: "PART", value: caps(info.name || "Untitled"), big: true }] },
+    {
+      h: 11,
+      cells: [
+        { w: 28, label: "SCALE", value: scaleLabel(info.scale) },
+        { w: 28, label: "UNITS", value: info.units === "in" ? "IN [MM]" : "MM" },
+        { w: 38, label: "DATE", value: info.date ?? isoDate() },
+        { w: 24, label: "SIZE", value: info.size },
+        { w: 32, label: "SHEET", value: "1 OF 1" },
+      ],
+    },
+    {
+      h: 11,
+      cells: [
+        { w: 55, label: "DRAWN BY", value: caps(info.drawnBy ?? "") },
+        { w: 65, label: "DRAWING NUMBER", value: caps(info.number ?? ""), big: true },
+        { w: 30, label: "REV", value: caps(info.revision ?? "") },
+      ],
+    },
+  ];
+  rect(tx0, by0, bx1, by0 + FRAME_TB_H, "TITLE");
+  let ytop = by0 + FRAME_TB_H;
+  rows.forEach((row, ri) => {
+    const ybot = ytop - row.h;
+    if (ri > 0) line([tx0, ytop], [bx1, ytop], "TITLE");
+    let cx = tx0;
+    row.cells.forEach((cell, ci) => {
+      if (ci > 0) line([cx, ytop], [cx, ybot], "TITLE");
+      prims.push({ t: "text", p: [cx + 1.5, ytop - 3.2], h: LABEL_H, s: cell.label, layer: "TITLE" });
+      let th = cell.big ? 6.35 : TEXT_H;
+      while (th > 2.2 && textWidth(cell.value, th) > cell.w - 3) th -= 0.25;
+      let value = cell.value;
+      while (value.length > 1 && textWidth(value, th) > cell.w - 3) value = value.slice(0, -2) + "~";
+      prims.push({ t: "text", p: [cx + 1.5, ybot + 2.6], h: th, s: value, layer: "TITLE" });
+      cx += cell.w;
+    });
+    ytop = ybot;
+  });
+  return { prims, drawing: { x0: bx0 + PAD, y0: by0 + FRAME_TB_H + PAD, x1: bx1 - PAD, y1: by1 - PAD } };
+}
+
 /** The sheets of a drawing: the first and those after it. */
 export const sheetsOf = (sheet: Sheet): Sheet[] => [sheet, ...(sheet.more ?? [])];
 

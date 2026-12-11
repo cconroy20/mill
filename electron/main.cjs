@@ -154,10 +154,23 @@ async function chooseAndOpen() {
   if (!r.canceled && r.filePaths[0]) openPath(r.filePaths[0]);
 }
 
+// File > Open DXF as 2D Design: the shapes come in with the layers of the file.
+async function chooseDxf() {
+  const r = await dialog.showOpenDialog(win, { title: `Open DXF as ${TWOD_NAME}`, properties: ["openFile"], filters: [{ name: "DXF drawings", extensions: ["dxf"] }] });
+  if (r.canceled || !r.filePaths[0]) return;
+  try {
+    send("open-document", { path: null, name: path.basename(r.filePaths[0]), text: fs.readFileSync(r.filePaths[0], "utf8"), twod: true });
+  } catch (err) {
+    dialog.showErrorBox("Could not open the file", String(err.message || err));
+  }
+}
+
 // The Export menu lists the exports of the part or of the assembly in view. The window reports which list applies and
 // which exports can be made now (a DXF of a face needs a selected flat face, for example); the menu is built again
 // when the report changes. Until the first report, the part list shows with every entry on.
-let exportState = { assembly: false, on: null, check: false, com: false, match: false, part: false };
+let exportState = { assembly: false, on: null, check: false, com: false, match: false, part: false, twod: false };
+// What the 2D design is called in the menus (src/twod.ts holds the name for the window).
+const TWOD_NAME = "2D Design";
 // The units checked under View > Units, kept for a menu built again.
 let menuUnits = "mm";
 // File > Identify Holes on Import, kept for a menu built again; the window reports the saved setting at start.
@@ -169,6 +182,7 @@ const PART_EXPORTS = [
   ["DXF Top View…", "dxf-top"], ["DXF Front View…", "dxf-front"], ["DXF Right View…", "dxf-right"], null,
   ["Drawing…", "drawing"], ["Flat Pattern…", "flat"],
 ];
+const TWOD_EXPORTS = [["DXF…", "twod-dxf"], ["SVG…", "twod-svg"], ["PDF…", "twod-pdf"]];
 const ASSEMBLY_EXPORTS = [
   ["For 3D Printing…", "print"], ["Picture PNG…", "png"], ["Movie…", "movie"], null,
   ["STEP…", "step"], ["GLB…", "glb"], null,
@@ -179,7 +193,7 @@ const ASSEMBLY_EXPORTS = [
 function buildMenu() {
   const isMac = process.platform === "darwin";
   const cmd = (label, command, accelerator, arg) => ({ label, accelerator, click: () => send(command, arg) });
-  const exportItems = (exportState.assembly ? ASSEMBLY_EXPORTS : PART_EXPORTS).map((e) =>
+  const exportItems = (exportState.twod ? TWOD_EXPORTS : exportState.assembly ? ASSEMBLY_EXPORTS : PART_EXPORTS).map((e) =>
     e ? { label: e[0], enabled: !exportState.on || exportState.on.includes(e[1]), click: () => send("export", e[1]) } : { type: "separator" },
   );
   const template = [
@@ -189,7 +203,9 @@ function buildMenu() {
       submenu: [
         cmd("New Part", "new", "CmdOrCtrl+N"),
         cmd("New Assembly", "new-assembly", "Shift+CmdOrCtrl+N"),
+        cmd(`New ${TWOD_NAME}`, "new-twod", "Alt+CmdOrCtrl+N"),
         { label: "Open…", accelerator: "CmdOrCtrl+O", click: chooseAndOpen },
+        { label: `Open DXF as ${TWOD_NAME}…`, click: chooseDxf },
         { label: "Open Recent", role: "recentDocuments", submenu: [{ label: "Clear Menu", role: "clearRecentDocuments" }] },
         cmd("Reopen Last Session", "last-session"),
         { type: "separator" },
@@ -241,6 +257,7 @@ function buildMenu() {
         { label: "Combine", enabled: exportState.part, click: () => send("combine") },
         { label: "Delete Bodies", enabled: exportState.part, click: () => send("deletebodies") },
         { label: "Identify Holes", enabled: exportState.part, click: () => send("identify-holes") },
+        { label: "Make Part…", enabled: exportState.twod, click: () => send("twod-make-part") },
         { type: "separator" },
         { label: "Check Overlaps", enabled: exportState.check, click: () => send("check") },
         { label: "Check Clearance", enabled: exportState.check, click: () => send("clearance") },
@@ -599,7 +616,7 @@ ipcMain.on("mill:identify-holes", (_ev, on) => {
 });
 
 ipcMain.on("mill:export-state", (_ev, st) => {
-  exportState = { assembly: !!st?.assembly, on: Array.isArray(st?.on) ? st.on.map(String) : null, check: !!st?.check, com: !!st?.com, match: !!st?.match, part: !!st?.part };
+  exportState = { assembly: !!st?.assembly, on: Array.isArray(st?.on) ? st.on.map(String) : null, check: !!st?.check, com: !!st?.com, match: !!st?.match, part: !!st?.part, twod: !!st?.twod };
   buildMenu();
 });
 
