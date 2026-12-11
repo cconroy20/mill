@@ -720,6 +720,8 @@ export class FeatureImporter {
     await this.targetEng.prepare([imp]);
     this.targetEng.rebuild([imp], { mesh: false });
     this.target = this.targetEng.body;
+    // The stored solid left no material (a part of surfaces only): there is nothing to rebuild features against.
+    if (!this.target) return { features: [], failed: { name: "", reason: "The stored solid holds no material, so there is nothing to rebuild the features against" }, target: 0, volume: 0, difference: NaN, ok: false, notes: this.notes };
     this.vt = R.measureVolume(this.target);
     // The stored solid is the finished part. A Body-Move/Copy later in the tree has moved it away from where the
     // features before the move built their part, so until the move is reached the stored solid is carried back.
@@ -849,6 +851,8 @@ export class FeatureImporter {
       }
     }
     this.suppressing = false;
+    // Nothing was built (a tree of folders and planes only, or features passed over): the stored solid is the geometry.
+    if (!failed && !this.doc.length) failed = { name: "", reason: "The part holds no feature that Mill reads: its stored solid is the geometry" };
     const volume = this.eng.body ? R.measureVolume(this.eng.body) : 0;
     // The boolean of a part with exact B-spline walls against the stored solid can stall for good: a stopped read skips it.
     if (this.splined && failed) return { features: this.doc, failed, target: this.vt, volume, difference: 0, ok: false, notes: this.notes };
@@ -1363,7 +1367,8 @@ export class FeatureImporter {
     let cap: SolidFace | undefined;
     for (const face of this.solid?.faces ?? []) {
       if (face.type !== "PLANE" || !face.p || !face.n) continue;
-      const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && x.values[0] === 1 && x.values.slice(1).every((y) => y === 0 || y === 100000));
+      // A cap is named (1, region) or (1, region, 0); a side face (1) is the wall of sketch entity 1.
+      const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && x.values.length >= 2 && x.values[0] === 1 && x.values.slice(1).every((y) => y === 0 || y === 100000 || y === 1));
       if (part) cap = face;
     }
     if (!cap) return this.wallContour(sk, f);
@@ -1390,10 +1395,23 @@ export class FeatureImporter {
       pts.push({ id: next, x: q[0], y: q[1] });
       return next++;
     };
+    // Other flat faces in the same plane (the floors of several round holes are separate faces) add their circles, which
+    // the walls of the feature below confirm.
+    const level = new Set<number>();
+    topo.fmeta.forEach((m, i) => {
+      if (i !== fi && m.planar && Math.abs(Math.abs(dot(m.n, fr.n)) - 1) <= 1e-9 && Math.abs(dot(sub(m.c, fr.o), fr.n)) <= tol) level.add(i);
+    });
     topo.emeta.forEach((e, ei) => {
-      if (e.seam || !topo.faceOfEdge[ei].includes(fi)) return;
+      if (e.seam) return;
+      const onCap = topo.faceOfEdge[ei].includes(fi);
+      if (!onCap && !topo.faceOfEdge[ei].some((i) => level.has(i))) return;
       const pr = projectEdge(e, fr);
-      if (!pr) throw new Fail(`An edge of the contour of ${sk.name} (${e.type}) is not read yet`);
+      if (!pr) {
+        if (!onCap) return;
+        throw new Fail(`An edge of the contour of ${sk.name} (${e.type}) is not read yet`);
+      }
+      if (!onCap && pr.type !== "circle") return;
+      if (pr.type === "circle" && profiles.some((q) => q.type === "circle" && Math.hypot(q.x - pr.x, q.y - pr.y) < 1e-6 * (1 + pr.r) && Math.abs(q.r - pr.r) < 1e-6 * (1 + pr.r))) return;
       if (pr.type === "circle") profiles.push({ type: "circle", x: pr.x, y: pr.y, r: pr.r });
       else if (pr.type === "poly") segs.push({ id: next++, a: at(pr.pts[0]), b: at(pr.pts[1]), ...(pr.bulge?.[0] ? { bulge: pr.bulge[0] } : {}) });
       else if (pr.type === "path") {
@@ -1515,27 +1533,40 @@ export class FeatureImporter {
   private wallContour(sk: SwSketch, f: SwFeature): { id: string; sides: Map<number, string> } {
     const fail = new Fail(`The placement of ${sk.name} is not read yet`);
     const g = sk.segments.filter((x) => !x.construction);
-    if (g.length !== 1 || g[0].kind !== "arc" || g[0].a !== g[0].b) throw fail;
-    const rim = sk.points[g[0].a], mid = sk.points[g[0].c] ?? [0, 0];
-    if (!rim) throw fail;
-    const radius = Math.hypot(rim[0] - mid[0], rim[1] - mid[1]);
-    const walls = (this.solid?.faces ?? []).filter((w) => (w.type === "CYLINDER" || w.type === "CONE") && w.p && w.a && w.r !== undefined && Math.abs(w.r - radius) < 1e-6 * (1 + radius) && w.names.some((nm) => nm[0]?.feature === f.record.id));
+    if (!g.length || g.some((x) => x.kind !== "arc" || x.a !== x.b)) throw fail;
+    // The radius of each circle of the sketch; the stored round walls of the feature, on parallel axes, place them.
+    const radii: number[] = [];
+    for (const c of g) {
+      const rim = sk.points[c.a], mid = sk.points[(c as { c: number }).c] ?? [0, 0];
+      if (!rim) throw fail;
+      radii.push(Math.hypot(rim[0] - mid[0], rim[1] - mid[1]));
+    }
+    const mine = (this.solid?.faces ?? []).filter((w) => (w.type === "CYLINDER" || w.type === "CONE") && w.p && w.a && w.r !== undefined && w.names.some((nm) => nm[0]?.feature === f.record.id));
+    const walls = mine.filter((w) => radii.some((r) => Math.abs(w.r! - r) < 1e-6 * (1 + r)));
+    if (!walls.length) throw fail;
     // A cylinder the part cuts into several faces (a round cut through a hex bar leaves one arc face per side) has all
-    // its faces on one axis.
-    const same = (u: SolidFace): boolean => !!walls.length && Math.abs(Math.abs(dot(u.a!, walls[0].a!)) - 1) < 1e-9 && norm(cross(sub(u.p!, walls[0].p!), walls[0].a!)) < 1e-6 * (1 + radius);
-    if (!walls.length || !walls.every(same)) throw fail;
-    const wall = walls[0];
-    const sw: SwFrame = { ...MODEL, o: wall.p!, n: wall.a! };
+    // its faces on one axis; the faces of one axis are one circle.
+    const parallel = (u: SolidFace): boolean => Math.abs(Math.abs(dot(u.a!, walls[0].a!)) - 1) < 1e-9;
+    if (!walls.every(parallel)) throw fail;
+    const sw: SwFrame = { ...MODEL, o: walls[0].p!, n: walls[0].a! };
     const plane = basePlaneOf(sw);
     if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
     const fr = frameOf(plane);
-    const v = sub(wall.p!, fr.o);
-    const profiles: Profile[] = [{ type: "circle", x: dot(v, fr.x), y: dot(v, fr.y), r: radius }];
+    const profiles: Profile[] = [];
+    const taken: { x: number; y: number; r: number }[] = [];
+    for (const w of walls) {
+      const v = sub(w.p!, fr.o);
+      const c = { x: dot(v, fr.x), y: dot(v, fr.y), r: w.r! };
+      if (!taken.some((t) => Math.hypot(t.x - c.x, t.y - c.y) < 1e-6 * (1 + c.r) && Math.abs(t.r - c.r) < 1e-6 * (1 + c.r))) taken.push(c);
+    }
+    // One circle in the sketch makes one circle; with several, every distinct wall circle stands for one of them.
+    if (taken.length !== g.length) throw fail;
+    for (const c of taken) profiles.push({ type: "circle", x: c.x, y: c.y, r: c.r });
     this.lastSw = sw;
     let id = `sw${sk.id}c`;
     while (this.doc.some((q) => q.id === id)) id += `_${f.record.id}`;
     this.doc.push({ id, name: sk.name.replace(/^Sketch(\d+)/, "Profile$1"), type: "sketch", plane, profiles });
-    this.notes.push(`${sk.name}: circle read from the round wall of the stored solid`);
+    this.notes.push(`${sk.name}: ${taken.length > 1 ? "circles" : "circle"} read from the round wall${taken.length > 1 ? "s" : ""} of the stored solid`);
     return { id, sides: new Map() };
   }
 
@@ -2315,6 +2346,15 @@ export class FeatureImporter {
     return v;
   }
 
+  /** The depth at which a draft of a single circle closes to a point (the radius over the tangent of the angle), or 0. */
+  private coneDepth(f: SwFeature, sketch: string): number {
+    const sk = this.doc.find((g) => g.id === sketch) as SketchFeature;
+    const ps = sk.profiles.filter((p) => !p.construction);
+    const angle = Math.abs(f.params.D3 ?? 0);
+    if (ps.length !== 1 || ps[0].type !== "circle" || !(angle > 0 && angle < Math.PI / 2)) return 0;
+    return ps[0].r / Math.tan(angle);
+  }
+
   /** The versions of an extrude or cut of the profile `sketch`: each depth, direction and end condition to try. */
   private versionsOf(f: SwFeature, kind: "extrude" | "cut", sketch: string, two: boolean, why: string, versions: Version[]): void {
     // Up to a vertex, a surface or the next face: no D1, and the depth is the height of the end cap.
@@ -2364,6 +2404,13 @@ export class FeatureImporter {
         versions.push({ label: `${why}offset from surface, ${depth.toPrecision(6)} mm (floor)`, feature: { ...base, distance: depth, ...dir } });
       }
       else if (end.type === 6 && d1 > 0) versions.push({ label: `${why}mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
+      else if (end.type === 4 && kind === "cut" && f.params.D1 === undefined && f.params.D3 && this.coneDepth(f, sketch) > 0) {
+        // A tapered cut of one circle with no depth in the record, up to a surface: a countersink cone that ends at its
+        // apex, r / tan(angle) deep. The drafted walls and the stored cone decide (see choose and taperSides).
+        const depth = this.coneDepth(f, sketch);
+        versions.push({ label: `${why}cone to its apex, ${depth.toPrecision(6)} mm`, feature: { ...base, distance: depth, ...dir } });
+        versions.push({ label: `${why}cone to its apex, ${depth.toPrecision(6)} mm, reversed`, feature: { ...base, distance: depth, ...(flip ? {} : { flip: true }) }, other: true });
+      }
       else if (end.type === 4 && (up = this.upToSurface(f, kind, base, flip, d1, why))) versions.push(up);
       else if ((end.type === 1 || end.type === 2) && kind === "cut") {
         if (end.type === 2) versions.push({ label: `${why}up to next`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, upToNext: true, ...dir } });
@@ -2425,6 +2472,18 @@ export class FeatureImporter {
               used = h < 0 ? { flip: true } : {};
             }
           }
+          // The side of the boss in the stored solid (a cylinder about the profile normal that the feature owns) is
+          // stored at the far end of the boss: a boss that grew into a later one has no cap, but still has that point.
+          const own = (this.solid?.faces ?? []).filter((g) => g.type === "CYLINDER" && g.p && g.names.some((nm) => nm[0]?.feature === f.record.id));
+          let ownDepth = 0;
+          for (const g of own) {
+            const h = dot(sub(g.p!, fr.o), fr.n);
+            if (Math.abs(h) > 1e-6 * (1 + Math.abs(h)) && Math.abs(h) > ownDepth) {
+              ownDepth = Math.abs(h);
+              used = h < 0 ? { flip: true } : {};
+            }
+          }
+          if (ownDepth) best = ownDepth;
           if (best < Infinity) found = best;
           // Faces the same distance away on both sides of the profile plane: the boss can run both ways to them.
           if (found && candidates.some((face) => face.planar && Math.abs(Math.abs(dot(face.n, fr.n)) - 1) < 1e-9 && Math.abs(dot(sub(face.c, fr.o), fr.n) + (used.flip ? -1 : 1) * found) < 1e-6 * (1 + found))) both = true;
