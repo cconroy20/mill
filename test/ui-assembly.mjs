@@ -95,12 +95,28 @@ await step("a click selects a part; typed position and turn move the part; undo 
   assert.equal(await st("a.asm.instances[1].pos[2]"), 25);
 });
 
-await step("Part Info: the size, volume and mass of the part, and how many times the part is placed; the button and ✕ close the panel and keep the part selected", async () => {
+await step("Part Info: the size, volume, magnetism and mass of the part, and how many times the part is placed; the magnet switch filters the material menu; the button and ✕ close the panel and keep the part selected", async () => {
   const fact = (key) => page.textContent(`#inspector [data-key="${key}"] b`);
   assert.equal(await fact("info-size"), "30 × 10 × 8 mm");
   assert.equal(await fact("info-volume"), "2.4 cm³");
   assert.equal(await fact("info-placed"), "2 times");
   assert.equal(await fact("info-mass"), "6.48 g");
+  assert.equal(await fact("info-magnetic"), "Nonmagnetic");
+  // The switch over the menu lists the magnetic or the nonmagnetic materials; the material of the part stays listed.
+  const listed = () => page.evaluate(() => [...document.querySelectorAll('#inspector select[data-key="material"] optgroup option')].map((o) => o.value));
+  const filterBy = async (f) => { await page.click(`#inspector [data-key="magnet-filter"] [data-filter="${f}"]`); await settle(200); };
+  const all = (await listed()).length;
+  await filterBy("magnetic");
+  let names = await listed();
+  assert.ok(names.includes("Steel 4140") && names.includes("Monel 400") && !names.includes("Stainless 304"), names.join("; "));
+  assert.ok(names.includes("Aluminum 6061-T6"), "the material of the part stays in the menu");
+  assert.equal(await page.inputValue('#inspector select[data-key="material"]'), "Aluminum 6061-T6");
+  assert.match(await page.getAttribute('#inspector [data-filter="magnetic"]', "class"), /\bon\b/);
+  await filterBy("nonmagnetic");
+  names = await listed();
+  assert.ok(names.includes("Stainless 304") && !names.includes("Steel 4140") && !names.includes("Monel 400"), names.join("; "));
+  await filterBy("all");
+  assert.equal((await listed()).length, all);
   assert.equal(await page.locator('#tools [data-tool="Edit Part"]').count(), 0, "Edit Part is in the panel, not in the toolbar");
   assert.equal(await page.locator('#inspector [data-key="editpart"]').count(), 1);
   const btn = page.locator('#tools [data-tool="Part Info"]');

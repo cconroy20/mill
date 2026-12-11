@@ -81,3 +81,19 @@ test("a change of palette keeps each part at its position; other colors are left
   addPart(metal, { ...emptyDocument("M"), features: block(10) }).color = "#afaca4"; // the sixth color of the second Metal palette
   assert.equal(parseAssembly(JSON.stringify(metal)).instances[0].color, PALETTES.Metal[5]);
 });
+
+test("One color: a file keeps the mode with a color, and drops a mode with no color or a color that is not #rrggbb", () => {
+  const asm = { ...emptyAssembly("one"), colorMode: "one", oneColor: "#2aa198" };
+  const back = parseAssembly(JSON.stringify(asm));
+  assert.equal(back.colorMode, "one");
+  assert.equal(back.oneColor, "#2aa198");
+  for (const oneColor of [undefined, "teal", "#2aa19", 7]) {
+    const bad = parseAssembly(JSON.stringify({ ...asm, oneColor }));
+    assert.equal(bad.colorMode, undefined, String(oneColor));
+    assert.equal(bad.oneColor, undefined, String(oneColor));
+  }
+  // A color left over from One color goes with a change to another mode.
+  const clay = parseAssembly(JSON.stringify({ ...asm, colorMode: "clay" }));
+  assert.equal(clay.colorMode, "clay");
+  assert.equal(clay.oneColor, undefined);
+});

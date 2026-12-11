@@ -72,8 +72,10 @@ export interface AssemblyDocument {
   instances: AsmInstance[];
   /** Rules that hold placed parts together (mates.ts). */
   mates?: Mate[];
-  /** The parts drawn by kind or in clay, not in their own colors (the colors are kept); absent: their own colors. */
+  /** The parts drawn by kind, in clay or in one color, not in their own colors (the colors are kept); absent: their own colors. */
   colorMode?: ColorMode;
+  /** The color of every part when colorMode is "one". */
+  oneColor?: string;
   /** The name of the color palette of the parts (PALETTES); Pastel if absent (a file from before Metal became the default). */
   palette?: string;
   /** Sub-assemblies (see AsmGroup). */
@@ -118,8 +120,8 @@ const OLDER_METALS = [
   ["#c9ced4", "#7f8b99", "#d0a84a", "#b5683f", "#4f5661", "#3f79c4", "#8f86b3", "#eadfc4"],
   ["#c4c8cd", "#9ea4ab", "#6c7279", "#44484e", "#b9b6b0", "#afaca4", "#7d8a99", "#928f8a"],
 ];
-/** How the parts are colored instead of by their own colors: by kind (aluminum, stainless, black), or all in clay. */
-export type ColorMode = "kind" | "clay";
+/** How the parts are colored instead of by their own colors: by kind (aluminum, stainless, black), all in clay, or all in one color. */
+export type ColorMode = "kind" | "clay" | "one";
 /** The colors of the first version of the Pastel palette, by position: files made then still hold them. */
 const FIRST_PASTEL = ["#d3dae2", "#8fb5ea", "#f3c27a", "#b9a6e6", "#86d3d8", "#f0e190", "#e9aacb", "#9aa7b6"];
 export const PART_COLORS = PALETTES[UNNAMED_PALETTE];
@@ -163,7 +165,12 @@ export function parseAssembly(text: string): AssemblyDocument {
   }
   if (a.units !== "in") a.units = "mm";
   if (a.palette !== undefined && !PALETTES[a.palette]) delete a.palette;
-  if (a.colorMode !== "kind" && a.colorMode !== "clay") delete a.colorMode;
+  if (a.colorMode !== "kind" && a.colorMode !== "clay" && a.colorMode !== "one") delete a.colorMode;
+  // One color needs a color: "#" and six hex digits.
+  if (a.colorMode !== "one" || typeof a.oneColor !== "string" || !/^#[0-9a-f]{6}$/i.test(a.oneColor)) {
+    if (a.colorMode === "one") delete a.colorMode;
+    delete a.oneColor;
+  }
   if (a.drawing !== undefined && (!a.drawing || typeof a.drawing !== "object" || Array.isArray(a.drawing))) delete a.drawing;
   // A file colored with an earlier Metal palette takes the Metal colors of now, by position.
   if (a.palette === "Metal")

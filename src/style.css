@@ -241,6 +241,7 @@ body.native.mac #helpbtn { top: 8px; }
 /* A fact of the part in the Part Info panel: the label, and the value to the right; a long file name wraps. */
 .field.fact { min-height: 22px; margin: 3px 0; }
 .field.fact b { font-weight: 600; text-align: right; max-width: 172px; overflow-wrap: anywhere; }
+.field.fact .factnote { display: block; font-weight: 400; font-size: 12px; color: var(--muted); }
 .field label.scrub { cursor: ew-resize; }
 .field input[type="text"] {
   width: 104px; height: 30px; border: 1px solid var(--line); border-radius: 8px; padding: 0 9px; font: inherit; text-align: right;
@@ -268,11 +269,15 @@ input.slide::-moz-range-thumb { width: 11px; height: 11px; border-radius: 50%; b
 .seg button { border: 0; background: transparent; height: 26px; padding: 0 11px; cursor: pointer; border-radius: 7px; color: #475467; }
 .seg button:hover { color: var(--text); }
 .seg button.on { background: var(--solid); color: var(--accent); font-weight: 600; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.16); }
+/* The All / Magnetic / Nonmagnetic switch over a material menu: three buttons across the panel, each as wide as its word allows. */
+.seg.magseg { display: flex; margin: 2px 0 6px; }
+.seg.magseg button { flex: 1 1 auto; height: 24px; padding: 0 8px; font-size: 12px; }
 .check { display: flex; align-items: center; gap: 8px; margin: 6px 0; min-height: 26px; cursor: pointer; }
 .check input { width: 15px; height: 15px; accent-color: var(--accent); }
 .note { color: var(--muted); line-height: 1.45; margin: 6px 0; }
 .error-box { background: #fff0f6; color: #a61e4d; border: 1px solid #fcc2d7; border-radius: 9px; padding: 7px 9px; margin: 8px 0; line-height: 1.4; }
-.btnrow { display: flex; gap: 6px; margin-top: 12px; }
+/* A button keeps its whole label: a row too narrow for its labels goes on to a second line. */
+.btnrow { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .btn { flex: 1; height: 32px; border: 1px solid var(--line); background: var(--solid); border-radius: 9px; cursor: pointer; font-weight: 500; }
 .btn:hover { background: #f4f6fa; }
 .btn:active { transform: scale(0.98); }
@@ -342,6 +347,7 @@ body.sketching #tools { display: none; }
 .matprop .eq { color: var(--muted); }
 .matprop b { font-weight: 550; color: var(--text); }
 .matprop .u { color: var(--muted); }
+.matprop.matmag { display: block; white-space: normal; flex-basis: 100%; }
 #hint span + span { margin-left: 22px; }
 #viewbtns .vsep { width: 1px; background: var(--line); margin: 3px 3px; }
 #viewbtns button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
@@ -427,6 +433,8 @@ body.sketching #tools { display: none; }
 .dp-row.on .dp-ic, .dp-item.on .dp-ic { color: var(--accent); }
 .dp-name { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dp-row small { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The size of a shape gives way to the Fix and delete buttons, so the name keeps its room; a selected shape lists its sizes below. */
+.dp-shape:hover small, .dp-shape.on small { display: none; }
 .dp-mini {
   height: 22px; min-width: 22px; padding: 0 7px; border: 1px solid transparent; background: transparent; border-radius: 7px; cursor: pointer;
   font-size: 11px; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; flex: none;
@@ -523,6 +531,7 @@ body.sketching #tools { display: none; }
 .hole-xy .hole-n { width: 16px; color: var(--muted); font-size: 12px; text-align: right; flex: none; }
 .hole-std { margin-top: 2px; }
 #inspector select.matsel { max-width: 150px; }
+#inspector .matrow select.matsel { max-width: none; }
 .hole-del { flex: none; width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; }
 .hole-del:hover { background: var(--hover); color: var(--text); }
 #inspector .hole-kind .seg button { padding: 0 7px; }
@@ -709,6 +718,17 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 #partinfo label.explode { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
 .palchips { display: flex; gap: 1px; margin-left: auto; flex: none; }
 .palchips i { width: 7px; height: 16px; border-radius: 2px; border: 1px solid rgba(15, 23, 42, 0.18); box-sizing: border-box; }
+/* The grid of One color in the Colors list: a row of chips for each palette, and the system color picker under the grid. */
+#menu .onepanel { padding: 2px 6px 6px; }
+#menu .onehead { display: flex; align-items: center; gap: 6px; height: 30px; font-weight: 600; }
+#menu .onehead .oneback { width: 26px; height: 26px; padding: 0; justify-content: center; font-size: 18px; color: var(--muted); }
+#menu .onegrid { display: grid; gap: 4px; margin: 4px 0 8px; }
+#menu .onerow { display: flex; gap: 4px; }
+#menu .onerow button { width: 22px; height: 22px; padding: 0; border-radius: 5px; border: 1px solid rgba(15, 23, 42, 0.18); justify-content: center; }
+#menu .onerow button:hover { transform: scale(1.12); }
+#menu .onerow button.on { outline: 2px solid var(--accent); outline-offset: 1px; }
+#menu .oneother { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 30px; padding: 0 4px; cursor: pointer; }
+#menu .oneother input { width: 40px; height: 24px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: transparent; cursor: pointer; }
 /* The list under the Colors button marks the palette in use. */
 #menu button.on { color: var(--accent); font-weight: 600; }
 #partinfo label.explode input { flex: 1; accent-color: var(--accent); }
@@ -720,7 +740,7 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 #inspector .field:has(select[data-key="hw-kind"]) label { flex: none; width: 40px; }
 #inspector select[data-key="hw-kind"] { flex: 1; min-width: 0; width: auto; max-width: none; }
 .note.source { font-size: 11.5px; line-height: 1.4; }
-.btnrow .btn { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 6px; }
+.btnrow .btn { white-space: nowrap; min-width: max-content; padding: 0 6px; }
 #help { background: rgba(255, 255, 255, 0.95); }
 #help h4 { margin: 0 0 8px; font-size: 11px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 #help .helprow { display: flex; gap: 12px; align-items: baseline; margin: 5px 0; white-space: nowrap; }

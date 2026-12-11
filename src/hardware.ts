@@ -24,6 +24,8 @@ export interface HardwareFamily {
   note: string;
   /** Heading of the group the family sits in, in the Type list. */
   group: string;
+  /** A shorter name for the Type list, where the label is too wide for the menu; the label still names the parts. */
+  menu?: string;
   /** An inch family: the table is in inches and the panel shows the length in inches. Part numbers stay in millimeters. */
   inch?: boolean;
   /** The length the panel offers when it switches to this family from one of the other unit, in millimeters. */
@@ -263,6 +265,7 @@ export const HARDWARE: HardwareFamily[] = [
   {
     kind: "shcs",
     label: "Socket head cap screw",
+    menu: "Socket head cap",
     standard: "ISO 4762",
     group: "Metric screws",
     source: "ISO 4762:2004, Table 1 (M14 and M16 to M36: ISO 4762:1997, Table 1, continued)",
@@ -273,6 +276,7 @@ export const HARDWARE: HardwareFamily[] = [
   {
     kind: "shcs_in",
     label: "Inch socket head cap screw",
+    menu: "Inch socket head cap",
     standard: "ASME B18.3",
     group: "Inch screws",
     source: "Unbrako Engineering Guide, p. 6, socket head cap screws, 1960 series (ASME B18.3), sizes #0 to 1 1/2 in UNC and UNF (lengths: Stanley Engineered Fastening, Camcar Socket Screw Technical Manual, p. 14)",
@@ -313,6 +317,7 @@ export const HARDWARE: HardwareFamily[] = [
   {
     kind: "bhcs",
     label: "Button head socket screw",
+    menu: "Button head",
     standard: "ISO 7380-1",
     group: "Metric screws",
     source: "ISO 7380-1:2022, Table 1 (lengths: ISO 7380:1997, Table 1)",
@@ -323,6 +328,7 @@ export const HARDWARE: HardwareFamily[] = [
   {
     kind: "fhcs",
     label: "Countersunk socket screw",
+    menu: "Countersunk",
     standard: "ISO 10642",
     group: "Metric screws",
     source: "ISO 10642:1997, Table 1 (preferred sizes M3 to M20)",
@@ -333,6 +339,7 @@ export const HARDWARE: HardwareFamily[] = [
   {
     kind: "bhcs_in",
     label: "Inch button head socket screw",
+    menu: "Inch button head",
     standard: "ASME B18.3",
     group: "Inch screws",
     source: "Unbrako Engineering Guide, p. 15, button head cap screws (ASME B18.3), sizes #0 to 5/8 in UNC and UNF (lengths: Stanley Engineered Fastening, Camcar Socket Screw Technical Manual, p. 24)",
@@ -345,6 +352,7 @@ export const HARDWARE: HardwareFamily[] = [
   {
     kind: "fhcs_in",
     label: "Inch flat head socket screw",
+    menu: "Inch flat head",
     standard: "ASME B18.3",
     group: "Inch screws",
     source: "Unbrako Engineering Guide, p. 14, flat head socket screws (ASME B18.3), sizes #0 to 1 in UNC and UNF",

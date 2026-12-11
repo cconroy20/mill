@@ -959,7 +959,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     st.tolStyle === "block"
       ? TOL_CLASSES[st.units].map((d, i) => {
           const t = st.tolBlock[st.units][i];
-          return { v: String(d), label: t > 0 ? `${classLabel(d)}  \u00b1${t.toFixed(Math.max(d, (String(t).split(".")[1] ?? "").length))}` : classLabel(d) };
+          return { v: String(d), label: t > 0 ? `${classLabel(d)} \u00b1${t.toFixed(Math.max(d, (String(t).split(".")[1] ?? "").length))}` : classLabel(d) };
         })
       : [0, 1, 2, 3, 4].map((n) => ({ v: String(n), label: String(n) }));
   const UNIT_NOTES = { mm: "ALL DIMENSIONS ARE IN MILLIMETERS.", inch: "ALL DIMENSIONS ARE IN INCHES; VALUES IN [ ] ARE IN MILLIMETERS." };
