@@ -67,7 +67,21 @@ loft: {"id","name","type":"loft","sketches":[sketchId,...],"op":"add"|"cut"}
 sweep: {"id","name","type":"sweep","sketch":sectionSketchId,"path":pathSketchId,"op":"add"|"cut"}
   Carries the closed shapes of the section sketch along the path drawn in the path sketch (tubes, handles, grooves, rings). The path sketch holds one "path" profile whose segments form one open chain of lines and arcs, or one circle for a full ring. Draw the section where the path starts, on a plane the path leaves squarely: for a path on XY that starts at the origin along +x, put the section on YZ (sketch x = world y, sketch y = world z) centered on the origin. Keep every bend radius of the path larger than the half-width of the section.
 sheet: {"id","name","type":"sheet","sketch":sketchId,"thickness":mm,"radius":mm,"width":mm,"kFactor":0.44}
-  Sheet metal. A sketch holding one "path" profile whose segments form one open chain of lines (no arcs) makes a bent sheet: the chain is one face of the sheet, the thickness lies to the left of the chain as drawn ("flip": true for the right), the sheet is "width" wide along the sketch normal, and each corner becomes a bend with inner radius "radius". A sketch with a closed shape makes a flat plate of the thickness. Holes and cuts added afterward appear in the flat pattern (Export > Flat Pattern).
+  Sheet metal. A sketch holding one "path" profile whose segments form one open chain of lines (no arcs) makes a bent sheet: the chain is one face of the sheet, the thickness lies to the left of the chain as drawn ("flip": true for the right), the sheet is "width" wide along the sketch normal, and each corner becomes a bend with inner radius "radius". A sketch with a closed shape makes a flat plate of the thickness. Holes and cuts made with a sheetcut feature appear in the flat pattern (Export > Flat Pattern); a plain cut made after the sheet appears in it only while no edgeflange, sketchbend or sheetcut feature is present.
+edgeflange: {"id","name","type":"edgeflange","edge":{"m":[x,y,z],"d":[dx,dy,dz],"type":"LINE","len":mm},"angle":deg,"length":mm,"position":"inside"|"outside"|"bend","flip"?:true,"start"?:mm,"end"?:mm}
+  A flange on a straight outer edge of a sheet (the edge as it lies on the sheet built before this feature). It turns toward the face the edge lies on. "length" runs from the outer virtual sharp to the free end.
+miterflange: {"id","name","type":"miterflange","edges":[{...as for edgeflange},...],"angle":deg,"length":mm,"position":"inside"|"outside"|"bend","flip"?:true}
+  Edge flanges along a chain of straight edges of a sheet that meet end to end at corners, in any order, with a miter at each corner. Give the edges of a closed outline to flange all of it.
+sketchbend: {"id","name","type":"sketchbend","sketch":sketchId,"angle":deg,"side":1|-1}
+  A bend along the first line of the sketch, drawn on a flat face of the sheet. "side" 1 moves the part left of the line.
+hem: {"id","name","type":"hem","edge":{...as for edgeflange},"kind":"closed"|"open","length":mm,"gap":mm}
+  The edge of a sheet folded back flat against the panel; "length" is the straight part past the bend, "gap" the room of an open hem.
+jog: {"id","name","type":"jog","sketch":sketchId,"angle":deg,"side":1|-1,"offset":mm}
+  Two opposite bends along the first line of the sketch, which move the part beyond the line "offset" mm up or down.
+corner: {"id","name","type":"corner","a":edgeFlangeId,"b":edgeFlangeId,"relief":"rect"|"round"|"tear","size"?:mm,"close":"gap"|"overlap","gap":mm}
+  A corner where the two edge flanges meet: each is shortened at the corner so that the bend zones do not overlap, and a relief is cut in the panel.
+sheetcut: {"id","name","type":"sheetcut","sketch":sketchId}
+  The closed shapes of the sketch, drawn on a flat face of the sheet, cut through the sheet square to the face and laid on the flat sheet.
 
 fillet: {"id","name","type":"fillet","radius":mm,"edges":EDGES}
   Optional "variable": {"transition":"smooth"|"straight","points":[{"at":[x,y,z],"radius":mm},...]} gives vertices of the chosen edges radii of their own (a vertex without a point has "radius"). A point belongs to the nearest vertex of the edges, so "at" can be the corner position; "along": true puts it on the nearest place on an edge instead. Between two vertices the radius changes smoothly or in a straight line.
@@ -301,7 +315,7 @@ export function resolveMaterial(want: NonNullable<AssistReply["material"]>): { n
   return `The material "${name}" is not on the list; give {"name", "density"} with the density in g/cm^3, or use an exact name from the list`;
 }
 
-const TYPES = new Set(["orient", "move", "pushpull", "sweep", "sheet", "loft", "import", "sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "draft", "pattern", "hole", "mirror", "plane", "axis"]);
+const TYPES = new Set(["orient", "move", "pushpull", "sweep", "sheet", "edgeflange", "miterflange", "sketchbend", "corner", "hem", "jog", "sheetcut", "loft", "import", "sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "draft", "pattern", "hole", "mirror", "plane", "axis"]);
 
 /**
  * Turn the features of an answer into stored features: selectors become references, taken from the body
