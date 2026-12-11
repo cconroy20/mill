@@ -704,6 +704,8 @@ function configSketches(base: Uint8Array, empty: Set<string>): Map<string, { b: 
   for (let m; (m = re.exec(s)); ) mentions.push({ at: m.index, name: m[1].replace(/\0/g, "") });
   const taken = new Set<string>();
   let from = 0;
+  let lastPick: string | null = null;
+  let lastHi = 0;
   for (const [lo, hi] of runs) {
     // The object header is 24 bytes or fewer before the first record, so mentions before that are the candidates.
     let pick: string | null = null;
@@ -716,11 +718,21 @@ function configSketches(base: Uint8Array, empty: Set<string>): Map<string, { b: 
         break;
       }
     }
+    // A run no equation names, a little after the run of a sketch (the dimensions of the sketch lie between): the rest of
+    // that sketch (its points in the first run, its lines and arcs in the next).
+    if (!pick && lastPick && lo - lastHi < 4000) {
+      out.get(lastPick)!.hi = hi + 300;
+      lastHi = hi;
+      from = hi;
+      continue;
+    }
     from = hi;
     if (pick) {
       taken.add(pick);
       out.set(pick, { b: base, s, lo, hi: hi + 300 });
     }
+    lastPick = pick;
+    lastHi = hi;
   }
   return out;
 }

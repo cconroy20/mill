@@ -4,6 +4,9 @@ import type { Sheet } from "./drawing.ts";
 import type { SheetPrim } from "./dxf.ts";
 import type { V2 } from "./model.ts";
 import type { FlatPattern } from "./sheetmetal.ts";
+import type { FlatSheet } from "./flatdrawing.ts";
+import { writePDF } from "./pdf.ts";
+import { writeDXF } from "./dxf.ts";
 import { sheetToSVG } from "./drawingui.ts";
 import { h } from "./util.ts";
 
@@ -11,6 +14,8 @@ import { h } from "./util.ts";
 export interface FlatHost {
   pattern(): Promise<FlatPattern>;
   dxf(): Promise<string>;
+  /** The flat pattern on a drawing sheet, with its table of bends. */
+  drawing(): Promise<FlatSheet>;
   /** Write a file (a save dialog in the desktop app, a download in the browser); false if canceled. */
   write(name: string, data: string | ArrayBuffer, mime: string, kind: string, ext: string): Promise<boolean>;
   baseName(): string;
@@ -50,11 +55,26 @@ export function openFlatDialog(host: FlatHost): () => void {
       host.toast(String(err?.message ?? err));
     }
   });
+  const drawing = (kind: "pdf" | "dxf") => async () => {
+    try {
+      const sheet = await host.drawing();
+      const ok = kind === "pdf"
+        ? await host.write(`${host.baseName()}-flat.pdf`, writePDF(sheet.prims, sheet.w, sheet.h, `${host.baseName()} flat pattern`).buffer as ArrayBuffer, "application/pdf", "PDF", "pdf")
+        : await host.write(`${host.baseName()}-flat-drawing.dxf`, writeDXF(sheet.prims), "image/vnd.dxf", "DXF", "dxf");
+      if (ok) host.toast(`Saved the flat pattern drawing as ${kind.toUpperCase()}`);
+    } catch (err: any) {
+      host.toast(String(err?.message ?? err));
+    }
+  };
+  const savePdf = h("button", { type: "button", class: "btn", id: "flat-pdf", disabled: true, title: "The flat pattern on a drawing sheet, with a table of the bends" }, "Save Drawing PDF") as HTMLButtonElement;
+  savePdf.addEventListener("click", drawing("pdf"));
+  const saveDrawingDxf = h("button", { type: "button", class: "btn", id: "flat-drawing-dxf", disabled: true, title: "The flat pattern on a drawing sheet, with a table of the bends, as a DXF file" }, "Save Drawing DXF") as HTMLButtonElement;
+  saveDrawingDxf.addEventListener("click", drawing("dxf"));
   const overlay = h("div", { id: "flatdlg", class: "ddlg-dim" },
     h("div", { class: "ddlg", role: "dialog", "aria-label": "Flat Pattern" },
       h("header", {}, h("h3", {}, "Flat Pattern"), status),
       h("div", { class: "ddlg-body one" }, preview),
-      h("footer", {}, save, h("span", { class: "grow" }), h("button", { type: "button", class: "btn", id: "flat-close", onclick: () => close() }, "Close")),
+      h("footer", {}, save, savePdf, saveDrawingDxf, h("span", { class: "grow" }), h("button", { type: "button", class: "btn", id: "flat-close", onclick: () => close() }, "Close")),
     ),
   );
   const onKey = (ev: KeyboardEvent) => {
@@ -87,6 +107,8 @@ export function openFlatDialog(host: FlatHost): () => void {
       const n = fp.bends.length;
       status.textContent = `${mm(fp.w)} × ${mm(fp.h)} mm, ${n === 0 ? "no bends" : n === 1 ? "1 bend" : `${n} bends`}`;
       save.disabled = false;
+      savePdf.disabled = false;
+      saveDrawingDxf.disabled = false;
     })
     .catch((err: any) => {
       if (!open) return;

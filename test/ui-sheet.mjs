@@ -28,6 +28,7 @@ await settle(600);
 
 await step("the Sheet tool bends a sheet along the chain of lines", async () => {
   await page.click('#tools [data-tool="Sheet"]');
+  await page.locator("#menu button", { hasText: /^Sheet$/ }).click();
   await built();
   const f = await sheetOf();
   assert.ok(f, "a sheet feature");
