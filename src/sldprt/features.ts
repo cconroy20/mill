@@ -52,6 +52,8 @@ export interface FeatureImport {
 
 /** The rebuilt part matches the stored solid when the symmetric difference is below this share of its volume. */
 export const MATCH = 1e-5;
+/** The most that a sample point of a face may lie from the other solid, for a part with a sweep along a helix (mm). */
+const HELIX_POINTS = 0.005;
 
 /** A way to carry a feature over; `other` marks the opposite of the direction read from the file. */
 type Version = { label: string; feature: Feature; other?: boolean };
@@ -80,6 +82,8 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   // Helices, the composite curve that joins them, and the sweeps along them.
   if (c === "moHelix_c" || /^Helix\/Spiral\d+$/.test(n) || /^Helix\d+$/.test(n)) return "helix";
   if (c === "moCompositeCurve_c" || /^CompCurve\d+$/.test(n)) return "composite";
+  // A split of the part leaves the solid as it was (the thread of a screw is cut after it); the final volume check catches a split that mattered.
+  if (c === "moSplit_c" || /^Split\d+$/.test(n)) return "skip";
   if (c === "moSweepCut_c" || /^Cut-Sweep\d+$/.test(n)) return "sweepcut";
   if (c === "moSweep_c" || /^(Boss-)?Sweep\d+$/.test(n)) return "sweep";
   if (c === "moCutThin_c" || /^Cut-Extrude-Thin\d+$/.test(n)) return "cut";
@@ -855,6 +859,13 @@ export class FeatureImporter {
     // matches when the volumes agree and every sampled point of the faces of each solid lies on the other.
     // The volumes of such a part are integrated to a millionth: the measure at a fixed order can miss the volume under a
     // B-spline face by a few parts in 100,000, differently in the two solids.
+    // A part with a sweep along a helix is checked by points, and by the volumes to the spread of the stored volume.
+    if (!failed && this.helixSwept && this.eng.body) {
+      const r = helixCheck(this.eng.body, this.target, allowed);
+      this.notes.push(r.note);
+      if (r.ok) return { features: this.doc, failed: undefined, target: this.vt, volume, difference: r.gap, ok: true, notes: this.notes };
+      return { features: this.doc, failed: { name: "", reason: r.reason }, target: this.vt, volume, difference: Math.max(r.gap, allowed * (1 + 1e-9)), ok: false, notes: this.notes };
+    }
     const [pv, pvt] = this.splined && !failed && this.eng.body ? [K.preciseVolume(this.eng.body, 1e-6), K.preciseVolume(this.target, 1e-6)] : [volume, this.vt];
     if (!failed && (this.splined || this.unmeasurable) && this.eng.body && this.alike(pv, pvt, allowed)) difference = Math.abs(pv - pvt);
     // Where the booleans failed on the way, they are not run here either: the part does not match. Nor are they run on
@@ -1156,6 +1167,8 @@ export class FeatureImporter {
 
   /** True once a contour of exact B-splines is in the part. */
   private splined = false;
+  /** A sweep along a helix was read: the part is checked by points on its faces (see helixAlike). */
+  private helixSwept = false;
 
   private difference(body: any): number {
     return this.cutVolume(body, this.target) + this.cutVolume(this.target, body);
@@ -4037,6 +4050,7 @@ export class FeatureImporter {
       if (!made) throw new Fail(`The helix of ${f.record.name} was not made`);
       path = made.id;
       this.splined = true;
+      this.helixSwept = true;
     } else if (kind === "composite") {
       const pieces = this.composites.get(pathId)!.map((h) => this.helixPiece(this.helixFeature(h)!).piece);
       const ch = chainHelices(pieces, this.sketchMiddle(profile));
@@ -4051,6 +4065,7 @@ export class FeatureImporter {
       added.push(hid);
       path = hid;
       this.splined = true;
+      this.helixSwept = true;
     } else {
       path = this.sketch(this.tree.sketches.get(this.tree.names.get(pathId)!)!, f.record.id, undefined, "p").id;
     }
@@ -4620,6 +4635,62 @@ export function circularParams(params: Record<string, number>): { count: number 
   }
   return { count, angles };
 }
+
+/**
+ * The check of a part with a sweep along a helix (a spring, a thread). The walls are swept B-splines, and the volume of
+ * the stored solid measures differently by about 0.1% with the precision asked of the integral, so a fixed small limit
+ * on the volume cannot tell a right part from a wrong one. The part matches when (1) sample points of every face of each
+ * solid, the vertices of a fine mesh with several on every face (at least eight a turn along a swept wall, and several
+ * across it), lie within 0.005 mm of the surface of the other solid, so that a missing turn or a pitch 2% off fails, and
+ * (2) the volumes agree to twice the spread of the stored volume between two precisions plus the usual allowance.
+ */
+export function helixCheck(body: any, target: any, allowed: number): { ok: boolean; reason: string; note: string; gap: number; maxDist: number } {
+  const rebuilt = K.preciseVolume(body, 1e-6);
+  const v6 = K.preciseVolume(target, 1e-6), v8 = K.preciseVolume(target, 1e-8);
+  const gap = Math.abs(rebuilt - v6);
+  const tol = allowed + 2 * Math.abs(v6 - v8);
+  const maxDist = Math.max(surfaceGap(body, target), surfaceGap(target, body));
+  const note = `Helix part: points of the faces lie at most ${maxDist.toPrecision(2)} mm from the other solid; the volumes differ by ${((100 * gap) / v6).toPrecision(2)}% (the stored volume is good to ${((100 * Math.abs(v6 - v8)) / v6).toPrecision(2)}%)`;
+  if (!(maxDist <= HELIX_POINTS)) return { ok: false, reason: `Points of the faces of the rebuilt part and of the stored solid lie up to ${maxDist.toPrecision(2)} mm from each other's surface`, note, gap, maxDist };
+  if (gap > tol) return { ok: false, reason: `The rebuilt part differs from the stored solid by ${((100 * gap) / v6).toPrecision(2)}% of the volume`, note, gap, maxDist };
+  return { ok: true, reason: "", note, gap, maxDist };
+}
+
+/** The most that sample points of the faces of `a` lie from the faces of `b` (Infinity when a face cannot be sampled). */
+export function surfaceGap(a: any, b: any): number {
+  // The distance to the faces of b, not to the solid, which says 0 for a point inside it.
+  const shell = R.makeCompound(b.faces);
+  let worst = 0;
+  try {
+    const faces: any[] = a.faces;
+    const pts: V3[][] = faces.map((f) => {
+      const vs = f.mesh({ tolerance: 0.002, angularTolerance: 0.25 }).vertices as ArrayLike<number>;
+      const out: V3[] = [];
+      for (let i = 0; i + 2 < vs.length; i += 3) out.push([vs[i], vs[i + 1], vs[i + 2]]);
+      return out;
+    });
+    const total = pts.reduce((t, p) => t + p.length, 0);
+    const step = Math.max(1, Math.floor(total / 2500));
+    for (const list of pts) {
+      // At least a few on every face; a long face is thinned to the step.
+      const k = Math.max(1, Math.min(step, Math.floor(list.length / 6)));
+      for (let i = 0; i < list.length; i += k) {
+        const pt = K.vertex(list[i]);
+        try {
+          const d = K.distance(pt, shell)?.distance ?? Infinity;
+          if (d > worst) worst = d;
+        } finally {
+          pt.delete?.();
+        }
+      }
+      if (!list.length) return Infinity;
+    }
+  } finally {
+    if (!K.native) shell.delete?.();
+  }
+  return worst;
+}
+
 
 /** Read a SolidWorks part as Mill features. The geometry kernel must be loaded. */
 export async function importFeatures(bytes: Uint8Array): Promise<FeatureImport> {
