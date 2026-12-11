@@ -405,8 +405,19 @@ test("a miter flange round a closed outline, and at another angle", () => {
   lflat.shape.delete?.();
   assert.deepEqual(lean.eng.sheetCheck(), []);
   lean.eng.dispose();
-  // Edges that do not make a chain.
+  // Edges picked in any order make the same flange.
+  const shuffled = build([...plate(), miter({ edges: [four[2], four[0], four[3], four[1]] })]);
+  assert.deepEqual(shuffled.r.errors, {});
+  near(shuffled.r.volume, box.r.volume, 1e-9);
+  shuffled.eng.dispose();
+  const reversed = build([...plate(), miter({ edges: [four[1], four[0]] })]);
+  const forward = build([...plate(), miter()]);
+  assert.deepEqual(reversed.r.errors, {});
+  near(reversed.r.volume, forward.r.volume, 1e-9);
+  reversed.eng.dispose();
+  forward.eng.dispose();
+  // Edges that do not make one chain.
   const apart = build([...plate(), miter({ edges: [four[0], four[2]] })]);
-  assert.match(apart.r.errors.mf, /not a chain/);
+  assert.match(apart.r.errors.mf, /not one chain/);
   apart.eng.dispose();
 });

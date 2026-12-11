@@ -511,6 +511,55 @@ function applyMiter(m: SheetModel, b: SBend, s0: number, s1: number): void {
 }
 
 /**
+ * The edges in the order of the chain they form, from the ends of each edge in space. A chain that closes starts at the first
+ * edge. Throws if the edges do not form one chain: an end shared by three edges, two separate chains, or an edge that meets none.
+ */
+function orderChain(picks: { a: V3; b: V3 }[], tol: number): { a: V3; b: V3 }[] {
+  const notChain = (): Error => new Error("The edges are not one chain. Pick edges that meet end to end at corners of the sheet");
+  const n = picks.length;
+  const pt = (i: number, e: 0 | 1): V3 => (e === 0 ? picks[i].a : picks[i].b);
+  const near = (p: V3, q: V3): boolean => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) <= tol;
+  // For each end of each edge, the ends of other edges that meet it.
+  const meet = (i: number, e: 0 | 1): [number, 0 | 1][] => {
+    const out: [number, 0 | 1][] = [];
+    for (let j = 0; j < n; j++) {
+      if (j === i) continue;
+      for (const f of [0, 1] as const) if (near(pt(i, e), pt(j, f))) out.push([j, f]);
+    }
+    return out;
+  };
+  for (let i = 0; i < n; i++) for (const e of [0, 1] as const) if (meet(i, e).length > 1) throw notChain();
+  let start = -1;
+  let inEnd: 0 | 1 = 0;
+  for (let i = 0; i < n && start < 0; i++) {
+    for (const e of [0, 1] as const) {
+      if (meet(i, e).length === 0) {
+        start = i;
+        inEnd = e;
+        break;
+      }
+    }
+  }
+  const closed = start < 0;
+  if (closed) {
+    start = 0;
+    inEnd = 0;
+  }
+  const order = [start];
+  let cur = start;
+  let out: 0 | 1 = inEnd === 0 ? 1 : 0;
+  for (;;) {
+    const next = meet(cur, out)[0];
+    if (!next || next[0] === start) break;
+    order.push(next[0]);
+    cur = next[0];
+    out = next[1] === 0 ? 1 : 0;
+  }
+  if (order.length !== n) throw notChain();
+  return order.map((i) => picks[i]);
+}
+
+/**
  * Edge flanges along a chain of edges, each meeting the next at a corner of the sheet, with a miter at each corner. The
  * folded solid is cut at the vertical plane through the corner that halves the angle between the two edges, so that the
  * two flanges meet along that plane without a gap or an overlap. In the flat, each flange is cut where the plane meets
@@ -520,6 +569,7 @@ function applyMiter(m: SheetModel, b: SBend, s0: number, s1: number): void {
 export function addMiterFlange(m0: SheetModel, id: string, picks: { a: V3; b: V3 }[], o: Omit<EdgeFlangeOptions, "start" | "end" | "hem">): SheetModel {
   if (picks.length < 2) throw new Error("A miter flange needs two or more edges, each meeting the next at a corner");
   if (!(o.angle > 0 && o.angle < 180)) throw new Error("The angle must be between 0 and 180 degrees");
+  picks = orderChain(picks, 0.01 * (1 + m0.set.t));
   let m = m0;
   const ids = picks.map((_, i) => `${id}#${i + 1}`);
   picks.forEach((pk, i) => {

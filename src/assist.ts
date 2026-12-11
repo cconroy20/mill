@@ -71,7 +71,7 @@ sheet: {"id","name","type":"sheet","sketch":sketchId,"thickness":mm,"radius":mm,
 edgeflange: {"id","name","type":"edgeflange","edge":{"m":[x,y,z],"d":[dx,dy,dz],"type":"LINE","len":mm},"angle":deg,"length":mm,"position":"inside"|"outside"|"bend","flip"?:true,"start"?:mm,"end"?:mm}
   A flange on a straight outer edge of a sheet (the edge as it lies on the sheet built before this feature). It turns toward the face the edge lies on. "length" runs from the outer virtual sharp to the free end.
 miterflange: {"id","name","type":"miterflange","edges":[{...as for edgeflange},...],"angle":deg,"length":mm,"position":"inside"|"outside"|"bend","flip"?:true}
-  Edge flanges along a chain of straight edges of a sheet, in order, each edge meeting the next at a convex corner, with a miter at each corner. Give the edges of a closed outline in order to flange all of it.
+  Edge flanges along a chain of straight edges of a sheet that meet end to end at corners, in any order, with a miter at each corner. Give the edges of a closed outline to flange all of it.
 sketchbend: {"id","name","type":"sketchbend","sketch":sketchId,"angle":deg,"side":1|-1}
   A bend along the first line of the sketch, drawn on a flat face of the sheet. "side" 1 moves the part left of the line.
 hem: {"id","name","type":"hem","edge":{...as for edgeflange},"kind":"closed"|"open","length":mm,"gap":mm}
