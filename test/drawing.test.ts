@@ -611,11 +611,13 @@ test("section plane: axis and offset choose the replaced view, the cut and the c
     assert.equal(texts(sheet.prims, "CUTTING").filter((t) => t === "A").length, 2);
     assert.ok(texts(sheet.prims, "TITLE").includes("SECTION A-A"));
     assert.ok(sheet.prims.filter((p) => p.layer === "HATCH").length > 10, "hatching");
-    // The section label sits above the replaced view: the front view for y, the right view for x.
+    // The section label sits under the replaced view (ASME Y14.3): the front view for y, the right view for x. The
+    // section has the scale of the sheet, so the label gives no scale.
     const lab = sheet.prims.find((p) => p.t === "text" && p.s === "SECTION A-A") as Extract<SheetPrim, { t: "text" }>;
     const hatch = box(sheet.prims.filter((p) => p.layer === "HATCH"));
-    assert.ok(Math.abs(lab.p[0] - (hatch.x0 + hatch.x1) / 2) < 0.5, `${axis}: label centered over the section view`);
-    assert.ok(lab.p[1] > hatch.y1, "label above the section view");
+    assert.ok(Math.abs(lab.p[0] - (hatch.x0 + hatch.x1) / 2) < 0.5, `${axis}: label centered under the section view`);
+    assert.ok(textBox(lab).y1 < hatch.y0, "label under the section view");
+    assert.ok(!texts(sheet.prims, "TITLE").some((t) => t.startsWith("SCALE ")), "no scale under the section");
   }
   // The section content differs: at y = 45 the blind holes show as cut; at x = 40 the boss is solid.
   const sy = drawingSheet(eng.body, { name: "s", date: "x" }, { section: true, sectionAxis: "y", sectionOffset: 15 });
@@ -894,5 +896,66 @@ test("sheets: the views spread over two sheets at a larger scale, each view on o
   const dxf = parseDXFSheet(sheetToDXF(two));
   assert.ok(texts(dxf).includes("2 OF 2"));
   assert.ok(box(dxf).x1 > 2 * two.w, "the second sheet stands right of the first");
+  eng.dispose();
+});
+
+test("sheets: a section or a detail on another sheet than its cutting line or circle names the sheet and zone of each", () => {
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [rectProfile(80, 50), ...[[10, 10], [70, 10], [10, 40], [70, 40]].map(([x, y]) => ({ type: "circle", x, y, r: 3 }))] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 40, op: "add" },
+    { id: "s2", type: "sketch", name: "s2", plane: { kind: "base", name: "XY", offset: 40 }, profiles: [{ type: "rect", x: 40, y: 25, w: 30, h: 20 }] },
+    { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 15, op: "cut" },
+  ]);
+  const inv = inventory(eng.body, eng.recognizeHoles());
+  const meta = { name: "Block", date: "x" };
+  type Text = Extract<SheetPrim, { t: "text" }>;
+  const textsOf = (q: Sheet) => q.prims.filter((p): p is Text => p.t === "text");
+  const center = (b: { x0: number; y0: number; x1: number; y1: number }): V2 => [(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2];
+  // The zone of a point, read off the zone labels in the margin: the column label nearest in x, the row label nearest in y.
+  const zoneOf = (q: Sheet, p: V2) => {
+    const marks = textsOf(q).filter((t) => t.layer === "TITLE" && /^[0-9A-Z]$/.test(t.s));
+    const nearest = (ts: Text[], k: 0 | 1) => ts.reduce((m, t) => (Math.abs(t.p[k] - p[k]) < Math.abs(m.p[k] - p[k]) ? t : m));
+    return nearest(marks.filter((t) => /^[A-Z]$/.test(t.s) && t.p[0] < 10), 1).s + nearest(marks.filter((t) => /^\d$/.test(t.s) && t.p[1] < 10), 0).s;
+  };
+  const refs = (q: Sheet) => textsOf(q).filter((t) => /^(SEE|FROM) SHEET/.test(t.s));
+  const gap = (a: { x0: number; y0: number; x1: number; y1: number }, b: { x0: number; y0: number; x1: number; y1: number }) => Math.hypot(Math.max(0, a.x0 - b.x1, b.x0 - a.x1), Math.max(0, a.y0 - b.y1, b.y0 - a.y1));
+
+  // The section on the second sheet, its cutting line in the top view on the first.
+  const opts = { ...drawingOf(), section: true, sectionAxis: "y" as const, sheetCount: 2, onSheet: { top: 1, front: 2 } };
+  const sec = drawingSheet(eng.body, meta, opts, inv);
+  const [s1, s2] = [sec, sec.more![0]];
+  const cut = box(s1.prims.filter((p) => p.layer === "CUTTING" && p.t === "line"));
+  const hatch = box(s2.prims.filter((p) => p.layer === "HATCH"));
+  const see = textsOf(s1).find((t) => t.s.startsWith("SEE SHEET"));
+  assert.equal(see?.s, `SEE SHEET 2, ZONE ${zoneOf(s2, center(hatch))}`);
+  const letters = textsOf(s1).filter((t) => t.layer === "CUTTING" && t.s === "A");
+  assert.equal(letters.length, 2);
+  assert.ok(Math.min(...letters.map((l) => gap(textBox(l), textBox(see!)))) < 15, "the reference stands by a letter of the cutting line");
+  const lab = textsOf(s2).find((t) => t.s === "SECTION A-A")!;
+  const from = textsOf(s2).find((t) => t.s.startsWith("FROM SHEET"));
+  assert.equal(from?.s, `FROM SHEET 1, ZONE ${zoneOf(s1, center(cut))}`);
+  assert.ok(textBox(lab).y1 < hatch.y0 && from!.p[1] < lab.p[1] && Math.abs(from!.p[0] - lab.p[0]) < 0.5, "the sheet of the cutting line goes under the section label");
+  // Without zones the references name the sheet only; on one sheet there are none.
+  const plain = drawingSheet(eng.body, meta, { ...opts, zones: false }, inv);
+  assert.deepEqual(refs(plain).map((t) => t.s), ["SEE SHEET 2"]);
+  assert.deepEqual(refs(plain.more![0]).map((t) => t.s), ["FROM SHEET 1"]);
+  assert.deepEqual(refs(drawingSheet(eng.body, meta, { ...opts, sheetCount: 1 }, inv)), []);
+  assert.deepEqual([...refs(drawingSheet(eng.body, meta, { ...opts, onSheet: { top: 2, front: 2 } }, inv).more![0])], [], "the line and the section on one sheet");
+
+  // A detail of the top view put on the second sheet.
+  const det = drawingSheet(eng.body, meta, { ...drawingOf(), sheetCount: 2, onSheet: { top: 1 }, details: [{ view: "top", c: [10, 10], r: 6, k: 2, sheet: 2 }] }, inv);
+  const [d1, d2] = [det, det.more![0]];
+  const circle = d2.prims.find((p) => p.t === "circle" && p.grp === "detail:0" && p.layer !== "VISIBLE" && p.layer !== "HIDDEN") as Extract<SheetPrim, { t: "circle" }>;
+  const dsee = textsOf(d1).find((t) => t.s.startsWith("SEE SHEET"));
+  assert.equal(dsee?.s, `SEE SHEET 2, ZONE ${zoneOf(d2, circle.c)}`);
+  const letter = textsOf(d1).find((t) => t.layer === "CUTTING" && t.s === "B")!;
+  assert.ok(gap(textBox(letter), textBox(dsee!)) < 15, "the reference stands by the letter of the circle");
+  const parent = d1.prims.find((p) => p.t === "circle" && p.grp === "view:top" && Math.abs(p.r - 6 * d1.scale) < 1e-6) as Extract<SheetPrim, { t: "circle" }>;
+  const dfrom = textsOf(d2).find((t) => t.s.startsWith("FROM SHEET"));
+  assert.equal(dfrom?.s, `FROM SHEET 1, ZONE ${zoneOf(d1, parent.c)}`);
+  const dlab = textsOf(d2).find((t) => t.s === "DETAIL B")!;
+  const dscale = textsOf(d2).find((t) => t.s.startsWith("SCALE "))!;
+  assert.ok(dlab.p[1] > dscale.p[1] && dscale.p[1] > dfrom!.p[1], "the label, the scale, then the sheet of the circle");
+  assert.ok(textBox(dlab).y1 < circle.c[1] - circle.r, "all under the detail");
   eng.dispose();
 });
