@@ -116,7 +116,7 @@ await step("Measure gives the distance between faces of two parts", async () => 
 let stepText = "";
 await step("Export writes the whole assembly as one STEP file", async () => {
   await page.click('#filebtns [data-tool="Export"]'); await settle(200);
-  assert.deepEqual(await page.locator("#menu button span").allTextContents(), ["For 3D Printing", "Picture PNG", "Movie", "STEP", "GLB", "Drawing PDF", "Drawing DXF", "Parts list CSV"]);
+  assert.deepEqual(await page.locator("#menu button span").allTextContents(), ["For 3D Printing", "Picture PNG", "Movie", "STEP", "GLB", "Drawing", "Parts list CSV"]);
   const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.locator("#menu button", { hasText: "STEP" }).click()]);
   assert.equal(dl.suggestedFilename(), "Assembly.step");
   stepText = fs.readFileSync(await dl.path(), "utf8");
@@ -142,25 +142,51 @@ await step("Export writes the whole assembly as one GLB file, the parts in their
   assert.equal(json.materials.length, 2);
 });
 
-await step("the drawing of the assembly saves as PDF and as DXF", async () => {
+await step("the drawing of the assembly opens in the drawing dialog: one isometric view with balloons over the parts list; the part numbers are set there and saved with the assembly", async () => {
+  const waitPreview = async () => { await settle(250); await page.waitForFunction(() => document.querySelector("#drawprev svg") && !/^(Updating|Drawing the views)/.test(document.querySelector("#drawstatus")?.textContent ?? ""), null, { timeout: 120000 }); };
+  const svgText = () => page.evaluate(() => [...document.querySelectorAll("#drawprev svg text")].map((t) => t.textContent));
   await page.click('#filebtns [data-tool="Export"]'); await settle(200);
-  const [pdf] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.locator("#menu button", { hasText: "Drawing PDF" }).click()]);
-  assert.equal(pdf.suggestedFilename(), "Assembly.pdf");
+  await page.locator("#menu button", { hasText: "Drawing" }).click();
+  await page.waitForSelector("#drawdlg", { timeout: 120000 });
+  await waitPreview();
+  // A new drawing of an assembly: the isometric view by itself, at the scale of the sheet, without a name; no
+  // dimensions of a part, and none of the controls that only a part drawing has.
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#drawprev .handle[data-grp^="view:"]')].map((e) => e.dataset.grp)), ["view:iso"]);
+  for (const id of ["#dd-section", "#dd-detadd", "#dd-gdt", "#dd-material", "#dd-style", "#dd-check"]) assert.equal(await page.locator(id).count(), 0, `no ${id} for an assembly`);
+  const text = await svgText();
+  assert.ok(!text.includes("ISOMETRIC"), "the main view has no name");
+  for (const want of ["ASSEMBLY", "ITEM", "PART NUMBER", "DESCRIPTION", "MATERIAL", "QTY", "SAMPLE PLATE", "BAR", "2X"]) assert.ok(text.includes(want), `the sheet shows ${want}`);
+  // A balloon for each part: the item number in a circle, with a leader that ends in an arrowhead on the part.
+  const balloons = await page.evaluate(() => [...document.querySelectorAll('#drawprev .dim[data-key^="balloon:"]')].map((g) => g.getAttribute("data-key")).sort());
+  assert.deepEqual(balloons, ["balloon:1", "balloon:2"]);
+  // The part number of the plate set in the panel goes to the parts list.
+  await page.locator(".ddlg-detail[data-item]", { hasText: "Sample Plate" }).locator('input[id^="dd-itemnum"]').fill("MA-0101"); await waitPreview();
+  assert.ok((await svgText()).includes("MA-0101"), "the part number in the parts list");
+  assert.deepEqual(await st("a.asm.drawing.items"), { [await st("a.asm.parts.find((p) => p.name === 'Sample Plate').id")]: { number: "MA-0101" } });
+  await shot("asmcheck-2d-drawing");
+  const grab = async (sel) => {
+    const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.click(sel)]);
+    return dl;
+  };
+  const pdf = await grab("#dd-pdfbtn");
+  assert.equal(pdf.suggestedFilename(), "Assembly-drawing.pdf");
   const bytes = fs.readFileSync(await pdf.path());
   assert.equal(bytes.subarray(0, 5).toString(), "%PDF-");
   assert.ok(bytes.length > 3000, `a real drawing: ${bytes.length} bytes`);
   fs.writeFileSync(new URL("./shots/asmcheck-assembly-drawing.pdf", import.meta.url), bytes);
-  // The title block reads ASSEMBLY; the parts list names each part in capitals with its quantity; the balloons carry
-  // the item numbers.
   const pdfText = bytes.toString("latin1");
-  for (const want of ["ASSEMBLY", "ITEM", "QTY", "SAMPLE PLATE", "BAR", "1", "2"]) assert.ok(pdfText.includes(`(${want}) Tj`), `the PDF shows ${want}`);
+  for (const want of ["ASSEMBLY", "ITEM", "QTY", "SAMPLE PLATE", "BAR", "MA-0101", "1", "2"]) assert.ok(pdfText.includes(`(${want}) Tj`), `the PDF shows ${want}`);
   assert.ok((pdfText.match(/\(2\) Tj/g) ?? []).length >= 2, "the quantity 2 of the bars and the balloon of item 2");
-  await page.click('#filebtns [data-tool="Export"]'); await settle(200);
-  const [dxf] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.locator("#menu button", { hasText: "Drawing DXF" }).click()]);
-  const text = fs.readFileSync(await dxf.path(), "utf8");
-  assert.match(text, /SECTION/);
-  assert.match(text, /ENTITIES/);
-  for (const want of ["ASSEMBLY", "SAMPLE PLATE", "BAR", "QTY"]) assert.ok(text.includes(want), `the DXF shows ${want}`);
+  const dxf = await grab("#dd-dxfbtn");
+  const dxfText = fs.readFileSync(await dxf.path(), "utf8");
+  assert.match(dxfText, /ENTITIES/);
+  for (const want of ["ASSEMBLY", "SAMPLE PLATE", "BAR", "QTY", "MA-0101"]) assert.ok(dxfText.includes(want), `the DXF shows ${want}`);
+  await page.click("#dd-close"); await settle(200);
+  // The change made in the dialog is one step of undo.
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.equal(await st("a.asm.drawing ?? null"), null);
+  await page.keyboard.press("Meta+Shift+z"); await quiet();
+  assert.equal(await st("a.asm.drawing.items !== undefined"), true);
 });
 
 await step("a STEP file with several solids comes in as separate parts, each in its place", async () => {

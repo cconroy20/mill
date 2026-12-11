@@ -145,6 +145,68 @@ export function convexHull(points: V2[]): V2[] {
   return [...lower.slice(0, -1), ...upper.slice(0, -1)];
 }
 
+/** A convex polygon grown by a rectangle of half sizes mx and my: the hull of the rectangle about each corner. */
+export function growConvex(poly: V2[], mx: number, my: number): V2[] {
+  return convexHull(poly.flatMap((p): V2[] => [[p[0] - mx, p[1] - my], [p[0] + mx, p[1] - my], [p[0] + mx, p[1] + my], [p[0] - mx, p[1] + my]]));
+}
+
+/** A convex polygon grown by a distance d all around, approximately: the hull of each corner moved d in 16 directions. */
+export function offsetConvex(poly: V2[], d: number): V2[] {
+  const dirs = Array.from({ length: 16 }, (_, k): V2 => [Math.cos((k * Math.PI) / 8), Math.sin((k * Math.PI) / 8)]);
+  return convexHull(poly.flatMap((p) => dirs.map((u): V2 => [p[0] + u[0] * d, p[1] + u[1] * d])));
+}
+
+/**
+ * The move of a convex polygon (counterclockwise) nearest `want` that keeps it inside `area` and clear of each box of
+ * `blocks` (touching is clear), or null if there is none. The moves that make the polygon meet a box form a convex
+ * polygon of their own (the box grown by the polygon turned about the origin), so the nearest clear move is `want`
+ * itself, the nearest point of an edge of one of those polygons or of the area, or a corner where two edges cross.
+ */
+export function placeConvex(poly: V2[], area: { x0: number; y0: number; x1: number; y1: number }, blocks: { x0: number; y0: number; x1: number; y1: number }[], want: V2): V2 | null {
+  const xs = poly.map((p) => p[0]);
+  const ys = poly.map((p) => p[1]);
+  const lo: V2 = [area.x0 - Math.min(...xs), area.y0 - Math.min(...ys)];
+  const hi: V2 = [area.x1 - Math.max(...xs), area.y1 - Math.max(...ys)];
+  if (lo[0] > hi[0] + 1e-9 || lo[1] > hi[1] + 1e-9) return null;
+  const banned = blocks.map((b) => convexHull([[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]].flatMap((c): V2[] => poly.map((p): V2 => [c[0] - p[0], c[1] - p[1]]))));
+  const eps = 1e-6 * (1 + Math.abs(hi[0] - lo[0]) + Math.abs(hi[1] - lo[1]));
+  const within = (t: V2, q: V2[]) => q.every((a, k) => {
+    const b = q[(k + 1) % q.length];
+    return (b[0] - a[0]) * (t[1] - a[1]) - (b[1] - a[1]) * (t[0] - a[0]) > eps * Math.hypot(b[0] - a[0], b[1] - a[1]);
+  });
+  const clear = (t: V2) => t[0] >= lo[0] - eps && t[0] <= hi[0] + eps && t[1] >= lo[1] - eps && t[1] <= hi[1] + eps && !banned.some((q) => within(t, q));
+  const edges: [V2, V2][] = [
+    [[lo[0], lo[1]], [hi[0], lo[1]]],
+    [[hi[0], lo[1]], [hi[0], hi[1]]],
+    [[hi[0], hi[1]], [lo[0], hi[1]]],
+    [[lo[0], hi[1]], [lo[0], lo[1]]],
+    ...banned.flatMap((q) => q.map((a, k): [V2, V2] => [a, q[(k + 1) % q.length]])),
+  ];
+  const near = (a: V2, b: V2): V2 => {
+    const d: V2 = [b[0] - a[0], b[1] - a[1]];
+    const L = d[0] * d[0] + d[1] * d[1];
+    const t = L ? Math.max(0, Math.min(1, ((want[0] - a[0]) * d[0] + (want[1] - a[1]) * d[1]) / L)) : 0;
+    return [a[0] + t * d[0], a[1] + t * d[1]];
+  };
+  const cands: V2[] = [[Math.min(hi[0], Math.max(lo[0], want[0])), Math.min(hi[1], Math.max(lo[1], want[1]))], ...edges.map(([a, b]) => near(a, b))];
+  for (let i = 0; i < edges.length; i++) {
+    for (let j = i + 1; j < edges.length; j++) {
+      const [a, b] = edges[i];
+      const [c, d] = edges[j];
+      const r: V2 = [b[0] - a[0], b[1] - a[1]];
+      const s: V2 = [d[0] - c[0], d[1] - c[1]];
+      const den = r[0] * s[1] - r[1] * s[0];
+      if (Math.abs(den) < 1e-12) continue;
+      const u = ((c[0] - a[0]) * s[1] - (c[1] - a[1]) * s[0]) / den;
+      const v = ((c[0] - a[0]) * r[1] - (c[1] - a[1]) * r[0]) / den;
+      if (u >= -1e-9 && u <= 1 + 1e-9 && v >= -1e-9 && v <= 1 + 1e-9) cands.push([a[0] + u * r[0], a[1] + u * r[1]]);
+    }
+  }
+  let best: V2 | null = null;
+  for (const t of cands) if (clear(t) && (!best || Math.hypot(t[0] - want[0], t[1] - want[1]) < Math.hypot(best[0] - want[0], best[1] - want[1]))) best = t;
+  return best;
+}
+
 /** Letters of detail views: A is the section; I, O and Q are left out, as they read as numbers. */
 export const DETAIL_LETTERS = "BCDEFGHJKLMNPRSTUVWXYZ";
 
