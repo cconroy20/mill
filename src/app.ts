@@ -2863,8 +2863,6 @@ function renderFileButtons(): void {
   }
   el.append(
     tb("file", "", "New part, in a new tab", newDocument, { iconOnly: true }),
-    tb("sketch", "", `New ${TWOD_NAME}, in a new tab`, newTwoD, { iconOnly: true }),
-    tb("open", "", `Open DXF as ${TWOD_NAME}…`, () => $("dxfinput").click(), { iconOnly: true }),
     Object.assign(tb("assembly", "", asm.open ? "New assembly" : "New assembly: several parts in one scene, starting with the part that is open", () => void newAssembly(), { iconOnly: true }), { id: "newasmbtn" }),
     tb("open", "", "Open… (⌘O)", () => $("fileinput").click(), { iconOnly: true }),
     tb("save", "", "Save (⌘S)", () => void saveDocument(), { iconOnly: true }),
@@ -10212,12 +10210,6 @@ async function main(): Promise<void> {
     else if (file && add && big) void asm.addStepFile(file.name, big, file.size);
     else if (file && add) void file.text().then((text) => asm.addFile(file.name, text, native?.pathOf?.(file) || undefined));
     else if (file) void openFile(file);
-    input.value = "";
-  });
-  $<HTMLInputElement>("dxfinput").addEventListener("change", (ev) => {
-    const input = ev.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (file) void file.text().then((text) => openDxfAsTwoD(file.name, text));
     input.value = "";
   });
   // A file window closed with no file chosen: the next file opened is opened, not added or put in place of a part.
