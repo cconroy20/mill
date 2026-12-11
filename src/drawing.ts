@@ -12,7 +12,7 @@ import { threadSpec } from "./holes.ts";
 import { fitDeviations } from "./fits.ts";
 import { clipToCircle, convexHull, DETAIL_LETTERS, FreeSpace } from "./detail.ts";
 import { textWidth, writePDFPages } from "./pdf.ts";
-import { AXIS_NAME, gapsOf, Joiner } from "./drawcheck.ts";
+import { AXIS_NAME, gapsOf, Joiner, MAX_SLOPE_DIRS } from "./drawcheck.ts";
 import type { Axis, Cover, Inventory, Slope } from "./drawcheck.ts";
 import { shadeIso } from "./shade.ts";
 import { FLATNESS, MMC, PERPENDICULAR, POSITION, PROFILE, symbolAdvance, symbolStrokes } from "./symbols.ts";
@@ -173,6 +173,26 @@ const DIM_OFF0 = 10; // view edge to the first dimension line
 const SP = 8; // between stacked dimension lines
 const EXT_GAP = 1.3; // between the part and an extension line
 const EXT_OVER = 3.2; // an extension line runs this far past its dimension line
+const GROOVE_DETAIL_OPEN = 5; // paper mm: grooves narrower than this on the sheet get a detail view
+const GROOVE_DETAIL_R = 36; // paper mm: the largest radius of the circle of a groove detail, at the largest round scale
+const GROOVE_DETAIL_PAD = 12; // paper mm: room beside and above the circle of a groove detail for its angles
+const GROOVE_DETAIL_DESC = "Detail view of one groove, with the angles of the grooves";
+
+/** A detail view made for a set of grooves, and where it stands once placed (paper mm). */
+interface GrooveDetail {
+  pv: Placed;
+  vee: Vee;
+  n: number;
+  key: string;
+  d: DetailView;
+  placed?: { pg: number; ox: number; oy: number; ks: number; box: Box };
+}
+
+/** The largest scale of a detail, 1, 2, 2.5, 4, 5 or 8 times a power of ten, at most `v`. */
+function detailScale(v: number): number {
+  const p = 10 ** Math.floor(Math.log10(v));
+  return [8, 5, 4, 2.5, 2, 1].map((k) => k * p).find((q) => q <= v + 1e-9) ?? p;
+}
 const TEXT_CLR = 1; // a dimension line stops this far short of its text
 const SHOULDER = 6; // horizontal end of a leader
 const GAP_X = 12; // clearance between the dimensions of the front view and of the right view
@@ -772,7 +792,7 @@ function calloutBlock(lines: string[], p0: V2, p1: V2, side: number): { stack: B
 function faceTarget(a: V2, b: V2, out: V2, square: boolean): Target {
   const cands: Cand[] = [];
   const at = (f: number): V2 => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
-  for (const f of [0.5, 0.35, 0.65, 0.25, 0.75]) for (const deg of square ? [0] : [0, 30, -30, 45, -45]) {
+  for (const f of [0.5, 0.35, 0.65, 0.25, 0.75, 0.1, 0.9]) for (const deg of square ? [0] : [0, 30, -30, 45, -45]) {
     const r = (deg * Math.PI) / 180;
     cands.push({ p0: at(f), d: [out[0] * Math.cos(r) - out[1] * Math.sin(r), out[0] * Math.sin(r) + out[1] * Math.cos(r)] });
   }
@@ -1200,6 +1220,152 @@ interface Extracted {
   radii: Map<string, { view: AnyView; count: number; r: number; full: boolean }>;
 }
 
+// ---------- sloped faces seen edge-on ----------
+
+/** A sloped line of a view: its ends, and its direction in degrees from the u axis, in [0, 180). */
+interface SLine {
+  a: V2;
+  b: V2;
+  th: number;
+}
+
+/** A V groove or ridge of a view: its two sides, the end of each near the apex and the far end, the apex, and the angle between the sides. */
+interface Vee {
+  a: SLine;
+  b: SLine;
+  na: V2;
+  fa: V2;
+  nb: V2;
+  fb: V2;
+  X: V2;
+  inc: number;
+  groove: boolean;
+}
+
+const unitV2 = (a: V2, b: V2): V2 => {
+  const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+  return [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
+};
+
+/** The sloped lines among the visible lines of a view, collinear pieces joined. Ends closer than `eps` meet. */
+function slopedLines(vis: Prim[], eps: number, minLen: number): SLine[] {
+  const raw: SLine[] = [];
+  for (const p of vis) {
+    if (p.t !== "line" || Math.hypot(p.b[0] - p.a[0], p.b[1] - p.a[1]) < minLen) continue;
+    const d = unitV2(p.a, p.b);
+    const th = ((((Math.atan2(d[1], d[0]) * 180) / Math.PI) % 180) + 180) % 180;
+    if (th < 0.01 || th > 179.99 || Math.abs(th - 90) < 0.01) continue;
+    raw.push({ a: p.a, b: p.b, th });
+  }
+  const out: SLine[] = [];
+  for (const l of raw) {
+    const d = unitV2(l.a, l.b);
+    const t = (p: V2) => (p[0] - l.a[0]) * d[0] + (p[1] - l.a[1]) * d[1];
+    const m = out.find((q) => {
+      if (Math.abs(q.th - l.th) > 1e-3) return false;
+      const off = (q.a[0] - l.a[0]) * -d[1] + (q.a[1] - l.a[1]) * d[0];
+      if (Math.abs(off) > eps) return false;
+      const [q0, q1] = [t(q.a), t(q.b)].sort((x, y) => x - y);
+      const [l0, l1] = [0, t(l.b)].sort((x, y) => x - y);
+      return q0 <= l1 + eps && l0 <= q1 + eps;
+    });
+    if (!m) {
+      out.push({ ...l });
+      continue;
+    }
+    const pts = [m.a, m.b, l.a, l.b].sort((x, y) => t(x) - t(y));
+    m.a = pts[0];
+    m.b = pts[3];
+  }
+  return out;
+}
+
+/**
+ * The V grooves and ridges of a view, and its other sloped lines. Two mirrored lines that meet make a groove or a
+ * ridge; the sides of a groove may also be joined by a round or a floor. The apex lies at or beyond the ends the sides
+ * join at, within twice the length of each side. The sides of a groove pair before those of a ridge, and sides that meet before those joined by a round or a
+ * floor. Two sloped lines on either side of a face of the part are bevels or chamfers, and stay apart.
+ */
+function veesOf(vis: Prim[], eps: number, minLen: number): { vees: Vee[]; rest: SLine[] } {
+  const lines = slopedLines(vis, eps, minLen);
+  // A profile sloped many ways, such as a star or a gear, is not given face by face (MAX_SLOPE_DIRS).
+  const off45 = lines.filter((l) => Math.abs(Math.min(l.th, 180 - l.th, Math.abs(l.th - 90)) - 45) >= 0.01);
+  if (new Set(off45.map((l) => Math.round(l.th * 100))).size > MAX_SLOPE_DIRS) return { vees: [], rest: [] };
+  if (lines.length < 2) return { vees: [], rest: lines };
+  const meet = (p: V2, q: V2) => Math.hypot(p[0] - q[0], p[1] - q[1]) < eps;
+  const ends = (p: Prim): [V2, V2] | null => {
+    if (p.t === "line") return [p.a, p.b];
+    if (p.t !== "arc") return null;
+    const at = (a: number): V2 => [p.c[0] + p.r * Math.cos((a * Math.PI) / 180), p.c[1] + p.r * Math.sin((a * Math.PI) / 180)];
+    return [at(p.a0), at(p.a1)];
+  };
+  // Two ends joined: the same point, or the ends of one line or arc. The ends are kept by grid cell of size eps.
+  const cell = (p: V2): [number, number] => [Math.round(p[0] / eps), Math.round(p[1] / eps)];
+  const byCell = new Map<string, [V2, V2][]>();
+  for (const r of vis) {
+    const e = ends(r);
+    if (!e) continue;
+    for (const p of e) {
+      const k = cell(p).join(",");
+      byCell.set(k, [...(byCell.get(k) ?? []), e]);
+    }
+  }
+  const around = (p: V2): [V2, V2][] => {
+    const [i, j] = cell(p);
+    const out: [V2, V2][] = [];
+    for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) out.push(...(byCell.get(`${i + di},${j + dj}`) ?? []));
+    return out;
+  };
+  const joined = (p: V2, q: V2): boolean => meet(p, q) || around(p).some((e) => (meet(e[0], p) && meet(e[1], q)) || (meet(e[0], q) && meet(e[1], p)));
+  const cross = (a: V2, da: V2, b: V2, db: V2): V2 | null => {
+    const den = da[0] * db[1] - da[1] * db[0];
+    if (Math.abs(den) < 1e-9) return null;
+    const t = ((b[0] - a[0]) * db[1] - (b[1] - a[1]) * db[0]) / den;
+    return [a[0] + da[0] * t, a[1] + da[1] * t];
+  };
+  const loops = loopsOf(vis);
+  const pairs: (Vee & { score: number })[] = [];
+  const byTh = new Map<number, SLine[]>();
+  for (const l of lines) byTh.set(Math.round(l.th * 100), [...(byTh.get(Math.round(l.th * 100)) ?? []), l]);
+  for (const a of lines) {
+    const k = Math.round((180 - a.th) * 100);
+    for (const b of [k - 1, k, k + 1].flatMap((j) => byTh.get(j) ?? [])) {
+      if (b === a || a.th > b.th || Math.abs(a.th + b.th - 180) > 0.01) continue;
+      for (const [na, fa, nb, fb] of [[a.a, a.b, b.a, b.b], [a.a, a.b, b.b, b.a], [a.b, a.a, b.a, b.b], [a.b, a.a, b.b, b.a]] as V2[][]) {
+        if (!joined(na, nb)) continue;
+        const X = cross(na, unitV2(na, fa), nb, unitV2(nb, fb));
+        if (!X) continue;
+        const beyond = (n: V2, f: V2) => (X[0] - n[0]) * (n[0] - f[0]) + (X[1] - n[1]) * (n[1] - f[1]) > -eps;
+        if (!beyond(na, fa) || !beyond(nb, fb)) continue;
+        // The apex stands close to the sides, not far past a round or a floor, as for two faces nearly parallel.
+        const close = (n: V2, f: V2) => Math.hypot(X[0] - n[0], X[1] - n[1]) <= 2 * Math.hypot(f[0] - n[0], f[1] - n[1]) + eps;
+        if (!close(na, fa) || !close(nb, fb)) continue;
+        const d1 = unitV2(X, fa);
+        const d2 = unitV2(X, fb);
+        const inc = (Math.acos(Math.max(-1, Math.min(1, d1[0] * d2[0] + d1[1] * d2[1]))) * 180) / Math.PI;
+        const len = (p: V2) => Math.hypot(p[0] - X[0], p[1] - X[1]);
+        const mn: V2 = [(na[0] + nb[0]) / 2, (na[1] + nb[1]) / 2];
+        const mf: V2 = [(fa[0] + fb[0]) / 2, (fa[1] + fb[1]) / 2];
+        const groove = loops.where([mn[0] + (mf[0] - mn[0]) * 0.25, mn[1] + (mf[1] - mn[1]) * 0.25]) !== "part";
+        const gap = Math.hypot(na[0] - nb[0], na[1] - nb[1]);
+        if (!groove && gap >= eps) continue;
+        const score = (groove ? 0 : 10) + (gap < eps ? 0 : 1 + gap / Math.max(len(fa), len(fb)));
+        pairs.push({ a, b, na, fa, nb, fb, X, inc, groove, score });
+        break;
+      }
+    }
+  }
+  const used = new Set<SLine>();
+  const vees: Vee[] = [];
+  for (const { score: _, ...q } of pairs.sort((x, y) => x.score - y.score)) {
+    if (used.has(q.a) || used.has(q.b)) continue;
+    used.add(q.a);
+    used.add(q.b);
+    vees.push(q);
+  }
+  return { vees, rest: lines.filter((l) => !used.has(l)) };
+}
+
 /** Choose the automatic dimensions of the shown views. Nothing is dimensioned twice. */
 function extract(vw: Partial<Record<AnyView, { vis: Prim[]; hid: Prim[] }>>, ext: Ext, st: DrawingSettings, holeDias: Set<string>, inv?: Inventory): Extracted {
   const stacks = Object.fromEntries(ALL_VIEWS.map((v) => [v, { left: [], right: [], top: [], bottom: [] }])) as unknown as Extracted["stacks"];
@@ -1414,8 +1580,112 @@ function extract(vw: Partial<Record<AnyView, { vis: Prim[]; hid: Prim[] }>>, ext
     }
   }
   if (inv) fillGaps(vw, ext, stacks, holeDias, inv, st.dimStyle);
+  slopePositions(vw, ext, stacks);
   if (st.dimStyle === "ordinate") overallsAsOrdinates(stacks, ext);
   return { stacks, radii, patterns };
+}
+
+/**
+ * Positions of the sloped faces of the views that see them edge-on, from the edges of the view. A V groove or ridge
+ * is placed by its apex: the coordinate across its opening (its center) on the side it opens toward, and the
+ * coordinate along the opening on the side nearer the apex. The centers of the grooves of one angle in a view are
+ * given together unless the dimensions already give them all. Any other sloped line is placed by one end: the end
+ * with one coordinate given gets the other, on the side with the shorter extension line. Coordinates the dimensions
+ * already give are not given again, and features at one coordinate share a dimension with a count.
+ */
+function slopePositions(vw: Partial<Record<AnyView, { vis: Prim[]; hid: Prim[] }>>, ext: Ext, stacks: Record<AnyView, Record<Side, Item[]>>): void {
+  const lin: { axis: Axis; a: number; b: number }[] = [];
+  for (const view of ALL_VIEWS) for (const sd of SIDES) for (const it of stacks[view][sd]) lin.push(...spansOf(view, sd, it));
+  const box = { lo: [ext.x0, ext.y0, ext.z0], hi: [ext.x1, ext.y1, ext.z1] } as unknown as Inventory;
+  const join = new Joiner(box, lin);
+  const tol = 1e-4 * (Math.hypot(ext.x1 - ext.x0, ext.y1 - ext.y0, ext.z1 - ext.z0) || 1);
+  const cap = (q: string) => q[0].toUpperCase() + q.slice(1);
+  const seen = new Set<string>(); // features placed, by the axis of the view and their points in part coordinates
+  const order: AnyView[] = ["front", "top", "right", "left", "back", "bottom"];
+  for (const view of order) {
+    const data = vw[view];
+    if (!data) continue;
+    const rg = rangeOf(view, ext);
+    const [au, av] = AXES[view];
+    const located = (dir: "u" | "v", at: number) => join.located(AXMAP[view][dir][0], AXMAP[view][dir][1] * at);
+    const look = AXMAP[view].look;
+    const tag = (pts: V2[]) => `${look}:${pts.map((q) => toPart(view, q[0], q[1]).map(kn).join(",")).join(";")}`;
+    // The side a v coordinate goes on: the right view and the back view keep to the right, the left view to the left.
+    const vSideOf = (u: number): Side => (view === "right" || view === "back" ? "right" : view === "left" ? "left" : u - rg.u[0] <= rg.u[1] - u ? "left" : "right");
+    const uSide: Side = view === "top" || view === "right" ? "top" : "bottom";
+    // Each wanted coordinate: its direction, value, side, the point the extension line starts at, and what it places.
+    type Want = { dir: "u" | "v"; at: number; side: Side; from: V2; key: string; desc: string };
+    const wants: Want[] = [];
+    const { vees, rest } = veesOf(data.vis, 10 * tol, 10 * tol);
+    const sets = new Map<string, Want[]>();
+    for (const q of vees) {
+      const t = tag([q.X]);
+      if (seen.has(t)) continue;
+      seen.add(t);
+      const d1 = unitV2(q.X, q.fa);
+      const d2 = unitV2(q.X, q.fb);
+      const o = unitV2([0, 0], [d1[0] + d2[0], d1[1] + d2[1]]);
+      // A groove opens away from its apex; a ridge points its apex out of the part.
+      const out: V2 = q.groove ? o : [-o[0], -o[1]];
+      const what = q.groove ? "a V groove" : "a ridge";
+      const acrossV = Math.abs(out[1]) > Math.abs(out[0]);
+      const center: Want = acrossV
+        ? { dir: "u", at: q.X[0], side: out[1] > 0 ? "top" : "bottom", from: q.X, key: `vee:${view}:${au}`, desc: `${cap(view)} view: ${au.toUpperCase()} position of the center of ${what}` }
+        : { dir: "v", at: q.X[1], side: out[0] > 0 ? "right" : "left", from: q.X, key: `vee:${view}:${av}`, desc: `${cap(view)} view: ${av.toUpperCase()} position of the center of ${what}` };
+      const id = String(Math.round(q.inc * 100) / 100);
+      sets.set(id, [...(sets.get(id) ?? []), center]);
+      const tip: Want = acrossV
+        ? { dir: "v", at: q.X[1], side: vSideOf(q.X[0]), from: q.X, key: `vee:${view}:${av}`, desc: `${cap(view)} view: ${av.toUpperCase()} position of the apex of ${what}` }
+        : { dir: "u", at: q.X[0], side: uSide, from: q.X, key: `vee:${view}:${au}`, desc: `${cap(view)} view: ${au.toUpperCase()} position of the apex of ${what}` };
+      if (!located(tip.dir, tip.at)) wants.push(tip);
+    }
+    for (const set of sets.values()) if (set.some((w) => !located(w.dir, w.at))) wants.push(...set);
+    for (const l of rest) {
+      const fromH = Math.min(l.th, 180 - l.th);
+      if (Math.abs(Math.min(fromH, Math.abs(l.th - 90)) - 45) < 0.01) continue; // a chamfer: its callout places it
+      const t = tag([l.a, l.b].sort((p, q) => p[0] - q[0] || p[1] - q[1]));
+      if (seen.has(t)) continue;
+      seen.add(t);
+      const has = (e: V2) => [located("u", e[0]), located("v", e[1])];
+      if ([l.a, l.b].some((e) => has(e).every(Boolean))) continue;
+      const desc = (dir: "u" | "v") => `${cap(view)} view: ${(dir === "u" ? au : av).toUpperCase()} position of the end of a sloped face`;
+      let best: (Want & { len: number }) | null = null;
+      for (const e of [l.a, l.b]) {
+        const [hu, hv] = has(e);
+        if (hu === hv) continue;
+        const w: Want & { len: number } = hu
+          ? (() => {
+              const side = vSideOf(e[0]);
+              return { dir: "v", at: e[1], side, from: e, key: `slope:${view}:${av}`, desc: desc("v"), len: Math.abs(e[0] - (side === "left" ? rg.u[0] : rg.u[1])) };
+            })()
+          : { dir: "u", at: e[0], side: uSide, from: e, key: `slope:${view}:${au}`, desc: desc("u"), len: Math.abs(e[1] - (uSide === "bottom" ? rg.v[0] : rg.v[1])) };
+        if (!best || w.len < best.len - tol || (Math.abs(w.len - best.len) <= tol && w.dir === "v" && best.dir === "u")) best = w;
+      }
+      if (best) wants.push(best);
+      else {
+        const e = l.a;
+        wants.push({ dir: "u", at: e[0], side: uSide, from: e, key: `slope:${view}:${au}`, desc: desc("u") }, { dir: "v", at: e[1], side: vSideOf(e[0]), from: e, key: `slope:${view}:${av}`, desc: desc("v") });
+      }
+    }
+    // One dimension for each coordinate, on the side of its first feature, from the feature nearest that side.
+    const groups = new Map<string, Want[]>();
+    for (const w of wants) {
+      const k = `${w.dir}:${kn(w.at)}`;
+      groups.set(k, [...(groups.get(k) ?? []), w]);
+    }
+    for (const ws of groups.values()) {
+      const w = ws[0];
+      const range = w.dir === "u" ? rg.u : rg.v;
+      const value = w.at - range[0];
+      if (value < 0.005) continue;
+      const across = ws.map((q) => q.from[w.dir === "u" ? 1 : 0]);
+      const eb = w.side === "bottom" || w.side === "left" ? Math.min(...across) : Math.max(...across);
+      const count = new Set(ws.map((q) => `${kn(q.from[0])},${kn(q.from[1])}`)).size;
+      const it: Item = { key: `${w.key}:${kn(w.at)}`, kind: "pos", desc: w.desc, a: range[0], b: w.at, value, ea: null, eb, count };
+      stacks[view][w.side].push(it);
+      join.add(partSpan(view, w.side, it));
+    }
+  }
 }
 
 /**
@@ -1652,6 +1922,8 @@ interface Obstacle {
 interface TextObstacle {
   box: Box;
   key?: string;
+  /** The name of a view or a detail: a leader never runs through it. */
+  title?: boolean;
 }
 
 interface Ctx {
@@ -1860,6 +2132,8 @@ interface Plan {
   /** The size of the arrangement with the dimensions, paper mm. */
   gw: number;
   gh: number;
+  /** Each view with its dimensions, where the arrangement puts it on the sheet, paper mm. */
+  parts: Box[];
 }
 
 function titleBlockHeight(meta: PartMeta, st: DrawingSettings): number {
@@ -2053,7 +2327,7 @@ function arrange(sh: { size: SheetSize; w: number; h: number }, s: number, geo: 
     for (const x of xs) {
       const moved = parts.map((p) => ({ x0: p.x0 + x, y0: p.y0 + y, x1: p.x1 + x, y1: p.y1 + y }));
       if (!hits(moved) || (loose && x === xs[0] && y === ys[0])) {
-        return { X0: X0 + x, Y0: Y0 + y, XR: XR + x, XL: XL + x, XB: XB + x, YT: YT + y, YB: YB + y, sheet: sh, scale: s, fits: fitsArea && !hits(moved), gw, gh };
+        return { X0: X0 + x, Y0: Y0 + y, XR: XR + x, XL: XL + x, XB: XB + x, YT: YT + y, YB: YB + y, sheet: sh, scale: s, fits: fitsArea && !hits(moved), gw, gh, parts: moved };
       }
     }
   }
@@ -2258,13 +2532,13 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       });
     }
   }
-  // Circle centers placed from a datum face are basic dimensions.
+  // Circle centers and the positions of sloped faces placed from a datum face are basic dimensions.
   const gdTol = 1e-4 * Math.hypot(geo.W, geo.D, geo.H);
   if (gd) {
     for (const v of ALL_VIEWS) {
       for (const sd of SIDES) {
         for (const it of stacks[v][sd]) {
-          if (!it.key?.startsWith("pos:")) continue;
+          if (!/^(pos|vee|slope):/.test(it.key ?? "")) continue;
           const sp = partSpan(v, sd, it);
           if (gd.datums.some((d) => d.at !== undefined && d.axis === sp.axis && Math.abs(d.at - sp.a) < gdTol)) it.basic = true;
         }
@@ -2323,7 +2597,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   };
   /** The arrangement of the views `members` on sheet k; null when they do not fit (unless `loose`). */
   const arrangeSheet = (k: number, sh: { size: SheetSize; w: number; h: number }, s: number, members: AnyView[], loose: boolean, notes: boolean): Plan | null => {
-    if (!members.length) return { X0: 0, Y0: 0, XR: 0, XL: 0, XB: 0, YT: 0, YB: 0, sheet: sh, scale: s, fits: true, gw: 0, gh: 0 };
+    if (!members.length) return { X0: 0, Y0: 0, XR: 0, XL: 0, XB: 0, YT: 0, YB: 0, sheet: sh, scale: s, fits: true, gw: 0, gh: 0, parts: [] };
     const here = new Set(members);
     const d0 = depthsOf(s);
     const under = (v: AnyView) => (labeled(v, here) ? LABEL_ROOM : v === secName ? LABEL_ROOM + (cutHost && !here.has(cutHost) ? TITLE_LINE : 0) : 0);
@@ -2425,6 +2699,97 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   }
   const dp = depthsAt(s);
 
+  // A projected view whose positions crowd at the sheet scale, six or more of the ordinates of a side (and most of
+  // them) spreading apart on jogged extension lines, is drawn by itself at the smallest standard scale at which they
+  // stand straight, from 1.5 to four times the sheet scale. It stands out of projection, under its name and scale (ASME Y14.3), and the other views on
+  // its sheet are arranged without it. The front view and the section keep the sheet scale. A scale chosen for a view
+  // by hand is kept; 0 keeps the view in projection.
+  const BIG_LABEL = LABEL_GAP + CAP * VIEW_H + TITLE_LINE + 3; // the name and scale under an enlarged view
+  const BIG_ROOM = 8; // paper mm kept clear around an enlarged view and its dimensions
+  /** The size of view v at scale q with its dimensions and the name and scale under them, paper mm. */
+  const bigSize = (v: AnyView, q: number) => {
+    const rg = rangeOf(v, ext);
+    const dv = depthsOf(q)[v];
+    return { w: (rg.u[1] - rg.u[0]) * q + dv.left + dv.right, h: (rg.v[1] - rg.v[0]) * q + dv.bottom + dv.top + BIG_LABEL, dv };
+  };
+  /** The scale chosen for a view by hand, if any (0: in projection). */
+  const viewScaleOf = (v: AnyView): number | undefined => (st.viewScales as Partial<Record<AnyView, number>> | undefined)?.[v];
+  /** The lower left corner of each enlarged view as placed, before any move by hand. */
+  const bigAt = new Map<AnyView, V2>();
+  const crowdedAt = (v: AnyView, q: number): boolean => {
+    const rg = rangeOf(v, ext);
+    return SIDES.some((sd) => {
+      const pos = ordinatesOf(stacks[v][sd], "ordinate");
+      if (pos.length < 3) return false;
+      const plan = ordinatePlan(withDatum(pos, (sd === "top" || sd === "bottom" ? rg.u : rg.v)[0]), st, q);
+      const jogged = [...plan.shift.values()].filter((d) => d !== 0).length;
+      return jogged >= 6 && 2 * jogged >= plan.shift.size;
+    });
+  };
+  const enlarged = new Map<AnyView, number>();
+  if (anyOrtho) {
+    for (const v of drawn) {
+      if (v === "front" || v === secName) continue;
+      const asked = viewScaleOf(v);
+      if (typeof asked === "number" && Number.isFinite(asked)) {
+        if (asked > s * (1 + 1e-9)) enlarged.set(v, asked);
+        continue;
+      }
+      if (!crowdedAt(v, s)) continue;
+      const q = [...SCALES].reverse().find((x) => x >= 1.5 * s * (1 - 1e-9) && x <= 4 * s * (1 + 1e-9) && !crowdedAt(v, x));
+      if (q) enlarged.set(v, q);
+    }
+    // Each enlarged view takes the clear space of its sheet nearest the place it would have in projection, with its
+    // dimensions and its name and scale under them; an automatic enlargement steps down, to no less than 1.5 times
+    // the sheet scale, to find room. A view that finds none stays in projection.
+    const area: Box = { x0: MARGIN + PAD, y0: MARGIN + PAD, x1: sheet.w - MARGIN - PAD, y1: sheet.h - MARGIN - PAD };
+    const HOME: Record<AnyView, V2> = { front: [0, 0], top: [0, 1], bottom: [0, -1], right: [1, 0], back: [1, 0], left: [-1, 0] };
+    for (const k of new Set([...enlarged.keys()].map((v) => sheetOf[v]))) {
+      for (let pass = 0; pass < 3; pass++) {
+        const mine = [...enlarged.keys()].filter((v) => sheetOf[v] === k);
+        if (!mine.length) break;
+        const p = arrangeSheet(k, sheet, s, membersOf(k).filter((v) => !enlarged.has(v)), false, k === 0 && !!blocks.notes);
+        if (!p) {
+          for (const v of mine) enlarged.delete(v);
+          break;
+        }
+        const space = new FreeSpace(sheet.w, sheet.h);
+        for (const b of blockList(k ? contBlocks(sheet.w) : blocks)) space.box(b.x0 - 5, b.y0 - 5, b.x1 + 5, b.y1 + 5);
+        for (const b of p.parts) space.box(b.x0 - GAP_X / 2, b.y0 - GAP_Y / 2, b.x1 + GAP_X / 2, b.y1 + GAP_Y / 2);
+        const front: Box | null = membersOf(k).includes("front") ? { x0: p.X0, y0: p.Y0, x1: p.X0 + geo.W * s, y1: p.Y0 + geo.H * s } : null;
+        let dropped = false;
+        for (const v of mine) {
+          const asked = typeof viewScaleOf(v) === "number";
+          const steps = asked ? [enlarged.get(v)!] : [...SCALES].reverse().filter((x) => x >= 1.5 * s * (1 - 1e-9) && x <= enlarged.get(v)! * (1 + 1e-9)).reverse();
+          let found = false;
+          for (const q of steps) {
+            // With room around it for the callouts placed later (a datum frame, the letter of a detail).
+            const { w: w0, h: h0, dv } = bigSize(v, q);
+            const w = w0 + 2 * BIG_ROOM;
+            const h = h0 + 2 * BIG_ROOM;
+            const d = HOME[v];
+            const home: V2 = front ? [(front.x0 + front.x1) / 2 + d[0] * ((front.x1 - front.x0 + w) / 2 + 20), (front.y0 + front.y1) / 2 + d[1] * ((front.y1 - front.y0 + h) / 2 + 20)] : [(area.x0 + area.x1) / 2, (area.y0 + area.y1) / 2];
+            const spot = space.find(w, h, area, (x, y) => Math.hypot(x + w / 2 - home[0], y + h / 2 - home[1]) / 1000);
+            if (!spot?.clear) continue;
+            space.box(spot.x, spot.y, spot.x + w, spot.y + h);
+            enlarged.set(v, q);
+            bigAt.set(v, [spot.x + BIG_ROOM + dv.left, spot.y + BIG_ROOM + BIG_LABEL + dv.bottom]);
+            found = true;
+            break;
+          }
+          if (!found) {
+            enlarged.delete(v);
+            dropped = true;
+          }
+        }
+        if (!dropped) {
+          plans[k] = p;
+          break;
+        }
+      }
+    }
+  }
+
   /** A sheet as it is drawn: its arrangement, its primitives and the parts of it that can be dragged. */
   interface Page {
     k: number;
@@ -2450,7 +2815,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
           const [text, leader, clr] = cost ?? LAYER_COST[p.layer ?? "VISIBLE"] ?? LAYER_COST.VISIBLE;
           for (const seg of segsOf(p)) self.obstacles.push({ seg, id: seg.toString(), text, leader, clr, key });
         }
-        if (p.t === "text" && obstacle) self.texts.push({ box: textBox(p), key });
+        if (p.t === "text" && obstacle) self.texts.push({ box: textBox(p), key, ...(p.layer === "TITLE" ? { title: true } : {}) });
       },
     };
     return self;
@@ -2469,7 +2834,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
 
   // Views, where the arrangement of their sheet puts them and then as far as they were moved by hand (see viewOffsets).
   const mv = st.moves ?? {};
-  const off = viewOffsets(mv, shown.front && shown.right, (a, b) => sheetOf[a] !== sheetOf[b]);
+  // An enlarged view stands apart from the others: no view carries it, and it carries none.
+  const off = viewOffsets(mv, shown.front && shown.right, (a, b) => sheetOf[a] !== sheetOf[b] || enlarged.has(a) || enlarged.has(b));
   const planOfView = (v: AnyView) => pages[sheetOf[v]].plan;
   const at: Record<AnyView, V2> = {
     front: [planOfView("front").X0 + off.front[0], planOfView("front").Y0 + off.front[1]],
@@ -2479,6 +2845,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     back: [planOfView("back").XB + off.back[0], planOfView("back").Y0 + off.back[1]],
     bottom: [planOfView("bottom").X0 + off.bottom[0], planOfView("bottom").YB + off.bottom[1]],
   };
+  for (const [v, p] of bigAt) at[v] = [p[0] + off[v][0], p[1] + off[v][1]];
   const scaleOf = (name: AnyView | "iso"): number | undefined => {
     const v = st.scales?.[name];
     return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
@@ -2490,8 +2857,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     use(sheetOf[name]);
     c.grp = `view:${name}`;
     const rg = rangeOf(name, ext);
-    // The projected views all take the scale of the sheet.
-    const sv = s;
+    // The projected views take the scale of the sheet, but for an enlarged view.
+    const sv = enlarged.get(name) ?? s;
     const ox = x0;
     const oy = y0;
     const fr = { name, u0: refU, v0: refV, x: ox, y: oy, s: sv, box: { x0: 0, y0: 0, x1: 0, y1: 0 } };
@@ -2659,16 +3026,20 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     return low;
   };
 
-  // The name under a view on a sheet without the front view, in the room kept for it under the dimensions. The
-  // callouts, placed later, keep clear of it.
+  // The name under a view on a sheet without the front view, in the room kept for it under the dimensions, and the
+  // name and scale under an enlarged view (TOP VIEW, SCALE 6:1). The callouts, placed later, keep clear of them.
   for (const pv of placed) {
-    const here = new Set(placed.filter((q) => q.pg === pv.pg).map((q) => q.name));
-    if (!labeled(pv.name, here)) continue;
+    const here = new Set(placed.filter((q) => q.pg === pv.pg && !enlarged.has(q.name)).map((q) => q.name));
+    const big = enlarged.has(pv.name);
+    if (!big && !labeled(pv.name, here)) continue;
     use(pv.pg);
     c.grp = `view:${pv.name}`;
-    const name = VIEW_LABEL[pv.name];
-    const low = lowUnder(pv, textWidth(name, VIEW_H) / 2 + 2);
-    c.add({ t: "text", p: [(pv.pb.x0 + pv.pb.x1) / 2, low - LABEL_GAP - CAP * VIEW_H], h: VIEW_H, s: name, align: "c", layer: "TITLE" });
+    const lines = [{ s: VIEW_LABEL[pv.name], h: VIEW_H }, ...(big ? [{ s: `SCALE ${scaleLabel(pv.s)}`, h: TEXT_H }] : [])];
+    let y = lowUnder(pv, Math.max(...lines.map((l) => textWidth(l.s, l.h))) / 2 + 2) - LABEL_GAP - CAP * VIEW_H;
+    for (const l of lines) {
+      c.add({ t: "text", p: [(pv.pb.x0 + pv.pb.x1) / 2, y], h: l.h, s: l.s, align: "c", layer: "TITLE" });
+      y -= TITLE_LINE;
+    }
   }
 
   // The section label under the section view: SECTION A-A and, when the cutting line stands on another sheet, where.
@@ -2688,7 +3059,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // title block.
   const isoVis = hasIso ? vis(clean(views.iso!)) : [];
   const sheetArea: Box = { x0: MARGIN + PAD, y0: MARGIN + PAD, x1: sheet.w - MARGIN - PAD, y1: sheet.h - MARGIN - PAD };
-  const pvOn = (k: number, n: AnyView) => placed.find((p) => p.name === n && p.pg === k);
+  // The corner is found from the views in projection; the enlarged views keep it clear as detail views do.
+  const pvOn = (k: number, n: AnyView) => placed.find((p) => p.name === n && p.pg === k && !enlarged.has(n));
   const isoRegion = (k: number): Box => {
     const bl = pages[k].blocks;
     const tbBox = bl.title;
@@ -2720,6 +3092,15 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // space near the view, inside a circle of their own, over the label DETAIL B (2:1). They are placed before the
   // isometric view, which then keeps clear of them. A detail stands on the sheet of its view unless put on another.
   const detailBoxes: Box[][] = pages.map(() => []);
+  // An enlarged view with its dimensions, its label and the room kept around them for its callouts.
+  const bigBoxes: Box[][] = pages.map(() => []);
+  for (const pv of placed) {
+    if (!enlarged.has(pv.name)) continue;
+    const d = depthsOf(pv.s)[pv.name];
+    const b = inflate({ x0: pv.pb.x0 - d.left, y0: pv.pb.y0 - d.bottom - BIG_LABEL, x1: pv.pb.x1 + d.right, y1: pv.pb.y1 + d.top }, BIG_ROOM);
+    detailBoxes[pv.pg].push(b);
+    bigBoxes[pv.pg].push(b);
+  }
   let detailsFit = true;
   /** Free space on sheet k: clear of its lines, texts, views and blocks. */
   const freeSpace = (k: number): FreeSpace => {
@@ -2729,6 +3110,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     for (const t of pg.c.texts) space.box(t.box.x0, t.box.y0, t.box.x1, t.box.y1);
     for (const pv of placed) if (pv.pg === k) space.box(pv.pb.x0, pv.pb.y0, pv.pb.x1, pv.pb.y1);
     for (const b of pg.blockBoxes) space.box(b.x0 - 5, b.y0 - 5, b.x1 + 5, b.y1 + 5);
+    for (const b of bigBoxes[k]) space.box(b.x0, b.y0, b.x1, b.y1);
     return space;
   };
 
@@ -2768,25 +3150,105 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     gn.lines.forEach((l, k) => c.add({ t: "text", p: [x + l.x, yTop - k * NOTE_GAP], h: TEXT_H, s: l.s, layer: "NOTES" }));
     detailBoxes[0].push(notesBox);
   }
-  const asked = st.details.map((d, i) => ({ d, i, letter: DETAIL_LETTERS[i] ?? "?" })).filter(({ d }) => d.r > 0 && d.k > 0 && pvOf(d.view));
+  // A set of grooves too narrow on the sheet for their angles gets a detail view of its own, lettered after the details
+  // added by hand: a circle about the groove nearest the middle of the set, that groove drawn again at a round scale in
+  // a circle up to 72 mm across, and the number of grooves under the label ("11 PLACES"). The angles of the grooves
+  // stand in the detail.
+  const grooveDetails = new Map<string, GrooveDetail>();
+  {
+    const seen = new Set<string>();
+    const order: AnyView[] = ["front", "top", "right", "left", "back", "bottom"];
+    for (const pv of [...placed].sort((p, q) => order.indexOf(p.name) - order.indexOf(q.name))) {
+      const sets = new Map<string, Vee[]>();
+      for (const q of veesOf(pv.prims.filter((p) => p.layer === "VISIBLE"), 0.02, 0.2).vees) {
+        const id = String(Math.round(q.inc * 100) / 100);
+        sets.set(id, [...(sets.get(id) ?? []), q]);
+      }
+      for (const [id, vs] of sets) {
+        // The angle pass gives a set once for the views along one axis, in the first of them.
+        const along = `${AXMAP[pv.name].look}:${id}`;
+        if (seen.has(along)) continue;
+        seen.add(along);
+        const open = Math.max(...vs.map((q) => Math.hypot(q.fa[0] - q.fb[0], q.fa[1] - q.fb[1])));
+        if (open >= GROOVE_DETAIL_OPEN) continue;
+        const key = `gdet:${pv.name}:${id}`;
+        if (st.overrides[key]?.hidden) {
+          hiddenDims.push({ key, desc: GROOVE_DETAIL_DESC, text: "DETAIL" });
+          continue;
+        }
+        const mid: V2 = [vs.reduce((t, q) => t + q.X[0], 0) / vs.length, vs.reduce((t, q) => t + q.X[1], 0) / vs.length];
+        const vee = vs.reduce((b, q) => (Math.hypot(q.X[0] - mid[0], q.X[1] - mid[1]) < Math.hypot(b.X[0] - mid[0], b.X[1] - mid[1]) - 1e-6 ? q : b));
+        const toView = (p: V2): V2 => [(p[0] - pv.tu(0)) / pv.s, (p[1] - pv.tv(0)) / pv.s];
+        const pts = [vee.X, vee.fa, vee.fb].map(toView);
+        const c0: V2 = [(Math.min(...pts.map((p) => p[0])) + Math.max(...pts.map((p) => p[0]))) / 2, (Math.min(...pts.map((p) => p[1])) + Math.max(...pts.map((p) => p[1]))) / 2];
+        const r = 1.3 * Math.max(...pts.map((p) => Math.hypot(p[0] - c0[0], p[1] - c0[1])));
+        const ks = detailScale(GROOVE_DETAIL_R / r);
+        if (ks < 2 * s) continue;
+        grooveDetails.set(`ang:${pv.name}:v:${id}`, { pv, vee, n: vs.length, key, d: { view: pv.name, c: c0, r, k: ks / s, at: st.overrides[key]?.at } });
+      }
+    }
+  }
+  const asked: { d: DetailView; i: number; letter: string; grp: string; g?: GrooveDetail }[] = st.details.map((d, i) => ({ d, i, letter: DETAIL_LETTERS[i] ?? "?", grp: `detail:${i}` })).filter(({ d }) => d.r > 0 && d.k > 0 && pvOf(d.view));
+  {
+    let i = st.details.length;
+    for (const g of grooveDetails.values()) asked.push({ d: g.d, i: -1, letter: DETAIL_LETTERS[i++] ?? "?", grp: g.key, g });
+  }
+  const letterSpots = new Map<DetailView, V2>();
   if (asked.length) {
-    for (const { d, letter } of asked) {
+    for (const { d, letter, g } of asked) {
       const pv = pvOf(d.view)!;
       use(pv.pg);
       c.grp = `view:${pv.name}`;
       const cx = pv.tu(d.c[0]);
       const cy = pv.tv(d.c[1]);
-      c.add({ t: "circle", c: [cx, cy], r: d.r * pv.s, layer: dimLayer });
-      const out = d.r * pv.s + 1.2;
-      c.add({ t: "text", p: [cx + out * Math.SQRT1_2, cy + out * Math.SQRT1_2], h: VIEW_H, s: letter, align: "l", layer: "CUTTING" });
+      const R0 = d.r * pv.s;
+      c.add({ t: "circle", c: [cx, cy], r: R0, layer: dimLayer }, true, g?.key);
+      // The letter stands up and to the right of the circle, or where it touches the fewest lines and labels around
+      // the circle, on a leader where it stands off the circle.
+      const lw = textWidth(letter, VIEW_H);
+      const lh = CAP * VIEW_H;
+      const costOf = (b: Box, lead: Seg | null): number => {
+        let k = 0;
+        if (b.x0 < sheetArea.x0 || b.x1 > sheetArea.x1 || b.y0 < sheetArea.y0 || b.y1 > sheetArea.y1) k += 100;
+        if (P.blockBoxes.some((q) => boxesHit(b, q))) k += 100;
+        // Inside the outline of the view, the letter reads as a mark on the part.
+        if (boxesHit(b, inflate(pv.pb, -0.5))) k += 6;
+        const hit = inflate(b, 0.5);
+        for (const o of c.obstacles) {
+          if (segHitsBox(o.seg[0], o.seg[1], hit)) k += o.text;
+          // A leader may cross extension lines; across the lines of the part it would read as part of the view.
+          if (lead && segsCross(o.seg, lead)) k += o.text < 10 ? 2 : 0.6;
+          // Along a line, it reads as part of that line.
+          if (lead && segsAlong(lead, o.seg)) k += 4;
+        }
+        // A leader through a value strikes the value out.
+        for (const t of c.texts) if (boxesHit(hit, t.box)) k += 10;
+        else if (lead && segHitsBox(lead[0], lead[1], inflate(t.box, 0.3))) k += 20;
+        return k;
+      };
+      const out = R0 + 1.2;
+      const p0: V2 = [cx + out * Math.SQRT1_2, cy + out * Math.SQRT1_2];
+      let best = { p: p0, lead: null as Seg | null, cost: costOf({ x0: p0[0], y0: p0[1], x1: p0[0] + lw, y1: p0[1] + lh }, null) };
+      if (best.cost > 0) {
+        for (const gap of [1.2, 5, 10, 16, 24, 32, 40]) {
+          for (const deg of [45, 135, -45, -135, 90, -90, 0, 180, 67.5, 112.5, -67.5, -112.5]) {
+            const u: V2 = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
+            const half = Math.min(Math.abs(u[0]) > 1e-6 ? lw / 2 / Math.abs(u[0]) : Infinity, Math.abs(u[1]) > 1e-6 ? lh / 2 / Math.abs(u[1]) : Infinity);
+            const m: V2 = [cx + u[0] * (R0 + gap + half), cy + u[1] * (R0 + gap + half)];
+            const lead: Seg | null = gap > 1.5 ? [[cx + u[0] * R0, cy + u[1] * R0], [cx + u[0] * (R0 + gap - 0.8), cy + u[1] * (R0 + gap - 0.8)]] : null;
+            const cost = costOf({ x0: m[0] - lw / 2, y0: m[1] - lh / 2, x1: m[0] + lw / 2, y1: m[1] + lh / 2 }, lead) + gap * 0.05;
+            if (cost < best.cost - 1e-9) best = { p: [m[0] - lw / 2, m[1] - lh / 2], lead, cost };
+          }
+        }
+      }
+      if (best.lead) c.add({ t: "line", a: best.lead[0], b: best.lead[1], layer: dimLayer }, true, g?.key);
+      c.add({ t: "text", p: best.p, h: VIEW_H, s: letter, align: "l", layer: "CUTTING" }, true, g?.key);
+      letterSpots.set(d, [best.p[0] + lw / 2, best.p[1] + lh / 2]);
     }
     /** The center of the letter by the circle of a detail. */
-    const letterAt = (d: (typeof st.details)[number], letter: string, pv: Placed): V2 => {
-      const out = d.r * pv.s + 1.2;
-      return [pv.tu(d.c[0]) + out * Math.SQRT1_2 + textWidth(letter, VIEW_H) / 2, pv.tv(d.c[1]) + out * Math.SQRT1_2 + (CAP * VIEW_H) / 2];
-    };
+    const letterAt = (d: (typeof st.details)[number]): V2 => letterSpots.get(d)!;
     const spaces = new Map<number, FreeSpace>();
-    for (const { d, i, letter } of asked) {
+    for (const { d, letter, grp, g } of asked) {
       const pv = pvOf(d.view)!;
       const dk = typeof d.sheet === "number" && d.sheet >= 1 ? Math.min(N, Math.floor(d.sheet)) - 1 : pv.pg;
       if (!spaces.has(dk)) spaces.set(dk, freeSpace(dk));
@@ -2801,10 +3263,14 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       // On a sheet apart from its circle, a third line says where the circle stands.
       const from = dk !== pv.pg ? `FROM ${whereIs(pv.pg, [cx, cy])}` : "";
       const fromH = from ? TITLE_LINE : 0;
-      const labH = CAP * VIEW_H + TITLE_LINE + fromH; // the label and the lines under it
+      // A detail of a set of grooves says how many there are, and keeps room beside and above its circle for the angles.
+      const places = g && g.n > 1 ? `${g.n} PLACES` : "";
+      const placesH = places ? TITLE_LINE : 0;
+      const pad = g ? GROOVE_DETAIL_PAD : 0;
+      const labH = CAP * VIEW_H + TITLE_LINE + placesH + fromH; // the label and the lines under it
       const gap = 3;
-      const w = Math.max(2 * R, textWidth(label, VIEW_H), textWidth(scaleLine, TEXT_H), from ? textWidth(from, TEXT_H) : 0) + 2 * gap;
-      const hgt = 2 * R + labH + 3 + 2 * gap;
+      const w = Math.max(2 * R + 2 * pad, textWidth(label, VIEW_H), textWidth(scaleLine, TEXT_H), from ? textWidth(from, TEXT_H) : 0) + 2 * gap;
+      const hgt = 2 * R + pad + labH + 3 + 2 * gap;
       // A detail moved by hand stands where it was put.
       const spot = d.at
         ? { x: d.at[0] - w / 2, y: d.at[1] - hgt / 2, clear: true }
@@ -2819,7 +3285,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       }
       if (!spot.clear) detailsFit = false;
       use(dk);
-      c.grp = `detail:${i}`;
+      c.grp = grp;
       const ox = spot.x + w / 2;
       const oy = spot.y + gap + labH + 3 + R;
       const toDetail = (p: Prim) => place(p, { x0: d.c[0], y0: d.c[1] }, ks, ox, oy);
@@ -2831,15 +3297,22 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
         const lines: Prim[] = hatchLines(segs, 3).map(([a, b]) => ({ t: "line", a, b, layer: "HATCH" }));
         for (const p of clipToCircle(lines, [ox, oy], R)) c.add(p, false);
       }
-      c.add({ t: "circle", c: [ox, oy], r: R, layer: dimLayer });
-      c.add({ t: "text", p: [ox, spot.y + gap + fromH + TITLE_LINE], h: VIEW_H, s: label, align: "c", layer: "TITLE" });
-      c.add({ t: "text", p: [ox, spot.y + gap + fromH], h: TEXT_H, s: scaleLine, align: "c", layer: "TITLE" });
+      // The angles of a groove detail may cross its circle, as they would an outline of the part.
+      c.add({ t: "circle", c: [ox, oy], r: R, layer: dimLayer }, true, g?.key, g ? LAYER_COST.VISIBLE : undefined);
+      c.add({ t: "text", p: [ox, spot.y + gap + fromH + placesH + TITLE_LINE], h: VIEW_H, s: label, align: "c", layer: "TITLE" }, true, g?.key);
+      c.add({ t: "text", p: [ox, spot.y + gap + fromH + placesH], h: TEXT_H, s: scaleLine, align: "c", layer: "TITLE" }, true, g?.key);
+      if (places) c.add({ t: "text", p: [ox, spot.y + gap + fromH], h: TEXT_H, s: places, align: "c", layer: "TITLE" }, true, g?.key);
       if (from) c.add({ t: "text", p: [ox, spot.y + gap], h: TEXT_H, s: from, align: "c", layer: "TITLE" });
       const b: Box = { x0: spot.x, y0: spot.y, x1: spot.x + w, y1: spot.y + hgt };
       space.box(b.x0, b.y0, b.x1, b.y1);
       detailBoxes[dk].push(b);
-      P.handles.push({ grp: c.grp, box: b, drag: "xy", scale: ks });
-      if (from) crossRefs.push({ k: pv.pg, grp: `view:${pv.name}`, near: [letterAt(d, letter, pv)], s: `SEE ${whereIs(dk, [ox, oy])}` });
+      // A groove detail keeps the scale it was made at; it moves, and its angles move with it.
+      P.handles.push({ grp: c.grp, box: b, drag: "xy", ...(g ? {} : { scale: ks }) });
+      if (g) {
+        g.placed = { pg: dk, ox, oy, ks, box: b };
+        c.dims.push({ key: g.key, desc: GROOVE_DETAIL_DESC, text: label, grp: c.grp });
+      }
+      if (from) crossRefs.push({ k: pv.pg, grp: `view:${pv.name}`, near: [letterAt(d)], s: `SEE ${whereIs(dk, [ox, oy])}` });
     }
   }
 
@@ -2856,6 +3329,25 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       const below = { ...reg, y1: Math.min(reg.y1, b.y0) };
       const above = { ...reg, y0: Math.max(reg.y0, b.y1) };
       reg = [left, rightOf, below, above].reduce((m, q) => (roomOf(q) > roomOf(m) ? q : m));
+    }
+    // A corner too small for the view, as where an enlarged view stands in it, gives way to the clear space nearest
+    // the corner, at the largest size that finds one. The callouts placed later keep room beside the views.
+    if (!(reg.x1 - reg.x0 >= 40 && reg.y1 - reg.y0 - 8 >= 40) && !mv.iso && !scaleOf("iso") && !(meta.assembly?.balloons ?? []).length) {
+      const space = freeSpace(isoK);
+      for (const pv of placed) if (pv.pg === isoK) space.box(pv.pb.x0 - 12, pv.pb.y0 - 12, pv.pb.x1 + 12, pv.pb.y1 + 12);
+      for (const b of detailBoxes[isoK]) space.box(b.x0 - 4, b.y0 - 4, b.x1 + 4, b.y1 + 4);
+      const bw = bI.x1 - bI.x0;
+      const bh = bI.y1 - bI.y0;
+      for (let si = s; Math.min(bw, bh) * si >= 0.9 * 40 || si === s; si *= 0.85) {
+        const W = Math.max(40, (bw * si) / 0.9);
+        const H = Math.max(40, (bh * si) / 0.9) + 8;
+        const spot = space.find(W, H, sheetArea, (x, y) => Math.hypot(x + W - sheetArea.x1, y + H - sheetArea.y1) / 1000);
+        if (spot?.clear) {
+          reg = { x0: spot.x, y0: spot.y, x1: spot.x + W, y1: spot.y + H };
+          break;
+        }
+        if (Math.min(bw, bh) * si * 0.85 < 0.9 * 40) break;
+      }
     }
     const rx0 = reg.x0;
     const ry0 = reg.y0;
@@ -2953,8 +3445,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
             }
             if (best && cost >= best.cost) continue;
             for (const o of c.texts) {
-              if (textHits.some((b) => boxesHit(b, o.box))) cost += 10;
-              else if (segHitsBox(cand.p0, p1, inflate(o.box, 0.4)) || (!opt.term && segHitsBox(p1, p2, inflate(o.box, 0.4)))) cost += 6;
+              if (textHits.some((b) => boxesHit(b, o.box))) cost += o.title ? 30 : 10;
+              else if (segHitsBox(cand.p0, p1, inflate(o.box, 0.4)) || (!opt.term && segHitsBox(p1, p2, inflate(o.box, 0.4)))) cost += o.title ? 20 : 6;
             }
             // Text inside a hole, slot or pocket is worse than text over the plain part, which is worse than text outside.
             const pts: V2[] = [[(tbx.x0 + tbx.x1) / 2, (tbx.y0 + tbx.y1) / 2], [tbx.x0, tbx.y0], [tbx.x1, tbx.y0], [tbx.x0, tbx.y1], [tbx.x1, tbx.y1]];
@@ -3088,63 +3580,6 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     };
     const meet = (p: V2, q: V2) => Math.hypot(p[0] - q[0], p[1] - q[1]) < EPS;
     const deg = (d: V2) => (Math.atan2(d[1], d[0]) * 180) / Math.PI;
-    interface SLine {
-      a: V2;
-      b: V2;
-      th: number; // direction in [0, 180)
-    }
-    /** The sloped visible lines of a view, collinear pieces joined. */
-    const slopedLines = (pv: Placed): SLine[] => {
-      const raw: SLine[] = [];
-      for (const p of pv.prims) {
-        if (p.t !== "line" || p.layer !== "VISIBLE" || Math.hypot(p.b[0] - p.a[0], p.b[1] - p.a[1]) < 0.2) continue;
-        const th = ((deg(unit(p.a, p.b)) % 180) + 180) % 180;
-        if (th < 0.01 || th > 179.99 || Math.abs(th - 90) < 0.01) continue;
-        raw.push({ a: p.a, b: p.b, th });
-      }
-      const out: SLine[] = [];
-      for (const l of raw) {
-        const d = unit(l.a, l.b);
-        const m = out.find((q) => {
-          if (Math.abs(q.th - l.th) > 1e-3) return false;
-          const off = (q.a[0] - l.a[0]) * -d[1] + (q.a[1] - l.a[1]) * d[0];
-          if (Math.abs(off) > EPS) return false;
-          const t = (p: V2) => (p[0] - l.a[0]) * d[0] + (p[1] - l.a[1]) * d[1];
-          const [q0, q1] = [t(q.a), t(q.b)].sort((x, y) => x - y);
-          const [l0, l1] = [0, t(l.b)].sort((x, y) => x - y);
-          return q0 <= l1 + EPS && l0 <= q1 + EPS;
-        });
-        if (!m) {
-          out.push({ ...l });
-          continue;
-        }
-        const t = (p: V2) => (p[0] - l.a[0]) * d[0] + (p[1] - l.a[1]) * d[1];
-        const pts = [m.a, m.b, l.a, l.b].sort((x, y) => t(x) - t(y));
-        m.a = pts[0];
-        m.b = pts[3];
-      }
-      return out;
-    };
-    const ends = (p: Prim): [V2, V2] | null => {
-      if (p.t === "line") return [p.a, p.b];
-      if (p.t !== "arc") return null;
-      const at = (a: number): V2 => [p.c[0] + p.r * Math.cos((a * Math.PI) / 180), p.c[1] + p.r * Math.sin((a * Math.PI) / 180)];
-      return [at(p.a0), at(p.a1)];
-    };
-    /** Two ends joined in a view: the same point, or the ends of one visible line or arc. */
-    const joined = (pv: Placed, p: V2, q: V2): boolean =>
-      meet(p, q) ||
-      pv.prims.some((r) => {
-        if (r.layer !== "VISIBLE") return false;
-        const e = ends(r);
-        return !!e && ((meet(e[0], p) && meet(e[1], q)) || (meet(e[0], q) && meet(e[1], p)));
-      });
-    const cross = (a: V2, da: V2, b: V2, db: V2): V2 | null => {
-      const den = da[0] * db[1] - da[1] * db[0];
-      if (Math.abs(den) < 1e-9) return null;
-      const t = ((b[0] - a[0]) * db[1] - (b[1] - a[1]) * db[0]) / den;
-      return [a[0] + da[0] * t, a[1] + da[1] * t];
-    };
     /** One angle to draw: its apex, the directions of its two sides, and how far the line of each side reaches from the apex. */
     interface AngleCand {
       X: V2;
@@ -3155,9 +3590,15 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       /** Where the extension line along each side starts, when the side's line ends short of the arc. */
       from1: number;
       from2: number;
+      /** The smallest radius of the arc: the sides of a groove with a round root start this far from the apex. */
+      min?: number;
     }
-    /** The way to draw an angle at radius Rd: its arcs, extension lines, arrows and label box. */
-    const layoutAngle = (k: AngleCand, Rd: number, label: Label) => {
+    /**
+     * The way to draw an angle at radius Rd: its arcs, extension lines, arrows and label box. The label stands on the
+     * bisector (in a break of the arc, or beyond the arc), in a break halfway between the bisector and a side, or past
+     * one side, the arc running on to the label. Null when the label does not fit in a break halfway to a side.
+     */
+    const layoutAngle = (k: AngleCand, Rd: number, label: Label, by: "mid" | "q1" | "q2" | "a1" | "a2" = "mid", far = 0) => {
       let a1 = deg(k.d1);
       let a2 = deg(k.d2);
       let [f1, f2] = [k.from1, k.from2];
@@ -3180,13 +3621,35 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       const inside = span >= 2 * ARROW_L + 2; // room for the arrows between the sides
       const room = inside && sweep - 2 * half > (((2 * (ARROW_L + 1)) / Rd) * 180) / Math.PI;
       const out = ((ARROW_L + 2.5) / Rd) * (180 / Math.PI); // arcs beyond the sides for arrows outside
-      const arcs: [number, number][] = !inside ? [[a1 - out, a2 + out]] : room ? [[a1, m - half], [m + half, a2]] : [[a1, a2]];
-      const lc = at(room ? Rd : Rd + Math.hypot(w, h) / 2 + 1.5, m);
+      let arcs: [number, number][] = !inside ? [[a1 - out, a2 + out]] : room ? [[a1, m - half], [m + half, a2]] : [[a1, a2]];
+      // Beyond the arc, the label clears the arc along the bisector.
+      const mr = (m * Math.PI) / 180;
+      const edge = Math.min(Math.abs(Math.cos(mr)) > 1e-6 ? w / 2 / Math.abs(Math.cos(mr)) : Infinity, Math.abs(Math.sin(mr)) > 1e-6 ? h / 2 / Math.abs(Math.sin(mr)) : Infinity);
+      let lc = at(room ? Rd : Rd + edge + 1.5 + far, m);
+      if (by === "q1" || by === "q2") {
+        const q = by === "q1" ? (a1 + m) / 2 : (m + a2) / 2;
+        const arrow = (((ARROW_L + 1) / Rd) * 180) / Math.PI;
+        if (!inside || q - half < a1 + arrow || q + half > a2 - arrow) return null;
+        lc = at(Rd, q);
+        arcs = [[a1, q - half], [q + half, a2]];
+      } else if (by !== "mid") {
+        // The arc runs a little past the side (or past the arrow outside it), and the label stands off its end.
+        const past = (inside ? 0 : out) + ((1.5 / Rd) * 180) / Math.PI;
+        const ae = by === "a2" ? a2 + past : a1 - past;
+        const er = (ae * Math.PI) / 180;
+        const sg = by === "a2" ? 1 : -1;
+        const tx = -Math.sin(er) * sg;
+        const ty = Math.cos(er) * sg;
+        const off = Math.min(Math.abs(tx) > 1e-6 ? w / 2 / Math.abs(tx) : Infinity, Math.abs(ty) > 1e-6 ? h / 2 / Math.abs(ty) : Infinity) + 1;
+        const E = at(Rd, ae);
+        lc = [E[0] + tx * off, E[1] + ty * off];
+        arcs = by === "a2" ? [[inside ? a1 : a1 - out, ae]] : [[ae, inside ? a2 : a2 + out]];
+      }
       const box: Box = { x0: lc[0] - w / 2, y0: lc[1] - h / 2, x1: lc[0] + w / 2, y1: lc[1] + h / 2 };
-      return { a1, a2, arcs, exts, lc, box, inside, at };
+      return { a1, a2, arcs, exts, lc, box, inside, room, at };
     };
     /** The cost of an angle laid out so: its label over lines, texts, other views or the edge of the sheet, its lines across others. */
-    const angleCost = (pv: Placed, L: ReturnType<typeof layoutAngle>, Rd: number): number => {
+    const angleCost = (pv: Placed, L: NonNullable<ReturnType<typeof layoutAngle>>, Rd: number): number => {
       let cost = Rd * 0.02;
       const b = L.box;
       if (b.x0 < CALL_AREA.x0 || b.x1 > CALL_AREA.x1 || b.y0 < CALL_AREA.y0 || b.y1 > CALL_AREA.y1) cost += 100;
@@ -3201,12 +3664,17 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
         if (segHitsBox(o.seg[0], o.seg[1], hit)) cost += o.text;
         for (const s of segs) if (segsCross(o.seg, s)) cost += 0.6;
       }
-      for (const t of c.texts) if (boxesHit(inflate(b, 0.5), t.box)) cost += 10;
+      for (const t of c.texts) {
+        if (boxesHit(inflate(b, 0.5), t.box)) cost += 10;
+        // The arcs and extension lines keep off text as well.
+        const tb = inflate(t.box, 0.3);
+        if (segs.some((sg) => segHitsBox(sg[0], sg[1], tb))) cost += 10;
+      }
       if (placed.some((q) => q.pg === P.k && q !== pv && boxesHit(b, inflate(q.pb, -0.5)))) cost += 25;
       if (boxesHit(b, inflate(pv.pb, -0.5))) cost += 3;
       return cost;
     };
-    const drawAngle = (L: ReturnType<typeof layoutAngle>, Rd: number, label: Label, key: string) => {
+    const drawAngle = (L: NonNullable<ReturnType<typeof layoutAngle>>, Rd: number, label: Label, key: string) => {
       for (const [a, b] of L.exts) eline(c, a, b, key);
       for (const [a0, a1] of L.arcs) c.add({ t: "arc", c: L.at(0, 0), r: Rd, a0, a1, layer: dimLayer }, true, key);
       const rad = (a: number) => (a * Math.PI) / 180;
@@ -3215,6 +3683,35 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       arrow(c, L.at(Rd, L.a1), [s * Math.sin(rad(L.a1)), -s * Math.cos(rad(L.a1))], key);
       arrow(c, L.at(Rd, L.a2), [-s * Math.sin(rad(L.a2)), s * Math.cos(rad(L.a2))], key);
       putLabel(c, label, L.lc[0], L.lc[1], key);
+    };
+    /** The angle between the sides of a groove or ridge, from its apex. */
+    const veeCand = (q: Vee): AngleCand => {
+      const len = (p: V2) => Math.hypot(p[0] - q.X[0], p[1] - q.X[1]);
+      return { X: q.X, d1: unit(q.X, q.fa), d2: unit(q.X, q.fb), reach1: len(q.fa), reach2: len(q.fb), from1: len(q.fa) + EXT_GAP, from2: len(q.fb) + EXT_GAP, min: Math.max(len(q.na), len(q.nb)) + 1 };
+    };
+    /** The cheapest way to draw an angle in a view or a detail, off the arcs of angles drawn at radii `taken`; null if none. */
+    const bestAngle = (host: Placed, cands: AngleCand[], label: Label, ov: DimOverride | undefined, taken: number[] = [], detail = false) => {
+      let best: { L: NonNullable<ReturnType<typeof layoutAngle>>; Rd: number; cost: number } | null = null;
+      for (const k of cands.slice(0, 24)) {
+        const near = Math.max(k.reach1 < 1e8 ? k.reach1 : 0, k.reach2);
+        const lo = Math.max(2, k.min ?? 0);
+        // Where the sides start well away from the apex, also between there and their far ends, and just past them.
+        const own = k.min && k.min > 4 ? [k.min + 2, (k.min + near) / 2, near + 4] : [];
+        const radii = [8, 12, 17, 24, ...(near > 16 ? [near * 0.6, near * 0.85] : []), ...own].map((r) => r + (ov?.offset ?? 0)).filter((r) => r > lo);
+        for (const Rd of radii) {
+          // The bisector first; off the bisector where it is taken, as by the center line of a groove.
+          // Beyond a narrow angle the label may stand further out, clear of a crowded band.
+          for (const [by, far] of [["mid", 0], ["mid", 6], ["mid", 12], ["q1", 0], ["q2", 0], ["a1", 0], ["a2", 0]] as const) {
+            // A detail has no crowded band of ordinates to clear: its labels stay by their arcs.
+            if (far && detail) continue;
+            const L = layoutAngle(k, Rd, label, by, far);
+            if (!L || (far && L.room)) continue;
+            const cost = angleCost(host, L, Rd) + (by === "mid" ? far / 6 : 4) + (taken.some((r) => Math.abs(r - Rd) < 4) ? 20 : 0);
+            if (!best || cost < best.cost) best = { L, Rd, cost };
+          }
+        }
+      }
+      return best;
     };
     const look = (pv: Placed) => AXMAP[pv.name].look;
     /** A direction of a view in part coordinates, unit length, its sign fixed so a line has one direction. */
@@ -3232,62 +3729,28 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     for (const pv of [...placed].sort((p, q) => order.indexOf(p.name) - order.indexOf(q.name))) {
       use(pv.pg);
       c.grp = `view:${pv.name}`;
-      const lines = slopedLines(pv);
-      if (!lines.length) continue;
-      const used = new Set<SLine>();
-      // Grooves and ridges: mirrored sides joined at their near ends, the apex beyond those ends. The sides of a groove
-      // pair before those of a ridge, and sides that meet before those joined by a round or a floor.
-      const loops = loopsOf(pv.prims.filter((p) => p.layer === "VISIBLE"));
-      const pairs: { a: SLine; b: SLine; k: AngleCand; id: string; inc: number; score: number }[] = [];
-      for (const a of lines) {
-        for (const b of lines) {
-          if (b === a || a.th > b.th || Math.abs(a.th + b.th - 180) > 0.01) continue;
-          for (const [na, fa, nb, fb] of [[a.a, a.b, b.a, b.b], [a.a, a.b, b.b, b.a], [a.b, a.a, b.a, b.b], [a.b, a.a, b.b, b.a]] as V2[][]) {
-            if (!joined(pv, na, nb)) continue;
-            const X = cross(na, unit(na, fa), nb, unit(nb, fb));
-            if (!X) continue;
-            const d1 = unit(X, fa);
-            const d2 = unit(X, fb);
-            // The apex lies at or beyond the near ends, on the side away from the far ends.
-            const beyond = (n: V2, f: V2) => (X[0] - n[0]) * (n[0] - f[0]) + (X[1] - n[1]) * (n[1] - f[1]) > -EPS;
-            if (!beyond(na, fa) || !beyond(nb, fb)) continue;
-            const inc = (Math.acos(Math.max(-1, Math.min(1, d1[0] * d2[0] + d1[1] * d2[1]))) * 180) / Math.PI;
-            const id = String(Math.round(inc * 100) / 100);
-            const len = (p: V2) => Math.hypot(p[0] - X[0], p[1] - X[1]);
-            const mid = (p: V2, q: V2): V2 => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
-            const mn = mid(na, nb);
-            const mf = mid(fa, fb);
-            const groove = loops.where([mn[0] + (mf[0] - mn[0]) * 0.25, mn[1] + (mf[1] - mn[1]) * 0.25]) !== "part";
-            const gap = Math.hypot(na[0] - nb[0], na[1] - nb[1]);
-            // Two sloped faces on either side of a face of the part are bevels or chamfers, each given by itself.
-            if (!groove && gap >= EPS) continue;
-            const score = (groove ? 0 : 10) + (gap < EPS ? 0 : 1 + gap / Math.max(len(fa), len(fb)));
-            pairs.push({ a, b, id, inc, score, k: { X, d1, d2, reach1: len(fa), reach2: len(fb), from1: len(fa) + EXT_GAP, from2: len(fb) + EXT_GAP } });
-            break;
-          }
-        }
-      }
-      const grooves = new Map<string, { k: AngleCand; n: number; cands: AngleCand[]; deg: number }>();
-      for (const q of pairs.sort((x, y) => x.score - y.score)) {
-        if (used.has(q.a) || used.has(q.b)) continue;
-        used.add(q.a);
-        used.add(q.b);
-        const g = grooves.get(q.id);
+      const { vees, rest: others } = veesOf(pv.prims.filter((p) => p.layer === "VISIBLE"), EPS, 0.2);
+      if (!vees.length && !others.length) continue;
+      const grooves = new Map<string, { k: AngleCand; n: number; cands: AngleCand[]; deg: number; vees: Vee[] }>();
+      for (const q of vees) {
+        const k = veeCand(q);
+        const id = String(Math.round(q.inc * 100) / 100);
+        const g = grooves.get(id);
         if (g) {
           g.n++;
-          g.cands.push(q.k);
-        } else grooves.set(q.id, { k: q.k, n: 1, cands: [q.k], deg: q.inc });
+          g.cands.push(k);
+          g.vees.push(q);
+        } else grooves.set(id, { k, n: 1, cands: [k], deg: q.inc, vees: [q] });
       }
-      type Ask = { cands: AngleCand[]; n: number; deg: number; key: string; desc: string; dirs: V3[] };
+      type Ask = { cands: AngleCand[]; n: number; deg: number; key: string; desc: string; dirs: V3[]; id: string; vees?: Vee[] };
       const asks: Ask[] = [];
       for (const [id, g] of grooves) {
         const dirs = [dir3(pv, g.k.d1), dir3(pv, g.k.d2)];
-        asks.push({ cands: g.cands, n: g.n, deg: g.deg, key: `ang:${pv.name}:v:${id}`, desc: `${VIEW_TITLE[pv.name]} view: angle between the sides of a groove or ridge`, dirs });
+        asks.push({ cands: g.cands, n: g.n, deg: g.deg, key: `ang:${pv.name}:v:${id}`, desc: `${VIEW_TITLE[pv.name]} view: angle between the sides of a groove or ridge`, dirs, id, vees: g.vees });
       }
       // Other sloped lines, one angle for each slope from the nearer axis of the view: mirrored faces share one ("2X 30.0°").
       const rest = new Map<string, SLine[]>();
-      for (const l of lines) {
-        if (used.has(l)) continue;
+      for (const l of others) {
         const fromH = Math.min(l.th, 180 - l.th);
         const fromV = Math.abs(l.th - 90);
         if (Math.abs(Math.min(fromH, fromV) - 45) < 0.01) continue;
@@ -3318,31 +3781,82 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
           }
         }
         const dirs = ls.map((l) => dir3(pv, unit(l.a, l.b)));
-        asks.push({ cands, n: ls.length, deg: Math.min(fromH, fromV), key: `ang:${pv.name}:s:${id}`, desc: `${VIEW_TITLE[pv.name]} view: angle of a sloped face`, dirs });
+        asks.push({ cands, n: ls.length, deg: Math.min(fromH, fromV), key: `ang:${pv.name}:s:${id}`, desc: `${VIEW_TITLE[pv.name]} view: angle of a sloped face`, dirs, id });
       }
       for (const ask of asks) {
         // A face whose angle another view along the same axis already gives is not given again.
         if (seenOf(pv, ask.dirs).every((s) => given.has(s))) continue;
         const ov = st.overrides[ask.key];
-        const count = ask.n > 1 ? `${ask.n}X ` : "";
+        // The angles of a set of grooves with a detail view stand in the detail, whose label gives their number.
+        const det = grooveDetails.get(ask.key);
+        const at = det?.placed;
+        let host: Placed = pv;
+        let vs = ask.vees ?? [];
+        let cands = ask.cands;
+        if (det && at) {
+          const m = at.ks / pv.s;
+          const cx = pv.tu(det.d.c[0]);
+          const cy = pv.tv(det.d.c[1]);
+          const T = (p: V2): V2 => [at.ox + (p[0] - cx) * m, at.oy + (p[1] - cy) * m];
+          host = { name: pv.name, pg: at.pg, s: at.ks, tu: (u) => at.ox + (u - det.d.c[0]) * at.ks, tv: (v) => at.oy + (v - det.d.c[1]) * at.ks, pb: at.box, prims: [] };
+          const q = det.vee;
+          vs = [{ ...q, X: T(q.X), na: T(q.na), fa: T(q.fa), nb: T(q.nb), fb: T(q.fb) }];
+          cands = vs.map(veeCand);
+          use(at.pg);
+          c.grp = det.key;
+        }
+        const count = ask.n > 1 && !at ? `${ask.n}X ` : "";
         const label: Label = { main: `${count}${ov?.prefix ?? ""}${angleText(ask.deg)}°${ov?.suffix ?? ""}`, ...(gd ? { box: count.length } : {}) };
         angleFaces.push({ axis: look(pv), dirs: ask.dirs });
-        if (wantHide(ask.key, ask.desc, label.main)) continue;
-        let best: { L: ReturnType<typeof layoutAngle>; Rd: number; cost: number } | null = null;
-        for (const k of ask.cands.slice(0, 24)) {
-          const near = Math.max(k.reach1, k.reach2);
-          const radii = [8, 12, 17, 24, ...(near > 16 ? [near * 0.6, near * 0.85] : [])].map((r) => r + (ov?.offset ?? 0)).filter((r) => r > 2);
-          for (const Rd of radii) {
-            const L = layoutAngle(k, Rd, label);
-            const cost = angleCost(pv, L, Rd);
-            if (!best || cost < best.cost) best = { L, Rd, cost };
+        // A groove square to an edge of the view also takes half its angle, from its center line ("22.5°").
+        const bis = vs.map((q) => {
+          const a = unit(q.X, q.fa);
+          const b = unit(q.X, q.fb);
+          return unit([0, 0], [a[0] + b[0], a[1] + b[1]]);
+        });
+        const halved = vs.length > 0 && vs.every((q) => q.groove) && bis.every((d) => Math.min(Math.abs(d[0]), Math.abs(d[1])) < 1e-4);
+        const hkey = `ang:${pv.name}:h:${ask.id}`;
+        // A detail draws the center line of its groove first, from beyond the apex to past the arcs; the angles keep off it.
+        if (at && halved) {
+          const X = vs[0].X;
+          const b = bis[0];
+          const top = Math.max(24, Math.hypot(vs[0].fa[0] - X[0], vs[0].fa[1] - X[1]) + 4) + Math.max(0, ov?.offset ?? 0, st.overrides[hkey]?.offset ?? 0) + EXT_OVER;
+          for (const [p0, p1] of chainSegs([X[0] - 3 * b[0], X[1] - 3 * b[1]], [X[0] + top * b[0], X[1] + top * b[1]])) c.add({ t: "line", a: p0, b: p1, layer: "CENTER" }, true, hkey, [14, 0.3, 0]);
+        }
+        const taken: number[] = [];
+        if (!wantHide(ask.key, ask.desc, label.main)) {
+          const best = bestAngle(host, cands, label, ov, [], !!at);
+          if (best) {
+            drawAngle(best.L, best.Rd, label, ask.key);
+            c.dims.push({ key: ask.key, desc: ask.desc, text: label.main, grp: c.grp });
+            (cover.angles ??= []).push({ axis: look(pv), dirs: ask.dirs, key: ask.key });
+            for (const s of seenOf(pv, ask.dirs)) given.add(s);
+            taken.push(best.Rd);
           }
         }
-        if (!best) continue;
-        drawAngle(best.L, best.Rd, label, ask.key);
-        c.dims.push({ key: ask.key, desc: ask.desc, text: label.main, grp: c.grp });
-        (cover.angles ??= []).push({ axis: look(pv), dirs: ask.dirs, key: ask.key });
-        for (const s of seenOf(pv, ask.dirs)) given.add(s);
+        if (halved) {
+          const hov = st.overrides[hkey];
+          const hlabel: Label = { main: `${count}${hov?.prefix ?? ""}${angleText(ask.deg / 2)}°${hov?.suffix ?? ""}`, ...(gd ? { box: count.length } : {}) };
+          const hdesc = `${VIEW_TITLE[pv.name]} view: half the angle of a groove, from its center line`;
+          if (!wantHide(hkey, hdesc, hlabel.main)) {
+            // In a view the center line is an extension line from the apex; a detail draws the center line itself.
+            const hc: AngleCand[] = vs.flatMap((q, i) =>
+              [[q.na, q.fa], [q.nb, q.fb]].map(([n, f]) => {
+                const len = Math.hypot(f[0] - q.X[0], f[1] - q.X[1]);
+                return { X: q.X, d1: bis[i], d2: unit(q.X, f), reach1: at ? 1e9 : 0, reach2: len, from1: at ? 1e9 : EXT_GAP, from2: len + EXT_GAP, min: Math.hypot(n[0] - q.X[0], n[1] - q.X[1]) + 1 };
+              }),
+            );
+            const best = bestAngle(host, hc, hlabel, hov, taken, !!at);
+            if (best) {
+              drawAngle(best.L, best.Rd, hlabel, hkey);
+              c.dims.push({ key: hkey, desc: hdesc, text: hlabel.main, grp: c.grp });
+            }
+          }
+        }
+        if (at) {
+          use(pv.pg);
+          c.grp = `view:${pv.name}`;
+        }
       }
     }
   }
@@ -3852,7 +4366,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
 
   // Anything moved by hand must stay inside the border.
   let inside = true;
-  if (Object.keys(mv).length || Object.keys(st.scales ?? {}).length || st.details.some((d) => d.at) || (st.notes ?? []).some((n) => n.at) || Object.values(st.overrides).some((o) => o.at || o.offset)) {
+  if (Object.keys(mv).length || Object.keys(st.scales ?? {}).length || Object.keys(st.viewScales ?? {}).length || st.details.some((d) => d.at) || (st.notes ?? []).some((n) => n.at) || Object.values(st.overrides).some((o) => o.at || o.offset)) {
     outside: for (const pg of pages) {
       for (const p of pg.c.out) {
         if (!p.grp) continue;
@@ -4231,6 +4745,7 @@ function checkHint(id: string, st: DrawingSettings): string {
   if (kind === "radius") return `The radius is called out in a view that shows the rounded edge as an arc. ${room}`;
   if (kind === "chamfer") return `The chamfer is called out in a view that shows the chamfer as a 45° line. ${room}`;
   if (kind === "angle") return `${along(Number(axis))}The angle is given in a view that shows the sloped face edge-on. ${room}`;
+  if (kind === "slopeat") return `${along(Number(axis))}The position is given in a view that shows the sloped face edge-on. ${room}`;
   return room;
 }
 

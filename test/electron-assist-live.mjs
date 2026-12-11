@@ -2,6 +2,8 @@
 // Usage: node test/electron-assist-live.mjs [path to packaged executable]   (needs Claude Code signed in)
 import { _electron as electron } from "playwright";
 import assert from "node:assert/strict";
+// The app runs out of sight (no window in view, no Dock icon); MILL_SHOW=1 shows it.
+if (!process.env.MILL_SHOW) process.env.MILL_HIDDEN = "1";
 
 const appPath = process.argv[2];
 const env = { ...process.env, PATH: "/usr/bin:/bin" }; // as short as the PATH of an app started from the Finder

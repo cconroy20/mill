@@ -12,6 +12,9 @@ import { DETAIL_LETTERS } from "./detail.ts";
 import { moveAlone, moveAll, ORTHO } from "./drawlayout.ts";
 import type { Ortho } from "./drawlayout.ts";
 
+/** A projected view that may be drawn at a scale of its own. */
+type BigView = keyof DrawingSettings["viewScales"];
+
 const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const num = (v: number): string => String(Math.round(v * 1000) / 1000);
 
@@ -190,6 +193,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   let checkSeq = 0;
   let checkTimer = 0;
   const secNote = h("div", { id: "drawsecnote", class: "note" });
+  /** The scale menus of the projected views: filled after each layout, as they depend on the views enlarged. */
+  const vscaleBox = h("div", { id: "drawvscales" });
 
   const refresh = (delay = 90) => {
     clearTimeout(timer);
@@ -211,6 +216,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         }
         syncScale();
         syncSheets();
+        fillViewScales();
         showPage(pageNo);
         const sc = sh.section;
         secNote.textContent = !st.section
@@ -530,11 +536,13 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
             if (hd.scale) st.scales.iso ??= hd.scale;
           }
           else if (q.startsWith("detail:") && st.details[Number(q.slice(7))]) st.details[Number(q.slice(7))].at ??= plus(centerOf(hd), [0, 0]);
+          else if (q.startsWith("gdet:")) overrideOf(q).at ??= plus(centerOf(hd), [0, 0]);
           else if (q.startsWith("note:") && st.notes[Number(q.slice(5))]) st.notes[Number(q.slice(5))].at ??= plus([hd.box.x0, hd.box.y1], [0, 0]);
         }
         const carry = st.views.front && st.views.right;
-        // A view carries only the views on its own sheet; all the views means those of the sheet shown.
-        const apart = (a: Ortho, b: Ortho) => sheetOfView(a) !== sheetOfView(b);
+        // A view carries only the views on its own sheet, and an enlarged view stands apart from the others; all the
+        // views means those of the sheet shown.
+        const apart = (a: Ortho, b: Ortho) => sheetOfView(a) !== sheetOfView(b) || bigScale(a) !== null || bigScale(b) !== null;
         const here = ORTHO.filter((k) => sheet?.handles.some((q) => q.grp === `view:${k}`));
         st.moves = what.all ? moveAll(st.moves, d, carry, apart, here) : moveAlone(st.moves, view, d, carry, apart);
       } else if (g === "view:iso") {
@@ -545,15 +553,15 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       else if (g.startsWith("detail:")) {
         const i = Number(g.slice(7));
         if (st.details[i]) st.details[i].at = plus(centerOf(what.hd), d);
-      } else if (g.startsWith("note:")) {
+      } else if (g.startsWith("gdet:")) overrideOf(g).at = plus(centerOf(what.hd), d); else if (g.startsWith("note:")) {
         const i = Number(g.slice(5));
         if (st.notes[i]) st.notes[i].at = plus([what.hd.box.x0, what.hd.box.y1], d);
       }
     });
   }
 
-  /** A view or detail view: moved and resized only while the layout is edited. */
-  const isBlock = (grp: string) => grp.startsWith("view:") || grp.startsWith("detail:");
+  /** A view or detail view (one added by hand, or one of a set of grooves): moved and resized only while the layout is edited. */
+  const isBlock = (grp: string) => grp.startsWith("view:") || grp.startsWith("detail:") || grp.startsWith("gdet:");
   const orthoOf = (grp: string): Ortho | null => {
     const k = grp.startsWith("view:") ? (grp.slice(5) as Ortho) : null;
     return k && ORTHO.includes(k) ? k : null;
@@ -591,13 +599,20 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   const sizeText = (grp: string, v: number): string => {
     if (grp === "view:iso") return `Isometric view ${ratio(v)}`;
     if (grp.startsWith("detail:")) return `Detail ${DETAIL_LETTERS[Number(grp.slice(7))] ?? ""} ${ratio(v)}, ${Math.round(v / (sheet?.scale ?? 1))} times`;
+    const view = orthoOf(grp);
+    if (view && ownScale(view)) return v > (sheet?.scale ?? 1) * (1 + 1e-9) ? `${VIEW_NAMES.find(([q]) => q === view)?.[1] ?? ""} view ${scaleLabel(v)}` : "Back in projection, at the sheet scale";
     return `Projected views ${scaleLabel(v)}`;
   };
   function commitSize(w: Extract<Grab, { kind: "size" }>) {
     const g = w.hd.grp;
     change(() => {
-      // A projected view resized resizes them all: the scale of the sheet changes.
-      if (orthoOf(g)) {
+      // An enlarged view resized keeps a scale of its own, or goes back into projection at the sheet scale. Another
+      // projected view resized resizes them all: the scale of the sheet changes.
+      const view = orthoOf(g);
+      if (view && ownScale(view)) {
+        st.viewScales[view as BigView] = w.s > (sheet?.scale ?? 1) * (1 + 1e-9) ? w.s : 0;
+        if (w.s <= (sheet?.scale ?? 1) * (1 + 1e-9)) delete st.moves[view];
+      } else if (view) {
         st.scale = w.s;
         for (const k of ORTHO) delete st.scales[k];
       } else if (g === "view:iso") {
@@ -707,11 +722,12 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     el.value = value;
     return el;
   };
-  const moved = () => Object.keys(st.moves).length > 0 || Object.keys(st.scales).length > 0 || st.details.some((d) => d.at) || st.notes.some((n) => n.at) || Object.values(st.overrides).some((o) => o.offset || o.at);
+  const moved = () => Object.keys(st.moves).length > 0 || Object.keys(st.scales).length > 0 || Object.keys(st.viewScales).length > 0 || st.details.some((d) => d.at) || st.notes.some((n) => n.at) || Object.values(st.overrides).some((o) => o.offset || o.at);
   const resetPositions = () => {
     change(() => {
       st.moves = {};
       st.scales = {};
+      st.viewScales = {};
       for (const d of st.details) delete d.at;
       for (const n of st.notes) delete n.at;
       for (const key of Object.keys(st.overrides)) {
@@ -762,7 +778,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     const o = st.overrides[key] ?? {};
     selBox.append(h("div", { class: "ddlg-sel" }, h("b", { id: "drawseltext" }, info.text), h("span", {}, info.desc)));
     // A datum feature symbol has no value of its own: its tolerances are those of the sheet (Geometric tolerancing).
-    if (key.startsWith("datum:")) {
+    // The detail of a set of grooves has none either; hidden, its angles go back to the view.
+    if (key.startsWith("datum:") || key.startsWith("gdet:")) {
       selBox.append(
         h("button", { type: "button", class: "btn", id: "dd-hide", onclick: () => { change(() => (overrideOf(key).hidden = true)); selected = null; renderSelected(); } }, "Hide"),
         h("button", { type: "button", class: "btn", id: "dd-reset", onclick: () => { change(() => delete st.overrides[key]); renderSelected(); } }, "Reset"),
@@ -899,7 +916,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       h("h4", {}, "Check"),
       h("div", { id: "dd-checkres", class: n ? "ddlg-checkres warn" : "ddlg-checkres" }, n ? `${n} ${n === 1 ? "item" : "items"} not called out` : "Every feature is called out"),
       ...r.rows.map((q) => h("div", { class: "ddlg-hid", "data-check": q.id }, h("span", {}, q.text, q.hint ? h("small", { class: "check-hint" }, q.hint) : null), q.fix ? h("button", { type: "button", class: "btn", onclick: () => applyFix(q) }, q.fix.label) : null)),
-      ...(r.notChecked ? [h("div", { class: "note", title: "Faces sloped to all three axes and curved faces other than holes, bosses and rounded edges" }, `${r.notChecked} ${r.notChecked === 1 ? "face" : "faces"} not checked`)] : []),
+      ...(r.notChecked ? [h("div", { class: "note", title: "Faces sloped to all three axes, the faces of a profile sloped many ways, and curved faces other than holes, bosses and rounded edges" }, `${r.notChecked} ${r.notChecked === 1 ? "face" : "faces"} not checked`)] : []),
       h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-checkdone", onclick: () => { checkSeq++; clearTimeout(checkTimer); checked = null; checkBtn.disabled = false; renderCheck(); } }, "Done")),
     );
   };
@@ -967,6 +984,52 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   const sheetOfView = (v: SheetView): number => sheetList().findIndex((q) => q.handles.some((hd) => hd.grp === `view:${v}`)) + 1;
   const VIEW_NAMES: [SheetView, string][] = [["front", "Front"], ["top", "Top"], ["right", "Right"], ["left", "Left"], ["back", "Back"], ["bottom", "Bottom"], ["iso", "Isometric"]];
   const sheetChoices = () => Array.from({ length: st.sheetCount }, (_, i) => ({ v: String(i + 1), label: `Sheet ${i + 1}` }));
+  // ----- the scale of each view -----
+  /** The scale of a projected view drawn apart at a scale of its own, as last laid out; null in projection. */
+  const bigScale = (v: Ortho): number | null => {
+    for (const q of sheetList()) {
+      const f = q.frames.find((fr) => fr.name === v);
+      if (f) return Math.abs(f.s / q.scale - 1) > 1e-9 ? f.s : null;
+    }
+    return null;
+  };
+  /** A view with a scale of its own: enlarged by the layout, or given a scale by hand. */
+  const ownScale = (v: Ortho): boolean => v !== "front" && (bigScale(v) !== null || (st.viewScales[v as BigView] ?? 0) > 0);
+  /**
+   * A menu for each projected view but the front and the section, shown once a view is enlarged or given a scale:
+   * Auto, the sheet scale (in projection), or a larger standard scale.
+   */
+  let vscaleSig = "";
+  function fillViewScales() {
+    const sec = st.section ? (st.sectionAxis === "y" ? "front" : "right") : null;
+    const list = VIEW_NAMES.filter(([v]) => v !== "front" && v !== "iso" && v !== sec && st.views[v]) as [BigView, string][];
+    const s = sheet?.scale ?? 1;
+    const show = list.some(([v]) => bigScale(v) !== null || st.viewScales[v] !== undefined);
+    const larger = SCALES.filter((q) => q > s * (1 + 1e-9)).reverse();
+    const menus = !show
+      ? []
+      : list.map(([v, name]) => {
+          const big = bigScale(v);
+          const cur = st.viewScales[v];
+          const opts = [{ v: "auto", label: `Auto (${scaleLabel(big ?? s)})` }, { v: "0", label: `Sheet scale (${scaleLabel(s)})` }, ...larger.map((q) => ({ v: String(q), label: scaleLabel(q) }))];
+          if (cur !== undefined && !opts.some((o) => o.v === String(cur))) opts.push({ v: String(cur), label: scaleLabel(cur) });
+          return { v, name, opts, value: cur === undefined ? "auto" : String(cur) };
+        });
+    const sig = JSON.stringify(menus);
+    if (sig === vscaleSig) return;
+    vscaleSig = sig;
+    vscaleBox.replaceChildren(
+      ...(menus.length ? [h("div", { class: "note" }, "Scale of each view")] : []),
+      ...menus.map((m) =>
+        row(m.name, select(`dd-vscale-${m.v}`, m.opts, m.value, (to) => change(() => {
+          if (to === "auto") delete st.viewScales[m.v];
+          else st.viewScales[m.v] = Number(to);
+          // Into or out of projection, a view moved by hand starts again where the layout puts it.
+          delete st.moves[m.v];
+        }))),
+      ),
+    );
+  }
   /** "Auto" names the sheet the layout put the view on. */
   const autoLabel = (v: SheetView) => (sheetOfView(v) ? `Auto (sheet ${sheetOfView(v)})` : "Auto");
   /** After a layout, the Auto entries of the view menus name the sheets the views went on. */
@@ -1019,6 +1082,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         ];
 
   const build = () => {
+    fillViewScales();
     side.replaceChildren(
       checkBox,
       h("h4", {}, "Sheet"),
@@ -1042,6 +1106,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         viewToggle("dd-iso", "Isometric", "iso"),
       ),
       ...sheetMenus(),
+      vscaleBox,
       toggle("dd-section", "Section A-A", () => st.section, (v) => change(() => (st.section = v))),
       row("Section replaces", seg([{ v: "y", label: "Front view" }, { v: "x", label: "Right view" }], () => st.sectionAxis, (v) => change(() => (st.sectionAxis = v as DrawingSettings["sectionAxis"])), "dd-secaxis")),
       row("Offset from middle (mm)", text("dd-secoff", String(st.sectionOffset), (v) => { const n = numOf(v); if (n !== null) change(() => (st.sectionOffset = n)); }, "short")),

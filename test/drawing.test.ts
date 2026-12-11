@@ -9,7 +9,7 @@ import type { Prim, SheetPrim } from "../src/dxf.ts";
 import { holeNotes, chamferNotes } from "../src/holes.ts";
 import { drawingCheck, drawingSheet, fmtDim, layoutSheet, sheetToDXF, sheetToPDF, textBox } from "../src/drawing.ts";
 import { sheetToSVG } from "../src/drawingui.ts";
-import { drawingOf } from "../src/model.ts";
+import { drawingOf, scaleLabel } from "../src/model.ts";
 import type { V2 } from "../src/model.ts";
 import type { Sheet } from "../src/drawing.ts";
 import { textWidth } from "../src/pdf.ts";
@@ -850,7 +850,7 @@ test("geometric tolerancing of a turned part: the end face is A, the outline B; 
   eng.dispose();
 });
 
-test("angles: a groove's included angle with a count, a sloped face from the nearer axis, chamfers left to their callouts", () => {
+test("angles and positions of sloped faces: grooves by included angle and apex, other slopes by angle and one end, chamfers by callout", () => {
   const prism = (pts: number[][], h: number) =>
     build([
       { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "poly", pts }] },
@@ -859,6 +859,7 @@ test("angles: a groove's included angle with a count, a sloped face from the nea
   const meta = { name: "a", date: "x" };
   const angles = (sh: Sheet) => sh.dims.filter((d) => d.key.startsWith("ang:")).map((d) => d.text);
   const chamfers = (sh: Sheet) => sh.dims.filter((d) => d.key.startsWith("chamfer:")).map((d) => d.text);
+  const positions = (sh: Sheet) => sh.dims.filter((d) => /^(vee|slope):/.test(d.key)).map((d) => `${d.key}=${d.text}`).sort();
   // Two 60 degree grooves and a 15 degree ramp, seen edge-on in the top view.
   const d60 = 4 / Math.tan(Math.PI / 6);
   const run15 = 3 / Math.tan(Math.PI / 12);
@@ -866,26 +867,42 @@ test("angles: a groove's included angle with a count, a sloped face from the nea
   let inv = inventory(eng.body, eng.recognizeHoles());
   assert.equal(inv.slopes.length, 5);
   const sh = drawingSheet(eng.body, meta, undefined, inv);
-  assert.deepEqual(sh.dims.filter((d) => d.key.startsWith("ang:")).map((d) => [d.key, d.text]), [["ang:top:v:60", "2X 60.0°"], ["ang:top:s:15h", "15.0°"]]);
+  // Each groove also takes half its angle, from its center line.
+  assert.deepEqual(sh.dims.filter((d) => d.key.startsWith("ang:")).map((d) => [d.key, d.text]), [["ang:top:v:60", "2X 60.0°"], ["ang:top:h:60", "2X 30.0°"], ["ang:top:s:15h", "15.0°"]]);
+  // The grooves by the center and the depth of each apex, the ramp by the height of its end at the side of the part.
+  assert.deepEqual(positions(sh), ["slope:top:y:17=17.0", "vee:top:x:18=18.0", "vee:top:x:8=8.0", "vee:top:y:13.07=2X 13.1"]);
+  const center = sh.prims.find((p) => p.t === "line" && p.key === "vee:top:x:8" && Math.abs(p.a[0] - p.b[0]) < 1e-6) as Extract<SheetPrim, { t: "line" }>;
+  assert.ok(center, "the extension line of a groove center rises from the apex");
   assert.deepEqual(gapsOf(inv, sh.cover), []);
   // With geometric tolerancing the angles are basic, in a box; a saved drawing without it gives them plain.
   const saved = drawingSheet(eng.body, meta, {}, inv);
   const lines = (s: Sheet, key: string) => s.prims.filter((p) => p.key === key && p.t === "line").length;
   assert.equal(lines(sh, "ang:top:v:60") - lines(saved, "ang:top:v:60"), 4);
+  assert.equal(lines(sh, "vee:top:x:8") - lines(saved, "vee:top:x:8"), 4);
   // A hidden angle is a gap of the check, and showing it again closes the gap.
   const hide = { overrides: { "ang:top:s:15h": { hidden: true } } };
   const hid = drawingSheet(eng.body, meta, hide, inv);
-  assert.deepEqual(angles(hid), ["2X 60°"]);
+  assert.deepEqual(angles(hid), ["2X 60°", "2X 30°"]);
   assert.deepEqual(gapsOf(inv, hid.cover).map((g) => g.text), ["Face sloped 15° from x, seen along z: no angle"]);
   assert.deepEqual(drawingCheck(eng.body, meta, hide, inv).rows.map((r) => r.fix?.show), ["ang:top:s:15h"]);
+  // So is a hidden position.
+  const hideAt = { overrides: { "slope:top:y:17": { hidden: true } } };
+  assert.deepEqual(gapsOf(inv, drawingSheet(eng.body, meta, hideAt, inv).cover).map((g) => g.text), ["Face sloped 15° from x, seen along z: not located"]);
+  assert.deepEqual(drawingCheck(eng.body, meta, hideAt, inv).rows.map((r) => r.fix?.show), ["slope:top:y:17"]);
   eng.dispose();
   // The sides of a 90 degree groove, and of a 90 degree roof, take an angle and no chamfer callout.
-  for (const [pts, key] of [[[[0, 0], [30, 0], [30, 10], [19, 10], [15, 6], [11, 10], [0, 10]], "ang:top:v:90"], [[[0, 0], [20, 0], [20, 10], [10, 20], [0, 10]], "ang:top:v:90"]] as const) {
-    eng = prism(pts as any, 8);
+  // The groove takes half its angle as well; the roof does not.
+  const v90: [number[][], string[][], string[]][] = [
+    [[[0, 0], [30, 0], [30, 10], [19, 10], [15, 6], [11, 10], [0, 10]], [["ang:top:v:90", "90.0°"], ["ang:top:h:90", "45.0°"]], ["vee:top:x:15=15.0", "vee:top:y:6=6.0"]],
+    [[[0, 0], [20, 0], [20, 10], [10, 20], [0, 10]], [["ang:top:v:90", "90.0°"]], ["vee:top:x:10=10.0"]],
+  ];
+  for (const [pts, want, at] of v90) {
+    eng = prism(pts, 8);
     inv = inventory(eng.body, eng.recognizeHoles());
     const s = drawingSheet(eng.body, meta, undefined, inv);
-    assert.deepEqual(s.dims.filter((d) => d.key.startsWith("ang:")).map((d) => [d.key, d.text]), [[key, "90.0°"]]);
+    assert.deepEqual(s.dims.filter((d) => d.key.startsWith("ang:")).map((d) => [d.key, d.text]), want);
     assert.deepEqual(chamfers(s), []);
+    assert.deepEqual(positions(s), at);
     assert.deepEqual(gapsOf(inv, s.cover), []);
     eng.dispose();
   }
@@ -899,13 +916,102 @@ test("angles: a groove's included angle with a count, a sloped face from the nea
   eng = prism([[0, 0], [30, 0], [30, 7], [30 - b, 10], [b, 10], [0, 7]], 8);
   inv = inventory(eng.body, eng.recognizeHoles());
   s = drawingSheet(eng.body, meta, undefined, inv);
-  assert.deepEqual([angles(s), chamfers(s), gapsOf(inv, s.cover)], [["2X 30.0°"], [], []]);
+  assert.deepEqual([angles(s), chamfers(s), positions(s), gapsOf(inv, s.cover)], [["2X 30.0°"], [], ["slope:top:y:7=2X 7.0"], []]);
+  eng.dispose();
+  // A slot with drafted walls: the walls nearly parallel, each given by its own angle from the vertical.
+  eng = prism([[0, 0], [30, 0], [30, 10], [17, 10], [16.9, 2], [13.1, 2], [13, 10], [0, 10]], 8);
+  inv = inventory(eng.body, eng.recognizeHoles());
+  s = drawingSheet(eng.body, meta, undefined, inv);
+  assert.deepEqual([angles(s), gapsOf(inv, s.cover)], [["2X 0.72°"], []]);
   eng.dispose();
   // A hexagonal bar: the sides that meet at the two corners in the end view, with a count.
   eng = prism([0, 60, 120, 180, 240, 300].map((a) => [20 + 10 * Math.cos((a * Math.PI) / 180), 20 + 10 * Math.sin((a * Math.PI) / 180)]), 30);
   inv = inventory(eng.body, eng.recognizeHoles());
   s = drawingSheet(eng.body, meta, undefined, inv);
-  assert.deepEqual([angles(s), gapsOf(inv, s.cover)], [["2X 120.0°"], []]);
+  assert.deepEqual([angles(s), positions(s), gapsOf(inv, s.cover)], [["2X 120.0°"], ["vee:top:y:20=2X 8.7"], []]);
+  eng.dispose();
+  // A star of 16 points is a profile sloped many ways: no angle or position face by face, and its faces not checked.
+  eng = prism(Array.from({ length: 32 }, (_, i) => [50 + (i % 2 ? 46 : 50) * Math.cos((Math.PI * i) / 16), 50 + (i % 2 ? 46 : 50) * Math.sin((Math.PI * i) / 16)]), 10);
+  inv = inventory(eng.body, eng.recognizeHoles());
+  s = drawingSheet(eng.body, meta, undefined, inv);
+  assert.deepEqual([angles(s), positions(s), gapsOf(inv, s.cover), inv.slopes.length, inv.other], [[], [], [], 0, 32]);
+  eng.dispose();
+});
+
+test("a set of grooves too narrow on the sheet gets a detail view of one groove, with its angles and the count of the grooves", () => {
+  // Eleven 45 degree grooves 0.4 wide across the top of a bar, 3 apart.
+  const d = 0.2 / Math.tan(Math.PI / 8);
+  const pts: number[][] = [[0, 0], [38, 0], [38, 10]];
+  for (let i = 10; i >= 0; i--) pts.push([4.2 + 3 * i, 10], [4 + 3 * i, 10 - d], [3.8 + 3 * i, 10]);
+  pts.push([0, 10]);
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "poly", pts }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 8, op: "add" },
+  ]);
+  const inv = inventory(eng.body, eng.recognizeHoles());
+  const meta = { name: "g", date: "x" };
+  const sh = drawingSheet(eng.body, meta, undefined, inv);
+  const box = sh.handles.find((hd) => hd.grp === "gdet:top:45")?.box;
+  assert.ok(box, "a detail of one groove");
+  assert.equal(sh.handles.find((hd) => hd.grp === "gdet:top:45")?.scale, undefined, "made at its own scale, not resized by hand");
+  // The angles stand in the detail, without a count: the label under the detail gives it.
+  const angles = (q: Sheet) => q.dims.filter((x) => x.key.startsWith("ang:")).map((x) => [x.key, x.text]);
+  assert.deepEqual(angles(sh), [["ang:top:v:45", "45.0°"], ["ang:top:h:45", "22.5°"]]);
+  for (const key of ["ang:top:v:45", "ang:top:h:45"]) {
+    for (const p of sh.prims.filter((q) => q.key === key && q.t === "text") as Extract<SheetPrim, { t: "text" }>[]) {
+      assert.ok(p.p[0] > box.x0 - 1 && p.p[0] < box.x1 + 1 && p.p[1] > box.y0 - 1 && p.p[1] < box.y1 + 1, `${key} in the detail`);
+    }
+  }
+  const title = texts(sh.prims, "TITLE");
+  assert.ok(title.includes("DETAIL B") && title.includes("11 PLACES"), title.join(" | "));
+  assert.ok(sh.prims.some((p) => p.t === "line" && p.layer === "CENTER" && p.key === "ang:top:h:45"), "the center line of the groove");
+  assert.deepEqual(gapsOf(inv, sh.cover), []);
+  // Moved, the detail stands where it was put; hidden, its angles go back to the view with a count.
+  const moved = drawingSheet(eng.body, meta, { ...drawingOf(), overrides: { "gdet:top:45": { at: [120, 150] } } }, inv);
+  const mb = moved.handles.find((hd) => hd.grp === "gdet:top:45")!.box;
+  assert.ok(Math.abs((mb.x0 + mb.x1) / 2 - 120) < 1e-6 && Math.abs((mb.y0 + mb.y1) / 2 - 150) < 1e-6);
+  const hid = drawingSheet(eng.body, meta, { ...drawingOf(), overrides: { "gdet:top:45": { hidden: true } } }, inv);
+  assert.ok(!hid.handles.some((hd) => hd.grp.startsWith("gdet:")));
+  assert.deepEqual(angles(hid), [["ang:top:v:45", "11X 45.0°"], ["ang:top:h:45", "11X 22.5°"]]);
+  assert.ok(hid.hiddenDims.some((x) => x.key === "gdet:top:45"));
+  // A detail added by hand keeps its letter; the detail of the grooves takes the next.
+  const both = drawingSheet(eng.body, meta, { ...drawingOf(), details: [{ view: "top", c: [2, 2], r: 2, k: 2 }] }, inv);
+  assert.ok(texts(both.prims, "TITLE").includes("DETAIL C"));
+  eng.dispose();
+});
+
+test("a view whose positions crowd at the sheet scale is drawn apart at a larger scale, under its name and scale", () => {
+  // Eleven grooves 0.8 apart across the 9.3 mm end of a bar 35 long: the end view is crowded at the scale of the bar.
+  const d = 0.2 / Math.tan(Math.PI / 8);
+  const pts: number[][] = [[0, 0], [9.3, 0], [9.3, 2.75]];
+  for (let i = 10; i >= 0; i--) pts.push([0.8 + 0.8 * i, 2.75], [0.6 + 0.8 * i, 2.75 - d], [0.4 + 0.8 * i, 2.75]);
+  pts.push([0, 2.75]);
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "poly", pts }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 35, op: "add" },
+  ]);
+  const inv = inventory(eng.body, eng.recognizeHoles());
+  const meta = { name: "g", date: "x" };
+  const frame = (q: Sheet, v: string) => q.frames.find((f) => f.name === v)!;
+  const sh = drawingSheet(eng.body, meta, undefined, inv);
+  const top = frame(sh, "top");
+  assert.ok(top.s >= 1.5 * sh.scale, `top ${top.s}, sheet ${sh.scale}`);
+  assert.equal(frame(sh, "right").s, sh.scale, "the right view stays at the sheet scale");
+  const title = texts(sh.prims, "TITLE");
+  assert.ok(title.includes("TOP VIEW") && title.includes(`SCALE ${scaleLabel(top.s)}`), title.join(" | "));
+  assert.ok(title.some((t) => t.startsWith("ISOMETRIC")), "the isometric view finds room elsewhere");
+  assert.deepEqual(gapsOf(inv, sh.cover), []);
+  // 0 keeps the view in projection at the sheet scale; a scale given by hand is kept.
+  const flat = drawingSheet(eng.body, meta, { ...drawingOf(), viewScales: { top: 0 } }, inv);
+  assert.equal(frame(flat, "top").s, flat.scale);
+  assert.ok(Math.abs(frame(flat, "top").x - frame(flat, "front").x) < 1e-6, "above the front view");
+  assert.ok(!texts(flat.prims, "TITLE").includes("TOP VIEW"));
+  const eight = drawingSheet(eng.body, meta, { ...drawingOf(), viewScales: { top: 8 } }, inv);
+  assert.equal(frame(eight, "top").s, 8);
+  // A move of the front view carries the right view but not the enlarged view.
+  const mv = drawingSheet(eng.body, meta, { ...drawingOf(), moves: { front: [10, 0] } }, inv);
+  assert.ok(Math.abs(frame(mv, "front").x - frame(sh, "front").x - 10) < 1e-6 && Math.abs(frame(mv, "right").x - frame(sh, "right").x - 10) < 1e-6);
+  assert.ok(Math.abs(frame(mv, "top").x - top.x) < 1e-6 && Math.abs(frame(mv, "top").y - top.y) < 1e-6);
   eng.dispose();
 });
 
