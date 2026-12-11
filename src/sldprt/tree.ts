@@ -456,7 +456,8 @@ function versionList(b: Uint8Array, p: number, end: number): { ids: number[]; en
  */
 function readBodies(b: Uint8Array, rec: SwRecord, j: number): SwBodies | null {
   const nameEnd = rec.at + 6 + 2 * rec.name.length;
-  const from = nameEnd + 140, to = Math.min(j - 14, nameEnd + 260);
+  // A split lists its versions a little farther on than the other features do.
+  const from = nameEnd + 140, to = Math.min(j - 14, nameEnd + (rec.cls === "moSplit_c" ? 420 : 260));
   // A list of versions made that is empty is four zero bytes, which also read as an empty list just before the real
   // one. So a list that makes versions is looked for first, and a feature that makes none (Body-Delete/Keep) second.
   return bodiesIn(b, from, to, j, true) ?? bodiesIn(b, from, to, j, false);

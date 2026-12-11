@@ -73,6 +73,8 @@ export interface KernelOps {
   faceBounds(face: any): [number, number, number, number];
   /** A face on the surface of `face` (the same surface) over the given parameter ranges, which may reach past its edges; null if the kernel cannot. */
   faceOnBounds(face: any, u0: number, u1: number, v0: number, v1: number): any | null;
+  /** A deep copy: it shares no face with the original (a clone may share the geometry and the faces). */
+  copy(shape: any): any;
   /** `shape` cut into pieces (a compound of solids) along the faces of `tool`. */
   split(shape: any, tool: any): { shape: any; history: History };
   /** The kind of curve of an edge, with the center, axis and radius of a circle. */
@@ -552,6 +554,10 @@ const wasmOps: KernelOps = {
       for (const m of made) m.delete?.();
     }
   },
+  copy(shape) {
+    // A transform with copying (replicad's) rebuilds the shape and its geometry; a shift of nothing leaves it in place.
+    return shape.translate(0, 0, 0);
+  },
   split(shape, tool) {
     const oc: any = replicad.getOC();
     const args = new oc.NCollection_List_TopoDS_Shape();
@@ -725,6 +731,7 @@ function nativeOps(k: Addon): KernelOps {
       const out = k.faceOnBounds(face.wrapped, u0, u1, v0, v1);
       return out ? R.cast(out) : null;
     },
+    copy: (shape) => R.cast(k.copy(shape.wrapped)),
     split: (shape, tool) => withHistory(k.split(shape.wrapped, tool.wrapped)),
     curve(edge) {
       const t = k.curveType(edge.wrapped);

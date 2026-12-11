@@ -1065,8 +1065,8 @@ function pickDatumAt(m: Extract<Mode, { kind: "pickDatum" }>, p: NonNullable<Ret
     else if (p.kind === "datum" && featureById(p.id)?.type === "plane" && p.id !== m.id) plane = { kind: "datum", id: p.id };
     else if (p.kind === "face") {
       const meta = viewer.faceMeta(p.id);
-      if (!meta?.planar) return void toast("Pick a flat face, a plane or a reference plane");
-      plane = { kind: "face", sig: faceSig(meta) };
+      if (!meta?.planar && featureById(m.id ?? "")?.type !== "splitbody") return void toast("Pick a flat face, a plane or a reference plane");
+      plane = { kind: "face", sig: faceSig(meta!) };
     }
     if (!plane) return;
   } else {
@@ -1090,6 +1090,7 @@ function pickDatumAt(m: Extract<Mode, { kind: "pickDatum" }>, p: NonNullable<Ret
       if (!f.angle) f.angle = 45;
     } else if (f?.type === "axis" && edge) f.on = { kind: "edge", sig: edge };
     else if (f?.type === "draft" && plane) f.neutral = plane;
+    else if (f?.type === "splitbody" && plane) f.at = plane;
   });
   renderAll();
   void rebuild();
@@ -2740,6 +2741,7 @@ const FEATURE_ICON: Record<Feature["type"], string> = {
   mirror: "mirror",
   combine: "plus",
   deletebodies: "cut",
+  splitbody: "cut",
   plane: "plane",
   axis: "axis",
 };
@@ -4022,6 +4024,25 @@ function renderInspectorBody(): void {
       el.append(bodyChecks("Tools", pool.filter((id) => id !== f.target), () => f.tools, (ids) => edit(() => (f.tools = ids)), 1));
       break;
     }
+    case "splitbody": {
+      const pool = bodiesBefore(f.id);
+      const body = h("select", { "data-key": "split-body" });
+      for (const id of pool) body.append(h("option", { value: id, selected: (f.body ?? pool[0]) === id }, bodyName(id)));
+      body.addEventListener("change", () => edit(() => (f.body = body.value)));
+      el.append(h("div", { class: "field" }, h("label", {}, "Body"), body));
+      const by = h("select", { "data-key": "split-by" });
+      const key = (r: PlaneRef) => (r.kind === "base" ? r.name : r.kind === "datum" ? r.id : "face");
+      const opts: [string, string][] = [["XY", "XY plane"], ["XZ", "XZ plane"], ["YZ", "YZ plane"], ...datumsBefore(f, "plane").map((g): [string, string] => [g.id, g.name])];
+      if (f.at.kind === "face") opts.push(["face", "Face"]);
+      for (const [v, t] of opts) by.append(h("option", { value: v, selected: key(f.at) === v }, t));
+      by.addEventListener("change", () => {
+        const v = by.value;
+        edit(() => (f.at = v === "XY" || v === "XZ" || v === "YZ" ? { kind: "base", name: v } : { kind: "datum", id: v }));
+        renderInspector();
+      });
+      el.append(h("div", { class: "field" }, h("label", {}, "Split by"), by, pickButton(f.id, "from", "Pick a plane, a face or a reference plane in the view")));
+      break;
+    }
     case "deletebodies": {
       const pool = bodiesBefore(f.id);
       el.append(segField("Mode", [["delete", "Delete"], ["keep", "Keep"]], () => (f.keep ? "keep" : "delete"), (v) => edit(() => (f.keep = v === "keep" || undefined))));
@@ -4194,6 +4215,13 @@ function toolCombine(): void {
   addFeature({ id: newId("cb"), type: "combine", name: nextName(features(), "Combine"), op: "add", target: ids[0], tools: [ids[1]] });
 }
 
+/** Split Body: a body cut in two by a plane (Tools menu); the plane or a face is changed in the panel. */
+function toolSplitBody(): void {
+  if (state.mode.kind !== "idle") return;
+  const ids = (state.result?.bodies ?? []).map((b) => b.id);
+  addFeature({ id: newId("sp"), type: "splitbody", name: nextName(features(), "Split Body"), ...(ids.length ? { body: ids[0] } : {}), at: { kind: "base", name: "XY" } });
+}
+
 /** Delete Bodies: bodies removed from the part, or every body but the picked ones (Tools menu). */
 function toolDeleteBodies(): void {
   if (state.mode.kind !== "idle") return;
@@ -4209,6 +4237,7 @@ function typeLabel(f: Feature): string {
   if (f.type === "extrude") return f.op === "cut" ? "Cut" : "Extrude";
   if (f.type === "pushpull") return "Push/Pull";
   if (f.type === "deletebodies") return "Delete Bodies";
+  if (f.type === "splitbody") return "Split Body";
   return f.type === "sketch" ? "Profile" : f.type[0].toUpperCase() + f.type.slice(1);
 }
 
@@ -9262,6 +9291,9 @@ function runCommand(command: string, arg: any): void {
     case "deletebodies":
       if (!asm.active) toolDeleteBodies();
       break;
+    case "splitbody":
+      if (!asm.active) toolSplitBody();
+      break;
     case "com":
       if (asm.active) asm.toggleCom();
       break;
@@ -9756,7 +9788,7 @@ const asm = new AssemblyUI({
     result: () => measure.result(),
   },
   order: { move: moveRow, rollback: () => rollbackUpTo() ?? null, setRollback: setRollback },
-  actions: { toolSketch, startSketch, finishSketch, toolExtrude, toolEdgeFeature, toolShell, toolDraft, toolMove, runCommand, toolHole, enterHolePlace, toolPattern, toolMirror, toolCombine, toolDeleteBodies, toolRevolve, editSketch, selectFeature, deleteFeature, undo, redo, enterPickRefs, exitPickRefs },
+  actions: { toolSketch, startSketch, finishSketch, toolExtrude, toolEdgeFeature, toolShell, toolDraft, toolMove, runCommand, toolHole, enterHolePlace, toolPattern, toolMirror, toolCombine, toolDeleteBodies, toolSplitBody, toolRevolve, editSketch, selectFeature, deleteFeature, undo, redo, enterPickRefs, exitPickRefs },
 };
 
 void main();
