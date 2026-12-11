@@ -286,7 +286,7 @@ export function readWire(b: Uint8Array, i: number, j: number): SwWire | null {
   return null;
 }
 
-export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
+export function readTree(stream: Uint8Array, solid: SolidFaces | null, config?: Uint8Array | null): SwTree {
   const b = stream;
   const s = byteString(b);
 
@@ -489,6 +489,7 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
     }
     features.push(feat);
   });
+  if (config) fillFromConfig(sketches, config);
   readEndSpecs(b, s, features);
   for (const f of features) {
     const bodies = readBodies(b, f.record, f.span[1]);
@@ -565,9 +566,11 @@ function bodiesIn(b: Uint8Array, from: number, to: number, j: number, makes: boo
   return null;
 }
 
-function readSketch(b: Uint8Array, s: string, rec: SwRecord, i: number, j: number, names: Map<number, string>, groupAt: Map<number, { name: SwFaceName; at: number; end: number }[]>): SwSketch {
-  const sk: SwSketch = { name: rec.name, id: rec.id, points: [], segments: [], on: null };
-  // Entities.
+/**
+ * The points and lines and arcs of a sketch, read from the entity records between `i` and `j`. A later record of the
+ * same entity replaces an earlier one.
+ */
+function readEntities(b: Uint8Array, s: string, i: number, j: number, sk: SwSketch): void {
   const heads: number[] = [];
   ENTITY.lastIndex = i;
   for (let m; (m = ENTITY.exec(s)) && m.index < j; ) heads.push(m.index);
@@ -601,6 +604,45 @@ function readSketch(b: Uint8Array, s: string, rec: SwRecord, i: number, j: numbe
       sk.segments.push(seg);
     }
   });
+}
+
+/**
+ * A sketch whose sizes are driven by equations keeps its geometry in the stream of the configuration, which holds one
+ * object for each such sketch, in the order the sketches were made; the stream of resolved features holds the sketch
+ * with no entities. Such an object is a run of entity records far from any other. The objects that match a sketch
+ * read already are passed over; the rest go to the empty sketches in the order of their ids, if there are as many.
+ */
+function fillFromConfig(sketches: Map<string, SwSketch>, c: Uint8Array): void {
+  const empty = [...sketches.values()].filter((k) => !k.points.length && !k.segments.length).sort((p, q) => p.id - q.id);
+  if (!empty.length) return;
+  const s = byteString(c);
+  const heads: number[] = [];
+  ENTITY.lastIndex = 0;
+  for (let m; (m = ENTITY.exec(s)); ) heads.push(m.index);
+  const runs: [number, number][] = [];
+  for (const p of heads) {
+    const last = runs[runs.length - 1];
+    if (last && p - last[1] < 4000) last[1] = p;
+    else runs.push([p, p]);
+  }
+  const objects = runs.map(([a, z]) => {
+    const sk: SwSketch = { name: "", id: 0, points: [], segments: [], on: null };
+    readEntities(c, s, a, z + 300, sk);
+    return sk;
+  });
+  const key = (k: SwSketch) => JSON.stringify([k.points.map((q) => q && q.map((v) => +v.toFixed(4))), k.segments.length]);
+  const known = new Set([...sketches.values()].filter((k) => k.points.length || k.segments.length).map(key));
+  const spare = objects.filter((o) => !known.has(key(o)));
+  if (spare.length !== empty.length) return;
+  empty.forEach((k, n) => {
+    k.points = spare[n].points;
+    k.segments = spare[n].segments;
+  });
+}
+
+function readSketch(b: Uint8Array, s: string, rec: SwRecord, i: number, j: number, names: Map<number, string>, groupAt: Map<number, { name: SwFaceName; at: number; end: number }[]>): SwSketch {
+  const sk: SwSketch = { name: rec.name, id: rec.id, points: [], segments: [], on: null };
+  readEntities(b, s, i, j, sk);
   // Placement: the last node reference to a plane, or to -1 for a face.
   let hold: { end: number; id: number } | null = null;
   NREF.lastIndex = i;

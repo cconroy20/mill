@@ -696,7 +696,7 @@ export class FeatureImporter {
     if (!stream) throw new Fail("The file holds no feature tree that Mill can read");
     this.stream = stream;
     this.solid = solidFaces(bytes);
-    this.tree = readTree(stream, this.solid);
+    this.tree = readTree(stream, this.solid, readStream(bytes, `Contents/Config-${liveConfig(bytes)}`));
     this.step = sldprtToStep(bytes).step;
   }
 
