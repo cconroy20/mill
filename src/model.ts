@@ -65,7 +65,18 @@ type ShapeExprs = {
   external?: EdgeSig;
   /** The layer of a shape of a 2D design, by layer id (see TwoDSettings). */
   layer?: string;
+  /** Hatching of the region of a closed shape (twodhatch.ts). */
+  hatch?: Hatch;
+  /** A diameter (circle, slot) or radius callout of the shape on the sheet of a 2D design. */
+  callout?: "d" | "r";
 };
+
+/** Hatching: parallel lines (or two crossing sets) `spacing` mm apart at `angle` degrees. */
+export interface Hatch {
+  pattern: "lines" | "cross";
+  spacing: number;
+  angle: number;
+}
 
 export type Profile = ShapeExprs & ProfileShape;
 type ProfileShape =
@@ -624,6 +635,8 @@ export interface TwoDSheet {
   number: string;
   drawnBy: string;
   revision: string;
+  /** Draw the dimensions and callouts of the design on the sheet. */
+  dimensions: boolean;
 }
 
 /** What a 2D design holds besides its shapes. */

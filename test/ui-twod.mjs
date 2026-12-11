@@ -207,6 +207,37 @@ await step("SVG export has a group for each layer in its color", async () => {
   assert.match(text, /<circle /);
 });
 
+await step("Hatch fills a picked closed shape; a callout and the dimensions go to the sheet DXF", async () => {
+  const plate = await st("m.sketcher.profiles.findIndex((p) => p.type !== 'circle')");
+  const hole = await st("m.sketcher.profiles.findIndex((p) => p.type === 'circle')");
+  await page.evaluate((i) => { window.mill.sketcher.selected = i; window.mill.sketcher.render(); }, plate);
+  await page.click('#banner [data-tool="Hatch"]');
+  await page.fill('#menu [data-key="hatch-spacing"]', "4");
+  await page.fill('#menu [data-key="hatch-angle"]', "30");
+  await page.click('#menu [data-key="hatch-apply"]'); await settle(200);
+  assert.deepEqual(await st("m.sketcher.profiles[" + plate + "].hatch"), { pattern: "lines", spacing: 4, angle: 30 });
+  assert.ok((await page.locator("#ov-sketch path[stroke-width='0.8']").count()) >= 1, "the hatch is drawn");
+  await page.click(`#inspector .dp-shape[data-shape="${hole}"]`); await settle(150);
+  await page.selectOption('#inspector select[data-key="callout"]', "d"); await settle(200);
+  assert.equal(await st("m.sketcher.profiles[" + hole + "].callout"), "d");
+  // Undo takes the callout back.
+  await page.evaluate(() => window.mill.actions.undo()); await settle(150);
+  assert.equal(await st("m.sketcher.profiles[" + hole + "].callout"), undefined);
+  await page.evaluate(() => window.mill.actions.redo()); await settle(150);
+  const f = await downloaded(() => page.evaluate(() => window.mill.runCommand("export", "twod-sheet-dxf")));
+  assert.equal(f.name, "plate-sheet.dxf");
+  const text = readFileSync(f.path, "utf8");
+  assert.match(text, /\nTEXT\n8\nDIMENSIONS\n/);
+  assert.match(text, /DIA 16/);
+  assert.match(text, /\nLINE\n8\nHATCH\n/);
+  // The plain DXF keeps the hatch and has no dimensions.
+  const g = await downloaded(() => page.evaluate(() => window.mill.runCommand("export", "twod-dxf")));
+  const plainText = readFileSync(g.path, "utf8");
+  assert.match(plainText, /\nLINE\n8\nHATCH\n/);
+  assert.doesNotMatch(plainText, /DIMENSIONS/);
+  await shot("twod-6-hatch");
+});
+
 await step("PDF export asks for the sheet and the scale and writes a page with a title block", async () => {
   await page.evaluate(() => window.mill.runCommand("export", "twod-pdf"));
   await page.waitForSelector('#menu [data-key="pdf-size"]');

@@ -8,6 +8,7 @@ import { dimGeometry, isDimension, mirrorAxis, labelDefault, lineEnds, pointerKi
 import { evalLength, evalNumber, exprNames, fmtLen, getLengthUnit } from "./util.ts";
 import { pruneShapeExprs, setShapeNumber } from "./params.ts";
 import { interpolate, isThrough, moveSplineEnds, sampleSpline, splineCurve } from "./spline.ts";
+import { shapeHatch } from "./twodhatch.ts";
 import { extend, extendTarget, nearestSegment, split, trim, trimPiece, weld } from "./pathops.ts";
 
 export type ConstraintTool = "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "tangent" | "equal" | "symmetric" | "fix";
@@ -1313,6 +1314,20 @@ export class Sketcher {
     // Filled region: nested profiles punch holes (even-odd rule), as they will in the solid.
     const all = builtShapes(this.profiles.filter((p) => this.look(p)?.visible !== false)).shapes.map((b) => outline(b.profile)).join(" ");
     if (all) out.push(`<path d="${all}" fill="rgba(61,139,253,0.13)" fill-rule="evenodd" stroke="none"/>`);
+
+    // Hatching of closed regions, under the outlines.
+    this.profiles.forEach((p, i) => {
+      const lk = this.look(p);
+      if (!p.hatch || p.construction || (lk && !lk.visible)) return;
+      const d = shapeHatch(this.profiles, i)
+        .map(([a, b]) => {
+          const u = this.px(a);
+          const v = this.px(b);
+          return `M${u[0].toFixed(1)} ${u[1].toFixed(1)}L${v[0].toFixed(1)} ${v[1].toFixed(1)}`;
+        })
+        .join("");
+      if (d) out.push(`<path d="${d}" fill="none" stroke="${lk ? lk.color : "#1c64f2"}" stroke-width="0.8" stroke-opacity="0.7"/>`);
+    });
 
     this.profiles.forEach((p, i) => {
       const sel = i === this.selected;

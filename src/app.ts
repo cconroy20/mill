@@ -102,7 +102,8 @@ import { openTour } from "./tutorial.ts";
 import type { ShowKit, Tour, TourStep } from "./tutorial.ts";
 import { canMove, featureBlocks, moveBlock, moveFeature } from "./order.ts";
 import type { FeatureBlock } from "./order.ts";
-import { LAYER_COLORS, emptyTwoD, TWOD_ID, TWOD_NAME, addLayer, layerById, makePartFeatures, moveToLayer, parseTwoD, partToTwod, removeLayer, renameLayer, serializeTwoD, shapesOf, sheetOf, twodFromDXF, twodSheet, twodToDXF, twodToPDF, twodToPart, twodToSVG } from "./twod.ts";
+import { HATCH_DEFAULT, shapeHatch } from "./twodhatch.ts";
+import { LAYER_COLORS, emptyTwoD, TWOD_ID, TWOD_NAME, addLayer, layerById, makePartFeatures, moveToLayer, parseTwoD, partToTwod, removeLayer, renameLayer, serializeTwoD, shapesOf, sheetOf, twodFromDXF, twodSheet, twodSheetToDXF, twodToDXF, twodToPDF, twodToPart, twodToSVG } from "./twod.ts";
 import type { Layer, TwoDSheet } from "./model.ts";
 import { SCALES, SHEETS, scaleLabel } from "./model.ts";
 import { applyHoleNumbers, chamferNotes, defaultHole, HOLE_STANDARDS, holeNotes, holeNumbers, INSERT_SOURCE, INSERTS, insertOf, sizeOf, standardOf } from "./holes.ts";
@@ -2886,6 +2887,7 @@ function renderBanner(): void {
       tb("split", "Split", "Split (B): click a line or arc to put a point there. The two parts stay in line", () => sketcher.setTool("split"), { active: sketcher.tool === "split" }),
       t("dim", "dim", "Dimension", "D"),
       constrainMenu(),
+      ...(flat ? [tb("hatch", "Hatch", "Hatch the picked closed shape: lines or crossed lines at a spacing and an angle. The region is the shape less the shapes inside it", () => openHatchMenu())] : []),
       tb("construction", "Construction", "Construction (X): a guide for dimensions and constraints that is not built. With the Select tool, changes the selected shape; with a drawing tool, changes the shapes drawn next. With the Line tool, two clicks make a centerline", () => { sketcher.toggleConstruction(); renderBanner(); renderInspector(); }, { active: sketcher.constructionOn }),
       h("div", { class: "sep" }),
       ...(flat
@@ -4655,6 +4657,7 @@ function renderSketchInspector(el: HTMLElement): void {
     };
     const box = h("div", { class: "dp-fields" });
     if (twodActive()) box.append(layerField(i, p));
+    if (twodActive() && (p.type === "circle" || p.type === "slot" || (p.type === "rect" && p.cr))) box.append(calloutField(i, p));
     if (p.type === "rect") {
       box.append(
         F("x", "Center X", () => p.x, (v) => (p.x = v)),
@@ -8926,7 +8929,7 @@ function closeMenu(): void {
   $("menu").dataset.owner = "";
 }
 
-type ExportKind = "print" | "png" | "png-noshadow" | "movie" | "bom" | "step" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf" | "flat" | "twod-dxf" | "twod-svg" | "twod-pdf";
+type ExportKind = "print" | "png" | "png-noshadow" | "movie" | "bom" | "step" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf" | "flat" | "twod-dxf" | "twod-svg" | "twod-pdf" | "twod-sheet-dxf";
 
 function exportAvailable(kind: ExportKind): boolean {
   if (kind.startsWith("twod-")) return twodInView() && shapesOf(state.doc).profiles.length > 0;
@@ -9415,6 +9418,61 @@ function layerField(i: number, p: Profile): HTMLElement {
   return h("div", { class: "field" }, h("label", {}, "Layer"), sel);
 }
 
+/** The callout of a round shape on the sheet: none, a diameter or a radius. */
+function calloutField(i: number, p: Profile): HTMLElement {
+  const sel = h("select", { "data-key": "callout", title: "A leader with the size, on the sheet" }) as HTMLSelectElement;
+  for (const [v, label] of [["", "None"], ["d", "Diameter"], ["r", "Radius"]]) if (v !== "d" || p.type !== "rect") sel.append(h("option", { value: v, selected: (p.callout ?? "") === v }, label));
+  sel.addEventListener("change", () =>
+    twodEdit(() => {
+      const q = sketcher.profiles[i];
+      if (sel.value) q.callout = sel.value as "d" | "r";
+      else delete q.callout;
+    }),
+  );
+  return h("div", { class: "field" }, h("label", {}, "Callout"), sel);
+}
+
+/** The panel of Hatch: the pattern, the spacing and the angle for the picked closed shape. */
+function openHatchMenu(): void {
+  const i = sketcher.selected;
+  const p = i === null ? null : sketcher.profiles[i];
+  if (i === null || !p) return void toast("Pick a closed shape first");
+  if (!shapeHatch([{ ...p, hatch: HATCH_DEFAULT }], 0).length) return void toast("Hatch needs a closed shape. Close the outline first");
+  const menu = $("menu");
+  menu.innerHTML = "";
+  const cur = p.hatch ?? HATCH_DEFAULT;
+  const pattern = h("select", { "data-key": "hatch-pattern", title: "Lines, or two sets of crossing lines" }, ...[["lines", "Lines"], ["cross", "Cross"], ["none", "None"]].map(([v, l]) => h("option", { value: v, selected: v === (p.hatch ? cur.pattern : "lines") }, l))) as HTMLSelectElement;
+  const spacing = h("input", { type: "text", value: fmtLen(cur.spacing), "data-key": "hatch-spacing", title: "The distance between lines" }) as HTMLInputElement;
+  const angle = h("input", { type: "text", value: String(cur.angle), "data-key": "hatch-angle", title: "The direction of the lines, from the x axis" }) as HTMLInputElement;
+  const go = (): void => {
+    const s = evalLength(spacing.value);
+    const a = Number(angle.value);
+    if (pattern.value !== "none" && (s === null || !(s > 0))) return void toast("Give a spacing greater than zero");
+    if (!Number.isFinite(a)) return void toast("Give an angle in degrees");
+    closeMenu();
+    twodEdit(() => {
+      const q = sketcher.profiles[i];
+      if (pattern.value === "none") delete q.hatch;
+      else q.hatch = { pattern: pattern.value as "lines" | "cross", spacing: s!, angle: a };
+    });
+  };
+  for (const el of [spacing, angle])
+    el.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Enter") go();
+      else if (ev.key === "Escape") closeMenu();
+    });
+  const row = (label: string, el: HTMLElement, unit = "") => h("label", { class: "picture-row" }, h("span", {}, label), el, h("span", { class: "unit" }, unit));
+  menu.append(
+    h("div", { class: "picture-menu" }, h("div", { class: "picture-title" }, "Hatch"), row("Pattern", pattern), row("Spacing", spacing, getLengthUnit()), row("Angle", angle, "°"), h("button", { class: "btn primary", "data-key": "hatch-apply", onclick: go }, "Apply")),
+  );
+  menu.hidden = false;
+  menu.style.top = `${Math.max(8, (window.innerHeight - menu.offsetHeight) / 2)}px`;
+  menu.style.left = `${Math.max(8, (window.innerWidth - menu.offsetWidth) / 2)}px`;
+  spacing.focus();
+  spacing.select();
+}
+
 async function exportTwoD(kind: ExportKind): Promise<void> {
   if (!twodInView()) return void toast(`Open a ${TWOD_NAME} first`);
   syncTwoD();
@@ -9426,8 +9484,10 @@ async function exportTwoD(kind: ExportKind): Promise<void> {
     const ok =
       kind === "twod-dxf"
         ? await saveAs(`${base}.dxf`, twodToDXF(d), "image/vnd.dxf", "DXF", "dxf")
+        : kind === "twod-sheet-dxf"
+        ? await saveAs(`${base}-sheet.dxf`, twodSheetToDXF(d), "image/vnd.dxf", "DXF", "dxf")
         : await saveAs(`${base}.svg`, twodToSVG(d), "image/svg+xml", "SVG", "svg");
-    if (ok) toast(`Exported ${base}.${kind === "twod-dxf" ? "dxf" : "svg"}`);
+    if (ok) toast(`Exported ${base}${kind === "twod-sheet-dxf" ? "-sheet.dxf" : kind === "twod-dxf" ? ".dxf" : ".svg"}`);
   } catch (err: any) {
     toast(String(err?.message ?? err), 4000);
   }
@@ -9445,14 +9505,15 @@ function openTwoDPdfMenu(): void {
   const number = input("pdf-number", st.number, true);
   const revision = input("pdf-revision", st.revision, true);
   const note = h("div", { class: "picture-row", "data-key": "pdf-note" });
-  const choice = (): TwoDSheet => ({ size: size.value as TwoDSheet["size"], scale: Number(scale.value), drawnBy: drawnBy.value, number: number.value, revision: revision.value });
+  const dimsBox = h("input", { type: "checkbox", checked: st.dimensions, "data-key": "pdf-dims" }) as HTMLInputElement;
+  const choice = (): TwoDSheet => ({ size: size.value as TwoDSheet["size"], scale: Number(scale.value), drawnBy: drawnBy.value, number: number.value, revision: revision.value, dimensions: dimsBox.checked });
   const paint = () => {
     const d = partToTwod(state.doc);
     d.sheet = choice();
     const r = twodSheet(d);
     note.textContent = r.fits ? `Drawn at ${r.scaleLabel}` : `Does not fit at ${r.scaleLabel}: choose a larger sheet or a smaller scale`;
   };
-  for (const el of [size, scale, drawnBy, number, revision]) el.addEventListener("change", paint);
+  for (const el of [size, scale, drawnBy, number, revision, dimsBox]) el.addEventListener("change", paint);
   const go = (): void => {
     const d = partToTwod(state.doc);
     d.sheet = choice();
@@ -9481,6 +9542,7 @@ function openTwoDPdfMenu(): void {
       row("Drawn by", drawnBy),
       row("Drawing number", number),
       row("Revision", revision),
+      h("label", { class: "check", title: "Draw the dimensions and callouts of the design on the sheet" }, dimsBox, "Dimensions"),
       note,
       h("button", { class: "btn primary", "data-key": "pdf-save", onclick: go }, "Save…"),
     ),
@@ -9612,7 +9674,8 @@ function openExportMenu(): void {
     menu.append(
       entry("DXF", "Each layer as a DXF layer, in millimeters", "twod-dxf"),
       entry("SVG", "Each layer as a group of its color, in millimeters", "twod-svg"),
-      entry("PDF", "A sheet at a chosen scale, with a title block", "twod-pdf"),
+      entry("PDF", "A sheet at a chosen scale, with a title block, the dimensions and the hatching", "twod-pdf"),
+      entry("Sheet DXF", "The same sheet as DXF, in millimeters of paper", "twod-sheet-dxf"),
     );
     placeExportMenu();
     return;
@@ -9656,7 +9719,7 @@ function openExportMenu(): void {
 // The exports of a part and of an assembly, as the Export menu of the desktop app lists them (electron/main.cjs).
 const PART_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "stl", "3mf", "obj", "glb", "ply", "dxf-face", "dxf-sketch", "dxf-top", "dxf-front", "dxf-right", "drawing", "flat"];
 const ASSEMBLY_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "glb", "drawing-pdf", "drawing-dxf", "bom"];
-const TWOD_EXPORTS: ExportKind[] = ["twod-dxf", "twod-svg", "twod-pdf"];
+const TWOD_EXPORTS: ExportKind[] = ["twod-dxf", "twod-svg", "twod-pdf", "twod-sheet-dxf"];
 let sentExportState = "";
 /**
  * Tells the Export menu of the desktop app which list applies and which exports can be made now. The check runs a few

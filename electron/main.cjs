@@ -182,7 +182,7 @@ const PART_EXPORTS = [
   ["DXF Top View…", "dxf-top"], ["DXF Front View…", "dxf-front"], ["DXF Right View…", "dxf-right"], null,
   ["Drawing…", "drawing"], ["Flat Pattern…", "flat"],
 ];
-const TWOD_EXPORTS = [["DXF…", "twod-dxf"], ["SVG…", "twod-svg"], ["PDF…", "twod-pdf"]];
+const TWOD_EXPORTS = [["DXF…", "twod-dxf"], ["SVG…", "twod-svg"], ["PDF…", "twod-pdf"], ["Sheet DXF…", "twod-sheet-dxf"]];
 const ASSEMBLY_EXPORTS = [
   ["For 3D Printing…", "print"], ["Picture PNG…", "png"], ["Movie…", "movie"], null,
   ["STEP…", "step"], ["GLB…", "glb"], null,

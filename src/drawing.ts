@@ -162,19 +162,19 @@ export { SHEETS, SCALES, scaleLabel };
 const MARGIN = 10; // sheet edge to border
 const PAD = 8; // border to content
 const CAP = 0.718; // cap height of Helvetica, per em
-const TEXT_H = 4.2; // dimensions, callouts and notes: capitals 3 mm tall, the ASME minimum
+export const TEXT_H = 4.2; // dimensions, callouts and notes: capitals 3 mm tall, the ASME minimum
 const TOL_H = TEXT_H; // tolerances stand as tall as the dimension they follow
 const TOL_GAP = 1.2; // between the two rows of stacked limits
 const VIEW_H = 8.2; // section and detail labels, cutting-plane and detail letters: capitals 5.9 mm tall
 const LABEL_H = 2.8; // field labels of the title block: capitals 2 mm tall
-const ARROW_L = 3;
-const ARROW_W = 0.5; // half width
+export const ARROW_L = 3;
+export const ARROW_W = 0.5; // half width
 const DIM_OFF0 = 10; // view edge to the first dimension line
 const SP = 8; // between stacked dimension lines
-const EXT_GAP = 1.3; // between the part and an extension line
-const EXT_OVER = 3.2; // an extension line runs this far past its dimension line
-const TEXT_CLR = 1; // a dimension line stops this far short of its text
-const SHOULDER = 6; // horizontal end of a leader
+export const EXT_GAP = 1.3; // between the part and an extension line
+export const EXT_OVER = 3.2; // an extension line runs this far past its dimension line
+export const TEXT_CLR = 1; // a dimension line stops this far short of its text
+export const SHOULDER = 6; // horizontal end of a leader
 const GAP_X = 12; // clearance between the dimensions of the front view and of the right view
 const GAP_Y = 14; // clearance between the front and top views beyond their dimensions
 // Center marks: a solid cross at the center, a gap, then center-line arms that reach CM_OVER beyond the circle.

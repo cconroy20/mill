@@ -11,6 +11,11 @@ import { importDXFLayers } from "./outlines.ts";
 import { sheetFrame } from "./drawing.ts";
 import { writePDFPages } from "./pdf.ts";
 import { sampleSpline } from "./spline.ts";
+import { shapeHatch } from "./twodhatch.ts";
+import { annotations } from "./twodann.ts";
+
+/** The layer the hatch lines of a design go to in files. */
+export const HATCH_LAYER = "HATCH";
 
 /** What the 2D design is called in menus, tabs and messages. The name is kept here, in one place. */
 export const TWOD_NAME = "2D Design";
@@ -20,7 +25,7 @@ export const TWOD_ID = "twod";
 /** The colors offered for layers: the standard colors of a DXF file, so that a layer keeps its color through a DXF file. */
 export const LAYER_COLORS = ["#0000ff", "#ff0000", "#00a000", "#ff00ff", "#00a0a0", "#e08000", "#808080", "#222222"];
 
-const SHEET_DEFAULT: TwoDSheet = { size: "A4", scale: 0, number: "", drawnBy: "", revision: "" };
+const SHEET_DEFAULT: TwoDSheet = { size: "A4", scale: 0, number: "", drawnBy: "", revision: "", dimensions: true };
 
 export const sheetOf = (t: { sheet?: Partial<TwoDSheet> }): TwoDSheet => ({ ...SHEET_DEFAULT, ...t.sheet });
 
@@ -138,6 +143,12 @@ export function twodPrims(doc: TwoDDocument): FilePrim[] {
     if (p.construction || p.external || (l && !l.visible)) continue;
     for (const q of profileFilePrims(p)) out.push({ ...q, layer: l?.name ?? "0" });
   }
+  // Hatching: lines on a layer of their own, for the shapes that show.
+  doc.profiles.forEach((p, i) => {
+    const l = layerById(doc.layers, p.layer);
+    if (!p.hatch || p.construction || (l && !l.visible)) return;
+    for (const [a, b] of shapeHatch(doc.profiles, i)) out.push({ t: "line", a, b, layer: HATCH_LAYER });
+  });
   return out;
 }
 
@@ -145,7 +156,15 @@ const dxfLayers = (layers: Layer[]): DXFLayer[] => layers.map((l) => ({ name: l.
 
 /** The design as a DXF file, millimeters, one DXF layer for each layer (hidden layers are written frozen, with no shapes). */
 export function twodToDXF(doc: TwoDDocument): string {
-  return writeDXF(twodPrims(doc), { noDefaultLayer: true, layers: dxfLayers(doc.layers) });
+  const prims = twodPrims(doc);
+  const layers = dxfLayers(doc.layers);
+  if (prims.some((p) => p.layer === HATCH_LAYER)) layers.push({ name: HATCH_LAYER, color: "#808080", visible: true, locked: false });
+  return writeDXF(prims, { noDefaultLayer: true, layers });
+}
+
+/** The sheet of a design (border, title block, shapes at the scale, dimensions, hatch) as a DXF file, in paper millimeters. */
+export function twodSheetToDXF(doc: TwoDDocument, today?: string): string {
+  return writeDXF(twodSheet(doc, today).prims, { noDefaultLayer: true });
 }
 
 /** A design from a DXF file: its layers kept (name, color, shown, locked), the shapes joined within each layer. */
@@ -221,7 +240,8 @@ export function twodToSVG(doc: TwoDDocument): string {
   const Y = (y: number) => f4(b.y1 - y + m);
   const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
   const rad = Math.PI / 180;
-  const groups = doc.layers.map((l) => {
+  const shown = [...doc.layers, ...(prims.some((p) => p.layer === HATCH_LAYER) ? [{ id: "hatch", name: HATCH_LAYER, color: "#808080", visible: true, locked: false }] : [])];
+  const groups = shown.map((l) => {
     const mine = prims.filter((p) => p.layer === l.name);
     const body: string[] = [];
     for (const p of mine) {
@@ -268,25 +288,32 @@ export function twodSheet(doc: TwoDDocument, today?: string): TwoDSheetResult {
   const b = primBounds(prims) ?? { x0: 0, y0: 0, x1: 1, y1: 1 };
   const frame = sheetFrame(sh.w, sh.h, { name: doc.name, size: sh.size, scale: 1, number: st.number, drawnBy: st.drawnBy, revision: st.revision, date: today, units: doc.units });
   const area = frame.drawing;
-  const aw = area.x1 - area.x0;
-  const ah = area.y1 - area.y0;
+  // Dimensions and callouts stand outside the shapes: the room for them comes off the sides.
+  const notes = st.dimensions && (doc.dims?.length || doc.profiles.some((p) => p.callout));
+  const room = notes ? 28 : 0;
+  const aw = area.x1 - area.x0 - 2 * room;
+  const ah = area.y1 - area.y0 - 2 * room;
   const gw = Math.max(b.x1 - b.x0, 1e-9);
   const gh = Math.max(b.y1 - b.y0, 1e-9);
   const fitScale = SCALES.find((s) => gw * s <= aw && gh * s <= ah) ?? SCALES[SCALES.length - 1];
   const scale = st.scale > 0 ? st.scale : fitScale;
-  const fits = gw * scale <= aw + 1e-6 && gh * scale <= ah + 1e-6;
+  const fits = gw * scale <= aw + 2 * room + 1e-6 && gh * scale <= ah + 2 * room + 1e-6;
   // Centered in the area above the title block.
   const dx = (area.x0 + area.x1) / 2 - ((b.x0 + b.x1) / 2) * scale;
   const dy = (area.y0 + area.y1) / 2 - ((b.y0 + b.y1) / 2) * scale;
   const P = (q: V2): V2 => [q[0] * scale + dx, q[1] * scale + dy];
   const placed: FilePrim[] = prims.map((p) => {
-    const layer = "OUTLINE";
+    const layer = p.layer === HATCH_LAYER ? HATCH_LAYER : "OUTLINE";
     if (p.t === "line") return { t: "line", a: P(p.a), b: P(p.b), layer };
     if (p.t === "poly") return { t: "poly", pts: p.pts.map(P), closed: p.closed, layer };
     if (p.t === "circle") return { t: "circle", c: P(p.c), r: p.r * scale, layer };
     if (p.t === "arc") return { t: "arc", c: P(p.c), r: p.r * scale, a0: p.a0, a1: p.a1, layer };
     return p;
   });
+  if (notes) {
+    const hidden = (p: Profile) => !!(layerById(doc.layers, p.layer) && !layerById(doc.layers, p.layer)!.visible);
+    placed.push(...annotations(doc.profiles, doc.dims ?? [], hidden, P, scale).prims);
+  }
   const framed = sheetFrame(sh.w, sh.h, { name: doc.name, size: sh.size, scale, number: st.number, drawnBy: st.drawnBy, revision: st.revision, date: today, units: doc.units });
   return { prims: [...framed.prims, ...placed], w: sh.w, h: sh.h, scale, scaleLabel: scaleLabel(scale), fits, size: sh.size };
 }
