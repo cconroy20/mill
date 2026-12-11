@@ -1457,8 +1457,19 @@ const identifyHolesOnImport = (): boolean => localStorage.getItem(IDENTIFY_HOLES
  * or STEP file with File > Identify Holes on Import checked. The whole pass is one step of Undo. Returns the names
  * of the cuts that became holes and the number of holes of the solid that became Hole features.
  */
-async function identifyHoles(quiet = false): Promise<{ cuts: string[]; solid: number }> {
-  const none = { cuts: [], solid: 0 };
+/**
+ * On opening a file, the round holes of a solid of more faces than this, or the groups left after this many
+ * milliseconds, stay as they are: each group rebuilds the part twice, which takes minutes on a large solid. Tools >
+ * Identify Holes converts them all.
+ */
+const OPENING_HOLE_FACES = 150;
+const OPENING_HOLE_MS = 8000;
+
+/** What a pass of Identify Holes changed: the cuts that became holes, and the holes of the solid made Hole features or left. */
+type HolesMade = { cuts: string[]; solid: number; left: number };
+
+async function identifyHoles(quiet = false, opening = false): Promise<HolesMade> {
+  const none = { cuts: [], solid: 0, left: 0 };
   const say = (text: string, ms = 5000): void => void (quiet || toast(text, ms));
   if (asm.active || state.mode.kind !== "idle") return none;
   if (rollback !== null) return say("Drag the rollback bar to the end of the list first"), none;
@@ -1483,12 +1494,18 @@ async function identifyHoles(quiet = false): Promise<{ cuts: string[]; solid: nu
   const cuts = (out?.made ?? []).map((m) => names.get(m.cut) ?? m.cut);
   // The round holes of an imported solid, one group of equal holes at a time.
   let solid = 0;
+  let left = 0;
   const now = state.result;
   if (features().some((g) => g.type === "import" && !g.suppressed) && now?.mesh && !Object.keys(now.errors).length) {
     try {
       const named = new Set(now.faces.filter((q) => q.name).map((q) => q.id));
       const groups = groupHoles((await kernel.recognizeHoles()).filter((w) => !w.faces.some((id) => named.has(id))));
-      for (const g of groups) if (await makeHolesEditable(g.holes, false, true)) solid += g.holes.length;
+      const t0 = performance.now();
+      const large = opening && now.faces.length > OPENING_HOLE_FACES;
+      for (const g of groups) {
+        if (large || (opening && performance.now() - t0 > OPENING_HOLE_MS)) left += g.holes.length;
+        else if (await makeHolesEditable(g.holes, false, true)) solid += g.holes.length;
+      }
     } catch (err: any) {
       failed ||= `Holes could not be identified: ${err?.message ?? err}`;
     }
@@ -1502,7 +1519,7 @@ async function identifyHoles(quiet = false): Promise<{ cuts: string[]; solid: nu
   if (cuts.length) parts.push(`${someNames(cuts)} ${cuts.length === 1 ? "is now a hole" : "are now holes"}`);
   if (solid) parts.push(`${solid} ${solid === 1 ? "hole of the solid is now a Hole feature" : "holes of the solid are now Hole features"}`);
   say(parts.length ? parts.join(". ") : failed || "No cut of circles or round hole could become a Hole feature");
-  return { cuts, solid };
+  return { cuts, solid, left };
 }
 
 /**
@@ -8416,7 +8433,7 @@ function openText(name: string, text: string, filePath: string | null = null, no
         setTimeout(() => viewer.fit(), 400);
         toast(`Imported ${name}${note}`, note ? 7000 : undefined);
       } else {
-        let holes = { cuts: [] as string[], solid: 0 };
+        let holes: HolesMade = { cuts: [], solid: 0, left: 0 };
         void inNewTab(async () => {
           setDocument({ ...emptyDocument(base), features: [imp] });
           if (identifyHolesOnImport()) holes = await importHoles();
@@ -8510,20 +8527,24 @@ function sldprtError(name: string, err: any): string {
  * otherwise as an imported solid, the way a STEP file opens, with the feature that stopped the rebuild named.
  */
 /** File > Identify Holes on Import, on a part just opened: the holes belong to the opened document, not to an undo step. */
-async function importHoles(): Promise<{ cuts: string[]; solid: number }> {
+async function importHoles(): Promise<HolesMade> {
   await docBuilt;
   const base = state.undo.length;
-  const made = await identifyHoles(true);
+  const made = await identifyHoles(true, true);
   state.undo.splice(base);
   renderHistoryButtons();
   return made;
 }
 
-/** The end of the note on opening a file: the cuts and holes of the solid that became Hole features. */
-function holesNote(h: { cuts: string[]; solid: number }): string {
+/** The end of the note on opening a file: the cuts and holes of the solid that became Hole features, and the holes left. */
+function holesNote(h: HolesMade): string {
   const n = h.cuts.length;
   let t = n === 1 ? ". 1 cut is now a hole" : n ? `. ${n} cuts are now holes` : "";
   if (h.solid) t += h.solid === 1 ? ". 1 hole of the solid is now a Hole feature" : `. ${h.solid} holes of the solid are now Hole features`;
+  if (h.left) {
+    const which = h.solid ? (h.left === 1 ? "the other round hole" : `the other ${h.left} round holes`) : h.left === 1 ? "the round hole of the solid" : `the ${h.left} round holes of the solid`;
+    t += `. Tools > Identify Holes makes Hole features of ${which}`;
+  }
   return t;
 }
 
@@ -8534,7 +8555,7 @@ async function openSldprt(name: string, bytes: Uint8Array): Promise<void> {
     const f = await kernel.sldprtFeatures(bytes);
     if (f.ok) {
       const base = name.replace(/\.[^.]+$/, "");
-      let holes = { cuts: [] as string[], solid: 0 };
+      let holes: HolesMade = { cuts: [], solid: 0, left: 0 };
       void inNewTab(async () => {
         setDocument({ ...emptyDocument(base), features: f.features });
         if (identifyHolesOnImport()) holes = await importHoles();
