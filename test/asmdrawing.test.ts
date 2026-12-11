@@ -12,7 +12,7 @@ import { chainSegments, projectionPrims, projectionPrimsFast } from "../src/dxf.
 import { R } from "../src/kernel/index.ts";
 import type { AsmRow, PartMeta } from "../src/drawing.ts";
 import { hardwareDoc } from "../src/hardware.ts";
-import { emptyDocument } from "../src/model.ts";
+import { DRAWING_MAX_PARTS, emptyDocument } from "../src/model.ts";
 import type { Feature } from "../src/model.ts";
 
 before(async () => {
@@ -180,6 +180,13 @@ test("the views of an assembly are found on a mesh: the edges of a plate seen in
   assert.ok(fast.every((p) => p.t === "line"));
   const ends = (ps: ReturnType<typeof projectionPrims>): [number, number][] => ps.flatMap((p) => (p.t === "line" ? [p.a, p.b] : []));
   for (const q of ends(fast)) assert.ok(ends(exact).some((e) => Math.hypot(e[0] - q[0], e[1] - q[1]) < 1e-6), `an end of an edge at ${q}`);
+});
+
+test("a drawing of more parts than DRAWING_MAX_PARTS is refused with a message that points to the sub-assemblies", () => {
+  const body = bodyOf(plate);
+  const many: PlacedBody[] = Array.from({ length: DRAWING_MAX_PARTS + 1 }, (_, k) => ({ id: `i${k}`, name: "Plate", body, pos: [0, 0, 10 * k], quat: Q, part: "p1" }));
+  const meta = { name: "Big", assembly: { rows: [{ item: 1, number: "", name: "Plate", qty: many.length, material: "" }], itemOf: { p1: 1 } } } as PartMeta;
+  assert.throws(() => assemblySheet(many, meta), /at most 500 placed parts; this assembly has 501\. Draw a sub-assembly instead/);
 });
 
 test("straight pieces joined into lines and polylines: a run in line becomes one line, a curve one polyline, and a corner or a branch point ends each", () => {

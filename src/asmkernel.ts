@@ -3,6 +3,7 @@
 import { K, R } from "./kernel/index.ts";
 import { shareImport } from "./engine.ts";
 import type { Quat } from "./assembly.ts";
+import { DRAWING_MAX_PARTS, drawingTooLarge } from "./model.ts";
 import type { V3, DrawingSettings } from "./model.ts";
 import { drawingSheet, isoAnchors } from "./drawing.ts";
 import type { PartMeta, Sheet } from "./drawing.ts";
@@ -153,6 +154,7 @@ let lastDrawn: { sig: string; whole: any; balloons: Map<string, ReturnType<typeo
  * for each part that has an item number in `meta.assembly.itemOf`, aimed at the first instance in `items`.
  */
 export function assemblySheet(items: PlacedBody[], meta: PartMeta, settings?: Partial<DrawingSettings>): Sheet {
+  if (items.length > DRAWING_MAX_PARTS) throw new Error(drawingTooLarge(items.length));
   // The whole hangs on the solids and their places alone; the lines of the parts list (`part`) change only the balloons.
   const sig = items.map((i) => `${solidId(i.body)}@${i.pos.join(",")}/${i.quat.join(",")}`).join("|");
   if (lastDrawn?.sig !== sig) {

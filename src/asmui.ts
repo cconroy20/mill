@@ -75,7 +75,7 @@ import { openDrawingDialog } from "./drawingui.ts";
 import type { DrawingItem } from "./drawingui.ts";
 import type { AsmSheetInfo, PartMeta } from "./drawing.ts";
 import type { PurchaseRules } from "./purchased.ts";
-import { asmDrawingOf, emptyDocument, MISSING_GEOMETRY, newId, nextName } from "./model.ts";
+import { asmDrawingOf, DRAWING_MAX_PARTS, drawingTooLarge, emptyDocument, MISSING_GEOMETRY, newId, nextName } from "./model.ts";
 import type { DrawingSettings, Finish, HoleFeature, ImportFeature, PartDocument, V3 } from "./model.ts";
 import { matchHoles } from "./holematch.ts";
 import type { HoleSpec } from "./holematch.ts";
@@ -2856,6 +2856,9 @@ export class AssemblyUI {
   } | null> {
     const asm = this.asm!;
     const only = groupId === undefined ? undefined : new Set(groupInstances(asm, groupId).map((i) => i.id));
+    // Counted before any part is read: a top-level assembly of thousands of parts is refused at once.
+    const count = asm.instances.filter((i) => !i.hidden && (!only || only.has(i.id))).length;
+    if (count > DRAWING_MAX_PARTS) throw new Error(drawingTooLarge(count, groupId === undefined ? "assembly" : "sub-assembly"));
     const placed = await this.placedRefs(only);
     if (!placed.length) return null;
     let volume = 0;
@@ -2895,7 +2898,7 @@ export class AssemblyUI {
       const ok = format === "pdf" ? await this.deps.saveAs(`${name}.pdf`, data, "application/pdf", "PDF", "pdf") : await this.deps.saveAs(`${name}.dxf`, data, "application/dxf", "DXF", "dxf");
       this.deps.toast(ok ? `Saved the drawing of ${asm.name || "the assembly"}` : "", ok ? 2600 : 1);
     } catch (err: any) {
-      this.deps.toast(String(err?.message ?? err), 4200);
+      this.deps.toast(String(err?.message ?? err), 8000);
     }
   }
 
@@ -2916,7 +2919,7 @@ export class AssemblyUI {
       src = await this.drawingSource(groupId);
       this.deps.toast("", 1);
     } catch (err: any) {
-      return void this.deps.toast(String(err?.message ?? err), 4200);
+      return void this.deps.toast(String(err?.message ?? err), 8000);
     }
     if (this.asm !== asm) return;
     if (!src) return void this.deps.toast(owner.group ? "The sub-assembly has no parts shown to draw" : "The assembly has no parts to draw");

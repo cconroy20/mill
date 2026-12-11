@@ -1027,6 +1027,16 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
 export const asmDrawingOf = (d?: Partial<DrawingSettings>): DrawingSettings =>
   d ? drawingOf(d) : { ...drawingOf(), autoViews: false, gdt: false, views: { front: false, top: false, right: false, left: false, back: false, bottom: false, iso: true } };
 
+/**
+ * The most parts placed in an assembly or sub-assembly that a drawing takes. The hidden lines of a top-level assembly
+ * of thousands of parts take hours and gigabytes of memory, with no way to stop them.
+ */
+export const DRAWING_MAX_PARTS = 500;
+
+/** The message for a drawing of `count` placed parts, over DRAWING_MAX_PARTS. */
+export const drawingTooLarge = (count: number, what = "assembly"): string =>
+  `A drawing takes at most ${DRAWING_MAX_PARTS} placed parts; this ${what} has ${count}. Draw a sub-assembly instead, with Drawing… in its menu.`;
+
 /** Corner radius of a rectangle, limited to what fits. */
 export function cornerRadius(p: { w: number; h: number; cr?: number }): number {
   return Math.max(0, Math.min(p.cr ?? 0, Math.min(p.w, p.h) / 2 - 1e-6));

@@ -228,6 +228,22 @@ await step("a sub-assembly takes one line in the drawing of the assembly, or its
   await page.click("#dd-close"); await settle(200);
 });
 
+await step("a drawing of more than 500 placed parts is refused at once, with a message that points to the sub-assemblies", async () => {
+  await page.evaluate(async () => {
+    const a = window.mill.asm;
+    const base = a.asm.instances.find((i) => !i.hidden);
+    const added = 501 - a.asm.instances.filter((i) => !i.hidden).length;
+    for (let k = 0; k < added; k++) a.asm.instances.push({ ...base, id: `big${k}`, group: undefined });
+    try {
+      await a.openDrawing();
+    } finally {
+      a.asm.instances.splice(a.asm.instances.length - added, added);
+    }
+  });
+  assert.match(await page.textContent("#toast"), /at most 500 placed parts; this assembly has 501\. Draw a sub-assembly instead/);
+  assert.equal(await page.locator("#drawdlg").count(), 0, "no dialog");
+});
+
 await step("a STEP file with several solids comes in as separate parts, each in its place", async () => {
   const size = await st("(() => { const t = document.querySelector('#partinfo').textContent; return t.match(/[\\d.]+ × [\\d.]+ × [\\d.]+/)[0]; })()");
   page.once("dialog", (d) => d.accept());
