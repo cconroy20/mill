@@ -1620,6 +1620,9 @@ export class FeatureImporter {
       const at = this.index.get(f.record.id) ?? 0;
       const prev = this.tree.features[at - 1];
       if (prev?.sketches.length) return this.sketchFrom(prev.sketches);
+      // A feature with no sketch at all (its outline chosen on model edges): the profile is read from its end cap in the
+      // stored solid, as for a sketch with no placement (see contour).
+      if (this.solid?.faces.some((g) => g.names.some((nm) => nm.some((x) => x.feature === f.record.id)))) return { name: f.record.name, id: -f.record.id, points: [], segments: [], on: null };
     }
     return this.sketchFrom(f.sketches);
   }
@@ -1656,7 +1659,9 @@ export class FeatureImporter {
     }
     const tol = 1e-6 * this.vt + 1e-6;
     // A direction read from the file stands, unless the caps showed the other (above).
-    if (versions.length === 2 && versions[1].other) versions = [versions[0]];
+    // A feature that starts at an offset from its sketch has its start cap on the profile plane, so the caps cannot show
+    // the direction: both are tried against the stored solid by volume (a tie goes to the direction in the file). Where the part cannot be measured (free-form walls), the direction in the file stands.
+    if (versions.length === 2 && versions[1].other && (!/^started /.test(versions[0].label) || this.splined || this.measureFails(adds))) versions = [versions[0]];
     if (versions.length === 1) {
       const v = versions[0];
       this.doc.push(v.feature);
@@ -2676,8 +2681,8 @@ export class FeatureImporter {
           versions.push({ label: `${why}${what}, through the part (no cap, no depth)`, feature: { ...base, distance: 1, throughAll: true, ...used } });
           return;
         }
-        if (!found && kind === "extrude") {
-          // A boss whose end left no cap, no depth and no flat face to run up to: the points the stored solid keeps for
+        if (kind === "extrude" && !(found && this.capsAgree(f, { ...base, distance: found, ...used } as ExtrudeFeature))) {
+          // A boss with no depth in its record: besides the nearest flat face (when there is one), the points the stored solid keeps for
           // the faces of the feature (a vertex of each wall) can lie at its far end. The depths they give are tried and
           // the stored solid decides (see choose).
           const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
@@ -2690,7 +2695,7 @@ export class FeatureImporter {
           hs.sort((x, y) => Math.abs(y) - Math.abs(x));
           const had = versions.length;
           for (const h of hs.slice(0, 3)) versions.push({ label: `${why}${what}, ${Math.abs(h).toPrecision(6)} mm (stored point)`, feature: { ...base, distance: Math.abs(h), ...(h < 0 ? { flip: true } : {}) } });
-          if (versions.length > had) return;
+          if (!found && versions.length > had) return;
         }
         if (!found) throw new Fail(`Mill cannot find the depth of an extrude ${what}`);
         versions.push({ label: `${why}${what}, ${found.toPrecision(6)} mm (found)`, feature: { ...base, distance: found, ...used } });
