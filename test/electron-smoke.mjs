@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+// The app runs out of sight (no window in view, no Dock icon); MILL_SHOW=1 shows it.
+if (!process.env.MILL_SHOW) process.env.MILL_HIDDEN = "1";
 
 const appPath = process.argv[2]; // optional: path to a packaged executable
 // A profile folder of its own: the test must not read or overwrite the part that is open in the real app.
@@ -26,6 +28,11 @@ try {
   throw err;
 }
 assert.ok(await page.evaluate(() => !!window.millNative), "native bridge present");
+// Under the tests the app stays out of sight: a transparent window that takes no clicks, and no Dock icon.
+if (process.env.MILL_HIDDEN === "1") {
+  const seen = await app.evaluate(({ app, BrowserWindow }) => ({ opacity: BrowserWindow.getAllWindows()[0]?.getOpacity(), dock: process.platform === "darwin" ? app.dock.isVisible() : false }));
+  assert.deepEqual(seen, { opacity: 0, dock: false }, "the window of a test launch is out of sight");
+}
 // A test machine may have no 3D graphics: the app then runs with an empty view, and the rest of this test still holds.
 console.log("3D graphics:", (await page.evaluate(() => window.mill.viewer.blind)) ? "not available on this machine (the app ran with an empty view)" : "yes");
 // The desktop app runs the native geometry kernel (unless MILL_KERNEL=wasm asks for the built-in one).

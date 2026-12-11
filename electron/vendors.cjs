@@ -75,11 +75,17 @@ function openVendorPart({ BrowserWindow, session, parent, folder, vendor, pn, us
     height: 900,
     title: `${VENDORS[vendor].name} ${pn}`,
     webPreferences: { partition: "persist:vendors", contextIsolation: true, nodeIntegration: false, sandbox: true },
+    // Under the desktop tests the window stays out of sight, as the main window does (MILL_HIDDEN in main.cjs).
+    ...(process.env.MILL_HIDDEN === "1" ? { show: false, opacity: 0 } : {}),
   });
+  if (process.env.MILL_HIDDEN === "1") {
+    win.setIgnoreMouseEvents(true);
+    win.showInactive();
+  }
   // The vendor's site sees an ordinary browser.
   if (userAgent) win.webContents.setUserAgent(userAgent);
   // Pages that open a new window for the download stay in this session.
-  win.webContents.setWindowOpenHandler(() => ({ action: "allow", overrideBrowserWindowOptions: { parent: win, webPreferences: { partition: "persist:vendors", sandbox: true } } }));
+  win.webContents.setWindowOpenHandler(() => ({ action: "allow", overrideBrowserWindowOptions: { parent: win, webPreferences: { partition: "persist:vendors", sandbox: true }, ...(process.env.MILL_HIDDEN === "1" ? { opacity: 0 } : {}) } }));
   return new Promise((resolve) => {
     let done = false;
     const finish = (v) => {
