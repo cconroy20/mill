@@ -7,7 +7,7 @@ import { domain, evalSpline, mapSpline, splitSpline } from "./spline.ts";
 import type { BSpline, SplineData } from "./spline.ts";
 
 /** A piece of an outline: a line or arc from a to b (bulge as in a profile: tan of a quarter of the angle, positive counterclockwise), or a whole circle. */
-type Piece = { a: V2; b: V2; bulge: number; spline?: SplineData } | { c: V2; r: number };
+type Piece = ({ a: V2; b: V2; bulge: number; spline?: SplineData } | { c: V2; r: number }) & { layer?: string };
 
 export interface OutlineImport {
   profiles: Profile[];
@@ -351,8 +351,11 @@ export function readDXF(text: string): { pieces: Piece[]; units: string; skipped
   };
   const all = (f: Pair[], code: number): number[] => f.filter((q) => q[0] === code).map((q) => parseFloat(q[1]));
   const rad = Math.PI / 180;
-  const emit = (e: Entity, m: Mat, depth: number): void => {
+  const emit = (e: Entity, m: Mat, depth: number, inherit?: string): void => {
     const f = e.f;
+    // A shape of a block on layer 0 takes the layer of the INSERT.
+    const own = f.find((q) => q[0] === 8)?.[1];
+    const layer = own === "0" && inherit !== undefined ? inherit : own;
     if (num(f, 67) === 1) return; // paper space
     // An entity drawn on a plane that faces away (extrusion along -z) is mirrored in x.
     const flip = num(f, 230, 1) < 0;
@@ -460,7 +463,7 @@ export function readDXF(text: string): { pieces: Piece[]; units: string; skipped
         const sy = num(f, 42, 1);
         // Place: move the base point of the block to the origin, scale, turn, move to the insertion point.
         const place = mul(mul([1, 0, 0, 1, num(f, 10), num(f, 20)], [Math.cos(t), Math.sin(t), -Math.sin(t), Math.cos(t), 0, 0]), mul([sx, 0, 0, sy, 0, 0], [1, 0, 0, 1, -block.base[0], -block.base[1]]));
-        for (const inner of block.items) emit(inner, mul(mm, place), depth + 1);
+        for (const inner of block.items) emit(inner, mul(mm, place), depth + 1, layer);
         return;
       }
       case "POINT":
@@ -472,7 +475,9 @@ export function readDXF(text: string): { pieces: Piece[]; units: string; skipped
         skipped[e.kind] = (skipped[e.kind] ?? 0) + 1;
         return;
     }
+    const from = pieces.length;
     for (const p of local) movePiece(p, mm, pieces);
+    if (layer !== undefined) for (let k = from; k < pieces.length; k++) pieces[k].layer = layer;
   };
   for (const e of entities(section("ENTITIES"))) emit(e, [scale, 0, 0, scale, 0, 0], 0);
   return { pieces, units, skipped };
@@ -748,6 +753,26 @@ export function outlineKind(name: string, text: string): "dxf" | "svg" | null {
   if (/<svg[\s>]/i.test(head)) return "svg";
   if (/^\s*0\s*\r?\n\s*SECTION\s*\r?\n/.test(head)) return "dxf";
   return null;
+}
+
+/**
+ * The outlines of a DXF file, joined within each layer (shapes on different layers are never joined), each shape
+ * tagged with the name of its layer in `layer`. The pieces of an entity with no layer go to layer "0".
+ */
+export function importDXFLayers(text: string): OutlineImport & { layers: string[] } {
+  const { pieces, units, skipped } = readDXF(text);
+  const names: string[] = [];
+  for (const p of pieces) if (!names.includes(p.layer ?? "0")) names.push(p.layer ?? "0");
+  const profiles: Profile[] = [];
+  let closed = 0;
+  let open = 0;
+  for (const name of names) {
+    const r = joinPieces(pieces.filter((p) => (p.layer ?? "0") === name));
+    for (const q of r.profiles) profiles.push({ ...q, layer: name });
+    closed += r.closed;
+    open += r.open;
+  }
+  return { profiles, closed, open, units, skipped, layers: names };
 }
 
 /** The outlines of a DXF or SVG file as the shapes of one profile, in millimeters. */

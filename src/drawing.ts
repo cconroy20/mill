@@ -162,17 +162,17 @@ export { SHEETS, SCALES, scaleLabel };
 const MARGIN = 10; // sheet edge to border
 const PAD = 8; // border to content
 const CAP = 0.718; // cap height of Helvetica, per em
-const TEXT_H = 4.2; // dimensions, callouts and notes: capitals 3 mm tall, the ASME minimum
+export const TEXT_H = 4.2; // dimensions, callouts and notes: capitals 3 mm tall, the ASME minimum
 const TOL_H = TEXT_H; // tolerances stand as tall as the dimension they follow
 const TOL_GAP = 1.2; // between the two rows of stacked limits
 const VIEW_H = 8.2; // section and detail labels, cutting-plane and detail letters: capitals 5.9 mm tall
 const LABEL_H = 2.8; // field labels of the title block: capitals 2 mm tall
-const ARROW_L = 3;
-const ARROW_W = 0.5; // half width
+export const ARROW_L = 3;
+export const ARROW_W = 0.5; // half width
 const DIM_OFF0 = 10; // view edge to the first dimension line
 const SP = 8; // between stacked dimension lines
-const EXT_GAP = 1.3; // between the part and an extension line
-const EXT_OVER = 3.2; // an extension line runs this far past its dimension line
+export const EXT_GAP = 1.3; // between the part and an extension line
+export const EXT_OVER = 3.2; // an extension line runs this far past its dimension line
 const GROOVE_DETAIL_OPEN = 5; // paper mm: grooves narrower than this on the sheet get a detail view
 const GROOVE_DETAIL_R = 36; // paper mm: the largest radius of the circle of a groove detail, at the largest round scale
 const GROOVE_DETAIL_PAD = 12; // paper mm: room beside and above the circle of a groove detail for its angles
@@ -193,8 +193,8 @@ function detailScale(v: number): number {
   const p = 10 ** Math.floor(Math.log10(v));
   return [8, 5, 4, 2.5, 2, 1].map((k) => k * p).find((q) => q <= v + 1e-9) ?? p;
 }
-const TEXT_CLR = 1; // a dimension line stops this far short of its text
-const SHOULDER = 6; // horizontal end of a leader
+export const TEXT_CLR = 1; // a dimension line stops this far short of its text
+export const SHOULDER = 6; // horizontal end of a leader
 const GAP_X = 12; // clearance between the dimensions of the front view and of the right view
 const GAP_Y = 14; // clearance between the front and top views beyond their dimensions
 // Center marks: a solid cross at the center, a gap, then center-line arms that reach CM_OVER beyond the circle.
@@ -2068,6 +2068,43 @@ function emitSide(c: Ctx, pv: Placed, side: Side, items: Item[], st: DrawingSett
   const ov = (it: Item) => (it.key ? st.overrides[it.key] : undefined);
   const pos = ordinatesOf(items, st.dimStyle);
   let ordDepth: number | null = null;
+  // The outline of the view nearest the side, along the line of an ordinate at q (paper mm along the side): where no
+  // line comes within 1.5 mm of the ordinate at the view edge (the top of a leg, seen from the end), the extension line
+  // starts at the outline. A face drafted a little short of the edge keeps the start at the edge.
+  const outline = pos.length ? pv.prims.filter((p) => p.layer === "VISIBLE").flatMap((p) => segsOf(p)) : [];
+  const touchesEdge = (q: number): boolean => {
+    const lo = Math.min(edge, edge - sg);
+    const hi = Math.max(edge, edge - sg);
+    return outline.some(([a, b]) => {
+      const [A, B] = horizontal ? [a[0], b[0]] : [a[1], b[1]];
+      const [ca, cb] = horizontal ? [a[1], b[1]] : [a[0], b[0]];
+      let t0 = 0;
+      let t1 = 1;
+      if (Math.abs(cb - ca) < 1e-9) {
+        if (ca < lo - 1e-6 || ca > hi + 1e-6) return false;
+      } else {
+        const ta = (lo - ca) / (cb - ca);
+        const tb = (hi - ca) / (cb - ca);
+        t0 = Math.max(0, Math.min(ta, tb));
+        t1 = Math.min(1, Math.max(ta, tb));
+        if (t0 > t1) return false;
+      }
+      const x0 = A + (B - A) * t0;
+      const x1 = A + (B - A) * t1;
+      return q >= Math.min(x0, x1) - 1.5 && q <= Math.max(x0, x1) + 1.5;
+    });
+  };
+  const outlineAt = (q: number): number => {
+    let best: number | null = null;
+    for (const [a, b] of outline) {
+      const [A, B] = horizontal ? [a[0], b[0]] : [a[1], b[1]];
+      const [ca, cb] = horizontal ? [a[1], b[1]] : [a[0], b[0]];
+      if (Math.min(A, B) > q + 0.05 || Math.max(A, B) < q - 0.05) continue;
+      const c = Math.abs(B - A) < 1e-9 ? (sg > 0 ? Math.max(ca, cb) : Math.min(ca, cb)) : ca + (cb - ca) * Math.max(0, Math.min(1, (q - A) / (B - A)));
+      if (best === null || sg * (c - best) > 0) best = c;
+    }
+    return best === null || sg * (edge - best) < 1 ? edge : best;
+  };
   if (pos.length) {
     const set = withDatum(pos, datum);
     const plan = ordinatePlan(set, st, s);
@@ -2077,7 +2114,7 @@ function emitSide(c: Ctx, pv: Placed, side: Side, items: Item[], st: DrawingSett
       const q = along(it.b);
       const d = plan.shift.get(it) ?? 0;
       const p = q + d;
-      const from = it.eb === null ? edge : across(it.eb) + sg * (it.pad ?? 0);
+      const from = it.eb === null ? (touchesEdge(q) ? edge : outlineAt(q)) : across(it.eb) + sg * (it.pad ?? 0);
       const label = itemLabel(it, st);
       const key = it.key;
       const P = (al: number, cr: number): V2 => (horizontal ? [al, cr] : [cr, al]);
@@ -4766,6 +4803,84 @@ function viewsOf(body: any, opts: { section: boolean; axis: "x" | "y"; offset: n
     kept.set(key, v);
   }
   return v;
+}
+
+/** The words of the title block of a sheet that has no views: a flat layout, drawn at one scale. */
+export interface FrameInfo {
+  name: string;
+  size: string;
+  scale: number;
+  number?: string;
+  drawnBy?: string;
+  revision?: string;
+  /** ISO date; today by default. */
+  date?: string;
+  units?: "mm" | "in";
+}
+
+/** The height of the title block of `sheetFrame`, mm. */
+export const FRAME_TB_H = 14 + 11 + 11;
+
+/**
+ * The border and the title block of a sheet of the given size (landscape, mm), as the drawing sheets of parts have
+ * them: the border, then the part name over a row of scale, units, date, size and sheet, over a row of drawn by,
+ * drawing number and revision, lower right. `drawing` is the area inside the border and above the title block.
+ */
+export function sheetFrame(w: number, h: number, info: FrameInfo): { prims: SheetPrim[]; drawing: { x0: number; y0: number; x1: number; y1: number } } {
+  const prims: SheetPrim[] = [];
+  const line = (a: V2, b: V2, layer: string) => prims.push({ t: "line", a, b, layer });
+  const rect = (x0: number, y0: number, x1: number, y1: number, layer: string) => {
+    line([x0, y0], [x1, y0], layer);
+    line([x1, y0], [x1, y1], layer);
+    line([x1, y1], [x0, y1], layer);
+    line([x0, y1], [x0, y0], layer);
+  };
+  const bx0 = MARGIN;
+  const by0 = MARGIN;
+  const bx1 = w - MARGIN;
+  const by1 = h - MARGIN;
+  rect(bx0, by0, bx1, by1, "BORDER");
+  const tx0 = bx1 - TB_W;
+  const rows: { h: number; cells: { w: number; label: string; value: string; big?: boolean }[] }[] = [
+    { h: 14, cells: [{ w: TB_W, label: "PART", value: caps(info.name || "Untitled"), big: true }] },
+    {
+      h: 11,
+      cells: [
+        { w: 28, label: "SCALE", value: scaleLabel(info.scale) },
+        { w: 28, label: "UNITS", value: info.units === "in" ? "IN [MM]" : "MM" },
+        { w: 38, label: "DATE", value: info.date ?? isoDate() },
+        { w: 24, label: "SIZE", value: info.size },
+        { w: 32, label: "SHEET", value: "1 OF 1" },
+      ],
+    },
+    {
+      h: 11,
+      cells: [
+        { w: 55, label: "DRAWN BY", value: caps(info.drawnBy ?? "") },
+        { w: 65, label: "DRAWING NUMBER", value: caps(info.number ?? ""), big: true },
+        { w: 30, label: "REV", value: caps(info.revision ?? "") },
+      ],
+    },
+  ];
+  rect(tx0, by0, bx1, by0 + FRAME_TB_H, "TITLE");
+  let ytop = by0 + FRAME_TB_H;
+  rows.forEach((row, ri) => {
+    const ybot = ytop - row.h;
+    if (ri > 0) line([tx0, ytop], [bx1, ytop], "TITLE");
+    let cx = tx0;
+    row.cells.forEach((cell, ci) => {
+      if (ci > 0) line([cx, ytop], [cx, ybot], "TITLE");
+      prims.push({ t: "text", p: [cx + 1.5, ytop - 3.2], h: LABEL_H, s: cell.label, layer: "TITLE" });
+      let th = cell.big ? 6.35 : TEXT_H;
+      while (th > 2.2 && textWidth(cell.value, th) > cell.w - 3) th -= 0.25;
+      let value = cell.value;
+      while (value.length > 1 && textWidth(value, th) > cell.w - 3) value = value.slice(0, -2) + "~";
+      prims.push({ t: "text", p: [cx + 1.5, ybot + 2.6], h: th, s: value, layer: "TITLE" });
+      cx += cell.w;
+    });
+    ytop = ybot;
+  });
+  return { prims, drawing: { x0: bx0 + PAD, y0: by0 + FRAME_TB_H + PAD, x1: bx1 - PAD, y1: by1 - PAD } };
 }
 
 /** The sheets of a drawing: the first and those after it. */

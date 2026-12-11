@@ -111,9 +111,9 @@ test("drawing DXF: block with holes", () => {
   // Dimensions and callouts.
   const dim = texts(prims, "DIMENSIONS");
   for (const v of ["80.0", "50.0", "12.0"]) assert.ok(dim.includes(v), `dimension ${v}`);
-  assert.ok(dim.includes("4X DIA 6.0"), dim.join("|"));
-  assert.ok(dim.includes("DIA 12.0"), dim.join("|"));
-  assert.equal(dim.filter((t) => t.includes("DIA")).length, 2, "one callout per diameter in the top view");
+  assert.ok(dim.includes("4X \u00d86.0"), dim.join("|"));
+  assert.ok(dim.includes("\u00d812.0"), dim.join("|"));
+  assert.equal(dim.filter((t) => t.includes("\u00d8")).length, 2, "one callout per diameter in the top view");
   assert.ok(prims.some((p) => p.t === "tri" && p.layer === "DIMENSIONS"), "arrowheads");
 
   // Hidden lines are on their own dashed layer; visible lines are not.
@@ -343,7 +343,7 @@ test("hidden, toleranced and annotated dimensions follow the overrides", () => {
   assert.equal(upper.rot, main.rot, "limits turned with the value");
   // The files carry the same texts.
   const dxf = parseDXFSheet(sheetToDXF(sheet));
-  assert.ok(texts(dxf, "DIMENSIONS").includes("40 +/-0.05"));
+  assert.ok(texts(dxf, "DIMENSIONS").includes("40 \u00b10.05"));
   const pdf = Buffer.from(sheetToPDF(sheet)).toString("latin1");
   assert.ok(pdf.includes("(40 \\2610.05)"));
   // Hiding a callout.
@@ -662,6 +662,32 @@ test("ordinates: a count on a shared ordinate, the overall size as the last one,
     assert.ok(!(a.x0 < b.x1 - 0.05 && b.x0 < a.x1 - 0.05 && a.y0 < b.y1 - 0.05 && b.y0 < a.y1 - 0.05), "dimension texts do not overlap");
   }
   close.dispose();
+});
+
+test("ordinates: an extension line starts at the outline where the feature stands short of the view edge", () => {
+  // An L seen from its end: the top of the upright leg stands far from the side where the heights are given.
+  const YZ = { kind: "base", name: "YZ" };
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: YZ, profiles: [{ type: "poly", pts: [[0, 0], [29.8, 0], [29.8, 3.4], [3.4, 3.4], [3.4, 23.76], [0, 23.76]] }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 25, op: "add" },
+  ]);
+  const sh = drawingSheet(eng.body, { name: "l", date: "x" });
+  const d = sh.dims.find((q) => q.text === "23.76");
+  assert.ok(d, sh.dims.map((q) => q.text).join(" "));
+  const frame = sh.frames.find((f) => f.name === d.grp?.slice(5));
+  assert.ok(frame, d.grp);
+  // The paper height of the top of the leg, and the visible line along it.
+  const ends = (p: SheetPrim) => [lineOf(p).a, lineOf(p).b];
+  const top = sh.prims.filter((p) => p.t === "line" && p.layer === "VISIBLE" && p.grp === d.grp && ends(p).every((q) => Math.abs(q[1] - frame.box.y1) < 1e-3));
+  assert.equal(top.length, 1, "the top of the leg");
+  const leg = ends(top[0]).map((q) => q[0]);
+  // The extension line runs at that height, from just beside the leg.
+  const ext = sh.prims.filter((p) => p.t === "line" && p.key === d.key);
+  const xs = ext.flatMap((p) => ends(p).filter((q) => Math.abs(q[1] - frame.box.y1) < 1e-3).map((q) => q[0]));
+  const side = Math.min(...xs) > Math.max(...leg) ? 1 : -1;
+  const near = side > 0 ? Math.min(...xs) - Math.max(...leg) : Math.min(...leg) - Math.max(...xs);
+  assert.ok(near > 0 && near < 2, `the extension line starts ${near} mm from the leg`);
+  eng.dispose();
 });
 
 test("slots: one center, one length and one width for each size, with full radii", () => {

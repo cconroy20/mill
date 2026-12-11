@@ -64,7 +64,20 @@ type ShapeExprs = {
    * edge again on every rebuild and rewrites the shape, so dimensions to the shape follow the part.
    */
   external?: EdgeSig;
+  /** The layer of a shape of a 2D design, by layer id (see TwoDSettings). */
+  layer?: string;
+  /** Hatching of the region of a closed shape (twodhatch.ts). */
+  hatch?: Hatch;
+  /** A diameter (circle, slot) or radius callout of the shape on the sheet of a 2D design. */
+  callout?: "d" | "r";
 };
+
+/** Hatching: parallel lines (or two crossing sets) `spacing` mm apart at `angle` degrees. */
+export interface Hatch {
+  pattern: "lines" | "cross";
+  spacing: number;
+  angle: number;
+}
 
 export type Profile = ShapeExprs & ProfileShape;
 type ProfileShape =
@@ -305,6 +318,105 @@ export interface SheetFeature extends FeatureBase, BodyScope {
   width: number;
   kFactor: number;
   flip?: boolean;
+  /** The relief cut where a flange is narrower than its edge (default: rectangular, one thickness wide and deep). */
+  relief?: { kind: "rect" | "round"; width: number; depth: number };
+  /** What the sheet metal check enforces. A limit that is absent is not checked. */
+  limits?: { minFlange?: number; holeToBend?: number; minHole?: number; holeToEdge?: number };
+}
+
+/**
+ * A flange on a straight outer edge of a sheet metal panel. The flange turns toward the face of the sheet that the edge
+ * was picked on (the other face with `flip`) by `angle` degrees. `length` runs from the outer virtual sharp of the bend
+ * to the free end. The position tells where the bend sits: "inside" puts the outer face of a flange of 90 degrees flush
+ * with the end of the panel, "outside" the inner face, "bend" starts the bend at the end of the panel. `start` and
+ * `end` stop the flange short of the ends of the edge.
+ */
+export interface EdgeFlangeFeature extends FeatureBase {
+  type: "edgeflange";
+  edge: EdgeSig;
+  angle: number;
+  length: number;
+  position: "inside" | "outside" | "bend";
+  flip?: boolean;
+  start?: number;
+  end?: number;
+}
+
+/**
+ * Edge flanges along a chain of straight outer edges of a sheet metal panel, each edge meeting the next at a corner, with a
+ * miter at each corner. `edges` lie in order along the chain; the angle, length and position are those of an edge flange.
+ */
+export interface MiterFlangeFeature extends FeatureBase {
+  type: "miterflange";
+  edges: EdgeSig[];
+  angle: number;
+  length: number;
+  position: "inside" | "outside" | "bend";
+  flip?: boolean;
+}
+
+/**
+ * A hem on a straight outer edge of a sheet metal panel: the edge folds back flat against the panel, `length` long past
+ * the bend. A closed hem has no room between the flange and the panel; an open hem leaves `gap`.
+ */
+export interface HemFeature extends FeatureBase {
+  type: "hem";
+  edge: EdgeSig;
+  kind: "closed" | "open";
+  length: number;
+  gap: number;
+  flip?: boolean;
+  start?: number;
+  end?: number;
+}
+
+/**
+ * A jog: two bends of one angle in opposite senses along the first line of a profile on a panel, which carry the part
+ * on the `side` of the line a height `offset` (mm, between the two flat parts) up (a positive angle) or down.
+ */
+export interface JogFeature extends FeatureBase {
+  type: "jog";
+  sketch: string;
+  angle: number;
+  side: 1 | -1;
+  offset: number;
+}
+
+/**
+ * A corner where two edge flanges `a` and `b` (ids of edge flange features) of one panel meet. Each flange is shortened
+ * at the corner so that the bend zones of the two do not overlap in the flat, `gap` apart. "gap" shortens both
+ * flanges; "overlap" lets `a` run to the corner and shortens `b`. `relief` cuts a square or a circle of `size` in the
+ * panel at the corner, or none (a tear).
+ */
+export interface CornerFeature extends FeatureBase {
+  type: "corner";
+  a: string;
+  b: string;
+  relief: "rect" | "round" | "tear";
+  size?: number;
+  close: "gap" | "overlap";
+  gap: number;
+}
+
+/**
+ * A bend along a line of a profile on a flat panel of the sheet. The line must lie in the plane of the panel. `side`
+ * is +1 to move the part of the panel left of the line (first end to second, seen from the face the normal points out
+ * of), -1 for the part right of it. A positive `angle` (degrees) turns that part toward the normal, a negative one away.
+ */
+export interface SketchBendFeature extends FeatureBase {
+  type: "sketchbend";
+  sketch: string;
+  angle: number;
+  side: 1 | -1;
+}
+
+/**
+ * A cut or a hole through the sheet, from the closed shapes of a profile on a panel: square to the panel, laid on the
+ * flat sheet, so that a cut across a bend is a cut in the flat panels and in the bend.
+ */
+export interface SheetCutFeature extends FeatureBase {
+  type: "sheetcut";
+  sketch: string;
 }
 
 /**
@@ -576,6 +688,13 @@ export type Feature =
   | SweepFeature
   | HelixFeature
   | SheetFeature
+  | EdgeFlangeFeature
+  | MiterFlangeFeature
+  | SketchBendFeature
+  | CornerFeature
+  | HemFeature
+  | JogFeature
+  | SheetCutFeature
   | LoftFeature
   | FilletFeature
   | ChamferFeature
@@ -639,6 +758,55 @@ export interface PartDocument {
   config?: string;
   /** Drawing sheet choices (Export > Drawing); missing fields take the defaults of drawingOf. */
   drawing?: Partial<DrawingSettings>;
+  /**
+   * Present when the document in memory is a 2D design (twod.ts): the one sketch feature holds its shapes, and this
+   * holds the layers and the sheet choices. A 2D design is written to a file as a TwoDDocument.
+   */
+  twod?: TwoDSettings;
+}
+
+// ---------- 2D designs ----------
+
+/** A layer of a 2D design. Shapes name their layer by `id`; the name is what a DXF file carries. */
+export interface Layer {
+  id: string;
+  name: string;
+  /** Display color, "#rrggbb". */
+  color: string;
+  visible: boolean;
+  locked: boolean;
+}
+
+/** The choices for the sheet of the PDF of a 2D design. A scale of 0 fits the design to the sheet. */
+export interface TwoDSheet {
+  size: SheetSize;
+  scale: number;
+  number: string;
+  drawnBy: string;
+  revision: string;
+  /** Draw the dimensions and callouts of the design on the sheet. */
+  dimensions: boolean;
+}
+
+/** What a 2D design holds besides its shapes. */
+export interface TwoDSettings {
+  layers: Layer[];
+  /** The id of the layer that new shapes go to. */
+  current: string;
+  sheet?: Partial<TwoDSheet>;
+}
+
+/** The file format of a 2D design: shapes and dimensions as a profile holds them, and the layers. */
+export interface TwoDDocument {
+  format: "mill-2d";
+  version: 1;
+  name: string;
+  units: "mm" | "in";
+  profiles: Profile[];
+  dims?: SketchDim[];
+  layers: Layer[];
+  current: string;
+  sheet?: Partial<TwoDSheet>;
 }
 
 // ---------- drawing sheet settings ----------

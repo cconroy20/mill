@@ -151,6 +151,10 @@ export interface FlatPattern {
   w: number;
   h: number;
   bends: { angle: number; up: boolean; r: number }[];
+  /** Where each bend is numbered in a drawing: the bend number (from 1, as in `bends`) and a point at the middle of its line. */
+  labels?: { n: number; at: V2 }[];
+  /** The thickness of the sheet (mm). */
+  thickness?: number;
 }
 
 const tuple = (v: any): V3 => {
@@ -159,7 +163,7 @@ const tuple = (v: any): V3 => {
   return out;
 };
 
-function shiftPrim(p: SheetPrim, dx: number, dy: number): SheetPrim {
+export function shiftPrim(p: SheetPrim, dx: number, dy: number): SheetPrim {
   const m = (q: V2): V2 => [q[0] + dx, q[1] + dy];
   switch (p.t) {
     case "line":
@@ -177,7 +181,7 @@ function shiftPrim(p: SheetPrim, dx: number, dy: number): SheetPrim {
 }
 
 /** Lines that continue one another end to end, joined into one: a wall and a bend side by side make one straight side. */
-function joinLines(prims: SheetPrim[]): SheetPrim[] {
+export function joinLines(prims: SheetPrim[]): SheetPrim[] {
   type L = Extract<SheetPrim, { t: "line" }>;
   const lines = prims.filter((p): p is L => p.t === "line").map((p) => ({ ...p }));
   const rest = prims.filter((p) => p.t !== "line");
@@ -206,104 +210,4 @@ function joinLines(prims: SheetPrim[]): SheetPrim[] {
     }
   }
   return [...lines, ...rest];
-}
-
-/** The flat pattern of the sheet from the finished solid. */
-export function flatPattern(body: any, info: SheetInfo): FlatPattern {
-  if (!body) throw new Error("There is no solid");
-  const { frame, s, t } = info;
-  const sec = info.section;
-  const [bmin, bmax] = body.boundingBox.bounds as [V3, V3];
-  const tol = 1e-6 * (1 + Math.hypot(bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]));
-  const dir3 = (v: V2): V3 => add(scale(frame.x, v[0]), scale(frame.y, v[1]));
-  const inPlane = (p: V3): V2 => [dot(sub(p, frame.o), frame.x), dot(sub(p, frame.o), frame.y)];
-  const across = (p: V3): number => s * dot(sub(p, frame.o), frame.n);
-  // Each wall laid flat: a frame for edgePrim whose x runs along the flat sheet and whose y runs across it.
-  const wallFrames = (sec?.walls ?? []).map((w) => {
-    const start = toWorld(frame, w.s);
-    const u = dir3(w.u);
-    const outward = dir3([s * w.u[1], -s * w.u[0]]);
-    return { w, start, u, outward, flat: { o: sub(start, scale(u, w.x)), x: u, y: scale(frame.n, s), n: outward } as Frame };
-  });
-  const pieces: { hash: number; prim: Prim; bend?: number }[] = [];
-  for (const face of body.faces as any[]) {
-    const type = face.geomType as string;
-    if (type === "PLANE") {
-      const c = tuple(face.center);
-      const nrm = unit(tuple(face.normalAt()));
-      let flat: Frame | null = null;
-      if (!sec) {
-        // A flat plate is seen from the side its normal points to, as the profile was drawn.
-        if (dot(nrm, frame.n) > 1 - 1e-6 && Math.abs(dot(sub(c, frame.o), frame.n) - (s > 0 ? t : 0)) < tol) flat = frame;
-      } else {
-        const hit = wallFrames.find((wf) => {
-          if (dot(nrm, wf.outward) < 1 - 1e-6 || Math.abs(dot(sub(c, wf.start), wf.outward)) > tol) return false;
-          const along = dot(sub(c, wf.start), wf.u);
-          return along > -tol && along < wf.w.len + tol;
-        });
-        if (hit) flat = hit.flat;
-      }
-      if (!flat) continue;
-      for (const e of face.edges as any[]) pieces.push({ hash: e.hashCode, prim: edgePrim(e, flat) });
-    } else if (type === "CYLINDRE" && sec) {
-      const ax = K.cylinderAxis(face);
-      if (!ax || Math.abs(Math.abs(dot(unit(ax.d), frame.n)) - 1) > 1e-6) continue;
-      const c2 = inPlane(ax.p);
-      const j = sec.bends.findIndex((b) => Math.abs(ax.r - b.rA) < tol && Math.hypot(c2[0] - b.c[0], c2[1] - b.c[1]) < tol);
-      if (j < 0) continue;
-      const b = sec.bends[j];
-      const v0: V2 = [b.a[0] - b.c[0], b.a[1] - b.c[1]];
-      const unroll = (p: V3): V2 => {
-        const q = inPlane(p);
-        const v: V2 = [q[0] - b.c[0], q[1] - b.c[1]];
-        const alpha = Math.max(0, Math.min(b.angle, b.turn * Math.atan2(cross2(v0, v), dot2(v0, v))));
-        return [b.x + (alpha / b.angle) * b.len, across(p)];
-      };
-      for (const e of face.edges as any[]) {
-        const steps = e.geomType === "LINE" ? 1 : 24;
-        const pts: V2[] = [];
-        for (let i = 0; i <= steps; i++) pts.push(unroll(tuple(e.pointAt(i / steps))));
-        const a = pts[0];
-        const z = pts[pts.length - 1];
-        const chord = Math.hypot(z[0] - a[0], z[1] - a[1]);
-        const bow = Math.max(...pts.map((q) => Math.abs(cross2([z[0] - a[0], z[1] - a[1]], [q[0] - a[0], q[1] - a[1]])) / (chord || 1)));
-        pieces.push({ hash: e.hashCode, bend: j, prim: chord > 1e-9 && bow < 1e-6 ? { t: "line", a, b: z } : { t: "poly", pts, closed: false } });
-      }
-    }
-  }
-  // An edge that two of the faces share is where a wall meets a bend: inside the sheet, not part of the outline.
-  const count = new Map<number, number>();
-  for (const p of pieces) count.set(p.hash, (count.get(p.hash) ?? 0) + 1);
-  const outline = joinLines(pieces.filter((p) => count.get(p.hash) === 1).map((p) => ({ ...p.prim, layer: "OUTLINE" })));
-  if (!outline.length) throw new Error("The flat pattern found no face of the sheet. A feature after the sheet may have moved the part");
-  let x0 = Infinity;
-  let y0 = Infinity;
-  let x1 = -Infinity;
-  let y1 = -Infinity;
-  for (const p of outline) {
-    for (const [a, b] of primSegments(p as Prim)) {
-      x0 = Math.min(x0, a[0], b[0]);
-      x1 = Math.max(x1, a[0], b[0]);
-      y0 = Math.min(y0, a[1], b[1]);
-      y1 = Math.max(y1, a[1], b[1]);
-    }
-  }
-  const marks: SheetPrim[] = [];
-  const bends: FlatPattern["bends"] = [];
-  (sec?.bends ?? []).forEach((b, j) => {
-    // The bend line runs across the middle of the bend, over the stretch of the bend that is left.
-    const ys = pieces.filter((p) => p.bend === j).flatMap((p) => primSegments(p.prim).flat().map((q) => q[1]));
-    if (!ys.length) return;
-    const x = b.x + b.len / 2;
-    const lo = Math.min(...ys);
-    const hi = Math.max(...ys);
-    const deg = Math.round(((b.angle * 180) / Math.PI) * 10) / 10;
-    const r = b.up ? b.rA : b.rA - t;
-    bends.push({ angle: deg, up: b.up, r });
-    marks.push({ t: "line", a: [x, lo], b: [x, hi], layer: "BEND" });
-    // The note runs along the bend line, at most 2.5 mm high and short enough to stay within the line.
-    const th = Math.max(0.5, Math.min(2.5, 0.07 * (hi - lo)));
-    marks.push({ t: "text", p: [x - 0.4 * th, (lo + hi) / 2], h: th, s: `${b.up ? "UP" : "DOWN"} ${deg}° R${mm(r)}`, rot: 90, align: "c", layer: "NOTES" });
-  });
-  return { prims: [...outline, ...marks].map((p) => shiftPrim(p, -x0, -y0)), w: x1 - x0, h: y1 - y0, bends };
 }
