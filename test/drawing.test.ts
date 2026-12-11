@@ -850,7 +850,7 @@ test("geometric tolerancing of a turned part: the end face is A, the outline B; 
   eng.dispose();
 });
 
-test("angles: a groove's included angle with a count, a sloped face from the nearer axis, chamfers left to their callouts", () => {
+test("angles and positions of sloped faces: grooves by included angle and apex, other slopes by angle and one end, chamfers by callout", () => {
   const prism = (pts: number[][], h: number) =>
     build([
       { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "poly", pts }] },
@@ -859,6 +859,7 @@ test("angles: a groove's included angle with a count, a sloped face from the nea
   const meta = { name: "a", date: "x" };
   const angles = (sh: Sheet) => sh.dims.filter((d) => d.key.startsWith("ang:")).map((d) => d.text);
   const chamfers = (sh: Sheet) => sh.dims.filter((d) => d.key.startsWith("chamfer:")).map((d) => d.text);
+  const positions = (sh: Sheet) => sh.dims.filter((d) => /^(vee|slope):/.test(d.key)).map((d) => `${d.key}=${d.text}`).sort();
   // Two 60 degree grooves and a 15 degree ramp, seen edge-on in the top view.
   const d60 = 4 / Math.tan(Math.PI / 6);
   const run15 = 3 / Math.tan(Math.PI / 12);
@@ -867,25 +868,39 @@ test("angles: a groove's included angle with a count, a sloped face from the nea
   assert.equal(inv.slopes.length, 5);
   const sh = drawingSheet(eng.body, meta, undefined, inv);
   assert.deepEqual(sh.dims.filter((d) => d.key.startsWith("ang:")).map((d) => [d.key, d.text]), [["ang:top:v:60", "2X 60.0°"], ["ang:top:s:15h", "15.0°"]]);
+  // The grooves by the center and the depth of each apex, the ramp by the height of its end at the side of the part.
+  assert.deepEqual(positions(sh), ["slope:top:y:17=17.0", "vee:top:x:18=18.0", "vee:top:x:8=8.0", "vee:top:y:13.07=2X 13.1"]);
+  const center = sh.prims.find((p) => p.t === "line" && p.key === "vee:top:x:8" && Math.abs(p.a[0] - p.b[0]) < 1e-6) as Extract<SheetPrim, { t: "line" }>;
+  assert.ok(center, "the extension line of a groove center rises from the apex");
   assert.deepEqual(gapsOf(inv, sh.cover), []);
   // With geometric tolerancing the angles are basic, in a box; a saved drawing without it gives them plain.
   const saved = drawingSheet(eng.body, meta, {}, inv);
   const lines = (s: Sheet, key: string) => s.prims.filter((p) => p.key === key && p.t === "line").length;
   assert.equal(lines(sh, "ang:top:v:60") - lines(saved, "ang:top:v:60"), 4);
+  assert.equal(lines(sh, "vee:top:x:8") - lines(saved, "vee:top:x:8"), 4);
   // A hidden angle is a gap of the check, and showing it again closes the gap.
   const hide = { overrides: { "ang:top:s:15h": { hidden: true } } };
   const hid = drawingSheet(eng.body, meta, hide, inv);
   assert.deepEqual(angles(hid), ["2X 60°"]);
   assert.deepEqual(gapsOf(inv, hid.cover).map((g) => g.text), ["Face sloped 15° from x, seen along z: no angle"]);
   assert.deepEqual(drawingCheck(eng.body, meta, hide, inv).rows.map((r) => r.fix?.show), ["ang:top:s:15h"]);
+  // So is a hidden position.
+  const hideAt = { overrides: { "slope:top:y:17": { hidden: true } } };
+  assert.deepEqual(gapsOf(inv, drawingSheet(eng.body, meta, hideAt, inv).cover).map((g) => g.text), ["Face sloped 15° from x, seen along z: not located"]);
+  assert.deepEqual(drawingCheck(eng.body, meta, hideAt, inv).rows.map((r) => r.fix?.show), ["slope:top:y:17"]);
   eng.dispose();
   // The sides of a 90 degree groove, and of a 90 degree roof, take an angle and no chamfer callout.
-  for (const [pts, key] of [[[[0, 0], [30, 0], [30, 10], [19, 10], [15, 6], [11, 10], [0, 10]], "ang:top:v:90"], [[[0, 0], [20, 0], [20, 10], [10, 20], [0, 10]], "ang:top:v:90"]] as const) {
-    eng = prism(pts as any, 8);
+  const v90: [number[][], string, string[]][] = [
+    [[[0, 0], [30, 0], [30, 10], [19, 10], [15, 6], [11, 10], [0, 10]], "ang:top:v:90", ["vee:top:x:15=15.0", "vee:top:y:6=6.0"]],
+    [[[0, 0], [20, 0], [20, 10], [10, 20], [0, 10]], "ang:top:v:90", ["vee:top:x:10=10.0"]],
+  ];
+  for (const [pts, key, at] of v90) {
+    eng = prism(pts, 8);
     inv = inventory(eng.body, eng.recognizeHoles());
     const s = drawingSheet(eng.body, meta, undefined, inv);
     assert.deepEqual(s.dims.filter((d) => d.key.startsWith("ang:")).map((d) => [d.key, d.text]), [[key, "90.0°"]]);
     assert.deepEqual(chamfers(s), []);
+    assert.deepEqual(positions(s), at);
     assert.deepEqual(gapsOf(inv, s.cover), []);
     eng.dispose();
   }
@@ -899,13 +914,25 @@ test("angles: a groove's included angle with a count, a sloped face from the nea
   eng = prism([[0, 0], [30, 0], [30, 7], [30 - b, 10], [b, 10], [0, 7]], 8);
   inv = inventory(eng.body, eng.recognizeHoles());
   s = drawingSheet(eng.body, meta, undefined, inv);
-  assert.deepEqual([angles(s), chamfers(s), gapsOf(inv, s.cover)], [["2X 30.0°"], [], []]);
+  assert.deepEqual([angles(s), chamfers(s), positions(s), gapsOf(inv, s.cover)], [["2X 30.0°"], [], ["slope:top:y:7=2X 7.0"], []]);
+  eng.dispose();
+  // A slot with drafted walls: the walls nearly parallel, each given by its own angle from the vertical.
+  eng = prism([[0, 0], [30, 0], [30, 10], [17, 10], [16.9, 2], [13.1, 2], [13, 10], [0, 10]], 8);
+  inv = inventory(eng.body, eng.recognizeHoles());
+  s = drawingSheet(eng.body, meta, undefined, inv);
+  assert.deepEqual([angles(s), gapsOf(inv, s.cover)], [["2X 0.72°"], []]);
   eng.dispose();
   // A hexagonal bar: the sides that meet at the two corners in the end view, with a count.
   eng = prism([0, 60, 120, 180, 240, 300].map((a) => [20 + 10 * Math.cos((a * Math.PI) / 180), 20 + 10 * Math.sin((a * Math.PI) / 180)]), 30);
   inv = inventory(eng.body, eng.recognizeHoles());
   s = drawingSheet(eng.body, meta, undefined, inv);
-  assert.deepEqual([angles(s), gapsOf(inv, s.cover)], [["2X 120.0°"], []]);
+  assert.deepEqual([angles(s), positions(s), gapsOf(inv, s.cover)], [["2X 120.0°"], ["vee:top:y:20=2X 8.7"], []]);
+  eng.dispose();
+  // A star of 16 points is a profile sloped many ways: no angle or position face by face, and its faces not checked.
+  eng = prism(Array.from({ length: 32 }, (_, i) => [50 + (i % 2 ? 46 : 50) * Math.cos((Math.PI * i) / 16), 50 + (i % 2 ? 46 : 50) * Math.sin((Math.PI * i) / 16)]), 10);
+  inv = inventory(eng.body, eng.recognizeHoles());
+  s = drawingSheet(eng.body, meta, undefined, inv);
+  assert.deepEqual([angles(s), positions(s), gapsOf(inv, s.cover), inv.slopes.length, inv.other], [[], [], [], 0, 32]);
   eng.dispose();
 });
 
