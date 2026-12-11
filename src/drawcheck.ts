@@ -281,6 +281,8 @@ export function slopeAngle(s: Slope): { deg: number; from: Axis } {
 export interface Gap {
   id: string;
   text: string;
+  /** A hole or boss: the center, axis and radius of the first of the group (for a detail view about it). */
+  round?: { c: V3; axis: Axis; r: number };
 }
 
 const fmt = (v: number) => String(Math.round(v * 1000) / 1000);
@@ -370,7 +372,7 @@ export function gapsOf(inv: Inventory, cover: Cover): Gap[] {
   for (const [id, { f, miss, n }] of groups) {
     const noun = f.kind === "hole" ? (n > 1 ? "Holes" : "Hole") : n > 1 ? "Bosses" : "Boss";
     const kind = f.kind === "hole" ? (f.through ? " through" : " blind") : "";
-    gaps.push({ id, text: `${noun} \u00d8${fmt(2 * f.r)}${kind} along ${AXIS_NAME[f.axis]}${n > 1 ? `, ${n} places` : ""}: ${miss}` });
+    gaps.push({ id, text: `${noun} \u00d8${fmt(2 * f.r)}${kind} along ${AXIS_NAME[f.axis]}${n > 1 ? `, ${n} places` : ""}: ${miss}`, round: { c: f.c, axis: f.axis, r: f.r } });
   }
 
   for (const r of [...new Set(inv.radii.map(fmt))]) if (!cover.radii.some((q) => Math.abs(q.r - Number(r)) < tol)) gaps.push({ id: `radius:${r}`, text: `Rounded edge R${r}: no radius callout` });

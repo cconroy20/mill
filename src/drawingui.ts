@@ -865,6 +865,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   };
   const applyFix = (row: CheckRow) => {
     const f = row.fix!;
+    if (f.addSheet) return addSheet();
     change(() => {
       if (f.show) {
         delete overrideOf(f.show).hidden;
@@ -874,8 +875,17 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         st.autoViews = false;
         Object.assign(st.views, f.views);
       }
+      if (f.section) {
+        st.section = true;
+        st.sectionAxis = f.section;
+      }
+      if (f.detail) st.details.push(f.detail);
+      if (f.sheet) {
+        st.scale = sheet?.scale ?? st.scale;
+        st.sheet = f.sheet;
+      }
     });
-    if (f.views) build();
+    if (f.views || f.section || f.sheet) build();
   };
   const renderCheck = () => {
     const r = checked;
@@ -888,7 +898,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     checkBox.replaceChildren(
       h("h4", {}, "Check"),
       h("div", { id: "dd-checkres", class: n ? "ddlg-checkres warn" : "ddlg-checkres" }, n ? `${n} ${n === 1 ? "item" : "items"} not called out` : "Every feature is called out"),
-      ...r.rows.map((q) => h("div", { class: "ddlg-hid", "data-check": q.id }, h("span", {}, q.text), q.fix ? h("button", { type: "button", class: "btn", onclick: () => applyFix(q) }, q.fix.label) : null)),
+      ...r.rows.map((q) => h("div", { class: "ddlg-hid", "data-check": q.id }, h("span", {}, q.text, q.hint ? h("small", { class: "check-hint" }, q.hint) : null), q.fix ? h("button", { type: "button", class: "btn", onclick: () => applyFix(q) }, q.fix.label) : null)),
       ...(r.notChecked ? [h("div", { class: "note", title: "Faces sloped to all three axes, the faces of a profile sloped many ways, and curved faces other than holes, bosses and rounded edges" }, `${r.notChecked} ${r.notChecked === 1 ? "face" : "faces"} not checked`)] : []),
       h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-checkdone", onclick: () => { checkSeq++; clearTimeout(checkTimer); checked = null; checkBtn.disabled = false; renderCheck(); } }, "Done")),
     );

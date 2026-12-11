@@ -1260,9 +1260,10 @@ function foundHolesSection(el: HTMLElement): void {
  * part) fills them, then a Hole feature drills the same sizes at the same places. The volume must come out the
  * same; if not, the change is undone.
  */
-async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Promise<void> {
+async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false, quiet = false): Promise<boolean> {
+  const tell = (text: string, ms?: number): void => void (quiet || toast(text, ms));
   const res = state.result;
-  if (!res?.bbox || state.mode.kind !== "idle") return;
+  if (!res?.bbox || state.mode.kind !== "idle") return false;
   const h0 = holes[0];
   const diag = partDiag();
   const tol = 1e-5 * diag;
@@ -1271,8 +1272,8 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Pro
     .filter((q) => q.planar && dot(q.n, h0.dir) < -0.9999 && holes.every((w) => Math.abs(dot(sub(w.at, q.c), q.n)) < tol))
     .sort((a, b) => b.area - a.area)[0];
   if (!entry) {
-    toast("These holes do not start on one flat face and cannot be made editable yet", 4500);
-    return;
+    tell("These holes do not start on one flat face and cannot be made editable yet", 4500);
+    return false;
   }
   const sig = faceSig(entry);
   const frame = faceFrame(sig);
@@ -1281,8 +1282,10 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Pro
   const rMax = Math.max(h0.diameter, h0.cbore?.diameter ?? 0, h0.csink?.diameter ?? 0) / 2;
   const cskDepth = h0.csink ? (h0.csink.diameter - h0.diameter) / 2 / Math.tan((h0.csink.angle * Math.PI) / 360) : 0;
   const total = h0.depth + (h0.cbore?.depth ?? 0) + cskDepth;
-  // A blind hole may end in a drill point; the plug runs on into solid material, where the plug changes nothing.
-  const plugDepth = h0.through ? total : total + h0.diameter * 0.35;
+  // A blind hole may end in a drill point; the plug runs on into solid material, where the plug changes nothing. A
+  // blind hole with a flat bottom comes back with a flat bottom.
+  const flat = !h0.through && !h0.point;
+  const plugDepth = h0.through || flat ? total : total + h0.diameter * 0.35;
   const before = res.volume;
   const plugSketch: SketchFeature = { id: newId("sk"), type: "sketch", name: nextName(features(), "Profile"), plane: { kind: "face", sig }, profiles: positions.map((q) => ({ type: "circle", x: q[0], y: q[1], r: rMax })) };
   const plug: Feature = { id: newId("ex"), type: "extrude", name: "Fill holes", sketch: plugSketch.id, distance: plugDepth, op: "add", flip: true };
@@ -1293,6 +1296,7 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Pro
     ...defaultHole(kind, "iso", size.id, "normal"),
     id: newId("ho"), type: "hole", name: nextName(features(), "Hole"), face: sig, positions,
     diameter: h0.diameter, throughAll: h0.through, depth: h0.cbore ? h0.depth + h0.cbore.depth : h0.csink ? total : h0.depth, custom: true,
+    ...(flat ? { flatBottom: true } : {}),
     ...(h0.cbore ? { cboreDia: h0.cbore.diameter, cboreDepth: h0.cbore.depth } : {}),
     ...(h0.csink ? { cskDia: h0.csink.diameter, cskAngle: h0.csink.angle } : {}),
   } as HoleFeature;
@@ -1304,13 +1308,13 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Pro
     const bad = filled ? [plugSketch.id, plug.id].map((id) => filled.errors[id]).filter(Boolean) : ["no result"];
     if (bad.length || !filled || !(filled.volume > before + 1e-9)) {
       undo();
-      toast(bad[0] ?? "The holes could not be filled, so nothing was changed", 5000);
-      return;
+      tell(bad[0] ?? "The holes could not be filled, so nothing was changed", 5000);
+      return false;
     }
     foundHoles = null;
     selectFeature(plug.id);
-    toast(`${holes.length} hole${holes.length === 1 ? "" : "s"} filled`);
-    return;
+    tell(`${holes.length} hole${holes.length === 1 ? "" : "s"} filled`);
+    return true;
   }
   const drill = async (blind: boolean): Promise<string | null> => {
     edit(() => insertAtBar(plugSketch, plug, hole));
@@ -1322,7 +1326,7 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Pro
     undo();
     return errs[0] ?? "The drilled holes did not match the holes in the solid, so nothing was changed";
   };
-  let failed = await drill(!h0.through);
+  let failed = await drill(!h0.through && !flat);
   if (failed && h0.through) {
     // A through hole in a wall with more material farther along the same line: Through All would drill on into
     // that material, so the hole stops at the far side of the wall instead (its drill point lies in the air beyond).
@@ -1331,12 +1335,13 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false): Pro
     failed = await drill(true);
   }
   if (failed) {
-    toast(failed, 5000);
-    return;
+    tell(failed, 5000);
+    return false;
   }
   foundHoles = null;
-  selectFeature(hole.id);
-  toast(`${holes.length} hole${holes.length === 1 ? " is" : "s are"} now a Hole feature`);
+  if (!quiet) selectFeature(hole.id);
+  tell(`${holes.length} hole${holes.length === 1 ? " is" : "s are"} now a Hole feature`);
+  return true;
 }
 
 /**
@@ -1447,32 +1452,74 @@ const identifyHolesOnImport = (): boolean => localStorage.getItem(IDENTIFY_HOLES
 
 /**
  * Make the cuts of circles in the part into Hole features where the part comes out the same, face for face
- * (cutholes.ts). Tools > Identify Holes runs it, and so does a SolidWorks part that opens as features with
- * File > Identify Holes on Import checked. Returns the names of the cuts that became holes.
+ * (cutholes.ts), and the round holes of an imported solid into Hole features (each group of equal holes filled and
+ * drilled again, as Make Editable does). Tools > Identify Holes runs it, and so does a part opened from a SolidWorks
+ * or STEP file with File > Identify Holes on Import checked. The whole pass is one step of Undo. Returns the names
+ * of the cuts that became holes and the number of holes of the solid that became Hole features.
  */
-async function identifyHoles(quiet = false): Promise<string[]> {
+/**
+ * On opening a file, the round holes of a solid of more faces than this, or the groups left after this many
+ * milliseconds, stay as they are: each group rebuilds the part twice, which takes minutes on a large solid. Tools >
+ * Identify Holes converts them all.
+ */
+const OPENING_HOLE_FACES = 150;
+const OPENING_HOLE_MS = 8000;
+
+/** What a pass of Identify Holes changed: the cuts that became holes, and the holes of the solid made Hole features or left. */
+type HolesMade = { cuts: string[]; solid: number; left: number };
+
+async function identifyHoles(quiet = false, opening = false): Promise<HolesMade> {
+  const none = { cuts: [], solid: 0, left: 0 };
   const say = (text: string, ms = 5000): void => void (quiet || toast(text, ms));
-  if (asm.active || state.mode.kind !== "idle") return [];
-  if (rollback !== null) return say("Drag the rollback bar to the end of the list first"), [];
+  if (asm.active || state.mode.kind !== "idle") return none;
+  if (rollback !== null) return say("Drag the rollback bar to the end of the list first"), none;
   const before = state.result;
-  if (!before?.mesh || Object.keys(before.errors).length) return say("Holes are identified in a part that builds without errors"), [];
+  if (!before?.mesh || Object.keys(before.errors).length) return say("Holes are identified in a part that builds without errors"), none;
   const list = features();
   const names = new Map(list.map((g) => [g.id, g.name]));
   if (!quiet) toast("Identifying holes…", 600000);
+  const base = state.undo.length;
   let out: Awaited<ReturnType<typeof cutsToHoles>> | null = null;
+  let failed = "";
   try {
     out = await holePass(list, before);
   } catch (err: any) {
-    say(`Holes could not be identified: ${err?.message ?? err}`);
+    failed = `Holes could not be identified: ${err?.message ?? err}`;
   }
   if (out?.made.length) {
     const next = out.list;
     edit(() => features().splice(0, list.length, ...next));
   }
   await rebuild();
-  const made = (out?.made ?? []).map((m) => names.get(m.cut) ?? m.cut);
-  if (out) say(made.length ? `${someNames(made)} ${made.length === 1 ? "is now a hole" : "are now holes"}` : "No cut of circles could become a hole");
-  return made;
+  const cuts = (out?.made ?? []).map((m) => names.get(m.cut) ?? m.cut);
+  // The round holes of an imported solid, one group of equal holes at a time.
+  let solid = 0;
+  let left = 0;
+  const now = state.result;
+  if (features().some((g) => g.type === "import" && !g.suppressed) && now?.mesh && !Object.keys(now.errors).length) {
+    try {
+      const named = new Set(now.faces.filter((q) => q.name).map((q) => q.id));
+      const groups = groupHoles((await kernel.recognizeHoles()).filter((w) => !w.faces.some((id) => named.has(id))));
+      const t0 = performance.now();
+      const large = opening && now.faces.length > OPENING_HOLE_FACES;
+      for (const g of groups) {
+        if (large || (opening && performance.now() - t0 > OPENING_HOLE_MS)) left += g.holes.length;
+        else if (await makeHolesEditable(g.holes, false, true)) solid += g.holes.length;
+      }
+    } catch (err: any) {
+      failed ||= `Holes could not be identified: ${err?.message ?? err}`;
+    }
+  }
+  // One step of Undo takes back the whole pass.
+  if (state.undo.length > base + 1) {
+    state.undo.splice(base + 1);
+    renderHistoryButtons();
+  }
+  const parts: string[] = [];
+  if (cuts.length) parts.push(`${someNames(cuts)} ${cuts.length === 1 ? "is now a hole" : "are now holes"}`);
+  if (solid) parts.push(`${solid} ${solid === 1 ? "hole of the solid is now a Hole feature" : "holes of the solid are now Hole features"}`);
+  say(parts.length ? parts.join(". ") : failed || "No cut of circles or round hole could become a Hole feature");
+  return { cuts, solid, left };
 }
 
 /**
@@ -8385,11 +8432,14 @@ function openText(name: string, text: string, filePath: string | null = null, no
         addFeature(imp);
         setTimeout(() => viewer.fit(), 400);
         toast(`Imported ${name}${note}`, note ? 7000 : undefined);
-      } else
+      } else {
+        let holes: HolesMade = { cuts: [], solid: 0, left: 0 };
         void inNewTab(async () => {
           setDocument({ ...emptyDocument(base), features: [imp] });
+          if (identifyHolesOnImport()) holes = await importHoles();
           await layOnGround();
-        }).then(() => toast(`Imported ${name}${note}`, note ? 7000 : undefined));
+        }).then(() => toast(`Imported ${name}${note}${holesNote(holes)}`, note ? 7000 : undefined));
+      }
       return;
     }
     const doc = parseDocument(text);
@@ -8476,6 +8526,28 @@ function sldprtError(name: string, err: any): string {
  * Open a SolidWorks part: as Mill features when the features of the file rebuild the solid stored in the file, and
  * otherwise as an imported solid, the way a STEP file opens, with the feature that stopped the rebuild named.
  */
+/** File > Identify Holes on Import, on a part just opened: the holes belong to the opened document, not to an undo step. */
+async function importHoles(): Promise<HolesMade> {
+  await docBuilt;
+  const base = state.undo.length;
+  const made = await identifyHoles(true, true);
+  state.undo.splice(base);
+  renderHistoryButtons();
+  return made;
+}
+
+/** The end of the note on opening a file: the cuts and holes of the solid that became Hole features, and the holes left. */
+function holesNote(h: HolesMade): string {
+  const n = h.cuts.length;
+  let t = n === 1 ? ". 1 cut is now a hole" : n ? `. ${n} cuts are now holes` : "";
+  if (h.solid) t += h.solid === 1 ? ". 1 hole of the solid is now a Hole feature" : `. ${h.solid} holes of the solid are now Hole features`;
+  if (h.left) {
+    const which = h.solid ? (h.left === 1 ? "the other round hole" : `the other ${h.left} round holes`) : h.left === 1 ? "the round hole of the solid" : `the ${h.left} round holes of the solid`;
+    t += `. Tools > Identify Holes makes Hole features of ${which}`;
+  }
+  return t;
+}
+
 async function openSldprt(name: string, bytes: Uint8Array): Promise<void> {
   toast(`Reading ${name}…`, 600000);
   let why = "";
@@ -8483,15 +8555,12 @@ async function openSldprt(name: string, bytes: Uint8Array): Promise<void> {
     const f = await kernel.sldprtFeatures(bytes);
     if (f.ok) {
       const base = name.replace(/\.[^.]+$/, "");
-      let holes: string[] = [];
+      let holes: HolesMade = { cuts: [], solid: 0, left: 0 };
       void inNewTab(async () => {
         setDocument({ ...emptyDocument(base), features: f.features });
-        if (identifyHolesOnImport()) {
-          await docBuilt;
-          holes = await identifyHoles(true);
-        }
+        if (identifyHolesOnImport()) holes = await importHoles();
         await layOnGround();
-      }).then(() => toast(`Opened ${name} as editable features${holes.length === 1 ? ". 1 cut is now a hole" : holes.length ? `. ${holes.length} cuts are now holes` : ""}`, 5000));
+      }).then(() => toast(`Opened ${name} as editable features${holesNote(holes)}`, 5000));
       return;
     }
     if (f.failed) why = f.failed.name ? `. The features stop at ${f.failed.name}: ${f.failed.reason}` : `. ${f.failed.reason}`;
