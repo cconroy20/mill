@@ -19,6 +19,9 @@ export interface Level {
   axis: Axis;
   at: number;
   hole?: number;
+  /** Area of the face, and the way the material faces along the axis (+1: the face looks toward +axis). */
+  area?: number;
+  out?: 1 | -1;
 }
 /** A hole or boss along an axis: the center across the axis (the coordinate along the axis is 0), and the radius. */
 export interface RoundFeature {
@@ -139,7 +142,7 @@ export function inventory(body: any, holes: RecognizedHole[]): Inventory {
           area = undefined;
         }
         const hole = area === undefined ? -1 : onHole(c, n, undefined, area);
-        inv.levels.push({ axis: k, at: c[k], ...(hole >= 0 ? { hole } : {}) });
+        inv.levels.push({ axis: k, at: c[k], ...(hole >= 0 ? { hole } : {}), ...(area !== undefined ? { area } : {}), out: n[k] > 0 ? 1 : -1 });
         continue;
       }
       // 45 degrees to two axes: a chamfer on a straight edge; its leg is the extent of the face along those axes.
