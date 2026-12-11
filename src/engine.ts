@@ -9,6 +9,8 @@ import { pointInMesh, recognizeHoles } from "./recognize.ts";
 import type { RecognizedHole } from "./recognize.ts";
 import { K, R } from "./kernel/index.ts";
 import { splineCurve } from "./spline.ts";
+import { helixCurves, helixGeom } from "./helix.ts";
+import type { HelixGeom } from "./helix.ts";
 import type {
   AdjFace,
   FilletMark,
@@ -150,6 +152,8 @@ interface CacheEntry {
   /** For an extrude up to a face: the face's surface, extended, that a copy made by a pattern or a mirror ends on too. */
   upToFace?: any;
   frame?: Frame;
+  /** For a helix: where it runs in space. */
+  helix?: HelixGeom;
   /** For a reference axis: a point on the line and the direction of the line. */
   axis?: Line;
   /** For a sketch with projected edges: its shapes with those edges redrawn from the body. */
@@ -1135,9 +1139,8 @@ export class Engine {
     }
   }
 
-  /** The solid swept by the closed shapes of one sketch along the path drawn in another. */
-  private buildSweepSolid(f: SweepFeature, section: { sk: SketchFeature; frame: Frame }, path: { sk: SketchFeature; frame: Frame }): any {
-    if (f.sketch === f.path) throw new Error("The cross-section and the path of a sweep must be two different profiles");
+  /** The path of a sweep drawn in a profile, as a wire in space. */
+  private pathWire(path: { sk: SketchFeature; frame: Frame }): any {
     const spine = sweepSpine(solvedProfiles(path.sk));
     if (typeof spine === "string") throw new Error(spine);
     // The path as a wire in space.
@@ -1160,7 +1163,20 @@ export class Engine {
       edges.push(bulge ? R.makeThreePointArc(A, toWorld(path.frame, bulgeMid(a, b, bulge)), B) : R.makeLine(A, B));
     }
     if (!edges.length) throw new Error("The path of the sweep has no length");
-    const wire: any = R.assembleWire(edges);
+    return R.assembleWire(edges);
+  }
+
+  /** A helix as a wire in space: one smooth curve for each of its sections. */
+  private helixWire(g: HelixGeom): any {
+    const edges = helixCurves(g).map((c) => K.bsplineEdge({ degree: c.degree, poles: [], knots: c.knots, mults: c.mults }, c.poles));
+    return R.assembleWire(edges);
+  }
+
+  /** The solid swept by the closed shapes of one sketch along the path drawn in another, or along a helix. */
+  private buildSweepSolid(f: SweepFeature, section: { sk: SketchFeature; frame: Frame }, path: { sk: SketchFeature; frame: Frame } | HelixGeom): any {
+    if (f.sketch === f.path) throw new Error("The cross-section and the path of a sweep must be two different profiles");
+    const helix = "sk" in path ? null : path;
+    const wire: any = helix ? this.helixWire(helix) : this.pathWire(path as { sk: SketchFeature; frame: Frame });
     // The cross-section as flat faces (a shape drawn inside another is a hole in that face).
     const drawn: any = sketchDrawing(solvedProfiles(section.sk)).sketchOnPlane(makePlane(section.frame));
     const sketches: any[] = Array.isArray(drawn?.sketches) ? drawn.sketches : [drawn];
@@ -1169,7 +1185,7 @@ export class Engine {
       for (const sk of sketches) {
         const face: any = sk.face();
         try {
-          const piece: any = K.pipe(wire, face);
+          const piece: any = helix ? K.pipeShell(wire, face, helix.a) : K.pipe(wire, face);
           if (!R.isShape3D(piece)) throw new Error("The sweep did not make a solid");
           if (!out) out = piece;
           else {
@@ -1634,8 +1650,23 @@ export class Engine {
           applyTool(tool, f.op, f, "The loft");
           break;
         }
+        case "helix": {
+          const { sk, frame } = findSketch(f.sketch);
+          const g = helixGeom(f, frame, solvedProfiles(sk));
+          if (typeof g === "string") throw new Error(g);
+          entry.helix = g;
+          break;
+        }
         case "sweep": {
-          const shape = this.buildSweepSolid(f, findSketch(f.sketch), findSketch(f.path));
+          const pj = features.findIndex((g) => g.id === f.path);
+          if (pj < 0 || pj >= index) throw new Error("The path for this feature is missing");
+          let path: { sk: SketchFeature; frame: Frame } | HelixGeom;
+          if (features[pj].type === "helix") {
+            const hx = this.cache[pj]?.helix;
+            if (!hx) throw new Error(this.cache[pj]?.error ?? "The helix could not be made");
+            path = hx;
+          } else path = findSketch(f.path);
+          const shape = this.buildSweepSolid(f, findSketch(f.sketch), path);
           // The faces carry the id of the feature, so that a click on one of them opens the sweep.
           const tool: Named = { shape, names: new Map(topoOf(shape).hashes.map((hsh, k) => [hsh, `${f.id}.skin${k}`])) };
           entry.tool = { ...tool, op: f.op };

@@ -17,6 +17,7 @@ import type { PrintPanel } from "./printui.ts";
 import { Kernel } from "./kernel.ts";
 import { Viewer, COLORS } from "./viewer.ts";
 import { MOVIE_DEFAULTS, MOVIE_FPS, SWEEP_ENDS, makeMovie } from "./movie.ts";
+import { helixGeom, helixPolyline } from "./helix.ts";
 import type { MovieKind, MovieSettings, SweepFrom, SweepMode } from "./movie.ts";
 import type { Sel, Section } from "./viewer.ts";
 import { Sketcher, fmt } from "./sketcher.ts";
@@ -37,6 +38,7 @@ import type {
   FilletPoint,
   Feature,
   Frame,
+  HelixFeature,
   HoleFeature,
   HoleFit,
   HoleKind,
@@ -753,14 +755,14 @@ function defaultDistance(profiles: Profile[]): number {
 }
 
 function unusedSketch(): SketchFeature | undefined {
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   return [...features()].reverse().find((f) => f.type === "sketch" && !used.has(f.id)) as SketchFeature | undefined;
 }
 
 /** Loft: a solid through the unused profiles that hold one closed shape each, in the order they were drawn. */
 function toolLoft(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id) && builtShapes(solvedProfiles(f)).shapes.length === 1);
   if (free.length < 2) {
     showGuide({
@@ -780,17 +782,20 @@ function toolLoft(): void {
 
 /**
  * Sweep: carry the closed shapes of one profile along the path drawn in another. The path is the selected
- * profile, or else the newest profile with an open chain of lines and arcs; the cross-section is the newest
- * other profile with a closed shape.
+ * profile or helix, or else the newest profile with an open chain of lines and arcs, or else a helix that nothing
+ * sweeps along; the cross-section is the newest other profile with a closed shape.
  */
 function toolSweep(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id)).reverse();
   const spineOf = (sk: SketchFeature) => sweepSpine(solvedProfiles(sk));
   const sf = featureById(state.selFeature);
-  let path = sf?.type === "sketch" && typeof spineOf(sf) !== "string" ? sf : free.find((sk) => { const sp = spineOf(sk); return typeof sp !== "string" && !sp.closed; });
+  // A helix that nothing sweeps along yet is the path.
+  const helixPath = sf?.type === "helix" ? sf : features().filter((f): f is HelixFeature => f.type === "helix" && !features().some((g) => g.type === "sweep" && g.path === f.id)).reverse()[0];
+  let path: { id: string; name: string } | undefined = sf?.type === "helix" ? sf : sf?.type === "sketch" && typeof spineOf(sf) !== "string" ? sf : free.find((sk) => { const sp = spineOf(sk); return typeof sp !== "string" && !sp.closed; });
   // With no open chain anywhere, the older of two closed profiles is taken as the path (a circle makes a ring).
+  if (!path && helixPath && free.length >= 1) path = helixPath;
   if (!path && free.length >= 2) path = [...free].reverse().find((sk) => typeof spineOf(sk) !== "string");
   const section = free.find((sk) => sk.id !== path?.id && builtShapes(solvedProfiles(sk)).shapes.length > 0);
   if (!path || !section) {
@@ -810,12 +815,38 @@ function toolSweep(): void {
 }
 
 /**
+ * Helix: the path of a sweep, turning about the center of a circle. The circle is in the selected profile, or else
+ * in the newest unused profile that holds one.
+ */
+function toolHelix(): void {
+  if (state.mode.kind !== "idle") return;
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
+  const circleOf = (sk: SketchFeature) => sk.profiles.find((p): p is Extract<Profile, { type: "circle" }> => p.type === "circle" && !p.external);
+  const sf = featureById(state.selFeature);
+  const sk = sf?.type === "sketch" && circleOf(sf) ? sf : features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id) && !!circleOf(f)).reverse()[0];
+  if (!sk) {
+    showGuide({
+      icon: "helix",
+      title: "Helix",
+      lines: [
+        "A helix is the path of a sweep for a spring or a thread. It turns about the center of a circle.",
+        "1. Click Profile and draw one circle, on the plane the helix starts from.",
+        "2. Click Helix. Then draw the cross-section where the helix starts and click Sweep.",
+      ],
+    });
+    return;
+  }
+  const r = circleOf(sk)!.r;
+  addFeature({ id: newId("hx"), type: "helix", name: nextName(features(), "Helix"), sketch: sk.id, pitch: Math.max(0.1, +(r / 2).toPrecision(2)), turns: 5 });
+}
+
+/**
  * Sheet metal: a sheet bent along an open chain of lines, or a flat plate from a closed shape. The profile is the
  * selected one, or else the newest unused profile with an open chain, or else the newest with a closed shape.
  */
 function toolSheet(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id)).reverse();
   const chainOf = (sk: SketchFeature) => {
     const sp = sweepSpine(solvedProfiles(sk));
@@ -1790,7 +1821,7 @@ function deleteFeature(id: string): void {
     grew = false;
     for (const f of features()) {
       if (doomed.has(f.id)) continue;
-      const dep = ((f.type === "extrude" || f.type === "revolve" || f.type === "sheet") && doomed.has(f.sketch)) || (f.type === "sweep" && (doomed.has(f.sketch) || doomed.has(f.path))) || (f.type === "loft" && f.sketches.some((id) => doomed.has(id)));
+      const dep = ((f.type === "extrude" || f.type === "revolve" || f.type === "sheet") && doomed.has(f.sketch)) || (f.type === "helix" && doomed.has(f.sketch)) || (f.type === "sweep" && (doomed.has(f.sketch) || doomed.has(f.path))) || (f.type === "loft" && f.sketches.some((id) => doomed.has(id)));
       const dep2 = ((f.type === "pattern" || f.type === "mirror") && !!f.source && doomed.has(f.source)) || usesDatum(f, doomed);
       if (dep || dep2) {
         doomed.add(f.id);
@@ -2315,7 +2346,7 @@ function renderOverlay(): void {
   const f = featureById(state.selFeature);
   const res = state.result;
   let out = "";
-  const sk = f?.type === "sketch" ? f : f && (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet") ? (featureById(f.sketch) as SketchFeature | undefined) : f?.type === "loft" ? (featureById(f.sketches[0]) as SketchFeature | undefined) : undefined;
+  const sk = f?.type === "sketch" ? f : f && (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "helix") ? (featureById(f.sketch) as SketchFeature | undefined) : f?.type === "loft" ? (featureById(f.sketches[0]) as SketchFeature | undefined) : undefined;
   const frame = sk ? res.frames[sk.id] : undefined;
   if (sk && frame) {
     const d = builtShapes(solvedProfiles(sk))
@@ -2323,6 +2354,17 @@ function renderOverlay(): void {
       .map((loop) => loop.map((q, i) => { const s = viewer.project(toWorld(frame, q)); return `${i ? "L" : "M"}${s[0].toFixed(1)} ${s[1].toFixed(1)}`; }).join("") + "Z")
       .join(" ");
     out += `<path class="ghost-sketch" fill-rule="evenodd" d="${d}"/>`;
+  }
+  // A helix is drawn as a curve, the way a path profile is.
+  const hx = f?.type === "helix" ? f : f?.type === "sweep" ? featureById(f.path) : undefined;
+  if (hx?.type === "helix") {
+    const hs = featureById(hx.sketch);
+    const hf = hs?.type === "sketch" ? res.frames[hs.id] : undefined;
+    const g = hs?.type === "sketch" && hf && !res.errors[hx.id] ? helixGeom(hx, hf, solvedProfiles(hs)) : null;
+    if (g && typeof g !== "string") {
+      const d = helixPolyline(g, 24).map((q, i) => { const s2 = viewer.project(q); return `${i ? "L" : "M"}${s2[0].toFixed(1)} ${s2[1].toFixed(1)}`; }).join("");
+      out += `<path class="ghost-sketch" d="${d}"/>`;
+    }
   }
   if (f?.type === "hole" && !res.errors[f.id]) out += holeMarks(f, null);
   stat.innerHTML = out;
@@ -2543,6 +2585,7 @@ function renderToolbar(): void {
     t("revolve", "Revolve", "Revolve a profile around an axis", () => toolRevolve(), { active: then === "revolve" }),
     t("loft", "Loft", "Loft: a solid through two or more profiles on different planes", () => toolLoft(), { active: guide?.title === "Loft" || then === "loft" }),
     t("sweep", "Sweep", "Sweep: carry the cross-section drawn in one profile along the path drawn in another", () => toolSweep(), { active: guide?.title === "Sweep" || then === "sweep" }),
+    t("helix", "Helix", "Helix: a spring or thread path that turns about the center of a circle. Sweep a cross-section along it", () => toolHelix(), { active: guide?.title === "Helix" }),
     t("sheet", "Sheet", "Sheet metal: bend a sheet along a chain of lines, or make a flat plate from a closed shape. Export > Flat Pattern lays the sheet flat", () => toolSheet(), { active: guide?.title === "Sheet metal" || then === "sheet" }),
     sep(),
     t("fillet", "Fillet", "Round edges: click Fillet, then the edges (F)", () => toolEdgeFeature("fillet"), { body: true, active: picking === "fillet" }),
@@ -2729,7 +2772,7 @@ const FEATURE_ICON: Record<Feature["type"], string> = {
   extrude: "extrude",
   revolve: "revolve",
   sweep: "sweep",
-  helix: "sweep",
+  helix: "helix",
   sheet: "sheet",
   loft: "loft",
   fillet: "fillet",
@@ -2790,7 +2833,7 @@ function renderTree(): void {
         ondblclick: () => {
           if (typing) return;
           if (f.type === "sketch") void editSketch(f.id);
-          else if (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet") void editSketch(f.sketch);
+          else if (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "helix") void editSketch(f.sketch);
         },
         oncontextmenu: (ev: MouseEvent) => {
           ev.preventDefault();
@@ -2914,7 +2957,7 @@ function openFeatureMenu(f: Feature, x: number, y: number): void {
   const menu = $("menu");
   menu.innerHTML = "";
   const entry = (label: string, run: () => void, key = "") => h("button", { "data-key": key, onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
-  const sketchOf = f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" ? f.sketch : null;
+  const sketchOf = f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "helix" ? f.sketch : null;
   const at = rollbackUpTo();
   menu.append(
     f.type === "sketch" ? entry("Edit Profile", () => void editSketch(f.id), "edit-profile") : entry("Edit", () => selectFeature(f.id), "edit"),
@@ -3739,10 +3782,10 @@ function renderInspectorBody(): void {
       break;
     }
     case "sweep": {
-      const before = features().slice(0, features().indexOf(f)).filter((g): g is SketchFeature => g.type === "sketch");
+      const before = features().slice(0, features().indexOf(f)).filter((g): g is SketchFeature | HelixFeature => g.type === "sketch" || g.type === "helix");
       const pick = (key: "sketch" | "path", label: string) => {
         const select = h("select", { "data-key": `sweep-${key}` });
-        for (const sk of before) select.append(h("option", { value: sk.id, selected: f[key] === sk.id }, sk.name));
+        for (const sk of key === "path" ? before : before.filter((g) => g.type === "sketch")) select.append(h("option", { value: sk.id, selected: f[key] === sk.id }, sk.name));
         select.addEventListener("change", () => {
           edit(() => (f[key] = select.value));
           renderInspector();
@@ -3754,8 +3797,33 @@ function renderInspectorBody(): void {
       el.append(
         h("div", { class: "btnrow" },
           h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
-          h("button", { class: "btn", onclick: () => void editSketch(f.path) }, "Edit Path")),
+          h("button", { class: "btn", onclick: () => { const pf = featureById(f.path); void editSketch(pf?.type === "helix" ? pf.sketch : f.path); } }, "Edit Path")),
       );
+      break;
+    }
+    case "helix": {
+      const circles = features().slice(0, features().indexOf(f)).filter((g): g is SketchFeature => g.type === "sketch" && g.profiles.some((p) => p.type === "circle" && !p.external));
+      const select = h("select", { "data-key": "helix-sketch" });
+      for (const sk of circles) select.append(h("option", { value: sk.id, selected: f.sketch === sk.id }, sk.name));
+      select.addEventListener("change", () => {
+        edit(() => (f.sketch = select.value));
+        renderInspector();
+      });
+      const profile = h("div", { class: "field", title: "The profile that holds the circle: its radius sets the radius of the helix, its center and the normal of its plane set the axis, and the helix starts on the circle" }, h("label", {}, "Profile"), select);
+      const pitch = numField("pitch", "Pitch", () => f.pitch, set(f, "pitch"), { min: 0.001, step: 0.5, slider: lengthSlider(f.pitch, 0.15) });
+      pitch.title = "The rise of the helix in one full turn";
+      const turns = numField("turns", "Turns", () => f.turns, set(f, "turns"), { unit: "", min: 0.01, step: 0.5, slider: [0, Math.max(10, Math.ceil(f.turns * 2))] });
+      turns.title = "The number of turns, which need not be whole";
+      const start = numField("start", "Start angle", () => f.start ?? 0, (v, phase) => edit(() => (f.start = v ? v : undefined), phase), { unit: "°", min: -360, max: 360, step: 15, slider: [0, 360] });
+      start.title = "Where the helix starts on the circle, counterclockwise from the x axis of the profile";
+      const cw = checkField("Clockwise", () => !!f.clockwise, (v) => edit(() => (f.clockwise = v || undefined)));
+      cw.title = "Turn clockwise, as seen looking back along the rise from its end (a left-hand helix). Otherwise the helix turns counterclockwise (right-hand)";
+      const rev = checkField("Reverse", () => !!f.reverse, (v) => edit(() => (f.reverse = v || undefined)));
+      rev.title = "Rise against the normal of the plane of the profile";
+      const taper = numField("taper", "Taper", () => f.taper ?? 0, (v, phase) => edit(() => (f.taper = v ? v : undefined), phase), { unit: "°", min: -89, max: 89, step: 1, slider: [-15, 15] });
+      taper.title = "The angle by which the radius grows along the rise (0: a cylinder). A negative angle makes the radius shrink";
+      el.append(profile, pitch, turns, start, cw, rev, taper);
+      el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile")));
       break;
     }
     case "sheet": {
@@ -5998,7 +6066,7 @@ const ptName = (): ExtrudeFeature | undefined =>
   ptAll("extrude").find((f) => f.op === "cut" && ((featureById(f.sketch) as SketchFeature | undefined)?.profiles ?? []).some((p) => p.type === "text"));
 /** The profiles that no feature uses yet. */
 function ptFree(): SketchFeature[] {
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   return ptAll("sketch").filter((f) => !used.has(f.id));
 }
 /** The value of the parameter t, or null with no such parameter. */
