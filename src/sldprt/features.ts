@@ -1660,8 +1660,8 @@ export class FeatureImporter {
     const tol = 1e-6 * this.vt + 1e-6;
     // A direction read from the file stands, unless the caps showed the other (above).
     // A feature that starts at an offset from its sketch has its start cap on the profile plane, so the caps cannot show
-    // the direction: both are tried against the stored solid (a tie goes to the direction in the file).
-    if (versions.length === 2 && versions[1].other && !/^started /.test(versions[0].label)) versions = [versions[0]];
+    // the direction: both are tried against the stored solid by volume (a tie goes to the direction in the file). Where the part cannot be measured (free-form walls), the direction in the file stands.
+    if (versions.length === 2 && versions[1].other && (!/^started /.test(versions[0].label) || this.splined || this.measureFails(adds))) versions = [versions[0]];
     if (versions.length === 1) {
       const v = versions[0];
       this.doc.push(v.feature);
@@ -2548,7 +2548,7 @@ export class FeatureImporter {
           versions.push({ label: `${why}${what}, through the part (no cap, no depth)`, feature: { ...base, distance: 1, throughAll: true, ...used } });
           return;
         }
-        if (kind === "extrude") {
+        if (kind === "extrude" && !(found && this.capsAgree(f, { ...base, distance: found, ...used } as ExtrudeFeature))) {
           // A boss with no depth in its record: besides the nearest flat face (when there is one), the points the stored solid keeps for
           // the faces of the feature (a vertex of each wall) can lie at its far end. The depths they give are tried and
           // the stored solid decides (see choose).
