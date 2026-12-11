@@ -2526,27 +2526,33 @@ export class FeatureImporter {
     const key = (parts: NamePart[]): string => parts.map((p) => `${p.feature}:${p.values.join(",")}`).join(">");
     const sources = new Map<string, SolidFace>();
     for (const face of this.solid?.faces ?? []) for (const nm of face.names) sources.set(key(nm), face);
-    const copies = new Map<number, [number, SolidFace, SolidFace | undefined][]>();
+    // What the pattern copies: a feature, or one feature of a mirror that it copies (the face of a copy of a mirror is
+    // named for the pattern, the mirror and the feature mirrored; the Mill mirror of that feature is what repeats).
+    type Seed = { feature: number; mirrored?: number; list: [number, SolidFace, SolidFace | undefined][] };
+    const copies = new Map<string, Seed>();
     for (const face of this.solid?.faces ?? [])
       for (const nm of face.names) {
         if (nm[0].feature !== f.record.id || nm.length < 2) continue;
         if (nm[0].values.slice(1).some((x) => x !== 0)) throw new Fail("A pattern in two directions is not read yet");
-        const list = copies.get(nm[1].feature) ?? [];
-        list.push([nm[0].values[0], face, sources.get(key(nm.slice(1)))]);
-        copies.set(nm[1].feature, list);
+        const inner = nm[nm.length - 1].feature;
+        const mirrored = nm.length >= 3 && this.made.get(nm[1].feature)?.copies?.has(inner) ? inner : undefined;
+        const id = `${nm[1].feature}/${mirrored ?? ""}`;
+        const seed = copies.get(id) ?? { feature: nm[1].feature, mirrored, list: [] };
+        seed.list.push([nm[0].values[0], face, sources.get(key(nm.slice(1)))]);
+        copies.set(id, seed);
       }
     if (!copies.size) {
       this.notes.push(`${f.record.name}: no copy left in the part, left out`);
       return;
     }
-    const seen = Math.max(...[...copies.values()].flatMap((l) => l.map((c) => c[0]))) + 1;
+    const seen = Math.max(...[...copies.values()].flatMap((c) => c.list.map((x) => x[0]))) + 1;
     const { count: stored, angles } = circularParams(f.params);
     // A stored integer below the last copy in the part is some other integer of the record (the instances of a second
     // direction, say); the last copy survives in the parts seen, so its number gives the count then.
     const count = stored !== undefined && stored >= seen ? stored : seen;
     if (count < 2) throw new Fail("The pattern has one instance");
     const pairs: FacePair[] = [];
-    for (const list of copies.values()) for (const [k, copy, source] of list) if (source && k >= 1) pairs.push({ k, copy, source });
+    for (const c of copies.values()) for (const [k, copy, source] of c.list) if (source && k >= 1) pairs.push({ k, copy, source });
     if (!pairs.length) throw new Fail("No copy face of the pattern has a source face to turn it from");
     const turns = turnsOfPairs(pairs, stepAngles(angles, count));
     if (!turns.length) throw new Fail("No turn about an axis along x, y or z carries the faces of the pattern onto its copies (the axis may be slanted, or the faces leave its place open)");
@@ -2567,12 +2573,14 @@ export class FeatureImporter {
       return { ...m, sign: dot(line.d, AXES[t.axis]) >= 0 ? 1 : -1, axis: "xyz"[t.axis] as "x" | "y" | "z", datum: id };
     });
     let k = 0;
-    const isHole = (id: number): number => (this.made.get(id)?.kind === "hole" ? 1 : 0);
-    const inOrder = [...copies].sort((p, q) => isHole(p[0]) - isHole(q[0]));
-    for (const [seed] of inOrder) {
-      const m = this.made.get(seed);
-      if (!m || m.kind === "fillet" || m.kind === "chamfer" || m.pattern) {
-        const name = this.tree.features.find((g) => g.record.id === seed)?.record.name ?? "a feature";
+    // Holes last: a hole drilled into a boss that the same pattern copies finds the copy of the boss.
+    const isHole = (c: Seed): number => (this.made.get(c.mirrored ?? c.feature)?.kind === "hole" ? 1 : 0);
+    const inOrder = [...copies.values()].sort((p, q) => isHole(p) - isHole(q));
+    for (const seed of inOrder) {
+      const m = this.made.get(seed.mirrored ?? seed.feature);
+      const source = seed.mirrored !== undefined ? this.made.get(seed.feature)?.copies?.get(seed.mirrored) : m?.id;
+      if (!m || !source || m.kind === "fillet" || m.kind === "chamfer" || m.pattern) {
+        const name = this.tree.features.find((g) => g.record.id === (seed.mirrored ?? seed.feature))?.record.name ?? "a feature";
         throw new Fail(`The pattern copies ${name}, which Mill cannot repeat`);
       }
       const id = k ? `sw${f.record.id}_${k}` : `sw${f.record.id}`;
@@ -2580,7 +2588,7 @@ export class FeatureImporter {
       const versions: Version[] = entries.map((e) => {
         const deg = e.sign * millSpacing(e.turn.theta, count);
         const where = e.datum ? "about a reference axis" : `about ${e.axis}`;
-        return { label: `${count} ${where}, ${Math.abs(deg).toPrecision(6)} deg${deg < 0 ? " backwards" : ""}`, feature: { id, name, type: "pattern", source: m.id, kind: "circular", axis: e.axis, ...(e.datum ? { datum: e.datum } : {}), count, spacing: deg } };
+        return { label: `${count} ${where}, ${Math.abs(deg).toPrecision(6)} deg${deg < 0 ? " backwards" : ""}`, feature: { id, name, type: "pattern", source, kind: "circular", axis: e.axis, ...(e.datum ? { datum: e.datum } : {}), count, spacing: deg } };
       });
       this.robustFirst = m.kind === "hole";
       try {
