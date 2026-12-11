@@ -1617,7 +1617,7 @@ export class FeatureImporter {
     // the right one's faces lie on the stored solid.
     if (this.splined || this.measureFails(adds)) {
       const v = this.onStored(versions);
-      if (!v) throw new Fail(`${f.record.name}: ${versions.length} versions fit the caps, and a part with free-form walls cannot be measured against the stored solid to tell them apart`);
+      if (!v) throw new Fail(`${f.record.name}: ${versions.length} versions fit the caps (${versions.map((v) => v.label).join("; ")}), and a part with free-form walls cannot be measured against the stored solid to tell them apart`);
       this.doc.push(v.feature);
       this.build();
       this.base = null;
@@ -1946,6 +1946,11 @@ export class FeatureImporter {
   private extrude(f: SwFeature, kind: "extrude" | "cut"): void {
     // D2 is the depth of a second direction: equal depths become a symmetric extrude, unequal ones an extrude with a
     // second depth (see versionsOf); D3 is a draft angle.
+    // A record with a D2 but no D1 and no second end condition has the one depth under the name D2.
+    if (f.params.D2 !== undefined && f.params.D1 === undefined && f.end2 === undefined) {
+      f.params = { ...f.params, D1: f.params.D2 };
+      delete f.params.D2;
+    }
     const two = f.params.D2 !== undefined;
     if (two && Math.abs(f.params.D2 - (f.params.D1 ?? -1)) > 1e-12 && !(f.params.D1 > 0 && f.params.D2 > 0)) throw new Fail("The depths of the two directions are not read yet");
     const taper = f.params.D3 ?? 0;
@@ -2542,7 +2547,10 @@ export class FeatureImporter {
       faces.push({ c: m.c, n: m.n, name: m.name, ...(m.planar ? {} : { t: m.type }) });
     }
     if (!faces.length) throw new Fail("The sides of the drafted extrude were not found");
-    const base = { id: `${id}d`, name: `${f.record.name} draft`, type: "draft" as const, faces, neutral: plane, angle };
+    // A neutral plane on a face of the part is a plane that the boss itself can swallow (the face lies under the boss): an
+    // axis plane at the same height stands in for it.
+    const neutral: PlaneRef = plane.kind === "face" ? (() => { const fr = frameOf(plane); return basePlaneThrough(fr.o, fr.n); })() ?? plane : plane;
+    const base = { id: `${id}d`, name: `${f.record.name} draft`, type: "draft" as const, faces, neutral, angle };
     const label = `draft ${angle.toPrecision(6)} degrees on ${faces.length} side${faces.length === 1 ? "" : "s"}`;
     let versions: Version[] = [{ label, feature: base }, { label: `${label}, flipped`, feature: { ...base, flip: true } }];
     let open = false;
@@ -2564,6 +2572,39 @@ export class FeatureImporter {
         versions = [versions[0]];
         open = true;
       }
+    }
+    // The sides of a boss that are cones (no flat face to lie on the stored solid): each way is measured by how near the
+    // mesh of its cone sides lies to the stored cones of the feature.
+    const cones = (this.solid?.faces ?? []).filter((g) => g.type === "CONE" && g.p && g.a && g.r !== undefined && g.half !== undefined && g.names.some((nm) => nm[0].feature === f.record.id));
+    if (!mine.length && cones.length && versions.length === 2 && !this.suppressing) {
+      const gaps = versions.map((v) => {
+        this.doc.push(v.feature);
+        try {
+          const r = this.build();
+              if (r.errors[v.feature.id] || !this.eng.body) return Infinity;
+          const topo = topoOf(this.eng.body);
+          const dev: number[] = [];
+          r.faces.forEach((m, i) => {
+            if (!m.name?.startsWith(`${id}.s`) || m.planar || !topo.faces[i]) return;
+            const vs = topo.faces[i].mesh({ tolerance: 0.5, angularTolerance: 0.3 }).vertices as ArrayLike<number>;
+            for (let j = 0; j + 2 < vs.length; j += 3) {
+              const q: V3 = [vs[j], vs[j + 1], vs[j + 2]];
+              dev.push(Math.min(...cones.map((g) => {
+                const rel = sub(q, g.p!);
+                const h = dot(rel, g.a!);
+                const rad = norm(sub(rel, scale(g.a!, h)));
+                return Math.abs(rad - (g.r! + h * Math.tan(g.half!)));
+              })));
+            }
+          });
+          dev.sort((x, y) => x - y);
+          return dev.length ? dev[Math.floor(dev.length / 2)] : Infinity;
+        } finally {
+          this.doc.pop();
+        }
+      });
+      this.build();
+      if (Number.isFinite(Math.min(...gaps)) && Math.abs(gaps[0] - gaps[1]) > 1e-4) versions = [versions[gaps[0] < gaps[1] ? 0 : 1]];
     }
     this.choose(f, "draft", versions, "both");
     if (open) {
