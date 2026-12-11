@@ -535,7 +535,48 @@ function drawingPrims(drawing: any, layer: string): Prim[] {
     }
   };
   collect(drawing.innerShape ?? drawing.blueprint ?? drawing);
-  return prims;
+  return joinCircles(prims);
+}
+
+/**
+ * Arcs of one circle that together go all the way round become the circle: a hole whose edge the file stores in two
+ * halves is still a round hole on the drawing, called out by its diameter.
+ */
+export function joinCircles(prims: Prim[]): Prim[] {
+  type ArcP = Extract<Prim, { t: "arc" }>;
+  const groups: ArcP[][] = [];
+  for (const p of prims) {
+    if (p.t !== "arc") continue;
+    const tol = 1e-6 * (1 + Math.abs(p.c[0]) + Math.abs(p.c[1]) + p.r);
+    const g = groups.find((q) => q[0].layer === p.layer && Math.abs(q[0].r - p.r) < tol && Math.hypot(q[0].c[0] - p.c[0], q[0].c[1] - p.c[1]) < tol);
+    if (g) g.push(p);
+    else groups.push([p]);
+  }
+  const joined = new Set<Prim>();
+  const out: Prim[] = [];
+  for (const g of groups) {
+    if (g.length < 2) continue;
+    // The spans counterclockwise from a0 to a1, in degrees from 0 to 360, and whether they leave a gap.
+    const spans: [number, number][] = [];
+    for (const a of g) {
+      const a0 = ((a.a0 % 360) + 360) % 360;
+      let sweep = (((a.a1 - a.a0) % 360) + 360) % 360;
+      if (sweep < 1e-9) sweep = 360;
+      if (a0 + sweep <= 360 + 1e-9) spans.push([a0, Math.min(360, a0 + sweep)]);
+      else spans.push([a0, 360], [0, a0 + sweep - 360]);
+    }
+    spans.sort((u, v) => u[0] - v[0]);
+    let reach = 0;
+    for (const [u, v] of spans) {
+      if (u > reach + 1e-6) break;
+      reach = Math.max(reach, v);
+    }
+    if (reach < 360 - 1e-6) continue;
+    for (const a of g) joined.add(a);
+    const r = g.reduce((t, a) => t + a.r, 0) / g.length;
+    out.push({ t: "circle", c: [g[0].c[0], g[0].c[1]], r, ...(g[0].layer !== undefined ? { layer: g[0].layer } : {}) });
+  }
+  return joined.size ? [...prims.filter((p) => !joined.has(p)), ...out] : prims;
 }
 
 function distToSegment(p: V2, a: V2, b: V2): number {

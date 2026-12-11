@@ -69,6 +69,23 @@ test("ftc_09 opens as features: a linear pattern of a cut becomes a Mill pattern
   eng.dispose();
 });
 
+test("ftc_09: a circular pattern of one hole is read as the positions of the hole", async () => {
+  await initKernel();
+  const r = await importFeatures(part("nist_ftc_09_asme1_rd_sw1802.SLDPRT"));
+  assert.ok(r.ok, JSON.stringify(r.failed));
+  // CirPattern1 copies a Hole Wizard hole alone: the hole takes the three instances as positions, 45 degrees apart on
+  // a circle of 27.94 mm about a point of the part, with no pattern feature.
+  assert.ok(!r.features.some((f) => f.name === "CirPattern1"));
+  const hole = r.features.find((f) => f.id === "sw224");
+  assert.ok(hole && hole.type === "hole", "the hole of CirPattern1");
+  assert.equal(hole.positions.length, 3);
+  const [a, b, c] = hole.positions;
+  const d = (p: number[], q: number[]) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+  assert.ok(Math.abs(d(a, b) - 2 * 27.94 * Math.sin(Math.PI / 8)) < 1e-3, `${d(a, b)}`);
+  assert.ok(Math.abs(d(b, c) - d(a, b)) < 1e-3);
+  assert.ok(Math.abs(d(a, c) - 2 * 27.94 * Math.sin(Math.PI / 4)) < 1e-3);
+});
+
 test("ftc_08 opens as features: a fillet along the faces of an earlier fillet finds its edges", async () => {
   await initKernel();
   const r = await importFeatures(part("nist_ftc_08_asme1_rc_sw1802.SLDPRT"));

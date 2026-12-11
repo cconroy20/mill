@@ -3,7 +3,7 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
-import { facePrims, parseDXF, projectionPrims, projectionToDXF, sketchToDXF, writeDXF, faceToDXF } from "../src/dxf.ts";
+import { facePrims, joinCircles, parseDXF, projectionPrims, projectionToDXF, sketchToDXF, writeDXF, faceToDXF } from "../src/dxf.ts";
 import type { Prim } from "../src/dxf.ts";
 import type { Feature } from "../src/model.ts";
 
@@ -203,4 +203,20 @@ test("projection DXF: top, front and right views have the true handedness", () =
   // Right view: looking along -x from the +x side, y to the right and z up.
   const right = circle("right", 1.5);
   assert.ok(Math.abs(right[0] - 12) < 1e-6 && Math.abs(right[1] - 5) < 1e-6, `right ${right}`);
+});
+
+test("arcs of one circle that go all the way round join into the circle; a half circle stays an arc", () => {
+  const halves: Prim[] = [
+    { t: "arc", c: [5, 2], r: 1, a0: 180, a1: 0, layer: "OUTLINE" },
+    { t: "arc", c: [5, 2], r: 1, a0: 0, a1: -180, layer: "OUTLINE" },
+    { t: "arc", c: [9, 2], r: 1, a0: 0, a1: 180, layer: "OUTLINE" },
+    { t: "line", a: [0, 0], b: [1, 0], layer: "OUTLINE" },
+  ];
+  const out = joinCircles(halves);
+  assert.deepEqual(out.filter((p) => p.t === "circle").map((p) => (p as any).c), [[5, 2]]);
+  assert.equal(out.filter((p) => p.t === "arc").length, 1);
+  assert.equal(out.filter((p) => p.t === "line").length, 1);
+  // Three arcs with a gap between two of them stay arcs.
+  const gap: Prim[] = [0, 100, 200].map((a) => ({ t: "arc", c: [0, 0], r: 2, a0: a, a1: a + 90, layer: "OUTLINE" }));
+  assert.equal(joinCircles(gap).filter((p) => p.t === "circle").length, 0);
 });

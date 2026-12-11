@@ -7,9 +7,10 @@ import { Engine } from "../src/engine.ts";
 import { parseDXFSheet } from "../src/dxf.ts";
 import type { Prim, SheetPrim } from "../src/dxf.ts";
 import { holeNotes, chamferNotes } from "../src/holes.ts";
-import { drawingSheet, fmtDim, layoutSheet, sheetToDXF, sheetToPDF, textBox } from "../src/drawing.ts";
+import { drawingCheck, drawingSheet, fmtDim, layoutSheet, sheetToDXF, sheetToPDF, textBox } from "../src/drawing.ts";
 import { sheetToSVG } from "../src/drawingui.ts";
 import { drawingOf } from "../src/model.ts";
+import type { V2 } from "../src/model.ts";
 import type { Sheet } from "../src/drawing.ts";
 import { textWidth } from "../src/pdf.ts";
 import { gapsOf, inventory } from "../src/drawcheck.ts";
@@ -610,11 +611,13 @@ test("section plane: axis and offset choose the replaced view, the cut and the c
     assert.equal(texts(sheet.prims, "CUTTING").filter((t) => t === "A").length, 2);
     assert.ok(texts(sheet.prims, "TITLE").includes("SECTION A-A"));
     assert.ok(sheet.prims.filter((p) => p.layer === "HATCH").length > 10, "hatching");
-    // The section label sits above the replaced view: the front view for y, the right view for x.
+    // The section label sits under the replaced view (ASME Y14.3): the front view for y, the right view for x. The
+    // section has the scale of the sheet, so the label gives no scale.
     const lab = sheet.prims.find((p) => p.t === "text" && p.s === "SECTION A-A") as Extract<SheetPrim, { t: "text" }>;
     const hatch = box(sheet.prims.filter((p) => p.layer === "HATCH"));
-    assert.ok(Math.abs(lab.p[0] - (hatch.x0 + hatch.x1) / 2) < 0.5, `${axis}: label centered over the section view`);
-    assert.ok(lab.p[1] > hatch.y1, "label above the section view");
+    assert.ok(Math.abs(lab.p[0] - (hatch.x0 + hatch.x1) / 2) < 0.5, `${axis}: label centered under the section view`);
+    assert.ok(textBox(lab).y1 < hatch.y0, "label under the section view");
+    assert.ok(!texts(sheet.prims, "TITLE").some((t) => t.startsWith("SCALE ")), "no scale under the section");
   }
   // The section content differs: at y = 45 the blind holes show as cut; at x = 40 the boss is solid.
   const sy = drawingSheet(eng.body, { name: "s", date: "x" }, { section: true, sectionAxis: "y", sectionOffset: 15 });
@@ -787,4 +790,231 @@ test("revision block, numbered notes and zones", () => {
   const zoneLabels = (q: Sheet) => q.prims.filter((p) => p.t === "text" && p.layer === "TITLE" && (p.p[1] < 10 || p.p[1] > q.h - 10 || p.p[0] < 10 || p.p[0] > q.w - 10)).map((p: any) => p.s).sort();
   assert.deepEqual(zoneLabels(sh), ["1", "1", "2", "2", "3", "3", "4", "4", "A", "A", "B", "B", "C", "C"]);
   assert.deepEqual(zoneLabels(layoutSheet(box, { name: "t", date: "x" }, { ...st, zones: false })), []);
+});
+
+test("geometric tolerancing: datums, position frames, basic positions and the profile note, on a new drawing only", () => {
+  const eng = build(holeFeatures(6));
+  const inv = inventory(eng.body, eng.recognizeHoles());
+  const meta = { name: "g", date: "x" };
+  const sh = drawingSheet(eng.body, meta, undefined, inv);
+  const byKey = new Map(sh.dims.map((d) => [d.key, d.text]));
+  const frame = (n: string) => sh.frames!.find((f) => f.name === n)!.box;
+  const onEdge = (key: string, at: (q: V2) => boolean) => sh.prims.some((p) => p.t === "tri" && p.key === key && p.pts.some(at));
+  // A is the bottom face, flat; B and C are the faces the positions run from, the larger first, each square to those before.
+  assert.equal(byKey.get("datum:A"), "⏥ | 0.13");
+  assert.ok(onEdge("datum:A", (q) => Math.abs(q[1] - frame("front").y0) < 0.01), "A on the bottom edge of the front view");
+  assert.ok(["B", "⟂ | 0.13 | A"].includes(byKey.get("datum:B")!));
+  assert.ok(onEdge("datum:B", (q) => Math.abs(q[1] - frame("top").y0) < 0.01), "B on the edge y = 0 of the top view");
+  assert.ok(["C", "⟂ | 0.13 | A | B"].includes(byKey.get("datum:C")!));
+  assert.ok(onEdge("datum:C", (q) => Math.abs(q[0] - frame("top").x0) < 0.01), "C on the edge x = 0");
+  // A frame under each hole callout; the positions from the datums in boxes, the 0 of the ordinates not.
+  const keyed = (key: string, t: string) => sh.prims.filter((p) => p.key === key && p.t === t);
+  for (const k of ["dia:top:6", "dia:top:12"]) assert.deepEqual(keyed(k, "text").slice(1).map((p: any) => p.s), ["Ø0.25", "A", "B", "C"]);
+  assert.equal(keyed("pos:top:x:10", "line").length, 5, "the extension line and the four sides of the box");
+  assert.deepEqual(texts(sh.prims, "NOTES").slice(-2), ["3. PROFILE OF ALL SURFACES", "0.25 TO DATUMS A, B AND C."]);
+  // A saved drawing has none of it.
+  const saved = drawingSheet(eng.body, meta, {}, inv);
+  assert.ok(!saved.dims.some((d) => d.key.startsWith("datum:")));
+  assert.deepEqual(saved.prims.filter((p) => p.key === "dia:top:6" && p.t === "text").map((p: any) => p.s), ["4X Ø6"]);
+  assert.equal(saved.prims.filter((p) => p.key === "pos:top:x:10" && p.t === "line").length, 1);
+  // Without form tolerances the datums stand alone; inch drawings give the tolerances in inches.
+  const alone = drawingSheet(eng.body, meta, { gdt: true, gdtForm: 0 }, inv);
+  assert.deepEqual(["A", "B", "C"].map((l) => alone.dims.find((d) => d.key === `datum:${l}`)?.text), ["A", "B", "C"]);
+  const inch = drawingSheet(eng.body, meta, { gdt: true, units: "inch" }, inv);
+  assert.equal(inch.dims.find((d) => d.key === "datum:A")?.text, "⏥ | .005");
+  assert.ok(texts(inch.prims, "DIMENSIONS").includes("Ø.010"));
+  eng.dispose();
+});
+
+test("geometric tolerancing of a turned part: the end face is A, the outline B; a bolt circle is basic", () => {
+  const holes = [0, 72, 144, 216, 288].map((a) => ({ type: "circle", x: 40 * Math.cos((a * Math.PI) / 180), y: 40 * Math.sin((a * Math.PI) / 180), r: 2.5 }));
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "circle", x: 0, y: 0, r: 50 }, ...holes] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 8, op: "add" },
+  ]);
+  const inv = inventory(eng.body, eng.recognizeHoles());
+  const meta = { name: "f", date: "x" };
+  const sh = drawingSheet(eng.body, meta, { gdt: true }, inv);
+  const plain = drawingSheet(eng.body, meta, {}, inv);
+  const byKey = new Map(sh.dims.map((d) => [d.key, d.text]));
+  assert.equal(byKey.get("datum:A"), "⏥ | 0.13");
+  assert.ok(!byKey.has("datum:B"), "B hangs from the callout of the outline");
+  const textsOfKey = (q: Sheet, key: string) => q.prims.filter((p) => p.key === key && p.t === "text").map((p: any) => p.s);
+  assert.deepEqual(textsOfKey(sh, "dia:top:100"), ["Ø100", "Ø0.13", "A", "B"]);
+  assert.deepEqual(textsOfKey(sh, "dia:top:5").slice(1), ["Ø0.25", "A", "B"]);
+  assert.deepEqual(texts(sh.prims, "NOTES").slice(-1), ["0.25 TO DATUMS A AND B."]);
+  // The diameter and the angle of the bolt circle stand in boxes.
+  const lines = (q: Sheet, key: string) => q.prims.filter((p) => p.key === key && p.t === "line").length;
+  assert.equal(lines(sh, "bc:top:80") - lines(plain, "bc:top:80"), 4);
+  assert.equal(lines(sh, "bca:top:80") - lines(plain, "bca:top:80"), 4);
+  eng.dispose();
+});
+
+test("angles: a groove's included angle with a count, a sloped face from the nearer axis, chamfers left to their callouts", () => {
+  const prism = (pts: number[][], h: number) =>
+    build([
+      { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "poly", pts }] },
+      { id: "e", type: "extrude", name: "e", sketch: "s", distance: h, op: "add" },
+    ]);
+  const meta = { name: "a", date: "x" };
+  const angles = (sh: Sheet) => sh.dims.filter((d) => d.key.startsWith("ang:")).map((d) => d.text);
+  const chamfers = (sh: Sheet) => sh.dims.filter((d) => d.key.startsWith("chamfer:")).map((d) => d.text);
+  // Two 60 degree grooves and a 15 degree ramp, seen edge-on in the top view.
+  const d60 = 4 / Math.tan(Math.PI / 6);
+  const run15 = 3 / Math.tan(Math.PI / 12);
+  let eng = prism([[0, 0], [40, 0], [40, 17], [40 - run15, 20], [22, 20], [18, 20 - d60], [14, 20], [12, 20], [8, 20 - d60], [4, 20], [0, 20]], 10);
+  let inv = inventory(eng.body, eng.recognizeHoles());
+  assert.equal(inv.slopes.length, 5);
+  const sh = drawingSheet(eng.body, meta, undefined, inv);
+  assert.deepEqual(sh.dims.filter((d) => d.key.startsWith("ang:")).map((d) => [d.key, d.text]), [["ang:top:v:60", "2X 60.0°"], ["ang:top:s:15h", "15.0°"]]);
+  assert.deepEqual(gapsOf(inv, sh.cover), []);
+  // With geometric tolerancing the angles are basic, in a box; a saved drawing without it gives them plain.
+  const saved = drawingSheet(eng.body, meta, {}, inv);
+  const lines = (s: Sheet, key: string) => s.prims.filter((p) => p.key === key && p.t === "line").length;
+  assert.equal(lines(sh, "ang:top:v:60") - lines(saved, "ang:top:v:60"), 4);
+  // A hidden angle is a gap of the check, and showing it again closes the gap.
+  const hide = { overrides: { "ang:top:s:15h": { hidden: true } } };
+  const hid = drawingSheet(eng.body, meta, hide, inv);
+  assert.deepEqual(angles(hid), ["2X 60°"]);
+  assert.deepEqual(gapsOf(inv, hid.cover).map((g) => g.text), ["Face sloped 15° from x, seen along z: no angle"]);
+  assert.deepEqual(drawingCheck(eng.body, meta, hide, inv).rows.map((r) => r.fix?.show), ["ang:top:s:15h"]);
+  eng.dispose();
+  // The sides of a 90 degree groove, and of a 90 degree roof, take an angle and no chamfer callout.
+  for (const [pts, key] of [[[[0, 0], [30, 0], [30, 10], [19, 10], [15, 6], [11, 10], [0, 10]], "ang:top:v:90"], [[[0, 0], [20, 0], [20, 10], [10, 20], [0, 10]], "ang:top:v:90"]] as const) {
+    eng = prism(pts as any, 8);
+    inv = inventory(eng.body, eng.recognizeHoles());
+    const s = drawingSheet(eng.body, meta, undefined, inv);
+    assert.deepEqual(s.dims.filter((d) => d.key.startsWith("ang:")).map((d) => [d.key, d.text]), [[key, "90.0°"]]);
+    assert.deepEqual(chamfers(s), []);
+    assert.deepEqual(gapsOf(inv, s.cover), []);
+    eng.dispose();
+  }
+  // Chamfers and bevels on two corners: a chamfer callout at 45 degrees, one angle with a count otherwise.
+  eng = prism([[0, 0], [30, 0], [30, 8], [28, 10], [2, 10], [0, 8]], 8);
+  inv = inventory(eng.body, eng.recognizeHoles());
+  let s = drawingSheet(eng.body, meta, undefined, inv);
+  assert.deepEqual([angles(s), chamfers(s), gapsOf(inv, s.cover)], [[], ["2X 2.0 X 45°"], []]);
+  eng.dispose();
+  const b = 3 * Math.sqrt(3);
+  eng = prism([[0, 0], [30, 0], [30, 7], [30 - b, 10], [b, 10], [0, 7]], 8);
+  inv = inventory(eng.body, eng.recognizeHoles());
+  s = drawingSheet(eng.body, meta, undefined, inv);
+  assert.deepEqual([angles(s), chamfers(s), gapsOf(inv, s.cover)], [["2X 30.0°"], [], []]);
+  eng.dispose();
+  // A hexagonal bar: the sides that meet at the two corners in the end view, with a count.
+  eng = prism([0, 60, 120, 180, 240, 300].map((a) => [20 + 10 * Math.cos((a * Math.PI) / 180), 20 + 10 * Math.sin((a * Math.PI) / 180)]), 30);
+  inv = inventory(eng.body, eng.recognizeHoles());
+  s = drawingSheet(eng.body, meta, undefined, inv);
+  assert.deepEqual([angles(s), gapsOf(inv, s.cover)], [["2X 120.0°"], []]);
+  eng.dispose();
+});
+
+test("sheets: the views spread over two sheets at a larger scale, each view on one sheet, labeled away from the front view", () => {
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [rectProfile(80, 50), ...[[10, 10], [70, 10], [10, 40], [70, 40]].map(([x, y]) => ({ type: "circle", x, y, r: 3 }))] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 40, op: "add" },
+    { id: "s2", type: "sketch", name: "s2", plane: { kind: "base", name: "XY", offset: 40 }, profiles: [{ type: "rect", x: 40, y: 25, w: 30, h: 20 }] },
+    { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 15, op: "cut" },
+  ]);
+  const inv = inventory(eng.body, eng.recognizeHoles());
+  const meta = { name: "Block", date: "x" };
+  const all = (q: Sheet): Sheet[] => [q, ...(q.more ?? [])];
+  const viewsOn = (q: Sheet) => q.handles.map((hd) => hd.grp).filter((g) => g.startsWith("view:")).map((g) => g.slice(5));
+  const one = drawingSheet(eng.body, meta, undefined, inv);
+  const two = drawingSheet(eng.body, meta, { ...drawingOf(), sheetCount: 2 }, inv);
+  assert.equal(one.more, undefined);
+  assert.equal(two.sheetCount, 2);
+  assert.deepEqual(all(two).map((q) => q.sheetNo), [1, 2]);
+  assert.ok(two.scale > one.scale, `the views take a larger scale on two sheets (${one.scaleLabel}, ${two.scaleLabel})`);
+  // Each view stands on one sheet; the first sheet carries the front view, the general notes and the full title block.
+  assert.deepEqual(all(two).flatMap(viewsOn).sort(), viewsOn(one).sort());
+  assert.ok(viewsOn(two).includes("front"));
+  assert.ok(texts(two.prims, "TITLE").includes("1 OF 2"));
+  assert.ok(texts(two.prims, "TITLE").includes("TOLERANCES, UNLESS OTHERWISE SPECIFIED"));
+  const second = two.more![0];
+  assert.ok(viewsOn(second).length > 0);
+  assert.ok(texts(second.prims, "TITLE").includes("2 OF 2"));
+  assert.ok(texts(second.prims, "TITLE").includes("BLOCK"));
+  assert.ok(!texts(second.prims, "TITLE").includes("TOLERANCES, UNLESS OTHERWISE SPECIFIED"));
+  assert.deepEqual(texts(second.prims, "NOTES"), []);
+  for (const v of viewsOn(second).filter((n) => n !== "iso")) assert.ok(texts(second.prims, "TITLE").includes(`${v.toUpperCase()} VIEW`), `${v} view labeled`);
+  assert.deepEqual(gapsOf(inv, two.cover).map((g) => g.id), gapsOf(inv, one.cover).map((g) => g.id), "the check sees all the sheets");
+  // A view put on a sheet by hand stays there; at one scale the sheets carry the dimensions of one sheet, each once.
+  const fixed = drawingSheet(eng.body, meta, { ...drawingOf(), scale: 1 }, inv);
+  const pinned = drawingSheet(eng.body, meta, { ...drawingOf(), scale: 1, sheetCount: 2, onSheet: { right: 2, iso: 1 } }, inv);
+  assert.deepEqual(viewsOn(pinned.more![0]), ["right"]);
+  assert.ok(texts(pinned.more![0].prims, "TITLE").includes("RIGHT VIEW"));
+  assert.ok(!texts(pinned.prims, "TITLE").some((t) => t.endsWith(" VIEW")), "views in projection with the front view have no label");
+  assert.deepEqual(all(pinned).flatMap((q) => q.dims.map((d) => d.key)).sort(), keys(fixed));
+  // Fewer sheets than the view was put on: the view goes on the last.
+  assert.equal(drawingSheet(eng.body, meta, { ...drawingOf(), scale: 1, onSheet: { right: 2 } }, inv).more, undefined);
+  // One page of the PDF for each sheet; the DXF puts the sheets side by side.
+  const pdf = Buffer.from(sheetToPDF(two, "Block")).toString("latin1");
+  assert.match(pdf, /\/Type \/Pages \/Kids \[\d+ 0 R \d+ 0 R\] \/Count 2/);
+  assert.equal(pdf.match(/\/Type \/Page /g)?.length, 2);
+  const dxf = parseDXFSheet(sheetToDXF(two));
+  assert.ok(texts(dxf).includes("2 OF 2"));
+  assert.ok(box(dxf).x1 > 2 * two.w, "the second sheet stands right of the first");
+  eng.dispose();
+});
+
+test("sheets: a section or a detail on another sheet than its cutting line or circle names the sheet and zone of each", () => {
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [rectProfile(80, 50), ...[[10, 10], [70, 10], [10, 40], [70, 40]].map(([x, y]) => ({ type: "circle", x, y, r: 3 }))] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 40, op: "add" },
+    { id: "s2", type: "sketch", name: "s2", plane: { kind: "base", name: "XY", offset: 40 }, profiles: [{ type: "rect", x: 40, y: 25, w: 30, h: 20 }] },
+    { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 15, op: "cut" },
+  ]);
+  const inv = inventory(eng.body, eng.recognizeHoles());
+  const meta = { name: "Block", date: "x" };
+  type Text = Extract<SheetPrim, { t: "text" }>;
+  const textsOf = (q: Sheet) => q.prims.filter((p): p is Text => p.t === "text");
+  const center = (b: { x0: number; y0: number; x1: number; y1: number }): V2 => [(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2];
+  // The zone of a point, read off the zone labels in the margin: the column label nearest in x, the row label nearest in y.
+  const zoneOf = (q: Sheet, p: V2) => {
+    const marks = textsOf(q).filter((t) => t.layer === "TITLE" && /^[0-9A-Z]$/.test(t.s));
+    const nearest = (ts: Text[], k: 0 | 1) => ts.reduce((m, t) => (Math.abs(t.p[k] - p[k]) < Math.abs(m.p[k] - p[k]) ? t : m));
+    return nearest(marks.filter((t) => /^[A-Z]$/.test(t.s) && t.p[0] < 10), 1).s + nearest(marks.filter((t) => /^\d$/.test(t.s) && t.p[1] < 10), 0).s;
+  };
+  const refs = (q: Sheet) => textsOf(q).filter((t) => /^(SEE|FROM) SHEET/.test(t.s));
+  const gap = (a: { x0: number; y0: number; x1: number; y1: number }, b: { x0: number; y0: number; x1: number; y1: number }) => Math.hypot(Math.max(0, a.x0 - b.x1, b.x0 - a.x1), Math.max(0, a.y0 - b.y1, b.y0 - a.y1));
+
+  // The section on the second sheet, its cutting line in the top view on the first.
+  const opts = { ...drawingOf(), section: true, sectionAxis: "y" as const, sheetCount: 2, onSheet: { top: 1, front: 2 } };
+  const sec = drawingSheet(eng.body, meta, opts, inv);
+  const [s1, s2] = [sec, sec.more![0]];
+  const cut = box(s1.prims.filter((p) => p.layer === "CUTTING" && p.t === "line"));
+  const hatch = box(s2.prims.filter((p) => p.layer === "HATCH"));
+  const see = textsOf(s1).find((t) => t.s.startsWith("SEE SHEET"));
+  assert.equal(see?.s, `SEE SHEET 2, ZONE ${zoneOf(s2, center(hatch))}`);
+  const letters = textsOf(s1).filter((t) => t.layer === "CUTTING" && t.s === "A");
+  assert.equal(letters.length, 2);
+  assert.ok(Math.min(...letters.map((l) => gap(textBox(l), textBox(see!)))) < 15, "the reference stands by a letter of the cutting line");
+  const lab = textsOf(s2).find((t) => t.s === "SECTION A-A")!;
+  const from = textsOf(s2).find((t) => t.s.startsWith("FROM SHEET"));
+  assert.equal(from?.s, `FROM SHEET 1, ZONE ${zoneOf(s1, center(cut))}`);
+  assert.ok(textBox(lab).y1 < hatch.y0 && from!.p[1] < lab.p[1] && Math.abs(from!.p[0] - lab.p[0]) < 0.5, "the sheet of the cutting line goes under the section label");
+  // Without zones the references name the sheet only; on one sheet there are none.
+  const plain = drawingSheet(eng.body, meta, { ...opts, zones: false }, inv);
+  assert.deepEqual(refs(plain).map((t) => t.s), ["SEE SHEET 2"]);
+  assert.deepEqual(refs(plain.more![0]).map((t) => t.s), ["FROM SHEET 1"]);
+  assert.deepEqual(refs(drawingSheet(eng.body, meta, { ...opts, sheetCount: 1 }, inv)), []);
+  assert.deepEqual([...refs(drawingSheet(eng.body, meta, { ...opts, onSheet: { top: 2, front: 2 } }, inv).more![0])], [], "the line and the section on one sheet");
+
+  // A detail of the top view put on the second sheet.
+  const det = drawingSheet(eng.body, meta, { ...drawingOf(), sheetCount: 2, onSheet: { top: 1 }, details: [{ view: "top", c: [10, 10], r: 6, k: 2, sheet: 2 }] }, inv);
+  const [d1, d2] = [det, det.more![0]];
+  const circle = d2.prims.find((p) => p.t === "circle" && p.grp === "detail:0" && p.layer !== "VISIBLE" && p.layer !== "HIDDEN") as Extract<SheetPrim, { t: "circle" }>;
+  const dsee = textsOf(d1).find((t) => t.s.startsWith("SEE SHEET"));
+  assert.equal(dsee?.s, `SEE SHEET 2, ZONE ${zoneOf(d2, circle.c)}`);
+  const letter = textsOf(d1).find((t) => t.layer === "CUTTING" && t.s === "B")!;
+  assert.ok(gap(textBox(letter), textBox(dsee!)) < 15, "the reference stands by the letter of the circle");
+  const parent = d1.prims.find((p) => p.t === "circle" && p.grp === "view:top" && Math.abs(p.r - 6 * d1.scale) < 1e-6) as Extract<SheetPrim, { t: "circle" }>;
+  const dfrom = textsOf(d2).find((t) => t.s.startsWith("FROM SHEET"));
+  assert.equal(dfrom?.s, `FROM SHEET 1, ZONE ${zoneOf(d1, parent.c)}`);
+  const dlab = textsOf(d2).find((t) => t.s === "DETAIL B")!;
+  const dscale = textsOf(d2).find((t) => t.s.startsWith("SCALE "))!;
+  assert.ok(dlab.p[1] > dscale.p[1] && dscale.p[1] > dfrom!.p[1], "the label, the scale, then the sheet of the circle");
+  assert.ok(textBox(dlab).y1 < circle.c[1] - circle.r, "all under the detail");
+  eng.dispose();
 });
