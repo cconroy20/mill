@@ -193,9 +193,13 @@ export class Kernel {
   asmSTEP(items: PlacedRef[]): Promise<ArrayBuffer> {
     return this.call("asmSTEP", { items });
   }
-  /** A drawing of the whole assembly (three views and overall sizes), as a PDF file or as DXF text. */
-  asmDrawing(items: PlacedRef[], meta: PartMeta, format: "pdf" | "dxf"): Promise<ArrayBuffer | string> {
-    return this.call("asmDrawing", { items, meta, format });
+  /** A drawing of the whole assembly (the views, overall sizes, parts list and balloons), as a PDF file or as DXF text. */
+  asmDrawing(items: PlacedRef[], meta: PartMeta, format: "pdf" | "dxf", settings?: Partial<DrawingSettings>): Promise<ArrayBuffer | string> {
+    return this.call("asmDrawing", { items, meta, format, settings });
+  }
+  /** The sheet of a drawing of the whole assembly, for the preview of the drawing dialog. */
+  asmSheet(items: PlacedRef[], meta: PartMeta, settings?: Partial<DrawingSettings>): Promise<Sheet> {
+    return this.call("asmSheet", { items, meta, settings });
   }
   /** The solids of a STEP file, each as its own STEP text. */
   splitSTEP(text: string): Promise<SplitStep> {

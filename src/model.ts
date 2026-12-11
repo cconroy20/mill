@@ -801,6 +801,11 @@ export interface DrawingSettings {
   quantity: string;
   /** A material for the title block in place of the part's own ("" keeps the part's, "none" leaves it out). */
   material: string;
+  /**
+   * A drawing of an assembly: the part number and the description of a part in the parts list, by part id, where
+   * they were set on the drawing. A part without an entry takes its own drawing number and its name.
+   */
+  items?: Record<string, { number?: string; name?: string }>;
 }
 
 export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
@@ -840,6 +845,13 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   moves: { ...d?.moves },
   scales: { ...d?.scales },
 });
+
+/**
+ * The settings of a drawing of an assembly: those saved, or for a new drawing the defaults of a new part drawing with
+ * the isometric view as the only view (the main view of the sheet) and no geometric tolerancing.
+ */
+export const asmDrawingOf = (d?: Partial<DrawingSettings>): DrawingSettings =>
+  d ? drawingOf(d) : { ...drawingOf(), autoViews: false, gdt: false, views: { front: false, top: false, right: false, left: false, back: false, bottom: false, iso: true } };
 
 /** Corner radius of a rectangle, limited to what fits. */
 export function cornerRadius(p: { w: number; h: number; cr?: number }): number {

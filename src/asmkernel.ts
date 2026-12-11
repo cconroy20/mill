@@ -130,26 +130,53 @@ export function assemblyShape(items: PlacedBody[]): any {
   return R.makeCompound(items.map((i) => placed(i.body, i.pos, i.quat)));
 }
 
+/** Each solid, numbered, to tell one list of placed solids from another. */
+const solidIds = new WeakMap<object, number>();
+let nextSolidId = 1;
+const solidId = (b: object): number => {
+  let k = solidIds.get(b);
+  if (k === undefined) solidIds.set(b, (k = nextSolidId++));
+  return k;
+};
+
+/**
+ * The assembly drawn last, kept while the drawing dialog draws it again with other settings: the whole as one shape
+ * (its views are kept with it, see viewsOf in drawing.ts) and the balloon points of each numbering of the parts.
+ */
+let lastDrawn: { sig: string; whole: any; balloons: Map<string, ReturnType<typeof isoAnchors>> } | null = null;
+
 /**
  * The drawing sheet of an assembly: the views of the whole, the parts list from `meta.assembly`, and one balloon
  * for each part that has an item number in `meta.assembly.itemOf`, aimed at the first instance in `items`.
  */
 export function assemblySheet(items: PlacedBody[], meta: PartMeta, settings?: Partial<DrawingSettings>): Sheet {
-  const whole = assemblyShape(items);
-  const shapes: any[] = [];
-  try {
-    let m = meta;
-    const asm = meta.assembly;
-    if (asm?.itemOf) {
-      const targets = items.flatMap((i) => (i.part !== undefined && asm.itemOf![i.part] !== undefined ? [{ part: i.part, item: asm.itemOf![i.part], shape: placed(i.body, i.pos, i.quat) }] : []));
-      for (const t of targets) shapes.push(t.shape); // one at a time: an assembly can have half a million
-      m = { ...meta, assembly: { ...asm, balloons: isoAnchors(whole, targets) } };
-    }
-    return drawingSheet(whole, m, settings);
-  } finally {
-    for (const sh of shapes) sh.delete?.();
-    whole.delete?.();
+  const sig = items.map((i) => `${solidId(i.body)}:${i.part ?? ""}@${i.pos.join(",")}/${i.quat.join(",")}`).join("|");
+  if (lastDrawn?.sig !== sig) {
+    lastDrawn?.whole.delete?.();
+    lastDrawn = null;
+    lastDrawn = { sig, whole: assemblyShape(items), balloons: new Map() };
   }
+  const { whole } = lastDrawn;
+  let m = meta;
+  const asm = meta.assembly;
+  if (asm?.itemOf) {
+    const key = JSON.stringify(asm.itemOf);
+    let balloons = lastDrawn.balloons.get(key);
+    if (!balloons) {
+      const shapes: any[] = [];
+      try {
+        const targets = items.flatMap((i) => (i.part !== undefined && asm.itemOf![i.part] !== undefined ? [{ part: i.part, item: asm.itemOf![i.part], shape: placed(i.body, i.pos, i.quat) }] : []));
+        for (const t of targets) shapes.push(t.shape); // one at a time: an assembly can have half a million
+        balloons = isoAnchors(whole, targets);
+      } finally {
+        for (const sh of shapes) sh.delete?.();
+      }
+      lastDrawn.balloons.set(key, balloons);
+    }
+    m = { ...meta, assembly: { ...asm, balloons } };
+  }
+  // The views of an assembly are line drawings, without the shaded picture of a part drawing.
+  return drawingSheet(whole, m, settings, undefined, false);
 }
 
 /** One STEP file with every placed part as a named, colored solid in its place. */

@@ -9193,7 +9193,8 @@ async function exportFile(kind: ExportKind): Promise<void> {
     if (kind === "step") return asm.exportSTEP();
     if (kind === "glb") return asm.exportGLB();
     if (kind === "bom") return asm.exportBom();
-    if (kind === "drawing" || kind === "drawing-pdf") return asm.exportDrawing("pdf");
+    if (kind === "drawing") return asm.openDrawing();
+    if (kind === "drawing-pdf") return asm.exportDrawing("pdf");
     if (kind === "drawing-dxf") return asm.exportDrawing("dxf");
     return void toast("A whole assembly exports as STEP, as GLB or as a drawing. For other formats, open a part of the assembly and export the part", 4200);
   }
@@ -9312,8 +9313,7 @@ function openExportMenu(): void {
       entry("STEP", "Each part as a named solid", () => void asm.exportSTEP()),
       entry("GLB", "Colored mesh, for the web and slides", () => void asm.exportGLB()),
       h("hr"),
-      entry("Drawing PDF", "Views, parts list and balloons", () => void asm.exportDrawing("pdf")),
-      entry("Drawing DXF", "The same sheet, for CAD", () => void asm.exportDrawing("dxf")),
+      entry("Drawing", "Views, parts list and balloons, as PDF or DXF", () => void asm.openDrawing()),
       h("hr"),
       entry("Parts list CSV", "Count, material and mass of each part", () => void asm.exportBom()),
     );
@@ -9358,7 +9358,7 @@ function openExportMenu(): void {
 
 // The exports of a part and of an assembly, as the Export menu of the desktop app lists them (electron/main.cjs).
 const PART_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "stl", "3mf", "obj", "glb", "ply", "dxf-face", "dxf-sketch", "dxf-top", "dxf-front", "dxf-right", "drawing", "flat"];
-const ASSEMBLY_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "glb", "drawing-pdf", "drawing-dxf", "bom"];
+const ASSEMBLY_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "glb", "drawing", "bom"];
 let sentExportState = "";
 /**
  * Tells the Export menu of the desktop app which list applies and which exports can be made now. The check runs a few

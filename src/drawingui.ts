@@ -115,6 +115,17 @@ export function sheetToSVG(sheet: Sheet): string {
   );
 }
 
+/** An item of the parts list of an assembly drawing, with the part number and description it takes unless set on the drawing. */
+export interface DrawingItem {
+  /** The id of the part in the assembly. */
+  part: string;
+  item: number;
+  number: string;
+  name: string;
+  qty: number;
+  material: string;
+}
+
 /** What the dialog needs from the application. */
 export interface DrawingHost {
   settings(): Partial<DrawingSettings> | undefined;
@@ -132,6 +143,14 @@ export interface DrawingHost {
   partMaterial(): string | null;
   /** What the drawing does not call out, with a change that would for each; absent where no check is offered. */
   check?(s: DrawingSettings): Promise<CheckResult>;
+  /**
+   * A drawing of an assembly: the items of its parts list. The dialog then offers the part number and the description of
+   * each item, and leaves out what only a part drawing has (the section, detail views, positions, geometric tolerancing
+   * and the material of the title block).
+   */
+  items?(): DrawingItem[];
+  /** The status shown while the first preview is drawn, when that takes long (the views of a large assembly). */
+  firstWait?: string;
 }
 
 const STD_SCALES = SCALES.map((s) => ({ v: s, label: scaleLabel(s) }));
@@ -159,6 +178,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   let placing: number | null = null;
   let seq = 0;
   let timer = 0;
+  let drawnOnce = false;
 
   const persist = () => host.save(JSON.parse(JSON.stringify(st)));
   const preview = h("div", { id: "drawprev", class: "ddlg-prev" });
@@ -200,10 +220,11 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     clearTimeout(timer);
     timer = window.setTimeout(async () => {
       const mine = ++seq;
-      status.textContent = "Updating the preview";
+      status.textContent = drawnOnce ? "Updating the preview" : (host.firstWait ?? "Updating the preview");
       try {
         const sh = await host.sheet(JSON.parse(JSON.stringify(st)));
         if (mine !== seq) return;
+        drawnOnce = true;
         whole = sh;
         pageNo = Math.min(pageNo, sheetList().length - 1);
         sheet = sheetList()[pageNo];
@@ -779,7 +800,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     selBox.append(h("div", { class: "ddlg-sel" }, h("b", { id: "drawseltext" }, info.text), h("span", {}, info.desc)));
     // A datum feature symbol has no value of its own: its tolerances are those of the sheet (Geometric tolerancing).
     // The detail of a set of grooves has none either; hidden, its angles go back to the view.
-    if (key.startsWith("datum:") || key.startsWith("gdet:")) {
+    if (key.startsWith("datum:") || key.startsWith("gdet:") || key.startsWith("balloon:")) {
       selBox.append(
         h("button", { type: "button", class: "btn", id: "dd-hide", onclick: () => { change(() => (overrideOf(key).hidden = true)); selected = null; renderSelected(); } }, "Hide"),
         h("button", { type: "button", class: "btn", id: "dd-reset", onclick: () => { change(() => delete st.overrides[key]); renderSelected(); } }, "Reset"),
@@ -1081,6 +1102,62 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
           ),
         ];
 
+  /** The part number or the description of an item set on the drawing; empty takes the item's own. */
+  const setItem = (part: string, k: "number" | "name", v: string) =>
+    change(() => {
+      const all = (st.items ??= {});
+      const e = (all[part] ??= {});
+      if (v.trim()) e[k] = v;
+      else delete e[k];
+      if (!Object.keys(e).length) delete all[part];
+      if (!Object.keys(all).length) delete st.items;
+    });
+  const itemField = (id: string, value: string, placeholder: string, set: (v: string) => void) => {
+    const el = text(id, value, set, "wide") as HTMLInputElement;
+    el.placeholder = placeholder;
+    return el;
+  };
+  const asmItems = host.items?.() ?? null;
+  /** The parts list of an assembly drawing: the part number and the description of each item. */
+  const partsList = () =>
+    !asmItems
+      ? []
+      : [
+          h("h4", {}, "Parts list"),
+          ...asmItems.map((it, i) =>
+            h("div", { class: "ddlg-detail", "data-item": String(it.item) },
+              row(`Item ${it.item}${it.qty > 1 ? ` (${it.qty}X)` : ""}`, h("span", { class: "note" }, it.name)),
+              row("Part number", itemField(`dd-itemnum${i}`, st.items?.[it.part]?.number ?? "", it.number || "None", (v) => setItem(it.part, "number", v))),
+              row("Description", itemField(`dd-itemdesc${i}`, st.items?.[it.part]?.name ?? "", it.name, (v) => setItem(it.part, "name", v))),
+            ),
+          ),
+        ];
+  /** The section and the detail views of a part drawing. */
+  const partViews = () => [
+    toggle("dd-section", "Section A-A", () => st.section, (v) => change(() => (st.section = v))),
+    row("Section replaces", seg([{ v: "y", label: "Front view" }, { v: "x", label: "Right view" }], () => st.sectionAxis, (v) => change(() => (st.sectionAxis = v as DrawingSettings["sectionAxis"])), "dd-secaxis")),
+    row("Offset from middle (mm)", text("dd-secoff", String(st.sectionOffset), (v) => { const n = numOf(v); if (n !== null) change(() => (st.sectionOffset = n)); }, "short")),
+    secNote,
+    ...st.details.map((d, i) =>
+      h("div", { class: "ddlg-detail", "data-detail": String(i) },
+        row(`Detail ${DETAIL_LETTERS[i] ?? "?"} radius (mm)`, text(`dd-detr${i}`, String(d.r), (v) => { const n = numOf(v); if (n !== null && n > 0) change(() => (st.details[i].r = n)); }, "short")),
+        row("Enlarged", select(`dd-detk${i}`, [2, 3, 4, 5, 10].map((k) => ({ v: String(k), label: `${k} times` })), String(d.k), (v) => change(() => (st.details[i].k = Number(v))))),
+        ...(st.sheetCount > 1
+          ? [row("Sheet", select(`dd-dets${i}`, [{ v: "", label: "With its view" }, ...sheetChoices()], String(d.sheet ?? ""), (v) => change(() => {
+              if (v) st.details[i].sheet = Number(v);
+              else delete st.details[i].sheet;
+              delete st.details[i].at;
+            })))]
+          : []),
+        h("div", { class: "ddlg-btns" },
+          h("button", { type: "button", class: "btn", id: `dd-detmove${i}`, onclick: () => startPlacing(i) }, "Move"),
+          h("button", { type: "button", class: "btn", id: `dd-detdel${i}`, onclick: () => { change(() => st.details.splice(i, 1)); build(); } }, "Delete"),
+        ),
+      ),
+    ),
+    h("button", { type: "button", class: "btn", id: "dd-detadd", onclick: () => startPlacing(st.details.length) }, "Add detail view"),
+  ];
+
   const build = () => {
     fillViewScales();
     side.replaceChildren(
@@ -1107,35 +1184,14 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       ),
       ...sheetMenus(),
       vscaleBox,
-      toggle("dd-section", "Section A-A", () => st.section, (v) => change(() => (st.section = v))),
-      row("Section replaces", seg([{ v: "y", label: "Front view" }, { v: "x", label: "Right view" }], () => st.sectionAxis, (v) => change(() => (st.sectionAxis = v as DrawingSettings["sectionAxis"])), "dd-secaxis")),
-      row("Offset from middle (mm)", text("dd-secoff", String(st.sectionOffset), (v) => { const n = numOf(v); if (n !== null) change(() => (st.sectionOffset = n)); }, "short")),
-      secNote,
-      ...st.details.map((d, i) =>
-        h("div", { class: "ddlg-detail", "data-detail": String(i) },
-          row(`Detail ${DETAIL_LETTERS[i] ?? "?"} radius (mm)`, text(`dd-detr${i}`, String(d.r), (v) => { const n = numOf(v); if (n !== null && n > 0) change(() => (st.details[i].r = n)); }, "short")),
-          row("Enlarged", select(`dd-detk${i}`, [2, 3, 4, 5, 10].map((k) => ({ v: String(k), label: `${k} times` })), String(d.k), (v) => change(() => (st.details[i].k = Number(v))))),
-          ...(st.sheetCount > 1
-            ? [row("Sheet", select(`dd-dets${i}`, [{ v: "", label: "With its view" }, ...sheetChoices()], String(d.sheet ?? ""), (v) => change(() => {
-                if (v) st.details[i].sheet = Number(v);
-                else delete st.details[i].sheet;
-                delete st.details[i].at;
-              })))]
-            : []),
-          h("div", { class: "ddlg-btns" },
-            h("button", { type: "button", class: "btn", id: `dd-detmove${i}`, onclick: () => startPlacing(i) }, "Move"),
-            h("button", { type: "button", class: "btn", id: `dd-detdel${i}`, onclick: () => { change(() => st.details.splice(i, 1)); build(); } }, "Delete"),
-          ),
-        ),
-      ),
-      h("button", { type: "button", class: "btn", id: "dd-detadd", onclick: () => startPlacing(st.details.length) }, "Add detail view"),
+      ...(asmItems ? [] : partViews()),
+      ...partsList(),
       h("h4", {}, "Dimensions"),
-      row("Positions", seg([{ v: "baseline", label: "Baseline" }, { v: "ordinate", label: "Ordinate" }], () => st.dimStyle, (v) => change(() => (st.dimStyle = v as DrawingSettings["dimStyle"])), "dd-style")),
+      ...(asmItems ? [] : [row("Positions", seg([{ v: "baseline", label: "Baseline" }, { v: "ordinate", label: "Ordinate" }], () => st.dimStyle, (v) => change(() => (st.dimStyle = v as DrawingSettings["dimStyle"])), "dd-style"))]),
       row("Tolerances", seg([{ v: "block", label: "By decimals" }, { v: "note", label: "One note" }], () => st.tolStyle, (v) => { change(() => (st.tolStyle = v as DrawingSettings["tolStyle"])); build(); }, "dd-tolstyle")),
       row("Decimal places", select("dd-decimals", decimalOptions(), String(st.decimals), (v) => change(() => (st.decimals = Number(v))))),
       row("Units", seg([{ v: "mm", label: "mm" }, { v: "inch", label: "inch [mm]" }], () => st.units, (v) => { setUnits(v as DrawingSettings["units"]); build(); }, "dd-units")),
-      toggle("dd-gdt", "Geometric tolerancing: datums, frames, basic positions", () => st.gdt, (v) => { change(() => (st.gdt = v)); build(); }),
-      ...(st.gdt ? gdtRows() : []),
+      ...(asmItems ? [] : [toggle("dd-gdt", "Geometric tolerancing: datums, frames, basic positions", () => st.gdt, (v) => { change(() => (st.gdt = v)); build(); }), ...(st.gdt ? gdtRows() : [])]),
       selBox,
       hiddenBox,
       h("h4", {}, "Notes"),
@@ -1163,7 +1219,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         (side.querySelector(`#dd-note${st.notes.length - 1}`) as HTMLTextAreaElement | null)?.focus();
       } }, "Add note"),
       h("h4", {}, "Title block"),
-      row("Material", select("dd-material", materialOptions(), st.material, (v) => change(() => (st.material = v)))),
+      ...(asmItems ? [] : [row("Material", select("dd-material", materialOptions(), st.material, (v) => change(() => (st.material = v))))]),
       row("Quantity", text("dd-qty", st.quantity, (v) => change(() => (st.quantity = v)), "short")),
       ...(st.tolStyle === "block"
         ? [

@@ -180,7 +180,7 @@ const PART_EXPORTS = [
 const ASSEMBLY_EXPORTS = [
   ["For 3D Printing…", "print"], ["Picture PNG…", "png"], ["Movie…", "movie"], null,
   ["STEP…", "step"], ["GLB…", "glb"], null,
-  ["Drawing PDF…", "drawing-pdf"], ["Drawing DXF…", "drawing-dxf"], null,
+  ["Drawing…", "drawing"], null,
   ["Parts List CSV…", "bom"],
 ];
 
