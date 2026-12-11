@@ -286,9 +286,11 @@ export function readWire(b: Uint8Array, i: number, j: number): SwWire | null {
   return null;
 }
 
-export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
+export function readTree(stream: Uint8Array, solid: SolidFaces | null, config: Uint8Array | null = null, keywords: Uint8Array | null = null): SwTree {
   const b = stream;
   const s = byteString(b);
+  const configured = new Map<string, { b: Uint8Array; s: string; lo: number; hi: number }>();
+  let configRead = false;
 
   // ---- node records ----
   const tagCount = new Map<number, number>();
@@ -456,7 +458,20 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
     const rec = records[k];
     const [i, j] = span(fk);
     if (rec.cls === "moProfileFeature_c" || /^(3D)?Sketch/.test(rec.name)) {
-      sketches.set(rec.name, readSketch(b, s, rec, i, j, names, groupAt));
+      const sk = readSketch(b, s, rec, i, j, names, groupAt);
+      // A sketch whose dimensions an equation or a global variable names is written out in the base stream, where the
+      // equation first reaches it, and the record of the feature holds no entities.
+      if (config && !sk.points.length && !sk.segments.length) {
+        if (!configRead) {
+          configRead = true;
+          const empty = new Set<string>();
+          for (const q of featIdx) if (records[q].cls === "moProfileFeature_c" || /^(3D)?Sketch/.test(records[q].name)) empty.add(records[q].name);
+          for (const [n, g] of configSketches(config, empty)) configured.set(n, g);
+        }
+        const g = configured.get(rec.name);
+        if (g) readEntities(g.b, g.s, g.lo, g.hi, sk);
+      }
+      sketches.set(rec.name, sk);
       pending.push(rec.name);
       return;
     }
@@ -489,6 +504,7 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
     }
     features.push(feat);
   });
+  if (config && keywords) readRenamedLengths(features, config, keywords);
   readEndSpecs(b, s, features);
   for (const f of features) {
     const bodies = readBodies(b, f.record, f.span[1]);
@@ -565,9 +581,34 @@ function bodiesIn(b: Uint8Array, from: number, to: number, j: number, makes: boo
   return null;
 }
 
-function readSketch(b: Uint8Array, s: string, rec: SwRecord, i: number, j: number, names: Map<number, string>, groupAt: Map<number, { name: SwFaceName; at: number; end: number }[]>): SwSketch {
-  const sk: SwSketch = { name: rec.name, id: rec.id, points: [], segments: [], on: null };
-  // Entities.
+/**
+ * The depth of an extrude whose dimension the user renamed. Such a dimension is named in the KeyWords XML under its
+ * feature (<Extrusion Name="Boss-Extrude1"><Dimension Name="Lg">) and its value is an object of the base stream (name,
+ * the double 2.0, FF FF FF FF, four zeros, an empty string, two zeros, the value in meters). The feature record holds
+ * no D1 then. Only a feature with no parameter and one length that is not an angle is read.
+ */
+function readRenamedLengths(features: SwFeature[], config: Uint8Array, keywords: Uint8Array): void {
+  const xml = byteString(keywords);
+  const cs = byteString(config);
+  for (const m of xml.matchAll(/<(?:Extrusion|Feature)[^>]*? Name="([^"]+)"[^>]*>((?:<Dimension [^>]*>[^<]*<\/Dimension>)+)/g)) {
+    const f = features.find((g) => g.record.name === m[1]);
+    if (!f || Object.keys(f.params).length || !/Extru|ICE|Cut_c/.test(f.record.cls + f.record.name)) continue;
+    const dims = [...m[2].matchAll(/<Dimension Name="([^"]+)">([^<]*)</g)].filter((d) => !/[^\d.eE+-]/.test(d[2]));
+    if (dims.length !== 1) continue;
+    const name = dims[0][1];
+    let want = "\xff\xfe\xff" + String.fromCharCode(name.length);
+    for (const c of name) want += c + "\0";
+    const at = cs.indexOf(want);
+    if (at < 0 || cs.indexOf(want, at + 1) >= 0) continue;
+    const e = at + want.length;
+    if (f64(config, e) !== 2 || u32(config, e + 8) !== 0xffffffff) continue;
+    const v = f64(config, e + 22);
+    if (Number.isFinite(v) && v > 0) f.params.D1 = v;
+  }
+}
+
+/** The points and segments of the entity records between two offsets. */
+function readEntities(b: Uint8Array, s: string, i: number, j: number, sk: SwSketch): void {
   const heads: number[] = [];
   ENTITY.lastIndex = i;
   for (let m; (m = ENTITY.exec(s)) && m.index < j; ) heads.push(m.index);
@@ -601,6 +642,57 @@ function readSketch(b: Uint8Array, s: string, rec: SwRecord, i: number, j: numbe
       sk.segments.push(seg);
     }
   });
+}
+
+/**
+ * The sketches that the base stream (Contents/Config-N) holds in full, by feature name. Each sgSketch object starts
+ * with its class tag and a u32 count, then its entity records follow, with only dimension objects between them. The
+ * object sits right after the equation that first names a dimension of the sketch, so the sketch is the nearest
+ * earlier name of the form "D1@SketchN" that no object has taken yet and whose feature record is empty.
+ */
+function configSketches(base: Uint8Array, empty: Set<string>): Map<string, { b: Uint8Array; s: string; lo: number; hi: number }> {
+  const out = new Map<string, { b: Uint8Array; s: string; lo: number; hi: number }>();
+  const s = byteString(base);
+  const heads: number[] = [];
+  ENTITY.lastIndex = 0;
+  for (let m; (m = ENTITY.exec(s)); ) heads.push(m.index);
+  // Runs of entity records with no long gap between them.
+  const runs: [number, number][] = [];
+  for (const h of heads) {
+    const last = runs[runs.length - 1];
+    if (last && h - last[1] < 1500) last[1] = h;
+    else runs.push([h, h]);
+  }
+  // The names an equation mentions, as UTF-16 text.
+  const mentions: { at: number; name: string }[] = [];
+  const re = /@\0((?:S\0k\0e\0t\0c\0h\0)(?:[0-9]\0)+)/g;
+  for (let m; (m = re.exec(s)); ) mentions.push({ at: m.index, name: m[1].replace(/\0/g, "") });
+  const taken = new Set<string>();
+  let from = 0;
+  for (const [lo, hi] of runs) {
+    // The object header is 24 bytes or fewer before the first record, so mentions before that are the candidates.
+    let pick: string | null = null;
+    for (let k = mentions.length - 1; k >= 0; k--) {
+      const m = mentions[k];
+      if (m.at >= lo) continue;
+      if (m.at < from) break;
+      if (empty.has(m.name) && !taken.has(m.name)) {
+        pick = m.name;
+        break;
+      }
+    }
+    from = hi;
+    if (pick) {
+      taken.add(pick);
+      out.set(pick, { b: base, s, lo, hi: hi + 300 });
+    }
+  }
+  return out;
+}
+
+function readSketch(b: Uint8Array, s: string, rec: SwRecord, i: number, j: number, names: Map<number, string>, groupAt: Map<number, { name: SwFaceName; at: number; end: number }[]>): SwSketch {
+  const sk: SwSketch = { name: rec.name, id: rec.id, points: [], segments: [], on: null };
+  readEntities(b, s, i, j, sk);
   // Placement: the last node reference to a plane, or to -1 for a face.
   let hold: { end: number; id: number } | null = null;
   NREF.lastIndex = i;

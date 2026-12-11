@@ -700,11 +700,12 @@ export class FeatureImporter {
   constructor(bytes: Uint8Array) {
     // A part with several configurations stores one feature tree for each: the tree of the configuration that holds the
     // live solid is the one that built it.
-    const stream = readStream(bytes, `Contents/Config-${liveConfig(bytes)}-ResolvedFeatures`) ?? readStream(bytes, "Contents/Config-0-ResolvedFeatures");
+    const cfg = liveConfig(bytes);
+    const stream = readStream(bytes, `Contents/Config-${cfg}-ResolvedFeatures`) ?? readStream(bytes, "Contents/Config-0-ResolvedFeatures");
     if (!stream) throw new Fail("The file holds no feature tree that Mill can read");
     this.stream = stream;
     this.solid = solidFaces(bytes);
-    this.tree = readTree(stream, this.solid);
+    this.tree = readTree(stream, this.solid, readStream(bytes, `Contents/Config-${cfg}`), readStream(bytes, "swXmlContents/KeyWords"));
     this.step = sldprtToStep(bytes).step;
   }
 
@@ -1557,7 +1558,9 @@ export class FeatureImporter {
 
   private sketchFrom(names: string[]): SwSketch {
     const all = names.map((n) => this.tree.sketches.get(n)).filter((x): x is SwSketch => !!x);
-    const sk = [...all].reverse().find((x) => x.segments.some((g) => g.kind === "arc" || x.segments.length > 1)) ?? all[all.length - 1];
+    // A sketch of construction lines only (axes and guides, as a revolve or a pattern draws them) is no outline.
+    const drawn = all.filter((x) => x.segments.some((g) => !g.construction));
+    const sk = [...(drawn.length ? drawn : all)].reverse().find((x) => x.segments.some((g) => g.kind === "arc" || x.segments.length > 1)) ?? (drawn.length ? drawn : all).at(-1);
     if (!sk) throw new Fail("The profile of this feature was not found");
     return sk;
   }
@@ -2468,7 +2471,8 @@ export class FeatureImporter {
     for (const m of (this.last ?? this.build()).faces) {
       if (!m.name?.startsWith(`${id}.s`)) continue;
       if (m.planar && Math.abs(dot(m.n, N)) > 1 - 1e-9) continue;
-      faces.push({ c: m.c, n: m.n, name: m.name });
+      // A round side (a cylinder or cone) is told from a flat one by its surface type, or the draft cannot find it.
+      faces.push({ c: m.c, n: m.n, name: m.name, ...(m.planar ? {} : { t: m.type }) });
     }
     if (!faces.length) throw new Fail("The sides of the drafted extrude were not found");
     const base = { id: `${id}d`, name: `${f.record.name} draft`, type: "draft" as const, faces, neutral: plane, angle };
