@@ -1,6 +1,7 @@
 // Document model for Mill: a part is an ordered list of features.
 // This file depends only on the pure text layout (text.ts), so that the UI, the engine and the tests share it.
 import { flatten, letterDepths, textBox, textContours } from "./text.ts";
+import { ellipseCurves } from "./ellipse.ts";
 import { reverseSpline, sampleSpline, splineAreaTerm, splineCurve } from "./spline.ts";
 import type { BSpline, SplineData } from "./spline.ts";
 export type { BSpline, SplineData } from "./spline.ts";
@@ -1269,7 +1270,7 @@ export function edgeInPlane(e: { a: V3; b: V3; m: V3 }, f: Frame, tol: number): 
  * An edge of the part drawn in a sketch frame, as a guide shape: a line, an arc through the middle of the edge,
  * or a circle. Null for an edge that is none of these.
  */
-export function projectEdge(e: { type: string; a: V3; b: V3; m: V3; len: number; bspline?: { degree: number; poles: V3[]; weights?: number[]; knots: number[]; mults: number[] } }, f: Frame): Profile | null {
+export function projectEdge(e: { type: string; a: V3; b: V3; m: V3; len: number; bspline?: { degree: number; poles: V3[]; weights?: number[]; knots: number[]; mults: number[] }; ellipse?: { c: V3; u: V3; v: V3; t0: number; sweep: number } }, f: Frame): Profile | null {
   const a = toLocal(f, e.a);
   const b = toLocal(f, e.b);
   const m = toLocal(f, e.m);
@@ -1277,6 +1278,26 @@ export function projectEdge(e: { type: string; a: V3; b: V3; m: V3; len: number;
   if (e.type === "LINE" && !closed) return { type: "poly", pts: [a, b], construction: true };
   if (e.type === "CIRCLE" && closed) return { type: "circle", x: (a[0] + m[0]) / 2, y: (a[1] + m[1]) / 2, r: e.len / (2 * Math.PI), construction: true };
   if (e.type === "CIRCLE") return { type: "poly", pts: [a, b], bulge: [bulgeThrough(a, b, m), 0], construction: true };
+  if (e.type === "ELLIPSE" && e.ellipse) {
+    // An ellipse or an elliptic arc in the plane of the frame: a chain of exact rational spline pieces.
+    const { c, u, v, t0, sweep } = e.ellipse;
+    const lift = Math.max(Math.abs(dot(sub(c, f.o), f.n)), Math.abs(dot(u, f.n)), Math.abs(dot(v, f.n)));
+    if (lift > 1e-6 * Math.max(1, e.len)) return null;
+    const c2 = toLocal(f, c);
+    const vec = (w: V3): V2 => [dot(w, f.x), dot(w, f.y)];
+    const pieces = ellipseCurves(c2, vec(u), vec(v), t0, sweep);
+    const pts: PathPoint[] = [];
+    const segs: PathSegment[] = [];
+    const first = pieces[0].poles[0];
+    pts.push({ id: 1, x: first[0], y: first[1] });
+    pieces.forEach((bs, k) => {
+      const end = bs.poles[bs.poles.length - 1];
+      const last = k === pieces.length - 1 && closed;
+      if (!last) pts.push({ id: k + 2, x: end[0], y: end[1] });
+      segs.push({ id: 100 + k, a: k + 1, b: last ? 1 : k + 2, spline: bs });
+    });
+    return { type: "path", pts, segs, next: 200, construction: true };
+  }
   if (e.type === "BSPLINE_CURVE" && e.bspline && !closed) {
     // The exact curve, in the plane of the frame: a path of one spline segment from a to b.
     const poles = e.bspline.poles.map((q) => toLocal(f, q));

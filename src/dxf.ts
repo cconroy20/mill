@@ -2,6 +2,7 @@
 import { flatten, textContours } from "./text.ts";
 import { K, R } from "./kernel/index.ts";
 import type { Frame, Profile, V2, V3 } from "./model.ts";
+import { ellipseCurves } from "./ellipse.ts";
 import { sampleSpline, splineCurve } from "./spline.ts";
 import type { BSpline } from "./spline.ts";
 import { bulgeArc, cornerRadius, dot, faceFrame, polySegments, profileOutline, sub, unit } from "./model.ts";
@@ -264,7 +265,18 @@ export function parseDXFFile(text: string): FilePrim[] {
     else if (kind === "CIRCLE") prims.push({ t: "circle", c: [num(f, 10), num(f, 20)], r: num(f, 40), layer });
     else if (kind === "ARC")
       prims.push({ t: "arc", c: [num(f, 10), num(f, 20)], r: num(f, 40), a0: num(f, 50), a1: num(f, 51), layer });
-    else if (kind === "SPLINE") {
+    else if (kind === "ELLIPSE") {
+      // An ellipse or an elliptic arc, counterclockwise from the start parameter to the end parameter: exact spline pieces.
+      const u: V2 = [num(f, 11), num(f, 21)];
+      const ratio = num(f, 40);
+      if (Math.hypot(u[0], u[1]) > 0 && ratio > 0) {
+        const t0 = f.has(41) ? num(f, 41) : 0;
+        let sweep = (f.has(42) ? num(f, 42) : 2 * Math.PI) - t0;
+        while (sweep <= 1e-9) sweep += 2 * Math.PI;
+        if (sweep > 2 * Math.PI + 1e-9) sweep = ((sweep - 1e-9) % (2 * Math.PI)) + 1e-9;
+        for (const bs of ellipseCurves([num(f, 10), num(f, 20)], u, [-u[1] * ratio, u[0] * ratio], t0, sweep)) prims.push({ t: "spline", bs, layer });
+      }
+    } else if (kind === "SPLINE") {
       // An exact B-spline: the degree, the knots, the control points and, if rational, the weights.
       const degree = num(f, 71);
       const list = (c: number) => (all.get(c) ?? []).map(parseFloat);

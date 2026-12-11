@@ -9,6 +9,7 @@ import { pointInMesh, recognizeHoles } from "./recognize.ts";
 import type { RecognizedHole } from "./recognize.ts";
 import { K, R } from "./kernel/index.ts";
 import { splineCurve } from "./spline.ts";
+import { ellipseSweep, fitEllipse } from "./ellipse.ts";
 import { helixCurves, helixGeom, helixStartTangent } from "./helix.ts";
 import type { HelixGeom } from "./helix.ts";
 import type {
@@ -73,6 +74,8 @@ export interface EdgeMeta {
   adj: AdjFace[];
   /** For a B-spline edge in one plane: the exact curve, in space, running the way the curve does (not necessarily from a to b). */
   bspline?: { degree: number; poles: V3[]; weights?: number[]; knots: number[]; mults: number[] };
+  /** For an elliptic edge: the ellipse c + u cos t + v sin t in space (u, v the semi-axis vectors) and the range of t the edge covers. */
+  ellipse?: { c: V3; u: V3; v: V3; t0: number; sweep: number };
   /** Persistent name: the two faces that meet here (naming.ts). Absent next to a face of an imported solid. */
   name?: string;
 }
@@ -432,6 +435,19 @@ class Topo {
           bs = null;
         }
         if (bs && bs.poles.length <= 400 && planar(bs.poles)) meta.bspline = bs;
+      }
+      // An elliptic edge: the ellipse is fitted to points along the edge, which both kernels give.
+      if (e.geomType === "ELLIPSE" && !meta.seam) {
+        try {
+          const N = 16;
+          const pts: V3[] = [a];
+          for (let k = 1; k < N; k++) pts.push(vec(e.pointAt(k / N)));
+          pts.push(b);
+          const el = fitEllipse(pts);
+          if (el) meta.ellipse = { ...el, ...ellipseSweep(el, pts) };
+        } catch {
+          // an edge the kernel cannot sample keeps no exact curve
+        }
       }
       return meta;
     }));

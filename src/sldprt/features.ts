@@ -1365,13 +1365,23 @@ export class FeatureImporter {
    */
   private contour(sk: SwSketch, f: SwFeature): { id: string; sides: Map<number, string> } {
     let cap: SolidFace | undefined;
+    let bare: SolidFace | undefined;
     for (const face of this.solid?.faces ?? []) {
       if (face.type !== "PLANE" || !face.p || !face.n) continue;
       // A cap is named (1, region) or (1, region, 0); a side face (1) is the wall of sketch entity 1.
       const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && x.values.length >= 2 && x.values[0] === 1 && x.values.slice(1).every((y) => y === 0 || y === 100000 || y === 1));
       if (part) cap = face;
+      // A file that writes the cap of a derived feature as (1) alone: the last resort, after the round walls.
+      else if (face.names.some((nm) => nm[0]?.feature === f.record.id && nm[0].values.length === 1 && nm[0].values[0] === 1)) bare = face;
     }
-    if (!cap) return this.wallContour(sk, f);
+    if (!cap) {
+      try {
+        return this.wallContour(sk, f);
+      } catch (err) {
+        if (!bare) throw err;
+        cap = bare;
+      }
+    }
     // The stored normal of a plane can point either way: the extrude runs into the material, against the normal that points out.
     const sw: SwFrame = { ...MODEL, o: cap.p!, n: cap.out ? scale(cap.out, -1) : cap.n! };
     const plane = basePlaneOf(sw);
@@ -1415,9 +1425,11 @@ export class FeatureImporter {
       if (pr.type === "circle") profiles.push({ type: "circle", x: pr.x, y: pr.y, r: pr.r });
       else if (pr.type === "poly") segs.push({ id: next++, a: at(pr.pts[0]), b: at(pr.pts[1]), ...(pr.bulge?.[0] ? { bulge: pr.bulge[0] } : {}) });
       else if (pr.type === "path") {
-        const g = pr.segs[0];
-        const a = pr.pts.find((r) => r.id === g.a)!, b = pr.pts.find((r) => r.id === g.b)!;
-        segs.push({ id: next++, a: at([a.x, a.y]), b: at([b.x, b.y]), ...(g.spline ? { spline: g.spline } : {}) });
+        // One piece for a spline edge; an ellipse is a chain of pieces.
+        for (const g of pr.segs) {
+          const a = pr.pts.find((r) => r.id === g.a)!, b = pr.pts.find((r) => r.id === g.b)!;
+          segs.push({ id: next++, a: at([a.x, a.y]), b: at([b.x, b.y]), ...(g.spline ? { spline: g.spline } : {}) });
+        }
       }
     });
     // The end cap of the finished part also borders holes that later features cut through it. A circle is a loop of the
@@ -2476,6 +2488,22 @@ export class FeatureImporter {
           versions.push({ label: `${why}${what}, through the part (no cap, no depth)`, feature: { ...base, distance: 1, throughAll: true, ...used } });
           return;
         }
+        if (!found && kind === "extrude") {
+          // A boss whose end left no cap, no depth and no flat face to run up to: the points the stored solid keeps for
+          // the faces of the feature (a vertex of each wall) can lie at its far end. The depths they give are tried and
+          // the stored solid decides (see choose).
+          const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+          const hs: number[] = [];
+          for (const g of this.solid?.faces ?? []) {
+            if (!g.p || !g.names.some((nm) => nm.some((x) => x.feature === f.record.id))) continue;
+            const h = dot(sub(g.p, fr.o), fr.n);
+            if (Math.abs(h) > 1e-6 && !hs.some((q) => Math.abs(q - h) < 1e-6 * (1 + Math.abs(h)))) hs.push(h);
+          }
+          hs.sort((x, y) => Math.abs(y) - Math.abs(x));
+          const had = versions.length;
+          for (const h of hs.slice(0, 3)) versions.push({ label: `${why}${what}, ${Math.abs(h).toPrecision(6)} mm (stored point)`, feature: { ...base, distance: Math.abs(h), ...(h < 0 ? { flip: true } : {}) } });
+          if (versions.length > had) return;
+        }
         if (!found) throw new Fail(`Mill cannot find the depth of an extrude ${what}`);
         versions.push({ label: `${why}${what}, ${found.toPrecision(6)} mm (found)`, feature: { ...base, distance: found, ...used } });
         if (both) versions.push({ label: `${why}mid-plane ${(2 * found).toPrecision(6)} mm (found)`, feature: { ...base, distance: 2 * found, symmetric: true } });
@@ -2760,7 +2788,10 @@ export class FeatureImporter {
         if (via) seeds.set(seed * 1e6 + nm[1].feature, via);
         else if (nm.length === 2 || !this.made.get(nm[1].feature)?.mirror) seeds.set(seed, this.made.get(seed)?.id ?? "");
       }
-    const plane = this.mirrorPlane(f);
+    // A record that names no plane (the reference is not read): each base plane is a version for the first copy, and the
+    // stored solid decides; the rest follow the plane it chose.
+    let planes: ("XY" | "XZ" | "YZ")[] = f.refs.length ? [this.mirrorPlane(f)] : ["YZ", "XZ", "XY"];
+    let plane = planes[0];
     let k = 0;
     const copies = new Map<number, string>();
     // In the order the features were made: a cut copies after the boss it cuts.
@@ -2775,7 +2806,10 @@ export class FeatureImporter {
       }
       const id = k ? `sw${f.record.id}_${k}` : `sw${f.record.id}`;
       const name = k ? `${f.record.name} (${k + 1})` : f.record.name;
-      this.choose(f, "mirror", [{ label: `${name} about ${plane}`, feature: { id, name, type: "mirror", plane, source } }], "both");
+      this.choose(f, "mirror", planes.map((pl) => ({ label: `${name} about ${pl}`, feature: { id, name, type: "mirror", plane: pl, source } as Feature })), "both");
+      const made = this.doc.find((g) => g.id === id) as { plane?: "XY" | "XZ" | "YZ" } | undefined;
+      if (made?.plane) plane = made.plane;
+      planes = [plane];
       if (!copies.has(seed)) copies.set(seed, id);
       k++;
     }
@@ -2835,15 +2869,16 @@ export class FeatureImporter {
    */
   private bodyMirror(f: SwFeature): void {
     const L = f.bodies!;
-    const plane = this.mirrorPlane(f);
+    // A record that names no plane (the reference is not read): each base plane is a version, and the stored solid decides.
+    const planes: ("XY" | "XZ" | "YZ")[] = f.refs.length ? [this.mirrorPlane(f)] : ["YZ", "XZ", "XY"];
     const bodies = L.tags.map((t) => {
       const of = L.pairs!.find(([copy]) => copy === t)?.[1];
       return of === undefined ? undefined : this.swTag.get(of);
     });
     if (!bodies.every((b): b is string => !!b)) throw new Fail("The bodies that the mirror copies are not known");
     const id = `sw${f.record.id}`;
-    const label = `${bodies.length === 1 ? "a body" : `${bodies.length} bodies`} about ${plane}`;
-    this.choose(f, "mirror", [{ label, feature: { id, name: f.record.name, type: "mirror", plane, bodies } as Feature }], "both");
+    const versions: Version[] = planes.map((plane) => ({ label: `${bodies.length === 1 ? "a body" : `${bodies.length} bodies`} about ${plane}`, feature: { id, name: f.record.name, type: "mirror", plane, bodies } as Feature }));
+    this.choose(f, "mirror", versions, "both");
     this.made.set(f.record.id, { id, kind: "other", mirror: true, copies: new Map() });
   }
 
