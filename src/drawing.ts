@@ -10,7 +10,7 @@ import type { SheetView } from "./model.ts";
 import type { ChamferNote, HoleNote } from "./holes.ts";
 import { threadSpec } from "./holes.ts";
 import { fitDeviations } from "./fits.ts";
-import { clipToCircle, DETAIL_LETTERS, FreeSpace } from "./detail.ts";
+import { clipToCircle, convexHull, DETAIL_LETTERS, FreeSpace } from "./detail.ts";
 import { textWidth, writePDFPages } from "./pdf.ts";
 import { AXIS_NAME, gapsOf, Joiner } from "./drawcheck.ts";
 import type { Axis, Cover, Inventory } from "./drawcheck.ts";
@@ -1964,6 +1964,18 @@ const contBlocks = (w: number): ReturnType<typeof sheetBlocks> => ({ title: { x0
 const VIEW_LABEL: Record<AnyView, string> = { front: "FRONT VIEW", top: "TOP VIEW", right: "RIGHT VIEW", left: "LEFT VIEW", back: "BACK VIEW", bottom: "BOTTOM VIEW" };
 const LABEL_GAP = 4; // the dimensions under a view to the top of its label
 const LABEL_ROOM = LABEL_GAP + CAP * VIEW_H + 3;
+/** Baseline to baseline of the lines under the name of a section or detail view: the scale of a detail, and, on a sheet apart from the cutting line or circle, where that stands. */
+const TITLE_LINE = 2.5 + CAP * TEXT_H;
+
+/** The zones of a sheet (ASME Y14.1), each approximately 108 by 110 mm: columns numbered from 1 at the right, rows lettered from A at the bottom. */
+const zoneGrid = (w: number, h: number) => ({ ncol: Math.max(2, Math.round(w / 108)), nrow: Math.max(2, Math.round(h / 110)) });
+/** The zone of a point of the sheet, such as C4. */
+function zoneAt(w: number, h: number, p: V2): string {
+  const { ncol, nrow } = zoneGrid(w, h);
+  const i = Math.min(ncol - 1, Math.max(0, Math.floor(((p[0] - MARGIN) / (w - 2 * MARGIN)) * ncol)));
+  const j = Math.min(nrow - 1, Math.max(0, Math.floor(((p[1] - MARGIN) / (h - 2 * MARGIN)) * nrow)));
+  return `${String.fromCharCode(65 + j)}${ncol - i}`;
+}
 
 const LIST_ROW = 7; // height of a row of the parts list
 const LIST_MAX = 12; // the rows of the list, the header and the row that counts the rest not included
@@ -1984,7 +1996,7 @@ function listHeight(meta: PartMeta): number {
 }
 
 /** Arrange the shown views for one sheet and scale; null when they do not fit outside the title block. */
-function arrange(sh: { size: SheetSize; w: number; h: number }, s: number, geo: Geo, dp: Depths, shown: Record<AnyView, boolean>, blocksAt: (w: number, h: number) => Box[], loose: boolean, secLabel: boolean): Plan | null {
+function arrange(sh: { size: SheetSize; w: number; h: number }, s: number, geo: Geo, dp: Depths, shown: Record<AnyView, boolean>, blocksAt: (w: number, h: number) => Box[], loose: boolean): Plan | null {
   const W = geo.W * s;
   const D = geo.D * s;
   const H = geo.H * s;
@@ -1997,7 +2009,7 @@ function arrange(sh: { size: SheetSize; w: number; h: number }, s: number, geo: 
   // The left view stands left of the front view (or of the right view without it), clear of its dimensions.
   const gapL = shown.left ? Math.max(dp.left.right + (shown.front ? colLeft : shown.right ? dp.right.left : 0) + GAP_X, 20) : 0;
   const bottom = Math.max(dp.front.bottom, dp.right.bottom, dp.left.bottom, dp.back.bottom, 0);
-  const frontTop = Math.max(dp.front.top, secLabel && shown.front ? CAP * VIEW_H + 7 : 0, dp.right.top, dp.left.top, dp.back.top);
+  const frontTop = Math.max(dp.front.top, dp.right.top, dp.left.top, dp.back.top);
   const gapX = shown.front && shown.right ? Math.max(colRight + dp.right.left + GAP_X, 20) : 0;
   // Offsets from the group origin (lower left of the whole arrangement). The bottom view stands lowest, under the
   // front view and its dimensions (under the whole row without the front view).
@@ -2271,7 +2283,6 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
 
   const tbH = titleBlockHeight(meta, st);
   const lstH = listHeight(meta);
-  const secLabel = !!sec;
   const ansi = SHEETS.slice(0, 4);
   const scales = st.scale === "auto" ? SCALES : [st.scale];
 
@@ -2295,6 +2306,10 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const areaOf: Record<AnyView, number> = { front: geo.W * geo.H, top: geo.W * geo.D, right: geo.D * geo.H, left: geo.D * geo.H, back: geo.W * geo.H, bottom: geo.W * geo.D };
   // A view on a sheet without the front view is labeled with its name, under its dimensions; the section has its own label.
   const labeled = (v: AnyView, here: Set<AnyView>): boolean => anyOrtho && shown.front && v !== "front" && !here.has("front") && !(sec && sec.axis === "x" && v === "right");
+  // The section replaces the front view (a cut across y) or the right view (a cut across x). The cutting line stands in
+  // the top view, else in the other of the two that shows the plane edge-on.
+  const secName: AnyView | undefined = sec && shown[sec.axis === "y" ? "front" : "right"] ? (sec.axis === "y" ? "front" : "right") : undefined;
+  const cutHost: AnyView | undefined = !secName ? undefined : shown.top ? "top" : secName === "front" ? (shown.right ? "right" : undefined) : shown.front ? "front" : undefined;
   const blocksOf = (k: number, w: number, h: number, notes: boolean) => {
     if (k) return contBlocks(w);
     const b = sheetBlocks(meta, st, w, h);
@@ -2311,9 +2326,10 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     if (!members.length) return { X0: 0, Y0: 0, XR: 0, XL: 0, XB: 0, YT: 0, YB: 0, sheet: sh, scale: s, fits: true, gw: 0, gh: 0 };
     const here = new Set(members);
     const d0 = depthsOf(s);
-    const dp = members.some((v) => labeled(v, here)) ? (Object.fromEntries(ALL_VIEWS.map((v) => [v, { ...d0[v], bottom: d0[v].bottom + (labeled(v, here) ? LABEL_ROOM : 0) }])) as Depths) : d0;
+    const under = (v: AnyView) => (labeled(v, here) ? LABEL_ROOM : v === secName ? LABEL_ROOM + (cutHost && !here.has(cutHost) ? TITLE_LINE : 0) : 0);
+    const dp = members.some((v) => under(v) > 0) ? (Object.fromEntries(ALL_VIEWS.map((v) => [v, { ...d0[v], bottom: d0[v].bottom + under(v) }])) as Depths) : d0;
     const sub = Object.fromEntries(ALL_VIEWS.map((v) => [v, here.has(v)])) as Record<AnyView, boolean>;
-    return arrange(sh, s, geo, dp, sub, (w, h) => blockList(blocksOf(k, w, h, notes)), loose, secLabel);
+    return arrange(sh, s, geo, dp, sub, (w, h) => blockList(blocksOf(k, w, h, notes)), loose);
   };
   interface Spread {
     sheetOf: Record<AnyView, number>;
@@ -2552,8 +2568,16 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     }
   }
 
-  // Section: hatching, the label above the section view, and the cutting line in a view that shows the plane edge-on.
-  const secView = sec ? pvOf(sec.axis === "y" ? "front" : "right") : undefined;
+  // Cross-references between sheets (ASME Y14.3): by the letters of a cutting line or a detail circle, the sheet and
+  // zone of the view; under the view, the sheet and zone of the line or circle. They are placed once the rest is drawn.
+  const crossRefs: { k: number; grp: string; near: V2[]; s: string }[] = [];
+  /** Where the far end of a cross-reference stands: its sheet, and its zone when the sheets have zones. */
+  const whereIs = (k: number, p: V2) => `SHEET ${k + 1}${st.zones ? `, ZONE ${zoneAt(sheet.w, sheet.h, p)}` : ""}`;
+  let secFrom = ""; // the line under the section label when the cutting line stands on another sheet
+
+  // Section: hatching, and the cutting line in a view that shows the plane edge-on. The label goes under the section
+  // view once its dimensions are in place.
+  const secView = secName ? pvOf(secName) : undefined;
   if (sec && secView) {
     const pf = secView;
     use(pf.pg);
@@ -2561,22 +2585,12 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const segs: Seg[] = [];
     for (const poly of sec.boundary) for (let i = 0; i + 1 < poly.length; i++) segs.push([[pf.tu(poly[i][0]), pf.tv(poly[i][1])], [pf.tu(poly[i + 1][0]), pf.tv(poly[i + 1][1])]]);
     for (const [a, b] of hatchLines(segs, 3)) c.add({ t: "line", a, b, layer: "HATCH" }, false);
-    c.add({ t: "text", p: [(pf.pb.x0 + pf.pb.x1) / 2, pf.pb.y1 + 4], h: VIEW_H, s: "SECTION A-A", align: "c", layer: "TITLE" });
     // The plane is a horizontal line in the top view for a cut normal to y and a vertical line there for a cut normal
     // to x. The right view shows a y cut as a vertical line, the front view an x cut. Arrows point the way the
     // section is viewed: toward +y for the front view, toward -x for the right view.
-    const host =
-      sec.axis === "y"
-        ? pvOf("top")
-          ? { pv: pvOf("top")!, horizontal: true, along: 1, at: pvOf("top")!.tv(sec.cut) }
-          : pvOf("right")
-            ? { pv: pvOf("right")!, horizontal: false, along: 1, at: pvOf("right")!.tu(sec.cut) }
-            : null
-        : pvOf("top")
-          ? { pv: pvOf("top")!, horizontal: false, along: -1, at: pvOf("top")!.tu(sec.cut) }
-          : pvOf("front")
-            ? { pv: pvOf("front")!, horizontal: false, along: -1, at: pvOf("front")!.tu(sec.cut) }
-            : null;
+    const hostPv = cutHost ? pvOf(cutHost) : undefined;
+    const horizontal = sec.axis === "y" && cutHost === "top";
+    const host = hostPv ? { pv: hostPv, horizontal, along: sec.axis === "y" ? 1 : -1, at: horizontal ? hostPv.tv(sec.cut) : hostPv.tu(sec.cut) } : null;
     if (host) {
       use(host.pv.pg);
       c.grp = `view:${host.pv.name}`;
@@ -2597,6 +2611,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       // Arrows at both ends, pointing along `along` on the cross axis (up or right for +, down or left for -).
       // The horizontal cut in the top view puts the arrows above (+y); a vertical cut puts them to the side.
       const sgn = host.along;
+      const letters: V2[] = [];
+      const aw = textWidth("A", VIEW_H);
       for (const xe of [lo, hi]) {
         const base = at + sgn * 6;
         const tip = at + sgn * 10.6;
@@ -2604,8 +2620,17 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
         c.add({ t: "tri", pts: [P(xe, tip), P(xe - 0.7, base), P(xe + 0.7, base)], layer: "CUTTING" }, false);
         const lab = P(xe, at + sgn * 12);
         // The letter sits beyond the arrow; for a vertical line pointing left it is right-aligned.
-        if (host.horizontal) c.add({ t: "text", p: [lab[0], lab[1]], h: VIEW_H, s: "A", align: "c", layer: "CUTTING" });
-        else c.add({ t: "text", p: [lab[0] + (sgn < 0 ? -1 : 1) * 0.5, lab[1] - (CAP * VIEW_H) / 2], h: VIEW_H, s: "A", align: sgn < 0 ? "r" : "l", layer: "CUTTING" });
+        if (host.horizontal) {
+          c.add({ t: "text", p: [lab[0], lab[1]], h: VIEW_H, s: "A", align: "c", layer: "CUTTING" });
+          letters.push([lab[0], lab[1] + (CAP * VIEW_H) / 2]);
+        } else {
+          c.add({ t: "text", p: [lab[0] + (sgn < 0 ? -1 : 1) * 0.5, lab[1] - (CAP * VIEW_H) / 2], h: VIEW_H, s: "A", align: sgn < 0 ? "r" : "l", layer: "CUTTING" });
+          letters.push([lab[0] + (sgn < 0 ? -1 : 1) * (0.5 + aw / 2), lab[1]]);
+        }
+      }
+      if (host.pv.pg !== pf.pg) {
+        crossRefs.push({ k: host.pv.pg, grp: c.grp, near: letters, s: `SEE ${whereIs(pf.pg, [(pf.pb.x0 + pf.pb.x1) / 2, (pf.pb.y0 + pf.pb.y1) / 2])}` });
+        secFrom = `FROM ${whereIs(host.pv.pg, P((lo + hi) / 2, at))}`;
       }
     }
   }
@@ -2619,6 +2644,43 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     for (const sd of SIDES) {
       emitSide(c, pv, sd, stacks[pv.name][sd], st, pv.s, ext);
       for (const it of stacks[pv.name][sd]) if (it.key) for (const sp of spansOf(pv.name, sd, it)) cover.lin.push({ ...sp, key: it.key });
+    }
+  }
+
+  /** The bottom of the lines and dimensions of a view that stand under a label of half width `half`. */
+  const lowUnder = (pv: Placed, half: number): number => {
+    const cx = (pv.pb.x0 + pv.pb.x1) / 2;
+    let low = pv.pb.y0;
+    for (const p of c.out) {
+      if (p.grp !== c.grp) continue;
+      const b = p.t === "text" ? textBox(p) : p.t === "tri" ? boxOfPts(p.pts) : primBox(p);
+      if (b.x1 > cx - half && b.x0 < cx + half) low = Math.min(low, b.y0);
+    }
+    return low;
+  };
+
+  // The name under a view on a sheet without the front view, in the room kept for it under the dimensions. The
+  // callouts, placed later, keep clear of it.
+  for (const pv of placed) {
+    const here = new Set(placed.filter((q) => q.pg === pv.pg).map((q) => q.name));
+    if (!labeled(pv.name, here)) continue;
+    use(pv.pg);
+    c.grp = `view:${pv.name}`;
+    const name = VIEW_LABEL[pv.name];
+    const low = lowUnder(pv, textWidth(name, VIEW_H) / 2 + 2);
+    c.add({ t: "text", p: [(pv.pb.x0 + pv.pb.x1) / 2, low - LABEL_GAP - CAP * VIEW_H], h: VIEW_H, s: name, align: "c", layer: "TITLE" });
+  }
+
+  // The section label under the section view: SECTION A-A and, when the cutting line stands on another sheet, where.
+  // The section has the scale of the sheet, so no scale is given (ASME Y14.3).
+  if (sec && secView) {
+    use(secView.pg);
+    c.grp = `view:${secView.name}`;
+    const lines = [{ s: "SECTION A-A", h: VIEW_H }, ...(secFrom ? [{ s: secFrom, h: TEXT_H }] : [])];
+    let y = lowUnder(secView, Math.max(...lines.map((l) => textWidth(l.s, l.h))) / 2 + 2) - LABEL_GAP - CAP * VIEW_H;
+    for (const l of lines) {
+      c.add({ t: "text", p: [(secView.pb.x0 + secView.pb.x1) / 2, y], h: l.h, s: l.s, align: "c", layer: "TITLE" });
+      y -= TITLE_LINE;
     }
   }
 
@@ -2718,6 +2780,11 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       const out = d.r * pv.s + 1.2;
       c.add({ t: "text", p: [cx + out * Math.SQRT1_2, cy + out * Math.SQRT1_2], h: VIEW_H, s: letter, align: "l", layer: "CUTTING" });
     }
+    /** The center of the letter by the circle of a detail. */
+    const letterAt = (d: (typeof st.details)[number], letter: string, pv: Placed): V2 => {
+      const out = d.r * pv.s + 1.2;
+      return [pv.tu(d.c[0]) + out * Math.SQRT1_2 + textWidth(letter, VIEW_H) / 2, pv.tv(d.c[1]) + out * Math.SQRT1_2 + (CAP * VIEW_H) / 2];
+    };
     const spaces = new Map<number, FreeSpace>();
     for (const { d, i, letter } of asked) {
       const pv = pvOf(d.view)!;
@@ -2731,9 +2798,12 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       const R = d.r * ks;
       const label = `DETAIL ${letter}`;
       const scaleLine = `SCALE ${scaleLabel(ks)}`;
-      const labH = CAP * VIEW_H + 2.5 + CAP * TEXT_H; // the label and the scale line under it
+      // On a sheet apart from its circle, a third line says where the circle stands.
+      const from = dk !== pv.pg ? `FROM ${whereIs(pv.pg, [cx, cy])}` : "";
+      const fromH = from ? TITLE_LINE : 0;
+      const labH = CAP * VIEW_H + TITLE_LINE + fromH; // the label and the lines under it
       const gap = 3;
-      const w = Math.max(2 * R, textWidth(label, VIEW_H), textWidth(scaleLine, TEXT_H)) + 2 * gap;
+      const w = Math.max(2 * R, textWidth(label, VIEW_H), textWidth(scaleLine, TEXT_H), from ? textWidth(from, TEXT_H) : 0) + 2 * gap;
       const hgt = 2 * R + labH + 3 + 2 * gap;
       // A detail moved by hand stands where it was put.
       const spot = d.at
@@ -2762,12 +2832,14 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
         for (const p of clipToCircle(lines, [ox, oy], R)) c.add(p, false);
       }
       c.add({ t: "circle", c: [ox, oy], r: R, layer: dimLayer });
-      c.add({ t: "text", p: [ox, spot.y + gap + CAP * TEXT_H + 2.5], h: VIEW_H, s: label, align: "c", layer: "TITLE" });
-      c.add({ t: "text", p: [ox, spot.y + gap], h: TEXT_H, s: scaleLine, align: "c", layer: "TITLE" });
+      c.add({ t: "text", p: [ox, spot.y + gap + fromH + TITLE_LINE], h: VIEW_H, s: label, align: "c", layer: "TITLE" });
+      c.add({ t: "text", p: [ox, spot.y + gap + fromH], h: TEXT_H, s: scaleLine, align: "c", layer: "TITLE" });
+      if (from) c.add({ t: "text", p: [ox, spot.y + gap], h: TEXT_H, s: from, align: "c", layer: "TITLE" });
       const b: Box = { x0: spot.x, y0: spot.y, x1: spot.x + w, y1: spot.y + hgt };
       space.box(b.x0, b.y0, b.x1, b.y1);
       detailBoxes[dk].push(b);
       P.handles.push({ grp: c.grp, box: b, drag: "xy", scale: ks });
+      if (from) crossRefs.push({ k: pv.pg, grp: `view:${pv.name}`, near: [letterAt(d, letter, pv)], s: `SEE ${whereIs(dk, [ox, oy])}` });
     }
   }
 
@@ -3228,23 +3300,37 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     }
   }
 
-  // The name under a view on a sheet without the front view, below the lines, dimensions and callouts of the view
-  // that stand under the name.
-  for (const pv of placed) {
-    const here = new Set(placed.filter((q) => q.pg === pv.pg).map((q) => q.name));
-    if (!labeled(pv.name, here)) continue;
-    use(pv.pg);
-    c.grp = `view:${pv.name}`;
-    const name = VIEW_LABEL[pv.name];
-    const cx = (pv.pb.x0 + pv.pb.x1) / 2;
-    const half = textWidth(name, VIEW_H) / 2 + 2;
-    let low = pv.pb.y0;
-    for (const p of c.out) {
-      if (p.grp !== c.grp) continue;
-      const b = p.t === "text" ? textBox(p) : p.t === "tri" ? boxOfPts(p.pts) : primBox(p);
-      if (b.x1 > cx - half && b.x0 < cx + half) low = Math.min(low, b.y0);
+  // Each cross-reference in the free space nearest one of the letters it belongs to: clear of the lines and texts,
+  // which may leave it inside the outline of a view, and of the hatching, the shaded picture and the details.
+  for (const r of crossRefs) {
+    use(r.k);
+    c.grp = r.grp;
+    const space = new FreeSpace(sheet.w, sheet.h);
+    for (const o of P.c.obstacles) space.segment(o.seg[0], o.seg[1]);
+    for (const t of P.c.texts) space.box(t.box.x0 - 1, t.box.y0 - 1, t.box.x1 + 1, t.box.y1 + 1);
+    for (const b of P.blockBoxes) space.box(b.x0 - 5, b.y0 - 5, b.x1 + 5, b.y1 + 5);
+    for (const b of [...detailBoxes[r.k], ...(secView && secView.pg === r.k ? [secView.pb] : [])]) space.box(b.x0, b.y0, b.x1, b.y1);
+    // The shaded picture of the isometric view fills the hull of its lines.
+    for (const im of P.images) space.polygon(convexHull(P.c.out.filter((q) => q.grp === im.grp && q.t !== "text").flatMap((q) => (q.t === "tri" ? q.pts : segsOf(q).flat()))));
+    const w = textWidth(r.s, TEXT_H) + 2;
+    const h = CAP * TEXT_H + 2;
+    // A spot outside the outlines of the views is better, by up to 15 mm farther from the letter.
+    const views = placed.filter((q) => q.pg === r.k).map((q) => q.pb);
+    let best: { x: number; y: number; clear: boolean; d: number } | null = null;
+    for (const a of r.near) {
+      const dist = (x: number, y: number) => {
+        const b = { x0: x, y0: y, x1: x + w, y1: y + h };
+        return Math.hypot(x + w / 2 - a[0], y + h / 2 - a[1]) + (views.some((v) => boxesHit(b, v)) ? 15 : 0);
+      };
+      const reach = 20;
+      const area = { x0: Math.max(sheetArea.x0, a[0] - w - reach), y0: Math.max(sheetArea.y0, a[1] - h - reach), x1: Math.min(sheetArea.x1, a[0] + w + reach), y1: Math.min(sheetArea.y1, a[1] + h + reach) };
+      const spot = space.find(w, h, area, dist);
+      if (!spot) continue;
+      const d = dist(spot.x, spot.y);
+      if (!best || (spot.clear && !best.clear) || (spot.clear === best.clear && d < best.d)) best = { ...spot, d };
     }
-    c.add({ t: "text", p: [cx, low - LABEL_GAP - CAP * VIEW_H], h: VIEW_H, s: name, align: "c", layer: "TITLE" });
+    const at: V2 = best ? [best.x + 1, best.y + 1] : [r.near[0][0], r.near[0][1] - VIEW_H];
+    c.add({ t: "text", p: at, h: TEXT_H, s: r.s, align: best ? "l" : "c", layer: "NOTES" });
   }
 
   // Border, zones and title block of each sheet; the revision block and the parts list on the first sheet only.
@@ -3266,8 +3352,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     // Zones: ticks from the border out into the margin, the columns numbered from 1 at the right and the rows lettered
     // from A at the bottom, on all four sides.
     if (st.zones) {
-      const ncol = Math.max(2, Math.round(sheet.w / 108));
-      const nrow = Math.max(2, Math.round(sheet.h / 110));
+      const { ncol, nrow } = zoneGrid(sheet.w, sheet.h);
       const zw = (bx1 - bx0) / ncol;
       const zh = (by1 - by0) / nrow;
       const tick = MARGIN * 0.6;
