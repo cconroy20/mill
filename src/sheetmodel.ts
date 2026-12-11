@@ -558,6 +558,8 @@ export function coversStrip(b: SBend, shapes: Profile[], clips: Profile[][]): bo
 
 /** A bend line of the flat pattern: the line across the middle of the strip, with the stretch of it that has material. */
 export interface BendLine {
+  /** The position of the bend in the model. */
+  bend: number;
   a: V2;
   b: V2;
   angle: number;
@@ -568,14 +570,14 @@ export interface BendLine {
 /** The bend lines of the flat: across the middle of each strip, broken where a cut crosses it. */
 export function bendLines(m: SheetModel): BendLine[] {
   const out: BendLine[] = [];
-  for (const b of m.bends) {
+  m.bends.forEach((b, bi) => {
     const z = b.len / 2;
     let sp: [number, number][] = [[b.s0, b.s1]];
     if (b.mask) sp = meet(sp, panelSpans(b.mask, b.p, b.m, z));
     sp = without(sp, m.cuts.flatMap((c) => spans(loopsOf(c), b.p, b.m, z)));
     const l = left2(b.m);
-    for (const [x0, x1] of sp) out.push({ a: at2(at2(b.p, b.m, z), l, x0), b: at2(at2(b.p, b.m, z), l, x1), angle: b.angle, up: b.up, r: m.set.r });
-  }
+    for (const [x0, x1] of sp) out.push({ bend: bi, a: at2(at2(b.p, b.m, z), l, x0), b: at2(at2(b.p, b.m, z), l, x1), angle: b.angle, up: b.up, r: m.set.r });
+  });
   return out;
 }
 

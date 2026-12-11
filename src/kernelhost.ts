@@ -204,6 +204,9 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
       case "flatPattern":
         result = eng.flatPattern();
         break;
+      case "flatResult":
+        result = eng.flatResult();
+        break;
       case "flatDXF":
         result = writeDXF(eng.flatPattern().prims);
         break;

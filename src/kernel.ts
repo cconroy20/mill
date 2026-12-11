@@ -334,6 +334,10 @@ export class Kernel {
   flatPattern(): Promise<FlatPattern> {
     return this.call("flatPattern");
   }
+  /** The sheet metal part laid flat as a solid, for the 3D view. */
+  flatResult(): Promise<BuildResult> {
+    return this.call("flatResult");
+  }
   flatDXF(): Promise<string> {
     return this.call("flatDXF");
   }

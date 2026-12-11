@@ -159,7 +159,7 @@ const tuple = (v: any): V3 => {
   return out;
 };
 
-function shiftPrim(p: SheetPrim, dx: number, dy: number): SheetPrim {
+export function shiftPrim(p: SheetPrim, dx: number, dy: number): SheetPrim {
   const m = (q: V2): V2 => [q[0] + dx, q[1] + dy];
   switch (p.t) {
     case "line":
@@ -177,7 +177,7 @@ function shiftPrim(p: SheetPrim, dx: number, dy: number): SheetPrim {
 }
 
 /** Lines that continue one another end to end, joined into one: a wall and a bend side by side make one straight side. */
-function joinLines(prims: SheetPrim[]): SheetPrim[] {
+export function joinLines(prims: SheetPrim[]): SheetPrim[] {
   type L = Extract<SheetPrim, { t: "line" }>;
   const lines = prims.filter((p): p is L => p.t === "line").map((p) => ({ ...p }));
   const rest = prims.filter((p) => p.t !== "line");
