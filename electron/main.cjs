@@ -1,5 +1,13 @@
 // Mill desktop shell: a native window, menus and file dialogs around the web app in dist/.
 const { app, BrowserWindow, Menu, crashReporter, dialog, ipcMain, protocol, net, session, shell, screen, utilityProcess, MessageChannelMain } = require("electron");
+
+// Under the desktop tests (MILL_HIDDEN=1) the app runs out of sight: no Dock icon, and a window that draws as usual
+// but is transparent, takes no clicks and never comes to the front. Drawing in it goes on as in a window in view.
+const HIDDEN = process.env.MILL_HIDDEN === "1";
+if (HIDDEN) {
+  app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
+  app.commandLine.appendSwitch("disable-renderer-backgrounding");
+}
 const { isShared, readShared, writeShared } = require("./shared-copy.cjs");
 const { openVendorPart } = require("./vendors.cjs");
 const applog = require("./applog.cjs");
@@ -431,8 +439,13 @@ function createWindow() {
     backgroundColor: "#e9eef6",
     // The Mac window has no title bar: the row of tabs is the bar, with room for the three window buttons.
     ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 20, y: 15 } } : {}),
-    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false },
+    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false, ...(HIDDEN ? { backgroundThrottling: false } : {}) },
+    ...(HIDDEN ? { show: false, opacity: 0 } : {}),
   });
+  if (HIDDEN) {
+    win.setIgnoreMouseEvents(true);
+    win.showInactive();
+  }
   const wc = win.webContents;
   wc.on("did-finish-load", () => applog.line("window", "page loaded"));
   wc.on("did-fail-load", (_ev, code, desc, _url, mainFrame) => {
@@ -827,6 +840,7 @@ app.whenReady().then(() => {
   const arg = process.argv.slice(1).find((a) => /\.(mill|json|step|stp|sldprt|sldasm)$/i.test(a) && fs.existsSync(a));
   if (arg) pendingOpen = path.resolve(arg);
   buildMenu();
+  if (HIDDEN && process.platform === "darwin") app.dock?.hide();
   createWindow();
   // The graphics card by its numbers, and its driver (Windows and Linux give both). The window names the graphics too.
   app.getGPUInfo("basic").then((info) => {

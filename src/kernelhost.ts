@@ -209,7 +209,7 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         result = flatSheet(eng.flatPattern(), { name: payload.name, material: payload.material });
         break;
       case "sheetCheck":
-        result = eng.sheetCheck();
+        result = eng.sheetCheck(payload?.material);
         break;
       case "flatResult":
         result = eng.flatResult();

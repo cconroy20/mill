@@ -8,6 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeSldasm, treeXml } from "./sldasm-make.mjs";
+// The app runs out of sight (no window in view, no Dock icon); MILL_SHOW=1 shows it.
+if (!process.env.MILL_SHOW) process.env.MILL_HIDDEN = "1";
 
 const appPath = process.argv[2]; // optional: path to a packaged executable
 const here = path.dirname(fileURLToPath(import.meta.url));

@@ -209,6 +209,7 @@ export const ICONS: Record<string, string> = {
   corner: P('<path d="M4 4v16h16"/><path d="M9 9v6h6" opacity=".55"/>'),
   sheetcut: P('<path d="M3 16l9-5 9 5-9 5z"/><rect x="9" y="13" width="6" height="3" rx="1" opacity=".55"/>'),
   sweep: P('<path d="M4 18c5 0 5-10 10-10h4" opacity=".55"/><circle cx="4.5" cy="18" r="2.5"/><circle cx="18.5" cy="8" r="2.5"/>'),
+  helix: P('<path d="M4 5.500c0 2.700 16 2.700 16 5.500S4 13.700 4 16.500s16 2.700 16 5.500"/><path d="M4 5.500c0-2.500 16-2.500 16 0.500M4 11c0 .5 .6 1 1.500 1.400M4 16.500c0 .5 .6 1 1.500 1.400" opacity=".55"/>'),
   measure: P('<path d="M3 16l13-13 5 5-13 13z"/><path d="M7.5 11.5l2 2M10.5 8.5l2 2M13.5 5.5l2 2"/>'),
   pushpull: P('<path d="M4 20h16" opacity=".55"/><rect x="6" y="12" width="12" height="5" rx="1"/><path d="M12 12V3M8.5 6.5L12 3l3.5 3.5"/>'),
   orient: P('<path d="M3 19h18"/><path d="M7 19V9l7-4 4 3v11" opacity=".55"/><path d="M16 4a7 7 0 0 1 4 5M20 9l.6-3.4M20 9l-3.3-.8"/>'),

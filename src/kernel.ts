@@ -340,8 +340,8 @@ export class Kernel {
     return this.call("flatDrawing", { name, material });
   }
   /** The messages of the sheet metal check. */
-  sheetCheck(): Promise<string[]> {
-    return this.call("sheetCheck");
+  sheetCheck(material?: string): Promise<string[]> {
+    return this.call("sheetCheck", { material });
   }
   /** The sheet metal part laid flat as a solid, for the 3D view. */
   flatResult(): Promise<BuildResult> {

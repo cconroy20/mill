@@ -4,8 +4,10 @@
 //   - every hole: its size (diameter, and depth when blind), and the position of its center across its axis;
 //   - every round boss: its diameter and the position of its center;
 //   - every rounded edge: its radius;
-//   - every 45 degree chamfer: its size.
-// Faces at other angles and curved faces of other kinds are counted and reported as not checked.
+//   - every 45 degree chamfer: its size;
+//   - every other flat face square to one of the views (sloped in it, seen edge-on): its angle, and a point on it.
+// Faces sloped in all three views, the faces of a profile sloped many ways (a star, a gear) and curved faces of other
+// kinds are counted and reported as not checked.
 import { K, R } from "./kernel/index.ts";
 import { circle3 } from "./recognize.ts";
 import type { V3 } from "./model.ts";
@@ -13,6 +15,11 @@ import type { RecognizedHole } from "./recognized.ts";
 
 export type Axis = 0 | 1 | 2;
 export const AXIS_NAME = ["x", "y", "z"] as const;
+/**
+ * Sloped faces in more directions than this about one axis make a profile, such as a star or a gear, that a drawing
+ * does not give face by face; the check counts such faces as not checked.
+ */
+export const MAX_SLOPE_DIRS = 8;
 
 /** A flat face square to an axis: its coordinate along that axis. `hole` marks the floor of a hole or counterbore. */
 export interface Level {
@@ -33,6 +40,15 @@ export interface RoundFeature {
   /** For a blind hole: the coordinate along the axis where the bore ends, and that of a counterbore floor. */
   ends?: number[];
 }
+/** A flat face sloped in the views along `axis`, which see it edge-on: the direction of its trace in those views. */
+export interface Slope {
+  axis: Axis;
+  t: V3;
+  /** The center of the face. */
+  c: V3;
+  /** A face at 45 degrees: its chamfer leg. It needs a chamfer callout unless an angle gives it, as in a 90 degree groove. */
+  leg?: number;
+}
 export interface Inventory {
   lo: V3;
   hi: V3;
@@ -42,7 +58,9 @@ export interface Inventory {
   radii: number[];
   /** Leg sizes of 45 degree chamfers; NaN when the size could not be read. */
   chamfers: number[];
-  /** Faces the check does not cover: sloped (not 45 degrees), conical, spherical, toroidal or free-form. */
+  /** Flat faces square to one axis and sloped to the other two, the 45 degree chamfers among them. */
+  slopes: Slope[];
+  /** Faces the check does not cover: sloped to all three axes, conical, spherical, toroidal or free-form. */
   other: number;
 }
 
@@ -78,7 +96,7 @@ export function inventory(body: any, holes: RecognizedHole[]): Inventory {
   const [lo, hi] = body.boundingBox.bounds as [V3, V3];
   const size = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
   const tol = 1e-5 * size;
-  const inv: Inventory = { lo, hi, levels: [], rounds: [], radii: [], chamfers: [], other: 0 };
+  const inv: Inventory = { lo, hi, levels: [], rounds: [], radii: [], chamfers: [], slopes: [], other: 0 };
 
   // Holes along an axis; the coaxial cylinders and cones that belong to them are not features of their own.
   const hs = holes.map((h) => ({ h, axis: axisOf(h.dir) }));
@@ -145,8 +163,17 @@ export function inventory(body: any, holes: RecognizedHole[]): Inventory {
         inv.levels.push({ axis: k, at: c[k], ...(hole >= 0 ? { hole } : {}), ...(area !== undefined ? { area } : {}), out: n[k] > 0 ? 1 : -1 });
         continue;
       }
-      // 45 degrees to two axes: a chamfer on a straight edge; its leg is the extent of the face along those axes.
+      // Square to one axis: seen edge-on along it, where its trace runs across the normal.
       const big = [0, 1, 2].filter((j) => Math.abs(n[j]) > 1e-6);
+      const slope = (leg?: number) => {
+        const axis = ([0, 1, 2] as Axis[]).find((j) => !big.includes(j))!;
+        const t: V3 = [0, 0, 0];
+        t[big[0]] = -n[big[1]];
+        t[big[1]] = n[big[0]];
+        const sg = t[big[0]] < 0 || (t[big[0]] === 0 && t[big[1]] < 0) ? -1 : 1;
+        inv.slopes.push({ axis, t: [t[0] * sg, t[1] * sg, t[2] * sg], c, ...(leg !== undefined ? { leg } : {}) });
+      };
+      // 45 degrees to two axes: a chamfer on a straight edge; its leg is the extent of the face along those axes.
       if (big.length === 2 && Math.abs(Math.abs(n[big[0]]) - Math.abs(n[big[1]])) < 1e-4) {
         let leg = NaN;
         try {
@@ -156,7 +183,9 @@ export function inventory(body: any, holes: RecognizedHole[]): Inventory {
           /* size unknown */
         }
         inv.chamfers.push(leg);
-      } else inv.other++;
+        slope(leg);
+      } else if (big.length === 2) slope();
+      else inv.other++;
       continue;
     }
     if (sd.type === "cylinder" || sd.type === "cone") {
@@ -215,6 +244,12 @@ export function inventory(body: any, holes: RecognizedHole[]): Inventory {
       else inv.rounds.push({ kind: "boss", axis: k, c: across(cy.p, k), r: cy.r });
     } else inv.radii.push(cy.r);
   }
+  for (const k of [0, 1, 2] as Axis[]) {
+    const on = inv.slopes.filter((q) => q.axis === k && q.leg === undefined);
+    if (new Set(on.map((q) => q.t.map((v) => v.toFixed(4)).join(","))).size <= MAX_SLOPE_DIRS) continue;
+    inv.slopes = inv.slopes.filter((q) => !on.includes(q));
+    inv.other += on.length;
+  }
   return inv;
 }
 
@@ -230,6 +265,16 @@ export interface Cover {
   chamfers: { d: number; key: string }[];
   /** Bolt circles given by a diameter and an angle: seen along `axis`, radius R about c. */
   polar?: { axis: Axis; c: V3; R: number; key: string }[];
+  /** Angles seen along `axis`: the directions of the lines they measure between. */
+  angles?: { axis: Axis; dirs: V3[]; key: string }[];
+}
+
+/** The angle of a slope from the nearer of the two axes across its view, rounded to 0.01 degree, and that axis. */
+export function slopeAngle(s: Slope): { deg: number; from: Axis } {
+  const [a, b] = ([0, 1, 2] as Axis[]).filter((k) => k !== s.axis);
+  const toA = (Math.acos(Math.min(1, Math.abs(s.t[a]))) * 180) / Math.PI;
+  const toB = (Math.acos(Math.min(1, Math.abs(s.t[b]))) * 180) / Math.PI;
+  return toA <= toB ? { deg: Math.round(toA * 100) / 100, from: a } : { deg: Math.round(toB * 100) / 100, from: b };
 }
 
 /** A gap: what is not called out, as one line of the report. `id` names the gap across layouts. */
@@ -276,6 +321,11 @@ export class Joiner {
   }
   located(k: Axis, v: number): boolean {
     return this.find(k, this.node(k, v)) === this.find(k, this.node(k, this.inv.lo[k]));
+  }
+  /** The coordinates along an axis that the dimensions locate. */
+  values(k: Axis): number[] {
+    const root = this.find(k, this.node(k, this.inv.lo[k]));
+    return this.nodes[k].filter((_, i) => this.find(k, i) === root);
   }
 }
 
@@ -326,9 +376,47 @@ export function gapsOf(inv: Inventory, cover: Cover): Gap[] {
   }
 
   for (const r of [...new Set(inv.radii.map(fmt))]) if (!cover.radii.some((q) => Math.abs(q.r - Number(r)) < tol)) gaps.push({ id: `radius:${r}`, text: `Rounded edge R${r}: no radius callout` });
+  // A sloped face is given when an angle measures from a line along it.
+  const angled = (s: Slope) => (cover.angles ?? []).some((q) => q.axis === s.axis && q.dirs.some((d) => Math.abs(d[0] * s.t[0] + d[1] * s.t[1] + d[2] * s.t[2]) > 1 - 1e-6));
+  const same = (a: number, b: number) => Math.abs(a - b) < 1e-3 * Math.max(1, b) + tol;
   for (const d of [...new Set(inv.chamfers.map((v) => (Number.isFinite(v) ? fmt(v) : "?")))]) {
-    const ok = d === "?" ? cover.chamfers.length > 0 : cover.chamfers.some((q) => Math.abs(q.d - Number(d)) < 1e-3 * Math.max(1, Number(d)) + tol);
-    if (!ok) gaps.push({ id: `chamfer:${d}`, text: d === "?" ? "Chamfer: no callout" : `Chamfer ${d} × 45°: no callout` });
+    const ok = d === "?" ? cover.chamfers.length > 0 : cover.chamfers.some((q) => same(q.d, Number(d)));
+    // 45 degree faces that an angle gives, such as the sides of a 90 degree groove, need no chamfer callout.
+    const faces = inv.slopes.filter((s) => s.leg !== undefined && (d === "?" ? !Number.isFinite(s.leg) : same(s.leg, Number(d))));
+    if (!ok && !(faces.length && faces.every(angled))) gaps.push({ id: `chamfer:${d}`, text: d === "?" ? "Chamfer: no callout" : `Chamfer ${d} × 45°: no callout` });
+  }
+
+  // Sloped faces other than chamfers need an angle and a point: two located coordinates that meet on the face's line,
+  // within the part, as at the apex of a groove whose root is rounded.
+  const pointed = (s: Slope) => {
+    const [a, b] = ([0, 1, 2] as Axis[]).filter((k) => k !== s.axis);
+    const A = join.values(a);
+    const B = join.values(b);
+    return A.some((x) =>
+      B.some((y) => {
+        const da = x - s.c[a];
+        const db = y - s.c[b];
+        return Math.abs(da * -s.t[b] + db * s.t[a]) < tol && x >= inv.lo[a] - tol && x <= inv.hi[a] + tol && y >= inv.lo[b] - tol && y <= inv.hi[b] + tol;
+      }),
+    );
+  };
+  const slopes = new Map<string, { s: Slope; n: number; what: string }>();
+  for (const s of inv.slopes) {
+    if (s.leg !== undefined && !angled(s)) continue;
+    const { deg, from } = slopeAngle(s);
+    const asks: [string, string][] = [];
+    if (!angled(s)) asks.push(["angle", "no angle"]);
+    if (!pointed(s)) asks.push(["slopeat", "not located"]);
+    for (const [kind, what] of asks) {
+      const id = `${kind}:${s.axis}:${AXIS_NAME[from]}:${deg}`;
+      const g = slopes.get(id);
+      if (g) g.n++;
+      else slopes.set(id, { s, n: 1, what });
+    }
+  }
+  for (const [id, { s, n, what }] of slopes) {
+    const { deg, from } = slopeAngle(s);
+    gaps.push({ id, text: `${n > 1 ? `${n} faces` : "Face"} sloped ${deg}\u00b0 from ${AXIS_NAME[from]}, seen along ${AXIS_NAME[s.axis]}: ${what}` });
   }
   return gaps;
 }

@@ -220,10 +220,22 @@ test("a corner where two flanges meet: both stop short of the corner, with a rel
 test("the sheet check: shop limits only where set, overlaps in the flat, and flanges that fold into the part", async () => {
   const hole = sketch([{ type: "circle", x: 33, y: 0, r: 1.5 }], "XY", "h");
   const cut: Feature = { id: "sc", type: "sheetcut", name: "Sheet Cut 1", sketch: "h" };
-  // No limits set: only the geometry is checked, and one flange alone passes.
-  const quiet = build([...plate(), flange(), hole, cut]);
+  // No limits set: the Protolabs values apply. A flange 16 long and a hole at the middle of the plate pass.
+  const middle = sketch([{ type: "circle", x: 0, y: 0, r: 1.5 }], "XY", "h");
+  const quiet = build([...plate(), flange(), middle, cut]);
   assert.deepEqual(quiet.eng.sheetCheck(), []);
   quiet.eng.dispose();
+  // The same hole 1.5 mm from the bend tangent line fails the default of k t + r (2 mm plate, r 2: 2.75 x 2 + 2 = 7.5 mm for an unknown material).
+  const near = build([...plate(), flange(), hole, cut]);
+  assert.match(near.eng.sheetCheck().join(" | "), /1\.5 mm from the bend of Edge Flange 1, less than 7\.5 mm/);
+  assert.match(near.eng.sheetCheck("Aluminum 6061-T6").join(" | "), /less than 7 mm/);
+  near.eng.dispose();
+  // A hole narrower than the thickness, and a hole too close to the edge of the sheet (3.175 mm for a 2 mm sheet).
+  const tiny = build([...plate(), sketch([{ type: "circle", x: 0, y: 0, r: 0.8 }, { type: "circle", x: -37, y: 0, r: 1.5 }], "XY", "h"), cut]);
+  const tinyIssues = tiny.eng.sheetCheck().join(" | ");
+  assert.match(tinyIssues, /1\.6 mm across, narrower than 2 mm/);
+  assert.match(tinyIssues, /1\.5 mm from the edge of the sheet, less than 3\.18 mm/);
+  tiny.eng.dispose();
   // Limits: the flange is 16 long past its bend; the hole edge is 1.5 mm from the bend.
   const limited = build([sketch([{ type: "rect", x: 0, y: 0, w: 80, h: 40 }]), sheet({ limits: { minFlange: 20, holeToBend: 5 } }), flange(), hole, cut]);
   const issues = limited.eng.sheetCheck();
@@ -294,4 +306,40 @@ test("the flat pattern on a drawing sheet: the view, numbered bends, and a table
   assert.ok(outline.length >= 4);
   assert.ok(outline.every((l) => [l.a, l.b].every((q) => q[0] > 10 && q[0] < sheet.w - 10 && q[1] > 10 && q[1] < sheet.h - 10)));
   eng.dispose();
+});
+
+test("the Protolabs table: k by thickness and material class, between rows the larger k, unknown material the largest", async () => {
+  const { kFactor, materialClass, protolabsReach, protolabsEdge } = await import("../src/sheetlimits.ts");
+  const mm = (inch: number) => inch * 25.4;
+  assert.equal(materialClass("Aluminum 6061-T6"), "aluminum");
+  assert.equal(materialClass("Copper C110"), "aluminum");
+  assert.equal(materialClass("Brass 360"), "aluminum");
+  assert.equal(materialClass("Steel 1018"), "steel");
+  assert.equal(materialClass("Stainless 304"), "stainless");
+  assert.equal(materialClass("Titanium Grade 2 (CP)"), undefined);
+  assert.equal(materialClass(undefined), undefined);
+  // In a row.
+  assert.equal(kFactor(mm(0.03), "Aluminum 6061-T6"), 3.0);
+  assert.equal(kFactor(mm(0.03), "Steel 1018"), 3.5);
+  assert.equal(kFactor(mm(0.075), "Stainless 304"), 2.75);
+  assert.equal(kFactor(mm(0.125), "Steel 1018"), 2.5);
+  assert.equal(kFactor(mm(0.2), "Stainless 304"), 4.0);
+  // Below the first row and above the last.
+  assert.equal(kFactor(mm(0.01), "Steel 1018"), 3.5);
+  assert.equal(kFactor(mm(0.5), "Aluminum 6061-T6"), 3.0);
+  // Between rows: the larger of the two neighbors. Aluminum .055 in is between 3.0 and 2.5; .095 between 2.5 and 2.5; .15 between 2.5 and 3.0.
+  assert.equal(kFactor(mm(0.055), "Aluminum 6061-T6"), 3.0);
+  assert.equal(kFactor(mm(0.095), "Aluminum 6061-T6"), 2.5);
+  assert.equal(kFactor(mm(0.15), "Aluminum 6061-T6"), 3.0);
+  assert.equal(kFactor(mm(0.15), "Stainless 304"), 4.0);
+  // Unknown material or none: the largest k of the row.
+  assert.equal(kFactor(mm(0.03)), 3.5);
+  assert.equal(kFactor(mm(0.075), "Titanium Grade 2 (CP)"), 2.75);
+  assert.equal(kFactor(mm(0.2)), 4.0);
+  assert.equal(kFactor(mm(0.055)), 3.5);
+  // The reach and the edge distance.
+  near(protolabsReach(2, 2, "Aluminum 6061-T6"), 7);
+  near(protolabsReach(2, 2), 7.5);
+  assert.equal(protolabsEdge(0.914), 1.574);
+  assert.equal(protolabsEdge(1), 3.175);
 });

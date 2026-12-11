@@ -1,21 +1,25 @@
 // The sheet metal check: what a shop would stop at in the model of a sheet metal part. Pure geometry on the model.
 //
-// The checks that depend on a shop's limits run only where a limit is set. No limit has a default: shops differ, and
-// a number without a source would only look like a standard.
+// The shop limits default to Protolabs' published values (see sheetlimits.ts); each can be overridden in the limits.
 import type { Profile, V2 } from "./model.ts";
 import { builtShapes, profileDepths, profileOutline } from "./model.ts";
 import { inPanel, loopsOf, stripRect } from "./sheetmodel.ts";
 import type { SBend, SheetModel, SPanel } from "./sheetmodel.ts";
+import { protolabsEdge, protolabsReach } from "./sheetlimits.ts";
 
 export interface SheetLimits {
-  /** The shortest straight flange (mm) the shop bends. Absent: not checked. */
+  /** The shortest straight flange (mm) the shop bends. Absent: k t + r from Protolabs' table, per bend. */
   minFlange?: number;
-  /** The least distance (mm) from the edge of a hole to a bend. Absent: not checked. */
+  /** The least distance (mm) from the edge of a hole to the bend tangent line. Absent: k t + r from Protolabs' table, per bend. */
   holeToBend?: number;
+  /** The narrowest hole (mm). Absent: the thickness of the sheet. */
+  minHole?: number;
+  /** The least distance (mm) from the edge of a hole to the edge of the sheet. Absent: 1.574 mm for a sheet up to 0.914 mm thick, 3.175 mm for a thicker one. */
+  holeToEdge?: number;
 }
 
 export interface SheetIssue {
-  kind: "flange" | "hole" | "overlap";
+  kind: "flange" | "hole" | "overlap" | "size" | "edge";
   /** The id of the feature the issue belongs to, where there is one (the first part of the id of a bend or a panel). */
   feature?: string;
   text: string;
@@ -60,26 +64,75 @@ function grid(pn: SPanel, n: number): V2[] {
   return out.filter((q) => inPanel(pn, q));
 }
 
-/** The checks of the model. Names map the id of a feature to its name. */
-export function checkModel(m: SheetModel, limits: SheetLimits, names: (id: string) => string): SheetIssue[] {
+/** The narrowest width of an outline: the least distance between two parallel lines that hold it. */
+function narrowest(outline: V2[]): number {
+  let best = Infinity;
+  for (let d = 0; d < 180; d += 1) {
+    const c = Math.cos((d * Math.PI) / 180);
+    const s = Math.sin((d * Math.PI) / 180);
+    const v = outline.map((q) => q[0] * c + q[1] * s);
+    best = Math.min(best, Math.max(...v) - Math.min(...v));
+  }
+  return best;
+}
+
+/** The distance from a point to a segment. */
+function toSegment(q: V2, a: V2, b: V2): number {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const l2 = dx * dx + dy * dy;
+  const u = l2 > 0 ? Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / l2)) : 0;
+  return Math.hypot(q[0] - a[0] - u * dx, q[1] - a[1] - u * dy);
+}
+
+/** The checks of the model. Names map the id of a feature to its name; material is the name of the material of the part. */
+export function checkModel(m: SheetModel, limits: SheetLimits, names: (id: string) => string, material?: string): SheetIssue[] {
   const issues: SheetIssue[] = [];
-  if (limits.minFlange !== undefined) {
-    for (const b of m.bends) {
-      if (b.flange && b.flange.wall < limits.minFlange) {
-        const f = owner(b.id);
-        issues.push({ kind: "flange", feature: f, text: `${names(f)} is ${Math.round(b.flange.wall * 100) / 100} mm long past its bend, less than the shortest flange of ${limits.minFlange} mm` });
-      }
+  const t = m.set.t;
+  const round = (v: number): number => Math.round(v * 100) / 100;
+  const radius = (b: SBend): number => b.r ?? m.set.r;
+  for (const b of m.bends) {
+    // A hem folds flat on itself, and has no flange length of the table.
+    if (!b.flange || b.r !== undefined) continue;
+    const need = limits.minFlange ?? protolabsReach(t, radius(b), material);
+    if (b.flange.wall < need - 1e-9) {
+      const f = owner(b.id);
+      issues.push({ kind: "flange", feature: f, text: `${names(f)} is ${round(b.flange.wall)} mm long past its bend, less than the shortest flange of ${round(need)} mm` });
     }
   }
-  if (limits.holeToBend !== undefined) {
-    for (const h of holes(m)) {
-      for (const b of m.bends) {
-        const d = Math.min(...h.outline.map((q) => toStrip(b, q)));
-        if (d < limits.holeToBend - 1e-9) {
-          const f = owner(b.id);
-          issues.push({ kind: "hole", feature: f, text: `A hole of ${names(h.owner.startsWith("cut") ? h.owner : owner(h.owner) || h.owner)} is ${Math.round(d * 100) / 100} mm from the bend of ${names(f)}, less than ${limits.holeToBend} mm` });
-        }
+  const all = holes(m);
+  for (const h of all) {
+    const who = names(h.owner.startsWith("cut") ? h.owner : owner(h.owner) || h.owner);
+    for (const b of m.bends) {
+      const d = Math.min(...h.outline.map((q) => toStrip(b, q)));
+      const need = limits.holeToBend ?? protolabsReach(t, radius(b), material);
+      if (d < need - 1e-9) {
+        const f = owner(b.id);
+        issues.push({ kind: "hole", feature: f, text: `A hole of ${who} is ${round(d)} mm from the bend of ${names(f)}, less than ${round(need)} mm` });
       }
+    }
+    const width = narrowest(h.outline);
+    const least = limits.minHole ?? t;
+    if (width < least - 1e-6) issues.push({ kind: "size", text: `A hole of ${who} is ${round(width)} mm across, narrower than ${round(least)} mm` });
+    // The edge of the sheet: the outer outline of the panel that holds the hole, where it is not a bend.
+    const pn = m.panels.find((p) => inPanel(p, h.outline[0]));
+    if (pn) {
+      const shapes = builtShapes(pn.shapes).shapes.map((q) => q.profile as Profile);
+      const depth = profileDepths(shapes);
+      let near = Infinity;
+      shapes.forEach((p, i) => {
+        if (depth[i] % 2 === 1) return;
+        const lp = profileOutline(p, 96);
+        for (let k = 0; k < lp.length; k++) {
+          const a = lp[k];
+          const c = lp[(k + 1) % lp.length];
+          const mid: V2 = [(a[0] + c[0]) / 2, (a[1] + c[1]) / 2];
+          if (m.bends.some((bd) => toStrip(bd, mid) < 1e-3 * (1 + t))) continue;
+          for (const q of h.outline) near = Math.min(near, toSegment(q, a, c));
+        }
+      });
+      const need = limits.holeToEdge ?? protolabsEdge(t);
+      if (near < need - 1e-9) issues.push({ kind: "edge", text: `A hole of ${who} is ${round(near)} mm from the edge of the sheet, less than ${round(need)} mm` });
     }
   }
   // Parts that overlap in the flat: each panel and each bend strip against the others.
