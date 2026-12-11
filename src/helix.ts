@@ -43,6 +43,13 @@ export function helixGeom(f: HelixFeature, frame: Frame, profiles: Profile[]): H
   return { c: toWorld(frame, [circle.x, circle.y]), a, u, w: cross(a, u), r0: circle.r, sgn, k, sections };
 }
 
+/** The unit direction of the helix at its start, in the direction of travel. */
+export function helixStartTangent(g: HelixGeom): V3 {
+  const dz = g.sections[0].pitch / (2 * Math.PI);
+  const d = add(add(scale(g.u, g.k * dz), scale(g.w, g.r0 * g.sgn)), scale(g.a, dz));
+  return scale(d, 1 / Math.hypot(d[0], d[1], d[2]));
+}
+
 /** Total rise of the helix. */
 export const helixRise = (g: HelixGeom): number => g.sections.reduce((t, s) => t + s.pitch * s.turns, 0);
 

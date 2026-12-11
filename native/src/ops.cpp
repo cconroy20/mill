@@ -350,11 +350,12 @@ static Napi::Value Pipe(const Napi::CallbackInfo& info) {
   });
 }
 
-// pipeShell(wire, face, axis): the face carried along the wire with a fixed binormal (the axis), so that the face keeps
+// pipeShell(wire, face, axis, frenet): with `frenet` the face turns with the Frenet frame of the wire (a face square to the wire stays square to it). The face carried along the wire with a fixed binormal (the axis), so that the face keeps
 // its place relative to the axis of a helix, as a thread or a spring does. Holes of the face are cut from the solid.
-static TopoDS_Shape shellPiece(Napi::Env env, const TopoDS_Wire& spine, const TopoDS_Wire& section, const gp_Dir& axis) {
+static TopoDS_Shape shellPiece(Napi::Env env, const TopoDS_Wire& spine, const TopoDS_Wire& section, const gp_Dir& axis, bool frenet) {
   BRepOffsetAPI_MakePipeShell mk(spine);
-  mk.SetMode(axis);
+  if (frenet) mk.SetMode(Standard_True);
+  else mk.SetMode(axis);
   mk.Add(section, false, false);
   mk.Build();
   if (!mk.IsDone() || !mk.MakeSolid()) throw Napi::Error::New(env, "The sweep could not be built along the helix");
@@ -366,12 +367,13 @@ static Napi::Value PipeShell(const Napi::CallbackInfo& info) {
     const TopoDS_Wire spine = TopoDS::Wire(ShapeObj::Of(info[0]));
     const TopoDS_Face face = TopoDS::Face(ShapeObj::Of(info[1]));
     const gp_Dir axis(toVec(info[2]));
+    const bool frenet = info.Length() > 3 && info[3].ToBoolean().Value();
     const TopoDS_Wire outer = BRepTools::OuterWire(face);
-    TopoDS_Shape out = shellPiece(info.Env(), spine, outer, axis);
+    TopoDS_Shape out = shellPiece(info.Env(), spine, outer, axis, frenet);
     for (TopExp_Explorer ex(face, TopAbs_WIRE); ex.More(); ex.Next()) {
       const TopoDS_Wire w = TopoDS::Wire(ex.Current());
       if (w.IsSame(outer)) continue;
-      BRepAlgoAPI_Cut cut(out, shellPiece(info.Env(), spine, w, axis));
+      BRepAlgoAPI_Cut cut(out, shellPiece(info.Env(), spine, w, axis, frenet));
       if (!cut.IsDone()) throw Napi::Error::New(info.Env(), "The sweep could not be built along the helix");
       out = cut.Shape();
     }

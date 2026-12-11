@@ -261,6 +261,8 @@ export interface SweepFeature extends FeatureBase, BodyScope {
   /** A profile holding the path, or a helix feature. Along a helix the cross-section keeps its place relative to the axis of the helix, as a thread or a spring does. */
   path: string;
   op: "add" | "cut";
+  /** Along a helix: the cross-section is turned square to the path at its start and kept square to it, so that a round wire is a true tube. Otherwise it keeps its place relative to the axis. */
+  square?: boolean;
 }
 
 /**
@@ -277,7 +279,7 @@ export interface HelixFeature extends FeatureBase {
   turns: number;
   /** Where the helix starts on the circle: degrees from the x axis of the profile, counterclockwise about its normal. */
   start?: number;
-  /** Turns clockwise looking along the direction of rise (a left-hand helix); otherwise counterclockwise (right-hand). */
+  /** A left-hand helix: it turns clockwise as seen looking back along the rise from its end. Otherwise it turns counterclockwise about the rise (right-hand). */
   clockwise?: boolean;
   /** Rises against the normal of the profile plane. */
   reverse?: boolean;

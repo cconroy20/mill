@@ -40,7 +40,7 @@ export interface KernelOps {
    * A flat face carried along a wire with a fixed binormal, the axis (a direction): the face keeps its place relative to
    * the axis, as the section of a thread or a spring does along a helix. Holes of the face are cut from the solid.
    */
-  pipeShell(wire: any, face: any, axis: V3): any;
+  pipeShell(wire: any, face: any, axis: V3, frenet?: boolean): any;
   /**
    * A flat face extruded along `step` (normal to the face) with its walls leaning by the angle (radians; positive narrows
    * the far end, negative widens it): ruled walls between the face and its offset in the plane. Throws when the taper is
@@ -255,7 +255,7 @@ const wasmOps: KernelOps = {
       builder.delete();
     }
   },
-  pipeShell(wire, face, axis) {
+  pipeShell(wire, face, axis, frenet) {
     const oc: any = replicad.getOC();
     const keep: any[] = [];
     const bye = () => keep.forEach((x) => x.delete?.());
@@ -264,7 +264,8 @@ const wasmOps: KernelOps = {
     const piece = (section: any): any => {
       const mk = new oc.BRepOffsetAPI_MakePipeShell(wire.wrapped);
       keep.push(mk);
-      mk.SetMode(dir);
+      if (frenet) mk.SetMode(true);
+      else mk.SetMode(dir);
       mk.Add(section.wrapped, false, false);
       mk.Build();
       if (!mk.IsDone() || !mk.MakeSolid()) throw new Error("The sweep could not be built along the helix");
@@ -727,7 +728,7 @@ function nativeOps(k: Addon): KernelOps {
     boolean: (a, b, op) => withHistory(k.booleanWithHistory(a.wrapped, b.wrapped, op === "add" ? "fuse" : "cut", true)),
     prism: (shape, step) => R.cast(k.prism(shape.wrapped, step)),
     pipe: (wire, face) => R.cast(k.pipe(wire.wrapped, face.wrapped)),
-    pipeShell: (wire, face, axis) => R.cast(k.pipeShell(wire.wrapped, face.wrapped, axis)),
+    pipeShell: (wire, face, axis, frenet) => R.cast(k.pipeShell(wire.wrapped, face.wrapped, axis, !!frenet)),
     taper: (face, step, angle) => R.cast(k.taper(face.wrapped, step, angle)),
     edgeFeature: (type, body, edges, size, along, laws) =>
       withHistory(along && type === "chamfer" ? k.chamfer(body.wrapped, edges.map((e: any) => e.wrapped), size, along.faces.map((f: any) => f.wrapped), along.angle) : k[type](body.wrapped, edges.map((e: any) => e.wrapped), size, laws)),

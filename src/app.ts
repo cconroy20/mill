@@ -3794,6 +3794,11 @@ function renderInspectorBody(): void {
       };
       el.append(pick("sketch", "Cross-section"), pick("path", "Path"));
       el.append(segField("Result", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) => edit(() => (f.op = v))));
+      if (featureById(f.path)?.type === "helix") {
+        const square = checkField("Square to path", () => !!f.square, (v) => edit(() => (f.square = v || undefined)));
+        square.title = "Turn the cross-section square to the helix where it starts and keep it square, so that a round wire is a true tube. Off: the cross-section keeps its place relative to the axis of the helix, as a thread does";
+        el.append(square);
+      }
       el.append(
         h("div", { class: "btnrow" },
           h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),

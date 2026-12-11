@@ -9,7 +9,7 @@ import { pointInMesh, recognizeHoles } from "./recognize.ts";
 import type { RecognizedHole } from "./recognize.ts";
 import { K, R } from "./kernel/index.ts";
 import { splineCurve } from "./spline.ts";
-import { helixCurves, helixGeom } from "./helix.ts";
+import { helixCurves, helixGeom, helixStartTangent } from "./helix.ts";
 import type { HelixGeom } from "./helix.ts";
 import type {
   AdjFace,
@@ -1185,7 +1185,16 @@ export class Engine {
       for (const sk of sketches) {
         const face: any = sk.face();
         try {
-          const piece: any = helix ? K.pipeShell(wire, face, helix.a) : K.pipe(wire, face);
+          let flat: any = face;
+          if (helix && f.square) {
+            // Turn the face about its middle until it is square to the helix, so that the Frenet frame keeps it square.
+            const T = helixStartTangent(helix);
+            const ax = cross(section.frame.n, T);
+            const sin = norm(ax);
+            const angle = (Math.atan2(sin, dot(section.frame.n, T)) * 180) / Math.PI;
+            if (sin > 1e-9 && Math.abs(angle) > 1e-9) flat = face.rotate(angle, vec(face.center), scale(ax, 1 / sin));
+          }
+          const piece: any = helix ? K.pipeShell(wire, flat, helix.a, !!f.square) : K.pipe(wire, face);
           if (!R.isShape3D(piece)) throw new Error("The sweep did not make a solid");
           if (!out) out = piece;
           else {

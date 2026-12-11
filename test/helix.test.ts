@@ -114,3 +114,19 @@ test("reverse runs the helix down the normal of the profile", () => {
   healthy(res);
   assert.ok(res.bbox!.min[2] < -9 && res.bbox!.max[2] < 0.5);
 });
+
+test("a round wire square to the path is a true tube; kept to the axis it is a little thinner", () => {
+  const r = 1, p = 10, n = 3;
+  const tube = Math.PI * r * r * n * Math.hypot(2 * Math.PI * R, p);
+  const e = new Engine();
+  const fs = [axis, helix({ pitch: p, turns: n }), wire(r), { ...sweep(), square: true } as Feature];
+  const sq = e.rebuild(fs);
+  assert.deepEqual(sq.errors, {});
+  const v = (b: BuildResult) => (b.volume ?? 0);
+  assert.ok(Math.abs(v(sq) - tube) < 3e-3 * tube, `${v(sq)} vs tube ${tube}`);
+  const ax = e.rebuild([axis, helix({ pitch: p, turns: n }), wire(r), sweep()]);
+  // Kept to the axis the wire has the volume of the profile times its path around the axis: smaller by the cosine of the pitch angle.
+  const pappus = Math.PI * r * r * n * 2 * Math.PI * R;
+  assert.ok(Math.abs(v(ax) - pappus) < 3e-3 * pappus, `${v(ax)} vs ${pappus}`);
+  assert.ok(v(sq) > v(ax));
+});
