@@ -13,7 +13,7 @@ import { fitDeviations } from "./fits.ts";
 import { clipToCircle, convexHull, DETAIL_LETTERS, FreeSpace } from "./detail.ts";
 import { textWidth, writePDFPages } from "./pdf.ts";
 import { AXIS_NAME, gapsOf, Joiner } from "./drawcheck.ts";
-import type { Axis, Cover, Inventory } from "./drawcheck.ts";
+import type { Axis, Cover, Inventory, Slope } from "./drawcheck.ts";
 import { shadeIso } from "./shade.ts";
 import { FLATNESS, MMC, PERPENDICULAR, POSITION, PROFILE, symbolAdvance, symbolStrokes } from "./symbols.ts";
 import { viewOffsets } from "./drawlayout.ts";
@@ -3068,6 +3068,285 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     polarAt.set(pt, true);
   }
 
+  // Angles of sloped faces, in a view that sees them edge-on. Two mirrored lines that meet make a groove or a ridge;
+  // the sides of a groove may also be joined by a round or a floor. Each is given by the angle between its sides
+  // ("11X 45.0°"). Any other sloped line is given by its angle from the nearer axis of the view, at one of its ends.
+  // Lines at 45° are left to the chamfer callouts. With geometric tolerancing the angles are basic: the profile of all
+  // surfaces holds the faces.
+  const angleFaces: { axis: Axis; dirs: V3[] }[] = [];
+  {
+    const EPS = 0.02; // paper mm: ends that meet
+    const angleText = (deg: number): string => {
+      const v = Math.round(deg * 1e4) / 1e4;
+      if (st.tolStyle !== "block") return trimNum(v, 2);
+      const d = exactDecimals(v, 2);
+      return v.toFixed(Math.max(1, d < 0 ? 2 : d));
+    };
+    const unit = (a: V2, b: V2): V2 => {
+      const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      return [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
+    };
+    const meet = (p: V2, q: V2) => Math.hypot(p[0] - q[0], p[1] - q[1]) < EPS;
+    const deg = (d: V2) => (Math.atan2(d[1], d[0]) * 180) / Math.PI;
+    interface SLine {
+      a: V2;
+      b: V2;
+      th: number; // direction in [0, 180)
+    }
+    /** The sloped visible lines of a view, collinear pieces joined. */
+    const slopedLines = (pv: Placed): SLine[] => {
+      const raw: SLine[] = [];
+      for (const p of pv.prims) {
+        if (p.t !== "line" || p.layer !== "VISIBLE" || Math.hypot(p.b[0] - p.a[0], p.b[1] - p.a[1]) < 0.2) continue;
+        const th = ((deg(unit(p.a, p.b)) % 180) + 180) % 180;
+        if (th < 0.01 || th > 179.99 || Math.abs(th - 90) < 0.01) continue;
+        raw.push({ a: p.a, b: p.b, th });
+      }
+      const out: SLine[] = [];
+      for (const l of raw) {
+        const d = unit(l.a, l.b);
+        const m = out.find((q) => {
+          if (Math.abs(q.th - l.th) > 1e-3) return false;
+          const off = (q.a[0] - l.a[0]) * -d[1] + (q.a[1] - l.a[1]) * d[0];
+          if (Math.abs(off) > EPS) return false;
+          const t = (p: V2) => (p[0] - l.a[0]) * d[0] + (p[1] - l.a[1]) * d[1];
+          const [q0, q1] = [t(q.a), t(q.b)].sort((x, y) => x - y);
+          const [l0, l1] = [0, t(l.b)].sort((x, y) => x - y);
+          return q0 <= l1 + EPS && l0 <= q1 + EPS;
+        });
+        if (!m) {
+          out.push({ ...l });
+          continue;
+        }
+        const t = (p: V2) => (p[0] - l.a[0]) * d[0] + (p[1] - l.a[1]) * d[1];
+        const pts = [m.a, m.b, l.a, l.b].sort((x, y) => t(x) - t(y));
+        m.a = pts[0];
+        m.b = pts[3];
+      }
+      return out;
+    };
+    const ends = (p: Prim): [V2, V2] | null => {
+      if (p.t === "line") return [p.a, p.b];
+      if (p.t !== "arc") return null;
+      const at = (a: number): V2 => [p.c[0] + p.r * Math.cos((a * Math.PI) / 180), p.c[1] + p.r * Math.sin((a * Math.PI) / 180)];
+      return [at(p.a0), at(p.a1)];
+    };
+    /** Two ends joined in a view: the same point, or the ends of one visible line or arc. */
+    const joined = (pv: Placed, p: V2, q: V2): boolean =>
+      meet(p, q) ||
+      pv.prims.some((r) => {
+        if (r.layer !== "VISIBLE") return false;
+        const e = ends(r);
+        return !!e && ((meet(e[0], p) && meet(e[1], q)) || (meet(e[0], q) && meet(e[1], p)));
+      });
+    const cross = (a: V2, da: V2, b: V2, db: V2): V2 | null => {
+      const den = da[0] * db[1] - da[1] * db[0];
+      if (Math.abs(den) < 1e-9) return null;
+      const t = ((b[0] - a[0]) * db[1] - (b[1] - a[1]) * db[0]) / den;
+      return [a[0] + da[0] * t, a[1] + da[1] * t];
+    };
+    /** One angle to draw: its apex, the directions of its two sides, and how far the line of each side reaches from the apex. */
+    interface AngleCand {
+      X: V2;
+      d1: V2;
+      d2: V2;
+      reach1: number;
+      reach2: number;
+      /** Where the extension line along each side starts, when the side's line ends short of the arc. */
+      from1: number;
+      from2: number;
+    }
+    /** The way to draw an angle at radius Rd: its arcs, extension lines, arrows and label box. */
+    const layoutAngle = (k: AngleCand, Rd: number, label: Label) => {
+      let a1 = deg(k.d1);
+      let a2 = deg(k.d2);
+      let [f1, f2] = [k.from1, k.from2];
+      let [r1, r2] = [k.reach1, k.reach2];
+      if ((((a2 - a1) % 360) + 360) % 360 > 180) {
+        [a1, a2] = [a2, a1];
+        [f1, f2] = [f2, f1];
+        [r1, r2] = [r2, r1];
+      }
+      const sweep = (((a2 - a1) % 360) + 360) % 360;
+      a2 = a1 + sweep;
+      const at = (r: number, a: number): V2 => [k.X[0] + r * Math.cos((a * Math.PI) / 180), k.X[1] + r * Math.sin((a * Math.PI) / 180)];
+      const exts: Seg[] = [];
+      if (Rd > r1) exts.push([at(f1, a1), at(Rd + EXT_OVER, a1)]);
+      if (Rd > r2) exts.push([at(f2, a2), at(Rd + EXT_OVER, a2)]);
+      const { w, h } = labelSize(label);
+      const m = (a1 + a2) / 2;
+      const half = (((Math.hypot(w, h) / 2 + TEXT_CLR) / Rd) * 180) / Math.PI;
+      const span = (sweep * Math.PI * Rd) / 180;
+      const inside = span >= 2 * ARROW_L + 2; // room for the arrows between the sides
+      const room = inside && sweep - 2 * half > (((2 * (ARROW_L + 1)) / Rd) * 180) / Math.PI;
+      const out = ((ARROW_L + 2.5) / Rd) * (180 / Math.PI); // arcs beyond the sides for arrows outside
+      const arcs: [number, number][] = !inside ? [[a1 - out, a2 + out]] : room ? [[a1, m - half], [m + half, a2]] : [[a1, a2]];
+      const lc = at(room ? Rd : Rd + Math.hypot(w, h) / 2 + 1.5, m);
+      const box: Box = { x0: lc[0] - w / 2, y0: lc[1] - h / 2, x1: lc[0] + w / 2, y1: lc[1] + h / 2 };
+      return { a1, a2, arcs, exts, lc, box, inside, at };
+    };
+    /** The cost of an angle laid out so: its label over lines, texts, other views or the edge of the sheet, its lines across others. */
+    const angleCost = (pv: Placed, L: ReturnType<typeof layoutAngle>, Rd: number): number => {
+      let cost = Rd * 0.02;
+      const b = L.box;
+      if (b.x0 < CALL_AREA.x0 || b.x1 > CALL_AREA.x1 || b.y0 < CALL_AREA.y0 || b.y1 > CALL_AREA.y1) cost += 100;
+      if (BLOCK_BOXES[P.k].some((q) => boxesHit(b, q))) cost += 100;
+      const segs: Seg[] = [...L.exts];
+      for (const [a0, a1] of L.arcs) {
+        const ps = Array.from({ length: 9 }, (_, i) => L.at(Rd, a0 + ((a1 - a0) * i) / 8));
+        for (let i = 0; i + 1 < ps.length; i++) segs.push([ps[i], ps[i + 1]]);
+      }
+      const hit = inflate(b, 0.8);
+      for (const o of c.obstacles) {
+        if (segHitsBox(o.seg[0], o.seg[1], hit)) cost += o.text;
+        for (const s of segs) if (segsCross(o.seg, s)) cost += 0.6;
+      }
+      for (const t of c.texts) if (boxesHit(inflate(b, 0.5), t.box)) cost += 10;
+      if (placed.some((q) => q.pg === P.k && q !== pv && boxesHit(b, inflate(q.pb, -0.5)))) cost += 25;
+      if (boxesHit(b, inflate(pv.pb, -0.5))) cost += 3;
+      return cost;
+    };
+    const drawAngle = (L: ReturnType<typeof layoutAngle>, Rd: number, label: Label, key: string) => {
+      for (const [a, b] of L.exts) eline(c, a, b, key);
+      for (const [a0, a1] of L.arcs) c.add({ t: "arc", c: L.at(0, 0), r: Rd, a0, a1, layer: dimLayer }, true, key);
+      const rad = (a: number) => (a * Math.PI) / 180;
+      // Arrows point at the sides: from inside the angle, or from beyond the sides where the angle is too narrow.
+      const s = L.inside ? 1 : -1;
+      arrow(c, L.at(Rd, L.a1), [s * Math.sin(rad(L.a1)), -s * Math.cos(rad(L.a1))], key);
+      arrow(c, L.at(Rd, L.a2), [-s * Math.sin(rad(L.a2)), s * Math.cos(rad(L.a2))], key);
+      putLabel(c, label, L.lc[0], L.lc[1], key);
+    };
+    const look = (pv: Placed) => AXMAP[pv.name].look;
+    /** A direction of a view in part coordinates, unit length, its sign fixed so a line has one direction. */
+    const dir3 = (pv: Placed, d: V2): V3 => {
+      const q = toPart(pv.name, d[0], d[1]);
+      const l = Math.hypot(...q) || 1;
+      const i = q.findIndex((v) => Math.abs(v) > 1e-9);
+      const sg = q[i] < 0 ? -1 : 1;
+      return [(sg * q[0]) / l, (sg * q[1]) / l, (sg * q[2]) / l];
+    };
+    const seenOf = (pv: Placed, dirs: V3[]) => dirs.map((d) => `${look(pv)}:${d.map((v) => v.toFixed(5)).join(",")}`);
+    const VIEW_TITLE: Record<AnyView, string> = { front: "Front", top: "Top", right: "Right", left: "Left", back: "Back", bottom: "Bottom" };
+    const given = new Set<string>(); // angles given, by the axis of the view and what they give
+    const order: AnyView[] = ["front", "top", "right", "left", "back", "bottom"];
+    for (const pv of [...placed].sort((p, q) => order.indexOf(p.name) - order.indexOf(q.name))) {
+      use(pv.pg);
+      c.grp = `view:${pv.name}`;
+      const lines = slopedLines(pv);
+      if (!lines.length) continue;
+      const used = new Set<SLine>();
+      // Grooves and ridges: mirrored sides joined at their near ends, the apex beyond those ends. The sides of a groove
+      // pair before those of a ridge, and sides that meet before those joined by a round or a floor.
+      const loops = loopsOf(pv.prims.filter((p) => p.layer === "VISIBLE"));
+      const pairs: { a: SLine; b: SLine; k: AngleCand; id: string; inc: number; score: number }[] = [];
+      for (const a of lines) {
+        for (const b of lines) {
+          if (b === a || a.th > b.th || Math.abs(a.th + b.th - 180) > 0.01) continue;
+          for (const [na, fa, nb, fb] of [[a.a, a.b, b.a, b.b], [a.a, a.b, b.b, b.a], [a.b, a.a, b.a, b.b], [a.b, a.a, b.b, b.a]] as V2[][]) {
+            if (!joined(pv, na, nb)) continue;
+            const X = cross(na, unit(na, fa), nb, unit(nb, fb));
+            if (!X) continue;
+            const d1 = unit(X, fa);
+            const d2 = unit(X, fb);
+            // The apex lies at or beyond the near ends, on the side away from the far ends.
+            const beyond = (n: V2, f: V2) => (X[0] - n[0]) * (n[0] - f[0]) + (X[1] - n[1]) * (n[1] - f[1]) > -EPS;
+            if (!beyond(na, fa) || !beyond(nb, fb)) continue;
+            const inc = (Math.acos(Math.max(-1, Math.min(1, d1[0] * d2[0] + d1[1] * d2[1]))) * 180) / Math.PI;
+            const id = String(Math.round(inc * 100) / 100);
+            const len = (p: V2) => Math.hypot(p[0] - X[0], p[1] - X[1]);
+            const mid = (p: V2, q: V2): V2 => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+            const mn = mid(na, nb);
+            const mf = mid(fa, fb);
+            const groove = loops.where([mn[0] + (mf[0] - mn[0]) * 0.25, mn[1] + (mf[1] - mn[1]) * 0.25]) !== "part";
+            const gap = Math.hypot(na[0] - nb[0], na[1] - nb[1]);
+            // Two sloped faces on either side of a face of the part are bevels or chamfers, each given by itself.
+            if (!groove && gap >= EPS) continue;
+            const score = (groove ? 0 : 10) + (gap < EPS ? 0 : 1 + gap / Math.max(len(fa), len(fb)));
+            pairs.push({ a, b, id, inc, score, k: { X, d1, d2, reach1: len(fa), reach2: len(fb), from1: len(fa) + EXT_GAP, from2: len(fb) + EXT_GAP } });
+            break;
+          }
+        }
+      }
+      const grooves = new Map<string, { k: AngleCand; n: number; cands: AngleCand[]; deg: number }>();
+      for (const q of pairs.sort((x, y) => x.score - y.score)) {
+        if (used.has(q.a) || used.has(q.b)) continue;
+        used.add(q.a);
+        used.add(q.b);
+        const g = grooves.get(q.id);
+        if (g) {
+          g.n++;
+          g.cands.push(q.k);
+        } else grooves.set(q.id, { k: q.k, n: 1, cands: [q.k], deg: q.inc });
+      }
+      type Ask = { cands: AngleCand[]; n: number; deg: number; key: string; desc: string; dirs: V3[] };
+      const asks: Ask[] = [];
+      for (const [id, g] of grooves) {
+        const dirs = [dir3(pv, g.k.d1), dir3(pv, g.k.d2)];
+        asks.push({ cands: g.cands, n: g.n, deg: g.deg, key: `ang:${pv.name}:v:${id}`, desc: `${VIEW_TITLE[pv.name]} view: angle between the sides of a groove or ridge`, dirs });
+      }
+      // Other sloped lines, one angle for each slope from the nearer axis of the view: mirrored faces share one ("2X 30.0°").
+      const rest = new Map<string, SLine[]>();
+      for (const l of lines) {
+        if (used.has(l)) continue;
+        const fromH = Math.min(l.th, 180 - l.th);
+        const fromV = Math.abs(l.th - 90);
+        if (Math.abs(Math.min(fromH, fromV) - 45) < 0.01) continue;
+        const id = `${Math.round(Math.min(fromH, fromV) * 100) / 100}${fromH < fromV ? "h" : "v"}`;
+        rest.set(id, [...(rest.get(id) ?? []), l]);
+      }
+      for (const [id, ls] of rest) {
+        const th = ls[0].th;
+        const fromH = Math.min(th, 180 - th);
+        const fromV = Math.abs(th - 90);
+        const cands: AngleCand[] = [];
+        for (const l of ls) {
+          for (const [P0, P1] of [[l.a, l.b], [l.b, l.a]] as [V2, V2][]) {
+            const d1 = unit(P0, P1);
+            const axes: V2[] = fromH <= fromV ? [[1, 0], [-1, 0]] : [[0, 1], [0, -1]];
+            const r = axes.find((q) => q[0] * d1[0] + q[1] * d1[1] > 0)!;
+            // The reference runs from the corner; a line of the part already along it carries it that far.
+            let along = 0;
+            for (const p of pv.prims) {
+              if (p.t !== "line" || p.layer !== "VISIBLE") continue;
+              for (const [s0, s1] of [[p.a, p.b], [p.b, p.a]] as [V2, V2][]) {
+                const u = unit(s0, s1);
+                if (meet(s0, P0) && u[0] * r[0] + u[1] * r[1] > 1 - 1e-6) along = Math.max(along, Math.hypot(s1[0] - s0[0], s1[1] - s0[1]));
+              }
+            }
+            const len = Math.hypot(P1[0] - P0[0], P1[1] - P0[1]);
+            cands.push({ X: P0, d1, d2: r, reach1: len, reach2: along, from1: len + EXT_GAP, from2: along ? along + EXT_GAP : EXT_GAP });
+          }
+        }
+        const dirs = ls.map((l) => dir3(pv, unit(l.a, l.b)));
+        asks.push({ cands, n: ls.length, deg: Math.min(fromH, fromV), key: `ang:${pv.name}:s:${id}`, desc: `${VIEW_TITLE[pv.name]} view: angle of a sloped face`, dirs });
+      }
+      for (const ask of asks) {
+        // A face whose angle another view along the same axis already gives is not given again.
+        if (seenOf(pv, ask.dirs).every((s) => given.has(s))) continue;
+        const ov = st.overrides[ask.key];
+        const count = ask.n > 1 ? `${ask.n}X ` : "";
+        const label: Label = { main: `${count}${ov?.prefix ?? ""}${angleText(ask.deg)}°${ov?.suffix ?? ""}`, ...(gd ? { box: count.length } : {}) };
+        angleFaces.push({ axis: look(pv), dirs: ask.dirs });
+        if (wantHide(ask.key, ask.desc, label.main)) continue;
+        let best: { L: ReturnType<typeof layoutAngle>; Rd: number; cost: number } | null = null;
+        for (const k of ask.cands.slice(0, 24)) {
+          const near = Math.max(k.reach1, k.reach2);
+          const radii = [8, 12, 17, 24, ...(near > 16 ? [near * 0.6, near * 0.85] : [])].map((r) => r + (ov?.offset ?? 0)).filter((r) => r > 2);
+          for (const Rd of radii) {
+            const L = layoutAngle(k, Rd, label);
+            const cost = angleCost(pv, L, Rd);
+            if (!best || cost < best.cost) best = { L, Rd, cost };
+          }
+        }
+        if (!best) continue;
+        drawAngle(best.L, best.Rd, label, ask.key);
+        c.dims.push({ key: ask.key, desc: ask.desc, text: label.main, grp: c.grp });
+        (cover.angles ??= []).push({ axis: look(pv), dirs: ask.dirs, key: ask.key });
+        for (const s of seenOf(pv, ask.dirs)) given.add(s);
+      }
+    }
+  }
+
   /** The full circles of a view, each with its center in part coordinates and its radius on the part. */
   const circlesOf = (pv: Placed) => {
     const f = frames.find((q) => q.name === pv.name)!;
@@ -3250,8 +3529,12 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // Chamfers: one callout per distinct size, aimed at a 45 degree line of that leg length in the view that shows most of them.
   // Chamfers of the part's chamfer features, and those found on the solid with no feature behind them.
   const chamferList: ChamferNote[] = [...(meta.chamfers ?? [])];
+  // 45 degree faces that an angle gives, shown or hidden, such as the sides of a 90 degree groove, are no chamfers.
+  const angled = (sl: Slope) => angleFaces.some((q) => q.axis === sl.axis && q.dirs.some((d) => Math.abs(d[0] * sl.t[0] + d[1] * sl.t[1] + d[2] * sl.t[2]) > 1 - 1e-6));
   for (const leg of views.inv?.chamfers ?? []) {
     if (!Number.isFinite(leg)) continue;
+    const faces = (views.inv?.slopes ?? []).filter((sl) => sl.leg !== undefined && Math.abs(sl.leg - leg) < 1e-6 * Math.max(1, leg));
+    if (faces.length && faces.every(angled)) continue;
     const have = chamferList.find((q) => Math.abs(q.distance - leg) < 1e-3 * Math.max(1, leg));
     if (!have) chamferList.push({ distance: Math.round(leg * 1e4) / 1e4, count: 1, found: true } as ChamferNote & { found: boolean });
     else if ((have as { found?: boolean }).found) have.count++;
@@ -3947,6 +4230,7 @@ function checkHint(id: string, st: DrawingSettings): string {
   }
   if (kind === "radius") return `The radius is called out in a view that shows the rounded edge as an arc. ${room}`;
   if (kind === "chamfer") return `The chamfer is called out in a view that shows the chamfer as a 45° line. ${room}`;
+  if (kind === "angle") return `${along(Number(axis))}The angle is given in a view that shows the sloped face edge-on. ${room}`;
   return room;
 }
 

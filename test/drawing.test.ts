@@ -7,7 +7,7 @@ import { Engine } from "../src/engine.ts";
 import { parseDXFSheet } from "../src/dxf.ts";
 import type { Prim, SheetPrim } from "../src/dxf.ts";
 import { holeNotes, chamferNotes } from "../src/holes.ts";
-import { drawingSheet, fmtDim, layoutSheet, sheetToDXF, sheetToPDF, textBox } from "../src/drawing.ts";
+import { drawingCheck, drawingSheet, fmtDim, layoutSheet, sheetToDXF, sheetToPDF, textBox } from "../src/drawing.ts";
 import { sheetToSVG } from "../src/drawingui.ts";
 import { drawingOf } from "../src/model.ts";
 import type { V2 } from "../src/model.ts";
@@ -847,6 +847,65 @@ test("geometric tolerancing of a turned part: the end face is A, the outline B; 
   const lines = (q: Sheet, key: string) => q.prims.filter((p) => p.key === key && p.t === "line").length;
   assert.equal(lines(sh, "bc:top:80") - lines(plain, "bc:top:80"), 4);
   assert.equal(lines(sh, "bca:top:80") - lines(plain, "bca:top:80"), 4);
+  eng.dispose();
+});
+
+test("angles: a groove's included angle with a count, a sloped face from the nearer axis, chamfers left to their callouts", () => {
+  const prism = (pts: number[][], h: number) =>
+    build([
+      { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "poly", pts }] },
+      { id: "e", type: "extrude", name: "e", sketch: "s", distance: h, op: "add" },
+    ]);
+  const meta = { name: "a", date: "x" };
+  const angles = (sh: Sheet) => sh.dims.filter((d) => d.key.startsWith("ang:")).map((d) => d.text);
+  const chamfers = (sh: Sheet) => sh.dims.filter((d) => d.key.startsWith("chamfer:")).map((d) => d.text);
+  // Two 60 degree grooves and a 15 degree ramp, seen edge-on in the top view.
+  const d60 = 4 / Math.tan(Math.PI / 6);
+  const run15 = 3 / Math.tan(Math.PI / 12);
+  let eng = prism([[0, 0], [40, 0], [40, 17], [40 - run15, 20], [22, 20], [18, 20 - d60], [14, 20], [12, 20], [8, 20 - d60], [4, 20], [0, 20]], 10);
+  let inv = inventory(eng.body, eng.recognizeHoles());
+  assert.equal(inv.slopes.length, 5);
+  const sh = drawingSheet(eng.body, meta, undefined, inv);
+  assert.deepEqual(sh.dims.filter((d) => d.key.startsWith("ang:")).map((d) => [d.key, d.text]), [["ang:top:v:60", "2X 60.0°"], ["ang:top:s:15h", "15.0°"]]);
+  assert.deepEqual(gapsOf(inv, sh.cover), []);
+  // With geometric tolerancing the angles are basic, in a box; a saved drawing without it gives them plain.
+  const saved = drawingSheet(eng.body, meta, {}, inv);
+  const lines = (s: Sheet, key: string) => s.prims.filter((p) => p.key === key && p.t === "line").length;
+  assert.equal(lines(sh, "ang:top:v:60") - lines(saved, "ang:top:v:60"), 4);
+  // A hidden angle is a gap of the check, and showing it again closes the gap.
+  const hide = { overrides: { "ang:top:s:15h": { hidden: true } } };
+  const hid = drawingSheet(eng.body, meta, hide, inv);
+  assert.deepEqual(angles(hid), ["2X 60°"]);
+  assert.deepEqual(gapsOf(inv, hid.cover).map((g) => g.text), ["Face sloped 15° from x, seen along z: no angle"]);
+  assert.deepEqual(drawingCheck(eng.body, meta, hide, inv).rows.map((r) => r.fix?.show), ["ang:top:s:15h"]);
+  eng.dispose();
+  // The sides of a 90 degree groove, and of a 90 degree roof, take an angle and no chamfer callout.
+  for (const [pts, key] of [[[[0, 0], [30, 0], [30, 10], [19, 10], [15, 6], [11, 10], [0, 10]], "ang:top:v:90"], [[[0, 0], [20, 0], [20, 10], [10, 20], [0, 10]], "ang:top:v:90"]] as const) {
+    eng = prism(pts as any, 8);
+    inv = inventory(eng.body, eng.recognizeHoles());
+    const s = drawingSheet(eng.body, meta, undefined, inv);
+    assert.deepEqual(s.dims.filter((d) => d.key.startsWith("ang:")).map((d) => [d.key, d.text]), [[key, "90.0°"]]);
+    assert.deepEqual(chamfers(s), []);
+    assert.deepEqual(gapsOf(inv, s.cover), []);
+    eng.dispose();
+  }
+  // Chamfers and bevels on two corners: a chamfer callout at 45 degrees, one angle with a count otherwise.
+  eng = prism([[0, 0], [30, 0], [30, 8], [28, 10], [2, 10], [0, 8]], 8);
+  inv = inventory(eng.body, eng.recognizeHoles());
+  let s = drawingSheet(eng.body, meta, undefined, inv);
+  assert.deepEqual([angles(s), chamfers(s), gapsOf(inv, s.cover)], [[], ["2X 2.0 X 45°"], []]);
+  eng.dispose();
+  const b = 3 * Math.sqrt(3);
+  eng = prism([[0, 0], [30, 0], [30, 7], [30 - b, 10], [b, 10], [0, 7]], 8);
+  inv = inventory(eng.body, eng.recognizeHoles());
+  s = drawingSheet(eng.body, meta, undefined, inv);
+  assert.deepEqual([angles(s), chamfers(s), gapsOf(inv, s.cover)], [["2X 30.0°"], [], []]);
+  eng.dispose();
+  // A hexagonal bar: the sides that meet at the two corners in the end view, with a count.
+  eng = prism([0, 60, 120, 180, 240, 300].map((a) => [20 + 10 * Math.cos((a * Math.PI) / 180), 20 + 10 * Math.sin((a * Math.PI) / 180)]), 30);
+  inv = inventory(eng.body, eng.recognizeHoles());
+  s = drawingSheet(eng.body, meta, undefined, inv);
+  assert.deepEqual([angles(s), gapsOf(inv, s.cover)], [["2X 120.0°"], []]);
   eng.dispose();
 });
 
