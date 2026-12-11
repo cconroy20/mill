@@ -189,6 +189,45 @@ await step("the drawing of the assembly opens in the drawing dialog: one isometr
   assert.equal(await st("a.asm.drawing.items !== undefined"), true);
 });
 
+await step("a sub-assembly takes one line in the drawing of the assembly, or its parts lines of their own; its own drawing lists its parts", async () => {
+  const waitPreview = async () => { await settle(250); await page.waitForFunction(() => document.querySelector("#drawprev svg") && !/^(Updating|Drawing the views)/.test(document.querySelector("#drawstatus")?.textContent ?? ""), null, { timeout: 120000 }); };
+  const svgText = () => page.evaluate(() => [...document.querySelectorAll("#drawprev svg text")].map((t) => t.textContent));
+  // The two bars become the sub-assembly Bar Pair.
+  await page.evaluate(() => {
+    const a = window.mill.asm;
+    a.edit(() => {
+      a.asm.groups = [{ id: "gbars", name: "Bar Pair" }];
+      const bar = a.asm.parts.find((p) => p.name === "Bar").id;
+      for (const i of a.asm.instances) if (i.part === bar) i.group = "gbars";
+    });
+    a.render();
+  });
+  await quiet();
+  await page.click('#filebtns [data-tool="Export"]'); await settle(200);
+  await page.locator("#menu button", { hasText: "Drawing" }).click();
+  await page.waitForSelector("#drawdlg", { timeout: 120000 });
+  await waitPreview();
+  let text = await svgText();
+  assert.ok(text.includes("BAR PAIR") && text.includes("SAMPLE PLATE") && !text.includes("BAR") && !text.includes("2X"), `one line for the sub-assembly: ${text.join("|")}`);
+  await page.click("#dd-subparts"); await waitPreview();
+  text = await svgText();
+  assert.ok(text.includes("BAR") && text.includes("2X") && !text.includes("BAR PAIR"), "the bars on a line of their own");
+  assert.equal(await st("a.asm.drawing.subassembliesAsParts"), true);
+  await page.click("#dd-close"); await settle(200);
+  // The drawing of the sub-assembly, from its menu: the two bars, under the name of the sub-assembly.
+  await page.click('#tree .row.group[data-group="gbars"]', { button: "right" }); await settle(150);
+  await page.locator("#menu button", { hasText: "Drawing…" }).click();
+  await page.waitForSelector("#drawdlg", { timeout: 120000 });
+  await waitPreview();
+  text = await svgText();
+  assert.ok(text.includes("BAR PAIR") && text.includes("BAR") && text.includes("2X") && !text.includes("SAMPLE PLATE"), `the parts of the sub-assembly: ${text.join("|")}`);
+  assert.equal(await page.locator("#dd-subparts").count(), 0, "no sub-assemblies inside");
+  await page.locator(".ddlg-detail[data-item]", { hasText: "Bar" }).locator('input[id^="dd-itemnum"]').fill("MA-0300"); await waitPreview();
+  assert.ok((await svgText()).includes("MA-0300"));
+  assert.deepEqual(await st("a.asm.groups[0].drawing.items"), { [await st("a.asm.parts.find((p) => p.name === 'Bar').id")]: { number: "MA-0300" } });
+  await page.click("#dd-close"); await settle(200);
+});
+
 await step("a STEP file with several solids comes in as separate parts, each in its place", async () => {
   const size = await st("(() => { const t = document.querySelector('#partinfo').textContent; return t.match(/[\\d.]+ × [\\d.]+ × [\\d.]+/)[0]; })()");
   page.once("dialog", (d) => d.accept());

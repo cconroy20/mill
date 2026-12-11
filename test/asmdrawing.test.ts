@@ -8,6 +8,8 @@ import { Engine } from "../src/engine.ts";
 import { assemblySheet } from "../src/asmkernel.ts";
 import type { PlacedBody } from "../src/asmkernel.ts";
 import { BALLOON_R, sheetToDXF, sheetToPDF } from "../src/drawing.ts";
+import { chainSegments, projectionPrims, projectionPrimsFast } from "../src/dxf.ts";
+import { R } from "../src/kernel/index.ts";
 import type { AsmRow, PartMeta } from "../src/drawing.ts";
 import { hardwareDoc } from "../src/hardware.ts";
 import { emptyDocument } from "../src/model.ts";
@@ -151,6 +153,55 @@ test("a balloon moved by hand stays where it was put; one hidden by hand is list
   assert.ok(circles.some((p) => p.t === "circle" && Math.hypot(p.c[0] - (mid[0] - 30), p.c[1] - (mid[1] + 20)) < 1e-6), "balloon 1 where it was put");
   assert.deepEqual(sheet.hiddenDims.map((d) => d.key), ["balloon:3"]);
   assert.deepEqual(sheet.dims.find((d) => d.key === "balloon:1")?.anchor, [-30, 20]);
+});
+
+test("a sub-assembly on one line of the parts list: one balloon for it, with the count of its copies", () => {
+  // Each screw and its washer form a sub-assembly, the two copies alike: two lines, the plate and the screw set.
+  const { items } = fixture();
+  const grouped = items.map((i) => (i.part === "p1" ? i : { ...i, part: "group:g1" }));
+  const rows: AsmRow[] = [
+    { item: 1, number: "MA-0101", name: "Base plate", qty: 1, material: "Aluminum 6061" },
+    { item: 2, number: "MA-0200", name: "Screw set", qty: 2, material: "" },
+  ];
+  const sheet = assemblySheet(grouped, { name: "Grouped", assembly: { rows, itemOf: { p1: 1, "group:g1": 2 } } });
+  assert.deepEqual(sheet.dims.filter((d) => d.key.startsWith("balloon:")).map((d) => d.key).sort(), ["balloon:1", "balloon:2"]);
+  assert.equal(sheet.dims.find((d) => d.key === "balloon:2")?.text, "2 (2X)");
+  for (const want of ["SCREW SET", "MA-0200"]) assert.ok(texts(sheet).includes(want), want);
+});
+
+test("the views of an assembly are found on a mesh: the edges of a plate seen in the isometric view, as the exact projection gives them", () => {
+  const body = bodyOf(plate);
+  const cam = new R.ProjectionCamera([0, 0, 0], [1, -1, 1], [1, 1, 0]);
+  assert.ok(R.drawProjectionPoly, "the native kernel finds views on a mesh");
+  const fast = projectionPrimsFast(body, cam, 0.01);
+  const exact = projectionPrims(body, cam).filter((p) => p.layer !== "HIDDEN");
+  // Nine edges of a box show in an isometric view, each one straight line.
+  assert.equal(fast.length, 9, JSON.stringify(fast.map((p) => p.t)));
+  assert.ok(fast.every((p) => p.t === "line"));
+  const ends = (ps: ReturnType<typeof projectionPrims>): [number, number][] => ps.flatMap((p) => (p.t === "line" ? [p.a, p.b] : []));
+  for (const q of ends(fast)) assert.ok(ends(exact).some((e) => Math.hypot(e[0] - q[0], e[1] - q[1]) < 1e-6), `an end of an edge at ${q}`);
+});
+
+test("straight pieces joined into lines and polylines: a run in line becomes one line, a curve one polyline, and a corner or a branch point ends each", () => {
+  const segs = new Float64Array([
+    // Three pieces in line.
+    0, 0, 1, 0, 1, 0, 2, 0, 2, 0, 3, 0,
+    // A square, its pieces out of order and one reversed.
+    10, 0, 11, 0, 11, 1, 10, 1, 11, 0, 11, 1, 10, 1, 10, 0,
+    // Three pieces that meet at one point.
+    20, 0, 21, 0, 21, 0, 22, 0, 21, 0, 21, 1,
+    // A quarter circle in six pieces, 15° each.
+    ...[0, 1, 2, 3, 4, 5].flatMap((k) => [30 + Math.cos((k * Math.PI) / 12), Math.sin((k * Math.PI) / 12), 30 + Math.cos(((k + 1) * Math.PI) / 12), Math.sin(((k + 1) * Math.PI) / 12)]),
+  ]);
+  const out = chainSegments(segs, "OUTLINE", 1e-6);
+  const lines = out.filter((p) => p.t === "line");
+  const polys = out.filter((p) => p.t === "poly");
+  // The square: four lines, each corner ending one.
+  assert.equal(lines.filter((p) => p.t === "line" && Math.min(p.a[0], p.b[0]) >= 10 && Math.max(p.a[0], p.b[0]) <= 11).length, 4, "the four sides of the square");
+  assert.ok(lines.some((p) => p.t === "line" && Math.min(p.a[0], p.b[0]) === 0 && Math.max(p.a[0], p.b[0]) === 3), "the run in line is one line");
+  assert.equal(lines.filter((p) => p.t === "line" && Math.min(p.a[0], p.b[0]) >= 20 && Math.max(p.a[0], p.b[0]) <= 22).length, 3, "three lines from the branch point");
+  assert.equal(polys.length, 1, "the quarter circle");
+  assert.ok(polys[0].t === "poly" && polys[0].pts.length === 7);
 });
 
 test("a part drawing still reads PART and has no list", () => {

@@ -974,6 +974,11 @@ export interface DrawingSettings {
    * they were set on the drawing. A part without an entry takes its own drawing number and its name.
    */
   items?: Record<string, { number?: string; name?: string }>;
+  /**
+   * A drawing of an assembly with sub-assemblies: each part on its own line of the parts list, in place of one line for
+   * each sub-assembly (the parts of a sub-assembly are listed on the drawing of the sub-assembly).
+   */
+  subassembliesAsParts?: boolean;
 }
 
 export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({

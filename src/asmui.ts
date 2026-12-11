@@ -2504,10 +2504,13 @@ export class AssemblyUI {
 
   // ---------- checks and output ----------
 
-  /** Every shown part with a solid, as the worker needs it. The parts are built first if their caches were dropped. */
-  private async placedRefs(): Promise<PlacedRef[]> {
+  /**
+   * Every shown part with a solid (of the placements `only`, if given), as the worker needs it. The parts are built
+   * first if their caches were dropped.
+   */
+  private async placedRefs(only?: Set<string>): Promise<PlacedRef[]> {
     const asm = this.asm!;
-    const shown = asm.instances.filter((i) => !i.hidden && this.built.get(i.part)?.result.mesh);
+    const shown = asm.instances.filter((i) => !i.hidden && (!only || only.has(i.id)) && this.built.get(i.part)?.result.mesh);
     for (const id of new Set(shown.map((i) => i.part))) await this.deps.kernel.buildPartMain(id, asm.parts.find((p) => p.id === id)!.doc.features);
     return shown.map((i) => ({ id: i.id, name: i.name, key: i.part, pos: i.pos, quat: i.quat, color: i.color }));
   }
@@ -2783,18 +2786,47 @@ export class AssemblyUI {
   }
 
   /**
-   * The items of the parts list of a drawing: the parts in the order of the parts list of the assembly, numbered from
-   * 1, each with the part number it takes unless one is set on the drawing (the drawing number of the part, or the
-   * catalog number in its name) and its name as the description.
+   * The lines of the parts list of a drawing of the assembly, or of the sub-assembly `groupId`, numbered from 1. Each
+   * sub-assembly directly inside takes one line (unless `asParts`): sub-assemblies of one name made of the same parts
+   * share a line, with their count. The parts placed outside them follow, in the order of the parts list of the
+   * assembly. A part takes the part number set on its own drawing, else the catalog number in its name; a sub-assembly
+   * takes the number set on its drawing. `unitOf` gives the line of each placement, by placement id; `massG` is the
+   * mass of the whole when each part has a mass.
    */
-  drawingItems(): DrawingItem[] {
+  drawingScope(groupId?: string, asParts = false): { items: DrawingItem[]; unitOf: Map<string, string>; massG?: number; hasSubs: boolean } {
     const asm = this.asm;
-    if (!asm) return [];
-    return this.bomRows().map((r, k) => {
+    if (!asm) return { items: [], unitOf: new Map(), hasSubs: false };
+    const inScope = groupId === undefined ? asm.instances : groupInstances(asm, groupId);
+    const subs = (asm.groups ?? []).filter((g) => g.parent === groupId && groupInstances(asm, g.id).length > 0);
+    const unitOf = new Map<string, string>();
+    const lines = new Map<string, { key: string; group: AsmGroup; count: number; members: AsmInstance[] }>();
+    if (!asParts) {
+      for (const g of subs) {
+        const members = groupInstances(asm, g.id);
+        const sig = `${g.name}\u0000${members.map((i) => i.part).sort().join(",")}`;
+        const line = lines.get(sig);
+        const key = line?.key ?? `group:${g.id}`;
+        for (const i of members) unitOf.set(i.id, key);
+        if (line) line.count++;
+        else lines.set(sig, { key, group: g, count: 1, members });
+      }
+    }
+    const loose = inScope.filter((i) => !unitOf.has(i.id));
+    for (const i of loose) unitOf.set(i.id, i.part);
+    const items: DrawingItem[] = [];
+    let massG: number | undefined = 0;
+    for (const l of lines.values()) {
+      const rows = this.bomRows(l.members);
+      const each = rows.every((r) => r.total !== null) ? rows.reduce((t, r) => t + r.total!, 0) : null;
+      massG = each === null || massG === undefined ? undefined : massG + each * l.count;
+      items.push({ part: l.key, item: items.length + 1, number: l.group.drawing?.number?.trim() || "", name: l.group.name, qty: l.count, material: "" });
+    }
+    for (const r of this.bomRows(loose)) {
+      massG = r.total === null || massG === undefined ? undefined : massG + r.total;
       const part = asm.parts.find((p) => p.id === r.part);
-      const number = part?.doc.drawing?.number?.trim() || catalogNumber(r.name) || "";
-      return { part: r.part, item: k + 1, number, name: r.name, qty: r.count, material: r.material };
-    });
+      items.push({ part: r.part, item: items.length + 1, number: part?.doc.drawing?.number?.trim() || catalogNumber(r.name) || "", name: r.name, qty: r.count, material: r.material });
+    }
+    return { items, unitOf, massG: items.length ? massG : undefined, hasSubs: subs.length > 0 };
   }
 
   /** The parts list and balloons of the sheet: the items, with the part numbers and descriptions set on the drawing. */
@@ -2806,19 +2838,47 @@ export class AssemblyUI {
     };
   }
 
-  /** The parts as placed and the title of the sheet, for a drawing of the assembly; null if no part is shown. */
-  private async drawingSource(): Promise<{ refs: PlacedRef[]; meta: (s: Partial<DrawingSettings> | undefined) => PartMeta } | null> {
+  /** The sub-assembly `groupId` if there is one by that id, else the assembly: its name and the settings of its drawing. */
+  private drawingOwner(groupId?: string): { name: string; group?: AsmGroup } {
     const asm = this.asm!;
-    const refs = await this.placedRefs();
-    if (!refs.length) return null;
+    const group = groupId === undefined ? undefined : asm.groups?.find((g) => g.id === groupId);
+    return group ? { name: group.name, group } : { name: asm.name || "Assembly" };
+  }
+
+  /**
+   * The parts as placed and the title of the sheet, for a drawing of the assembly or of the sub-assembly `groupId`;
+   * null if no part is shown. The lines of the parts list, and so the balloon of each placement, follow the settings.
+   */
+  private async drawingSource(groupId?: string): Promise<{
+    refs: (s: Partial<DrawingSettings> | undefined) => PlacedRef[];
+    meta: (s: Partial<DrawingSettings> | undefined) => PartMeta;
+    scope: (s: Partial<DrawingSettings> | undefined) => ReturnType<AssemblyUI["drawingScope"]>;
+  } | null> {
+    const asm = this.asm!;
+    const only = groupId === undefined ? undefined : new Set(groupInstances(asm, groupId).map((i) => i.id));
+    const placed = await this.placedRefs(only);
+    if (!placed.length) return null;
     let volume = 0;
-    for (const r of refs) volume += this.built.get(r.key)?.result.volume ?? 0;
-    // The parts list of the sheet is the parts list of the assembly, with the same item numbers on the balloons. The
-    // mass of the whole is given when each part has a mass.
-    const items = this.drawingItems();
-    const bom = this.bomRows();
-    const massG = bom.length && bom.every((r) => r.total !== null) ? bom.reduce((t, r) => t + r.total!, 0) : undefined;
-    return { refs, meta: (s) => ({ name: asm.name || "Assembly", volumeMm3: volume, assembly: this.drawingList(items, s), ...(massG !== undefined ? { massG } : {}) }) };
+    for (const r of placed) volume += this.built.get(r.key)?.result.volume ?? 0;
+    const scopes = new Map<boolean, ReturnType<AssemblyUI["drawingScope"]>>();
+    const scope = (s: Partial<DrawingSettings> | undefined) => {
+      const asParts = !!s?.subassembliesAsParts;
+      let v = scopes.get(asParts);
+      if (!v) scopes.set(asParts, (v = this.drawingScope(groupId, asParts)));
+      return v;
+    };
+    const name = this.drawingOwner(groupId).name;
+    return {
+      refs: (s) => {
+        const { unitOf } = scope(s);
+        return placed.map((r) => ({ ...r, item: unitOf.get(r.id) ?? r.key }));
+      },
+      meta: (s) => {
+        const sc = scope(s);
+        return { name, volumeMm3: volume, assembly: this.drawingList(sc.items, s), ...(sc.massG !== undefined ? { massG: sc.massG } : {}) };
+      },
+      scope,
+    };
   }
 
   /** A drawing of the assembly as placed, with the settings saved in the assembly, as a PDF or a DXF file. */
@@ -2830,7 +2890,7 @@ export class AssemblyUI {
       if (!src) return void this.deps.toast("The assembly has no parts to draw");
       this.deps.toast("Drawing the assembly", 60000);
       const st = asmDrawingOf(asm.drawing);
-      const data = await this.deps.kernel.asmDrawing(src.refs, src.meta(st), format, st);
+      const data = await this.deps.kernel.asmDrawing(src.refs(st), src.meta(st), format, st);
       const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
       const ok = format === "pdf" ? await this.deps.saveAs(`${name}.pdf`, data, "application/pdf", "PDF", "pdf") : await this.deps.saveAs(`${name}.dxf`, data, "application/dxf", "DXF", "dxf");
       this.deps.toast(ok ? `Saved the drawing of ${asm.name || "the assembly"}` : "", ok ? 2600 : 1);
@@ -2840,52 +2900,59 @@ export class AssemblyUI {
   }
 
   /**
-   * The drawing dialog for the assembly (Export > Drawing): the sheet of a part drawing with the parts list and the
-   * balloons in place of the dimensions of a part. Its settings are saved in the assembly; the first change made in the
-   * dialog is one step of undo.
+   * The drawing dialog for the assembly (Export > Drawing), or for the sub-assembly `groupId` (Drawing in the menu of
+   * the sub-assembly): the sheet of a part drawing with the parts list and the balloons in place of the dimensions of
+   * a part. The settings are saved in the assembly, those of a sub-assembly with the sub-assembly; the first change
+   * made in the dialog is one step of undo.
    */
-  async openDrawing(): Promise<void> {
+  async openDrawing(groupId?: string): Promise<void> {
     const asm = this.asm;
     if (!asm) return;
+    const owner = this.drawingOwner(groupId);
+    if (groupId !== undefined && !owner.group) return;
     let src: Awaited<ReturnType<AssemblyUI["drawingSource"]>>;
     try {
       this.deps.toast("Preparing the drawing", 60000);
-      src = await this.drawingSource();
+      src = await this.drawingSource(groupId);
       this.deps.toast("", 1);
     } catch (err: any) {
       return void this.deps.toast(String(err?.message ?? err), 4200);
     }
     if (this.asm !== asm) return;
-    if (!src) return void this.deps.toast("The assembly has no parts to draw");
-    const { refs, meta } = src;
-    const items = this.drawingItems();
-    const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
+    if (!src) return void this.deps.toast(owner.group ? "The sub-assembly has no parts shown to draw" : "The assembly has no parts to draw");
+    const { refs, meta, scope } = src;
+    const name = owner.name.replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
+    const saved = () => (owner.group ? owner.group.drawing : asm.drawing);
     let stepped = false;
     openDrawingDialog({
-      settings: () => asmDrawingOf(asm.drawing),
+      settings: () => asmDrawingOf(saved()),
       save: (s) => {
-        if (this.asm !== asm || JSON.stringify(s) === JSON.stringify(asm.drawing)) return;
+        if (this.asm !== asm || JSON.stringify(s) === JSON.stringify(saved())) return;
         if (!stepped) this.checkpoint();
         stepped = true;
         this.dirty = true;
-        asm.drawing = s;
+        if (owner.group) owner.group.drawing = s;
+        else asm.drawing = s;
         this.deps.changed();
       },
-      sheet: (s) => this.deps.kernel.asmSheet(refs, meta(s), s),
-      pdf: async (s) => (await this.deps.kernel.asmDrawing(refs, meta(s), "pdf", s)) as ArrayBuffer,
-      dxf: async (s) => (await this.deps.kernel.asmDrawing(refs, meta(s), "dxf", s)) as string,
+      sheet: (s) => this.deps.kernel.asmSheet(refs(s), meta(s), s),
+      pdf: async (s) => (await this.deps.kernel.asmDrawing(refs(s), meta(s), "pdf", s)) as ArrayBuffer,
+      dxf: async (s) => (await this.deps.kernel.asmDrawing(refs(s), meta(s), "dxf", s)) as string,
       write: (file, data, mime, kind, ext) => this.deps.saveAs(file, data, mime, kind, ext),
       baseName: () => name,
       toast: (m) => this.deps.toast(m),
       materials: () => [],
       partMaterial: () => null,
-      items: () => items,
-      firstWait: "Drawing the views. The first preview of a large assembly takes a minute or more",
+      items: (s) => scope(s).items,
+      subassemblies: scope(undefined).hasSubs,
+      firstWait: "Drawing the views. The first preview of a large assembly takes several seconds",
     });
   }
 
-  bomRows() {
-    return this.asm ? billOfMaterials(this.asm, (id) => this.built.get(id)?.result.volume, (p) => (!this.isPurchased(p) ? "" : this.isHardware(p) ? "hardware" : "yes")) : [];
+  /** The parts list of the assembly, or of the placements given. */
+  bomRows(instances?: AsmInstance[]) {
+    const asm = this.asm;
+    return asm ? billOfMaterials(instances ? { ...asm, instances } : asm, (id) => this.built.get(id)?.result.volume, (p) => (!this.isPurchased(p) ? "" : this.isHardware(p) ? "hardware" : "yes")) : [];
   }
 
   async exportBom(): Promise<void> {

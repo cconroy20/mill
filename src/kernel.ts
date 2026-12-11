@@ -10,6 +10,8 @@ export interface PlacedRef {
   pos: [number, number, number];
   quat: [number, number, number, number];
   color?: string;
+  /** On a drawing of an assembly: the line of the parts list that holds the placement (the part, or a sub-assembly). */
+  item?: string;
 }
 import type { BuildResult } from "./engine.ts";
 import type { FlatSheet } from "./flatdrawing.ts";

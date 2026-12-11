@@ -144,11 +144,14 @@ export interface DrawingHost {
   /** What the drawing does not call out, with a change that would for each; absent where no check is offered. */
   check?(s: DrawingSettings): Promise<CheckResult>;
   /**
-   * A drawing of an assembly: the items of its parts list. The dialog then offers the part number and the description of
-   * each item, and leaves out what only a part drawing has (the section, detail views, positions, geometric tolerancing
-   * and the material of the title block).
+   * A drawing of an assembly: the items of its parts list, which can depend on the settings (a sub-assembly on one line
+   * or its parts on lines of their own). The dialog then offers the part number and the description of each item, and
+   * leaves out what only a part drawing has (the section, detail views, positions, geometric tolerancing and the
+   * material of the title block).
    */
-  items?(): DrawingItem[];
+  items?(s: DrawingSettings): DrawingItem[];
+  /** A drawing of an assembly with sub-assemblies: the dialog offers to list their parts in place of them. */
+  subassemblies?: boolean;
   /** The status shown while the first preview is drawn, when that takes long (the views of a large assembly). */
   firstWait?: string;
 }
@@ -1117,14 +1120,26 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     el.placeholder = placeholder;
     return el;
   };
-  const asmItems = host.items?.() ?? null;
-  /** The parts list of an assembly drawing: the part number and the description of each item. */
+  const asmItems = !!host.items;
+  /**
+   * The parts list of an assembly drawing: a sub-assembly on one line or its parts on lines of their own, then the part
+   * number and the description of each item.
+   */
   const partsList = () =>
-    !asmItems
+    !host.items
       ? []
       : [
           h("h4", {}, "Parts list"),
-          ...asmItems.map((it, i) =>
+          ...(host.subassemblies
+            ? [toggle("dd-subparts", "Parts of sub-assemblies on lines of their own", () => !!st.subassembliesAsParts, (v) => {
+                change(() => {
+                  if (v) st.subassembliesAsParts = true;
+                  else delete st.subassembliesAsParts;
+                });
+                build();
+              })]
+            : []),
+          ...host.items(st).map((it, i) =>
             h("div", { class: "ddlg-detail", "data-item": String(it.item) },
               row(`Item ${it.item}${it.qty > 1 ? ` (${it.qty}X)` : ""}`, h("span", { class: "note" }, it.name)),
               row("Part number", itemField(`dd-itemnum${i}`, st.items?.[it.part]?.number ?? "", it.number || "None", (v) => setItem(it.part, "number", v))),

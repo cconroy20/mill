@@ -16,7 +16,10 @@ export interface PlacedBody {
   pos: V3;
   quat: Quat;
   color?: string;
-  /** The part this is an instance of; instances of one part share a balloon on an assembly drawing. */
+  /**
+   * The part this is an instance of, or on a drawing the line of the parts list that holds the placement (a part or a
+   * sub-assembly): the placements of one line share a balloon.
+   */
   part?: string;
 }
 
@@ -150,7 +153,8 @@ let lastDrawn: { sig: string; whole: any; balloons: Map<string, ReturnType<typeo
  * for each part that has an item number in `meta.assembly.itemOf`, aimed at the first instance in `items`.
  */
 export function assemblySheet(items: PlacedBody[], meta: PartMeta, settings?: Partial<DrawingSettings>): Sheet {
-  const sig = items.map((i) => `${solidId(i.body)}:${i.part ?? ""}@${i.pos.join(",")}/${i.quat.join(",")}`).join("|");
+  // The whole hangs on the solids and their places alone; the lines of the parts list (`part`) change only the balloons.
+  const sig = items.map((i) => `${solidId(i.body)}@${i.pos.join(",")}/${i.quat.join(",")}`).join("|");
   if (lastDrawn?.sig !== sig) {
     lastDrawn?.whole.delete?.();
     lastDrawn = null;
@@ -160,7 +164,7 @@ export function assemblySheet(items: PlacedBody[], meta: PartMeta, settings?: Pa
   let m = meta;
   const asm = meta.assembly;
   if (asm?.itemOf) {
-    const key = JSON.stringify(asm.itemOf);
+    const key = JSON.stringify([asm.itemOf, items.map((i) => i.part ?? "")]);
     let balloons = lastDrawn.balloons.get(key);
     if (!balloons) {
       const shapes: any[] = [];

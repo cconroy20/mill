@@ -679,6 +679,105 @@ function dropCoveredHidden(visible: Prim[], hidden: Prim[], tol: number): Prim[]
   });
 }
 
+/**
+ * Straight pieces (x1, y1, x2, y2 to a piece) joined end to end into lines and polylines on one layer. Points closer
+ * than `tol` count as one; a point between two pieces in line is dropped; a sharp corner ends a line or polyline.
+ */
+export function chainSegments(segs: Float64Array, layer: string, tol: number): Prim[] {
+  const n = segs.length / 4;
+  const keyOf = (x: number, y: number) => `${Math.round(x / tol)},${Math.round(y / tol)}`;
+  const ends = new Map<string, number[]>();
+  const add = (k: string, end: number) => {
+    const list = ends.get(k);
+    if (list) list.push(end);
+    else ends.set(k, [end]);
+  };
+  // End 2i is the start of piece i, end 2i + 1 its finish.
+  const keys: string[] = new Array(2 * n);
+  for (let i = 0; i < n; i++) {
+    keys[2 * i] = keyOf(segs[4 * i], segs[4 * i + 1]);
+    keys[2 * i + 1] = keyOf(segs[4 * i + 2], segs[4 * i + 3]);
+    if (keys[2 * i] === keys[2 * i + 1]) continue;
+    add(keys[2 * i], 2 * i);
+    add(keys[2 * i + 1], 2 * i + 1);
+  }
+  const used = new Uint8Array(n);
+  const pt = (end: number): V2 => {
+    const i = end >> 1;
+    return end & 1 ? [segs[4 * i + 2], segs[4 * i + 3]] : [segs[4 * i], segs[4 * i + 1]];
+  };
+  // From the far end of a piece on to the next piece that meets it there, where only two pieces meet.
+  const walk = (end: number, pts: V2[]) => {
+    for (;;) {
+      const far = end ^ 1;
+      pts.push(pt(far));
+      const at = ends.get(keys[far])!;
+      if (at.length !== 2) return;
+      const next = at[0] === far ? at[1] : at[0];
+      if (used[next >> 1]) return;
+      used[next >> 1] = 1;
+      end = next;
+    }
+  };
+  const out: Prim[] = [];
+  const emit = (pts: V2[]) => {
+    // Drop the points between pieces in line.
+    const kept: V2[] = [pts[0]];
+    for (let i = 1; i < pts.length - 1; i++) {
+      const a = kept[kept.length - 1];
+      const c = pts[i + 1];
+      const b = pts[i];
+      const l = Math.hypot(c[0] - a[0], c[1] - a[1]);
+      if (l > 0 && Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / l < tol) continue;
+      kept.push(b);
+    }
+    kept.push(pts[pts.length - 1]);
+    // A corner ends a piece: the mesh turns a curve by 14° at most from one point to the next, an edge meets another
+    // at a sharper turn.
+    let from = 0;
+    const piece = (to: number) => {
+      if (to - from === 1) out.push({ t: "line", a: kept[from], b: kept[to], layer });
+      else out.push({ t: "poly", pts: kept.slice(from, to + 1), closed: false, layer });
+      from = to;
+    };
+    for (let i = 1; i < kept.length - 1; i++) {
+      const u = [kept[i][0] - kept[i - 1][0], kept[i][1] - kept[i - 1][1]];
+      const v = [kept[i + 1][0] - kept[i][0], kept[i + 1][1] - kept[i][1]];
+      const cos = (u[0] * v[0] + u[1] * v[1]) / (Math.hypot(u[0], u[1]) * Math.hypot(v[0], v[1]) || 1);
+      if (cos < Math.cos((35 * Math.PI) / 180)) piece(i);
+    }
+    piece(kept.length - 1);
+  };
+  // Chains with free ends first, then the closed loops left over.
+  for (const pass of [0, 1]) {
+    for (let i = 0; i < n; i++) {
+      if (used[i] || keys[2 * i] === keys[2 * i + 1]) continue;
+      const startAt = ends.get(keys[2 * i])!;
+      const endAt = ends.get(keys[2 * i + 1])!;
+      if (pass === 0 && startAt.length === 2 && endAt.length === 2) continue;
+      used[i] = 1;
+      // Start from an end where the chain stops, so that the walk takes the whole chain.
+      const from = pass === 1 || startAt.length !== 2 ? 2 * i : 2 * i + 1;
+      const pts: V2[] = [pt(from)];
+      walk(from, pts);
+      emit(pts);
+    }
+  }
+  return out;
+}
+
+/**
+ * The visible edges of `body` as seen along `view`, found on a mesh with the given deflection (mm), as lines and
+ * polylines. The native kernel finds them far faster than projectionPrims on a large shape; elsewhere this is the
+ * visible part of projectionPrims.
+ */
+export function projectionPrimsFast(body: any, view: any, deflection: number): Prim[] {
+  if (!body) throw new Error("Nothing to export");
+  if (!R.drawProjectionPoly) return projectionPrims(body, view).filter((p) => p.layer !== "HIDDEN");
+  const { visible } = R.drawProjectionPoly(body, view, deflection);
+  return chainSegments(visible, "OUTLINE", deflection * 1e-3);
+}
+
 /** `view` is a replicad projection plane name or a ProjectionCamera. */
 export function projectionPrims(body: any, view: any): Prim[] {
   if (!body) throw new Error("Nothing to export");

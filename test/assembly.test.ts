@@ -113,6 +113,13 @@ test("files: an assembly round-trips, and bad files are refused", () => {
   const drawn = { ...JSON.parse(text), drawing: { sheet: "B", items: { [asm.parts[0].id]: { number: "MA-0101" } } } };
   assert.deepEqual(parseAssembly(JSON.stringify(drawn)).drawing, drawn.drawing);
   assert.equal(parseAssembly(JSON.stringify({ ...drawn, drawing: "B" })).drawing, undefined);
+  // So is the drawing of a sub-assembly, kept with the sub-assembly.
+  const grouped = JSON.parse(text);
+  grouped.groups = [{ id: "g1", name: "Frame", drawing: { number: "MA-0200", subassembliesAsParts: true } }, { id: "g2", name: "Legs", drawing: [1] }];
+  grouped.instances[0].group = "g1";
+  const groups = parseAssembly(JSON.stringify(grouped)).groups!;
+  assert.deepEqual(groups[0].drawing, { number: "MA-0200", subassembliesAsParts: true });
+  assert.equal(groups[1].drawing, undefined, "a drawing that is not an object is dropped");
 });
 
 test("a placement repeated in a row and around a circle", () => {

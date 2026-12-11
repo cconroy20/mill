@@ -29,11 +29,11 @@ function partInventory() {
 }
 
 /** The placed solids of an assembly, from the parts built last. A part with no solid is left out. */
-function placedBodies(items: { id: string; name: string; key: string; pos: any; quat: any; color?: string }[]): PlacedBody[] {
+function placedBodies(items: { id: string; name: string; key: string; pos: any; quat: any; color?: string; item?: string }[]): PlacedBody[] {
   const out: PlacedBody[] = [];
   for (const i of items) {
     const body = partEngines.get(i.key)?.body;
-    if (body) out.push({ id: i.id, name: i.name, body, pos: i.pos, quat: i.quat, color: i.color, part: i.key });
+    if (body) out.push({ id: i.id, name: i.name, body, pos: i.pos, quat: i.quat, color: i.color, part: i.item ?? i.key });
   }
   return out;
 }

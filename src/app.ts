@@ -8736,6 +8736,8 @@ function openGroupMenu(groupId: string, x: number, y: number): void {
       h("hr"),
       entry(hidden ? "Show" : "Hide", () => asm.setGroupHidden(groupId, !hidden)),
       h("hr"),
+      entry("Drawing…", () => void asm.openDrawing(groupId)),
+      h("hr"),
       entry("Delete", () => asm.deleteGroup(groupId)),
     );
   }

@@ -3,7 +3,7 @@
 // primitives (millimeters on paper) that the DXF writer, the PDF writer and the preview all consume.
 import { R } from "./kernel/index.ts";
 import type { Prim, SheetPrim, TextPrim } from "./dxf.ts";
-import { primSegments, projectionPrims, writeDXF } from "./dxf.ts";
+import { primSegments, projectionPrims, projectionPrimsFast, writeDXF } from "./dxf.ts";
 import type { DetailView, DimOverride, DrawingSettings, SheetSize, V2, V3 } from "./model.ts";
 import { drawingOf, MAX_SHEETS, SCALES, SHEETS, scaleLabel, TOL_CLASSES } from "./model.ts";
 import type { SheetView } from "./model.ts";
@@ -4769,40 +4769,63 @@ function sectionData(body: any, axis: "x" | "y", offset: number): SectionData | 
 }
 
 const viewCache = new WeakMap<object, ViewPrims>();
+const viewFastCache = new WeakMap<object, ViewPrims>();
 const isoCache = new WeakMap<object, Prim[]>();
+const isoFastCache = new WeakMap<object, Prim[]>();
 const isoOnlyCache = new WeakMap<object, ViewPrims>();
 
-/** The isometric view of the solid, its visible lines only. */
-function isoPrims(body: any): Prim[] {
-  let v = isoCache.get(body);
-  if (!v) isoCache.set(body, (v = dropIsoSeams(projectionPrims(body, isoCamera()).filter((p) => p.layer !== "HIDDEN"))));
+/**
+ * The deflection (mm) of the mesh on which the views of an assembly are found (projectionPrimsFast): 1/20000 of the
+ * diagonal of its box, far finer than a line on the sheet at the scale that fits the assembly. A coarser mesh lets
+ * pieces of hidden edges show through curved faces.
+ */
+export function fastDeflection(body: any): number {
+  let d = deflections.get(body);
+  if (d === undefined) {
+    // The quick box: the exact box of a whole assembly takes seconds.
+    const [lo, hi] = (body.quickBox ?? body.boundingBox).bounds as [V3, V3];
+    deflections.set(body, (d = Math.max(0.005, 5e-5 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]))));
+  }
+  return d;
+}
+const deflections = new WeakMap<object, number>();
+
+/** The isometric view of the solid, its visible lines only; found on a mesh with deflection `fast` (mm) if given. */
+function isoPrims(body: any, fast?: number): Prim[] {
+  const cache = fast ? isoFastCache : isoCache;
+  let v = cache.get(body);
+  if (!v) cache.set(body, (v = fast ? projectionPrimsFast(body, isoCamera(), fast) : dropIsoSeams(projectionPrims(body, isoCamera()).filter((p) => p.layer !== "HIDDEN"))));
   return v;
 }
 const sectionCache = new WeakMap<object, Map<string, SectionData | null>>();
 
 /**
  * Projected views of the solid: top, front and right (visible and hidden) plus an isometric view; the left and back
- * views and the section on request.
+ * views and the section on request. With `fast` (a deflection, mm) the views are found on a mesh, visible lines only,
+ * as for a whole assembly.
  */
-export function projectViews(body: any, opts: { section?: boolean; axis?: "x" | "y"; offset?: number; left?: boolean; back?: boolean; bottom?: boolean } = {}): ViewPrims {
+export function projectViews(body: any, opts: { section?: boolean; axis?: "x" | "y"; offset?: number; left?: boolean; back?: boolean; bottom?: boolean; fast?: number } = {}): ViewPrims {
   if (!body) throw new Error("Nothing to export");
-  let v = viewCache.get(body);
+  const fast = opts.fast;
+  const proj = (view: string) => (fast ? projectionPrimsFast(body, view, fast) : projectionPrims(body, view));
+  const views = fast ? viewFastCache : viewCache;
+  let v = views.get(body);
   if (!v) {
     // replicad names its top/bottom and left/right planes from the other side, so the true
     // third-angle top view is its "bottom" plane and the right view is its "left" plane.
     v = {
-      top: projectionPrims(body, "bottom"),
-      front: projectionPrims(body, "front"),
-      right: projectionPrims(body, "left"),
-      iso: isoPrims(body),
+      top: proj("bottom"),
+      front: proj("front"),
+      right: proj("left"),
+      iso: isoPrims(body, fast),
     };
-    viewCache.set(body, v);
+    views.set(body, v);
   }
   // replicad's "right" plane gives the true left view and its "top" plane the true bottom view (x to the right, the
   // front edge up); its "back" plane is the true back view.
-  if (opts.left && !v.left) v.left = projectionPrims(body, "right");
-  if (opts.back && !v.back) v.back = projectionPrims(body, "back");
-  if (opts.bottom && !v.bottom) v.bottom = projectionPrims(body, "top");
+  if (opts.left && !v.left) v.left = proj("right");
+  if (opts.back && !v.back) v.back = proj("back");
+  if (opts.bottom && !v.bottom) v.bottom = proj("top");
   if (!opts.section) return v;
   const axis = opts.axis ?? "y";
   const k = axis === "y" ? 1 : 0;
@@ -4827,14 +4850,18 @@ const isoCamera = () => new R.ProjectionCamera([0, 0, 0], [1, -1, 1], [1, 1, 0])
  */
 export function isoAnchors(whole: any, shapes: { part: string; item: number; shape: any }[]): { item: number; p: V2; alt?: V2[] }[] {
   const lineSegs = (prims: Prim[]): Seg[] => prims.flatMap((p) => primSegments(p));
-  const wholeSegs = lineSegs(isoPrims(whole));
+  // The same mesh as the sheet, so that a line of a part falls on the line of the whole.
+  const fast = fastDeflection(whole);
+  const wholeSegs = lineSegs(isoPrims(whole, fast));
   const all = wholeSegs.flatMap((sg) => [sg[0], sg[1]]);
   const diag = all.length ? Math.hypot(Math.max(...all.map((q) => q[0])) - Math.min(...all.map((q) => q[0])), Math.max(...all.map((q) => q[1])) - Math.min(...all.map((q) => q[1]))) : 1;
   const tol = 1e-3 * diag;
   const onWhole = segIndex(wholeSegs, tol, diag / 80);
-  // The outline of each instance in the projection, from the corners of its box.
-  const boxes = shapes.map((x) => {
-    const [lo, hi] = x.shape.boundingBox.bounds as [V3, V3];
+  // The outline of each instance in the projection, from the corners of its box (the quick box: the exact box of a
+  // part with many faces takes long).
+  const bounds = shapes.map((x) => (x.shape.quickBox ?? x.shape.boundingBox).bounds as [V3, V3]);
+  const boxes = shapes.map((_, i) => {
+    const [lo, hi] = bounds[i];
     const cs = [0, 1, 2, 3, 4, 5, 6, 7].map((k): V2 => {
       const q: V3 = [k & 1 ? hi[0] : lo[0], k & 2 ? hi[1] : lo[1], k & 4 ? hi[2] : lo[2]];
       return [isoX(q[0], q[1]), isoY(q[0], q[1], q[2])];
@@ -4845,12 +4872,26 @@ export function isoAnchors(whole: any, shapes: { part: string; item: number; sha
   const linesOf = (i: number) => {
     let v = lines.get(i);
     if (!v) {
-      const segs = lineSegs(isoPrims(shapes[i].shape));
+      const segs = lineSegs(isoPrims(shapes[i].shape, fast));
       lines.set(i, (v = { segs, on: segIndex(segs, tol, diag / 80) }));
     }
     return v;
   };
   const inBox = (q: V2, b: Box) => q[0] >= b.x0 && q[0] <= b.x1 && q[1] >= b.y0 && q[1] <= b.y1;
+  // The instances whose outline covers a point, from a grid of the outlines.
+  const cell = diag / 40;
+  const grid = new Map<string, number[]>();
+  boxes.forEach((b, j) => {
+    for (let gx = Math.floor(b.x0 / cell); gx <= Math.floor(b.x1 / cell); gx++) {
+      for (let gy = Math.floor(b.y0 / cell); gy <= Math.floor(b.y1 / cell); gy++) {
+        const k = `${gx},${gy}`;
+        const list = grid.get(k);
+        if (list) list.push(j);
+        else grid.set(k, [j]);
+      }
+    }
+  });
+  const covering = (q: V2) => (grid.get(`${Math.floor(q[0] / cell)},${Math.floor(q[1] / cell)}`) ?? []).filter((j) => inBox(q, boxes[j]));
   const out: { item: number; p: V2; alt?: V2[] }[] = [];
   const parts = [...new Set(shapes.map((x) => x.part))];
   for (const part of parts) {
@@ -4858,7 +4899,7 @@ export function isoAnchors(whole: any, shapes: { part: string; item: number; sha
     const own = shapes
       .flatMap((x, i) => (x.part === part ? [i] : []))
       .map((i) => {
-        const [lo, hi] = shapes[i].shape.boundingBox.bounds as [V3, V3];
+        const [lo, hi] = bounds[i];
         return { i, near: hi[0] + lo[0] - hi[1] - lo[1] + hi[2] + lo[2] };
       })
       .sort((a, b) => b.near - a.near)
@@ -4880,7 +4921,9 @@ export function isoAnchors(whole: any, shapes: { part: string; item: number; sha
         if (hits.length >= 8) break;
         if (hits.some((h) => Math.hypot(h[0] - q[0], h[1] - q[1]) < spread)) continue;
         if (!onWhole(q)) continue;
-        if (shapes.some((y, j) => y.part !== part && inBox(q, boxes[j]) && linesOf(j).on(q))) continue;
+        // Where many parts overlap in the view, finding the lines of each would take long: try another point.
+        const others = covering(q).filter((j) => shapes[j].part !== part);
+        if (others.length > 24 || others.some((j) => linesOf(j).on(q))) continue;
         hits.push(q);
       }
     }
@@ -4945,15 +4988,18 @@ export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<Drawi
   // A sheet with the isometric view alone projects nothing else: the extents of the solid size the sheet. Hidden-line
   // removal over a whole assembly takes the most time of a drawing.
   const isoOnly = !!body && typeof body === "object" && st.views.iso && !st.section && !ALL_VIEWS.some((n) => st.views[n]);
+  // The views of an assembly are found on a mesh, far faster than on the exact surfaces of hundreds of parts.
+  const fast = m.assembly && body && typeof body === "object" ? fastDeflection(body) : undefined;
   const views: ViewPrims = isoOnly
     ? (isoOnlyCache.get(body) ??
       (() => {
-        const [lo, hi] = body.boundingBox.bounds as [V3, V3];
-        const v: ViewPrims = { top: [], front: [], right: [], iso: isoPrims(body), box: { lo, hi } };
+        // The quick box: no size is given on such a sheet, and the exact box of a whole assembly takes seconds.
+        const [lo, hi] = (body.quickBox ?? body.boundingBox).bounds as [V3, V3];
+        const v: ViewPrims = { top: [], front: [], right: [], iso: isoPrims(body, fast), box: { lo, hi } };
         isoOnlyCache.set(body, v);
         return v;
       })())
-    : viewsOf(body, { section: st.section, axis: st.sectionAxis, offset: st.sectionOffset, left: st.views.left, back: st.views.back, bottom: st.views.bottom });
+    : viewsOf(body, { section: st.section, axis: st.sectionAxis, offset: st.sectionOffset, left: st.views.left, back: st.views.back, bottom: st.views.bottom, fast });
   const shade = shaded && body && st.views.iso ? (px: number) => shadeOf(body, px) : undefined;
   return { ...layoutSheet({ ...views, ...(inv ? { inv } : {}), ...(shade ? { shade } : {}) }, m, st), views: { ...st.views } };
 }
@@ -5082,9 +5128,9 @@ function checkHint(id: string, st: DrawingSettings): string {
  * sheet out again without projecting the part again. A few section choices are kept for each body.
  */
 const projections = new WeakMap<object, Map<string, ViewPrims>>();
-function viewsOf(body: any, opts: { section: boolean; axis: "x" | "y"; offset: number; left: boolean; back: boolean; bottom: boolean }): ViewPrims {
+function viewsOf(body: any, opts: { section: boolean; axis: "x" | "y"; offset: number; left: boolean; back: boolean; bottom: boolean; fast?: number }): ViewPrims {
   if (!body || typeof body !== "object") return projectViews(body, opts);
-  const key = `${opts.section ? `${opts.axis}|${opts.offset}` : "-"}|${opts.left ? "L" : ""}${opts.back ? "B" : ""}${opts.bottom ? "U" : ""}`;
+  const key = `${opts.section ? `${opts.axis}|${opts.offset}` : "-"}|${opts.left ? "L" : ""}${opts.back ? "B" : ""}${opts.bottom ? "U" : ""}${opts.fast ? `|F${opts.fast}` : ""}`;
   const kept = projections.get(body) ?? new Map<string, ViewPrims>();
   projections.set(body, kept);
   let v = kept.get(key);

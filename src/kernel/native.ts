@@ -358,6 +358,16 @@ export function makeNative(k: Addon) {
     return { visible: curvesOf(r.visible), hidden: curvesOf(r.hidden) };
   }
 
+  /**
+   * The edges as seen along a view, found on a mesh of the shape with the given deflection (mm): straight pieces, four
+   * numbers (x1, y1, x2, y2) to a piece. Far faster than drawProjection on a large shape such as a whole assembly.
+   * `smooth` adds the edges between faces that meet tangent; `hidden` the hidden pieces.
+   */
+  function drawProjectionPoly(shape: Shape, view: string | ProjectionCamera, deflection: number, opts: { hidden?: boolean; smooth?: boolean } = {}) {
+    const cam = view instanceof ProjectionCamera ? view : new ProjectionCamera([0, 0, 0], VIEWS[view].dir, VIEWS[view].xAxis);
+    return k.projectPoly(shape.wrapped, cam.position, cam.direction, cam.xAxis, deflection, !!opts.hidden, opts.smooth !== false) as { visible: Float64Array; hidden: Float64Array };
+  }
+
   const handleOf = (s: any): Handle => (s instanceof Shape ? s.wrapped : s instanceof Sketches || s instanceof Drawing ? s.shape : s);
   const cast = (s: any): Shape => (s instanceof Shape ? s : new Shape(handleOf(s)));
   const SOLID_KINDS = new Set(["solid", "compound", "compsolid", "shell"]);
@@ -399,6 +409,8 @@ export function makeNative(k: Addon) {
     exportSTEP: (items: { shape: Shape; name?: string; color?: string }[]): Blob => new Blob([k.writeStepNamed(items.map((i) => ({ shape: i.shape.wrapped, name: i.name, color: i.color })))], { type: "application/STEP" }),
     ProjectionCamera,
     drawProjection,
+    // An add-on built before the polygonal projection has none: the drawing then uses drawProjection.
+    ...(typeof k.projectPoly === "function" ? { drawProjectionPoly } : {}),
     makeVertex: (p: V3): Shape => new Shape(k.vertex(p)),
     getOC: (): never => {
       throw new Error("The native kernel has no WebAssembly bindings: use the kernel operations");

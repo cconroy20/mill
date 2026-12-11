@@ -59,6 +59,8 @@ export interface AsmGroup {
   name: string;
   /** The group that holds this group; absent at the top. */
   parent?: string;
+  /** The drawing of the sub-assembly: the settings of its sheet, as the assembly keeps those of its own. */
+  drawing?: Partial<DrawingSettings>;
 }
 
 export interface AssemblyDocument {
@@ -173,6 +175,7 @@ export function parseAssembly(text: string): AssemblyDocument {
   const groups: AsmGroup[] = (Array.isArray(a.groups) ? a.groups : []).filter((g: AsmGroup) => g && typeof g.id === "string" && typeof g.name === "string");
   const groupIds = new Set(groups.map((g) => g.id));
   for (const g of groups) if (g.parent !== undefined && (!groupIds.has(g.parent) || g.parent === g.id)) delete g.parent;
+  for (const g of groups) if (g.drawing !== undefined && (typeof g.drawing !== "object" || g.drawing === null || Array.isArray(g.drawing))) delete g.drawing;
   for (const i of a.instances as AsmInstance[]) if (i.group !== undefined && !groupIds.has(i.group)) delete i.group;
   if (groups.length) a.groups = groups;
   else delete a.groups;
