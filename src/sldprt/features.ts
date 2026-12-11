@@ -2315,6 +2315,15 @@ export class FeatureImporter {
     return v;
   }
 
+  /** The depth at which a draft of a single circle closes to a point (the radius over the tangent of the angle), or 0. */
+  private coneDepth(f: SwFeature, sketch: string): number {
+    const sk = this.doc.find((g) => g.id === sketch) as SketchFeature;
+    const ps = sk.profiles.filter((p) => !p.construction);
+    const angle = Math.abs(f.params.D3 ?? 0);
+    if (ps.length !== 1 || ps[0].type !== "circle" || !(angle > 0 && angle < Math.PI / 2)) return 0;
+    return ps[0].r / Math.tan(angle);
+  }
+
   /** The versions of an extrude or cut of the profile `sketch`: each depth, direction and end condition to try. */
   private versionsOf(f: SwFeature, kind: "extrude" | "cut", sketch: string, two: boolean, why: string, versions: Version[]): void {
     // Up to a vertex, a surface or the next face: no D1, and the depth is the height of the end cap.
@@ -2364,6 +2373,13 @@ export class FeatureImporter {
         versions.push({ label: `${why}offset from surface, ${depth.toPrecision(6)} mm (floor)`, feature: { ...base, distance: depth, ...dir } });
       }
       else if (end.type === 6 && d1 > 0) versions.push({ label: `${why}mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
+      else if (end.type === 4 && kind === "cut" && f.params.D1 === undefined && f.params.D3 && this.coneDepth(f, sketch) > 0) {
+        // A tapered cut of one circle with no depth in the record, up to a surface: a countersink cone that ends at its
+        // apex, r / tan(angle) deep. The drafted walls and the stored cone decide (see choose and taperSides).
+        const depth = this.coneDepth(f, sketch);
+        versions.push({ label: `${why}cone to its apex, ${depth.toPrecision(6)} mm`, feature: { ...base, distance: depth, ...dir } });
+        versions.push({ label: `${why}cone to its apex, ${depth.toPrecision(6)} mm, reversed`, feature: { ...base, distance: depth, ...(flip ? {} : { flip: true }) }, other: true });
+      }
       else if (end.type === 4 && (up = this.upToSurface(f, kind, base, flip, d1, why))) versions.push(up);
       else if ((end.type === 1 || end.type === 2) && kind === "cut") {
         if (end.type === 2) versions.push({ label: `${why}up to next`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, upToNext: true, ...dir } });
