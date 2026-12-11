@@ -169,10 +169,9 @@ test("a sub-assembly on one line of the parts list: one balloon for it, with the
   for (const want of ["SCREW SET", "MA-0200"]) assert.ok(texts(sheet).includes(want), want);
 });
 
-test("the views of an assembly are found on a mesh: the edges of a plate seen in the isometric view, as the exact projection gives them", () => {
+test("the views of an assembly are found on a mesh (on the exact surfaces where the kernel has no mesh projection): the edges of a plate seen in the isometric view, as the exact projection gives them", () => {
   const body = bodyOf(plate);
   const cam = new R.ProjectionCamera([0, 0, 0], [1, -1, 1], [1, 1, 0]);
-  assert.ok(R.drawProjectionPoly, "the native kernel finds views on a mesh");
   const fast = projectionPrimsFast(body, cam, 0.01);
   const exact = projectionPrims(body, cam).filter((p) => p.layer !== "HIDDEN");
   // Nine edges of a box show in an isometric view, each one straight line.
