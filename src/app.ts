@@ -8,9 +8,10 @@ import type { SwComponent } from "./sldprt/assembly.ts";
 import type { AsmInstance } from "./assembly.ts";
 import { hardwareFamily, sizeForBore } from "./hardware.ts";
 import type { HardwareKind } from "./hardware.ts";
-import { MATERIAL_LIBRARY, ALL_MATERIALS } from "./materials.ts";
+import { ALL_MATERIALS, MAGNETISM_LABEL } from "./materials.ts";
 import { assemblySystemPrompt, parseAsmReply } from "./asmassist.ts";
 import { FINISHES, lookOf } from "./looks.ts";
+import { magnetSwitch, materialGroups } from "./materialmenu.ts";
 import { importOutlines, outlineKind } from "./outlines.ts";
 import { openPrintPanel } from "./printui.ts";
 import type { PrintPanel } from "./printui.ts";
@@ -3414,12 +3415,7 @@ const fmtMass = (g: number) => (g >= 1000 ? `${fmtNum(g / 1000, 3)} kg` : `${fmt
 function materialRow(volumeMm3: number): HTMLElement {
   const mat = state.doc.material;
   const select = h("select", { class: "matsel", title: "Material (sets the density used for the mass)" });
-  select.append(h("option", { value: "" }, "No material"));
-  for (const cat of MATERIAL_LIBRARY) {
-    const group = h("optgroup", { label: cat.category });
-    for (const m of cat.materials) group.append(h("option", { value: m.name, selected: mat?.name === m.name }, m.name));
-    select.append(group);
-  }
+  select.append(h("option", { value: "" }, "No material"), ...materialGroups((n) => mat?.name === n));
   const known = ALL_MATERIALS.find((m) => m.name === mat?.name);
   select.append(h("option", { value: "custom", selected: !!mat && !known }, mat && !known ? mat.name : "Custom density…"));
   select.addEventListener("change", () => {
@@ -3444,6 +3440,8 @@ function materialRow(volumeMm3: number): HTMLElement {
     props.append(prop("ρ", fmtNum(mat.density, 3), "g/cm³", "Density"));
     if (known?.modulus) props.append(prop("E", fmtNum(known.modulus, 3), "GPa", "Young's modulus"));
     if (known?.cte !== undefined) props.append(prop("α", fmtNum(known.cte, 2), "× 10⁻⁶ K⁻¹", "Linear thermal expansion near room temperature"));
+    // Magnetism in words, with the condition that changes the answer (cold work, temperature).
+    if (known) props.append(h("div", { class: "matprop matmag", "data-key": "magnetic", title: "Pull of a hand magnet at room temperature" }, h("b", {}, MAGNETISM_LABEL[known.magnetic]), ...(known.magneticNote ? [" ", h("span", { class: "u" }, known.magneticNote)] : [])));
   }
   // The finish changes only how the part is drawn in the Render view.
   const finish = h("select", { class: "matsel", "data-key": "finish", title: "Surface finish, shown in the Render view (the mass and the shape are unchanged)" }) as HTMLSelectElement;
@@ -3453,7 +3451,7 @@ function materialRow(volumeMm3: number): HTMLElement {
     edit(() => (state.doc.finish = v === "machined" ? undefined : v));
     if (!viewer.quickRender) toggleQuickRender(true); // a finish shows only in the Render view
   });
-  return h("div", { class: "matrow" }, select, finish, mass, props);
+  return h("div", { class: "matrow" }, magnetSwitch(renderPartInfo), select, finish, mass, props);
 }
 
 

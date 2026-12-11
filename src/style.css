@@ -241,6 +241,7 @@ body.native.mac #helpbtn { top: 8px; }
 /* A fact of the part in the Part Info panel: the label, and the value to the right; a long file name wraps. */
 .field.fact { min-height: 22px; margin: 3px 0; }
 .field.fact b { font-weight: 600; text-align: right; max-width: 172px; overflow-wrap: anywhere; }
+.field.fact .factnote { display: block; font-weight: 400; font-size: 12px; color: var(--muted); }
 .field label.scrub { cursor: ew-resize; }
 .field input[type="text"] {
   width: 104px; height: 30px; border: 1px solid var(--line); border-radius: 8px; padding: 0 9px; font: inherit; text-align: right;
@@ -268,6 +269,9 @@ input.slide::-moz-range-thumb { width: 11px; height: 11px; border-radius: 50%; b
 .seg button { border: 0; background: transparent; height: 26px; padding: 0 11px; cursor: pointer; border-radius: 7px; color: #475467; }
 .seg button:hover { color: var(--text); }
 .seg button.on { background: var(--solid); color: var(--accent); font-weight: 600; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.16); }
+/* The All / Magnetic / Nonmagnetic switch over a material menu: three buttons across the panel, each as wide as its word allows. */
+.seg.magseg { display: flex; margin: 2px 0 6px; }
+.seg.magseg button { flex: 1 1 auto; height: 24px; padding: 0 8px; font-size: 12px; }
 .check { display: flex; align-items: center; gap: 8px; margin: 6px 0; min-height: 26px; cursor: pointer; }
 .check input { width: 15px; height: 15px; accent-color: var(--accent); }
 .note { color: var(--muted); line-height: 1.45; margin: 6px 0; }
@@ -342,6 +346,7 @@ body.sketching #tools { display: none; }
 .matprop .eq { color: var(--muted); }
 .matprop b { font-weight: 550; color: var(--text); }
 .matprop .u { color: var(--muted); }
+.matprop.matmag { display: block; white-space: normal; flex-basis: 100%; }
 #hint span + span { margin-left: 22px; }
 #viewbtns .vsep { width: 1px; background: var(--line); margin: 3px 3px; }
 #viewbtns button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }

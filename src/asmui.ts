@@ -85,7 +85,8 @@ import { COLORS } from "./viewer.ts";
 import { CLAY_COLOR, CLAY_LOOK, FINISHES, KIND_COLORS, guessedLook, lookOf } from "./looks.ts";
 import type { PartKind } from "./looks.ts";
 import { outlineKind } from "./outlines.ts";
-import { MATERIAL_LIBRARY, ALL_MATERIALS } from "./materials.ts";
+import { magnetSwitch, materialGroups } from "./materialmenu.ts";
+import { ALL_MATERIALS, MAGNETISM_LABEL } from "./materials.ts";
 import type { PlacedItem, Viewer } from "./viewer.ts";
 
 type Tool = "move" | "turn" | "mate" | "measure" | "insert" | "orient";
@@ -3860,11 +3861,7 @@ export class AssemblyUI {
     const material = h("select", { class: "matsel", "data-key": "group-material", title: "Material of every part of the sub-assembly: sets the mass and the look in the Render view" }) as HTMLSelectElement;
     if (mats.size > 1) material.append(h("option", { value: "*", selected: true, disabled: true }, `${mats.size} materials`));
     material.append(h("option", { value: "", selected: mats.size === 1 && mats.has("") }, "No material"));
-    for (const cat of MATERIAL_LIBRARY) {
-      const og = h("optgroup", { label: cat.category });
-      for (const q of cat.materials) og.append(h("option", { value: q.name, selected: mats.size === 1 && mats.has(q.name) }, q.name));
-      material.append(og);
-    }
+    material.append(...materialGroups((n) => mats.size === 1 && mats.has(n)));
     const custom = mats.size === 1 ? parts[0]?.doc.material : undefined;
     if (custom && !ALL_MATERIALS.some((q) => q.name === custom.name)) material.append(h("option", { value: custom.name, selected: true }, custom.name));
     const finish = h("select", { class: "matsel", "data-key": "group-finish", title: "Surface finish of every part of the sub-assembly, shown in the Render view" }) as HTMLSelectElement;
@@ -3875,7 +3872,7 @@ export class AssemblyUI {
       if (material.value === "" || q) this.setGroupLook(group.id, { material: q ? { name: q.name, density: q.density } : null });
     });
     finish.addEventListener("change", () => this.setGroupLook(group.id, { finish: finish.value as Finish }));
-    el.append(h("div", { class: "field" }, h("label", {}, "Material"), material), h("div", { class: "field" }, h("label", {}, "Finish"), finish));
+    el.append(magnetSwitch(() => this.renderInspector()), h("div", { class: "field" }, h("label", {}, "Material"), material), h("div", { class: "field" }, h("label", {}, "Finish"), finish));
     // The mass of the parts inside, from the materials set so far.
     const rows = billOfMaterials({ ...asm, instances: members }, (id) => this.built.get(id)?.result.volume);
     const known = rows.filter((r) => r.total !== null);
@@ -4009,7 +4006,8 @@ export class AssemblyUI {
     const table = h("table", { class: "bom" });
     table.append(h("tr", {}, h("th", {}, "Part"), h("th", { class: "num" }, "Qty"), h("th", { class: "num" }, "Mass")));
     for (const r of rows) {
-      table.append(h("tr", { title: `${r.purchased === "hardware" ? "Hardware. " : r.purchased ? "Purchased. " : ""}${r.material || "No material set: open the part and choose a material to get the mass"}` }, h("td", {}, r.name), h("td", { class: "num" }, String(r.count)), h("td", { class: "num" }, r.total === null ? "" : fmtMass(r.total))));
+      const mag = r.magnetic ? `, ${MAGNETISM_LABEL[r.magnetic].toLowerCase()}` : "";
+      table.append(h("tr", { title: `${r.purchased === "hardware" ? "Hardware. " : r.purchased ? "Purchased. " : ""}${r.material ? r.material + mag : "No material set: open the part and choose a material to get the mass"}` }, h("td", {}, r.name), h("td", { class: "num" }, String(r.count)), h("td", { class: "num" }, r.total === null ? "" : fmtMass(r.total))));
     }
     const known = rows.filter((r) => r.total !== null);
     table.append(h("tr", { class: "total" }, h("td", {}, "Total"), h("td", { class: "num" }, String(rows.reduce((s, r) => s + r.count, 0))), h("td", { class: "num" }, known.length ? fmtMass(known.reduce((s, r) => s + r.total!, 0)) : "")));
@@ -4493,12 +4491,7 @@ export class AssemblyUI {
       const mat = part.doc.material;
       const known = ALL_MATERIALS.find((q) => q.name === mat?.name);
       const material = h("select", { class: "matsel", "data-key": "material", title: "Material of the part: sets the mass and the look in the Render view" }) as HTMLSelectElement;
-      material.append(h("option", { value: "" }, "No material"));
-      for (const cat of MATERIAL_LIBRARY) {
-        const group = h("optgroup", { label: cat.category });
-        for (const q of cat.materials) group.append(h("option", { value: q.name, selected: mat?.name === q.name }, q.name));
-        material.append(group);
-      }
+      material.append(h("option", { value: "" }, "No material"), ...materialGroups((n) => mat?.name === n));
       if (mat && !known) material.append(h("option", { value: mat.name, selected: true }, mat.name));
       const finish = h("select", { class: "matsel", "data-key": "finish", title: "Surface finish, shown in the Render view" }) as HTMLSelectElement;
       for (const f of FINISHES) finish.append(h("option", { value: f.id, selected: (part.doc.finish ?? "machined") === f.id, title: f.note }, `${f.label} finish`));
@@ -4516,7 +4509,9 @@ export class AssemblyUI {
         const v = finish.value as Finish;
         apply(() => (part.doc = { ...part.doc, finish: v === "machined" ? undefined : v }));
       });
-      el.append(h("div", { class: "field" }, h("label", {}, "Material"), material), h("div", { class: "field" }, h("label", {}, "Finish"), finish));
+      el.append(magnetSwitch(() => this.renderInspector()), h("div", { class: "field" }, h("label", {}, "Material"), material), h("div", { class: "field" }, h("label", {}, "Finish"), finish));
+      // The magnetism of the material, with any condition on a muted line under the value.
+      if (known) el.append(h("div", { class: "field fact", "data-key": "info-magnetic", title: "Pull of a hand magnet at room temperature" }, h("label", {}, "Magnetism"), h("b", {}, MAGNETISM_LABEL[known.magnetic], known.magneticNote ? h("span", { class: "factnote" }, known.magneticNote) : null)));
       // A part with configurations: the configuration of this placement.
       const configs = part.doc.configs ?? [];
       if (configs.length) {

@@ -101,20 +101,20 @@ Datum makes reference planes (offset from a plane or face, or turned about an ed
 
 ## Materials
 
-The menu at the bottom of the left panel sets the material, which gives the mass. A second menu sets the finish (machined, polished, matte, or black anodized) for the Render view.
+The menu at the bottom of the left panel sets the material, which gives the mass. A second menu sets the finish (machined, polished, matte, or black anodized) for the Render view. Below the menus, the panel gives the density, Young's modulus and thermal expansion of a material from the library. The panel also gives the magnetism at room temperature (magnetic, slightly magnetic or nonmagnetic) and any condition on the magnetism, such as cold work. The switch above the menu (All, Magnetic, Nonmagnetic) narrows the menu to the magnetic or the nonmagnetic materials. Magnetic includes the slightly magnetic materials. The material of the part stays in the menu under either choice. The same switch stands over the material menus of an assembly, in Part Info and in the panel of a sub-assembly.
 
 ## Assemblies
 
 File > New Assembly starts an assembly with the part that is open.
 
 - Add Part brings in a part file, a STEP file, or a part open in another tab. Add Part > By part number takes a McMaster-Carr or Thorlabs part number and opens the vendor's page of the part in a separate window. A STEP file downloaded there, or a zip file that holds one, comes into the assembly and stays in Documents/Mill/Downloads. In a browser the page opens in a new tab. The downloaded file then comes in with Add Part > From a file. Shapes and Hardware add ready-made parts. The hardware library holds screws, nuts, washers and dowel pins in standard sizes; Insert seats a screw in a hole with one click and mates the screw there.
-- Drag the handle to move the selected part (G) or to turn the part (R), or type a position in the Part Info panel. The panel also gives the size, volume, surface area, material and mass of the part.
+- Drag the handle to move the selected part (G) or to turn the part (R), or type a position in the Part Info panel. The panel also gives the size, volume, surface area, material, magnetism and mass of the part.
 - Mate (A) joins two parts. Click a face on the part that should move, then a face on the other part. Two flat faces come together. Two round faces take one center line. A pin and one round end of a slot make a slot mate, which lets the pin slide from one end of the slot to the other. Limits gives a flat or angle mate a Min and a Max in place of one value, for a slide or a hinge with stops. The first part of an assembly is fixed.
 - Gears, in the Mate panel, links the turns of two parts by a ratio set from the tooth counts; Reverse turns both parts the same way, for a belt or a chain. A gear mate holds no part in place, so each gear needs a mate to a shaft first.
 - Double-click a part to edit the part in place, or right-click and choose Open to edit the part in a separate tab.
 - Replace… and Replace All… put a Mill part or a one-solid STEP file in place of a part. Each placement keeps the position, color and mates.
 - Read Materials, in the Parts List panel (or File > Materials from Parts List, or a CSV dropped on the window), assigns materials from a parts list saved by SolidWorks or another CAD program. The list needs a column of part numbers and a column headed Material.
-- The Explode slider draws the parts apart. Parts List gives each distinct part with count, material and mass. The summary below the list gives the size, mass and center of mass of the assembly.
+- The Explode slider draws the parts apart. Parts List gives each distinct part with count, material and mass. The CSV saved from the list adds a column for the magnetism of the material. The summary below the list gives the size, mass and center of mass of the assembly.
 - The Tools menu checks the assembly, and a click on a result shows the parts involved:
   - Check Overlaps (or K) lists the pairs of parts that share volume.
   - Check Clearance lists the pairs closer than a set distance (1 mm at first). Touching parts and hardware are left out.

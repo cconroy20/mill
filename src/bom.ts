@@ -1,11 +1,15 @@
-// Bill of materials of an assembly: one row per distinct part, with the count and the mass.
+// Bill of materials of an assembly: one row per distinct part, with the count, the material, the magnetism of the material and the mass.
 import type { AsmPart, AssemblyDocument } from "./assembly.ts";
+import { ALL_MATERIALS } from "./materials.ts";
+import type { Magnetism } from "./materials.ts";
 
 export interface BomRow {
   part: string;
   name: string;
   count: number;
   material: string;
+  /** Magnetism of the material from the library, or "" for no material or one outside the library. */
+  magnetic: Magnetism | "";
   /** Mass of one part in grams, or null if the part has no material or no solid. */
   each: number | null;
   total: number | null;
@@ -21,7 +25,8 @@ export function billOfMaterials(asm: AssemblyDocument, volumeOf: (partId: string
       const count = asm.instances.filter((i) => i.part === p.id).length;
       const vol = volumeOf(p.id);
       const each = p.doc.material && vol ? (vol / 1000) * p.doc.material.density : null;
-      return { part: p.id, name: p.name, count, material: p.doc.material?.name ?? "", each, total: each === null ? null : each * count, source: p.source ?? "", purchased: purchased(p) };
+      const magnetic: BomRow["magnetic"] = ALL_MATERIALS.find((m) => m.name === p.doc.material?.name)?.magnetic ?? "";
+      return { part: p.id, name: p.name, count, material: p.doc.material?.name ?? "", magnetic, each, total: each === null ? null : each * count, source: p.source ?? "", purchased: purchased(p) };
     })
     .filter((r) => r.count > 0);
 }
@@ -31,9 +36,9 @@ const cell = (v: string): string => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""'
 /** The bill as CSV text (masses in grams), with a total row. */
 export function bomCSV(rows: BomRow[]): string {
   const g = (v: number | null) => (v === null ? "" : String(+v.toFixed(3)));
-  const lines = [["Item", "Part", "Quantity", "Purchased", "Material", "Mass each (g)", "Mass total (g)", "File"].join(",")];
-  rows.forEach((r, k) => lines.push([String(k + 1), cell(r.name), String(r.count), r.purchased, cell(r.material), g(r.each), g(r.total), cell(r.source)].join(",")));
+  const lines = [["Item", "Part", "Quantity", "Purchased", "Material", "Magnetic", "Mass each (g)", "Mass total (g)", "File"].join(",")];
+  rows.forEach((r, k) => lines.push([String(k + 1), cell(r.name), String(r.count), r.purchased, cell(r.material), r.magnetic, g(r.each), g(r.total), cell(r.source)].join(",")));
   const known = rows.filter((r) => r.total !== null);
-  lines.push(["", "Total", String(rows.reduce((s, r) => s + r.count, 0)), "", "", "", known.length ? g(known.reduce((s, r) => s + r.total!, 0)) : "", known.length < rows.length ? "parts with no material are left out of the mass" : ""].join(","));
+  lines.push(["", "Total", String(rows.reduce((s, r) => s + r.count, 0)), "", "", "", "", known.length ? g(known.reduce((s, r) => s + r.total!, 0)) : "", known.length < rows.length ? "parts with no material are left out of the mass" : ""].join(","));
   return lines.join("\n") + "\n";
 }

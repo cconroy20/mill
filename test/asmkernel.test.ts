@@ -110,16 +110,16 @@ test("bill of materials: one row per distinct part, with counts, masses and a to
   const rows = billOfMaterials(asm, (id) => vol.get(id));
   assert.deepEqual(rows.map((r) => [r.name, r.count, r.material, r.each, r.total]), [["Plate", 2, "Aluminum 6061-T6", 5.4, 10.8], ['Bar, 1/4"', 1, "", null, null]]);
   const csv = bomCSV(rows).split("\n");
-  assert.equal(csv[0], "Item,Part,Quantity,Purchased,Material,Mass each (g),Mass total (g),File");
-  assert.equal(csv[1], "1,Plate,2,,Aluminum 6061-T6,5.4,10.8,");
-  assert.equal(csv[2], '2,"Bar, 1/4""",1,,,,,bar.mill');
-  assert.equal(csv[3], ",Total,3,,,,10.8,parts with no material are left out of the mass");
+  assert.equal(csv[0], "Item,Part,Quantity,Purchased,Material,Magnetic,Mass each (g),Mass total (g),File");
+  assert.equal(csv[1], "1,Plate,2,,Aluminum 6061-T6,no,5.4,10.8,");
+  assert.equal(csv[2], '2,"Bar, 1/4""",1,,,,,,bar.mill');
+  assert.equal(csv[3], ",Total,3,,,,,10.8,parts with no material are left out of the mass");
   // A part marked purchased says so in its row.
   const bar = asm.parts.find((q) => q.id === b.part)!;
   bar.purchased = true;
-  assert.equal(bomCSV(billOfMaterials(asm, (id) => vol.get(id))).split("\n")[2], '2,"Bar, 1/4""",1,yes,,,,bar.mill');
+  assert.equal(bomCSV(billOfMaterials(asm, (id) => vol.get(id))).split("\n")[2], '2,"Bar, 1/4""",1,yes,,,,,bar.mill');
   bar.hardware = true;
-  assert.equal(bomCSV(billOfMaterials(asm, (id) => vol.get(id))).split("\n")[2], '2,"Bar, 1/4""",1,hardware,,,,bar.mill');
+  assert.equal(bomCSV(billOfMaterials(asm, (id) => vol.get(id))).split("\n")[2], '2,"Bar, 1/4""",1,hardware,,,,,bar.mill');
 });
 
 // An optional STEP assembly from another CAD program, for the tests on a real file: set MILL_TEST_STEP_ASSEMBLY to its path.
