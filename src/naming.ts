@@ -339,6 +339,12 @@ export function nameSideFaces(
             pickCost = cost;
           }
         }
+        // An edge that runs along several segments in a row (the two halves of a drawn circle, merged into one face) lies
+        // on no one segment: each sample point then lies on a segment of its own, and the first name stands.
+        if (!pick) {
+          const each = q.map((pt) => sec.segs.filter((s) => distSeg(pt, s) <= tolCurve));
+          if (each.every((l) => l.length) && new Set(each.flat()).size > 1) pick = each.flat().reduce((a, b) => (b.name < a.name ? b : a));
+        }
         if (pick && (best === undefined || pick.name < best)) best = pick.name;
       }
       if (best !== undefined) {
