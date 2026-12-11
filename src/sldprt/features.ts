@@ -82,8 +82,6 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   // Helices, the composite curve that joins them, and the sweeps along them.
   if (c === "moHelix_c" || /^Helix\/Spiral\d+$/.test(n) || /^Helix\d+$/.test(n)) return "helix";
   if (c === "moCompositeCurve_c" || /^CompCurve\d+$/.test(n)) return "composite";
-  // A split of the part leaves the solid as it was (the thread of a screw is cut after it); the final volume check catches a split that mattered.
-  if (c === "moSplit_c" || /^Split\d+$/.test(n)) return "skip";
   if (c === "moSweepCut_c" || /^Cut-Sweep\d+$/.test(n)) return "sweepcut";
   if (c === "moSweep_c" || /^(Boss-)?Sweep\d+$/.test(n)) return "sweep";
   if (c === "moCutThin_c" || /^Cut-Extrude-Thin\d+$/.test(n)) return "cut";
