@@ -21,13 +21,23 @@
 // its center. Bit 0 of byte 20 of the body marks an entity that seldom bounds a region. The side faces of an extrude
 // name the entity id that swept them.
 //
+// A helix (moHelix_c, named Helix or Helix/Spiral) holds its numbers after a long run of strings and a compressed
+// Parasolid transmit of its wire body: u16 6, eight zero bytes, the start angle, two u32 flags (1, 0 for a helix that
+// rises along the normal of its sketch, 0, 1 for one that rises against it), then the height, the pitch, the revolutions
+// and the taper angle as doubles (see readHelix). The wire is an exact cubic B-spline whose first control point is
+// the start of the helix, whose last is its end and whose second gives the direction of travel (see readWire). A
+// composite curve (moCompositeCurve_c) and a sweep (moSweep_c, moSweepCut_c) hold node references only: the curve
+// lists its helices in order; the sweep lists its profile sketch, then its path.
+//
 // A suppressed feature has the flag 1 in its node record, after the objects the feature holds (suppressedAt).
 //
 // The placement of a sketch sits in a holder near the end of the record: a node reference to a plane, with the frame
 // when the flag byte 6 bytes later is 1; or the id -1 and a face reference, with the frame after the face names. The
 // frame is twelve doubles: B (rows; columns x axis, y axis and normal) and t, with sketch coordinates = B^T p + t. No
 // frame is stored when the sketch axes are the model axes.
+import { findBlobs } from "./container.ts";
 import { splitName } from "./faces.ts";
+import { readXt } from "./xt.ts";
 import type { SolidFaces } from "./faces.ts";
 
 export type V2 = [number, number];
@@ -110,6 +120,33 @@ export interface SwFeature {
   suppressed?: boolean;
   /** The bodies the feature makes and works on, where the record holds them (see readBodies). */
   bodies?: SwBodies;
+  /** For a helix (Helix/Spiral): the numbers of its record (see readHelix). */
+  helix?: SwHelix;
+}
+
+/**
+ * The numbers of a Helix/Spiral record, in meters and radians as stored. A helix stores its height, pitch and
+ * revolutions whichever of them the user set; `reverse` is the direction flag: the helix rises against the normal of
+ * the plane of its sketch.
+ */
+export interface SwHelix {
+  /** The start angle. */
+  start: number;
+  reverse: boolean;
+  height: number;
+  pitch: number;
+  turns: number;
+  /** The taper angle, signed. */
+  taper: number;
+  /** The curve as SolidWorks stored it, in millimeters (see readWire); null where it could not be read. */
+  wire: SwWire | null;
+}
+
+/** The wire body of a helix: its first and last points, and the direction of the curve at the first. */
+export interface SwWire {
+  start: V3;
+  end: V3;
+  tangent: V3;
 }
 
 /**
@@ -200,6 +237,53 @@ export function suppressedAt(b: Uint8Array, i: number): boolean {
     if (tag === 0 || tag & 0x8000) return false;
   }
   return u32(b, c + 12 + 2 * count) === 1;
+}
+
+/**
+ * The numbers of the Helix/Spiral record that spans [i, j). They follow a compressed picture of the curve (a Parasolid
+ * transmit of its wire body) as: u16 6, eight zero bytes, the start angle (double), two u32 flags (1, 0 for a helix that
+ * rises along the normal of its sketch, 0, 1 for one that rises against it), then the height, the pitch, the
+ * revolutions and the taper angle (doubles). Returns null where no such run is found.
+ */
+export function readHelix(b: Uint8Array, i: number, j: number): SwHelix | null {
+  for (let q = i; q + 10 + 56 <= Math.min(j, b.length); q++) {
+    if (b[q] !== 6 || b[q + 1] !== 0) continue;
+    let zeros = true;
+    for (let k = 2; k < 10 && zeros; k++) zeros = b[q + k] === 0;
+    if (!zeros) continue;
+    const A = q + 10;
+    const start = f64(b, A);
+    const f1 = u32(b, A + 8), f2 = u32(b, A + 12);
+    const [height, pitch, turns, taper] = [16, 24, 32, 40].map((k) => f64(b, A + k));
+    if (!(Math.abs(start) <= 2 * Math.PI + 1e-9) || (start !== 0 && Math.abs(start) < 1e-6) || f1 > 1 || f2 > 1 || f1 === f2) continue;
+    if (![height, pitch, turns, taper].every(Number.isFinite) || !(pitch > 0) || !(turns > 0) || height < 0 || Math.abs(taper) >= Math.PI / 2) continue;
+    return { start, reverse: f2 === 1, height, pitch, turns, taper: taper === 0 ? 0 : taper, wire: readWire(b, i, j) };
+  }
+  return null;
+}
+
+/**
+ * The curve of a helix: the record holds a Parasolid transmit of its wire body (an exact B-spline), in meters. The
+ * first control point is where the helix starts, the last where it ends, and the second tells which way it turns.
+ */
+export function readWire(b: Uint8Array, i: number, j: number): SwWire | null {
+  try {
+    for (const blob of findBlobs(b.subarray(i, j))) {
+      const xt = readXt(blob.data);
+      const curve = [...xt.nodes.values()].find((n) => n.type === 136);
+      const poles = curve && xt.get(curve.f.bspline_vertices);
+      const dim = curve?.f.vertex_dim as number;
+      const n = curve?.f.n_vertices as number;
+      const v = poles?.f.vertices as number[] | undefined;
+      if (!v || dim !== 3 || curve!.f.rational || n < 2 || v.length < 3 * n) continue;
+      const at = (k: number): V3 => [1000 * v[3 * k], 1000 * v[3 * k + 1], 1000 * v[3 * k + 2]];
+      const s = at(0), e = at(n - 1), t1 = at(1);
+      return { start: s, end: e, tangent: [t1[0] - s[0], t1[1] - s[1], t1[2] - s[2]] };
+    }
+  } catch {
+    // A curve that does not read leaves the helix without a wire.
+  }
+  return null;
 }
 
 export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
@@ -398,6 +482,10 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null): SwTree {
         const g = feat.faceGroups?.find((x) => x.at > dirAt && x.at < dirAt + 400);
         feat.direction = { kind, ...(g ? { names: g.names } : {}) };
       }
+    }
+    if (/moHelix_c/.test(rec.cls) || /^Helix/.test(rec.name)) {
+      const h = readHelix(b, i, j);
+      if (h) feat.helix = h;
     }
     features.push(feat);
   });
