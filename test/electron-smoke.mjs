@@ -98,7 +98,9 @@ assert.deepEqual(menu.slice(-4), ["View", "Tools", "Export", "Window"], `the men
 const toolsMenu = () => app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === "Tools")?.submenu.items.filter((i) => i.type !== "separator").map((i) => ({ label: i.label, enabled: i.enabled })));
 const toolsList = await toolsMenu();
 assert.deepEqual(toolsList.slice(0, 6).map((e) => e.label), ["Draft", "Move/Copy", "Combine", "Delete Bodies", "Split Body", "Identify Holes"], `the Tools menu: ${JSON.stringify(toolsList)}`);
-const checkEntry = toolsList.slice(6);
+// Make Part… (of a 2D Design) follows, off in a part.
+assert.deepEqual(toolsList[6], { label: "Make Part…", enabled: false }, `the Tools menu: ${JSON.stringify(toolsList)}`);
+const checkEntry = toolsList.slice(toolsList.findIndex((e) => e.label === "Check Overlaps"));
 // File > Identify Holes on Import is checked until turned off.
 assert.equal(await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById("identify-holes-import")?.checked), true, "Identify Holes on Import is checked");
 assert.deepEqual(checkEntry, ["Check Overlaps", "Check Clearance", "Check Hole Alignment", "Match Holes", "Show Center of Mass"].map((label) => ({ label, enabled: false })), `the Tools menu: ${JSON.stringify(checkEntry)}`);

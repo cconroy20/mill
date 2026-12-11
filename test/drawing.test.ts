@@ -111,9 +111,9 @@ test("drawing DXF: block with holes", () => {
   // Dimensions and callouts.
   const dim = texts(prims, "DIMENSIONS");
   for (const v of ["80.0", "50.0", "12.0"]) assert.ok(dim.includes(v), `dimension ${v}`);
-  assert.ok(dim.includes("4X DIA 6.0"), dim.join("|"));
-  assert.ok(dim.includes("DIA 12.0"), dim.join("|"));
-  assert.equal(dim.filter((t) => t.includes("DIA")).length, 2, "one callout per diameter in the top view");
+  assert.ok(dim.includes("4X \u00d86.0"), dim.join("|"));
+  assert.ok(dim.includes("\u00d812.0"), dim.join("|"));
+  assert.equal(dim.filter((t) => t.includes("\u00d8")).length, 2, "one callout per diameter in the top view");
   assert.ok(prims.some((p) => p.t === "tri" && p.layer === "DIMENSIONS"), "arrowheads");
 
   // Hidden lines are on their own dashed layer; visible lines are not.
@@ -343,7 +343,7 @@ test("hidden, toleranced and annotated dimensions follow the overrides", () => {
   assert.equal(upper.rot, main.rot, "limits turned with the value");
   // The files carry the same texts.
   const dxf = parseDXFSheet(sheetToDXF(sheet));
-  assert.ok(texts(dxf, "DIMENSIONS").includes("40 +/-0.05"));
+  assert.ok(texts(dxf, "DIMENSIONS").includes("40 \u00b10.05"));
   const pdf = Buffer.from(sheetToPDF(sheet)).toString("latin1");
   assert.ok(pdf.includes("(40 \\2610.05)"));
   // Hiding a callout.
