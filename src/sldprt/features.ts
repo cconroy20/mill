@@ -2323,6 +2323,35 @@ export class FeatureImporter {
     return v;
   }
 
+  /**
+   * The signed height, above the profile plane along its Mill normal, of the far end of a stored cone that the feature
+   * owns: the flat faces across its edges that lie square to its axis. Null when the feature owns no cone or none of its
+   * neighbors is flat and square to the axis off the profile plane.
+   */
+  private ownConeReach(f: SwFeature, sketch: string): number | null {
+    const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+    const faces = this.solid?.faces ?? [];
+    let best = 0;
+    for (const g of faces) {
+      if (g.type !== "CONE" || !g.a || !g.names.some((nm) => nm[0]?.feature === f.record.id) || Math.abs(Math.abs(dot(g.a, fr.n)) - 1) > 1e-9) continue;
+      for (const id of g.nb) {
+        const o = faces.find((q) => q.id === id);
+        if (o?.type === "CYLINDER" && o.r !== undefined && g.r !== undefined && g.half && g.p && o.a && Math.abs(Math.abs(dot(o.a, g.a)) - 1) < 1e-9 && Math.abs(o.r - g.r) > 1e-6) {
+          // A cylinder across an edge of the cone (the root of a thread): the cone ends where its radius is the cylinder's.
+          // The radius of the cone grows by tan(half) along its axis from the point p, where it is g.r.
+          const h = ((o.r - g.r) / Math.tan(g.half)) * dot(g.a, fr.n);
+          const start = dot(sub(g.p, fr.o), fr.n);
+          if (Math.abs(h) > 1e-6 && Math.abs(h + start) > Math.abs(best)) best = h + start;
+          continue;
+        }
+        if (!o || o.type !== "PLANE" || !o.p || !o.n || Math.abs(Math.abs(dot(o.n, fr.n)) - 1) > 1e-9) continue;
+        const h = dot(sub(o.p, fr.o), fr.n);
+        if (Math.abs(h) > 1e-6 && Math.abs(h) > Math.abs(best)) best = h;
+      }
+    }
+    return best || null;
+  }
+
   /** The depth at which a draft of a single circle closes to a point (the radius over the tangent of the angle), or 0. */
   private coneDepth(f: SwFeature, sketch: string): number {
     const sk = this.doc.find((g) => g.id === sketch) as SketchFeature;
@@ -2382,6 +2411,12 @@ export class FeatureImporter {
         versions.push({ label: `${why}offset from surface, ${depth.toPrecision(6)} mm (floor)`, feature: { ...base, distance: depth, ...dir } });
       }
       else if (end.type === 6 && d1 > 0) versions.push({ label: `${why}mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
+      else if (end.type === 4 && kind === "extrude" && f.params.D1 === undefined && f.params.D3 && this.ownConeReach(f, sketch)) {
+        // A drafted boss up to a surface whose stored solid keeps a cone of its own: the flat faces next to the cone lie at
+        // its ends, and the far one gives the depth (the face the file names can lie far beyond, on another part).
+        const reach = this.ownConeReach(f, sketch)!;
+        versions.push({ label: `${why}blind ${Math.abs(reach).toPrecision(6)} mm (end of the stored cone)`, feature: { ...base, distance: Math.abs(reach), ...(reach < 0 ? { flip: true } : {}) } });
+      }
       else if (end.type === 4 && kind === "cut" && f.params.D1 === undefined && f.params.D3 && this.coneDepth(f, sketch) > 0) {
         // A tapered cut of one circle with no depth in the record, up to a surface: a countersink cone that ends at its
         // apex, r / tan(angle) deep. The drafted walls and the stored cone decide (see choose and taperSides).
@@ -2592,7 +2627,7 @@ export class FeatureImporter {
         this.doc.push(v.feature);
         try {
           const r = this.build();
-              if (r.errors[v.feature.id] || !this.eng.body) return Infinity;
+          if (r.errors[v.feature.id] || !this.eng.body) return Infinity;
           const topo = topoOf(this.eng.body);
           const dev: number[] = [];
           r.faces.forEach((m, i) => {
