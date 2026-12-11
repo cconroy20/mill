@@ -598,6 +598,8 @@ body.sketching #tools { display: none; }
 .ddlg-prevwrap { position: relative; min-height: 0; display: grid; }
 .ddlg-prevwrap > .ddlg-prev { min-height: 0; overflow: hidden; touch-action: none; }
 .ddlg-zoom { position: absolute; right: 10px; top: 10px; display: flex; gap: 4px; }
+.ddlg-pages { position: absolute; left: 10px; top: 10px; }
+.ddlg-pages[hidden] { display: none; }
 .ddlg-zoom .btn { flex: none; height: 26px; min-width: 30px; padding: 0 8px; font-variant-numeric: tabular-nums; }
 .ddlg-prev g[data-grp]:not(.dim) { pointer-events: none; }
 .ddlg-prev .handle { fill: transparent; stroke: none; pointer-events: all; cursor: move; }

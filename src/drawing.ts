@@ -5,12 +5,13 @@ import { R } from "./kernel/index.ts";
 import type { Prim, SheetPrim, TextPrim } from "./dxf.ts";
 import { primSegments, projectionPrims, writeDXF } from "./dxf.ts";
 import type { DimOverride, DrawingSettings, SheetSize, V2, V3 } from "./model.ts";
-import { drawingOf, SCALES, SHEETS, scaleLabel, TOL_CLASSES } from "./model.ts";
+import { drawingOf, MAX_SHEETS, SCALES, SHEETS, scaleLabel, TOL_CLASSES } from "./model.ts";
+import type { SheetView } from "./model.ts";
 import type { ChamferNote, HoleNote } from "./holes.ts";
 import { threadSpec } from "./holes.ts";
 import { fitDeviations } from "./fits.ts";
 import { clipToCircle, DETAIL_LETTERS, FreeSpace } from "./detail.ts";
-import { textWidth, writePDF } from "./pdf.ts";
+import { textWidth, writePDFPages } from "./pdf.ts";
 import { AXIS_NAME, gapsOf, Joiner } from "./drawcheck.ts";
 import type { Axis, Cover, Inventory } from "./drawcheck.ts";
 import { shadeIso } from "./shade.ts";
@@ -144,6 +145,14 @@ export interface Sheet {
    */
   frames: { name: AnyView; u0: number; v0: number; x: number; y: number; s: number; box: { x0: number; y0: number; x1: number; y1: number } }[];
   handles: Handle[];
+  /** The number of this sheet, from 1, and how many sheets the drawing has. */
+  sheetNo: number;
+  sheetCount: number;
+  /**
+   * The sheets after the first, on the first sheet only. The first sheet carries what belongs to the whole drawing:
+   * the hidden dimensions, `fits`, `cover`, `views` and `section`.
+   */
+  more?: Sheet[];
 }
 
 export { SHEETS, SCALES, scaleLabel };
@@ -1740,6 +1749,7 @@ function dimLine(c: Ctx, o: "h" | "v", a: number, b: number, line: number, ea: n
 /** Where a view sits on the sheet: model-to-paper maps for its two axes and its paper box. */
 interface Placed {
   name: AnyView;
+  pg: number; // the sheet, from 0
   s: number; // the scale of the view, paper / model
   tu: (u: number) => number;
   tv: (v: number) => number;
@@ -1847,6 +1857,9 @@ interface Plan {
   sheet: { size: SheetSize; w: number; h: number };
   scale: number;
   fits: boolean;
+  /** The size of the arrangement with the dimensions, paper mm. */
+  gw: number;
+  gh: number;
 }
 
 function titleBlockHeight(meta: PartMeta, st: DrawingSettings): number {
@@ -1943,6 +1956,15 @@ function sheetBlocks(meta: PartMeta, st: DrawingSettings, w: number, h: number):
 }
 const blockList = (b: ReturnType<typeof sheetBlocks>): Box[] => [b.title, ...(b.rev ? [b.rev] : []), ...(b.notes ? [b.notes] : [])];
 
+/** The title block of a sheet after the first (ASME Y14.1): the part over the drawing number, revision, size, scale and sheet. */
+const CONT_TB_H = 14 + 11;
+const contBlocks = (w: number): ReturnType<typeof sheetBlocks> => ({ title: { x0: w - MARGIN - TB_W, y0: MARGIN, x1: w - MARGIN, y1: MARGIN + CONT_TB_H }, rev: null, notes: null });
+
+/** The label under a projected view on a sheet without the front view, which it is projected from. */
+const VIEW_LABEL: Record<AnyView, string> = { front: "FRONT VIEW", top: "TOP VIEW", right: "RIGHT VIEW", left: "LEFT VIEW", back: "BACK VIEW", bottom: "BOTTOM VIEW" };
+const LABEL_GAP = 4; // the dimensions under a view to the top of its label
+const LABEL_ROOM = LABEL_GAP + CAP * VIEW_H + 3;
+
 const LIST_ROW = 7; // height of a row of the parts list
 const LIST_MAX = 12; // the rows of the list, the header and the row that counts the rest not included
 const LIST_GAP = 7; // the list stands this far above the title block
@@ -2019,7 +2041,7 @@ function arrange(sh: { size: SheetSize; w: number; h: number }, s: number, geo: 
     for (const x of xs) {
       const moved = parts.map((p) => ({ x0: p.x0 + x, y0: p.y0 + y, x1: p.x1 + x, y1: p.y1 + y }));
       if (!hits(moved) || (loose && x === xs[0] && y === ys[0])) {
-        return { X0: X0 + x, Y0: Y0 + y, XR: XR + x, XL: XL + x, XB: XB + x, YT: YT + y, YB: YB + y, sheet: sh, scale: s, fits: fitsArea && !hits(moved) };
+        return { X0: X0 + x, Y0: Y0 + y, XR: XR + x, XL: XL + x, XB: XB + x, YT: YT + y, YB: YB + y, sheet: sh, scale: s, fits: fitsArea && !hits(moved), gw, gh };
       }
     }
   }
@@ -2248,101 +2270,223 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   };
 
   const tbH = titleBlockHeight(meta, st);
-  // The views keep clear of the title block with the parts list above it, the revision block and the general notes.
   const lstH = listHeight(meta);
-  const blocksAt = (w: number, h: number, notes: boolean) => {
-    const b = sheetBlocks(meta, st, w, h);
-    return blockList(notes ? b : { ...b, notes: null });
-  };
   const secLabel = !!sec;
-  const tryAt = (sh: { size: SheetSize; w: number; h: number }, s: number, loose = false, notes = false) => arrange(sh, s, geo, depthsAt(s), fitShown, (w, h) => blocksAt(w, h, notes), loose, secLabel);
   const ansi = SHEETS.slice(0, 4);
   const scales = st.scale === "auto" ? SCALES : [st.scale];
-  let plan: Plan | null = null;
+
+  // The sheets: the projected views go on the sheets in the way that gives the largest scale; each view put on a sheet by
+  // hand stays there. The first sheet keeps clear of the title block with the parts list above it, the revision block
+  // and the general notes; a later sheet keeps clear of its shorter title block.
+  const N = Math.min(MAX_SHEETS, Math.max(1, Math.floor(Number(st.sheetCount) || 1)));
+  const pinOf = (v: SheetView): number | undefined => {
+    const k = st.onSheet?.[v];
+    return typeof k === "number" && Number.isFinite(k) && k >= 1 ? Math.min(N, Math.floor(k)) - 1 : undefined;
+  };
+  const drawn = ALL_VIEWS.filter((v) => fitShown[v]);
+  const hasIso = st.views.iso && !!views.iso;
+  const isoPin = hasIso ? pinOf("iso") : undefined;
+  // Sheets that hold something besides the projected views, and the isometric view free to fill an empty sheet.
+  const holds = new Set<number>();
+  if (isoPin !== undefined) holds.add(isoPin);
+  for (const d of st.details) if (typeof d.sheet === "number" && d.sheet >= 1) holds.add(Math.min(N, Math.floor(d.sheet)) - 1);
+  for (const n of st.notes ?? []) if (n.text.trim() && typeof n.sheet === "number" && n.sheet >= 1) holds.add(Math.min(N, Math.floor(n.sheet)) - 1);
+  const floating = hasIso && isoPin === undefined ? 1 : 0;
+  const areaOf: Record<AnyView, number> = { front: geo.W * geo.H, top: geo.W * geo.D, right: geo.D * geo.H, left: geo.D * geo.H, back: geo.W * geo.H, bottom: geo.W * geo.D };
+  // A view on a sheet without the front view is labeled with its name, under its dimensions; the section has its own label.
+  const labeled = (v: AnyView, here: Set<AnyView>): boolean => anyOrtho && shown.front && v !== "front" && !here.has("front") && !(sec && sec.axis === "x" && v === "right");
+  const blocksOf = (k: number, w: number, h: number, notes: boolean) => {
+    if (k) return contBlocks(w);
+    const b = sheetBlocks(meta, st, w, h);
+    return notes ? b : { ...b, notes: null };
+  };
+  const depthCache = new Map<number, Depths>();
+  const depthsOf = (s: number): Depths => {
+    let d = depthCache.get(s);
+    if (!d) depthCache.set(s, (d = depthsAt(s)));
+    return d;
+  };
+  /** The arrangement of the views `members` on sheet k; null when they do not fit (unless `loose`). */
+  const arrangeSheet = (k: number, sh: { size: SheetSize; w: number; h: number }, s: number, members: AnyView[], loose: boolean, notes: boolean): Plan | null => {
+    if (!members.length) return { X0: 0, Y0: 0, XR: 0, XL: 0, XB: 0, YT: 0, YB: 0, sheet: sh, scale: s, fits: true, gw: 0, gh: 0 };
+    const here = new Set(members);
+    const d0 = depthsOf(s);
+    const dp = members.some((v) => labeled(v, here)) ? (Object.fromEntries(ALL_VIEWS.map((v) => [v, { ...d0[v], bottom: d0[v].bottom + (labeled(v, here) ? LABEL_ROOM : 0) }])) as Depths) : d0;
+    const sub = Object.fromEntries(ALL_VIEWS.map((v) => [v, here.has(v)])) as Record<AnyView, boolean>;
+    return arrange(sh, s, geo, dp, sub, (w, h) => blockList(blocksOf(k, w, h, notes)), loose, secLabel);
+  };
+  interface Spread {
+    sheetOf: Record<AnyView, number>;
+    plans: Plan[];
+    score: number;
+  }
+  /**
+   * The best way to put the views on the sheets at one size and scale, or null when none fits (unless `loose`). Lower
+   * scores are better: a sheet left empty costs most, then each view apart from the front view, then large views on
+   * later sheets, then the fullest sheet.
+   */
+  const spreadAt = (sh: { size: SheetSize; w: number; h: number }, s: number, loose = false): Spread | null => {
+    const memo = new Map<string, Plan | null>();
+    const planOf = (k: number, members: AnyView[]): Plan | null => {
+      const key = `${k ? 1 : 0}|${members.join(",")}`;
+      if (!memo.has(key)) memo.set(key, arrangeSheet(k, sh, s, members, loose, false));
+      return memo.get(key)!;
+    };
+    const room = (sh.w - 2 * (MARGIN + PAD)) * (sh.h - 2 * (MARGIN + PAD));
+    const total = drawn.reduce((t, v) => t + areaOf[v], 0) || 1;
+    const fi = drawn.indexOf("front");
+    const a: number[] = drawn.map(() => 0);
+    let best: Spread | null = null;
+    const choices = (v: AnyView): number[] => {
+      // Without projected views drawn, the default views only size the sheet.
+      if (!anyOrtho) return [0];
+      const pin = pinOf(v);
+      return pin !== undefined ? [pin] : Array.from({ length: N }, (_, k) => k);
+    };
+    const rec = (i: number): void => {
+      if (i < drawn.length) {
+        for (const k of choices(drawn[i])) {
+          a[i] = k;
+          rec(i + 1);
+        }
+        return;
+      }
+      // The first sheet carries a projected view, unless each was put on another sheet by hand.
+      if (anyOrtho && !a.includes(0) && drawn.some((v) => pinOf(v) === undefined)) return;
+      const plans: Plan[] = [];
+      let bad = 0;
+      for (let k = 0; k < N; k++) {
+        const p = planOf(k, drawn.filter((_, j) => a[j] === k));
+        if (!p) return;
+        plans.push(p);
+        if (!p.fits) bad++;
+      }
+      let empty = 0;
+      for (let k = 0; k < N; k++) if (!a.includes(k) && !holds.has(k)) empty++;
+      const apart = fi < 0 ? 0 : a.filter((k) => k !== a[fi]).length;
+      const order = drawn.reduce((t, v, j) => t + a[j] * areaOf[v], 0) / total;
+      const fill = Math.max(...plans.map((p) => p.gw * p.gh)) / room;
+      const score = 1000 * bad + 100 * Math.max(0, empty - floating) + 10 * apart + order + fill;
+      if (!best || score < best.score - 1e-9) best = { sheetOf: Object.fromEntries(ALL_VIEWS.map((v) => [v, drawn.includes(v) ? a[drawn.indexOf(v)] : 0])) as Record<AnyView, number>, plans, score };
+    };
+    rec(0);
+    return best;
+  };
+  let spread: Spread | null = null;
   if (st.sheet === "auto") {
     outer: for (const group of [ansi.slice(0, 2), ansi.slice(2, 3), ansi.slice(3)]) {
       for (const s of scales) {
         for (const sh of group) {
-          plan = tryAt(sh, s);
-          if (plan) break outer;
+          spread = spreadAt(sh, s);
+          if (spread) break outer;
         }
       }
     }
-    if (!plan) {
+    if (!spread) {
       if (st.scale === "auto") throw new Error("The part is too large for a drawing sheet");
-      plan = tryAt(ansi[3], st.scale as number, true);
+      spread = spreadAt(ansi[3], st.scale as number, true);
     }
   } else {
     const sh = SHEETS.find((q) => q.size === st.sheet) ?? SHEETS[0];
     for (const s of scales) {
-      plan = tryAt(sh, s);
-      if (plan) break;
+      spread = spreadAt(sh, s);
+      if (spread) break;
     }
-    if (!plan) plan = tryAt(sh, scales[scales.length - 1], true);
+    if (!spread) spread = spreadAt(sh, scales[scales.length - 1], true);
   }
-  if (!plan) throw new Error("The part is too large for a drawing sheet");
-  // The general notes take the lower left corner when the views at this scale leave the corner free; otherwise they
-  // go into the free space nearest the corner once the views are drawn. Notes never cost the views a scale.
-  const blocks = sheetBlocks(meta, st, plan.sheet.w, plan.sheet.h);
+  if (!spread) throw new Error("The part is too large for a drawing sheet");
+  const { sheetOf, plans } = spread;
+  const membersOf = (k: number) => drawn.filter((v) => sheetOf[v] === k);
+  // The general notes take the lower left corner of the first sheet when the views at this scale leave the corner
+  // free; otherwise they go into the free space nearest the corner once the views are drawn. Notes never cost the
+  // views a scale.
+  const { scale: s, sheet } = plans[0];
+  const blocks = sheetBlocks(meta, st, sheet.w, sheet.h);
   if (blocks.notes) {
-    const withNotes = plan.fits ? tryAt(plan.sheet, plan.scale, false, true) : null;
-    if (withNotes) plan = withNotes;
+    const withNotes = plans[0].fits ? arrangeSheet(0, sheet, s, membersOf(0), false, true) : null;
+    if (withNotes) plans[0] = withNotes;
     else blocks.notes = null;
   }
-  const { scale: s, sheet } = plan;
   const dp = depthsAt(s);
-  const blockBoxes = blockList(blocks);
 
-  const c: Ctx = {
-    out: [],
-    obstacles: [],
-    texts: [],
-    dims: [],
-    hidden: [],
-    add(p, obstacle = true, key, cost) {
-      const q = key || c.grp ? ({ ...p, ...(key ? { key } : {}), ...(c.grp ? { grp: c.grp } : {}) } as SheetPrim) : p;
-      c.out.push(q);
-      if (obstacle) {
-        const [text, leader, clr] = cost ?? LAYER_COST[p.layer ?? "VISIBLE"] ?? LAYER_COST.VISIBLE;
-        for (const seg of segsOf(p)) c.obstacles.push({ seg, id: seg.toString(), text, leader, clr, key });
-      }
-      if (p.t === "text" && obstacle) c.texts.push({ box: textBox(p), key });
-    },
+  /** A sheet as it is drawn: its arrangement, its primitives and the parts of it that can be dragged. */
+  interface Page {
+    k: number;
+    plan: Plan;
+    c: Ctx;
+    blocks: ReturnType<typeof sheetBlocks>;
+    blockBoxes: Box[];
+    handles: Handle[];
+    images: SheetImage[];
+    frames: Sheet["frames"];
+  }
+  const newCtx = (): Ctx => {
+    const self: Ctx = {
+      out: [],
+      obstacles: [],
+      texts: [],
+      dims: [],
+      hidden: [],
+      add(p, obstacle = true, key, cost) {
+        const q = key || self.grp ? ({ ...p, ...(key ? { key } : {}), ...(self.grp ? { grp: self.grp } : {}) } as SheetPrim) : p;
+        self.out.push(q);
+        if (obstacle) {
+          const [text, leader, clr] = cost ?? LAYER_COST[p.layer ?? "VISIBLE"] ?? LAYER_COST.VISIBLE;
+          for (const seg of segsOf(p)) self.obstacles.push({ seg, id: seg.toString(), text, leader, clr, key });
+        }
+        if (p.t === "text" && obstacle) self.texts.push({ box: textBox(p), key });
+      },
+    };
+    return self;
+  };
+  const pages: Page[] = plans.map((plan, k) => {
+    const b = k ? contBlocks(sheet.w) : blocks;
+    return { k, plan, c: newCtx(), blocks: b, blockBoxes: blockList(b), handles: [], images: [], frames: [] };
+  });
+  // Primitives go to the sheet in use.
+  let P = pages[0];
+  let c = P.c;
+  const use = (k: number) => {
+    P = pages[k];
+    c = P.c;
   };
 
-  // Views, where the arrangement puts them and then as far as they were moved by hand (see viewOffsets).
+  // Views, where the arrangement of their sheet puts them and then as far as they were moved by hand (see viewOffsets).
   const mv = st.moves ?? {};
-  const off = viewOffsets(mv, shown.front && shown.right);
+  const off = viewOffsets(mv, shown.front && shown.right, (a, b) => sheetOf[a] !== sheetOf[b]);
+  const planOfView = (v: AnyView) => pages[sheetOf[v]].plan;
   const at: Record<AnyView, V2> = {
-    front: [plan.X0 + off.front[0], plan.Y0 + off.front[1]],
-    top: [plan.X0 + off.top[0], plan.YT + off.top[1]],
-    right: [plan.XR + off.right[0], plan.Y0 + off.right[1]],
-    left: [plan.XL + off.left[0], plan.Y0 + off.left[1]],
-    back: [plan.XB + off.back[0], plan.Y0 + off.back[1]],
-    bottom: [plan.X0 + off.bottom[0], plan.YB + off.bottom[1]],
+    front: [planOfView("front").X0 + off.front[0], planOfView("front").Y0 + off.front[1]],
+    top: [planOfView("top").X0 + off.top[0], planOfView("top").YT + off.top[1]],
+    right: [planOfView("right").XR + off.right[0], planOfView("right").Y0 + off.right[1]],
+    left: [planOfView("left").XL + off.left[0], planOfView("left").Y0 + off.left[1]],
+    back: [planOfView("back").XB + off.back[0], planOfView("back").Y0 + off.back[1]],
+    bottom: [planOfView("bottom").X0 + off.bottom[0], planOfView("bottom").YB + off.bottom[1]],
   };
   const scaleOf = (name: AnyView | "iso"): number | undefined => {
     const v = st.scales?.[name];
     return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
   };
-  const handles: Handle[] = [];
-  const images: SheetImage[] = [];
   const placed: Placed[] = [];
+  // The frames of all the sheets, to find a view by name.
   const frames: Sheet["frames"] = [];
   const mk = (name: AnyView, ps: Prim[], refU: number, refV: number, [x0, y0]: V2): void => {
+    use(sheetOf[name]);
     c.grp = `view:${name}`;
     const rg = rangeOf(name, ext);
     // The projected views all take the scale of the sheet.
     const sv = s;
     const ox = x0;
     const oy = y0;
-    frames.push({ name, u0: refU, v0: refV, x: ox, y: oy, s: sv, box: { x0: 0, y0: 0, x1: 0, y1: 0 } });
+    const fr = { name, u0: refU, v0: refV, x: ox, y: oy, s: sv, box: { x0: 0, y0: 0, x1: 0, y1: 0 } };
+    frames.push(fr);
+    P.frames.push(fr);
     const moved = ps.map((p) => place(p, { x0: refU, y0: refV }, sv, ox, oy));
     const tu = (u: number) => (u - refU) * sv + ox;
     const tv = (v: number) => (v - refV) * sv + oy;
-    const pv: Placed = { name, s: sv, tu, tv, pb: { x0: tu(rg.u[0]), x1: tu(rg.u[1]), y0: tv(rg.v[0]), y1: tv(rg.v[1]) }, prims: moved };
-    frames[frames.length - 1].box = { ...pv.pb };
-    handles.push({ grp: c.grp, box: { ...pv.pb }, drag: "xy", scale: sv });
+    const pv: Placed = { name, pg: P.k, s: sv, tu, tv, pb: { x0: tu(rg.u[0]), x1: tu(rg.u[1]), y0: tv(rg.v[0]), y1: tv(rg.v[1]) }, prims: moved };
+    fr.box = { ...pv.pb };
+    P.handles.push({ grp: c.grp, box: { ...pv.pb }, drag: "xy", scale: sv });
     placed.push(pv);
     moved.forEach((p) => c.add(p));
   };
@@ -2358,6 +2502,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // Center marks of circles: a solid cross at the center and, round a circle large enough, center-line arms past a
   // gap that reach CM_OVER beyond the circle. A small circle gets the cross alone, reaching CM_OVER beyond it.
   for (const pv of placed) {
+    use(pv.pg);
     c.grp = `view:${pv.name}`;
     const rg = rangeOf(pv.name, ext);
     // A bolt circle: its center line, and a radial center line through each hole, reaching past it.
@@ -2411,6 +2556,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const secView = sec ? pvOf(sec.axis === "y" ? "front" : "right") : undefined;
   if (sec && secView) {
     const pf = secView;
+    use(pf.pg);
     c.grp = `view:${pf.name}`;
     const segs: Seg[] = [];
     for (const poly of sec.boundary) for (let i = 0; i + 1 < poly.length; i++) segs.push([[pf.tu(poly[i][0]), pf.tv(poly[i][1])], [pf.tu(poly[i + 1][0]), pf.tv(poly[i + 1][1])]]);
@@ -2432,6 +2578,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
             ? { pv: pvOf("front")!, horizontal: false, along: -1, at: pvOf("front")!.tu(sec.cut) }
             : null;
     if (host) {
+      use(host.pv.pg);
       c.grp = `view:${host.pv.name}`;
       const P = (al: number, cr: number): V2 => (host.horizontal ? [al, cr] : [cr, al]);
       const lo = host.horizontal ? host.pv.pb.x0 - 4 : host.pv.pb.y0 - 4;
@@ -2467,6 +2614,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   void dp;
   const cover: Cover = { lin: [], circles: [], radii: [], chamfers: [] };
   for (const pv of placed) {
+    use(pv.pg);
     c.grp = `view:${pv.name}`;
     for (const sd of SIDES) {
       emitSide(c, pv, sd, stacks[pv.name][sd], st, pv.s, ext);
@@ -2474,49 +2622,61 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     }
   }
 
-  // The free corner for the isometric view: right of the top view, above the right view, clear of the title block.
-  const isoVis = st.views.iso && views.iso ? vis(clean(views.iso)) : [];
+  // The free corner for the isometric view on sheet k: right of the top view, above the right view, clear of the
+  // title block.
+  const isoVis = hasIso ? vis(clean(views.iso!)) : [];
   const sheetArea: Box = { x0: MARGIN + PAD, y0: MARGIN + PAD, x1: sheet.w - MARGIN - PAD, y1: sheet.h - MARGIN - PAD };
-  const isoRegion = (): Box => {
-    const tbBox = blocks.title;
+  const pvOn = (k: number, n: AnyView) => placed.find((p) => p.name === n && p.pg === k);
+  const isoRegion = (k: number): Box => {
+    const bl = pages[k].blocks;
+    const tbBox = bl.title;
     const area = sheetArea;
     let rx0 = area.x0;
     let ry0 = area.y0;
     if (anyOrtho) {
-      const ptop = pvOf("top");
-      const pr = pvOf("right");
-      const pf = pvOf("front");
+      const ptop = pvOn(k, "top");
+      const pr = pvOn(k, "right");
+      const pf = pvOn(k, "front");
       // Right of the top view and its dimensions, above the right view and its dimensions.
       rx0 = ptop ? ptop.pb.x1 + dp.top.right + 8 : (pf ? pf.pb.x1 + dp.front.right : area.x0) + 8;
-      const lowerTop = Math.max(pf?.pb.y1 ?? -Infinity, pr?.pb.y1 ?? -Infinity, pvOf("left")?.pb.y1 ?? -Infinity, pvOf("back")?.pb.y1 ?? -Infinity);
+      const lowerTop = Math.max(pf?.pb.y1 ?? -Infinity, pr?.pb.y1 ?? -Infinity, pvOn(k, "left")?.pb.y1 ?? -Infinity, pvOn(k, "back")?.pb.y1 ?? -Infinity);
       ry0 = Number.isFinite(lowerTop) ? lowerTop + Math.max(dp.right.top, dp.front.top, dp.left.top, dp.back.top, 0) + 8 : area.y0;
       if (!ptop && !pr) rx0 = (pf ? pf.pb.x1 + dp.front.right : area.x0) + 8;
     }
     const rx1 = area.x1;
     if (rx1 > tbBox.x0 && ry0 < tbBox.y1 + 12) ry0 = tbBox.y1 + 12;
     // Below the revision block, and clear of the general notes.
-    const ry1 = blocks.rev && rx1 > blocks.rev.x0 ? Math.min(area.y1, blocks.rev.y0 - 8) : area.y1;
-    if (blocks.notes && rx0 < blocks.notes.x1 && ry0 < blocks.notes.y1 + 8) ry0 = blocks.notes.y1 + 8;
+    const ry1 = bl.rev && rx1 > bl.rev.x0 ? Math.min(area.y1, bl.rev.y0 - 8) : area.y1;
+    if (bl.notes && rx0 < bl.notes.x1 && ry0 < bl.notes.y1 + 8) ry0 = bl.notes.y1 + 8;
     return { x0: rx0, y0: ry0, x1: rx1, y1: ry1 };
   };
+  // The isometric view stands on the sheet it was put on, or on the sheet with the most room for it.
+  const roomOf = (q: Box) => Math.min(q.x1 - q.x0, q.y1 - q.y0);
+  const isoK = !isoVis.length ? 0 : (isoPin ?? pages.reduce((b, pg) => (roomOf(isoRegion(pg.k)) > roomOf(isoRegion(b)) + 1e-6 ? pg.k : b), 0));
 
   // Detail views: a circle with its letter on the view, and the lines inside the circle drawn again larger in free
   // space near the view, inside a circle of their own, over the label DETAIL B (2:1). They are placed before the
-  // isometric view, which then keeps clear of them.
-  const detailBoxes: Box[] = [];
+  // isometric view, which then keeps clear of them. A detail stands on the sheet of its view unless put on another.
+  const detailBoxes: Box[][] = pages.map(() => []);
   let detailsFit = true;
+  /** Free space on sheet k: clear of its lines, texts, views and blocks. */
+  const freeSpace = (k: number): FreeSpace => {
+    const pg = pages[k];
+    const space = new FreeSpace(sheet.w, sheet.h);
+    for (const o of pg.c.obstacles) space.segment(o.seg[0], o.seg[1]);
+    for (const t of pg.c.texts) space.box(t.box.x0, t.box.y0, t.box.x1, t.box.y1);
+    for (const pv of placed) if (pv.pg === k) space.box(pv.pb.x0, pv.pb.y0, pv.pb.x1, pv.pb.y1);
+    for (const b of pg.blockBoxes) space.box(b.x0 - 5, b.y0 - 5, b.x1 + 5, b.y1 + 5);
+    return space;
+  };
 
-  // The general notes, in their corner or in the free space nearest it; the details, the isometric view and the
-  // callouts keep clear of them.
+  // The general notes, on the first sheet in their corner or in the free space nearest it; the details, the isometric
+  // view and the callouts keep clear of them.
   const gnMaxW = Math.min(160, sheet.w - 2 * MARGIN - TB_W - 40);
   let gn = generalNoteLines(st, gnMaxW);
   let notesBox = blocks.notes;
   if (gn && !notesBox) {
-    const space = new FreeSpace(sheet.w, sheet.h);
-    for (const o of c.obstacles) space.segment(o.seg[0], o.seg[1]);
-    for (const t of c.texts) space.box(t.box.x0, t.box.y0, t.box.x1, t.box.y1);
-    for (const pv of placed) space.box(pv.pb.x0, pv.pb.y0, pv.pb.x1, pv.pb.y1);
-    for (const b of blockBoxes) space.box(b.x0 - 5, b.y0 - 5, b.x1 + 5, b.y1 + 5);
+    const space = freeSpace(0);
     const border: Box = { x0: MARGIN, y0: MARGIN, x1: sheet.w - MARGIN, y1: sheet.h - MARGIN };
     const M = 4; // clearance beyond the padding of the block
     let best: { box: Box; g: NonNullable<typeof gn>; clear: boolean } | null = null;
@@ -2539,16 +2699,18 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     }
   }
   if (gn && notesBox) {
+    use(0);
     c.grp = undefined;
     const x = notesBox.x0 + NOTE_PAD;
     const yTop = notesBox.y1 - NOTE_PAD - CAP * TEXT_H;
     gn.lines.forEach((l, k) => c.add({ t: "text", p: [x + l.x, yTop - k * NOTE_GAP], h: TEXT_H, s: l.s, layer: "NOTES" }));
-    detailBoxes.push(notesBox);
+    detailBoxes[0].push(notesBox);
   }
   const asked = st.details.map((d, i) => ({ d, i, letter: DETAIL_LETTERS[i] ?? "?" })).filter(({ d }) => d.r > 0 && d.k > 0 && pvOf(d.view));
   if (asked.length) {
     for (const { d, letter } of asked) {
       const pv = pvOf(d.view)!;
+      use(pv.pg);
       c.grp = `view:${pv.name}`;
       const cx = pv.tu(d.c[0]);
       const cy = pv.tv(d.c[1]);
@@ -2556,14 +2718,13 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       const out = d.r * pv.s + 1.2;
       c.add({ t: "text", p: [cx + out * Math.SQRT1_2, cy + out * Math.SQRT1_2], h: VIEW_H, s: letter, align: "l", layer: "CUTTING" });
     }
-    const space = new FreeSpace(sheet.w, sheet.h);
-    for (const o of c.obstacles) space.segment(o.seg[0], o.seg[1]);
-    for (const t of c.texts) space.box(t.box.x0, t.box.y0, t.box.x1, t.box.y1);
-    for (const pv of placed) space.box(pv.pb.x0, pv.pb.y0, pv.pb.x1, pv.pb.y1);
-    for (const b of blockBoxes) space.box(b.x0 - 5, b.y0 - 5, b.x1 + 5, b.y1 + 5);
-    const iso = isoVis.length ? isoRegion() : null;
+    const spaces = new Map<number, FreeSpace>();
     for (const { d, i, letter } of asked) {
       const pv = pvOf(d.view)!;
+      const dk = typeof d.sheet === "number" && d.sheet >= 1 ? Math.min(N, Math.floor(d.sheet)) - 1 : pv.pg;
+      if (!spaces.has(dk)) spaces.set(dk, freeSpace(dk));
+      const space = spaces.get(dk)!;
+      const iso = isoVis.length && isoK === dk ? isoRegion(dk) : null;
       const cx = pv.tu(d.c[0]);
       const cy = pv.tv(d.c[1]);
       const ks = s * d.k;
@@ -2587,6 +2748,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
         continue;
       }
       if (!spot.clear) detailsFit = false;
+      use(dk);
       c.grp = `detail:${i}`;
       const ox = spot.x + w / 2;
       const oy = spot.y + gap + labH + 3 + R;
@@ -2604,24 +2766,24 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       c.add({ t: "text", p: [ox, spot.y + gap], h: TEXT_H, s: scaleLine, align: "c", layer: "TITLE" });
       const b: Box = { x0: spot.x, y0: spot.y, x1: spot.x + w, y1: spot.y + hgt };
       space.box(b.x0, b.y0, b.x1, b.y1);
-      detailBoxes.push(b);
-      handles.push({ grp: c.grp, box: b, drag: "xy", scale: ks });
+      detailBoxes[dk].push(b);
+      P.handles.push({ grp: c.grp, box: b, drag: "xy", scale: ks });
     }
   }
 
-  // Isometric view in the free corner, visible lines only, beside any detail views there.
+  // Isometric view in the free corner of its sheet, visible lines only, beside any detail views there.
   if (isoVis.length) {
+    use(isoK);
     const bI = boxOf(isoVis);
-    let reg = isoRegion();
-    for (const b0 of detailBoxes) {
+    let reg = isoRegion(isoK);
+    for (const b0 of detailBoxes[isoK]) {
       const b = inflate(b0, 4);
       if (!boxesHit(b, reg)) continue;
       const left = { ...reg, x1: Math.min(reg.x1, b.x0) };
       const rightOf = { ...reg, x0: Math.max(reg.x0, b.x1) };
       const below = { ...reg, y1: Math.min(reg.y1, b.y0) };
       const above = { ...reg, y0: Math.max(reg.y0, b.y1) };
-      const size = (q: Box) => Math.min(q.x1 - q.x0, q.y1 - q.y0);
-      reg = [left, rightOf, below, above].reduce((m, q) => (size(q) > size(m) ? q : m));
+      reg = [left, rightOf, below, above].reduce((m, q) => (roomOf(q) > roomOf(m) ? q : m));
     }
     const rx0 = reg.x0;
     const ry0 = reg.y0;
@@ -2643,11 +2805,11 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       const ih = (bI.y1 - bI.y0) * si;
       const ox = isoAt ? isoAt[0] - iw / 2 : rx0 + (rw - iw) / 2;
       const oy = isoAt ? isoAt[1] - ih / 2 : ry0 + 8 + (rh - ih) / 2;
-      handles.push({ grp: c.grp, box: { x0: ox, y0: oy, x1: ox + iw, y1: oy + ih }, drag: "xy", scale: si });
+      P.handles.push({ grp: c.grp, box: { x0: ox, y0: oy, x1: ox + iw, y1: oy + ih }, drag: "xy", scale: si });
       // The faces in the colors of the working 3D view, under the lines: about 300 pixels to the inch on paper.
       const px = Math.min(2400, Math.max(800, Math.ceil((Math.max(iw, ih) * 300) / 25.4 / 400) * 400));
       const sh = views.shade?.(px);
-      if (sh) images.push({ grp: c.grp, x0: (sh.x0 - bI.x0) * si + ox, y0: (sh.y0 - bI.y0) * si + oy, x1: (sh.x1 - bI.x0) * si + ox, y1: (sh.y1 - bI.y0) * si + oy, shade: sh });
+      if (sh) P.images.push({ grp: c.grp, x0: (sh.x0 - bI.x0) * si + ox, y0: (sh.y0 - bI.y0) * si + oy, x1: (sh.x1 - bI.x0) * si + ox, y1: (sh.y1 - bI.y0) * si + oy, shade: sh });
       isoVis.forEach((p) => c.add(place(p, bI, si, ox, oy)));
       const capY = balloons.length ? oy - 7 - 2 * BALLOON_R - 2 : oy - 7;
       c.add({ t: "text", p: [ox + iw / 2, capY], h: TEXT_H, s: Math.abs(si - s) > 1e-9 ? "ISOMETRIC, NOT TO SCALE" : "ISOMETRIC", align: "c", layer: "TITLE" });
@@ -2660,7 +2822,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // counterbore or countersink circle does not get a callout of its own.
   const noteBy = new Map((meta.holes ?? []).map((n) => [noteKey(n.dia), n] as const));
   const noteAux = new Set((meta.holes ?? []).flatMap((n) => n.aux.map(noteKey)));
-  const BLOCK_BOXES = blockBoxes.map((b) => inflate(b, 1));
+  const BLOCK_BOXES = pages.map((pg) => pg.blockBoxes.map((b) => inflate(b, 1)));
   const CALL_AREA: Box = { x0: MARGIN + 3, y0: MARGIN + 3, x1: sheet.w - MARGIN - 3, y1: sheet.h - MARGIN - 3 };
   const originOf = (pv: Placed): V2 => {
     const f = frames.find((q) => q.name === pv.name)!;
@@ -2704,7 +2866,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
             // Length costs a little, and a long leader more for each millimeter past 30.
             let cost = len * 0.02 + Math.max(0, len - 30) * 0.05 + ti * 0.002 + ci * 0.0005 + (cand.inward ? 0.3 : 0);
             if (all.some((b) => b.x0 < CALL_AREA.x0 || b.x1 > CALL_AREA.x1 || b.y0 < CALL_AREA.y0 || b.y1 > CALL_AREA.y1)) cost += 100;
-            if (all.some((q) => BLOCK_BOXES.some((b) => boxesHit(q, b)))) cost += 100;
+            if (all.some((q) => BLOCK_BOXES[P.k].some((b) => boxesHit(q, b)))) cost += 100;
             // A symbol on the shoulder keeps clear of the leader.
             if (blk.extra.some((b) => segHitsBox(cand.p0, p1, inflate(b, 0.3)))) cost += 50;
             if (best && cost >= best.cost) continue;
@@ -2733,9 +2895,9 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
             }
             if (inside) cost += opt.clear ? 3 * inside : 0.8;
             // Over another view, a symbol reads as belonging to that view.
-            if (opt.clear && all.some((b) => placed.some((q) => boxesHit(b, inflate(q.pb, -0.5))))) cost += 25;
+            if (opt.clear && all.some((b) => placed.some((q) => q.pg === P.k && boxesHit(b, inflate(q.pb, -0.5))))) cost += 25;
             // So does a leader that runs across a view.
-            if (opt.clear && placed.some((q) => segHitsBox(cand.p0, p1, inflate(q.pb, -0.5)) || (!opt.term && segHitsBox(p1, p2, inflate(q.pb, -0.5))))) cost += 25;
+            if (opt.clear && placed.some((q) => q.pg === P.k && (segHitsBox(cand.p0, p1, inflate(q.pb, -0.5)) || (!opt.term && segHitsBox(p1, p2, inflate(q.pb, -0.5)))))) cost += 25;
             const mid: V2 = [(cand.p0[0] + p1[0]) / 2, (cand.p0[1] + p1[1]) / 2];
             if (voids.where(mid) === "void" || voids.where(p1) === "void") cost += 2;
             if (!best || cost < best.cost) best = { cost, cand, len, side };
@@ -2749,6 +2911,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const callout = (pv: Placed, targets: Target[], lines: string[], key: string, desc: string, voids: Loops, opt: CalloutOpt = {}): boolean => {
     const org = originOf(pv);
     const block = blockOf(lines, opt);
+    use(pv.pg);
     c.grp = `view:${pv.name}`;
     // A callout moved by hand keeps its bend where it was put; the leader runs from the nearest target.
     const hand = st.overrides[key]?.at;
@@ -2759,6 +2922,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       return true;
     }
     const place = (): boolean => {
+      use(pv.pg);
       c.grp = `view:${pv.name}`;
       const best = searchCallout(targets, lines, voids, opt);
       if (!best) return false;
@@ -2792,6 +2956,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   for (const pt of all.patterns) {
     const v = pvOf(pt.view);
     if (!v) continue;
+    use(v.pg);
     c.grp = `view:${v.name}`;
     const C: V2 = [v.tu(pt.c[0]), v.tv(pt.c[1])];
     const R = pt.R * v.s;
@@ -2890,6 +3055,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       for (const lines of ways) {
         let best = Infinity;
         for (const h of hosts) {
+          use(h.pv.pg);
           const r = searchCallout(targetsOf(h, lines), lines, h.voids, optOf(lines));
           const cost = r ? r.cost + (isMain(h.pv.name) ? 0 : 0.5) : Infinity;
           if (cost < best) (best = cost), (pick = { h, lines });
@@ -2930,6 +3096,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     return flat("u") && flat("v");
   };
   for (const v of placed) {
+    use(v.pg);
+    c.grp = `view:${v.name}`;
     // The left, back and bottom views call out only the circles their main view does not show.
     const pair = PAIR[v.name] ? pvOf(PAIR[v.name]!) : undefined;
     const paired = pair ? circlesOf(pair) : [];
@@ -3046,10 +3214,12 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       for (const q of arr) if (!has(q)) arr[j++] = q;
       arr.length = j;
     };
-    keep(c.out, (p) => (p as { key?: string }).key === key);
-    keep(c.obstacles, (o) => o.key === key);
-    keep(c.texts, (t) => t.key === key);
-    keep(c.dims, (d) => d.key === key);
+    for (const { c } of pages) {
+      keep(c.out, (p) => (p as { key?: string }).key === key);
+      keep(c.obstacles, (o) => o.key === key);
+      keep(c.texts, (t) => t.key === key);
+      keep(c.dims, (d) => d.key === key);
+    }
   };
   for (let pass = 0; pass < 2; pass++) {
     for (const q of searched) {
@@ -3058,228 +3228,271 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     }
   }
 
-  // Border and title block.
-  c.grp = undefined;
-  const bx0 = MARGIN;
-  const by0 = MARGIN;
-  const bx1 = sheet.w - MARGIN;
-  const by1 = sheet.h - MARGIN;
-  const rect = (x0_: number, y0_: number, x1_: number, y1_: number, layer: string) => {
-    c.add({ t: "line", a: [x0_, y0_], b: [x1_, y0_], layer }, false);
-    c.add({ t: "line", a: [x1_, y0_], b: [x1_, y1_], layer }, false);
-    c.add({ t: "line", a: [x1_, y1_], b: [x0_, y1_], layer }, false);
-    c.add({ t: "line", a: [x0_, y1_], b: [x0_, y0_], layer }, false);
-  };
-  rect(bx0, by0, bx1, by1, "BORDER");
-
-  // Zones: ticks from the border out into the margin, the columns numbered from 1 at the right and the rows lettered
-  // from A at the bottom, on all four sides.
-  if (st.zones) {
-    const ncol = Math.max(2, Math.round(sheet.w / 108));
-    const nrow = Math.max(2, Math.round(sheet.h / 110));
-    const zw = (bx1 - bx0) / ncol;
-    const zh = (by1 - by0) / nrow;
-    const tick = MARGIN * 0.6;
-    const mid = MARGIN / 2;
-    for (let i = 1; i < ncol; i++) {
-      const x = bx0 + i * zw;
-      c.add({ t: "line", a: [x, by0], b: [x, by0 - tick], layer: "TITLE" }, false);
-      c.add({ t: "line", a: [x, by1], b: [x, by1 + tick], layer: "TITLE" }, false);
+  // The name under a view on a sheet without the front view, below the lines, dimensions and callouts of the view
+  // that stand under the name.
+  for (const pv of placed) {
+    const here = new Set(placed.filter((q) => q.pg === pv.pg).map((q) => q.name));
+    if (!labeled(pv.name, here)) continue;
+    use(pv.pg);
+    c.grp = `view:${pv.name}`;
+    const name = VIEW_LABEL[pv.name];
+    const cx = (pv.pb.x0 + pv.pb.x1) / 2;
+    const half = textWidth(name, VIEW_H) / 2 + 2;
+    let low = pv.pb.y0;
+    for (const p of c.out) {
+      if (p.grp !== c.grp) continue;
+      const b = p.t === "text" ? textBox(p) : p.t === "tri" ? boxOfPts(p.pts) : primBox(p);
+      if (b.x1 > cx - half && b.x0 < cx + half) low = Math.min(low, b.y0);
     }
-    for (let j = 1; j < nrow; j++) {
-      const y = by0 + j * zh;
-      c.add({ t: "line", a: [bx0, y], b: [bx0 - tick, y], layer: "TITLE" }, false);
-      c.add({ t: "line", a: [bx1, y], b: [bx1 + tick, y], layer: "TITLE" }, false);
-    }
-    const zy = (CAP * TEXT_H) / 2;
-    for (let i = 0; i < ncol; i++) {
-      const x = bx0 + (i + 0.5) * zw;
-      const label = String(ncol - i);
-      c.add({ t: "text", p: [x, mid - zy], h: TEXT_H, s: label, align: "c", layer: "TITLE" }, false);
-      c.add({ t: "text", p: [x, sheet.h - mid - zy], h: TEXT_H, s: label, align: "c", layer: "TITLE" }, false);
-    }
-    for (let j = 0; j < nrow; j++) {
-      const y = by0 + (j + 0.5) * zh - zy;
-      const label = String.fromCharCode(65 + j);
-      c.add({ t: "text", p: [mid, y], h: TEXT_H, s: label, align: "c", layer: "TITLE" }, false);
-      c.add({ t: "text", p: [sheet.w - mid, y], h: TEXT_H, s: label, align: "c", layer: "TITLE" }, false);
-    }
+    c.add({ t: "text", p: [cx, low - LABEL_GAP - CAP * VIEW_H], h: VIEW_H, s: name, align: "c", layer: "TITLE" });
   }
 
-  const tx0 = bx1 - TB_W;
-  type Cell = { w: number; label: string; value: string; big?: boolean; draw?: (x0: number, y0: number, x1: number, y1: number) => void };
-  const rows: { h: number; cells: Cell[] }[] = [];
-  const date = meta.date ?? isoDate();
-  rows.push({ h: 14, cells: [{ w: TB_W, label: meta.assembly ? "ASSEMBLY" : "PART", value: caps(meta.name || "Untitled"), big: true }] });
-  const qty = st.quantity.trim();
-  if (meta.material || qty) {
-    const mass = meta.material && meta.volumeMm3 !== undefined ? fmtMass((meta.volumeMm3 / 1000) * meta.material.density) : "";
-    const material = caps(meta.material?.name ?? "");
-    rows.push({
-      h: 11,
-      cells: qty
-        ? [{ w: 76, label: "MATERIAL", value: material }, { w: 46, label: "MASS", value: mass }, { w: 28, label: "QTY", value: qty }]
-        : [{ w: 92, label: "MATERIAL", value: material }, { w: 58, label: "MASS", value: mass }],
-    });
-  }
-  // The tolerances: a block of one tolerance for each class of decimals, in columns of two, or the general note.
-  const entries = st.tolStyle === "block" ? tolEntries(st) : [];
-  if (entries.length) {
-    rows.push({
-      h: tolRowHeight(st),
-      cells: [
-        {
-          w: TB_W,
-          label: "TOLERANCES, UNLESS OTHERWISE SPECIFIED",
-          value: "",
-          draw: (x0, _y0, _x1, y1) => {
-            let gx = x0 + 1.5;
-            for (let g = 0; g < entries.length; g += 2) {
-              const group = entries.slice(g, g + 2);
-              const pw = Math.max(...group.map(([a]) => textWidth(a, TOLBLOCK_H))) + 2;
-              const tw = Math.max(...group.map(([, b]) => textWidth(b, TOLBLOCK_H)));
-              group.forEach(([a, b], row) => {
-                const y = y1 - TOLBLOCK_TOP - row * TOLBLOCK_GAP;
-                c.add({ t: "text", p: [gx, y], h: TOLBLOCK_H, s: a, layer: "TITLE" }, false);
-                c.add({ t: "text", p: [gx + pw, y], h: TOLBLOCK_H, s: b, layer: "TITLE" }, false);
-              });
-              gx += pw + tw + 7;
-            }
-          },
-        },
-      ],
-    });
-  } else if (st.tolStyle !== "block" && st.tolerance.trim()) rows.push({ h: 11, cells: [{ w: TB_W, label: "GENERAL TOLERANCE", value: caps(st.tolerance.trim()) }] });
-  rows.push({
-    h: 11,
-    cells: [
-      { w: 28, label: "SCALE", value: scaleLabel(s) },
-      { w: 28, label: "UNITS", value: st.units === "inch" ? "IN [MM]" : "MM" },
-      { w: 38, label: "DATE", value: date },
-      { w: 24, label: "SIZE", value: sheet.size },
-      { w: 32, label: "SHEET", value: "1 OF 1" },
-    ],
-  });
-  const revs = revisionsOf(st);
-  rows.push({
-    h: 11,
-    cells: [
-      { w: 55, label: "DRAWN BY", value: caps(st.drawnBy) },
-      { w: 65, label: "DRAWING NUMBER", value: caps(st.number), big: true },
-      { w: 30, label: "REV", value: caps(st.revision.trim() || (revs.length ? revs[revs.length - 1].rev : "")) },
-    ],
-  });
-  rect(tx0, by0, bx1, by0 + tbH, "TITLE");
-  let ytop = by0 + tbH;
-  rows.forEach((row, ri) => {
-    const ybot = ytop - row.h;
-    if (ri > 0) c.add({ t: "line", a: [tx0, ytop], b: [bx1, ytop], layer: "TITLE" }, false);
-    let cx = tx0;
-    row.cells.forEach((cell, ci) => {
-      if (ci > 0) c.add({ t: "line", a: [cx, ytop], b: [cx, ybot], layer: "TITLE" }, false);
-      c.add({ t: "text", p: [cx + 1.5, ytop - 3.2], h: LABEL_H, s: cell.label, layer: "TITLE" }, false);
-      if (cell.draw) cell.draw(cx, ybot, cx + cell.w, ytop);
-      else {
-        let h = cell.big ? 6.35 : TEXT_H;
-        while (h > 2.2 && textWidth(cell.value, h) > cell.w - 3) h -= 0.25;
-        let value = cell.value;
-        while (value.length > 1 && textWidth(value, h) > cell.w - 3) value = value.slice(0, -2) + "~";
-        c.add({ t: "text", p: [cx + 1.5, ybot + 2.6], h, s: value, layer: "TITLE" }, false);
+  // Border, zones and title block of each sheet; the revision block and the parts list on the first sheet only.
+  for (const pg of pages) {
+    use(pg.k);
+    c.grp = undefined;
+    const bx0 = MARGIN;
+    const by0 = MARGIN;
+    const bx1 = sheet.w - MARGIN;
+    const by1 = sheet.h - MARGIN;
+    const rect = (x0_: number, y0_: number, x1_: number, y1_: number, layer: string) => {
+      c.add({ t: "line", a: [x0_, y0_], b: [x1_, y0_], layer }, false);
+      c.add({ t: "line", a: [x1_, y0_], b: [x1_, y1_], layer }, false);
+      c.add({ t: "line", a: [x1_, y1_], b: [x0_, y1_], layer }, false);
+      c.add({ t: "line", a: [x0_, y1_], b: [x0_, y0_], layer }, false);
+    };
+    rect(bx0, by0, bx1, by1, "BORDER");
+
+    // Zones: ticks from the border out into the margin, the columns numbered from 1 at the right and the rows lettered
+    // from A at the bottom, on all four sides.
+    if (st.zones) {
+      const ncol = Math.max(2, Math.round(sheet.w / 108));
+      const nrow = Math.max(2, Math.round(sheet.h / 110));
+      const zw = (bx1 - bx0) / ncol;
+      const zh = (by1 - by0) / nrow;
+      const tick = MARGIN * 0.6;
+      const mid = MARGIN / 2;
+      for (let i = 1; i < ncol; i++) {
+        const x = bx0 + i * zw;
+        c.add({ t: "line", a: [x, by0], b: [x, by0 - tick], layer: "TITLE" }, false);
+        c.add({ t: "line", a: [x, by1], b: [x, by1 + tick], layer: "TITLE" }, false);
       }
-      cx += cell.w;
-    });
-    ytop = ybot;
-  });
+      for (let j = 1; j < nrow; j++) {
+        const y = by0 + j * zh;
+        c.add({ t: "line", a: [bx0, y], b: [bx0 - tick, y], layer: "TITLE" }, false);
+        c.add({ t: "line", a: [bx1, y], b: [bx1 + tick, y], layer: "TITLE" }, false);
+      }
+      const zy = (CAP * TEXT_H) / 2;
+      for (let i = 0; i < ncol; i++) {
+        const x = bx0 + (i + 0.5) * zw;
+        const label = String(ncol - i);
+        c.add({ t: "text", p: [x, mid - zy], h: TEXT_H, s: label, align: "c", layer: "TITLE" }, false);
+        c.add({ t: "text", p: [x, sheet.h - mid - zy], h: TEXT_H, s: label, align: "c", layer: "TITLE" }, false);
+      }
+      for (let j = 0; j < nrow; j++) {
+        const y = by0 + (j + 0.5) * zh - zy;
+        const label = String.fromCharCode(65 + j);
+        c.add({ t: "text", p: [mid, y], h: TEXT_H, s: label, align: "c", layer: "TITLE" }, false);
+        c.add({ t: "text", p: [sheet.w - mid, y], h: TEXT_H, s: label, align: "c", layer: "TITLE" }, false);
+      }
+    }
 
-  // The revision block in the upper right corner: REVISIONS over the columns REV, DESCRIPTION, DATE and APPROVED.
-  if (blocks.rev) {
-    const r = blocks.rev;
-    rect(r.x0, r.y0, r.x1, r.y1, "TITLE");
-    c.add({ t: "line", a: [r.x0, r.y1 - REV_HEAD], b: [r.x1, r.y1 - REV_HEAD], layer: "TITLE" }, false);
-    c.add({ t: "text", p: [(r.x0 + r.x1) / 2, r.y1 - REV_HEAD + (REV_HEAD - CAP * TEXT_H) / 2], h: TEXT_H, s: "REVISIONS", align: "c", layer: "TITLE" }, false);
-    const heads = ["REV", "DESCRIPTION", "DATE", "APPROVED"];
-    const yh = r.y1 - REV_HEAD;
-    c.add({ t: "line", a: [r.x0, yh - REV_COLS], b: [r.x1, yh - REV_COLS], layer: "TITLE" }, false);
-    let cx = r.x0;
-    REV_W.forEach((w, ci) => {
-      if (ci > 0) c.add({ t: "line", a: [cx, yh], b: [cx, r.y0], layer: "TITLE" }, false);
-      c.add({ t: "text", p: [cx + w / 2, yh - REV_COLS + (REV_COLS - CAP * LABEL_H) / 2], h: LABEL_H, s: heads[ci], align: "c", layer: "TITLE" }, false);
-      revs.forEach((rv, ri) => {
-        const value = caps([rv.rev, rv.description, rv.date, rv.approved][ci].trim());
-        if (!value) return;
-        let h = TEXT_H;
-        while (h > 2.2 && textWidth(value, h) > w - 3) h -= 0.25;
-        let text = value;
-        while (text.length > 1 && textWidth(text, h) > w - 3) text = text.slice(0, -2) + "~";
-        const yb = yh - REV_COLS - (ri + 1) * REV_ROW;
-        c.add({ t: "text", p: ci === 1 ? [cx + 1.5, yb + (REV_ROW - CAP * h) / 2] : [cx + w / 2, yb + (REV_ROW - CAP * h) / 2], h, s: text, align: ci === 1 ? undefined : "c", layer: "TITLE" }, false);
+    const tx0 = bx1 - TB_W;
+    type Cell = { w: number; label: string; value: string; big?: boolean; draw?: (x0: number, y0: number, x1: number, y1: number) => void };
+    const rows: { h: number; cells: Cell[] }[] = [];
+    const date = meta.date ?? isoDate();
+    rows.push({ h: 14, cells: [{ w: TB_W, label: meta.assembly ? "ASSEMBLY" : "PART", value: caps(meta.name || "Untitled"), big: true }] });
+    const qty = st.quantity.trim();
+    const revs = revisionsOf(st);
+    const revNow = caps(st.revision.trim() || (revs.length ? revs[revs.length - 1].rev : ""));
+    if (pg.k === 0 && (meta.material || qty)) {
+      const mass = meta.material && meta.volumeMm3 !== undefined ? fmtMass((meta.volumeMm3 / 1000) * meta.material.density) : "";
+      const material = caps(meta.material?.name ?? "");
+      rows.push({
+        h: 11,
+        cells: qty
+          ? [{ w: 76, label: "MATERIAL", value: material }, { w: 46, label: "MASS", value: mass }, { w: 28, label: "QTY", value: qty }]
+          : [{ w: 92, label: "MATERIAL", value: material }, { w: 58, label: "MASS", value: mass }],
       });
-      cx += w;
-    });
-    revs.forEach((_rv, ri) => {
-      if (ri < revs.length - 1) c.add({ t: "line", a: [r.x0, yh - REV_COLS - (ri + 1) * REV_ROW], b: [r.x1, yh - REV_COLS - (ri + 1) * REV_ROW], layer: "TITLE" }, false);
-    });
-  }
-
-  const lst = listLines(meta);
-  if (lst) {
-    const cols = [{ w: 14, head: "ITEM" }, { w: 72, head: "PART" }, { w: 12, head: "QTY" }, { w: TB_W - 98, head: "MATERIAL" }];
-    const lines: string[][] = [cols.map((k) => k.head), ...lst.rows.map((r) => [String(r.item), caps(r.name), String(r.qty), caps(r.material)])];
-    if (lst.more) lines.push(["", `AND ${lst.more} MORE PART${lst.more === 1 ? "" : "S"} (SEE THE CSV PARTS LIST)`, "", ""]);
-    const ltop = by0 + tbH + LIST_GAP + lstH;
-    rect(tx0, ltop - lstH, bx1, ltop, "TITLE");
-    lines.forEach((cells, ri) => {
-      const ytop_ = ltop - ri * LIST_ROW;
-      if (ri > 0) c.add({ t: "line", a: [tx0, ytop_], b: [bx1, ytop_], layer: "TITLE" }, false);
+    }
+    // The tolerances: a block of one tolerance for each class of decimals, in columns of two, or the general note.
+    const entries = pg.k === 0 && st.tolStyle === "block" ? tolEntries(st) : [];
+    if (entries.length) {
+      rows.push({
+        h: tolRowHeight(st),
+        cells: [
+          {
+            w: TB_W,
+            label: "TOLERANCES, UNLESS OTHERWISE SPECIFIED",
+            value: "",
+            draw: (x0, _y0, _x1, y1) => {
+              let gx = x0 + 1.5;
+              for (let g = 0; g < entries.length; g += 2) {
+                const group = entries.slice(g, g + 2);
+                const pw = Math.max(...group.map(([a]) => textWidth(a, TOLBLOCK_H))) + 2;
+                const tw = Math.max(...group.map(([, b]) => textWidth(b, TOLBLOCK_H)));
+                group.forEach(([a, b], row) => {
+                  const y = y1 - TOLBLOCK_TOP - row * TOLBLOCK_GAP;
+                  c.add({ t: "text", p: [gx, y], h: TOLBLOCK_H, s: a, layer: "TITLE" }, false);
+                  c.add({ t: "text", p: [gx + pw, y], h: TOLBLOCK_H, s: b, layer: "TITLE" }, false);
+                });
+                gx += pw + tw + 7;
+              }
+            },
+          },
+        ],
+      });
+    } else if (pg.k === 0 && st.tolStyle !== "block" && st.tolerance.trim()) rows.push({ h: 11, cells: [{ w: TB_W, label: "GENERAL TOLERANCE", value: caps(st.tolerance.trim()) }] });
+    // A later sheet: the part over the drawing number, revision, size, scale and sheet.
+    if (pg.k === 0) {
+      rows.push({
+        h: 11,
+        cells: [
+          { w: 28, label: "SCALE", value: scaleLabel(s) },
+          { w: 28, label: "UNITS", value: st.units === "inch" ? "IN [MM]" : "MM" },
+          { w: 38, label: "DATE", value: date },
+          { w: 24, label: "SIZE", value: sheet.size },
+          { w: 32, label: "SHEET", value: `1 OF ${N}` },
+        ],
+      });
+      rows.push({
+        h: 11,
+        cells: [
+          { w: 55, label: "DRAWN BY", value: caps(st.drawnBy) },
+          { w: 65, label: "DRAWING NUMBER", value: caps(st.number), big: true },
+          { w: 30, label: "REV", value: revNow },
+        ],
+      });
+    } else {
+      rows.push({
+        h: 11,
+        cells: [
+          { w: 62, label: "DRAWING NUMBER", value: caps(st.number), big: true },
+          { w: 20, label: "REV", value: revNow },
+          { w: 20, label: "SIZE", value: sheet.size },
+          { w: 24, label: "SCALE", value: scaleLabel(s) },
+          { w: 24, label: "SHEET", value: `${pg.k + 1} OF ${N}` },
+        ],
+      });
+    }
+    rect(tx0, by0, bx1, by0 + (pg.k ? CONT_TB_H : tbH), "TITLE");
+    let ytop = by0 + (pg.k ? CONT_TB_H : tbH);
+    rows.forEach((row, ri) => {
+      const ybot = ytop - row.h;
+      if (ri > 0) c.add({ t: "line", a: [tx0, ytop], b: [bx1, ytop], layer: "TITLE" }, false);
       let cx = tx0;
-      const last = !!lst.more && ri === lines.length - 1;
-      cells.forEach((value, ci) => {
-        if (ci > 0 && !(last && ci > 1)) c.add({ t: "line", a: [cx, ytop_], b: [cx, ytop_ - LIST_ROW], layer: "TITLE" }, false);
-        // The note that counts the rest runs across the Part column and the ones after it.
-        const w = last && ci === 1 ? TB_W - cols[0].w : cols[ci].w;
-        let h = TEXT_H;
-        while (h > 2.8 && textWidth(value, h) > w - 3) h -= 0.2;
-        let text = value;
-        while (text.length > 1 && textWidth(text, h) > w - 3) text = text.slice(0, -2) + "~";
-        if (text) c.add({ t: "text", p: [cx + 1.5, ytop_ - (LIST_ROW + CAP * h) / 2], h, s: text, layer: "TITLE" }, false);
-        cx += cols[ci].w;
+      row.cells.forEach((cell, ci) => {
+        if (ci > 0) c.add({ t: "line", a: [cx, ytop], b: [cx, ybot], layer: "TITLE" }, false);
+        c.add({ t: "text", p: [cx + 1.5, ytop - 3.2], h: LABEL_H, s: cell.label, layer: "TITLE" }, false);
+        if (cell.draw) cell.draw(cx, ybot, cx + cell.w, ytop);
+        else {
+          let h = cell.big ? 6.35 : TEXT_H;
+          while (h > 2.2 && textWidth(cell.value, h) > cell.w - 3) h -= 0.25;
+          let value = cell.value;
+          while (value.length > 1 && textWidth(value, h) > cell.w - 3) value = value.slice(0, -2) + "~";
+          c.add({ t: "text", p: [cx + 1.5, ybot + 2.6], h, s: value, layer: "TITLE" }, false);
+        }
+        cx += cell.w;
       });
+      ytop = ybot;
     });
+
+    // The revision block in the upper right corner: REVISIONS over the columns REV, DESCRIPTION, DATE and APPROVED.
+    if (pg.k === 0 && blocks.rev) {
+      const r = blocks.rev;
+      rect(r.x0, r.y0, r.x1, r.y1, "TITLE");
+      c.add({ t: "line", a: [r.x0, r.y1 - REV_HEAD], b: [r.x1, r.y1 - REV_HEAD], layer: "TITLE" }, false);
+      c.add({ t: "text", p: [(r.x0 + r.x1) / 2, r.y1 - REV_HEAD + (REV_HEAD - CAP * TEXT_H) / 2], h: TEXT_H, s: "REVISIONS", align: "c", layer: "TITLE" }, false);
+      const heads = ["REV", "DESCRIPTION", "DATE", "APPROVED"];
+      const yh = r.y1 - REV_HEAD;
+      c.add({ t: "line", a: [r.x0, yh - REV_COLS], b: [r.x1, yh - REV_COLS], layer: "TITLE" }, false);
+      let cx = r.x0;
+      REV_W.forEach((w, ci) => {
+        if (ci > 0) c.add({ t: "line", a: [cx, yh], b: [cx, r.y0], layer: "TITLE" }, false);
+        c.add({ t: "text", p: [cx + w / 2, yh - REV_COLS + (REV_COLS - CAP * LABEL_H) / 2], h: LABEL_H, s: heads[ci], align: "c", layer: "TITLE" }, false);
+        revs.forEach((rv, ri) => {
+          const value = caps([rv.rev, rv.description, rv.date, rv.approved][ci].trim());
+          if (!value) return;
+          let h = TEXT_H;
+          while (h > 2.2 && textWidth(value, h) > w - 3) h -= 0.25;
+          let text = value;
+          while (text.length > 1 && textWidth(text, h) > w - 3) text = text.slice(0, -2) + "~";
+          const yb = yh - REV_COLS - (ri + 1) * REV_ROW;
+          c.add({ t: "text", p: ci === 1 ? [cx + 1.5, yb + (REV_ROW - CAP * h) / 2] : [cx + w / 2, yb + (REV_ROW - CAP * h) / 2], h, s: text, align: ci === 1 ? undefined : "c", layer: "TITLE" }, false);
+        });
+        cx += w;
+      });
+      revs.forEach((_rv, ri) => {
+        if (ri < revs.length - 1) c.add({ t: "line", a: [r.x0, yh - REV_COLS - (ri + 1) * REV_ROW], b: [r.x1, yh - REV_COLS - (ri + 1) * REV_ROW], layer: "TITLE" }, false);
+      });
+    }
+
+    const lst = pg.k === 0 ? listLines(meta) : null;
+    if (lst) {
+      const cols = [{ w: 14, head: "ITEM" }, { w: 72, head: "PART" }, { w: 12, head: "QTY" }, { w: TB_W - 98, head: "MATERIAL" }];
+      const lines: string[][] = [cols.map((k) => k.head), ...lst.rows.map((r) => [String(r.item), caps(r.name), String(r.qty), caps(r.material)])];
+      if (lst.more) lines.push(["", `AND ${lst.more} MORE PART${lst.more === 1 ? "" : "S"} (SEE THE CSV PARTS LIST)`, "", ""]);
+      const ltop = by0 + tbH + LIST_GAP + lstH;
+      rect(tx0, ltop - lstH, bx1, ltop, "TITLE");
+      lines.forEach((cells, ri) => {
+        const ytop_ = ltop - ri * LIST_ROW;
+        if (ri > 0) c.add({ t: "line", a: [tx0, ytop_], b: [bx1, ytop_], layer: "TITLE" }, false);
+        let cx = tx0;
+        const last = !!lst.more && ri === lines.length - 1;
+        cells.forEach((value, ci) => {
+          if (ci > 0 && !(last && ci > 1)) c.add({ t: "line", a: [cx, ytop_], b: [cx, ytop_ - LIST_ROW], layer: "TITLE" }, false);
+          // The note that counts the rest runs across the Part column and the ones after it.
+          const w = last && ci === 1 ? TB_W - cols[0].w : cols[ci].w;
+          let h = TEXT_H;
+          while (h > 2.8 && textWidth(value, h) > w - 3) h -= 0.2;
+          let text = value;
+          while (text.length > 1 && textWidth(text, h) > w - 3) text = text.slice(0, -2) + "~";
+          if (text) c.add({ t: "text", p: [cx + 1.5, ytop_ - (LIST_ROW + CAP * h) / 2], h, s: text, layer: "TITLE" }, false);
+          cx += cols[ci].w;
+        });
+      });
+    }
   }
 
-  // Notes: lines of text in the free space nearest the lower left corner of the sheet, or where they were put.
+  // Notes: lines of text in the free space nearest the lower left corner of their sheet, or where they were put.
   const notes = (st.notes ?? []).map((n, i) => ({ n, i, lines: caps(n.text).split("\n").map((t) => t.trimEnd()) })).filter((q) => q.lines.some((t) => t.trim()));
   if (notes.length) {
-    const space = new FreeSpace(sheet.w, sheet.h);
-    for (const o of c.obstacles) space.segment(o.seg[0], o.seg[1]);
-    for (const t of c.texts) space.box(t.box.x0, t.box.y0, t.box.x1, t.box.y1);
-    for (const hd of handles) space.box(hd.box.x0 - 2, hd.box.y0 - 2, hd.box.x1 + 2, hd.box.y1 + 2);
-    for (const b of blockBoxes) space.box(b.x0 - 5, b.y0 - 5, b.x1 + 5, b.y1 + 5);
+    const spaces = new Map<number, FreeSpace>();
     for (const { n, i, lines } of notes) {
+      const nk = typeof n.sheet === "number" && n.sheet >= 1 ? Math.min(N, Math.floor(n.sheet)) - 1 : 0;
+      if (!spaces.has(nk)) {
+        const sp = freeSpace(nk);
+        for (const hd of pages[nk].handles) sp.box(hd.box.x0 - 2, hd.box.y0 - 2, hd.box.x1 + 2, hd.box.y1 + 2);
+        spaces.set(nk, sp);
+      }
+      const space = spaces.get(nk)!;
       const w = Math.max(...lines.map((t) => textWidth(t, TEXT_H))) + 2;
       const hgt = lines.length * NOTE_GAP + 1;
       const spot = n.at ? { x: n.at[0], y: n.at[1] - hgt } : space.find(w, hgt, sheetArea, (x, y) => Math.hypot(x - sheetArea.x0, y - sheetArea.y0) / 1000);
       if (!spot) continue;
+      use(nk);
       c.grp = `note:${i}`;
       lines.forEach((t, k) => {
         if (t) c.add({ t: "text", p: [spot.x + 1, spot.y + hgt - TEXT_H - k * NOTE_GAP], h: TEXT_H, s: t, layer: "NOTES" });
       });
       const b = { x0: spot.x, y0: spot.y, x1: spot.x + w, y1: spot.y + hgt };
       space.box(b.x0, b.y0, b.x1, b.y1);
-      handles.push({ grp: c.grp, box: b, drag: "xy" });
+      P.handles.push({ grp: c.grp, box: b, drag: "xy" });
+      c.grp = undefined;
     }
-    c.grp = undefined;
   }
 
   // Anything moved by hand must stay inside the border.
   let inside = true;
   if (Object.keys(mv).length || Object.keys(st.scales ?? {}).length || st.details.some((d) => d.at) || (st.notes ?? []).some((n) => n.at) || Object.values(st.overrides).some((o) => o.at || o.offset)) {
-    for (const p of c.out) {
-      if (!p.grp) continue;
-      const b = p.t === "text" ? textBox(p) : p.t === "tri" ? boxOfPts(p.pts) : primBox(p);
-      if (b.x0 < MARGIN - 0.5 || b.y0 < MARGIN - 0.5 || b.x1 > sheet.w - MARGIN + 0.5 || b.y1 > sheet.h - MARGIN + 0.5) {
-        inside = false;
-        break;
+    outside: for (const pg of pages) {
+      for (const p of pg.c.out) {
+        if (!p.grp) continue;
+        const b = p.t === "text" ? textBox(p) : p.t === "tri" ? boxOfPts(p.pts) : primBox(p);
+        if (b.x0 < MARGIN - 0.5 || b.y0 < MARGIN - 0.5 || b.x1 > sheet.w - MARGIN + 0.5 || b.y1 > sheet.h - MARGIN + 0.5) {
+          inside = false;
+          break outside;
+        }
       }
     }
   }
@@ -3288,11 +3501,29 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   if (!detailsFit && st.sheet === "auto") {
     const larger = SHEETS.slice(0, 4).filter((q) => q.w * q.h > sheet.w * sheet.h);
     for (const q of larger) {
-      const next = layoutSheet(views, meta, { ...st, sheet: q.size, scale: s });
+      const next = layoutSheet(views, meta, { ...st0, sheet: q.size, scale: s });
       if (next.fits || q === larger[larger.length - 1]) return next;
     }
   }
-  return { size: sheet.size, w: sheet.w, h: sheet.h, scale: s, scaleLabel: scaleLabel(s), prims: expandSymbols(c.out), dims: c.dims, hiddenDims, fits: plan.fits && detailsFit && inside, images, cover, frames, handles, section: sec ? { axis: sec.axis, offset: sec.cut - (sec.lo + sec.hi) / 2, limit: Math.max(0, (sec.hi - sec.lo) / 2 - Math.max(0.01, 1e-4 * (sec.hi - sec.lo))) } : undefined };
+  const fits = plans.every((p) => p.fits) && detailsFit && inside;
+  const out: Sheet[] = pages.map((pg) => ({
+    size: sheet.size,
+    w: sheet.w,
+    h: sheet.h,
+    scale: s,
+    scaleLabel: scaleLabel(s),
+    prims: expandSymbols(pg.c.out),
+    dims: pg.c.dims,
+    hiddenDims: pg.k ? [] : hiddenDims,
+    fits,
+    images: pg.images,
+    cover: pg.k ? { lin: [], circles: [], radii: [], chamfers: [] } : cover,
+    frames: pg.frames,
+    handles: pg.handles,
+    sheetNo: pg.k + 1,
+    sheetCount: N,
+  }));
+  return { ...out[0], ...(N > 1 ? { more: out.slice(1) } : {}), section: sec ? { axis: sec.axis, offset: sec.cut - (sec.lo + sec.hi) / 2, limit: Math.max(0, (sec.hi - sec.lo) / 2 - Math.max(0.01, 1e-4 * (sec.hi - sec.lo))) } : undefined };
 }
 
 // ---------- engine-facing entry points ----------
@@ -3605,6 +3836,42 @@ function viewsOf(body: any, opts: { section: boolean; axis: "x" | "y"; offset: n
   return v;
 }
 
-export const sheetToDXF = (sheet: Sheet): string => writeDXF(sheet.prims, { noDefaultLayer: true });
+/** The sheets of a drawing: the first and those after it. */
+export const sheetsOf = (sheet: Sheet): Sheet[] => [sheet, ...(sheet.more ?? [])];
+
+/** A primitive moved by (dx, dy). */
+function shifted(p: SheetPrim, dx: number, dy: number): SheetPrim {
+  const m = (q: V2): V2 => [q[0] + dx, q[1] + dy];
+  switch (p.t) {
+    case "line":
+      return { ...p, a: m(p.a), b: m(p.b) };
+    case "circle":
+    case "arc":
+      return { ...p, c: m(p.c) };
+    case "poly":
+    case "tri":
+      return { ...p, pts: p.pts.map(m) } as SheetPrim;
+    case "text":
+      return { ...p, p: m(p.p) };
+    default:
+      return p;
+  }
+}
+
+/** DXF of the drawing: the sheets side by side from left to right, 20 mm apart. */
+export const sheetToDXF = (sheet: Sheet): string =>
+  writeDXF(
+    sheetsOf(sheet).flatMap((sh, k) => (k ? sh.prims.map((p) => shifted(p, k * (sheet.w + 20), 0)) : sh.prims)),
+    { noDefaultLayer: true },
+  );
+/** PDF of the drawing, one page for each sheet. */
 export const sheetToPDF = (sheet: Sheet, title = "Drawing"): Uint8Array =>
-  writePDF(sheet.prims, sheet.w, sheet.h, title, (sheet.images ?? []).map((m) => ({ x0: m.x0, y0: m.y0, x1: m.x1, y1: m.y1, w: m.shade.w, h: m.shade.h, rgbZ: m.shade.rgbZ, alphaZ: m.shade.alphaZ })));
+  writePDFPages(
+    sheetsOf(sheet).map((sh) => ({
+      prims: sh.prims,
+      width: sh.w,
+      height: sh.h,
+      images: (sh.images ?? []).map((m) => ({ x0: m.x0, y0: m.y0, x1: m.x1, y1: m.y1, w: m.shade.w, h: m.shade.h, rgbZ: m.shade.rgbZ, alphaZ: m.shade.alphaZ })),
+    })),
+    title,
+  );

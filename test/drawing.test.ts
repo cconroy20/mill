@@ -847,3 +847,52 @@ test("geometric tolerancing of a turned part: the end face is A, the outline B; 
   assert.equal(lines(sh, "bca:top:80") - lines(plain, "bca:top:80"), 4);
   eng.dispose();
 });
+
+test("sheets: the views spread over two sheets at a larger scale, each view on one sheet, labeled away from the front view", () => {
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [rectProfile(80, 50), ...[[10, 10], [70, 10], [10, 40], [70, 40]].map(([x, y]) => ({ type: "circle", x, y, r: 3 }))] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 40, op: "add" },
+    { id: "s2", type: "sketch", name: "s2", plane: { kind: "base", name: "XY", offset: 40 }, profiles: [{ type: "rect", x: 40, y: 25, w: 30, h: 20 }] },
+    { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 15, op: "cut" },
+  ]);
+  const inv = inventory(eng.body, eng.recognizeHoles());
+  const meta = { name: "Block", date: "x" };
+  const all = (q: Sheet): Sheet[] => [q, ...(q.more ?? [])];
+  const viewsOn = (q: Sheet) => q.handles.map((hd) => hd.grp).filter((g) => g.startsWith("view:")).map((g) => g.slice(5));
+  const one = drawingSheet(eng.body, meta, undefined, inv);
+  const two = drawingSheet(eng.body, meta, { ...drawingOf(), sheetCount: 2 }, inv);
+  assert.equal(one.more, undefined);
+  assert.equal(two.sheetCount, 2);
+  assert.deepEqual(all(two).map((q) => q.sheetNo), [1, 2]);
+  assert.ok(two.scale > one.scale, `the views take a larger scale on two sheets (${one.scaleLabel}, ${two.scaleLabel})`);
+  // Each view stands on one sheet; the first sheet carries the front view, the general notes and the full title block.
+  assert.deepEqual(all(two).flatMap(viewsOn).sort(), viewsOn(one).sort());
+  assert.ok(viewsOn(two).includes("front"));
+  assert.ok(texts(two.prims, "TITLE").includes("1 OF 2"));
+  assert.ok(texts(two.prims, "TITLE").includes("TOLERANCES, UNLESS OTHERWISE SPECIFIED"));
+  const second = two.more![0];
+  assert.ok(viewsOn(second).length > 0);
+  assert.ok(texts(second.prims, "TITLE").includes("2 OF 2"));
+  assert.ok(texts(second.prims, "TITLE").includes("BLOCK"));
+  assert.ok(!texts(second.prims, "TITLE").includes("TOLERANCES, UNLESS OTHERWISE SPECIFIED"));
+  assert.deepEqual(texts(second.prims, "NOTES"), []);
+  for (const v of viewsOn(second).filter((n) => n !== "iso")) assert.ok(texts(second.prims, "TITLE").includes(`${v.toUpperCase()} VIEW`), `${v} view labeled`);
+  assert.deepEqual(gapsOf(inv, two.cover).map((g) => g.id), gapsOf(inv, one.cover).map((g) => g.id), "the check sees all the sheets");
+  // A view put on a sheet by hand stays there; at one scale the sheets carry the dimensions of one sheet, each once.
+  const fixed = drawingSheet(eng.body, meta, { ...drawingOf(), scale: 1 }, inv);
+  const pinned = drawingSheet(eng.body, meta, { ...drawingOf(), scale: 1, sheetCount: 2, onSheet: { right: 2, iso: 1 } }, inv);
+  assert.deepEqual(viewsOn(pinned.more![0]), ["right"]);
+  assert.ok(texts(pinned.more![0].prims, "TITLE").includes("RIGHT VIEW"));
+  assert.ok(!texts(pinned.prims, "TITLE").some((t) => t.endsWith(" VIEW")), "views in projection with the front view have no label");
+  assert.deepEqual(all(pinned).flatMap((q) => q.dims.map((d) => d.key)).sort(), keys(fixed));
+  // Fewer sheets than the view was put on: the view goes on the last.
+  assert.equal(drawingSheet(eng.body, meta, { ...drawingOf(), scale: 1, onSheet: { right: 2 } }, inv).more, undefined);
+  // One page of the PDF for each sheet; the DXF puts the sheets side by side.
+  const pdf = Buffer.from(sheetToPDF(two, "Block")).toString("latin1");
+  assert.match(pdf, /\/Type \/Pages \/Kids \[\d+ 0 R \d+ 0 R\] \/Count 2/);
+  assert.equal(pdf.match(/\/Type \/Page /g)?.length, 2);
+  const dxf = parseDXFSheet(sheetToDXF(two));
+  assert.ok(texts(dxf).includes("2 OF 2"));
+  assert.ok(box(dxf).x1 > 2 * two.w, "the second sheet stands right of the first");
+  eng.dispose();
+});
