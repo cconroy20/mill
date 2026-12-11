@@ -1659,6 +1659,7 @@ export class FeatureImporter {
     // the right one's faces lie on the stored solid.
     if (this.splined || this.measureFails(adds)) {
       const v = this.onStored(versions);
+      if (!v && this.noneBuilt) throw new Fail(`${f.record.name}: ${this.noneBuilt}`);
       if (!v) throw new Fail(`${f.record.name}: ${versions.length} versions fit the caps (${versions.map((v) => v.label).join("; ")}), and a part with free-form walls cannot be measured against the stored solid to tell them apart`);
       this.doc.push(v.feature);
       this.build();
@@ -1741,18 +1742,27 @@ export class FeatureImporter {
    * one that changes the part most stands; where no version changes the part, the first stands. Null if the faces do
    * not decide, or with `onIt` if the best version's faces lie more than 0.05 mm off the stored solid (median).
    */
+  /** The error shared by every version of the last onStored call when none of them could be built, else empty. */
+  private noneBuilt = "";
+
   private onStored(versions: Version[], onIt = false): Version | null {
     const v0 = this.eng.body ? R.measureVolume(this.eng.body) : 0;
     // A face is known by its name and its center (the copies a mirror makes carry the names of the faces they copy).
     const key = (q: FaceMeta): string => `${q.name ?? ""}@${q.c.map((x) => x.toFixed(3)).join(",")}`;
     const before = new Set(this.build().faces.map(key));
     const scored: { v: Version; gap: number; change: number }[] = [];
-    let idle = 0;
+    let idle = 0, failed = 0;
+    let unbuilt = "";
+    this.noneBuilt = "";
     for (const v of versions) {
       this.doc.push(v.feature);
       try {
         const r = this.build();
-        if (r.errors[v.feature.id] || !this.eng.body) continue;
+        if (r.errors[v.feature.id] || !this.eng.body) {
+          unbuilt = r.errors[v.feature.id] ?? unbuilt;
+          failed++;
+          continue;
+        }
         const topo = topoOf(this.eng.body);
         // The faces the version makes: named for the feature, or where none is (a mirror names its faces for the
         // source), the faces new to the part. A drafted face keeps the name it had.
@@ -1787,6 +1797,7 @@ export class FeatureImporter {
       }
     }
     this.build();
+    if (failed === versions.length) this.noneBuilt = unbuilt;
     // Versions that each leave the part as it was (a mirror copy that lands where the source already cut) are one part.
     if (idle === versions.length) return versions[0];
     scored.sort((a, b) => a.gap - b.gap);
@@ -4689,6 +4700,14 @@ const feat: SweepFeature = { id, name: f.record.name, type: "sweep", sketch, pat
       if (around.length > 2) {
         const earlier = around.filter((h) => h.names.some((nm) => nm[0].feature < f.record.id));
         if (earlier.length >= 2) around = earlier;
+      }
+      // A conical chamfer of a circular edge between a flat face square to the cone's axis and a round wall about that
+      // axis, with the walls of a cut on either side (a chamfer round the rim of a notch): the edge is the circle
+      // between the flat face and the round wall.
+      if (around.length > 2 && g?.type === "CONE" && g.a) {
+        const flat = around.filter((h) => h.type === "PLANE" && h.n && Math.abs(Math.abs(dot(h.n, g.a!)) - 1) < 1e-6);
+        const wall = around.filter((h) => h.type === "CYLINDER" && h.a && Math.abs(Math.abs(dot(h.a, g.a!)) - 1) < 1e-6);
+        if (flat.length === 1 && wall.length === 1) around = [flat[0], wall[0]];
       }
       if (around.length > 2) {
         const apart: SolidFace[][] = [];
