@@ -70,6 +70,9 @@ function faceScale(faces: FaceLike[]): number {
 /** Choose the best of ranked candidates (ascending cost) if it is within the limit and clearly the best. */
 function decide(ranked: { i: number; c: number }[], limit: number, diag: number): Hit {
   if (!ranked.length || ranked[0].c > limit) return MISSING;
+  // A match that is exact (the reference was made from this very edge or face, as one of a pattern's copies is) is clear
+  // however many alike lie close by: the next one must lie well away from it.
+  if (ranked.length > 1 && ranked[0].c <= 1e-6 * diag && ranked[1].c > 1e-4 * diag) return { index: ranked[0].i, how: "signature" };
   if (ranked.length > 1 && ranked[1].c < AMBIGUITY_RATIO * ranked[0].c + AMBIGUITY_MARGIN * diag) return AMBIGUOUS;
   return { index: ranked[0].i, how: "signature" };
 }

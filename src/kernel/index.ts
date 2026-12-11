@@ -31,7 +31,8 @@ export interface KernelOps {
   /** An exact B-spline as an edge in space; `poles` are the poles already placed in space. */
   bsplineEdge(bs: BSpline, poles: V3[]): any;
   /** Fuse or cut two solids, with faces on one surface merged. */
-  boolean(a: any, b: any, op: "add" | "cut"): { shape: any; history: History };
+  /** `fuzzy` (mm, default 0) lets solids that touch tangentially or coincide to within it combine; both kernels take it. */
+  boolean(a: any, b: any, op: "add" | "cut", fuzzy?: number): { shape: any; history: History };
   /** A shape pushed along a vector. */
   prism(shape: any, step: V3): any;
   /** A flat face carried along a wire. */
@@ -225,10 +226,12 @@ const wasmOps: KernelOps = {
       s.delete();
     }
   },
-  boolean(a, b, op) {
+  boolean(a, b, op, fuzzy) {
     const oc: any = replicad.getOC();
     const builder = new (op === "add" ? oc.BRepAlgoAPI_Fuse : oc.BRepAlgoAPI_Cut)(a.wrapped, b.wrapped);
     try {
+      // BRepAlgoAPI_Algo carries SetFuzzyValue in the WASM bindings (replicad_single.d.ts); a build without it ignores the argument.
+      if (fuzzy && fuzzy > 0 && typeof builder.SetFuzzyValue === "function") builder.SetFuzzyValue(fuzzy);
       builder.Build();
       builder.SimplifyResult(true, true, 0.001);
       return { shape: replicad.cast(builder.Shape()), history: wasmHistory(oc, builder) };
@@ -731,7 +734,7 @@ function nativeOps(k: Addon): KernelOps {
       const d = k.surfaceData(face.wrapped);
       return d ? { p: d.p, d: d.d, r: d.r } : null;
     },
-    boolean: (a, b, op) => withHistory(k.booleanWithHistory(a.wrapped, b.wrapped, op === "add" ? "fuse" : "cut", true)),
+    boolean: (a, b, op, fuzzy) => withHistory(k.booleanWithHistory(a.wrapped, b.wrapped, op === "add" ? "fuse" : "cut", true, fuzzy ?? 0)),
     prism: (shape, step) => R.cast(k.prism(shape.wrapped, step)),
     pipe: (wire, face) => R.cast(k.pipe(wire.wrapped, face.wrapped)),
     pipeShell: (wire, face, axis, frenet) => R.cast(k.pipeShell(wire.wrapped, face.wrapped, axis, !!frenet)),

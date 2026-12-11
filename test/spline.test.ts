@@ -7,6 +7,7 @@ import { Engine } from "../src/engine.ts";
 import { profileArea, projectEdge } from "../src/model.ts";
 import { extend, split, trim } from "../src/pathops.ts";
 import { parseDXFFile, sketchToDXF } from "../src/dxf.ts";
+import { ellipseCurves, ellipseSweep, fitEllipse } from "../src/ellipse.ts";
 import { importOutlines } from "../src/outlines.ts";
 import type { Feature, PathProfile, PlaneRef, Profile, V2 } from "../src/model.ts";
 import { interpolate, sampleSpline, splitSpline, splineCurve, evalSpline, domain, reverseSpline } from "../src/spline.ts";
@@ -273,4 +274,70 @@ test("Split and Trim work on a spline; Extend refuses it", () => {
   assert.ok(tr);
   assert.ok(tr!.index >= 0);
   assert.equal(extend({ profiles: [sk.profiles[0]], dims: [] }, 0, 2, [1, 1]), null);
+});
+
+test("DXF ELLIPSE: a full ellipse and an elliptic arc read as exact rational spline pieces", () => {
+  const dxf = (extra: string) => `0\nSECTION\n2\nENTITIES\n0\nELLIPSE\n8\n0\n10\n2.0\n20\n1.0\n30\n0.0\n11\n3.0\n21\n4.0\n31\n0.0\n210\n0.0\n220\n0.0\n230\n1.0\n40\n0.5\n${extra}0\nENDSEC\n0\nEOF\n`;
+  // The ellipse has center (2, 1), semi-major vector (3, 4) (length 5) and semi-minor length 2.5 along (-4, 3) / 5.
+  const onEllipse = (q: V2) => {
+    const d = [q[0] - 2, q[1] - 1];
+    const x = (d[0] * 3 + d[1] * 4) / 25, y = (d[0] * -4 + d[1] * 3) / 12.5;
+    return Math.hypot(x, y);
+  };
+  const full = parseDXFFile(dxf("41\n0.0\n42\n6.283185307179586\n")).filter((q) => q.t === "spline") as { bs: ReturnType<typeof interpolate> }[];
+  assert.equal(full.length, 4);
+  for (const s of full) for (const q of sampleSpline(s.bs, 12)) assert.ok(Math.abs(onEllipse(q) - 1) < 1e-12);
+  // The pieces follow one another and close.
+  for (let k = 0; k < 4; k++) {
+    const e = full[k].bs.poles[full[k].bs.poles.length - 1], s = full[(k + 1) % 4].bs.poles[0];
+    assert.ok(Math.hypot(e[0] - s[0], e[1] - s[1]) < 1e-12);
+  }
+  // The arc from 30 to 100 degrees: one piece, from the point at 30 to the point at 100 degrees.
+  const t0 = Math.PI / 6, t1 = (100 * Math.PI) / 180;
+  const arc = parseDXFFile(dxf(`41\n${t0}\n42\n${t1}\n`)).filter((q) => q.t === "spline") as { bs: ReturnType<typeof interpolate> }[];
+  assert.equal(arc.length, 1);
+  for (const q of sampleSpline(arc[0].bs, 12)) assert.ok(Math.abs(onEllipse(q) - 1) < 1e-12);
+  const at = (t: number): V2 => [2 + 3 * Math.cos(t) - 2 * Math.sin(t), 1 + 4 * Math.cos(t) + 1.5 * Math.sin(t)];
+  const p = arc[0].bs.poles;
+  assert.ok(Math.hypot(p[0][0] - at(t0)[0], p[0][1] - at(t0)[1]) < 1e-12);
+  assert.ok(Math.hypot(p[p.length - 1][0] - at(t1)[0], p[p.length - 1][1] - at(t1)[1]) < 1e-12);
+});
+
+test("an ellipse as four exact rational spline pieces extrudes to the volume of the ellipse", () => {
+  const eng = new Engine();
+  // Semi-axes 5 and 3, turned 30 degrees, centered at (2, 1).
+  const th = Math.PI / 6;
+  const u: V2 = [5 * Math.cos(th), 5 * Math.sin(th)], v: V2 = [-3 * Math.sin(th), 3 * Math.cos(th)];
+  const pieces = ellipseCurves([2, 1], u, v, 0.4, 2 * Math.PI);
+  assert.equal(pieces.length, 4);
+  const path: PathProfile = {
+    type: "path",
+    pts: pieces.map((q, i) => ({ id: i, x: q.poles[0][0], y: q.poles[0][1] })),
+    segs: pieces.map((q, i) => ({ id: 10 + i, a: i, b: (i + 1) % 4, spline: q })),
+    next: 20,
+  };
+  const r = eng.rebuild([sketch("s", XY, [path]), extrude("e", "s", 4)]);
+  assert.deepEqual(r.errors, {});
+  assert.ok(r.valid);
+  const expect = Math.PI * 5 * 3 * 4;
+  assert.ok(Math.abs(r.volume - expect) / expect < 1e-9, `volume ${r.volume} vs ${expect}`);
+  eng.dispose();
+});
+
+test("an elliptic edge of a solid is fitted and read back as the same ellipse", () => {
+  // Points along a rotated elliptic arc, in a plane that is not an axis plane, recover its center, axes and range.
+  const c: [number, number, number] = [1, 2, 3];
+  const u: [number, number, number] = [0, 3, 4];
+  const w: [number, number, number] = [1, 0, 0];
+  const v: [number, number, number] = [2, 0, 0];
+  const at = (t: number): [number, number, number] => [0, 1, 2].map((k) => c[k] + u[k] * Math.cos(t) + v[k] * Math.sin(t)) as [number, number, number];
+  const pts = Array.from({ length: 17 }, (_, k) => at(0.5 + (k * 4) / 16));
+  const el = fitEllipse(pts);
+  assert.ok(el);
+  assert.ok(Math.hypot(el!.c[0] - c[0], el!.c[1] - c[1], el!.c[2] - c[2]) < 1e-9);
+  assert.ok(Math.abs(Math.hypot(...el!.u) - 5) < 1e-9 && Math.abs(Math.hypot(...el!.v) - 2) < 1e-9);
+  const { t0, sweep } = ellipseSweep(el!, pts);
+  // The parameter of the fit can differ from the original by the axis choice; the swept range must be the same 4 radians.
+  assert.ok(Math.abs(Math.abs(sweep) - 4) < 1e-9, `sweep ${sweep}`);
+  assert.ok(Number.isFinite(t0) && w.length === 3);
 });
