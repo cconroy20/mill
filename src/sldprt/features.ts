@@ -29,6 +29,8 @@ import { solidFaces } from "./faces.ts";
 import type { NamePart, SolidFace, SolidFaces } from "./faces.ts";
 import { sldprtToStep } from "./index.ts";
 import { readTree } from "./tree.ts";
+import { axisPlanes, millSpacing, stepAngles, turnsOfPairs } from "./turn.ts";
+import type { FacePair, Turn } from "./turn.ts";
 import type { SwEdge, SwFaceName, SwFeature, SwFrame, SwSegment, SwSketch, SwTree } from "./tree.ts";
 
 export interface FeatureImport {
@@ -54,7 +56,7 @@ type Version = { label: string; feature: Feature; other?: boolean };
 /** `outside` and `missing` are measured only when the trial needs them (see `trial`); the other is left undefined. */
 type Trial = { wrong: number; right: number; outside?: number; missing?: number };
 
-type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "varfillet" | "chamfer" | "hole" | "lpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "bodymirror" | "combine" | "deletebodies" | "skip" | "other";
+type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "varfillet" | "chamfer" | "hole" | "lpattern" | "cpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "bodymirror" | "combine" | "deletebodies" | "skip" | "other";
 
 function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
   const c = f.record.cls;
@@ -79,6 +81,7 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (c === "moCut_c" || /^Cut-Extrude\d+$/.test(n)) return "cut";
   if (/^mo(Extrusion|ICE)_c$/.test(c) || /^(Boss-)?Extrude\d+$/.test(n)) return "extrude";
   if (c === "moLPattern_c" || /^LPattern\d+$/.test(n)) return "lpattern";
+  if (c === "moCirPattern_c" || /^CirPattern\d+$/.test(n)) return "cpattern";
   // A mirror of bodies whose record says which body each copy mirrors; otherwise read as a mirror of the features whose
   // faces it copies.
   if (c === "moMirrorSolid_c" && f.bodies?.pairs) return "bodymirror";
@@ -749,6 +752,9 @@ export class FeatureImporter {
             break;
           case "lpattern":
             this.linearPattern(f);
+            break;
+          case "cpattern":
+            this.circularPattern(f);
             break;
           case "rib":
             this.rib(f);
@@ -2510,6 +2516,91 @@ export class FeatureImporter {
   }
 
   /**
+   * A circular pattern: a Mill pattern of each feature it copies. The faces of the copies in the stored solid give the
+   * features copied and, with the angle of one step, the axis of the turn (see turn.ts); the record gives the number of
+   * instances and the angles. An axis through the origin along x, y or z is the axis of the Mill pattern; any other axis
+   * along one of them becomes a Mill axis of two planes. Instances left out of the pattern are not read: the part would
+   * miss them, and the volume check at the end stops the import.
+   */
+  private circularPattern(f: SwFeature): void {
+    const key = (parts: NamePart[]): string => parts.map((p) => `${p.feature}:${p.values.join(",")}`).join(">");
+    const sources = new Map<string, SolidFace>();
+    for (const face of this.solid?.faces ?? []) for (const nm of face.names) sources.set(key(nm), face);
+    const copies = new Map<number, [number, SolidFace, SolidFace | undefined][]>();
+    for (const face of this.solid?.faces ?? [])
+      for (const nm of face.names) {
+        if (nm[0].feature !== f.record.id || nm.length < 2) continue;
+        if (nm[0].values.slice(1).some((x) => x !== 0)) throw new Fail("A pattern in two directions is not read yet");
+        const list = copies.get(nm[1].feature) ?? [];
+        list.push([nm[0].values[0], face, sources.get(key(nm.slice(1)))]);
+        copies.set(nm[1].feature, list);
+      }
+    if (!copies.size) {
+      this.notes.push(`${f.record.name}: no copy left in the part, left out`);
+      return;
+    }
+    const seen = Math.max(...[...copies.values()].flatMap((l) => l.map((c) => c[0]))) + 1;
+    const { count: stored, angles } = circularParams(f.params);
+    // A stored integer below the last copy in the part is some other integer of the record (the instances of a second
+    // direction, say); the last copy survives in the parts seen, so its number gives the count then.
+    const count = stored !== undefined && stored >= seen ? stored : seen;
+    if (count < 2) throw new Fail("The pattern has one instance");
+    const pairs: FacePair[] = [];
+    for (const list of copies.values()) for (const [k, copy, source] of list) if (source && k >= 1) pairs.push({ k, copy, source });
+    if (!pairs.length) throw new Fail("No copy face of the pattern has a source face to turn it from");
+    const turns = turnsOfPairs(pairs, stepAngles(angles, count));
+    if (!turns.length) throw new Fail("No turn about an axis along x, y or z carries the faces of the pattern onto its copies (the axis may be slanted, or the faces leave its place open)");
+    // One axis feature for every turn that needs one; the ones not used are taken out again.
+    const made = turns.map((turn) => ({ turn }));
+    const axisIds: string[] = [];
+    const entries = made.map((m) => {
+      const t = m.turn;
+      const planes = axisPlanes(t);
+      if (!planes) return { ...m, sign: 1, axis: "xyz"[t.axis] as "x" | "y" | "z", datum: undefined as string | undefined };
+      const id = `sw${f.record.id}_axis${axisIds.length ? axisIds.length + 1 : ""}`;
+      this.doc.push({ id, name: `${f.record.name} axis`, type: "axis", on: { kind: "planes", a: planes.a, b: planes.b } });
+      axisIds.push(id);
+      const err = this.build().errors[id];
+      if (err) throw new Fail(err);
+      const line = this.last?.axes[id];
+      if (!line) throw new Fail("The axis of the pattern could not be built");
+      return { ...m, sign: dot(line.d, AXES[t.axis]) >= 0 ? 1 : -1, axis: "xyz"[t.axis] as "x" | "y" | "z", datum: id };
+    });
+    let k = 0;
+    const isHole = (id: number): number => (this.made.get(id)?.kind === "hole" ? 1 : 0);
+    const inOrder = [...copies].sort((p, q) => isHole(p[0]) - isHole(q[0]));
+    for (const [seed] of inOrder) {
+      const m = this.made.get(seed);
+      if (!m || m.kind === "fillet" || m.kind === "chamfer" || m.pattern) {
+        const name = this.tree.features.find((g) => g.record.id === seed)?.record.name ?? "a feature";
+        throw new Fail(`The pattern copies ${name}, which Mill cannot repeat`);
+      }
+      const id = k ? `sw${f.record.id}_${k}` : `sw${f.record.id}`;
+      const name = k ? `${f.record.name} (${k + 1})` : f.record.name;
+      const versions: Version[] = entries.map((e) => {
+        const deg = e.sign * millSpacing(e.turn.theta, count);
+        const where = e.datum ? "about a reference axis" : `about ${e.axis}`;
+        return { label: `${count} ${where}, ${Math.abs(deg).toPrecision(6)} deg${deg < 0 ? " backwards" : ""}`, feature: { id, name, type: "pattern", source: m.id, kind: "circular", axis: e.axis, ...(e.datum ? { datum: e.datum } : {}), count, spacing: deg } };
+      });
+      this.robustFirst = m.kind === "hole";
+      try {
+        this.choose(f, "cpattern", versions, m.kind === "extrude" || m.kind === "revolve");
+      } finally {
+        this.robustFirst = false;
+      }
+      k++;
+    }
+    // The axes that no pattern uses go.
+    const used = new Set(this.doc.map((g) => (g as { datum?: string }).datum));
+    for (const a of axisIds) {
+      const at = this.doc.findIndex((g) => g.id === a);
+      if (!used.has(a) && at >= 0) this.doc.splice(at, 1);
+    }
+    if (axisIds.some((a) => !used.has(a))) this.build();
+    this.made.set(f.record.id, { id: `sw${f.record.id}`, kind: "cpattern", pattern: true });
+  }
+
+  /**
    * A mirror of features: a Mill mirror of the tool of each extrude, cut or revolve that it copies, across the plane
    * of the mirror. The faces of the copies in the stored solid name the features copied. The copies of a hole are
    * more positions of the hole, already read with it.
@@ -3377,7 +3468,7 @@ export class FeatureImporter {
     // copies the hole, and each copy finds the material at its own place (a hole up to the next material, drilled
     // before the pattern copied the plate it runs through, would find none). Copies that a mirror or a pattern of holes
     // alone made are positions.
-    const patterned = (w: NamePart[]): boolean => w.some((p) => this.tree.features.some((g) => g.record.id === p.feature && !this.folded.has(g.record.id) && (g.record.cls === "moLPattern_c" || /^LPattern\d+$/.test(g.record.name))));
+    const patterned = (w: NamePart[]): boolean => w.some((p) => this.tree.features.some((g) => g.record.id === p.feature && !this.folded.has(g.record.id) && (g.record.cls === "moLPattern_c" || g.record.cls === "moCirPattern_c" || /^(L|Cir)Pattern\d+$/.test(g.record.name))));
     // A split line cuts a face of the hole into pieces and names each piece after itself: the pieces are no holes.
     const pieced = (w: NamePart[]): boolean => w.some((p) => this.tree.features.some((g) => g.record.id === p.feature && (g.record.cls === "moPLine_c" || /^Split Line\d*$/.test(g.record.name))));
     for (const [k, e] of [...inst]) if (pieced(e.wrap) && inst.size > 1) inst.delete(k);
@@ -4230,6 +4321,28 @@ function onSurface(f: FaceMeta, g: SolidFace): boolean {
     return Math.abs(Math.abs(dot(f.axis.d, g.a)) - 1) < 1e-9 && Math.abs(f.axis.r - g.r) < 1e-6 * (1 + g.r) && pointOn(f.axis.p, { ...g, r: 0 });
   }
   return false;
+}
+
+/**
+ * The number of instances and the angles stored with a circular pattern. The dimensions of the record are doubles; the
+ * count is an integer in the low half of one (the other half is the start of the next record), so a value that is no
+ * angle (not in (0, 2 pi]) and holds a small integer in its low half may be the count (an integer of another meaning
+ * looks the same: the caller checks it against the copies in the part).
+ */
+export function circularParams(params: Record<string, number>): { count: number | undefined; angles: number[] } {
+  const angles: number[] = [];
+  let count: number | undefined;
+  const buf = new DataView(new ArrayBuffer(8));
+  for (const v of Object.values(params)) {
+    if (Number.isFinite(v) && Math.abs(v) > 1e-6 && Math.abs(v) < 2 * Math.PI + 1e-6) {
+      angles.push(Math.abs(v));
+      continue;
+    }
+    buf.setFloat64(0, v, true);
+    const n = buf.getUint32(0, true);
+    if (n >= 1 && n <= 1000 && count === undefined) count = n;
+  }
+  return { count, angles };
 }
 
 /** Read a SolidWorks part as Mill features. The geometry kernel must be loaded. */
