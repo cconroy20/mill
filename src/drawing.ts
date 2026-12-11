@@ -4,7 +4,7 @@
 import { R } from "./kernel/index.ts";
 import type { Prim, SheetPrim, TextPrim } from "./dxf.ts";
 import { primSegments, projectionPrims, writeDXF } from "./dxf.ts";
-import type { DimOverride, DrawingSettings, SheetSize, V2, V3 } from "./model.ts";
+import type { DetailView, DimOverride, DrawingSettings, SheetSize, V2, V3 } from "./model.ts";
 import { drawingOf, SCALES, SHEETS, scaleLabel, TOL_CLASSES } from "./model.ts";
 import type { ChamferNote, HoleNote } from "./holes.ts";
 import { threadSpec } from "./holes.ts";
@@ -3151,7 +3151,9 @@ function thinViews(body: any, meta: PartMeta, st: DrawingSettings, inv: Inventor
 export interface CheckRow {
   id: string;
   text: string;
-  fix?: { label: string; views?: Partial<DrawingSettings["views"]>; show?: string };
+  fix?: { label: string; views?: Partial<DrawingSettings["views"]>; show?: string; section?: "x" | "y"; sheet?: SheetSize; detail?: DetailView };
+  /** What to try by hand when no change the check can make calls the item out. */
+  hint?: string;
 }
 export interface CheckResult {
   rows: CheckRow[];
@@ -3169,7 +3171,7 @@ export function drawingCheck(body: any, meta: PartMeta, settings: Partial<Drawin
   // The changes are tried on the views drawn: those chosen for a new drawing of a thin part, if so.
   const st = { ...drawingOf(settings), views: { ...drawingOf(settings).views, ...first.views }, autoViews: false };
   const gaps = gapsOf(inv, first.cover);
-  const rows: CheckRow[] = gaps.map((g) => ({ ...g }));
+  const rows: CheckRow[] = gaps.map((g) => ({ id: g.id, text: g.text }));
   const open = () => rows.filter((r) => !r.fix);
   const attempt = (patch: Partial<DrawingSettings>, fix: CheckRow["fix"]) => {
     if (!open().length) return;
@@ -3189,7 +3191,50 @@ export function drawingCheck(body: any, meta: PartMeta, settings: Partial<Drawin
   }
   const NAMES: Record<AnyView, string> = { front: "Front", top: "Top", right: "Right", left: "Left", back: "Back", bottom: "Bottom" };
   for (const v of ALL_VIEWS) if (!st.views[v]) attempt({ views: { ...st.views, [v]: true } }, { label: `Turn On ${NAMES[v]}`, views: { [v]: true } });
+  if (!st.section) for (const axis of ["y", "x"] as const) attempt({ section: true, sectionAxis: axis }, { label: "Turn On Section", section: axis });
+  // A hole or boss drawn too small for its callouts: a detail view about the first of the group, twice the size, in a
+  // view drawn along its axis.
+  for (const g of gaps) {
+    if (!g.round || rows.find((r) => r.id === g.id)?.fix) continue;
+    const round = g.round;
+    for (const view of ALL_VIEWS) {
+      const m = AXMAP[view];
+      if (!st.views[view] || m.look !== round.axis) continue;
+      const detail: DetailView = { view, c: [m.u[1] * round.c[m.u[0]], m.v[1] * round.c[m.v[0]]], r: niceDetailRadius(4 * round.r), k: 2 };
+      attempt({ details: [...st.details, detail] }, { label: "Add Detail", detail });
+      if (rows.find((r) => r.id === g.id)?.fix) break;
+    }
+  }
+  // A larger sheet of the same series, at the same scale: more room between the views.
+  const series = SHEETS.filter((q) => /^A\d$/.test(q.size) === /^A\d$/.test(first.size));
+  const bigger = series[series.findIndex((q) => q.size === first.size) + 1];
+  if (bigger) attempt({ sheet: bigger.size, scale: first.scale }, { label: `Sheet ${bigger.size}`, sheet: bigger.size });
+  for (const r of rows) if (!r.fix) r.hint = checkHint(r.id, st);
   return { rows, notChecked: inv.other };
+}
+
+/** A round radius for a detail view: 1, 2, 2.5 or 5 times a power of ten, at least `v`. */
+function niceDetailRadius(v: number): number {
+  const p = 10 ** Math.floor(Math.log10(v));
+  return [1, 2, 2.5, 5, 10].map((k) => k * p).find((q) => q >= v - 1e-9) ?? 10 * p;
+}
+
+/** What to try by hand for an item that no change of the views, section, details or sheet calls out. */
+function checkHint(id: string, st: DrawingSettings): string {
+  const [kind, axis] = id.split(":");
+  const along = (k: number): string => {
+    const views = ALL_VIEWS.filter((v) => AXMAP[v].look === k);
+    return views.some((v) => st.views[v]) ? "" : `Turn on the ${views.map((v) => v[0].toUpperCase() + v.slice(1)).join(" or ")} view. `;
+  };
+  const room = "Drag the views apart or choose a larger scale to make room.";
+  if (kind === "extent" || kind === "level") return `${room} A view that shows the face edge-on gives the position of the face.`;
+  if (kind === "hole" || kind === "boss") {
+    const what = id.endsWith(":depth") ? "Section A-A through the hole shows the depth. " : "";
+    return `${along(Number(axis))}${what}${room}`;
+  }
+  if (kind === "radius") return `The radius is called out in a view that shows the rounded edge as an arc. ${room}`;
+  if (kind === "chamfer") return `The chamfer is called out in a view that shows the chamfer as a 45° line. ${room}`;
+  return room;
 }
 
 /**

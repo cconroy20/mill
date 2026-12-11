@@ -179,3 +179,12 @@ test("callout leaders do not cross each other, and callout text stays off every 
     eng.dispose();
   }
 });
+
+test("check: each item not called out comes with a fix or with what to try by hand", () => {
+  for (const [name, st] of [["backhole", {}], ["bottomhole", {}], ["holes", { sheet: "A", scale: 20 }], ["sidehole", { views: { front: false, top: true, right: false, left: false, back: false, bottom: false, iso: false } }]] as const) {
+    const { eng, inv, meta } = build(name);
+    const r = drawingCheck(eng.body, meta, st as any, inv);
+    for (const q of r.rows) assert.ok(q.fix || q.hint, `${name}: ${JSON.stringify(q)}`);
+    eng.dispose();
+  }
+});
