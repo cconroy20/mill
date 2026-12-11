@@ -28,10 +28,6 @@ Open:
 - Helix and thread parts. A drill-point cone under a 60° draft removes no material. A spring whose pitch changes fails the point check of 0.005 mm at the change of pitch.
 - Features of the test parts that do not read yet: a slanted wall and a cut that follows the contour of a wall.
 
-## Materials
-
-- The magnetism of each library material, shown in the panels and the parts list. The branch `magnetism` waits for review before the merge.
-
 ## Parked
 
 - DWG export.
