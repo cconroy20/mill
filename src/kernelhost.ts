@@ -123,8 +123,11 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         result = await assemblySTEP(placedBodies(payload.items)).arrayBuffer();
         transfer.push(result);
         break;
+      case "asmSheet":
+        result = assemblySheet(placedBodies(payload.items), payload.meta, payload.settings);
+        break;
       case "asmDrawing": {
-        // Three views of the assembly as placed, on the same sheet as a part drawing.
+        // The assembly as placed, on the same sheet as a part drawing.
         const sheet = assemblySheet(placedBodies(payload.items), payload.meta, payload.settings);
         if (payload.format === "pdf") {
           result = sheetToPDF(sheet, payload.meta.name).buffer;

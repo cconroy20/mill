@@ -10,11 +10,11 @@ import type { SheetView } from "./model.ts";
 import type { ChamferNote, HoleNote } from "./holes.ts";
 import { threadSpec } from "./holes.ts";
 import { fitDeviations } from "./fits.ts";
-import { clipToCircle, convexHull, DETAIL_LETTERS, FreeSpace } from "./detail.ts";
+import { clipToCircle, convexHull, DETAIL_LETTERS, FreeSpace, growConvex, offsetConvex, placeConvex } from "./detail.ts";
 import { textWidth, writePDFPages } from "./pdf.ts";
 import { AXIS_NAME, gapsOf, Joiner, MAX_SLOPE_DIRS } from "./drawcheck.ts";
 import type { Axis, Cover, Inventory, Slope } from "./drawcheck.ts";
-import { shadeIso } from "./shade.ts";
+import { isoX, isoY, shadeIso } from "./shade.ts";
 import { FLATNESS, MMC, PERPENDICULAR, POSITION, PROFILE, symbolAdvance, symbolStrokes } from "./symbols.ts";
 import { viewOffsets } from "./drawlayout.ts";
 export { moveAlone, moveAll, viewOffsets } from "./drawlayout.ts";
@@ -31,11 +31,16 @@ export interface PartMeta {
   chamfers?: ChamferNote[];
   /** An assembly drawing: the title block reads ASSEMBLY, and the sheet carries a parts list and balloons. */
   assembly?: AsmSheetInfo;
+  /** The mass of an assembly in grams, for the title block, when each of its parts has one. */
+  massG?: number;
 }
 
 /** One row of the parts list of an assembly drawing. */
 export interface AsmRow {
   item: number;
+  /** The part number: the drawing number of a made part, the catalog number of a bought one. */
+  number?: string;
+  /** The description of the item (by default the name of the part). */
   name: string;
   qty: number;
   material: string;
@@ -45,8 +50,11 @@ export interface AsmSheetInfo {
   rows: AsmRow[];
   /** Item number of each part id (assemblySheet reads it to find the balloon targets). */
   itemOf?: Record<string, number>;
-  /** One balloon per item: the point on a visible edge of the part, in the coordinates of the isometric projection. */
-  balloons?: { item: number; p: V2 }[];
+  /**
+   * One balloon per item: the point on a visible edge of the part, in the coordinates of the isometric projection,
+   * and other such points, for the sheet to aim at the one nearest the edge of the view.
+   */
+  balloons?: { item: number; p: V2; alt?: V2[] }[];
 }
 
 export type { ChamferNote };
@@ -77,6 +85,11 @@ export interface ViewPrims {
   /** What the drawing must call out (drawcheck.ts); without it the sheet adds no dimensions for missed faces. */
   inv?: Inventory;
   iso?: Prim[];
+  /**
+   * The extents of the solid, for a sheet with the isometric view alone: the top, front and right views are then not
+   * projected and are empty.
+   */
+  box?: { lo: V3; hi: V3 };
   /** The shaded picture of the part for the isometric view (shade.ts), `px` pixels along the longer side. */
   shade?: (px: number) => Shade | null;
   section?: SectionData;
@@ -1044,6 +1057,8 @@ interface Item {
   implied?: { axis: Axis; a: number; b: number }[];
   /** A basic dimension (geometric tolerancing): it locates a feature from a datum, and a frame tolerates the feature. */
   basic?: boolean;
+  /** A reference dimension, drawn in parentheses: the overall sizes of an assembly. */
+  ref?: boolean;
 }
 
 /** The label of a dimension of a stack, with the count of the features it locates. */
@@ -1051,6 +1066,7 @@ function itemLabel(it: Item, st: DrawingSettings): Label {
   const ov = it.key ? st.overrides[it.key] : undefined;
   const l = labelOf(it.value, ov, st);
   if (it.basic && !ov?.tol && !ov?.fit) l.box = 0;
+  if (it.ref) l.main = `(${l.main})`;
   if (!it.count || it.count < 2) return l;
   const pre = `${it.count}X `;
   return { ...l, main: pre + l.main, ...(l.box !== undefined ? { box: pre.length } : {}) };
@@ -1367,7 +1383,7 @@ function veesOf(vis: Prim[], eps: number, minLen: number): { vees: Vee[]; rest: 
 }
 
 /** Choose the automatic dimensions of the shown views. Nothing is dimensioned twice. */
-function extract(vw: Partial<Record<AnyView, { vis: Prim[]; hid: Prim[] }>>, ext: Ext, st: DrawingSettings, holeDias: Set<string>, inv?: Inventory): Extracted {
+function extract(vw: Partial<Record<AnyView, { vis: Prim[]; hid: Prim[] }>>, ext: Ext, st: DrawingSettings, holeDias: Set<string>, inv?: Inventory, sizesOnly = false): Extracted {
   const stacks = Object.fromEntries(ALL_VIEWS.map((v) => [v, { left: [], right: [], top: [], bottom: [] }])) as unknown as Extracted["stacks"];
   const diag = Math.hypot(ext.x1 - ext.x0, ext.y1 - ext.y0, ext.z1 - ext.z0) || 1;
   const tol = 1e-4 * diag;
@@ -1393,6 +1409,11 @@ function extract(vw: Partial<Record<AnyView, { vis: Prim[]; hid: Prim[] }>>, ext
   else if (vw.right) overall("right", "bottom", "y");
   else if (vw.left) overall("left", "bottom", "y");
   else if (vw.bottom) overall("bottom", "right", "y");
+  // A drawing of an assembly gives only the overall sizes, for reference; each part has a drawing of its own.
+  if (sizesOnly) {
+    for (const v of ALL_VIEWS) for (const sd of SIDES) for (const it of stacks[v][sd]) it.ref = true;
+    return { stacks, radii: new Map(), patterns: [] };
+  }
 
   // Circle centers: one dimension per distinct coordinate and view.
   const feats: Partial<Record<AnyView, Feature[]>> = {};
@@ -2174,7 +2195,7 @@ interface Plan {
 }
 
 function titleBlockHeight(meta: PartMeta, st: DrawingSettings): number {
-  return 14 + (meta.material || st.quantity.trim() ? 11 : 0) + tolRowHeight(st) + 11 + 11;
+  return 14 + (meta.material || meta.massG !== undefined || st.quantity.trim() ? 11 : 0) + tolRowHeight(st) + 11 + 11;
 }
 
 const TOLBLOCK_H = 3.5; // entries of the tolerance block: capitals 2.5 mm tall
@@ -2288,22 +2309,83 @@ function zoneAt(w: number, h: number, p: V2): string {
   return `${String.fromCharCode(65 + j)}${ncol - i}`;
 }
 
-const LIST_ROW = 7; // height of a row of the parts list
+const LIST_ROW = 7; // height of a row of the parts list with one line of text
+const LIST_LINE = 4.6; // each further line of a row
 const LIST_MAX = 12; // the rows of the list, the header and the row that counts the rest not included
 const LIST_GAP = 7; // the list stands this far above the title block
+/** The columns of the parts list, as wide together as the title block under it. */
+const LIST_COLS = [
+  { w: 14, head: "ITEM" },
+  { w: 34, head: "PART NUMBER" },
+  { w: 52, head: "DESCRIPTION" },
+  { w: 36, head: "MATERIAL" },
+  { w: 14, head: "QTY" },
+];
 
-/** The rows the parts list shows: all of them, or the first rows and one that counts the rest. */
-function listLines(meta: PartMeta): { rows: AsmRow[]; more: number } | null {
-  const rows = meta.assembly?.rows;
-  if (!rows?.length) return null;
-  if (rows.length <= LIST_MAX) return { rows, more: 0 };
-  return { rows: rows.slice(0, LIST_MAX - 1), more: rows.length - (LIST_MAX - 1) };
+/**
+ * The text of a cell of the parts list in at most two lines, broken at spaces: at the full height if it fits, else
+ * smaller, down to 2.8 mm; a line still too long is cut short with "~".
+ */
+function listCell(value: string, w: number): { lines: string[]; h: number } {
+  const room = w - 3;
+  const words = value.split(/\s+/).filter(Boolean);
+  const wrap = (h: number): string[] => {
+    const lines: string[] = [];
+    let cur = "";
+    for (const word of words) {
+      const next = cur ? `${cur} ${word}` : word;
+      if (!cur || textWidth(next, h) <= room || lines.length === 1) cur = next;
+      else {
+        lines.push(cur);
+        cur = word;
+      }
+    }
+    if (cur) lines.push(cur);
+    return lines;
+  };
+  let h = TEXT_H;
+  let lines = wrap(h);
+  while (h > 2.8 && lines.some((l) => textWidth(l, h) > room)) {
+    h -= 0.2;
+    lines = wrap(h);
+  }
+  lines = lines.map((l) => {
+    let t = l;
+    while (t.length > 1 && textWidth(t, h) > room) t = t.slice(0, -2) + "~";
+    return t;
+  });
+  return { lines, h };
+}
+
+interface ListLayout {
+  /** The header, then each row shown: the lines of each cell and the height of the row. */
+  rows: { cells: { lines: string[]; h: number }[]; h: number }[];
+  /** The parts not shown, counted in a last row. */
+  more: number;
+  h: number;
+}
+const listCache = new WeakMap<AsmSheetInfo, ListLayout | null>();
+
+/** The parts list: the header and all the rows, or the first rows and one that counts the rest. */
+function listLines(meta: PartMeta): ListLayout | null {
+  const asm = meta.assembly;
+  if (!asm?.rows.length) return null;
+  if (listCache.has(asm)) return listCache.get(asm)!;
+  const shown = asm.rows.length <= LIST_MAX ? asm.rows : asm.rows.slice(0, LIST_MAX - 1);
+  const more = asm.rows.length - shown.length;
+  const texts = [LIST_COLS.map((k) => k.head), ...shown.map((r) => [String(r.item), caps(r.number ?? ""), caps(r.name), caps(r.material), String(r.qty)])];
+  const rows = texts.map((t) => {
+    const cells = t.map((v, i) => listCell(v, LIST_COLS[i].w));
+    return { cells, h: LIST_ROW + (Math.max(...cells.map((q) => q.lines.length)) - 1) * LIST_LINE };
+  });
+  const out = { rows, more, h: rows.reduce((t, r) => t + r.h, 0) + (more ? LIST_ROW : 0) };
+  listCache.set(asm, out);
+  return out;
 }
 
 /** Height of the parts list with its header, or 0 for a part drawing. */
 function listHeight(meta: PartMeta): number {
-  const l = listLines(meta);
-  return l ? LIST_ROW * (1 + l.rows.length + (l.more ? 1 : 0)) : 0;
+  return listLines(meta)?.h ?? 0;
 }
 
 /** Arrange the shown views for one sheet and scale; null when they do not fit outside the title block. */
@@ -2382,66 +2464,130 @@ function isoDate(): string {
 }
 
 export const BALLOON_R = 4.5; // radius of an item balloon on the sheet
+const BALLOON_GAP = 5; // the outline of the view to the nearest point of a balloon on the ring
+const BALLOON_ROOM = 2 * BALLOON_R + BALLOON_GAP; // the ring of balloons beyond the box of the view
+const BALLOON_COUNT_W = 10; // a count such as "6X" beside a balloon
+const ISO_PAD = 4; // clear space kept around the main isometric view
+
+/** A balloon: its item, the point it aims at (in the coordinates of the isometric projection) and the count of the item. */
+interface BalloonSpec {
+  item: number;
+  p: V2;
+  /** Other points on the part; the balloon aims at the one of all nearest the outline of the view. */
+  alt?: V2[];
+  qty?: number;
+  /** Put by hand: the center of the balloon, paper mm from the center of the view. */
+  at?: V2;
+}
 
 /**
- * Item balloons around the isometric view: a circle with the item number, joined by a leader to a dot on the part.
- * `toPaper` maps a point of the projection to the sheet. The circles stand on a rectangle around the view, in the
- * order of their direction from the center of the view, and are spread so that no two touch.
+ * Item balloons around the isometric view: a circle with the item number, joined by a leader to an arrowhead on an
+ * edge of the part, and the count of the item ("6X") beside a balloon whose item occurs more than once. `outline` is
+ * the convex outline of the view on the sheet, counterclockwise; `toPaper` maps a point of the projection to the sheet.
+ * The circles stand on a ring a little outside the outline, in the order of their direction from the middle of the
+ * view, and are spread so that no two touch. A count on the top or bottom of the ring stands after its balloon,
+ * counterclockwise, in room kept for it; one on a side stands outside its balloon. A balloon put by hand stays where
+ * it was put. Each balloon is listed in `c.dims`, to be dragged.
  */
-function drawBalloons(c: Ctx, balloons: { item: number; p: V2 }[], view: Box, toPaper: (q: V2) => V2): void {
-  const m = BALLOON_R + 3;
-  const cx = (view.x0 + view.x1) / 2;
-  const cy = (view.y0 + view.y1) / 2;
-  const hw = (view.x1 - view.x0) / 2 + m;
-  const hh = (view.y1 - view.y0) / 2 + m;
-  const per = 4 * (hw + hh);
-  // Position along the rectangle, from the middle of the right side, counterclockwise.
+function drawBalloons(c: Ctx, balloons: BalloonSpec[], outline: V2[], toPaper: (q: V2) => V2): void {
+  const ring = offsetConvex(outline, BALLOON_R + BALLOON_GAP);
+  const cx = outline.reduce((t, p) => t + p[0], 0) / outline.length;
+  const cy = outline.reduce((t, p) => t + p[1], 0) / outline.length;
+  const n = ring.length;
+  const lens = ring.map((p, i) => Math.hypot(ring[(i + 1) % n][0] - p[0], ring[(i + 1) % n][1] - p[1]));
+  const per = lens.reduce((t, l) => t + l, 0);
+  // Position along the ring, from its first corner, counterclockwise.
   const at = (u: number): V2 => {
     let t = ((u % per) + per) % per;
-    if (t <= hh) return [cx + hw, cy + t];
-    t -= hh;
-    if (t <= 2 * hw) return [cx + hw - t, cy + hh];
-    t -= 2 * hw;
-    if (t <= 2 * hh) return [cx - hw, cy + hh - t];
-    t -= 2 * hh;
-    if (t <= 2 * hw) return [cx - hw + t, cy - hh];
-    t -= 2 * hw;
-    return [cx + hw, cy - hh + t];
+    for (let i = 0; i < n; i++) {
+      if (t <= lens[i] || i === n - 1) {
+        const k = lens[i] ? Math.min(1, t / lens[i]) : 0;
+        const a = ring[i];
+        const b = ring[(i + 1) % n];
+        return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k];
+      }
+      t -= lens[i];
+    }
+    return ring[0];
   };
   const along = (d: V2): number => {
-    // Where the ray from the center along d leaves the rectangle.
-    const k = Math.min(Math.abs(d[0]) > 1e-9 ? hw / Math.abs(d[0]) : Infinity, Math.abs(d[1]) > 1e-9 ? hh / Math.abs(d[1]) : Infinity);
-    const x = d[0] * k;
-    const y = d[1] * k;
-    if (Math.abs(x - hw) < 1e-9) return y >= 0 ? y : per + y;
-    if (Math.abs(y - hh) < 1e-9) return hh + (hw - x);
-    if (Math.abs(x + hw) < 1e-9) return hh + 2 * hw + (hh - y);
-    return hh + 2 * hw + 2 * hh + (x + hw);
+    // Where the ray from the middle along d leaves the ring.
+    let u0 = 0;
+    for (let i = 0; i < n; i++) {
+      const a = ring[i];
+      const b = ring[(i + 1) % n];
+      const e: V2 = [b[0] - a[0], b[1] - a[1]];
+      const den = d[0] * e[1] - d[1] * e[0];
+      if (Math.abs(den) > 1e-12) {
+        const s = ((a[0] - cx) * e[1] - (a[1] - cy) * e[0]) / den;
+        const w = ((a[0] - cx) * d[1] - (a[1] - cy) * d[0]) / den;
+        if (s > 0 && w >= -1e-9 && w <= 1 + 1e-9) return u0 + Math.max(0, Math.min(1, w)) * lens[i];
+      }
+      u0 += lens[i];
+    }
+    return 0;
+  };
+  // The point nearest the outline, for a short leader. Points up to 4 mm inside count alike; a point on the outline
+  // itself counts as a little deeper, since its arrowhead would touch the silhouette.
+  const depth = (q: V2) => {
+    const d = Math.min(...outline.map((o, i) => distToSeg(q, o, outline[(i + 1) % outline.length])));
+    return d < 1.5 ? 5.5 - d : Math.max(d, 4);
   };
   const items = balloons.map((b) => {
-    const a = toPaper(b.p);
+    const cands = [b.p, ...(b.alt ?? [])].map(toPaper);
+    const a = cands.reduce((best, q) => (depth(q) < depth(best) - 1e-6 ? q : best));
     const dx = a[0] - cx;
     const dy = a[1] - cy;
-    const n = Math.hypot(dx, dy) || 1;
-    return { item: b.item, a, u: along([dx / n || 1, dy / n]) };
+    const len = Math.hypot(dx, dy) || 1;
+    return { ...b, a, u: along([dx / len || 1, dy / len]) };
   });
-  items.sort((x, y) => x.u - y.u);
-  const gap = 2 * BALLOON_R + 2;
-  for (let i = 1; i < items.length; i++) items[i].u = Math.max(items[i].u, items[i - 1].u + gap);
-  // If the last ones ran past the start of the first, shift the whole run back.
-  const over = items.length ? items[items.length - 1].u + gap - (items[0].u + per) : 0;
-  if (over > 0) for (let i = items.length - 1, k = 0; i >= 0 && k < items.length; i--, k++) items[i].u -= over;
+  // The balloons placed by the sheet share the ring; those put by hand stand apart from it.
+  const onRing = items.filter((b) => !b.at).sort((x, y) => x.u - y.u);
+  const want = onRing.map((b) => b.u);
+  // The direction of the ring at u, counterclockwise: a count goes along a ring that runs across the sheet.
+  const tangent = (u: number): V2 => {
+    const p = at(u - 0.5);
+    const q = at(u + 0.5);
+    const l = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+    return [(q[0] - p[0]) / l, (q[1] - p[1]) / l];
+  };
+  const countText = (b: { qty?: number }) => ((b.qty ?? 1) > 1 ? `${b.qty}X` : "");
+  const across = (u: number) => Math.abs(tangent(u)[0]) > 0.7;
+  const room = (b: (typeof onRing)[number]) => 2 * BALLOON_R + 2 + (countText(b) && across(b.u) ? textWidth(countText(b), TEXT_H) + 1.2 : 0);
+  // Spread twice: the room for a count depends on where its balloon ends up.
+  for (let pass = 0; pass < 2; pass++) {
+    onRing.forEach((b, i) => (b.u = want[i]));
+    for (let i = 1; i < onRing.length; i++) onRing[i].u = Math.max(onRing[i].u, onRing[i - 1].u + room(onRing[i - 1]));
+    // If the last ones ran past the start of the first, shift the whole run back.
+    const last = onRing[onRing.length - 1];
+    const over = onRing.length ? last.u + room(last) - (onRing[0].u + per) : 0;
+    if (over > 0) for (const b of onRing) b.u -= over;
+  }
   for (const b of items) {
-    const P = at(b.u);
+    const key = `balloon:${b.item}`;
+    const P: V2 = b.at ? [cx + b.at[0], cy + b.at[1]] : at(b.u);
     const dx = b.a[0] - P[0];
     const dy = b.a[1] - P[1];
     const n = Math.hypot(dx, dy) || 1;
-    c.add({ t: "line", a: [P[0] + (dx / n) * BALLOON_R, P[1] + (dy / n) * BALLOON_R], b: b.a, layer: dimLayer }, false);
-    c.add({ t: "circle", c: b.a, r: 0.5, layer: dimLayer }, false);
-    c.add({ t: "circle", c: P, r: BALLOON_R, layer: dimLayer }, false);
+    const dir: V2 = [dx / n, dy / n];
+    // A balloon set down on its own target has no leader.
+    if (n > BALLOON_R + ARROW_L) {
+      c.add({ t: "line", a: [P[0] + dir[0] * BALLOON_R, P[1] + dir[1] * BALLOON_R], b: b.a, layer: dimLayer }, false, key);
+      arrow(c, b.a, dir, key);
+    }
+    c.add({ t: "circle", c: P, r: BALLOON_R, layer: dimLayer }, false, key);
     const label = String(b.item);
     const h = label.length > 2 ? TEXT_H * 0.75 : TEXT_H;
-    c.add({ t: "text", p: [P[0], P[1] - (CAP * h) / 2], h, s: label, align: "c", layer: "TITLE" }, false);
+    c.add({ t: "text", p: [P[0], P[1] - (CAP * h) / 2], h, s: label, align: "c", layer: "TITLE" }, false, key);
+    // The count: after the balloon along a ring that runs across the sheet, else on the side away from the view;
+    // clear of the leader either way.
+    if (countText(b)) {
+      const t = b.at ? null : tangent(b.u);
+      let right = t && Math.abs(t[0]) > 0.7 ? t[0] > 0 : P[0] >= cx;
+      if (right ? dir[0] > 0.7 : dir[0] < -0.7) right = !right;
+      c.add({ t: "text", p: [P[0] + (right ? 1 : -1) * (BALLOON_R + 1.2), P[1] - (CAP * TEXT_H) / 2], h: TEXT_H, s: countText(b), align: right ? "l" : "r", layer: "TITLE" }, false, key);
+    }
+    c.dims.push({ key, desc: `Balloon of item ${b.item}`, text: (b.qty ?? 1) > 1 ? `${b.item} (${b.qty}X)` : label, grp: c.grp, drag: "xy", anchor: [P[0] - cx, P[1] - cy] });
   }
 }
 
@@ -2498,6 +2644,9 @@ const isFull = (p: Prim): p is Extract<Prim, { t: "circle" }> => p.t === "circle
 /** Lay out the sheet from the projected views. `opts` are the drawing settings (missing fields take the defaults). */
 export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSettings>): Sheet {
   const st0 = drawingOf(opts);
+  // A drawing of an assembly: the overall sizes for reference, the parts list and the balloons, and none of the
+  // dimensions, callouts and detail views of a part.
+  const asm = !!meta.assembly;
   const top = clean(views.top);
   const frontFull = clean(views.front);
   // Holes along z: their seam lines show in the right view at the hole centers (y).
@@ -2510,14 +2659,16 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const bF = boxOf(vis(frontFull));
   const bT = boxOf(vis(top));
   const bR = boxOf(vis(rightFull));
-  const ext: Ext = {
-    x0: Math.min(bF.x0, bT.x0),
-    x1: Math.max(bF.x1, bT.x1),
-    y0: Math.min(bT.y0, bR.x0),
-    y1: Math.max(bT.y1, bR.x1),
-    z0: Math.min(bF.y0, bR.y0),
-    z1: Math.max(bF.y1, bR.y1),
-  };
+  const ext: Ext = views.box && !frontFull.length
+    ? { x0: views.box.lo[0], x1: views.box.hi[0], y0: views.box.lo[1], y1: views.box.hi[1], z0: views.box.lo[2], z1: views.box.hi[2] }
+    : {
+        x0: Math.min(bF.x0, bT.x0),
+        x1: Math.max(bF.x1, bT.x1),
+        y0: Math.min(bT.y0, bR.x0),
+        y1: Math.max(bT.y1, bR.x1),
+        z0: Math.min(bF.y0, bR.y0),
+        z1: Math.max(bF.y1, bR.y1),
+      };
   const geo: Geo = { W: ext.x1 - ext.x0, D: ext.y1 - ext.y0, H: ext.z1 - ext.z0 };
 
   // Geometric tolerancing takes the faces of a part, which a drawing of an assembly does not have. A part is turned
@@ -2557,7 +2708,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // Automatic dimensions, minus the ones the user hid.
   const noteKey = (d: number) => fmtDim(d);
   const holeDias = new Set((meta.holes ?? []).flatMap((n) => [noteKey(n.dia), ...n.aux.map(noteKey)]));
-  const all = extract(data, ext, st, holeDias, views.inv);
+  const all = extract(data, ext, st, holeDias, views.inv, asm);
   const hiddenDims: DimInfo[] = [];
   const stacks = all.stacks;
   for (const v of ALL_VIEWS) {
@@ -2605,8 +2756,17 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const k = st.onSheet?.[v];
     return typeof k === "number" && Number.isFinite(k) && k >= 1 ? Math.min(N, Math.floor(k)) - 1 : undefined;
   };
-  const drawn = ALL_VIEWS.filter((v) => fitShown[v]);
   const hasIso = st.views.iso && !!views.iso;
+  const isoVis = hasIso ? vis(clean(views.iso!)) : [];
+  /** The outline of the isometric view: the convex hull of its lines, from the lower left corner of their box. */
+  const isoHull: V2[] = (() => {
+    if (!isoVis.length) return [];
+    const b = boxOf(isoVis);
+    return convexHull(isoVis.flatMap((p) => primSegments(p)).flatMap(([a, c]): V2[] => [[a[0] - b.x0, a[1] - b.y0], [c[0] - b.x0, c[1] - b.y0]]));
+  })();
+  // Without projected views the isometric view is the main view of the sheet, drawn at the scale of the sheet.
+  const isoMain = !anyOrtho && isoVis.length > 0;
+  const drawn = isoMain ? [] : ALL_VIEWS.filter((v) => fitShown[v]);
   const isoPin = hasIso ? pinOf("iso") : undefined;
   // Sheets that hold something besides the projected views, and the isometric view free to fill an empty sheet.
   const holds = new Set<number>();
@@ -2699,12 +2859,37 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     rec(0);
     return best;
   };
+  // The main isometric view takes the sheet and scale at which it finds clear space on the sheet, with room around it for
+  // the balloons of an assembly.
+  const balloonCount = (meta.assembly?.balloons ?? []).length;
+  const isoMx = ISO_PAD + (balloonCount ? BALLOON_ROOM + BALLOON_COUNT_W : 0);
+  const isoMy = ISO_PAD + (balloonCount ? BALLOON_ROOM : 0);
+  /**
+   * The box of the main isometric view at scale q on the first sheet, nearest the middle of the sheet, with the outline
+   * of the view (grown by the room for the balloons) clear of the blocks of the sheet; the outline, on the sheet. An
+   * outline keeps the empty corners of the view's box free, so the view can reach over the parts list.
+   */
+  const isoSpotAt = (sh: { w: number; h: number }, q: number, notes: boolean): { box: Box; foot: V2[] } | null => {
+    const bI = boxOf(isoVis);
+    const bl = sheetBlocks(meta, st, sh.w, sh.h);
+    const foot = growConvex(isoHull.map((p): V2 => [p[0] * q, p[1] * q]), isoMx, isoMy);
+    const area: Box = { x0: MARGIN + PAD, y0: MARGIN + PAD, x1: sh.w - MARGIN - PAD, y1: sh.h - MARGIN - PAD };
+    const fb = { x0: Math.min(...foot.map((p) => p[0])), x1: Math.max(...foot.map((p) => p[0])), y0: Math.min(...foot.map((p) => p[1])), y1: Math.max(...foot.map((p) => p[1])) };
+    const want: V2 = [(area.x0 + area.x1 - fb.x0 - fb.x1) / 2, (area.y0 + area.y1 - fb.y0 - fb.y1) / 2];
+    const t = placeConvex(foot, area, blockList(notes ? bl : { ...bl, notes: null }), want);
+    if (!t) return null;
+    return { box: { x0: t[0], y0: t[1], x1: t[0] + (bI.x1 - bI.x0) * q, y1: t[1] + (bI.y1 - bI.y0) * q }, foot: foot.map((p): V2 => [p[0] + t[0], p[1] + t[1]]) };
+  };
+  const fitAt = (sh: { size: SheetSize; w: number; h: number }, q: number): Spread | null => {
+    const sp = spreadAt(sh, q);
+    return sp && (!isoMain || isoSpotAt(sh, q, false)) ? sp : null;
+  };
   let spread: Spread | null = null;
   if (st.sheet === "auto") {
     outer: for (const group of [ansi.slice(0, 2), ansi.slice(2, 3), ansi.slice(3)]) {
       for (const s of scales) {
         for (const sh of group) {
-          spread = spreadAt(sh, s);
+          spread = fitAt(sh, s);
           if (spread) break outer;
         }
       }
@@ -2716,7 +2901,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   } else {
     const sh = SHEETS.find((q) => q.size === st.sheet) ?? SHEETS[0];
     for (const s of scales) {
-      spread = spreadAt(sh, s);
+      spread = fitAt(sh, s);
       if (spread) break;
     }
     if (!spread) spread = spreadAt(sh, scales[scales.length - 1], true);
@@ -2730,7 +2915,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const { scale: s, sheet } = plans[0];
   const blocks = sheetBlocks(meta, st, sheet.w, sheet.h);
   if (blocks.notes) {
-    const withNotes = plans[0].fits ? arrangeSheet(0, sheet, s, membersOf(0), false, true) : null;
+    const withNotes = plans[0].fits && (!isoMain || isoSpotAt(sheet, s, true)) ? arrangeSheet(0, sheet, s, membersOf(0), false, true) : null;
     if (withNotes) plans[0] = withNotes;
     else blocks.notes = null;
   }
@@ -2764,7 +2949,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     });
   };
   const enlarged = new Map<AnyView, number>();
-  if (anyOrtho) {
+  if (anyOrtho && !asm) {
     for (const v of drawn) {
       if (v === "front" || v === secName) continue;
       const asked = viewScaleOf(v);
@@ -2921,7 +3106,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
 
   // Center marks of circles: a solid cross at the center and, round a circle large enough, center-line arms past a
   // gap that reach CM_OVER beyond the circle. A small circle gets the cross alone, reaching CM_OVER beyond it.
-  for (const pv of placed) {
+  for (const pv of asm ? [] : placed) {
     use(pv.pg);
     c.grp = `view:${pv.name}`;
     const rg = rangeOf(pv.name, ext);
@@ -3094,7 +3279,6 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
 
   // The free corner for the isometric view on sheet k: right of the top view, above the right view, clear of the
   // title block.
-  const isoVis = hasIso ? vis(clean(views.iso!)) : [];
   const sheetArea: Box = { x0: MARGIN + PAD, y0: MARGIN + PAD, x1: sheet.w - MARGIN - PAD, y1: sheet.h - MARGIN - PAD };
   // The corner is found from the views in projection; the enlarged views keep it clear as detail views do.
   const pvOn = (k: number, n: AnyView) => placed.find((p) => p.name === n && p.pg === k && !enlarged.has(n));
@@ -3123,7 +3307,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   };
   // The isometric view stands on the sheet it was put on, or on the sheet with the most room for it.
   const roomOf = (q: Box) => Math.min(q.x1 - q.x0, q.y1 - q.y0);
-  const isoK = !isoVis.length ? 0 : (isoPin ?? pages.reduce((b, pg) => (roomOf(isoRegion(pg.k)) > roomOf(isoRegion(b)) + 1e-6 ? pg.k : b), 0));
+  const isoK = !isoVis.length ? 0 : (isoPin ?? (isoMain ? 0 : pages.reduce((b, pg) => (roomOf(isoRegion(pg.k)) > roomOf(isoRegion(b)) + 1e-6 ? pg.k : b), 0)));
 
   // Detail views: a circle with its letter on the view, and the lines inside the circle drawn again larger in free
   // space near the view, inside a circle of their own, over the label DETAIL B (2:1). They are placed before the
@@ -3131,6 +3315,10 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const detailBoxes: Box[][] = pages.map(() => []);
   // An enlarged view with its dimensions, its label and the room kept around them for its callouts.
   const bigBoxes: Box[][] = pages.map(() => []);
+  // The main isometric view keeps its place on the first sheet, with the ring of balloons about it; the notes and the
+  // details placed next keep clear of it.
+  const isoMainSpot = isoMain && (isoPin ?? 0) === 0 ? isoSpotAt(sheet, s, !!blocks.notes) : null;
+  const isoMainBox = isoMainSpot?.box ?? null;
   for (const pv of placed) {
     if (!enlarged.has(pv.name)) continue;
     const d = depthsOf(pv.s)[pv.name];
@@ -3148,6 +3336,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     for (const pv of placed) if (pv.pg === k) space.box(pv.pb.x0, pv.pb.y0, pv.pb.x1, pv.pb.y1);
     for (const b of pg.blockBoxes) space.box(b.x0 - 5, b.y0 - 5, b.x1 + 5, b.y1 + 5);
     for (const b of bigBoxes[k]) space.box(b.x0, b.y0, b.x1, b.y1);
+    if (k === 0 && isoMainSpot) space.polygon(isoMainSpot.foot);
     return space;
   };
 
@@ -3192,7 +3381,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // a circle up to 72 mm across, and the number of grooves under the label ("11 PLACES"). The angles of the grooves
   // stand in the detail.
   const grooveDetails = new Map<string, GrooveDetail>();
-  {
+  if (!asm) {
     const seen = new Set<string>();
     const order: AnyView[] = ["front", "top", "right", "left", "back", "bottom"];
     for (const pv of [...placed].sort((p, q) => order.indexOf(p.name) - order.indexOf(q.name))) {
@@ -3357,8 +3546,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   if (isoVis.length) {
     use(isoK);
     const bI = boxOf(isoVis);
-    let reg = isoRegion(isoK);
-    for (const b0 of detailBoxes[isoK]) {
+    let reg = isoMainBox ?? isoRegion(isoK);
+    for (const b0 of isoMainBox ? [] : detailBoxes[isoK]) {
       const b = inflate(b0, 4);
       if (!boxesHit(b, reg)) continue;
       const left = { ...reg, x1: Math.min(reg.x1, b.x0) };
@@ -3369,7 +3558,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     }
     // A corner too small for the view, as where an enlarged view stands in it, gives way to the clear space nearest
     // the corner, at the largest size that finds one. The callouts placed later keep room beside the views.
-    if (!(reg.x1 - reg.x0 >= 40 && reg.y1 - reg.y0 - 8 >= 40) && !mv.iso && !scaleOf("iso") && !(meta.assembly?.balloons ?? []).length) {
+    if (!isoMainBox && !(reg.x1 - reg.x0 >= 40 && reg.y1 - reg.y0 - 8 >= 40) && !mv.iso && !scaleOf("iso") && !(meta.assembly?.balloons ?? []).length) {
       const space = freeSpace(isoK);
       for (const pv of placed) if (pv.pg === isoK) space.box(pv.pb.x0 - 12, pv.pb.y0 - 12, pv.pb.x1 + 12, pv.pb.y1 + 12);
       for (const b of detailBoxes[isoK]) space.box(b.x0 - 4, b.y0 - 4, b.x1 + 4, b.y1 + 4);
@@ -3394,27 +3583,43 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const rh = ry1 - ry0 - 8;
     const isoAt = mv.iso;
     const isoScale = scaleOf("iso");
-    if ((rw >= 40 && rh >= 40) || isoAt || isoScale) {
+    if (isoMainBox || (rw >= 40 && rh >= 40) || isoAt || isoScale) {
       c.grp = "view:iso";
       // Balloons stand in a ring around the view, so the view takes less of the free corner.
       const balloons = meta.assembly?.balloons ?? [];
       const fill = balloons.length ? 0.62 : 0.9;
       // Moved by hand into a corner too small for the view at the sheet scale: drawn about 60 mm across.
       const room = rw >= 40 && rh >= 40 ? [rw, rh] : [60 / fill, 60 / fill];
-      const si = isoScale ?? Math.min(s, (fill * room[0]) / (bI.x1 - bI.x0), (fill * room[1]) / (bI.y1 - bI.y0));
+      const si = isoScale ?? (isoMainBox ? s : Math.min(s, (fill * room[0]) / (bI.x1 - bI.x0), (fill * room[1]) / (bI.y1 - bI.y0)));
       const iw = (bI.x1 - bI.x0) * si;
       const ih = (bI.y1 - bI.y0) * si;
-      const ox = isoAt ? isoAt[0] - iw / 2 : rx0 + (rw - iw) / 2;
-      const oy = isoAt ? isoAt[1] - ih / 2 : ry0 + 8 + (rh - ih) / 2;
+      const ox = isoAt ? isoAt[0] - iw / 2 : isoMainBox ? (rx0 + rx1 - iw) / 2 : rx0 + (rw - iw) / 2;
+      const oy = isoAt ? isoAt[1] - ih / 2 : isoMainBox ? (ry0 + ry1 - ih) / 2 : ry0 + 8 + (rh - ih) / 2;
       P.handles.push({ grp: c.grp, box: { x0: ox, y0: oy, x1: ox + iw, y1: oy + ih }, drag: "xy", scale: si });
       // The faces in the colors of the working 3D view, under the lines: about 300 pixels to the inch on paper.
       const px = Math.min(2400, Math.max(800, Math.ceil((Math.max(iw, ih) * 300) / 25.4 / 400) * 400));
       const sh = views.shade?.(px);
       if (sh) P.images.push({ grp: c.grp, x0: (sh.x0 - bI.x0) * si + ox, y0: (sh.y0 - bI.y0) * si + oy, x1: (sh.x1 - bI.x0) * si + ox, y1: (sh.y1 - bI.y0) * si + oy, shade: sh });
       isoVis.forEach((p) => c.add(place(p, bI, si, ox, oy)));
+      // The main view at the scale of the sheet needs no name.
       const capY = balloons.length ? oy - 7 - 2 * BALLOON_R - 2 : oy - 7;
-      c.add({ t: "text", p: [ox + iw / 2, capY], h: TEXT_H, s: Math.abs(si - s) > 1e-9 ? "ISOMETRIC, NOT TO SCALE" : "ISOMETRIC", align: "c", layer: "TITLE" });
-      if (balloons.length) drawBalloons(c, balloons, { x0: ox, y0: oy, x1: ox + iw, y1: oy + ih }, (q) => [(q[0] - bI.x0) * si + ox, (q[1] - bI.y0) * si + oy]);
+      if (!isoMainBox || Math.abs(si - s) > 1e-9) c.add({ t: "text", p: [ox + iw / 2, capY], h: TEXT_H, s: Math.abs(si - s) > 1e-9 ? "ISOMETRIC, NOT TO SCALE" : "ISOMETRIC", align: "c", layer: "TITLE" });
+      // A balloon hidden by hand goes to the list of hidden dimensions, to be shown again.
+      const qty = new Map((meta.assembly?.rows ?? []).map((r) => [r.item, r.qty] as const));
+      const specs = balloons.flatMap((b): BalloonSpec[] => {
+        const key = `balloon:${b.item}`;
+        const ov = st.overrides[key];
+        if (ov?.hidden) {
+          hiddenDims.push({ key, desc: `Balloon of item ${b.item}`, text: String(b.item) });
+          return [];
+        }
+        return [{ ...b, qty: qty.get(b.item), ...(ov?.at ? { at: ov.at } : {}) }];
+      });
+      if (specs.length) {
+        // The balloons stand on a ring about the outline of the view.
+        const outline = isoHull.map((p): V2 => [p[0] * si + ox, p[1] * si + oy]);
+        drawBalloons(c, specs, outline.length >= 3 ? outline : [[ox, oy], [ox + iw, oy], [ox + iw, oy + ih], [ox, oy + ih]], (q) => [(q[0] - bI.x0) * si + ox, (q[1] - bI.y0) * si + oy]);
+      }
     }
   }
 
@@ -3603,7 +3808,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // Lines at 45° are left to the chamfer callouts. With geometric tolerancing the angles are basic: the profile of all
   // surfaces holds the faces.
   const angleFaces: { axis: Axis; dirs: V3[] }[] = [];
-  {
+  if (!asm) {
     const EPS = 0.02; // paper mm: ends that meet
     const angleText = (deg: number): string => {
       const v = Math.round(deg * 1e4) / 1e4;
@@ -3997,7 +4202,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const flat = (dir: "u" | "v") => m[dir][1] === 1 && gd.datums.some((d) => d.at !== undefined && d.axis === m[dir][0]);
     return flat("u") && flat("v");
   };
-  for (const v of placed) {
+  for (const v of asm ? [] : placed) {
     use(v.pg);
     c.grp = `view:${v.name}`;
     // The left, back and bottom views call out only the circles their main view does not show.
@@ -4224,14 +4429,19 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const qty = st.quantity.trim();
     const revs = revisionsOf(st);
     const revNow = caps(st.revision.trim() || (revs.length ? revs[revs.length - 1].rev : ""));
-    if (pg.k === 0 && (meta.material || qty)) {
-      const mass = meta.material && meta.volumeMm3 !== undefined ? fmtMass((meta.volumeMm3 / 1000) * meta.material.density) : "";
+    if (pg.k === 0 && (meta.material || meta.massG !== undefined || qty)) {
+      const mass = meta.massG !== undefined ? fmtMass(meta.massG) : meta.material && meta.volumeMm3 !== undefined ? fmtMass((meta.volumeMm3 / 1000) * meta.material.density) : "";
       const material = caps(meta.material?.name ?? "");
+      // An assembly has the materials of its parts in the parts list, and its whole mass here.
       rows.push({
         h: 11,
-        cells: qty
-          ? [{ w: 76, label: "MATERIAL", value: material }, { w: 46, label: "MASS", value: mass }, { w: 28, label: "QTY", value: qty }]
-          : [{ w: 92, label: "MATERIAL", value: material }, { w: 58, label: "MASS", value: mass }],
+        cells: meta.assembly
+          ? qty
+            ? [{ w: 122, label: "MASS", value: mass }, { w: 28, label: "QTY", value: qty }]
+            : [{ w: TB_W, label: "MASS", value: mass }]
+          : qty
+            ? [{ w: 76, label: "MATERIAL", value: material }, { w: 46, label: "MASS", value: mass }, { w: 28, label: "QTY", value: qty }]
+            : [{ w: 92, label: "MATERIAL", value: material }, { w: 58, label: "MASS", value: mass }],
       });
     }
     // The tolerances: a block of one tolerance for each class of decimals, in columns of two, or the general note.
@@ -4348,28 +4558,29 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
 
     const lst = pg.k === 0 ? listLines(meta) : null;
     if (lst) {
-      const cols = [{ w: 14, head: "ITEM" }, { w: 72, head: "PART" }, { w: 12, head: "QTY" }, { w: TB_W - 98, head: "MATERIAL" }];
-      const lines: string[][] = [cols.map((k) => k.head), ...lst.rows.map((r) => [String(r.item), caps(r.name), String(r.qty), caps(r.material)])];
-      if (lst.more) lines.push(["", `AND ${lst.more} MORE PART${lst.more === 1 ? "" : "S"} (SEE THE CSV PARTS LIST)`, "", ""]);
       const ltop = by0 + tbH + LIST_GAP + lstH;
       rect(tx0, ltop - lstH, bx1, ltop, "TITLE");
-      lines.forEach((cells, ri) => {
-        const ytop_ = ltop - ri * LIST_ROW;
+      let ytop_ = ltop;
+      lst.rows.forEach((row, ri) => {
         if (ri > 0) c.add({ t: "line", a: [tx0, ytop_], b: [bx1, ytop_], layer: "TITLE" }, false);
         let cx = tx0;
-        const last = !!lst.more && ri === lines.length - 1;
-        cells.forEach((value, ci) => {
-          if (ci > 0 && !(last && ci > 1)) c.add({ t: "line", a: [cx, ytop_], b: [cx, ytop_ - LIST_ROW], layer: "TITLE" }, false);
-          // The note that counts the rest runs across the Part column and the ones after it.
-          const w = last && ci === 1 ? TB_W - cols[0].w : cols[ci].w;
-          let h = TEXT_H;
-          while (h > 2.8 && textWidth(value, h) > w - 3) h -= 0.2;
-          let text = value;
-          while (text.length > 1 && textWidth(text, h) > w - 3) text = text.slice(0, -2) + "~";
-          if (text) c.add({ t: "text", p: [cx + 1.5, ytop_ - (LIST_ROW + CAP * h) / 2], h, s: text, layer: "TITLE" }, false);
-          cx += cols[ci].w;
+        row.cells.forEach((cell, ci) => {
+          if (ci > 0) c.add({ t: "line", a: [cx, ytop_], b: [cx, ytop_ - row.h], layer: "TITLE" }, false);
+          // The lines of a cell stand in the middle of the row; the item numbers and counts are centered in their columns.
+          const mid = ci === 0 || ci === LIST_COLS.length - 1;
+          const y0 = ytop_ - (row.h - CAP * cell.h - (cell.lines.length - 1) * LIST_LINE) / 2 - CAP * cell.h;
+          cell.lines.forEach((t, li) => c.add({ t: "text", p: [mid ? cx + LIST_COLS[ci].w / 2 : cx + 1.5, y0 - li * LIST_LINE], h: cell.h, s: t, ...(mid ? { align: "c" as const } : {}), layer: "TITLE" }, false));
+          cx += LIST_COLS[ci].w;
         });
+        ytop_ -= row.h;
       });
+      // The note that counts the rest runs across the columns after the first.
+      if (lst.more) {
+        c.add({ t: "line", a: [tx0, ytop_], b: [bx1, ytop_], layer: "TITLE" }, false);
+        c.add({ t: "line", a: [tx0 + LIST_COLS[0].w, ytop_], b: [tx0 + LIST_COLS[0].w, ytop_ - LIST_ROW], layer: "TITLE" }, false);
+        const cell = listCell(`AND ${lst.more} MORE PART${lst.more === 1 ? "" : "S"} (SEE THE CSV PARTS LIST)`, TB_W - LIST_COLS[0].w);
+        c.add({ t: "text", p: [tx0 + LIST_COLS[0].w + 1.5, ytop_ - (LIST_ROW + CAP * cell.h) / 2], h: cell.h, s: cell.lines.join(" "), layer: "TITLE" }, false);
+      }
     }
   }
 
@@ -4558,6 +4769,15 @@ function sectionData(body: any, axis: "x" | "y", offset: number): SectionData | 
 }
 
 const viewCache = new WeakMap<object, ViewPrims>();
+const isoCache = new WeakMap<object, Prim[]>();
+const isoOnlyCache = new WeakMap<object, ViewPrims>();
+
+/** The isometric view of the solid, its visible lines only. */
+function isoPrims(body: any): Prim[] {
+  let v = isoCache.get(body);
+  if (!v) isoCache.set(body, (v = dropIsoSeams(projectionPrims(body, isoCamera()).filter((p) => p.layer !== "HIDDEN"))));
+  return v;
+}
 const sectionCache = new WeakMap<object, Map<string, SectionData | null>>();
 
 /**
@@ -4570,12 +4790,11 @@ export function projectViews(body: any, opts: { section?: boolean; axis?: "x" | 
   if (!v) {
     // replicad names its top/bottom and left/right planes from the other side, so the true
     // third-angle top view is its "bottom" plane and the right view is its "left" plane.
-    const iso = isoCamera();
     v = {
       top: projectionPrims(body, "bottom"),
       front: projectionPrims(body, "front"),
       right: projectionPrims(body, "left"),
-      iso: dropIsoSeams(projectionPrims(body, iso).filter((p) => p.layer !== "HIDDEN")),
+      iso: isoPrims(body),
     };
     viewCache.set(body, v);
   }
@@ -4599,35 +4818,96 @@ export function projectViews(body: any, opts: { section?: boolean; axis?: "x" | 
 const isoCamera = () => new R.ProjectionCamera([0, 0, 0], [1, -1, 1], [1, 1, 0]);
 
 /**
- * Where each balloon of an assembly drawing points: a point on a visible edge of the first shown instance of the
- * part, in the coordinates of the isometric projection of `whole`. `shapes` are the placed solids. A point counts
- * only if (1) it lies on an edge of that instance seen alone, (2) the whole assembly shows an edge there, so the
- * point is not hidden behind another part, and (3) no instance of a different part has an edge there, so the
- * point cannot belong to another part. A part with no such point gets no balloon.
+ * Points of the isometric view of the whole at which to aim the balloon of each item: on a visible line of the whole
+ * that is a line of an instance of the part and of no other part. Each item gets the point nearest the middle of the
+ * instance first and a few others spread over the instance, for the sheet to choose the one nearest the edge of the
+ * view. The lines of a part are found as they are needed, since hidden-line removal takes most of the time of an
+ * assembly drawing: the instances of each part nearest the viewer, one after another until a few points show, and
+ * another part when its outline covers a point.
  */
-export function isoAnchors(whole: any, shapes: { part: string; item: number; shape: any }[]): { item: number; p: V2 }[] {
-  const wholeSegs = (projectViews(whole).iso ?? []).filter((p) => p.layer !== "HIDDEN").flatMap((p) => primSegments(p));
-  const lineSegs = (prims: Prim[]) => prims.filter((p) => p.layer !== "HIDDEN").flatMap((p) => primSegments(p));
-  const proj = shapes.map((x) => ({ ...x, segs: lineSegs(dropIsoSeams(projectionPrims(x.shape, isoCamera()).filter((p) => p.layer !== "HIDDEN"))) }));
+export function isoAnchors(whole: any, shapes: { part: string; item: number; shape: any }[]): { item: number; p: V2; alt?: V2[] }[] {
+  const lineSegs = (prims: Prim[]): Seg[] => prims.flatMap((p) => primSegments(p));
+  const wholeSegs = lineSegs(isoPrims(whole));
   const all = wholeSegs.flatMap((sg) => [sg[0], sg[1]]);
   const diag = all.length ? Math.hypot(Math.max(...all.map((q) => q[0])) - Math.min(...all.map((q) => q[0])), Math.max(...all.map((q) => q[1])) - Math.min(...all.map((q) => q[1]))) : 1;
   const tol = 1e-3 * diag;
-  const onAny = (q: V2, segs: Seg[]) => segs.some(([a, b]) => distToSeg(q, a, b) < tol);
-  const out: { item: number; p: V2 }[] = [];
-  const done = new Set<string>();
-  for (const x of proj) {
-    if (done.has(x.part)) continue;
-    done.add(x.part);
-    if (!x.segs.length) continue;
-    const pts = x.segs.flatMap(([a, b]) => (Math.hypot(b[0] - a[0], b[1] - a[1]) < 8 * tol ? [] : [0.5, 0.3, 0.7].map((t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t] as V2)));
-    const bb = boxOf(x.segs.map((sg) => ({ t: "line", a: sg[0], b: sg[1] }) as Prim));
-    const mid: V2 = [(bb.x0 + bb.x1) / 2, (bb.y0 + bb.y1) / 2];
-    pts.sort((p, q) => Math.hypot(p[0] - mid[0], p[1] - mid[1]) - Math.hypot(q[0] - mid[0], q[1] - mid[1]));
-    const others = proj.filter((y) => y.part !== x.part);
-    const hit = pts.find((q) => onAny(q, wholeSegs) && !others.some((y) => onAny(q, y.segs)));
-    if (hit) out.push({ item: x.item, p: hit });
+  const onWhole = segIndex(wholeSegs, tol, diag / 80);
+  // The outline of each instance in the projection, from the corners of its box.
+  const boxes = shapes.map((x) => {
+    const [lo, hi] = x.shape.boundingBox.bounds as [V3, V3];
+    const cs = [0, 1, 2, 3, 4, 5, 6, 7].map((k): V2 => {
+      const q: V3 = [k & 1 ? hi[0] : lo[0], k & 2 ? hi[1] : lo[1], k & 4 ? hi[2] : lo[2]];
+      return [isoX(q[0], q[1]), isoY(q[0], q[1], q[2])];
+    });
+    return { x0: Math.min(...cs.map((q) => q[0])) - tol, y0: Math.min(...cs.map((q) => q[1])) - tol, x1: Math.max(...cs.map((q) => q[0])) + tol, y1: Math.max(...cs.map((q) => q[1])) + tol };
+  });
+  const lines = new Map<number, { segs: Seg[]; on: (q: V2) => boolean }>();
+  const linesOf = (i: number) => {
+    let v = lines.get(i);
+    if (!v) {
+      const segs = lineSegs(isoPrims(shapes[i].shape));
+      lines.set(i, (v = { segs, on: segIndex(segs, tol, diag / 80) }));
+    }
+    return v;
+  };
+  const inBox = (q: V2, b: Box) => q[0] >= b.x0 && q[0] <= b.x1 && q[1] >= b.y0 && q[1] <= b.y1;
+  const out: { item: number; p: V2; alt?: V2[] }[] = [];
+  const parts = [...new Set(shapes.map((x) => x.part))];
+  for (const part of parts) {
+    // The instances nearest the viewer (the eye looks along -(1, -1, 1)) show the most.
+    const own = shapes
+      .flatMap((x, i) => (x.part === part ? [i] : []))
+      .map((i) => {
+        const [lo, hi] = shapes[i].shape.boundingBox.bounds as [V3, V3];
+        return { i, near: hi[0] + lo[0] - hi[1] - lo[1] + hi[2] + lo[2] };
+      })
+      .sort((a, b) => b.near - a.near)
+      .map((x) => x.i);
+    const hits: V2[] = [];
+    for (const i of own.slice(0, 3)) {
+      if (hits.length >= 4) break;
+      const { segs } = linesOf(i);
+      // Three points on each line, one on a short line (the socket of a small screw), none on a speck.
+      const pts = segs.flatMap(([a, b]) => {
+        const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        return l < 2 * tol ? [] : (l < 8 * tol ? [0.5] : [0.5, 0.3, 0.7]).map((t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t] as V2);
+      });
+      const bb = boxes[i];
+      const mid: V2 = [(bb.x0 + bb.x1) / 2, (bb.y0 + bb.y1) / 2];
+      pts.sort((p, q) => Math.hypot(p[0] - mid[0], p[1] - mid[1]) - Math.hypot(q[0] - mid[0], q[1] - mid[1]));
+      const spread = 0.15 * Math.hypot(bb.x1 - bb.x0, bb.y1 - bb.y0);
+      for (const q of pts) {
+        if (hits.length >= 8) break;
+        if (hits.some((h) => Math.hypot(h[0] - q[0], h[1] - q[1]) < spread)) continue;
+        if (!onWhole(q)) continue;
+        if (shapes.some((y, j) => y.part !== part && inBox(q, boxes[j]) && linesOf(j).on(q))) continue;
+        hits.push(q);
+      }
+    }
+    if (hits.length) out.push({ item: shapes[own[0]].item, p: hits[0], ...(hits.length > 1 ? { alt: hits.slice(1) } : {}) });
   }
   return out;
+}
+
+/** A test for a point on one of the segments (within `tol`), with the segments sorted into square cells of side `cell`. */
+function segIndex(segs: Seg[], tol: number, cell: number): (q: V2) => boolean {
+  const grid = new Map<string, Seg[]>();
+  for (const sg of segs) {
+    const [a, b] = sg;
+    const i0 = Math.floor((Math.min(a[0], b[0]) - tol) / cell);
+    const i1 = Math.floor((Math.max(a[0], b[0]) + tol) / cell);
+    const j0 = Math.floor((Math.min(a[1], b[1]) - tol) / cell);
+    const j1 = Math.floor((Math.max(a[1], b[1]) + tol) / cell);
+    for (let i = i0; i <= i1; i++) {
+      for (let j = j0; j <= j1; j++) {
+        const k = `${i},${j}`;
+        const list = grid.get(k);
+        if (list) list.push(sg);
+        else grid.set(k, [sg]);
+      }
+    }
+  }
+  return (q) => (grid.get(`${Math.floor(q[0] / cell)},${Math.floor(q[1] / cell)}`) ?? []).some(([a, b]) => distToSeg(q, a, b) < tol);
 }
 
 function distToSeg(q: V2, a: V2, b: V2): number {
@@ -4662,7 +4942,18 @@ export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<Drawi
   }
   let st = drawingOf(settings);
   if (st.autoViews) st = { ...st, views: inv ? thinViews(body, m, st, inv) : st.views, autoViews: false };
-  const views = viewsOf(body, { section: st.section, axis: st.sectionAxis, offset: st.sectionOffset, left: st.views.left, back: st.views.back, bottom: st.views.bottom });
+  // A sheet with the isometric view alone projects nothing else: the extents of the solid size the sheet. Hidden-line
+  // removal over a whole assembly takes the most time of a drawing.
+  const isoOnly = !!body && typeof body === "object" && st.views.iso && !st.section && !ALL_VIEWS.some((n) => st.views[n]);
+  const views: ViewPrims = isoOnly
+    ? (isoOnlyCache.get(body) ??
+      (() => {
+        const [lo, hi] = body.boundingBox.bounds as [V3, V3];
+        const v: ViewPrims = { top: [], front: [], right: [], iso: isoPrims(body), box: { lo, hi } };
+        isoOnlyCache.set(body, v);
+        return v;
+      })())
+    : viewsOf(body, { section: st.section, axis: st.sectionAxis, offset: st.sectionOffset, left: st.views.left, back: st.views.back, bottom: st.views.bottom });
   const shade = shaded && body && st.views.iso ? (px: number) => shadeOf(body, px) : undefined;
   return { ...layoutSheet({ ...views, ...(inv ? { inv } : {}), ...(shade ? { shade } : {}) }, m, st), views: { ...st.views } };
 }

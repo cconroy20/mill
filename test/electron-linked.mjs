@@ -47,7 +47,7 @@ for (let k = 0; k < 40 && !exportLabels.includes("Parts List CSV…"); k++) {
   await page.waitForTimeout(100);
   exportLabels = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === "Export").submenu.items.filter((i) => i.type !== "separator").map((i) => i.label));
 }
-assert.deepEqual(exportLabels, ["For 3D Printing…", "Picture PNG…", "Movie…", "STEP…", "GLB…", "Drawing PDF…", "Drawing DXF…", "Parts List CSV…"], "the Export menu of an assembly");
+assert.deepEqual(exportLabels, ["For 3D Printing…", "Picture PNG…", "Movie…", "STEP…", "GLB…", "Drawing…", "Parts List CSV…"], "the Export menu of an assembly");
 assert.equal(await st(`${barPart}.path`), partPath);
 
 // Save the assembly to a known path (no dialog), then change the part file on disk and open the assembly again.

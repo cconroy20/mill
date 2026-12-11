@@ -45,6 +45,11 @@ const STANDARD = /(?<![a-z])(iso|din|nas|nasm)[ _-]?\d{2,6}(?![0-9])/i;
 /** A catalog number of the form 91251A540: four or five digits, a letter, two to four digits. */
 const CATALOG = /(?<![a-z0-9])\d{4,5}[a-z]\d{2,4}(?![0-9])/i;
 
+/** The catalog number in the name of a part (91251A540), in capitals, or null if the name has none. */
+export function catalogNumber(name: string): string | null {
+  return CATALOG.exec(name)?.[0].toUpperCase() ?? null;
+}
+
 /** True if the name begins with the prefix, or has the prefix right after a character that is not a letter or digit ("Copy of ABC_..."). */
 function hasPrefix(name: string, prefix: string): boolean {
   const n = name.toLowerCase();

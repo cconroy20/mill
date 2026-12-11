@@ -3,7 +3,7 @@
 // many times. Pure module: no DOM, no kernel.
 import { newId } from "./model.ts";
 import { withConfig } from "./configs.ts";
-import type { PartDocument, V3 } from "./model.ts";
+import type { DrawingSettings, PartDocument, V3 } from "./model.ts";
 import type { Mate } from "./mates.ts";
 import type { PurchasedBy } from "./purchased.ts";
 
@@ -76,6 +76,8 @@ export interface AssemblyDocument {
   palette?: string;
   /** Sub-assemblies (see AsmGroup). */
   groups?: AsmGroup[];
+  /** The drawing of the assembly (Export > Drawing): the settings of its sheet, as a part keeps those of its own. */
+  drawing?: Partial<DrawingSettings>;
 }
 
 /** Part colors: light, and told apart by lightness as well as hue (safe for red/green color blindness). */
@@ -160,6 +162,7 @@ export function parseAssembly(text: string): AssemblyDocument {
   if (a.units !== "in") a.units = "mm";
   if (a.palette !== undefined && !PALETTES[a.palette]) delete a.palette;
   if (a.colorMode !== "kind" && a.colorMode !== "clay") delete a.colorMode;
+  if (a.drawing !== undefined && (!a.drawing || typeof a.drawing !== "object" || Array.isArray(a.drawing))) delete a.drawing;
   // A file colored with an earlier Metal palette takes the Metal colors of now, by position.
   if (a.palette === "Metal")
     for (const i of a.instances as AsmInstance[]) {
