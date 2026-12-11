@@ -392,17 +392,19 @@ static std::shared_ptr<BRepAlgoAPI_BooleanOperation> booleanOf(const Napi::Callb
   else if (op == "cut") mk = std::make_shared<BRepAlgoAPI_Cut>(a, b);
   else if (op == "common") mk = std::make_shared<BRepAlgoAPI_Common>(a, b);
   else throw Napi::TypeError::New(info.Env(), "Unknown boolean: " + op);
+  // An optional fifth argument: the fuzzy value (mm), for solids that touch tangentially or coincide to within it.
+  if (info.Length() > 4 && info[4].IsNumber() && info[4].As<Napi::Number>().DoubleValue() > 0) mk->SetFuzzyValue(info[4].As<Napi::Number>().DoubleValue());
   mk->Build();
   if (!mk->IsDone() || mk->HasErrors()) throw Napi::Error::New(info.Env(), "The solids could not be combined");
   if (info.Length() > 3 && info[3].ToBoolean().Value()) mk->SimplifyResult(true, true, 0.001);
   return mk;
 }
 
-// boolean(a, b, "fuse" | "cut" | "common", simplify): the result alone.
+// boolean(a, b, "fuse" | "cut" | "common", simplify, fuzzy?): the result alone.
 static Napi::Value Boolean(const Napi::CallbackInfo& info) {
   return guarded(info, [&]() -> Napi::Value { return ShapeObj::Make(info.Env(), booleanOf(info)->Shape()); });
 }
-// booleanWithHistory(a, b, op, simplify): { shape, history }.
+// booleanWithHistory(a, b, op, simplify, fuzzy?): { shape, history }.
 static Napi::Value BooleanWithHistory(const Napi::CallbackInfo& info) {
   return guarded(info, [&]() -> Napi::Value { return withHistory(info.Env(), booleanOf(info)); });
 }

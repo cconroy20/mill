@@ -680,7 +680,16 @@ function namesFromIndex(copy: any, byIndex: (string | undefined)[], tag?: (name:
 
 /** Fuse or cut two solids; faces keep their names through the operation. The inputs are not consumed. */
 function boolean(a: Named, b: Named, op: "add" | "cut"): Named {
-  const { shape, history } = K.boolean(a.shape, b.shape, op);
+  // The plain boolean first. Solids that touch tangentially (a cone ending on the root of a thread) can defeat it; the
+  // same boolean with a fuzzy value of 1e-4 mm, far inside any tolerance of a part, then combines them.
+  let done: { shape: any; history: any };
+  try {
+    done = K.boolean(a.shape, b.shape, op);
+  } catch (err) {
+    if (!/could not be combined/.test(String((err as Error)?.message ?? err))) throw err;
+    done = K.boolean(a.shape, b.shape, op, 1e-4);
+  }
+  const { shape, history } = done;
   try {
     if (!R.isShape3D(shape)) throw new Error(op === "add" ? "Could not fuse as a 3d shape" : "Could not cut as a 3d shape");
     const ta = topoOf(a.shape);
