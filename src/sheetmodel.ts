@@ -1,0 +1,590 @@
+// The sheet metal model: flat panels joined by bends. Pure geometry, no kernel.
+//
+// The model lives in the flat: every panel and every bend strip has a place in one flat sheet (coordinates u, v in mm),
+// so the flat pattern is the model itself. A bend is a straight line in the flat with an angle and an inner radius.
+// It takes a strip of the flat, θ (r + K t) long across the line, where θ is the angle, r the inner radius, t the
+// thickness and K the K-factor. The folded part follows from the root panel, whose place in space is kept, by a walk
+// down the tree of bends: each bend turns everything beyond it about the axis of its bend.
+//
+// A panel is a list of closed shapes in the flat (the outline and the holes inside it, the nesting tells which is
+// which) less its clips, regions taken away from this panel alone: the cut of a relief, the piece of the panel that a
+// bend or a flange took over. A cut is a region taken from the whole flat sheet, panels and strips alike; a cut that
+// crosses a bend is a cut in the strip too.
+//
+// A panel has two faces. Side A is the face the normal of the panel points out of, at w = 0; the material lies
+// beyond, from w = -t to 0.
+import type { Frame, Profile, V2, V3 } from "./model.ts";
+import { add, builtShapes, cross, dot, profileOutline, scale, sub, unit } from "./model.ts";
+import type { SheetSection } from "./sheetmetal.ts";
+
+export interface Relief {
+  kind: "rect" | "round";
+  /** Across the bend line, beside the flange. */
+  width: number;
+  /** Along the flange, back from the bend line into the panel. */
+  depth: number;
+}
+
+export interface SheetSettings {
+  t: number;
+  /** Inner radius of a bend. */
+  r: number;
+  k: number;
+  relief: Relief;
+}
+
+export interface SPanel {
+  id: string;
+  /** Closed shapes in the flat; nested ones are holes. */
+  shapes: Profile[];
+  /** Regions (each a list of closed shapes) taken from this panel alone. */
+  clips: Profile[][];
+}
+
+/**
+ * A bend between a panel and the panel beyond it. The strip starts at the point `p` of the flat on the line of the
+ * bend at the side of `parent`, and runs `len` along the unit vector `m` (away from the parent). Along the line, the
+ * strip runs from s0 to s1, where s is the distance along l = m turned a quarter turn counterclockwise, from `p`.
+ */
+export interface SBend {
+  id: string;
+  parent: string;
+  child: string;
+  p: V2;
+  m: V2;
+  s0: number;
+  s1: number;
+  /** Radians, 0 to π. */
+  angle: number;
+  /** True if side A is the inside of the bend: the sheet turns toward the normal of the panel. */
+  up: boolean;
+  /** Length of the strip: angle × (r + K t). */
+  len: number;
+  /** Where the strip has material: only inside these shapes and outside these clips (a bend cut into a panel). */
+  mask?: { shapes: Profile[]; clips: Profile[][] };
+}
+
+export interface SheetModel {
+  set: SheetSettings;
+  /** The place of the first panel: flat (u, v) at o + u x + v y, side A at w = 0. */
+  root: Frame;
+  /** The first panel is the root. */
+  panels: SPanel[];
+  bends: SBend[];
+  /** Regions (each a list of closed shapes) taken from the whole flat sheet. */
+  cuts: Profile[][];
+}
+
+export const DEFAULT_RELIEF = (t: number): Relief => ({ kind: "rect", width: t, depth: t });
+
+const left2 = (v: V2): V2 => [-v[1], v[0]];
+const sub2 = (a: V2, b: V2): V2 => [a[0] - b[0], a[1] - b[1]];
+const dot2 = (a: V2, b: V2): number => a[0] * b[0] + a[1] * b[1];
+const at2 = (p: V2, v: V2, k: number): V2 => [p[0] + v[0] * k, p[1] + v[1] * k];
+const deg = (v: V2): number => (Math.atan2(v[1], v[0]) * 180) / Math.PI;
+const mm = (v: number): string => String(Math.round(v * 100) / 100);
+
+export const cloneModel = (m: SheetModel): SheetModel => structuredClone(m);
+
+// ---------- regions in the flat ----------
+
+/** The outlines of the closed shapes, in the flat. */
+export function loopsOf(shapes: Profile[]): V2[][] {
+  return builtShapes(shapes).shapes.map((b) => profileOutline(b.profile, 96));
+}
+
+/** True if the point lies inside the region of the loops (even-odd: a loop inside a loop is a hole). */
+export function inLoops(loops: V2[][], q: V2): boolean {
+  let inside = false;
+  for (const lp of loops) {
+    for (let i = 0, j = lp.length - 1; i < lp.length; j = i++) {
+      const a = lp[i];
+      const b = lp[j];
+      if (a[1] > q[1] !== b[1] > q[1] && q[0] < ((b[0] - a[0]) * (q[1] - a[1])) / (b[1] - a[1]) + a[0]) inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/** True if the point is in the material of the panel. */
+export function inPanel(pn: SPanel, q: V2): boolean {
+  return inLoops(loopsOf(pn.shapes), q) && !pn.clips.some((c) => inLoops(loopsOf(c), q));
+}
+
+/**
+ * Where the line z = const of the frame (origin p, first axis m, second axis l = m turned a quarter turn) runs inside the
+ * loops: the intervals of s.
+ */
+export function spans(loops: V2[][], p: V2, m: V2, z: number): [number, number][] {
+  const l = left2(m);
+  const xs: number[] = [];
+  for (const lp of loops) {
+    for (let i = 0, j = lp.length - 1; i < lp.length; j = i++) {
+      const a = sub2(lp[j], p);
+      const b = sub2(lp[i], p);
+      const za = dot2(a, m);
+      const zb = dot2(b, m);
+      if (za <= z === zb <= z) continue;
+      const sa = dot2(a, l);
+      const sb = dot2(b, l);
+      xs.push(sa + ((z - za) / (zb - za)) * (sb - sa));
+    }
+  }
+  xs.sort((a, b) => a - b);
+  const out: [number, number][] = [];
+  for (let i = 0; i + 1 < xs.length; i += 2) if (xs[i + 1] - xs[i] > 1e-9) out.push([xs[i], xs[i + 1]]);
+  return out;
+}
+
+const meet = (a: [number, number][], b: [number, number][]): [number, number][] => {
+  const out: [number, number][] = [];
+  for (const [a0, a1] of a) for (const [b0, b1] of b) if (Math.min(a1, b1) - Math.max(a0, b0) > 1e-9) out.push([Math.max(a0, b0), Math.min(a1, b1)]);
+  return out.sort((x, y) => x[0] - y[0]);
+};
+
+const without = (a: [number, number][], b: [number, number][]): [number, number][] => {
+  let cur = a;
+  for (const [b0, b1] of b) {
+    const next: [number, number][] = [];
+    for (const [a0, a1] of cur) {
+      if (b1 <= a0 || b0 >= a1) next.push([a0, a1]);
+      else {
+        if (b0 - a0 > 1e-9) next.push([a0, b0]);
+        if (a1 - b1 > 1e-9) next.push([b1, a1]);
+      }
+    }
+    cur = next;
+  }
+  return cur;
+};
+
+/** The intervals of s on the line z of the frame (p, m) that are in the material of a panel. */
+export function panelSpans(pn: { shapes: Profile[]; clips: Profile[][] }, p: V2, m: V2, z: number): [number, number][] {
+  return without(spans(loopsOf(pn.shapes), p, m, z), pn.clips.flatMap((c) => spans(loopsOf(c), p, m, z)));
+}
+
+/** A rectangle of the flat: centered at c, `along` long in the direction m, `across` wide. */
+export function rectAlong(c: V2, m: V2, along: number, across: number): Profile {
+  const r = Math.round(deg(m) * 1e9) / 1e9;
+  return { type: "rect", x: c[0], y: c[1], w: along, h: across, ...(r ? { rot: r } : {}) };
+}
+
+// ---------- folding ----------
+
+function rotateAbout(v: V3, e: V3, a: number): V3 {
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  return add(add(scale(v, c), scale(cross(e, v), s)), scale(e, dot(e, v) * (1 - c)));
+}
+
+/** A frame turned by angle a about the line through c along the unit vector e. */
+function rotateFrame(f: Frame, c: V3, e: V3, a: number): Frame {
+  return { o: add(c, rotateAbout(sub(f.o, c), e, a)), x: rotateAbout(f.x, e, a), y: rotateAbout(f.y, e, a), n: rotateAbout(f.n, e, a) };
+}
+
+/** The tangent point of a bend on the parent side, along the line at s, the direction of the line, and the radius of side A. */
+export interface BendPlace {
+  /** The point of side A where the bend starts, at s along the line. */
+  at(s: number): V3;
+  /** The axis of the bend, the way the sheet turns about it (the right hand rule gives the sense of the turn). */
+  axis: V3;
+  /** A point of the axis (at s = 0). */
+  center: V3;
+  /** The direction along the parent that leaves it across the bend, and the normal of the parent. */
+  m3: V3;
+  n3: V3;
+  /** Along the line, toward larger s. */
+  l3: V3;
+  /** +1 if the center lies on the normal side. */
+  sigma: 1 | -1;
+  /** Radius of side A about the axis. */
+  rA: number;
+}
+
+export function bendPlace(set: SheetSettings, b: SBend, F: Frame): BendPlace {
+  const sigma: 1 | -1 = b.up ? 1 : -1;
+  const rA = b.up ? set.r : set.r + set.t;
+  const m3 = add(scale(F.x, b.m[0]), scale(F.y, b.m[1]));
+  const l3 = add(scale(F.x, -b.m[1]), scale(F.y, b.m[0]));
+  const at = (s: number): V3 => add(F.o, add(scale(F.x, b.p[0] - b.m[1] * s), scale(F.y, b.p[1] + b.m[0] * s)));
+  const axis = unit(sigma > 0 ? cross(m3, F.n) : cross(F.n, m3));
+  return { at, axis, center: add(at(0), scale(F.n, sigma * rA)), m3, n3: F.n, l3, sigma, rA };
+}
+
+/** The place of every panel in space: the root where the model has it, the rest by the bends. */
+export function foldsOf(m: SheetModel): Map<string, Frame> {
+  const out = new Map<string, Frame>();
+  out.set(m.panels[0].id, m.root);
+  for (let progress = true; progress; ) {
+    progress = false;
+    for (const b of m.bends) {
+      const F = out.get(b.parent);
+      if (!F || out.has(b.child)) continue;
+      const bp = bendPlace(m.set, b, F);
+      const o = sub(F.o, scale(bp.m3, b.len));
+      out.set(b.child, rotateFrame({ o, x: F.x, y: F.y, n: F.n }, bp.center, bp.axis, b.angle));
+      progress = true;
+    }
+  }
+  return out;
+}
+
+/** The panel with this id. */
+export function panelOf(m: SheetModel, id: string): SPanel {
+  const p = m.panels.find((q) => q.id === id);
+  if (!p) throw new Error("The panel is missing");
+  return p;
+}
+
+// ---------- the base flange ----------
+
+/** The model of a bent sheet from its cross-section: the panels are the straight walls, the bends the corners. */
+export function modelFromSection(sec: SheetSection, frame: Frame, s: 1 | -1, width: number, id: string, set: SheetSettings): SheetModel {
+  const dir3 = (v: V2): V3 => add(scale(frame.x, v[0]), scale(frame.y, v[1]));
+  const w0 = sec.walls[0];
+  const x = dir3(w0.u);
+  const n = dir3([s * w0.u[1], -s * w0.u[0]]);
+  const o0 = add(add(frame.o, add(scale(frame.x, w0.s[0]), scale(frame.y, w0.s[1]))), s < 0 ? scale(frame.n, width) : [0, 0, 0]);
+  const root: Frame = { o: o0, x, y: cross(n, x), n };
+  const panels: SPanel[] = sec.walls.map((w, k) => ({ id: `${id}.w${k}`, shapes: [{ type: "rect", x: w.x + w.len / 2, y: width / 2, w: w.len, h: width }], clips: [] }));
+  const bends: SBend[] = sec.bends.map((b, k) => ({ id: `${id}.b${k}`, parent: `${id}.w${k}`, child: `${id}.w${k + 1}`, p: [b.x, 0], m: [1, 0], s0: 0, s1: width, angle: b.angle, up: b.up, len: b.len }));
+  return { set, root, panels, bends, cuts: [] };
+}
+
+/** The model of a flat plate from closed shapes of a profile. The profile normal side is side A. */
+export function modelFromPlate(profiles: Profile[], frame: Frame, s: 1 | -1, id: string, set: SheetSettings): SheetModel {
+  const shapes = builtShapes(profiles).shapes.map((b) => b.profile as Profile);
+  const root: Frame = { o: add(frame.o, scale(frame.n, s > 0 ? set.t : 0)), x: frame.x, y: frame.y, n: frame.n };
+  return { set, root, panels: [{ id: `${id}.w0`, shapes, clips: [] }], bends: [], cuts: [] };
+}
+
+// ---------- finding a panel from space ----------
+
+/** The flat coordinates of a point in the plane of a panel, or null if the point is not in side A or side B. */
+function planar(set: SheetSettings, F: Frame, p: V3): { uv: V2; onB: boolean } | null {
+  const d = sub(p, F.o);
+  const w = dot(d, F.n);
+  const tol = 1e-4 * (1 + set.t);
+  if (Math.abs(w) < tol) return { uv: [dot(d, F.x), dot(d, F.y)], onB: false };
+  if (Math.abs(w + set.t) < tol) return { uv: [dot(d, F.x), dot(d, F.y)], onB: true };
+  return null;
+}
+
+// ---------- the edge flange ----------
+
+export interface EdgeFlangeOptions {
+  /** Degrees, 0 to 180. */
+  angle: number;
+  /** From the outer virtual sharp to the free end, along the outer face. */
+  length: number;
+  position: "inside" | "outside" | "bend";
+  /** The flange turns to the other face of the sheet than the face the edge was picked on. */
+  flip?: boolean;
+  /** How far the flange stops short of the two ends of the edge. */
+  start?: number;
+  end?: number;
+  /** The relief to cut where the flange is narrower than its edge (the model's default when absent). */
+  relief?: Relief;
+}
+
+/** How far into the panel the bend of a flange starts, for each position of the flange. */
+export function bendInset(position: EdgeFlangeOptions["position"], angle: number, r: number, t: number): number {
+  const tn = Math.tan(angle / 2);
+  return position === "inside" ? (r + t) * tn : position === "outside" ? r * tn : 0;
+}
+
+/**
+ * A flange on a straight outer edge of a panel, from the two ends of the edge in space. The flange turns toward the face
+ * of the sheet the edge lies on. Throws an Error that says what is wrong.
+ */
+export function addEdgeFlange(m0: SheetModel, id: string, pick: { a: V3; b: V3 }, o: EdgeFlangeOptions): SheetModel {
+  const m = cloneModel(m0);
+  const { t, r, k } = m.set;
+  if (!(o.angle > 0 && o.angle < 180)) throw new Error("The angle must be between 0 and 180 degrees");
+  if (!(o.length > 0)) throw new Error("Length must be positive");
+  const alpha = (o.angle * Math.PI) / 180;
+  const folds = foldsOf(m);
+  const tol = 1e-3 * (1 + t);
+  let found: { pn: SPanel; a: V2; b: V2; onB: boolean; out: V2 } | null = null;
+  for (const pn of m.panels) {
+    const F = folds.get(pn.id);
+    if (!F) continue;
+    const pa = planar(m.set, F, pick.a);
+    const pb = planar(m.set, F, pick.b);
+    if (!pa || !pb || pa.onB !== pb.onB) continue;
+    const len = Math.hypot(pb.uv[0] - pa.uv[0], pb.uv[1] - pa.uv[1]);
+    if (len < 1e-6) continue;
+    const mid: V2 = [(pa.uv[0] + pb.uv[0]) / 2, (pa.uv[1] + pb.uv[1]) / 2];
+    const perp = left2([(pb.uv[0] - pa.uv[0]) / len, (pb.uv[1] - pa.uv[1]) / len]);
+    const one = inPanel(pn, at2(mid, perp, tol));
+    const two = inPanel(pn, at2(mid, perp, -tol));
+    if (one === two) continue;
+    found = { pn, a: pa.uv, b: pb.uv, onB: pa.onB, out: one ? [-perp[0], -perp[1]] : perp };
+    break;
+  }
+  if (!found) throw new Error("The edge is not a straight outer edge of a flat panel. Pick an edge along the end of a panel, on either face");
+  const { pn } = found;
+  const mm2 = found.out;
+  const l = left2(mm2);
+  let a = found.a;
+  let b = found.b;
+  if (dot2(sub2(b, a), l) < 0) [a, b] = [b, a];
+  const L = dot2(sub2(b, a), l);
+  const up = !found.onB !== !!o.flip;
+  const tn = Math.tan(alpha / 2);
+  const wall = o.length - (r + t) * tn;
+  if (!(wall > 1e-6)) throw new Error(`The flange is too short for its bend. The length must be more than ${mm((r + t) * tn)} mm`);
+  const s0 = o.start ?? 0;
+  const s1 = L - (o.end ?? 0);
+  if (!(s1 - s0 > 1e-6)) throw new Error("The flange has no width. Shorten the ends that it stops short of");
+  const d = bendInset(o.position, alpha, r, t);
+  const p = at2(a, mm2, -d);
+  const len = alpha * (r + k * t);
+  // The probes beside each end of the flange, on the edge line just inside the panel, before the flange takes its part.
+  const probe = (s: number): V2 => at2(at2(a, l, s), mm2, -tol);
+  const rel = o.relief ?? m.set.relief;
+  const reliefs: Profile[][] = [];
+  for (const end of [-1, 1] as const) {
+    const edgeS = end < 0 ? s0 : s1;
+    if (!inPanel(pn, probe(edgeS + end * 2 * tol))) continue;
+    const sc = edgeS + (end * rel.width) / 2;
+    const top = d + 1;
+    if (rel.kind === "round") {
+      reliefs.push([{ type: "slot", x1: at2(at2(p, mm2, -rel.depth + rel.width / 2), l, sc)[0], y1: at2(at2(p, mm2, -rel.depth + rel.width / 2), l, sc)[1], x2: at2(at2(p, mm2, top), l, sc)[0], y2: at2(at2(p, mm2, top), l, sc)[1], r: rel.width / 2 }]);
+    } else {
+      reliefs.push([rectAlong(at2(at2(p, mm2, (top - rel.depth) / 2), l, sc), mm2, top + rel.depth, rel.width)]);
+    }
+  }
+  const sm = (s0 + s1) / 2;
+  if (d > 1e-9) pn.clips.push([rectAlong(at2(at2(p, mm2, (d + 1) / 2), l, sm), mm2, d + 1, s1 - s0)]);
+  for (const rg of reliefs) pn.clips.push(rg);
+  const child: SPanel = { id: `${id}.p`, shapes: [rectAlong(at2(at2(p, mm2, len + wall / 2), l, sm), mm2, wall, s1 - s0)], clips: [] };
+  m.panels.push(child);
+  m.bends.push({ id: `${id}.b`, parent: pn.id, child: child.id, p, m: mm2, s0, s1, angle: alpha, up, len });
+  return m;
+}
+
+// ---------- the sketched bend ----------
+
+/**
+ * A bend along a line drawn on a panel, from the two ends of the line in space. `side` +1 moves the part of the panel to
+ * the left of the line as seen from side A, going from the first end to the second; -1 the part to the right. A
+ * positive angle turns the moving part toward the normal of the panel (side A inside the bend), a negative angle away
+ * from it.
+ */
+export function addSketchedBend(m0: SheetModel, id: string, line: { a: V3; b: V3 }, o: { angle: number; side: 1 | -1 }): SheetModel {
+  const m = cloneModel(m0);
+  const { t, r, k } = m.set;
+  const ang = Math.abs(o.angle);
+  if (!(ang > 0 && ang < 180)) throw new Error("The angle must be between 0 and 180 degrees, either way");
+  const alpha = (ang * Math.PI) / 180;
+  const folds = foldsOf(m);
+  let host: { pn: SPanel; a: V2; b: V2 } | null = null;
+  for (const pn of m.panels) {
+    const F = folds.get(pn.id);
+    if (!F) continue;
+    const pa = planar(m.set, F, line.a);
+    const pb = planar(m.set, F, line.b);
+    if (!pa || !pb || pa.onB !== pb.onB) continue;
+    if (Math.hypot(pb.uv[0] - pa.uv[0], pb.uv[1] - pa.uv[1]) < 1e-6) continue;
+    if (!inPanel(pn, [(pa.uv[0] + pb.uv[0]) / 2, (pa.uv[1] + pb.uv[1]) / 2])) continue;
+    host = { pn, a: pa.uv, b: pb.uv };
+    break;
+  }
+  if (!host) throw new Error("The line is not on a flat panel. Draw the line in a profile on a flat face of the sheet");
+  const { pn } = host;
+  const lineDir = unit2(sub2(host.b, host.a));
+  // The flat is seen from side A, whichever face the line was drawn on, so left is left as seen from side A.
+  const mm2: V2 = o.side > 0 ? left2(lineDir) : [-left2(lineDir)[0], -left2(lineDir)[1]];
+  const l = left2(mm2);
+  const len = alpha * (r + k * t);
+  const c: V2 = [(host.a[0] + host.b[0]) / 2, (host.a[1] + host.b[1]) / 2];
+  const p = at2(c, mm2, -len / 2);
+  const sMid = 0;
+  const chord = panelSpans(pn, p, mm2, len / 2).find(([x0, x1]) => x0 <= sMid && sMid <= x1);
+  if (!chord) throw new Error("The line is not on the material of the panel");
+  const [s0, s1] = chord;
+  // The side that moves cannot hold the base: the bend through which the panel hangs on the base stays on the other side.
+  const hang = m.bends.find((b) => b.child === pn.id);
+  const centroid = (b: SBend): V2 => at2(at2(b.p, b.m, b.len / 2), left2(b.m), (b.s0 + b.s1) / 2);
+  if (hang && dot2(sub2(centroid(hang), c), mm2) > 0) throw new Error("The part that moves holds the base. Choose the other side to move");
+  const loops = loopsOf(pn.shapes);
+  const all = loops.flat();
+  const diag = all.length ? Math.hypot(Math.max(...all.map((q) => q[0])) - Math.min(...all.map((q) => q[0])), Math.max(...all.map((q) => q[1])) - Math.min(...all.map((q) => q[1]))) : 100;
+  const big = 2 * diag + 2 * len + 20;
+  // The stationary part keeps the panel and its name; the moving part is new.
+  const keep: SPanel = { id: pn.id, shapes: pn.shapes, clips: [...pn.clips, [rectAlong(at2(at2(p, mm2, big / 2), l, 0), mm2, big, 2 * big)]] };
+  const move: SPanel = { id: `${id}.p`, shapes: pn.shapes, clips: [...pn.clips, [rectAlong(at2(at2(p, mm2, len - big / 2), l, 0), mm2, big, 2 * big)]] };
+  const mask = { shapes: pn.shapes, clips: pn.clips };
+  m.panels[m.panels.indexOf(pn)] = keep;
+  m.panels.push(move);
+  for (const b of m.bends) if (b.parent === pn.id && dot2(sub2(centroid(b), c), mm2) > 0) b.parent = move.id;
+  m.bends.push({ id: `${id}.b`, parent: pn.id, child: move.id, p, m: mm2, s0, s1, angle: alpha, up: o.angle > 0, len, mask });
+  return m;
+}
+
+const unit2 = (v: V2): V2 => {
+  const n = Math.hypot(v[0], v[1]) || 1;
+  return [v[0] / n, v[1] / n];
+};
+
+// ---------- cuts ----------
+
+/** A rigid map of the plane, perhaps with a reflection: q -> A q + c. */
+interface Map2 {
+  a: [number, number, number, number];
+  c: V2;
+}
+
+const mapPoint = (f: Map2, q: V2): V2 => [f.a[0] * q[0] + f.a[1] * q[1] + f.c[0], f.a[2] * q[0] + f.a[3] * q[1] + f.c[1]];
+const mapDir = (f: Map2, q: V2): V2 => [f.a[0] * q[0] + f.a[1] * q[1], f.a[2] * q[0] + f.a[3] * q[1]];
+
+/** A closed shape of a profile moved into the flat. Throws for a shape that is not lines, arcs and circles. */
+function mapShape(p: Profile, f: Map2): Profile {
+  const flip = f.a[0] * f.a[3] - f.a[1] * f.a[2] < 0;
+  switch (p.type) {
+    case "rect": {
+      const [x, y] = mapPoint(f, [p.x, p.y]);
+      const turn = (((p.rot ?? 0) * Math.PI) / 180);
+      const d = mapDir(f, [Math.cos(turn), Math.sin(turn)]);
+      const rot = Math.round(deg(d) * 1e9) / 1e9;
+      return { type: "rect", x, y, w: p.w, h: p.h, ...(rot ? { rot } : {}), ...(p.cr ? { cr: p.cr } : {}) };
+    }
+    case "circle": {
+      const [x, y] = mapPoint(f, [p.x, p.y]);
+      return { type: "circle", x, y, r: p.r };
+    }
+    case "slot": {
+      const [x1, y1] = mapPoint(f, [p.x1, p.y1]);
+      const [x2, y2] = mapPoint(f, [p.x2, p.y2]);
+      return { type: "slot", x1, y1, x2, y2, r: p.r };
+    }
+    case "poly": {
+      if (p.curves?.some(Boolean)) throw new Error("A cut in a sheet takes lines, arcs and circles. A spline cannot be laid on the flat sheet");
+      return { type: "poly", pts: p.pts.map((q) => mapPoint(f, q)), ...(p.bulge ? { bulge: p.bulge.map((v) => (flip ? -v : v)) } : {}), ...(p.fillet ? { fillet: p.fillet } : {}) };
+    }
+    default:
+      throw new Error("A cut in a sheet takes lines, arcs and circles");
+  }
+}
+
+/**
+ * A cut or a hole through the sheet, from the closed shapes of a profile on a panel. The cut is laid on the flat sheet
+ * square to the panel; where the shapes reach past the panel, the cut goes on in the flat, across the bend and into the
+ * panel beyond it.
+ */
+export function addCut(m0: SheetModel, sketch: { frame: Frame; profiles: Profile[] }): SheetModel {
+  const m = cloneModel(m0);
+  const f = sketch.frame;
+  const folds = foldsOf(m);
+  const shapes = builtShapes(sketch.profiles).shapes.map((b) => b.profile as Profile);
+  if (!shapes.length) throw new Error("The profile has no closed shape to cut");
+  const tol = 1e-4 * (1 + m.set.t);
+  const sample = loopsOf(shapes).flatMap((lp) => lp.slice(0, 1));
+  let best: { map: Map2 } | null = null;
+  for (const pn of m.panels) {
+    const F = folds.get(pn.id);
+    if (!F || Math.abs(Math.abs(dot(f.n, F.n)) - 1) > 1e-6) continue;
+    const w = dot(sub(f.o, F.o), F.n);
+    if (Math.abs(w) > tol && Math.abs(w + m.set.t) > tol) continue;
+    const d = sub(f.o, F.o);
+    const map: Map2 = { a: [dot(f.x, F.x), dot(f.y, F.x), dot(f.x, F.y), dot(f.y, F.y)], c: [dot(d, F.x), dot(d, F.y)] };
+    // The panel the profile lies over: one whose material holds a point of a shape; else the first panel in its plane.
+    if (sample.some((q) => inPanel(pn, mapPoint(map, q)))) {
+      best = { map };
+      break;
+    }
+    best ??= { map };
+  }
+  if (!best) throw new Error("The profile is not on a flat panel of the sheet. Draw it on a flat face");
+  m.cuts.push(shapes.map((s) => mapShape(s, best!.map)));
+  return m;
+}
+
+// ---------- strips ----------
+
+/** A piece of a bend strip for the solid: angles φ0 to φ1 (fractions of the bend angle) over the spans s of the strip. */
+export interface Wedge {
+  z0: number;
+  z1: number;
+  spans: [number, number][];
+}
+
+/**
+ * A region taken across the strip of a bend, as wedges: the strip is cut into slices across the bend, with a break at
+ * every corner of the region, and a slice is no wider than `step` (mm of the strip). Slices with the same spans join.
+ * A region with straight edges square or parallel to the bend gives exactly its wedges. A region with a slanted or round edge gets
+ * a staircase, finer with a smaller step.
+ */
+export function stripWedges(b: SBend, loops: V2[][], step: number): Wedge[] {
+  const l = left2(b.m);
+  const zs = new Set<number>([0, b.len]);
+  for (const lp of loops) for (const q of lp) {
+    const z = dot2(sub2(q, b.p), b.m);
+    if (z > 1e-9 && z < b.len - 1e-9) zs.add(Math.round(z * 1e9) / 1e9);
+  }
+  const sorted = [...zs].sort((x, y) => x - y);
+  const cuts: number[] = [];
+  for (let i = 0; i + 1 < sorted.length; i++) {
+    const n = Math.max(1, Math.ceil((sorted[i + 1] - sorted[i]) / step));
+    for (let j = 0; j < n; j++) cuts.push(sorted[i] + ((sorted[i + 1] - sorted[i]) * j) / n);
+  }
+  cuts.push(b.len);
+  void l;
+  const out: Wedge[] = [];
+  for (let i = 0; i + 1 < cuts.length; i++) {
+    const z = (cuts[i] + cuts[i + 1]) / 2;
+    const sp = meet(spans(loops, b.p, b.m, z), [[b.s0, b.s1]]);
+    if (!sp.length) continue;
+    const last = out[out.length - 1];
+    const same = last && Math.abs(last.z1 - cuts[i]) < 1e-9 && last.spans.length === sp.length && last.spans.every((s, j) => Math.abs(s[0] - sp[j][0]) < 1e-6 && Math.abs(s[1] - sp[j][1]) < 1e-6);
+    if (same) last.z1 = cuts[i + 1];
+    else out.push({ z0: cuts[i], z1: cuts[i + 1], spans: sp });
+  }
+  return out;
+}
+
+/** True if the loops leave no part of the strip's rectangle uncovered (so a mask would change nothing). */
+export function coversStrip(b: SBend, shapes: Profile[], clips: Profile[][]): boolean {
+  const loops = loopsOf(shapes);
+  const zs = [0.02, 0.25, 0.5, 0.75, 0.98].map((f) => f * b.len);
+  return zs.every((z) => {
+    const sp = without(meet(spans(loops, b.p, b.m, z), [[b.s0, b.s1]]), clips.flatMap((c) => spans(loopsOf(c), b.p, b.m, z)));
+    return sp.length === 1 && Math.abs(sp[0][0] - b.s0) < 1e-6 && Math.abs(sp[0][1] - b.s1) < 1e-6;
+  }) && loopsOf(shapes).every((lp) => lp.every((q) => !(dot2(sub2(q, b.p), b.m) > 1e-6 && dot2(sub2(q, b.p), b.m) < b.len - 1e-6)));
+}
+
+// ---------- the flat pattern ----------
+
+/** A bend line of the flat pattern: the line across the middle of the strip, with the stretch of it that has material. */
+export interface BendLine {
+  a: V2;
+  b: V2;
+  angle: number;
+  up: boolean;
+  r: number;
+}
+
+/** The bend lines of the flat: across the middle of each strip, broken where a cut crosses it. */
+export function bendLines(m: SheetModel): BendLine[] {
+  const out: BendLine[] = [];
+  for (const b of m.bends) {
+    const z = b.len / 2;
+    let sp: [number, number][] = [[b.s0, b.s1]];
+    if (b.mask) sp = meet(sp, panelSpans(b.mask, b.p, b.m, z));
+    sp = without(sp, m.cuts.flatMap((c) => spans(loopsOf(c), b.p, b.m, z)));
+    const l = left2(b.m);
+    for (const [x0, x1] of sp) out.push({ a: at2(at2(b.p, b.m, z), l, x0), b: at2(at2(b.p, b.m, z), l, x1), angle: b.angle, up: b.up, r: m.set.r });
+  }
+  return out;
+}
+
+/** The faces a flat part is made of: each panel and each strip with the clips and cuts that apply, in the flat. */
+export function flatParts(m: SheetModel): { panels: { pn: SPanel }[]; strips: SBend[] } {
+  return { panels: m.panels.map((pn) => ({ pn })), strips: m.bends };
+}
+
+/** A region of the strip as shapes in the flat: its rectangle. */
+export function stripRect(b: SBend): Profile {
+  return rectAlong(at2(at2(b.p, b.m, b.len / 2), left2(b.m), (b.s0 + b.s1) / 2), b.m, b.len, b.s1 - b.s0);
+}

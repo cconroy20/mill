@@ -277,6 +277,47 @@ export interface SheetFeature extends FeatureBase, BodyScope {
   width: number;
   kFactor: number;
   flip?: boolean;
+  /** The relief cut where a flange is narrower than its edge (default: rectangular, one thickness wide and deep). */
+  relief?: { kind: "rect" | "round"; width: number; depth: number };
+}
+
+/**
+ * A flange on a straight outer edge of a sheet metal panel. The flange turns toward the face of the sheet that the edge
+ * was picked on (the other face with `flip`) by `angle` degrees. `length` runs from the outer virtual sharp of the bend
+ * to the free end. The position tells where the bend sits: "inside" puts the outer face of a flange of 90 degrees flush
+ * with the end of the panel, "outside" the inner face, "bend" starts the bend at the end of the panel. `start` and
+ * `end` stop the flange short of the ends of the edge.
+ */
+export interface EdgeFlangeFeature extends FeatureBase {
+  type: "edgeflange";
+  edge: EdgeSig;
+  angle: number;
+  length: number;
+  position: "inside" | "outside" | "bend";
+  flip?: boolean;
+  start?: number;
+  end?: number;
+}
+
+/**
+ * A bend along a line of a profile on a flat panel of the sheet. The line must lie in the plane of the panel. `side`
+ * is +1 to move the part of the panel left of the line (first end to second, seen from the face the normal points out
+ * of), -1 for the part right of it. A positive `angle` (degrees) turns that part toward the normal, a negative one away.
+ */
+export interface SketchBendFeature extends FeatureBase {
+  type: "sketchbend";
+  sketch: string;
+  angle: number;
+  side: 1 | -1;
+}
+
+/**
+ * A cut or a hole through the sheet, from the closed shapes of a profile on a panel: square to the panel, laid on the
+ * flat sheet, so that a cut across a bend is a cut in the flat panels and in the bend.
+ */
+export interface SheetCutFeature extends FeatureBase {
+  type: "sheetcut";
+  sketch: string;
 }
 
 /**
@@ -534,6 +575,9 @@ export type Feature =
   | RevolveFeature
   | SweepFeature
   | SheetFeature
+  | EdgeFlangeFeature
+  | SketchBendFeature
+  | SheetCutFeature
   | LoftFeature
   | FilletFeature
   | ChamferFeature
