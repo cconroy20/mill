@@ -1457,24 +1457,11 @@ async function identifyHoles(quiet = false): Promise<string[]> {
   const before = state.result;
   if (!before?.mesh || Object.keys(before.errors).length) return say("Holes are identified in a part that builds without errors"), [];
   const list = features();
-  // The frame of a profile on a reference plane comes from a build. Frames are reported where the part ends up, so
-  // a build stopped at the first Orient or Move gives them where the features are built, with the moves to undo.
-  const stop = list.findIndex((g) => !g.suppressed && (g.type === "orient" || (g.type === "move" && !g.copy)));
-  const onDatum = list.some((g) => g.type === "sketch" && g.plane.kind === "datum");
-  const early = stop < 0 || !onDatum ? before : await kernel.rebuild(list, stop);
-  const view = early?.view ?? [];
-  const built = (sk: SketchFeature): Frame | null => {
-    if (sk.plane.kind === "face") return faceFrame(sk.plane.sig);
-    if (sk.plane.kind === "base") return baseFrame(sk.plane.name, sk.plane.offset ?? 0);
-    const fr = early?.frames[sk.id];
-    if (!fr || (stop >= 0 && indexOf(sk.id) >= stop)) return null;
-    return { o: unplacePoint(fr.o, view), x: unplaceDir(fr.x, view), y: unplaceDir(fr.y, view), n: unplaceDir(fr.n, view) };
-  };
   const names = new Map(list.map((g) => [g.id, g.name]));
   if (!quiet) toast("Identifying holes…", 600000);
   let out: Awaited<ReturnType<typeof cutsToHoles>> | null = null;
   try {
-    out = await cutsToHoles(list, before, built, (l) => kernel.rebuild(l), getLengthUnit() === "in");
+    out = await holePass(list, before);
   } catch (err: any) {
     say(`Holes could not be identified: ${err?.message ?? err}`);
   }
@@ -1486,6 +1473,40 @@ async function identifyHoles(quiet = false): Promise<string[]> {
   const made = (out?.made ?? []).map((m) => names.get(m.cut) ?? m.cut);
   if (out) say(made.length ? `${someNames(made)} ${made.length === 1 ? "is now a hole" : "are now holes"}` : "No cut of circles could become a hole");
   return made;
+}
+
+/**
+ * The hole pass of cutholes.ts on a list of features that builds as `before`: the part in view, or a part of an
+ * assembly as the assembly opens.
+ */
+async function holePass(list: Feature[], before: BuildResult): Promise<Awaited<ReturnType<typeof cutsToHoles>>> {
+  // The frame of a profile on a reference plane comes from a build. Frames are reported where the part ends up, so
+  // a build stopped at the first Orient or Move gives them where the features are built, with the moves to undo.
+  const stop = list.findIndex((g) => !g.suppressed && (g.type === "orient" || (g.type === "move" && !g.copy)));
+  const onDatum = list.some((g) => g.type === "sketch" && g.plane.kind === "datum");
+  const early = stop < 0 || !onDatum ? before : await kernel.rebuild(list, stop);
+  const view = early?.view ?? [];
+  const built = (sk: SketchFeature): Frame | null => {
+    if (sk.plane.kind === "face") return faceFrame(sk.plane.sig);
+    if (sk.plane.kind === "base") return baseFrame(sk.plane.name, sk.plane.offset ?? 0);
+    const fr = early?.frames[sk.id];
+    if (!fr || (stop >= 0 && list.findIndex((g) => g.id === sk.id) >= stop)) return null;
+    return { o: unplacePoint(fr.o, view), x: unplaceDir(fr.x, view), y: unplaceDir(fr.y, view), n: unplaceDir(fr.n, view) };
+  };
+  return cutsToHoles(list, before, built, (l) => kernel.rebuild(l), getLengthUnit() === "in");
+}
+
+/** File > Identify Holes on Import for a part of an assembly: the cuts of the part that became holes. */
+async function partHoles(doc: PartDocument): Promise<number> {
+  try {
+    const before = await kernel.rebuild(doc.features);
+    if (!before?.mesh || Object.keys(before.errors).length) return 0;
+    const out = await holePass(doc.features, before);
+    if (out.made.length) doc.features = out.list;
+    return out.made.length;
+  } catch {
+    return 0;
+  }
 }
 
 /** The screw size of a round hole, inch sizes first where lengths show in inches. */
@@ -8556,6 +8577,7 @@ async function openSldasm(name: string, bytes: Uint8Array, from: { path?: string
   const unread: string[] = [];
   const empty: string[] = [];
   let features = 0;
+  let holes = 0;
   for (const [k, f] of files.entries()) {
     const get = read.get(fileKey(f));
     const got = get ? await get() : null;
@@ -8566,6 +8588,7 @@ async function openSldasm(name: string, bytes: Uint8Array, from: { path?: string
     toast(`Reading ${name}: part ${k + 1} of ${files.length}, ${f}…`, 600000);
     try {
       const r = await sldprtDocument(f, got);
+      if (r.features && identifyHolesOnImport()) holes += await partHoles(r.doc);
       docs.set(fileKey(f), r.doc);
       if (r.features) features++;
     } catch (err: any) {
@@ -8614,6 +8637,7 @@ async function openSldasm(name: string, bytes: Uint8Array, from: { path?: string
   const virtual = list.filter((p) => p.component.virtual).map((p) => p.component.name);
   const sizes = files.filter((f) => (configs.get(fileKey(f))?.size ?? 0) > 1);
   let note = `${placed} placed part${placed === 1 ? "" : "s"} from ${docs.size} part file${docs.size === 1 ? "" : "s"}, ${features} as editable features`;
+  if (holes) note += `. ${holes === 1 ? "1 cut is now a hole" : `${holes} cuts are now holes`}`;
   if (missing.length) note += `. Not found ${from.path ? "beside the assembly" : "among the chosen files"}: ${someNames(missing)}`;
   if (empty.length) note += `. No solid in: ${someNames(empty)}`;
   if (unread.length) note += `. Could not be read: ${someNames(unread)}`;
