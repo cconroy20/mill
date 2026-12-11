@@ -2348,7 +2348,10 @@ export class FeatureImporter {
           // The radius of the cone grows by tan(half) along its axis from the point p, where it is g.r.
           const h = ((o.r - g.r) / Math.tan(g.half)) * dot(g.a, fr.n);
           const start = dot(sub(g.p, fr.o), fr.n);
-          if (Math.abs(h) > 1e-6 && Math.abs(h + start) > Math.abs(best)) best = h + start;
+          // 0.001 mm short of the cylinder: a face that ends exactly on the swept faces of a thread defeats the kernel's boolean.
+          const reach = h + start;
+          const short = reach - Math.sign(reach - start) * 0.001;
+          if (Math.abs(h) > 1e-6 && Math.abs(short) > Math.abs(best)) best = short;
           continue;
         }
         if (!o || o.type !== "PLANE" || !o.p || !o.n || Math.abs(Math.abs(dot(o.n, fr.n)) - 1) > 1e-9) continue;
