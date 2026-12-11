@@ -598,6 +598,8 @@ body.sketching #tools { display: none; }
 .ddlg-prevwrap { position: relative; min-height: 0; display: grid; }
 .ddlg-prevwrap > .ddlg-prev { min-height: 0; overflow: hidden; touch-action: none; }
 .ddlg-zoom { position: absolute; right: 10px; top: 10px; display: flex; gap: 4px; }
+.ddlg-pages { position: absolute; left: 10px; top: 10px; }
+.ddlg-pages[hidden] { display: none; }
 .ddlg-zoom .btn { flex: none; height: 26px; min-width: 30px; padding: 0 8px; font-variant-numeric: tabular-nums; }
 .ddlg-prev g[data-grp]:not(.dim) { pointer-events: none; }
 .ddlg-prev .handle { fill: transparent; stroke: none; pointer-events: all; cursor: move; }
@@ -623,6 +625,7 @@ body.sketching #tools { display: none; }
 .ddlg-btns { display: flex; gap: 6px; justify-content: flex-end; margin: 4px 0; }
 .ddlg-hid { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0; }
 .ddlg-hid span { color: #475467; font-size: 12px; line-height: 1.3; }
+.ddlg-hid .check-hint { display: block; color: #667085; font-size: 11px; margin-top: 2px; }
 .ddlg-check { border-bottom: 1px solid #e4e7ec; padding-bottom: 8px; margin-bottom: 4px; }
 .ddlg-checkres { font-size: 12px; font-weight: 600; color: #067647; margin: 2px 0 4px; }
 .ddlg-checkres.warn { color: #b45309; }

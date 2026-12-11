@@ -1,5 +1,5 @@
 // Drawing upgrades in the dialog: a detail view placed by a click on a view, then sized; a fit class on a diameter;
-// a thread named on a diameter callout.
+// a thread named on a diameter callout; the detail the sheet makes of a set of narrow grooves, moved and hidden.
 import assert from "node:assert/strict";
 import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
 
@@ -85,6 +85,61 @@ await step("Delete takes the detail away", async () => {
   await page.click("#dd-detdel0"); await waitPreview();
   assert.equal((await stored()).details.length, 0);
   assert.ok(!(await svgText()).some((t) => /^DETAIL B/.test(t)));
+});
+
+// Eleven narrow 45 degree grooves across the top of a bar: a detail of one groove, made by the sheet.
+const dv = 0.2 / Math.tan(Math.PI / 8);
+const gpts = [[0, 0], [38, 0], [38, 10]];
+for (let i = 10; i >= 0; i--) gpts.push([4.2 + 3 * i, 10], [4 + 3 * i, 10 - dv], [3.8 + 3 * i, 10]);
+gpts.push([0, 10]);
+const grooved = [
+  { id: "s1", type: "sketch", name: "Sketch 1", plane: XY, profiles: [{ type: "poly", pts: gpts }] },
+  { id: "e1", type: "extrude", name: "Extrude 1", sketch: "s1", distance: 8, op: "add" },
+];
+
+await step("a bar with eleven narrow grooves gets a detail of one groove with its angles; Edit layout moves it, Hide takes it away", async () => {
+  await page.click("#dd-close");
+  await page.waitForSelector("#drawdlg", { state: "detached" });
+  await page.evaluate((features) => { window.__r = window.mill.state.result; window.mill.setDocument({ format: "mill-part", version: 1, name: "Grooved bar", units: "mm", features }); }, grooved);
+  await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__r, null, { timeout: 30000 });
+  await settle(800);
+  await page.click('[data-tool="Export"]');
+  await page.click("#menu >> text=Drawing");
+  await page.waitForSelector("#drawdlg");
+  await waitPreview();
+  let t = await svgText();
+  for (const s of ["DETAIL B", "11 PLACES", "45.0°", "22.5°"]) assert.ok(t.includes(s), `${s} in ${t.join("|")}`);
+  await shot("drawdetail-3-grooves");
+  // Moved under Edit layout, the detail keeps its new place.
+  await page.click("#dd-layout");
+  // A point where a press lands on the detail itself, not on a line or label above it.
+  const at = await page.evaluate(() => {
+    const el = document.querySelector('#drawprev .handle[data-grp="gdet:top:45"]');
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    for (let i = 1; i < 16; i++) for (let j = 1; j < 16; j++) {
+      const x = r.left + (r.width * i) / 16;
+      const y = r.top + (r.height * j) / 16;
+      if (document.elementFromPoint(x, y) === el) return { x, y };
+    }
+    return null;
+  });
+  assert.ok(at, "the detail can be grabbed");
+  const { x, y } = at;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (let k = 1; k <= 6; k++) await page.mouse.move(x + 5 * k, y + 3 * k);
+  await page.mouse.up();
+  await waitPreview();
+  assert.ok((await stored()).overrides["gdet:top:45"]?.at, JSON.stringify((await stored()).overrides));
+  await page.click("#dd-layout");
+  // Selected by its label, the detail can be hidden: the angles go back to the view with the count.
+  await page.locator('#drawprev .dim[data-key="gdet:top:45"] .fillhit').first().click();
+  await page.click("#dd-hide");
+  await waitPreview();
+  assert.equal((await stored()).overrides["gdet:top:45"].hidden, true);
+  t = await svgText();
+  assert.ok(!t.includes("DETAIL B") && t.includes("11X 45.0°") && t.includes("11X 22.5°"), t.join("|"));
 });
 
 console.log(results.join("\n"));

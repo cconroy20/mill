@@ -1,5 +1,5 @@
 // Identify as Hole: a cut of circles becomes a Hole feature, with a screw size, in the place of the cut. Tools >
-// Identify Holes does so for every cut of circles in the part at once.
+// Identify Holes does so for every cut of circles in the part at once, and for the round holes of an imported solid.
 import assert from "node:assert/strict";
 import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
 
@@ -137,6 +137,32 @@ await step("on a part laid on its side by an Orient, Identify Holes keeps the pa
   assert.deepEqual(await st("s.result.errors"), {});
   assert.ok(Math.abs((await st("s.result.volume")) - before) < 1e-6 * before);
   assert.deepEqual(await st("s.result.bbox"), box);
+});
+
+await step("a STEP solid opens with its round holes as Hole features, and the part keeps its shape", async () => {
+  await open(plate);
+  const vol = await st("s.result.volume");
+  const text = await page.evaluate(async () => new TextDecoder().decode(await window.mill.kernel.exportSTEP()));
+  // Onto an empty part, the file opens as a part of its own (onto a part in view, the file would join that part).
+  await open([]);
+  await page.evaluate((text) => window.mill.runCommand("open-document", { name: "plate.step", text, path: null }), text);
+  await page.waitForFunction(() => /^Imported plate\.step/.test(document.querySelector("#toast")?.textContent ?? ""), null, { timeout: 60000 });
+  await waitBuild();
+  assert.match(await page.textContent("#toast"), /3 holes of the solid are now Hole features/);
+  const holes = await st("s.doc.features.filter((f) => f.type === 'hole').map((f) => [f.positions.length, f.throughAll, !!f.flatBottom, f.diameter])");
+  assert.deepEqual(holes.sort(), [[1, false, true, 4.2], [2, true, false, 5.5]]);
+  assert.deepEqual(await st("s.result.errors"), {});
+  assert.ok(Math.abs((await st("s.result.volume")) - vol) < 1e-4 * vol, "the part keeps its volume");
+  // The holes belong to the opened part: Undo has nothing to take back.
+  assert.equal(await st("s.undo.length"), 0);
+  await shot("identifyhole-7-step");
+  // Tools > Identify Holes on an imported solid in view: one step of Undo.
+  await open([{ id: "im", type: "import", name: "Import plate", format: "step", data: text }]);
+  await page.evaluate(() => window.mill.runCommand("identify-holes")); await waitBuild();
+  await page.waitForFunction(() => /holes of the solid are now Hole features/.test(document.querySelector("#toast")?.textContent ?? ""), null, { timeout: 60000 });
+  assert.equal(await st("s.doc.features.filter((f) => f.type === 'hole').length"), 2);
+  await page.evaluate(() => window.mill.actions.undo()); await waitBuild();
+  assert.deepEqual(await st("s.doc.features.map((f) => f.id)"), ["im"]);
 });
 
 console.log(results.join("\n"));

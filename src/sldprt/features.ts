@@ -23,12 +23,16 @@ import { Engine, topoOf } from "../engine.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "../engine.ts";
 import { K, R } from "../kernel/index.ts";
 import { add, bulgeThrough, cross, dot, frameOf, norm, projectEdge, scale, sub, toLocal, unit } from "../model.ts";
-import type { BodyScope, EdgeSig, ExtrudeFeature, FaceSig, FilletPoint, Feature, Frame, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, V2, V3 } from "../model.ts";
+import type { BodyScope, EdgeSig, ExtrudeFeature, FaceSig, FilletPoint, Feature, Frame, HelixFeature, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, SweepFeature, V2, V3 } from "../model.ts";
 import { liveConfig, readStream } from "./container.ts";
 import { solidFaces } from "./faces.ts";
 import type { NamePart, SolidFace, SolidFaces } from "./faces.ts";
 import { sldprtToStep } from "./index.ts";
+import { chainHelices } from "./helix.ts";
+import type { HelixChain, HelixPiece } from "./helix.ts";
 import { readTree } from "./tree.ts";
+import { axisPlanes, millSpacing, stepAngles, turnsOfPairs } from "./turn.ts";
+import type { FacePair, Turn } from "./turn.ts";
 import type { SwEdge, SwFaceName, SwFeature, SwFrame, SwSegment, SwSketch, SwTree } from "./tree.ts";
 
 export interface FeatureImport {
@@ -54,7 +58,7 @@ type Version = { label: string; feature: Feature; other?: boolean };
 /** `outside` and `missing` are measured only when the trial needs them (see `trial`); the other is left undefined. */
 type Trial = { wrong: number; right: number; outside?: number; missing?: number };
 
-type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "varfillet" | "chamfer" | "hole" | "lpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "bodymirror" | "combine" | "deletebodies" | "skip" | "imported" | "other";
+type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "varfillet" | "chamfer" | "hole" | "lpattern" | "cpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "bodymirror" | "combine" | "deletebodies" | "helix" | "composite" | "sweep" | "sweepcut" | "imported" | "skip" | "other";
 
 function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
   const c = f.record.cls;
@@ -73,6 +77,11 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (c === "Chamfer_c" || /^Chamfer\d+$/.test(n)) return "chamfer";
   if (c === "moRevCut_c" || /^Cut-Revolve\d+$/.test(n)) return "revcut";
   if (c === "moRevolution_c" || /^(Boss-)?Revolve\d+$/.test(n)) return "revolve";
+  // Helices, the composite curve that joins them, and the sweeps along them.
+  if (c === "moHelix_c" || /^Helix\/Spiral\d+$/.test(n) || /^Helix\d+$/.test(n)) return "helix";
+  if (c === "moCompositeCurve_c" || /^CompCurve\d+$/.test(n)) return "composite";
+  if (c === "moSweepCut_c" || /^Cut-Sweep\d+$/.test(n)) return "sweepcut";
+  if (c === "moSweep_c" || /^(Boss-)?Sweep\d+$/.test(n)) return "sweep";
   if (c === "moCutThin_c" || /^Cut-Extrude-Thin\d+$/.test(n)) return "cut";
   // Among the extrudes the record itself tells a cut from a boss, whatever the name (a feature the user renamed, or a
   // cut named Extrude).
@@ -83,6 +92,7 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (c === "moCut_c" || /^Cut-Extrude\d+$/.test(n)) return "cut";
   if (/^mo(Extrusion|ICE)_c$/.test(c) || /^(Boss-)?Extrude\d+$/.test(n)) return "extrude";
   if (c === "moLPattern_c" || /^LPattern\d+$/.test(n)) return "lpattern";
+  if (c === "moCirPattern_c" || /^CirPattern\d+$/.test(n)) return "cpattern";
   // A mirror of bodies whose record says which body each copy mirrors; otherwise read as a mirror of the features whose
   // faces it copies.
   if (c === "moMirrorSolid_c" && f.bodies?.pairs) return "bodymirror";
@@ -626,6 +636,14 @@ function basePlaneOf(sw: SwFrame): PlaneRef | null {
   return null;
 }
 
+/** The base plane square to the direction `a` through the point `p`, or null when `a` runs along none of the axes. */
+function basePlaneThrough(p: V3, a: V3): PlaneRef | null {
+  if (Math.abs(Math.abs(a[2]) - 1) < 1e-9) return { kind: "base", name: "XY", offset: p[2] };
+  if (Math.abs(Math.abs(a[1]) - 1) < 1e-9) return { kind: "base", name: "XZ", offset: -p[1] };
+  if (Math.abs(Math.abs(a[0]) - 1) < 1e-9) return { kind: "base", name: "YZ", offset: p[0] };
+  return null;
+}
+
 const MODEL: Omit<SwFrame, "o"> = { x: [1, 0, 0], y: [0, 1, 0], n: [0, 0, 1] };
 
 export class FeatureImporter {
@@ -682,11 +700,12 @@ export class FeatureImporter {
   constructor(bytes: Uint8Array) {
     // A part with several configurations stores one feature tree for each: the tree of the configuration that holds the
     // live solid is the one that built it.
-    const stream = readStream(bytes, `Contents/Config-${liveConfig(bytes)}-ResolvedFeatures`) ?? readStream(bytes, "Contents/Config-0-ResolvedFeatures");
+    const cfg = liveConfig(bytes);
+    const stream = readStream(bytes, `Contents/Config-${cfg}-ResolvedFeatures`) ?? readStream(bytes, "Contents/Config-0-ResolvedFeatures");
     if (!stream) throw new Fail("The file holds no feature tree that Mill can read");
     this.stream = stream;
     this.solid = solidFaces(bytes);
-    this.tree = readTree(stream, this.solid);
+    this.tree = readTree(stream, this.solid, readStream(bytes, `Contents/Config-${cfg}`), readStream(bytes, "swXmlContents/KeyWords"));
     this.step = sldprtToStep(bytes).step;
   }
 
@@ -757,6 +776,9 @@ export class FeatureImporter {
           case "lpattern":
             this.linearPattern(f);
             break;
+          case "cpattern":
+            this.circularPattern(f);
+            break;
           case "rib":
             this.rib(f);
             break;
@@ -784,6 +806,16 @@ export class FeatureImporter {
             break;
           case "deletebodies":
             this.deleteBodies(f);
+            break;
+          case "helix":
+            this.helix(f);
+            break;
+          case "composite":
+            this.composite(f);
+            break;
+          case "sweep":
+          case "sweepcut":
+            this.sweep(f, kind === "sweepcut" ? "cut" : "add");
             break;
           case "imported":
             throw new Fail("The part is an imported body: its stored solid is the geometry, and there are no features to rebuild");
@@ -1264,29 +1296,32 @@ export class FeatureImporter {
    * Add a profile for the sketch and return its id and the side-face names. With `shift`, the profile lies that far
    * (mm) along the normal of the SolidWorks sketch from the sketch's own plane (an extrude whose start is offset).
    */
-  private sketch(sk: SwSketch, feature: number, thin?: [number, number], tag = "", rib?: { dir: V3; depth: number }, flipLines?: Set<number>, shift = 0): { id: string; sides: Map<number, string> } {
+  /** The frame of a sketch in model space, in millimeters: the frame read from the file, or the model axes at the height of the plane or face. */
+  private swFrameOf(sk: SwSketch): SwFrame {
     if (!sk.on) throw new Fail(`The placement of ${sk.name} is not read yet`);
-    let sw: SwFrame | null = sk.on.frame;
-    if (!sw) {
-      // The model axes, at the height of the plane or face.
-      let z = 0;
-      if (sk.on.kind === "plane") {
-        // The height of a plane made from the Front Plane. When the frame read for the plane does not face along z, that
-        // frame is not the plane's own, so the offset written in the plane's record gives the height instead.
-        const pl = this.tree.planes.get(sk.on.plane);
-        z = pl?.frame && Math.abs(Math.abs(pl.frame.n[2]) - 1) > 1e-9 && pl.offset !== undefined ? pl.offset : (pl?.frame?.o[2] ?? 0);
-      }
-      else {
-        const face = this.findFace(sk.on.face, null);
-        if (!face) throw new Fail(`The face under ${sk.name} is not in the part as rebuilt`);
-        if (Math.abs(Math.abs(face.n[2]) - 1) > 1e-9) throw new Fail(`${sk.name} has the model axes on a face that does not face along z`);
-        z = face.c[2];
-      }
-      sw = { ...MODEL, o: [0, 0, z] };
+    if (sk.on.frame) return sk.on.frame;
+    // The model axes, at the height of the plane or face.
+    let z = 0;
+    if (sk.on.kind === "plane") {
+      // The height of a plane made from the Front Plane. When the frame read for the plane does not face along z, that
+      // frame is not the plane's own, so the offset written in the plane's record gives the height instead.
+      const pl = this.tree.planes.get(sk.on.plane);
+      z = pl?.frame && Math.abs(Math.abs(pl.frame.n[2]) - 1) > 1e-9 && pl.offset !== undefined ? pl.offset : (pl?.frame?.o[2] ?? 0);
     }
+    else {
+      const face = this.findFace(sk.on.face, null);
+      if (!face) throw new Fail(`The face under ${sk.name} is not in the part as rebuilt`);
+      if (Math.abs(Math.abs(face.n[2]) - 1) > 1e-9) throw new Fail(`${sk.name} has the model axes on a face that does not face along z`);
+      z = face.c[2];
+    }
+    return { ...MODEL, o: [0, 0, z] };
+  }
+
+  private sketch(sk: SwSketch, feature: number, thin?: [number, number], tag = "", rib?: { dir: V3; depth: number }, flipLines?: Set<number>, shift = 0): { id: string; sides: Map<number, string> } {
+    let sw = this.swFrameOf(sk);
     if (shift) sw = { ...sw, o: add(sw.o, scale(sw.n, shift)) };
     let plane: PlaneRef | null = null;
-    if (sk.on.kind === "face" && !shift) {
+    if (sk.on?.kind === "face" && !shift) {
       const face = this.findFace(sk.on.face, sw);
       if (face) plane = { kind: "face", sig: { c: face.c, n: face.n, ...(face.name ? { name: face.name } : {}) } };
     }
@@ -1552,7 +1587,9 @@ export class FeatureImporter {
 
   private sketchFrom(names: string[]): SwSketch {
     const all = names.map((n) => this.tree.sketches.get(n)).filter((x): x is SwSketch => !!x);
-    const sk = [...all].reverse().find((x) => x.segments.some((g) => g.kind === "arc" || x.segments.length > 1)) ?? all[all.length - 1];
+    // A sketch of construction lines only (axes and guides, as a revolve or a pattern draws them) is no outline.
+    const drawn = all.filter((x) => x.segments.some((g) => !g.construction));
+    const sk = [...(drawn.length ? drawn : all)].reverse().find((x) => x.segments.some((g) => g.kind === "arc" || x.segments.length > 1)) ?? (drawn.length ? drawn : all).at(-1);
     if (!sk) throw new Fail("The profile of this feature was not found");
     return sk;
   }
@@ -2463,7 +2500,8 @@ export class FeatureImporter {
     for (const m of (this.last ?? this.build()).faces) {
       if (!m.name?.startsWith(`${id}.s`)) continue;
       if (m.planar && Math.abs(dot(m.n, N)) > 1 - 1e-9) continue;
-      faces.push({ c: m.c, n: m.n, name: m.name });
+      // A round side (a cylinder or cone) is told from a flat one by its surface type, or the draft cannot find it.
+      faces.push({ c: m.c, n: m.n, name: m.name, ...(m.planar ? {} : { t: m.type }) });
     }
     if (!faces.length) throw new Fail("The sides of the drafted extrude were not found");
     const base = { id: `${id}d`, name: `${f.record.name} draft`, type: "draft" as const, faces, neutral: plane, angle };
@@ -2569,6 +2607,99 @@ export class FeatureImporter {
       k++;
     }
     this.made.set(f.record.id, { id: `sw${f.record.id}`, kind: "lpattern", pattern: true });
+  }
+
+  /**
+   * A circular pattern: a Mill pattern of each feature it copies. The faces of the copies in the stored solid give the
+   * features copied and, with the angle of one step, the axis of the turn (see turn.ts); the record gives the number of
+   * instances and the angles. An axis through the origin along x, y or z is the axis of the Mill pattern; any other axis
+   * along one of them becomes a Mill axis of two planes. Instances left out of the pattern are not read: the part would
+   * miss them, and the volume check at the end stops the import.
+   */
+  private circularPattern(f: SwFeature): void {
+    const key = (parts: NamePart[]): string => parts.map((p) => `${p.feature}:${p.values.join(",")}`).join(">");
+    const sources = new Map<string, SolidFace>();
+    for (const face of this.solid?.faces ?? []) for (const nm of face.names) sources.set(key(nm), face);
+    // What the pattern copies: a feature, or one feature of a mirror that it copies (the face of a copy of a mirror is
+    // named for the pattern, the mirror and the feature mirrored; the Mill mirror of that feature is what repeats).
+    type Seed = { feature: number; mirrored?: number; list: [number, SolidFace, SolidFace | undefined][] };
+    const copies = new Map<string, Seed>();
+    for (const face of this.solid?.faces ?? [])
+      for (const nm of face.names) {
+        if (nm[0].feature !== f.record.id || nm.length < 2) continue;
+        if (nm[0].values.slice(1).some((x) => x !== 0)) throw new Fail("A pattern in two directions is not read yet");
+        const inner = nm[nm.length - 1].feature;
+        const mirrored = nm.length >= 3 && this.made.get(nm[1].feature)?.copies?.has(inner) ? inner : undefined;
+        const id = `${nm[1].feature}/${mirrored ?? ""}`;
+        const seed = copies.get(id) ?? { feature: nm[1].feature, mirrored, list: [] };
+        seed.list.push([nm[0].values[0], face, sources.get(key(nm.slice(1)))]);
+        copies.set(id, seed);
+      }
+    if (!copies.size) {
+      this.notes.push(`${f.record.name}: no copy left in the part, left out`);
+      return;
+    }
+    const seen = Math.max(...[...copies.values()].flatMap((c) => c.list.map((x) => x[0]))) + 1;
+    const { count: stored, angles } = circularParams(f.params);
+    // A stored integer below the last copy in the part is some other integer of the record (the instances of a second
+    // direction, say); the last copy survives in the parts seen, so its number gives the count then.
+    const count = stored !== undefined && stored >= seen ? stored : seen;
+    if (count < 2) throw new Fail("The pattern has one instance");
+    const pairs: FacePair[] = [];
+    for (const c of copies.values()) for (const [k, copy, source] of c.list) if (source && k >= 1) pairs.push({ k, copy, source });
+    if (!pairs.length) throw new Fail("No copy face of the pattern has a source face to turn it from");
+    const turns = turnsOfPairs(pairs, stepAngles(angles, count));
+    if (!turns.length) throw new Fail("No turn about an axis along x, y or z carries the faces of the pattern onto its copies (the axis may be slanted, or the faces leave its place open)");
+    // One axis feature for every turn that needs one; the ones not used are taken out again.
+    const made = turns.map((turn) => ({ turn }));
+    const axisIds: string[] = [];
+    const entries = made.map((m) => {
+      const t = m.turn;
+      const planes = axisPlanes(t);
+      if (!planes) return { ...m, sign: 1, axis: "xyz"[t.axis] as "x" | "y" | "z", datum: undefined as string | undefined };
+      const id = `sw${f.record.id}_axis${axisIds.length ? axisIds.length + 1 : ""}`;
+      this.doc.push({ id, name: `${f.record.name} axis`, type: "axis", on: { kind: "planes", a: planes.a, b: planes.b } });
+      axisIds.push(id);
+      const err = this.build().errors[id];
+      if (err) throw new Fail(err);
+      const line = this.last?.axes[id];
+      if (!line) throw new Fail("The axis of the pattern could not be built");
+      return { ...m, sign: dot(line.d, AXES[t.axis]) >= 0 ? 1 : -1, axis: "xyz"[t.axis] as "x" | "y" | "z", datum: id };
+    });
+    let k = 0;
+    // Holes last: a hole drilled into a boss that the same pattern copies finds the copy of the boss.
+    const isHole = (c: Seed): number => (this.made.get(c.mirrored ?? c.feature)?.kind === "hole" ? 1 : 0);
+    const inOrder = [...copies.values()].sort((p, q) => isHole(p) - isHole(q));
+    for (const seed of inOrder) {
+      const m = this.made.get(seed.mirrored ?? seed.feature);
+      const source = seed.mirrored !== undefined ? this.made.get(seed.feature)?.copies?.get(seed.mirrored) : m?.id;
+      if (!m || !source || m.kind === "fillet" || m.kind === "chamfer" || m.pattern) {
+        const name = this.tree.features.find((g) => g.record.id === (seed.mirrored ?? seed.feature))?.record.name ?? "a feature";
+        throw new Fail(`The pattern copies ${name}, which Mill cannot repeat`);
+      }
+      const id = k ? `sw${f.record.id}_${k}` : `sw${f.record.id}`;
+      const name = k ? `${f.record.name} (${k + 1})` : f.record.name;
+      const versions: Version[] = entries.map((e) => {
+        const deg = e.sign * millSpacing(e.turn.theta, count);
+        const where = e.datum ? "about a reference axis" : `about ${e.axis}`;
+        return { label: `${count} ${where}, ${Math.abs(deg).toPrecision(6)} deg${deg < 0 ? " backwards" : ""}`, feature: { id, name, type: "pattern", source, kind: "circular", axis: e.axis, ...(e.datum ? { datum: e.datum } : {}), count, spacing: deg } };
+      });
+      this.robustFirst = m.kind === "hole";
+      try {
+        this.choose(f, "cpattern", versions, m.kind === "extrude" || m.kind === "revolve");
+      } finally {
+        this.robustFirst = false;
+      }
+      k++;
+    }
+    // The axes that no pattern uses go.
+    const used = new Set(this.doc.map((g) => (g as { datum?: string }).datum));
+    for (const a of axisIds) {
+      const at = this.doc.findIndex((g) => g.id === a);
+      if (!used.has(a) && at >= 0) this.doc.splice(at, 1);
+    }
+    if (axisIds.some((a) => !used.has(a))) this.build();
+    this.made.set(f.record.id, { id: `sw${f.record.id}`, kind: "cpattern", pattern: true });
   }
 
   /**
@@ -3439,7 +3570,7 @@ export class FeatureImporter {
     // copies the hole, and each copy finds the material at its own place (a hole up to the next material, drilled
     // before the pattern copied the plate it runs through, would find none). Copies that a mirror or a pattern of holes
     // alone made are positions.
-    const patterned = (w: NamePart[]): boolean => w.some((p) => this.tree.features.some((g) => g.record.id === p.feature && !this.folded.has(g.record.id) && (g.record.cls === "moLPattern_c" || /^LPattern\d+$/.test(g.record.name))));
+    const patterned = (w: NamePart[]): boolean => w.some((p) => this.tree.features.some((g) => g.record.id === p.feature && !this.folded.has(g.record.id) && (g.record.cls === "moLPattern_c" || g.record.cls === "moCirPattern_c" || /^(L|Cir)Pattern\d+$/.test(g.record.name))));
     // A split line cuts a face of the hole into pieces and names each piece after itself: the pieces are no holes.
     const pieced = (w: NamePart[]): boolean => w.some((p) => this.tree.features.some((g) => g.record.id === p.feature && (g.record.cls === "moPLine_c" || /^Split Line\d*$/.test(g.record.name))));
     for (const [k, e] of [...inst]) if (pieced(e.wrap) && inst.size > 1) inst.delete(k);
@@ -3793,6 +3924,174 @@ export class FeatureImporter {
     } finally {
       inside.delete?.();
     }
+  }
+
+  // ---- helices and sweeps ----
+
+  /** The helices a composite curve joins, in the order the curve lists them, by node id of the curve. */
+  private composites = new Map<number, number[]>();
+
+  /** The tree feature with this node id, when it is a helix. */
+  private helixFeature(id: number): SwFeature | undefined {
+    return this.tree.features.find((g) => g.record.id === id && (g.record.cls === "moHelix_c" || !!g.helix));
+  }
+
+  /**
+   * One helix of the tree as it lies in space (see HelixPiece), read from its record, the circle of its sketch and its
+   * curve. The curve gives the start, the end and the hand, so that no convention for the start angle is needed.
+   */
+  private helixPiece(f: SwFeature): { piece: HelixPiece; sk: SwSketch; sw: SwFrame } {
+    const rec = f.helix;
+    if (!rec) throw new Fail(`The numbers of ${f.record.name} were not found in the file`);
+    const wire = rec.wire;
+    if (!wire) throw new Fail(`The curve of ${f.record.name} was not found in the file`);
+    const withCircle = f.sketches.map((n) => this.tree.sketches.get(n)).filter((x): x is SwSketch => !!x && x.segments.some((g) => g.kind === "arc" && g.a === g.b));
+    const sk = withCircle[withCircle.length - 1];
+    if (!sk) throw new Fail(`The sketch of ${f.record.name} holds no circle`);
+    const sw = this.swFrameOf(sk);
+    const all = sk.segments.filter((g) => g.kind === "arc" && g.a === g.b);
+    const drawn = all.filter((g) => !g.construction);
+    const circles = drawn.length ? drawn : all;
+    if (circles.length !== 1) throw new Fail(`The sketch of ${f.record.name} holds ${circles.length} circles, not one`);
+    const g = circles[0];
+    if (g.kind !== "arc") throw new Fail("unreachable");
+    const A = sk.points[g.a], C = sk.points[g.c];
+    if (!A || !C) throw new Fail(`The circle of ${f.record.name} has a point the reader could not place`);
+    const world = (q: V2): V3 => add(sw.o, add(scale(sw.x, q[0]), scale(sw.y, q[1])));
+    const center = world(C);
+    const r = Math.hypot(A[0] - C[0], A[1] - C[1]);
+    const tol = 1e-4 * (1 + r);
+    const off = sub(wire.start, center);
+    const rise = dot(sub(wire.end, wire.start), sw.n);
+    if (Math.abs(dot(off, sw.n)) > tol) throw new Fail(`${f.record.name} does not start on the plane of its sketch`);
+    const rad = sub(off, scale(sw.n, dot(off, sw.n)));
+    if (Math.abs(norm(rad) - r) > tol) throw new Fail(`${f.record.name} does not start on the circle of its sketch`);
+    if (Math.abs(rise) < 1e-6) throw new Fail(`${f.record.name} does not rise along the normal of its sketch`);
+    if ((rise < 0) !== rec.reverse) throw new Fail(`The direction of ${f.record.name} in its record disagrees with its curve`);
+    const axis = scale(sw.n, Math.sign(rise));
+    const height = Math.abs(rise);
+    const pitch = 1000 * rec.pitch, turns = rec.turns;
+    if (Math.abs(1000 * rec.height - height) > 1e-6 * (1 + height) || Math.abs(pitch * turns - height) > 1e-6 * (1 + height)) throw new Fail(`${f.record.name} has a pitch that varies, which is not read yet`);
+    const hand = dot(cross(rad, wire.tangent), axis) > 0 ? 1 : -1;
+    return { piece: { id: f.record.id, start: wire.start, end: wire.end, axis, center, hand, pitch, turns }, sk, sw };
+  }
+
+  /** The Mill helix for a chain of helices on the profile `sketch`, which lies in `frame` at the start of the chain. */
+  private millHelix(id: string, name: string, sketch: string, frame: Frame, ch: HelixChain): HelixFeature {
+    const deg = 180 / Math.PI;
+    let start = Math.atan2(dot(ch.u, frame.y), dot(ch.u, frame.x)) * deg;
+    if (start < 0) start += 360;
+    if (start > 360 - 1e-9 || start < 1e-9) start = 0;
+    const taper = Math.atan(ch.slope) * deg;
+    const [first, ...more] = ch.sections;
+    return {
+      id,
+      name,
+      type: "helix",
+      sketch,
+      pitch: first.pitch,
+      turns: first.turns,
+      ...(start ? { start } : {}),
+      ...(ch.hand < 0 ? { clockwise: true } : {}),
+      ...(dot(ch.axis, frame.n) < 0 ? { reverse: true } : {}),
+      ...(Math.abs(taper) > 1e-9 ? { taper } : {}),
+      ...(more.length ? { more } : {}),
+    };
+  }
+
+  /** A helix of the tree: made here when it stands alone, with its sweep when a composite curve joins it to others. */
+  private helix(f: SwFeature): void {
+    const joined = this.tree.features.some((g) => (g.record.cls === "moCompositeCurve_c" || /^CompCurve\d+$/.test(g.record.name)) && g.refs.includes(f.record.id));
+    const { piece, sk } = this.helixPiece(f);
+    this.splined = true;
+    if (joined) return;
+    const ch = chainHelices([piece], null);
+    if (typeof ch === "string") throw new Fail(ch);
+    const { id: sketch } = this.sketch(sk, f.record.id);
+    const frame = frameOf((this.doc[this.doc.length - 1] as SketchFeature).plane);
+    const id = `sw${f.record.id}`;
+    this.doc.push(this.millHelix(id, f.record.name, sketch, frame, ch));
+    const err = this.build().errors[id];
+    if (err) throw new Fail(err);
+    this.made.set(f.record.id, { id, kind: "helix" });
+    this.notes.push(`${f.record.name}: ${ch.sections[0].turns} turns of pitch ${ch.sections[0].pitch.toPrecision(5)} mm, ${ch.hand > 0 ? "right" : "left"}-hand`);
+  }
+
+  /** A composite curve: helices on one axis that follow one another, checked here and made as one helix with the sweep along it. */
+  private composite(f: SwFeature): void {
+    if (!f.refs.length) throw new Fail(`The curves ${f.record.name} joins were not found in the file`);
+    const helices = f.refs.map((id) => this.helixFeature(id));
+    if (helices.some((h) => !h)) throw new Fail(`${f.record.name} joins curves other than helices, which Mill does not read yet`);
+    const ch = chainHelices(helices.map((h) => this.helixPiece(h!).piece), null);
+    if (typeof ch === "string") throw new Fail(ch);
+    this.composites.set(f.record.id, f.refs);
+  }
+
+  /** The profile of a sweep rests near the start of its path: the middle of the points of its sketch, in model space. */
+  private sketchMiddle(sk: SwSketch): V3 | null {
+    const sw = this.swFrameOf(sk);
+    // The points of the drawn entities (a full circle: its center), else every point.
+    const used = new Set<number>();
+    for (const g of sk.segments) if (!g.construction) (g.kind === "arc" && g.a === g.b ? [g.c] : g.kind === "arc" ? [g.a, g.b, g.c] : [g.a, g.b]).forEach((k) => used.add(k));
+    const drawn = [...used].map((k) => sk.points[k]).filter((q): q is V2 => !!q);
+    const pts = drawn.length ? drawn : sk.points.filter((q): q is V2 => !!q);
+    if (!pts.length) return null;
+    const m: V2 = [pts.reduce((t, q) => t + q[0], 0) / pts.length, pts.reduce((t, q) => t + q[1], 0) / pts.length];
+    return add(sw.o, add(scale(sw.x, m[0]), scale(sw.y, m[1])));
+  }
+
+  /** A sweep or a cut sweep: the profile and the path, a helix, a composite curve of helices or a sketch. */
+  private sweep(f: SwFeature, op: "add" | "cut"): void {
+    const kindOfRef = (id: number): "sketch" | "helix" | "composite" | null => {
+      if (this.composites.has(id)) return "composite";
+      if (this.helixFeature(id)) return "helix";
+      const n = this.tree.names.get(id);
+      return n !== undefined && this.tree.sketches.has(n) ? "sketch" : null;
+    };
+    const refs = f.refs.filter((id) => kindOfRef(id));
+    const sketches = refs.filter((id) => kindOfRef(id) === "sketch");
+    const curves = refs.filter((id) => kindOfRef(id) !== "sketch");
+    if (curves.length > 1 || refs.length > 2) throw new Fail(`${f.record.name} has guide curves or more than one path, which Mill does not read yet`);
+    const profileId = sketches[0] ?? undefined;
+    const pathId = curves[0] ?? sketches[1];
+    const profile = profileId !== undefined ? this.tree.sketches.get(this.tree.names.get(profileId)!) : this.sketchFrom(f.sketches);
+    if (!profile || pathId === undefined) throw new Fail(`The profile and the path of ${f.record.name} were not found in the file`);
+    const id = `sw${f.record.id}`;
+    const { id: sketch } = this.sketch(profile, f.record.id);
+    let path: string;
+    const added: string[] = [];
+    const kind = kindOfRef(pathId);
+    if (kind === "helix") {
+      const made = this.made.get(pathId);
+      if (!made) throw new Fail(`The helix of ${f.record.name} was not made`);
+      path = made.id;
+      this.splined = true;
+    } else if (kind === "composite") {
+      const pieces = this.composites.get(pathId)!.map((h) => this.helixPiece(this.helixFeature(h)!).piece);
+      const ch = chainHelices(pieces, this.sketchMiddle(profile));
+      if (typeof ch === "string") throw new Fail(ch);
+      const plane = basePlaneThrough(ch.start, ch.axis);
+      if (!plane) throw new Fail("The axis of the helix does not run along an axis of the model, which Mill cannot lay a circle across yet");
+      const frame = frameOf(plane);
+      const c = toLocal(frame, ch.center);
+      const sid = `${id}c`, hid = `${id}h`;
+      this.doc.push({ id: sid, name: "Helix circle", type: "sketch", plane, profiles: [{ type: "circle", x: c[0], y: c[1], r: ch.radius }] });
+      this.doc.push(this.millHelix(hid, this.tree.names.get(pathId) ?? "Helix", sid, frame, ch));
+      added.push(hid);
+      path = hid;
+      this.splined = true;
+    } else {
+      path = this.sketch(this.tree.sketches.get(this.tree.names.get(pathId)!)!, f.record.id, undefined, "p").id;
+    }
+    // SolidWorks leaves a cross-section drawn in a plane through the axis square to the helix (a spring of round wire is a
+// true tube: the stored volume matches the tube to 0.03%, against 0.2% to 0.8% for a profile kept to the axis).
+const feat: SweepFeature = { id, name: f.record.name, type: "sweep", sketch, path, op, ...(kind === "sketch" ? {} : { square: true }) };
+    this.doc.push(feat);
+    const errors = this.build().errors;
+    for (const k of [...added, id]) if (errors[k]) throw new Fail(errors[k]);
+    this.made.set(f.record.id, { id, kind: op === "cut" ? "sweepcut" : "sweep" });
+    this.base = null;
+    this.notes.push(`${f.record.name}: ${op === "cut" ? "cut" : "boss"} along ${kind}`);
   }
 
   private revolve(f: SwFeature, kind: "revolve" | "revcut"): void {
@@ -4327,6 +4626,28 @@ function onSurface(f: FaceMeta, g: SolidFace): boolean {
     return Math.abs(Math.abs(dot(f.axis.d, g.a)) - 1) < 1e-9 && Math.abs(f.axis.r - g.r) < 1e-6 * (1 + g.r) && pointOn(f.axis.p, { ...g, r: 0 });
   }
   return false;
+}
+
+/**
+ * The number of instances and the angles stored with a circular pattern. The dimensions of the record are doubles; the
+ * count is an integer in the low half of one (the other half is the start of the next record), so a value that is no
+ * angle (not in (0, 2 pi]) and holds a small integer in its low half may be the count (an integer of another meaning
+ * looks the same: the caller checks it against the copies in the part).
+ */
+export function circularParams(params: Record<string, number>): { count: number | undefined; angles: number[] } {
+  const angles: number[] = [];
+  let count: number | undefined;
+  const buf = new DataView(new ArrayBuffer(8));
+  for (const v of Object.values(params)) {
+    if (Number.isFinite(v) && Math.abs(v) > 1e-6 && Math.abs(v) < 2 * Math.PI + 1e-6) {
+      angles.push(Math.abs(v));
+      continue;
+    }
+    buf.setFloat64(0, v, true);
+    const n = buf.getUint32(0, true);
+    if (n >= 1 && n <= 1000 && count === undefined) count = n;
+  }
+  return { count, angles };
 }
 
 /** Read a SolidWorks part as Mill features. The geometry kernel must be loaded. */

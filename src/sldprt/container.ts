@@ -110,14 +110,14 @@ function inflateChunks(data: Uint8Array, pos: number, limit: number, firstCsz: n
   return concat(out);
 }
 
-interface Blob {
+export interface Blob {
   offset: number;
   name: string;
   data: Uint8Array;
 }
 
 /** Every marked blob in `data`, inflated, with its body name if any. */
-function findBlobs(data: Uint8Array): Blob[] {
+export function findBlobs(data: Uint8Array): Blob[] {
   const out: Blob[] = [];
   for (let h = find(data, MARKER); h >= 0; h = find(data, MARKER, h + MARKER.length)) {
     if (h < 4 || h + 24 > data.length) continue;

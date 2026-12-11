@@ -85,6 +85,33 @@ test("in the layout editor one view moves and the others hold their places, or a
   assert.deepEqual(moveAlone(moveAlone({}, "top", [2, 3], true), "top", [-2, -3], true), {});
 });
 
+test("on two sheets the front view carries only the views on its sheet; all the views of a sheet move together", () => {
+  const two = (moves: DrawingSettings["moves"]) => sheetOf({ sheetCount: 2, onSheet: { top: 2, iso: 2 }, moves });
+  const base = two({});
+  const top = (sh: Sheet) => frame(sh.more![0], "top");
+  assert.equal(frame(base, "top"), undefined, "the top view stands on the second sheet");
+  const apart = (a: string, b: string) => (a === "top") !== (b === "top");
+  // A move of the front view carries the right view on its sheet, not the top view on the other.
+  let sh = two({ front: [10, 5] });
+  near(frame(sh, "right").x - frame(base, "right").x, 10);
+  near(frame(sh, "right").y - frame(base, "right").y, 5);
+  near(top(sh).x - top(base).x, 0);
+  near(top(sh).y - top(base).y, 0);
+  let mv = moveAlone({ front: [10, 5] }, "top", [3, 4], true, apart);
+  sh = two(mv);
+  near(top(sh).x - top(base).x, 3);
+  near(top(sh).y - top(base).y, 4);
+  near(frame(sh, "front").x - frame(base, "front").x, 10);
+  // All the views of the second sheet together: the first sheet stays.
+  mv = moveAll(mv, [2, -2], true, apart, ["top"]);
+  sh = two(mv);
+  near(top(sh).x - top(base).x, 5);
+  near(top(sh).y - top(base).y, 2);
+  near(frame(sh, "front").x - frame(base, "front").x, 10);
+  near(frame(sh, "right").x - frame(base, "right").x, 10);
+  assert.ok(sh.fits);
+});
+
 test("the projected views all take the scale of the sheet; the isometric view can take one of its own", () => {
   const base = sheetOf();
   const texts = (sh: Sheet) => sh.prims.filter((p): p is Extract<SheetPrim, { t: "text" }> => p.t === "text");

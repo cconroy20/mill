@@ -2,8 +2,8 @@
 // inline SVG) and the controls that shape the sheet. Settings are stored in the part document.
 import type { SheetPrim } from "./dxf.ts";
 import type { CheckResult, CheckRow, DimInfo, Handle, Sheet } from "./drawing.ts";
-import type { DimOverride, DrawingSettings, V2 } from "./model.ts";
-import { drawingOf, SCALES, SHEETS, scaleLabel, TOL_CLASSES } from "./model.ts";
+import type { DimOverride, DrawingSettings, SheetView, V2 } from "./model.ts";
+import { drawingOf, MAX_SHEETS, SCALES, SHEETS, scaleLabel, TOL_CLASSES } from "./model.ts";
 import { STYLE, textWidth } from "./pdf.ts";
 import { h } from "./util.ts";
 import { FIT_CLASSES } from "./fits.ts";
@@ -145,7 +145,12 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   // A drawing never saved takes the defaults of a new one, which choose the views of a thin part.
   const saved = host.settings();
   const st: DrawingSettings = drawingOf(saved ? JSON.parse(JSON.stringify(saved)) : undefined);
+  // The sheet shown in the preview, and the first sheet, which carries what belongs to the whole drawing.
   let sheet: Sheet | null = null;
+  let whole: Sheet | null = null;
+  let pageNo = 0;
+  const sheetList = (): Sheet[] => (whole ? [whole, ...(whole.more ?? [])] : []);
+  const allDims = (): DimInfo[] => sheetList().flatMap((q) => q.dims);
   let selected: string | null = null;
   // A detail view waiting for a click on a view: its index, or the length of the list for a new one.
   let placing: number | null = null;
@@ -173,7 +178,9 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     zoomBtn("dd-zoomout", "\u2212", "Zoom out", () => zoomBy(1 / 1.5)),
     zoomBtn("dd-zoomfit", "Fit", "Show the whole sheet", () => zoomTo(1)),
   );
-  const prevWrap = h("div", { class: "ddlg-prevwrap" }, preview, zoomBar);
+  // Tabs for the sheets of a drawing with more than one.
+  const pageBar = h("div", { class: "ddlg-pages seg", id: "dd-pages", hidden: true });
+  const prevWrap = h("div", { class: "ddlg-prevwrap" }, preview, pageBar, zoomBar);
   const status = h("div", { id: "drawstatus", class: "ddlg-status" });
   const selBox = h("div", { id: "drawsel", class: "ddlg-group" });
   const hiddenBox = h("div", { id: "drawhidden", class: "ddlg-group" });
@@ -192,7 +199,9 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       try {
         const sh = await host.sheet(JSON.parse(JSON.stringify(st)));
         if (mine !== seq) return;
-        sheet = sh;
+        whole = sh;
+        pageNo = Math.min(pageNo, sheetList().length - 1);
+        sheet = sheetList()[pageNo];
         // The views chosen for a new drawing become the drawing's own: the boxes show them.
         if (st.autoViews && sh.views) {
           st.autoViews = false;
@@ -201,25 +210,21 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
           if (JSON.stringify(st.views) !== was) build();
         }
         syncScale();
-        preview.innerHTML = sheetToSVG(sh);
-        applyZoom();
-        (preview as HTMLElement & { sheet?: Sheet }).sheet = sh; // for the tests, which aim clicks at the views
-        const warn = sh.fits ? "" : " The views do not fit this sheet at this scale.";
-        status.textContent = placing !== null ? placeHint() : `Sheet ${sh.size}, scale ${sh.scaleLabel}.${warn}`;
-        status.classList.toggle("warn", !sh.fits);
+        syncSheets();
+        showPage(pageNo);
         const sc = sh.section;
         secNote.textContent = !st.section
           ? ""
           : !sc
             ? `The ${st.sectionAxis === "y" ? "front" : "right"} view must be shown for the section.`
             : `The plane stays within ${Number(sc.limit.toFixed(2))} mm of the middle${Math.abs(sc.offset - st.sectionOffset) > 1e-9 ? `; the drawing uses ${Number(sc.offset.toFixed(2))} mm` : ""}.`;
-        markSelected();
         renderSelected(false);
         renderHidden();
-        markNote();
       } catch (err: any) {
         if (mine !== seq) return;
         sheet = null;
+        whole = null;
+        pageBar.hidden = true;
         preview.innerHTML = `<div class="ddlg-empty">${esc(String(err?.message ?? err))}</div>`;
         status.textContent = "";
       }
@@ -235,6 +240,30 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     // A resize of the projected views sets the scale of the sheet: the menu and the slider follow.
     syncScale();
   };
+
+  /** Sheet B, scale 1:1; with more than one sheet, the one shown. */
+  const statusText = (): string => {
+    if (!whole || !sheet) return "";
+    const warn = whole.fits ? "" : " The views do not fit this sheet at this scale.";
+    const n = sheetList().length;
+    return n > 1 ? `Sheet ${pageNo + 1} of ${n}, size ${sheet.size}, scale ${sheet.scaleLabel}.${warn}` : `Sheet ${sheet.size}, scale ${sheet.scaleLabel}.${warn}`;
+  };
+  /** Show sheet k of the drawing as last laid out. */
+  function showPage(k: number) {
+    const list = sheetList();
+    if (!list.length) return;
+    pageNo = Math.max(0, Math.min(k, list.length - 1));
+    sheet = list[pageNo];
+    preview.innerHTML = sheetToSVG(sheet);
+    applyZoom();
+    (preview as HTMLElement & { sheet?: Sheet }).sheet = sheet; // for the tests, which aim clicks at the views
+    status.textContent = placing !== null ? placeHint() : statusText();
+    status.classList.toggle("warn", !whole!.fits);
+    pageBar.hidden = list.length < 2;
+    pageBar.replaceChildren(...list.map((_, i) => h("button", { type: "button", "data-v": String(i + 1), class: i === pageNo ? "on" : "", onclick: () => showPage(i) }, `Sheet ${i + 1}`)));
+    markSelected();
+    markNote();
+  }
 
   // ----- preview selection -----
   const markSelected = () => {
@@ -501,10 +530,14 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
             if (hd.scale) st.scales.iso ??= hd.scale;
           }
           else if (q.startsWith("detail:") && st.details[Number(q.slice(7))]) st.details[Number(q.slice(7))].at ??= plus(centerOf(hd), [0, 0]);
+          else if (q.startsWith("gdet:")) overrideOf(q).at ??= plus(centerOf(hd), [0, 0]);
           else if (q.startsWith("note:") && st.notes[Number(q.slice(5))]) st.notes[Number(q.slice(5))].at ??= plus([hd.box.x0, hd.box.y1], [0, 0]);
         }
         const carry = st.views.front && st.views.right;
-        st.moves = what.all ? moveAll(st.moves, d, carry) : moveAlone(st.moves, view, d, carry);
+        // A view carries only the views on its own sheet; all the views means those of the sheet shown.
+        const apart = (a: Ortho, b: Ortho) => sheetOfView(a) !== sheetOfView(b);
+        const here = ORTHO.filter((k) => sheet?.handles.some((q) => q.grp === `view:${k}`));
+        st.moves = what.all ? moveAll(st.moves, d, carry, apart, here) : moveAlone(st.moves, view, d, carry, apart);
       } else if (g === "view:iso") {
         // Sized by the sheet, the view would take the size of the corner it came from.
         st.moves.iso = plus(centerOf(what.hd), d);
@@ -513,15 +546,15 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       else if (g.startsWith("detail:")) {
         const i = Number(g.slice(7));
         if (st.details[i]) st.details[i].at = plus(centerOf(what.hd), d);
-      } else if (g.startsWith("note:")) {
+      } else if (g.startsWith("gdet:")) overrideOf(g).at = plus(centerOf(what.hd), d); else if (g.startsWith("note:")) {
         const i = Number(g.slice(5));
         if (st.notes[i]) st.notes[i].at = plus([what.hd.box.x0, what.hd.box.y1], d);
       }
     });
   }
 
-  /** A view or detail view: moved and resized only while the layout is edited. */
-  const isBlock = (grp: string) => grp.startsWith("view:") || grp.startsWith("detail:");
+  /** A view or detail view (one added by hand, or one of a set of grooves): moved and resized only while the layout is edited. */
+  const isBlock = (grp: string) => grp.startsWith("view:") || grp.startsWith("detail:") || grp.startsWith("gdet:");
   const orthoOf = (grp: string): Ortho | null => {
     const k = grp.startsWith("view:") ? (grp.slice(5) as Ortho) : null;
     return k && ORTHO.includes(k) ? k : null;
@@ -713,7 +746,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   };
   let renderedSig = "";
   function renderSelected(force = true) {
-    const info = sheet?.dims.find((d) => d.key === selected);
+    const info = allDims().find((d) => d.key === selected);
     const sig = `${selected}|${info ? 1 : 0}`;
     if (!force && sig === renderedSig) {
       const t = selBox.querySelector("#drawseltext");
@@ -729,6 +762,15 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     const key = selected;
     const o = st.overrides[key] ?? {};
     selBox.append(h("div", { class: "ddlg-sel" }, h("b", { id: "drawseltext" }, info.text), h("span", {}, info.desc)));
+    // A datum feature symbol has no value of its own: its tolerances are those of the sheet (Geometric tolerancing).
+    // The detail of a set of grooves has none either; hidden, its angles go back to the view.
+    if (key.startsWith("datum:") || key.startsWith("gdet:")) {
+      selBox.append(
+        h("button", { type: "button", class: "btn", id: "dd-hide", onclick: () => { change(() => (overrideOf(key).hidden = true)); selected = null; renderSelected(); } }, "Hide"),
+        h("button", { type: "button", class: "btn", id: "dd-reset", onclick: () => { change(() => delete st.overrides[key]); renderSelected(); } }, "Reset"),
+      );
+      return;
+    }
     const tolBox = h("div", { class: "ddlg-tol" });
     const paintTol = () => {
       const t = st.overrides[key]?.tol;
@@ -785,7 +827,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
 
   function renderHidden() {
     hiddenBox.replaceChildren(h("h4", {}, "Hidden dimensions"));
-    const list: DimInfo[] = sheet?.hiddenDims ?? [];
+    const list: DimInfo[] = whole?.hiddenDims ?? [];
     if (!list.length) {
       hiddenBox.append(h("div", { class: "note" }, "No dimensions are hidden."));
       return;
@@ -825,6 +867,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   };
   const applyFix = (row: CheckRow) => {
     const f = row.fix!;
+    if (f.addSheet) return addSheet();
     change(() => {
       if (f.show) {
         delete overrideOf(f.show).hidden;
@@ -834,8 +877,17 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         st.autoViews = false;
         Object.assign(st.views, f.views);
       }
+      if (f.section) {
+        st.section = true;
+        st.sectionAxis = f.section;
+      }
+      if (f.detail) st.details.push(f.detail);
+      if (f.sheet) {
+        st.scale = sheet?.scale ?? st.scale;
+        st.sheet = f.sheet;
+      }
     });
-    if (f.views) build();
+    if (f.views || f.section || f.sheet) build();
   };
   const renderCheck = () => {
     const r = checked;
@@ -848,8 +900,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     checkBox.replaceChildren(
       h("h4", {}, "Check"),
       h("div", { id: "dd-checkres", class: n ? "ddlg-checkres warn" : "ddlg-checkres" }, n ? `${n} ${n === 1 ? "item" : "items"} not called out` : "Every feature is called out"),
-      ...r.rows.map((q) => h("div", { class: "ddlg-hid", "data-check": q.id }, h("span", {}, q.text), q.fix ? h("button", { type: "button", class: "btn", onclick: () => applyFix(q) }, q.fix.label) : null)),
-      ...(r.notChecked ? [h("div", { class: "note", title: "Sloped and curved faces other than holes, bosses, rounded edges and chamfers" }, `${r.notChecked} ${r.notChecked === 1 ? "face" : "faces"} not checked`)] : []),
+      ...r.rows.map((q) => h("div", { class: "ddlg-hid", "data-check": q.id }, h("span", {}, q.text, q.hint ? h("small", { class: "check-hint" }, q.hint) : null), q.fix ? h("button", { type: "button", class: "btn", onclick: () => applyFix(q) }, q.fix.label) : null)),
+      ...(r.notChecked ? [h("div", { class: "note", title: "Faces sloped to all three axes, the faces of a profile sloped many ways, and curved faces other than holes, bosses and rounded edges" }, `${r.notChecked} ${r.notChecked === 1 ? "face" : "faces"} not checked`)] : []),
       h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-checkdone", onclick: () => { checkSeq++; clearTimeout(checkTimer); checked = null; checkBtn.disabled = false; renderCheck(); } }, "Done")),
     );
   };
@@ -896,6 +948,78 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     const k = REV_LETTERS.indexOf(last);
     return k >= 0 && last.length === 1 ? (REV_LETTERS[k + 1] ?? "") : "";
   };
+  /** The tolerances of geometric tolerancing, shown in the drawing's units and kept in millimeters; an empty field is 0. */
+  const gdtRows = () => {
+    const inch = st.units === "inch";
+    const u = inch ? "in" : "mm";
+    const show = (mm: number) => (mm > 0 ? num(inch ? mm / 25.4 : mm) : "");
+    const field = (id: string, label: string, get: () => number, set: (mm: number) => void, zero: boolean) =>
+      row(`${label} (${u})`, text(id, show(get()), (v) => {
+        const n = v.trim() === "" && zero ? 0 : numOf(v);
+        if (n !== null && (n > 0 || (zero && n === 0))) change(() => set(inch ? n * 25.4 : n));
+      }, "short"));
+    return [
+      field("dd-gdtpos", "Hole position \u00d8", () => st.gdtPosition, (mm) => (st.gdtPosition = mm), false),
+      field("dd-gdtform", "Datum flatness, squareness", () => st.gdtForm, (mm) => (st.gdtForm = mm), true),
+      field("dd-gdtprof", "Profile of all surfaces", () => st.gdtProfile, (mm) => (st.gdtProfile = mm), true),
+    ];
+  };
+  // ----- sheets -----
+  /** The sheet a view stands on as last laid out, from 1, or 0 when it is not drawn. */
+  const sheetOfView = (v: SheetView): number => sheetList().findIndex((q) => q.handles.some((hd) => hd.grp === `view:${v}`)) + 1;
+  const VIEW_NAMES: [SheetView, string][] = [["front", "Front"], ["top", "Top"], ["right", "Right"], ["left", "Left"], ["back", "Back"], ["bottom", "Bottom"], ["iso", "Isometric"]];
+  const sheetChoices = () => Array.from({ length: st.sheetCount }, (_, i) => ({ v: String(i + 1), label: `Sheet ${i + 1}` }));
+  /** "Auto" names the sheet the layout put the view on. */
+  const autoLabel = (v: SheetView) => (sheetOfView(v) ? `Auto (sheet ${sheetOfView(v)})` : "Auto");
+  /** After a layout, the Auto entries of the view menus name the sheets the views went on. */
+  function syncSheets() {
+    for (const [v] of VIEW_NAMES) {
+      const menu = side.querySelector(`#dd-on-${v}`) as HTMLSelectElement | null;
+      if (menu?.options[0]) menu.options[0].textContent = autoLabel(v);
+    }
+  }
+  const addSheet = () => {
+    if (st.sheetCount >= MAX_SHEETS) return;
+    change(() => (st.sheetCount = Math.min(MAX_SHEETS, Math.max(1, st.sheetCount) + 1)));
+    // The preview shows the new sheet once it is laid out.
+    pageNo = st.sheetCount - 1;
+    build();
+  };
+  /** Remove the last sheet: what was put on it goes back where the layout puts it. */
+  const removeSheet = () => {
+    if (st.sheetCount <= 1) return;
+    change(() => {
+      st.sheetCount = Math.max(1, st.sheetCount - 1);
+      for (const [v] of VIEW_NAMES) if ((st.onSheet[v] ?? 0) > st.sheetCount) delete st.onSheet[v];
+      for (const q of [...st.details, ...st.notes]) {
+        if ((q.sheet ?? 0) <= st.sheetCount) continue;
+        delete q.sheet;
+        delete q.at;
+      }
+    });
+    pageNo = Math.min(pageNo, st.sheetCount - 1);
+    build();
+  };
+  /** Put a view on a sheet, or let the layout choose ("auto"); the view goes where the arrangement of the sheet puts it. */
+  const putOnSheet = (v: SheetView, to: string) => {
+    change(() => {
+      if (to === "auto") delete st.onSheet[v];
+      else st.onSheet[v] = Number(to);
+      delete st.moves[v];
+    });
+    // The preview follows the view to its sheet.
+    if (to !== "auto") pageNo = Number(to) - 1;
+  };
+  const sheetMenus = () =>
+    st.sheetCount < 2
+      ? []
+      : [
+          h("div", { class: "note" }, "Sheet of each view"),
+          ...VIEW_NAMES.filter(([v]) => st.views[v]).map(([v, name]) =>
+            row(name, select(`dd-on-${v}`, [{ v: "auto", label: autoLabel(v) }, ...sheetChoices()], String(st.onSheet[v] ?? "auto"), (to) => putOnSheet(v, to))),
+          ),
+        ];
+
   const build = () => {
     side.replaceChildren(
       checkBox,
@@ -904,6 +1028,10 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       row("Scale", select("dd-scale", scaleOptions(), String(st.scale), (v) => change(() => (st.scale = v === "auto" ? "auto" : Number(v))))),
       h("div", { class: "ddlg-row ddlg-slider" }, scaleSlider()),
       toggle("dd-zones", "Zones around the border", () => st.zones, (v) => change(() => (st.zones = v))),
+      h("div", { class: "ddlg-btns" },
+        h("button", { type: "button", class: "btn", id: "dd-sheetadd", title: "Add a sheet: the views spread over the sheets at the largest scale they allow", disabled: st.sheetCount >= MAX_SHEETS, onclick: addSheet }, "Add sheet"),
+        h("button", { type: "button", class: "btn", id: "dd-sheetdel", title: "Remove the last sheet and put its views back on the other sheets", disabled: st.sheetCount <= 1, onclick: removeSheet }, "Remove sheet"),
+      ),
       h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-resetpos", title: "Put every view, dimension and note moved or resized by hand back where the sheet places it, at the sheet scale", disabled: !moved(), onclick: resetPositions }, "Reset layout")),
       h("h4", {}, "Views"),
       h("div", { class: "ddlg-checks" },
@@ -915,6 +1043,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         viewToggle("dd-bottom", "Bottom", "bottom"),
         viewToggle("dd-iso", "Isometric", "iso"),
       ),
+      ...sheetMenus(),
       toggle("dd-section", "Section A-A", () => st.section, (v) => change(() => (st.section = v))),
       row("Section replaces", seg([{ v: "y", label: "Front view" }, { v: "x", label: "Right view" }], () => st.sectionAxis, (v) => change(() => (st.sectionAxis = v as DrawingSettings["sectionAxis"])), "dd-secaxis")),
       row("Offset from middle (mm)", text("dd-secoff", String(st.sectionOffset), (v) => { const n = numOf(v); if (n !== null) change(() => (st.sectionOffset = n)); }, "short")),
@@ -923,6 +1052,13 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         h("div", { class: "ddlg-detail", "data-detail": String(i) },
           row(`Detail ${DETAIL_LETTERS[i] ?? "?"} radius (mm)`, text(`dd-detr${i}`, String(d.r), (v) => { const n = numOf(v); if (n !== null && n > 0) change(() => (st.details[i].r = n)); }, "short")),
           row("Enlarged", select(`dd-detk${i}`, [2, 3, 4, 5, 10].map((k) => ({ v: String(k), label: `${k} times` })), String(d.k), (v) => change(() => (st.details[i].k = Number(v))))),
+          ...(st.sheetCount > 1
+            ? [row("Sheet", select(`dd-dets${i}`, [{ v: "", label: "With its view" }, ...sheetChoices()], String(d.sheet ?? ""), (v) => change(() => {
+                if (v) st.details[i].sheet = Number(v);
+                else delete st.details[i].sheet;
+                delete st.details[i].at;
+              })))]
+            : []),
           h("div", { class: "ddlg-btns" },
             h("button", { type: "button", class: "btn", id: `dd-detmove${i}`, onclick: () => startPlacing(i) }, "Move"),
             h("button", { type: "button", class: "btn", id: `dd-detdel${i}`, onclick: () => { change(() => st.details.splice(i, 1)); build(); } }, "Delete"),
@@ -935,6 +1071,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       row("Tolerances", seg([{ v: "block", label: "By decimals" }, { v: "note", label: "One note" }], () => st.tolStyle, (v) => { change(() => (st.tolStyle = v as DrawingSettings["tolStyle"])); build(); }, "dd-tolstyle")),
       row("Decimal places", select("dd-decimals", decimalOptions(), String(st.decimals), (v) => change(() => (st.decimals = Number(v))))),
       row("Units", seg([{ v: "mm", label: "mm" }, { v: "inch", label: "inch [mm]" }], () => st.units, (v) => { setUnits(v as DrawingSettings["units"]); build(); }, "dd-units")),
+      toggle("dd-gdt", "Geometric tolerancing: datums, frames, basic positions", () => st.gdt, (v) => { change(() => (st.gdt = v)); build(); }),
+      ...(st.gdt ? gdtRows() : []),
       selBox,
       hiddenBox,
       h("h4", {}, "Notes"),
@@ -945,11 +1083,19 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       ...st.notes.map((n, i) =>
         h("div", { class: "ddlg-note", "data-note": String(i) },
           area(`dd-note${i}`, n.text, (v) => change(() => (st.notes[i].text = v))),
+          ...(st.sheetCount > 1
+            ? [row("Sheet", select(`dd-notes${i}`, sheetChoices(), String(n.sheet ?? 1), (v) => change(() => {
+                if (v === "1") delete st.notes[i].sheet;
+                else st.notes[i].sheet = Number(v);
+                delete st.notes[i].at;
+              })))]
+            : []),
           h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: `dd-notedel${i}`, onclick: () => { change(() => st.notes.splice(i, 1)); noteSel = null; build(); } }, "Delete")),
         ),
       ),
       h("button", { type: "button", class: "btn", id: "dd-noteadd", title: "A note goes in free space near the lower left corner; drag it anywhere", onclick: () => {
-        change(() => st.notes.push({ text: "" }));
+        // A new note goes on the sheet shown.
+        change(() => st.notes.push({ text: "", ...(pageNo > 0 ? { sheet: pageNo + 1 } : {}) }));
         build();
         (side.querySelector(`#dd-note${st.notes.length - 1}`) as HTMLTextAreaElement | null)?.focus();
       } }, "Add note"),

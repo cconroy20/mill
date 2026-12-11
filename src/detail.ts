@@ -128,6 +128,23 @@ export function clipToCircle(prims: Prim[], c: V2, r: number): Prim[] {
   return out;
 }
 
+/** The convex hull of points, counterclockwise (Andrew's monotone chain). */
+export function convexHull(points: V2[]): V2[] {
+  const q = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const turn = (o: V2, a: V2, b: V2) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower: V2[] = [];
+  const upper: V2[] = [];
+  for (const p of q) {
+    while (lower.length >= 2 && turn(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  for (let i = q.length - 1; i >= 0; i--) {
+    while (upper.length >= 2 && turn(upper[upper.length - 2], upper[upper.length - 1], q[i]) <= 0) upper.pop();
+    upper.push(q[i]);
+  }
+  return [...lower.slice(0, -1), ...upper.slice(0, -1)];
+}
+
 /** Letters of detail views: A is the section; I, O and Q are left out, as they read as numbers. */
 export const DETAIL_LETTERS = "BCDEFGHJKLMNPRSTUVWXYZ";
 
@@ -166,6 +183,21 @@ export class FreeSpace {
   /** Mark every cell of a box. */
   box(x0: number, y0: number, x1: number, y1: number): void {
     for (let j = Math.floor(y0 / this.cell); j <= Math.floor(y1 / this.cell); j++) for (let i = Math.floor(x0 / this.cell); i <= Math.floor(x1 / this.cell); i++) this.mark(i, j);
+  }
+
+  /** Mark the cells of a convex polygon, given counterclockwise: each cell that it covers in part. */
+  polygon(pts: V2[]): void {
+    if (pts.length < 3) return;
+    for (let k = 0; k < pts.length; k++) this.segment(pts[k], pts[(k + 1) % pts.length]);
+    const inside = (q: V2) => pts.every((a, k) => {
+      const b = pts[(k + 1) % pts.length];
+      return (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]) >= 0;
+    });
+    const xs = pts.map((q) => q[0]);
+    const ys = pts.map((q) => q[1]);
+    for (let j = Math.floor(Math.min(...ys) / this.cell); j <= Math.floor(Math.max(...ys) / this.cell); j++) {
+      for (let i = Math.floor(Math.min(...xs) / this.cell); i <= Math.floor(Math.max(...xs) / this.cell); i++) if (inside([(i + 0.5) * this.cell, (j + 0.5) * this.cell])) this.mark(i, j);
+    }
   }
 
   private table(): Int32Array {

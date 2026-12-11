@@ -188,6 +188,61 @@ await step("tolerance block, general note, general notes and revisions", async (
   await shot("drawing-6b-furniture");
 });
 
+await step("geometric tolerancing: datums, frames and the profile note, with a setting and three fields", async () => {
+  const profile = async () => (await svgText()).some((s) => s.includes("PROFILE OF ALL SURFACES"));
+  assert.equal(await page.isChecked("#dd-gdt"), true, "a new drawing starts with geometric tolerancing");
+  assert.equal(await dim("datum:A").count(), 1, "datum A in the preview");
+  assert.ok(await profile(), "the profile note follows the general notes");
+  assert.ok((await dimText("dia:top:6")).includes("Ø0.25"), await dimText("dia:top:6"));
+  assert.equal(await page.inputValue("#dd-gdtpos"), "0.25");
+  await page.fill("#dd-gdtpos", "0.1"); await waitPreview();
+  assert.ok((await dimText("dia:top:6")).includes("Ø0.1"), await dimText("dia:top:6"));
+  assert.equal((await stored()).gdtPosition, 0.1);
+  await shot("drawing-6c-gdt");
+  await page.uncheck("#dd-gdt"); await waitPreview();
+  assert.equal(await dim("datum:A").count(), 0, "no datums with the setting off");
+  assert.ok(!(await profile()), "no profile note");
+  assert.equal(await page.locator("#dd-gdtpos").count(), 0, "the fields go with the setting");
+  await page.check("#dd-gdt"); await waitPreview();
+  await page.fill("#dd-gdtpos", "0.25"); await waitPreview();
+  assert.equal(await dim("datum:A").count(), 1);
+});
+
+await step("sheets: add a sheet, switch between the sheets, put a view on a sheet, remove the sheet", async () => {
+  const viewsShown = () => page.evaluate(() => [...document.querySelectorAll('#drawprev .handle[data-grp^="view:"]')].map((e) => e.dataset.grp.slice(5)).sort());
+  const statusText = () => page.locator("#drawstatus").innerText();
+  assert.equal(await page.isVisible("#dd-pages"), false, "one sheet: no tabs");
+  assert.equal(await page.isDisabled("#dd-sheetdel"), true);
+  const one = await viewsShown();
+  await page.click("#dd-sheetadd"); await waitPreview();
+  assert.equal(await page.locator("#dd-pages button").count(), 2);
+  assert.match(await statusText(), /^Sheet 2 of 2, size [A-D]/, "the preview shows the new sheet");
+  assert.ok((await svgText()).includes("2 OF 2"));
+  const second = await viewsShown();
+  await page.click('#dd-pages button[data-v="1"]'); await settle(150);
+  assert.match(await statusText(), /^Sheet 1 of 2/);
+  assert.ok((await svgText()).includes("1 OF 2"));
+  assert.deepEqual([...(await viewsShown()), ...second].sort(), one, "each view on one of the sheets");
+  assert.equal((await stored()).sheetCount, 2);
+  // A view put on the second sheet goes there under its name, and the preview follows it.
+  assert.match(await page.locator("#dd-on-top option").first().innerText(), /^Auto \(sheet \d\)$/);
+  await page.selectOption("#dd-on-top", "2"); await waitPreview();
+  assert.match(await statusText(), /^Sheet 2 of 2/);
+  assert.ok((await viewsShown()).includes("top"));
+  assert.ok((await svgText()).includes("TOP VIEW"));
+  assert.equal((await stored()).onSheet.top, 2);
+  await shot("drawing-6d-sheets");
+  const pdf = await grab("#dd-pdfbtn");
+  assert.match(pdf.data.toString("latin1"), /\/Type \/Pages \/Kids \[[^\]]*\] \/Count 2/, "one page for each sheet");
+  // Without the sheet the views come back on the first.
+  await page.click("#dd-sheetdel"); await waitPreview();
+  assert.equal(await page.isVisible("#dd-pages"), false);
+  assert.deepEqual(await viewsShown(), one);
+  const s = await stored();
+  assert.equal(s.sheetCount, 1);
+  assert.equal(s.onSheet.top, undefined);
+});
+
 await step("Save PDF and Save DXF match the preview", async () => {
   await page.selectOption("#dd-sheet", "auto"); await page.selectOption("#dd-scale", "auto"); await waitPreview();
   const previewDims = await page.evaluate(() => [...document.querySelectorAll("#drawprev .dim")].map((g) => g.getAttribute("data-key")).sort());
