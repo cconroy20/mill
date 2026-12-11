@@ -218,6 +218,7 @@ The box runs Claude Code with its tools, the Claude Code settings and MCP server
 - Drawings dimension the features visible in three views. A section is one full cut, and stepped or angled sections are not available. Detail views carry no dimensions of their own.
 - The material values were gathered from datasheets. Check an entry before relying on a mass for critical work.
 - Mill keeps the parts of large STEP files in the cache until the folder `geometry` in the application data of Mill is deleted (on a Mac, `~/Library/Application Support/Mill/geometry`). The meshes kept for display are trimmed to 4 GB.
+- Work planned or under way is listed in [TODO.md](TODO.md).
 
 ## License
 
