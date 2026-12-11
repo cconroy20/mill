@@ -421,3 +421,11 @@ test("a miter flange round a closed outline, and at another angle", () => {
   assert.match(apart.r.errors.mf, /not one chain/);
   apart.eng.dispose();
 });
+
+test("a miter flange at a reflex corner is refused: the flat shapes of the two flanges would overlap", () => {
+  const L = sketch([{ type: "poly", pts: [[-30, -30], [30, -30], [30, 0], [0, 0], [0, 30], [-30, 30]] }]);
+  const edges = [edge([15, 0, 2], [-1, 0, 0], 30), edge([0, 15, 2], [0, 1, 0], 30)];
+  const { eng, r } = build([L, sheet(), miter({ edges })]);
+  assert.match(r.errors.mf, /reflex corner/);
+  eng.dispose();
+});

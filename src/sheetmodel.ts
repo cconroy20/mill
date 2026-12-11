@@ -303,6 +303,8 @@ export interface EdgeFlangeOptions {
   radius?: number;
   /** A hem: the flange folds flat against the panel (angle 180); `length` is then the straight length past the bend. */
   hem?: boolean;
+  /** Points in space at the ends of the edge where a neighboring flange takes over: no relief is cut there. */
+  joined?: V3[];
 }
 
 /** How far into the panel the bend of a flange starts, for each position of the flange. */
@@ -364,8 +366,12 @@ export function addEdgeFlange(m0: SheetModel, id: string, pick: { a: V3; b: V3 }
   const probe = (s: number): V2 => at2(at2(a, l, s), mm2, -tol);
   const rel = o.relief ?? m.set.relief;
   const reliefs: Profile[][] = [];
+  const joinedUv = (o.joined ?? []).map((q) => planar(m.set, folds.get(pn.id)!, q)?.uv).filter((q): q is V2 => !!q);
   for (const end of [-1, 1] as const) {
     const edgeS = end < 0 ? s0 : s1;
+    // An end that meets the next flange of a chain has no relief.
+    const endPt = at2(a, l, end < 0 ? 0 : L);
+    if (joinedUv.some((q) => Math.hypot(q[0] - endPt[0], q[1] - endPt[1]) <= 2 * tol)) continue;
     if (!inPanel(pn, probe(edgeS + end * 2 * tol))) continue;
     const sc = edgeS + (end * rel.width) / 2;
     const top = d + 1;
@@ -500,8 +506,8 @@ function applyMiter(m: SheetModel, b: SBend, s0: number, s1: number): void {
   const N = 24;
   const zs = Array.from({ length: N + 1 }, (_, i) => (b.len * i) / N);
   const all = [...zs, b.len + fl.wall];
-  b.s0 = Math.min(s0, ...(lo ? all.map(sLo) : []));
-  b.s1 = Math.max(s1, ...(hi ? all.map(sHi) : []));
+  // The flange, and the part of the panel it takes, reach as far as the seam needs: past the corner of a convex sheet by the wall, past a reflex corner by the bend.
+  setFlangeSpan(m, b, Math.min(s0, ...(lo ? all.map(sLo) : [])), Math.max(s1, ...(hi ? all.map(sHi) : [])));
   for (const mf of all) if (sHi(mf) - sLo(mf) < 1e-6) throw new Error("The flange is too short for its miter. Make the flange longer or the angle smaller");
   const wall = (mf: number, s: number): V2 => flatAt(b, s, mf);
   const a = b.len;
@@ -572,8 +578,10 @@ export function addMiterFlange(m0: SheetModel, id: string, picks: { a: V3; b: V3
   picks = orderChain(picks, 0.01 * (1 + m0.set.t));
   let m = m0;
   const ids = picks.map((_, i) => `${id}#${i + 1}`);
+  const same = (p: V3, q: V3): boolean => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) <= 0.01 * (1 + m0.set.t);
   picks.forEach((pk, i) => {
-    m = addEdgeFlange(m, ids[i], pk, { ...o });
+    const joined = picks.filter((_, j) => j !== i).flatMap((q) => [q.a, q.b]).filter((q) => same(q, pk.a) || same(q, pk.b));
+    m = addEdgeFlange(m, ids[i], pk, { ...o, joined });
   });
   m = cloneModel(m);
   const bends = ids.map((q) => m.bends.find((b) => b.id === `${q}.b`)!);
@@ -609,8 +617,8 @@ export function addMiterFlange(m0: SheetModel, id: string, picks: { a: V3; b: V3
     const sl = Math.hypot(sum[0], sum[1]);
     if (sl < 1e-6) throw new Error("Two edges of the chain are collinear. Pick the straight run as one edge");
     const bis: V2 = [sum[0] / sl, sum[1] / sl];
-    const inside = loopsOf(panelOf(m, a.parent).shapes);
-    if (!inLoops(inside, at2(C, bis, 10 * tol))) throw new Error("A miter needs a corner that points out of the sheet. Pick edges that meet at a convex corner");
+    // At a reflex corner the folded flanges meet well enough, but their flat shapes unfold into the notch on top of each other.
+    if (!inLoops(loopsOf(panelOf(m, a.parent).shapes), at2(C, bis, 10 * tol))) throw new Error("A miter needs a corner that points out of the sheet: at a reflex corner the two flanges would unfold on top of each other in the flat. Flange the two edges one at a time and add a Corner");
     const pv = left2(bis);
     const nuA: V2 = dot2(pv, dirB) > 0 ? pv : [-pv[0], -pv[1]];
     (a.miter ??= []).push({ end: best.ca, c: C, nu: nuA });
