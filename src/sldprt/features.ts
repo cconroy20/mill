@@ -4526,11 +4526,39 @@ const feat: SweepFeature = { id, name: f.record.name, type: "sweep", sketch, pat
     const out: SwEdge[] = [];
     for (let v = 1; v <= Math.max(...mine.keys()); v++) {
       const g = mine.get(v);
-      const around = (g?.nb ?? []).map((id) => byId.get(id)).filter((h): h is SolidFace => !!h && !rounded(h) && h.names.length > 0);
+      // A face of the chamfer that a later feature took away leaves no edge to read.
+      if (!g) continue;
+      let around = (g?.nb ?? []).map((id) => byId.get(id)).filter((h): h is SolidFace => !!h && !rounded(h) && h.names.length > 0);
+      // A chamfer that a slot or a cut interrupts also touches the wall of that cut. The two faces of the edge it chamfered
+      // lie apart on either side of it, so they are the one pair of the faces around that do not border each other; the wall
+      // borders both.
+      // A face of a later feature (a thread cut across the chamfer) is no face of the edge: the edge was there before it.
+      if (around.length > 2) {
+        const earlier = around.filter((h) => h.names.some((nm) => nm[0].feature < f.record.id));
+        if (earlier.length >= 2) around = earlier;
+      }
+      if (around.length > 2) {
+        const apart: SolidFace[][] = [];
+        for (let a = 0; a < around.length; a++) for (let b = a + 1; b < around.length; b++) if (!around[a].nb.includes(around[b].id) && !around[b].nb.includes(around[a].id)) apart.push([around[a], around[b]]);
+        if (apart.length === 1) around = apart[0];
+      }
+      // A chamfer round the opening of a notch, along the faces of one feature that meet the one face of another: an edge for
+      // each of the faces of the notch, with the face it opens in.
+      if (around.length > 2) {
+        const feat = new Map<number, SolidFace[]>();
+        for (const h of around) feat.set(h.names[0][0].feature, [...(feat.get(h.names[0][0].feature) ?? []), h]);
+        const groups = [...feat.values()];
+        const hub = groups.length === 2 ? groups.find((x) => x.length === 1) : undefined;
+        const spokes = hub ? groups.find((x) => x.length > 1) : undefined;
+        if (hub && spokes) {
+          for (const x of spokes) out.push({ faces: [named(hub[0]), named(x), named(hub[0]), named(x)] });
+          continue;
+        }
+      }
       if (around.length !== 2) return null;
       out.push({ faces: [named(around[0]), named(around[1]), named(around[0]), named(around[1])] });
     }
-    return out;
+    return out.length ? out : null;
   }
 
   /** True if a face of each of the first two names of the edge borders the other in the stored solid. */
