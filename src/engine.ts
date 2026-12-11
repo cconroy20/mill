@@ -2048,6 +2048,65 @@ export class Engine {
           checkSolid(body, "The combine");
           break;
         }
+        case "splitbody": {
+          const id = f.body ?? bodies[0]?.id;
+          const k = bodies.findIndex((b) => b.id === id);
+          if (k < 0) throw new Error(id === undefined ? "Nothing to split" : "The split works on a body that is no longer there. Pick the body again");
+          focus(k);
+          const [bmin, bmax] = body.boundingBox.bounds as [V3, V3];
+          let tool: any;
+          let o: V3;
+          let n: V3;
+          const curved = f.at.kind === "face" && !!f.at.sig.t && f.at.sig.t !== "PLANE";
+          if (curved) {
+            const { hit } = faceOn((f.at as { sig: FaceSig }).sig);
+            if (!hit.found) throw refError("The face to split by", hit, "Pick the face again.");
+            o = hit.found.meta.c;
+            n = unit(hit.found.meta.n);
+            tool = extendedFace(hit.found.face, 4 * (dist(bmin, bmax) + dist(o, scale(add(bmin, bmax), 0.5))) + 10);
+          } else {
+            const frame = planeFrame(f.at, "The plane to split by");
+            o = frame.o;
+            n = unit(frame.n);
+            const L = 4 * (dist(bmin, bmax) + dist(o, scale(add(bmin, bmax), 0.5))) + 10;
+            tool = sketchDrawing([{ type: "rect", x: 0, y: 0, w: L, h: L } as Profile]).sketchOnPlane(makePlane(frame)).face();
+          }
+          const split = K.split(body, tool);
+          this.temps.push(tool);
+          try {
+            this.temps.push(split.shape);
+            const pieces: any[] = [...R.iterTopo(split.shape.wrapped, "solid")].map((c: any) => R.cast(c));
+            if (pieces.length < 2) throw new Error("The tool does not cut the body in two");
+            // The names of the faces of the whole split; the cut faces are those made from the tool.
+            const src = topoOf(body);
+            const result = topoOf(split.shape);
+            const carried = carryNames(split.history, [{ faces: src.faces, hashes: src.hashes, names }], result);
+            const made = new Set<number>([...split.history.modified(tool), ...split.history.generated(tool)]);
+            const side = (s: any): number => {
+              const [a, b] = s.boundingBox.bounds as [V3, V3];
+              return dot(sub(scale(add(a, b), 0.5), o), n);
+            };
+            pieces.sort((a, b) => side(b) - side(a));
+            const out: Body[] = pieces.map((piece, j) => {
+              const topo = topoOf(piece);
+              const nm: Names = new Map();
+              topo.hashes.forEach((h) => {
+                const c = carried.get(h);
+                if (made.has(h)) nm.set(h, `${f.id}.cut${Math.min(j, 1)}`);
+                else if (c !== undefined) nm.set(h, c);
+              });
+              // The two pieces share the faces of the cut: each piece is copied, so that no face is held by two bodies.
+              const shape = K.copy(piece);
+              return { id: j === 0 ? id! : j === 1 ? f.id : `${f.id}:${j}`, shape, names: finishNames(namesFromIndex(shape, namesByIndex(piece, nm)), shape) };
+            });
+            setBodies([...bodies.slice(0, k), ...out, ...bodies.slice(k + 1)]);
+            focus(k);
+            checkSolid(body, "The split");
+          } finally {
+            split.history.dispose();
+          }
+          break;
+        }
         case "deletebodies": {
           exists(f.bodies, "The delete");
           if (!f.bodies.length) throw new Error("Pick the bodies to delete");
