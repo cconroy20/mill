@@ -358,8 +358,29 @@ await step("in an assembly the colors of the render come from the materials, whi
   await page.click("#renderbtn"); await settle(400);
   await page.click("#colorsbtn"); await settle(150); await page.click('#menu button[data-palette="By kind"]'); await settle(400);
   assert.ok(["#c8ccd1", "#b8bdc3", "#d3d6da"].includes(await st("'#' + [...v.placed.values()][1].color.getHexString()")), "a shade of aluminum");
+  // One color opens a grid of the colors of all the palettes; a chip draws all the parts in that color, and the parts
+  // keep their own colors. The arrow goes back to the list.
+  await page.click("#colorsbtn"); await settle(150);
+  await page.click('#menu button[data-palette="One color"]'); await settle(150);
+  assert.equal(await page.isHidden("#menu"), false);
+  assert.equal(await page.locator("#menu [data-one-color]").count(), 8 * (await page.locator("#menu .onerow").count()));
+  assert.equal(await page.locator('#menu input[type="color"]').count(), 1);
+  await page.click("#menu .oneback"); await settle(150);
+  assert.ok(await page.locator('#menu button[data-palette="Metal"]').count());
+  await page.click('#menu button[data-palette="One color"]'); await settle(150);
+  const one = await page.locator("#menu [data-one-color]").nth(13).getAttribute("data-one-color");
+  await page.locator("#menu [data-one-color]").nth(13).click(); await settle(400);
+  assert.equal(await page.isHidden("#menu"), true);
+  assert.equal(await st("a.asm.colorMode"), "one");
+  assert.deepEqual(await st("[...v.placed.values()].map((o) => '#' + o.color.getHexString())"), [one, one]);
+  await page.click("#colorsbtn"); await settle(150);
+  assert.equal(await page.textContent("#menu button.on span"), "One color");
+  await page.click('#menu button[data-palette="One color"]'); await settle(150);
+  assert.match(await page.getAttribute(`#menu [data-one-color="${one}"]`, "class"), /\bon\b/);
+  await page.keyboard.press("Escape"); await settle(100);
   await page.click("#colorsbtn"); await settle(150); await page.click('#menu button[data-palette="Metal"]'); await settle(400);
   assert.equal(await st("a.asm.colorMode"), undefined);
+  assert.equal(await st("a.asm.oneColor"), undefined);
   assert.deepEqual(await st("[...v.placed.values()].map((o) => '#' + o.color.getHexString())"), colors);
 });
 

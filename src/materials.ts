@@ -28,6 +28,7 @@ export interface MaterialEntry {
   cte?: number; // linear thermal expansion near 20 C, 1e-6 per K
   magnetic: Magnetism;
   magneticNote?: string; // a condition on the magnetism, shown after the label ("when annealed, slightly magnetic after cold work")
+  menu?: string; // a shorter name for the material menus, where the name is too wide for them; the name stays the key
   source: string; // where the numbers come from (short citation or URL)
 }
 
@@ -64,8 +65,8 @@ export const MATERIAL_LIBRARY: MaterialCategory[] = [
       { name: "Tool steel A2", density: 7.86, modulus: 207, magnetic: "yes", source: "Hudson Tool Steel, A2 technical data (hudsontoolsteel.com); distributor" },
       { name: "Tool steel D2", density: 7.7, modulus: 193, magnetic: "yes", source: "Smiths Metal, D2 product datasheet (smithmetal.com); values at 20 C; distributor" },
       { name: "Tool steel O1", density: 7.83, modulus: 214, cte: 10.8, magnetic: "yes", source: "Carpenter Technology, O1 data sheet; converted from lb/in3, ksi and 100-500 F mean CTE" },
-      { name: "Cast iron, gray (A48 Class 30)", density: 7.15, cte: 10.5, magnetic: "yes", source: "Penticton Foundry, Gray Iron ASTM A48 Class 30 data sheet; CTE is 68-212 F mean" },
-      { name: "Cast iron, ductile (65-45-12)", density: 7.06, modulus: 165, cte: 11.5, magnetic: "yes", source: "Dura-Bar, 65-45-12 ductile iron product sheet; converted from lb/in3, 24e6 psi midpoint, 70-212 F CTE" },
+      { name: "Cast iron, gray (A48 Class 30)", menu: "Gray iron (A48 Class 30)", density: 7.15, cte: 10.5, magnetic: "yes", source: "Penticton Foundry, Gray Iron ASTM A48 Class 30 data sheet; CTE is 68-212 F mean" },
+      { name: "Cast iron, ductile (65-45-12)", menu: "Ductile iron (65-45-12)", density: 7.06, modulus: 165, cte: 11.5, magnetic: "yes", source: "Dura-Bar, 65-45-12 ductile iron product sheet; converted from lb/in3, 24e6 psi midpoint, 70-212 F CTE" },
     ],
   },
   {
@@ -151,10 +152,10 @@ export const MATERIAL_LIBRARY: MaterialCategory[] = [
   {
     category: "Ceramics",
     materials: [
-      { name: "Alumina 99.5% (CoorsTek AD-995)", density: 3.9, modulus: 370, magnetic: "no", source: "CoorsTek, Ceramic Properties Standard chart; expansion given only as a 25-1000 C mean and not listed here" },
-      { name: "Silicon carbide, sintered (Hexoloy SA)", density: 3.1, modulus: 430, cte: 4.02, magnetic: "no", source: "Saint-Gobain, Hexoloy SA technical data, form B-1045; CTE room temperature to 700 C" },
-      { name: "Silicon carbide, CVD (PureSiC)", density: 3.21, modulus: 462, magnetic: "no", source: "CoorsTek, Ceramic Properties Standard chart, PureSiC HR; expansion given only as a 25-1000 C mean and not listed here" },
-      { name: "Silicon nitride (Kyocera SN240)", density: 3.3, modulus: 300, cte: 3.3, magnetic: "no", source: "Kyocera Fineceramics Europe, SN240 data sheet; CTE 40-800 C" },
+      { name: "Alumina 99.5% (CoorsTek AD-995)", menu: "Alumina 99.5% (AD-995)", density: 3.9, modulus: 370, magnetic: "no", source: "CoorsTek, Ceramic Properties Standard chart; expansion given only as a 25-1000 C mean and not listed here" },
+      { name: "Silicon carbide, sintered (Hexoloy SA)", menu: "SiC, sintered (Hexoloy SA)", density: 3.1, modulus: 430, cte: 4.02, magnetic: "no", source: "Saint-Gobain, Hexoloy SA technical data, form B-1045; CTE room temperature to 700 C" },
+      { name: "Silicon carbide, CVD (PureSiC)", menu: "SiC, CVD (PureSiC)", density: 3.21, modulus: 462, magnetic: "no", source: "CoorsTek, Ceramic Properties Standard chart, PureSiC HR; expansion given only as a 25-1000 C mean and not listed here" },
+      { name: "Silicon nitride (Kyocera SN240)", menu: "Silicon nitride (SN240)", density: 3.3, modulus: 300, cte: 3.3, magnetic: "no", source: "Kyocera Fineceramics Europe, SN240 data sheet; CTE 40-800 C" },
       { name: "Macor", density: 2.52, modulus: 66.9, cte: 9.3, magnetic: "no", source: "Corning, Macor machinable glass-ceramic data sheet; CTE 25-300 C" },
       { name: "Aluminum nitride (AN-170)", density: 3.3, modulus: 320, cte: 4.6, magnetic: "no", source: "Maruwa, AlN substrate property table (maruwa-g.com); CTE 40-400 C" },
       { name: "Zirconia (Y-TZP)", density: 6.02, modulus: 210, magnetic: "no", source: "CoorsTek, Ceramic Properties Standard chart, yttria-stabilized zirconia; expansion given only as a 25-1000 C mean and not listed here" },
@@ -163,7 +164,7 @@ export const MATERIAL_LIBRARY: MaterialCategory[] = [
   {
     category: "Plastics",
     materials: [
-      { name: "Acetal homopolymer (Delrin 150)", density: 1.42, modulus: 3.1, cte: 122, magnetic: "no", source: "Plastics International, Delrin 150 data sheet (D792, D639, D696); distributor" },
+      { name: "Acetal homopolymer (Delrin 150)", menu: "Acetal (Delrin 150)", density: 1.42, modulus: 3.1, cte: 122, magnetic: "no", source: "Plastics International, Delrin 150 data sheet (D792, D639, D696); distributor" },
       { name: "Acetal copolymer", density: 1.41, modulus: 2.76, cte: 97, magnetic: "no", source: "Professional Plastics, Typical Properties of Acetals; distributor" },
       { name: "Acrylic (PMMA)", density: 1.19, modulus: 2.85, cte: 74, magnetic: "no", source: "Professional Plastics, plastics property tables, PMMA; typical, midpoints of ranges; distributor" },
       { name: "Polycarbonate", density: 1.2, modulus: 2.35, cte: 68, magnetic: "no", source: "Professional Plastics, plastics property tables, PC; typical, midpoints of ranges; distributor" },
@@ -190,15 +191,15 @@ export const MATERIAL_LIBRARY: MaterialCategory[] = [
       { name: "ASA (Stratasys)", density: 1.08, modulus: 2.14, cte: 69, magnetic: "no", source: "Stratasys, ASA FDM data sheet; specific gravity, printed XZ modulus, CTE -50 to 90 C" },
       { name: "Nylon 12 (SLS PA2200)", density: 0.93, modulus: 1.7, magnetic: "no", source: "EOS, PA 2200 material data sheet; density of laser-sintered part" },
       { name: "TPU (NinjaFlex 85A)", density: 1.19, modulus: 0.012, magnetic: "no", source: "NinjaTek, NinjaFlex technical specs (ninjatek.com); column read by position" },
-      { name: "SLA resin (Formlabs Clear V5)", density: 1.21, modulus: 2.58, cte: 114, magnetic: "no", source: "Formlabs, Clear Resin V5 technical data sheet; CTE -30 to 140 C" },
+      { name: "SLA resin (Formlabs Clear V5)", menu: "SLA resin (Clear V5)", density: 1.21, modulus: 2.58, cte: 114, magnetic: "no", source: "Formlabs, Clear Resin V5 technical data sheet; CTE -30 to 140 C" },
     ],
   },
   {
     category: "Composites and structural",
     materials: [
-      { name: "CFRP unidirectional (IM7/8552)", density: 1.57, modulus: 164, magnetic: "no", source: "Hexcel, HexPly 8552 product data sheet; 0-degree tensile modulus, 57.7% fiber volume, nominal laminate density" },
-      { name: "CFRP quasi-isotropic (IM7/8552)", density: 1.57, magnetic: "no", source: "Hexcel, HexPly 8552 product data sheet; density of the IM7/8552 system (any layup); no quasi-isotropic modulus in the sheet" },
-      { name: "GFRP pultruded (Strongwell EXTREN)", density: 1.83, modulus: 17.2, cte: 12.6, magnetic: "no", source: "Strongwell, EXTREN design manual section 3; typical, midpoint of density range; lengthwise modulus and CTE" },
+      { name: "CFRP unidirectional (IM7/8552)", menu: "CFRP unidirectional", density: 1.57, modulus: 164, magnetic: "no", source: "Hexcel, HexPly 8552 product data sheet; 0-degree tensile modulus, 57.7% fiber volume, nominal laminate density" },
+      { name: "CFRP quasi-isotropic (IM7/8552)", menu: "CFRP quasi-isotropic", density: 1.57, magnetic: "no", source: "Hexcel, HexPly 8552 product data sheet; density of the IM7/8552 system (any layup); no quasi-isotropic modulus in the sheet" },
+      { name: "GFRP pultruded (Strongwell EXTREN)", menu: "GFRP pultruded (EXTREN)", density: 1.83, modulus: 17.2, cte: 12.6, magnetic: "no", source: "Strongwell, EXTREN design manual section 3; typical, midpoint of density range; lengthwise modulus and CTE" },
       { name: "Granite, black (Rock of Ages)", density: 3.09, modulus: 72.4, cte: 5.73, magnetic: "no", source: "Rock of Ages, Precision Products technical guide, American Black granite, 2012; magnetism from Mitutoyo, black granite surface plates series 517 (catalog US-1003), sold for use with magnetic parts" },
     ],
   },

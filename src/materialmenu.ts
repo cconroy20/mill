@@ -15,7 +15,7 @@ export function materialGroups(selected: (name: string) => boolean): HTMLOptGrou
   const groups: HTMLOptGroupElement[] = [];
   for (const cat of MATERIAL_LIBRARY) {
     const shown = cat.materials.filter((m) => passesMagnetFilter(m, filter) || selected(m.name));
-    if (shown.length) groups.push(h("optgroup", { label: cat.category }, ...shown.map((m) => h("option", { value: m.name, selected: selected(m.name) }, m.name))));
+    if (shown.length) groups.push(h("optgroup", { label: cat.category }, ...shown.map((m) => h("option", { value: m.name, selected: selected(m.name), title: m.menu ? m.name : undefined }, m.menu ?? m.name))));
   }
   return groups;
 }

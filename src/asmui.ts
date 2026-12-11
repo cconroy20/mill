@@ -654,8 +654,8 @@ export class AssemblyUI {
     // The quick render draws a part in the look of its material and finish; a part with neither takes a metal by
     // its kind (an instrument: aluminum, stainless hardware, black bought parts). Clay draws every part in clay.
     const look = mode === "clay" ? CLAY_LOOK : m.material || m.finish ? lookOf(m.material, m.finish) : guessedLook(m.kind);
-    // The working view: the color of the part, or the color of its kind, or clay.
-    const color = mode === "clay" ? CLAY_COLOR : mode === "kind" ? KIND_COLORS[m.kind][m.shade % KIND_COLORS[m.kind].length] : (inst.color ?? PART_COLORS[0]);
+    // The working view: the color of the part, or the color of its kind, or clay, or the one color of all the parts.
+    const color = mode === "clay" ? CLAY_COLOR : mode === "kind" ? KIND_COLORS[m.kind][m.shade % KIND_COLORS[m.kind].length] : mode === "one" ? this.asm!.oneColor ?? PART_COLORS[0] : (inst.color ?? PART_COLORS[0]);
     return { id: inst.id, key: `${inst.part}:${b.stamp}`, mesh: b.result.mesh, edges: b.result.edges, pos, quat, color, look, faces: b.result.faces, surface: !!b.result.surface, ...(inst.faint ? { faint: true } : {}) };
   }
 
@@ -3344,7 +3344,7 @@ export class AssemblyUI {
       sep(),
       tb("pattern", "Copy", "Place one more of the selected part (D)", () => this.copySelected(), { disabled: !has }),
       tb("list", "Parts List", "The parts list: each distinct part with count, material and mass, and a CSV file of the list", () => this.toggleBom(), { active: this.showBom, disabled: !this.asm!.instances.length }),
-      Object.assign(tb("palette", "Colors", "The colors of the parts. Each palette keeps the parts distinguishable with red-green color blindness. By kind: aluminum, stainless hardware and black bought parts. Clay: one gray, to show form", () => this.toggleColors()), { id: "colorsbtn" }),
+      Object.assign(tb("palette", "Colors", "The colors of the parts. Each palette keeps the parts distinguishable with red-green color blindness. By kind: aluminum, stainless hardware and black bought parts. Clay: one gray, to show form. One color: all the parts in one color of the palette", () => this.toggleColors()), { id: "colorsbtn" }),
       sep(),
       tb("info", "Part Info", "The panel of the selected part: size, volume, material, mass and place. Edit at the foot of the panel opens the part with the part tools (double-click, or Enter)", () => this.toggleInfo(), { active: has && this.infoOpen && this.tool !== "measure", disabled: !has }),
     );
@@ -3872,7 +3872,8 @@ export class AssemblyUI {
       if (material.value === "" || q) this.setGroupLook(group.id, { material: q ? { name: q.name, density: q.density } : null });
     });
     finish.addEventListener("change", () => this.setGroupLook(group.id, { finish: finish.value as Finish }));
-    el.append(magnetSwitch(() => this.renderInspector()), h("div", { class: "field" }, h("label", {}, "Material"), material), h("div", { class: "field" }, h("label", {}, "Finish"), finish));
+    // The switch and the two menus span the panel, as in the part panel, so long names show in full.
+    el.append(h("div", { class: "matrow" }, magnetSwitch(() => this.renderInspector()), material, finish));
     // The mass of the parts inside, from the materials set so far.
     const rows = billOfMaterials({ ...asm, instances: members }, (id) => this.built.get(id)?.result.volume);
     const known = rows.filter((r) => r.total !== null);
@@ -4038,7 +4039,7 @@ export class AssemblyUI {
       });
       return h("div", { class: "field" }, h("label", {}, label), sel);
     };
-    el.append(choice("hw-kind", "Type", HARDWARE.map((f) => [f.kind, f.label, f.group] as [string, string, string]), this.hw.kind, (v) => {
+    el.append(choice("hw-kind", "Type", HARDWARE.map((f) => [f.kind, f.menu ?? f.label, f.group] as [string, string, string]), this.hw.kind, (v) => {
       // A change between a metric and an inch family restarts the length in that family's unit.
       const next = hardwareFamily(v as HardwareKind);
       if (!!next.inch !== !!family.inch && next.lengths) this.hw.length = next.inch ? next.defaultLength ?? 25.4 : 20;
@@ -4321,18 +4322,21 @@ export class AssemblyUI {
 
   /**
    * The list of palettes and looks under the Colors button. Each part keeps its position in the palette when the palette
-   * changes. By kind and Clay draw the parts in the colors of metals or of clay and keep the colors of the parts for later.
+   * changes. By kind and Clay draw the parts in the colors of metals or of clay, and One color draws them all in one color
+   * of the palette; the three keep the colors of the parts for later.
    */
   private toggleColors(): void {
     const menu = $("menu");
     if (!menu.hidden && menu.querySelector("[data-palette]")) return void (menu.hidden = true);
     const asm = this.asm!;
     const MODES: Record<string, ColorMode> = { "By kind": "kind", Clay: "clay" };
-    const current = Object.keys(MODES).find((n) => MODES[n] === asm.colorMode) ?? (PALETTES[asm.palette ?? ""] ? asm.palette! : UNNAMED_PALETTE);
+    // The entry in use is marked; under One color, its own row is marked and no palette is.
+    const current = asm.colorMode === "one" ? "One color" : Object.keys(MODES).find((n) => MODES[n] === asm.colorMode) ?? (PALETTES[asm.palette ?? ""] ? asm.palette! : UNNAMED_PALETTE);
     const choose = (name: string): void => {
       menu.hidden = true;
       const mode = MODES[name];
       this.edit(() => {
+        delete asm.oneColor;
         if (mode) asm.colorMode = mode;
         else {
           delete asm.colorMode;
@@ -4341,19 +4345,52 @@ export class AssemblyUI {
       });
       this.show();
     };
-    const entry = (name: string, colors: readonly string[]) =>
-      h("button", { class: name === current ? "on" : "", "data-palette": name, onclick: () => choose(name) }, h("span", {}, name), h("span", { class: "palchips" }, ...colors.map((c) => h("i", { style: `background:${c}` }))));
-    menu.innerHTML = "";
-    menu.append(
-      ...Object.keys(PALETTES).map((name) => entry(name, PALETTES[name])),
-      h("hr"),
-      entry("By kind", [...KIND_COLORS.made.slice(0, 2), KIND_COLORS.hardware[0], ...KIND_COLORS.purchased.slice(0, 2)]),
-      entry("Clay", [CLAY_COLOR]),
-    );
-    const r = $("colorsbtn").getBoundingClientRect();
-    menu.hidden = false;
-    menu.style.top = `${r.bottom + 6}px`;
-    menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8))}px`;
+    // One color: all the parts in the color picked from the grid, or from the system color picker.
+    const chooseOne = (color: string): void => {
+      menu.hidden = true;
+      this.edit(() => {
+        asm.colorMode = "one";
+        asm.oneColor = color;
+      });
+      this.show();
+    };
+    const place = (): void => {
+      const r = $("colorsbtn").getBoundingClientRect();
+      menu.hidden = false;
+      menu.style.top = `${r.bottom + 6}px`;
+      menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8))}px`;
+    };
+    const entry = (name: string, colors: readonly string[], pick = () => choose(name)) =>
+      h("button", { class: name === current ? "on" : "", "data-palette": name, onclick: pick }, h("span", {}, name), h("span", { class: "palchips" }, ...colors.map((c) => h("i", { style: `background:${c}` }))));
+    // The list of palettes and looks.
+    const list = (): void => {
+      menu.innerHTML = "";
+      menu.append(
+        ...Object.keys(PALETTES).map((name) => entry(name, PALETTES[name])),
+        h("hr"),
+        entry("By kind", [...KIND_COLORS.made.slice(0, 2), KIND_COLORS.hardware[0], ...KIND_COLORS.purchased.slice(0, 2)]),
+        entry("Clay", [CLAY_COLOR]),
+        // The chips of One color: the color in use, or a spread of colors from the palettes.
+        entry("One color", asm.colorMode === "one" && asm.oneColor ? [asm.oneColor] : ["#1f5f8b", "#2aa198", "#f2c14e", "#e4572e", "#b8477f", "#5f4391", "#66686d", "#eef2f8"], grid),
+      );
+      place();
+    };
+    // The grid of One color: the colors of all the palettes, a row for each palette, and the system picker for any other.
+    const grid = (): void => {
+      const chip = (c: string) => h("button", { class: asm.colorMode === "one" && asm.oneColor === c ? "on" : "", "data-one-color": c, title: c, "aria-label": `All the parts in ${c}`, style: `background:${c}`, onclick: () => chooseOne(c) });
+      const other = h("input", { type: "color", value: asm.oneColor ?? paletteOf(asm)[0], "data-key": "one-other" }) as HTMLInputElement;
+      other.addEventListener("change", () => chooseOne(other.value));
+      menu.innerHTML = "";
+      menu.append(
+        h("div", { class: "onepanel", "data-palette": "One color" },
+          h("div", { class: "onehead" }, h("button", { class: "oneback", title: "Back to the palettes", "aria-label": "Back to the palettes", onclick: list }, "‹"), h("span", {}, "One color")),
+          h("div", { class: "onegrid" }, ...Object.keys(PALETTES).map((name) => h("div", { class: "onerow", title: name }, ...PALETTES[name].map(chip)))),
+          h("label", { class: "oneother" }, h("span", {}, "Other color"), other),
+        ),
+      );
+      place();
+    };
+    list();
   }
 
   private renderInspector(): void {
@@ -4509,7 +4546,8 @@ export class AssemblyUI {
         const v = finish.value as Finish;
         apply(() => (part.doc = { ...part.doc, finish: v === "machined" ? undefined : v }));
       });
-      el.append(magnetSwitch(() => this.renderInspector()), h("div", { class: "field" }, h("label", {}, "Material"), material), h("div", { class: "field" }, h("label", {}, "Finish"), finish));
+      // The switch and the two menus span the panel, as in the part panel, so long names show in full.
+      el.append(h("div", { class: "matrow" }, magnetSwitch(() => this.renderInspector()), material, finish));
       // The magnetism of the material, with any condition on a muted line under the value.
       if (known) el.append(h("div", { class: "field fact", "data-key": "info-magnetic", title: "Pull of a hand magnet at room temperature" }, h("label", {}, "Magnetism"), h("b", {}, MAGNETISM_LABEL[known.magnetic], known.magneticNote ? h("span", { class: "factnote" }, known.magneticNote) : null)));
       // A part with configurations: the configuration of this placement.

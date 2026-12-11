@@ -121,7 +121,7 @@ File > New Assembly starts an assembly with the part that is open.
   - Check Hole Alignment pairs the holes, pins and screws of neighboring parts and lists the pairs whose center lines differ by more than 0.01 mm.
   - Show Center of Mass marks the center of mass in the view.
   - Match Holes (also in the right-click menu of a part) gives the selected part holes wherever the holes, pins and screws of a neighboring part meet a flat face of the part: clearance holes over tapped holes, tapped holes under clearance holes. This suits an adapter plate.
-- Colors, in the toolbar, sets a palette for telling parts apart: Metal (the default), By kind, or Clay.
+- Colors, in the toolbar, sets a palette for telling parts apart: Metal (the default), By kind, or Clay. One color, at the foot of the same list, opens a grid of the colors of all the palettes, with Other color for any color outside the grid. All the parts take the color picked. The parts keep their own colors, which return with the next palette chosen.
 - Hardware and bought parts are found after a STEP import (or with Find Purchased) and listed at the top of the parts list. ⇧⌘H hides all hardware.
 - A STEP assembly keeps the sub-assemblies as groups in the parts list.
 - Faint draws parts or sub-assemblies as ghosts, so that the part being worked on shows its place among the others. Right-click a row for Faint (Show when it is faint already) and Faint Others, Option-click the eye to toggle Faint for a row, and right-click empty space in the list for Show All. A click in the view passes through a faint part; select it from the list. Faint parts stay in the assembly for the parts list, the mass, the checks, the exports and the drawings.

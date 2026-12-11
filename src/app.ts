@@ -4905,7 +4905,8 @@ function profileLabel(p: Profile): [string, string] {
     case "path": {
       const c = pathChains(p);
       const open = c.openEnds.length + c.branches.length;
-      return ["Path", open ? `${p.segs.length} segments, ${c.openEnds.length} open end${c.openEnds.length === 1 ? "" : "s"}` : `${p.segs.length} segments`];
+      // An open path shows the open ends in place of the count of segments: the row has room for one of the two.
+      return ["Path", open ? `${c.openEnds.length} open end${c.openEnds.length === 1 ? "" : "s"}` : `${p.segs.length} segments`];
     }
   }
 }
