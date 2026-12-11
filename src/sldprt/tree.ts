@@ -484,6 +484,20 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null, config: U
     }
     const params: Record<string, number> = {};
     for (let p = k + 1; p < raw.length && raw[p].value !== null; p++) params[raw[p].name] = raw[p].value!;
+    // A chamfer of a distance and an angle whose distance has no parameter record of its own (D1 is missing and D2 is the
+    // angle): the record body holds the distance as a length, written over and over. The length that occurs most often,
+    // leaving out the two constants every record holds (a tolerance of 2.01168e-5 m and a sketch epsilon of 1e-4 m), is it.
+    if (rec.cls === "Chamfer_c" && params.D1 === undefined && params.D2 !== undefined && params.D3 === undefined) {
+      const seen = new Map<number, number>();
+      for (let q = rec.at; q + 8 <= rec.end; q++) {
+        const d = f64(b, q);
+        if (!(d > 1e-6 && d < 0.1) || Math.abs(d - 2.01168e-5) < 1e-12 || Math.abs(d - 1e-4) < 1e-12) continue;
+        const key = Math.round(d * 1e12) / 1e12;
+        seen.set(key, (seen.get(key) ?? 0) + 1);
+      }
+      const best = [...seen].sort((u, v) => v[1] - u[1] || u[0] - v[0])[0];
+      if (best && best[1] >= 2) params.D1 = best[0];
+    }
     const refs: number[] = [];
     NREF.lastIndex = i;
     for (let m; (m = NREF.exec(s)) && m.index < j; ) {
