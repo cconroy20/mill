@@ -7,3 +7,6 @@ test/shots/
 native/build/
 electron/host/
 scripts/local.env
+
+# Private probe scripts: never committed.
+test/zz-*
