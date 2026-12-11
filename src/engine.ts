@@ -41,7 +41,12 @@ import type { Hit } from "./match.ts";
 import { holeToolProfile } from "./holes.ts";
 import { letterDepths, textContours } from "./text.ts";
 import type { TextContour } from "./text.ts";
-import { flatPattern, sheetSection } from "./sheetmetal.ts";
+import { edgePrim, primSegments } from "./dxf.ts";
+import type { Prim, SheetPrim } from "./dxf.ts";
+import { joinLines, sheetSection, shiftPrim } from "./sheetmetal.ts";
+import { checkModel } from "./sheetcheck.ts";
+import { DEFAULT_RELIEF, addMiterFlange, addCorner, flangeRect, addCut, addJog, addEdgeFlange, addSketchedBend, bendLines, bendPlace, coversStrip, foldsOf, loopsOf, modelFromPlate, modelFromSection, panelOf, stripRect, stripWedges } from "./sheetmodel.ts";
+import type { SBend, SheetModel } from "./sheetmodel.ts";
 import type { FlatPattern, SheetInfo } from "./sheetmetal.ts";
 import { carryNames, edgeNameList, nameExtrusion, nameRevolution, nameRevolvedFaces, polylineSegs, uniqueNames } from "./naming.ts";
 import type { Names, RevSection, Source } from "./naming.ts";
@@ -160,6 +165,12 @@ interface CacheEntry {
   profiles?: Profile[];
   /** For a sheet metal feature: what its flat pattern needs. */
   sheet?: SheetInfo;
+  /** The sheet metal model after this feature, carried on by the features that follow. */
+  model?: SheetModel;
+  /** True once a feature that is not sheet metal has changed the solid since the model was last built. */
+  stale?: boolean;
+  /** The name of the first feature that made the model stale. */
+  staleBy?: string;
   /** For a variable fillet: its vertices and the radius at each. */
   marks?: FilletMark[];
   /** For a fillet or chamfer that would take a whole face: how much smaller (mm) it was built. */
@@ -761,6 +772,20 @@ function featureKey(f: Feature): string {
   return JSON.stringify(f);
 }
 
+/** The ends of the first straight line of a profile list: the first segment of a path, or the first edge of an outline. */
+function firstLine(profiles: Profile[]): [V2, V2] | null {
+  for (const p of profiles) {
+    if (p.construction) continue;
+    if (p.type === "path") {
+      const sg = p.segs.find((q) => !q.bulge && !q.spline);
+      const a = sg && p.pts.find((q) => q.id === sg.a);
+      const b = sg && p.pts.find((q) => q.id === sg.b);
+      if (a && b) return [[a.x, a.y], [b.x, b.y]];
+    } else if (p.type === "poly" && p.pts.length >= 2 && !p.bulge?.[0]) return [p.pts[0], p.pts[1]];
+  }
+  return null;
+}
+
 export class Engine {
   private cache: CacheEntry[] = [];
   /** Shapes made along the way in a build (unions and compounds of bodies), freed when the build ends. */
@@ -1225,7 +1250,7 @@ export class Engine {
    * A sheet metal feature: a bent sheet from an open chain of lines, or a flat plate from a closed shape. The faces are
    * named as for an extrusion of the cross-section (or of the plate outline).
    */
-  private buildSheet(f: SheetFeature, sk: SketchFeature, frame: Frame): { shape: any; height: number; profiles: Profile[]; info: SheetInfo } {
+  private buildSheet(f: SheetFeature, sk: SketchFeature, frame: Frame): { shape: any; height: number; profiles: Profile[]; info: SheetInfo; model: SheetModel } {
     if (!(f.thickness > 0)) throw new Error("Thickness must be positive");
     const profiles = solvedProfiles(sk);
     const spine = sweepSpine(profiles);
@@ -1237,10 +1262,12 @@ export class Engine {
       if (typeof sec === "string") throw new Error(sec);
       const outline = sec.outline as Profile;
       const shape = unify(sketchDrawing([outline]).sketchOnPlane(makePlane(frame)).extrude(f.width));
-      return { shape, height: f.width, profiles: [outline], info: { frame, s, t: f.thickness, r: f.radius, section: sec } };
+      const set = { t: f.thickness, r: f.radius, k: f.kFactor, relief: f.relief ?? DEFAULT_RELIEF(f.thickness) };
+      return { shape, height: f.width, profiles: [outline], info: { frame, s, t: f.thickness, r: f.radius, section: sec }, model: modelFromSection(sec, frame, s, f.width, f.id, set) };
     }
     const shape = unify(sketchDrawing(profiles).sketchOnPlane(makePlane(frame)).extrude(s * f.thickness));
-    return { shape, height: s * f.thickness, profiles, info: { frame, s, t: f.thickness, r: f.radius, section: null } };
+    const set = { t: f.thickness, r: f.radius, k: f.kFactor, relief: f.relief ?? DEFAULT_RELIEF(f.thickness) };
+    return { shape, height: s * f.thickness, profiles, info: { frame, s, t: f.thickness, r: f.radius, section: null }, model: modelFromPlate(profiles, frame, s, f.id, set) };
   }
 
   /** The drill tool for every position of a hole feature, as one solid, and the frame the holes sit in. */
@@ -1510,6 +1537,11 @@ export class Engine {
       if (!line) throw new Error(`${what} is not straight or round. Pick another edge.`);
       return line;
     };
+    const sheetPrev = (what: string): SheetModel => {
+      if (!prev?.model) throw new Error(`${what} needs a base flange before it. Add a Sheet first`);
+      if (prev.stale) throw new Error(`${what} follows a feature that changed the solid after the sheet metal features. Move it up above that feature`);
+      return prev.model;
+    };
     const findSketch = (id: string): { sk: SketchFeature; frame: Frame } => {
       const j = features.findIndex((g) => g.id === id);
       if (j < 0 || j >= index) throw new Error("The profile for this feature is missing");
@@ -1690,6 +1722,83 @@ export class Engine {
           entry.tool = { ...tool, op: "add" };
           applyTool(tool, "add", f, "The sheet");
           entry.sheet = made.info;
+          entry.model = made.model;
+          break;
+        }
+        case "edgeflange": {
+          const model = sheetPrev("The edge flange");
+          if (!body) throw new Error("There is no solid to put a flange on");
+          const [edge] = resolveEdges(body, [f.edge], names, "flange");
+          const topo = topoOf(body);
+          const em = topo.emeta[topo.edges.findIndex((e) => e.isSame(edge))];
+          if (!em || em.type !== "LINE") throw new Error("The edge for the flange is not straight. Pick a straight edge along the end of a panel");
+          const next = addEdgeFlange(model, f.id, { a: em.a, b: em.b }, { angle: f.angle, length: f.length, position: f.position, flip: f.flip, start: f.start, end: f.end });
+          take(this.buildSheetSolid(next, f.id));
+          entry.model = next;
+          break;
+        }
+        case "sketchbend": {
+          const model = sheetPrev("The sketched bend");
+          const { sk, frame } = findSketch(f.sketch);
+          const line = firstLine(solvedProfiles(sk));
+          if (!line) throw new Error("The profile holds no line. Draw one line across the panel");
+          const next = addSketchedBend(model, f.id, { a: toWorld(frame, line[0]), b: toWorld(frame, line[1]) }, { angle: f.angle, side: f.side });
+          take(this.buildSheetSolid(next, f.id));
+          entry.model = next;
+          break;
+        }
+        case "miterflange": {
+          const model = sheetPrev("The miter flange");
+          if (!body) throw new Error("There is no solid to put a flange on");
+          const edges = resolveEdges(body, f.edges, names, "flange");
+          const topo = topoOf(body);
+          const picks = edges.map((edge) => {
+            const em = topo.emeta[topo.edges.findIndex((q) => q.isSame(edge))];
+            if (!em || em.type !== "LINE") throw new Error("An edge of the miter flange is not straight. Pick straight edges along the ends of a panel");
+            return { a: em.a, b: em.b };
+          });
+          const next = addMiterFlange(model, f.id, picks, { angle: f.angle, length: f.length, position: f.position, flip: f.flip });
+          take(this.buildSheetSolid(next, f.id));
+          entry.model = next;
+          break;
+        }
+        case "hem": {
+          const model = sheetPrev("The hem");
+          if (!body) throw new Error("There is no solid to put a hem on");
+          const [edge] = resolveEdges(body, [f.edge], names, "hem");
+          const topo = topoOf(body);
+          const em = topo.emeta[topo.edges.findIndex((e) => e.isSame(edge))];
+          if (!em || em.type !== "LINE") throw new Error("The edge for the hem is not straight. Pick a straight edge along the end of a panel");
+          // An open hem leaves `gap` between the flange and the panel: the bend is half that wide inside. A closed hem keeps a tenth of a thickness.
+          const radius = f.kind === "open" ? Math.max(f.gap / 2, 0.05 * model.set.t) : 0.1 * model.set.t;
+          const next = addEdgeFlange(model, f.id, { a: em.a, b: em.b }, { angle: 180, length: f.length, position: "bend", flip: f.flip, start: f.start, end: f.end, radius, hem: true });
+          take(this.buildSheetSolid(next, f.id));
+          entry.model = next;
+          break;
+        }
+        case "jog": {
+          const model = sheetPrev("The jog");
+          const { sk, frame } = findSketch(f.sketch);
+          const line = firstLine(solvedProfiles(sk));
+          if (!line) throw new Error("The profile holds no line. Draw one line across the panel");
+          const next = addJog(model, f.id, { a: toWorld(frame, line[0]), b: toWorld(frame, line[1]) }, { angle: f.angle, side: f.side, offset: f.offset });
+          take(this.buildSheetSolid(next, f.id));
+          entry.model = next;
+          break;
+        }
+        case "corner": {
+          const model = sheetPrev("The corner");
+          const next = addCorner(model, f.a, f.b, { relief: f.relief, size: f.size, close: f.close, gap: f.gap });
+          take(this.buildSheetSolid(next, f.id));
+          entry.model = next;
+          break;
+        }
+        case "sheetcut": {
+          const model = sheetPrev("The sheet cut");
+          const { sk, frame } = findSketch(f.sketch);
+          const next = addCut(model, { frame, profiles: solvedProfiles(sk) });
+          take(this.buildSheetSolid(next, f.id));
+          entry.model = next;
           break;
         }
         case "fillet":
@@ -2640,6 +2749,27 @@ export class Engine {
           entry = { key: keys[i], body, names, bodies, error: cleanError(err) };
         }
       }
+      // The sheet metal model goes on through the features after it. A cut or a hole square to a panel is a cut in the
+      // model too (checked against the solid); any other feature that changes the part makes the model stale, and the
+      // flat pattern then refuses.
+      if (prev?.model && !entry.model) {
+        entry.model = prev.model;
+        entry.stale = prev.stale;
+        entry.staleBy = prev.staleBy;
+        if (!prev.stale && !f.suppressed && !entry.error && !["sketch", "plane", "axis"].includes(f.type)) {
+          let next: SheetModel | null = null;
+          try {
+            next = this.convertCut(f, list, i, prev, entry);
+          } catch {
+            next = null;
+          }
+          if (next) entry.model = next;
+          else {
+            entry.stale = true;
+            entry.staleBy = f.name;
+          }
+        }
+      }
       this.cache.push(entry);
     }
     // Only the last entry keeps the bodies joined and side by side.
@@ -2764,6 +2894,324 @@ export class Engine {
   }
 
   /**
+   * The folded solid of a sheet metal model: each panel a prism of its shapes less its clips and the cuts, each bend a
+   * cylindrical segment, the pieces joined. With `flat` the panels and the strips lie unfolded, in the flat of the model.
+   */
+  buildSheetSolid(model: SheetModel, id: string, flat = false, tally?: number[]): Named {
+    const { t } = model.set;
+    const folds = foldsOf(model);
+    const FLAT: Frame = { o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], n: [0, 0, 1] };
+    const tol = 1e-6;
+    const owned: any[] = [];
+    const named = (shape: any, pid: string, F: Frame, profiles: Profile[]): Named => ({ shape, names: this.nameTool(shape, (faces, hashes, info, size) => nameExtrusion(faces, hashes, info, pid, F, F.o, -t, profiles, size)) });
+    const none = (shape: any): Named => ({ shape, names: new Map() });
+    const sub = (a: Named, tool: Named): Named => {
+      if (!boxesMeet(a.shape, tool.shape, tol)) {
+        tool.shape.delete?.();
+        return a;
+      }
+      const r = boolean(a, tool, "cut");
+      a.shape.delete?.();
+      tool.shape.delete?.();
+      return r;
+    };
+    const join0 = (a: Named | null, b: Named): Named => {
+      if (!a) return b;
+      const r = boolean(a, b, "add");
+      a.shape.delete?.();
+      b.shape.delete?.();
+      return r;
+    };
+    /** Pieces of the sheet, joined; the tally keeps the volume of each. */
+    const join = (a: Named | null, b: Named): Named => {
+      if (tally) tally.push(R.measureVolume(b.shape));
+      return join0(a, b);
+    };
+    /** A region of the flat, as a prism through the thickness of the panel. */
+    const regionTool = (shapes: Profile[], F: Frame): Named => none(sketchDrawing(shapes).sketchOnPlane(makePlane({ ...F, o: add(F.o, F.n) })).extrude(-(t + 2)));
+    /** The staircase of wedges that a region takes out of a strip, as one solid. */
+    const wedgeTool = (b: SBend, shapes: Profile[], F: Frame): Named | null => {
+      const loops = loopsOf(shapes);
+      const bp = bendPlace(model.set, b, F);
+      const step = Math.max(b.len / 60, (b.len * (3 * Math.PI) / 180) / b.angle);
+      const sec: Frame = { o: [0, 0, 0], x: bp.m3, y: bp.n3, n: cross(bp.m3, bp.n3) };
+      let acc: Named | null = null;
+      for (const w of stripWedges(b, loops, step)) {
+        const a0 = (w.z0 / b.len) * b.angle * bp.sigma;
+        const a1 = (w.z1 / b.len) * b.angle * bp.sigma;
+        const n = Math.max(1, Math.ceil(Math.abs(a1 - a0) / (Math.PI / 6)));
+        const far = ((b.r ?? model.set.r) + t + 1) / Math.cos(Math.abs(a1 - a0) / n / 2);
+        const c: V2 = [0, bp.sigma * bp.rA];
+        const pts: V2[] = [c];
+        for (let k = 0; k <= n; k++) {
+          const ang = a0 + ((a1 - a0) * k) / n;
+          // The direction from the center to side A at the start of the bend is (0, -sigma), turned by ang.
+          const u: V2 = [Math.sin(ang) * bp.sigma, -Math.cos(ang) * bp.sigma];
+          pts.push([c[0] + far * u[0], c[1] + far * u[1]]);
+        }
+        for (const [sa, sb] of w.spans) {
+          const F2: Frame = { ...sec, o: bp.at(sb) };
+          let pen: any = R.draw(pts[0]);
+          for (let k = 1; k < pts.length; k++) pen = pen.lineTo(pts[k]);
+          acc = join0(acc, none(pen.close().sketchOnPlane(makePlane(F2)).extrude(sb - sa)));
+        }
+      }
+      return acc;
+    };
+    // The half-space beyond the plane of a miter, vertical to the parent panel, as a big prism.
+    let big = 100;
+    for (const pn of model.panels) for (const lp of loopsOf(pn.shapes)) for (const q of lp) big = Math.max(big, 4 * Math.hypot(q[0], q[1]));
+    for (const b of model.bends) big += 4 * (b.len + (b.flange?.wall ?? 0));
+    const miterTool = (b: SBend, me: { c: V2; nu: V2 }): Named => {
+      const Fp = folds.get(b.parent)!;
+      const pv: V2 = [-me.nu[1], me.nu[0]];
+      const pt = (u: number, v: number): V2 => [me.c[0] + pv[0] * u + me.nu[0] * v, me.c[1] + pv[1] * u + me.nu[1] * v];
+      const region: Profile = { type: "poly", pts: [pt(-big, 0), pt(big, 0), pt(big, big), pt(-big, big)] };
+      return none(sketchDrawing([region]).sketchOnPlane(makePlane({ ...Fp, o: add(Fp.o, scale(Fp.n, big)) })).extrude(-2 * big));
+    };
+    let acc: Named | null = null;
+    // Panels.
+    for (const pn of model.panels) {
+      const F = flat ? FLAT : folds.get(pn.id);
+      if (!F) throw new Error("A panel of the sheet is not joined to the others");
+      // The wall of a mitered flange is cut at the planes of its miters in the folded solid, and at the seam of its neutral surface in the flat.
+      const mb = flat ? undefined : model.bends.find((q) => q.child === pn.id && q.miter?.length);
+      const shapes = mb ? [flangeRect(mb)] : pn.shapes;
+      let piece = named(unify(sketchDrawing(shapes).sketchOnPlane(makePlane(F)).extrude(-t)), pn.id, F, shapes);
+      if (mb) for (const me of mb.miter!) piece = sub(piece, miterTool(mb, me));
+      for (const c of pn.clips) piece = sub(piece, regionTool(c, F));
+      for (const c of model.cuts) piece = sub(piece, regionTool(c, F));
+      acc = join(acc, piece);
+    }
+    // Bends.
+    for (const b of model.bends) {
+      const F = flat ? FLAT : folds.get(b.parent)!;
+      const masked = !!b.mask && !coversStrip(b, b.mask.shapes, b.mask.clips) && (flat || !b.miter?.length);
+      let strip: Named;
+      if (flat) {
+        const rect = [stripRect(b)];
+        strip = none(unify(sketchDrawing(rect).sketchOnPlane(makePlane(FLAT)).extrude(-t)));
+      } else {
+        const bp = bendPlace(model.set, b, F);
+        const sg = bp.sigma;
+        const C: V2 = [0, sg * bp.rA];
+        const phi = sg * b.angle;
+        const turn = (v: V2): V2 => [C[0] + (v[0] - C[0]) * Math.cos(phi) - (v[1] - C[1]) * Math.sin(phi), C[1] + (v[0] - C[0]) * Math.sin(phi) + (v[1] - C[1]) * Math.cos(phi)];
+        const A0: V2 = [0, 0];
+        const B0: V2 = [0, -t];
+        const bu = sg * Math.tan(b.angle / 4);
+        const outline: Profile = { type: "poly", pts: [A0, turn(A0), turn(B0), B0], bulge: [bu, 0, -bu, 0] };
+        const sec: Frame = { o: bp.at(b.s1), x: bp.m3, y: bp.n3, n: cross(bp.m3, bp.n3) };
+        const shape = unify(sketchDrawing([outline]).sketchOnPlane(makePlane(sec)).extrude(b.s1 - b.s0));
+        strip = { shape, names: this.nameTool(shape, (faces, hashes, info, size) => nameExtrusion(faces, hashes, info, b.id, sec, sec.o, b.s1 - b.s0, [outline], size)) };
+      }
+      if (!flat && b.miter) for (const me of b.miter) strip = sub(strip, miterTool(b, me));
+      const cutWith = (shapes: Profile[]): void => {
+        if (flat) {
+          strip = sub(strip, regionTool(shapes, FLAT));
+          return;
+        }
+        const w = wedgeTool(b, shapes, F);
+        if (w) strip = sub(strip, w);
+      };
+      if (masked && b.mask) {
+        if (flat) {
+          const keep = regionTool(b.mask.shapes, FLAT);
+          const outside = sub({ shape: strip.shape.clone(), names: strip.names }, keep);
+          strip = sub(strip, outside);
+        } else {
+          const w = wedgeTool(b, b.mask.shapes, F);
+          if (w) {
+            const outside = sub({ shape: strip.shape.clone(), names: strip.names }, w);
+            strip = sub(strip, outside);
+          }
+        }
+        for (const c of b.mask.clips) cutWith(c);
+      }
+      for (const c of model.cuts) cutWith(c);
+      acc = join(acc, strip);
+    }
+    void owned;
+    if (!acc) throw new Error("The sheet has no panel");
+    acc.shape = unify(acc.shape);
+    return acc;
+  }
+
+  /**
+   * A hole or an extrude cut made after the sheet metal features, as a cut of the model, when it goes through a panel square
+   * to the panel. The cut is accepted only if the model with the cut has the volume of the solid the feature made.
+   */
+  private convertCut(f: Feature, list: Feature[], index: number, prev: CacheEntry, entry: CacheEntry): SheetModel | null {
+    const model = prev.model!;
+    if (!prev.body || !entry.body || entry.bodies.length !== 1 || prev.bodies.length !== 1) return null;
+    let frame: Frame;
+    let profiles: Profile[];
+    if (f.type === "extrude" && f.op === "cut" && !f.along && !f.upTo && !f.upToNext) {
+      const j = list.findIndex((g) => g.id === f.sketch);
+      const stored = list[j] as SketchFeature;
+      const fr = j >= 0 && j < index ? this.cache[j]?.frame : undefined;
+      if (!fr) return null;
+      frame = fr;
+      profiles = solvedProfiles(this.cache[j].profiles ? { ...stored, profiles: this.cache[j].profiles! } : stored);
+    } else if (f.type === "hole" && f.positions.length && (f.throughAll || f.depth >= model.set.t)) {
+      let sig: FaceSig = f.face;
+      if (!f.fromPlane) {
+        const hit = locateFace(prev.body, f.face, prev.names).found;
+        if (!hit) return null;
+        sig = { c: hit.meta.c, n: hit.meta.n };
+      }
+      frame = frameOf({ kind: "face", sig });
+      // A counterbore or a countersink is cut through at its through diameter: the flat has the hole as it goes through.
+      profiles = f.positions.map(([u, v]) => ({ type: "circle", x: u, y: v, r: f.diameter / 2 }) as Profile);
+    } else return null;
+    const next = addCut(model, { frame, profiles });
+    // A counterbore or a countersink takes more than the through hole: the solid may be lighter by that much, per hole.
+    let extra = 0;
+    if (f.type === "hole") {
+      const t = model.set.t;
+      const d = f.diameter;
+      if (f.kind === "counterbore" && f.cboreDia && f.cboreDepth) extra = (Math.PI / 4) * Math.max(0, f.cboreDia ** 2 - d * d) * Math.min(f.cboreDepth, t);
+      else if (f.kind === "countersink" && f.cskDia) extra = (Math.PI / 4) * Math.max(0, f.cskDia ** 2 - d * d) * t;
+      extra *= f.positions.length;
+    }
+    const solid = this.buildSheetSolid(next, f.id);
+    try {
+      const a = R.measureVolume(solid.shape);
+      const b = R.measureVolume(entry.body);
+      const tol = 1e-4 * b + 1e-9;
+      return a - b >= -tol && a - b <= extra + tol ? next : null;
+    } finally {
+      solid.shape.delete?.();
+    }
+  }
+
+  /** Throws if features after the sheet metal features changed the part in a way the flat pattern cannot follow. */
+  private flatRefusal(): void {
+    const last = this.cache[this.cache.length - 1];
+    if (last?.stale) throw new Error(`The flat pattern cannot follow ${last.staleBy}, which changes the sheet in a way the flat pattern cannot show. Make the cut with Sheet Cut, with a Hole or with an Extrude Cut square to a panel, or suppress ${last.staleBy}`);
+  }
+
+  /** The flat pattern of a sheet metal model: the outline of the flat sheet, the bend lines and the bend notes. */
+  flatPatternOf(model: SheetModel): FlatPattern {
+    const solid = this.buildSheetSolid(model, "flat", true);
+    const pieces: { hash: number; prim: Prim }[] = [];
+    const FLAT: Frame = { o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], n: [0, 0, 1] };
+    for (const face of solid.shape.faces as any[]) {
+      if (face.geomType !== "PLANE") continue;
+      const nrm = vec(face.normalAt());
+      const c = vec(face.center);
+      if (nrm[2] < 1 - 1e-6 || Math.abs(c[2]) > 1e-6) continue;
+      for (const e of face.edges as any[]) pieces.push({ hash: e.hashCode, prim: edgePrim(e, FLAT) });
+    }
+    solid.shape.delete?.();
+    const count = new Map<number, number>();
+    for (const q of pieces) count.set(q.hash, (count.get(q.hash) ?? 0) + 1);
+    const outline = joinLines(pieces.filter((q) => count.get(q.hash) === 1).map((q) => ({ ...q.prim, layer: "OUTLINE" })));
+    if (!outline.length) throw new Error("The flat pattern found no face of the sheet");
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const q of outline) {
+      for (const [a, b] of primSegments(q as Prim)) {
+        x0 = Math.min(x0, a[0], b[0]);
+        x1 = Math.max(x1, a[0], b[0]);
+        y0 = Math.min(y0, a[1], b[1]);
+        y1 = Math.max(y1, a[1], b[1]);
+      }
+    }
+    const marks: SheetPrim[] = [];
+    const bends: FlatPattern["bends"] = [];
+    const labels: { n: number; at: V2 }[] = [];
+    const rnd = (v: number): number => Math.round(v * 100) / 100;
+    const lines = bendLines(model);
+    model.bends.forEach((mb, bi) => {
+      const own = lines.filter((q) => q.bend === bi);
+      if (!own.length) return;
+      const degs = Math.round(((mb.angle * 180) / Math.PI) * 10) / 10;
+      bends.push({ angle: degs, up: mb.up, r: mb.r ?? model.set.r });
+      const first = own[0];
+      labels.push({ n: bends.length, at: [(first.a[0] + first.b[0]) / 2 - x0, (first.a[1] + first.b[1]) / 2 - y0] });
+      for (const b of own) marks.push({ t: "line", a: b.a, b: b.b, layer: "BEND" });
+      // The note goes on the longest stretch of the bend line.
+      const lenOf = (q: { a: V2; b: V2 }) => Math.hypot(q.b[0] - q.a[0], q.b[1] - q.a[1]);
+      const b = own.reduce((x, y) => (lenOf(y) > lenOf(x) ? y : x));
+      const hh = lenOf(b);
+      const th = Math.max(0.5, Math.min(2.5, 0.07 * hh));
+      const mid: V2 = [(b.a[0] + b.b[0]) / 2, (b.a[1] + b.b[1]) / 2];
+      const rot = (Math.atan2(b.b[1] - b.a[1], b.b[0] - b.a[0]) * 180) / Math.PI;
+      const nx = -(b.b[1] - b.a[1]) / (hh || 1);
+      const ny = (b.b[0] - b.a[0]) / (hh || 1);
+      marks.push({ t: "text", p: [mid[0] + 0.4 * th * nx, mid[1] + 0.4 * th * ny], h: th, s: `${mb.up ? "UP" : "DOWN"} ${degs}° R${rnd(mb.r ?? model.set.r)}`, rot, align: "c", layer: "NOTES" });
+    });
+    return { prims: [...outline, ...marks].map((q) => shiftPrim(q, -x0, -y0)), w: x1 - x0, h: y1 - y0, bends, labels, thickness: model.set.t };
+  }
+
+  /**
+   * The sheet metal check: the limits set on the sheet, the parts of the flat that overlap, and flanges that fold into
+   * the part. Returns the messages.
+   */
+  sheetCheck(material?: string): string[] {
+    const last = this.cache[this.cache.length - 1];
+    if (!last?.model) throw new Error("The part has no sheet metal feature");
+    this.flatRefusal();
+    const base = this.built.find((g) => g.type === "sheet" && !g.suppressed);
+    const limits = base?.type === "sheet" ? (base.limits ?? {}) : {};
+    const name = (id: string): string => this.built.find((g) => g.id === id.split("#")[0])?.name ?? id;
+    const out = checkModel(last.model, limits, name, material).map((q) => q.text);
+    // A flange that folds into the part: the folded pieces together weigh more than the solid they make.
+    const tally: number[] = [];
+    const solid = this.buildSheetSolid(last.model, "check", false, tally);
+    try {
+      const whole = R.measureVolume(solid.shape);
+      const sum = tally.reduce((a, b) => a + b, 0);
+      if (sum - whole > 1e-4 * whole + 1e-6) out.push("A flange folds into the part: the folded pieces overlap by " + String(Math.round((sum - whole) * 100) / 100) + " mm³");
+    } finally {
+      solid.shape.delete?.();
+    }
+    return out;
+  }
+
+  /** The flat pattern from the sheet metal model of the part (all of the features, including those the old reading cannot see). */
+  flatPatternModel(): FlatPattern {
+    const last = this.cache[this.cache.length - 1];
+    if (!last?.model) throw new Error("The part has no sheet metal feature");
+    this.flatRefusal();
+    return this.flatPatternOf(last.model);
+  }
+
+  /** The sheet metal part laid flat as a solid (side A up, the flat sheet in the XY plane), as a result the view can show. */
+  flatResult(): BuildResult {
+    const last = this.cache[this.cache.length - 1];
+    if (!last?.model) throw new Error("The part has no sheet metal feature");
+    this.flatRefusal();
+    const solid = this.buildSheetSolid(last.model, "flat", true);
+    try {
+      const shape = solid.shape;
+      const [bmin, bmax] = shape.boundingBox.bounds as [V3, V3];
+      const named = namedTopo(shape, solid.names);
+      return {
+        mesh: tessellate(shape, dist(bmin, bmax)),
+        faces: named.faces,
+        edges: named.edges,
+        errors: {},
+        frames: {},
+        axes: {},
+        volume: R.measureVolume(shape),
+        area: named.faces.reduce((sum, f) => sum + f.area, 0),
+        bbox: { min: [...bmin] as V3, max: [...bmax] as V3 },
+        centerOfMass: null,
+        valid: true,
+        ms: 0,
+        rebuiltFrom: 0,
+      };
+    } finally {
+      // The view keeps the mesh, which holds copies of the numbers.
+      solid.shape.delete?.();
+    }
+  }
+
+  /**
    * The flat pattern of the one sheet metal feature of the part, from the solid as built, with the holes and cuts made
    * after the bends.
    */
@@ -2774,9 +3222,7 @@ export class Engine {
     if (at.length > 1) throw new Error("The part has more than one sheet metal feature. A flat pattern needs exactly one");
     const e = this.cache[at[0]];
     if (!e?.sheet) throw new Error(e?.error ?? "The sheet metal feature has an error");
-    const later = list.slice(at[0] + 1).find((g) => !g.suppressed && (g.type === "orient" || g.type === "mirror" || g.type === "move"));
-    if (later) throw new Error(`The flat pattern cannot follow ${later.name}, which moves, turns or mirrors the part after the bends`);
-    return flatPattern(this.body, e.sheet);
+    return this.flatPatternModel();
   }
 
   /** Round holes found in the current body from its geometry (see recognize.ts). */

@@ -8,6 +8,8 @@ import { checkMesh } from "../src/meshcheck.ts";
 import { pointInMesh } from "../src/recognize.ts";
 import { helixCurves, helixGeom, helixRise } from "../src/helix.ts";
 import { baseFrame } from "../src/model.ts";
+import { helixCheck } from "../src/sldprt/features.ts";
+import { K } from "../src/kernel/index.ts";
 import type { Feature, HelixFeature, Profile } from "../src/model.ts";
 
 before(async () => {
@@ -130,3 +132,23 @@ test("a round wire square to the path is a true tube; kept to the axis it is a l
   assert.ok(Math.abs(v(ax) - pappus) < 3e-3 * pappus, `${v(ax)} vs ${pappus}`);
   assert.ok(v(sq) > v(ax));
 });
+
+test("the point check of a helix part passes a coil that matches and fails a missing turn or a pitch 2% off", () => {
+  const coil = (over: Partial<HelixFeature>) => {
+    const e = new Engine();
+    const res = e.rebuild([axis, helix({ pitch: 10, turns: 4, ...over }), wire(1), { ...sweep(), square: true } as Feature]);
+    assert.deepEqual(res.errors, {});
+    return e.body;
+  };
+  const stored = coil({});
+  const ok = helixCheck(coil({}), stored, 1e-5 * res0(stored));
+  assert.ok(ok.ok, ok.reason);
+  assert.ok(ok.maxDist < 0.005);
+  const fewer = helixCheck(coil({ turns: 3 }), stored, 1e-5 * res0(stored));
+  assert.ok(!fewer.ok, "one turn fewer fails");
+  const steep = helixCheck(coil({ pitch: 10.2 }), stored, 1e-5 * res0(stored));
+  assert.ok(!steep.ok && steep.maxDist > 0.005, `a pitch 2% off fails (${steep.maxDist})`);
+});
+function res0(b: any): number {
+  return K.preciseVolume(b, 1e-6);
+}
