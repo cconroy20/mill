@@ -109,6 +109,10 @@ test("files: an assembly round-trips, and bad files are refused", () => {
   const back = parseAssembly(JSON.stringify(broken));
   assert.equal(back.instances.length, 1);
   assert.deepEqual(back.instances[0].quat, [0, 0, 0, 1]);
+  // The drawing of the assembly is kept with it; a drawing that is not an object is dropped.
+  const drawn = { ...JSON.parse(text), drawing: { sheet: "B", items: { [asm.parts[0].id]: { number: "MA-0101" } } } };
+  assert.deepEqual(parseAssembly(JSON.stringify(drawn)).drawing, drawn.drawing);
+  assert.equal(parseAssembly(JSON.stringify({ ...drawn, drawing: "B" })).drawing, undefined);
 });
 
 test("a placement repeated in a row and around a circle", () => {

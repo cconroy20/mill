@@ -70,10 +70,13 @@ import { linedUp, lineReport, pairLines, placeLine, roundLines } from "./lineup.
 import { briefOf, checkFeatures, describeDoc, firstSentence } from "./assist.ts";
 import type { Pairing, Placed, RoundLine } from "./lineup.ts";
 import { shapeDoc } from "./shapes.ts";
-import { PURCHASE_DEFAULTS, parsePrefixes, purchasedKind } from "./purchased.ts";
+import { PURCHASE_DEFAULTS, catalogNumber, parsePrefixes, purchasedKind } from "./purchased.ts";
+import { openDrawingDialog } from "./drawingui.ts";
+import type { DrawingItem } from "./drawingui.ts";
+import type { AsmSheetInfo, PartMeta } from "./drawing.ts";
 import type { PurchaseRules } from "./purchased.ts";
-import { emptyDocument, MISSING_GEOMETRY, newId, nextName } from "./model.ts";
-import type { Finish, HoleFeature, ImportFeature, PartDocument, V3 } from "./model.ts";
+import { asmDrawingOf, emptyDocument, MISSING_GEOMETRY, newId, nextName } from "./model.ts";
+import type { DrawingSettings, Finish, HoleFeature, ImportFeature, PartDocument, V3 } from "./model.ts";
 import { matchHoles } from "./holematch.ts";
 import type { HoleSpec } from "./holematch.ts";
 import { defaultHole, standardOf } from "./holes.ts";
@@ -2779,26 +2782,106 @@ export class AssemblyUI {
     }
   }
 
-  /** A drawing of the assembly as placed: three views with overall sizes, as a PDF or a DXF file. */
+  /**
+   * The items of the parts list of a drawing: the parts in the order of the parts list of the assembly, numbered from
+   * 1, each with the part number it takes unless one is set on the drawing (the drawing number of the part, or the
+   * catalog number in its name) and its name as the description.
+   */
+  drawingItems(): DrawingItem[] {
+    const asm = this.asm;
+    if (!asm) return [];
+    return this.bomRows().map((r, k) => {
+      const part = asm.parts.find((p) => p.id === r.part);
+      const number = part?.doc.drawing?.number?.trim() || catalogNumber(r.name) || "";
+      return { part: r.part, item: k + 1, number, name: r.name, qty: r.count, material: r.material };
+    });
+  }
+
+  /** The parts list and balloons of the sheet: the items, with the part numbers and descriptions set on the drawing. */
+  private drawingList(items: DrawingItem[], s: Partial<DrawingSettings> | undefined): AsmSheetInfo {
+    const set = s?.items ?? {};
+    return {
+      rows: items.map((it) => ({ item: it.item, number: set[it.part]?.number?.trim() || it.number, name: set[it.part]?.name?.trim() || it.name, qty: it.qty, material: it.material })),
+      itemOf: Object.fromEntries(items.map((it) => [it.part, it.item])),
+    };
+  }
+
+  /** The parts as placed and the title of the sheet, for a drawing of the assembly; null if no part is shown. */
+  private async drawingSource(): Promise<{ refs: PlacedRef[]; meta: (s: Partial<DrawingSettings> | undefined) => PartMeta } | null> {
+    const asm = this.asm!;
+    const refs = await this.placedRefs();
+    if (!refs.length) return null;
+    let volume = 0;
+    for (const r of refs) volume += this.built.get(r.key)?.result.volume ?? 0;
+    // The parts list of the sheet is the parts list of the assembly, with the same item numbers on the balloons. The
+    // mass of the whole is given when each part has a mass.
+    const items = this.drawingItems();
+    const bom = this.bomRows();
+    const massG = bom.length && bom.every((r) => r.total !== null) ? bom.reduce((t, r) => t + r.total!, 0) : undefined;
+    return { refs, meta: (s) => ({ name: asm.name || "Assembly", volumeMm3: volume, assembly: this.drawingList(items, s), ...(massG !== undefined ? { massG } : {}) }) };
+  }
+
+  /** A drawing of the assembly as placed, with the settings saved in the assembly, as a PDF or a DXF file. */
   async exportDrawing(format: "pdf" | "dxf"): Promise<void> {
     const asm = this.asm;
     if (!asm) return;
     try {
-      const refs = await this.placedRefs();
-      if (!refs.length) return void this.deps.toast("The assembly has no parts to draw");
+      const src = await this.drawingSource();
+      if (!src) return void this.deps.toast("The assembly has no parts to draw");
       this.deps.toast("Drawing the assembly", 60000);
-      let volume = 0;
-      for (const r of refs) volume += this.built.get(r.key)?.result.volume ?? 0;
-      // The parts list of the sheet is the parts list of the assembly, with the same item numbers on the balloons.
-      const bom = this.bomRows();
-      const assembly = { rows: bom.map((r, k) => ({ item: k + 1, name: r.name, qty: r.count, material: r.material })), itemOf: Object.fromEntries(bom.map((r, k) => [r.part, k + 1])) };
-      const data = await this.deps.kernel.asmDrawing(refs, { name: asm.name || "Assembly", volumeMm3: volume, assembly }, format);
+      const st = asmDrawingOf(asm.drawing);
+      const data = await this.deps.kernel.asmDrawing(src.refs, src.meta(st), format, st);
       const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
       const ok = format === "pdf" ? await this.deps.saveAs(`${name}.pdf`, data, "application/pdf", "PDF", "pdf") : await this.deps.saveAs(`${name}.dxf`, data, "application/dxf", "DXF", "dxf");
       this.deps.toast(ok ? `Saved the drawing of ${asm.name || "the assembly"}` : "", ok ? 2600 : 1);
     } catch (err: any) {
       this.deps.toast(String(err?.message ?? err), 4200);
     }
+  }
+
+  /**
+   * The drawing dialog for the assembly (Export > Drawing): the sheet of a part drawing with the parts list and the
+   * balloons in place of the dimensions of a part. Its settings are saved in the assembly; the first change made in the
+   * dialog is one step of undo.
+   */
+  async openDrawing(): Promise<void> {
+    const asm = this.asm;
+    if (!asm) return;
+    let src: Awaited<ReturnType<AssemblyUI["drawingSource"]>>;
+    try {
+      this.deps.toast("Preparing the drawing", 60000);
+      src = await this.drawingSource();
+      this.deps.toast("", 1);
+    } catch (err: any) {
+      return void this.deps.toast(String(err?.message ?? err), 4200);
+    }
+    if (this.asm !== asm) return;
+    if (!src) return void this.deps.toast("The assembly has no parts to draw");
+    const { refs, meta } = src;
+    const items = this.drawingItems();
+    const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
+    let stepped = false;
+    openDrawingDialog({
+      settings: () => asmDrawingOf(asm.drawing),
+      save: (s) => {
+        if (this.asm !== asm || JSON.stringify(s) === JSON.stringify(asm.drawing)) return;
+        if (!stepped) this.checkpoint();
+        stepped = true;
+        this.dirty = true;
+        asm.drawing = s;
+        this.deps.changed();
+      },
+      sheet: (s) => this.deps.kernel.asmSheet(refs, meta(s), s),
+      pdf: async (s) => (await this.deps.kernel.asmDrawing(refs, meta(s), "pdf", s)) as ArrayBuffer,
+      dxf: async (s) => (await this.deps.kernel.asmDrawing(refs, meta(s), "dxf", s)) as string,
+      write: (file, data, mime, kind, ext) => this.deps.saveAs(file, data, mime, kind, ext),
+      baseName: () => name,
+      toast: (m) => this.deps.toast(m),
+      materials: () => [],
+      partMaterial: () => null,
+      items: () => items,
+      firstWait: "Drawing the views. The first preview of a large assembly takes a minute or more",
+    });
   }
 
   bomRows() {
