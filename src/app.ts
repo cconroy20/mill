@@ -969,7 +969,7 @@ function toolHelix(): void {
       lines: [
         "A helix is the path of a sweep for a spring or a thread. It turns about the center of a circle.",
         "1. Click Profile and draw one circle, on the plane the helix starts from.",
-        "2. Click Helix. Then draw the cross-section where the helix starts and click Sweep.",
+        "2. Click Datum > Helix. Then draw the cross-section where the helix starts and click Sweep.",
       ],
     });
     return;
@@ -1172,6 +1172,7 @@ function datumMenu(): void {
   menu.append(
     entry("Plane", "A plane offset from a plane or a flat face, or turned about an edge of the face", toolPlane),
     entry("Axis", "A line along a straight edge, through the center of a round edge, or where two flat faces cross", toolAxis),
+    entry("Helix", "A spring or thread path that turns about the center of a circle. Sweep a cross-section along it", toolHelix),
   );
   const btn = document.querySelector('[data-tool="Datum"]') as HTMLElement | null;
   const r = btn?.getBoundingClientRect();
@@ -1234,8 +1235,8 @@ function pickDatumAt(m: Extract<Mode, { kind: "pickDatum" }>, p: NonNullable<Ret
     else if (p.kind === "datum" && featureById(p.id)?.type === "plane" && p.id !== m.id) plane = { kind: "datum", id: p.id };
     else if (p.kind === "face") {
       const meta = viewer.faceMeta(p.id);
-      if (!meta?.planar) return void toast("Pick a flat face, a plane or a reference plane");
-      plane = { kind: "face", sig: faceSig(meta) };
+      if (!meta?.planar && featureById(m.id ?? "")?.type !== "splitbody") return void toast("Pick a flat face, a plane or a reference plane");
+      plane = { kind: "face", sig: faceSig(meta!) };
     }
     if (!plane) return;
   } else {
@@ -1259,6 +1260,7 @@ function pickDatumAt(m: Extract<Mode, { kind: "pickDatum" }>, p: NonNullable<Ret
       if (!f.angle) f.angle = 45;
     } else if (f?.type === "axis" && edge) f.on = { kind: "edge", sig: edge };
     else if (f?.type === "draft" && plane) f.neutral = plane;
+    else if (f?.type === "splitbody" && plane) f.at = plane;
   });
   renderAll();
   void rebuild();
@@ -2786,13 +2788,12 @@ function renderToolbar(): void {
   };
   el.append(
     t("sketch", "Profile", "Draw a profile on a plane or flat face (S)", () => toolSketch(), { active: m.kind === "pickPlane" && !then }),
-    t("datum", "Datum", "Reference planes and axes: planes to draw a profile on or mirror across, and axes to pattern around", () => datumMenu(), { active: m.kind === "pickDatum" }),
+    t("datum", "Datum", "Reference planes, axes and helixes: planes to draw a profile on or mirror across, axes to pattern around, and helixes to sweep a spring or a thread along", () => datumMenu(), { active: m.kind === "pickDatum" || guide?.title === "Helix" }),
     sep(),
     t("extrude", "Extrude", "Extrude a profile. Drag the arrow away from the part to add material, or into the part to cut (E)", () => toolExtrude("add"), { active: then === "add" || then === "cut" }),
     t("revolve", "Revolve", "Revolve a profile around an axis", () => toolRevolve(), { active: then === "revolve" }),
     t("loft", "Loft", "Loft: a solid through two or more profiles on different planes", () => toolLoft(), { active: guide?.title === "Loft" || then === "loft" }),
     t("sweep", "Sweep", "Sweep: carry the cross-section drawn in one profile along the path drawn in another", () => toolSweep(), { active: guide?.title === "Sweep" || then === "sweep" }),
-    t("helix", "Helix", "Helix: a spring or thread path that turns about the center of a circle. Sweep a cross-section along it", () => toolHelix(), { active: guide?.title === "Helix" }),
     t("sheet", "Sheet", "Sheet metal: bend a sheet along a chain of lines, or make a flat plate from a closed shape. Export > Flat Pattern lays the sheet flat", () => toolSheet(), { active: guide?.title === "Sheet metal" || then === "sheet" }),
     sep(),
     t("fillet", "Fillet", "Round edges: click Fillet, then the edges (F)", () => toolEdgeFeature("fillet"), { body: true, active: picking === "fillet" }),
@@ -2997,6 +2998,7 @@ const FEATURE_ICON: Record<Feature["type"], string> = {
   mirror: "mirror",
   combine: "plus",
   deletebodies: "cut",
+  splitbody: "cut",
   plane: "plane",
   axis: "axis",
 };
@@ -4315,6 +4317,25 @@ function renderInspectorBody(): void {
       el.append(bodyChecks("Tools", pool.filter((id) => id !== f.target), () => f.tools, (ids) => edit(() => (f.tools = ids)), 1));
       break;
     }
+    case "splitbody": {
+      const pool = bodiesBefore(f.id);
+      const body = h("select", { "data-key": "split-body" });
+      for (const id of pool) body.append(h("option", { value: id, selected: (f.body ?? pool[0]) === id }, bodyName(id)));
+      body.addEventListener("change", () => edit(() => (f.body = body.value)));
+      el.append(h("div", { class: "field" }, h("label", {}, "Body"), body));
+      const by = h("select", { "data-key": "split-by" });
+      const key = (r: PlaneRef) => (r.kind === "base" ? r.name : r.kind === "datum" ? r.id : "face");
+      const opts: [string, string][] = [["XY", "XY plane"], ["XZ", "XZ plane"], ["YZ", "YZ plane"], ...datumsBefore(f, "plane").map((g): [string, string] => [g.id, g.name])];
+      if (f.at.kind === "face") opts.push(["face", "Face"]);
+      for (const [v, t] of opts) by.append(h("option", { value: v, selected: key(f.at) === v }, t));
+      by.addEventListener("change", () => {
+        const v = by.value;
+        edit(() => (f.at = v === "XY" || v === "XZ" || v === "YZ" ? { kind: "base", name: v } : { kind: "datum", id: v }));
+        renderInspector();
+      });
+      el.append(h("div", { class: "field" }, h("label", {}, "Split by"), by, pickButton(f.id, "from", "Pick a plane, a face or a reference plane in the view")));
+      break;
+    }
     case "deletebodies": {
       const pool = bodiesBefore(f.id);
       el.append(segField("Mode", [["delete", "Delete"], ["keep", "Keep"]], () => (f.keep ? "keep" : "delete"), (v) => edit(() => (f.keep = v === "keep" || undefined))));
@@ -4487,6 +4508,13 @@ function toolCombine(): void {
   addFeature({ id: newId("cb"), type: "combine", name: nextName(features(), "Combine"), op: "add", target: ids[0], tools: [ids[1]] });
 }
 
+/** Split Body: a body cut in two by a plane (Tools menu); the plane or a face is changed in the panel. */
+function toolSplitBody(): void {
+  if (state.mode.kind !== "idle") return;
+  const ids = (state.result?.bodies ?? []).map((b) => b.id);
+  addFeature({ id: newId("sp"), type: "splitbody", name: nextName(features(), "Split Body"), ...(ids.length ? { body: ids[0] } : {}), at: { kind: "base", name: "XY" } });
+}
+
 /** Delete Bodies: bodies removed from the part, or every body but the picked ones (Tools menu). */
 function toolDeleteBodies(): void {
   if (state.mode.kind !== "idle") return;
@@ -4502,6 +4530,7 @@ function typeLabel(f: Feature): string {
   if (f.type === "extrude") return f.op === "cut" ? "Cut" : "Extrude";
   if (f.type === "pushpull") return "Push/Pull";
   if (f.type === "deletebodies") return "Delete Bodies";
+  if (f.type === "splitbody") return "Split Body";
   return f.type === "sketch" ? "Profile" : f.type[0].toUpperCase() + f.type.slice(1);
 }
 
@@ -9922,6 +9951,9 @@ function runCommand(command: string, arg: any): void {
     case "deletebodies":
       if (!asm.active) toolDeleteBodies();
       break;
+    case "splitbody":
+      if (!asm.active) toolSplitBody();
+      break;
     case "com":
       if (asm.active) asm.toggleCom();
       break;
@@ -10423,7 +10455,7 @@ const asm = new AssemblyUI({
     result: () => measure.result(),
   },
   order: { move: moveRow, rollback: () => rollbackUpTo() ?? null, setRollback: setRollback },
-  actions: { toolSketch, startSketch, finishSketch, toolExtrude, toolEdgeFeature, toolShell, toolDraft, toolMove, runCommand, toolHole, enterHolePlace, toolPattern, toolMirror, toolCombine, toolDeleteBodies, toolRevolve, editSketch, selectFeature, deleteFeature, undo, redo, enterPickRefs, exitPickRefs },
+  actions: { toolSketch, startSketch, finishSketch, toolExtrude, toolEdgeFeature, toolShell, toolDraft, toolMove, runCommand, toolHole, enterHolePlace, toolPattern, toolMirror, toolCombine, toolDeleteBodies, toolSplitBody, toolRevolve, editSketch, selectFeature, deleteFeature, undo, redo, enterPickRefs, exitPickRefs },
 };
 
 void main();

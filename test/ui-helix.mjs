@@ -17,9 +17,12 @@ const doc = (features) => ({ format: "mill-part", version: 1, name: "spring", un
 await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
 await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
 
+// Helix is in the Datum menu of the top bar.
+const helix = async () => { await page.click('[data-tool="Datum"]'); await page.click('#menu button:has-text("Helix")'); };
+
 await step("with no circle the tool says where a helix comes from", async () => {
   await page.evaluate((d) => window.mill.setDocument(d), doc([])); await waitBuild();
-  await page.click('[data-tool="Helix"]'); await settle(200);
+  await helix(); await settle(200);
   assert.match(await page.textContent("#inspector"), /path of a sweep for a spring or a thread/);
   await page.keyboard.press("Escape"); await settle(150);
   assert.equal(await st("s.doc.features.length"), 0);
@@ -28,7 +31,7 @@ await step("with no circle the tool says where a helix comes from", async () => 
 await step("Helix takes the selected circle and opens a panel of its fields", async () => {
   await page.evaluate((d) => window.mill.setDocument(d), doc([axis])); await waitBuild();
   await page.evaluate(() => window.mill.actions.selectFeature("a")); await settle(200);
-  await page.click('[data-tool="Helix"]'); await waitBuild();
+  await helix(); await waitBuild();
   assert.deepEqual(await st("(({ type, sketch, pitch, turns, name }) => ({ type, sketch, pitch, turns, name }))(s.doc.features[1])"), { type: "helix", sketch: "a", pitch: 5, turns: 5, name: "Helix 1" });
   assert.deepEqual(await st("s.result.errors"), {});
   assert.match(await page.textContent("#inspector h3"), /Helix/);

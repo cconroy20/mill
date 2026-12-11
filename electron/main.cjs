@@ -264,6 +264,7 @@ function buildMenu() {
         { label: "Move/Copy", enabled: exportState.part, click: () => send("move") },
         { label: "Combine", enabled: exportState.part, click: () => send("combine") },
         { label: "Delete Bodies", enabled: exportState.part, click: () => send("deletebodies") },
+        { label: "Split Body", enabled: exportState.part, click: () => send("splitbody") },
         { label: "Identify Holes", enabled: exportState.part, click: () => send("identify-holes") },
         { label: "Make Part…", enabled: exportState.twod, click: () => send("twod-make-part") },
         { type: "separator" },

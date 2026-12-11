@@ -476,6 +476,19 @@ export interface DeleteBodiesFeature extends FeatureBase {
 }
 
 /**
+ * A body cut in two by a plane or by a face (any surface, extended past its edges: a face with `t` set is taken as the
+ * surface it lies on, a flat face as its plane). Each piece is a body. The piece on the side the normal of the tool
+ * points to keeps the id of `body`, the next is named for this feature (`id`), a third `id:2`, and so on. The cut faces
+ * are named `id.cut0` for the first piece and `id.cut1` for the second.
+ */
+export interface SplitBodyFeature extends FeatureBase {
+  type: "splitbody";
+  /** The body to split; the first body when absent. */
+  body?: string;
+  at: PlaneRef;
+}
+
+/**
  * A reference plane: a plane to draw a profile on and to mirror across. The plane starts as `from`. With `about`,
  * the plane passes through that line and is turned about the line by `angle` degrees (0 keeps the tilt of `from`);
  * a line that crosses `from` is first laid along it. `offset` then moves the plane along its own normal. A
@@ -585,6 +598,7 @@ export type Feature =
   | MirrorFeature
   | CombineFeature
   | DeleteBodiesFeature
+  | SplitBodyFeature
   | PlaneFeature
   | AxisFeature
   | OrientFeature

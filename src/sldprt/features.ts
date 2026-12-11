@@ -58,7 +58,7 @@ type Version = { label: string; feature: Feature; other?: boolean };
 /** `outside` and `missing` are measured only when the trial needs them (see `trial`); the other is left undefined. */
 type Trial = { wrong: number; right: number; outside?: number; missing?: number };
 
-type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "varfillet" | "chamfer" | "hole" | "lpattern" | "cpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "bodymirror" | "combine" | "deletebodies" | "helix" | "composite" | "sweep" | "sweepcut" | "imported" | "skip" | "other";
+type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "varfillet" | "chamfer" | "hole" | "lpattern" | "cpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "bodymirror" | "combine" | "deletebodies" | "splitbody" | "helix" | "composite" | "sweep" | "sweepcut" | "imported" | "skip" | "other";
 
 function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
   const c = f.record.cls;
@@ -106,6 +106,8 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (c === "moCombineBodies_c" || /^Combine\d+$/.test(n)) return f.bodies ? "combine" : "skip";
   // Body-Delete/Keep: the record lists the versions it removes (a delete; how a keep is stored is not known).
   if (c === "moDeleteBody_c" || /^Body-Delete\/Keep\s*\d*$/.test(n)) return f.bodies ? "deletebodies" : "skip";
+  // Split Body: the record lists the versions it makes; a Split Line is another class.
+  if (c === "moSplit_c" || /^Split\d+$/.test(n)) return f.bodies ? "splitbody" : "skip";
   if (c === "moMoveFace_c" || /^Move Face\d+$/.test(n)) return "moveface";
   // Reference geometry, folders, annotations, cosmetic threads and the freeze bar add nothing to the solid.
   if (/Plane|Folder|Cabinet|Origin|RefPoint|RefAxis|CoordSys|CosmeticThread|LockFeature|PLine|Attribute|Sensor|Light|Camera|Comment|Note|Eqn|NativeConfigurationTable/.test(c)) return "skip";
@@ -133,6 +135,8 @@ interface Made {
   pattern?: true;
   /** A mirror of features: face copies are the faces of the source with ~m. */
   mirror?: true;
+  /** A split of a body: the cut faces are id.cut0 and id.cut1. */
+  split?: true;
   /** A mirror: the Mill mirror feature that copies each feature (by SolidWorks feature id) that this mirror copies. */
   copies?: Map<number, string>;
   /** The faces of a mirror copy made as a stored copy of one feature: the name of the source face, then this. */
@@ -684,6 +688,8 @@ export class FeatureImporter {
   /** The Mill body of each SolidWorks body version, and of the tag of each version (see SwBodies). */
   private swBody = new Map<number, string>();
   private swTag = new Map<number, string>();
+  /** The Mill bodies that each split made, by node id of the split, in the order of the versions it makes. */
+  private splitPieces = new Map<number, string[]>();
   /**
    * The SolidWorks feature being read: where its Mill features start in the document, the Mill bodies before it, and
    * the bodies its adds and cuts work on (null for Mill's own rule: an add joins what it touches, a cut cuts all).
@@ -804,6 +810,9 @@ export class FeatureImporter {
             break;
           case "deletebodies":
             this.deleteBodies(f);
+            break;
+          case "splitbody":
+            this.splitBody(f);
             break;
           case "helix":
             this.helix(f);
@@ -1048,6 +1057,9 @@ export class FeatureImporter {
       ids = L.out.length > 1 && fresh.length >= L.out.length ? L.out.map((_, k) => fresh[k]) : L.out.map(() => one);
       if (c.scope?.bodies && c.before.length > 1) this.notes.push(`${f.record.name}: on ${c.scope.bodies.length} of the ${c.before.length} bodies`);
     }
+    // A split: the version k is the piece k that Mill made.
+    const pieces = this.splitPieces.get(f.record.id);
+    if (pieces) ids = L.out.map((_, k) => pieces[k]);
     L.out.forEach((v, k) => {
       const id = ids[k];
       if (!id) return;
@@ -1180,6 +1192,8 @@ export class FeatureImporter {
 
   /** The Mill name of a SolidWorks face, or null when the face comes from a feature Mill did not make. */
   private millName(n: SwFaceName): string | null {
+    // A cut face of a body split: Split1 values 0 and 1 wrap the face the split went through.
+    if (n.inner && this.made.get(n.feature)?.split) return `${this.made.get(n.feature)!.id}.cut${Math.min(Math.max(n.values[0], 0), 1)}`;
     if (n.inner && this.made.get(n.feature)?.pattern) {
       // A copy that a Mill pattern made: the face of the source, with the number of the copy.
       if (n.values.slice(1).some((x) => x !== 0)) return null;
@@ -2177,22 +2191,29 @@ export class FeatureImporter {
    * the last of them whose first name is a face of an earlier feature is the end surface. Null if there is none, or the
    * face is not in the part as rebuilt.
    */
-  private endSurface(f: SwFeature): FaceSig | null {
+  private endSurfaces(f: SwFeature): FaceSig[] {
     const at = this.index.get(f.record.id) ?? 0;
     const hundred = [0x7d, 0xc3, 0x94, 0x25, 0xad, 0x49, 0xb2, 0x54]; // 1e100 as a little-endian double
-    let pick: SwFaceName | null = null;
+    const picks: SwFaceName[] = [];
     for (const g of f.faceGroups ?? []) {
       const header = hundred.every((v, k) => this.stream[g.at - 18 + k] === v && this.stream[g.at - 10 + k] === v);
       const n = g.names[0];
-      if (header && n.feature !== f.record.id && (this.index.get(n.feature) ?? Infinity) < at) pick = n;
+      if (header && n.feature !== f.record.id && (this.index.get(n.feature) ?? Infinity) < at) picks.push(n);
     }
-    if (!pick) return null;
-    let m = this.findFace(pick, null);
-    if (!m) {
-      const g = this.solidFace(pick);
-      m = g ? ((this.last ?? this.build()).faces.find((x) => onSurface(x, g)) ?? null) : null;
+    // The last reference first; a name that an earlier reference repeats is tried once.
+    const out: FaceSig[] = [];
+    const seen = new Set<string>();
+    for (const pick of picks.reverse()) {
+      if (seen.has(nameKey(pick))) continue;
+      seen.add(nameKey(pick));
+      let m = this.findFace(pick, null);
+      if (!m) {
+        const g = this.solidFace(pick);
+        m = g ? ((this.last ?? this.build()).faces.find((x) => onSurface(x, g)) ?? null) : null;
+      }
+      if (m) out.push({ c: m.c, n: m.n, ...(m.name ? { name: m.name } : {}), ...(m.planar ? {} : { t: m.type }) });
     }
-    return m ? { c: m.c, n: m.n, ...(m.name ? { name: m.name } : {}), ...(m.planar ? {} : { t: m.type }) } : null;
+    return out;
   }
 
   /**
@@ -2202,8 +2223,25 @@ export class FeatureImporter {
    * put some material in the right place. The direction read from the file is tried first, then the other.
    */
   private upToSurface(f: SwFeature, kind: "extrude" | "cut", base: Omit<ExtrudeFeature, "distance">, flip: boolean, d1: number, why: string): Version | null {
-    const up = this.endSurface(f);
-    if (!up) return null;
+    // The end surface is the last reference that names a face of an earlier feature; where a record lists several such
+    // references, each is tried and the version that does the least wrong against the stored solid stands.
+    const adds = kind === "extrude";
+    const tol = 1e-6 * this.vt + 1e-6;
+    const scored: { v: Version; t: Trial | null }[] = [];
+    for (const up of this.endSurfaces(f)) {
+      const v = this.upToSurfaceOn(f, kind, base, flip, d1, why, up);
+      if (!v) continue;
+      const t = this.trial(v, adds);
+      scored.push({ v, t });
+      // The rule's own pick stands when it puts nothing in the wrong place.
+      if (scored.length === 1 && t && t.wrong <= tol) return v;
+    }
+    if (scored.length < 2) return scored[0]?.v ?? null;
+    scored.sort((a, b) => (a.t?.wrong ?? Infinity) - (b.t?.wrong ?? Infinity) || (b.t?.right ?? 0) - (a.t?.right ?? 0));
+    return scored[0].v;
+  }
+
+  private upToSurfaceOn(f: SwFeature, kind: "extrude" | "cut", base: Omit<ExtrudeFeature, "distance">, flip: boolean, d1: number, why: string, up: FaceSig): Version | null {
     // A flat surface that the extrude runs along cannot end it: the depth of the record stands.
     const along = frameOf((this.doc.find((g) => g.id === base.sketch) as SketchFeature).plane).n;
     if (!up.t && Math.abs(dot(up.n, along)) < 1e-6) return null;
@@ -2284,7 +2322,8 @@ export class FeatureImporter {
     const id = `sw${f.record.id}`;
     const along = this.alongOf(f);
     const base = { id, name: f.record.name, type: "extrude" as const, sketch, op: kind === "cut" ? ("cut" as const) : ("add" as const), ...(along ? { along } : {}) };
-    const end = f.end;
+    // A boss with neither a depth nor an end condition in its record (the thumb-screw heads) is a blind boss of unknown depth.
+    const end = f.end ?? (kind === "extrude" && !two && f.params.D1 === undefined ? ({ type: 0, reverse: false } as NonNullable<SwFeature["end"]>) : undefined);
     let up: Version | null = null;
     if (end && !two) {
       // The direction: a boss runs along the normal of the SolidWorks sketch, a cut against it, unless reversed. Mill
@@ -2796,6 +2835,35 @@ export class FeatureImporter {
     const [target, ...tools] = live;
     const feature = { id: `sw${f.record.id}`, name: f.record.name, type: "combine", op: "add", target, tools } as Feature;
     this.choose(f, "other", [{ label: `${live.length} bodies added`, feature }], "both");
+  }
+
+  /**
+   * Split Body: a body cut in two by a face of the part (the first name of the single-face reference in the record; its
+   * surface is extended past its edges). The record lists the versions the split works on and the two it makes. The
+   * piece on the side the face's normal points to is the first version, and keeps the body's id; the other is named
+   * for the split. Later features name a version through the maps of the versions (swBody) and the cut faces
+   * through Split values 0 and 1 (see millName).
+   */
+  private splitBody(f: SwFeature): void {
+    const L = f.bodies!;
+    const ids = [...new Set(L.in.map((v) => this.swBody.get(v)))];
+    const now = this.eng.bodyList.map((b) => b.id);
+    const body = ids.length === 1 && ids[0] && now.includes(ids[0]) ? ids[0] : ids.length === 0 && now.length === 1 ? now[0] : undefined;
+    if (!body) throw new Fail("The body that the split works on is not known");
+    // The tool: the first name after the reference to a single face.
+    const s = Buffer.from(this.stream).toString("latin1");
+    const at = s.indexOf("moSingleFaceRef_w", f.span[0]);
+    const group = at >= 0 && at < f.span[1] ? f.faceGroups?.find((g) => g.at > at) : undefined;
+    const name = group?.names[0];
+    if (!name) throw new Fail("The face that the split goes through is not read yet");
+    const m = this.solidFaces(name).map((g) => this.findFace(name, null, g)).find((x): x is FaceMeta => !!x) ?? this.findFace(name, null);
+    if (!m) throw new Fail("The face that the split goes through was not found");
+    const id = `sw${f.record.id}`;
+    const sig: FaceSig = { c: m.c, n: m.n, ...(m.name ? { name: m.name } : {}), ...(m.planar ? {} : { t: m.type }) };
+    const feature = { id, name: f.record.name, type: "splitbody", body, at: { kind: "face", sig } } as Feature;
+    this.choose(f, "other", [{ label: `${body} split by a face`, feature }], "both");
+    this.made.set(f.record.id, { id, kind: "other", split: true });
+    this.splitPieces.set(f.record.id, [body, id, `${id}:2`]);
   }
 
   /** Body-Delete/Keep: the bodies the record lists are removed (read as a delete; Mill's keep is not written by the reader). */
