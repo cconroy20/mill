@@ -2969,6 +2969,12 @@ export class FeatureImporter {
     for (const seed of inOrder) {
       const m = this.made.get(seed.mirrored ?? seed.feature);
       const source = seed.mirrored !== undefined ? this.made.get(seed.feature)?.copies?.get(seed.mirrored) : m?.id;
+      // A chamfer or a fillet is no feature Mill's pattern can repeat: one feature holds the edges of every copy.
+      if (m && !m.pattern && seed.mirrored === undefined && (m.kind === "chamfer" || m.kind === "fillet")) {
+        this.patternBlend(f, m.id, entries, count, k);
+        k++;
+        continue;
+      }
       if (!m || !source || m.kind === "fillet" || m.kind === "chamfer" || m.pattern) {
         const name = this.tree.features.find((g) => g.record.id === (seed.mirrored ?? seed.feature))?.record.name ?? "a feature";
         throw new Fail(`The pattern copies ${name}, which Mill cannot repeat`);
@@ -2996,6 +3002,38 @@ export class FeatureImporter {
     }
     if (axisIds.some((a) => !used.has(a))) this.build();
     this.made.set(f.record.id, { id: `sw${f.record.id}`, kind: "cpattern", pattern: true });
+  }
+
+  /**
+   * A circular pattern of a chamfer or a fillet, as one chamfer or fillet of the same size that holds the edges of every
+   * copy: each edge of the seed turned about the axis of the pattern by the step, once for every copy. Mill finds the
+   * edge of the part as rebuilt by its position and the faces it joins; the copy faces that Mill's own pattern would
+   * name are not made, so no later feature can refer to them. Every turn that the faces of the copies allow is tried.
+   */
+  private patternBlend(f: SwFeature, seedId: string, entries: { turn: Turn; axis: "x" | "y" | "z" }[], count: number, k: number): void {
+    const seed = this.doc.find((g) => g.id === seedId) as (Feature & { type: "chamfer" | "fillet"; edges: EdgeSig[] }) | undefined;
+    if (!seed || (seed.type !== "chamfer" && seed.type !== "fillet") || !seed.edges?.length) throw new Fail("The blend that the pattern copies is not in the part");
+    const id = k ? `sw${f.record.id}_${k}` : `sw${f.record.id}`;
+    const name = k ? `${f.record.name} (${k + 1})` : f.record.name;
+    const turnBy = (v: V3, t: Turn, a: number, point: boolean): V3 => {
+      const d = AXES[t.axis];
+      const w = point ? sub(v, t.q) : v;
+      const c = Math.cos(a), sn = Math.sin(a);
+      const r = add(add(scale(w, c), scale(cross(d, w), sn)), scale(d, dot(d, w) * (1 - c)));
+      return point ? add(r, t.q) : r;
+    };
+    const versions: Version[] = entries.map((e) => {
+      // The seed's own edges are blended already; the copies' edges are not. No edge is told by its name: the copies share them.
+      const edges: EdgeSig[] = [];
+      for (let c = 1; c < count; c++)
+        for (const g of seed.edges) {
+          const a = c * e.turn.theta;
+          edges.push({ ...g, name: undefined, m: turnBy(g.m, e.turn, a, true), d: turnBy(g.d, e.turn, a, false), adj: g.adj?.map((q) => (q.n ? { ...q, n: turnBy(q.n, e.turn, a, false) } : q)) } as EdgeSig);
+        }
+      const feature = { ...seed, id, name, edges } as Feature;
+      return { label: `${seed.type} of the ${count - 1} copies of ${count} about ${e.axis}, ${((e.turn.theta * 180) / Math.PI).toPrecision(6)} deg a step`, feature };
+    });
+    this.choose(f, "cpattern", versions, false);
   }
 
   /**
