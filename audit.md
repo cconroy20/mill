@@ -23,7 +23,6 @@ The wrong values, the lost work, the security items, the silent omissions and th
 - [src/app.ts](src/app.ts) is down to 3.6k lines, after the tutorials, the inspector, the profile panel, the feature tools, holes, 2D designs, exports, opening files and the Claude box moved to modules of their own. The tabs (~560 lines) and the toolbar, banner and feature list (~700) remain in app.ts.
 - Very long units: `AssemblyUI` in [src/asmui.ts](src/asmui.ts) (4,550 lines), `layoutSheet` in [src/drawing.ts:2645](src/drawing.ts#L2645) (2,013), `buildOne` in [src/engine.ts:1336](src/engine.ts#L1336) (923), `FeatureImporter` in [src/sldprt/features.ts](src/sldprt/features.ts) (4,400).
 - Undo history and tab sessions exist twice, for parts and assemblies.
-- The 2D vector helpers (`sub2`, `dot2`) are declared in [src/sheetmodel.ts](src/sheetmodel.ts) and [src/sheetmetal.ts](src/sheetmetal.ts), and the SolidWorks reader in [src/sldprt/](src/sldprt/) keeps vector helpers of its own.
 - Tests: approximately 1,200 lines of setup repeated across the 70 `ui-*.mjs` files; `test:ui` is one 69-file `&&` chain that omits `ui-smoke.mjs`; approximately 30 test files define their own `near` with different tolerances.
 
 ## Missing features
