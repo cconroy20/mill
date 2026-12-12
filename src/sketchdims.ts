@@ -347,6 +347,7 @@ function structural(profiles: Profile[], d: SketchDim): string | null {
     case "dy":
     case "dist":
     case "coincident":
+    case "concentric":
     case "horizontal":
     case "vertical":
     case "symmetric":
@@ -358,6 +359,7 @@ function structural(profiles: Profile[], d: SketchDim): string | null {
       if (!ln(d.la) || !pt(d.b)) return gone;
       return d.b.kind === "origin" ? "The point cannot be the origin" : null;
     case "online":
+    case "midpoint":
       if (!ln(d.la) || !pt(d.b)) return gone;
       return null;
     case "tangent": {
@@ -373,6 +375,7 @@ function structural(profiles: Profile[], d: SketchDim): string | null {
       return null;
     case "parallel":
     case "perpendicular":
+    case "collinear":
       if (!ln(d.la) || !ln(d.lb)) return gone;
       return d.la!.index === d.lb!.index && d.la!.edge === d.lb!.edge ? "Both lines are the same line" : null;
     case "equal": {
@@ -410,6 +413,7 @@ function rolesOf(profiles: Profile[], d: SketchDim): Roles {
     case "dy":
     case "dist":
     case "coincident":
+    case "concentric":
     case "horizontal":
     case "vertical":
       pair(profileIndex(d.a), profileIndex(d.b));
@@ -439,6 +443,18 @@ function rolesOf(profiles: Profile[], d: SketchDim): Roles {
       break;
     case "pline":
       pair(d.la!.index, profileIndex(d.b));
+      break;
+    case "midpoint":
+      // With the origin as the point, the line slides until its middle is at the origin.
+      if (d.b.kind === "origin") r.followers.push(d.la!.index);
+      else pair(d.la!.index, profileIndex(d.b));
+      break;
+    case "collinear":
+      if (d.lb!.index !== d.la!.index) {
+        r.refs.push(d.la!.index);
+        r.followers.push(d.lb!.index);
+      } else r.shape.push(d.lb!.index);
+      r.rotate.push(d.lb!.index);
       break;
     case "online":
       // With the origin as the point, the line has to come to the origin.
@@ -498,7 +514,8 @@ function residual(profiles: Profile[], d: SketchDim, sign: number): number[] {
       const b = pb();
       return [Math.hypot(b[0] - a[0], b[1] - a[1]) - d.value];
     }
-    case "coincident": {
+    case "coincident":
+    case "concentric": {
       const a = pa();
       const b = pb();
       return [b[0] - a[0], b[1] - a[1]];
@@ -522,6 +539,16 @@ function residual(profiles: Profile[], d: SketchDim, sign: number): number[] {
       return [sign * signedDistance(pb(), la()) - d.value];
     case "online":
       return [signedDistance(pb(), la())];
+    case "midpoint": {
+      const [p, q] = la();
+      const b = pb();
+      return [b[0] - (p[0] + q[0]) / 2, b[1] - (p[1] + q[1]) / 2];
+    }
+    case "collinear": {
+      const a = la();
+      const [p, q] = lb();
+      return [signedDistance(p, a), signedDistance(q, a)];
+    }
     case "tangent": {
       if (d.lb) {
         const t = arcTangent(profiles, d.la, d.lb)!;

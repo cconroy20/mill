@@ -241,6 +241,54 @@ await step("undo removes the last constraint", async () => {
   await cancelSketch();
 });
 
+await step("midpoint, concentric and collinear through the Constrain menu", async () => {
+  await newSketch();
+  await drawRect(-40, 10, -10, 25);
+  await drawCircle(0, -5, 4);
+  await drawCircle(-25, -15, 3);
+  await drawCircle(0, -18, 3);
+  await drawRect(10, -25, 40, -10);
+  assert.equal(await st("m.sketcher.profiles.length"), 5);
+  await page.getByTitle(/^Constraints:/).click(); await settle(150);
+  // Midpoint has a key; the line comes first and the point second.
+  await key("z");
+  assert.equal(await st("m.sketcher.tool"), "midpoint");
+  await click(await skPt(-10, 22)); await click(await cpt(1));
+  let d = await dims();
+  assert.equal(d.length, 1); assert.equal(d[0].kind, "midpoint");
+  near((await prof(1)).x, -10); near((await prof(1)).y, 17.5);
+  // Concentric and collinear are reached from the menu.
+  const menu = async (title) => { if (!(await page.getByTitle(title, { exact: true }).count())) { await page.getByTitle(/^Constraints:/).click(); await settle(150); } await page.getByTitle(title, { exact: true }).click(); await settle(100); };
+  await menu("Concentric");
+  assert.equal(await st("m.sketcher.tool"), "concentric");
+  await click(await rimPt(3, 90)); await click(await rimPt(2, 90));
+  d = await dims();
+  assert.equal(d[1].kind, "concentric");
+  near((await prof(2)).x, 0); near((await prof(2)).y, -18);
+  await menu("Collinear");
+  assert.equal(await st("m.sketcher.tool"), "collinear");
+  await click(await skPt(-25, 10)); await click(await skPt(25, -25));
+  d = await dims();
+  assert.deepEqual(d.map((x) => x.kind), ["midpoint", "concentric", "collinear"]);
+  const b = await prof(4);
+  near(b.y - b.h / 2, 10, 1e-6); near(b.rot ?? 0, 0, 1e-6);
+  assert.equal(await st("m.sketcher.problems.size"), 0);
+  await shot("constraints-9-midpoint-concentric-collinear");
+  await key("v");
+  // Dragging the rectangle that the midpoint and the collinear line refer to carries the circle and the other rectangle along.
+  const before = await prof(0);
+  const from = await skPt(-30, 20);
+  await drag(from, [from[0], from[1] - 40]);
+  const A = await prof(0);
+  assert.ok(Math.abs(A.y - before.y) > 1, `the reference rectangle moved (${before.y} to ${A.y})`);
+  near((await prof(1)).y, A.y, 1e-6);
+  near((await prof(4)).y - (await prof(4)).h / 2, A.y - A.h / 2, 1e-6);
+  await page.keyboard.press("Meta+z"); await settle(120);
+  await page.keyboard.press("Meta+z"); await settle(120);
+  assert.equal((await dims()).length, 2);
+  await cancelSketch();
+});
+
 // ---------------- scenario 3: degrees of freedom ----------------
 await step("the freedom readout counts down to Fully defined", async () => {
   await newSketch();

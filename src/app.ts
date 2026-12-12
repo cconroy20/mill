@@ -19,6 +19,8 @@ import { MOVIE_DEFAULTS, MOVIE_FPS, SWEEP_ENDS, makeMovie } from "./movie.ts";
 import { helixGeom, helixPolyline } from "./helix.ts";
 import type { MovieKind, MovieSettings, SweepFrom, SweepMode } from "./movie.ts";
 import type { Sel, Section } from "./viewer.ts";
+import { ellipseOf, ellipsePath } from "./ellipse.ts";
+import type { EllipseShape } from "./ellipse.ts";
 import { Sketcher, fmt } from "./sketcher.ts";
 import { mirrorProfile, offsetProfile, patternProfiles } from "./sketchops.ts";
 import type { SketchState, SketchTool } from "./sketcher.ts";
@@ -3112,6 +3114,7 @@ function renderFileButtons(): void {
   el.prepend(seg, h("div", { class: "sep" }));
 }
 
+/** A constraint with an empty key is reached from the Constrain menu only. */
 const CONSTRAINT_KEYS: { tool: SketchTool; icon: string; label: string; key: string }[] = [
   { tool: "coincident", icon: "coincident", label: "Coincident", key: "I" },
   { tool: "horizontal", icon: "horizontal", label: "Horizontal", key: "H" },
@@ -3121,13 +3124,16 @@ const CONSTRAINT_KEYS: { tool: SketchTool; icon: string; label: string; key: str
   { tool: "tangent", icon: "tangent", label: "Tangent", key: "G" },
   { tool: "equal", icon: "equal", label: "Equal", key: "E" },
   { tool: "symmetric", icon: "symmetric", label: "Symmetric", key: "M" },
+  { tool: "midpoint", icon: "midpoint", label: "Midpoint", key: "Z" },
+  { tool: "collinear", icon: "collinear", label: "Collinear", key: "" },
+  { tool: "concentric", icon: "concentric", label: "Concentric", key: "" },
   { tool: "fix", icon: "fix", label: "Fix", key: "F" },
 ];
 
 /** One "Constrain" button that opens a small popover of the constraint tools, so the sketch row stays narrow. */
 function constrainMenu(): HTMLElement {
   const current = CONSTRAINT_KEYS.find((c) => c.tool === sketcher.tool);
-  const button = tb("constrain", "Constrain", "Constraints: coincident, horizontal, vertical, parallel, perpendicular, tangent, equal, symmetric, fix", () => {
+  const button = tb("constrain", "Constrain", "Constraints: coincident, horizontal, vertical, parallel, perpendicular, tangent, equal, symmetric, midpoint, collinear, concentric, fix", () => {
     constrainOpen = !constrainOpen;
     renderBanner();
   }, { active: !!current || constrainOpen });
@@ -3135,7 +3141,7 @@ function constrainMenu(): HTMLElement {
   if (constrainOpen) {
     const pop = h("div", { class: "sk-pop" });
     for (const c of CONSTRAINT_KEYS) {
-      pop.append(tb(c.icon, c.label, `${c.label} (${c.key})`, () => sketcher.setTool(c.tool), { active: sketcher.tool === c.tool, iconOnly: true }));
+      pop.append(tb(c.icon, c.label, c.key ? `${c.label} (${c.key})` : c.label, () => sketcher.setTool(c.tool), { active: sketcher.tool === c.tool, iconOnly: true }));
     }
     wrap.append(pop);
   }
@@ -3174,6 +3180,7 @@ function renderBanner(): void {
       t("rect", "rect", "Rectangle", "R"),
       t("crect", "crect", "Center rect", "T"),
       t("circle", "circle", "Circle", "C"),
+      tb("ellipse", "Ellipse", "Ellipse (Q): click the center, the end of the first axis, then a point that sets the other radius. Built as exact spline pieces", () => sketcher.setTool("ellipse"), { active: sketcher.tool === "ellipse" }),
       t("slot", "slot", "Slot", "O"),
       tb("text", "Text", "Text (W): click to place a line of text, then type the words in the panel", () => sketcher.setTool("text"), { active: sketcher.tool === "text" }),
       tb("poly", "Line", "Line and arc outline (L). Press A while drawing for a tangent arc; click the first point or press Enter to close; Shift+Enter ends the chain open", () => sketcher.setTool("poly"), { active: sketcher.tool === "poly" }),
@@ -5305,6 +5312,21 @@ function renderSketchInspector(el: HTMLElement): void {
         F("y", "Center Y", () => p.y, (v) => (p.y = v)),
         F("rot", "Rotation", () => p.rot ?? 0, (v) => (p.rot = v || undefined), { unit: "°", step: 5 }),
       );
+    } else if (p.type === "path" && ellipseOf(p)) {
+      // An ellipse drawn with the Ellipse tool: the numbers rebuild the four exact pieces, and the point ids stay.
+      const el = () => ellipseOf(p)!;
+      const set = (patch: Partial<EllipseShape>) => {
+        const next = ellipsePath({ ...el(), ...patch }, p);
+        p.pts = next.pts;
+        p.segs = next.segs;
+      };
+      box.append(
+        F("x", "Center X", () => el().x, (v) => set({ x: v })),
+        F("y", "Center Y", () => el().y, (v) => set({ y: v })),
+        F("ra", "Radius along the axis", () => el().a, (v) => set({ a: v }), { min: 0.0005 }),
+        F("rb", "Radius across the axis", () => el().b, (v) => set({ b: v }), { min: 0.0005 }),
+        F("rot", "Angle", () => el().rot, (v) => set({ rot: v }), { unit: "°", step: 5 }),
+      );
     } else if (p.type === "path") {
       // Points and segments are looked up by id on every read: solving replaces the objects.
       const pt = (id: number) => p.pts.find((o) => o.id === id)!;
@@ -5648,8 +5670,8 @@ function shortcutList(): { title: string; rows: [string, string][]; note?: strin
   }
   if (state.mode.kind === "sketch") {
     return [
-      { title: "Drawing a profile", rows: [["V", "Select"], ["L", "Line (A switches the next piece to an arc)"], ["S", "Spline through points"], ["R  T", "Rectangle from a corner, from the center"], ["C", "Circle"], ["O", "Slot"], ["W", "Text"], ["D", "Dimension"], ["K  U  B", "Trim, extend, split"], ["Y", "Project an edge of the part"], ["X", "Make the selected line a construction line, or a solid line again"], ["Enter", "Close the outline; then finish the profile"], ["Shift + Enter", "End a chain of lines open (a path)"], ["Delete", "Delete the selected shape"], ["Esc", "Stop the tool; then finish the profile"]] },
-      { title: "Constraints", rows: CONSTRAINT_KEYS.map((c) => [c.key, c.label] as [string, string]) },
+      { title: "Drawing a profile", rows: [["V", "Select"], ["L", "Line (A switches the next piece to an arc)"], ["S", "Spline through points"], ["R  T", "Rectangle from a corner, from the center"], ["C", "Circle"], ["Q", "Ellipse"], ["O", "Slot"], ["W", "Text"], ["D", "Dimension"], ["K  U  B", "Trim, extend, split"], ["Y", "Project an edge of the part"], ["X", "Make the selected line a construction line, or a solid line again"], ["Enter", "Close the outline; then finish the profile"], ["Shift + Enter", "End a chain of lines open (a path)"], ["Delete", "Delete the selected shape"], ["Esc", "Stop the tool; then finish the profile"]] },
+      { title: "Constraints", rows: CONSTRAINT_KEYS.map((c) => [c.key || "Menu", c.label] as [string, string]) },
       { title: "View", rows: view },
     ];
   }
@@ -8018,8 +8040,8 @@ function setupKeyboard(): void {
       return;
     }
     if (m.kind === "sketch") {
-      const tools: Record<string, SketchTool> = { v: "select", r: "rect", t: "crect", c: "circle", o: "slot", w: "text", l: "poly", s: "spline", k: "trim", u: "extend", b: "split", y: "project", d: "dim" };
-      for (const c of CONSTRAINT_KEYS) tools[c.key.toLowerCase()] = c.tool;
+      const tools: Record<string, SketchTool> = { v: "select", r: "rect", t: "crect", c: "circle", q: "ellipse", o: "slot", w: "text", l: "poly", s: "spline", k: "trim", u: "extend", b: "split", y: "project", d: "dim" };
+      for (const c of CONSTRAINT_KEYS) if (c.key) tools[c.key.toLowerCase()] = c.tool;
       // While a line is being drawn, A makes the next segment a tangent arc.
       if (key === "a" && sketcher.toggleArc()) return;
       if (key === "x") {

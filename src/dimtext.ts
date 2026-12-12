@@ -86,6 +86,12 @@ export function kindLabel(k: DimKind): string {
       return "Angle";
     case "coincident":
       return "Coincident";
+    case "concentric":
+      return "Concentric";
+    case "midpoint":
+      return "Midpoint";
+    case "collinear":
+      return "Collinear";
     case "horizontal":
       return "Horizontal";
     case "vertical":
@@ -123,12 +129,16 @@ export function dimText(profiles: Profile[], d: SketchDim): string {
     case "angle":
       return d.lb ? `${la} to ${lb}` : `${la} from the x axis`;
     case "coincident":
+    case "concentric":
     case "horizontal":
     case "vertical":
       return `${A} and ${B}`;
     case "parallel":
     case "perpendicular":
+    case "collinear":
       return `${la} and ${lb}`;
+    case "midpoint":
+      return `${B} at the middle of ${la}`;
     case "tangent":
       if (d.lb) return `${lb} and ${la}`;
       return `${B} on ${la}`;

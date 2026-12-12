@@ -352,3 +352,50 @@ test("a bolt circle: four holes at a set distance from the center, squared up", 
     near(at(i)[1], want[1], 1e-7);
   }
 });
+
+test("midpoint: a hole goes to the middle of a slanted edge; a line slides to put its middle on a point", () => {
+  const tri: Profile = { type: "poly", pts: [[0, 0], [30, 0], [0, 40]] };
+  let r = solveSketch([tri, hole(5, 5)], [{ ...base, id: "m", kind: "midpoint", la: { index: 0, edge: 1 }, b: P(1, "center") }]);
+  assert.deepEqual(r.problems, []);
+  near((r.profiles[1] as any).x, 15, 1e-7);
+  near((r.profiles[1] as any).y, 20, 1e-7);
+  assert.deepEqual((r.profiles[0] as any).pts, tri.type === "poly" ? tri.pts : [], "the line stays");
+  // With the origin as the point, the line is the follower.
+  r = solveSketch([{ type: "slot", x1: 10, y1: 4, x2: 30, y2: 4, r: 2 }], [{ ...base, id: "o", kind: "midpoint", la: { index: 0, edge: 0 }, b: { kind: "origin" } }]);
+  assert.deepEqual(r.problems, []);
+  const s = r.profiles[0] as any;
+  near((s.x1 + s.x2) / 2, 0, 1e-7);
+  near((s.y1 + s.y2) / 2, 0, 1e-7);
+  near(Math.hypot(s.x2 - s.x1, s.y2 - s.y1), 20, 1e-7);
+});
+
+test("collinear: a rectangle edge turns and slides onto the line of a polygon edge", () => {
+  const tri: Profile = { type: "poly", pts: [[0, 0], [30, 0], [0, 40]] };
+  const box: Profile = { type: "rect", x: 60, y: 10, w: 20, h: 8 };
+  const r = solveSketch([tri, box], [{ ...base, id: "c", kind: "collinear", la: { index: 0, edge: 1 }, lb: { index: 1, edge: 0 } }]);
+  assert.deepEqual(r.problems, []);
+  const [p, q] = profileLine(r.profiles[1], 0)!;
+  const [a, b] = profileLine(r.profiles[0], 1)!;
+  const off = (v: [number, number]) => ((b[0] - a[0]) * (v[1] - a[1]) - (b[1] - a[1]) * (v[0] - a[0])) / Math.hypot(b[0] - a[0], b[1] - a[1]);
+  near(off(p), 0, 1e-6);
+  near(off(q), 0, 1e-6);
+  near((r.profiles[1] as any).w, 20, 1e-6);
+  assert.deepEqual((r.profiles[0] as any).pts, [[0, 0], [30, 0], [0, 40]], "the reference line stays");
+});
+
+test("concentric: a circle moves onto the center of another; a point and a slot end work too", () => {
+  let r = solveSketch([hole(3, 4), hole(10, -2)], [{ ...base, id: "k", kind: "concentric", a: P(0, "center"), b: P(1, "center") }]);
+  assert.deepEqual(r.problems, []);
+  assert.deepEqual([(r.profiles[1] as any).x, (r.profiles[1] as any).y], [3, 4]);
+  assert.deepEqual([(r.profiles[0] as any).x, (r.profiles[0] as any).y], [3, 4]);
+  r = solveSketch([hole(3, 4), { type: "slot", x1: 10, y1: 0, x2: 20, y2: 0, r: 2 }], [{ ...base, id: "s", kind: "concentric", a: P(0, "center"), b: P(1, "p2") }]);
+  assert.deepEqual(r.problems, []);
+  const s = r.profiles[1] as any;
+  assert.deepEqual([s.x2, s.y2], [3, 4]);
+  // Concentric with the origin: the hole is the follower.
+  r = solveSketch([hole(3, 4)], [{ ...base, id: "z", kind: "concentric", a: { kind: "origin" }, b: P(0, "center") }]);
+  assert.deepEqual([(r.profiles[0] as any).x, (r.profiles[0] as any).y], [0, 0]);
+  // The freedom counts down.
+  assert.equal(solveSketch([hole(1, 1)], []).dof, 2);
+  assert.equal(solveSketch([hole(1, 1)], [{ ...base, id: "z", kind: "concentric", a: { kind: "origin" }, b: P(0, "center") }]).dof, 0);
+});
