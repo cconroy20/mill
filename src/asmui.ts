@@ -14,6 +14,7 @@ import {
   rotate,
   anglesFromQuat,
   assemblyBox,
+  assemblyMiddle,
   placedBox,
   emptyAssembly,
   canMoveInto,
@@ -605,26 +606,38 @@ export class AssemblyUI {
   }
   private recovering = false;
 
-  /** The box of the assembled parts, kept for the exploded view (undefined: not worked out yet). */
-  private wholeBox: Box | null | undefined;
+  /** The middle of the assembled parts, kept for the exploded view (undefined: not worked out yet). */
+  private explodeFrom: V3 | null | undefined;
+
+  /**
+   * The middle of the assembled parts (assemblyMiddle), or the middle of the box of the assembly when no part has a
+   * volume. An orbit movie turns about this point, and the exploded view pushes the parts out from the point.
+   */
+  middle(): V3 | null {
+    if (!this.asm) return null;
+    const m = assemblyMiddle(this.asm, this.boxOf, (id) => this.built.get(id)?.result.volume);
+    if (m) return m;
+    const b = assemblyBox(this.asm, this.boxOf);
+    return b ? (b.min.map((v, k) => (v + b.max[k]) / 2) as V3) : null;
+  }
 
   /** Where a placed part is drawn: its place, or pushed out from the middle of the assembly in an exploded view. */
   private shownPos(inst: AsmInstance): V3 {
     if (!(this.explode > 0) || !this.asm) return inst.pos;
-    // The box of the whole assembly is the same for every part: worked out once and kept until the assembly changes.
-    if (this.wholeBox === undefined) this.wholeBox = assemblyBox(this.asm, this.boxOf);
-    const all = this.wholeBox;
+    // The middle of the assembly is the same for every part: worked out once and kept until the assembly changes.
+    if (this.explodeFrom === undefined) this.explodeFrom = this.middle();
+    const from = this.explodeFrom;
     const own = this.boxOf(inst.part);
-    if (!all || !own) return inst.pos;
+    if (!from || !own) return inst.pos;
     const pb = placedBox(own, inst);
     const k = 1.5 * this.explode;
-    return inst.pos.map((v, a) => v + k * ((pb.min[a] + pb.max[a]) / 2 - (all.min[a] + all.max[a]) / 2)) as V3;
+    return inst.pos.map((v, a) => v + k * ((pb.min[a] + pb.max[a]) / 2 - from[a])) as V3;
   }
 
   /** Set the exploded view (0 to 1). Nothing in the assembly changes: the parts are only drawn apart. */
   setExplode(v: number): void {
     const was = this.explode;
-    if (!(was > 0)) this.wholeBox = undefined; // parts may have moved since the last exploded view
+    if (!(was > 0)) this.explodeFrom = undefined; // parts may have moved since the last exploded view
     this.explode = Math.max(0, Math.min(1, v));
     for (const i of this.asm?.instances ?? []) this.deps.viewer.movePlaced(i.id, this.shownPos(i), i.quat);
     // The handle and the face marks change only when the exploded view opens or closes, not at every step of the slider.
@@ -663,7 +676,7 @@ export class AssemblyUI {
     const asm = this.asm;
     if (!asm) return;
     this.materials = null;
-    this.wholeBox = undefined;
+    this.explodeFrom = undefined;
     const v = this.deps.viewer;
     if (this.editing) {
       const home = asm.instances.find((i) => i.id === this.editing);

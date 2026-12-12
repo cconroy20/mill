@@ -1,7 +1,7 @@
 // The assembly model: parts, placements, rotations and boxes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { copyPlacements, linkedWrites, refreshLinked, repeatInstance, addInstance, addPart, anglesFromQuat, applyMat, assemblyBox, axisQuat, duplicateInstance, emptyAssembly, freeSpot, isAssemblyText, matrixOf, mulQuat, parseAssembly, placedBox, quatFromAngles, relativePlacement, removeInstance, renamePart, rotate } from "../src/assembly.ts";
+import { copyPlacements, linkedWrites, refreshLinked, repeatInstance, addInstance, addPart, anglesFromQuat, applyMat, assemblyBox, assemblyMiddle, axisQuat, duplicateInstance, emptyAssembly, freeSpot, isAssemblyText, matrixOf, mulQuat, parseAssembly, placedBox, quatFromAngles, relativePlacement, removeInstance, renamePart, rotate } from "../src/assembly.ts";
 import type { Quat } from "../src/assembly.ts";
 import { emptyDocument } from "../src/model.ts";
 import type { PartDocument, V3 } from "../src/model.ts";
@@ -73,6 +73,39 @@ test("boxes: a placed part, the whole assembly, and a free spot beside it", () =
   close([all.min[0], all.min[2]], [95, 0]);
   b.hidden = true;
   close(assemblyBox(asm, () => box)!.max, [105, 10, 5]);
+});
+
+test("the middle of an assembly: the body of a tripod, not the middle of the box, and an exploded view leaves the middle in place", () => {
+  // A body 400 mm across on the Z axis, and three legs 1 m long reaching out at 0, 120 and 240 degrees. The box of the
+  // assembly reaches 1.2 m along +X and 0.6 m along -X, so the middle of the box lies 0.3 m off the axis.
+  const asm = emptyAssembly();
+  const boxes: Record<string, { min: V3; max: V3 }> = {};
+  const vols: Record<string, number> = {};
+  const body = addPart(asm, plate("Body"));
+  boxes[body.part] = { min: [-200, -200, 0], max: [200, 200, 300] };
+  vols[body.part] = 400 * 400 * 300;
+  const leg = addPart(asm, plate("Leg"));
+  boxes[leg.part] = { min: [200, -20, 0], max: [1200, 20, 40] };
+  vols[leg.part] = 1000 * 40 * 40;
+  addInstance(asm, leg.part).quat = axisQuat([0, 0, 1], 120);
+  addInstance(asm, leg.part).quat = axisQuat([0, 0, 1], 240);
+  const boxOf = (id: string) => boxes[id];
+  const all = assemblyBox(asm, boxOf)!;
+  assert.ok((all.min[0] + all.max[0]) / 2 > 250, `the box is off the axis: ${all.min[0]}, ${all.max[0]}`);
+  // The legs stand around the axis: the boxes of the turned legs are wider than the legs, but their middles lie on the
+  // circle 700 mm out at 0, 120 and 240 degrees, which sum to nothing.
+  close(assemblyMiddle(asm, boxOf, (id) => vols[id])!, [0, 0, (150 * vols[body.part] + 3 * 20 * vols[leg.part]) / (vols[body.part] + 3 * vols[leg.part])], 1e-6);
+  // The parts pushed out from the middle along the line to the middle of each part: the middle stays where it was.
+  const from = assemblyMiddle(asm, boxOf, (id) => vols[id])!;
+  const apart = { ...asm, instances: asm.instances.map((i) => {
+    const b = placedBox(boxOf(i.part), i);
+    return { ...i, pos: i.pos.map((v, a) => v + 0.9 * ((b.min[a] + b.max[a]) / 2 - from[a])) as V3 };
+  }) };
+  close(assemblyMiddle(apart, boxOf, (id) => vols[id])!, from, 1e-6);
+  // A hidden part does not count (the body hidden: the legs); no volume: no middle.
+  body.hidden = true;
+  close(assemblyMiddle(asm, boxOf, (id) => vols[id])!, [0, 0, 20], 1e-6);
+  assert.equal(assemblyMiddle(asm, boxOf, () => 0), null);
 });
 
 test("the rest of the assembly as seen from one part", () => {

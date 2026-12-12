@@ -282,6 +282,28 @@ export function placedBox(box: Box, inst: AsmInstance): Box {
   return { min, max };
 }
 
+/**
+ * The middle of an assembly, for an orbit and for the exploded view: the middle of the box of each shown part,
+ * weighted by the volume of the part. The middle of the box of the assembly can lie far from the parts: on a tripod
+ * the legs put the middle of the box well off the axis of the body the legs hold, by 0.5 m on one instrument. Null
+ * when no shown part has a volume. An exploded view that pushes each part out from this point along the line from the
+ * point to the middle of the part leaves the point where it was.
+ */
+export function assemblyMiddle(asm: AssemblyDocument, boxOf: (partId: string) => Box | null | undefined, volumeOf: (partId: string) => number | undefined): V3 | null {
+  const sum: V3 = [0, 0, 0];
+  let weight = 0;
+  for (const i of asm.instances) {
+    if (i.hidden) continue;
+    const v = volumeOf(i.part) ?? 0;
+    const b = v > 0 ? boxOf(i.part) : null;
+    if (!b) continue;
+    const p = placedBox(b, i);
+    for (let k = 0; k < 3; k++) sum[k] += (v * (p.min[k] + p.max[k])) / 2;
+    weight += v;
+  }
+  return weight > 0 ? (sum.map((s) => s / weight) as V3) : null;
+}
+
 export function assemblyBox(asm: AssemblyDocument, boxOf: (partId: string) => Box | null | undefined): Box | null {
   let out: Box | null = null;
   for (const i of asm.instances) {

@@ -9693,6 +9693,7 @@ async function exportMovie(set: MovieSettings): Promise<void> {
       },
       stopped: () => stop,
       ...(set.kind === "explode" && asm.active && { explode: { set: (v: number) => asm.setExplode(v), was: asm.explode } }),
+      ...(asm.active && { pivot: asm.middle() }),
     }, testWidth);
     block.remove();
     if (!file) return void toast("The movie was stopped", 2400);

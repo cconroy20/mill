@@ -50,6 +50,8 @@ export interface MovieHooks {
   stopped(): boolean;
   /** The exploded view of an assembly: set the parts apart (0 to 1), and the setting of the window, put back at the end. */
   explode?: { set(amount: number): void; was: number };
+  /** The point an orbit turns about: for an assembly the middle of its parts (Assembly.middle); else the middle of the framed model. */
+  pivot?: V3 | null;
 }
 
 export interface MovieFile {
@@ -126,16 +128,17 @@ export async function makeMovie(viewer: Viewer, s: MovieSettings, hooks: MovieHo
     const total = Math.max(2, Math.round(s.seconds * MOVIE_FPS));
     const up: V3 = view.up ?? [0, 0, 1];
     const [lo, hi] = frames.range(s.axis);
-    // An orbit: one full turn around the up direction through the middle of the model, from the view of the window, at
-    // one zoom, the largest at which the model stays in the frame all the way around. A section: the view of the window,
-    // with the model in the middle.
+    // An orbit: one full turn around the up direction through the pivot, from the view of the window, at one zoom, the
+    // largest at which the model stays in the frame all the way around. A section: the view of the window, with the
+    // model in the middle.
+    const about = orbit && hooks.pivot ? hooks.pivot : frames.center;
     const dirs = Array.from({ length: total }, (_, k) => turned(view.dir, up, (2 * Math.PI * k) / total));
-    const zoom = orbit ? Math.min(...dirs.map((d) => frames.zoomToFit(d))) : frames.zoomToFit(view.dir);
+    const zoom = orbit ? Math.min(...dirs.map((d) => frames.zoomToFit(d, about))) : frames.zoomToFit(view.dir);
     if (s.kind === "section") frames.aim(view.dir, frames.center, zoom);
     for (let k = 0; k < total; k++) {
       if (orbit) {
         apart?.set(explodeAt(k / total, s.explode));
-        frames.aim(dirs[k], frames.center, zoom);
+        frames.aim(dirs[k], about, zoom);
       } else {
         viewer.setSection(sweepSection(k / (total - 1), lo, hi, s.axis, s.from, s.sweep));
       }

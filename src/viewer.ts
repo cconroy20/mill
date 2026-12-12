@@ -148,6 +148,13 @@ const PICTURE_TILE = 2048;
 const PICTURE_SIDE = 16384;
 const PICTURE_AREA = 2.6e8;
 
+/**
+ * The number of directions of the outline of a model framed for a movie (Viewer.framing). Between two neighboring
+ * directions the outline falls short of a rounded model by under 1% of the size of the model, well inside the margin
+ * of a frame (8%).
+ */
+const OUTLINE_DIRS = 256;
+
 /** The frames of a movie (Viewer.beginMovie). */
 export interface MovieFrames {
   /** The frame, drawn by `draw`. */
@@ -159,8 +166,8 @@ export interface MovieFrames {
   draw(): void;
   /** Put the camera at `target`, looking along -`dir`, at `zoom`. */
   aim(dir: V3, target: V3, zoom: number): void;
-  /** The zoom at which the model, seen from `dir` with the middle of the model in the middle, fills the frame. */
-  zoomToFit(dir: V3): number;
+  /** The zoom at which the model, seen from `dir` with `about` (default `center`) in the middle, fills the frame. */
+  zoomToFit(dir: V3, about?: V3): number;
   end(): void;
 }
 
@@ -1822,13 +1829,11 @@ export class Viewer {
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext("2d")!;
-    // The model, for the framing of the movie: the box, without stray pieces far out from the rest.
-    const box = this.framingBox();
+    // The model, for the framing of the movie: the box, without stray pieces far out from the rest, and points on the
+    // outside of the parts within the box.
+    const { box, outline: points } = this.framing();
     this.movieBounds = this.boundsPoints();
     const center = box.getCenter(new THREE.Vector3());
-    const points: THREE.Vector3[] = [];
-    for (const x of [box.min.x, box.max.x])
-      for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) points.push(new THREE.Vector3(x, y, z));
     let firstFrame = true;
     return {
       canvas,
@@ -1869,9 +1874,10 @@ export class Viewer {
         this.camera.updateProjectionMatrix();
         this.camera.updateMatrixWorld();
       },
-      zoomToFit: (dir: V3) => {
-        // The zoom at which the box of the model fills the movie with a small margin, in the axes of the camera as
-        // `aim` sets them (three.js lookAt: x across the up direction, y up the frame).
+      zoomToFit: (dir: V3, about?: V3) => {
+        // The zoom at which the model fills the movie with a small margin, in the axes of the camera as `aim` sets them
+        // (three.js lookAt: x across the up direction, y up the frame).
+        const mid = about ? new THREE.Vector3(about[0], about[1], about[2]) : center;
         const margin = 1.08;
         const z = new THREE.Vector3(dir[0], dir[1], dir[2]).normalize();
         const x = new THREE.Vector3().crossVectors(this.camera.up, z);
@@ -1881,7 +1887,7 @@ export class Viewer {
         let mx = 1e-6;
         let my = 1e-6;
         for (const q of points) {
-          const d = q.clone().sub(center);
+          const d = q.clone().sub(mid);
           mx = Math.max(mx, Math.abs(d.dot(x)));
           my = Math.max(my, Math.abs(d.dot(y)));
         }
@@ -2750,38 +2756,96 @@ export class Viewer {
    * assembly of fewer than 100 parts the percentiles are the outermost parts, and all the parts count.
    */
   framingBox(): THREE.Box3 {
+    return this.framing().box;
+  }
+
+  /**
+   * The model as framed for a movie: the box (framingBox), and points on the outside of the parts within the box. For
+   * each of OUTLINE_DIRS directions spread over the sphere the outline holds the corner of a part box that lies
+   * farthest out in that direction. The outline follows the model more closely than the corners of the box: a tripod
+   * fills the corners of its box on one side only, and an orbit about the axis of the tripod sweeps the empty corners
+   * of the box well outside the legs. A single part: the corners of the box of the part.
+   */
+  private framing(): { box: THREE.Box3; outline: THREE.Vector3[] } {
     const n = this.asmGroup.visible ? this.placed.size : 0;
     const whole = new THREE.Box3().setFromPoints(this.boundsPoints().points);
-    if (n < 100) return whole;
+    const corners = (b: THREE.Box3) => [0, 1, 2, 3, 4, 5, 6, 7].map((i) => new THREE.Vector3(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z));
+    if (n === 0) return { box: whole, outline: corners(whole) };
     const boxes = new Float64Array(6 * n);
     let k = 0;
     this.eachPlacedBox((b) => {
       boxes.set([b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z], 6 * k++);
     });
-    const lo = [0, 0, 0];
-    const hi = [0, 0, 0];
-    for (let a = 0; a < 3; a++) {
-      const mid = new Float64Array(k);
-      for (let i = 0; i < k; i++) mid[i] = (boxes[6 * i + a] + boxes[6 * i + 3 + a]) / 2;
-      mid.sort();
-      const p1 = mid[Math.floor(0.01 * (k - 1))];
-      const p99 = mid[Math.ceil(0.99 * (k - 1))];
-      lo[a] = p1 - 0.25 * (p99 - p1);
-      hi[a] = p99 + 0.25 * (p99 - p1);
+    const keep = new Uint8Array(k).fill(1);
+    if (k >= 100) {
+      const lo = [0, 0, 0];
+      const hi = [0, 0, 0];
+      for (let a = 0; a < 3; a++) {
+        const mid = new Float64Array(k);
+        for (let i = 0; i < k; i++) mid[i] = (boxes[6 * i + a] + boxes[6 * i + 3 + a]) / 2;
+        mid.sort();
+        const p1 = mid[Math.floor(0.01 * (k - 1))];
+        const p99 = mid[Math.ceil(0.99 * (k - 1))];
+        lo[a] = p1 - 0.25 * (p99 - p1);
+        hi[a] = p99 + 0.25 * (p99 - p1);
+      }
+      const large = 0.1 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+      for (let i = 0; i < k; i++) {
+        const inside = [0, 1, 2].every((a) => {
+          const m = (boxes[6 * i + a] + boxes[6 * i + 3 + a]) / 2;
+          return m >= lo[a] && m <= hi[a];
+        });
+        const size = Math.hypot(boxes[6 * i + 3] - boxes[6 * i], boxes[6 * i + 4] - boxes[6 * i + 1], boxes[6 * i + 5] - boxes[6 * i + 2]);
+        keep[i] = inside || size > large ? 1 : 0;
+      }
     }
-    const large = 0.1 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
     const box = new THREE.Box3();
     const one = new THREE.Box3();
     for (let i = 0; i < k; i++) {
+      if (!keep[i]) continue;
       one.min.fromArray(boxes, 6 * i);
       one.max.fromArray(boxes, 6 * i + 3);
-      const inside = [0, 1, 2].every((a) => {
-        const m = (boxes[6 * i + a] + boxes[6 * i + 3 + a]) / 2;
-        return m >= lo[a] && m <= hi[a];
-      });
-      if (inside || one.min.distanceTo(one.max) > large) box.union(one);
+      box.union(one);
     }
-    return box.isEmpty() ? whole : box;
+    if (box.isEmpty()) return { box: whole, outline: corners(whole) };
+    // The outline: for each direction u, the corner of a kept part box farthest along u (the middle of the box plus
+    // the half sizes, each signed as u is).
+    const m = OUTLINE_DIRS;
+    const dirs = new Float64Array(3 * m);
+    for (let j = 0; j < m; j++) {
+      // A Fibonacci sphere: the directions spread evenly over the sphere.
+      const z = 1 - (2 * j + 1) / m;
+      const r = Math.sqrt(1 - z * z);
+      const phi = j * Math.PI * (3 - Math.sqrt(5));
+      dirs.set([r * Math.cos(phi), r * Math.sin(phi), z], 3 * j);
+    }
+    const best = new Float64Array(m).fill(-Infinity);
+    const at = new Float64Array(3 * m);
+    for (let i = 0; i < k; i++) {
+      if (!keep[i]) continue;
+      const o = 6 * i;
+      const cx = (boxes[o] + boxes[o + 3]) / 2;
+      const cy = (boxes[o + 1] + boxes[o + 4]) / 2;
+      const cz = (boxes[o + 2] + boxes[o + 5]) / 2;
+      const hx = (boxes[o + 3] - boxes[o]) / 2;
+      const hy = (boxes[o + 4] - boxes[o + 1]) / 2;
+      const hz = (boxes[o + 5] - boxes[o + 2]) / 2;
+      for (let j = 0; j < m; j++) {
+        const ux = dirs[3 * j];
+        const uy = dirs[3 * j + 1];
+        const uz = dirs[3 * j + 2];
+        const s = cx * ux + cy * uy + cz * uz + hx * Math.abs(ux) + hy * Math.abs(uy) + hz * Math.abs(uz);
+        if (s > best[j]) {
+          best[j] = s;
+          at[3 * j] = cx + (ux < 0 ? -hx : hx);
+          at[3 * j + 1] = cy + (uy < 0 ? -hy : hy);
+          at[3 * j + 2] = cz + (uz < 0 ? -hz : hz);
+        }
+      }
+    }
+    const outline: THREE.Vector3[] = [];
+    for (let j = 0; j < m; j++) outline.push(new THREE.Vector3(at[3 * j], at[3 * j + 1], at[3 * j + 2]));
+    return { box, outline };
   }
 
   private paintPlaced(): void {
