@@ -40,7 +40,8 @@ import type { Place } from "./model.ts";
 import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef, resolvePlane } from "./match.ts";
 import type { Hit } from "./match.ts";
 import { holeToolProfile } from "./holes.ts";
-import { letterDepths, textContours } from "./text.ts";
+import { flatten, letterDepths, textContours } from "./text.ts";
+import type { TextMark } from "./drawcheck.ts";
 import type { TextContour } from "./text.ts";
 import { edgePrim, primSegments } from "./dxf.ts";
 import type { Prim, SheetPrim } from "./dxf.ts";
@@ -885,6 +886,12 @@ export class Engine {
     const e = this.cache[this.cache.length - 1];
     return e?.tool ? { shape: e.tool.shape, full: e.full?.shape } : null;
   }
+
+  /** The text shapes extruded into or onto the part as last built, where the part ends up (for a drawing: drawcheck.ts TextMark). */
+  get texts(): TextMark[] {
+    return this.textList;
+  }
+  private textList: TextMark[] = [];
 
   /** The body as the last build reported the part: the faces and edges of the result (by id) are its faces and edges. */
   get shownBody(): any | null {
@@ -2815,11 +2822,16 @@ export class Engine {
       const e = this.cache[i];
       if (e.place && !list[i].suppressed && !e.error) after = [e.place, ...after];
     }
+    this.textList = [];
     list.forEach((f, i) => {
       const e = this.cache[i];
       const moves = later[i];
       if (e.error) errors[f.id] = e.error;
       if (e.frame) frames[f.id] = placeFrame(e.frame, moves);
+      if (f.type === "extrude" && !f.suppressed && !e.error && e.tool) {
+        const mark = this.textMark(f, list, e.tool.shape, moves);
+        if (mark) this.textList.push(mark);
+      }
       if (e.marks) marks[f.id] = e.marks.map((m) => ({ ...m, at: placePoint(m.at, moves) }));
       if (e.short && !e.error) short[f.id] = e.short;
       if (e.axis) axes[f.id] = moves.length ? { p: placePoint(e.axis.p, moves), d: placeDir(e.axis.d, moves) } : e.axis;
@@ -3248,6 +3260,56 @@ export class Engine {
     const e = this.cache[at[0]];
     if (!e?.sheet) throw new Error(e?.error ?? "The sheet metal feature has an error");
     return this.flatPatternModel();
+  }
+
+  /**
+   * The text of an extrude whose profile holds text: the words, the box round each letter from the profile plane to
+   * the far end of the extrusion, and where the part ends up after the Orients that follow (`moves`). Null when the
+   * profile holds no text.
+   */
+  private textMark(f: ExtrudeFeature, list: Feature[], tool: any, moves: Place[]): TextMark | null {
+    const j = list.findIndex((g) => g.id === f.sketch);
+    const frame = j >= 0 ? this.cache[j]?.frame : undefined;
+    if (!frame) return null;
+    const sk = list[j] as SketchFeature;
+    const texts = (this.cache[j].profiles ?? sk.profiles).filter((p): p is Extract<Profile, { type: "text" }> => p.type === "text");
+    if (!texts.length) return null;
+    // The reach of the extrusion along the normal of the profile plane, from the box of what it cut or added.
+    let t0 = Infinity;
+    let t1 = -Infinity;
+    try {
+      const [lo, hi] = tool.boundingBox.bounds as [V3, V3];
+      for (const x of [lo[0], hi[0]])
+        for (const y of [lo[1], hi[1]])
+          for (const z of [lo[2], hi[2]]) {
+            const t = (x - frame.o[0]) * frame.n[0] + (y - frame.o[1]) * frame.n[1] + (z - frame.o[2]) * frame.n[2];
+            t0 = Math.min(t0, t);
+            t1 = Math.max(t1, t);
+          }
+    } catch {
+      return null;
+    }
+    if (!(t1 > t0)) return null;
+    const boxes: TextMark["boxes"] = [];
+    for (const p of texts) {
+      const r = ((p.rot ?? 0) * Math.PI) / 180;
+      // Along the line of text and across the line, in the profile plane.
+      const u: V2 = [Math.cos(r), Math.sin(r)];
+      const w: V2 = [-Math.sin(r), Math.cos(r)];
+      for (const letter of textContours(p)) {
+        const pts = letter.flatMap((c) => flatten(c, 8));
+        if (!pts.length) continue;
+        const su = pts.map((q) => q[0] * u[0] + q[1] * u[1]);
+        const sw = pts.map((q) => q[0] * w[0] + q[1] * w[1]);
+        const [u0, u1, w0, w1] = [Math.min(...su), Math.max(...su), Math.min(...sw), Math.max(...sw)];
+        const corner = add(toWorld(frame, [u0 * u[0] + w0 * w[0], u0 * u[1] + w0 * w[1]]), scale(frame.n, t0));
+        const along = scale(add(scale(frame.x, u[0]), scale(frame.y, u[1])), u1 - u0);
+        const across = scale(add(scale(frame.x, w[0]), scale(frame.y, w[1])), w1 - w0);
+        boxes.push({ o: placePoint(corner, moves), e: [placeDir(along, moves), placeDir(across, moves), placeDir(scale(frame.n, t1 - t0), moves)] });
+      }
+    }
+    const depth = f.throughAll ? null : f.upToFace || f.upToNext ? Math.round((t1 - t0) * 1e4) / 1e4 : f.distance + (f.distance2 ?? 0);
+    return { id: f.id, text: texts.map((p) => p.text).join(" "), size: texts[0].size, depth, op: f.op, n: placeDir(frame.n, moves), boxes };
   }
 
   /** Round holes found in the current body from its geometry (see recognize.ts). */

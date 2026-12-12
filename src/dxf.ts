@@ -9,13 +9,14 @@ import { bulgeArc, cornerRadius, dot, faceFrame, polySegments, profileOutline, s
 
 /**
  * `key` names the drawing dimension a primitive belongs to (the preview uses it for selection), and `grp` the part
- * of the sheet that moves with it when dragged: a view, a detail view or a note. Files ignore both.
+ * of the sheet that moves with it when dragged: a view, a detail view or a note. Files ignore both. `mark` numbers the
+ * text shape a line of a drawing view belongs to (drawing.ts markText): the line is drawn and given no dimension.
  */
 export type Prim =
-  | { t: "line"; a: V2; b: V2; layer?: string; key?: string; grp?: string }
-  | { t: "circle"; c: V2; r: number; layer?: string; key?: string; grp?: string }
-  | { t: "arc"; c: V2; r: number; a0: number; a1: number; layer?: string; key?: string; grp?: string } // degrees, counterclockwise from a0 to a1
-  | { t: "poly"; pts: V2[]; closed: boolean; layer?: string; key?: string; grp?: string };
+  | { t: "line"; a: V2; b: V2; layer?: string; key?: string; grp?: string; mark?: number }
+  | { t: "circle"; c: V2; r: number; layer?: string; key?: string; grp?: string; mark?: number }
+  | { t: "arc"; c: V2; r: number; a0: number; a1: number; layer?: string; key?: string; grp?: string; mark?: number } // degrees, counterclockwise from a0 to a1
+  | { t: "poly"; pts: V2[]; closed: boolean; layer?: string; key?: string; grp?: string; mark?: number };
 
 /** An exact B-spline (a DXF SPLINE). */
 export interface SplinePrim {

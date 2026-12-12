@@ -50,6 +50,15 @@ const PARTS: Record<string, any[]> = {
     { id: "s2", type: "sketch", name: "s2", plane: { kind: "base", name: "YZ" }, profiles: [{ type: "circle", x: 30, y: 6, r: 2.5 }] },
     { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 200, op: "cut", symmetric: true },
   ]),
+  // Text cut 0.5 mm into the top face, and text standing 1 mm proud of the top face.
+  engraved: plate([
+    { id: "s2", type: "sketch", name: "s2", plane: XY(12), profiles: [{ type: "text", text: "AB-7", x: 40, y: 25, size: 6, rot: 30 }] },
+    { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 0.5, op: "cut" },
+  ]),
+  raised: plate([
+    { id: "s2", type: "sketch", name: "s2", plane: XY(12), profiles: [{ type: "text", text: "AB-7", x: 40, y: 25, size: 6 }] },
+    { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 1, op: "add" },
+  ]),
   // A blind hole drilled into the back face: the front view draws the hole only dashed.
   backhole: plate([
     { id: "s2", type: "sketch", name: "s2", plane: { kind: "base", name: "XZ", offset: -50 }, profiles: [{ type: "circle", x: 20, y: 6, r: 2 }] },
@@ -71,8 +80,8 @@ function build(name: string) {
   const feats = PARTS[name];
   const eng = new Engine();
   assert.deepEqual(eng.rebuild(feats as any).errors, {}, name);
-  const inv = inventory(eng.body, eng.recognizeHoles());
-  const meta: PartMeta = { name, date: "x", holes: holeNotes(feats as any), chamfers: chamferNotes(feats as any) };
+  const inv = inventory(eng.body, eng.recognizeHoles(), eng.texts);
+  const meta: PartMeta = { name, date: "x", holes: holeNotes(feats as any), chamfers: chamferNotes(feats as any), ...(eng.texts.length ? { texts: eng.texts } : {}) };
   return { eng, inv, meta };
 }
 
@@ -87,10 +96,31 @@ test("inventory: the flat faces, holes and rounds of a plate", () => {
 });
 
 test("check: every face and feature of the test parts is called out with the default views", () => {
-  for (const name of ["holes", "pocket", "rounded", "boss", "counterbore", "chamfered", "sidehole"]) {
+  for (const name of ["holes", "pocket", "rounded", "boss", "counterbore", "chamfered", "sidehole", "engraved", "raised"]) {
     const { eng, inv, meta } = build(name);
     const r = drawingCheck(eng.body, meta, {}, inv);
     assert.deepEqual(r.rows, [], `${name}: ${JSON.stringify(r.rows)}`);
+    eng.dispose();
+  }
+});
+
+test("text: a note gives the text, and the letters take no dimensions", () => {
+  const plain = build("holes");
+  const keys = (sheet: ReturnType<typeof drawingSheet>) => sheet.dims.map((d) => d.key).sort();
+  const base = keys(drawingSheet(plain.eng.body, { name: "p", date: "x" }, {}, inventory(plain.eng.body, [])));
+  plain.eng.dispose();
+  for (const [name, note] of [["engraved", ['ENGRAVE "AB-7"', "6 HIGH CHARACTERS 0.5 DEEP"]], ["raised", ['RAISE "AB-7" 1', "6 HIGH CHARACTERS"]]] as const) {
+    const { eng, inv, meta } = build(name);
+    assert.equal(eng.texts.length, 1, name);
+    // The faces of the letters are not features of the part: no level at the floor or top of the letters, no radii.
+    assert.deepEqual(inv.radii, [], name);
+    assert.ok(!inv.levels.some((l) => l.axis === 2 && Math.abs(l.at - 12) > 1e-6 && Math.abs(l.at) > 1e-6 && Math.abs(l.at - 13) > 1e-6), `${name}: ${JSON.stringify(inv.levels)}`);
+    const sheet = drawingSheet(eng.body, meta, {}, inv);
+    const got = keys(sheet);
+    assert.deepEqual(got.filter((k) => k !== "text:e2" && !k.startsWith("pos:") && !k.startsWith("dia:")), base.filter((k) => !k.startsWith("pos:") && !k.startsWith("dia:")), name);
+    assert.ok(got.includes("text:e2"), `${name}: ${got.join(" ")}`);
+    const words = sheet.prims.filter((p): p is Extract<SheetPrim, { t: "text" }> => p.t === "text" && (p as { key?: string }).key === "text:e2").map((p) => p.s);
+    assert.deepEqual(words, note, name);
     eng.dispose();
   }
 });

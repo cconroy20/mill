@@ -13,7 +13,7 @@ import { fitDeviations } from "./fits.ts";
 import { clipToCircle, convexHull, DETAIL_LETTERS, FreeSpace, growConvex, offsetConvex, placeConvex } from "./detail.ts";
 import { textWidth, writePDFPages } from "./pdf.ts";
 import { AXIS_NAME, gapsOf, Joiner, MAX_SLOPE_DIRS } from "./drawcheck.ts";
-import type { Axis, Cover, Inventory, Slope } from "./drawcheck.ts";
+import type { Axis, Cover, Inventory, Slope, TextMark } from "./drawcheck.ts";
 import { isoX, isoY, shadeIso } from "./shade.ts";
 import { FLATNESS, MMC, PERPENDICULAR, POSITION, PROFILE, symbolAdvance, symbolStrokes } from "./symbols.ts";
 import { viewOffsets } from "./drawlayout.ts";
@@ -33,6 +33,8 @@ export interface PartMeta {
   assembly?: AsmSheetInfo;
   /** The mass of an assembly in grams, for the title block, when each of its parts has one. */
   massG?: number;
+  /** Text cut into the part or raised on it: called out by a note, the letters given no dimensions. */
+  texts?: TextMark[];
 }
 
 /** One row of the parts list of an assembly drawing. */
@@ -354,6 +356,49 @@ function dropSeams(prims: Prim[], seams: { p: number; r: number }[]): Prim[] {
   const drop = new Set<Prim>();
   for (const l of vert) if (seams.some((sm) => Math.abs(l.a[0] - sm.p) < tol && has(sm.p - sm.r) && has(sm.p + sm.r))) drop.add(l);
   return drop.size ? prims.filter((q) => !drop.has(q)) : prims;
+}
+
+/**
+ * Mark the lines of a view that belong to the letters of a text (TextMark) with the number of the text: the lines
+ * that lie wholly within the box of one of the letters as the view sees the box. The lines are drawn; a note gives
+ * the text, and the letters take no dimensions. Returns `prims`.
+ */
+function markText(view: AnyView, prims: Prim[], texts: readonly TextMark[]): Prim[] {
+  if (!texts.length) return prims;
+  const m = AXMAP[view];
+  const uv = (q: V3): V2 => [m.u[1] * q[m.u[0]], m.v[1] * q[m.v[0]]];
+  const outlines: { k: number; poly: V2[]; box: Box }[] = [];
+  texts.forEach((t, k) => {
+    // The ends of the lines of a letter lie on the edges of its box: a margin of a few percent of the letter height.
+    const tol = 0.03 * t.size;
+    for (const b of t.boxes) {
+      const corners: V2[] = [];
+      for (const i of [0, 1]) for (const j of [0, 1]) for (const l of [0, 1]) corners.push(uv([0, 1, 2].map((a) => b.o[a] + i * b.e[0][a] + j * b.e[1][a] + l * b.e[2][a]) as V3));
+      const poly = growConvex(convexHull(corners), tol, tol);
+      outlines.push({ k, poly, box: boxOfPts(poly) });
+    }
+  });
+  const inside = (poly: V2[], q: V2): boolean => {
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      if ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]) < 0) return false;
+    }
+    return true;
+  };
+  for (const p of prims) {
+    const pts = primSegments(p).flat();
+    for (const o of outlines) {
+      if (!pts.every((q) => q[0] >= o.box.x0 && q[0] <= o.box.x1 && q[1] >= o.box.y0 && q[1] <= o.box.y1)) continue;
+      // A line may run on from one letter into the next where the letters touch.
+      const own = outlines.filter((q) => q.k === o.k);
+      if (pts.every((q) => own.some((w) => inside(w.poly, q)))) {
+        p.mark = o.k;
+        break;
+      }
+    }
+  }
+  return prims;
 }
 
 type Seg = [V2, V2];
@@ -985,6 +1030,22 @@ function chamferLines(distance: number, count: number, ov: DimOverride | undefin
   if (inch) t += ` [${trimNum(distance, st.decimals)}]`;
   if (lim) t += lim.sym ? ` ${lim.sym}` : ` ${lim.upper}/${lim.lower}`;
   return [(ov?.prefix ?? "") + t + " X 45°" + (ov?.suffix ?? "")];
+}
+
+/**
+ * The note of a text: ENGRAVE "TEXT" and the height of the letters and the depth (THRU for a cut through the part),
+ * or RAISE "TEXT" by the height the letters stand.
+ */
+function textLines(t: TextMark, ov: DimOverride | undefined, st: DrawingSettings): string[] {
+  const dp = dpOf(ov, st);
+  const num = (mm: number) => (st.units === "inch" ? `${numText(mm / 25.4, dp, st)} [${trimNum(mm, st.decimals)}]` : numText(mm, dp, st));
+  const lines =
+    t.op === "cut"
+      ? [`ENGRAVE "${t.text}"`, `${num(t.size)} HIGH CHARACTERS ${t.depth === null ? "THRU" : `${num(t.depth)} DEEP`}`]
+      : [`RAISE "${t.text}" ${num(t.depth ?? 0)}`, `${num(t.size)} HIGH CHARACTERS`];
+  if (ov?.prefix) lines[0] = ov.prefix + lines[0];
+  if (ov?.suffix) lines[lines.length - 1] += ov.suffix;
+  return lines;
 }
 
 // ---------- dimension model ----------
@@ -2047,7 +2108,9 @@ interface Placed {
   tu: (u: number) => number;
   tv: (v: number) => number;
   pb: Box;
-  prims: Prim[]; // paper coordinates
+  prims: Prim[]; // paper coordinates, the lines of the letters of a text left out
+  /** The lines of the letters of the texts, in paper coordinates (markText). */
+  marks?: Prim[];
 }
 
 /**
@@ -2647,14 +2710,17 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // A drawing of an assembly: the overall sizes for reference, the parts list and the balloons, and none of the
   // dimensions, callouts and detail views of a part.
   const asm = !!meta.assembly;
-  const top = clean(views.top);
-  const frontFull = clean(views.front);
+  // The lines of the letters of a text are drawn and marked (markText): a note gives the text, and the letters take no dimensions.
+  const texts = asm ? [] : (meta.texts ?? []);
+  const top = markText("top", clean(views.top), texts);
+  const frontFull = markText("front", clean(views.front), texts);
   // Holes along z: their seam lines show in the right view at the hole centers (y).
-  const rightFull = clean(views.right, circleFeatures(top.filter((p) => p.layer === "VISIBLE"), Infinity, Infinity, false).map((f) => ({ p: f.c[1], r: f.r })));
+  const topHoles = circleFeatures(top.filter((p) => p.layer === "VISIBLE" && p.mark === undefined), Infinity, Infinity, false);
+  const rightFull = markText("right", clean(views.right, topHoles.map((f) => ({ p: f.c[1], r: f.r }))), texts);
   // Seen from the left, the seams of the holes along z stand at -y.
-  const leftView = views.left ? clean(views.left, circleFeatures(top.filter((p) => p.layer === "VISIBLE"), Infinity, Infinity, false).map((f) => ({ p: -f.c[1], r: f.r }))) : null;
-  const backView = views.back ? clean(views.back) : null;
-  const bottomView = views.bottom ? clean(views.bottom) : null;
+  const leftView = views.left ? markText("left", clean(views.left, topHoles.map((f) => ({ p: -f.c[1], r: f.r }))), texts) : null;
+  const backView = views.back ? markText("back", clean(views.back), texts) : null;
+  const bottomView = views.bottom ? markText("bottom", clean(views.bottom), texts) : null;
   const vis = (ps: Prim[]) => ps.filter((p) => p.layer === "VISIBLE");
   const bF = boxOf(vis(frontFull));
   const bT = boxOf(vis(top));
@@ -2689,7 +2755,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // A section normal to y replaces the front view; one normal to x replaces the right view.
   const sec = st.section ? views.section : undefined;
   const secPrims = sec
-    ? clean(sec.front).filter((p) => p.layer === "VISIBLE" && !(p.t === "poly" && (primBox(p).x1 - primBox(p).x0 < 1e-6 || primBox(p).y1 - primBox(p).y0 < 1e-6)))
+    ? markText(sec.axis === "y" ? "front" : "right", clean(sec.front).filter((p) => p.layer === "VISIBLE" && !(p.t === "poly" && (primBox(p).x1 - primBox(p).x0 < 1e-6 || primBox(p).y1 - primBox(p).y0 < 1e-6))), texts)
     : [];
   const front = sec && sec.axis === "y" ? secPrims : frontFull;
   const right = sec && sec.axis === "x" ? secPrims : rightFull;
@@ -2697,13 +2763,15 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const shown: Record<AnyView, boolean> = { front: st.views.front, top: st.views.top, right: st.views.right, left: st.views.left && !!leftView, back: st.views.back && !!backView, bottom: st.views.bottom && !!bottomView };
   const anyOrtho = shown.front || shown.top || shown.right || shown.left || shown.back || shown.bottom;
   const fitShown = anyOrtho ? shown : { front: true, top: true, right: true, left: false, back: false, bottom: false };
+  // The lines the dimensions are found from: those of the letters of a text left out.
   const data: Partial<Record<AnyView, { vis: Prim[]; hid: Prim[] }>> = {};
-  if (shown.front) data.front = { vis: vis(front), hid: front.filter((p) => p.layer === "HIDDEN") };
-  if (shown.top) data.top = { vis: vis(top), hid: top.filter((p) => p.layer === "HIDDEN") };
-  if (shown.right) data.right = { vis: vis(right), hid: right.filter((p) => p.layer === "HIDDEN") };
-  if (shown.left) data.left = { vis: vis(leftView!), hid: leftView!.filter((p) => p.layer === "HIDDEN") };
-  if (shown.back) data.back = { vis: vis(backView!), hid: backView!.filter((p) => p.layer === "HIDDEN") };
-  if (shown.bottom) data.bottom = { vis: vis(bottomView!), hid: bottomView!.filter((p) => p.layer === "HIDDEN") };
+  const dimData = (ps: Prim[]) => ({ vis: ps.filter((p) => p.layer === "VISIBLE" && p.mark === undefined), hid: ps.filter((p) => p.layer === "HIDDEN" && p.mark === undefined) });
+  if (shown.front) data.front = dimData(front);
+  if (shown.top) data.top = dimData(top);
+  if (shown.right) data.right = dimData(right);
+  if (shown.left) data.left = dimData(leftView!);
+  if (shown.back) data.back = dimData(backView!);
+  if (shown.bottom) data.bottom = dimData(bottomView!);
 
   // Automatic dimensions, minus the ones the user hid.
   const noteKey = (d: number) => fmtDim(d);
@@ -3089,7 +3157,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const moved = ps.map((p) => place(p, { x0: refU, y0: refV }, sv, ox, oy));
     const tu = (u: number) => (u - refU) * sv + ox;
     const tv = (v: number) => (v - refV) * sv + oy;
-    const pv: Placed = { name, pg: P.k, s: sv, tu, tv, pb: { x0: tu(rg.u[0]), x1: tu(rg.u[1]), y0: tv(rg.v[0]), y1: tv(rg.v[1]) }, prims: moved };
+    const pv: Placed = { name, pg: P.k, s: sv, tu, tv, pb: { x0: tu(rg.u[0]), x1: tu(rg.u[1]), y0: tv(rg.v[0]), y1: tv(rg.v[1]) }, prims: moved.filter((p) => p.mark === undefined), marks: moved.filter((p) => p.mark !== undefined) };
     fr.box = { ...pv.pb };
     P.handles.push({ grp: c.grp, box: { ...pv.pb }, drag: "xy", scale: sv });
     placed.push(pv);
@@ -3130,7 +3198,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     }
     // One mark for the features about a center (a hole in a pad), reaching past the largest along each axis.
     const marks = new Map<string, { c: V2; ru: number; rv: number }>();
-    for (const f of circleFeatures(vis(viewPrims(pv.name)), rg.u[1] - rg.u[0], rg.v[1] - rg.v[0])) {
+    for (const f of circleFeatures(vis(viewPrims(pv.name)).filter((p) => p.mark === undefined), rg.u[1] - rg.u[0], rg.v[1] - rg.v[0])) {
       if (!f.slot && pats.some((p) => p.centers.some((q) => near2(q, f.c)))) continue;
       const k = `${kn(f.c[0])},${kn(f.c[1])}`;
       const m = marks.get(k) ?? { c: f.c, ru: 0, rv: 0 };
@@ -4317,6 +4385,24 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     if (wantHide(key, desc, base[0])) continue;
     if (callout(found.v, found.lines.map(([a, b]) => lineTarget(a, b)), chamferLines(ch.distance, ch.count, st.overrides[key], st), key, desc, loopsOf(found.v.prims.filter((p) => p.layer === "VISIBLE")))) cover.chamfers.push({ d: ch.distance, key });
   }
+
+  // Text: a note by a leader to the letters, in the view that looks most squarely at the letters. Engraved text gives
+  // the depth of the letters; raised text gives the height the letters stand.
+  texts.forEach((t, k) => {
+    let best: { v: Placed; lines: Prim[]; facing: number } | null = null;
+    for (const v of placed) {
+      const lines = (v.marks ?? []).filter((p) => p.mark === k && p.layer === "VISIBLE");
+      const facing = Math.abs(t.n[AXMAP[v.name].look]);
+      if (lines.length && (!best || facing > best.facing + 1e-6 || (Math.abs(facing - best.facing) <= 1e-6 && lines.length > best.lines.length))) best = { v, lines, facing };
+    }
+    if (!best) return;
+    const key = `text:${t.id}`;
+    const desc = `Text ${t.op === "cut" ? "engraved" : "raised"}: "${t.text}"`;
+    const base = textLines(t, undefined, st);
+    if (wantHide(key, desc, base.join(" "))) return;
+    const targets = best.lines.flatMap((p): Target[] => (p.t === "arc" ? [arcTarget(p)] : p.t === "circle" ? [circleTarget(p)] : primSegments(p).map(([a, b]) => lineTarget(a, b))));
+    callout(best.v, targets, textLines(t, st.overrides[key], st), key, desc, loopsOf(best.v.prims.filter((p) => p.layer === "VISIBLE")));
+  });
 
   // A callout placed early can take the place a later one needed: each searches again, with all the others in place.
   const unplace = (key: string) => {

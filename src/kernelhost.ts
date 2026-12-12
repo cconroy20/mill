@@ -10,6 +10,7 @@ import { assemblySheet, assemblySTEP, clearances, overlaps, splitSTEP } from "./
 import type { PlacedBody } from "./asmkernel.ts";
 import { faceToDXF, sketchToDXF, projectionToDXF, writeDXF } from "./dxf.ts";
 import { drawingCheck, drawingSheet, sheetToDXF, sheetToPDF } from "./drawing.ts";
+import type { PartMeta } from "./drawing.ts";
 import { inventoryOf } from "./drawcheck.ts";
 import { importFeatures } from "./sldprt/features.ts";
 
@@ -25,8 +26,11 @@ const maxPartEngines = (): number => (K.native ? 20000 : 400);
 function partInventory() {
   const eng = engine;
   if (!eng?.shownBody) return undefined;
-  return inventoryOf(eng.shownBody, () => eng.recognizeHoles());
+  return inventoryOf(eng.shownBody, () => eng.recognizeHoles(), eng.texts);
 }
+
+/** The words of a part drawing, with the text shapes of the part, which the drawing calls out by a note. */
+const partMeta = (meta: PartMeta): PartMeta => (engine?.texts.length ? { ...meta, texts: engine.texts } : meta);
 
 /** The placed solids of an assembly, from the parts built last. A part with no solid is left out. */
 function placedBodies(items: { id: string; name: string; key: string; pos: any; quat: any; color?: string; item?: string }[]): PlacedBody[] {
@@ -221,16 +225,16 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         result = writeDXF(eng.flatPattern().prims);
         break;
       case "drawingSheet":
-        result = drawingSheet(eng.shownBody, payload.meta, payload.settings, partInventory());
+        result = drawingSheet(eng.shownBody, partMeta(payload.meta), payload.settings, partInventory());
         break;
       case "drawingCheck":
-        result = drawingCheck(eng.shownBody, payload.meta, payload.settings, partInventory()!);
+        result = drawingCheck(eng.shownBody, partMeta(payload.meta), payload.settings, partInventory()!);
         break;
       case "drawingDXF":
-        result = sheetToDXF(drawingSheet(eng.shownBody, payload.meta, payload.settings, partInventory()));
+        result = sheetToDXF(drawingSheet(eng.shownBody, partMeta(payload.meta), payload.settings, partInventory()));
         break;
       case "drawingPDF":
-        result = sheetToPDF(drawingSheet(eng.shownBody, payload.meta, payload.settings, partInventory()), payload.meta.name).buffer;
+        result = sheetToPDF(drawingSheet(eng.shownBody, partMeta(payload.meta), payload.settings, partInventory()), payload.meta.name).buffer;
         transfer.push(result);
         break;
       default:
