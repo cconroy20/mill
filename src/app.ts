@@ -3493,7 +3493,7 @@ function massPropsRow(r: NonNullable<typeof state.result>): HTMLElement | null {
   const f = (x: number) => x.toPrecision(4);
   const [xx, yy, zz, xy, xz, yz] = values;
   const m3 = (v: V3) => v.map((x) => fmtLen(x, 2)).join(", ");
-  const d = h("details", { class: "massprops", "data-key": "massprops", title: `Inertia about the center of mass for the density of the material, in ${unit}` });
+  const d = h("details", { class: "massprops", "data-key": "massprops", title: `Inertia about the center of mass for the density of the material, in ${unit}. The values come from the mesh shown, to approximately 0.05 percent on round faces` });
   d.innerHTML =
     `<summary>Inertia</summary>` +
     `<div>Center of mass <b>${m3(r.centerOfMass)}</b> ${getLengthUnit()}</div>` +

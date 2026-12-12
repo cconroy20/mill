@@ -2977,7 +2977,6 @@ export class Engine {
         result.centerOfMass = null;
       }
       const placer = many && view.length ? (p: V3) => placePoint(p, view) : undefined;
-      if (!surface && !opts.maxTriangles && opts.mesh !== false) result.inertia = inertiaOf(solid, dist(bmin, bmax), result.volume, placer);
       result.valid = isValidShape(solid);
       result.faces = named.faces;
       result.edges = named.edges;
@@ -2996,9 +2995,12 @@ export class Engine {
             const mesh = tessellate(body, diag, finer);
             if (mesh.indices.length / 3 <= opts.maxTriangles) result.mesh = mesh;
           }
-          // A part among many takes its inertia from the mesh shown (coarser than the one of a single part, so a few tenths of a percent less exact).
-          if (!surface) result.inertia = inertiaOfMesh(result.mesh, result.volume, placer);
         }
+        // The inertia comes from the mesh shown, scaled to the exact volume: a second, finer mesh made each rebuild
+        // several times slower (the thruster of Make a Part: 9 s to 2 min). On curved faces the mesh shown gives the
+        // principal moments to approximately 1e-4 (5e-4 on the thruster), and a part among many, with its coarser
+        // mesh, to a few tenths of a percent.
+        if (!surface) result.inertia = inertiaOfMesh(result.mesh, result.volume, placer);
       }
     }
     result.ms = performance.now() - t0;
@@ -3446,24 +3448,7 @@ export function isValidShape(shape: any): boolean {
   }
 }
 
-/**
- * Inertia tensor about the center of mass for a density of one, from a mesh finer than the one shown (chord tolerance
- * 1e-5 of the diagonal, 0.03 rad between normals). The mesh holds slightly less volume than the solid on curved faces;
- * the tensor is scaled by the ratio of the exact volume to the mesh volume.
- */
-export function inertiaOf(shape: any, diag: number, volume: number, place?: (p: V3) => V3): Tensor6 | undefined {
-  try {
-    const opts = { tolerance: Math.max(diag * 1e-5, 1e-5), angularTolerance: 0.03 };
-    const m = shape.mesh(opts);
-    const r = meshInertia(m.vertices, m.triangles, place);
-    if (!r) return undefined;
-    const k = volume > 0 && Math.abs(volume / r.volume - 1) < 0.05 ? volume / r.volume : 1;
-    return r.tensor.map((x) => x * k) as Tensor6;
-  } catch {
-    return undefined;
-  }
-}
-
+/** Inertia tensor about the center of mass for a density of one, from a mesh, scaled by the exact volume over the mesh volume. */
 function inertiaOfMesh(mesh: MeshData, volume: number, place?: (p: V3) => V3): Tensor6 | undefined {
   const r = meshInertia(mesh.positions, mesh.indices, place);
   if (!r) return undefined;
