@@ -1,7 +1,7 @@
 // Ellipses as exact B-splines. Mill has no ellipse shape: an ellipse (or an elliptic arc) is a chain of rational
 // quadratic B-spline pieces, built the way a NURBS circle is, so both kernels, the DXF writer and the sampler take it
 // as the spline it is.
-import type { V2 } from "./model.ts";
+import type { PathProfile, V2 } from "./model.ts";
 import type { BSpline } from "./spline.ts";
 
 /**
@@ -152,4 +152,68 @@ export function ellipseSweep(e: { c: V3; u: V3; v: V3 }, pts: V3[]): { t0: numbe
     prev = t;
   }
   return { t0, sweep };
+}
+
+/** The numbers of an ellipse sketch shape: center, the semi-axes a (along the direction rot) and b (across it), and rot in degrees. Drawn with a >= b. */
+export interface EllipseShape {
+  x: number;
+  y: number;
+  a: number;
+  b: number;
+  rot: number;
+}
+
+const RAD = Math.PI / 180;
+
+/** The vectors u and v of the point(t) = c + u cos t + v sin t form: the semi-axis a along rot and b across it. */
+function axes(e: EllipseShape): { c: V2; u: V2; v: V2 } {
+  const cs = Math.cos(e.rot * RAD);
+  const sn = Math.sin(e.rot * RAD);
+  return { c: [e.x, e.y], u: [e.a * cs, e.a * sn], v: [-e.b * sn, e.b * cs] };
+}
+
+/**
+ * A closed path of four exact rational spline pieces for the ellipse, with its points at the ends of the axes
+ * (point 1 at the end of the axis a, then counterclockwise). The ids of `keep`, if given, carry over so that
+ * dimensions and constraints that name the points and segments survive an edit of the numbers.
+ */
+export function ellipsePath(e: EllipseShape, keep?: PathProfile): PathProfile {
+  const { c, u, v } = axes(e);
+  const pieces = ellipseCurves(c, u, v, 0, 2 * Math.PI);
+  const ids = keep && keep.pts.length === 4 && keep.segs.length === 4 ? { pts: keep.pts.map((q) => q.id), segs: keep.segs.map((q) => q.id), next: keep.next } : { pts: [1, 2, 3, 4], segs: [101, 102, 103, 104], next: 200 };
+  return {
+    type: "path",
+    pts: pieces.map((bs, k) => ({ id: ids.pts[k], x: bs.poles[0][0], y: bs.poles[0][1] })),
+    segs: pieces.map((bs, k) => ({ id: ids.segs[k], a: ids.pts[k], b: ids.pts[(k + 1) % 4], spline: bs })),
+    next: ids.next,
+  };
+}
+
+/**
+ * The numbers of a path that is an ellipse made by ellipsePath (possibly moved, turned or mirrored since), or null for
+ * any other path, or one that has been bent out of an ellipse by a constraint on one of its points.
+ */
+export function ellipseOf(p: PathProfile): EllipseShape | null {
+  if (p.pts.length !== 4 || p.segs.length !== 4) return null;
+  const [p0, p1, p2, p3] = p.pts;
+  const c: V2 = [(p0.x + p2.x) / 2, (p0.y + p2.y) / 2];
+  const scale = Math.max(Math.hypot(p0.x - p2.x, p0.y - p2.y), Math.hypot(p1.x - p3.x, p1.y - p3.y), 1e-9);
+  const tol = 1e-6 * scale;
+  if (Math.abs((p1.x + p3.x) / 2 - c[0]) > tol || Math.abs((p1.y + p3.y) / 2 - c[1]) > tol) return null;
+  const u: V2 = [p0.x - c[0], p0.y - c[1]];
+  const v: V2 = [p1.x - c[0], p1.y - c[1]];
+  const lu = Math.hypot(u[0], u[1]);
+  const lv = Math.hypot(v[0], v[1]);
+  if (lu < tol || lv < tol || Math.abs(u[0] * v[0] + u[1] * v[1]) > 1e-6 * lu * lv) return null;
+  // Every piece must be the exact quarter, from one point to the next, and not a distorted one.
+  const want = ellipseCurves(c, u, v, 0, 2 * Math.PI);
+  for (let k = 0; k < 4; k++) {
+    const sg = p.segs[k];
+    const bs = sg.spline;
+    if (!bs || "through" in bs || sg.a !== p.pts[k].id || sg.b !== p.pts[(k + 1) % 4].id || bs.poles.length !== want[k].poles.length) return null;
+    if (bs.poles.some((q, i) => Math.hypot(q[0] - want[k].poles[i][0], q[1] - want[k].poles[i][1]) > tol)) return null;
+  }
+  // A mirrored ellipse runs clockwise from point 1 and is left to the point editor.
+  if (u[0] * v[1] - u[1] * v[0] < 0) return null;
+  return { x: c[0], y: c[1], a: lu, b: lv, rot: Math.atan2(u[1], u[0]) / RAD };
 }

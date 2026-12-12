@@ -57,6 +57,9 @@ test("dimensions and constraints", () => {
   assert.equal(dimText(profs, dim({ kind: "tangent", b: at(1, "center"), la: { index: 0, edge: 2 } })), "Circle 1 center on Rectangle 1 top edge");
   assert.equal(dimText(profs, dim({ kind: "equal", sa: { index: 1, prop: "r" }, sb: { index: 2, prop: "r" } })), "Circle 1 radius and Circle 2 radius");
   assert.equal(dimText(profs, dim({ kind: "symmetric", a: at(1, "center"), b: at(2, "center"), axis: "x" })), "Circle 1 center and Circle 2 center about the y axis");
+  assert.equal(dimText(profs, dim({ kind: "concentric", a: at(1, "center"), b: at(2, "center") })), "Circle 1 center and Circle 2 center");
+  assert.equal(dimText(profs, dim({ kind: "midpoint", b: at(1, "center"), la: { index: 0, edge: 0 } })), "Circle 1 center at the middle of Rectangle 1 bottom edge");
+  assert.equal(dimText(profs, dim({ kind: "collinear", la: { index: 0, edge: 0 }, lb: { index: 5, edge: 0 } })), "Rectangle 1 bottom edge and Rectangle 2 bottom edge");
   assert.equal(dimText(profs, dim({ kind: "fix", a: at(3, "center") })), "Slot 1");
 });
 

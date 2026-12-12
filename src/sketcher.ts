@@ -8,13 +8,14 @@ import { dimGeometry, isDimension, mirrorAxis, labelDefault, lineEnds, pointerKi
 import { evalLength, evalNumber, exprNames, fmtLen, getLengthUnit } from "./util.ts";
 import { pruneShapeExprs, setShapeNumber } from "./params.ts";
 import { interpolate, isThrough, moveSplineEnds, sampleSpline, splineCurve } from "./spline.ts";
+import { ellipsePath } from "./ellipse.ts";
 import { shapeHatch } from "./twodhatch.ts";
 import { extend, extendTarget, nearestSegment, split, trim, trimPiece, weld } from "./pathops.ts";
 
-export type ConstraintTool = "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "tangent" | "equal" | "symmetric" | "fix";
-export type SketchTool = "select" | "rect" | "crect" | "circle" | "slot" | "text" | "poly" | "spline" | "trim" | "extend" | "split" | "project" | "dim" | ConstraintTool;
+export type ConstraintTool = "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "tangent" | "equal" | "symmetric" | "midpoint" | "collinear" | "concentric" | "fix";
+export type SketchTool = "select" | "rect" | "crect" | "circle" | "ellipse" | "slot" | "text" | "poly" | "spline" | "trim" | "extend" | "split" | "project" | "dim" | ConstraintTool;
 
-export const CONSTRAINT_TOOLS: SketchTool[] = ["coincident", "horizontal", "vertical", "parallel", "perpendicular", "tangent", "equal", "symmetric", "fix"];
+export const CONSTRAINT_TOOLS: SketchTool[] = ["coincident", "horizontal", "vertical", "parallel", "perpendicular", "tangent", "equal", "symmetric", "midpoint", "collinear", "concentric", "fix"];
 
 /** What the sketcher edits and what undo steps restore. */
 export interface SketchState {
@@ -64,6 +65,9 @@ export const KIND_NAME: Record<DimKind, string> = {
   online: "Point on a line",
   angle: "Angle",
   coincident: "Coincident",
+  concentric: "Concentric",
+  midpoint: "Midpoint",
+  collinear: "Collinear",
   horizontal: "Horizontal",
   vertical: "Vertical",
   parallel: "Parallel",
@@ -86,6 +90,9 @@ const GLYPH: Partial<Record<DimKind, string>> = {
   tangent: `<circle cx="0" cy="-1.6" r="3.5"/><path d="M-6 3.4h12"/>`,
   online: `<path d="M-6 4L6 -4"/><circle cx="0" cy="0" r="2.4" class="fill"/>`,
   symmetric: `<path d="M0 -6.2v12.4" stroke-dasharray="2 1.7"/><path d="M-2 -3.4L-5.6 0L-2 3.4Z"/><path d="M2 -3.4L5.6 0L2 3.4Z"/>`,
+  concentric: `<circle r="5.2"/><circle r="2.2"/>`,
+  midpoint: `<path d="M-6 4L6 -4"/><path d="M0 -3.4v6.8" stroke-dasharray="1.6 1.4"/><circle r="2.2" class="fill"/>`,
+  collinear: `<path d="M-6.2 3.6L-1 0.4M1 -0.4L6.2 -3.6"/><path d="M-6.2 3.6L6.2 -3.6" stroke-dasharray="1 2.2"/>`,
   fix: `<circle cx="0" cy="-2.8" r="2.5" class="fill"/><path d="M-3 0h6M0 0v6.2"/>`,
 };
 
@@ -93,6 +100,8 @@ type Draft =
   | { tool: "rect" | "crect"; a: V2; b: V2 }
   | { tool: "circle"; c: V2; p: V2 }
   | { tool: "slot"; p1: V2; p2: V2 | null; p: V2; r?: number }
+  /** An ellipse: its center, the end of the first axis (null until clicked), and the point that sets the other radius. */
+  | { tool: "ellipse"; c: V2; p1: V2 | null; p: V2 }
   /** bulges[k] bends the segment that leaves pts[k]; arc: the segment being placed is a tangent arc. */
   | { tool: "poly"; pts: V2[]; p: V2; bulges: number[]; arc: boolean; tangent: number[] } // tangent: edges drawn as tangent arcs
   /** A spline through the clicked points; p follows the pointer. */
@@ -743,6 +752,7 @@ export class Sketcher {
       if (this.tool === "rect" || this.tool === "crect") this.draft = { tool: this.tool, a: p, b: p };
       else if (this.tool === "circle") this.draft = { tool: "circle", c: p, p };
       else if (this.tool === "slot") this.draft = { tool: "slot", p1: p, p2: null, p };
+      else if (this.tool === "ellipse") this.draft = { tool: "ellipse", c: p, p1: null, p };
       else if (this.tool === "poly") this.draft = { tool: "poly", pts: [p], p, bulges: [], arc: false, tangent: [] };
       else if (this.tool === "spline") this.draft = { tool: "spline", pts: [p], p };
     } else {
@@ -899,6 +909,17 @@ export class Sketcher {
         const prof = draftProfile(d);
         this.draft = null;
         if (prof) this.create(prof);
+        break;
+      }
+      case "ellipse": {
+        if (!d.p1) {
+          if (Math.hypot(p[0] - d.c[0], p[1] - d.c[1]) > 1e-9) d.p1 = p;
+        } else {
+          d.p = p;
+          const prof = draftProfile(d);
+          this.draft = null;
+          if (prof) this.create(prof);
+        }
         break;
       }
       case "slot": {
@@ -1368,8 +1389,8 @@ export class Sketcher {
           `<path d="${path(profileOutline(prof).map((q) => this.px(q)))}" fill="rgba(61,139,253,0.10)" stroke="#1c64f2" stroke-width="1.8" stroke-dasharray="5 4"/>`,
         );
         out.push(...this.dimLabels(prof, false));
-      } else if (d.tool === "slot") {
-        out.push(`<path d="${path([this.px(d.p1), this.px(d.p)], false)}" stroke="#1c64f2" stroke-width="1.8" stroke-dasharray="5 4"/>`);
+      } else if (d.tool === "slot" || d.tool === "ellipse") {
+        out.push(`<path d="${path([this.px(d.tool === "slot" ? d.p1 : d.c), this.px(d.p)], false)}" stroke="#1c64f2" stroke-width="1.8" stroke-dasharray="5 4"/>`);
       } else if (d.tool === "spline") {
         const through = [...d.pts, d.p];
         const curve = through.length >= 2 && Math.hypot(d.p[0] - d.pts[d.pts.length - 1][0], d.p[1] - d.pts[d.pts.length - 1][1]) > 1e-9 ? sampleSpline(interpolate(through), 12) : d.pts;
@@ -1622,7 +1643,12 @@ export class Sketcher {
         return first ? { pt: true } : { pt: true, line: true };
       case "parallel":
       case "perpendicular":
+      case "collinear":
         return { line: true };
+      case "midpoint":
+        return first ? (first.t === "line" ? { pt: true } : { line: true }) : { pt: true, line: true };
+      case "concentric":
+        return { rim: true, pt: true };
       case "tangent":
         return !first ? { line: true, rim: true, arc: true } : first.t === "line" ? { rim: true, arc: true } : { line: true };
       case "equal":
@@ -1650,7 +1676,12 @@ export class Sketcher {
         return n ? "Pick the second point" : "Pick a line or two points";
       case "parallel":
       case "perpendicular":
+      case "collinear":
         return n ? "Pick the line that moves" : "Pick the first line";
+      case "midpoint":
+        return n ? (this.picks[0].t === "line" ? "Pick the point that goes to the middle" : "Pick the line") : "Pick a line, or the point that goes to its middle";
+      case "concentric":
+        return n ? "Pick the circle or point that moves" : "Pick a circle, a slot end or a point";
       case "tangent":
         return n ? (this.picks[0].t === "arc" ? "Pick the line next to the arc" : this.picks[0].t === "line" ? "Pick a circle, or the arc next to the line" : "Pick the line") : "Pick a line, a circle or an arc edge";
       case "equal":
@@ -1863,8 +1894,48 @@ export class Sketcher {
         } else done(this.newDim(tool, { a: a.anchor, b: b.anchor }));
         return;
       }
+      case "midpoint": {
+        // A line and a point, in either order: the point goes to the middle of the line.
+        if (!first) {
+          this.picks = [h];
+          this.render();
+          return;
+        }
+        const ln = first.t === "line" ? first : h;
+        const pt = first.t === "pt" ? first : h;
+        if (ln.t !== "line" || pt.t !== "pt") return;
+        if (pt.anchor.kind === "profile" && pt.anchor.index === ln.index) {
+          const [e0, e1] = this.lineAnchors(ln.index, ln.edge);
+          if ([e0, e1].some((e) => e.kind === "profile" && pt.anchor.kind === "profile" && e.at === pt.anchor.at)) {
+            this.notice("That point is an end of the line");
+            return;
+          }
+        }
+        done(this.newDim("midpoint", { la: { index: ln.index, edge: ln.edge }, b: pt.anchor }));
+        return;
+      }
+      case "concentric": {
+        // A circle, a slot end or a point, twice: the second shape moves its center onto the center of the first.
+        const anchorOf = (q: Pick): Anchor | null => (q.t === "pt" ? q.anchor : q.t === "rim" ? { kind: "profile", index: q.index, at: q.end } : null);
+        const b = anchorOf(h);
+        if (!b) return;
+        if (!first) {
+          this.picks = [h];
+          this.render();
+          return;
+        }
+        const a = anchorOf(first);
+        if (!a || same(first, h)) return;
+        if (a.kind === "profile" && b.kind === "profile" && a.index === b.index && a.at === b.at) return;
+        if (b.kind === "origin") {
+          if (a.kind === "origin") return;
+          done(this.newDim("concentric", { a: b, b: a }));
+        } else done(this.newDim("concentric", { a, b }));
+        return;
+      }
       case "parallel":
-      case "perpendicular": {
+      case "perpendicular":
+      case "collinear": {
         if (h.t !== "line") return;
         if (!first) {
           this.picks = [h];
@@ -2166,7 +2237,9 @@ export class Sketcher {
     };
     switch (kind) {
       case "coincident":
+      case "concentric":
       case "online":
+      case "midpoint":
         return b ? [b] : [];
       case "horizontal":
       case "vertical":
@@ -2174,6 +2247,7 @@ export class Sketcher {
         return a && b ? [mid(a, b)] : [];
       case "parallel":
       case "perpendicular":
+      case "collinear":
         return [...lineMid(d.la), ...lineMid(d.lb)];
       case "tangent": {
         if (d.lb) {
@@ -2231,8 +2305,8 @@ export class Sketcher {
       const hl = !hot && d.id === this.hoverDim;
       for (const sp of this.badgeSpots(d)) {
         const q = this.px(sp);
-        const dx = kind === "coincident" ? 12 : 0;
-        const dy = kind === "coincident" ? -12 : -15;
+        const dx = kind === "coincident" || kind === "concentric" ? 12 : 0;
+        const dy = kind === "coincident" || kind === "concentric" ? -12 : -15;
         const key = `${Math.round((q[0] + dx) / 14)},${Math.round((q[1] + dy) / 14)}`;
         const n = taken.get(key) ?? 0;
         taken.set(key, n + 1);
@@ -2407,6 +2481,16 @@ function draftProfile(d: Draft): Profile | null {
       const r = Math.hypot(d.p[0] - d.c[0], d.p[1] - d.c[1]);
       if (r < 1e-9) return null;
       return { type: "circle", x: d.c[0], y: d.c[1], r };
+    }
+    case "ellipse": {
+      if (!d.p1) return null;
+      const dx = d.p1[0] - d.c[0];
+      const dy = d.p1[1] - d.c[1];
+      const a = Math.hypot(dx, dy);
+      // The second radius is the distance of the last point from the line through the center and the first end.
+      const b = Math.abs(((d.p[0] - d.c[0]) * -dy + (d.p[1] - d.c[1]) * dx) / (a || 1));
+      if (a < 1e-9 || b < 1e-9) return null;
+      return ellipsePath({ x: d.c[0], y: d.c[1], a, b, rot: (Math.atan2(dy, dx) * 180) / Math.PI });
     }
     case "slot": {
       if (!d.p2) return null;

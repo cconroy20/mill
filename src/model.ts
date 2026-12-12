@@ -177,6 +177,9 @@ export type DimKind =
   | "online" // point b lies on line la (extended as far as needed)
   | "angle" // angle of line la from the sketch x axis = value (degrees), or from la to lb if lb is given
   | "coincident" // b sits on a
+  | "concentric" // b sits on a, where both are centers of circles or slot ends (or one is a point)
+  | "midpoint" // point b sits at the middle of line la
+  | "collinear" // line lb lies on the infinite line of la
   | "horizontal" // a and b share a y coordinate
   | "vertical" // a and b share an x coordinate
   | "parallel" // lb is parallel to la
