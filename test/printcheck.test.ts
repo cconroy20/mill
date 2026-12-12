@@ -2,6 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import { bedChoices, bedFrame, fitsBed, onBed, overhangArea, packPlates, wallCheck, withHoleClearance } from "../src/printcheck.ts";
 import { to3MFPlate } from "../src/meshexport.ts";
@@ -20,7 +21,7 @@ const build = async (features: Feature[]) => {
   assert.deepEqual(r.errors, {});
   return r;
 };
-const near = (a: number, b: number, tol = 1e-3) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-3);
 // A plate 40 x 40 x 5 with a post 10 x 10 x 20 on top: a T seen from the side.
 const tee = [
   { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w: 40, h: 40 }] },

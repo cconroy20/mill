@@ -2,6 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import type { BuildResult } from "../src/engine.ts";
 import { checkMesh } from "../src/meshcheck.ts";
@@ -11,7 +12,7 @@ before(async () => {
   await initKernel();
 });
 
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-6);
 const healthy = (r: BuildResult) => { assert.deepEqual(r.errors, {}); assert.ok(r.valid, "valid solid"); assert.equal(checkMesh(r.mesh!).openEdges, 0); };
 const at = (id: string, z: number, profiles: Profile[]): Feature => ({ id, type: "sketch", name: id, plane: { kind: "base", name: "XY", offset: z }, profiles });
 const loft = (ids: string[], more: object = {}): Feature => ({ id: "lf", type: "loft", name: "Loft 1", sketches: ids, op: "add", ...more }) as Feature;

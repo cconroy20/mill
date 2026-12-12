@@ -3,6 +3,7 @@
 // the slot and between its ends; the other end of a slot is found from one end, and a full hole has none.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { nearAbs } from "./near.ts";
 import { applyMat, axisQuat, matrixOf, rotate } from "../src/assembly.ts";
 import type { AsmInstance, Quat } from "../src/assembly.ts";
 import { rangeOf, slotEnd, solveMates } from "../src/mates.ts";
@@ -24,7 +25,7 @@ const GEOM: Record<string, MateGeom> = {
 const end = (i: string, face: string): MateEnd => ({ inst: i, face: { name: face, type: GEOM[face]?.kind === "axis" ? "CYLINDRE" : "PLANE", c: [0, 0, 0], n: [0, 0, 1] } });
 const geomOf = (e: MateEnd): MateGeom | null => GEOM[e.face.name!] ?? null;
 const mate = (id: string, kind: Mate["kind"], a: MateEnd, b: MateEnd, more: Partial<Mate> = {}): Mate => ({ id, name: id, kind, a, b, ...more });
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) < tol, `expected ${b}, got ${a}`);
+const near = nearAbs(1e-6, true);
 const world = (i: AsmInstance, p: V3) => applyMat(matrixOf(i.pos, i.quat), p);
 
 test("a flat mate with a range: inside the range nothing moves, outside the part goes to the nearer end", () => {

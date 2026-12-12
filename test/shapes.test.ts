@@ -2,6 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import { applyParams } from "../src/params.ts";
 import { SHAPES, shapeDefaults, shapeDoc, shapeKind, shapeProblem } from "../src/shapes.ts";
@@ -19,7 +20,7 @@ const build = (doc: PartDocument) => {
   const [lo, hi] = e.body.boundingBox.bounds as [number[], number[]];
   return { volume: r.volume, lo, hi };
 };
-const near = (a: number, b: number, tol = 2e-3) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(2e-3);
 const PI = Math.PI;
 
 test("every shape builds at its default sizes, sitting on the XY plane over the origin", () => {

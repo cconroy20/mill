@@ -2,6 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearAbs } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import { anchorPoint, dropProfile, measureDim, profileLine, solveSketch, solvedProfiles } from "../src/sketchdims.ts";
 import type { Feature, Profile, SketchDim } from "../src/model.ts";
@@ -12,7 +13,7 @@ before(async () => {
 
 const plate = (w = 40): Profile => ({ type: "rect", x: 0, y: 0, w, h: 20 });
 const hole = (x = 0, y = 0): Profile => ({ type: "circle", x, y, r: 2 });
-const near = (a: number, b: number, tol = 1e-9) => assert.ok(Math.abs(a - b) < tol, `expected ${b}, got ${a}`);
+const near = nearAbs(1e-9, true);
 /** The hole sits 5 mm inside the right edge of the plate. */
 const edgeDim: SketchDim = { id: "d1", a: { kind: "profile", index: 0, at: "right" }, b: { kind: "profile", index: 1, at: "center" }, axis: "x", value: -5 };
 

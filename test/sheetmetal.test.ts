@@ -2,6 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import { checkMesh } from "../src/meshcheck.ts";
 import { sheetSection } from "../src/sheetmetal.ts";
@@ -13,7 +14,7 @@ before(async () => {
   await initKernel();
 });
 
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-6);
 const chain = (pts: [number, number][]): Profile => ({
   type: "path",
   pts: pts.map(([x, y], i) => ({ id: i + 1, x, y })),

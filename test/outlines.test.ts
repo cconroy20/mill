@@ -2,6 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import { importOutlines, outlineKind } from "../src/outlines.ts";
 import { profileOutline } from "../src/model.ts";
@@ -11,7 +12,7 @@ before(async () => {
   await initKernel();
 });
 
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-6);
 /** The area inside a closed shape, from a fine outline. */
 const area = (p: Profile): number => {
   const o = profileOutline(p, 720);

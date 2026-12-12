@@ -2,6 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import { R } from "../src/kernel/index.ts";
 import type { Feature } from "../src/model.ts";
@@ -10,7 +11,7 @@ before(async () => {
   await initKernel();
 });
 
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-6);
 const volumes = (eng: Engine): Record<string, number> => Object.fromEntries(eng.bodyList.map((b) => [b.id, R.measureVolume(b.shape)]));
 
 // A block 40 x 20 x 10 from the origin.

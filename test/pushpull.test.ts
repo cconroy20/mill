@@ -3,6 +3,7 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { initKernel } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "../src/engine.ts";
 import { checkMesh } from "../src/meshcheck.ts";
@@ -14,7 +15,7 @@ before(async () => {
 
 const sig = (e: EdgeMeta): EdgeSig => ({ m: e.m, d: e.d, type: e.type, len: e.len, adj: e.adj, name: e.name });
 const fsig = (f: FaceMeta): FaceSig => ({ c: f.c, n: f.n, name: f.name });
-const near = (a: number, b: number, tol = 1e-7) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-7);
 const height = (r: BuildResult) => r.bbox!.max[2] - r.bbox!.min[2];
 const box = (): Feature[] => [
   { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 20, h: 10 }] },

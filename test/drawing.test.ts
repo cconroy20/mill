@@ -3,6 +3,7 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { initKernel } from "./setup.ts";
+import { nearAbs } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import { parseDXFSheet } from "../src/dxf.ts";
 import type { Prim, SheetPrim } from "../src/dxf.ts";
@@ -72,7 +73,7 @@ function views(prims: SheetPrim[]): B[] {
   return clusters.map((c) => c.b);
 }
 
-const near = (a: number, b: number, tol = 0.02) => assert.ok(Math.abs(a - b) < tol, `expected ${b}, got ${a}`);
+const near = nearAbs(0.02, true);
 const w = (b: B) => b.x1 - b.x0;
 const h = (b: B) => b.y1 - b.y0;
 const texts = (prims: SheetPrim[], layer?: string) => prims.filter((p) => p.t === "text" && (!layer || p.layer === layer)).map((p: any) => p.s as string);

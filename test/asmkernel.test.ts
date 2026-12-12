@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { R } from "../src/kernel/index.ts";
 import { initKernel, NATIVE } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import { addPart, axisQuat, emptyAssembly } from "../src/assembly.ts";
 import { assemblySTEP, clearances, overlaps, placed, splitSTEP } from "../src/asmkernel.ts";
@@ -22,7 +23,7 @@ const block = (w: number, h: number, d: number): Feature[] => [
   { id: "e", type: "extrude", name: "e", sketch: "s", distance: d, op: "add" },
 ];
 const bodyOf = (f: Feature[]) => { const e = new Engine(); e.rebuild(f); return e.body; };
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-6);
 
 test("overlap: parts that cross share volume; parts that touch or stand apart share none", () => {
   const plate = bodyOf(block(40, 20, 5));

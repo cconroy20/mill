@@ -4,6 +4,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearAbs } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import { roundLines } from "../src/lineup.ts";
 import { matchHoles, specFor } from "../src/holematch.ts";
@@ -15,7 +16,7 @@ before(async () => {
   await initKernel();
 });
 
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol, `expected ${b}, got ${a}`);
+const near = nearAbs(1e-6);
 const box = (w: number, d: number, h: number, id = "b"): Feature[] => [
   { id: `${id}s`, type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: w / 2, y: d / 2, w, h: d }] },
   { id: `${id}e`, type: "extrude", name: "e", sketch: `${id}s`, distance: h, op: "add" },

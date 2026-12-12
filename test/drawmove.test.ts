@@ -3,6 +3,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearAbs } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import type { SheetPrim } from "../src/dxf.ts";
 import { drawingSheet, moveAll, moveAlone, textBox } from "../src/drawing.ts";
@@ -25,7 +26,7 @@ before(async () => {
 });
 
 const sheetOf = (st: Partial<DrawingSettings> = {}): Sheet => drawingSheet(eng.body, meta, { sheet: "B", scale: 2, ...st });
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol, `expected ${b}, got ${a}`);
+const near = nearAbs(1e-6);
 const frame = (sh: Sheet, n: string) => sh.frames.find((f) => f.name === n)!;
 const handle = (sh: Sheet, g: string) => sh.handles.find((q) => q.grp === g)!;
 const ofKey = (sh: Sheet, key: string) => sh.prims.filter((p) => p.key === key);

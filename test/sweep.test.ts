@@ -2,6 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import type { BuildResult } from "../src/engine.ts";
 import { checkMesh } from "../src/meshcheck.ts";
@@ -12,7 +13,7 @@ before(async () => {
   await initKernel();
 });
 
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-6);
 const healthy = (r: BuildResult) => { assert.deepEqual(r.errors, {}); assert.ok(r.valid, "valid solid"); assert.equal(checkMesh(r.mesh!).openEdges, 0); };
 const size = (r: BuildResult) => r.bbox!.max.map((v, i) => +(v - r.bbox!.min[i]).toFixed(6));
 // The path lies on the XY plane and starts at the origin along +X; the cross-section is drawn on the YZ plane

@@ -4,6 +4,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import { profileArea, profileContains, profileOutline } from "../src/model.ts";
 import type { Feature, Profile } from "../src/model.ts";
@@ -14,7 +15,7 @@ before(async () => {
   await initKernel();
 });
 
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-6);
 const word = (text: string, more: Partial<Extract<Profile, { type: "text" }>> = {}): Extract<Profile, { type: "text" }> => ({ type: "text", x: 30, y: 10, text, size: 5, ...more });
 
 test("layout: capital letters 5 high, centered on the point; the counter of an O is outside the letter", () => {

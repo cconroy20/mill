@@ -2,6 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import { HARDWARE, hardwareDims, hardwareDoc, hardwareFamily, hardwareName, hardwareSeat, sizeForBore } from "../src/hardware.ts";
 import { addPart, emptyAssembly } from "../src/assembly.ts";
@@ -17,7 +18,7 @@ const build = (doc: ReturnType<typeof hardwareDoc>) => {
   const [lo, hi] = e.body.boundingBox.bounds as [number[], number[]];
   return { r, lo, hi };
 };
-const near = (a: number, b: number, tol = 1e-3) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-3);
 const hexArea = (s: number) => (Math.sqrt(3) / 2) * s * s;
 
 test("an M6 x 20 socket head cap screw has the head, shank and socket of ISO 4762", () => {

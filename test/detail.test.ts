@@ -3,6 +3,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearAbs } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import type { Prim, SheetPrim } from "../src/dxf.ts";
 import { clipToCircle } from "../src/detail.ts";
@@ -14,7 +15,7 @@ before(async () => {
   await initKernel();
 });
 
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol, `expected ${b}, got ${a}`);
+const near = nearAbs(1e-6);
 const XY = { kind: "base", name: "XY" };
 // A plate 80 x 50 x 12 with four holes of 6 at the corners and one of 12 in the middle.
 const plate = () => [

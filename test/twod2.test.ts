@@ -1,6 +1,7 @@
 // 2D designs, phase 2: hatching of closed regions, and dimensions and callouts on the sheet.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { nearRel } from "./near.ts";
 import { emptyTwoD, twodPrims, twodSheet, twodSheetToDXF, twodToDXF, twodToPDF, twodToSVG, twodFromDXF } from "../src/twod.ts";
 import { HATCH_MAX_LINES, hatchSegments, minHatchSpacing, regionLoops, shapeHatch } from "../src/twodhatch.ts";
 import { parseDXFFile } from "../src/dxf.ts";
@@ -90,9 +91,7 @@ test("the sheet as DXF and PDF holds the dimension text and the hatch", () => {
   assert.ok(text.includes("(80)") && text.includes("(135\\260)") || text.includes("(80)"));
 });
 
-function near(a: number, b: number, rel = 1e-6) {
-  assert.ok(Math.abs(a - b) <= rel * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
-}
+const near = nearRel(1e-6);
 
 test("a hatch spacing too fine for the shape is drawn with at most 2,000 lines", () => {
   const square: [number, number][][] = [[[0, 0], [100, 0], [100, 100], [0, 100]]];

@@ -2,6 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import { checkMesh } from "../src/meshcheck.ts";
 import { bulgeArc, bulgeMid, bulgeThrough, polySegments, profileArea, profileContains, profileOutline } from "../src/model.ts";
@@ -14,7 +15,7 @@ before(async () => {
 });
 
 const XY: PlaneRef = { kind: "base", name: "XY" };
-const near = (a: number, b: number, tol = 1e-9, label = "") => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `${label} expected ${b}, got ${a}`);
+const near = nearRel(1e-9);
 const solid = (profiles: Profile[], depth: number) => {
   const feats: Feature[] = [
     { id: "s", type: "sketch", name: "s", plane: XY, profiles },
