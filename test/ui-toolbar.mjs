@@ -1,4 +1,4 @@
-// The top bar at every window width: the three groups stay inside the window and clear of each other, and the tool labels show only when the bar has room for them.
+// The top bar at every window width: the three groups stay inside the window and clear of each other, and the tool labels show as far as the bar has room for them, those of the tools used least going first.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
@@ -12,7 +12,9 @@ const probe = () => page.evaluate(() => {
   const bar = document.getElementById("topbar");
   const [b] = [...bar.children].map((p) => p.getBoundingClientRect());
   const tools = [...document.querySelectorAll("#tools .tb, #history .tb")].map((t) => t.getBoundingClientRect());
-  return { right: b.right, left: b.left, pills: bar.children.length, inside: tools.every((t) => t.left >= b.left - 0.5 && t.right <= b.right + 0.5), labels: getComputedStyle(document.querySelector("#tools .tb span")).display !== "none" };
+  const spans = [...document.querySelectorAll("#tools .tb span")];
+  const shown = spans.filter((s) => getComputedStyle(s).display !== "none").map((s) => s.textContent);
+  return { right: b.right, left: b.left, pills: bar.children.length, inside: tools.every((t) => t.left >= b.left - 0.5 && t.right <= b.right + 0.5), labels: shown.length === spans.length, shown };
 });
 const sweep = async (widths) => {
   const seen = [];
@@ -38,13 +40,19 @@ await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 6000
 await page.evaluate((text) => window.mill.setDocument(JSON.parse(text)), fs.readFileSync(new URL("../public/default-part.mill", import.meta.url), "utf8"));
 await settle(1500);
 
-await step("part tools: inside the window at every width, with labels only on a wide window", async () => {
+await step("part tools: inside the window at every width, with all the labels on a wide window and those of the main tools on a middling one", async () => {
   const seen = await sweep(WIDTHS);
-  assert.equal(seen[0].labels, false);
   assert.equal(seen[seen.length - 1].labels, true);
-  // With the name moved to the left panel and a closer setting, the labels show from a window of about 1500 px.
+  // With the name moved to the left panel and a closer setting, all the labels show from a window of approximately 1700 px.
   const first = WIDTHS[seen.findIndex((p) => p.labels)];
-  assert.ok(first <= 1512, `labels first show at ${first} px`);
+  assert.ok(first <= 1700, `all the labels first show at ${first} px`);
+  // A narrower window loses labels and never gains them back.
+  for (let i = 1; i < seen.length; i++) assert.ok(seen[i].shown.length >= seen[i - 1].shown.length, `${WIDTHS[i]} px shows fewer labels than ${WIDTHS[i - 1]} px`);
+  // The labels of the main tools stay down to a window of 1100 px; the tools used least lose theirs first.
+  for (const [w, p] of WIDTHS.map((w, i) => [w, seen[i]])) {
+    if (w >= 1100) for (const name of ["Profile", "Extrude", "Fillet", "Hole"]) assert.ok(p.shown.includes(name), `${name} has no label at ${w} px`);
+    if (p.shown.includes("Orient")) assert.ok(p.shown.includes("Revolve"), `at ${w} px Orient keeps its label and Revolve loses its own`);
+  }
   // Undo and redo head the tool group; the name heads the left panel.
   assert.ok(await page.evaluate(() => document.getElementById("history").parentElement === document.getElementById("tools").parentElement && document.getElementById("docname").parentElement.id === "left"));
   await page.setViewportSize({ width: 2000, height: 880 }); await settle(200);

@@ -116,6 +116,17 @@ test("a long parts list is cut with a last row that counts the rest", () => {
   assert.ok(t.includes("BRACKET 11") && !t.includes("BRACKET 12"));
 });
 
+test("a parts list with no material named leaves the MATERIAL column out and gives its width to the description", () => {
+  const { items, meta } = fixture();
+  const rows: AsmRow[] = meta.assembly!.rows.map((r) => ({ ...r, material: "" }));
+  const t = texts(assemblySheet(items, { ...meta, assembly: { ...meta.assembly!, rows } }));
+  assert.ok(!t.includes("MATERIAL"));
+  for (const want of ["ITEM", "PART NUMBER", "DESCRIPTION", "QTY", "BASE PLATE"]) assert.ok(t.includes(want), want);
+  // The wider column holds on one line a description that the narrower column breaks.
+  assert.ok(t.includes("PLAIN WASHER ISO 7089 M5"));
+  assert.ok(!texts(assemblySheet(items, meta)).includes("PLAIN WASHER ISO 7089 M5"));
+});
+
 test("an assembly gives only its overall sizes, in parentheses, and none of the dimensions or callouts of its parts", () => {
   const { items, meta } = fixture();
   const sheet = assemblySheet(items, meta);

@@ -3,7 +3,7 @@
 Mill is a parametric CAD program for the desktop.  A part is built from a list of features (profiles, extrudes, holes, fillets). An assembly places parts and holds the parts together with mates.  Mill is in active development and is evolving rapidly.  Use with caution.
 
 - Very large assemblies. An assembly can hold half a million placed parts. A 370 MB STEP file of 5500 solids saves as a 2 MB assembly that reopens in approximately one second.
-- Automatic drawings. Export > Drawing lays out the views at a standard scale with the dimensions, hole callouts and geometric tolerancing (ASME Y14.5) read from the solid. A check lists the holes, faces and edges that the sheet does not dimension. Assembly drawings carry balloons and a parts list.
+- Automatic drawings. Export > Drawing lays out the views at a standard scale with the dimensions and hole callouts read from the solid. Geometric tolerancing (ASME Y14.5) is added at the tolerances set for the drawing. A check lists the holes, faces and edges that the sheet does not dimension. Assembly drawings carry balloons and a parts list.
 - SolidWorks files. Mill opens SolidWorks parts and assemblies from SolidWorks 2015 and later, with no copy of SolidWorks needed. Where the features of a part rebuild, the part opens with a feature list that can be edited.
 - Hardware and catalog parts. Add Part places standard screws, nuts, washers and dowel pins, or a McMaster-Carr or Thorlabs part by catalog number. Match Holes drills a part to fit the screws of a neighbor.
 - Typed requests to Claude. A box in the window takes requests such as "start with a 2 inch cube with chamfered edges". Undo reverses each request.
@@ -45,7 +45,7 @@ File > New Assembly starts an assembly with the part that is open.
 - G moves and R turns the selected part. Mate (A) joins faces of two parts, including slot, gear and limited mates.
 - The Parts List gives counts, materials and masses, saves a CSV and gathers parts into sub-assemblies.
 - The Tools menu checks overlaps, clearance and hole alignment. Match Holes drills a part to fit the holes and screws of a neighbor.
-- Colors sets a palette, or one color for all the parts. Faint draws parts as ghosts. The Explode slider draws the parts apart.
+- Colors sets a palette, or one color for all the parts. Faint draws parts as ghosts. The Explode slider moves the parts outward from the middle of the assembly.
 
 ## Materials
 

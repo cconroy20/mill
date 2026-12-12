@@ -16,11 +16,8 @@ The wrong values, the lost work, the security items, the silent omissions and th
 
 ## Interface usability
 
-- Toolbar labels vanish below approximately 1,100 px. The 2D toolbar is icons only at any width.
-- "Profile" is never explained as the sketch, and the profile is hidden under its extrude.
 - A mate gives no confirmation of what it made, and no mate types are listed before faces are picked.
-- An assembly drawing starts with the isometric view only and an empty Material column.
-- Exports follow four different patterns: inspector panel, instant file with a toast, modal dialog, native dialog.
+- Exports follow three patterns. A file with no choices goes to the save dialog (in the browser, a download and a note). Picture, Movie and Drawing open a menu or a dialog with their choices. Print opens a side panel, since the view shows the bed. Moving Print into a dialog would hide the bed; the present split is a decision for Charlie.
 
 ## Cleanup
 
@@ -47,11 +44,6 @@ Needed for credible mechanical work, most important first. Items already in [TOD
 9. An editable part number, vendor and description per part, for the parts list.
 
 Nice to have: loft guide curves, sweep twist and guide curves, variable-thickness shell, face and full-round fillets, design tables from CSV, collision detection while dragging, surface tools, weldments, FEA.
-
-## README
-
-- The tolerancing on a drawing comes from the drawing defaults; no PMI is read from the solid.
-- The Explode slider moves parts outward from the middle; the directions do not come from the mates.
 
 ## Smaller items
 

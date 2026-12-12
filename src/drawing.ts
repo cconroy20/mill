@@ -2334,14 +2334,17 @@ const LIST_ROW = 7; // height of a row of the parts list with one line of text
 const LIST_LINE = 4.6; // each further line of a row
 const LIST_MAX = 12; // the rows of the list, the header and the row that counts the rest not included
 const LIST_GAP = 7; // the list stands this far above the title block
+type ListRow = AsmSheetInfo["rows"][number];
 /** The columns of the parts list, as wide together as the title block under it. */
-const LIST_COLS = [
-  { w: 14, head: "ITEM" },
-  { w: 34, head: "PART NUMBER" },
-  { w: 52, head: "DESCRIPTION" },
-  { w: 36, head: "MATERIAL" },
-  { w: 14, head: "QTY" },
+const LIST_COLS: { w: number; head: string; cell: (r: ListRow) => string }[] = [
+  { w: 14, head: "ITEM", cell: (r) => String(r.item) },
+  { w: 34, head: "PART NUMBER", cell: (r) => caps(r.number ?? "") },
+  { w: 52, head: "DESCRIPTION", cell: (r) => caps(r.name) },
+  { w: 36, head: "MATERIAL", cell: (r) => caps(r.material) },
+  { w: 14, head: "QTY", cell: (r) => String(r.qty) },
 ];
+/** The columns of a parts list with no material named: the description takes the width of the material column. */
+const LIST_COLS_PLAIN = LIST_COLS.filter((k) => k.head !== "MATERIAL").map((k) => (k.head === "DESCRIPTION" ? { ...k, w: k.w + 36 } : k));
 
 /**
  * The text of a cell of the parts list in at most two lines, broken at spaces: at the full height if it fits, else
@@ -2379,6 +2382,8 @@ function listCell(value: string, w: number): { lines: string[]; h: number } {
 }
 
 interface ListLayout {
+  /** The columns, without MATERIAL when no row names a material. */
+  cols: typeof LIST_COLS;
   /** The header, then each row shown: the lines of each cell and the height of the row. */
   rows: { cells: { lines: string[]; h: number }[]; h: number }[];
   /** The parts not shown, counted in a last row. */
@@ -2394,12 +2399,13 @@ function listLines(meta: PartMeta): ListLayout | null {
   if (listCache.has(asm)) return listCache.get(asm)!;
   const shown = asm.rows.length <= LIST_MAX ? asm.rows : asm.rows.slice(0, LIST_MAX - 1);
   const more = asm.rows.length - shown.length;
-  const texts = [LIST_COLS.map((k) => k.head), ...shown.map((r) => [String(r.item), caps(r.number ?? ""), caps(r.name), caps(r.material), String(r.qty)])];
+  const cols = asm.rows.some((r) => r.material.trim()) ? LIST_COLS : LIST_COLS_PLAIN;
+  const texts = [cols.map((k) => k.head), ...shown.map((r) => cols.map((k) => k.cell(r)))];
   const rows = texts.map((t) => {
-    const cells = t.map((v, i) => listCell(v, LIST_COLS[i].w));
+    const cells = t.map((v, i) => listCell(v, cols[i].w));
     return { cells, h: LIST_ROW + (Math.max(...cells.map((q) => q.lines.length)) - 1) * LIST_LINE };
   });
-  const out = { rows, more, h: rows.reduce((t, r) => t + r.h, 0) + (more ? LIST_ROW : 0) };
+  const out = { cols, rows, more, h: rows.reduce((t, r) => t + r.h, 0) + (more ? LIST_ROW : 0) };
   listCache.set(asm, out);
   return out;
 }
@@ -4619,10 +4625,10 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
         row.cells.forEach((cell, ci) => {
           if (ci > 0) c.add({ t: "line", a: [cx, ytop_], b: [cx, ytop_ - row.h], layer: "TITLE" }, false);
           // The lines of a cell stand in the middle of the row; the item numbers and counts are centered in their columns.
-          const mid = ci === 0 || ci === LIST_COLS.length - 1;
+          const mid = ci === 0 || ci === lst.cols.length - 1;
           const y0 = ytop_ - (row.h - CAP * cell.h - (cell.lines.length - 1) * LIST_LINE) / 2 - CAP * cell.h;
-          cell.lines.forEach((t, li) => c.add({ t: "text", p: [mid ? cx + LIST_COLS[ci].w / 2 : cx + 1.5, y0 - li * LIST_LINE], h: cell.h, s: t, ...(mid ? { align: "c" as const } : {}), layer: "TITLE" }, false));
-          cx += LIST_COLS[ci].w;
+          cell.lines.forEach((t, li) => c.add({ t: "text", p: [mid ? cx + lst.cols[ci].w / 2 : cx + 1.5, y0 - li * LIST_LINE], h: cell.h, s: t, ...(mid ? { align: "c" as const } : {}), layer: "TITLE" }, false));
+          cx += lst.cols[ci].w;
         });
         ytop_ -= row.h;
       });
