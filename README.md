@@ -2,6 +2,12 @@
 
 Mill is a parametric CAD program for the desktop.  A part is built from a list of features (profiles, extrudes, holes, fillets). An assembly places parts and holds the parts together with mates.  Mill is in active development and is evolving rapidly.  Use with caution.
 
+- Very large assemblies. An assembly can hold half a million placed parts. A 370 MB STEP file of 5500 solids saves as a 2 MB assembly that reopens in approximately one second.
+- Automatic drawings. Export > Drawing lays out the views at a standard scale with the dimensions, hole callouts and geometric tolerancing (ASME Y14.5) read from the solid. A check lists the holes, faces and edges that the sheet does not dimension. Assembly drawings carry balloons and a parts list.
+- SolidWorks files. Mill opens SolidWorks parts and assemblies from SolidWorks 2015 and later, with no copy of SolidWorks needed. Where the features of a part rebuild, the part opens with a feature list that can be edited.
+- Hardware and catalog parts. Add Part places standard screws, nuts, washers and dowel pins, or a McMaster-Carr or Thorlabs part by catalog number. Match Holes drills a part to fit the screws of a neighbor.
+- Typed requests to Claude. A box in the window takes requests such as "start with a 2 inch cube with chamfered edges". Undo reverses each request.
+
 ## Installation
 
 Each release has downloads for the Mac with Apple silicon, Windows and Linux.
