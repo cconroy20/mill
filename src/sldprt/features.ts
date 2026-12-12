@@ -2447,6 +2447,44 @@ export class FeatureImporter {
   }
 
   /**
+   * The far end of a stored cone that the feature owns, about the normal of its profile plane: the signed height above
+   * the plane, along its Mill normal, of the point of the stored solid's faces on that cone farthest from the plane (later
+   * features can cut the cone into pieces), and whether the cone narrows away from the plane. Null when the feature
+   * owns no such cone.
+   */
+  private storedConeReach(f: SwFeature, sketch: string): { reach: number; narrows: boolean } | null {
+    const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+    const cones = (this.solid?.faces ?? []).filter((g) => g.type === "CONE" && g.p && g.a && g.r !== undefined && g.half && Math.abs(Math.abs(dot(g.a, fr.n)) - 1) < 1e-9 && g.names.some((nm) => nm[0]?.feature === f.record.id));
+    if (!cones.length || !this.target) return null;
+    // The radius of cone g at the point q, and the distance of q from the axis.
+    const radiusAt = (g: SolidFace, q: V3): number => g.r! + dot(sub(q, g.p!), g.a!) * Math.tan(g.half!);
+    const fromAxis = (g: SolidFace, q: V3): number => {
+      const v = sub(q, g.p!);
+      return norm(sub(v, scale(g.a!, dot(v, g.a!))));
+    };
+    const topo = topoOf(this.target);
+    let best = 0;
+    let narrows = true;
+    topo.fmeta.forEach((m, i) => {
+      if (m.type !== "CONE") return;
+      const vs = topo.faces[i].mesh({ tolerance: 0.01, angularTolerance: 0.2 }).vertices as ArrayLike<number>;
+      const pts: V3[] = [];
+      for (let j = 0; j + 2 < vs.length; j += 3) pts.push([vs[j], vs[j + 1], vs[j + 2]]);
+      if (!pts.length) return;
+      const g = cones.find((c) => pts.every((q) => Math.abs(fromAxis(c, q) - radiusAt(c, q)) < 1e-3 * (1 + c.r!)));
+      if (!g) return;
+      for (const q of pts) {
+        const h = dot(sub(q, fr.o), fr.n);
+        if (Math.abs(h) > Math.abs(best)) {
+          best = h;
+          narrows = radiusAt(g, q) < radiusAt(g, fr.o);
+        }
+      }
+    });
+    return best ? { reach: best, narrows } : null;
+  }
+
+  /**
    * A single circle on a plane square to the z axis, extruded and drafted, as a revolve of the trapezoid it sweeps: the
    * radius at the start and `distance * tan(angle)` more or less at the end, closed to the axis. Both leans are tried and
    * the one whose cone lies within 0.05 mm of a stored cone of the feature is kept. False (nothing changed) when the
@@ -2559,6 +2597,14 @@ export class FeatureImporter {
         versions.push({ label: `${why}blind ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
         // The stored solid can overrule the direction read from the file (see choose).
         versions.push({ label: `${why}blind ${d1} mm, reversed`, feature: { ...base, distance: d1, ...(flip ? {} : { flip: true }) }, other: true });
+        // A drafted boss whose cone in the stored solid runs on past the depth of the record (the cone that fills the
+        // runout of a thread under a screw head): the boss is tapered as it is made and runs to the end of the stored cone.
+        const cone = kind === "extrude" && f.params.D3 ? this.storedConeReach(f, sketch) : null;
+        if (cone && Math.abs(cone.reach) > d1 * (1 + 1e-6) + 1e-6) {
+          const taper = ((cone.narrows ? 1 : -1) * Math.abs(f.params.D3) * 180) / Math.PI;
+          const depth = Math.abs(cone.reach);
+          versions.push({ label: `${why}blind ${depth.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees (end of the stored cone)`, feature: { ...base, distance: depth, taper, ...(cone.reach < 0 ? { flip: true } : {}) } });
+        }
         // A boss with no depth in the record that has faces of the part the same distance away on both sides of its
         // profile plane: it can run both ways to them, and the stored solid says.
         if (kind === "extrude" && f.params.D1 === undefined) {

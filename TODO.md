@@ -25,5 +25,5 @@ Open:
 
 - Imported bodies. A part whose only feature is an imported body holds the geometry in a named Parasolid part. The stored solid of such a part is empty. A written design, waiting for review, reads that geometry as one exact import feature.
 - Sheet-metal features. The base flange, the bends and the flat pattern of a SolidWorks sheet-metal part are not read yet. A survey of the records is written and waits for review.
-- Helix and thread parts. A drill-point cone under a 60° draft removes no material. A spring whose pitch changes fails the point check of 0.005 mm at the change of pitch.
+- Helix and thread parts. A drill-point cone under a 60° draft removes no material. A spring whose pitch changes fails the point check of 0.005 mm at the change of pitch. Where a thread runs out under a screw head, the rebuilt runout lies up to 0.16 mm from the stored one. The chamfer at the head of two socket screws is not built.
 - Features of the test parts that do not read yet: a slanted wall and a cut that follows the contour of a wall.
