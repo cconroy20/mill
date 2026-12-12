@@ -18,6 +18,11 @@ const GEOM: Record<string, MateGeom> = {
   pin: { kind: "axis", p: [0, 0, 0], d: [0, 0, 1] },
   rod: { kind: "axis", p: [0, 0, 0], d: [1, 0, 0], r: 3 },
   off: { kind: "axis", p: [8, 0, 0], d: [0, 0, 1] },
+  pinMid: { kind: "axis", p: [0, 0, 4], d: [0, 0, 1], r: 2 },
+  sideNeg: { kind: "plane", p: [0, 0, 5], n: [-1, 0, 0] },
+  bore: { kind: "axis", p: [0, 0, 25], d: [0, 1, 0], r: 5 },
+  shaftY: { kind: "axis", p: [0, 0, 0], d: [0, 1, 0], r: 5 },
+  rackTop: { kind: "plane", p: [0, 0, 10], n: [0, 0, 1] },
 };
 const end = (i: string, face: string): MateEnd => ({ inst: i, face: { name: face, type: GEOM[face]?.kind === "axis" ? "CYLINDRE" : "PLANE", c: [0, 0, 0], n: [0, 0, 1] } });
 const geomOf = (e: MateEnd): MateGeom | null => GEOM[e.face.name!] ?? null;
@@ -351,4 +356,145 @@ test("a train of gears, a part fixed to the turning gear, a fixed gear and a loo
   assert.equal(Object.keys(r.errors).length, 1);
   assert.match(Object.values(r.errors)[0], /other gear mates/);
   void base;
+});
+
+// ---------- hinge, slider, screw and rack mates ----------
+
+test("a hinge: the lines meet and the centers of the faces stand at one place along the line, with one turn left", () => {
+  const base = inst("base", [0, 0, 0], [0, 0, 0, 1], true);
+  const arm = inst("arm", [40, -20, 33], axisQuat([1, 1, 0], 50));
+  const hinge = mate("h", "hinge", end("arm", "pinMid"), end("base", "hole1"));
+  const r = solveMates([base, arm], [hinge], geomOf);
+  assert.deepEqual(r.errors, {});
+  near(world(arm, [0, 0, 4]), [10, 5, 0], 1e-6); // the center of the pin face sits on the center of the hole face
+  near(Math.abs(rotate(arm.quat, [0, 0, 1])[2]) === 1 ? [1] : [0], [1], 1e-9);
+  // The one turn is free: turned about the line, the arm stays and no mate is broken.
+  const turned = inst("arm", arm.pos, mulQuat(axisQuat([0, 0, 1], 40), arm.quat));
+  const spun = world(turned, [0, 0, 4]);
+  const r2 = solveMates([base, turned], [hinge], geomOf);
+  assert.deepEqual(r2.errors, {});
+  near(spun, [10, 5, 0], 1e-6);
+  // A gap along the line holds the faces that far apart.
+  const gapped = inst("arm", [0, 0, 0]);
+  solveMates([base, gapped], [{ ...hinge, offset: 3 }], geomOf);
+  near(world(gapped, [0, 0, 4]), [10, 5, 3], 1e-6);
+  // A hinge needs round faces.
+  assert.ok(solveMates([base, inst("arm")], [mate("x", "hinge", end("arm", "bottom"), end("base", "top"))], geomOf).errors.x);
+});
+
+test("a slider: two pairs of faces together leave one slide, along the line where the faces meet", () => {
+  const base = inst("base", [0, 0, 0], [0, 0, 0, 1], true);
+  const car = inst("car", [3, -40, 60], axisQuat([0, 0, 1], 30));
+  const second = { a: end("car", "sideNeg").face, b: end("base", "side").face };
+  const m = mate("s", "slider", end("car", "bottom"), end("base", "top"), { second });
+  const r = solveMates([base, car], [m], geomOf);
+  assert.deepEqual(r.errors, {});
+  near([world(car, [0, 0, 0])[2]], [10]); // the bottom lies on the top of the base
+  near([world(car, [0, 0, 5])[0]], [20]); // the side lies on the side of the base
+  near(rotate(car.quat, [0, 0, 1]), [0, 0, 1]);
+  near(rotate(car.quat, [1, 0, 0]), [1, 0, 0]); // no turn is left
+  const y0 = car.pos[1];
+  assert.ok(Math.abs(y0 + 40) < 30, `the carriage keeps its place along the slide: ${y0}`);
+  // Slid by hand along the free direction, the carriage stays where it is put and no mate is broken.
+  car.pos = [car.pos[0], y0 + 15, car.pos[2]];
+  const r2 = solveMates([base, car], [m], geomOf, 50, "car");
+  assert.deepEqual(r2.errors, {});
+  assert.deepEqual(r2.moved, []);
+  near([car.pos[1]], [y0 + 15]);
+  // Pushed off the other way, the carriage is brought back to the faces.
+  car.pos = [car.pos[0] + 6, car.pos[1], car.pos[2] + 4];
+  solveMates([base, car], [m], geomOf, 50, "car");
+  near([car.pos[0], car.pos[2], car.pos[1]], [car.pos[0], car.pos[2], y0 + 15]);
+  near([world(car, [0, 0, 0])[2], world(car, [0, 0, 5])[0]], [10, 20]);
+});
+
+// A shaft on a hinge in a fixed frame, and a nut on the shaft; the screw mate ties the turn of the shaft to the slide of the nut.
+const screwbox = (more: Partial<Mate> = {}) => {
+  const base = inst("base", [0, 0, 0], [0, 0, 0, 1], true);
+  const shaft = inst("shaft", [10, 5, 0]);
+  const nut = inst("nut", [10, 5, 20]);
+  const mates = [mate("hg", "hinge", end("shaft", "pin"), end("base", "hole1")), mate("ax", "axis", end("nut", "pin"), end("shaft", "pin")), mate("sc", "screw", end("shaft", "pin"), end("nut", "pin"), { pitch: 2, ...more })];
+  assert.deepEqual(solveMates([base, shaft, nut], mates, geomOf).errors, {});
+  return { base, shaft, nut, mates, all: [base, shaft, nut] };
+};
+
+test("a screw mate: a turn of the shaft slides the nut by the pitch, and a slide of the nut turns the shaft", () => {
+  const { shaft, nut, mates, all } = screwbox();
+  near(nut.pos, [10, 5, 20]);
+  turnBy(shaft, 180);
+  let r = solveMates(all, mates, geomOf, 50, "shaft");
+  assert.deepEqual(r.errors, {});
+  assert.deepEqual(r.moved, ["nut"]);
+  near(nut.pos, [10, 5, 21]); // half a turn at 2 mm for one turn
+  // Past a whole turn the count goes on.
+  for (let k = 0; k < 3; k++) {
+    turnBy(shaft, 120);
+    solveMates(all, mates, geomOf, 50, "shaft");
+  }
+  near(nut.pos, [10, 5, 23]);
+  near(mates[2].turn!, [540, 3], 1e-6);
+  // The nut pulled by hand: the shaft turns by the matching amount, about its own line.
+  nut.pos = [10, 5, 25];
+  r = solveMates(all, mates, geomOf, 50, "nut");
+  assert.deepEqual(r.errors, {});
+  sameTurn(turnZ(shaft), 900);
+  near(shaft.pos, [10, 5, 0]);
+  near(nut.pos, [10, 5, 25]);
+  // Reversed, the nut goes the other way.
+  const rev = screwbox({ flip: true });
+  turnBy(rev.shaft, 90);
+  solveMates(rev.all, rev.mates, geomOf, 50, "shaft");
+  near(rev.nut.pos, [10, 5, 19.5]);
+});
+
+// A pinion on a hinge above a rack that lies on a fixed base: the pinion turns about Y, the rack slides along X.
+const rackbox = (more: Partial<Mate> = {}) => {
+  const base = inst("base", [0, 0, 0], [0, 0, 0, 1], true);
+  const pinion = inst("pinion", [0, 5, 0]);
+  const rack = inst("rack", [30, -20, 10]);
+  const mates = [
+    mate("hg", "hinge", end("pinion", "shaftY"), end("base", "bore")),
+    mate("fl", "flat", end("rack", "bottom"), end("base", "top")),
+    mate("rk", "rack", end("pinion", "shaftY"), end("rack", "rackTop"), more),
+  ];
+  assert.deepEqual(solveMates([base, pinion, rack], mates, geomOf).errors, {});
+  return { base, pinion, rack, mates, all: [base, pinion, rack] };
+};
+const turnY = (i: AsmInstance) => {
+  const x = rotate(i.quat, [1, 0, 0]);
+  return (Math.atan2(-x[2], x[0]) * 180) / Math.PI;
+};
+
+test("a rack mate: the pinion turns the rack by the pitch circle, and the rack turns the pinion", () => {
+  const { pinion, rack, mates, all } = rackbox();
+  const x0 = rack.pos[0];
+  const per = 2 * Math.PI * 5; // mm of rack for one turn of the pinion: the pitch circle (radius 5)
+  // A quarter turn about +Y moves the rim at the bottom of the pinion toward -X, and the rack with it.
+  pinion.quat = mulQuat(axisQuat([0, 1, 0], 90), pinion.quat);
+  let r = solveMates(all, mates, geomOf, 50, "pinion");
+  assert.deepEqual(r.errors, {});
+  assert.deepEqual(r.moved, ["rack"]);
+  near([rack.pos[0]], [x0 - per / 4], 1e-6);
+  near([world(rack, [0, 0, 10])[2]], [20]); // the rack stays on the base
+  // The rack pushed by hand turns the pinion on its center line.
+  rack.pos = [rack.pos[0] + 5, rack.pos[1], rack.pos[2]];
+  r = solveMates(all, mates, geomOf, 50, "rack");
+  assert.deepEqual(r.errors, {});
+  near([turnY(pinion)], [90 - (5 / per) * 360], 1e-6);
+  near(pinion.pos, [0, 0, 25]);
+  // A pitch of one's own, and reversed.
+  const rb = rackbox({ pitch: 10, flip: true });
+  rb.pinion.quat = mulQuat(axisQuat([0, 1, 0], 36), rb.pinion.quat);
+  solveMates(rb.all, rb.mates, geomOf, 50, "pinion");
+  near([rb.rack.pos[0]], [30 + 1], 1e-6);
+});
+
+test("screw and rack mates are reported when the part to slide is fixed, or the pitch is zero", () => {
+  const { all, mates, shaft } = screwbox();
+  all[2].fixed = true;
+  turnBy(shaft, 30);
+  assert.ok(solveMates(all, mates, geomOf, 50, "shaft").errors.sc);
+  const z = screwbox();
+  z.mates[2].pitch = 0;
+  assert.ok(solveMates(z.all, z.mates, geomOf).errors.sc);
 });
