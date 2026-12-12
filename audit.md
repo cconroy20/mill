@@ -35,7 +35,6 @@ Needed for credible mechanical work, most important first. Items already in [TOD
 5. Assemblies: component pattern and mirror (today Copy only); limits on the turn of a hinge mate and the slide of a slider mate.
 6. STEP import through XCAF for colors, names and hierarchy (now scraped from the text). IGES in and out, which OpenCASCADE provides.
 7. Sketch: a DXF placed into a sketch on a face. An ellipse takes no offset and no dimension of its radii; midpoint and concentric take no arc of an outline.
-8. An editable part number, vendor and description per part, for the parts list.
 
 Nice to have: loft guide curves, sweep twist and guide curves, variable-thickness shell, face and full-round fillets, design tables from CSV, collision detection while dragging, surface tools, weldments, FEA.
 

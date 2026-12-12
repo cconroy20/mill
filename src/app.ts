@@ -4,6 +4,7 @@ import { AssemblyUI, assemblyFromPart } from "./asmui.ts";
 import type { AsmSession } from "./asmui.ts";
 import { emptyAssembly, isAssemblyText, parseAssembly, readMillAssembly } from "./assembly.ts";
 import { ALL_MATERIALS, MAGNETISM_LABEL } from "./materials.ts";
+import { catalogNumber } from "./purchased.ts";
 import { inertiaTables, principal, scaledTensor } from "./massprops.ts";
 import { FINISHES, lookOf } from "./looks.ts";
 import { magnetSwitch, materialGroups } from "./materialmenu.ts";
@@ -1781,6 +1782,48 @@ function renderPartInfo(): void {
   el.append(materialRow(r.volume));
   const mp = massPropsRow(r);
   if (mp) el.append(mp);
+  el.append(partPropsRow());
+}
+
+/** Whether the parts-list disclosure of the part panel is open, kept over the redraws of the panel. */
+let partPropsOpen = false;
+
+/**
+ * The part number, the description and the vendor that the parts list of an assembly shows, in a disclosure under the
+ * material. The part number is the drawing number of the title block as well.
+ */
+function partPropsRow(): HTMLElement {
+  const doc = state.doc;
+  const d = h("details", { class: "partprops", "data-key": "partprops", title: "What the parts list of an assembly shows of this part. The part number is the drawing number of the title block as well" }) as HTMLDetailsElement;
+  d.open = partPropsOpen;
+  d.addEventListener("toggle", () => (partPropsOpen = d.open));
+  const field = (key: string, label: string, get: () => string, set: (v: string | undefined) => void, placeholder: string) => {
+    const input = h("input", { "data-key": key, value: get(), placeholder, spellcheck: false, "aria-label": label }) as HTMLInputElement;
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") input.blur();
+      else if (e.key === "Escape") {
+        input.value = get();
+        input.blur();
+      }
+    });
+    input.addEventListener("change", () => {
+      const v = input.value.trim();
+      if (v !== get()) edit(() => set(v || undefined));
+    });
+    return h("label", {}, h("span", {}, label), input);
+  };
+  const number = doc.drawing?.number?.trim() || "";
+  d.append(
+    h("summary", {}, number ? `Part number ${number}` : "Part number and vendor"),
+    field("part-number", "Part number", () => state.doc.drawing?.number?.trim() || "", (v) => {
+      if (v) state.doc.drawing = { ...state.doc.drawing, number: v };
+      else if (state.doc.drawing) delete state.doc.drawing.number;
+    }, catalogNumber(doc.name) ?? "None"),
+    field("part-description", "Description", () => state.doc.description ?? "", (v) => (state.doc.description = v), doc.name || "The name of the part"),
+    field("part-vendor", "Vendor", () => state.doc.vendor ?? "", (v) => (state.doc.vendor = v), "None: made for the assembly"),
+  );
+  return d;
 }
 
 /** Center of mass, inertia tensor about it and principal moments, in a disclosure under the material row (needs a material for the density). */
@@ -2969,7 +3012,7 @@ async function vendorPart(vendor: string, pn: string): Promise<void> {
   if ("busy" in got) return void toast("A vendor window is open already", 4000);
   const text = await native.read?.(got.path);
   if (!text) return void toast(`Could not read ${got.name}`, 5000);
-  if (asm.active) await asm.addFile(got.name, text, got.path);
+  if (asm.active) await asm.addFile(got.name, text, got.path, { vendor: v.name, number: pn });
   else openText(got.name, text, got.path);
 }
 

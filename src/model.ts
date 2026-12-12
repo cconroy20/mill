@@ -763,6 +763,12 @@ export interface PartDocument {
   bodyNames?: Record<string, string>;
   /** The surface finish, for the quick render only: nothing about the shape or the mass. Machined if absent. */
   finish?: Finish;
+  /**
+   * What a parts list shows of the part besides its name and its part number (the part number is `drawing.number`,
+   * which the title block shows too): a description, and the vendor of a bought part.
+   */
+  description?: string;
+  vendor?: string;
   /** Named values that expressions in feature fields and sketch dimensions can use. */
   params?: Param[];
   /**

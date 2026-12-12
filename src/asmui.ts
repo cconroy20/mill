@@ -73,7 +73,7 @@ import { linedUp, lineReport, pairLines, placeLine, roundLines } from "./lineup.
 import { briefOf, checkFeatures, describeDoc, firstSentence } from "./assist.ts";
 import type { Pairing, Placed, RoundLine } from "./lineup.ts";
 import { shapeDoc } from "./shapes.ts";
-import { PURCHASE_DEFAULTS, catalogNumber, parsePrefixes, purchasedKind } from "./purchased.ts";
+import { PURCHASE_DEFAULTS, parsePrefixes, purchasedKind } from "./purchased.ts";
 import { openDrawingDialog } from "./drawingui.ts";
 import type { DrawingItem } from "./drawingui.ts";
 import type { AsmSheetInfo, PartMeta } from "./drawing.ts";
@@ -1606,8 +1606,9 @@ export class AssemblyUI {
   /**
    * Add a file the user chose: a Mill part, or a STEP file. A STEP file with one solid becomes one part; a STEP
    * file with several solids (an assembly from another program) becomes one part per solid, each in its place.
+   * `props` gives a part read from a STEP file of one solid its vendor and part number (a part bought by number).
    */
-  async addFile(name: string, text: string, path?: string): Promise<void> {
+  async addFile(name: string, text: string, path?: string, props?: { vendor: string; number: string }): Promise<void> {
     try {
       // A flat drawing is not a part yet: File > Open makes a profile from the outlines, to extrude into a part.
       if (outlineKind(name, text.slice(0, 4000))) return void this.deps.toast(`${name} holds flat outlines and no solid. Open the file with File > Open to make a part from the outlines, then add that part here`, 7000);
@@ -1618,7 +1619,9 @@ export class AssemblyUI {
         const read = await this.readStep(name, text.length, () => this.deps.kernel.splitSTEP(text));
         if (!read || !this.asm) return;
         if (read.split.places.length > 1) return void (await this.placeSplit(name, read.split, stepSolids(text), stepTree(text), read.lap));
-        await this.addDocument(stepPart(base, text), name, path);
+        const doc = stepPart(base, text);
+        if (props) Object.assign(doc, { vendor: props.vendor, drawing: { ...doc.drawing, number: props.number } });
+        await this.addDocument(doc, name, path);
       } else {
         const doc = JSON.parse(text);
         if (doc?.format === "mill-assembly") throw new Error("An assembly cannot be added to an assembly yet. Add the parts one by one");
@@ -2988,8 +2991,8 @@ export class AssemblyUI {
    * The lines of the parts list of a drawing of the assembly, or of the sub-assembly `groupId`, numbered from 1. Each
    * sub-assembly directly inside takes one line (unless `asParts`): sub-assemblies of one name made of the same parts
    * share a line, with their count. The parts placed outside them follow, in the order of the parts list of the
-   * assembly. A part takes the part number set on its own drawing, else the catalog number in its name; a sub-assembly
-   * takes the number set on its drawing. `unitOf` gives the line of each placement, by placement id; `massG` is the
+   * assembly. A part takes the part number set on it, else the catalog number in its name, and its description, else
+   * its name; a sub-assembly takes the number set on its drawing. `unitOf` gives the line of each placement, by placement id; `massG` is the
    * mass of the whole when each part has a mass.
    */
   drawingScope(groupId?: string, asParts = false): { items: DrawingItem[]; unitOf: Map<string, string>; massG?: number; hasSubs: boolean } {
@@ -3022,8 +3025,7 @@ export class AssemblyUI {
     }
     for (const r of this.bomRows(loose)) {
       massG = r.total === null || massG === undefined ? undefined : massG + r.total;
-      const part = asm.parts.find((p) => p.id === r.part);
-      items.push({ part: r.part, item: items.length + 1, number: part?.doc.drawing?.number?.trim() || catalogNumber(r.name) || "", name: r.name, qty: r.count, material: r.material });
+      items.push({ part: r.part, item: items.length + 1, number: r.number, name: r.description || r.name, qty: r.count, material: r.material });
     }
     return { items, unitOf, massG: items.length ? massG : undefined, hasSubs: subs.length > 0 };
   }
@@ -4279,7 +4281,8 @@ export class AssemblyUI {
     table.append(h("tr", {}, h("th", {}, "Part"), h("th", { class: "num" }, "Qty"), h("th", { class: "num" }, "Mass")));
     for (const r of rows) {
       const mag = r.magnetic ? `, ${MAGNETISM_LABEL[r.magnetic].toLowerCase()}` : "";
-      table.append(h("tr", { title: `${r.purchased === "hardware" ? "Hardware. " : r.purchased ? "Purchased. " : ""}${r.material ? r.material + mag : "No material set: open the part and choose a material to get the mass"}` }, h("td", {}, r.name), h("td", { class: "num" }, String(r.count)), h("td", { class: "num" }, r.total === null ? "" : fmtMass(r.total))));
+      const ident = [r.number && `Part number ${r.number}`, r.vendor && `from ${r.vendor}`].filter(Boolean).join(", ");
+      table.append(h("tr", { title: `${ident ? ident + ". " : ""}${r.description ? r.description + ". " : ""}${r.purchased === "hardware" ? "Hardware. " : r.purchased ? "Purchased. " : ""}${r.material ? r.material + mag : "No material set: open the part and choose a material to get the mass"}` }, h("td", {}, r.name), h("td", { class: "num" }, String(r.count)), h("td", { class: "num" }, r.total === null ? "" : fmtMass(r.total))));
     }
     const known = rows.filter((r) => r.total !== null);
     table.append(h("tr", { class: "total" }, h("td", {}, "Total"), h("td", { class: "num" }, String(rows.reduce((s, r) => s + r.count, 0))), h("td", { class: "num" }, known.length ? fmtMass(known.reduce((s, r) => s + r.total!, 0)) : "")));

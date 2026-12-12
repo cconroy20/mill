@@ -31,4 +31,22 @@ await step("inches give lb·in²", async () => {
   assert.match(text, /0\.01117|0\.01118/);
 });
 
+await step("the part number, description and vendor are typed in the part panel and undone", async () => {
+  const props = page.locator("#partinfo details.partprops");
+  await props.locator("summary").click();
+  const type = async (key, text) => { const f = page.locator(`#partinfo input[data-key="${key}"]`); await f.fill(text); await f.press("Enter"); await waitBuild(); };
+  await type("part-number", "BR-104");
+  await type("part-description", "Base plate");
+  await type("part-vendor", "Misumi");
+  const got = await page.evaluate(() => { const d = window.mill.state.doc; return [d.drawing?.number, d.description, d.vendor]; });
+  assert.deepEqual(got, ["BR-104", "Base plate", "Misumi"]);
+  assert.ok(await props.evaluate((d) => d.open), "the disclosure stays open over the redraw");
+  assert.match(await props.locator("summary").textContent(), /Part number BR-104/);
+  await shot("massprops-partprops");
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("Meta+z"); await waitBuild();
+  assert.equal(await page.evaluate(() => window.mill.state.doc.vendor), undefined);
+  assert.equal(await page.evaluate(() => window.mill.state.doc.description), "Base plate");
+});
+
 await finish();
