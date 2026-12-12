@@ -2,16 +2,12 @@
 // end of the slot to the other but no further; Hold switches to an axis mate and back; Limits on a flat mate gives
 // Min and Max, and a part dragged past Max comes back to Max.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, makeSt, nearAbs, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-matelimits-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; const a = m.asm; return ${expr}; })()`);
+const step = makeStep("matelimits-");
+const st = makeSt("s", "a");
 const quiet = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
-const near = (got, want, tol = 1e-6) => assert.ok(Math.abs(got - want) < tol, `${got} is not ${want}`);
+const near = nearAbs(1e-6, true);
 // A plate 60 x 30 x 6 with a slot 8 mm wide from x = 15 to x = 45 along its middle, and a pin 6 mm across, 20 long.
 const plate = { format: "mill-part", version: 1, name: "Plate", units: "mm", features: [
   { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 30, y: 15, w: 60, h: 30 }, { type: "slot", x1: 15, y1: 15, x2: 45, y2: 15, r: 4 }] },
@@ -28,8 +24,7 @@ const HELP = `
 const ev = (expr) => page.evaluate(`(() => { const m = window.mill; const a = m.asm; ${HELP} return ${expr}; })()`);
 const setPos = async (k, v) => { const f = page.locator(`#inspector input[data-key="p${k}"]`); await f.fill(String(v)); await f.press("Enter"); await settle(250); };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((d) => window.mill.setDocument(d), plate); await quiet();
 await page.evaluate(() => window.mill.runCommand("new-assembly"));
 await page.waitForFunction(() => window.mill.asm.active && document.querySelectorAll("#tree .row").length === 1, null, { timeout: 30000 });
@@ -99,7 +94,4 @@ await step("Limits on a flat mate gives Min and Max, and a part moved past Max c
   await shot("matelimits-2-range");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

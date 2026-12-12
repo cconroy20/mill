@@ -1,14 +1,10 @@
 // Assemblies, stage 3 and 4: overlap check, parts list, STEP export of the assembly, and a STEP assembly brought in as separate parts.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, url, makeStep, makeSt, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-asmcheck-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; const a = m.asm; return ${expr}; })()`);
+const step = makeStep("asmcheck-");
+const st = makeSt("s", "a");
 const quiet = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
 const bar = { format: "mill-part", version: 1, name: "Bar", units: "mm", material: { name: "Aluminum 6061-T6", density: 2.7 }, features: [
   { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 30, h: 10 }] },
@@ -19,8 +15,7 @@ const place = async (name, pos) => {
   for (let k = 0; k < 3; k++) { const f = page.locator(`#inspector input[data-key="p${k}"]`); await f.fill(String(pos[k])); await f.press("Enter"); await settle(150); }
 };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((text) => window.mill.setDocument(JSON.parse(text)), fs.readFileSync(new URL("../public/default-part.mill", import.meta.url), "utf8"));
 await quiet();
 await page.evaluate(() => window.mill.runCommand("new-assembly"));
@@ -289,7 +284,4 @@ await step("File > Open on a STEP file with several solids opens an assembly in 
   assert.equal(await st("m.tabs.list().find((t) => t.active).kind"), "assembly");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

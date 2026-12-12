@@ -4,13 +4,9 @@
 // the control in use, follows the steps into the assembly tab, and says where the tutorial goes on when another tab
 // is in view.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, makeStep, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-tutorial-${name.replace(/\W+/g, "_")}`); }
-};
+const step = makeStep("tutorial-");
 const card = () => page.evaluate(() => ({
   index: window.mill.tour.index(),
   title: document.querySelector("#tour h4")?.firstChild?.textContent ?? null,
@@ -42,8 +38,7 @@ const asmState = () => page.evaluate(() => {
 });
 const titles = ["Draw a profile", "Set the thickness", "Turn the view", "Zoom in and out", "Cut through the plate", "Add a counterbored hole", "Round the top edges", "Change a feature", "Name a value", "Look inside", "Measure", "Choose a material", "Render the part", "Make a drawing", "Start an assembly", "Add a screw", "Add a dowel pin", "Mate the pin", "Explode the assembly", "Check for overlaps", "Ask Claude"];
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await settle(600);
 let home;
 
@@ -380,7 +375,4 @@ await step("Esc ends the tutorial once nothing else is open", async () => {
   assert.equal(await page.locator("#tour").count(), 0);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

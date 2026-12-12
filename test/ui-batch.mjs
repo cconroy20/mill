@@ -2,14 +2,10 @@
 // size from which an assembly counts as large is lowered for the test. Picking, selection, moves, the exploded
 // view, hiding, the quick render and the section view work on parts in a batch as on any part.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, makeStep, makeSt, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail-batch-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const v = m.viewer; const a = m.asm; return ${expr}; })()`);
+const step = makeStep("batch-", 5);
+const st = makeSt("v", "a");
 const shown = (n) => page.waitForFunction((n) => window.mill.asm.active && window.mill.viewer.placed.size === n, n, { timeout: 60000 });
 const XY = { kind: "base", name: "XY" };
 const block = (name, w, d, hgt) => ({ format: "mill-part", version: 1, name, units: "mm", features: [
@@ -33,8 +29,7 @@ const at = (id) => page.evaluate((id) => {
 const batches = () => st("v.asmGroup.children.filter((o) => o.isInstancedMesh && o.userData.batch?.mesh === o).map((o) => o.count)");
 const tintOf = (id) => st(`(() => { const o = v.placed.get(${JSON.stringify(id)}); const c = new o.color.constructor(); o.batch.mesh.getColorAt(o.index, c); return c.getHexString(); })()`);
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate(() => localStorage.setItem("mill-batch-from", "4"));
 await page.evaluate((text) => window.mill.runCommand("open-document", { name: "row.millasm", text, path: null }), JSON.stringify(rig));
 await shown(7); await settle(500);
@@ -166,7 +161,4 @@ await step("the copies of a heavy part are drawn in groups by place; tint, moves
   await page.evaluate(() => localStorage.removeItem("mill-group-triangles"));
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish({ style: "colon" });

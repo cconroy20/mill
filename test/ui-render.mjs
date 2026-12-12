@@ -1,12 +1,8 @@
 // Rendering checks: compares what is drawn on screen with what the geometry says should be there.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 4).join(" | ")}`); await shot(`fail-render-${name.replace(/\W+/g, "_")}`); }
-};
+const step = makeStep("render-", 4);
 const load = async (features) => {
   await page.evaluate((features) => window.mill.setDocument({ format: "mill-part", version: 1, name: "render", units: "mm", features }), features);
   await page.waitForFunction(() => window.mill.state.result && !window.mill.viewer.animating, null, { timeout: 20000 });
@@ -38,10 +34,7 @@ const box = [
   { id: "e", type: "extrude", name: "e", sketch: "s", distance: 30, op: "add" },
 ];
 
-await page.goto(url);
-await page.evaluate(() => localStorage.clear());
-await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 
 await step("silhouette area matches the projected area in the standard views", async () => {
   await load(box);
@@ -143,7 +136,4 @@ await step("mesh shown equals the mesh the kernel produced (counts and bounds)",
   for (let i = 0; i < 3; i++) { near(r.min[i] + 1000, r.bbox.min[i] + 1000, 1e-6); near(r.max[i] + 1000, r.bbox.max[i] + 1000, 1e-6); }
 });
 
-console.log(results.join("\n"));
-console.log("console errors:", errors.length ? errors : "none");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish({ style: "array" });

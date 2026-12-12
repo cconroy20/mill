@@ -1,15 +1,10 @@
 // Identify as Hole: a cut of circles becomes a Hole feature, with a screw size, in the place of the cut. Tools >
 // Identify Holes does so for every cut of circles in the part at once, and for the round holes of an imported solid.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, url, makeStep, st, makeWaitBuild, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-identifyhole-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(900); };
+const step = makeStep("identifyhole-");
+const waitBuild = makeWaitBuild(900);
 const XY10 = { kind: "base", name: "XY", offset: 10 };
 const plate = [
   { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 80, h: 50 }] },
@@ -165,7 +160,4 @@ await step("a STEP solid opens with its round holes as Hole features, and the pa
   assert.deepEqual(await st("s.doc.features.map((f) => f.id)"), ["im"]);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

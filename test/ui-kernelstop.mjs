@@ -1,21 +1,15 @@
 // A geometry kernel that stops: the app says so, starts a new kernel, and the next change builds the part again.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, browser, server, url, results, makeStep, st, boot } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-kernelstop-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
+const step = makeStep("kernelstop-");
 const height = () => st("s.result?.bbox ? +(s.result.bbox.max[2] - s.result.bbox.min[2]).toFixed(4) : null");
 const doc = (d) => ({ format: "mill-part", version: 1, name: "block", units: "mm", features: [
   { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 20, h: 10 }] },
   { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: d, op: "add" },
 ] });
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((d) => window.mill.setDocument(d), doc(10));
 await page.waitForFunction(() => window.mill.state.result?.mesh, null, { timeout: 30000 }); await settle(300);
 

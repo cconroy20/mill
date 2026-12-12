@@ -1,12 +1,8 @@
 // One Extrude tool: the two-way arrow adds material when dragged away from the part and cuts when dragged into the part.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, makeWaitBuild, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 4).join(" | ")}`); await shot(`fail-extrude-${name.replace(/\W+/g, "_")}`); }
-};
+const step = makeStep("extrude-", 4);
 const XY = { kind: "base", name: "XY" };
 // Block 40 x 40 x 20 (vol 32000) with a 10 x 10 pad, 5 high, on top (vol 500).
 const doc = [
@@ -17,12 +13,11 @@ const doc = [
 ];
 const feat = (id) => page.evaluate((id) => { const f = window.mill.state.doc.features.find((g) => g.id === id); return { op: f.op, distance: f.distance, name: f.name }; }, id);
 const vol = () => page.evaluate(() => window.mill.state.result.volume);
-const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
+const waitBuild = makeWaitBuild(700);
 const knob = async () => { const b = await page.locator("#extrude-knob").boundingBox(); assert.ok(b, "handle is shown"); return [b.x + b.width / 2, b.y + b.height / 2]; };
 const drag = async (dy) => { const c = await knob(); await page.mouse.move(c[0], c[1]); await page.mouse.down(); await page.mouse.move(c[0], c[1] + dy, { steps: 10 }); await page.mouse.up(); await waitBuild(); };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((features) => { window.__r = window.mill.state.result; window.mill.setDocument({ format: "mill-part", version: 1, name: "extrude", units: "mm", features }); }, doc);
 await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__r, null, { timeout: 30000 });
 await waitBuild();
@@ -135,7 +130,4 @@ await step("End 2 Up to next grows the second direction of a pad until it meets 
   assert.ok(Math.abs(await vol() - (32000 + 100 * 10)) < 1e-3, "5 mm each way, short of the block");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

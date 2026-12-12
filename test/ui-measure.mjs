@@ -1,12 +1,8 @@
 // Measure tool: real mouse clicks on faces, edges and corners; the panel text and the drawn annotation.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, url, makeStep, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 14).join(" | ")}`); await shot(`fail-measure-${name.replace(/\W+/g, "_")}`); }
-};
+const step = makeStep("measure-", 14);
 await page.goto(url);
 await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
 // A 60 x 40 x 20 block (z 0 to 20), a boss of radius 8 on top (z 20 to 30) at x = 15, a through hole of radius 5 at x = -15.
@@ -143,7 +139,4 @@ await step("leaving the mode restores normal picking", async () => {
   assert.equal(await page.evaluate(() => window.mill.state.sel.length), 1, "a click selects a face again");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

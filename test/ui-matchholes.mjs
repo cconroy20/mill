@@ -1,14 +1,10 @@
 // Match Holes: a plate laid on a base with four tapped M4 holes takes four M4 clearance holes, from the menu of the
 // part and from Tools; the holes then line up, a second match adds nothing, and one undo takes the holes away.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, makeSt, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-matchholes-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; const a = m.asm; return ${expr}; })()`);
+const step = makeStep("matchholes-");
+const st = makeSt("s", "a");
 const quiet = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
 const box = (name, w, d, h, extra = []) => ({ format: "mill-part", version: 1, name, units: "mm", features: [
   { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: w / 2, y: d / 2, w, h: d }] },
@@ -18,8 +14,7 @@ const box = (name, w, d, h, extra = []) => ({ format: "mill-part", version: 1, n
 const tapped = { id: "h", type: "hole", name: "Hole 1", face: { c: [30, 20, 10], n: [0, 0, 1] }, positions: [[10, 10], [50, 10], [10, 30], [50, 30]],
   kind: "tapped", standard: "iso", size: "M4", fit: "normal", diameter: 3.3, throughAll: false, depth: 10, threadDepth: 8, thread: "M4x0.7" };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((d) => window.mill.setDocument(d), box("Base", 60, 40, 10, [tapped]));
 await quiet();
 await page.evaluate(() => window.mill.runCommand("new-assembly"));
@@ -60,7 +55,4 @@ await step("one undo takes the holes away", async () => {
   assert.equal(await st("a.asm.parts.find((p) => p.name === 'Plate').doc.features.some((f) => f.type === 'hole')"), false);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

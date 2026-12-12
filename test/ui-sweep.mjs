@@ -1,14 +1,9 @@
 // The Sweep tool: a cross-section drawn in one profile carried along the path drawn in another.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, makeStep, st, makeWaitBuild, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-sweep-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(900); };
+const step = makeStep("sweep-");
+const waitBuild = makeWaitBuild(900);
 const bend = { type: "path", pts: [{ id: 1, x: 0, y: 0 }, { id: 2, x: 30, y: 0 }, { id: 3, x: 50, y: 20 }, { id: 4, x: 50, y: 30 }], segs: [{ id: 10, a: 1, b: 2 }, { id: 11, a: 2, b: 3, bulge: Math.tan(Math.PI / 8) }, { id: 12, a: 3, b: 4 }], next: 20 };
 const doc = { format: "mill-part", version: 1, name: "handle", units: "mm", features: [
   { id: "p", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [bend] },
@@ -16,8 +11,7 @@ const doc = { format: "mill-part", version: 1, name: "handle", units: "mm", feat
 ] };
 const tube = Math.PI * 9 * (30 + (Math.PI / 2) * 20 + 10);
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 
 await step("with one profile the tool says what a sweep needs", async () => {
   await page.evaluate((d) => window.mill.setDocument({ ...d, features: d.features.slice(0, 1) }), doc); await waitBuild();
@@ -95,7 +89,4 @@ await step("Loft: a plane offset set in the panel of a profile, then a cone thro
   assert.deepEqual(await st("s.doc.features.map((f) => f.id)"), ["b"]);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

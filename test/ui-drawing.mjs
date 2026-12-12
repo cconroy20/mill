@@ -1,14 +1,10 @@
 // Drawing dialog: preview, options, per-dimension control, PDF and DXF export, and persistence in the part.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, boot, finish } from "./ui.mjs";
 
 fs.mkdirSync("test/shots", { recursive: true });
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 4).join(" | ")}`); await shot(`fail-drawing-${name.replace(/\W+/g, "_")}`); }
-};
+const step = makeStep("drawing-", 4);
 const XY = { kind: "base", name: "XY" };
 const doc = [
   { id: "s1", type: "sketch", name: "Sketch 1", plane: XY, profiles: [
@@ -35,8 +31,7 @@ const grab = async (button) => {
   return { name: dl.suggestedFilename(), data: fs.readFileSync(await dl.path()) };
 };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((features) => { window.__r = window.mill.state.result; window.mill.setDocument({ format: "mill-part", version: 1, name: "Mounting block", units: "mm", features }); }, doc);
 await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__r, null, { timeout: 30000 });
 await settle(800);
@@ -365,7 +360,4 @@ await step("shortcuts of the application stay out while the dialog is open", asy
   await page.click("#dd-close");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

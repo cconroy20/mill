@@ -1,17 +1,12 @@
 // The button at the top of the feature list folds the left panel to a small square at the upper left, so the view gets the room.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail-leftfold-${name.replace(/\W+/g, "_")}`); }
-};
+const step = makeStep("leftfold-", 5);
 const width = (id) => page.evaluate((i) => document.getElementById(i).getBoundingClientRect().width, id);
 const folded = () => page.evaluate(() => document.getElementById("app").classList.contains("leftfolded"));
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await settle(500);
 const open = { left: await width("left"), view: await width("viewport") };
 
@@ -60,7 +55,4 @@ await step("the tutorial opens a folded panel, since its steps point at the feat
   assert.equal(await folded(), false);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

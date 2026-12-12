@@ -1,13 +1,9 @@
 // The quick render: no edge lines, grid or axes; the look of the material and of the finish; a shadow on the floor; parts of an assembly.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, url, makeStep, makeSt, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail-quickrender-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; const v = m.viewer; const a = m.asm; return ${expr}; })()`);
+const step = makeStep("quickrender-", 5);
+const st = makeSt("s", "v", "a");
 const quiet = async () => { await page.waitForFunction(() => window.mill.state.result && !window.mill.viewer.animating, null, { timeout: 20000 }); await settle(500); };
 const XY = { kind: "base", name: "XY" };
 const part = (extra = {}) => ({ format: "mill-part", version: 1, name: "block", units: "mm", ...extra, features: [
@@ -26,8 +22,7 @@ const look = () => page.evaluate(() => {
   return { rgb: m.map((c) => c / n), faint, solid };
 });
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 
 await step("Render takes the edge lines, the grid and the axes away, and the button brings them back", async () => {
   await load();
@@ -384,7 +379,4 @@ await step("in an assembly the colors of the render come from the materials, whi
   assert.deepEqual(await st("[...v.placed.values()].map((o) => '#' + o.color.getHexString())"), colors);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish({ style: "colon" });

@@ -2,16 +2,11 @@
 // plane in the view, a mirror across the plane, an axis on a picked edge with a pattern around the axis, and the
 // features that go with a deleted plane.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, makeStep, st, makeWaitBuild, nearAbs, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-datums-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
-const near = (got, want, tol = 1e-6) => assert.ok(Math.abs(got - want) < tol, `${got} is not ${want}`);
+const step = makeStep("datums-");
+const waitBuild = makeWaitBuild(700);
+const near = nearAbs(1e-6, true);
 // The page coordinates of a point of the model.
 const screen = (p) => page.evaluate((p) => { const v = window.mill.viewer; const q = v.project(p); const r = v.dom.getBoundingClientRect(); return [r.left + q[0], r.top + q[1]]; }, p);
 const menu = async (item) => {
@@ -24,8 +19,7 @@ const doc = { format: "mill-part", version: 1, name: "block", units: "mm", featu
   { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 10, op: "add" },
 ] };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((d) => window.mill.setDocument(d), doc); await waitBuild();
 
 await step("Datum > Plane with the top face selected makes a plane 10 above the face", async () => {
@@ -134,7 +128,4 @@ await step("the reference planes are hidden in the Render view and while a profi
   assert.equal(await st("m.viewer.datumGroup.visible"), true);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

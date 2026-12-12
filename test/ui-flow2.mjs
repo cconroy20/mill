@@ -1,18 +1,12 @@
 // Second interaction test: shell, pattern, mirror, revolve, errors, suppress, delete.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, st, skPt, worldPt, click, idle, waitRebuild as waitBuild, nearRel, boot, finish } from "./ui.mjs";
 const results = [];
 const step = async (name, fn) => {
   try { await fn(); results.push(`ok   ${name}`); }
   catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail2-${name.replace(/\W+/g, "_")}`); }
 };
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const idle = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(120); };
-const worldPt = async (w) => page.evaluate((w) => { const m = window.mill; const p = m.viewer.project(w); const r = m.viewer.dom.getBoundingClientRect(); return [r.left + p[0], r.top + p[1]]; }, w);
-const skPt = async (x, y) => page.evaluate(([x, y]) => { const m = window.mill; const f = m.sketcher.frame; const w = [f.o[0] + f.x[0] * x + f.y[0] * y, f.o[1] + f.x[1] * x + f.y[1] * y, f.o[2] + f.x[2] * x + f.y[2] * y]; const p = m.viewer.project(w); const r = m.viewer.dom.getBoundingClientRect(); return [r.left + p[0], r.top + p[1]]; }, [x, y]);
-const click = async (p) => { await page.mouse.move(p[0], p[1]); await page.mouse.click(p[0], p[1]); await settle(120); };
-const waitBuild = async () => { const n = await st("m.rebuildCount()"); await page.waitForFunction((n) => window.mill.rebuildCount() > n, n, { timeout: 15000 }).catch(() => {}); await settle(150); };
-const near = (a, b, tol = 1e-6) => assert.ok(Math.abs(a - b) < tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-6, true);
 const load = async (features) => { await page.evaluate((features) => window.mill.setDocument({ format: "mill-part", version: 1, name: "flow2", units: "mm", features }), features); await page.waitForFunction(() => window.mill.state.result && !window.mill.viewer.animating, null, { timeout: 20000 }); await settle(400); };
 const typeField = async (key, text) => { await page.click(`input[data-key="${key}"]`); await page.keyboard.press("Meta+a"); await page.keyboard.type(text); await page.keyboard.press("Enter"); await waitBuild(); };
 const XY = { kind: "base", name: "XY" };
@@ -21,8 +15,7 @@ const block = [
   { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 20, op: "add" },
 ];
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 
 await step("shell: select the top face, click Shell, set the wall", async () => {
   await load(block);
@@ -413,7 +406,4 @@ await step("a drag that starts on the part turns the view about the point under 
   assert.ok(Math.hypot(dir2[0] - dir1[0], dir2[1] - dir1[1], dir2[2] - dir1[2]) > 0.1, "the view turned off the part too");
 });
 
-console.log(results.join("\n"));
-console.log("console errors:", errors.length ? errors : "none");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish({ style: "array" });

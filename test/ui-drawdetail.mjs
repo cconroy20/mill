@@ -2,13 +2,9 @@
 // a thread named on a diameter callout; the detail the sheet makes of a set of narrow grooves, moved and hidden; a
 // crowded view drawn apart at a larger scale, set back to the sheet scale in the panel and moved by itself.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-drawdetail-${name.replace(/\W+/g, "_")}`); }
-};
+const step = makeStep("drawdetail-");
 const XY = { kind: "base", name: "XY" };
 const doc = [
   { id: "s1", type: "sketch", name: "Sketch 1", plane: XY, profiles: [
@@ -31,8 +27,7 @@ const viewPoint = (name, u, v) => page.evaluate(([name, u, v]) => {
   return [p.x, p.y];
 }, [name, u, v]);
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((features) => { window.__r = window.mill.state.result; window.mill.setDocument({ format: "mill-part", version: 1, name: "Plate", units: "mm", features }); }, doc);
 await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__r, null, { timeout: 30000 });
 await settle(800);
@@ -190,7 +185,4 @@ await step("a crowded end view is drawn apart at a larger scale; the panel sets 
   await page.click("#dd-layout");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

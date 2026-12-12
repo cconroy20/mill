@@ -2,23 +2,18 @@
 // under the part name switches, a name can be typed over; in an assembly a copy of the part takes another
 // configuration and becomes a part of its own.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, makeSt, nearAbs, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-configs-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; const a = m.asm; return ${expr}; })()`);
+const step = makeStep("configs-");
+const st = makeSt("s", "a");
 const quiet = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
-const near = (got, want, tol = 1e-6) => assert.ok(Math.abs(got - want) < tol, `${got} is not ${want}`);
+const near = nearAbs(1e-6, true);
 const doc = { format: "mill-part", version: 1, name: "Bar", units: "mm", params: [{ name: "L", expr: "40" }], features: [
   { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 10, h: 10 }] },
   { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 40, op: "add", exprs: { distance: "L" } },
 ] };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((d) => window.mill.setDocument(d), doc); await quiet();
 await page.evaluate(() => window.mill.params.toggle(true)); await settle(200);
 
@@ -66,7 +61,4 @@ await step("in an assembly, a copy set to Default becomes a part of its own", as
   await shot("configs-2-assembly");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

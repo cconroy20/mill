@@ -1,13 +1,8 @@
 // The start: Mill opens an empty part; the part of the last session is kept aside and can be reopened.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, url, makeStep, st, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-default-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
+const step = makeStep("default-");
 const plain = url.replace("?empty", "");
 
 await step("a start opens an empty part", async () => {
@@ -98,7 +93,4 @@ await step("a STEP file opens in place of the empty part", async () => {
   assert.deepEqual(await tabs(), ["part:plate"]);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

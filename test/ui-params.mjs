@@ -1,15 +1,10 @@
 // Named parameters: the Parameters panel, expressions in feature fields and sketch dimensions, renaming, undo.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, st, makeWaitBuild, nearRel, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail-params-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
-const near = (a, b, tol = 1e-6) => assert.ok(Math.abs(a - b) < tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const step = makeStep("params-", 5);
+const waitBuild = makeWaitBuild(700);
+const near = nearRel(1e-6, true);
 const type = async (sel, text) => { await page.locator(sel).click(); await page.keyboard.press("Meta+a"); await page.keyboard.type(text); await page.keyboard.press("Enter"); await waitBuild(); };
 const XY = { kind: "base", name: "XY" };
 // Plate 60 x 40 x 5 with one hole of radius 3, located by a horizontal dimension of 15 from the lower left corner.
@@ -20,8 +15,7 @@ const doc = { format: "mill-part", version: 1, name: "params", units: "mm", feat
 ] };
 const AREA = 2400 - Math.PI * 9;
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((d) => { window.__r = window.mill.state.result; window.mill.setDocument(d); }, doc);
 await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__r, null, { timeout: 30000 });
 await waitBuild();
@@ -152,7 +146,4 @@ await step("parameters are saved with the part and come back on reload", async (
   assert.equal(await page.locator("#params .pm-row").count(), 2);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

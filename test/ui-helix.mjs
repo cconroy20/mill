@@ -1,21 +1,15 @@
 // The Helix tool: a helix about the center of a circle, drawn as a curve, and a sweep along it.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, makeStep, st, makeWaitBuild, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-helix-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(900); };
+const step = makeStep("helix-");
+const waitBuild = makeWaitBuild(900);
 const R = 10;
 const axis = { id: "a", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "circle", x: 0, y: 0, r: R }] };
 const section = { id: "s", type: "sketch", name: "Profile 2", plane: { kind: "base", name: "XZ" }, profiles: [{ type: "circle", x: R, y: 0, r: 0.5 }] };
 const doc = (features) => ({ format: "mill-part", version: 1, name: "spring", units: "mm", features });
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 
 // Helix is in the Datum menu of the top bar.
 const helix = async () => { await page.click('[data-tool="Datum"]'); await page.click('#menu button:has-text("Helix")'); };
@@ -75,7 +69,4 @@ await step("deleting the circle takes the helix and the sweep with it", async ()
   assert.deepEqual(await st("s.doc.features.map((f) => f.id)"), ["s"]);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

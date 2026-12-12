@@ -1,15 +1,10 @@
 // The Claude box in the app, with canned answers in place of Claude: open the box, send a request, see the part,
 // undo, and see a failure reported without a change to the part.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, browser, makeStep, st, makeWaitBuild, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-assist-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
+const step = makeStep("assist-");
+const waitBuild = makeWaitBuild(700);
 // The short line of the answer that makes the cube: the features added, and the name Claude gave the part.
 const BRIEF_CUBE = "Sketch 1, Extrude 1 and Chamfer 1 added; renamed Cube";
 const cube = [
@@ -20,8 +15,7 @@ const answer = (o) => "```json\n" + JSON.stringify(o) + "\n```";
 const setAnswers = (list) => page.evaluate((list) => { window.__asked = []; let k = 0; window.mill.assist.setAsk(async (sys, prompt) => { window.__asked.push(prompt); await new Promise((r) => setTimeout(r, 150)); return list[Math.min(k++, list.length - 1)]; }); }, list);
 const send = async (text) => { await page.locator("#assist-input").fill(text); await page.keyboard.press("Enter"); await page.waitForFunction(() => !document.querySelector("#assist").classList.contains("busy"), null, { timeout: 30000 }); await waitBuild(); };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await settle(500);
 
 await step("in the browser the box says where Claude is available", async () => {
@@ -84,7 +78,4 @@ await step("an answer that does not build is reported and the part stays as befo
   await shot("assist-2-failed");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

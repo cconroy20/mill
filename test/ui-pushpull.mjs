@@ -1,21 +1,15 @@
 // The Push/Pull tool: select a flat face, click Push/Pull, drag the arrow or type a distance.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, url, makeStep, st, makeWaitBuild, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-pushpull-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(900); };
+const step = makeStep("pushpull-");
+const waitBuild = makeWaitBuild(900);
 const size = () => st("s.result.bbox.max.map((v, i) => +(v - s.result.bbox.min[i]).toFixed(4))");
 const knob = async () => { const b = await page.locator("#pushpull-knob").boundingBox(); assert.ok(b, "handle is shown"); return [b.x + b.width / 2, b.y + b.height / 2]; };
 const pick = (filter) => page.evaluate((src) => { const m = window.mill; const f = m.state.result.faces.filter(new Function("q", `return ${src}`))[0]; m.state.sel = [{ kind: "face", id: f.id }]; m.viewer.setSelection(m.state.sel); }, filter);
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 
 await step("without a selected face the tool asks for one", async () => {
   await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "block", units: "mm", features: [
@@ -96,7 +90,4 @@ await step("an imported V-block: an end face pulls out by 5 and the bevels stay"
   await shot("pushpull-2-vblock");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

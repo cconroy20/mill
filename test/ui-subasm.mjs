@@ -1,14 +1,10 @@
 // Sub-assemblies made from rows of the parts list: several rows selected, Make Sub-assembly, Dissolve, drag into a
 // sub-assembly, the handle moving a sub-assembly as one unit, and the nesting kept in the file.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, browser, server, results, makeStep, makeSt, nearAbs, boot } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail-subasm-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const v = m.viewer; const a = m.asm; return ${expr}; })()`);
+const step = makeStep("subasm-", 5);
+const st = makeSt("v", "a");
 const XY = { kind: "base", name: "XY" };
 const block = (name, w, d, hgt) => ({ format: "mill-part", version: 1, name, units: "mm", features: [
   { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w, h: d }] },
@@ -30,8 +26,7 @@ const of = (id) => st(`a.asm.instances.find((i) => i.id === ${JSON.stringify(id)
 const pos = (id) => st(`a.asm.instances.find((i) => i.id === ${JSON.stringify(id)}).pos`);
 const key = process.platform === "darwin" ? "Meta" : "Control";
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((text) => window.mill.runCommand("open-document", { name: "rig.millasm", text, path: null }), JSON.stringify(rig));
 await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.instances.length === 5 && window.mill.viewer.placed.size === 5, null, { timeout: 60000 });
 await settle(500);
@@ -177,7 +172,7 @@ await step("saving and reopening keeps the nesting", async () => {
   assert.equal(await of("a"), JSON.parse(text).instances.find((i) => i.id === "a").group ?? null);
 });
 
-function near(got, want, tol = 1e-3) { assert.ok(Math.abs(got - want) < tol, `${got} is not ${want}`); }
+const near = nearAbs(1e-3, true);
 
 console.log(results.join("\n"));
 if (errors.length) console.log("console errors:\n" + errors.join("\n"));
