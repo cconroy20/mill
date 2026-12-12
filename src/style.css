@@ -280,6 +280,7 @@ input.slide::-moz-range-thumb { width: 11px; height: 11px; border-radius: 50%; b
 .seg.magseg button { flex: 1 1 auto; height: 24px; padding: 0 8px; font-size: 12px; }
 /* A switch too wide for one row sits under its label, two choices to a row; an odd last choice takes the whole row. */
 .seg.rows { display: grid; grid-template-columns: 1fr 1fr; }
+.field.tight .seg button { padding: 0 7px; }
 .seg.rows button { white-space: nowrap; }
 .seg.rows button:last-child:nth-child(odd) { grid-column: span 2; }
 .check { display: flex; align-items: center; gap: 8px; margin: 6px 0; min-height: 26px; cursor: pointer; }

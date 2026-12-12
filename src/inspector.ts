@@ -679,26 +679,44 @@ function holePanel(el: HTMLElement, f: Extract<Feature, { type: "hole" }>, m: Mo
   holeInspector(el, f, m);
 }
 
+/** The sketches before a feature that hold a circle: the places a sketch pattern may use. */
+function placesBefore(f: Feature): SketchFeature[] {
+  const list = features();
+  return list.slice(0, list.indexOf(f)).filter((g): g is SketchFeature => g.type === "sketch" && g.profiles.some((p) => p.type === "circle"));
+}
+
 /** The fields of a pattern. */
 function patternPanel(el: HTMLElement, f: Extract<Feature, { type: "pattern" }>, m: Mode): void {
   const src = featureById(f.source);
   el.append(h("div", { class: "note" }, `Repeats ${src?.name ?? "a missing feature"}.`));
-  el.append(
-    segField("Type", [["linear", "Linear"], ["circular", "Circular"]], () => f.kind, (v) =>
-      edit(() => {
-        f.kind = v;
-        f.spacing = v === "circular" ? 360 : 20;
-        if (v === "circular") {
-          f.axis = "z";
-          // A circular pattern has no rows.
-          delete f.count2;
-          delete f.spacing2;
-          delete f.axis2;
-          delete f.datum2;
-        }
-      }),
-    ),
+  const type = segField("Type", [["linear", "Linear"], ["circular", "Circular"], ["sketch", "Sketch"]], () => f.kind, (v) =>
+    edit(() => {
+      f.kind = v;
+      f.spacing = v === "circular" ? 360 : 20;
+      if (v !== "linear") {
+        // Only a linear pattern has rows.
+        delete f.count2;
+        delete f.spacing2;
+        delete f.axis2;
+        delete f.datum2;
+      }
+      if (v === "circular") f.axis = "z";
+      if (v === "sketch") f.sketch ??= placesBefore(f)[0]?.id;
+      else delete f.sketch;
+    }),
   );
+  type.classList.add("tight"); // three choices beside the label
+  el.append(type);
+  if (f.kind === "sketch") {
+    const select = h("select", { "data-key": "pattern-sketch" }, h("option", { value: "", selected: !f.sketch }, "None"));
+    for (const sk of placesBefore(f)) select.append(h("option", { value: sk.id, selected: f.sketch === sk.id }, sk.name));
+    select.addEventListener("change", () => edit(() => (f.sketch = select.value || undefined)));
+    el.append(
+      h("div", { class: "field", title: "A copy goes to the center of each circle of this sketch, moved in the plane of the sketch from the middle of the original. A circle at the middle of the original is left out" }, h("label", {}, "Places"), select),
+      h("div", { class: "note" }, "A copy at the center of each circle of the sketch. Construction circles and circles projected from edges count."),
+    );
+    return;
+  }
   const axes = datumsBefore(f, "axis");
   el.append(
     segField<string>(f.kind === "linear" ? "Direction" : "Around", [["x", "X"], ["y", "Y"], ["z", "Z"], ...axes.map((g): [string, string] => [g.id, g.name])], () => f.datum ?? f.axis, (v) =>

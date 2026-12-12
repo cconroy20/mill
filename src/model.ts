@@ -509,7 +509,8 @@ export interface PatternFeature extends FeatureBase {
   type: "pattern";
   /** Features (extrudes, revolves or holes) whose tool bodies are repeated. */
   source: string;
-  kind: "linear" | "circular";
+  /** linear: along a line; circular: around an axis; sketch: to the centers of the circles of the sketch `sketch`. */
+  kind: "linear" | "circular" | "sketch";
   axis: "x" | "y" | "z";
   /** A reference axis of the part to repeat along or around, in place of `axis`. */
   datum?: string;
@@ -523,6 +524,12 @@ export interface PatternFeature extends FeatureBase {
   datum2?: string;
   count2?: number;
   spacing2?: number;
+  /**
+   * A pattern of kind "sketch": the sketch whose circles place the copies. Each copy is moved, in the plane of the
+   * sketch, from the middle of the original to the center of a circle; a circle at the middle of the original is
+   * left out.
+   */
+  sketch?: string;
 }
 
 // ---- Hole tool (types for src/holes.ts) ----

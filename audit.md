@@ -28,7 +28,7 @@ The wrong values, the lost work, the security items, the interface errors and mo
 
 Needed for credible mechanical work, most important first. Items already in [TODO.md](TODO.md) are left out.
 
-1. Pattern. Today one source feature (extrude, revolve or hole), linear or circular, along one axis or over a grid of two ([src/model.ts:499](src/model.ts#L499)). Missing: a sketch-driven pattern, and patterns of fillets and chamfers.
+1. Pattern. Today one source feature (extrude, revolve or hole), linear along one axis or over a grid of two, circular, or to the circles of a sketch ([src/model.ts:499](src/model.ts#L499)). Missing: patterns of fillets and chamfers, and of several features at once.
 2. Threads: cosmetic threads read by the drawing, and modeled threads.
 3. Thin extrude of an open profile, and rib.
 4. Drawings: sections on any plane, offset sections, auxiliary and break views; surface-finish symbols; user-placed datums and GD&T; hole tables.

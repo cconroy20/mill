@@ -83,6 +83,24 @@ await step("pattern a cut over a grid: Rows along adds a second direction, None 
   near(await st("s.result.volume"), (6000 - 3 * Math.PI * 9) * 8, 1e-6);
 });
 
+await step("pattern a cut to the circles of a sketch: Type Sketch picks the sketch of places", async () => {
+  await load([
+    { id: "s", type: "sketch", name: "Sketch 1", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w: 100, h: 60 }] },
+    { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 8, op: "add" },
+    { id: "sp", type: "sketch", name: "Places", plane: XY, profiles: [{ type: "circle", x: -30, y: -15, r: 1 }, { type: "circle", x: 0, y: 10, r: 1 }, { type: "circle", x: 25, y: -5, r: 1 }] },
+    { id: "s2", type: "sketch", name: "Sketch 2", plane: { kind: "face", sig: { c: [0, 0, 8], n: [0, 0, 1] } }, profiles: [{ type: "circle", x: -30, y: -15, r: 3 }] },
+    { id: "c", type: "extrude", name: "Cut 1", sketch: "s2", distance: 8, op: "cut", throughAll: true },
+  ]);
+  await page.click('.row[data-id="c"]');
+  await page.click('[data-tool="Pattern"]'); await waitBuild();
+  await page.click('#inspector .seg button:text-is("Sketch")'); await waitBuild();
+  assert.equal(await st("s.doc.features.find((f) => f.type === 'pattern').sketch"), "sp");
+  assert.equal(await page.locator('#inspector select[data-key="pattern-sketch"]').inputValue(), "sp");
+  assert.deepEqual(await st("s.result.errors"), {});
+  near(await st("s.result.volume"), (6000 - 3 * Math.PI * 9) * 8, 1e-6);
+  await settle(300); await shot("51-pattern-sketch");
+});
+
 await step("mirror", async () => {
   await load([
     { id: "s", type: "sketch", name: "Sketch 1", plane: XY, profiles: [{ type: "rect", x: 20, y: 0, w: 40, h: 30 }, { type: "circle", x: 28, y: 0, r: 6 }] },

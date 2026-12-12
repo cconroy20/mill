@@ -2808,6 +2808,7 @@ export class Engine {
     if (j < 0 || j >= index) throw new Error("The patterned feature is missing");
     const src = this.cache[j]?.tool;
     if (!src) throw new Error("The patterned feature has no geometry");
+    if (f.kind === "sketch") return this.buildSketchPattern(f, features, index, j, src, part, apply);
     const count = Math.round(f.count);
     if (!(count >= 2)) throw new Error("Count must be at least 2");
     const rows = f.kind === "linear" ? Math.max(1, Math.round(f.count2 ?? 1)) : 1;
@@ -2833,6 +2834,29 @@ export class Engine {
         copy.shape.delete();
       }
     }
+  }
+
+  /** A pattern to the centers of the circles of a sketch (see PatternFeature.sketch). */
+  private buildSketchPattern(f: PatternFeature, features: Feature[], index: number, j: number, src: Named & { op: "add" | "cut" }, part: () => any | null, apply: (copy: Named, op: "add" | "cut") => void): void {
+    const k = features.findIndex((g) => g.id === f.sketch);
+    const sk = k >= 0 && k < index ? features[k] : null;
+    if (!sk || sk.type !== "sketch") throw new Error("Choose the sketch whose circles place the copies");
+    const frame = this.cache[k]?.frame;
+    if (!frame) throw new Error("The sketch that places the copies has no plane");
+    const centers = sk.profiles.flatMap((p) => (p.type === "circle" ? [add(frame.o, add(scale(frame.x, p.x), scale(frame.y, p.y)))] : []));
+    if (!centers.length) throw new Error("The sketch that places the copies has no circles: a copy goes to the center of each circle");
+    if (centers.length > 200) throw new Error("Count is limited to 200");
+    const [lo, hi] = src.shape.boundingBox.bounds as [V3, V3];
+    const middle = scale(add(lo, hi), 0.5);
+    centers.forEach((c, n) => {
+      // The move from the middle of the original to the center, in the plane of the sketch.
+      const d = sub(c, middle);
+      const t = sub(d, scale(frame.n, dot(d, frame.n)));
+      if (Math.hypot(...t) < 1e-3) return; // the original stands there
+      const copy = this.copyTool(j, (shape) => shape.translate(t[0], t[1], t[2]), (v) => v, part, (name) => `${name}@${n + 1}`);
+      apply(copy, src.op);
+      copy.shape.delete();
+    });
   }
 
   /** Rebuild the part. Features unchanged since the last call are reused from the cache. */

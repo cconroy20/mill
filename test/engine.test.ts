@@ -788,6 +788,36 @@ test("a grid pattern of a cut: copies along two directions, with the limits on i
   eng.dispose();
 });
 
+test("a sketch pattern of a cut: a copy at the center of each circle of a sketch, none at the original", () => {
+  const eng = new Engine();
+  const feats: Feature[] = [
+    sketch("s1", XY, [{ type: "rect", x: 0, y: 0, w: 100, h: 100 }]),
+    extrude("e1", "s1", 5),
+    sketch("s2", XY, [{ type: "circle", x: -30, y: -30, r: 4 }]),
+    { id: "c", type: "extrude", name: "c", sketch: "s2", distance: 5, op: "cut", flip: true },
+    // The places: one circle on the original, two more, and a construction circle; a line does not count.
+    sketch("sp", { kind: "base", name: "XY", offset: 5 }, [
+      { type: "circle", x: -30, y: -30, r: 1 },
+      { type: "circle", x: 0, y: 0, r: 1 },
+      { type: "circle", x: 20, y: 30, r: 2 },
+      { type: "circle", x: 30, y: -20, r: 1, construction: true },
+      { type: "poly", pts: [[0, 0], [10, 10]] },
+    ]),
+    { id: "p", type: "pattern", name: "p", source: "c", kind: "sketch", sketch: "sp", axis: "x", count: 2, spacing: 20 },
+  ];
+  let r = eng.rebuild(feats);
+  healthy(r, "sketch pattern");
+  close(r.volume, 50000 - 4 * Math.PI * 16 * 5);
+  const centers = r.faces.filter((f) => f.type === "CYLINDRE").map((f) => `${Math.round(f.c[0])},${Math.round(f.c[1])}`).sort();
+  assert.deepEqual(centers, ["-30,-30", "0,0", "20,30", "30,-20"]);
+  // A pattern that names no sketch, or a sketch with no circles, says so.
+  feats[5] = { ...(feats[5] as any), sketch: undefined };
+  assert.match(eng.rebuild(feats).errors.p ?? "", /Choose the sketch/);
+  feats[5] = { ...(feats[5] as any), sketch: "s1" };
+  assert.match(eng.rebuild(feats).errors.p ?? "", /no circles/);
+  eng.dispose();
+});
+
 test("mirror about a base plane", () => {
   const eng = new Engine();
   const feats: Feature[] = [
