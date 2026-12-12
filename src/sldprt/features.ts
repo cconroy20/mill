@@ -85,6 +85,7 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (c === "moSweepCut_c" || /^Cut-Sweep\d+$/.test(n)) return "sweepcut";
   if (c === "moSweep_c" || /^(Boss-)?Sweep\d+$/.test(n)) return "sweep";
   if (c === "moCutThin_c" || /^Cut-Extrude-Thin\d+$/.test(n)) return "cut";
+  if (c === "moBossThin_c" || /^(Boss-)?Extrude-Thin\d+$/.test(n)) return "extrude";
   // Among the extrudes the record itself tells a cut from a boss, whatever the name (a feature the user renamed, or a
   // cut named Extrude).
   if (/^mo(Extrusion|ICE|Cut|Boss)_c$/.test(c) && f.record.word !== undefined) {
