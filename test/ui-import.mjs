@@ -156,7 +156,7 @@ await step("a SolidWorks part opens as an imported solid, through the file input
   // read, so that the part opens as the stored solid.
   const name = "nist_ctc_02_asme1_rc_sw1802.SLDPRT";
   const bytes = readFileSync(new URL(`./fixtures/sldprt/${name}`, import.meta.url));
-  await page.evaluate(() => { const k = window.mill.kernel; k.__features = k.sldprtFeatures; k.sldprtFeatures = async () => ({ ok: false, features: [], failed: { name: "Fillet4", reason: "Mill does not read this kind of feature yet" } }); });
+  await page.evaluate(() => { const k = window.mill.kernel; k.__features = k.sldprtFeatures; k.sldprtFeatures = async () => ({ ok: false, features: [], failed: { name: "Fillet4", reason: "Mill does not read this kind of feature yet" }, notes: [] }); });
   await page.evaluate(() => localStorage.setItem("mill-identify-holes", "1"));
   try {
   const opened = async () => {
