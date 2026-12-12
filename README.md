@@ -2,6 +2,10 @@
 
 Mill is a parametric CAD program for the desktop.  A part is built from a list of features (profiles, extrudes, holes, fillets). An assembly places parts and holds the parts together with mates.  Mill is in active development and is evolving rapidly.  Use with caution.
 
+![A thruster test stand assembly in the Render view of Mill](docs/images/stand.jpg)
+
+## Key features
+
 - Very large assemblies. An assembly can hold half a million placed parts. A 370 MB STEP file of 5500 solids saves as a 2 MB assembly that reopens in approximately one second.
 - Automatic drawings. Export > Drawing lays out the views at a standard scale with the dimensions, hole callouts and geometric tolerancing (ASME Y14.5) read from the solid. A check lists the holes, faces and edges that the sheet does not dimension. Assembly drawings carry balloons and a parts list.
 - SolidWorks files. Mill opens SolidWorks parts and assemblies from SolidWorks 2015 and later, with no copy of SolidWorks needed. Where the features of a part rebuild, the part opens with a feature list that can be edited.
