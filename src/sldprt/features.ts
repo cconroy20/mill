@@ -4576,7 +4576,12 @@ const feat: SweepFeature = { id, name: f.record.name, type: "sweep", sketch, pat
     const radiusAt = (i: number): number => (f.params[i === 0 ? "D0" : `D0${i}`] ?? NaN) * 1000;
     // The edges the record lists, and the edges that the stored solid's blend faces add (see blendEdges).
     const listed: (SwEdge | null)[] = kind === "fillet" && !vary ? this.blendEdges(f) : [...f.edges];
-    const size = vary ? radiusAt(0) : (f.params.D1 ?? 0) * 1000;
+    let size = vary ? radiusAt(0) : (f.params.D1 ?? 0) * 1000;
+    // A file that keeps no parameters for its features: the round faces the fillet made in the stored solid give the radius.
+    if (!(size > 0) && kind === "fillet" && !vary && f.params.D1 === undefined) {
+      size = this.blendRadius(f);
+      if (size > 0) this.notes.push(`${f.record.name}: the radius, ${size.toPrecision(6)} mm, is read from the round faces of the fillet in the stored solid`);
+    }
     if (!(size > 0)) throw new Fail("The size of this feature is not read yet");
     // A chamfer of a distance and an angle (D2), or of two distances (D1 and D3): the angle from the face that the
     // distance runs along. Which face that is, and from which face SolidWorks measures the angle, the stored solid
@@ -4875,6 +4880,21 @@ const feat: SweepFeature = { id, name: f.record.name, type: "sweep", sketch, pat
       out.push({ faces: [named(sides[0]), named(sides[1]), named(e0), named(e1)] });
     }
     return out;
+  }
+
+  /**
+   * The radius of a fillet from the faces it made in the stored solid: the radius of its cylinders and spheres and the
+   * minor radius of its tori. Zero when it made none of these, or when they disagree (a variable or a conic fillet).
+   */
+  private blendRadius(f: SwFeature): number {
+    const radii: number[] = [];
+    for (const g of this.solid?.faces ?? []) {
+      if (!g.names.some((nm) => nm[0]?.feature === f.record.id)) continue;
+      if ((g.type === "CYLINDER" || g.type === "SPHERE" || g.type === "TORUS") && g.r !== undefined && g.r > 0) radii.push(g.r);
+    }
+    if (!radii.length) return 0;
+    const r = radii[0];
+    return radii.every((x) => Math.abs(x - r) <= 1e-6 * (1 + r)) ? r : 0;
   }
 
   /**
