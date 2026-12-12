@@ -9,7 +9,12 @@ import { evalParams } from "../params.ts";
 import type { Ref as MeasureRef } from "../measure.ts";
 import type { ShowKit, TourStep } from "../tutorial.ts";
 import { defaultHole } from "../holes.ts";
-import { $, addFeature, addPlane, clearGuide, closeMenu, datumMenu, edgeSig, edit, exitHolePlace, exitPickRefs, faceSig, featureById, features, finishSketch, guide, keepSketchState, measure, native, openDrawing, paramsShown, planesWanted, renderAll, renderBanner, renderInspector, renderPartInfo, renderStatus, rollback, section, sectionRange, selectFeature, setRollback, setSection, sketcher, startHoles, startSketch, state, toggleMeasure, toggleParams, toggleQuickRender, toggleSection, toolEdgeFeature, toolHole, toolLoft, toolPattern, toolPlane, toolPushPull, toolRevolve, toolShell, toolSketch, toolSweep, viewer } from "../app.ts";
+import { addPlane, datumMenu, planesWanted, toolPlane, toolPushPull } from "../refgeom.ts";
+import { closeMenu } from "../exports.ts";
+import { exitHolePlace, exitPickRefs, startHoles, toolHole } from "../holetools.ts";
+import { toolEdgeFeature, toolLoft, toolPattern, toolRevolve, toolShell, toolSweep } from "../featuretools.ts";
+import { renderInspector } from "../inspector.ts";
+import { $, addFeature, clearGuide, edgeSig, edit, faceSig, featureById, features, finishSketch, guide, keepSketchState, measure, native, openDrawing, paramsShown, renderAll, renderBanner, renderPartInfo, renderStatus, rollback, section, sectionRange, selectFeature, setRollback, setSection, sketcher, startSketch, state, toggleMeasure, toggleParams, toggleQuickRender, toggleSection, toolSketch, viewer } from "../app.ts";
 import type { Then } from "../app.ts";
 import { tourBanner, tourBuilt, tourDistance, tourField, tourGlide, tourPoint, tourQuiet, tourRow, tourSeg, tourTool, tourTop } from "./index.ts";
 

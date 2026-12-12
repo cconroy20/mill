@@ -1,0 +1,759 @@
+// The inspector: the panel of the selected feature, with the fields, checks and choices of each type of feature.
+import { solvedProfiles } from "./sketchdims.ts";
+import type { Feature, FilletPoint, HelixFeature, PlaneRef, SketchFeature } from "./model.ts";
+import { sweepSpine } from "./model.ts";
+import { fmtLen, fmtNum, h, ICONS } from "./util.ts";
+import { renderShapesPanel } from "./shapesui.ts";
+import { datumsBefore, pickButton, planeInspector, refName } from "./refgeom.ts";
+import { deleteFeature, enterPickRefs, exitPickRefs, foundHolesSection, holeInspector, identifyAsHole } from "./holetools.ts";
+import { bodiesBefore, bodyChecks, bodyFields, bodyName } from "./bodiespanel.ts";
+import { checkField, endField, lengthSlider, niceCeil, numField, segField, signedSlider } from "./fields.ts";
+import { clearMarkSel, markSel } from "./overlay.ts";
+import { renderSketchInspector } from "./profilepanel.ts";
+import { $, FEATURE_ICON, PROFILE_FOR, asm, clearGuide, closeShapes, dropExpr, edit, editSketch, featureById, features, fieldRefs, guide, inNewTab, kernel, openFlat, selectFeature, setDocument, shapesOpen, shapesState, state, toast, toggleShapes, toolSketch, viewer } from "./app.ts";
+import type { ExprSlot } from "./app.ts";
+
+/** The name of the type of a feature, for the title of its panel. */
+function typeLabel(f: Feature): string {
+  if (f.type === "extrude") return f.op === "cut" ? "Cut" : "Extrude";
+  if (f.type === "pushpull") return "Push/Pull";
+  if (f.type === "deletebodies") return "Delete Bodies";
+  if (f.type === "splitbody") return "Split Body";
+  return f.type === "sketch" ? "Profile" : f.type[0].toUpperCase() + f.type.slice(1);
+}
+
+export function renderInspectorErrors(): void {
+  const box = document.getElementById("insp-error");
+  if (!box) return;
+  const err = state.selFeature ? state.result?.errors[state.selFeature] : undefined;
+  box.textContent = err ?? "";
+  box.style.display = err ? "" : "none";
+}
+
+export function renderInspector(): void {
+  if (asm.active) return;
+  renderInspectorBody();
+  viewer.rightInset = $("inspector").classList.contains("show") ? (state.mode.kind === "sketch" ? 312 : 272) : 0;
+}
+
+/** The value of Picked bodies in the Mirror menu (no feature id holds a space). */
+const MIRROR_BODIES = " bodies";
+
+function renderInspectorBody(): void {
+  const el = $("inspector");
+  // Keep the field that has the focus alive when only values changed.
+  el.innerHTML = "";
+  fieldRefs.clear();
+  const m = state.mode;
+  if (m.kind === "sketch") {
+    el.classList.add("show");
+    renderSketchInspector(el);
+    return;
+  }
+  if (m.kind !== "idle" || state.selFeature || shapesOpen) clearGuide();
+  if (guide) {
+    const g = guide;
+    el.classList.add("show");
+    el.append(h("h3", { html: ICONS[g.icon] ?? "" }, h("span", {}, g.title)));
+    el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => { clearGuide(); renderInspector(); } }, "✕"));
+    g.lines.forEach((line, i) => el.append(h("div", { class: i === 1 ? "note guide-now" : "note", "data-key": i === 1 ? "guide-now" : undefined }, line)));
+    el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "guide-profile", onclick: () => { clearGuide(); toolSketch(PROFILE_FOR[g.title]); } }, "Profile")));
+    return;
+  }
+  if (shapesOpen && m.kind === "idle") {
+    el.classList.add("show");
+    renderShapesPanel(el, shapesState, {
+      button: "New Part",
+      note: "",
+      make: (doc) => {
+        closeShapes();
+        void inNewTab(() => setDocument(doc)).then(() => toast(`New part: ${doc.name}`));
+      },
+      close: () => toggleShapes(false),
+      render: renderInspector,
+    });
+    return;
+  }
+  const f = featureById(state.selFeature);
+  if (!f || m.kind === "pickPlane" || m.kind === "holePick") {
+    el.classList.remove("show");
+    return;
+  }
+  el.classList.add("show");
+  const icon = f.type === "extrude" && f.op === "cut" ? "cut" : FEATURE_ICON[f.type];
+  const nameInput = h("input", { type: "text", class: "wide", value: f.name, spellcheck: false });
+  nameInput.addEventListener("keydown", (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Enter") nameInput.blur();
+  });
+  nameInput.addEventListener("change", () => {
+    const v = nameInput.value.trim();
+    if (v && v !== f.name) edit(() => (f.name = v));
+  });
+  el.append(h("h3", { html: ICONS[icon] }, h("span", {}, typeLabel(f))));
+  el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => selectFeature(null) }, "✕"));
+  el.append(h("div", { class: "field" }, h("label", {}, "Name"), nameInput));
+  el.append(h("div", { class: "error-box", id: "insp-error", style: "display:none" }));
+
+  // Setting a number by hand drops the expression behind the field; typing a parameter name stores one.
+  const set = <K extends string>(obj: any, key: K) => {
+    const write = (v: number, expr: string | undefined, phase: "live" | "commit") =>
+      edit(() => {
+        obj[key] = v;
+        if (expr) (obj.exprs ??= {})[key] = expr;
+        else dropExpr(obj, key);
+      }, phase);
+    const fn = (v: number, phase: "live" | "commit") => write(v, undefined, phase);
+    (fn as { expr?: ExprSlot }).expr = { get: () => obj.exprs?.[key], write };
+    return fn;
+  };
+
+  switch (f.type) {
+    case "import": {
+      el.append(h("div", { class: "note" }, `Solid read from a STEP file (${fmtNum(f.data.length / 1024, 0)} kB).`));
+      foundHolesSection(el);
+      break;
+    }
+    case "sketch": {
+      const where = f.plane.kind === "base" ? `${f.plane.name} plane` : f.plane.kind === "datum" ? (featureById(f.plane.id)?.name ?? "a missing plane") : "a face of the part";
+      el.append(h("div", { class: "note" }, `${f.profiles.length} shape${f.profiles.length === 1 ? "" : "s"} on ${where}.`));
+      if (f.plane.kind === "base") {
+        // The profile can sit on a plane parallel to its base plane (for lofts, sweeps and features started in mid-air).
+        const plane = f.plane;
+        el.append(numField("planeoffset", "Plane offset", () => plane.offset ?? 0, (v, phase) => edit(() => (plane.offset = v || undefined), phase), { slider: signedSlider(plane.offset ?? 0, 1) }));
+      }
+      el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", onclick: () => void editSketch(f.id) }, "Edit Profile")));
+      break;
+    }
+    case "extrude": {
+      el.append(
+        segField("Operation", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) =>
+          edit(() => {
+            f.op = v;
+            if (v === "add") f.throughAll = f.upToNext = undefined;
+            else {
+              if (!f.throughAll) f.upToNext = undefined;
+              f.upToNext2 = undefined;
+            }
+          }),
+        ),
+      );
+      el.append(endField("Distance", f, f.op === "cut" ? "extrude-cut" : "extrude-add"));
+      if (f.upToFace) {
+        el.append(
+          h("div", { class: "field", "data-key": "upto-face" }, h("label", {}, "Face"),
+            h("button", { class: "btn" + (m.kind === "pickRefs" && !m.slot ? " primary" : ""), onclick: () => (m.kind === "pickRefs" ? exitPickRefs() : enterPickRefs(f.id)) }, m.kind === "pickRefs" && !m.slot ? "Done" : f.upTo ? "Change" : "Pick")),
+        );
+      } else if (!(f.op === "cut" && f.throughAll) && !(f.op === "add" && f.upToNext)) el.append(numField("distance", "Distance", () => f.distance, set(f, "distance"), { min: 0.001, slider: lengthSlider(f.distance) }));
+      const blind = !f.upToFace && !f.throughAll && !(f.op === "add" && f.upToNext);
+      if (!f.upToFace && !(f.op === "cut" && f.throughAll && f.upToNext) && !(f.op === "add" && f.upToNext)) {
+        const sym = checkField("Symmetric about the profile plane", () => !!f.symmetric, (v) =>
+          edit(() => {
+            f.symmetric = v || undefined;
+            if (v) f.distance2 = f.taper = undefined;
+          }),
+        );
+        el.append(sym);
+      }
+      if (blind) {
+        const dir2 = checkField("Direction 2", () => f.distance2 !== undefined, (v) =>
+          edit(() => {
+            f.distance2 = v ? f.distance : undefined;
+            if (v) f.symmetric = f.taper = undefined;
+            else f.upToNext2 = undefined;
+            dropExpr(f, "distance2");
+          }),
+        );
+        dir2.title = "Also extrude to the other side of the profile plane, to a second distance of its own. The first distance runs the way the arrow points";
+        el.append(dir2);
+        if (f.distance2 !== undefined && f.op === "add") {
+          const end2 = segField("End 2", [["blind", "Distance"], ["next", "Up to next"]], () => (f.upToNext2 ? "next" : "blind"), (v) => edit(() => (f.upToNext2 = v === "next" || undefined)));
+          end2.title = "Up to next: from the profile until the extrusion meets the part";
+          el.append(end2);
+        }
+        if (f.distance2 !== undefined && !(f.op === "add" && f.upToNext2)) el.append(numField("distance2", "Distance 2", () => f.distance2 ?? 0, set(f, "distance2"), { min: 0.001, slider: lengthSlider(f.distance2) }));
+      }
+      if (blind && f.distance2 === undefined && !f.symmetric && !f.along) {
+        const taper = numField("taper", "Taper", () => f.taper ?? 0, (v, phase) => edit(() => (f.taper = v ? v : undefined), phase), { unit: "°", min: -89, max: 89, step: 1, slider: [-15, 15] });
+        taper.title = "The angle by which the walls lean inward toward the far end (0: straight walls). A negative angle leans the walls outward";
+        el.append(taper);
+      }
+      const dirField = segField("Direction", [["normal", "Normal"], ["edge", "Edge"]], () => (f.along || (m.kind === "pickRefs" && m.slot === "along") ? "edge" : "normal"), (v) => {
+        if (v === "normal") {
+          if (m.kind === "pickRefs") exitPickRefs();
+          edit(() => (f.along = undefined));
+        } else enterPickRefs(f.id, false, "along");
+      });
+      dirField.title = "Normal: square to the profile plane. Edge: along a straight edge you pick";
+      el.append(dirField);
+      if (f.along) {
+        el.append(
+          h("div", { class: "field", "data-key": "along-edge" }, h("label", {}, "Edge"),
+            h("button", { class: "btn" + (m.kind === "pickRefs" && m.slot === "along" ? " primary" : ""), onclick: () => (m.kind === "pickRefs" ? exitPickRefs() : enterPickRefs(f.id, false, "along")) }, m.kind === "pickRefs" && m.slot === "along" ? "Done" : "Change")),
+        );
+      }
+      el.append(checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined))));
+      el.append(
+        h(
+          "div",
+          { class: "btnrow" },
+          h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
+          f.op === "cut" ? h("button", { class: "btn", id: "identifyhole", title: "Make this cut of circles a Hole feature, with screw sizes, threads, counterbores and countersinks", onclick: () => void identifyAsHole(f) }, "Identify as Hole") : null,
+        ),
+      );
+      break;
+    }
+    case "revolve": {
+      el.append(segField("Axis", [["x", "Profile X"], ["y", "Profile Y"]], () => f.axis, (v) => edit(() => (f.axis = v))));
+      const axisOffset = numField("axisOffset", "Axis offset", () => f.offset ?? 0, (v, phase) => edit(() => (f.offset = v || undefined), phase), { min: -1e6, max: 1e6 });
+      axisOffset.title = "Move the axis across itself, within the plane of the profile: along profile Y for the X axis, along profile X for the Y axis";
+      el.append(axisOffset);
+      el.append(numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: -360, max: 360, step: 5, slider: [f.angle < 0 ? -360 : 0, 360] }));
+      el.append(segField("Operation", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) => edit(() => (f.op = v))));
+      el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile")));
+      break;
+    }
+    case "loft": {
+      const names = f.sketches.map((id) => featureById(id)?.name ?? "a missing profile");
+      el.append(h("div", { class: "note" }, `Through ${names.join(", then ")}.`));
+      el.append(segField("Result", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) => edit(() => (f.op = v))));
+      el.append(checkField("Straight sides between the profiles", () => !!f.ruled, (v) => edit(() => (f.ruled = v || undefined))));
+      if (f.sketches.length > 2) {
+        el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", title: "Pass through the profiles in the opposite order", onclick: () => { edit(() => f.sketches.reverse()); renderInspector(); } }, "Reverse")));
+      }
+      break;
+    }
+    case "sweep": {
+      const before = features().slice(0, features().indexOf(f)).filter((g): g is SketchFeature | HelixFeature => g.type === "sketch" || g.type === "helix");
+      const pick = (key: "sketch" | "path", label: string) => {
+        const select = h("select", { "data-key": `sweep-${key}` });
+        for (const sk of key === "path" ? before : before.filter((g) => g.type === "sketch")) select.append(h("option", { value: sk.id, selected: f[key] === sk.id }, sk.name));
+        select.addEventListener("change", () => {
+          edit(() => (f[key] = select.value));
+          renderInspector();
+        });
+        return h("div", { class: "field" }, h("label", {}, label), select);
+      };
+      el.append(pick("sketch", "Cross-section"), pick("path", "Path"));
+      el.append(segField("Result", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) => edit(() => (f.op = v))));
+      if (featureById(f.path)?.type === "helix") {
+        const square = checkField("Square to path", () => !!f.square, (v) => edit(() => (f.square = v || undefined)));
+        square.title = "Turn the cross-section square to the helix where it starts and keep it square, so that a round wire is a true tube. Off: the cross-section keeps its place relative to the axis of the helix, as a thread does";
+        el.append(square);
+      }
+      el.append(
+        h("div", { class: "btnrow" },
+          h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
+          h("button", { class: "btn", onclick: () => { const pf = featureById(f.path); void editSketch(pf?.type === "helix" ? pf.sketch : f.path); } }, "Edit Path")),
+      );
+      break;
+    }
+    case "helix": {
+      const circles = features().slice(0, features().indexOf(f)).filter((g): g is SketchFeature => g.type === "sketch" && g.profiles.some((p) => p.type === "circle" && !p.external));
+      const select = h("select", { "data-key": "helix-sketch" });
+      for (const sk of circles) select.append(h("option", { value: sk.id, selected: f.sketch === sk.id }, sk.name));
+      select.addEventListener("change", () => {
+        edit(() => (f.sketch = select.value));
+        renderInspector();
+      });
+      const profile = h("div", { class: "field", title: "The profile that holds the circle: its radius sets the radius of the helix, its center and the normal of its plane set the axis, and the helix starts on the circle" }, h("label", {}, "Profile"), select);
+      const pitch = numField("pitch", "Pitch", () => f.pitch, set(f, "pitch"), { min: 0.001, step: 0.5, slider: lengthSlider(f.pitch, 0.15) });
+      pitch.title = "The rise of the helix in one full turn";
+      const turns = numField("turns", "Turns", () => f.turns, set(f, "turns"), { unit: "", min: 0.01, step: 0.5, slider: [0, Math.max(10, Math.ceil(f.turns * 2))] });
+      turns.title = "The number of turns, which need not be whole";
+      const start = numField("start", "Start angle", () => f.start ?? 0, (v, phase) => edit(() => (f.start = v ? v : undefined), phase), { unit: "°", min: -360, max: 360, step: 15, slider: [0, 360] });
+      start.title = "Where the helix starts on the circle, counterclockwise from the x axis of the profile";
+      const cw = checkField("Clockwise", () => !!f.clockwise, (v) => edit(() => (f.clockwise = v || undefined)));
+      cw.title = "Turn clockwise, as seen looking back along the rise from its end (a left-hand helix). Otherwise the helix turns counterclockwise (right-hand)";
+      const rev = checkField("Reverse", () => !!f.reverse, (v) => edit(() => (f.reverse = v || undefined)));
+      rev.title = "Rise against the normal of the plane of the profile";
+      const taper = numField("taper", "Taper", () => f.taper ?? 0, (v, phase) => edit(() => (f.taper = v ? v : undefined), phase), { unit: "°", min: -89, max: 89, step: 1, slider: [-15, 15] });
+      taper.title = "The angle by which the radius grows along the rise (0: a cylinder). A negative angle makes the radius shrink";
+      el.append(profile, pitch, turns, start, cw, rev, taper);
+      el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile")));
+      break;
+    }
+    case "sheet": {
+      const sk = featureById(f.sketch);
+      const sp = sk?.type === "sketch" ? sweepSpine(solvedProfiles(sk)) : null;
+      const bent = !sp || (typeof sp !== "string" && !sp.closed);
+      el.append(numField("thickness", "Thickness", () => f.thickness, set(f, "thickness"), { min: 0.01, step: 0.1, slider: lengthSlider(f.thickness, 0.15) }));
+      if (bent) {
+        el.append(numField("radius", "Bend radius", () => f.radius, set(f, "radius"), { min: 0, step: 0.5, slider: lengthSlider(Math.max(f.radius, 1), 0.15) }));
+        el.append(numField("width", "Width", () => f.width, set(f, "width"), { min: 0.01, slider: lengthSlider(f.width) }));
+        el.append(numField("kFactor", "K-factor", () => f.kFactor, set(f, "kFactor"), { unit: "", min: 0, max: 1, step: 0.01, slider: [0, 1] }));
+      }
+      el.append(checkField(bent ? "Flip side" : "Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined))));
+      // The relief that edge flanges cut where they are narrower than their edge.
+      const relief = () => f.relief ?? { kind: "rect" as const, width: f.thickness, depth: f.thickness };
+      const kind = segField<"rect" | "round">("Relief", [["rect", "Rectangular"], ["round", "Round"]], () => relief().kind, (v) => edit(() => (f.relief = { ...relief(), kind: v })));
+      kind.title = "The shape of the relief cut beside an edge flange that is narrower than its edge, so that the sheet does not tear at the end of the bend";
+      el.append(kind);
+      const rw = numField("reliefWidth", "Relief width", () => relief().width, (v, phase) => edit(() => (f.relief = { ...relief(), width: v }), phase), { min: 0.01, step: 0.1, slider: lengthSlider(f.thickness, 0.15) });
+      rw.title = "How wide the relief is, measured along the bend, beside the flange";
+      el.append(rw);
+      const rd = numField("reliefDepth", "Relief depth", () => relief().depth, (v, phase) => edit(() => (f.relief = { ...relief(), depth: v }), phase), { min: 0, step: 0.1, slider: lengthSlider(f.thickness, 0.15) });
+      rd.title = "How far the relief reaches back from the bend line into the panel";
+      el.append(rd);
+      // The limits of the shop. Zero uses the published value (Protolabs, see sheetlimits.ts).
+      type LimitKey = "minFlange" | "holeToBend" | "minHole" | "holeToEdge";
+      const limit = (key: LimitKey, label: string, tip: string) => {
+        const fld = numField(key, label, () => f.limits?.[key] ?? 0, (v, phase) => edit(() => {
+          const l = { ...f.limits, [key]: v > 0 ? v : undefined };
+          f.limits = l.minFlange || l.holeToBend || l.minHole || l.holeToEdge ? l : undefined;
+        }, phase), { min: 0, step: 0.5, slider: [0, 20] });
+        fld.title = tip + ". Zero uses the Protolabs value (published design guidelines, read 2026-12-11)";
+        return fld;
+      };
+      el.append(limit("minFlange", "Shortest flange", "The shortest straight flange the shop bends: k times the thickness plus the bend radius, with k from the thickness and the material"));
+      el.append(limit("holeToBend", "Hole to bend", "The least distance from the edge of a hole to a bend, measured from the bend tangent line, the edge of the bend where the flat part starts: k times the thickness plus the bend radius"));
+      el.append(limit("minHole", "Smallest hole", "The narrowest hole: the thickness of the sheet"));
+      el.append(limit("holeToEdge", "Hole to edge", "The least distance from the edge of a hole to the edge of the sheet: 1.574 mm for a sheet up to 0.914 mm thick, 3.175 mm for a thicker one"));
+      const checked = h("div", { class: "note", id: "sheet-check" });
+      el.append(
+        h("div", { class: "btnrow" },
+          h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
+          h("button", { class: "btn", "data-key": "flat-pattern", onclick: () => openFlat() }, "Flat Pattern"),
+          h("button", { class: "btn", "data-key": "sheet-check", title: "Check the sheet: the limits above, parts that overlap in the flat, and flanges that fold into the part", onclick: async () => {
+            try {
+              const issues = await kernel.sheetCheck(state.doc.material?.name);
+              checked.textContent = issues.length ? issues.join(". ") + "." : "The sheet passes the check.";
+            } catch (err: any) {
+              checked.textContent = String(err?.message ?? err);
+            }
+          } }, "Check")),
+        checked,
+      );
+      break;
+    }
+    case "edgeflange": {
+      const angle = numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: 1, max: 179, step: 5, slider: [5, 175] });
+      angle.title = "How far the flange turns from the plane of the panel";
+      el.append(angle);
+      const length = numField("length", "Length", () => f.length, set(f, "length"), { min: 0.01, slider: lengthSlider(f.length) });
+      length.title = "From the outer virtual sharp of the bend, where the outer faces of the panel and the flange would meet, to the free end of the flange";
+      el.append(length);
+      const pos = segField<"inside" | "outside" | "bend">("Position", [["inside", "Material inside"], ["outside", "Material outside"], ["bend", "Bend outside"]], () => f.position, (v) => edit(() => (f.position = v)));
+      pos.title = "Material inside: the outer face of the flange is flush with the end of the panel. Material outside: the inner face is. Bend outside: the bend starts at the end of the panel";
+      el.append(pos);
+      const start = numField("start", "Start inset", () => f.start ?? 0, (v, phase) => edit(() => (f.start = v || undefined), phase), { min: 0, slider: lengthSlider(Math.max(f.edge.len / 4, 1)) });
+      start.title = "How far the flange stops short of the first end of the edge. A relief is cut where the flange is narrower than the edge";
+      el.append(start);
+      const end = numField("end", "End inset", () => f.end ?? 0, (v, phase) => edit(() => (f.end = v || undefined), phase), { min: 0, slider: lengthSlider(Math.max(f.edge.len / 4, 1)) });
+      end.title = "How far the flange stops short of the second end of the edge";
+      el.append(end);
+      const flip = checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
+      flip.title = "Turn the flange toward the other face of the sheet. At first it turns toward the face the edge was picked on";
+      el.append(flip);
+      el.append(
+        h("div", { class: "btnrow" },
+          m.kind === "pickRefs" ? h("button", { class: "btn primary", onclick: exitPickRefs }, "Done") : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change Edge"),
+          h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
+      );
+      break;
+    }
+    case "miterflange": {
+      const angle = numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: 1, max: 179, step: 5, slider: [5, 175] });
+      angle.title = "How far the flanges turn from the plane of the panel";
+      el.append(angle);
+      const length = numField("length", "Length", () => f.length, set(f, "length"), { min: 0.01, slider: lengthSlider(f.length) });
+      length.title = "From the outer virtual sharp of the bend, where the outer faces of the panel and a flange would meet, to the free end of the flange";
+      el.append(length);
+      const pos = segField<"inside" | "outside" | "bend">("Position", [["inside", "Material inside"], ["outside", "Material outside"], ["bend", "Bend outside"]], () => f.position, (v) => edit(() => (f.position = v)));
+      pos.title = "Material inside: the outer face of the flange is flush with the end of the panel. Material outside: the inner face is. Bend outside: the bend starts at the end of the panel";
+      el.append(pos);
+      const flip = checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
+      flip.title = "Turn the flanges toward the other face of the sheet. At first they turn toward the face the edges were picked on";
+      el.append(flip);
+      el.append(
+        h("div", { class: "btnrow" },
+          m.kind === "pickRefs" ? h("button", { class: "btn primary", onclick: exitPickRefs }, "Done") : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change Edges"),
+          h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
+      );
+      break;
+    }
+    case "hem": {
+      const kind = segField<"closed" | "open">("Hem", [["closed", "Closed"], ["open", "Open"]], () => f.kind, (v) => { edit(() => (f.kind = v)); renderInspector(); });
+      kind.title = "Closed: the flange lies against the panel. Open: the flange leaves a gap";
+      el.append(kind);
+      const length = numField("length", "Length", () => f.length, set(f, "length"), { min: 0.01, slider: lengthSlider(f.length) });
+      length.title = "The straight length of the flange past the bend";
+      el.append(length);
+      if (f.kind === "open") {
+        const gap = numField("gap", "Gap", () => f.gap, set(f, "gap"), { min: 0.01, step: 0.1, slider: lengthSlider(f.gap) });
+        gap.title = "The room between the flange and the panel. The inner radius of the bend is half of it";
+        el.append(gap);
+      }
+      const flip = checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
+      flip.title = "Fold the edge toward the other face of the sheet";
+      el.append(flip);
+      el.append(
+        h("div", { class: "btnrow" },
+          m.kind === "pickRefs" ? h("button", { class: "btn primary", onclick: exitPickRefs }, "Done") : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change Edge"),
+          h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
+      );
+      break;
+    }
+    case "jog": {
+      const offset = numField("offset", "Offset", () => f.offset, set(f, "offset"), { min: 0.01, slider: lengthSlider(f.offset) });
+      offset.title = "How far the two flat parts are apart, along the normal of the panel";
+      el.append(offset);
+      const angle = numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: -179, max: 179, step: 5, slider: [-175, 175] });
+      angle.title = "The angle of both bends. A positive angle moves the part beyond the line toward the face the normal of the panel points out of, a negative angle away from it";
+      el.append(angle);
+      const side = segField<"1" | "-1">("Moving side", [["1", "Left"], ["-1", "Right"]], () => (f.side > 0 ? "1" : "-1"), (v) => edit(() => (f.side = v === "1" ? 1 : -1)));
+      side.title = "The part that moves: left or right of the line, going from its first end to its second, seen from the face the normal points out of";
+      el.append(side);
+      el.append(
+        h("div", { class: "btnrow" },
+          h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
+          h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
+      );
+      break;
+    }
+    case "sketchbend": {
+      const angle = numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: -179, max: 179, step: 5, slider: [-175, 175] });
+      angle.title = "How far the moving part turns. A positive angle turns it toward the face the normal of the panel points out of, a negative angle away from it";
+      el.append(angle);
+      const side = segField<"1" | "-1">("Moving side", [["1", "Left"], ["-1", "Right"]], () => (f.side > 0 ? "1" : "-1"), (v) => edit(() => (f.side = v === "1" ? 1 : -1)));
+      side.title = "The part of the panel that moves: left or right of the line, going from its first end to its second, seen from the face the normal points out of";
+      el.append(side);
+      el.append(
+        h("div", { class: "btnrow" },
+          h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
+          h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
+      );
+      break;
+    }
+    case "corner": {
+      const flanges = features().slice(0, features().indexOf(f)).filter((g) => g.type === "edgeflange");
+      const pickFlange = (key: "a" | "b", label: string) => {
+        const select = h("select", { "data-key": `corner-${key}` });
+        for (const g of flanges) select.append(h("option", { value: g.id, selected: f[key] === g.id }, g.name));
+        select.addEventListener("change", () => { edit(() => (f[key] = select.value)); renderInspector(); });
+        return h("div", { class: "field" }, h("label", {}, label), select);
+      };
+      el.append(pickFlange("a", "First flange"), pickFlange("b", "Second flange"));
+      const relief = segField<"rect" | "round" | "tear">("Relief", [["rect", "Square"], ["round", "Round"], ["tear", "Tear"]], () => f.relief, (v) => { edit(() => (f.relief = v)); renderInspector(); });
+      relief.title = "The relief cut in the panel at the corner. A tear cuts nothing: the two bends part with no material taken";
+      el.append(relief);
+      if (f.relief !== "tear") {
+        const size = numField("size", "Relief size", () => f.size ?? 0, (v, phase) => edit(() => (f.size = v || undefined), phase), { min: 0, step: 0.1, slider: [0, 10] });
+        size.title = "The side of the square or the diameter of the circle. Zero takes the relief width of the sheet";
+        el.append(size);
+      }
+      const close = segField<"gap" | "overlap">("Close", [["gap", "Gap"], ["overlap", "Overlap"]], () => f.close, (v) => edit(() => (f.close = v)));
+      close.title = "Gap: both flanges stop short of the corner. Overlap: the first flange runs to the corner and the second stops short of it";
+      el.append(close);
+      const gap = numField("gap", "Gap", () => f.gap, set(f, "gap"), { min: 0, step: 0.1, slider: [0, 5] });
+      gap.title = "The clearance between the bend zones of the two flanges at the corner";
+      el.append(gap);
+      break;
+    }
+    case "sheetcut": {
+      el.append(
+        h("div", { class: "btnrow" },
+          h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile"),
+          h("button", { class: "btn", onclick: () => openFlat() }, "Flat Pattern")),
+      );
+      break;
+    }
+    case "fillet":
+    case "chamfer": {
+      if (f.type === "fillet") el.append(numField("radius", "Radius", () => f.radius, set(f, "radius"), { min: 0.001, step: 0.5, slider: lengthSlider(f.radius, 0.15) }));
+      else el.append(numField("distance", "Distance", () => f.distance, set(f, "distance"), { min: 0.001, step: 0.5, slider: lengthSlider(f.distance, 0.15) }));
+      if (f.type === "chamfer") {
+        const angled = () => f.angle !== undefined && Math.abs(f.angle - 45) > 1e-9;
+        const angle = numField("angle", "Angle", () => f.angle ?? 45, (v, phase) => {
+          const had = angled();
+          edit(() => (f.angle = Math.abs(v - 45) < 1e-9 ? undefined : v), phase);
+          // Flip side shows only for an angle other than 45 degrees.
+          if (phase === "commit" && had !== angled()) renderInspector();
+        }, { unit: "°", min: 1, max: 89, step: 5, slider: [5, 85] });
+        angle.title = "The angle between the chamfer and the face that the distance runs along. At 45° the two distances are equal";
+        el.append(angle);
+        if (angled()) {
+          const flip = checkField("Flip side", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
+          flip.title = "Run the distance along the other face of each edge. At first the distance runs along the face that looks most nearly up";
+          el.append(flip);
+        }
+      }
+      if (f.type === "fillet") {
+        const kind = segField<"constant" | "variable">(
+          "Radii",
+          [["constant", "Constant"], ["variable", "Variable"]],
+          () => (f.variable ? "variable" : "constant"),
+          (v) => {
+            edit(() => (f.variable = v === "variable" ? f.variable ?? { transition: "smooth", points: [] } : undefined));
+            clearMarkSel();
+          },
+        );
+        kind.title = "Variable: give the vertices of the edges radii of their own. The radius above holds where a vertex has none";
+        el.append(kind);
+        if (f.variable) {
+          const vary = f.variable;
+          const transition = segField<"smooth" | "straight">("Transition", [["smooth", "Smooth"], ["straight", "Straight"]], () => vary.transition, (v) => edit(() => (vary.transition = v)));
+          transition.title = "How the radius changes between two vertices: smoothly, with no change of slope at the vertices, or in a straight line";
+          el.append(transition);
+          if (markSel && markSel.fid === f.id) {
+            const mark = markSel;
+            const near = (q: FilletPoint) => Math.hypot(q.at[0] - mark.at[0], q.at[1] - mark.at[1], q.at[2] - mark.at[2]) < 1e-6;
+            const field = numField("vertex-radius", "Vertex radius", () => vary.points.find(near)?.radius ?? f.radius, (v, phase) =>
+              edit(() => {
+                const own = vary.points.find(near);
+                if (own) own.radius = v;
+                else vary.points.push({ at: mark.at, radius: v, ...(mark.along ? { along: true } : {}) });
+              }, phase),
+            { min: 0.001, step: 0.5, slider: lengthSlider(f.radius, 0.15) });
+            field.title = "The radius at the vertex picked in the view";
+            el.append(field);
+          }
+        }
+      }
+      el.append(h("div", { class: "note" }, `${f.edges.length} edge${f.edges.length === 1 ? "" : "s"} selected.`));
+      el.append(
+        h(
+          "div",
+          { class: "btnrow" },
+          m.kind === "pickRefs"
+            ? h("button", { class: "btn primary", onclick: exitPickRefs }, "Done")
+            : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change"),
+        ),
+      );
+      break;
+    }
+    case "draft": {
+      const angle = numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: 0.1, max: 89, step: 1, slider: [0.5, 15] });
+      angle.title = "The tilt of each face away from the pull direction";
+      el.append(angle);
+      // Neutral plane: the base planes, the reference planes before the draft, or a flat face picked in the view.
+      const neutral = h("select", { "data-key": "draft-neutral" });
+      const key = (r: PlaneRef) => (r.kind === "base" ? r.name : r.kind === "datum" ? r.id : "face");
+      const opts: [string, string][] = [["XY", "XY plane"], ["XZ", "XZ plane"], ["YZ", "YZ plane"], ...datumsBefore(f, "plane").map((g): [string, string] => [g.id, g.name])];
+      if (f.neutral.kind === "face") opts.push(["face", "Face"]);
+      for (const [v, t] of opts) neutral.append(h("option", { value: v, selected: key(f.neutral) === v }, t));
+      neutral.addEventListener("change", () => {
+        const v = neutral.value;
+        edit(() => (f.neutral = v === "XY" || v === "XZ" || v === "YZ" ? { kind: "base", name: v } : { kind: "datum", id: v }));
+        renderInspector();
+      });
+      const plane = h("div", { class: "field" }, h("label", {}, "Neutral plane"), neutral, pickButton(f.id, "from", "Pick a plane, a flat face or a reference plane in the view"));
+      plane.title = "The faces keep their place where they meet this plane, and the part narrows along its normal";
+      el.append(plane);
+      const flip = checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
+      flip.title = "Narrow the part toward the other side of the neutral plane";
+      el.append(flip);
+      el.append(h("div", { class: "note" }, `${f.faces.length} face${f.faces.length === 1 ? "" : "s"} tilted.`));
+      el.append(
+        h(
+          "div",
+          { class: "btnrow" },
+          m.kind === "pickRefs"
+            ? h("button", { class: "btn primary", onclick: exitPickRefs }, "Done")
+            : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change"),
+        ),
+      );
+      break;
+    }
+    case "move": {
+      for (const [k, label] of [["dx", "Shift x"], ["dy", "Shift y"], ["dz", "Shift z"]] as const) el.append(numField(k, label, () => f[k], set(f, k), { slider: signedSlider(f[k], 1) }));
+      const turn = numField("angle", "Turn", () => f.angle, set(f, "angle"), { unit: "°", min: -360, max: 360, step: 15, slider: [-180, 180] });
+      turn.title = "Turn the part about the axis before the shift (right-hand rule)";
+      el.append(turn);
+      const axes = datumsBefore(f, "axis");
+      const opts: [string, string][] = [["x", "X"], ["y", "Y"], ["z", "Z"], ...axes.map((g): [string, string] => [g.id, g.name])];
+      if (Array.isArray(f.axis) && !f.datum) opts.push(["other", "Other"]);
+      const about = segField<string>("About", opts, () => f.datum ?? (Array.isArray(f.axis) ? "other" : f.axis), (v) =>
+        edit(() => {
+          if (v === "x" || v === "y" || v === "z") {
+            f.axis = v;
+            delete f.datum;
+            delete f.at;
+          } else if (v !== "other") f.datum = v;
+        }),
+      );
+      about.title = "The axis of the turn: a world axis through the origin, or a reference axis";
+      el.append(about);
+      if (f.at && !f.datum) el.append(h("div", { class: "note" }, `The axis runs through (${f.at.map((v) => fmtLen(v, 3)).join(", ")}).`));
+      const copy = checkField("Copy", () => !!f.copy, (v) => {
+        edit(() => {
+          f.copy = v || undefined;
+          if (v) f.count ??= 1;
+        });
+        renderInspector();
+      });
+      copy.title = "Keep the part where it is and add moved copies, each moved once more than the one before";
+      el.append(copy);
+      if (f.copy) el.append(numField("count", "Copies", () => f.count ?? 1, set(f, "count"), { unit: "", min: 1, max: 100, integer: true, slider: [1, Math.max(6, niceCeil(f.count ?? 1))] }));
+      break;
+    }
+    case "shell": {
+      el.append(numField("thickness", "Wall thickness", () => f.thickness, set(f, "thickness"), { min: 0.001, step: 0.5, slider: lengthSlider(f.thickness, 0.1) }));
+      el.append(h("div", { class: "note" }, `${f.faces.length} face${f.faces.length === 1 ? "" : "s"} opened.`));
+      el.append(
+        h(
+          "div",
+          { class: "btnrow" },
+          m.kind === "pickRefs"
+            ? h("button", { class: "btn primary", onclick: exitPickRefs }, "Done")
+            : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change"),
+        ),
+      );
+      break;
+    }
+    case "hole": {
+      holeInspector(el, f, m);
+      break;
+    }
+    case "pattern": {
+      const src = featureById(f.source);
+      el.append(h("div", { class: "note" }, `Repeats ${src?.name ?? "a missing feature"}.`));
+      el.append(
+        segField("Type", [["linear", "Linear"], ["circular", "Circular"]], () => f.kind, (v) =>
+          edit(() => {
+            f.kind = v;
+            f.spacing = v === "circular" ? 360 : 20;
+            if (v === "circular") f.axis = "z";
+          }),
+        ),
+      );
+      const axes = datumsBefore(f, "axis");
+      el.append(
+        segField<string>(f.kind === "linear" ? "Direction" : "Around", [["x", "X"], ["y", "Y"], ["z", "Z"], ...axes.map((g): [string, string] => [g.id, g.name])], () => f.datum ?? f.axis, (v) =>
+          edit(() => {
+            if (v === "x" || v === "y" || v === "z") {
+              f.axis = v;
+              delete f.datum;
+            } else f.datum = v;
+          }),
+        ),
+      );
+      el.append(numField("count", "Count", () => f.count, set(f, "count"), { unit: "", min: 2, max: 200, integer: true, slider: [2, Math.max(12, niceCeil(f.count))] }));
+      if (f.kind === "linear") el.append(numField("spacing", "Spacing", () => f.spacing, set(f, "spacing"), { slider: signedSlider(f.spacing, 1) }));
+      else el.append(numField("spacing", "Total angle", () => f.spacing, set(f, "spacing"), { unit: "°", min: -360, max: 360, step: 15, slider: [f.spacing < 0 ? -360 : 0, 360] }));
+      break;
+    }
+    case "orient": {
+      el.append(numField("spin", "Turn about Z", () => f.spin, set(f, "spin"), { unit: "°", min: -360, max: 360, step: 90, slider: [-180, 180] }));
+      el.append(
+        h("div", { class: "btnrow" },
+          h("button", { class: "btn", onclick: () => { edit(() => (f.spin = ((f.spin + 90 + 180) % 360) - 180)); renderInspector(); } }, "Turn 90°"),
+          h("button", { class: "btn", title: "Turn the part over: the chosen face goes to the top, or back to the bottom", onclick: () => { edit(() => (f.up = f.up ? undefined : true)); renderInspector(); } }, "Flip")),
+      );
+      break;
+    }
+    case "pushpull": {
+      el.append(numField("distance", "Distance", () => f.distance, set(f, "distance"), { slider: signedSlider(f.distance, 0.5) }));
+      el.append(checkField("Bevels and rounds move with the face", () => !f.alone, (v) => edit(() => (f.alone = v ? undefined : true))));
+      break;
+    }
+    case "mirror": {
+      const planes = datumsBefore(f, "plane");
+      // One menu for what the mirror copies: the whole part, picked bodies (with two or more bodies), or a single
+      // feature (an extrude, revolve, loft, sweep or hole made before the mirror).
+      const pool = bodiesBefore(f.id);
+      const sources = features().slice(0, features().indexOf(f)).filter((g) => g.type === "extrude" || g.type === "revolve" || g.type === "loft" || g.type === "sweep" || g.type === "hole");
+      const what = h("select", { "data-key": "mirror-source", title: "Mirror the whole part, picked bodies or a single feature. The copy lies on the other side of the plane" });
+      what.append(h("option", { value: "", selected: !f.source && !f.bodies }, "The whole part"));
+      if (pool.length >= 2 || f.bodies) what.append(h("option", { value: MIRROR_BODIES, selected: !f.source && !!f.bodies }, "Picked bodies"));
+      for (const g of sources) what.append(h("option", { value: g.id, selected: f.source === g.id }, g.name));
+      if (f.source && !sources.some((g) => g.id === f.source)) what.append(h("option", { value: f.source, selected: true }, "A missing feature"));
+      what.addEventListener("change", () => {
+        edit(() => {
+          if (what.value === MIRROR_BODIES) {
+            delete f.source;
+            f.bodies = f.bodies ?? (pool.length ? [pool[0]] : []);
+          } else if (what.value) {
+            f.source = what.value;
+            delete f.bodies;
+          } else {
+            delete f.source;
+            delete f.bodies;
+          }
+        });
+        renderInspector();
+      });
+      el.append(h("div", { class: "field" }, h("label", {}, "Mirror"), what));
+      el.append(
+        segField<string>("About", [["YZ", "YZ"], ["XZ", "XZ"], ["XY", "XY"], ...planes.map((g): [string, string] => [g.id, g.name])], () => f.datum ?? f.plane, (v) =>
+          edit(() => {
+            if (v === "YZ" || v === "XZ" || v === "XY") {
+              f.plane = v;
+              delete f.datum;
+            } else f.datum = v;
+          }),
+        ),
+      );
+      if (!f.source && f.bodies) el.append(bodyChecks("Bodies", pool, () => f.bodies ?? [], (ids) => edit(() => (f.bodies = ids)), 1));
+      break;
+    }
+    case "combine": {
+      const pool = bodiesBefore(f.id);
+      const target = h("select", { "data-key": "combine-target" });
+      for (const id of pool) target.append(h("option", { value: id, selected: f.target === id }, bodyName(id)));
+      target.addEventListener("change", () => {
+        edit(() => {
+          f.target = target.value;
+          f.tools = f.tools.filter((id) => id !== f.target);
+        });
+        renderInspector();
+      });
+      const op = segField("Operation", [["add", "Add"], ["cut", "Subtract"], ["common", "Common"]], () => f.op, (v) => edit(() => (f.op = v)));
+      op.classList.add("stack");
+      el.append(op);
+      el.append(h("div", { class: "field" }, h("label", {}, "Target"), target));
+      el.append(bodyChecks("Tools", pool.filter((id) => id !== f.target), () => f.tools, (ids) => edit(() => (f.tools = ids)), 1));
+      break;
+    }
+    case "splitbody": {
+      const pool = bodiesBefore(f.id);
+      const body = h("select", { "data-key": "split-body" });
+      for (const id of pool) body.append(h("option", { value: id, selected: (f.body ?? pool[0]) === id }, bodyName(id)));
+      body.addEventListener("change", () => edit(() => (f.body = body.value)));
+      el.append(h("div", { class: "field" }, h("label", {}, "Body"), body));
+      const by = h("select", { "data-key": "split-by" });
+      const key = (r: PlaneRef) => (r.kind === "base" ? r.name : r.kind === "datum" ? r.id : "face");
+      const opts: [string, string][] = [["XY", "XY plane"], ["XZ", "XZ plane"], ["YZ", "YZ plane"], ...datumsBefore(f, "plane").map((g): [string, string] => [g.id, g.name])];
+      if (f.at.kind === "face") opts.push(["face", "Face"]);
+      for (const [v, t] of opts) by.append(h("option", { value: v, selected: key(f.at) === v }, t));
+      by.addEventListener("change", () => {
+        const v = by.value;
+        edit(() => (f.at = v === "XY" || v === "XZ" || v === "YZ" ? { kind: "base", name: v } : { kind: "datum", id: v }));
+        renderInspector();
+      });
+      el.append(h("div", { class: "field" }, h("label", {}, "Split by"), by, pickButton(f.id, "from", "Pick a plane, a face or a reference plane in the view")));
+      break;
+    }
+    case "deletebodies": {
+      const pool = bodiesBefore(f.id);
+      el.append(segField("Mode", [["delete", "Delete"], ["keep", "Keep"]], () => (f.keep ? "keep" : "delete"), (v) => edit(() => (f.keep = v === "keep" || undefined))));
+      el.append(bodyChecks("Bodies", pool, () => f.bodies, (ids) => edit(() => (f.bodies = ids)), 1));
+      break;
+    }
+    case "plane": {
+      planeInspector(el, f, set);
+      break;
+    }
+    case "axis": {
+      const on = f.on.kind === "edge" ? "An edge" : `Where ${refName(f.on.a)} and ${refName(f.on.b)} cross`;
+      el.append(h("div", { class: "field" }, h("label", {}, "On"), h("span", { class: "refname" }, on), pickButton(f.id, "on", "Pick an edge for the axis")));
+      break;
+    }
+  }
+  bodyFields(el, f);
+  el.append(
+    h(
+      "div",
+      { class: "btnrow" },
+      h("button", { class: "btn danger", onclick: () => deleteFeature(f.id) }, "Delete"),
+      h("button", {
+        class: "btn",
+        onclick: () => {
+          edit(() => (f.suppressed = !f.suppressed || undefined));
+          renderInspector();
+        },
+      }, f.suppressed ? "Unsuppress" : "Suppress"),
+    ),
+  );
+  renderInspectorErrors();
+}

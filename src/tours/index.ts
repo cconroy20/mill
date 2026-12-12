@@ -9,7 +9,9 @@ import type { ExtrudeFeature, Feature, HoleFeature, PartDocument, Profile, V3 } 
 import { emptyDocument, profileOutline, toWorld } from "../model.ts";
 import { openTour } from "../tutorial.ts";
 import type { ShowKit, Tour } from "../tutorial.ts";
-import { $, activeTab, asm, cancelMode, clearGuide, closeMenu, closeTab, edit, features, finishSketch, foldLeft, guide, inNewTab, measure, pushUndo, rebuild, renderInspector, renderTree, restore, rollback, setDocument, setRollback, sketcher, state, switchTab, tabs, toast, toggleHelp, toggleMeasure, viewer } from "../app.ts";
+import { closeMenu } from "../exports.ts";
+import { renderInspector } from "../inspector.ts";
+import { $, activeTab, asm, cancelMode, clearGuide, closeTab, edit, features, finishSketch, foldLeft, guide, inNewTab, measure, pushUndo, rebuild, renderTree, restore, rollback, setDocument, setRollback, sketcher, state, switchTab, tabs, toast, toggleHelp, toggleMeasure, viewer } from "../app.ts";
 import { tourSteps } from "./quick.ts";
 import { partSteps } from "./thruster.ts";
 

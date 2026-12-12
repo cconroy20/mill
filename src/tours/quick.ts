@@ -6,7 +6,11 @@ import { frameOf, toLocal } from "../model.ts";
 import type { Ref as MeasureRef } from "../measure.ts";
 import type { TourStep } from "../tutorial.ts";
 import { defaultHole } from "../holes.ts";
-import { $, activeTab, asm, edit, exitHolePlace, faceSig, featureById, featureOfFace, features, finishSketch, holeFrameOf, keepSketchState, measure, native, newAssembly, openDrawing, paramsShown, renderBanner, renderInspector, renderPartInfo, renderStatus, section, sectionRange, selectFeature, setFeatureFromFace, setSection, sketcher, startHoles, startSketch, state, switchTab, tabs, toggleAssist, toggleMeasure, toggleParams, toggleQuickRender, toggleSection, toolEdgeFeature, toolExtrude, toolHole, toolSketch, viewer } from "../app.ts";
+import { exitHolePlace, holeFrameOf, startHoles, toolHole } from "../holetools.ts";
+import { toggleAssist } from "../assistbox.ts";
+import { toolEdgeFeature, toolExtrude } from "../featuretools.ts";
+import { renderInspector } from "../inspector.ts";
+import { $, activeTab, asm, edit, faceSig, featureById, featureOfFace, features, finishSketch, keepSketchState, measure, native, newAssembly, openDrawing, paramsShown, renderBanner, renderPartInfo, renderStatus, section, sectionRange, selectFeature, setFeatureFromFace, setSection, sketcher, startSketch, state, switchTab, tabs, toggleMeasure, toggleParams, toggleQuickRender, toggleSection, toolSketch, viewer } from "../app.ts";
 import { setTourAsm, tourAngle, tourAsm, tourBanner, tourBores, tourBuilt, tourCut, tourDistance, tourDrive, tourExtrude, tourField, tourGlide, tourHole, tourMated, tourPart, tourPieces, tourPlate, tourPoint, tourQuiet, tourRow, tourSeg, tourShape, tourSpot, tourTool, tourTop, tourTurn } from "./index.ts";
 
 export function tourSteps(): TourStep[] {
