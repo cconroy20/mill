@@ -5,6 +5,7 @@ import { page, shot, settle, errors, browser, server, results, makeStep, makeSt,
 
 const step = makeStep("subasm-", 5);
 const st = makeSt("v", "a");
+const near = nearAbs(1e-3, true);
 const XY = { kind: "base", name: "XY" };
 const block = (name, w, d, hgt) => ({ format: "mill-part", version: 1, name, units: "mm", features: [
   { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w, h: d }] },
@@ -171,8 +172,6 @@ await step("saving and reopening keeps the nesting", async () => {
   assert.deepEqual(await groups(), gs.map((g) => [g.id, g.name, g.parent ?? null]));
   assert.equal(await of("a"), JSON.parse(text).instances.find((i) => i.id === "a").group ?? null);
 });
-
-const near = nearAbs(1e-3, true);
 
 console.log(results.join("\n"));
 if (errors.length) console.log("console errors:\n" + errors.join("\n"));
