@@ -329,6 +329,12 @@ function trimMeshCache(limit = 4e9) {
 }
 
 let kernelNoted = false;
+/**
+ * The stop that the windows are about to be told of. Kernel processes that stop together (a crash of the main kernel
+ * and its helpers) make one message, so that a window asks for new kernels once: a second message, arriving while the
+ * window waits for the new kernels, would read as a new kernel that failed to start.
+ */
+let stopNote = null;
 function startKernelHost(helper = false, once = false) {
   const addon = process.env.MILL_KERNEL === "wasm" ? null : kernelAddonPath();
   const script = path.join(__dirname, "host", "kernel-host.cjs");
@@ -353,12 +359,20 @@ function startKernelHost(helper = false, once = false) {
       if (kernelHost === child) kernelHost = null;
       else if (!helper || quitting) return;
       // The main kernel or a helper stopped: the windows are told, so that a window waiting for an answer does not wait
-      // in vain, and asks for the kernels again. A short wait first, for the last words of the process to arrive.
+      // in vain, and asks for the kernels again. A short wait first, for the last words of the process to arrive, and
+      // for the other processes that stop with it. The message names the main kernel when it is among them.
+      const why = () => `${helper ? "a helper kernel process" : "the kernel process"} stopped (exit code ${code})${last.trim() ? `: ${last.trim()}` : ""}`;
+      if (stopNote) {
+        if (!helper && stopNote.helper) stopNote = { why, helper };
+        return;
+      }
+      stopNote = { why, helper };
       setTimeout(() => {
-        const why = `${helper ? "a helper kernel process" : "the kernel process"} stopped (exit code ${code})${last.trim() ? `: ${last.trim()}` : ""}`;
+        const note = stopNote;
+        stopNote = null;
         for (const w of BrowserWindow.getAllWindows()) {
           try {
-            if (!w.isDestroyed()) w.webContents.send("mill:kernel-exit", why, helper);
+            if (!w.isDestroyed()) w.webContents.send("mill:kernel-exit", note.why(), note.helper);
           } catch {
             // a window that is closing as the app quits
           }
