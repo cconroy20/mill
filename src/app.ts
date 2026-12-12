@@ -6,6 +6,7 @@ import { bulkPlacer, emptyAssembly, isAssemblyText, parseAssembly, readMillAssem
 import { fileKey, partFiles, placements, readAssembly } from "./sldprt/assembly.ts";
 import type { SwComponent } from "./sldprt/assembly.ts";
 import { ALL_MATERIALS, MAGNETISM_LABEL } from "./materials.ts";
+import { inertiaTables, principal, scaledTensor } from "./massprops.ts";
 import { assemblySystemPrompt, parseAsmReply } from "./asmassist.ts";
 import { FINISHES, lookOf } from "./looks.ts";
 import { magnetSwitch, materialGroups } from "./materialmenu.ts";
@@ -3472,6 +3473,32 @@ function renderPartInfo(): void {
     (nErr ? `<div class="warn">${nErr} feature${nErr > 1 ? "s" : ""} with errors</div>` : "") +
     (!r.valid ? `<div class="warn">Solid failed the validity check</div>` : "");
   el.append(materialRow(r.volume));
+  const mp = massPropsRow(r);
+  if (mp) el.append(mp);
+}
+
+/** Center of mass, inertia tensor about it and principal moments, in a disclosure under the material row (needs a material for the density). */
+function massPropsRow(r: NonNullable<typeof state.result>): HTMLElement | null {
+  const mat = state.doc.material;
+  if (!mat || !r.inertia || !r.centerOfMass || r.surface) return null;
+  const { values, unit } = scaledTensor(r.inertia, mat.density, getLengthUnit());
+  const p = principal(values);
+  const f = (x: number) => x.toPrecision(4);
+  const [xx, yy, zz, xy, xz, yz] = values;
+  const m3 = (v: V3) => v.map((x) => fmtLen(x, 2)).join(", ");
+  const d = h("details", { class: "massprops", "data-key": "massprops", title: `Inertia about the center of mass for the density of the material, in ${unit}` });
+  d.innerHTML =
+    `<summary>Inertia</summary>` +
+    `<div>Center of mass <b>${m3(r.centerOfMass)}</b> ${getLengthUnit()}</div>` +
+    inertiaTables(values, unit);
+  const copy = h("button", { class: "btn", title: "Copy the center of mass, the tensor and the principal moments to the clipboard" }, "Copy");
+  copy.addEventListener("click", () => {
+    const text = [`Center of mass (${getLengthUnit()}): ${m3(r.centerOfMass!)}`, `Inertia tensor about the center of mass (${unit}): Ixx ${f(xx)}, Iyy ${f(yy)}, Izz ${f(zz)}, Ixy ${f(xy)}, Ixz ${f(xz)}, Iyz ${f(yz)}`, ...p.moments.map((m, i) => `Principal moment ${i + 1} (${unit}): ${f(m)}, axis ${p.axes[i].map((x) => x.toFixed(4)).join(", ")}`)].join("\n");
+    void navigator.clipboard?.writeText(text);
+    toast("Copied the mass properties");
+  });
+  d.append(copy);
+  return d;
 }
 
 const fmtMass = (g: number) => (g >= 1000 ? `${fmtNum(g / 1000, 3)} kg` : `${fmtNum(g, g < 10 ? 2 : 1)} g`);

@@ -43,6 +43,8 @@ import {
   renamePart,
   setPlacementConfig,
 } from "./assembly.ts";
+import { inertiaTables, scaledTensor, shiftTensor, turnTensor } from "./massprops.ts";
+import type { Tensor6 } from "./massprops.ts";
 import type { AsmGroup, AsmInstance, AsmRow, AsmPart, AssemblyDocument, Box, ColorMode, LinkSeen, Quat, Repeat } from "./assembly.ts";
 import type { BuildResult, FaceMeta } from "./engine.ts";
 import { findMateFace, measureFaces, rangeOf, slotEnd, solveMates } from "./mates.ts";
@@ -4422,6 +4424,8 @@ export class AssemblyUI {
     let grams = 0;
     let without = 0;
     const moment: V3 = [0, 0, 0];
+    const bodies: { t: Tensor6; m: number; at: V3 }[] = []; // placed parts: inertia (density-weighted), mass and center
+    let missing = false; // a part with a material and no inertia (a build read from the cache)
     for (const inst of asm.instances) {
       const part = partOf(asm, inst);
       const built = this.built.get(inst.part)?.result;
@@ -4437,14 +4441,29 @@ export class AssemblyUI {
       if (!local) continue;
       const at = rotate(inst.quat, local);
       for (let k = 0; k < 3; k++) moment[k] += g * (at[k] + inst.pos[k]);
+      if (built?.inertia) {
+        const cols = [rotate(inst.quat, [1, 0, 0]), rotate(inst.quat, [0, 1, 0]), rotate(inst.quat, [0, 0, 1])];
+        const R = [0, 1, 2].map((i) => [0, 1, 2].map((j) => cols[j][i]));
+        const rho = part.doc.material.density;
+        bodies.push({ t: turnTensor(built.inertia.map((x) => x * rho) as Tensor6, R), m: (vol / 1000) * rho * 1000, at: at.map((x, k) => x + inst.pos[k]) as V3 });
+      } else missing = true;
     }
     this.com = grams > 0 ? (moment.map((v) => v / grams) as V3) : null;
+    // Inertia of the assembly about its center of mass: each part's tensor turned to its placement, then the parallel-axis shift.
+    let inertia = "";
+    if (this.com && bodies.length && !missing) {
+      let total: Tensor6 = [0, 0, 0, 0, 0, 0];
+      for (const b of bodies) total = shiftTensor(b.t, b.m, b.at.map((x, k) => x - this.com![k]) as V3).map((x, i) => x + total[i]) as Tensor6;
+      const { values, unit } = scaledTensor(total, 1, getLengthUnit());
+      inertia = `<details class="massprops" data-key="massprops" title="Inertia of the placed parts with a material about the center of mass of the assembly, in ${unit}"><summary>Inertia</summary>${inertiaTables(values, unit)}</details>`;
+    }
     const n = asm.instances.length;
     el.innerHTML =
       `<div><b>${fmtLen(d[0], 2)} × ${fmtLen(d[1], 2)} × ${fmtLen(d[2], 2)}</b> ${getLengthUnit()}</div>` +
       // A warning sign after the mass while placed parts have no material: the tip says what the mass leaves out.
       (grams > 0 ? `<div>Mass <b>${fmtMass(grams)}</b>${without ? `<span class="nomat" title="The mass leaves out ${without} placed part${without === 1 ? "" : "s"} with no material. Part Info sets the material of a part">${ICONS.warn}</span>` : ""}</div>` : "") +
-      (this.com ? `<div>Center of mass <b>${this.com.map((v) => fmtLen(v, 2)).join(", ")}</b> ${getLengthUnit()}</div>` : "");
+      (this.com ? `<div>Center of mass <b>${this.com.map((v) => fmtLen(v, 2)).join(", ")}</b> ${getLengthUnit()}</div>` : "") +
+      inertia;
     if (n > 1) {
       const slider = h("input", { type: "range", min: "0", max: "100", step: "1", value: String(Math.round(this.explode * 100)), id: "explode", title: "Exploded view: the parts are drawn apart so that each part can be seen. The assembly does not change" });
       slider.addEventListener("input", () => this.setExplode(Number(slider.value) / 100));
