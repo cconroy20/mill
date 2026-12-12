@@ -27,6 +27,8 @@ npm run test:ui        # interaction and rendering checks in a headless browser
 sh scripts/check.sh    # the three sets above, the app build and the desktop tests
 ```
 
+The browser tests are the `test/ui-*.mjs` files. `npm run test:ui` runs them two at a time and lists each failure at the end; `node test/ui-all.mjs mates flow` runs the files whose names contain `mates` or `flow`, and `UI_JOBS` sets the number run at once. The setup and helpers they share are in `test/ui.mjs`.
+
 A push to GitHub runs the type check, the engine tests on both kernels, the packaging and a test of the packaged app on the four platforms (`.github/workflows/build.yml`). A version tag such as `v0.25` also publishes the downloads as a release.
 
 The engine tests compare volumes, areas and centers of mass with closed-form values, check that each solid is valid and each mesh closed, and read exported files back. Several tests can also run on a STEP file from another CAD program. The paths of such files are set in `scripts/local.env`, which is not part of the repository:

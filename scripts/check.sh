@@ -16,7 +16,7 @@ npm run build:kernel > /tmp/mill-kernel-build.log 2>&1; note native-kernel-build
 npm run test:native > /tmp/mill-npmtest-native.log 2>&1; rc=$?
 grep -E "^ℹ (pass|fail)|^✖" /tmp/mill-npmtest-native.log | sort -u
 note engine-tests-native $rc
-for t in $(grep -o "test/ui-[a-z0-9]*\.mjs" package.json | sort -u); do
+for t in $(ls test/ui-*.mjs | grep -v "/ui-all\.mjs$"); do
   name=$(basename "$t" .mjs)
   node "$t" > "/tmp/mill-$name.log" 2>&1; rc=$?
   # A suite must exit 0 and must not print a failed step.
