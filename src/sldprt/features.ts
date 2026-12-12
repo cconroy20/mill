@@ -85,6 +85,7 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   if (c === "moSweepCut_c" || /^Cut-Sweep\d+$/.test(n)) return "sweepcut";
   if (c === "moSweep_c" || /^(Boss-)?Sweep\d+$/.test(n)) return "sweep";
   if (c === "moCutThin_c" || /^Cut-Extrude-Thin\d+$/.test(n)) return "cut";
+  if (c === "moBossThin_c" || /^(Boss-)?Extrude-Thin\d+$/.test(n)) return "extrude";
   // Among the extrudes the record itself tells a cut from a boss, whatever the name (a feature the user renamed, or a
   // cut named Extrude).
   if (/^mo(Extrusion|ICE|Cut|Boss)_c$/.test(c) && f.record.word !== undefined) {
@@ -1556,16 +1557,22 @@ export class FeatureImporter {
   private wallContour(sk: SwSketch, f: SwFeature): { id: string; sides: Map<number, string> } {
     const fail = new Fail(`The placement of ${sk.name} is not read yet`);
     const g = sk.segments.filter((x) => !x.construction);
-    if (!g.length || g.some((x) => x.kind !== "arc" || x.a !== x.b)) throw fail;
+    if (g.some((x) => x.kind !== "arc" || x.a !== x.b)) throw fail;
     // The radius of each circle of the sketch; the stored round walls of the feature, on parallel axes, place them.
     const radii: number[] = [];
+    // A sketch whose points the file does not give (a null point record) has no radius: the round walls of the feature
+    // are its circles, and the walls say how many there are.
+    let blind = !g.length;
     for (const c of g) {
       const rim = sk.points[c.a], mid = sk.points[(c as { c: number }).c] ?? [0, 0];
-      if (!rim) throw fail;
+      if (!rim) {
+        blind = true;
+        continue;
+      }
       radii.push(Math.hypot(rim[0] - mid[0], rim[1] - mid[1]));
     }
     const mine = (this.solid?.faces ?? []).filter((w) => (w.type === "CYLINDER" || w.type === "CONE") && w.p && w.a && w.r !== undefined && w.names.some((nm) => nm[0]?.feature === f.record.id));
-    const walls = mine.filter((w) => radii.some((r) => Math.abs(w.r! - r) < 1e-6 * (1 + r)));
+    const walls = blind ? mine.filter((w) => w.type === "CYLINDER") : mine.filter((w) => radii.some((r) => Math.abs(w.r! - r) < 1e-6 * (1 + r)));
     if (!walls.length) throw fail;
     // A cylinder the part cuts into several faces (a round cut through a hex bar leaves one arc face per side) has all
     // its faces on one axis; the faces of one axis are one circle.
@@ -1583,7 +1590,7 @@ export class FeatureImporter {
       if (!taken.some((t) => Math.hypot(t.x - c.x, t.y - c.y) < 1e-6 * (1 + c.r) && Math.abs(t.r - c.r) < 1e-6 * (1 + c.r))) taken.push(c);
     }
     // One circle in the sketch makes one circle; with several, every distinct wall circle stands for one of them.
-    if (taken.length !== g.length) throw fail;
+    if (!blind && taken.length !== g.length) throw fail;
     for (const c of taken) profiles.push({ type: "circle", x: c.x, y: c.y, r: c.r });
     this.lastSw = sw;
     let id = `sw${sk.id}c`;
@@ -2084,13 +2091,19 @@ export class FeatureImporter {
     }
     // D19 is the offset of the start from the plane of the sketch (SolidWorks: From, Offset), to either side: the
     // profile is read again on the two planes at that distance, and the stored solid settles among the versions.
-    const startOffset = (f.params.D19 ?? 0) * 1000;
-    if (startOffset > 0 && sk.on && !isThin && use.length === 1)
-      for (const [sign, tag] of [[1, "o+"], [-1, "o-"]] as const) {
-        const m = this.sketch(sk, f.record.id, undefined, tag, undefined, undefined, sign * startOffset);
-        use = [...use, { cand: { tag, label: `started ${startOffset} mm ${sign > 0 ? "above" : "below"} the sketch` }, ...m }];
-        made.push(use[use.length - 1]);
-      }
+    // Without a D19 record the offset can still be in the file with no parameter of its own: the stored solid then has
+    // the feature's caps off the sketch plane and off its depth, and the cap and the depth give the offset.
+    const startOffsets = f.params.D19 !== undefined ? [f.params.D19 * 1000] : sk.on && !isThin && use.length === 1 ? this.offsetsFromCaps(f) : [];
+    const startOffset = startOffsets[0] ?? 0;
+    if (startOffset > 0 && sk.on && !isThin && use.length === 1) {
+      for (const off of startOffsets)
+        for (const [sign, tag] of [[1, "o+"], [-1, "o-"]] as const) {
+          const t = startOffsets.length > 1 ? `${tag}${startOffsets.indexOf(off)}` : tag;
+          const m = this.sketch(sk, f.record.id, undefined, t, undefined, undefined, sign * off);
+          use = [...use, { cand: { tag: t, label: `started ${off} mm ${sign > 0 ? "above" : "below"} the sketch` }, ...m }];
+          made.push(use[use.length - 1]);
+        }
+    }
     for (const m of use) {
       sketch = m.id;
       sides = m.sides;
@@ -2129,7 +2142,8 @@ export class FeatureImporter {
       for (const sid of sketches) if (sid !== used) this.doc.splice(this.doc.findIndex((g) => g.id === sid), 1);
       this.build();
     }
-    if (taper) {
+    // An extrude already tapered as it was made needs no draft of its sides.
+    if (taper && !(this.doc.find((g) => g.id === id && g.type === "extrude") as ExtrudeFeature | undefined)?.taper) {
       try {
         this.taperSides(f, id, sketch, (Math.abs(taper) * 180) / Math.PI);
       } catch (e) {
@@ -2433,6 +2447,44 @@ export class FeatureImporter {
   }
 
   /**
+   * The far end of a stored cone that the feature owns, about the normal of its profile plane: the signed height above
+   * the plane, along its Mill normal, of the point of the stored solid's faces on that cone farthest from the plane (later
+   * features can cut the cone into pieces), and whether the cone narrows away from the plane. Null when the feature
+   * owns no such cone.
+   */
+  private storedConeReach(f: SwFeature, sketch: string): { reach: number; narrows: boolean } | null {
+    const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+    const cones = (this.solid?.faces ?? []).filter((g) => g.type === "CONE" && g.p && g.a && g.r !== undefined && g.half && Math.abs(Math.abs(dot(g.a, fr.n)) - 1) < 1e-9 && g.names.some((nm) => nm[0]?.feature === f.record.id));
+    if (!cones.length || !this.target) return null;
+    // The radius of cone g at the point q, and the distance of q from the axis.
+    const radiusAt = (g: SolidFace, q: V3): number => g.r! + dot(sub(q, g.p!), g.a!) * Math.tan(g.half!);
+    const fromAxis = (g: SolidFace, q: V3): number => {
+      const v = sub(q, g.p!);
+      return norm(sub(v, scale(g.a!, dot(v, g.a!))));
+    };
+    const topo = topoOf(this.target);
+    let best = 0;
+    let narrows = true;
+    topo.fmeta.forEach((m, i) => {
+      if (m.type !== "CONE") return;
+      const vs = topo.faces[i].mesh({ tolerance: 0.01, angularTolerance: 0.2 }).vertices as ArrayLike<number>;
+      const pts: V3[] = [];
+      for (let j = 0; j + 2 < vs.length; j += 3) pts.push([vs[j], vs[j + 1], vs[j + 2]]);
+      if (!pts.length) return;
+      const g = cones.find((c) => pts.every((q) => Math.abs(fromAxis(c, q) - radiusAt(c, q)) < 1e-3 * (1 + c.r!)));
+      if (!g) return;
+      for (const q of pts) {
+        const h = dot(sub(q, fr.o), fr.n);
+        if (Math.abs(h) > Math.abs(best)) {
+          best = h;
+          narrows = radiusAt(g, q) < radiusAt(g, fr.o);
+        }
+      }
+    });
+    return best ? { reach: best, narrows } : null;
+  }
+
+  /**
    * A single circle on a plane square to the z axis, extruded and drafted, as a revolve of the trapezoid it sweeps: the
    * radius at the start and `distance * tan(angle)` more or less at the end, closed to the axis. Both leans are tried and
    * the one whose cone lies within 0.05 mm of a stored cone of the feature is kept. False (nothing changed) when the
@@ -2545,6 +2597,14 @@ export class FeatureImporter {
         versions.push({ label: `${why}blind ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
         // The stored solid can overrule the direction read from the file (see choose).
         versions.push({ label: `${why}blind ${d1} mm, reversed`, feature: { ...base, distance: d1, ...(flip ? {} : { flip: true }) }, other: true });
+        // A drafted boss whose cone in the stored solid runs on past the depth of the record (the cone that fills the
+        // runout of a thread under a screw head): the boss is tapered as it is made and runs to the end of the stored cone.
+        const cone = kind === "extrude" && f.params.D3 ? this.storedConeReach(f, sketch) : null;
+        if (cone && Math.abs(cone.reach) > d1 * (1 + 1e-6) + 1e-6) {
+          const taper = ((cone.narrows ? 1 : -1) * Math.abs(f.params.D3) * 180) / Math.PI;
+          const depth = Math.abs(cone.reach);
+          versions.push({ label: `${why}blind ${depth.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees (end of the stored cone)`, feature: { ...base, distance: depth, taper, ...(cone.reach < 0 ? { flip: true } : {}) } });
+        }
         // A boss with no depth in the record that has faces of the part the same distance away on both sides of its
         // profile plane: it can run both ways to them, and the stored solid says.
         if (kind === "extrude" && f.params.D1 === undefined) {
@@ -2576,10 +2636,12 @@ export class FeatureImporter {
       }
       else if (end.type === 4 && kind === "cut" && f.params.D1 === undefined && f.params.D3 && this.coneDepth(f, sketch) > 0) {
         // A tapered cut of one circle with no depth in the record, up to a surface: a countersink cone that ends at its
-        // apex, r / tan(angle) deep. The drafted walls and the stored cone decide (see choose and taperSides).
+        // apex, r / tan(angle) deep, tapered as it is cut. A draft of its wall afterward would also fill the pocket of an
+        // earlier cut that the cone crosses (a hex socket under a countersink).
         const depth = this.coneDepth(f, sketch);
-        versions.push({ label: `${why}cone to its apex, ${depth.toPrecision(6)} mm`, feature: { ...base, distance: depth, ...dir } });
-        versions.push({ label: `${why}cone to its apex, ${depth.toPrecision(6)} mm, reversed`, feature: { ...base, distance: depth, ...(flip ? {} : { flip: true }) }, other: true });
+        const taper = (Math.abs(f.params.D3) * 180) / Math.PI;
+        versions.push({ label: `${why}cone to its apex, ${depth.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees`, feature: { ...base, distance: depth, taper, ...dir } });
+        versions.push({ label: `${why}cone to its apex, ${depth.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees, reversed`, feature: { ...base, distance: depth, taper, ...(flip ? {} : { flip: true }) }, other: true });
       }
       else if (end.type === 4 && (up = this.upToSurface(f, kind, base, flip, d1, why))) versions.push(up);
       else if ((end.type === 1 || end.type === 2) && kind === "cut") {
@@ -3232,6 +3294,30 @@ export class FeatureImporter {
       }
     }
     return null;
+  }
+
+  /**
+   * The offsets of the start of a blind extrude or cut from the plane of its sketch, when the record holds no D19 and
+   * the stored solid shows the offset: the flat caps the feature made square to the sketch plane, none of them on the
+   * plane or at the depth from it. A cap at height h is the far end of an extrude that starts at h + depth or h - depth;
+   * a cap at the start is the far end of the same extrude run the other way, which the versions also try.
+   */
+  private offsetsFromCaps(f: SwFeature): number[] {
+    const sw = this.lastSw;
+    const depth = (f.params.D1 ?? 0) * 1000;
+    if (!sw || !(depth > 0) || !this.solid || (f.end && f.end.type !== 0)) return [];
+    const hs: number[] = [];
+    for (const g of this.solid.faces) {
+      if (g.type !== "PLANE" || !g.p || !g.n || !g.names.some((nm) => nm[0]?.feature === f.record.id)) continue;
+      if (Math.abs(Math.abs(dot(g.n, sw.n)) - 1) > 1e-9) continue;
+      hs.push(Math.abs(dot(sub(g.p, sw.o), sw.n)));
+    }
+    if (!hs.length) return [];
+    const tol = 1e-6 * (1 + depth);
+    if (hs.some((h) => h < tol || Math.abs(h - depth) < tol)) return [];
+    const out: number[] = [];
+    for (const h of hs) for (const v of [h + depth, h - depth]) if (v > tol && !out.some((o) => Math.abs(o - v) < tol)) out.push(v);
+    return out.slice(0, 4);
   }
 
   /** Body-Delete/Keep: the bodies the record lists are removed (read as a delete; Mill's keep is not written by the reader). */
@@ -4570,7 +4656,12 @@ const feat: SweepFeature = { id, name: f.record.name, type: "sweep", sketch, pat
     const radiusAt = (i: number): number => (f.params[i === 0 ? "D0" : `D0${i}`] ?? NaN) * 1000;
     // The edges the record lists, and the edges that the stored solid's blend faces add (see blendEdges).
     const listed: (SwEdge | null)[] = kind === "fillet" && !vary ? this.blendEdges(f) : [...f.edges];
-    const size = vary ? radiusAt(0) : (f.params.D1 ?? 0) * 1000;
+    let size = vary ? radiusAt(0) : (f.params.D1 ?? 0) * 1000;
+    // A file that keeps no parameters for its features: the round faces the fillet made in the stored solid give the radius.
+    if (!(size > 0) && kind === "fillet" && !vary && f.params.D1 === undefined) {
+      size = this.blendRadius(f);
+      if (size > 0) this.notes.push(`${f.record.name}: the radius, ${size.toPrecision(6)} mm, is read from the round faces of the fillet in the stored solid`);
+    }
     if (!(size > 0)) throw new Fail("The size of this feature is not read yet");
     // A chamfer of a distance and an angle (D2), or of two distances (D1 and D3): the angle from the face that the
     // distance runs along. Which face that is, and from which face SolidWorks measures the angle, the stored solid
@@ -4872,6 +4963,21 @@ const feat: SweepFeature = { id, name: f.record.name, type: "sweep", sketch, pat
   }
 
   /**
+   * The radius of a fillet from the faces it made in the stored solid: the radius of its cylinders and spheres and the
+   * minor radius of its tori. Zero when it made none of these, or when they disagree (a variable or a conic fillet).
+   */
+  private blendRadius(f: SwFeature): number {
+    const radii: number[] = [];
+    for (const g of this.solid?.faces ?? []) {
+      if (!g.names.some((nm) => nm[0]?.feature === f.record.id)) continue;
+      if ((g.type === "CYLINDER" || g.type === "SPHERE" || g.type === "TORUS") && g.r !== undefined && g.r > 0) radii.push(g.r);
+    }
+    if (!radii.length) return 0;
+    const r = radii[0];
+    return radii.every((x) => Math.abs(x - r) <= 1e-6 * (1 + r)) ? r : 0;
+  }
+
+  /**
    * The edges of a chamfer from the faces it made in the stored solid: the edge of face k is between the two faces of
    * other features that the face touches. Null when a face does not touch exactly two such faces.
    */
@@ -5130,9 +5236,18 @@ export function surfaceGap(a: any, b: any): number {
   try {
     const faces: any[] = a.faces;
     const pts: V3[][] = faces.map((f) => {
-      const vs = f.mesh({ tolerance: 0.002, angularTolerance: 0.25 }).vertices as ArrayLike<number>;
       const out: V3[] = [];
-      for (let i = 0; i + 2 < vs.length; i += 3) out.push([vs[i], vs[i + 1], vs[i + 2]]);
+      // A sliver face can mesh to nothing at the usual tolerance: a finer mesh, then points along its own edges (which lie on it).
+      for (const [tolerance, angularTolerance] of [[0.002, 0.25], [0.0002, 0.05]]) {
+        const vs = f.mesh({ tolerance, angularTolerance }).vertices as ArrayLike<number>;
+        for (let i = 0; i + 2 < vs.length; i += 3) out.push([vs[i], vs[i + 1], vs[i + 2]]);
+        if (out.length) return out;
+      }
+      for (const e of f.edges ?? []) for (let k = 0; k <= 8; k++) {
+        const q = e.pointAt(k / 8);
+        out.push([q.x, q.y, q.z]);
+        q.delete?.();
+      }
       return out;
     });
     const total = pts.reduce((t, p) => t + p.length, 0);

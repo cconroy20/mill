@@ -1202,6 +1202,15 @@ test("an extrude with a taper leans its walls in toward the far end", () => {
   healthy(r, "taper with a hole");
   const cone = (r1: number, r2: number) => ((Math.PI * 10) / 3) * (r1 * r1 + r1 * r2 + r2 * r2);
   close(r.volume, cone(10, 10 - 10 * t) - cone(4, 4 + 10 * t), 1e-6);
+  // A circle of 1 mm radius or less tapers too, alone or as a hole (the native kernel tapers such a face at a larger size).
+  const frustum2 = (h: number, r1: number, r2: number) => ((Math.PI * h) / 3) * (r1 * r1 + r1 * r2 + r2 * r2);
+  const t60 = Math.tan(Math.PI / 3);
+  r = eng.rebuild([sketch("s", XY, [{ type: "circle", x: 0, y: 0, r: 0.8 }]), extrude("e", "s", 0.4, "add", { taper: 60 })]);
+  healthy(r, "taper of a small circle");
+  close(r.volume, frustum2(0.4, 0.8, 0.8 - 0.4 * t60), 1e-8);
+  r = eng.rebuild([sketch("s", XY, [{ type: "circle", x: 0, y: 0, r: 3 }, { type: "circle", x: 0, y: 0, r: 0.5 }]), extrude("e", "s", 2, "add", { taper: 8 })]);
+  healthy(r, "taper with a small hole");
+  close(r.volume, frustum2(2, 3, 3 - 2 * t) - frustum2(2, 0.5, 0.5 + 2 * t), 1e-8);
   eng.dispose();
 });
 

@@ -738,7 +738,17 @@ function nativeOps(k: Addon): KernelOps {
     prism: (shape, step) => R.cast(k.prism(shape.wrapped, step)),
     pipe: (wire, face) => R.cast(k.pipe(wire.wrapped, face.wrapped)),
     pipeShell: (wire, face, axis, frenet) => R.cast(k.pipeShell(wire.wrapped, face.wrapped, axis, !!frenet)),
-    taper: (face, step, angle) => R.cast(k.taper(face.wrapped, step, angle)),
+    taper(face, step, angle) {
+      // OCCT 7.9 crashes in the offset of a lone circle of radius 1 mm or less (in the bisecting locus of
+      // BRepFill_OffsetWire), or offsets it to nothing. A face with a circle that small is tapered at a larger size,
+      // which keeps the angle, and scaled back.
+      let r = Infinity;
+      for (const e of face.edges as any[]) if (k.curveType(e.wrapped) === "CIRCLE") r = Math.min(r, k.curveData(e.wrapped).r);
+      const s = r < 2 ? 2 / r : 1;
+      if (s === 1) return R.cast(k.taper(face.wrapped, step, angle));
+      const big = k.taper(face.scale(s).wrapped, step.map((v) => v * s), angle);
+      return R.cast(k.transform(big, [1 / s, 0, 0, 0, 0, 1 / s, 0, 0, 0, 0, 1 / s, 0]));
+    },
     edgeFeature: (type, body, edges, size, along, laws) =>
       withHistory(along && type === "chamfer" ? k.chamfer(body.wrapped, edges.map((e: any) => e.wrapped), size, along.faces.map((f: any) => f.wrapped), along.angle) : k[type](body.wrapped, edges.map((e: any) => e.wrapped), size, laws)),
     filletPlan: (body, edges) => k.filletPlan(body.wrapped, edges.map((e: any) => e.wrapped)).map((c: any) => ({ closed: c.closed, nodes: c.nodes, edges: c.edges.map((e: any) => R.cast(e)) })),
