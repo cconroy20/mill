@@ -35,6 +35,8 @@ import type {
   V2,
   V3,
 } from "./model.ts";
+import { meshInertia } from "./massprops.ts";
+import type { Tensor6 } from "./massprops.ts";
 import { MISSING_GEOMETRY, add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, bulgeThrough, cornerRadius, cross, dist, frameOf, norm, orientTurn, placeDir, placeFrame, placePoint, polySegments, profileArea, profileNesting, rotateAbout, scale, sub, turnedFrame, unit } from "./model.ts";
 import type { Place } from "./model.ts";
 import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef, resolvePlane } from "./match.ts";
@@ -117,6 +119,8 @@ export interface BuildResult {
   area: number;
   bbox: { min: V3; max: V3 } | null;
   centerOfMass: V3 | null;
+  /** Inertia tensor about the center of mass for a density of one (mm^5; see massprops.ts), where the part is shown. Absent for a part among many. */
+  inertia?: Tensor6;
   valid: boolean;
   ms: number;
   rebuiltFrom: number;
@@ -2960,6 +2964,8 @@ export class Engine {
       } catch {
         result.centerOfMass = null;
       }
+      const placer = many && view.length ? (p: V3) => placePoint(p, view) : undefined;
+      if (!surface && !opts.maxTriangles && opts.mesh !== false) result.inertia = inertiaOf(solid, dist(bmin, bmax), result.volume, placer);
       result.valid = isValidShape(solid);
       result.faces = named.faces;
       result.edges = named.edges;
@@ -2978,6 +2984,8 @@ export class Engine {
             const mesh = tessellate(body, diag, finer);
             if (mesh.indices.length / 3 <= opts.maxTriangles) result.mesh = mesh;
           }
+          // A part among many takes its inertia from the mesh shown (coarser than the one of a single part, so a few tenths of a percent less exact).
+          if (!surface) result.inertia = inertiaOfMesh(result.mesh, result.volume, placer);
         }
       }
     }
@@ -3374,6 +3382,31 @@ export function isValidShape(shape: any): boolean {
   } catch {
     return true; // checker unavailable in this build
   }
+}
+
+/**
+ * Inertia tensor about the center of mass for a density of one, from a mesh finer than the one shown (chord tolerance
+ * 1e-5 of the diagonal, 0.03 rad between normals). The mesh holds slightly less volume than the solid on curved faces;
+ * the tensor is scaled by the ratio of the exact volume to the mesh volume.
+ */
+export function inertiaOf(shape: any, diag: number, volume: number, place?: (p: V3) => V3): Tensor6 | undefined {
+  try {
+    const opts = { tolerance: Math.max(diag * 1e-5, 1e-5), angularTolerance: 0.03 };
+    const m = shape.mesh(opts);
+    const r = meshInertia(m.vertices, m.triangles, place);
+    if (!r) return undefined;
+    const k = volume > 0 && Math.abs(volume / r.volume - 1) < 0.05 ? volume / r.volume : 1;
+    return r.tensor.map((x) => x * k) as Tensor6;
+  } catch {
+    return undefined;
+  }
+}
+
+function inertiaOfMesh(mesh: MeshData, volume: number, place?: (p: V3) => V3): Tensor6 | undefined {
+  const r = meshInertia(mesh.positions, mesh.indices, place);
+  if (!r) return undefined;
+  const k = volume > 0 && Math.abs(volume / r.volume - 1) < 0.05 ? volume / r.volume : 1;
+  return r.tensor.map((x) => x * k) as Tensor6;
 }
 
 export function tessellate(shape: any, diag: number, coarse = 1): MeshData {

@@ -62,6 +62,23 @@ await step("the center of mass stands in the summary, and Show Center of Mass ma
   assert.equal(await page.locator("#ov-static .com").count(), 0);
 });
 
+await step("the inertia about the center of mass of the assembly follows from the parts and the parallel-axis theorem", async () => {
+  // Izz about a line along z: the block (box less the hole) and the rod about the z axis through the origin, then moved to the center of mass.
+  const hole = Math.PI * 9 * 10, vr = Math.PI * 2.8 ** 2 * 20;
+  const kg = (v, rho) => v * rho * 1e-6;
+  const mBox = kg(8000, 2.7), mHole = kg(hole, 2.7), mRod = kg(vr, 7.9);
+  const iBlock = (mBox * (1600 + 400)) / 12 - mHole * (9 / 2 + 100);
+  const iRod = mRod * (2.8 ** 2 / 2 + 100);
+  const mass = mBox - mHole + mRod;
+  const xc = (-mHole * 10 + mRod * 10) / mass; // the box is centered on the origin; the hole and the rod are at x = 10
+  const want = iBlock + iRod - mass * xc * xc;
+  await page.locator("#partinfo details.massprops summary").click();
+  const cells = await page.locator("#partinfo details.massprops table.inertia >> nth=0").locator("td").allTextContents();
+  const got = Number(cells[8]);
+  assert.ok(Math.abs(got - want) < 2e-3 * want, `Izz ${got} is not ${want}`);
+  assert.match(await page.textContent("#partinfo details.massprops"), /kg·mm²/);
+});
+
 await step("Check Hole Alignment pairs the hole with the rod, and lists the pair while the rod is off", async () => {
   await page.evaluate(() => window.mill.runCommand("holes")); await settle(300);
   assert.equal(await st("a.alignFound.length"), 1);
