@@ -1,9 +1,9 @@
 // Faint parts and sub-assemblies: drawn as ghosts, passed over by a click in the view, still in the assembly; Faint,
 // Faint Others, Show All, Option-click on the eye, undo, and the file.
 import assert from "node:assert/strict";
-import { page, shot, settle, makeSt, boot, finish } from "./ui.mjs";
+import { page, shot, settle, makeSt, boot, finish, results } from "./ui.mjs";
 
-const results = [];
+// The local step keeps its own failure message; the results list is the shared one that finish() prints.
 const step = async (name, fn) => {
   try { await fn(); results.push(`ok   ${name}`); }
   catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")} @${(e.stack.match(/ui-faint.mjs:(\d+)/) ?? [])[1]}`); await shot(`fail-faint-${name.replace(/\W+/g, "_")}`); }

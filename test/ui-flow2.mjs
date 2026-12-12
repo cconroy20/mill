@@ -1,7 +1,7 @@
 // Second interaction test: shell, pattern, mirror, revolve, errors, suppress, delete.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, st, skPt, worldPt, click, idle, waitRebuild as waitBuild, nearRel, boot, finish } from "./ui.mjs";
-const results = [];
+import { page, shot, settle, errors, st, skPt, worldPt, click, idle, waitRebuild as waitBuild, nearRel, boot, finish, results } from "./ui.mjs";
+// The local step keeps its own failure message; the results list is the shared one that finish() prints.
 const step = async (name, fn) => {
   try { await fn(); results.push(`ok   ${name}`); }
   catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail2-${name.replace(/\W+/g, "_")}`); }
@@ -58,6 +58,29 @@ await step("pattern a cut: linear then circular", async () => {
   assert.deepEqual(await st("s.result.errors"), {});
   near(await st("s.result.volume"), (Math.PI * 1600 - 6 * Math.PI * 16) * 8, 1e-6);
   await settle(300); await shot("51-pattern");
+});
+
+await step("pattern a cut over a grid: Rows along adds a second direction, None takes it away", async () => {
+  await load([
+    { id: "s", type: "sketch", name: "Sketch 1", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w: 100, h: 60 }] },
+    { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 8, op: "add" },
+    { id: "s2", type: "sketch", name: "Sketch 2", plane: { kind: "face", sig: { c: [0, 0, 8], n: [0, 0, 1] } }, profiles: [{ type: "circle", x: -30, y: -15, r: 3 }] },
+    { id: "c", type: "extrude", name: "Cut 1", sketch: "s2", distance: 8, op: "cut", throughAll: true },
+  ]);
+  await page.click('.row[data-id="c"]');
+  await page.click('[data-tool="Pattern"]'); await waitBuild();
+  const field = (label) => page.locator("#inspector .field", { has: page.locator("label", { hasText: label }) });
+  assert.equal(await field("Rows along").locator("button.on").textContent(), "None");
+  await field("Rows along").locator("button", { hasText: /^Y$/ }).click(); await waitBuild();
+  assert.equal(await st("s.doc.features[4].axis2"), "y");
+  assert.equal(await st("s.doc.features[4].count2"), 2);
+  await typeField("spacing2", "30");
+  assert.deepEqual(await st("s.result.errors"), {});
+  near(await st("s.result.volume"), (6000 - 6 * Math.PI * 9) * 8, 1e-6);
+  await settle(300); await shot("51-pattern-grid");
+  await field("Rows along").locator("button", { hasText: "None" }).click(); await waitBuild();
+  assert.equal(await st("s.doc.features[4].count2"), undefined);
+  near(await st("s.result.volume"), (6000 - 3 * Math.PI * 9) * 8, 1e-6);
 });
 
 await step("mirror", async () => {

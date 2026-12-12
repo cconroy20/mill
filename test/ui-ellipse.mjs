@@ -1,29 +1,16 @@
 // The Ellipse tool: three clicks draw an ellipse as exact spline pieces, the panel edits its numbers, and the solid builds.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, st, skPt, worldPt, makeClick, nearRel, makeStep, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-ellipse-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const skPt = async (x, y) => page.evaluate(([x, y]) => {
-  const m = window.mill; const f = m.sketcher.frame;
-  const w = [f.o[0] + f.x[0] * x + f.y[0] * y, f.o[1] + f.x[1] * x + f.y[1] * y, f.o[2] + f.x[2] * x + f.y[2] * y];
-  const p = m.viewer.project(w); const r = m.viewer.dom.getBoundingClientRect();
-  return [r.left + p[0], r.top + p[1]];
-}, [x, y]);
-const worldPt = async (w) => page.evaluate((w) => { const m = window.mill; const p = m.viewer.project(w); const r = m.viewer.dom.getBoundingClientRect(); return [r.left + p[0], r.top + p[1]]; }, w);
-const click = async (p) => { await page.mouse.move(p[0], p[1]); await page.mouse.click(p[0], p[1]); await settle(110); };
-const near = (a, b, tol = 1e-4) => assert.ok(Math.abs(a - b) < tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const step = makeStep("ellipse-");
+const click = makeClick(110);
+const near = nearRel(1e-4, true);
 const key = async (k) => { await page.evaluate(() => document.activeElement?.blur()); await page.keyboard.press(k); await settle(60); };
 const typeInto = async (sel, text) => { await page.click(sel); await page.keyboard.press("Meta+a"); await page.keyboard.type(text); await page.keyboard.press("Enter"); await settle(150); };
 const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(600); };
 const radii = () => st(`(() => { const p = m.sketcher.profiles[0]; const c = [(p.pts[0].x + p.pts[2].x) / 2, (p.pts[0].y + p.pts[2].y) / 2]; return [Math.hypot(p.pts[0].x - c[0], p.pts[0].y - c[1]), Math.hypot(p.pts[1].x - c[0], p.pts[1].y - c[1]), c[0], c[1]]; })()`);
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await settle(500);
 
 await step("three clicks draw an ellipse: center, end of the first axis, then the other radius", async () => {
@@ -72,7 +59,4 @@ await step("finishing the profile and extruding builds the elliptic cylinder", a
   await shot("ellipse-2-solid");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();
