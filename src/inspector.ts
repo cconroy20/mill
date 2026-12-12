@@ -701,8 +701,10 @@ function patternPanel(el: HTMLElement, f: Extract<Feature, { type: "pattern" }>,
         delete f.datum2;
       }
       if (v === "circular") f.axis = "z";
-      if (v === "sketch") f.sketch ??= placesBefore(f)[0]?.id;
-      else delete f.sketch;
+      if (v === "sketch") {
+        f.sketch ??= placesBefore(f)[0]?.id;
+        delete f.datum; // a sketch pattern moves in the plane of its sketch
+      } else delete f.sketch;
     }),
   );
   type.classList.add("tight"); // three choices beside the label

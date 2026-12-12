@@ -2054,7 +2054,7 @@ export class Engine {
           const live = own.bodies?.filter((id) => bodies.some((b) => b.id === id));
           const scope: BodyScope = live?.length === own.bodies?.length && live?.length ? { bodies: live } : {};
           const line2 = f.kind === "linear" && f.datum2 && (f.count2 ?? 1) >= 2 ? datum(f.datum2, "axis").axis! : null;
-          this.buildPattern(f, features, index, f.datum ? datum(f.datum, "axis").axis! : null, line2, () => material(scope.bodies), (copy, op) => applyTool(copy, op, scope, "The pattern", false));
+          this.buildPattern(f, features, index, f.kind !== "sketch" && f.datum ? datum(f.datum, "axis").axis! : null, line2, () => material(scope.bodies), (copy, op) => applyTool(copy, op, scope, "The pattern", false));
           checkSolid(body, "The pattern");
           break;
         }
