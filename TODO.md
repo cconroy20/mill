@@ -27,9 +27,3 @@ Open:
 - Sheet-metal features. The base flange, the bends and the flat pattern of a SolidWorks sheet-metal part are not read yet. A survey of the records is written and waits for review.
 - Helix and thread parts. A drill-point cone under a 60° draft removes no material. A spring whose pitch changes fails the point check of 0.005 mm at the change of pitch.
 - Features of the test parts that do not read yet: a slanted wall and a cut that follows the contour of a wall.
-
-## Parked
-
-- DWG export.
-- Movies with a transparent background.
-- A faster 3D view of assemblies with thousands of parts, by drawing the single parts as one batched mesh.
