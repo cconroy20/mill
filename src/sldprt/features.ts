@@ -2093,7 +2093,7 @@ export class FeatureImporter {
     // profile is read again on the two planes at that distance, and the stored solid settles among the versions.
     // Without a D19 record the offset can still be in the file with no parameter of its own: the stored solid then has
     // the feature's caps off the sketch plane and off its depth, and the cap and the depth give the offset.
-    const startOffsets = f.params.D19 !== undefined ? [f.params.D19 * 1000] : this.offsetsFromCaps(f);
+    const startOffsets = f.params.D19 !== undefined ? [f.params.D19 * 1000] : sk.on && !isThin && use.length === 1 ? this.offsetsFromCaps(f) : [];
     const startOffset = startOffsets[0] ?? 0;
     if (startOffset > 0 && sk.on && !isThin && use.length === 1) {
       for (const off of startOffsets)
@@ -2142,7 +2142,8 @@ export class FeatureImporter {
       for (const sid of sketches) if (sid !== used) this.doc.splice(this.doc.findIndex((g) => g.id === sid), 1);
       this.build();
     }
-    if (taper) {
+    // An extrude already tapered as it was made needs no draft of its sides.
+    if (taper && !(this.doc.find((g) => g.id === id && g.type === "extrude") as ExtrudeFeature | undefined)?.taper) {
       try {
         this.taperSides(f, id, sketch, (Math.abs(taper) * 180) / Math.PI);
       } catch (e) {
@@ -2589,10 +2590,12 @@ export class FeatureImporter {
       }
       else if (end.type === 4 && kind === "cut" && f.params.D1 === undefined && f.params.D3 && this.coneDepth(f, sketch) > 0) {
         // A tapered cut of one circle with no depth in the record, up to a surface: a countersink cone that ends at its
-        // apex, r / tan(angle) deep. The drafted walls and the stored cone decide (see choose and taperSides).
+        // apex, r / tan(angle) deep, tapered as it is cut. A draft of its wall afterward would also fill the pocket of an
+        // earlier cut that the cone crosses (a hex socket under a countersink).
         const depth = this.coneDepth(f, sketch);
-        versions.push({ label: `${why}cone to its apex, ${depth.toPrecision(6)} mm`, feature: { ...base, distance: depth, ...dir } });
-        versions.push({ label: `${why}cone to its apex, ${depth.toPrecision(6)} mm, reversed`, feature: { ...base, distance: depth, ...(flip ? {} : { flip: true }) }, other: true });
+        const taper = (Math.abs(f.params.D3) * 180) / Math.PI;
+        versions.push({ label: `${why}cone to its apex, ${depth.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees`, feature: { ...base, distance: depth, taper, ...dir } });
+        versions.push({ label: `${why}cone to its apex, ${depth.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees, reversed`, feature: { ...base, distance: depth, taper, ...(flip ? {} : { flip: true }) }, other: true });
       }
       else if (end.type === 4 && (up = this.upToSurface(f, kind, base, flip, d1, why))) versions.push(up);
       else if ((end.type === 1 || end.type === 2) && kind === "cut") {
@@ -3249,13 +3252,14 @@ export class FeatureImporter {
 
   /**
    * The offsets of the start of a blind extrude or cut from the plane of its sketch, when the record holds no D19 and
-   * the stored solid shows the offset: every flat cap the feature made that lies square to the sketch plane, none of
-   * them on the plane or at the depth from it (|h| and |h| +- depth are the offsets that would put a cap there).
+   * the stored solid shows the offset: the flat caps the feature made square to the sketch plane, none of them on the
+   * plane or at the depth from it. A cap at height h is the far end of an extrude that starts at h + depth or h - depth;
+   * a cap at the start is the far end of the same extrude run the other way, which the versions also try.
    */
   private offsetsFromCaps(f: SwFeature): number[] {
     const sw = this.lastSw;
     const depth = (f.params.D1 ?? 0) * 1000;
-    if (!sw || !(depth > 0) || !this.solid) return [];
+    if (!sw || !(depth > 0) || !this.solid || (f.end && f.end.type !== 0)) return [];
     const hs: number[] = [];
     for (const g of this.solid.faces) {
       if (g.type !== "PLANE" || !g.p || !g.n || !g.names.some((nm) => nm[0]?.feature === f.record.id)) continue;
