@@ -2091,13 +2091,19 @@ export class FeatureImporter {
     }
     // D19 is the offset of the start from the plane of the sketch (SolidWorks: From, Offset), to either side: the
     // profile is read again on the two planes at that distance, and the stored solid settles among the versions.
-    const startOffset = (f.params.D19 ?? 0) * 1000;
-    if (startOffset > 0 && sk.on && !isThin && use.length === 1)
-      for (const [sign, tag] of [[1, "o+"], [-1, "o-"]] as const) {
-        const m = this.sketch(sk, f.record.id, undefined, tag, undefined, undefined, sign * startOffset);
-        use = [...use, { cand: { tag, label: `started ${startOffset} mm ${sign > 0 ? "above" : "below"} the sketch` }, ...m }];
-        made.push(use[use.length - 1]);
-      }
+    // Without a D19 record the offset can still be in the file with no parameter of its own: the stored solid then has
+    // the feature's caps off the sketch plane and off its depth, and the cap and the depth give the offset.
+    const startOffsets = f.params.D19 !== undefined ? [f.params.D19 * 1000] : this.offsetsFromCaps(f);
+    const startOffset = startOffsets[0] ?? 0;
+    if (startOffset > 0 && sk.on && !isThin && use.length === 1) {
+      for (const off of startOffsets)
+        for (const [sign, tag] of [[1, "o+"], [-1, "o-"]] as const) {
+          const t = startOffsets.length > 1 ? `${tag}${startOffsets.indexOf(off)}` : tag;
+          const m = this.sketch(sk, f.record.id, undefined, t, undefined, undefined, sign * off);
+          use = [...use, { cand: { tag: t, label: `started ${off} mm ${sign > 0 ? "above" : "below"} the sketch` }, ...m }];
+          made.push(use[use.length - 1]);
+        }
+    }
     for (const m of use) {
       sketch = m.id;
       sides = m.sides;
@@ -3239,6 +3245,29 @@ export class FeatureImporter {
       }
     }
     return null;
+  }
+
+  /**
+   * The offsets of the start of a blind extrude or cut from the plane of its sketch, when the record holds no D19 and
+   * the stored solid shows the offset: every flat cap the feature made that lies square to the sketch plane, none of
+   * them on the plane or at the depth from it (|h| and |h| +- depth are the offsets that would put a cap there).
+   */
+  private offsetsFromCaps(f: SwFeature): number[] {
+    const sw = this.lastSw;
+    const depth = (f.params.D1 ?? 0) * 1000;
+    if (!sw || !(depth > 0) || !this.solid) return [];
+    const hs: number[] = [];
+    for (const g of this.solid.faces) {
+      if (g.type !== "PLANE" || !g.p || !g.n || !g.names.some((nm) => nm[0]?.feature === f.record.id)) continue;
+      if (Math.abs(Math.abs(dot(g.n, sw.n)) - 1) > 1e-9) continue;
+      hs.push(Math.abs(dot(sub(g.p, sw.o), sw.n)));
+    }
+    if (!hs.length) return [];
+    const tol = 1e-6 * (1 + depth);
+    if (hs.some((h) => h < tol || Math.abs(h - depth) < tol)) return [];
+    const out: number[] = [];
+    for (const h of hs) for (const v of [h + depth, h - depth]) if (v > tol && !out.some((o) => Math.abs(o - v) < tol)) out.push(v);
+    return out.slice(0, 4);
   }
 
   /** Body-Delete/Keep: the bodies the record lists are removed (read as a delete; Mill's keep is not written by the reader). */
@@ -5157,9 +5186,18 @@ export function surfaceGap(a: any, b: any): number {
   try {
     const faces: any[] = a.faces;
     const pts: V3[][] = faces.map((f) => {
-      const vs = f.mesh({ tolerance: 0.002, angularTolerance: 0.25 }).vertices as ArrayLike<number>;
       const out: V3[] = [];
-      for (let i = 0; i + 2 < vs.length; i += 3) out.push([vs[i], vs[i + 1], vs[i + 2]]);
+      // A sliver face can mesh to nothing at the usual tolerance: a finer mesh, then points along its own edges (which lie on it).
+      for (const [tolerance, angularTolerance] of [[0.002, 0.25], [0.0002, 0.05]]) {
+        const vs = f.mesh({ tolerance, angularTolerance }).vertices as ArrayLike<number>;
+        for (let i = 0; i + 2 < vs.length; i += 3) out.push([vs[i], vs[i + 1], vs[i + 2]]);
+        if (out.length) return out;
+      }
+      for (const e of f.edges ?? []) for (let k = 0; k <= 8; k++) {
+        const q = e.pointAt(k / 8);
+        out.push([q.x, q.y, q.z]);
+        q.delete?.();
+      }
       return out;
     });
     const total = pts.reduce((t, p) => t + p.length, 0);
