@@ -64,7 +64,10 @@ export interface Mate {
   angle?: number;
   /**
    * Flat mates: the gap may be anything from min to max (mm), in place of the one distance `offset`. Angle mates: the
-   * angle may be anything from min to max (degrees), in place of `angle`. Both must be set for the range to hold.
+   * angle may be anything from min to max (degrees), in place of `angle`. Hinge mates: part a may turn from min to max
+   * (degrees, -180 to 180) about the center line of face b, counted from `ref`. Slider mates: part a may slide from min
+   * to max (mm) along the line where the faces meet, counted from where the middles of the first pair of faces line
+   * up. Both must be set for the range to hold.
    */
   min?: number;
   max?: number;
@@ -80,7 +83,10 @@ export interface Mate {
   pitch?: number;
   /** Gear mates: the turns of part b for one turn of part a (the radius of a over the radius of b, for gears in mesh). */
   ratio?: number;
-  /** Gear mates: the orientations of the two parts when the mate was made, from which the turns are counted. */
+  /**
+   * Gear mates: the orientations of the two parts when the mate was made, from which the turns are counted. Hinge
+   * mates with a range: the orientations from which the turn is counted.
+   */
   ref?: { a: Quat; b: Quat; /** screw and rack: where part b stood along its line at the start (mm) */ t?: number };
   /** Gear mates: how far each part has turned since then, in degrees, counted past a whole turn. Screw and rack mates:
    * how far part a has turned since then, in degrees, and how far part b has slid, in mm. */
@@ -112,9 +118,9 @@ function turnQuat(w: V3): Quat {
   return [w[0] * s, w[1] * s, w[2] * s, Math.cos(t / 2)];
 }
 
-/** The range of a flat or angle mate, low end first, or null when the mate holds one value. */
+/** The range of a flat, angle, hinge or slider mate, low end first, or null when the mate holds one value. */
 export function rangeOf(m: Mate): [number, number] | null {
-  if (m.min === undefined || m.max === undefined || (m.kind !== "flat" && m.kind !== "angle")) return null;
+  if (m.min === undefined || m.max === undefined || (m.kind !== "flat" && m.kind !== "angle" && m.kind !== "hinge" && m.kind !== "slider")) return null;
   return m.min <= m.max ? [m.min, m.max] : [m.max, m.min];
 }
 
@@ -137,24 +143,57 @@ function slotFrame(m: Mate, ga: AxisGeom, gb: AxisGeom, gc: AxisGeom, pa: Pose, 
 }
 
 /**
- * The value that a mate with a range holds, and the ends of the range: the gap of a flat mate (mm), the angle of an
- * angle mate (degrees), the place of the pin along a slot (mm from the center of the first end). Null for others.
+ * The value that a range of a mate bounds: the gap of a flat mate (mm), the angle of an angle mate (degrees), the turn
+ * of a hinge mate since `ref` (degrees), the slide of a slider mate (mm). Null for other mates, and for a hinge with
+ * no `ref`.
  */
-function rangeValue(m: Mate, ga: MateGeom, gb: MateGeom, pa: Pose, pb: Pose, gc?: MateGeom): { now: number; lo: number; hi: number } | null {
+function valueNow(m: Mate, ga: MateGeom, gb: MateGeom, pa: Pose, pb: Pose, gc?: MateGeom, gd?: MateGeom): number | null {
   const world = (pose: Pose, p: V3) => applyMat(matrixOf(pose.pos, pose.quat), p);
-  const range = rangeOf(m);
-  if (range && m.kind === "flat" && ga.kind === "plane" && gb.kind === "plane") {
-    return { now: dot(sub(world(pa, ga.p), world(pb, gb.p)), rotate(pb.quat, gb.n)), lo: range[0], hi: range[1] };
-  }
-  if (range && m.kind === "angle" && ga.kind === "plane" && gb.kind === "plane") {
+  if (m.kind === "flat" && ga.kind === "plane" && gb.kind === "plane") return dot(sub(world(pa, ga.p), world(pb, gb.p)), rotate(pb.quat, gb.n));
+  if (m.kind === "angle" && ga.kind === "plane" && gb.kind === "plane") {
     const c = -dot(rotate(pa.quat, ga.n), rotate(pb.quat, gb.n));
-    return { now: (Math.acos(Math.max(-1, Math.min(1, c))) * 180) / Math.PI, lo: range[0], hi: range[1] };
+    return (Math.acos(Math.max(-1, Math.min(1, c))) * 180) / Math.PI;
   }
+  if (m.kind === "hinge" && m.ref && gb.kind === "axis") {
+    // The turn of part a seen from part b, about the center line of face b in the coordinates of part b.
+    const inv = (q: Quat): Quat => [-q[0], -q[1], -q[2], q[3]];
+    const len = Math.hypot(...gb.d);
+    return twistOf(mulQuat(inv(pb.quat), pa.quat), mulQuat(inv(m.ref.b), m.ref.a), mul(gb.d, 1 / len));
+  }
+  if (m.kind === "slider" && ga.kind === "plane" && gb.kind === "plane" && gd?.kind === "plane") {
+    const along = cross(rotate(pb.quat, gb.n), rotate(pb.quat, gd.n));
+    const len = Math.hypot(...along);
+    return len < 1e-9 ? 0 : dot(sub(world(pa, ga.p), world(pb, gb.p)), along) / len;
+  }
+  return null;
+}
+
+/**
+ * The value that a mate with a range holds (see valueNow), and the ends of the range; for a slot mate, the place of
+ * the pin along the slot (mm from the center of the first end) and the ends of the slot. Null for others.
+ */
+function rangeValue(m: Mate, ga: MateGeom, gb: MateGeom, pa: Pose, pb: Pose, gc?: MateGeom, gd?: MateGeom): { now: number; lo: number; hi: number } | null {
   if (m.kind === "slot" && m.slot && gc?.kind === "axis" && ga.kind === "axis" && gb.kind === "axis") {
     const f = slotFrame(m, ga, gb, gc, pa, pb);
     return { now: dot(sub(f.pin, f.p1), f.u), lo: -f.play, hi: f.len + f.play };
   }
-  return null;
+  const range = rangeOf(m);
+  const now = range ? valueNow(m, ga, gb, pa, pb, gc, gd) : null;
+  return range && now !== null ? { now, lo: range[0], hi: range[1] } : null;
+}
+
+/**
+ * The value that a range of the mate bounds, for the parts where they stand (see valueNow): what the panel of a mate
+ * shows beside its limits. Null for a mate that takes no range, or one whose faces are gone.
+ */
+export function mateValue(m: Mate, instances: AsmInstance[], geomOf: (end: MateEnd, kind: Mate["kind"]) => MateGeom | null): number | null {
+  const a = instances.find((i) => i.id === m.a.inst);
+  const b = instances.find((i) => i.id === m.b.inst);
+  const ga = geomOf(m.a, m.kind);
+  const gb = geomOf(m.b, m.kind);
+  if (!a || !b || !ga || !gb) return null;
+  const gd = m.kind === "slider" && m.second ? geomOf({ inst: m.b.inst, face: m.second.b }, m.kind) ?? undefined : undefined;
+  return valueNow(m, ga, gb, { pos: a.pos, quat: a.quat }, { pos: b.pos, quat: b.quat }, undefined, gd);
 }
 
 /**
@@ -165,7 +204,7 @@ function rangeValue(m: Mate, ga: MateGeom, gb: MateGeom, pa: Pose, pb: Pose, gc?
  */
 function residual(m: Mate, ga: MateGeom, gb: MateGeom, pa: Pose, pb: Pose, scale: number, gc?: MateGeom, at?: number, gd?: MateGeom): number[] {
   const world = (pose: Pose, p: V3) => applyMat(matrixOf(pose.pos, pose.quat), p);
-  const rv = rangeValue(m, ga, gb, pa, pb, gc);
+  const rv = rangeValue(m, ga, gb, pa, pb, gc, gd);
   const off = rv ? (at !== undefined ? rv.now - at : outside(rv.now, rv.lo, rv.hi)) : 0;
   if ((m.kind === "flat" || m.kind === "parallel") && ga.kind === "plane" && gb.kind === "plane") {
     const na = rotate(pa.quat, ga.n);
@@ -208,10 +247,11 @@ function residual(m: Mate, ga: MateGeom, gb: MateGeom, pa: Pose, pb: Pose, scale
     // One line, and the same place along the line.
     const da = rotate(pa.quat, ga.d);
     const db = rotate(pb.quat, gb.d);
-    const off = sub(world(pa, ga.p), world(pb, gb.p));
-    const along = dot(off, db);
-    const across = sub(off, mul(db, along));
-    return [...mul(cross(da, db), scale), ...across, along - (m.offset ?? 0)];
+    const apart = sub(world(pa, ga.p), world(pb, gb.p));
+    const along = dot(apart, db);
+    const across = sub(apart, mul(db, along));
+    // With a range, the turn about the line stays inside it.
+    return [...mul(cross(da, db), scale), ...across, along - (m.offset ?? 0), ...(rv ? [((off * Math.PI) / 180) * scale] : [])];
   }
   if (m.kind === "slider" && ga.kind === "plane" && gb.kind === "plane" && gc?.kind === "plane" && gd?.kind === "plane") {
     // Two pairs of faces together: the first pair as a flat mate, the second pair in one plane as well.
@@ -219,7 +259,8 @@ function residual(m: Mate, ga: MateGeom, gb: MateGeom, pa: Pose, pb: Pose, scale
     const nc = rotate(pa.quat, gc.n);
     const nd = rotate(pb.quat, gd.n);
     const want = m.flip ? nd : mul(nd, -1);
-    return [...first, ...mul(sub(nc, want), scale), dot(sub(world(pa, gc.p), world(pb, gd.p)), nd)];
+    // With a range, the slide along the line stays inside it.
+    return [...first, ...mul(sub(nc, want), scale), dot(sub(world(pa, gc.p), world(pb, gd.p)), nd), ...(rv ? [off] : [])];
   }
   if (m.kind === "slot" && m.slot && gc?.kind === "axis" && ga.kind === "axis" && gb.kind === "axis") {
     // The slot runs from the center line of one round end to that of the other; the pin keeps its center line
@@ -470,7 +511,7 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
   const left = new Set<(typeof live)[number]>();
   const residualOf = (e: (typeof live)[number]): number[] => (left.has(e) ? [] : residual(e.m, e.ga, e.gb, pose.get(e.m.a.inst)!, pose.get(e.m.b.inst)!, scale, e.gc, e.at, e.gd));
   const residuals = (mates: typeof live): number[] => mates.flatMap(residualOf);
-  const valueOf = (e: (typeof live)[number]) => rangeValue(e.m, e.ga, e.gb, pose.get(e.m.a.inst)!, pose.get(e.m.b.inst)!, e.gc);
+  const valueOf = (e: (typeof live)[number]) => rangeValue(e.m, e.ga, e.gb, pose.get(e.m.a.inst)!, pose.get(e.m.b.inst)!, e.gc, e.gd);
   const norm2 = (r: number[]) => r.reduce((s, v) => s + v * v, 0);
   const step = (id: string, d: number[], from: Pose): Pose => ({
     pos: add(from.pos, [d[0], d[1], d[2]]),

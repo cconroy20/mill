@@ -32,7 +32,7 @@ Needed for credible mechanical work, most important first. Items already in [TOD
 2. Threads: cosmetic threads read by the drawing, and modeled threads.
 3. Thin extrude of an open profile, and rib.
 4. Drawings: sections on any plane, offset sections, auxiliary and break views; surface-finish symbols; user-placed datums and GD&T; hole tables.
-5. Assemblies: component pattern and mirror (today Copy only); limits on the turn of a hinge mate and the slide of a slider mate.
+5. Assemblies: a component pattern that follows its source when the source moves (today Repeat > Make Copies places copies once, in a row or around a circle), and a mirrored placement.
 6. STEP import through XCAF for colors, names and hierarchy (now scraped from the text). IGES in and out, which OpenCASCADE provides.
 7. Sketch: a DXF placed into a sketch on a face. An ellipse takes no offset and no dimension of its radii; midpoint and concentric take no arc of an outline.
 

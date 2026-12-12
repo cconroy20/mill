@@ -48,7 +48,7 @@ import { inertiaTables, scaledTensor, shiftTensor, turnTensor } from "./massprop
 import type { Tensor6 } from "./massprops.ts";
 import type { AsmGroup, AsmInstance, AsmRow, AsmPart, AssemblyDocument, Box, ColorMode, LinkSeen, Quat, Repeat } from "./assembly.ts";
 import type { BuildResult, FaceMeta } from "./engine.ts";
-import { findMateFace, measureFaces, rangeOf, slotEnd, solveMates } from "./mates.ts";
+import { findMateFace, mateValue, measureFaces, rangeOf, slotEnd, solveMates } from "./mates.ts";
 import type { FaceMeasure, Mate, MateEnd, MateGeom } from "./mates.ts";
 import type { Kernel, PlacedRef } from "./kernel.ts";
 import type { Clearance, Overlap, SplitStep } from "./asmkernel.ts";
@@ -4449,15 +4449,20 @@ export class AssemblyUI {
     }
     const range = rangeOf(m);
     // The two ends of a range, each a field with a slider.
+    // The angle of an angle mate runs from 0 to 180 degrees; the turn of a hinge from -180 to 180.
+    const angle = m.kind === "angle" || m.kind === "hinge";
+    const lowest = m.kind === "hinge" ? -180 : 0;
     const rangeField = (key: "min" | "max", label: string): HTMLElement => {
-      const angle = m.kind === "angle";
       const show = (v: number) => (angle ? fmtNum(v, 3) : fmtLen(v, 4));
-      const input = numberInput(m[key] ?? 0, (v) => change(() => (m[key] = v)), { key, length: !angle, ok: (v) => !angle || (v >= 0 && v <= 180) });
+      const input = numberInput(m[key] ?? 0, (v) => change(() => (m[key] = v)), { key, length: !angle, ok: (v) => !angle || (v >= lowest && v <= 180) });
       const far = farthest(Math.max(Math.abs(m.min ?? 0), Math.abs(m.max ?? 0)));
       const row = fieldRow(label, input, angle ? "°" : getLengthUnit());
-      return withSlider(row, input, angle ? 0 : -far, angle ? 180 : far, m[key] ?? 0, show, (v) => (m[key] = v));
+      return withSlider(row, input, angle ? lowest : -far, angle ? 180 : far, m[key] ?? 0, show, (v) => (m[key] = v));
     };
     if (range) el.append(rangeField("min", "Min"), rangeField("max", "Max"));
+    // A hinge or a slider with limits: where the part stands now, counted as the limits are.
+    const now = range && (m.kind === "hinge" || m.kind === "slider") ? mateValue(m, asm.instances, this.geomOf) : null;
+    if (now !== null) el.append(h("div", { class: "note", "data-key": "mate-now" }, m.kind === "hinge" ? `Turned ${fmtNum(now, 3)}° now` : `At ${fmtLen(now, 3)} ${getLengthUnit()} now`));
     if (m.kind === "angle" && !range) {
       const input = numberInput(m.angle ?? 0, (v) => change(() => (m.angle = v)), { key: "angle" });
       el.append(withSlider(fieldRow("Angle", input, "°"), input, -180, 180, m.angle ?? 0, (v) => fmtNum(v, 3), (v) => (m.angle = v)));
@@ -4467,21 +4472,38 @@ export class AssemblyUI {
       const far = farthest(m.offset ?? 0);
       el.append(withSlider(fieldRow("Distance", input, getLengthUnit()), input, -far, far, m.offset ?? 0, (v) => fmtLen(v, 4), (v) => (m.offset = v || undefined)));
     }
-    if (m.kind === "flat" || m.kind === "angle") {
+    if (m.kind === "flat" || m.kind === "angle" || m.kind === "hinge" || m.kind === "slider") {
       const box = h("input", { type: "checkbox", checked: !!range, "data-key": "limits" });
+      const step = getLengthUnit() === "in" ? 25.4 : 10;
       box.addEventListener("change", () => change(() => {
         if (!box.checked) {
           delete m.min;
           delete m.max;
+          if (m.kind === "hinge") delete m.ref;
         } else if (m.kind === "angle") {
           m.min = 0;
           m.max = m.angle !== undefined && m.angle > 0 && m.angle <= 180 ? m.angle : 90;
+        } else if (m.kind === "hinge") {
+          // The turn is counted from where the parts stand now.
+          const a = asm.instances.find((i) => i.id === m.a.inst)!;
+          const b = asm.instances.find((i) => i.id === m.b.inst)!;
+          m.ref = { a: [...a.quat] as Quat, b: [...b.quat] as Quat };
+          m.min = 0;
+          m.max = 90;
+        } else if (m.kind === "slider") {
+          const at = mateValue(m, asm.instances, this.geomOf) ?? 0;
+          m.min = at - step;
+          m.max = at + step;
         } else {
           m.min = m.offset ?? 0;
-          m.max = m.min + (getLengthUnit() === "in" ? 25.4 : 10);
+          m.max = m.min + step;
         }
       }));
-      const tip = m.kind === "angle" ? "The faces may stand at any angle from Min to Max, as a hinge with stops" : "The faces may stand any distance from Min to Max apart, as a slide with stops";
+      const tip =
+        m.kind === "angle" ? "The faces may stand at any angle from Min to Max, as a hinge with stops"
+        : m.kind === "hinge" ? "The part may turn from Min to Max degrees, counted from where it stood when the limits were set"
+        : m.kind === "slider" ? "The part may slide from Min to Max, counted from where the middles of the first two faces line up"
+        : "The faces may stand any distance from Min to Max apart, as a slide with stops";
       el.append(h("label", { class: "check", title: tip }, box, "Limits"));
     }
     if (m.kind === "flat" || m.kind === "parallel") {

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { nearAbs } from "./near.ts";
 import { applyMat, axisQuat, matrixOf, rotate } from "../src/assembly.ts";
 import type { AsmInstance, Quat } from "../src/assembly.ts";
-import { rangeOf, slotEnd, solveMates } from "../src/mates.ts";
+import { mateValue, rangeOf, slotEnd, solveMates } from "../src/mates.ts";
 import type { Mate, MateEnd, MateGeom } from "../src/mates.ts";
 import type { V3 } from "../src/model.ts";
 
@@ -65,6 +65,35 @@ test("an angle mate with a range stops a hinge at its ends", () => {
   near(Math.hypot(...open.pos), 0, 1e-5);
   const part = inst("lid", [0, 0, 0], axisQuat([1, 0, 0], 40));
   assert.deepEqual(solveMates([base, part], mates("lid"), geomOf).moved, []);
+});
+
+test("a hinge mate and a slider mate with a range stop the turn and the slide at their ends", () => {
+  const base = inst("base", [0, 0, 0], [0, 0, 0, 1], true);
+  // A lid on a hinge along x, its turn counted from the lid lying flat; it may turn from 0 to 90 degrees.
+  const hinge = mate("h", "hinge", end("lid", "hinge"), end("base", "hinge"), { min: 0, max: 90, ref: { a: [0, 0, 0, 1], b: [0, 0, 0, 1] } });
+  assert.deepEqual(rangeOf(hinge), [0, 90]);
+  const open = inst("lid", [0, 0, 0], axisQuat([1, 0, 0], 120));
+  assert.deepEqual(solveMates([base, open], [hinge], geomOf).errors, {});
+  rotate(open.quat, [0, 1, 0]).forEach((v, k) => near(v, [0, 0, 1][k], 1e-5));
+  near(mateValue(hinge, [base, open], geomOf)!, 90, 1e-4);
+  const ajar = inst("lid", [0, 0, 0], axisQuat([1, 0, 0], 40));
+  assert.deepEqual(solveMates([base, ajar], [hinge], geomOf).moved, []);
+  const under = inst("lid", [0, 0, 0], axisQuat([1, 0, 0], -30));
+  solveMates([base, under], [hinge], geomOf);
+  near(mateValue(hinge, [base, under], geomOf)!, 0, 1e-4);
+  // With no orientation to count from, a hinge holds no range.
+  const free = inst("lid", [0, 0, 0], axisQuat([1, 0, 0], 120));
+  assert.deepEqual(solveMates([base, free], [{ ...hinge, ref: undefined }], geomOf).moved, []);
+  // A carriage on a slider: bottom on the top of the base, front against the back of the base. The slide runs along
+  // x, counted the way of the cross product of the normals of the two faces of the base (here -x).
+  const slider = mate("s", "slider", end("car", "bottom"), end("base", "top"), { second: { a: end("car", "front").face, b: end("base", "back").face }, min: -5, max: 15 });
+  const car = inst("car", [30, 20, 10]);
+  assert.deepEqual(solveMates([base, car], [slider], geomOf).errors, {});
+  near(car.pos[0], 5, 1e-5);
+  near(mateValue(slider, [base, car], geomOf)!, -5, 1e-5);
+  const mid = inst("car", [-8, 20, 10]);
+  assert.deepEqual(solveMates([base, mid], [slider], geomOf).moved, []);
+  near(mateValue(slider, [base, mid], geomOf)!, 8);
 });
 
 test("a pin in a slot: on the center line of the slot, between the ends, and free to slide inside", () => {

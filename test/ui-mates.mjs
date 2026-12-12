@@ -308,4 +308,24 @@ await step("a hinge from the Mate tool: the pinion comes onto the center line of
   await shot("mates-5-hinge");
 });
 
+await step("limits on the hinge: the turn is counted from where the parts stand, and stops at Max", async () => {
+  await page.locator("#tree .row.mate", { hasText: "Hinge 1" }).first().click(); await settle(200);
+  await page.check('#inspector input[data-key="limits"]'); await quiet();
+  const hinge = await st("a.asm.mates.find((m) => m.kind === 'hinge')");
+  assert.deepEqual([hinge.min, hinge.max, !!hinge.ref], [0, 90, true]);
+  assert.match(await page.textContent('#inspector [data-key="mate-now"]'), /Turned 0° now/);
+  const max = page.locator('#inspector input[data-key="max"]');
+  await max.fill("30"); await max.press("Enter"); await quiet();
+  // Turned 60 degrees by typed numbers, past Max (or below Min, for a center line that points the other way).
+  await page.evaluate(() => window.mill.asm.setTool("move")); await settle(200);
+  await page.locator("#tree .row", { hasText: "Pinion:1" }).first().click(); await settle(200);
+  const tz = page.locator('#inspector input[data-key="a2"]');
+  await tz.fill("137"); await tz.press("Enter"); await quiet();
+  assert.deepEqual(await st("a.mateErrors"), {});
+  await page.locator("#tree .row.mate", { hasText: "Hinge 1" }).first().click(); await settle(200);
+  const turned = Number((await page.textContent('#inspector [data-key="mate-now"]')).match(/-?[\d.]+/)[0]);
+  assert.ok(Math.abs(turned) < 1e-3 || Math.abs(turned - 30) < 1e-3, `the turn stops at an end: ${turned}`);
+  await shot("mates-6-hinge-limits");
+});
+
 await finish();
