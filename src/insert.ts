@@ -2,6 +2,7 @@
 // same center line (a counterbore over a bore), the side the hardware comes in from, and the flat face that a
 // head of a given diameter comes to rest on. Pure module: no DOM, no kernel.
 import type { V3 } from "./model.ts";
+import { dot, sub } from "./model.ts";
 
 /** What this module needs from a face of a built part (engine.ts FaceMeta has all of these). */
 export interface HoleFace {
@@ -26,8 +27,6 @@ export interface Seat<F extends HoleFace> {
   diameter: number;
 }
 
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const along = (p: V3, d: V3, t: number): V3 => [p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t];
 
 /**

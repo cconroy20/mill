@@ -12,6 +12,7 @@
 import { matrixOf, applyMat, mulQuat, normQuat, rotate } from "./assembly.ts";
 import type { AsmInstance, Quat } from "./assembly.ts";
 import type { V3 } from "./model.ts";
+import { add, cross, dot, scale as mul, sub } from "./model.ts";
 
 /** A face of a part, as a mate remembers it: the persistent name if there is one, and where the face was. */
 export interface MateFace {
@@ -97,11 +98,6 @@ export interface SolveResult {
   passes: number;
 }
 
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const mul = (a: V3, k: number): V3 => [a[0] * k, a[1] * k, a[2] * k];
-const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
 interface Pose {
   pos: V3;

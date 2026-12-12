@@ -5,6 +5,7 @@ import type { AxisRef, EdgeSig, FaceSig, Feature, Finish, HoleFeature, Param, Pa
 import type { BuildResult, EdgeMeta, FaceMeta } from "./engine.ts";
 import { defaultHole, HOLE_STANDARDS } from "./holes.ts";
 import { ALL_MATERIALS } from "./materials.ts";
+import { dist, dot } from "./model.ts";
 
 export interface AssistReply {
   note: string;
@@ -39,8 +40,6 @@ export interface AssistOutcome {
 }
 
 const AXES: Record<string, V3> = { "+x": [1, 0, 0], "-x": [-1, 0, 0], "+y": [0, 1, 0], "-y": [0, -1, 0], "+z": [0, 0, 1], "-z": [0, 0, -1] };
-const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const dist = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
 /** The features a part is made of, as Claude writes them: shared by the part window and the assembly window. */
 export const FEATURES_HELP = `Features (every feature needs a unique "id" and a "name" such as "Profile 1", "Extrude 1"):

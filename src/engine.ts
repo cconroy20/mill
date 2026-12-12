@@ -37,7 +37,7 @@ import type {
 } from "./model.ts";
 import { meshInertia } from "./massprops.ts";
 import type { Tensor6 } from "./massprops.ts";
-import { MISSING_GEOMETRY, add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, bulgeThrough, cornerRadius, cross, dist, frameOf, norm, orientTurn, placeDir, placeFrame, placePoint, polySegments, profileArea, profileNesting, rotateAbout, scale, sub, turnedFrame, unit } from "./model.ts";
+import { MISSING_GEOMETRY, add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, bulgeThrough, cornerRadius, cross, dist, frameOf, norm, orientTurn, placeDir, placeFrame, placePoint, polySegments, profileArea, profileNesting, rotateAbout, scale, sub, turnedFrame, unit, dot } from "./model.ts";
 import type { Place } from "./model.ts";
 import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef, resolvePlane } from "./match.ts";
 import type { Hit } from "./match.ts";
@@ -217,7 +217,6 @@ function planar(pts: V3[]): boolean {
   return pts.every((p) => Math.abs(dot(sub(p, o), n!)) < 1e-6 * span);
 }
 
-const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 /** How much smaller (mm) a fillet or chamfer is built when, at its full size, it would take a whole face. */
 export const FULL_ROUND = 5e-4;
 

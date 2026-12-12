@@ -7,7 +7,7 @@ import type { Quat } from "./assembly.ts";
 import { HOLE_STANDARDS } from "./holes.ts";
 import { placeLine } from "./lineup.ts";
 import type { MeshLike, RoundLine } from "./lineup.ts";
-import { faceFrame, toLocal } from "./model.ts";
+import { faceFrame, toLocal, sub, add, scale, dot } from "./model.ts";
 import type { FaceSig, HoleFit, HoleKind, V2, V3 } from "./model.ts";
 
 /** What this module needs from a face of a built part (engine.ts FaceMeta has these). */
@@ -55,10 +55,6 @@ export interface Neighbor {
   known?: boolean;
 }
 
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const scale = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
-const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const conj = (q: Quat): Quat => [-q[0], -q[1], -q[2], q[3]];
 /** The part of `w` across the unit vector `d`. */
 const across = (w: V3, d: V3): V3 => sub(w, scale(d, dot(w, d)));

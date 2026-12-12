@@ -2,6 +2,7 @@
 // kernel rounds. The kernel is asked for its contours (chains of tangent edges) first; this turns the points into one
 // list of (relative position, radius) pairs for each contour that has a radius of its own somewhere.
 import type { FilletMark, FilletPoint, V3 } from "./model.ts";
+import { dist } from "./model.ts";
 
 /** A chain of tangent edges that a fillet rounds as one, as the kernel reports it. */
 export interface FilletContour {
@@ -12,7 +13,6 @@ export interface FilletContour {
   nodes: { at: V3; u: number }[];
 }
 
-const dist = (a: V3, b: V3): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const at3 = (v: any): V3 => {
   const out: V3 = [v.x, v.y, v.z];
   v.delete?.();

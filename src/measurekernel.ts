@@ -3,15 +3,12 @@
 import { K, R } from "./kernel/index.ts";
 import type { Geo, MeasureReply, Ref } from "./measure.ts";
 import type { V3 } from "./model.ts";
+import { unit } from "./model.ts";
 
 const vec = (v: any): V3 => {
   const out: V3 = [v.x, v.y, v.z];
   v.delete?.();
   return out;
-};
-const unit = (v: V3): V3 => {
-  const l = Math.hypot(v[0], v[1], v[2]) || 1;
-  return [v[0] / l, v[1] / l, v[2] / l];
 };
 
 function findShape(body: any, ref: Ref): any {

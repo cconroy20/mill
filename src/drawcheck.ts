@@ -12,6 +12,7 @@ import { K, R } from "./kernel/index.ts";
 import { circle3 } from "./recognize.ts";
 import type { V3 } from "./model.ts";
 import type { RecognizedHole } from "./recognized.ts";
+import { dot, sub } from "./model.ts";
 
 export type Axis = 0 | 1 | 2;
 export const AXIS_NAME = ["x", "y", "z"] as const;
@@ -100,8 +101,6 @@ export function inText(texts: readonly TextMark[], q: V3, tol: number): boolean 
   return false;
 }
 
-const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 /** The axis a unit vector runs along, or null. */
 const axisOf = (d: V3): Axis | null => {
   for (const k of [0, 1, 2] as Axis[]) if (Math.abs(Math.abs(d[k]) - 1) < 1e-6) return k;

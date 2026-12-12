@@ -8,6 +8,7 @@
 import { rotate } from "./assembly.ts";
 import type { Quat } from "./assembly.ts";
 import type { V3 } from "./model.ts";
+import { add, cross, dot, scale, sub, unit } from "./model.ts";
 
 /** What this module needs from a face of a built part (engine.ts FaceMeta has both). */
 export interface RoundFace {
@@ -35,12 +36,6 @@ export interface RoundLine {
   wide: number;
 }
 
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const scale = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
-const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const unit = (a: V3): V3 => scale(a, 1 / (Math.hypot(...a) || 1));
 /** The part of `w` across the unit vector `d`. */
 const across = (w: V3, d: V3): V3 => sub(w, scale(d, dot(w, d)));
 

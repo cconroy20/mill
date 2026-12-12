@@ -4,7 +4,7 @@
 // interface, and has no dependency on the geometry library.
 import type { EdgeMeta } from "./engine.ts";
 import type { V3 } from "./model.ts";
-import { dist, dot, sub } from "./model.ts";
+import { dist, dot, sub, cross } from "./model.ts";
 import { fmtLen, fmtLenUnit, fmtNum, getLengthUnit, h } from "./util.ts";
 import type { Viewer } from "./viewer.ts";
 
@@ -57,7 +57,6 @@ export interface Computed {
 const ANGLE_TOL = 0.01; // degrees: "parallel" and "perpendicular" are stated within this
 const LEN_TOL = 1e-6;
 
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const add3 = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const mul3 = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
 const norm3 = (a: V3): number => Math.hypot(a[0], a[1], a[2]);
