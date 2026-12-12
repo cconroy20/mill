@@ -2,7 +2,7 @@
 // makes the part. Used by the part tools (the shape becomes a new part) and by an assembly (the shape is added).
 import { SHAPES, shapeDefaults, shapeDoc, shapeKind, shapeProblem } from "./shapes.ts";
 import type { PartDocument } from "./model.ts";
-import { evalLength, fmtLen, getLengthUnit, h, ICONS } from "./util.ts";
+import { fieldRow, getLengthUnit, h, ICONS, numberInput } from "./util.ts";
 
 export interface ShapesState {
   /** The chosen shape. */
@@ -47,22 +47,16 @@ export function renderShapesPanel(el: HTMLElement, st: ShapesState, opts: { butt
     opts.make(shapeDoc(kind.id, sizes, getLengthUnit()));
   };
   for (const f of kind.fields) {
-    const input = h("input", { type: "text", value: fmtLen(sizes[f.key], 4), spellcheck: false, "data-key": `shape-${f.key}` }) as HTMLInputElement;
-    input.addEventListener("keydown", (ev) => {
-      ev.stopPropagation();
-      if (ev.key === "Enter") {
-        input.blur();
-        make();
-      } else if (ev.key === "Escape") opts.close();
-    });
-    input.addEventListener("change", () => {
-      const v = evalLength(input.value);
-      const bad = v === null || !isFinite(v) || v < 0;
-      input.classList.toggle("bad", bad);
-      if (!bad) sizes[f.key] = v;
+    const input = numberInput(sizes[f.key], (v) => {
+      sizes[f.key] = v;
       check();
+    }, { key: `shape-${f.key}`, length: true, ok: (v) => v >= 0 });
+    // After the field has read the value (Enter ends the edit first), Enter makes the shape and Escape closes the panel.
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") make();
+      else if (ev.key === "Escape") opts.close();
     });
-    el.append(h("div", { class: "field" }, h("label", {}, f.label), input, h("span", { class: "unit" }, getLengthUnit())));
+    el.append(fieldRow(f.label, input, getLengthUnit()));
   }
   el.append(problemBox);
   makeBtn.addEventListener("click", make);

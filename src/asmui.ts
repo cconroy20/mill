@@ -83,7 +83,7 @@ import type { DrawingSettings, Finish, HoleFeature, ImportFeature, PartDocument,
 import { matchHoles } from "./holematch.ts";
 import type { HoleSpec, KnownThread } from "./holematch.ts";
 import { defaultHole, standardOf } from "./holes.ts";
-import { evalLength, evalNumber, fmtArea, fmtLen, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow } from "./util.ts";
+import { fieldRow, fmtArea, fmtLen, fmtNum, fmtVolume, getLengthUnit, h, ICONS, numberInput, revealRow } from "./util.ts";
 import { COLORS } from "./viewer.ts";
 import { CLAY_COLOR, CLAY_LOOK, FINISHES, KIND_COLORS, guessedLook, lookOf } from "./looks.ts";
 import type { PartKind } from "./looks.ts";
@@ -3967,16 +3967,7 @@ export class AssemblyUI {
     if (this.clearanceFound) {
       const { limit, pairs } = this.clearanceFound;
       el.append(h("div", { class: "panel-title sub" }, "Clearance"));
-      const field = h("input", { class: "limit", value: fmtLen(limit, 3), title: "Pairs of parts closer than this, not touching. Hardware is left out" }) as HTMLInputElement;
-      field.addEventListener("keydown", (ev) => {
-        ev.stopPropagation();
-        if ((ev as KeyboardEvent).key === "Enter") field.blur();
-      });
-      field.addEventListener("change", () => {
-        const v = evalLength(field.value);
-        if (v !== null && v > 0) void this.checkClearance(v);
-        else field.value = fmtLen(limit, 3);
-      });
+      const field = numberInput(limit, (v) => void this.checkClearance(v), { length: true, digits: 3, ok: (v) => v > 0, class: "limit", title: "Pairs of parts closer than this, not touching. Hardware is left out" });
       el.append(h("label", { class: "checkline" }, h("span", {}, "Closer than"), field, h("span", {}, unit)));
       if (!pairs.length) el.append(h("div", { class: "empty" }, "None."));
       for (const c of pairs) {
@@ -4458,47 +4449,20 @@ export class AssemblyUI {
     const rangeField = (key: "min" | "max", label: string): HTMLElement => {
       const angle = m.kind === "angle";
       const show = (v: number) => (angle ? fmtNum(v, 3) : fmtLen(v, 4));
-      const input = h("input", { type: "text", value: show(m[key] ?? 0), spellcheck: false, "data-key": key });
-      input.addEventListener("keydown", (ev) => {
-        ev.stopPropagation();
-        if (ev.key === "Enter") input.blur();
-      });
-      input.addEventListener("change", () => {
-        const v = angle ? evalNumber(input.value) : evalLength(input.value);
-        if (v === null || !isFinite(v) || (angle && (v < 0 || v > 180))) return void input.classList.add("bad");
-        change(() => (m[key] = v));
-      });
+      const input = numberInput(m[key] ?? 0, (v) => change(() => (m[key] = v)), { key, length: !angle, ok: (v) => !angle || (v >= 0 && v <= 180) });
       const far = farthest(Math.max(Math.abs(m.min ?? 0), Math.abs(m.max ?? 0)));
-      const row = h("div", { class: "field" }, h("label", {}, label), input, h("span", { class: "unit" }, angle ? "°" : getLengthUnit()));
-      return withSlider(row, input as HTMLInputElement, angle ? 0 : -far, angle ? 180 : far, m[key] ?? 0, show, (v) => (m[key] = v));
+      const row = fieldRow(label, input, angle ? "°" : getLengthUnit());
+      return withSlider(row, input, angle ? 0 : -far, angle ? 180 : far, m[key] ?? 0, show, (v) => (m[key] = v));
     };
     if (range) el.append(rangeField("min", "Min"), rangeField("max", "Max"));
     if (m.kind === "angle" && !range) {
-      const input = h("input", { type: "text", value: fmtNum(m.angle ?? 0, 3), spellcheck: false, "data-key": "angle" });
-      input.addEventListener("keydown", (ev) => {
-        ev.stopPropagation();
-        if (ev.key === "Enter") input.blur();
-      });
-      input.addEventListener("change", () => {
-        const v = evalNumber(input.value);
-        if (v === null || !isFinite(v)) return void input.classList.add("bad");
-        change(() => (m.angle = v));
-      });
-      el.append(withSlider(h("div", { class: "field" }, h("label", {}, "Angle"), input, h("span", { class: "unit" }, "°")), input as HTMLInputElement, -180, 180, m.angle ?? 0, (v) => fmtNum(v, 3), (v) => (m.angle = v)));
+      const input = numberInput(m.angle ?? 0, (v) => change(() => (m.angle = v)), { key: "angle" });
+      el.append(withSlider(fieldRow("Angle", input, "°"), input, -180, 180, m.angle ?? 0, (v) => fmtNum(v, 3), (v) => (m.angle = v)));
     }
     if ((m.kind === "flat" && !range) || m.kind === "tangent") {
-      const input = h("input", { type: "text", value: fmtLen(m.offset ?? 0, 4), spellcheck: false, "data-key": "offset" });
-      input.addEventListener("keydown", (ev) => {
-        ev.stopPropagation();
-        if (ev.key === "Enter") input.blur();
-      });
-      input.addEventListener("change", () => {
-        const v = evalLength(input.value);
-        if (v === null || !isFinite(v)) return void input.classList.add("bad");
-        change(() => (m.offset = v || undefined));
-      });
+      const input = numberInput(m.offset ?? 0, (v) => change(() => (m.offset = v || undefined)), { key: "offset", length: true });
       const far = farthest(m.offset ?? 0);
-      el.append(withSlider(h("div", { class: "field" }, h("label", {}, "Distance"), input, h("span", { class: "unit" }, getLengthUnit())), input as HTMLInputElement, -far, far, m.offset ?? 0, (v) => fmtLen(v, 4), (v) => (m.offset = v || undefined)));
+      el.append(withSlider(fieldRow("Distance", input, getLengthUnit()), input, -far, far, m.offset ?? 0, (v) => fmtLen(v, 4), (v) => (m.offset = v || undefined)));
     }
     if (m.kind === "flat" || m.kind === "angle") {
       const box = h("input", { type: "checkbox", checked: !!range, "data-key": "limits" });
@@ -4523,65 +4487,29 @@ export class AssemblyUI {
       el.append(h("label", { class: "check", title: "The two faces look the same way" }, box, "Flush"));
     } else if (m.kind === "axis") {
       // A center distance turns one shared line into two parallel lines (two shafts, a pin beside a hole).
-      const input = h("input", { type: "text", value: fmtLen(m.offset ?? 0, 4), spellcheck: false, "data-key": "distance" });
-      input.addEventListener("keydown", (ev) => {
-        ev.stopPropagation();
-        if (ev.key === "Enter") input.blur();
-      });
-      input.addEventListener("change", () => {
-        const v = evalLength(input.value);
-        if (v === null || !isFinite(v) || v < 0) return void input.classList.add("bad");
-        change(() => (m.offset = v || undefined));
-      });
-      el.append(withSlider(h("div", { class: "field" }, h("label", {}, "Distance"), input, h("span", { class: "unit" }, getLengthUnit())), input as HTMLInputElement, 0, farthest(m.offset ?? 0), m.offset ?? 0, (v) => fmtLen(v, 4), (v) => (m.offset = v || undefined)));
+      const input = numberInput(m.offset ?? 0, (v) => change(() => (m.offset = v || undefined)), { key: "distance", length: true, ok: (v) => v >= 0 });
+      el.append(withSlider(fieldRow("Distance", input, getLengthUnit()), input, 0, farthest(m.offset ?? 0), m.offset ?? 0, (v) => fmtLen(v, 4), (v) => (m.offset = v || undefined)));
     } else if (m.kind === "gear") {
-      const input = h("input", { type: "text", value: fmtNum(m.ratio ?? 1, 6), spellcheck: false, "data-key": "ratio" });
-      input.addEventListener("keydown", (ev) => {
-        ev.stopPropagation();
-        if (ev.key === "Enter") input.blur();
-      });
-      input.addEventListener("change", () => {
-        const v = evalNumber(input.value);
-        if (v === null || !isFinite(v) || v <= 0) return void input.classList.add("bad");
-        change(() => (m.ratio = v));
-      });
-      el.append(h("div", { class: "field", title: `Turns of ${B} for each turn of ${A}. For two gears: the teeth of ${A} over the teeth of ${B}` }, h("label", {}, "Ratio"), input));
+      const input = numberInput(m.ratio ?? 1, (v) => change(() => (m.ratio = v)), { key: "ratio", digits: 6, ok: (v) => v > 0 });
+      el.append(fieldRow("Ratio", input, "", `Turns of ${B} for each turn of ${A}. For two gears: the teeth of ${A} over the teeth of ${B}`));
       const box = h("input", { type: "checkbox", checked: !!m.flip, "data-key": "flip" });
       box.addEventListener("change", () => change(() => (m.flip = box.checked || undefined)));
       el.append(h("label", { class: "check", title: "Both turn the same way, as on a belt, a chain or a ring gear" }, box, "Reverse"));
     }
     else if (m.kind === "hinge") {
       // A gap along the line between the centers of the two faces.
-      const input = h("input", { type: "text", value: fmtLen(m.offset ?? 0, 4), spellcheck: false, "data-key": "offset" });
-      input.addEventListener("keydown", (ev) => {
-        ev.stopPropagation();
-        if (ev.key === "Enter") input.blur();
-      });
-      input.addEventListener("change", () => {
-        const v = evalLength(input.value);
-        if (v === null || !isFinite(v)) return void input.classList.add("bad");
-        change(() => (m.offset = v || undefined));
-      });
+      const input = numberInput(m.offset ?? 0, (v) => change(() => (m.offset = v || undefined)), { key: "offset", length: true });
       el.append(h("div", { class: "note" }, "The parts share one center line and turn about it"));
-      el.append(h("div", { class: "field", title: "The gap along the center line between the middles of the two faces" }, h("label", {}, "Gap"), input, h("span", { class: "unit" }, getLengthUnit())));
+      el.append(fieldRow("Gap", input, getLengthUnit(), "The gap along the center line between the middles of the two faces"));
     } else if (m.kind === "slider") {
       const box = h("input", { type: "checkbox", checked: !!m.flip, "data-key": "flip" });
       box.addEventListener("change", () => change(() => (m.flip = box.checked || undefined)));
       el.append(h("div", { class: "note" }, "The parts slide along the line where the faces meet"));
       el.append(h("label", { class: "check", title: "Each pair of faces looks the same way" }, box, "Flush"));
     } else if (m.kind === "screw" || m.kind === "rack") {
-      const input = h("input", { type: "text", value: fmtLen(m.pitch ?? 0, 4), spellcheck: false, "data-key": "pitch" });
-      input.addEventListener("keydown", (ev) => {
-        ev.stopPropagation();
-        if (ev.key === "Enter") input.blur();
-      });
-      input.addEventListener("change", () => {
-        const v = evalLength(input.value);
-        if (v === null || !isFinite(v) || v <= 0) return void input.classList.add("bad");
-        change(() => (m.pitch = v));
-      });
+      const input = numberInput(m.pitch ?? 0, (v) => change(() => (m.pitch = v)), { key: "pitch", length: true, ok: (v) => v > 0 });
       const tip = m.kind === "screw" ? `The slide of ${B} for one turn of ${A}` : `The slide of the rack ${B} for one turn of the pinion ${A}: the circumference of the pitch circle`;
-      el.append(h("div", { class: "field", title: tip }, h("label", {}, "Pitch"), input, h("span", { class: "unit" }, `${getLengthUnit()}/turn`)));
+      el.append(fieldRow("Pitch", input, `${getLengthUnit()}/turn`, tip));
       if (m.turn) el.append(h("div", { class: "note", "data-key": "coupled" }, `Turned ${fmtNum(m.turn[0], 3)}°, slid ${fmtLen(m.turn[1], 3)} ${getLengthUnit()}`));
       const box = h("input", { type: "checkbox", checked: !!m.flip, "data-key": "flip" });
       box.addEventListener("change", () => change(() => (m.flip = box.checked || undefined)));
@@ -4836,22 +4764,8 @@ export class AssemblyUI {
       input.addEventListener("change", () => set(input.value.trim()));
       return h("div", { class: "field" }, h("label", {}, label), input);
     };
-    const num = (key: string, label: string, value: number, unit: string, parse: (t: string) => number | null, show: (v: number) => string, set: (v: number) => void) => {
-      const input = h("input", { type: "text", value: show(value), spellcheck: false, "data-key": key });
-      input.addEventListener("keydown", (ev) => {
-        ev.stopPropagation();
-        if (ev.key === "Enter") input.blur();
-      });
-      input.addEventListener("change", () => {
-        const v = parse(input.value);
-        if (v === null || !isFinite(v)) {
-          input.classList.add("bad");
-          return;
-        }
-        set(v);
-      });
-      return h("div", { class: "field" }, h("label", {}, label), input, h("span", { class: "unit" }, unit));
-    };
+    const num = (key: string, label: string, value: number, unit: string, opts: { length?: boolean; digits?: number }, set: (v: number) => void) =>
+      fieldRow(label, numberInput(value, set, { key, ...opts }), unit);
     el.append(text("name", "Name", inst.name, (v) => v && v !== inst.name && (this.edit(() => (inst.name = v)), this.render())));
     // The facts of the part: size, volume, surface, how many times the part is placed, the sub-assembly and the file.
     const built = this.built.get(part.id)?.result;
@@ -4953,14 +4867,14 @@ export class AssemblyUI {
       this.renderHistory();
     };
     (["X", "Y", "Z"] as const).forEach((ax, k) =>
-      el.append(num(`p${k}`, `${ax}`, inst.pos[k], getLengthUnit(), (t) => evalLength(t), (v) => fmtLen(v, 4), (v) => {
+      el.append(num(`p${k}`, `${ax}`, inst.pos[k], getLengthUnit(), { length: true }, (v) => {
         this.edit(() => (inst.pos[k] = v));
         moved();
       })),
     );
     const ang = anglesFromQuat(inst.quat);
     (["X", "Y", "Z"] as const).forEach((ax, k) =>
-      el.append(num(`a${k}`, `Turn ${ax}`, ang[k], "°", (t) => evalNumber(t), (v) => fmtNum(v, 3), (v) => {
+      el.append(num(`a${k}`, `Turn ${ax}`, ang[k], "°", {}, (v) => {
         const next = [...ang] as V3;
         next[k] = v;
         this.edit(() => (inst.quat = quatFromAngles(next)));
@@ -5002,9 +4916,9 @@ export class AssemblyUI {
       };
       el.append(h("div", { class: "field" }, h("label", {}, "Shape"), seg("rep-kind", [["line", "Row"], ["circle", "Circle"]], () => rp.kind, (v) => (this.repeat = v === "line" ? { kind: "line", axis: rp.axis, count: rp.count, spacing: 20 } : { kind: "circle", axis: "z", count: rp.count, angle: 360 }))));
       el.append(h("div", { class: "field" }, h("label", {}, rp.kind === "line" ? "Along" : "Around"), seg("rep-axis", [["x", "X"], ["y", "Y"], ["z", "Z"]], () => rp.axis, (v) => (rp.axis = v as Repeat["axis"]))));
-      el.append(num("rcount", "Count", rp.count, "", (t) => evalNumber(t), (v) => fmtNum(v, 0), (v) => { rp.count = Math.max(2, Math.min(500, Math.round(v))); this.renderInspector(); }));
-      if (rp.kind === "line") el.append(num("rspace", "Spacing", rp.spacing, getLengthUnit(), (t) => evalLength(t), (v) => fmtLen(v, 4), (v) => { rp.spacing = v; this.renderInspector(); }));
-      else el.append(num("rangle", "Total angle", rp.angle, "°", (t) => evalNumber(t), (v) => fmtNum(v, 3), (v) => { rp.angle = v; this.renderInspector(); }));
+      el.append(num("rcount", "Count", rp.count, "", { digits: 0 }, (v) => { rp.count = Math.max(2, Math.min(500, Math.round(v))); this.renderInspector(); }));
+      if (rp.kind === "line") el.append(num("rspace", "Spacing", rp.spacing, getLengthUnit(), { length: true }, (v) => { rp.spacing = v; this.renderInspector(); }));
+      else el.append(num("rangle", "Total angle", rp.angle, "°", {}, (v) => { rp.angle = v; this.renderInspector(); }));
       el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "repeat-go", onclick: () => this.repeatSelected() }, "Repeat")));
     }
     el.append(

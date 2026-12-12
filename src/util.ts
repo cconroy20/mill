@@ -255,7 +255,11 @@ export function h<K extends keyof HTMLElementTagNameMap>(
 ): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
-    if (v === undefined || v === null || v === false) continue;
+    if (v === undefined || v === null) continue;
+    if (v === false) {
+      if (typeof (el as any)[k] === "boolean") (el as any)[k] = false;
+      continue;
+    }
     if (k === "class") el.className = v;
     else if (k === "html") el.innerHTML = v;
     else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2).toLowerCase(), v);
@@ -267,6 +271,37 @@ export function h<K extends keyof HTMLElementTagNameMap>(
     el.append(c);
   }
   return el;
+}
+
+/**
+ * A text field for a number, read as an expression when the field changes: a length in the display unit (kept in
+ * millimeters), or a plain number. Keys typed in the field stay out of the shortcuts of the app, and Enter ends the
+ * edit. A value that cannot be read, or that `ok` refuses, marks the field and changes nothing.
+ */
+export function numberInput(
+  value: number,
+  set: (v: number) => void,
+  opts: { key?: string; length?: boolean; digits?: number; ok?: (v: number) => boolean; class?: string; title?: string } = {},
+): HTMLInputElement {
+  const digits = opts.digits ?? (opts.length ? 4 : 3);
+  const show = opts.length ? fmtLen(value, digits) : fmtNum(value, digits);
+  const input = h("input", { type: "text", value: show, spellcheck: false, "data-key": opts.key, class: opts.class, title: opts.title });
+  input.addEventListener("keydown", (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Enter") input.blur();
+  });
+  input.addEventListener("change", () => {
+    const v = opts.length ? evalLength(input.value) : evalNumber(input.value);
+    const bad = v === null || !isFinite(v) || (opts.ok !== undefined && !opts.ok(v));
+    input.classList.toggle("bad", bad);
+    if (!bad) set(v);
+  });
+  return input;
+}
+
+/** A row of a side panel: the label, the field and the unit after it. */
+export function fieldRow(label: string, input: HTMLElement, unit = "", title = ""): HTMLElement {
+  return h("div", { class: "field", title: title || undefined }, h("label", {}, label), input, unit ? h("span", { class: "unit" }, unit) : null);
 }
 
 const P = (d: string, extra = "") =>

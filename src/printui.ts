@@ -9,7 +9,7 @@ import { to3MF, toSTL } from "./meshexport.ts";
 import { bedChoices, bedFrame, fitsBed, onBed, wallCheck } from "./printcheck.ts";
 import type { BedChoice, WallCheck } from "./printcheck.ts";
 import { PRINTERS, PRINT_DEFAULTS } from "./printers.ts";
-import { evalNumber, fmtLen, fmtNum, getLengthUnit, h, scrollHint } from "./util.ts";
+import { fieldRow, fmtLen, fmtNum, getLengthUnit, h, numberInput, scrollHint } from "./util.ts";
 import type { Viewer } from "./viewer.ts";
 
 export interface PrintHost {
@@ -124,21 +124,14 @@ export function openPrintPanel(host: PrintHost): PrintPanel {
   };
 
   const number = (key: keyof Pick<Settings, "angle" | "minWall" | "minHole" | "clearance">, label: string, unit: string, title: string, max: number): HTMLElement => {
-    const input = h("input", { type: "text", value: fmtNum(set[key], 3), spellcheck: false, "data-key": `print-${key}` }) as HTMLInputElement;
-    input.addEventListener("keydown", (ev) => {
-      ev.stopPropagation();
-      if (ev.key === "Enter") input.blur();
-    });
-    input.addEventListener("change", () => {
-      const v = evalNumber(input.value);
-      if (v === null || !isFinite(v) || v < 0 || v > max) return void input.classList.add("bad");
+    const input = numberInput(set[key], (v) => {
       set[key] = v;
       save();
       if (key === "angle") choose();
       if (key === "minWall") measure();
       render();
-    });
-    return h("div", { class: "field", title }, h("label", {}, label), input, h("span", { class: "unit" }, unit));
+    }, { key: `print-${key}`, ok: (v) => v >= 0 && v <= max });
+    return fieldRow(label, input, unit, title);
   };
 
   const exportNow = async (): Promise<void> => {
