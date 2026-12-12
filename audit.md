@@ -16,12 +16,11 @@ The wrong values, the lost work, the security items, the silent omissions and th
 
 ## Interface usability
 
-- A mate gives no confirmation of what it made, and no mate types are listed before faces are picked.
 - Exports follow three patterns. A file with no choices goes to the save dialog (in the browser, a download and a note). Picture, Movie and Drawing open a menu or a dialog with their choices. Print opens a side panel, since the view shows the bed. Moving Print into a dialog would hide the bed; the present split is a decision for Charlie.
 
 ## Cleanup
 
-- [src/app.ts](src/app.ts) (10.8k lines) could fall to approximately 3.5k. The tutorial step data (~2,600 lines) moves to `src/tours/`; the inspector (~1,900, with `renderInspectorBody` at 722 lines) becomes a table of per-feature functions; the 2D and drawing code (~1,000), the files, tabs, SolidWorks, vendor and movie code (~1,200) and the Claude box (~280) each move to a module.
+- [src/app.ts](src/app.ts) (8.5k lines, after the tutorials moved to [src/tours/](src/tours/)) could fall to approximately 3.5k. The inspector (~1,900, with `renderInspectorBody` at 722 lines) becomes a table of per-feature functions; the 2D and drawing code (~1,000), the files, tabs, SolidWorks, vendor and movie code (~1,200) and the Claude box (~280) each move to a module.
 - Very long units: `AssemblyUI` in [src/asmui.ts](src/asmui.ts) (4,550 lines), `layoutSheet` in [src/drawing.ts:2645](src/drawing.ts#L2645) (2,013), `buildOne` in [src/engine.ts:1336](src/engine.ts#L1336) (923), `FeatureImporter` in [src/sldprt/features.ts](src/sldprt/features.ts) (4,400).
 - The number field is written at least five times (app, asmui, printui, shapesui), with different precision. One shared field is also the place for the parser fixes.
 - Undo history and tab sessions exist twice, for parts and assemblies. 35 `localStorage` calls use three parse styles.
@@ -37,11 +36,10 @@ Needed for credible mechanical work, most important first. Items already in [TOD
 2. Threads: cosmetic threads read by the drawing, and modeled threads.
 3. Thin extrude of an open profile, and rib.
 4. Drawings: sections on any plane, offset sections, auxiliary and break views; surface-finish symbols; user-placed datums and GD&T; hole tables.
-5. Assemblies: component pattern and mirror (today Copy only); hinge, slider, screw and rack-and-pinion mates.
+5. Assemblies: component pattern and mirror (today Copy only); limits on the turn of a hinge mate and the slide of a slider mate.
 6. STEP import through XCAF for colors, names and hierarchy (now scraped from the text). IGES in and out, which OpenCASCADE provides.
-7. Part mass properties: center of mass, inertia and principal axes.
-8. Sketch: midpoint, collinear and concentric constraints; ellipse; a DXF placed into a sketch on a face.
-9. An editable part number, vendor and description per part, for the parts list.
+7. Sketch: a DXF placed into a sketch on a face. An ellipse takes no offset and no dimension of its radii; midpoint and concentric take no arc of an outline.
+8. An editable part number, vendor and description per part, for the parts list.
 
 Nice to have: loft guide curves, sweep twist and guide curves, variable-thickness shell, face and full-round fillets, design tables from CSV, collision detection while dragging, surface tools, weldments, FEA.
 
@@ -49,6 +47,7 @@ Nice to have: loft guide curves, sweep twist and guide curves, variable-thicknes
 
 - With a tolerance block, a value exact to more decimals than its class prints them all (.1875 in the .XXX class, 6.35 in X.X), so the dimension falls in a finer tolerance class than the one chosen. The code does this on purpose; rounding to the class instead is a decision for Charlie ([src/drawing.ts:234](src/drawing.ts#L234)).
 - The live configuration of a SolidWorks part is chosen by size, in two different ways, and the active-configuration marker is not read ([src/sldprt/index.ts:108](src/sldprt/index.ts#L108), [src/sldprt/container.ts:323](src/sldprt/container.ts#L323)).
+- The native kernel measures the volume of an extruded ellipse with a second loop (a hole) approximately 0.3 percent off; WebAssembly agrees with the exact value to 1e-4, as does native for an ellipse alone ([test/ellipsesketch.test.ts](test/ellipsesketch.test.ts) allows 5e-3).
 
 ## Checked and found correct
 

@@ -2983,7 +2983,7 @@ const LABEL_RANK: Record<string, 2 | 3> = {
   Shapes: 3, Datum: 3, Loft: 3, Sweep: 3, Sheet: 3, "Push/Pull": 3, Orient: 3,
   Revolve: 2, Chamfer: 2, Shell: 2, Pattern: 2, Mirror: 2,
   Select: 3, Text: 3, Project: 3, Extend: 3, Split: 3,
-  "Center rect": 2, Slot: 2, Spline: 2, Trim: 2, Construction: 2, Hatch: 2,
+  "Center rect": 2, Ellipse: 2, Slot: 2, Spline: 2, Trim: 2, Construction: 2, Hatch: 2,
 };
 
 function tb(icon: string, label: string, title: string, onClick: () => void, opts: { active?: boolean; primary?: boolean; disabled?: boolean; iconOnly?: boolean } = {}): HTMLButtonElement {
