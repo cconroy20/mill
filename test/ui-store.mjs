@@ -35,8 +35,8 @@ await step("a part of 7 MB is kept in the large storage and comes back after a r
 
 await step("on an ordinary start the large part is kept as the last session", async () => {
   await page.goto(plain);
-  await page.waitForFunction(() => window.mill?.state.ready && window.mill.state.result?.volume > 0, null, { timeout: 90000 });
-  assert.equal(await st("s.doc.name"), "Sample Plate");
+  await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 90000 });
+  assert.equal(await st("s.doc.features.length"), 0, "an ordinary start opens an empty part");
   await page.evaluate(() => window.mill.store.settled());
   await page.evaluate(() => window.mill.runCommand("last-session"));
   await page.waitForFunction(() => window.mill.state.doc.name === "heavy", null, { timeout: 30000 });

@@ -60,7 +60,10 @@ await step("a STEP file opens in place of the empty part", async () => {
   await page.setInputFiles("#fileinput", { name: "plate.step", mimeType: "model/step", buffer: Buffer.from(plate) });
   await page.waitForFunction(() => window.mill.state.doc.name === "plate" && window.mill.state.result?.volume > 0, null, { timeout: 60000 });
   await page.evaluate(() => window.mill.tabs.settled()); await settle(600);
-  assert.deepEqual(await st("s.doc.features.map((f) => f.type)"), ["import"]);
+  // The part starts with the import; the holes found in it follow as features of their own.
+  const types = await st("s.doc.features.map((f) => f.type)");
+  assert.equal(types[0], "import");
+  assert.equal(types.filter((t) => t === "import").length, 1);
   assert.deepEqual(await tabs(), ["part:plate"]);
 });
 
