@@ -42,6 +42,14 @@ await step("the first part is fixed in place; the Mate tool asks for two faces",
   await page.click('#tools [data-tool="Mate"]'); await settle(200);
   assert.equal(await st("a.tool"), "mate");
   assert.match(await page.textContent("#hint"), /click a face on the part that should move/);
+  assert.match(await page.textContent("#hint"), /Two flat faces make a flat mate, two round faces an axis mate/);
+  // The mate types are listed before a face is picked, each with what it takes.
+  const types = await page.locator('#inspector [data-key="matetypes"] .note').allTextContents();
+  assert.equal(types.length, 6);
+  assert.match(types[0], /Two flat faces: a flat mate.*Two round faces: an axis mate/);
+  for (const [word, text] of [["Gear", types[1]], ["Hinge", types[2]], ["Slider", types[3]], ["Screw", types[4]], ["Rack", types[5]]]) assert.ok(text.startsWith(word), `${word}: ${text}`);
+  assert.ok(await page.locator('#inspector #matemode [data-mode="hinge"]').count());
+  await shot("mates-0-types");
 });
 
 await step("two clicks make a flat mate: the bar turns over onto the plate", async () => {
@@ -59,6 +67,10 @@ await step("two clicks make a flat mate: the bar turns over onto the plate", asy
   assert.deepEqual(await st("a.asm.instances[0].pos"), [0, 0, 0]);
   assert.ok(await page.locator("#tree .row.mate", { hasText: "Flat 1: Bar:1 to Sample Plate:1" }).count());
   assert.match(await page.textContent("#inspector h3"), /Flat Mate/);
+  // The mate says what it made, and how to change it; the new mate is selected in the list.
+  assert.match(await page.textContent("#toast"), /Flat mate: Bar:1 to Sample Plate:1\. .*Hold in the panel changes the mate to Parallel or Angle/);
+  assert.match(await page.textContent("#hint"), /^Flat mate: Bar:1 to Sample Plate:1/);
+  assert.ok(await page.locator("#tree .row.mate.selected", { hasText: "Flat 1" }).count());
   await shot("mates-1-flat");
 });
 
@@ -270,6 +282,35 @@ await step("a gear mate from the Mate tool: turning the wheel turns the pinion t
   await page.keyboard.press("Meta+z"); await quiet();
   await page.keyboard.press("Meta+z"); await quiet();
   assert.equal(await turnZ("Pinion:1"), -60);
+});
+
+await step("a hinge from the Mate tool: the pinion comes onto the center line of the wheel and may turn", async () => {
+  await page.keyboard.press("Escape"); await settle(200);
+  await page.click('#tools [data-tool="Mate"]'); await settle(200);
+  await page.click('#inspector #matemode [data-mode="hinge"]'); await settle(200);
+  assert.match(await page.textContent("#hint"), /Hinge mate: click a round face/);
+  const p = await rim("Pinion:1", 10);
+  await page.mouse.click(p[0], p[1]); await settle(300);
+  assert.match(await page.textContent("#hint"), /round face of the other part/);
+  const w = await rim("Wheel:1", 20);
+  await page.mouse.click(w[0], w[1]); await quiet();
+  assert.equal(await st("a.asm.mates.filter((m) => m.kind === 'hinge').length"), 1);
+  assert.equal(await st("a.asm.mates.find((m) => m.kind === 'hinge').name"), "Hinge 1");
+  assert.deepEqual(await st("a.mateErrors"), {});
+  assert.match(await page.textContent("#toast"), /Hinge mate: Pinion:1 to Wheel:1/);
+  assert.match(await page.textContent("#inspector h3"), /Hinge Mate/);
+  assert.ok(await page.locator("#tree .row.mate.selected", { hasText: "Hinge 1: Pinion:1 to Wheel:1" }).count());
+  const a = await ev("world('Pinion:1', [0, 0, 0])");
+  const b = await ev("world('Wheel:1', [0, 0, 0])");
+  assert.ok(Math.abs(a[0] - b[0]) < 1e-5 && Math.abs(a[1] - b[1]) < 1e-5, `one center line: ${a} and ${b}`);
+  assert.ok(Math.abs(a[2] - b[2]) < 1e-5, `the faces are level: ${a} and ${b}`);
+  // The hinge survives a turn of the pinion by typed numbers.
+  await page.evaluate(() => window.mill.asm.setTool("move")); await settle(200);
+  await page.locator("#tree .row", { hasText: "Pinion:1" }).first().click(); await settle(200);
+  const tz = page.locator('#inspector input[data-key="a2"]');
+  await tz.fill("77"); await tz.press("Enter"); await quiet();
+  assert.deepEqual(await st("a.mateErrors"), {});
+  await shot("mates-5-hinge");
 });
 
 console.log(results.join("\n"));

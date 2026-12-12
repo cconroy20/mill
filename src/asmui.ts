@@ -89,6 +89,22 @@ import { magnetSwitch, materialGroups } from "./materialmenu.ts";
 import { ALL_MATERIALS, MAGNETISM_LABEL } from "./materials.ts";
 import type { PlacedItem, Viewer } from "./viewer.ts";
 
+type MateMode = "faces" | "gears" | "hinge" | "slider" | "screw" | "rack";
+/** What each mode of the Mate tool asks for when a face is not round. */
+const MATE_ROUND: Record<"gears" | "hinge" | "screw", string> = {
+  gears: "Pick a round face: the rim or the bore of a gear, a pulley or a shaft",
+  hinge: "Pick a round face: a pin or a hole on the hinge",
+  screw: "Pick a round face: the thread of the screw, or the bore of the nut",
+};
+/** The mate types that the Mate tool lists before a face is picked, with what each takes. */
+const MATE_TYPES: [MateMode, string][] = [
+  ["faces", "Two flat faces: a flat mate (together, parallel or at an angle). Two round faces: an axis mate. A round end of a slot: a slot mate. A flat and a round face: a tangent mate"],
+  ["gears", "Gear: two round faces. The parts turn together by a ratio"],
+  ["hinge", "Hinge: two round faces. The parts share one center line and turn about it"],
+  ["slider", "Slider: two flat faces on each part. The parts slide along one line"],
+  ["screw", "Screw: two round faces, the screw and the nut. A turn slides the nut by the pitch"],
+  ["rack", "Rack and pinion: a round face (pinion) and a flat face (rack). A turn slides the rack"],
+];
 type Tool = "move" | "turn" | "mate" | "measure" | "insert" | "orient";
 
 /** An assembly put aside while another tab is in view: the document, its file, and its undo history. */
@@ -272,8 +288,12 @@ export class AssemblyUI {
   private hw: { kind: HardwareKind; size: string; length: number; fromHole: boolean; everyHole: boolean; washer: boolean } = { kind: "shcs", size: "M6", length: 20, fromHole: true, everyHole: false, washer: false };
   private checking = false;
   private firstPick: { inst: string; face: FaceMeta } | null = null;
-  /** What the Mate tool makes: mates between faces, or gear mates between two round faces. */
-  private mateMode: "faces" | "gears" = "faces";
+  /** What the Mate tool makes: mates between faces, or a gear, hinge, slider, screw or rack mate. */
+  private mateMode: MateMode = "faces";
+  /** The faces of a slider picked so far (up to three; the fourth makes the mate). */
+  private slidePicks: { inst: string; face: FaceMeta }[] = [];
+  /** What the last mate made, for the status line until the next pick. */
+  private madeNote: string | null = null;
   private hoverFace: { inst: string; face: FaceMeta } | null = null;
   filePath: string | null = null;
   /** The assembly has changes that are not in its file. */
@@ -727,9 +747,14 @@ export class AssemblyUI {
   private geomOf = (end: MateEnd, kind: Mate["kind"]): MateGeom | null => {
     const f = findMateFace(this.facesOf(end.inst), end.face);
     if (!f) return null;
-    void kind; // the face decides: a flat face is a plane, a round face a center line with its radius
+    // The face decides: a flat face is a plane, a round face a center line with its radius.
     if (f.planar) return { kind: "plane", p: f.c, n: f.n };
-    return f.axis ? { kind: "axis", p: f.axis.p, d: f.axis.d, r: f.axis.r } : null;
+    if (!f.axis) return null;
+    // A hinge also holds the place along the line: the middle of the face, on the line.
+    const { p, d } = f.axis;
+    const along = (f.c[0] - p[0]) * d[0] + (f.c[1] - p[1]) * d[1] + (f.c[2] - p[2]) * d[2];
+    const at: V3 = kind === "hinge" ? [p[0] + d[0] * along, p[1] + d[1] * along, p[2] + d[2] * along] : p;
+    return { kind: "axis", p: at, d, r: f.axis.r };
   };
 
   /**
@@ -776,6 +801,7 @@ export class AssemblyUI {
     if (this.tool === "mate" || this.tool === "measure") {
       if (this.tool === "measure" && this.measured && !this.firstPick) for (const end of [this.measured.a, this.measured.b]) marks.push(...this.mark(end.inst, end.face, COLORS.select));
       if (this.firstPick) marks.push(...this.mark(this.firstPick.inst, this.firstPick.face, COLORS.select));
+      for (const pick of this.slidePicks) marks.push(...this.mark(pick.inst, pick.face, COLORS.select));
       // A mate needs its second face on another part; a measurement may stay on one part.
       if (this.hoverFace && !(this.tool === "mate" && this.firstPick && this.hoverFace.inst === this.firstPick.inst)) marks.push(...this.mark(this.hoverFace.inst, this.hoverFace.face, COLORS.hover));
     }
@@ -821,9 +847,64 @@ export class AssemblyUI {
     this.selectedMate = mate.id;
     this.solve();
     this.applySelection();
+    this.announceMate(mate);
     this.render();
     // The part has jumped to its mate: the view follows, so that the assembly is not left off to one side.
     this.deps.viewer.fit();
+    return this.mateErrors[mate.id] ?? null;
+  }
+
+  /**
+   * Say what a new mate is: its kind and its two parts, and for a pair of faces that could have made another kind,
+   * how to change the kind. The mate is selected, so that the panel and the list show it.
+   */
+  private announceMate(m: Mate): void {
+    const asm = this.asm!;
+    const nameOf = (id: string) => asm.instances.find((i) => i.id === id)?.name ?? "a missing part";
+    const KIND: Record<Mate["kind"], string> = { flat: "Flat", parallel: "Parallel", angle: "Angle", axis: "Axis", tangent: "Tangent", gear: "Gear", slot: "Slot", hinge: "Hinge", slider: "Slider", screw: "Screw", rack: "Rack" };
+    const how: Partial<Record<Mate["kind"], string>> = {
+      flat: "The faces lie together. Hold in the panel changes the mate to Parallel or Angle",
+      slot: "The pin may slide along the slot. Hold in the panel changes the mate to Axis, one center line",
+    };
+    const text = `${KIND[m.kind]} mate: ${nameOf(m.a.inst)} to ${nameOf(m.b.inst)}`;
+    this.madeNote = `${text}. ${how[m.kind] ?? "Pick two more faces for another mate. Esc ends"}`;
+    this.deps.toast(how[m.kind] ? `${text}. ${how[m.kind]}` : text, 4200);
+  }
+
+  /**
+   * A hinge, screw or rack mate between faces of two placed parts, or a slider between two pairs of flat faces.
+   * Returns a message if the faces do not fit the kind.
+   */
+  addSpecialMate(kind: "hinge" | "screw" | "rack" | "slider", aInst: string, aFace: FaceMeta, bInst: string, bFace: FaceMeta, more?: { second?: { a: FaceMeta; b: FaceMeta } }): string | null {
+    const asm = this.asm;
+    if (!asm) return "No assembly is open";
+    if (aInst === bInst) return "Pick the second face on a different part";
+    if (kind === "slider") {
+      const second = more?.second;
+      if (!aFace.planar || !bFace.planar || !second?.a.planar || !second.b.planar) return "A slider needs four flat faces: two on each part";
+      const skew = (f: FaceMeta, g: FaceMeta) => Math.hypot(f.n[1] * g.n[2] - f.n[2] * g.n[1], f.n[2] * g.n[0] - f.n[0] * g.n[2], f.n[0] * g.n[1] - f.n[1] * g.n[0]);
+      if (skew(aFace, second.a) < 0.1 || skew(bFace, second.b) < 0.1) return "The second faces of a slider must not be parallel to the first faces";
+    } else if (kind === "rack") {
+      if (!(aFace.axis && bFace.planar)) return "A rack mate needs a round face on the pinion and a flat face on the rack";
+    } else if (!aFace.axis || !bFace.axis) return `A ${kind} mate needs two round faces`;
+    const end = (inst: string, f: FaceMeta): MateEnd => ({ inst, face: { name: f.name, type: f.type, c: f.c, n: f.n } });
+    const BASE = { hinge: "Hinge", screw: "Screw", rack: "Rack", slider: "Slider" }[kind];
+    const used = new Set((asm.mates ?? []).map((m) => m.name));
+    let n = 1;
+    while (used.has(`${BASE} ${n}`)) n++;
+    const mate: Mate = { id: newId("mt"), name: `${BASE} ${n}`, kind, a: end(aInst, aFace), b: end(bInst, bFace) };
+    if (kind === "slider") mate.second = { a: end(aInst, more!.second!.a).face, b: end(bInst, more!.second!.b).face };
+    // A rack starts at the pitch circle of the pinion; a screw at 1.5 mm for one turn, to be set in the panel.
+    if (kind === "rack") mate.pitch = +(2 * Math.PI * (aFace.axis!.r ?? 1)).toPrecision(6);
+    if (kind === "screw") mate.pitch = 1.5;
+    this.edit(() => (asm.mates ??= []).push(mate));
+    this.selected = null;
+    this.selectedMate = mate.id;
+    this.solve();
+    this.applySelection();
+    this.announceMate(mate);
+    this.render();
+    if (kind === "hinge" || kind === "slider") this.deps.viewer.fit();
     return this.mateErrors[mate.id] ?? null;
   }
 
@@ -872,6 +953,7 @@ export class AssemblyUI {
     this.selectedMate = mate.id;
     this.solve();
     this.applySelection();
+    this.announceMate(mate);
     this.render();
     return this.mateErrors[mate.id] ?? null;
   }
@@ -980,12 +1062,15 @@ export class AssemblyUI {
   private mateClick(ev: PointerEvent | MouseEvent): void {
     const hit = this.faceAt(ev);
     if (!hit) return;
-    const gears = this.mateMode === "gears";
-    if (gears && !hit.face.axis) return void this.deps.toast("Pick a round face: the rim or the bore of a gear, a pulley or a shaft");
+    const mode = this.mateMode;
+    const gears = mode === "gears";
+    if ((gears || mode === "hinge" || mode === "screw") && !hit.face.axis) return void this.deps.toast(MATE_ROUND[mode as "gears" | "hinge" | "screw"]);
     if (!hit.face.planar && !hit.face.axis) return void this.deps.toast("Pick a flat face, or a round face such as a hole or a pin");
+    if (mode === "slider") return this.sliderClick(hit);
     if (!this.firstPick) {
       const inst = this.asm!.instances.find((i) => i.id === hit.inst)!;
       this.firstPick = hit;
+      this.madeNote = null;
       // The panel of the Mate tool comes back for the new mate.
       if (this.selectedMate) {
         this.selectedMate = null;
@@ -1000,9 +1085,42 @@ export class AssemblyUI {
     const first = this.firstPick;
     const why = first.inst === hit.inst ? "Pick the second face on a different part" : null;
     if (why) return void this.deps.toast(why);
+    // A rack mate takes the pinion (round) and the rack (flat), in either order.
+    if (mode === "rack" && !((first.face.axis && hit.face.planar) || (first.face.planar && hit.face.axis))) return void this.deps.toast("A rack mate takes a round face on the pinion and a flat face on the rack");
     this.firstPick = this.hoverFace = null;
-    const problem = gears ? this.addGearMate(first.inst, first.face, hit.inst, hit.face) : this.addMate(first.inst, first.face, hit.inst, hit.face);
+    const [x, y] = mode === "rack" && first.face.planar ? [hit, first] : [first, hit];
+    const problem = gears ? this.addGearMate(first.inst, first.face, hit.inst, hit.face) : mode === "faces" ? this.addMate(first.inst, first.face, hit.inst, hit.face) : this.addSpecialMate(mode, x.inst, x.face, y.inst, y.face);
     if (problem) this.deps.toast(problem, 4200);
+  }
+
+  /** The Slider tool takes four flat faces: one on each part, then a second one on each part. */
+  private sliderClick(hit: { inst: string; face: FaceMeta }): void {
+    const picks = this.slidePicks;
+    if (!hit.face.planar) return void this.deps.toast("Pick a flat face");
+    const step = picks.length;
+    // The picks run: part A, part B, part A again, part B again.
+    const part = step === 1 ? null : picks[step === 2 ? 0 : 1]?.inst;
+    if (step === 1 && hit.inst === picks[0].inst) return void this.deps.toast("Pick the second face on a different part");
+    if (part && hit.inst !== part) return void this.deps.toast(`Pick the face on ${this.asm!.instances.find((i) => i.id === part)?.name ?? "the same part"}`);
+    if (step >= 2 && hit.face.id === picks[step - 2].face.id) return void this.deps.toast("Pick a different face from the first one on this part");
+    this.madeNote = null;
+    if (step < 3) {
+      picks.push(hit);
+      if (this.selectedMate) {
+        this.selectedMate = null;
+        this.renderTree();
+        this.renderInspector();
+      }
+      this.paintFaces();
+      this.renderStatus();
+      return;
+    }
+    const [a1, b1, a2] = picks;
+    this.slidePicks = [];
+    this.hoverFace = null;
+    const problem = this.addSpecialMate("slider", a1.inst, a1.face, b1.inst, b1.face, { second: { a: a2.face, b: hit.face } });
+    if (problem) this.deps.toast(problem, 4200);
+    this.paintFaces();
   }
 
   selectedInstance(): AsmInstance | undefined {
@@ -2489,6 +2607,8 @@ export class AssemblyUI {
   setTool(tool: Tool): void {
     this.tool = tool;
     this.firstPick = this.hoverFace = null;
+    this.slidePicks = [];
+    this.madeNote = null;
     this.measured = null;
     if (tool === "measure") {
       this.selected = null;
@@ -3384,7 +3504,7 @@ export class AssemblyUI {
     if (ev.key === "Escape" && !$("menu").hidden) $("menu").hidden = true;
     else if (ev.key === "Escape" && (this.tool === "measure" || this.tool === "insert" || this.tool === "orient")) this.setTool("move");
     else if (k === "m") this.setTool(this.tool === "measure" ? "move" : "measure");
-    else if (ev.key === "Escape" && this.tool === "mate") this.firstPick ? ((this.firstPick = null), this.paintFaces(), this.renderStatus()) : this.setTool("move");
+    else if (ev.key === "Escape" && this.tool === "mate") this.firstPick || this.slidePicks.length ? ((this.firstPick = null), (this.slidePicks = []), this.paintFaces(), this.renderStatus()) : this.setTool("move");
     else if (ev.key === "Escape" && this.showShapes) this.toggleShapes();
     else if (ev.key === "Escape" && this.showHardware) this.toggleHardware();
     else if (ev.key === "Escape") this.selectedMate ? this.selectMate(null) : this.select(null);
@@ -3433,16 +3553,27 @@ export class AssemblyUI {
         ? "Orient: click the flat face that should be the bottom. Esc ends"
         : this.tool === "insert"
         ? `Insert: click a hole to put ${this.hw.everyHole ? "the hardware into every hole of that kind" : "the hardware into the hole"}. Esc ends`
-        : this.tool === "mate" && this.mateMode === "gears"
-        ? this.firstPick
-          ? "Now click a round face of the gear on the other part. Esc clears the first face"
-          : "Gear mate: click a round face of one gear, then a round face of the other gear"
+        : this.tool === "mate" && !this.firstPick && !this.slidePicks.length && this.madeNote
+        ? this.madeNote
         : this.tool === "mate"
-        ? this.firstPick
-          ? "Now click the face on the other part that the first face should meet. Esc clears the first face"
-          : "Mate: click a face on the part that should move"
+        ? this.mateHint()
         : "";
     $("selinfo").textContent = "";
+  }
+
+  /** The line for the Mate tool before a mate is made: what to click next, and what the faces will make. */
+  private mateHint(): string {
+    const mode = this.mateMode;
+    const first = !!this.firstPick;
+    if (mode === "gears") return first ? "Now click a round face of the gear on the other part. Esc clears the first face" : "Gear mate: click a round face of one gear, then a round face of the other gear";
+    if (mode === "hinge") return first ? "Now click the round face of the other part. Esc clears the first face" : "Hinge mate: click a round face (a pin or a hole) on each part. The parts turn about one center line";
+    if (mode === "screw") return first ? "Now click the round face of the nut. Esc clears the first face" : "Screw mate: click the round face of the screw, then the round face of the nut";
+    if (mode === "rack") return first ? "Now click the other face: the flat face of the rack, or the round face of the pinion. Esc clears the first face" : "Rack and pinion mate: click the round face of the pinion, then the flat face of the rack";
+    if (mode === "slider") {
+      const n = this.slidePicks.length;
+      return ["Slider mate: click a flat face on the first part", "Now click a flat face on the second part", "Now click a second flat face on the first part, at an angle to the first face", "Now click a second flat face on the second part. Esc clears the faces"][n];
+    }
+    return first ? "Now click the face on the other part that the first face should meet. Esc clears the first face" : "Mate: click a face on the part that should move. Two flat faces make a flat mate, two round faces an axis mate";
   }
 
   rename(name: string): void {
@@ -3906,7 +4037,7 @@ export class AssemblyUI {
     for (const m of mates) {
       const part = hardwarePart(m);
       if (!part) {
-        el.append(mateRow(m, `${m.name}: ${nameOf(m.a.inst)} to ${nameOf(m.b.inst)}`, false));
+        el.append(mateRow(m, `${m.name}: ${nameOf(m.a.inst)} to ${nameOf(m.b.inst)}${m.pitch ? `, ${fmtLen(m.pitch, 3)} ${getLengthUnit()}/turn` : m.kind === "gear" && m.ratio ? `, ratio ${fmtNum(m.ratio, 4)}` : ""}`, false));
         continue;
       }
       if (listed.has(part.id)) continue;
@@ -4233,7 +4364,7 @@ export class AssemblyUI {
     const nameOf = (id: string) => asm.instances.find((i) => i.id === id)?.name ?? "a missing part";
     el.classList.add("show");
     this.deps.viewer.rightInset = 272;
-    const TITLE: Record<Mate["kind"], string> = { flat: "Flat Mate", parallel: "Parallel Mate", angle: "Angle Mate", axis: "Axis Mate", tangent: "Tangent Mate", gear: "Gear Mate", slot: "Slot Mate" };
+    const TITLE: Record<Mate["kind"], string> = { flat: "Flat Mate", parallel: "Parallel Mate", angle: "Angle Mate", axis: "Axis Mate", tangent: "Tangent Mate", gear: "Gear Mate", slot: "Slot Mate", hinge: "Hinge Mate", slider: "Slider Mate", screw: "Screw Mate", rack: "Rack and Pinion Mate" };
     el.append(h("h3", { html: ICONS.mate }, h("span", {}, TITLE[m.kind])));
     el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.selectMate(null) }, "✕"));
     const err = this.mateErrors[m.id];
@@ -4404,6 +4535,43 @@ export class AssemblyUI {
       box.addEventListener("change", () => change(() => (m.flip = box.checked || undefined)));
       el.append(h("label", { class: "check", title: "Both turn the same way, as on a belt, a chain or a ring gear" }, box, "Reverse"));
     }
+    else if (m.kind === "hinge") {
+      // A gap along the line between the centers of the two faces.
+      const input = h("input", { type: "text", value: fmtLen(m.offset ?? 0, 4), spellcheck: false, "data-key": "offset" });
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") input.blur();
+      });
+      input.addEventListener("change", () => {
+        const v = evalLength(input.value);
+        if (v === null || !isFinite(v)) return void input.classList.add("bad");
+        change(() => (m.offset = v || undefined));
+      });
+      el.append(h("div", { class: "note" }, "The parts share one center line and turn about it"));
+      el.append(h("div", { class: "field", title: "The gap along the center line between the middles of the two faces" }, h("label", {}, "Gap"), input, h("span", { class: "unit" }, getLengthUnit())));
+    } else if (m.kind === "slider") {
+      const box = h("input", { type: "checkbox", checked: !!m.flip, "data-key": "flip" });
+      box.addEventListener("change", () => change(() => (m.flip = box.checked || undefined)));
+      el.append(h("div", { class: "note" }, "The parts slide along the line where the faces meet"));
+      el.append(h("label", { class: "check", title: "Each pair of faces looks the same way" }, box, "Flush"));
+    } else if (m.kind === "screw" || m.kind === "rack") {
+      const input = h("input", { type: "text", value: fmtLen(m.pitch ?? 0, 4), spellcheck: false, "data-key": "pitch" });
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") input.blur();
+      });
+      input.addEventListener("change", () => {
+        const v = evalLength(input.value);
+        if (v === null || !isFinite(v) || v <= 0) return void input.classList.add("bad");
+        change(() => (m.pitch = v));
+      });
+      const tip = m.kind === "screw" ? `The slide of ${B} for one turn of ${A}` : `The slide of the rack ${B} for one turn of the pinion ${A}: the circumference of the pitch circle`;
+      el.append(h("div", { class: "field", title: tip }, h("label", {}, "Pitch"), input, h("span", { class: "unit" }, `${getLengthUnit()}/turn`)));
+      if (m.turn) el.append(h("div", { class: "note", "data-key": "coupled" }, `Turned ${fmtNum(m.turn[0], 3)}°, slid ${fmtLen(m.turn[1], 3)} ${getLengthUnit()}`));
+      const box = h("input", { type: "checkbox", checked: !!m.flip, "data-key": "flip" });
+      box.addEventListener("change", () => change(() => (m.flip = box.checked || undefined)));
+      el.append(h("label", { class: "check", title: "The slide goes the other way for the same turn" }, box, "Reverse"));
+    }
     el.append(h("div", { class: "btnrow" }, h("button", { class: "btn danger", onclick: () => this.deleteMate(m.id) }, "Delete")));
   }
 
@@ -4563,17 +4731,28 @@ export class AssemblyUI {
       this.deps.viewer.rightInset = 272;
       el.append(h("h3", { html: ICONS.mate }, h("span", {}, "Mate")));
       el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.setTool("move") }, "✕"));
-      const seg = h("div", { class: "seg", id: "matemode" });
-      for (const [mode, label] of [["faces", "Faces"], ["gears", "Gears"]] as ["faces" | "gears", string][]) {
-        seg.append(h("button", { class: this.mateMode === mode ? "on" : "", "data-mode": mode, onclick: () => {
-          this.mateMode = mode;
-          this.firstPick = null;
-          this.paintFaces();
-          this.renderStatus();
-          this.renderInspector();
-        } }, label));
+      const modes = h("div", { id: "matemode" });
+      const LABEL: Record<MateMode, string> = { faces: "Faces", gears: "Gears", hinge: "Hinge", slider: "Slider", screw: "Screw", rack: "Rack" };
+      for (const row of [["faces", "gears", "hinge"], ["slider", "screw", "rack"]] as MateMode[][]) {
+        const seg = h("div", { class: "seg" });
+        for (const mode of row) {
+          seg.append(h("button", { class: this.mateMode === mode ? "on" : "", "data-mode": mode, onclick: () => {
+            this.mateMode = mode;
+            this.firstPick = null;
+            this.slidePicks = [];
+            this.madeNote = null;
+            this.paintFaces();
+            this.renderStatus();
+            this.renderInspector();
+          } }, LABEL[mode]));
+        }
+        modes.append(seg);
       }
-      el.append(h("div", { class: "field" }, h("label", {}, "Make"), seg));
+      el.append(h("div", { class: "field" }, h("label", {}, "Make"), modes));
+      // The mate types and what each takes, before any face is picked; the type in use is marked.
+      const types = h("div", { class: "matetypes", "data-key": "matetypes" });
+      for (const [mode, text] of MATE_TYPES) types.append(h("div", { class: `note${this.mateMode === mode ? " on" : ""}`, "data-type": mode, style: this.mateMode === mode ? "color: var(--text)" : "" }, text));
+      el.append(types);
       return;
     }
     if (this.listReport) return this.renderListReport(el);

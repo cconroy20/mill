@@ -4,6 +4,10 @@
 // the center line of the pin runs between the round ends of the slot, free to slide from one end to the other. Flat
 // and angle mates may take a range in place of one value, so that a slide or a hinge stops at its ends.
 // The solver moves the parts that are not fixed, as little as possible, until every mate is met.
+// A hinge holds two round faces on one center line and at one place along the line, so that one turn is left. A
+// slider holds two flat faces together and a second pair of faces together, so that one slide is left. A screw ties
+// the turn of one part to the slide of another along the same center line, by the pitch (mm for one turn); a rack
+// mate ties the turn of a pinion to the slide of a rack, by the pitch (mm of rack for one turn of the pinion).
 // Pure module: no DOM, no kernel.
 import { matrixOf, applyMat, mulQuat, normQuat, rotate } from "./assembly.ts";
 import type { AsmInstance, Quat } from "./assembly.ts";
@@ -31,8 +35,16 @@ export interface Mate {
    * gear: when one part turns about the center line of its round face, the other part turns about the center line
    * of its own round face, by the ratio. A gear mate does not move the center lines: other mates hold the parts.
    * slot: a round face (a pin) in a slot, between the two round ends of the slot.
+   * hinge: two round faces on one center line, with the centers of the two faces at one place along the line (or
+   * `offset` apart): the parts may turn about the line and do nothing else.
+   * slider: two flat faces together (as a flat mate) and a second pair of flat faces together (`second`): the parts
+   * may slide along the line where the two pairs of faces meet and do nothing else.
+   * screw: when part a turns about the center line of its round face, part b slides along the center line of its own
+   * round face by the pitch. Like a gear mate, a screw mate does not move the center lines: other mates hold the parts.
+   * rack: a round face (a pinion, part a) and a flat face (the toothed side of a rack, part b): when the pinion turns,
+   * the rack slides across the pinion, in the plane of the face, by the pitch for each turn.
    */
-  kind: "flat" | "parallel" | "angle" | "axis" | "tangent" | "gear" | "slot";
+  kind: "flat" | "parallel" | "angle" | "axis" | "tangent" | "gear" | "slot" | "hinge" | "slider" | "screw" | "rack";
   a: MateEnd;
   b: MateEnd;
   /**
@@ -57,11 +69,20 @@ export interface Mate {
   max?: number;
   /** Slot mates: the other round end of the slot, a face of the part on side `side` (the face of that side is one end). */
   slot?: { side: "a" | "b"; face: MateFace };
+  /** Slider mates: the second pair of faces, a face of part a and a face of part b. */
+  second?: { a: MateFace; b: MateFace };
+  /**
+   * Screw and rack mates: how far part b slides for one turn of part a (mm), positive when part b moves the right-handed
+   * way along the center line (screw) or the way that the rim of the pinion moves (rack). `flip` reverses the direction.
+   * A rack mate with no pitch takes the pitch circle of the pinion: the circumference of the round face.
+   */
+  pitch?: number;
   /** Gear mates: the turns of part b for one turn of part a (the radius of a over the radius of b, for gears in mesh). */
   ratio?: number;
   /** Gear mates: the orientations of the two parts when the mate was made, from which the turns are counted. */
-  ref?: { a: Quat; b: Quat };
-  /** Gear mates: how far each part has turned since then, in degrees, counted past a whole turn. */
+  ref?: { a: Quat; b: Quat; /** screw and rack: where part b stood along its line at the start (mm) */ t?: number };
+  /** Gear mates: how far each part has turned since then, in degrees, counted past a whole turn. Screw and rack mates:
+   * how far part a has turned since then, in degrees, and how far part b has slid, in mm. */
   turn?: [number, number];
 }
 
@@ -146,7 +167,7 @@ function rangeValue(m: Mate, ga: MateGeom, gb: MateGeom, pa: Pose, pb: Pose, gc?
  * with a range is met anywhere inside the range; `at` holds it at one value instead (an end that the solver has
  * pulled the part to).
  */
-function residual(m: Mate, ga: MateGeom, gb: MateGeom, pa: Pose, pb: Pose, scale: number, gc?: MateGeom, at?: number): number[] {
+function residual(m: Mate, ga: MateGeom, gb: MateGeom, pa: Pose, pb: Pose, scale: number, gc?: MateGeom, at?: number, gd?: MateGeom): number[] {
   const world = (pose: Pose, p: V3) => applyMat(matrixOf(pose.pos, pose.quat), p);
   const rv = rangeValue(m, ga, gb, pa, pb, gc);
   const off = rv ? (at !== undefined ? rv.now - at : outside(rv.now, rv.lo, rv.hi)) : 0;
@@ -186,6 +207,23 @@ function residual(m: Mate, ga: MateGeom, gb: MateGeom, pa: Pose, pb: Pose, scale
     // With a center distance the lines stay parallel, the set distance apart; the direction between them is free.
     if (m.offset) return [...mul(cross(da, db), scale), Math.hypot(across[0], across[1], across[2]) - Math.abs(m.offset)];
     return [...mul(cross(da, db), scale), ...across];
+  }
+  if (m.kind === "hinge" && ga.kind === "axis" && gb.kind === "axis") {
+    // One line, and the same place along the line.
+    const da = rotate(pa.quat, ga.d);
+    const db = rotate(pb.quat, gb.d);
+    const off = sub(world(pa, ga.p), world(pb, gb.p));
+    const along = dot(off, db);
+    const across = sub(off, mul(db, along));
+    return [...mul(cross(da, db), scale), ...across, along - (m.offset ?? 0)];
+  }
+  if (m.kind === "slider" && ga.kind === "plane" && gb.kind === "plane" && gc?.kind === "plane" && gd?.kind === "plane") {
+    // Two pairs of faces together: the first pair as a flat mate, the second pair in one plane as well.
+    const first = residual({ ...m, kind: "flat", min: undefined, max: undefined }, ga, gb, pa, pb, scale);
+    const nc = rotate(pa.quat, gc.n);
+    const nd = rotate(pb.quat, gd.n);
+    const want = m.flip ? nd : mul(nd, -1);
+    return [...first, ...mul(sub(nc, want), scale), dot(sub(world(pa, gc.p), world(pb, gd.p)), nd)];
   }
   if (m.kind === "slot" && m.slot && gc?.kind === "axis" && ga.kind === "axis" && gb.kind === "axis") {
     // The slot runs from the center line of one round end to that of the other; the pin keeps its center line
@@ -280,8 +318,9 @@ function solveLinear(A: number[][], b: number[]): number[] | null {
 export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end: MateEnd, kind: Mate["kind"]) => MateGeom | null, scale = 50, driver?: string): SolveResult {
   const errors: Record<string, string> = {};
   const byId = new Map(instances.map((i) => [i.id, i]));
-  const live: { m: Mate; ga: MateGeom; gb: MateGeom; gc?: MateGeom; at?: number }[] = [];
+  const live: { m: Mate; ga: MateGeom; gb: MateGeom; gc?: MateGeom; gd?: MateGeom; at?: number }[] = [];
   const gears: { m: Mate; ga: AxisGeom; gb: AxisGeom }[] = [];
+  const links: { m: Mate; ga: AxisGeom; gb: MateGeom }[] = [];
   for (const m of mates) {
     if (!byId.has(m.a.inst) || !byId.has(m.b.inst)) {
       errors[m.id] = "A part of this mate is no longer in the assembly";
@@ -293,13 +332,29 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
       errors[m.id] = "A face of this mate no longer exists. Delete the mate and make the mate again";
       continue;
     }
-    const round = m.kind === "axis" || m.kind === "gear" || m.kind === "slot";
-    const fits = round ? ga.kind === "axis" && gb.kind === "axis" : m.kind === "tangent" ? ga.kind !== gb.kind : ga.kind === "plane" && gb.kind === "plane";
+    const round = m.kind === "axis" || m.kind === "gear" || m.kind === "slot" || m.kind === "hinge" || m.kind === "screw";
+    const fits = m.kind === "rack" ? ga.kind === "axis" && gb.kind === "plane" : round ? ga.kind === "axis" && gb.kind === "axis" : m.kind === "tangent" ? ga.kind !== gb.kind : ga.kind === "plane" && gb.kind === "plane";
     if (!fits) {
-      errors[m.id] = m.kind === "gear" ? "The faces of a gear mate must be round faces" : "The faces of this mate are no longer the right kind (flat or round) for the mate";
+      errors[m.id] =
+        m.kind === "gear" || m.kind === "screw" || m.kind === "hinge"
+          ? `The faces of a ${m.kind} mate must be round faces`
+          : m.kind === "rack"
+          ? "A rack mate needs a round face on the pinion and a flat face on the rack"
+          : "The faces of this mate are no longer the right kind (flat or round) for the mate";
       continue;
     }
     let gc: MateGeom | undefined;
+    let gd: MateGeom | undefined;
+    if (m.kind === "slider") {
+      const c = m.second && geomOf({ inst: m.a.inst, face: m.second.a }, m.kind);
+      const d = m.second && geomOf({ inst: m.b.inst, face: m.second.b }, m.kind);
+      if (!c || !d || c.kind !== "plane" || d.kind !== "plane") {
+        errors[m.id] = "The second pair of faces of this slider no longer exists. Delete the mate and make the mate again";
+        continue;
+      }
+      gc = c;
+      gd = d;
+    }
     if (m.kind === "slot") {
       const other = m.slot && geomOf({ inst: m.slot.side === "a" ? m.a.inst : m.b.inst, face: m.slot.face }, m.kind);
       if (!other || other.kind !== "axis") {
@@ -309,9 +364,10 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
       gc = other;
     }
     if (m.kind === "gear") gears.push({ m, ga: ga as AxisGeom, gb: gb as AxisGeom });
-    else live.push({ m, ga, gb, gc });
+    else if (m.kind === "screw" || m.kind === "rack") links.push({ m, ga: ga as AxisGeom, gb });
+    else live.push({ m, ga, gb, gc, gd });
   }
-  if (!live.length && !gears.length) return { errors, moved: [], passes: 0 };
+  if (!live.length && !gears.length && !links.length) return { errors, moved: [], passes: 0 };
 
   // Which instances may move. Groups of mated parts with nothing fixed keep the b side of their first mate still.
   const group = new Map<string, string>();
@@ -334,13 +390,13 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
     still.add(m.b.inst);
   }
   const free = [...group.keys()].filter((id) => !still.has(id));
-  const ids = new Set([...group.keys(), ...gears.flatMap(({ m }) => [m.a.inst, m.b.inst])]);
+  const ids = new Set([...group.keys(), ...gears.flatMap(({ m }) => [m.a.inst, m.b.inst]), ...links.flatMap(({ m }) => [m.a.inst, m.b.inst])]);
   const pose = new Map<string, Pose>([...ids].map((id) => [id, { pos: [...byId.get(id)!.pos] as V3, quat: [...byId.get(id)!.quat] as Quat }]));
   const start = new Map([...pose].map(([id, p]) => [id, { pos: [...p.pos] as V3, quat: [...p.quat] as Quat }]));
 
   // Mates left out of the solve because they conflict with the others (see below).
   const left = new Set<(typeof live)[number]>();
-  const residuals = (mates: typeof live): number[] => mates.flatMap((e) => (left.has(e) ? [] : residual(e.m, e.ga, e.gb, pose.get(e.m.a.inst)!, pose.get(e.m.b.inst)!, scale, e.gc, e.at)));
+  const residuals = (mates: typeof live): number[] => mates.flatMap((e) => (left.has(e) ? [] : residual(e.m, e.ga, e.gb, pose.get(e.m.a.inst)!, pose.get(e.m.b.inst)!, scale, e.gc, e.at, e.gd)));
   const valueOf = (e: (typeof live)[number]) => rangeValue(e.m, e.ga, e.gb, pose.get(e.m.a.inst)!, pose.get(e.m.b.inst)!, e.gc);
   const norm2 = (r: number[]) => r.reduce((s, v) => s + v * v, 0);
   const step = (id: string, d: number[], from: Pose): Pose => ({
@@ -351,7 +407,7 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
   // exactly the wrong way round, small steps cannot tell which way to turn.
   const world0 = (pz: Pose, p: V3) => applyMat(matrixOf(pz.pos, pz.quat), p);
   for (const { m, ga, gb } of live) {
-    if ((m.kind !== "flat" && m.kind !== "parallel") || ga.kind !== "plane" || gb.kind !== "plane") continue;
+    if ((m.kind !== "flat" && m.kind !== "parallel" && m.kind !== "slider") || ga.kind !== "plane" || gb.kind !== "plane") continue;
     const moveA = !still.has(m.a.inst);
     if (!moveA && still.has(m.b.inst)) continue;
     const [gm, gs, pm, ps] = moveA ? [ga, gb, pose.get(m.a.inst)!, pose.get(m.b.inst)!] : [gb, ga, pose.get(m.b.inst)!, pose.get(m.a.inst)!];
@@ -515,7 +571,7 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
   // compromise. The newest mate not met is left out until the rest can be met. The parts then meet the others; the
   // mates left out are the ones reported. A mate between two parts held still is reported and changes nothing.
   const close = 1e-6 * scale;
-  const unmet = ({ m, ga, gb, gc }: (typeof live)[number]) => residual(m, ga, gb, pose.get(m.a.inst)!, pose.get(m.b.inst)!, scale, gc).some((v) => Math.abs(v) > close);
+  const unmet = ({ m, ga, gb, gc, gd }: (typeof live)[number]) => residual(m, ga, gb, pose.get(m.a.inst)!, pose.get(m.b.inst)!, scale, gc, undefined, gd).some((v) => Math.abs(v) > close);
   for (let tries = 0; tries < 8; tries++) {
     const failing = live.filter((e) => !left.has(e) && !(still.has(e.m.a.inst) && still.has(e.m.b.inst)) && unmet(e));
     if (!failing.length) break;
@@ -580,11 +636,80 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
       m.turn![iF] = want;
       settled.add(follow);
     }
-    // Parts mated to a gear that turned go round with the gear: the gears hold still while the rest settles again.
-    if (turned.size) {
-      const held = new Set([...still, ...gears.flatMap(({ m }) => [m.a.inst, m.b.inst])]);
-      passes += relax([...group.keys()].filter((id) => !held.has(id)));
+  }
+
+  // Screw and rack mates: the turn of part a and the slide of part b are tied by the pitch. The part moved by hand
+  // leads; otherwise part a does, unless only part b can move.
+  for (const { m, ga, gb } of links) {
+    const pa = pose.get(m.a.inst)!;
+    const pb = pose.get(m.b.inst)!;
+    const da = rotate(pa.quat, ga.d);
+    const wa = applyMat(matrixOf(pa.pos, pa.quat), ga.p);
+    const wb = applyMat(matrixOf(pb.pos, pb.quat), gb.p);
+    let u: V3 = da;
+    if (gb.kind === "plane") {
+      // The rack slides the way that the rim of the pinion moves where the two meet.
+      const nb = rotate(pb.quat, gb.n);
+      const side = dot(sub(wa, wb), nb) >= 0 ? 1 : -1;
+      const c = cross(nb, da);
+      const len = Math.hypot(...c);
+      if (len < 1e-9) {
+        errors[m.id] = "The flat face of a rack mate must be parallel to the center line of the pinion";
+        continue;
+      }
+      u = mul(c, side / len);
     }
+    const rel = (q: Quat, r: Quat) => mulQuat(q, [-r[0], -r[1], -r[2], r[3]]);
+    const relNow = rel(pa.quat, pb.quat);
+    if (!m.ref) m.ref = { a: [...pa.quat] as Quat, b: [...pb.quat] as Quat };
+    m.ref.t ??= dot(sub(wb, wa), u);
+    m.turn ??= [0, 0];
+    const relRef = rel(m.ref.a, m.ref.b);
+    const k = ((m.flip ? -1 : 1) * (m.pitch ?? 2 * Math.PI * (ga.r ?? 0))) / 360; // mm of slide for each degree of turn
+    const slide = dot(sub(wb, wa), u) - m.ref.t;
+    const turnNow = nearTurn(twistOf(relNow, relRef, da), m.turn[0]);
+    const fixedA = byId.get(m.a.inst)!.fixed;
+    const fixedB = byId.get(m.b.inst)!.fixed;
+    const leadB = driver === m.b.inst || (driver !== m.a.inst && fixedB && !fixedA);
+    if (Math.abs(k) < 1e-12) {
+      errors[m.id] = "The pitch of this mate must not be zero";
+      continue;
+    }
+    if (!leadB) {
+      const want = k * turnNow;
+      const off = want - slide;
+      m.turn = [turnNow, want];
+      if (Math.abs(off) > 1e-9) {
+        if (fixedB) {
+          errors[m.id] = "The part that this mate slides is fixed in place";
+          m.turn[1] = slide;
+        } else {
+          pose.set(m.b.inst, { pos: add(pb.pos, mul(u, off)), quat: pb.quat });
+          turned.add(m.b.inst);
+        }
+      }
+    } else {
+      const want = slide / k;
+      const off = want - turnNow;
+      m.turn = [want, slide];
+      if (Math.abs(off) > 1e-9) {
+        if (fixedA) {
+          errors[m.id] = "The part that this mate turns is fixed in place";
+          m.turn[0] = turnNow;
+        } else {
+          const q = turnQuat(mul(da, (off * Math.PI) / 180));
+          pose.set(m.a.inst, { pos: add(wa, rotate(q, sub(pa.pos, wa))), quat: normQuat(mulQuat(q, pa.quat)) });
+          turned.add(m.a.inst);
+        }
+      }
+    }
+  }
+
+  // Parts mated to a gear that turned (or to a screw or a rack that slid) go round with it: the coupled parts hold
+  // still while the rest settles again.
+  if (turned.size) {
+    const held = new Set([...still, ...gears.flatMap(({ m }) => [m.a.inst, m.b.inst]), ...links.flatMap(({ m }) => [m.a.inst, m.b.inst])]);
+    passes += relax([...group.keys()].filter((id) => !held.has(id)));
   }
 
   // Report the mates that are still off (with the ranges in full), and write the new placements.
