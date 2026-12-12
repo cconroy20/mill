@@ -1,7 +1,7 @@
 // Assemblies: several parts in one scene. An assembly lists parts (each a whole Mill part document, stored inside
 // the assembly file) and instances (one placement of a part: a position and a rotation). One part can be placed
 // many times. Pure module: no DOM, no kernel.
-import { newId } from "./model.ts";
+import { emptyDocument, FILE_VERSION, newId, partProblem } from "./model.ts";
 import { withConfig } from "./configs.ts";
 import type { DrawingSettings, PartDocument, V3 } from "./model.ts";
 import type { Mate } from "./mates.ts";
@@ -154,11 +154,30 @@ export function emptyAssembly(name = "Assembly"): AssemblyDocument {
 export const isAssemblyText = (text: string): boolean => /"format"\s*:\s*"mill-assembly"/.test(text.slice(0, 400));
 
 export function parseAssembly(text: string): AssemblyDocument {
+  return readMillAssembly(text).doc;
+}
+
+/**
+ * An assembly file read, with notes on what could not be read. A part whose document cannot be read opens empty,
+ * so the rest of the assembly opens; a linked part is read again from its own file. A placement of a part the file
+ * does not hold is left out, as are the mates of the placement.
+ */
+export function readMillAssembly(text: string): { doc: AssemblyDocument; notes: string[] } {
+  const notes: string[] = [];
   const a = JSON.parse(text);
   if (!a || a.format !== "mill-assembly" || !Array.isArray(a.parts) || !Array.isArray(a.instances)) throw new Error("This is not a Mill assembly file");
+  if (typeof a.version === "number" && a.version > FILE_VERSION) throw new Error(`This assembly was saved by a newer version of Mill (file version ${a.version}). Update Mill to open the assembly`);
+  a.parts = a.parts.filter((p: AsmPart) => p && typeof p.id === "string");
   const ids = new Set(a.parts.map((p: AsmPart) => p.id));
-  for (const p of a.parts) if (!p.doc || p.doc.format !== "mill-part" || !Array.isArray(p.doc.features)) throw new Error(`The part "${p.name}" in this assembly cannot be read`);
-  a.instances = a.instances.filter((i: AsmInstance) => ids.has(i.part));
+  for (const p of a.parts as AsmPart[]) {
+    if (typeof p.name !== "string") p.name = "Part";
+    if (!partProblem(p.doc)) continue;
+    p.doc = emptyDocument(p.name);
+    notes.push(`The part "${p.name}" cannot be read and opens empty${p.path ? " until its file is read" : ""}`);
+  }
+  const lost = a.instances.filter((i: AsmInstance) => !i || !ids.has(i.part)).length;
+  if (lost) notes.push(`${lost} placement${lost === 1 ? " names a part" : "s name parts"} the file does not hold, and ${lost === 1 ? "was" : "were"} left out`);
+  a.instances = a.instances.filter((i: AsmInstance) => i && ids.has(i.part));
   for (const i of a.instances as AsmInstance[]) {
     if (!Array.isArray(i.pos) || i.pos.length !== 3) i.pos = [0, 0, 0];
     i.quat = Array.isArray(i.quat) && i.quat.length === 4 ? normQuat(i.quat) : [0, 0, 0, 1];
@@ -188,7 +207,7 @@ export function parseAssembly(text: string): AssemblyDocument {
   else delete a.groups;
   const placed = new Set(a.instances.map((i: AsmInstance) => i.id));
   a.mates = (Array.isArray(a.mates) ? a.mates : []).filter((m: Mate) => m && m.a && m.b && placed.has(m.a.inst) && placed.has(m.b.inst));
-  return a as AssemblyDocument;
+  return { doc: a as AssemblyDocument, notes };
 }
 
 // ---------- rotations and matrices ----------
@@ -585,11 +604,23 @@ export function removeInstances(asm: AssemblyDocument, ids: Set<string>): void {
 
 /** The ids of a group and of every group inside it. */
 export function groupTree(asm: AssemblyDocument, groupId: string): Set<string> {
+  // The groups inside each group, then a walk down from the group: one pass over the table, at any depth. (A group
+  // lists after its parent in most files, but not by rule.)
+  const kids = new Map<string, string[]>();
+  for (const g of asm.groups ?? []) {
+    if (g.parent === undefined) continue;
+    const list = kids.get(g.parent);
+    if (list) list.push(g.id);
+    else kids.set(g.parent, [g.id]);
+  }
   const out = new Set([groupId]);
-  // A group lists after its parent in most files, but not by rule: sweep until nothing is added.
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const g of asm.groups ?? []) if (g.parent !== undefined && out.has(g.parent) && !out.has(g.id)) grew = !!out.add(g.id);
+  const todo = [groupId];
+  while (todo.length) {
+    for (const k of kids.get(todo.pop()!) ?? []) {
+      if (out.has(k)) continue;
+      out.add(k);
+      todo.push(k);
+    }
   }
   return out;
 }
@@ -728,26 +759,53 @@ export function freeSpot(asm: AssemblyDocument, boxOf: (partId: string) => Box |
 const isStepPath = (path: string): boolean => /\.(step|stp)$/i.test(path);
 
 /**
- * Bring every linked part up to date from its file. `read` gives the text of a file, or null if the file cannot
- * be read (then the copy inside the assembly is kept). Returns the names of the parts that changed.
+ * The documents of the linked Mill part files as the assembly last read or wrote them (path → JSON). A save writes a
+ * linked file only if the file still holds what the assembly last saw, so a newer file is never written over.
  */
-export async function refreshLinked(asm: AssemblyDocument, read: (path: string) => Promise<string | null>): Promise<string[]> {
+export type LinkSeen = Map<string, string>;
+
+/** The file of the same name in a folder, with the separator of that folder. */
+function besideFile(folder: string, path: string): string {
+  const sep = folder.includes("\\") && !folder.includes("/") ? "\\" : "/";
+  return `${folder}${sep}${path.split(/[\\/]/).pop()}`;
+}
+
+/**
+ * Bring every linked part up to date from its file. `read` gives the text of a file, or null if the file cannot
+ * be read (then the copy inside the assembly is kept). A file missing from its path is looked for, by name, in the
+ * folder of the assembly (`folder`), where a moved project puts the file; the part then links to the file found.
+ * Returns the names of the parts that changed and of the parts whose file was not found.
+ */
+export async function refreshLinked(asm: AssemblyDocument, read: (path: string) => Promise<string | null>, seen: LinkSeen, folder?: string): Promise<{ changed: string[]; missing: string[] }> {
   const changed: string[] = [];
+  const missing: string[] = [];
+  const tryRead = async (path: string): Promise<string | null> => {
+    try {
+      return await read(path);
+    } catch {
+      return null;
+    }
+  };
   for (const part of asm.parts) {
     if (!part.path) continue;
-    let text: string | null = null;
-    try {
-      text = await read(part.path);
-    } catch {
-      text = null;
+    let text = await tryRead(part.path);
+    if (text === null && folder) {
+      const there = besideFile(folder, part.path);
+      if (there !== part.path && (text = await tryRead(there)) !== null) {
+        part.path = there;
+        if (!changed.includes(part.name)) changed.push(part.name);
+      }
     }
-    if (text === null) continue;
+    if (text === null) {
+      missing.push(part.name);
+      continue;
+    }
     if (isStepPath(part.path)) {
       // A STEP link feeds the import feature; features added on top of the import inside Mill are kept.
       const imp = part.doc.features.find((f) => f.type === "import");
       if (imp && imp.type === "import" && imp.data !== text) {
         part.doc = { ...part.doc, features: part.doc.features.map((f) => (f === imp ? { ...imp, data: text! } : f)) };
-        changed.push(part.name);
+        if (!changed.includes(part.name)) changed.push(part.name);
       }
       continue;
     }
@@ -757,24 +815,27 @@ export async function refreshLinked(asm: AssemblyDocument, read: (path: string) 
     } catch {
       continue;
     }
-    if (!doc || doc.format !== "mill-part" || !Array.isArray(doc.features)) continue;
+    if (partProblem(doc)) continue;
+    seen.set(part.path, JSON.stringify(doc));
     if (JSON.stringify(doc) === JSON.stringify(part.doc)) continue;
     const name = doc.name;
     part.doc = doc;
     if (name && name !== part.name) renamePart(asm, part.id, name);
     part.doc.name = part.name;
-    changed.push(part.name);
+    if (!changed.includes(part.name)) changed.push(part.name);
   }
-  return changed;
+  return { changed, missing };
 }
 
 /**
  * The linked Mill part files that differ from the parts in the assembly: what a save of the assembly must write
  * so that the files and the assembly agree. Only an existing Mill part file is written again; a missing file is
- * not made, and STEP files are never written.
+ * not made, and STEP files are never written. A file changed on disk since the assembly last read or wrote it
+ * (`seen`) is left as it is and named in `newer`.
  */
-export async function linkedWrites(asm: AssemblyDocument, read: (path: string) => Promise<string | null>): Promise<{ path: string; text: string; name: string }[]> {
-  const out: { path: string; text: string; name: string }[] = [];
+export async function linkedWrites(asm: AssemblyDocument, read: (path: string) => Promise<string | null>, seen: LinkSeen): Promise<{ writes: { path: string; text: string; name: string }[]; newer: string[] }> {
+  const writes: { path: string; text: string; name: string }[] = [];
+  const newer: string[] = [];
   for (const part of asm.parts) {
     if (!part.path || isStepPath(part.path)) continue;
     let now: string | null = null;
@@ -786,15 +847,17 @@ export async function linkedWrites(asm: AssemblyDocument, read: (path: string) =
     // Only a file that is there and is a Mill part is written over: a path in an assembly file from elsewhere
     // must never be able to create or replace any other kind of file.
     if (now === null || !/\.mill$/i.test(part.path)) continue;
-    let same = false;
+    let disk: string;
     try {
       const onDisk = JSON.parse(now);
-      if (!onDisk || onDisk.format !== "mill-part" || !Array.isArray(onDisk.features)) continue;
-      same = JSON.stringify(onDisk) === JSON.stringify(part.doc);
+      if (partProblem(onDisk)) continue;
+      disk = JSON.stringify(onDisk);
     } catch {
       continue;
     }
-    if (!same) out.push({ path: part.path, text: JSON.stringify(part.doc, null, 2), name: part.name });
+    if (disk === JSON.stringify(part.doc)) continue;
+    if (seen.get(part.path) !== disk) newer.push(part.path.split(/[\\/]/).pop()!);
+    else writes.push({ path: part.path, text: JSON.stringify(part.doc, null, 2), name: part.name });
   }
-  return out;
+  return { writes, newer };
 }

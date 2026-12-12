@@ -26,7 +26,7 @@ export interface SplinePrim {
   grp?: string;
 }
 
-/** Text on a drawing sheet. `p` is the baseline anchor; `h` is the cap height-ish text height. */
+/** Text on a drawing sheet. `p` is the baseline anchor; `h` is the size of the font (the em), as in the PDF. */
 export interface TextPrim {
   t: "text";
   p: V2;
@@ -50,6 +50,28 @@ export interface TriPrim {
 export type SheetPrim = Prim | TextPrim | TriPrim;
 /** What a DXF file can hold: a sheet, and exact splines. */
 export type FilePrim = SheetPrim | SplinePrim;
+
+/** The height of the capitals of Helvetica, the font of the sheets, in em (Adobe core-14 AFM). */
+const CAP_HEIGHT = 0.718;
+
+/**
+ * The string of a DXF text: the diameter, degree and plus-minus signs as the control codes %%c, %%d and %%p, other
+ * characters beyond ASCII as \U+ escapes, which keep the file in plain ASCII whatever the code page of the reader.
+ */
+export function dxfText(s: string): string {
+  let out = "";
+  for (const ch of s) {
+    if (ch === "\u00d8" || ch === "\u2300") out += "%%c";
+    else if (ch === "\u00b0") out += "%%d";
+    else if (ch === "\u00b1") out += "%%p";
+    else if (/[\x20-\x7e]/.test(ch)) out += ch;
+    else {
+      const c = ch.codePointAt(0)!;
+      out += c <= 0xffff && c >= 0xa0 ? `\\U+${c.toString(16).toUpperCase().padStart(4, "0")}` : "?";
+    }
+  }
+  return out;
+}
 
 const n = (v: number): string => {
   const s = (Math.abs(v) < 1e-9 ? 0 : v).toFixed(6);
@@ -183,15 +205,15 @@ export function writeDXF(prims: FilePrim[], opts: { noDefaultLayer?: boolean; la
         g(51, n(((p.a1 % 360) + 360) % 360));
         break;
       case "text": {
-        const ascii = p.s.replace(/\u00d8/g, "%%c").replace(/\u00b0/g, "%%d").replace(/\u00b1/g, "%%p").replace(/[^\x20-\x7e]/g, "?");
         const al = p.align === "c" ? 1 : p.align === "r" ? 2 : 0;
         g(0, "TEXT");
         g(8, layer);
         g(10, n(p.p[0]));
         g(20, n(p.p[1]));
         g(30, 0);
-        g(40, n(p.h));
-        g(1, ascii);
+        // The height of a DXF text is the height of its capitals; the layout gives the em, as the PDF does.
+        g(40, n(p.h * CAP_HEIGHT));
+        g(1, dxfText(p.s));
         if (p.rot) g(50, n(((p.rot % 360) + 360) % 360));
         if (al) {
           g(72, al);
@@ -360,7 +382,8 @@ export function parseDXFFile(text: string): FilePrim[] {
     } else if (kind === "TEXT") {
       const al = num(f, 72);
       const at: V2 = f.has(11) ? [num(f, 11), num(f, 21)] : [num(f, 10), num(f, 20)];
-      prims.push({ t: "text", p: at, h: num(f, 40), s: (f.get(1) ?? "").replace(/%%[cC]/g, "\u00d8").replace(/%%[dD]/g, "\u00b0").replace(/%%[pP]/g, "\u00b1"), rot: num(f, 50), align: al === 1 ? "c" : al === 2 ? "r" : "l", layer });
+      const s = (f.get(1) ?? "").replace(/%%[cC]/g, "\u00d8").replace(/%%[dD]/g, "\u00b0").replace(/%%[pP]/g, "\u00b1").replace(/\\U\+([0-9a-fA-F]{4})/g, (_m, x: string) => String.fromCharCode(parseInt(x, 16)));
+      prims.push({ t: "text", p: at, h: num(f, 40) / CAP_HEIGHT, s, rot: num(f, 50), align: al === 1 ? "c" : al === 2 ? "r" : "l", layer });
     } else if (kind === "SOLID")
       prims.push({ t: "tri", pts: [[num(f, 10), num(f, 20)], [num(f, 11), num(f, 21)], [num(f, 12), num(f, 22)]], layer });
     else if (kind === "POLYLINE") {

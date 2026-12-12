@@ -82,6 +82,8 @@ app.on("will-quit", () => {
 const DIST = path.join(__dirname, "..", "dist");
 const DEV_URL = process.env.MILL_DEV_URL || "";
 let win = null;
+/** The kinds of file that Open takes, and that the app opens when one is named on the command line. */
+const OPEN_EXTENSIONS = ["mill", "millasm", "json", "step", "stp", "sldprt", "sldasm", "dxf", "svg"];
 let pendingOpen = null; // file passed on the command line or by double-click before the window exists
 
 protocol.registerSchemesAsPrivileged([
@@ -156,7 +158,7 @@ async function chooseAndOpen() {
     title: "Open part",
     properties: ["openFile"],
     filters: [
-      { name: "Parts, assemblies, STEP files and drawings", extensions: ["mill", "millasm", "json", "step", "stp", "sldprt", "sldasm", "dxf", "svg"] },
+      { name: "Parts, assemblies, STEP files and drawings", extensions: OPEN_EXTENSIONS },
     ],
   });
   if (!r.canceled && r.filePaths[0]) openPath(r.filePaths[0]);
@@ -193,7 +195,7 @@ const PART_EXPORTS = [
 const TWOD_EXPORTS = [["DXF…", "twod-dxf"], ["SVG…", "twod-svg"], ["PDF…", "twod-pdf"], ["Sheet DXF…", "twod-sheet-dxf"]];
 const ASSEMBLY_EXPORTS = [
   ["For 3D Printing…", "print"], ["Picture PNG…", "png"], ["Movie…", "movie"], null,
-  ["STEP…", "step"], ["GLB…", "glb"], null,
+  ["STEP…", "step"], ["STL…", "stl"], ["3MF…", "3mf"], ["OBJ…", "obj"], ["GLB…", "glb"], null,
   ["Drawing…", "drawing"], null,
   ["Parts List CSV…", "bom"],
 ];
@@ -348,15 +350,15 @@ function startKernelHost(helper = false, once = false) {
     });
     child.on("exit", (code) => {
       if (code && !quitting && !once) applog.line("kernel", `${helper ? "a helper kernel process" : "the kernel process"} stopped, exit code ${code}${last.trim() ? `: ${last.trim()}` : ""}`);
-      if (kernelHost !== child) return;
-      kernelHost = null;
-      // The main kernel stopped: the window is told, so that a window still waiting for the kernel does not wait in vain.
-      // A short wait first, for the last words of the process to arrive.
+      if (kernelHost === child) kernelHost = null;
+      else if (!helper || quitting) return;
+      // The main kernel or a helper stopped: the windows are told, so that a window waiting for an answer does not wait
+      // in vain, and asks for the kernels again. A short wait first, for the last words of the process to arrive.
       setTimeout(() => {
-        const why = `the kernel process stopped (exit code ${code})${last.trim() ? `: ${last.trim()}` : ""}`;
+        const why = `${helper ? "a helper kernel process" : "the kernel process"} stopped (exit code ${code})${last.trim() ? `: ${last.trim()}` : ""}`;
         for (const w of BrowserWindow.getAllWindows()) {
           try {
-            if (!w.isDestroyed()) w.webContents.send("mill:kernel-exit", why);
+            if (!w.isDestroyed()) w.webContents.send("mill:kernel-exit", why, helper);
           } catch {
             // a window that is closing as the app quits
           }
@@ -479,8 +481,21 @@ function createWindow() {
   win.on("unresponsive", () => applog.line("window", "the window stopped responding"));
   win.on("responsive", () => applog.line("window", "the window responds again"));
   win.loadURL(DEV_URL || "app://mill/index.html");
+  // The window shows Mill and nothing else: the bridge of preload.cjs (files, Claude) must never serve another page.
+  // A link to the web opens in the browser; other kinds of address (file:, a custom scheme) are not opened at all.
+  const web = (url) => /^https?:\/\//i.test(url);
+  const own = (url) => url.startsWith("app://mill/") || (!!DEV_URL && url.startsWith(DEV_URL));
+  wc.on("will-navigate", (ev, legacyUrl) => {
+    const url = ev?.url ?? legacyUrl ?? "";
+    if (own(url)) return;
+    ev.preventDefault();
+    if (web(url)) shell.openExternal(url);
+  });
+  wc.on("will-redirect", (ev, legacyUrl) => {
+    if (!own(ev?.url ?? legacyUrl ?? "")) ev.preventDefault();
+  });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (web(url)) shell.openExternal(url);
     return { action: "deny" };
   });
   win.webContents.on("did-finish-load", () => {
@@ -845,7 +860,31 @@ app.on("open-file", (ev, file) => {
   else pendingOpen = file;
 });
 
+/** The file a command line names, if Mill can open it, as a full path. */
+const fileOfArgs = (argv, cwd = process.cwd()) => {
+  const a = argv.slice(1).find((x) => OPEN_EXTENSIONS.includes(path.extname(x).slice(1).toLowerCase()) && fs.existsSync(path.resolve(cwd, x)));
+  return a ? path.resolve(cwd, a) : null;
+};
+
+// One Mill at a time in the installed app: on Windows and Linux a second double-click starts the program again
+// with the file on its command line, and the running one opens the file. A copy started from the source runs on
+// its own, beside an installed one.
+const firstInstance = !app.isPackaged || app.requestSingleInstanceLock();
+if (!firstInstance) app.quit();
+app.on("second-instance", (_ev, argv, cwd) => {
+  const file = fileOfArgs(argv, cwd);
+  if (file) {
+    if (win) openPath(file);
+    else pendingOpen = file;
+  }
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  }
+});
+
 app.whenReady().then(() => {
+  if (!firstInstance) return; // the running Mill opens the file; this one only quits
   setTimeout(() => trimMeshCache(), 20000); // after the start, out of the way of the first window
   protocol.handle("app", (request) => {
     const url = new URL(request.url);
@@ -855,8 +894,9 @@ app.whenReady().then(() => {
     if (!file.startsWith(DIST)) return new Response("Forbidden", { status: 403 });
     return net.fetch(pathToFileURL(file).toString());
   });
-  const arg = process.argv.slice(1).find((a) => /\.(mill|json|step|stp|sldprt|sldasm)$/i.test(a) && fs.existsSync(a));
-  if (arg) pendingOpen = path.resolve(arg);
+  // A file named on the command line: how Windows and Linux open a file that is double-clicked.
+  const arg = fileOfArgs(process.argv);
+  if (arg) pendingOpen = arg;
   buildMenu();
   if (HIDDEN && process.platform === "darwin") app.dock?.hide();
   createWindow();

@@ -399,7 +399,10 @@ export class Sketcher {
     this.render();
   }
 
-  /** Delete removes the picked through point of a spline; the last one goes and the spline is a straight segment. */
+  /**
+   * Delete removes the picked through point of a spline. When the last one goes, the spline is a straight segment, or
+   * (a piece of a closed spline) a curve that still leaves and meets its neighbors smoothly.
+   */
   private deleteSplinePoint(): boolean {
     const sp = this.selSpl!;
     this.selSpl = null;
@@ -412,7 +415,7 @@ export class Sketcher {
       return true;
     }
     sg.spline.through.splice(sp.k, 1);
-    if (!sg.spline.through.length) delete sg.spline;
+    if (!sg.spline.through.length && !sg.spline.ends) delete sg.spline;
     this.resolve();
     this.cb.onChange(true);
     this.render();
@@ -985,7 +988,8 @@ export class Sketcher {
 
   /**
    * End a spline: open, from the first point to the last through the ones between; or closed, as two splines that
-   * meet at the first point and at the point halfway round (each through its own points).
+   * meet at the first point and at the point halfway round (each through its own points). At each join the two share
+   * one direction, that of the line from the point before to the point after, so the closed curve has no corner.
    */
   finishSpline(closed = false): void {
     const d = this.draft;
@@ -997,8 +1001,15 @@ export class Sketcher {
       return;
     }
     if (closed) {
-      const m = Math.floor(pts.length / 2);
-      this.commitChain([pts[0], pts[m], pts[0]], (k) => ({ spline: { through: k === 0 ? pts.slice(1, m) : pts.slice(m + 1) } }));
+      const n = pts.length;
+      const m = Math.floor(n / 2);
+      const dirAt = (k: number): V2 => {
+        const a = pts[(k + n - 1) % n], b = pts[(k + 1) % n];
+        const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+        return [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
+      };
+      const t0 = dirAt(0), tm = dirAt(m);
+      this.commitChain([pts[0], pts[m], pts[0]], (k) => ({ spline: k === 0 ? { through: pts.slice(1, m), ends: [t0, tm] } : { through: pts.slice(m + 1), ends: [tm, t0] } }));
     } else this.commitChain([pts[0], pts[pts.length - 1]], () => ({ spline: { through: pts.slice(1, -1) } }));
   }
 

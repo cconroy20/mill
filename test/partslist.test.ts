@@ -129,3 +129,19 @@ test("rows to parts: by number, by description, by a number that begins the name
   assert.deepEqual(plan.missing, ["p8"]);
   assert.equal(plan.blank, 1);
 });
+
+test("a grade by number alone yields to the name of another material; a compound comes before its family", () => {
+  const name = (t: string) => materialFor(t)?.entry.name ?? null;
+  assert.equal(name("Rev 2024 Delrin"), "Acetal homopolymer (Delrin 150)", "2024 is a revision here");
+  assert.equal(name("Rev 1100 Delrin"), "Acetal homopolymer (Delrin 150)");
+  assert.equal(name("Lead screw steel 1018"), "Steel 1018");
+  assert.equal(name("Lead screw"), null, "a lead screw is no lead");
+  assert.equal(name("Polyethylene terephthalate"), "PET");
+  // A grade beside the name of its own family, or by itself, still counts.
+  assert.equal(name("Aluminum 2024-T3"), "Aluminum 2024-T3");
+  assert.equal(name("AISI 1045 steel"), "Steel 1045");
+  assert.equal(name("Stainless steel 316L"), "Stainless 316L");
+  assert.equal(name("A36 steel plate"), "Steel A36");
+  assert.equal(name("304"), "Stainless 304");
+  assert.equal(name("Lead"), "Lead");
+});

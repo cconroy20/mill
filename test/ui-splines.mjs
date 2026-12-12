@@ -46,6 +46,9 @@ await step("the Spline tool: points clicked, a click on the first point closes i
   assert.ok(p.segs.every((s) => s.spline && s.spline.through));
   // Six points: the splines meet at the first point and at the fourth, two points between them on each side.
   assert.deepEqual(p.segs.map((s) => s.spline.through.length), [2, 2]);
+  // The halves share one direction at each join, so the closed curve has no corner.
+  const [e1, e2] = p.segs.map((s) => s.spline.ends);
+  assert.deepEqual([e1[0], e1[1]], [e2[1], e2[0]]);
   await shot("splines-2-closed");
 });
 
@@ -57,7 +60,7 @@ await step("finish and extrude: the volume matches the area of the curves", asyn
   const p = await st("s.doc.features[0].profiles[0]");
   const at = (id) => { const q = p.pts.find((o) => o.id === id); return [q.x, q.y]; };
   // The loop in walk order: each spline from its a to its b (or backward), sampled finely.
-  const curve = (sg) => sampleSpline(interpolate([at(sg.a), ...sg.spline.through, at(sg.b)]), 2000);
+  const curve = (sg) => sampleSpline(interpolate([at(sg.a), ...sg.spline.through, at(sg.b)], sg.spline.ends), 2000);
   const [s1, s2] = p.segs.map(curve);
   const pts = s1[0][0] === s2[s2.length - 1][0] && s1[0][1] === s2[s2.length - 1][1] ? [...s2.slice(0, -1), ...s1.slice(0, -1)] : [...s1, ...s2.slice(1, -1)];
   const poly = pts.length ? pts : s1;

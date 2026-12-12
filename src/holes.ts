@@ -37,7 +37,7 @@ const ISO_SOURCE = {
     "Diameters: DIN 974-1 counterbores for ISO 4762 screws as tabulated in the Noramark counterbore chart (noramark.com/resources/charts/counterbore-dimensions), which attributes the diameters to DIN 974-1; the standard was not available. Depths: maximum head height k of ISO 4762:2004 Table 1 (iteh.ai sample copy), flush with the head, no extra clearance",
   countersink:
     "ISO 10642 socket countersunk head screws, theoretically sharp head diameter dk max and 90 degree angle, as reproduced by fasten.it (DIN EN ISO 10642, 02/2020 edition table)",
-  tap: "Metric coarse thread, 75 percent thread tap drill, from the LittleMachineShop.com Metric Tap and Clearance Drill Sizes chart (M12 is 10.30 mm there; the 10.2 mm of ISO 2306 was not confirmed)",
+  tap: "Metric coarse thread tap drills as DIN 336 and ISO 2306 give them (M12: 10.2 mm). M3 to M10 agree with the LittleMachineShop.com Metric Tap and Clearance Drill Sizes chart, which gives 10.30 mm for M12, a 75 percent thread",
 };
 
 const INCH_SOURCE = {
@@ -69,7 +69,7 @@ const ISO_ROWS: IsoRow[] = [
   { d: 6, pitch: 1, fine: 6.4, medium: 6.6, coarse: 7, cb: 11, cbDepth: 6, tap: 5, csk: 13.44 },
   { d: 8, pitch: 1.25, fine: 8.4, medium: 9, coarse: 10, cb: 15, cbDepth: 8, tap: 6.8, csk: 17.92 },
   { d: 10, pitch: 1.5, fine: 10.5, medium: 11, coarse: 12, cb: 18, cbDepth: 10, tap: 8.5, csk: 22.4 },
-  { d: 12, pitch: 1.75, fine: 13, medium: 13.5, coarse: 14.5, cb: 20, cbDepth: 12, tap: 10.3, csk: 26.88 },
+  { d: 12, pitch: 1.75, fine: 13, medium: 13.5, coarse: 14.5, cb: 20, cbDepth: 12, tap: 10.2, csk: 26.88 },
 ];
 
 interface InchRow {
@@ -104,7 +104,7 @@ const INCH_ROWS: InchRow[] = [
   { size: "5/8", d: 0.625, unc: 11, unf: 18, close: 0.6406, normal: 0.6562, cb: 1, tapUnc: 0.5312, tapUnf: 0.5781, csk: 1.188 },
   { size: "3/4", d: 0.75, unc: 10, unf: 16, close: 0.7656, normal: 0.7812, cb: 1 + 3 / 16, tapUnc: 0.6562, tapUnf: 0.6875, csk: 1.438 },
   { size: "7/8", d: 0.875, unc: 9, unf: 14, close: 0.8906, normal: 0.9062, cb: 1 + 3 / 8, tapUnc: 0.7656, tapUnf: 0.8125, csk: 1.688 },
-  { size: "1", d: 1, unc: 8, unf: 12, close: 1.0156, normal: 1.0312, cb: 1 + 5 / 8, tapUnc: 0.875, tapUnf: 0.9375, csk: 1.938 },
+  { size: "1", d: 1, unc: 8, unf: 12, close: 1.0156, normal: 1.0312, cb: 1 + 5 / 8, tapUnc: 0.875, tapUnf: 0.9219, csk: 1.938 },
 ];
 
 /** One hole size per thread, coarse before fine: #10-24 UNC, then #10-32 UNF. */

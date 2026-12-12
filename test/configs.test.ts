@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
 import { addConfig, removeConfig, syncConfig, useConfig, withConfig } from "../src/configs.ts";
-import { applyParams } from "../src/params.ts";
+import { applyParams, renameParam } from "../src/params.ts";
 import type { PartDocument } from "../src/model.ts";
 
 before(async () => {
@@ -104,4 +104,25 @@ test("in an assembly, a placement takes a configuration: alone it switches the p
   assert.equal(a.part, made.id);
   assert.deepEqual(asm.parts.map((p) => p.name), ["Bar (Long)"], "the part left with no placement leaves the assembly");
   assert.equal(setPlacementConfig(asm, a.id, long.id), false, "nothing to change");
+});
+
+test("a renamed parameter keeps its value in the configuration not in use, and switching back still works", () => {
+  const doc = part();
+  doc.params!.push({ name: "H", expr: "L / 2" });
+  applyParams(doc);
+  const long = addConfig(doc, "Long");
+  doc.params![0].expr = "80";
+  syncConfig(doc);
+  applyParams(doc);
+  // In Long, L becomes Len; Default still holds 40 for the same parameter, and H uses the new name in both.
+  renameParam(doc, "L", "Len");
+  doc.params![0].name = "Len";
+  syncConfig(doc);
+  const def = doc.configs![0];
+  assert.deepEqual(def.params, { Len: "40", H: "Len / 2" });
+  assert.deepEqual(long.params, { Len: "80", H: "Len / 2" });
+  useConfig(doc, def.id);
+  assert.equal(doc.params![0].expr, "40");
+  assert.equal((doc.features[1] as any).distance, 40);
+  assert.equal((doc.features[1] as any).exprs.distance, "Len");
 });

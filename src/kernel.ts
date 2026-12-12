@@ -48,6 +48,13 @@ export class Kernel {
   // Rebuild requests are coalesced: while one runs, only the most recent waits.
   private busy = false;
   private queued: { features: Feature[]; upTo?: number; resolve: (r: BuildResult | null) => void } | null = null;
+  /**
+   * Told when the kernel fails in a way that no request reports: the kernel stopped, or a rebuild failed outright
+   * (a rebuild that fails gives no result, and the part on screen would just stay as it was). The app shows the message.
+   */
+  onTrouble: ((message: string) => void) | null = null;
+  /** How many times the WebAssembly worker was started again; a worker that cannot even start is not started forever. */
+  private restarts = 0;
 
   constructor() {
     this.link = this.connect();
@@ -65,7 +72,38 @@ export class Kernel {
   private useWorker(): Link {
     const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
     worker.onmessage = (ev) => this.settle(ev.data);
+    // A worker that stops (out of memory, or a reply that cannot be sent) would leave its requests waiting for ever.
+    let failed = false;
+    const fail = (why: string) => {
+      if (failed) return;
+      failed = true;
+      worker.terminate();
+      this.lost(why, () => Promise.resolve(++this.restarts <= 3 ? this.useWorker() : this.deadLink(why)));
+    };
+    worker.onerror = (ev) => {
+      ev.preventDefault();
+      fail(ev.message || "the kernel worker stopped");
+    };
+    worker.onmessageerror = () => fail("a reply of the kernel could not be read");
     return { post: (msg) => worker.postMessage(msg), native: false };
+  }
+
+  /** A kernel that cannot be started: each request fails at once with the reason. */
+  private deadLink(why: string): Link {
+    return { post: (msg: any) => queueMicrotask(() => this.settle({ id: msg.id, ok: false, error: `The geometry kernel cannot run: ${why}` })), native: false };
+  }
+
+  /** The kernel stopped: the requests in hand fail, and the requests from now on go to the kernel that `next` gives. */
+  private lost(why: string, next: () => Promise<Link>): void {
+    const err = Object.assign(new Error(`The geometry kernel stopped: ${why}`), { stopped: true });
+    const waiting = [...this.pending.values()];
+    this.pending.clear();
+    this.helpers = [];
+    this.home.clear();
+    this.load = [];
+    this.link = next();
+    for (const p of waiting) p.reject(err);
+    this.onTrouble?.(`The geometry kernel stopped: ${why}. A new kernel is starting, and the next change builds the part again`);
   }
 
   /**
@@ -86,11 +124,18 @@ export class Kernel {
       // A first start can be slow (a cold disk, a slow test machine); a kernel that stops tells at once (below).
       const timer = setTimeout(() => fallback("the native kernel did not answer in 30 seconds"), 30000);
       // The kernel process stopped before an answer (a library that fails as it loads, for one).
+      // After the kernel has answered, a stop means a new kernel process, asked for in the same way. A helper that
+      // stops before then leaves the main kernel to answer.
       const onExit = (ev: MessageEvent) => {
-        if (!ev.data?.millKernelExit) return;
+        if (!ev.data?.millKernelExit || (ev.data.helper && !done)) return;
         window.removeEventListener("message", onExit);
         clearTimeout(timer);
-        fallback(String(ev.data.why ?? "the kernel process stopped"));
+        const why = String(ev.data.why ?? "the kernel process stopped");
+        if (done && this.native) {
+          this.native = false;
+          this.lost(why, () => this.connect());
+        }
+        else fallback(why);
       };
       window.addEventListener("message", onExit);
       const onPort = (ev: MessageEvent) => {
@@ -154,6 +199,8 @@ export class Kernel {
     this.call<BuildResult>("rebuild", { features, upTo })
       .then(resolve, (err) => {
         console.error(err);
+        // A stopped kernel has said so already.
+        if (!err?.stopped) this.onTrouble?.(`The part could not be built: ${err?.message ?? err}`);
         resolve(null);
       })
       .finally(() => {

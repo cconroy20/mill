@@ -17,6 +17,15 @@ await step("a start opens an empty part", async () => {
   assert.equal(await st("s.doc.features.length"), 0);
   assert.equal(await page.inputValue("#docname"), "Untitled");
   await shot("default-1-start");
+  // The feature list of the empty part says how a part begins, with buttons for a profile, the tutorial and a file.
+  assert.match(await page.textContent("#tree"), /A part begins with a profile/);
+  assert.deepEqual(await page.locator("#tree .startcard button").allTextContents(), ["Draw a Profile", "Tutorial: Make a Part", "Open a File…"]);
+  await page.click('#tree [data-key="start-profile"]'); await settle(300);
+  assert.equal(await st("s.mode.kind"), "pickPlane");
+  assert.equal(await page.locator("#tree .startcard").count(), 0, "the card stands aside while a plane is picked");
+  await page.keyboard.press("Escape"); await settle(300);
+  assert.equal(await st("s.mode.kind"), "idle");
+  assert.equal(await page.locator("#tree .startcard").count(), 1);
 });
 
 await step("every start opens an empty part; the part from the last session can be reopened", async () => {
@@ -41,6 +50,28 @@ await step("every start opens an empty part; the part from the last session can 
   await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 90000 });
   await page.evaluate(() => window.mill.runCommand("last-session"));
   await page.waitForFunction(() => window.mill.state.doc.name === "my work", null, { timeout: 30000 });
+});
+
+await step("every tab of the last session comes back, the tab that was in view last, and each counts as unsaved", async () => {
+  await page.goto(plain); await page.evaluate(() => localStorage.clear()); await page.reload();
+  await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 90000 }); await settle(600);
+  const part = (name, w) => ({ format: "mill-part", version: 1, name, units: "mm", features: [
+    { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w, h: 10 }] },
+    { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 5, op: "add" }] });
+  await page.evaluate((d) => window.mill.setDocument(d), part("first", 20)); await settle(800);
+  await page.click("#tabs .tabadd"); await page.evaluate(() => window.mill.tabs.settled());
+  await page.evaluate((d) => window.mill.setDocument(d), part("second", 30)); await settle(800);
+  await page.click("#tabs .tabadd"); await page.evaluate(() => window.mill.tabs.settled()); await settle(400); // an empty third tab is not work
+  await page.evaluate(() => window.mill.store.settled());
+  await page.reload();
+  await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 90000 }); await settle(600);
+  const tabs = () => st("m.tabs.list().map((t) => (t.active ? '*' : '') + t.kind + ':' + t.name)");
+  assert.deepEqual(await tabs(), ["*part:Untitled"]);
+  assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("mill.autosave.tab"))), [], "the autosaves of the tabs put aside are let go");
+  await page.evaluate(() => window.mill.runCommand("last-session"));
+  await page.waitForFunction(() => window.mill.tabs.list().length === 2 && window.mill.state.doc.name === "second" && Math.abs((window.mill.state.result?.volume ?? 0) - 1500) < 1e-6, null, { timeout: 30000 });
+  assert.deepEqual(await tabs(), ["part:first", "*part:second"]);
+  assert.equal(await page.locator("#tabs .tab .tabdot").count(), 2);
 });
 
 await step("a STEP file opens in place of the empty part", async () => {

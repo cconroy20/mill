@@ -100,6 +100,12 @@ test("an axis on the rim of a hole carries a circular pattern around the hole", 
   near(r.volume, 8000 - Math.PI * 9 * 10 - 4 * Math.PI * 10, 1e-6);
   // The four small holes sit around the big one: one of them at (10, 4).
   assert.ok(r.faces.some((f) => f.axis && Math.abs(f.axis.r - 1) < 1e-6 && Math.abs(f.axis.p[0] - 10) < 1e-6 && Math.abs(f.axis.p[1] - 4) < 1e-6));
+  // An edge of an axis saved without a name: the build reports the name, for the application to write into the file.
+  const bare = { ...sig(rim) };
+  delete bare.name;
+  const again = new Engine().rebuild([...holed, { id: "ax", type: "axis", name: "Axis 1", on: { kind: "edge", sig: bare } }]);
+  assert.equal(Object.values(again.names ?? {}).length, 1);
+  assert.equal(Object.values(again.names ?? {})[0], rim.name);
 });
 
 test("an axis where two planes cross, and a linear pattern along the axis", () => {

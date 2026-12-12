@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { evalNumber, exprNames } from "../src/util.ts";
 import { applyParams, evalParams, nameProblem, paramUses, renameParam } from "../src/params.ts";
 import type { PartDocument } from "../src/model.ts";
+import { emptyDocument, partProblem } from "../src/model.ts";
+import { readMillAssembly } from "../src/assembly.ts";
 
 const near = (a: number | null, b: number) => assert.ok(a !== null && Math.abs(a - b) < 1e-9, `expected ${b}, got ${a}`);
 
@@ -23,8 +25,37 @@ test("expressions: arithmetic, units, functions, names", () => {
   near(evalNumber("m1 + 1", { m1: 4 }), 5); // a name that starts like a unit
 });
 
+test("expressions: a unit applies to the fraction or mixed number before it", () => {
+  near(evalNumber("1/2 in"), 12.7);
+  near(evalNumber('1/2"'), 12.7);
+  near(evalNumber("3/4in"), 19.05);
+  near(evalNumber("10/2 cm"), 50);
+  near(evalNumber("1 1/2 in"), 38.1);
+  near(evalNumber("1 1/2"), 1.5);
+  near(evalNumber("(1/2)in"), 12.7);
+  near(evalNumber("(t + 2) mm", { t: 3 }), 5);
+  near(evalNumber("2 * 1/2 in"), 25.4);
+  near(evalNumber("25.4 mm / 1 in"), 1);
+  near(evalNumber("-1/2 in"), -12.7);
+  near(evalNumber("1 ft 6 in"), 457.2);
+  near(evalNumber(`3' 2"`), 965.2);
+  near(evalNumber("2 µm"), 0.002);
+});
+
+test("expressions: signs, powers and names that end like a unit", () => {
+  near(evalNumber("-2^2"), -4);
+  near(evalNumber("2^-1"), 0.5);
+  near(evalNumber("2**3"), 8);
+  near(evalNumber("2^3^2"), 512);
+  near(evalNumber("5."), 5);
+  near(evalNumber("d2in*2", { d2in: 5 }), 10);
+  near(evalNumber("h5mm + w10ft", { h5mm: 1, w10ft: 2 }), 3);
+  assert.deepEqual(exprNames("d2in*2 + 3 in"), ["d2in"]);
+  assert.deepEqual(exprNames("x1m"), ["x1m"]);
+});
+
 test("expressions that must be refused", () => {
-  for (const bad of ["", "abc", "2t", "t +", "alert(1)", "constructor", "v[0]", "f[0](1)", "this", "1;2", "a.b", "`x`", "sqrt", "t t"]) {
+  for (const bad of ["", "abc", "2t", "t +", "alert(1)", "constructor", "__proto__", "toString", "v[0]", "f[0](1)", "this", "1;2", "a.b", "`x`", "sqrt", "t t", "1,5", "2,5 mm", "(1,2)", "1 ft 6", "in", "1.5.2"]) {
     assert.equal(evalNumber(bad, { t: 1, a: 1, b: 2 }), null, `"${bad}"`);
   }
 });
@@ -138,4 +169,33 @@ test("a hole field holds an expression", () => {
   assert.equal(applyParams(doc).problems.length, 0);
   near((doc.features[0] as any).diameter, 5.5);
   near((doc.features[0] as any).depth, 10);
+});
+
+test("a part file from a newer Mill, or with fields of the wrong type, is refused with a reason before anything reads it", () => {
+  const good = { ...emptyDocument("Plate"), params: [{ name: "t", expr: "5" }], features: [
+    { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 10, h: 5, exprs: { w: "2 * t" } }], dims: [{ id: 1, expr: "t" }] },
+    { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 5, op: "add", exprs: { distance: "t" } },
+  ] };
+  assert.equal(partProblem(good), null);
+  const with_ = (change: (d: any) => void) => {
+    const d = JSON.parse(JSON.stringify(good));
+    change(d);
+    return partProblem(d);
+  };
+  assert.match(with_((d) => (d.version = 2)) ?? "", /newer version of Mill \(file version 2\)/);
+  assert.match(with_((d) => (d.params = { t: 5 })) ?? "", /damaged: the parameters/);
+  assert.match(with_((d) => (d.features[1].exprs = { distance: 5 })) ?? "", /damaged: the expressions of Extrude 1/);
+  assert.match(with_((d) => (d.features[0].dims = { 1: "t" })) ?? "", /damaged: the dimensions of Profile 1/);
+  assert.match(with_((d) => (d.features[0].profiles = "rect")) ?? "", /damaged: the shapes of Profile 1/);
+  assert.match(with_((d) => (d.features[1] = { type: "extrude" })) ?? "", /damaged: feature 2 has no id/);
+  // Before the check, applyParams threw on such a file.
+  const broken = JSON.parse(JSON.stringify(good));
+  broken.features[0].dims = { 1: "t" };
+  assert.throws(() => applyParams(broken));
+  // In an assembly, a damaged part opens empty with a note; a newer assembly file is refused.
+  const asm = (doc: unknown, version = 1) => JSON.stringify({ format: "mill-assembly", version, name: "Rig", parts: [{ id: "p", name: "Plate", doc }], instances: [{ id: "i", part: "p", name: "Plate:1", pos: [0, 0, 0], quat: [0, 0, 0, 1] }] });
+  const { doc, notes } = readMillAssembly(asm(broken));
+  assert.equal(doc.parts[0].doc.features.length, 0);
+  assert.deepEqual(notes, ['The part "Plate" cannot be read and opens empty']);
+  assert.throws(() => readMillAssembly(asm(good, 3)), /newer version of Mill \(file version 3\)/);
 });

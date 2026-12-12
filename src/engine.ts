@@ -35,11 +35,12 @@ import type {
   V2,
   V3,
 } from "./model.ts";
-import { MISSING_GEOMETRY, add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, bulgeThrough, cornerRadius, cross, dist, frameOf, norm, orientTurn, placeDir, placeFrame, placePoint, polySegments, profileDepths, rotateAbout, scale, sub, turnedFrame, unit } from "./model.ts";
+import { MISSING_GEOMETRY, add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, bulgeThrough, cornerRadius, cross, dist, frameOf, norm, orientTurn, placeDir, placeFrame, placePoint, polySegments, profileArea, profileNesting, rotateAbout, scale, sub, turnedFrame, unit } from "./model.ts";
 import type { Place } from "./model.ts";
 import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef, resolvePlane } from "./match.ts";
 import type { Hit } from "./match.ts";
 import { holeToolProfile } from "./holes.ts";
+import { selfCrossing } from "./pathops.ts";
 import { letterDepths, textContours } from "./text.ts";
 import type { TextContour } from "./text.ts";
 import { edgePrim, primSegments } from "./dxf.ts";
@@ -339,16 +340,35 @@ export function sketchDrawing(all: Profile[]): any {
   if (built.problems.length) throw new Error(`The profile has ${built.problems.join(" and ")}. Close or trim the path`);
   const profiles: Profile[] = built.shapes.map((b) => b.profile);
   if (profiles.length === 0) throw new Error(all.length ? "The profile holds construction shapes only, so there is no outline to build" : "The profile is empty");
-  const depths = profileDepths(profiles);
+  // An outline that crosses itself builds a face with the wrong area, or none at all.
+  if (profiles.some((p) => p.type === "poly" && selfCrossing(p))) throw new Error("An outline of the profile crosses itself. Move its points so the edges no longer cross");
+  const { depths, touches } = profileNesting(profiles);
   const order = profiles.map((_, i) => i).sort((i, j) => depths[i] - depths[j]);
   let result: any = null;
   for (const i of order) {
     const d = profileDrawing(profiles[i]);
     if (result === null) result = d;
     else if (depths[i] % 2 === 0) result = result.fuse(d);
-    else result = result.cut(d);
+    else if (!touches[i]) result = result.cut(d);
+    else {
+      // A hole that touches the outline round it at a point: the cut in the plane can come back unchanged on the
+      // WebAssembly kernel, which would leave the hole out of the part with no word.
+      const before = drawingArea(result);
+      result = result.cut(d);
+      if (Math.abs(before - drawingArea(result)) < 1e-6 * profileArea(profiles[i])) {
+        throw new Error("A shape touches the outline around it at a single point, and the cut failed. Move the shape away from the outline, or across it");
+      }
+    }
   }
   return result;
+}
+
+/** The area of a flat drawing, summed over its separate faces. */
+function drawingArea(d: any): number {
+  const s = d.sketchOnPlane(makePlane({ o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], n: [0, 0, 1] }));
+  let a = 0;
+  for (const one of s.sketches ?? [s]) a += R.measureArea(one.face());
+  return a;
 }
 
 /** Face metadata from face objects; the area is the slow part and is skipped for tool solids. */
@@ -394,6 +414,18 @@ class Topo {
     this.shape = shape;
   }
 
+  /** Delete the faces and edges taken from the solid (the solid itself is the caller's). */
+  free(): void {
+    for (const x of [...(this._faces ?? []), ...(this._edges ?? [])]) {
+      try {
+        x.delete?.();
+      } catch {
+        /* already freed */
+      }
+    }
+    this._faces = this._edges = undefined;
+  }
+
   get faces(): any[] {
     return (this._faces ??= this.shape.faces as any[]);
   }
@@ -423,22 +455,29 @@ class Topo {
     // In a closed solid a real edge borders two faces; a seam (e.g., the line where a cylinder closes on
     // itself) borders only one, and is flagged.
     return (this._emeta = this.edges.map((e, ei) => {
-      const a = vec(e.startPoint);
-      const b = vec(e.endPoint);
-      let m: V3;
-      let d: V3;
+      // Each getter of a WebAssembly edge makes a curve of its own, left for the garbage collector, and over many
+      // rebuilds those curves took the most memory of anything the engine leaves: one curve serves them all here.
+      const c = K.native ? e : e.curve;
+      let a: V3, b: V3, m: V3, d: V3, type: string;
       try {
-        m = vec(e.pointAt(0.5));
-        d = unit(vec(e.tangentAt(0.5)));
-      } catch {
-        m = scale(add(a, b), 0.5);
-        d = unit(sub(b, a));
+        a = vec(c.startPoint);
+        b = vec(c.endPoint);
+        try {
+          m = vec(c.pointAt(0.5));
+          d = unit(vec(c.tangentAt(0.5)));
+        } catch {
+          m = scale(add(a, b), 0.5);
+          d = unit(sub(b, a));
+        }
+        type = K.native ? e.geomType : c.curveType;
+      } finally {
+        if (!K.native) c.delete();
       }
       const adj = this.faceOfEdge[ei].map(adjOf);
-      const meta: EdgeMeta = { id: e.hashCode, m, d, type: e.geomType, len: e.length, a, b, seam: adj.length < 2, adj };
+      const meta: EdgeMeta = { id: e.hashCode, m, d, type, len: e.length, a, b, seam: adj.length < 2, adj };
       // A B-spline edge that lies in one plane could be projected into a profile: keep its exact curve.
       // A curve the kernel cannot trim to the edge (a knot it refuses) keeps no exact curve: the part still opens.
-      if (e.geomType === "BSPLINE_CURVE" && !meta.seam) {
+      if (type === "BSPLINE_CURVE" && !meta.seam) {
         let bs: ReturnType<typeof K.edgeBSpline> = null;
         try {
           bs = K.edgeBSpline(e);
@@ -448,7 +487,7 @@ class Topo {
         if (bs && bs.poles.length <= 400 && planar(bs.poles)) meta.bspline = bs;
       }
       // An elliptic edge: the ellipse is fitted to points along the edge, which both kernels give.
-      if (e.geomType === "ELLIPSE" && !meta.seam) {
+      if (type === "ELLIPSE" && !meta.seam) {
         try {
           const N = 16;
           const pts: V3[] = [a];
@@ -472,14 +511,21 @@ class Topo {
     const edgeIndex = new Map<number, number>();
     for (const e of this.shape.edges) {
       const id = e.hashCode;
-      if (edgeIndex.has(id)) continue;
+      if (edgeIndex.has(id)) {
+        e.delete?.();
+        continue;
+      }
       edgeIndex.set(id, edges.length);
       edges.push(e);
     }
     const faceOfEdge: number[][] = edges.map(() => []);
     this.faces.forEach((f, fi) => {
       const own = new Set<number>();
-      for (const e of f.edges) own.add(e.hashCode);
+      // Only the hash codes of the edges of a face are needed: the edges themselves go at once.
+      for (const e of f.edges) {
+        own.add(e.hashCode);
+        e.delete?.();
+      }
       own.forEach((id) => {
         const ei = edgeIndex.get(id);
         if (ei !== undefined) faceOfEdge[ei].push(fi);
@@ -491,6 +537,20 @@ class Topo {
 }
 
 const topoCache = new WeakMap<object, Topo>();
+
+/**
+ * Delete a solid, and the faces and edges its Topo holds. The kernel objects behind those faces and edges are
+ * otherwise freed only when the garbage collector gets to their wrappers, which it does with no regard for the
+ * memory of the kernel: over many rebuilds the kernel memory grew by approximately 180 KB a rebuild.
+ */
+function release(shape: any): void {
+  const t = topoCache.get(shape);
+  if (t) {
+    topoCache.delete(shape);
+    t.free();
+  }
+  shape?.delete?.();
+}
 
 export function topoOf(shape: any): Topo {
   let t = topoCache.get(shape);
@@ -582,10 +642,13 @@ export function resolveEdges(shape: any, sigs: EdgeSig[], names: Names = new Map
     const which = sigs.length > 1 ? `One of the ${adjective} edges` : `The ${adjective} edge`;
     throw refError(which, bad, "Pick the edges again.");
   }
-  hits.forEach((h, k) => {
-    if (!sigs[k].name && edges[h.index].name) nameLog[refKey(sigs[k])] = edges[h.index].name!;
-  });
+  hits.forEach((h, k) => logEdgeName(sigs[k], edges[h.index]));
   return hits.map((h) => topo.edges[h.index]);
+}
+
+/** Notes the name of the edge found for a reference stored without one. */
+function logEdgeName(sig: EdgeSig, found: { name?: string } | undefined): void {
+  if (!sig.name && found?.name) nameLog[refKey(sig)] = found.name;
 }
 
 /**
@@ -912,7 +975,7 @@ export class Engine {
     }
     dead.forEach((s) => {
       try {
-        s.delete();
+        release(s);
       } catch {
         /* already freed */
       }
@@ -924,7 +987,7 @@ export class Engine {
   private dropWhole(e: CacheEntry): void {
     for (const s of [e.union, e.shown?.shape]) {
       try {
-        s?.delete?.();
+        if (s) release(s);
       } catch {
         /* already freed */
       }
@@ -1301,7 +1364,7 @@ export class Engine {
     if (!f.fromPlane) {
       const hit = locateFace(body, f.face, names).found;
       if (!hit) throw refError("The face for the holes", locateFace(body, f.face, names), "Pick the face again.");
-      sig = { c: hit.meta.c, n: hit.meta.n };
+      sig = { c: hit.meta.c, n: hit.meta.n, x: f.face.x };
     }
     const frame = frameOf({ kind: "face", sig });
     const pts = holeToolProfile(f, this.bodyDiag(body) + 1);
@@ -1414,7 +1477,9 @@ export class Engine {
       const { topo, edges } = namedTopo(part.shape, part.names);
       const [bmin, bmax] = part.shape.boundingBox.bounds as [V3, V3];
       const [hit] = resolveEdgeRefs(edges, [ref], dist(bmin, bmax) || 1);
-      return hit.index < 0 ? -1 : holder(topo.edges[hit.index].hashCode, "edges");
+      if (hit.index < 0) return -1;
+      logEdgeName(ref, edges[hit.index]);
+      return holder(topo.edges[hit.index].hashCode, "edges");
     };
     /** The references sorted by the body that holds each. One found on no body goes with the first, which reports it. */
     const byBody = <R>(refs: R[], which: (r: R) => number): Map<number, R[]> => {
@@ -1547,7 +1612,7 @@ export class Engine {
       // Only the plane of the face matters here, so faces that share the plane are not told apart.
       const { hit } = faceOn(ref.sig, true);
       if (!hit.found) throw refError(what, hit, "Pick the face again.");
-      return frameOf({ kind: "face", sig: { c: hit.found.meta.c, n: hit.found.meta.n } });
+      return frameOf({ kind: "face", sig: { c: hit.found.meta.c, n: hit.found.meta.n, x: ref.sig.x } });
     };
     const axisLine = (ref: AxisRef, what: string): Line => {
       if (ref.kind === "base") return { p: [0, 0, 0], d: ref.name === "x" ? [1, 0, 0] : ref.name === "y" ? [0, 1, 0] : [0, 0, 1] };
@@ -1558,6 +1623,7 @@ export class Engine {
       const [bmin, bmax] = part.shape.boundingBox.bounds as [V3, V3];
       const [hit] = resolveEdgeRefs(edges, [ref.sig], dist(bmin, bmax) || 1);
       if (hit.index < 0) throw refError(what, hit, "Pick the edge again.");
+      logEdgeName(ref.sig, edges[hit.index]);
       const line = edgeLine(edges[hit.index]);
       if (!line) throw new Error(`${what} is not straight or round. Pick another edge.`);
       return line;
@@ -1600,7 +1666,7 @@ export class Engine {
             if (!body) throw new Error("The profile face no longer exists. Pick the face again.");
             const { hit } = faceOn(f.plane.sig);
             if (!hit.found) throw refError("The profile face", hit, "Pick the face again.");
-            entry.frame = frameOf({ kind: "face", sig: { c: hit.found.meta.c, n: hit.found.meta.n } });
+            entry.frame = frameOf({ kind: "face", sig: { c: hit.found.meta.c, n: hit.found.meta.n, x: f.plane.sig.x } });
           }
           // Projected edges: find each edge on the body as built so far and redraw its guide shape.
           if (f.profiles.some((p) => p.external)) {
@@ -1616,6 +1682,7 @@ export class Engine {
               const k = which[n];
               if (h.index < 0) throw refError(which.length > 1 ? "One of the projected edges" : "The projected edge", h, "Edit the profile, delete that edge and project the edge again.");
               const e = edges[h.index];
+              logEdgeName(f.profiles[k].external!, e);
               const shape = projectEdge(e, entry.frame!);
               if (!shape) throw new Error("A projected edge is no longer a line, an arc, a circle or a spline");
               const old = f.profiles[k];
@@ -3083,7 +3150,7 @@ export class Engine {
       if (!f.fromPlane) {
         const hit = locateFace(prev.body, f.face, prev.names).found;
         if (!hit) return null;
-        sig = { c: hit.meta.c, n: hit.meta.n };
+        sig = { c: hit.meta.c, n: hit.meta.n, x: f.face.x };
       }
       frame = frameOf({ kind: "face", sig });
       // A counterbore or a countersink is cut through at its through diameter: the flat has the hole as it goes through.

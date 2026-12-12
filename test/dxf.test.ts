@@ -3,7 +3,7 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
-import { facePrims, joinCircles, parseDXF, projectionPrims, projectionToDXF, sketchToDXF, writeDXF, faceToDXF } from "../src/dxf.ts";
+import { facePrims, joinCircles, parseDXF, parseDXFSheet, projectionPrims, projectionToDXF, sketchToDXF, writeDXF, faceToDXF } from "../src/dxf.ts";
 import type { Prim } from "../src/dxf.ts";
 import type { Feature } from "../src/model.ts";
 
@@ -77,6 +77,24 @@ test("writer and parser round trip", () => {
   assert.equal(back[4].layer, "HIDDEN");
   // Group codes and values alternate, so the file has an even number of lines.
   assert.equal(text.trimEnd().split("\n").length % 2, 0);
+});
+
+test("sheet text: the DXF height is the height of the capitals, and characters beyond ASCII survive", async () => {
+  const s = "Ø6 ±0.1 Ra 0.8 µm – 90°";
+  const dxf = writeDXF([{ t: "text", p: [10, 20], h: 3.5, s, align: "c" }]);
+  const lines = dxf.split("\n");
+  const at = lines.indexOf("TEXT");
+  const field = (code: number) => { for (let k = at + 1; k < lines.length - 1; k += 2) if (lines[k] === String(code)) return lines[k + 1]; return null; };
+  assert.equal(Number(field(40)), 2.513, "3.5 mm Helvetica has capitals 2.513 mm high");
+  assert.equal(field(1), "%%c6 %%p0.1 Ra 0.8 \\U+00B5m \\U+2013 90%%d");
+  assert.ok(/^[\x09\x0a\x0d\x20-\x7e]*$/.test(dxf), "the file is plain ASCII");
+  const back = parseDXFSheet(dxf).find((p) => p.t === "text") as { h: number; s: string };
+  assert.ok(Math.abs(back.h - 3.5) < 1e-6);
+  assert.equal(back.s, s);
+  // The PDF keeps the micro sign and the dash in its font; a character the font lacks is a "?".
+  const { writePDFPages } = await import("../src/pdf.ts");
+  const pdf = new TextDecoder("latin1").decode(writePDFPages([{ width: 100, height: 100, prims: [{ t: "text", p: [10, 10], h: 3.5, s: "0.8 µm – ⌀6 ≤ 1" }] }] as any));
+  assert.match(pdf, /\(0\.8 \\265m \\226 \\3306 \? 1\) Tj/);
 });
 
 test("sketch DXF: rectangle, circle and slot", () => {

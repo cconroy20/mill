@@ -1,8 +1,8 @@
 // Mill application: state, toolbar, feature tree, inspector, and the modes of the viewport.
-import { keep, recall, settled } from "./store.ts";
+import { forget, keep, keysWith, recall, settled } from "./store.ts";
 import { AssemblyUI, HARDWARE_SET, assemblyFromPart, stepPart } from "./asmui.ts";
 import type { AsmSession } from "./asmui.ts";
-import { bulkPlacer, emptyAssembly, isAssemblyText, parseAssembly, partOf } from "./assembly.ts";
+import { bulkPlacer, emptyAssembly, isAssemblyText, parseAssembly, partOf, readMillAssembly } from "./assembly.ts";
 import { fileKey, partFiles, placements, readAssembly } from "./sldprt/assembly.ts";
 import type { SwComponent } from "./sldprt/assembly.ts";
 import type { AsmInstance } from "./assembly.ts";
@@ -76,6 +76,7 @@ import {
   sweepSpine,
   edgeInPlane,
   faceFrame,
+  withFrameX,
   baseFrame,
   projectEdge,
   placeDir,
@@ -84,10 +85,10 @@ import {
   unplaceDir,
   unplacePoint,
 } from "./model.ts";
-import { download, evalLength, evalNumber, exprNames, fmtArea, fmtLen, fmtLenUnit, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow, setLengthUnit } from "./util.ts";
+import { download, evalLength, evalNumber, exprNames, fmtArea, fmtLen, fmtLenUnit, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow, scrollHint, setLengthUnit } from "./util.ts";
 import type { LengthUnit } from "./util.ts";
 import { newShapesState, renderShapesPanel } from "./shapesui.ts";
-import { earlierText, firstSentence, partBrief, runAssist } from "./assist.ts";
+import { earlierText, fileData, firstSentence, partBrief, runAssist } from "./assist.ts";
 import type { Turn } from "./assist.ts";
 import { groupHoles } from "./recognized.ts";
 import { identifyHoles as cutsToHoles, standardSize as holeSize } from "./cutholes.ts";
@@ -105,10 +106,10 @@ import { openTour } from "./tutorial.ts";
 import type { ShowKit, Tour, TourStep } from "./tutorial.ts";
 import { canMove, featureBlocks, moveBlock, moveFeature } from "./order.ts";
 import type { FeatureBlock } from "./order.ts";
-import { HATCH_DEFAULT, shapeHatch } from "./twodhatch.ts";
+import { HATCH_DEFAULT, HATCH_MAX_LINES, minHatchSpacing, regionLoops, shapeHatch } from "./twodhatch.ts";
 import { LAYER_COLORS, emptyTwoD, TWOD_ID, TWOD_NAME, addLayer, layerById, makePartFeatures, moveToLayer, parseTwoD, partToTwod, removeLayer, renameLayer, serializeTwoD, shapesOf, sheetOf, twodFromDXF, twodSheet, twodSheetToDXF, twodToDXF, twodToPDF, twodToPart, twodToSVG } from "./twod.ts";
 import type { Layer, TwoDSheet } from "./model.ts";
-import { SCALES, SHEETS, scaleLabel } from "./model.ts";
+import { partProblem, SCALES, SHEETS, scaleLabel } from "./model.ts";
 import { applyHoleNumbers, chamferNotes, defaultHole, HOLE_STANDARDS, holeNotes, holeNumbers, INSERT_SOURCE, INSERTS, insertOf, sizeOf, standardOf } from "./holes.ts";
 
 /**
@@ -179,6 +180,12 @@ let addToAssembly = false;
 /** The placements whose part the next file chosen replaces (Replace… in the menu of a part), or null. */
 let replaceTarget: string[] | null = null;
 const LAST_SESSION_KEY = "mill.lastsession.v1";
+/** The autosave of each tab put aside has a key of its own (the prefix and the tab id), so a crash loses no tab. */
+const TAB_AUTOSAVE = "mill.autosave.tab.";
+/** The ids of the tabs, in order, for the autosaves of the tabs put aside. */
+const TAB_ORDER_KEY = "mill.autosave.order.v1";
+/** The tabs put aside in the last session (a JSON list of documents), for File > Reopen Last Session. */
+const LAST_TABS_KEY = "mill.lastsession.tabs.v1";
 
 const state = {
   doc: emptyDocument(),
@@ -377,7 +384,8 @@ function updateTitle(): void {
     void native?.setTitle({ title: `${title} — Mill`, filePath: asm.filePath ?? undefined, edited: asm.edited || tabs.some((t) => t.id !== activeTab && t.edited), unsaved: unsavedNames(asm.edited, title) });
     return;
   }
-  const edited = JSON.stringify(state.doc) !== state.savedJson;
+  // A part of an assembly, open in a tab of its own, counts as changed here: the changes reach a file only with the assembly.
+  const edited = linkInView() ? partChanged() : partEdited();
   const name = state.doc.name || "Untitled";
   document.title = `${name}${edited && native ? " — edited" : ""} — Mill`;
   void native?.setTitle({ title: `${name} — Mill`, filePath: state.filePath ?? undefined, edited: edited || tabs.some((t) => t.id !== activeTab && t.edited), unsaved: unsavedNames(edited, name) });
@@ -415,28 +423,31 @@ function adoptExternals(ext: Record<string, Record<number, Profile>>): boolean {
   return changed;
 }
 
-/** Write the names the engine found into references that were stored without one. Returns true if any changed. */
+/**
+ * Write the names the engine found into references that were stored without one (files saved before names). Each
+ * face and edge reference of each feature is looked at: planes, axes, mirror and pattern references, sweep paths and
+ * projected edges as well as fillet edges and picked faces. Returns true if any changed.
+ */
 function adoptNames(names: Record<string, string>): boolean {
+  if (!Object.keys(names).length) return false;
   let changed = false;
-  const take = (sig: FaceSig | EdgeSig) => {
-    const n = sig.name ? undefined : names[refKey(sig)];
-    if (n) {
-      sig.name = n;
-      changed = true;
+  const visit = (o: unknown): void => {
+    if (!o || typeof o !== "object") return;
+    if (Array.isArray(o)) return o.forEach(visit);
+    const r = o as Record<string, unknown>;
+    const face = Array.isArray(r.c) && Array.isArray(r.n);
+    const edge = Array.isArray(r.m) && Array.isArray(r.d) && typeof r.len === "number";
+    if (face || edge) {
+      const n = r.name ? undefined : names[refKey(r as unknown as FaceSig | EdgeSig)];
+      if (n) {
+        r.name = n;
+        changed = true;
+      }
+      return;
     }
+    for (const v of Object.values(r)) visit(v);
   };
-  for (const f of features()) {
-    if (f.type === "fillet" || f.type === "chamfer") f.edges.forEach(take);
-    else if (f.type === "shell") f.faces.forEach(take);
-    else if (f.type === "extrude" && f.upTo) take(f.upTo);
-    else if (f.type === "draft") {
-      f.faces.forEach(take);
-      if (f.neutral.kind === "face") take(f.neutral.sig);
-    } else if (f.type === "hole") take(f.face);
-    else if (f.type === "orient" && f.face) take(f.face);
-    else if (f.type === "pushpull") take(f.face);
-    else if (f.type === "sketch" && f.plane.kind === "face") take(f.plane.sig);
-  }
+  features().forEach(visit);
   return changed;
 }
 
@@ -479,8 +490,10 @@ function toggleFlatView(): void {
 }
 async function rebuild(): Promise<void> {
   if (!state.ready || asm.active || twodInView()) return;
+  const doc = state.doc;
   const res = await kernel.rebuild(features(), viewUpTo());
-  if (!res) return;
+  // A build that ends after a switch to another tab belongs to the part left behind, which builds again when shown.
+  if (!res || state.doc !== doc || asm.active || twodInView()) return;
   rebuildCount++;
   const hadBody = !!state.result?.mesh;
   state.result = res;
@@ -569,12 +582,15 @@ const shownEdgeSig = (e: EdgeSig): EdgeSig => {
 };
 const shownFaceSig = (f: FaceSig): FaceSig => {
   const v = shownMove();
-  return v.length ? { ...f, c: placePoint(f.c, v), n: placeDir(f.n, v) } : f;
+  return v.length ? { ...f, c: placePoint(f.c, v), n: placeDir(f.n, v), ...(f.x ? { x: placeDir(f.x, v) } : {}) } : f;
 };
 /** The frame of a plane, where the part is shown. (The frames of reference planes in a build are already there.) */
 const shownFrameOf = (plane: PlaneRef): Frame => (plane.kind === "datum" ? frameOf(plane, state.result?.frames) : placeFrame(frameOf(plane), shownMove()));
 
 // ---------- toasts, hints ----------
+
+// A kernel that stopped, or a rebuild that failed outright, would otherwise leave the part as it was with no word.
+kernel.onTrouble = (msg) => toast(msg, 9000);
 
 let toastTimer = 0;
 /** A short message at the bottom of the view; an empty message takes the message away. */
@@ -684,6 +700,8 @@ function toolSketch(then?: Then): void {
 
 function startSketch(plane: PlaneRef, then?: Then): void {
   const id = newId("sk");
+  // A profile on a flat face keeps the direction of its x axis when an edit tilts the face.
+  if (plane.kind === "face") plane = { ...plane, sig: withFrameX(plane.sig) };
   state.mode = { kind: "sketch", id, isNew: true, plane, then, undo: [], redo: [] };
   enterSketch(shownFrameOf(plane), []);
 }
@@ -904,8 +922,7 @@ function leaveTwoD(): void {
 
 /** A 2D design is edited when it holds shapes that its file does not. */
 function twodEdited(): boolean {
-  if (!shapesOf(state.doc).profiles.length) return false;
-  return JSON.stringify(state.doc) !== state.savedJson;
+  return shapesOf(state.doc).profiles.length > 0 && partChanged();
 }
 
 /** A new, empty 2D design in a tab of its own. */
@@ -1202,7 +1219,7 @@ function toolShell(): void {
   const faces = selectedFaces().filter((f) => f.planar);
   const f: Feature = { id: newId("sh"), type: "shell", name: nextName(features(), "Shell"), thickness: 2, faces: faces.map(faceSig) };
   addFeature(f);
-  if (!faces.length) enterPickRefs(f.id);
+  if (!faces.length) enterPickRefs(f.id, true);
   else setTimeout(() => focusField(["thickness"]), 30);
 }
 
@@ -1215,7 +1232,7 @@ function toolDraft(): void {
   const faces = selectedFaces();
   const f: Feature = { id: newId("dr"), type: "draft", name: nextName(features(), "Draft"), faces: faces.map(faceSig), neutral: { kind: "base", name: "XY" }, angle: 2 };
   addFeature(f);
-  if (!faces.length) enterPickRefs(f.id);
+  if (!faces.length) enterPickRefs(f.id, true);
   else setTimeout(() => focusField(["angle"]), 30);
 }
 
@@ -1226,8 +1243,27 @@ function toolMove(): void {
     return;
   }
   const f: Feature = { id: newId("mv"), type: "move", name: nextName(features(), "Move/Copy"), dx: 0, dy: 0, dz: 0, angle: 0, axis: "z" };
-  addFeature(f);
+  addFresh(f);
   setTimeout(() => focusField(["dx"]), 30);
+}
+
+/**
+ * A feature that a tool of one click (Pattern, Mirror, Move/Copy) has just made. Escape before any other change takes
+ * the feature back, as Escape leaves the tools that ask for a pick with nothing added.
+ */
+let fresh: { id: string; depth: number } | null = null;
+function addFresh(f: Feature): void {
+  addFeature(f);
+  fresh = { id: f.id, depth: state.undo.length };
+}
+/** Escape on a feature just made by a tool of one click: the feature is taken back. Returns false if there is none. */
+function dropFresh(): boolean {
+  const f = fresh && state.selFeature === fresh.id && state.undo.length === fresh.depth ? featureById(fresh.id) : null;
+  fresh = null;
+  if (!f) return false;
+  undo();
+  toast(`${f.name} was not kept`, 2400);
+  return true;
 }
 
 function toolPattern(): void {
@@ -1241,7 +1277,7 @@ function toolPattern(): void {
     toast("Select an extrude, cut or hole to pattern");
     return;
   }
-  addFeature({ id: newId("pt"), type: "pattern", name: nextName(features(), "Pattern"), source: src.id, kind: "linear", axis: "x", count: 3, spacing: 20 });
+  addFresh({ id: newId("pt"), type: "pattern", name: nextName(features(), "Pattern"), source: src.id, kind: "linear", axis: "x", count: 3, spacing: 20 });
 }
 
 function toolMirror(): void {
@@ -1250,7 +1286,7 @@ function toolMirror(): void {
     toast("There is no solid yet");
     return;
   }
-  addFeature({ id: newId("mr"), type: "mirror", name: nextName(features(), "Mirror"), plane: "YZ" });
+  addFresh({ id: newId("mr"), type: "mirror", name: nextName(features(), "Mirror"), plane: "YZ" });
 }
 
 // ---------- reference planes and axes ----------
@@ -1605,7 +1641,7 @@ async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false, quie
     tell("These holes do not start on one flat face and cannot be made editable yet", 4500);
     return false;
   }
-  const sig = faceSig(entry);
+  const sig = withFrameX(faceSig(entry));
   const frame = faceFrame(sig);
   // The holes were found in the part as shown; the feature list holds them where the features before an Orient are built.
   const positions = holes.map((w) => toLocal(frame, unplacePoint(w.at, shownMove())));
@@ -1733,7 +1769,7 @@ async function identifyAsHole(f: ExtrudeFeature): Promise<void> {
   const holes: HoleFeature[] = [];
   const named: Feature[] = [...features()];
   for (const g of groups.values()) {
-    const sig: FaceSig = { c: tidy3(unplacePoint(g.face.c, v)), n: tidy3(unplaceDir(g.face.n, v)), ...(g.face.name ? { name: g.face.name } : {}) };
+    const sig: FaceSig = withFrameX({ c: tidy3(unplacePoint(g.face.c, v)), n: tidy3(unplaceDir(g.face.n, v)), ...(g.face.name ? { name: g.face.name } : {}) });
     const hf = faceFrame(sig);
     const d = 2 * g.r;
     const std = standardSize(d);
@@ -1920,6 +1956,7 @@ function toolHole(): void {
 }
 
 function startHoles(face: FaceSig): void {
+  face = withFrameX(face);
   const prev = [...features()].reverse().find((g): g is HoleFeature => g.type === "hole");
   const f: HoleFeature = {
     id: newId("ho"),
@@ -1980,7 +2017,7 @@ function holeFrameOf(f: HoleFeature): Frame {
   const faces = state.result?.faces ?? [];
   const i = matchFace(faces, shownFaceSig(f.face));
   const sig = i >= 0 ? faceSig(faces[i]) : f.face;
-  return placeFrame(frameOf({ kind: "face", sig: { c: sig.c, n: sig.n } }), shownMove());
+  return placeFrame(frameOf({ kind: "face", sig: { c: sig.c, n: sig.n, x: f.face.x } }), shownMove());
 }
 
 /** A cursor position on the face plane, snapped to edge points, circle centers, holes and the grid. */
@@ -2184,6 +2221,11 @@ function exitPickRefs(): void {
   if (isNew && f && (f.type === "fillet" || f.type === "chamfer") && !f.edges.length) {
     deleteFeature(id);
     toast(`${f.name} was not kept: no edges were chosen`, 3200);
+    return;
+  }
+  if (isNew && f && (f.type === "shell" || f.type === "draft") && !f.faces.length) {
+    deleteFeature(id);
+    toast(`${f.name} was not kept: no faces were chosen`, 3200);
     return;
   }
   renderAll();
@@ -3202,6 +3244,19 @@ let renaming: { id: string; draft: string; fresh: boolean } | null = null;
 /** The feature last scrolled into view in the list, so that the list follows a pick in the view but not every redraw. */
 let revealedFeature: string | null = null;
 
+/** The feature list of an empty part: how a part begins, with a way into each start. */
+function startCard(): HTMLElement {
+  return h(
+    "div",
+    { class: "empty startcard" },
+    h("p", {}, "No features yet. A part begins with a profile, a flat outline drawn on a plane. Extrude then turns the profile into a solid."),
+    h("button", { class: "btn primary", "data-key": "start-profile", title: "Pick a plane, then draw the outline (S)", onclick: () => toolSketch() }, "Draw a Profile"),
+    h("button", { class: "btn", "data-key": "start-tour", title: "A short tutorial that makes a small part step by step", onclick: () => startTour("part") }, "Tutorial: Make a Part"),
+    h("button", { class: "btn", "data-key": "start-open", title: "Open a Mill, STEP, SolidWorks, DXF or SVG file", onclick: () => $("fileinput").click() }, "Open a File…"),
+    h("p", { class: "note" }, "Press ? for the list of keys."),
+  );
+}
+
 function renderTree(): void {
   if (asm.active) return;
   if (twodInView()) return renderLayers();
@@ -3210,9 +3265,7 @@ function renderTree(): void {
   el.innerHTML = "";
   el.classList.remove("nested", "layers");
   if (features().length === 0) {
-    el.append(
-      h("div", { class: "empty" }, "No features yet."),
-    );
+    el.append(state.mode.kind === "idle" && !tour ? startCard() : h("div", { class: "empty" }, "No features yet."));
     return;
   }
   const list = features();
@@ -3422,9 +3475,11 @@ function materialRow(volumeMm3: number): HTMLElement {
     const v = select.value;
     if (v === "") edit(() => (state.doc.material = undefined));
     else if (v === "custom") {
-      const text = prompt("Density in g/cm³", String(mat?.density ?? 2.7));
-      const rho = text === null ? null : evalNumber(text);
-      if (rho && rho > 0) edit(() => (state.doc.material = { name: "Custom", density: rho }));
+      // A material of its own: the density is typed in the field that then shows under the menu.
+      edit(() => (state.doc.material = { name: "Custom", density: mat?.density ?? 2.7 }));
+      renderPartInfo();
+      (document.querySelector('[data-key="density"]') as HTMLInputElement | null)?.select();
+      return;
     } else {
       const rho = ALL_MATERIALS.find((m) => m.name === v)!.density;
       edit(() => (state.doc.material = { name: v, density: rho }));
@@ -3436,7 +3491,23 @@ function materialRow(volumeMm3: number): HTMLElement {
     h("div", { class: "matprop", title }, h("i", {}, sym), h("span", { class: "eq" }, "="), h("b", {}, value), h("span", { class: "u" }, unit));
   const mass = mat ? h("div", { class: "matmass" }, "Mass ", h("b", {}, fmtMass((volumeMm3 / 1000) * mat.density))) : null;
   const props = mat ? h("div", { class: "matprops", title: known ? `Source: ${known.source}` : "" }) : null;
-  if (mat && props) {
+  if (mat && props && !known) {
+    // A material that is not in the library: its density is typed here.
+    const rho = h("input", { class: "matrho", "data-key": "density", value: fmtNum(mat.density, 3), title: "Density of this material, g/cm³" }) as HTMLInputElement;
+    rho.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") rho.blur();
+    });
+    rho.addEventListener("change", () => {
+      const v = evalNumber(rho.value);
+      rho.classList.toggle("bad", !(v !== null && v > 0));
+      if (v !== null && v > 0) {
+        edit(() => (state.doc.material = { ...mat, density: v }));
+        renderPartInfo();
+      }
+    });
+    props.append(h("label", { class: "matprop", title: "Density" }, h("i", {}, "ρ"), h("span", { class: "eq" }, "="), rho, h("span", { class: "u" }, "g/cm³")));
+  } else if (mat && props) {
     props.append(prop("ρ", fmtNum(mat.density, 3), "g/cm³", "Density"));
     if (known?.modulus) props.append(prop("E", fmtNum(known.modulus, 3), "GPa", "Young's modulus"));
     if (known?.cte !== undefined) props.append(prop("α", fmtNum(known.cte, 2), "× 10⁻⁶ K⁻¹", "Linear thermal expansion near room temperature"));
@@ -3978,6 +4049,11 @@ function endField(blind: string, f: { throughAll?: boolean; upToNext?: boolean; 
       }),
   );
   field.title = "Up to next: for a cut, through the first material in the way, stopping where the cut comes out; for an add, from the profile until the extrusion meets the part. Up to face: to the surface of a face you pick, carried on past its edges";
+  // Three or four choices are too wide for one row of the panel.
+  if (options.length > 2) {
+    field.classList.add("stack");
+    field.querySelector(".seg")?.classList.add("rows");
+  }
   return field;
 }
 
@@ -5522,7 +5598,7 @@ function setupGizmo(): void {
 // ---------- shortcut sheet ----------
 
 /** The keys that work in the workspace on screen: the part tools, a profile being drawn, or an assembly. */
-function shortcutList(): { title: string; rows: [string, string][] }[] {
+function shortcutList(): { title: string; rows: [string, string][]; note?: string }[] {
   const view: [string, string][] = [["Space", "Fit the view"], ["0 1 2 3", "Isometric, front, top, right view"], ["Drag", "Orbit"], ["Shift + drag", "Pan"], ["Scroll", "Zoom"]];
   const file: [string, string][] = [["⌘Z  ⇧⌘Z", "Undo, redo"], ["⌘S  ⇧⌘S", "Save, save as"], ["⌘O", "Open"], ["?", "This sheet"]];
   if (asm.active) {
@@ -5540,7 +5616,7 @@ function shortcutList(): { title: string; rows: [string, string][] }[] {
     ];
   }
   return [
-    { title: "Part", rows: [["S", "Profile"], ["E  C", "Extrude, cut"], ["F", "Fillet the selected edges"], ["H", "Hole"], ["P", "Push/Pull the selected face"], ["M", "Measure"], ["Click a face", "Edit the feature that made the face"], ["Double-click a face", "Draw a profile on the face"], ["Shift + click", "Add to the selection"], ["Delete", "Delete the feature selected in the list"], ["Esc", "Drop the selection"]] },
+    { title: "Part", rows: [["S", "Profile"], ["E", "Extrude"], ["C", "Extrude as a cut"], ["F", "Fillet the selected edges"], ["H", "Hole"], ["P", "Push/Pull the selected face"], ["M", "Measure"], ["Click a face", "Edit the feature that made the face"], ["Double-click a face", "Draw a profile on the face"], ["Shift + click", "Add to the selection"], ["Delete", "Delete the feature selected in the list"], ["Esc", "Drop the selection"]], note: "The other tools, Revolve, Chamfer, Shell, Pattern and Mirror among them, start from the toolbar. While a profile is drawn, ? lists the keys for drawing." },
     { title: "View", rows: view },
     { title: "File", rows: file },
   ];
@@ -5556,6 +5632,7 @@ function toggleHelp(on?: boolean): void {
   for (const group of shortcutList()) {
     const col = h("div", { class: "helpcol" }, h("h4", {}, group.title));
     for (const [keys, what] of group.rows) col.append(h("div", { class: "helprow" }, h("kbd", {}, keys), h("span", {}, what)));
+    if (group.note) col.append(h("div", { class: "helpnote", "data-key": "help-note" }, group.note));
     panel.append(col);
   }
   // The last column ends with the ways into the tutorials (in the desktop app, also Window > Quick Tutorial and
@@ -5665,8 +5742,12 @@ function startTour(kind: TourKind = "quick"): void {
             title: "The end of the tutorial",
             text: "The plate and the assembly stay open in their tabs, for more tries. Window > Help, or the ? key, lists the keys of the tools.",
           },
-      onClose: () => (tour = null),
+      onClose: () => {
+        tour = null;
+        renderTree(); // the start card of an empty part comes back
+      },
     });
+    renderTree(); // the start card stands aside while the tutorial runs
   });
 }
 
@@ -6547,7 +6628,7 @@ function tourSteps(): TourStep[] {
       tab: "assembly",
       done: () => asm.overlapsFound !== null,
       text() {
-        const found = asm.overlapsFound;
+        const found = asm.overlapsFound?.filter((o) => !o.failed);
         if (found) {
           const more = " The Tools menu also checks the clearance between parts and the alignment of holes.";
           if (!found.length) return `No two parts share volume.${more}`;
@@ -8365,7 +8446,7 @@ async function sendAsmAssist(request: string, say: (text: string, cls?: string) 
   const system = assemblySystemPrompt(ALL_MATERIALS.map((m) => m.name));
   const talk = talkOf();
   const file = asm.filePath ? `The assembly file: ${asm.filePath}\n` : "";
-  const asked = `${earlierText(talk)}${file}${asm.assistSummary(request)}\n\nRequest: ${request}`;
+  const asked = `${earlierText(talk)}${file}${fileData(asm.assistSummary(request))}\n\nRequest: ${request}`;
   // An answer Mill cannot use, or a changed part that does not build, goes back to Claude with the problem.
   const ROUNDS = 3;
   let prompt = asked;
@@ -8633,7 +8714,14 @@ const linkInView = (): Tab["link"] => tabs.find((q) => q.id === activeTab)?.link
  * True if the part in view holds work that a file does not: something was changed here since the part was opened,
  * saved or made. A part of an assembly, open in a tab of its own, keeps its changes in the assembly.
  */
-const partEdited = (): boolean => (twodInView() ? twodEdited() : !linkInView() && state.undo.length > 0 && features().length > 0 && JSON.stringify(state.doc) !== state.savedJson);
+const partEdited = (): boolean => (twodInView() ? twodEdited() : !linkInView() && features().length > 0 && partChanged());
+/** True if the part in view differs from the part as opened, made or last saved. */
+const partChanged = (): boolean => JSON.stringify(state.doc) !== state.savedJson;
+/** A part opened from a file that is not a part file (STEP, SolidWorks) becomes the measure of later changes once the holes are found and the part is laid on the ground. */
+function importSettled(): void {
+  state.savedJson = JSON.stringify(state.doc);
+  updateTitle();
+}
 
 /** Hand the part in view to the assembly the part belongs to (a linked tab that is being left or closed). */
 function sendLinked(t: Tab): void {
@@ -8768,6 +8856,7 @@ async function settleInView(): Promise<void> {
 /** Write the workspace in view into its tab record. An assembly is put aside by this; a part stays in `state`. */
 function stashInView(): void {
   const t = tabs.find((q) => q.id === activeTab)!;
+  keepTab(t);
   if (asm.open) {
     t.kind = "assembly";
     t.name = asm.asm!.name || "Assembly";
@@ -8784,9 +8873,23 @@ function stashInView(): void {
   }
 }
 
-/** Bring a tab into view from its record. */
+/**
+ * Keep the document in view, as its tab is put aside, under a key of its own: the autosave holds only the tab in view.
+ * A part of an assembly that is unchanged is left out (the assembly holds the part), and so is a document too large to keep.
+ */
+function keepTab(t: Tab): void {
+  const key = TAB_AUTOSAVE + t.id;
+  syncTwoD();
+  const weight = asm.open ? asm.weight() : features().reduce((n, f) => n + (f.type === "import" ? f.data.length : 0), 0);
+  if (weight > AUTOSAVE_LIMIT || (!asm.open && t.link && !partChanged())) forget(key);
+  else keep(key, asm.open ? asm.text() : JSON.stringify(state.doc));
+  keep(TAB_ORDER_KEY, JSON.stringify(tabs.map((q) => q.id)));
+}
+
+/** Bring a tab into view from its record. Its document is the autosave again. */
 async function showTab(t: Tab): Promise<void> {
   activeTab = t.id;
+  forget(TAB_AUTOSAVE + t.id);
   if (t.kind === "assembly" && t.asm) {
     const s = t.asm;
     t.asm = undefined;
@@ -8877,7 +8980,9 @@ function closeTab(id: string = activeTab): Promise<void> {
     if (freed.length) toast(`${freed.length === 1 ? `${freed[0].name} is` : `${freed.length} parts are`} no longer tied to the assembly`, 4200);
     // An assembly closed while put aside: the kernel lets go of its parts.
     if (!inView && tabs[k].asm) void kernel.forgetParts(tabs[k].asm!.asm.parts.map((p) => p.id));
+    forget(TAB_AUTOSAVE + id);
     tabs.splice(k, 1);
+    keep(TAB_ORDER_KEY, JSON.stringify(tabs.map((q) => q.id)));
     if (!inView) return renderTabs();
     asm.close();
     if (!tabs.length) tabs.push({ id: newId("tab"), kind: "part", name: "Untitled", edited: false });
@@ -8928,7 +9033,6 @@ function setDocument(doc: PartDocument, opts: { fit?: boolean; filePath?: string
   if (twodActive()) leaveTwoD();
   state.doc = doc;
   state.filePath = opts.filePath ?? null;
-  state.savedJson = opts.session ? opts.session.savedJson : opts.filePath ? JSON.stringify(doc) : "";
   state.undo = opts.session?.undo ?? [];
   state.redo = opts.session?.redo ?? [];
   state.sel = [];
@@ -8940,15 +9044,20 @@ function setDocument(doc: PartDocument, opts: { fit?: boolean; filePath?: string
   native?.setUnits?.(doc.units);
   renderFileButtons();
   $<HTMLInputElement>("docname").value = doc.name;
+  // The document as it comes in is the measure of later changes. A tab brought back into view keeps its own.
+  const opened = (): void => void (state.savedJson = opts.session ? opts.session.savedJson : JSON.stringify(state.doc));
   if (doc.twod) {
     // A 2D design has no solid to build: the profile editor opens at once, on the shapes of the design.
     state.result = null;
     viewer.setResult(null);
     enterTwoD();
+    syncTwoD();
+    opened();
     autosave();
     docBuilt = Promise.resolve();
     return;
   }
+  opened();
   autosave();
   renderAll();
   const view = opts.view ?? opts.session?.view;
@@ -8966,7 +9075,8 @@ function newAssembly(): Promise<void> {
   // The assembly opens in its own tab. A part in view, if the part has features, becomes the first part (a copy);
   // the untouched start part counts as empty.
   const first = asm.open || untouchedStart() ? emptyDocument() : (JSON.parse(JSON.stringify(state.doc)) as PartDocument);
-  return inNewTab(() => asm.start(assemblyFromPart(first))).then(() => toast(first.features.length ? `New assembly with ${first.name}. Add Part brings in more parts` : "New assembly. Add Part brings in a part file", 4200));
+  // As a new part does, the new assembly counts as unchanged until the first edit.
+  return inNewTab(() => asm.start(assemblyFromPart(first), { saved: true })).then(() => toast(first.features.length ? `New assembly with ${first.name}. Add Part brings in more parts` : "New assembly. Add Part brings in a part file", 4200));
 }
 
 /** A new, empty part in its own tab. */
@@ -9008,7 +9118,8 @@ function safeName(): string {
 export function parseDocument(text: string): PartDocument {
   const doc = JSON.parse(text);
   if (doc?.format === "mill-2d") return twodToPart(parseTwoD(text));
-  if (!doc || doc.format !== "mill-part" || !Array.isArray(doc.features)) throw new Error("This is not a Mill part file");
+  const bad = partProblem(doc);
+  if (bad) throw new Error(bad);
   return doc as PartDocument;
 }
 
@@ -9064,8 +9175,8 @@ function openText(name: string, text: string, filePath: string | null = null, no
   try {
     // A file opens in its own tab; the tab in view is used only if that tab is an empty part.
     if (isAssemblyText(text)) {
-      const doc = parseAssembly(text);
-      void inNewTab(() => asm.start(doc, { filePath }));
+      const { doc, notes } = readMillAssembly(text);
+      void inNewTab(() => asm.start(doc, { filePath })).then(() => notes.length && toast(`${notes.join(". ")}.`, 9000));
       return;
     }
     // A flat drawing (DXF or SVG) comes in as the shapes of one profile, ready to extrude.
@@ -9093,6 +9204,7 @@ function openText(name: string, text: string, filePath: string | null = null, no
           setDocument({ ...emptyDocument(base), features: [imp] });
           if (identifyHolesOnImport()) holes = await importHoles();
           await layOnGround();
+          importSettled();
         }).then(() => toast(`Imported ${name}${note}${holesNote(holes)}`, note ? 7000 : undefined));
       }
       return;
@@ -9132,23 +9244,52 @@ async function layOnGround(): Promise<void> {
 // STEP text, which comes in as any STEP file does. The work runs in a worker of its own.
 
 const isSldprt = (name: string) => /\.sldprt$/i.test(name);
-let sldWorker: Worker | null = null;
+/** The worker that converts SolidWorks parts, and how to fail each request it has in hand. */
+let sldWorker: { w: Worker; waiting: Map<number, (err: Error) => void> } | null = null;
 let sldSeq = 0;
+/** A conversion that runs longer than this is stopped. */
+const SLD_LIMIT = 5 * 60000;
+
+/** End the worker: each request in hand fails with `err`, and the next request starts a new worker. */
+function stopSldWorker(one: NonNullable<typeof sldWorker>, err: Error): void {
+  one.w.terminate();
+  if (sldWorker === one) sldWorker = null;
+  for (const fail of [...one.waiting.values()]) fail(err);
+  one.waiting.clear();
+}
 
 /** The STEP text of a SolidWorks part, and the converter's warnings. */
 function sldprtStep(name: string, bytes: Uint8Array): Promise<{ step: string; warnings: string[]; surfaces?: number }> {
-  if (!sldWorker) sldWorker = new Worker(new URL("./sldprt/worker.ts", import.meta.url), { type: "module" });
-  const w = sldWorker;
+  if (!sldWorker) {
+    const one = { w: new Worker(new URL("./sldprt/worker.ts", import.meta.url), { type: "module" }), waiting: new Map<number, (err: Error) => void>() };
+    // A worker that stops (out of memory, for one) would leave the request waiting with no word.
+    one.w.addEventListener("error", (ev) => {
+      ev.preventDefault();
+      stopSldWorker(one, new Error(ev.message || "the converter stopped"));
+    });
+    sldWorker = one;
+  }
+  const one = sldWorker;
   const id = ++sldSeq;
   return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => stopSldWorker(one, new Error(`the conversion took longer than ${SLD_LIMIT / 60000} minutes and was stopped`)), SLD_LIMIT);
+    const done = () => {
+      clearTimeout(timer);
+      one.w.removeEventListener("message", on);
+      one.waiting.delete(id);
+    };
     const on = (ev: MessageEvent) => {
       if (ev.data?.id !== id) return;
-      w.removeEventListener("message", on);
+      done();
       if (ev.data.ok) resolve(ev.data);
       else reject(Object.assign(new Error(ev.data.message), { code: ev.data.code }));
     };
-    w.addEventListener("message", on);
-    w.postMessage({ id, name, bytes });
+    one.waiting.set(id, (err) => {
+      done();
+      reject(err);
+    });
+    one.w.addEventListener("message", on);
+    one.w.postMessage({ id, name, bytes });
   });
 }
 
@@ -9203,11 +9344,17 @@ function holesNote(h: HolesMade): string {
   return t;
 }
 
+/** The notes of the SolidWorks feature reader (how each extrude, cut and revolve was settled) go to the log of the desktop app. */
+function logImportNotes(name: string, f: { notes: string[] }): void {
+  for (const n of f.notes) native?.log?.("note", `${name}: ${n}`);
+}
+
 async function openSldprt(name: string, bytes: Uint8Array): Promise<void> {
   toast(`Reading ${name}…`, 600000);
   let why = "";
   try {
     const f = await kernel.sldprtFeatures(bytes);
+    logImportNotes(name, f);
     if (f.ok) {
       const base = name.replace(/\.[^.]+$/, "");
       let holes: HolesMade = { cuts: [], solid: 0, left: 0 };
@@ -9215,6 +9362,7 @@ async function openSldprt(name: string, bytes: Uint8Array): Promise<void> {
         setDocument({ ...emptyDocument(base), features: f.features });
         if (identifyHolesOnImport()) holes = await importHoles();
         await layOnGround();
+        importSettled();
       }).then(() => toast(`Opened ${name} as editable features${holesNote(holes)}`, 5000));
       return;
     }
@@ -9252,6 +9400,7 @@ async function sldprtDocument(name: string, bytes: Uint8Array): Promise<{ doc: P
   let why = "";
   try {
     const f = await kernel.sldprtFeatures(bytes);
+    logImportNotes(name, f);
     if (f.ok) return { doc: { ...emptyDocument(base), features: f.features }, features: true, why };
     if (f.failed) why = f.failed.name ? `the features stop at ${f.failed.name}: ${f.failed.reason}` : f.failed.reason;
   } catch (err: any) {
@@ -9746,12 +9895,12 @@ async function exportFile(kind: ExportKind): Promise<void> {
   if (kind === "print") return togglePrint(true);
   if (asm.active) {
     if (kind === "step") return asm.exportSTEP();
-    if (kind === "glb") return asm.exportGLB();
+    if (kind === "glb" || kind === "stl" || kind === "3mf" || kind === "obj") return asm.exportMesh(kind);
     if (kind === "bom") return asm.exportBom();
     if (kind === "drawing") return asm.openDrawing();
     if (kind === "drawing-pdf") return asm.exportDrawing("pdf");
     if (kind === "drawing-dxf") return asm.exportDrawing("dxf");
-    return void toast("A whole assembly exports as STEP, as GLB or as a drawing. For other formats, open a part of the assembly and export the part", 4200);
+    return void toast("A whole assembly exports as STEP, STL, 3MF, OBJ, GLB or a drawing. For other formats, open a part of the assembly and export the part", 4200);
   }
   if (kind === "bom") return void toast("A parts list belongs to an assembly. Start one with File > New Assembly", 4200);
   try {
@@ -9930,6 +10079,8 @@ function openHatchMenu(): void {
     const s = evalLength(spacing.value);
     const a = Number(angle.value);
     if (pattern.value !== "none" && (s === null || !(s > 0))) return void toast("Give a spacing greater than zero");
+    const least = minHatchSpacing(regionLoops(sketcher.profiles, i));
+    if (pattern.value !== "none" && s! < least) return void toast(`That spacing gives more than ${HATCH_MAX_LINES.toLocaleString("en-US")} lines across this shape. Give ${fmtLen(least)} ${getLengthUnit()} or more`, 5000);
     if (!Number.isFinite(a)) return void toast("Give an angle in degrees");
     closeMenu();
     twodEdit(() => {
@@ -10140,7 +10291,10 @@ function openExportMenu(): void {
       entry("Movie", "An orbit, or a section sweeping across", () => openMovieMenu()),
       h("hr"),
       entry("STEP", "Each part as a named solid", () => void asm.exportSTEP()),
-      entry("GLB", "Colored mesh, for the web and slides", () => void asm.exportGLB()),
+      entry("STL", "Mesh of the parts in their places, for 3D printing", () => void asm.exportMesh("stl")),
+      entry("3MF", "Each part once, placed as in the assembly, in millimeters", () => void asm.exportMesh("3mf")),
+      entry("OBJ", "One object for each placed part, for graphics programs", () => void asm.exportMesh("obj")),
+      entry("GLB", "Colored mesh, for the web and slides", () => void asm.exportMesh("glb")),
       h("hr"),
       entry("Drawing", "Views, parts list and balloons, as PDF or DXF", () => void asm.openDrawing()),
       h("hr"),
@@ -10199,7 +10353,7 @@ function openExportMenu(): void {
 
 // The exports of a part and of an assembly, as the Export menu of the desktop app lists them (electron/main.cjs).
 const PART_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "stl", "3mf", "obj", "glb", "ply", "dxf-face", "dxf-sketch", "dxf-top", "dxf-front", "dxf-right", "drawing", "flat"];
-const ASSEMBLY_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "glb", "drawing", "bom"];
+const ASSEMBLY_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "stl", "3mf", "obj", "glb", "drawing", "bom"];
 const TWOD_EXPORTS: ExportKind[] = ["twod-dxf", "twod-svg", "twod-pdf", "twod-sheet-dxf"];
 let sentExportState = "";
 /**
@@ -10333,19 +10487,9 @@ function runCommand(command: string, arg: any): void {
       if (typing) document.execCommand("redo");
       else redo();
       break;
-    case "last-session": {
-      void recall(LAST_SESSION_KEY).then((saved) => {
-        if (!saved) return void toast("There is no part from an earlier session");
-        if (state.mode.kind === "sketch") finishSketch(false);
-        try {
-          if (isAssemblyText(saved)) void asm.start(parseAssembly(saved), { saved: false });
-          else setDocument(parseDocument(saved), { fit: true });
-        } catch (err: any) {
-          toast(String(err?.message ?? err), 4000);
-        }
-      });
+    case "last-session":
+      void reopenLastSession();
       break;
-    }
     case "default-part":
       if (state.mode.kind === "sketch") finishSketch(false);
       if (asm.open ? !asm.edited || !asm.asm!.instances.length || confirm("Open the default part? The assembly has changes that are not saved.") : !features().length || confirm("Open the default part? The current part is kept only if the part was saved.")) void loadDefaultPart();
@@ -10397,20 +10541,17 @@ function cancelMode(): void {
 function setupKeyboard(): void {
   window.addEventListener("keydown", (ev) => {
     const t = ev.target as HTMLElement;
-    // A check box holds no text: keys pressed after a click on one are shortcuts, not typing.
-    const typing = t && ((t.tagName === "INPUT" && (t as HTMLInputElement).type !== "checkbox") || t.tagName === "TEXTAREA");
+    // A check box holds no text: keys pressed after a click on one are shortcuts, not typing. A text field keeps its own
+    // undo and redo. A menu in focus takes letters and arrows to choose an entry; Esc still closes the panel.
+    const field = !!t && ((t.tagName === "INPUT" && (t as HTMLInputElement).type !== "checkbox") || t.tagName === "TEXTAREA" || t.isContentEditable);
+    const typing = field || (t?.tagName === "SELECT" && ev.key !== "Escape");
     const mod = ev.metaKey || ev.ctrlKey;
     const key = ev.key.toLowerCase();
-    if (mod && key === "z") {
-      if (typing) return;
+    if (mod && (key === "z" || key === "y")) {
+      if (field) return;
       ev.preventDefault();
-      if (ev.shiftKey) redo();
+      if (key === "y" || ev.shiftKey) redo();
       else undo();
-      return;
-    }
-    if (mod && key === "y") {
-      ev.preventDefault();
-      redo();
       return;
     }
     if (mod && key === "s") {
@@ -10459,6 +10600,7 @@ function setupKeyboard(): void {
         guide = null;
         renderInspector();
       }
+      else if (dropFresh()) return;
       else if (state.sel.length) {
         state.sel = [];
         viewer.setSelection([]);
@@ -10555,6 +10697,7 @@ function foldLeft(on: boolean): void {
 }
 
 async function main(): Promise<void> {
+  scrollHint($("inspector"));
   setupViewportEvents();
   setupHandle();
   setupGizmo();
@@ -10649,6 +10792,7 @@ async function main(): Promise<void> {
   }
   $<HTMLInputElement>("docname").value = state.doc.name;
   if ((state.doc.units as string) !== "in") state.doc.units = "mm";
+  state.savedJson = JSON.stringify(state.doc);
   setLengthUnit(state.doc.units);
   native?.setUnits?.(state.doc.units);
   native?.setIdentifyHoles?.(identifyHolesOnImport());
@@ -10673,7 +10817,7 @@ async function main(): Promise<void> {
   }
   // Every launch starts with an empty part. The part of the last session is kept aside if it holds work (File > Reopen
   // Last Session). (Tests ask for the old part after a reload with ?empty in the address.)
-  if (!testStart && lastSaved) await keepLastSession(lastSaved);
+  if (!testStart) await keepLastSession(lastSaved);
   state.ready = true;
   $("loading").classList.add("done");
   if (state.doc.twod) {
@@ -10689,22 +10833,73 @@ async function main(): Promise<void> {
   native?.log?.("ready");
 }
 
-/** Keeps the part or assembly of the last session for File > Reopen Last Session, if it holds work. */
-async function keepLastSession(saved: string): Promise<void> {
-  try {
-    if (isAssemblyText(saved)) {
-      if (parseAssembly(saved).instances.length) keep(LAST_SESSION_KEY, saved);
-      return;
+/**
+ * Keeps the documents of the last session that hold work, for File > Reopen Last Session: the tab that was in view
+ * (the autosave) and the tabs put aside. The autosaves of the tabs put aside are then let go.
+ */
+async function keepLastSession(saved: string | null): Promise<void> {
+  const order: string[] = (() => {
+    try {
+      return JSON.parse(localStorage.getItem(TAB_ORDER_KEY) ?? "[]");
+    } catch {
+      return [];
     }
-    const was = parseDocument(saved);
-    if (!was.features.length || (was.twod && !shapesOf(was).profiles.length)) return;
-    // The sample plate as an earlier version of Mill opened it at launch, unchanged, is not work to keep.
-    const sample = await fetch("default-part.mill").then((r) => (r.ok ? r.text() : "")).catch(() => "");
-    if (sample && JSON.stringify(was.features) === JSON.stringify(parseDocument(sample).features)) return;
-    keep(LAST_SESSION_KEY, saved);
-  } catch {
-    /* an unreadable session is not worth keeping */
+  })();
+  const rank = (key: string) => (order.indexOf(key.slice(TAB_AUTOSAVE.length)) + order.length + 1) % (order.length + 1);
+  const keys = keysWith(TAB_AUTOSAVE).sort((a, b) => rank(a) - rank(b));
+  const aside = (await Promise.all(keys.map((k) => recall(k)))).filter((t): t is string => t !== null);
+  const sample = await fetch("default-part.mill").then((r) => (r.ok ? r.text() : "")).catch(() => "");
+  const work = (text: string): boolean => {
+    try {
+      if (isAssemblyText(text)) return parseAssembly(text).instances.length > 0;
+      const was = parseDocument(text);
+      if (!was.features.length || (was.twod && !shapesOf(was).profiles.length)) return false;
+      // The sample plate as an earlier version of Mill opened it at launch, unchanged, is not work to keep.
+      return !sample || JSON.stringify(was.features) !== JSON.stringify(parseDocument(sample).features);
+    } catch {
+      return false; // an unreadable document is not worth keeping
+    }
+  };
+  const kept = [...aside, ...(saved !== null ? [saved] : [])].filter(work);
+  if (kept.length) {
+    keep(LAST_SESSION_KEY, kept[kept.length - 1]);
+    if (kept.length > 1) keep(LAST_TABS_KEY, JSON.stringify(kept.slice(0, -1)));
+    else forget(LAST_TABS_KEY);
   }
+  for (const k of keys) forget(k);
+  forget(TAB_ORDER_KEY);
+}
+
+/** File > Reopen Last Session: the documents of the last session, each in a tab, with the tab that was in view last. */
+async function reopenLastSession(): Promise<void> {
+  const saved = await recall(LAST_SESSION_KEY);
+  if (!saved) return void toast("There is no part from an earlier session");
+  let more: string[] = [];
+  try {
+    more = JSON.parse((await recall(LAST_TABS_KEY)) ?? "[]");
+  } catch {
+    /* the tabs put aside are lost; the tab in view still opens */
+  }
+  let failed = "";
+  for (const text of [...more, saved]) {
+    try {
+      if (isAssemblyText(text)) {
+        const { doc, notes } = readMillAssembly(text);
+        await inNewTab(() => asm.start(doc, { saved: false }));
+        if (notes.length) failed = `${notes.join(". ")}.`;
+      } else {
+        const doc = parseDocument(text);
+        await inNewTab(() => {
+          setDocument(doc, { fit: true });
+          state.savedJson = ""; // the work of the last session is in no file
+          updateTitle();
+        });
+      }
+    } catch (err: any) {
+      failed = String(err?.message ?? err);
+    }
+  }
+  if (failed) toast(failed, 4000);
 }
 
 /** Open the part that ships with the app (public/default-part.mill). */

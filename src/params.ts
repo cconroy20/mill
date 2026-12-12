@@ -175,11 +175,17 @@ export function hasExprs(doc: PartDocument): boolean {
   return doc.features.some((f) => f.exprs || (f.type === "sketch" && (f.dims?.some((d) => d.expr) || f.profiles.some((p) => p.exprs))));
 }
 
-/** Rename a parameter everywhere an expression uses the name. */
+/** Rename a parameter everywhere an expression uses the name, the configurations not in use included. */
 export function renameParam(doc: PartDocument, from: string, to: string): void {
   const re = new RegExp(`(?<![A-Za-z0-9_.])${from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_])`, "gi");
   const fix = (s: string) => s.replace(re, to);
   for (const p of doc.params ?? []) p.expr = fix(p.expr);
+  // A configuration names each parameter and holds an expression for the parameter, which may use the old name.
+  for (const c of doc.configs ?? []) {
+    const next: Record<string, string> = {};
+    for (const [k, v] of Object.entries(c.params)) next[k.toLowerCase() === from.toLowerCase() ? to : k] = fix(v);
+    c.params = next;
+  }
   for (const f of doc.features) {
     const exprs = (f as { exprs?: Record<string, string> }).exprs;
     if (exprs) for (const k of Object.keys(exprs)) exprs[k] = fix(exprs[k]);

@@ -14,12 +14,20 @@ export interface BSpline {
 }
 
 /**
- * The curve of a spline segment. `through` holds the interior points: the curve passes through the point a of the
- * segment, these, and the point b. A BSpline runs from its first pole (point a) to its last (point b).
+ * A spline through points: the curve passes through the point a of the segment, the interior points `through`, and
+ * the point b. `ends`, when given, holds the unit directions of the curve at a and at b (both in the direction from a
+ * to b). A closed spline is drawn as two segments that share one direction at each join, so the joins stay smooth
+ * when any point moves.
  */
-export type SplineData = { through: V2[] } | BSpline;
+export interface ThroughSpline {
+  through: V2[];
+  ends?: [V2, V2];
+}
 
-export const isThrough = (s: SplineData): s is { through: V2[] } => "through" in s;
+/** The curve of a spline segment: through points, or an exact BSpline from its first pole (point a) to its last (point b). */
+export type SplineData = ThroughSpline | BSpline;
+
+export const isThrough = (s: SplineData): s is ThroughSpline => "through" in s;
 
 /** The full knot vector: each knot repeated by its multiplicity. */
 function fullKnots(bs: BSpline): number[] {
@@ -172,18 +180,113 @@ export function closestOnSpline(bs: BSpline, q: V2): { u: number; p: V2; dist: n
   return { u, p, dist: Math.hypot(p[0] - q[0], p[1] - q[1]) };
 }
 
+/** Centripetal parameters of the points on [0, 1], so that the curve does not loop between close points. */
+function centripetal(pts: V2[]): number[] {
+  const t = [0];
+  for (let i = 1; i < pts.length; i++) t.push(t[i - 1] + Math.sqrt(Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) || 1e-9));
+  return t.map((v) => v / t[t.length - 1]);
+}
+
+/** Solves A x = b for the two columns of b at once, by elimination with partial pivoting; rows are [...A, bx, by]. */
+function solveRows(rows: number[][]): V2[] {
+  const n = rows.length;
+  for (let c = 0; c < n; c++) {
+    let piv = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(rows[r][c]) > Math.abs(rows[piv][c])) piv = r;
+    [rows[c], rows[piv]] = [rows[piv], rows[c]];
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const f = rows[r][c] / rows[c][c];
+      if (f !== 0) for (let q = c; q < n + 2; q++) rows[r][q] -= f * rows[c][q];
+    }
+  }
+  return rows.map((row, i) => [row[n] / row[i], row[n + 1] / row[i]] as V2);
+}
+
+/** Distinct knots and their multiplicities, from the full knot vector. */
+function compactKnots(kn: number[]): { knots: number[]; mults: number[] } {
+  const knots: number[] = [];
+  const mults: number[] = [];
+  for (const k of kn) {
+    if (knots.length && Math.abs(knots[knots.length - 1] - k) < 1e-12) mults[mults.length - 1]++;
+    else {
+      knots.push(k);
+      mults.push(1);
+    }
+  }
+  return { knots, mults };
+}
+
+/**
+ * The cubic B-spline through the points with given unit directions at the two ends (The NURBS Book, 9.2.2): two
+ * poles more than points, the first and last spans set by the directions, scaled by the length of the chords.
+ */
+function interpolateEnds(pts: V2[], e0: V2, e1: V2): BSpline {
+  const n = pts.length - 1;
+  const p = 3;
+  const N = n + 3;
+  const ts = centripetal(pts);
+  let chord = 0;
+  for (let i = 1; i <= n; i++) chord += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  const kn: number[] = new Array(p + 1).fill(0);
+  for (let j = 1; j <= n - p + 2; j++) {
+    let s = 0;
+    for (let i = j - 1; i <= j + p - 2; i++) s += ts[i];
+    kn.push(s / p);
+  }
+  for (let i = 0; i <= p; i++) kn.push(1);
+  const row = () => new Array(N + 2).fill(0);
+  const rows: number[][] = [];
+  const first = row();
+  first[0] = 1;
+  first[N] = pts[0][0];
+  first[N + 1] = pts[0][1];
+  rows.push(first);
+  const f0 = (kn[p + 1] / p) * chord;
+  const d0 = row();
+  d0[0] = -1;
+  d0[1] = 1;
+  d0[N] = e0[0] * f0;
+  d0[N + 1] = e0[1] * f0;
+  rows.push(d0);
+  for (let k = 1; k < n; k++) {
+    const r = row();
+    const at = span(kn, p, N, ts[k]);
+    const basis = basisFunctions(kn, p, at, ts[k]);
+    for (let j = 0; j <= p; j++) r[at - p + j] = basis[j];
+    r[N] = pts[k][0];
+    r[N + 1] = pts[k][1];
+    rows.push(r);
+  }
+  const f1 = ((1 - kn[N - 1]) / p) * chord;
+  const d1 = row();
+  d1[N - 2] = -1;
+  d1[N - 1] = 1;
+  d1[N] = e1[0] * f1;
+  d1[N + 1] = e1[1] * f1;
+  rows.push(d1);
+  const last = row();
+  last[N - 1] = 1;
+  last[N] = pts[n][0];
+  last[N + 1] = pts[n][1];
+  rows.push(last);
+  const poles = solveRows(rows);
+  poles[0] = [pts[0][0], pts[0][1]];
+  poles[N - 1] = [pts[n][0], pts[n][1]];
+  return { degree: p, poles, ...compactKnots(kn) };
+}
+
 /**
  * The cubic B-spline through the points (fewer points give a line or a parabola): centripetal parameters and
- * knots by averaging (The NURBS Book, 9.2.1), so the curve does not loop between close points.
+ * knots by averaging (The NURBS Book, 9.2.1), so the curve does not loop between close points. With `ends`, the
+ * curve leaves the first point and reaches the last in the given directions.
  */
-export function interpolate(pts: V2[]): BSpline {
+export function interpolate(pts: V2[], ends?: [V2, V2]): BSpline {
   const n = pts.length - 1;
   if (n < 1) throw new Error("A spline needs two points");
+  if (ends) return interpolateEnds(pts, ends[0], ends[1]);
   const deg = Math.min(3, n);
-  const t = [0];
-  for (let i = 1; i <= n; i++) t.push(t[i - 1] + Math.sqrt(Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) || 1e-9));
-  const tot = t[n];
-  const ts = t.map((v) => v / tot);
+  const ts = centripetal(pts);
   const kn: number[] = new Array(deg + 1).fill(0);
   for (let j = 1; j <= n - deg; j++) {
     let s = 0;
@@ -191,39 +294,19 @@ export function interpolate(pts: V2[]): BSpline {
     kn.push(s / deg);
   }
   for (let i = 0; i <= deg; i++) kn.push(1);
-  const nk = kn.length;
   // Solve N c = pts, with N[i][j] the basis function j at parameter i.
-  const N: number[][] = [];
+  const rows: number[][] = [];
   for (let i = 0; i <= n; i++) {
     const row = new Array(n + 1).fill(0);
     const k = span(kn, deg, n + 1, ts[i]);
     const basis = basisFunctions(kn, deg, k, ts[i]);
     for (let j = 0; j <= deg; j++) row[k - deg + j] = basis[j];
-    N.push([...row, pts[i][0], pts[i][1]]);
+    rows.push([...row, pts[i][0], pts[i][1]]);
   }
-  for (let c = 0; c <= n; c++) {
-    let piv = c;
-    for (let r = c + 1; r <= n; r++) if (Math.abs(N[r][c]) > Math.abs(N[piv][c])) piv = r;
-    [N[c], N[piv]] = [N[piv], N[c]];
-    for (let r = 0; r <= n; r++) {
-      if (r === c) continue;
-      const f = N[r][c] / N[c][c];
-      if (f !== 0) for (let q = c; q < n + 3; q++) N[r][q] -= f * N[c][q];
-    }
-  }
-  const poles: V2[] = N.map((row, i) => [row[n + 1] / row[i], row[n + 2] / row[i]] as V2);
+  const poles = solveRows(rows);
   poles[0] = [pts[0][0], pts[0][1]];
   poles[n] = [pts[n][0], pts[n][1]];
-  const knots: number[] = [];
-  const mults: number[] = [];
-  for (let i = 0; i < nk; i++) {
-    if (knots.length && Math.abs(knots[knots.length - 1] - kn[i]) < 1e-12) mults[mults.length - 1]++;
-    else {
-      knots.push(kn[i]);
-      mults.push(1);
-    }
-  }
-  return { degree: deg, poles, knots, mults };
+  return { degree: deg, poles, ...compactKnots(kn) };
 }
 
 function basisFunctions(kn: number[], p: number, k: number, u: number): number[] {
@@ -248,7 +331,7 @@ function basisFunctions(kn: number[], p: number, k: number, u: number): number[]
 
 /** The B-spline of a segment from point a to point b. */
 export function splineCurve(a: V2, b: V2, s: SplineData): BSpline {
-  if (isThrough(s)) return interpolate([a, ...s.through, b]);
+  if (isThrough(s)) return interpolate([a, ...s.through, b], s.ends);
   // The ends of the curve are the points of the segment, even if one of them was moved without the curve.
   const n = s.poles.length;
   if (s.poles[0][0] === a[0] && s.poles[0][1] === a[1] && s.poles[n - 1][0] === b[0] && s.poles[n - 1][1] === b[1]) return s;
@@ -257,7 +340,7 @@ export function splineCurve(a: V2, b: V2, s: SplineData): BSpline {
 
 /** The same curve walked the other way. */
 export function reverseSpline(s: SplineData): SplineData {
-  if (isThrough(s)) return { through: [...s.through].reverse() };
+  if (isThrough(s)) return { through: [...s.through].reverse(), ...(s.ends ? { ends: [[-s.ends[1][0], -s.ends[1][1]], [-s.ends[0][0], -s.ends[0][1]]] as [V2, V2] } : {}) };
   const lo = s.knots[0];
   const hi = s.knots[s.knots.length - 1];
   const out: BSpline = {
@@ -272,7 +355,18 @@ export function reverseSpline(s: SplineData): SplineData {
 
 /** The curve with every point carried by an affine map (translation, rotation, mirror, scaling): weights are unchanged. */
 export function mapSpline(s: SplineData, f: (p: V2) => V2): SplineData {
-  if (isThrough(s)) return { through: s.through.map(f) };
+  if (isThrough(s)) {
+    if (!s.ends) return { through: s.through.map(f) };
+    // A direction goes by the linear part of the map, and is scaled back to unit length.
+    const o = f([0, 0]);
+    const dir = (t: V2): V2 => {
+      const q = f(t);
+      const v: V2 = [q[0] - o[0], q[1] - o[1]];
+      const l = Math.hypot(v[0], v[1]) || 1;
+      return [v[0] / l, v[1] / l];
+    };
+    return { through: s.through.map(f), ends: [dir(s.ends[0]), dir(s.ends[1])] };
+  }
   const out: BSpline = { degree: s.degree, poles: s.poles.map(f), knots: [...s.knots], mults: [...s.mults] };
   if (s.weights) out.weights = [...s.weights];
   return out;

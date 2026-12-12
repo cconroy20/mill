@@ -16,7 +16,7 @@ const list = [
 ];
 const ids = (l: { id: string }[]) => l.map((x) => x.id).join(",");
 
-test("dependencies lists sketch and source ids only", () => {
+test("dependencies lists sketch and source ids, and no face or edge", () => {
   assert.deepEqual(dependencies(list[2]), ["sa"]);
   assert.deepEqual(dependencies(list[5]), ["ea"]);
   assert.deepEqual(dependencies(list[0]), []);
@@ -109,4 +109,27 @@ test("moveBlock moves a feature with its profiles and refuses a move ahead of a 
   // A profile drawn far ahead of its feature joins the feature when the feature moves.
   const far = [f("s1", "sketch"), f("fil", "fillet"), f("e1", "extrude", { sketch: "s1" })];
   assert.equal(ids(moveBlock(far, [0, 2], 1).list), "s1,e1,fil");
+});
+
+test("a reference plane or axis stays ahead of the profiles and features that stand on it", () => {
+  const l = [
+    f("pl", "plane", { from: { kind: "base", name: "XY" }, offset: 10 }),
+    f("ax", "axis", { on: { kind: "planes", a: { kind: "datum", id: "pl" }, b: { kind: "base", name: "XZ" } } }),
+    f("s1", "sketch", { plane: { kind: "datum", id: "pl" } }),
+    f("e1", "extrude", { sketch: "s1" }),
+    f("pa", "pattern", { source: "e1", datum: "ax" }),
+    f("mi", "mirror", { plane: "YZ", datum: "pl" }),
+    f("dr", "draft", { neutral: { kind: "datum", id: "pl" } }),
+  ];
+  assert.deepEqual(dependencies(l[1]), ["pl"]);
+  assert.deepEqual(dependencies(l[2]), ["pl"]);
+  assert.deepEqual(dependencies(l[4]), ["e1", "ax"]);
+  assert.deepEqual(dependencies(l[5]), ["pl"]);
+  assert.deepEqual(dependencies(l[6]), ["pl"]);
+  // The plane may not move below the profile on the plane, nor the axis below the pattern about the axis.
+  assert.match(canMove(l, 0, 3).reason!, /ax is built from pl/);
+  assert.match(canMove(l, 1, 5).reason!, /pa is built from ax/);
+  assert.match(moveBlock(l, [0], 7).reason!, /built from pl/);
+  // A plane stays a line of its own in the feature list: only profiles go inside the features built from them.
+  assert.deepEqual(featureBlocks(l).map((b) => l[b.lead].id), ["pl", "ax", "e1", "pa", "mi", "dr"]);
 });

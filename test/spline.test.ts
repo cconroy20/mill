@@ -341,3 +341,43 @@ test("an elliptic edge of a solid is fitted and read back as the same ellipse", 
   assert.ok(Math.abs(Math.abs(sweep) - 4) < 1e-9, `sweep ${sweep}`);
   assert.ok(Number.isFinite(t0) && w.length === 3);
 });
+
+test("a closed spline of two pieces has no corner at the joins, and keeps none when moved, mirrored or walked backward", async () => {
+  const { interpolate, evalSpline, domain, splineCurve, reverseSpline, mapSpline } = await import("../src/spline.ts");
+  // The points of a closed spline, as drawn: the two halves meet at pts[0] and at pts[3].
+  const pts: V2[] = [[0, 0], [20, -5], [40, 5], [50, 25], [30, 40], [5, 30]];
+  const n = pts.length, m = 3;
+  const dir = (k: number): V2 => { const a = pts[(k + n - 1) % n], b = pts[(k + 1) % n]; const l = Math.hypot(b[0] - a[0], b[1] - a[1]); return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]; };
+  const first = { through: pts.slice(1, m), ends: [dir(0), dir(m)] as [V2, V2] };
+  const second = { through: pts.slice(m + 1), ends: [dir(m), dir(0)] as [V2, V2] };
+  const unit = (v: V2): V2 => { const l = Math.hypot(v[0], v[1]); return [v[0] / l, v[1] / l]; };
+  const ends = (bs: ReturnType<typeof interpolate>) => { const [lo, hi] = domain(bs); return [evalSpline(bs, lo), evalSpline(bs, hi)]; };
+  const near2 = (a: V2, b: V2, tol = 1e-9) => assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) < tol, `${a} vs ${b}`);
+  const check = (s1: typeof first, s2: typeof first, a: V2, b: V2) => {
+    const [a1, b1] = ends(splineCurve(a, b, s1));
+    const [a2, b2] = ends(splineCurve(b, a, s2));
+    near2(b1.p, b);
+    near2(a2.p, b);
+    // The same direction where the halves meet, at both joins.
+    near2(unit(b1.d), unit(a2.d), 1e-9);
+    near2(unit(b2.d), unit(a1.d), 1e-9);
+  };
+  check(first, second, pts[0], pts[m]);
+  // Each half passes through its own points.
+  const bs = splineCurve(pts[0], pts[m], first);
+  for (const q of pts.slice(1, m)) {
+    let best = Infinity;
+    const [lo, hi] = domain(bs);
+    for (let i = 0; i <= 4000; i++) { const p = evalSpline(bs, lo + ((hi - lo) * i) / 4000).p; best = Math.min(best, Math.hypot(p[0] - q[0], p[1] - q[1])); }
+    assert.ok(best < 0.05, `passes ${q} at ${best}`);
+  }
+  // Mirrored across the Y axis: still smooth.
+  const flip = (q: V2): V2 => [-q[0], q[1]];
+  check(mapSpline(first, flip) as typeof first, mapSpline(second, flip) as typeof first, flip(pts[0]), flip(pts[m]));
+  // Walked the other way: still smooth.
+  check(reverseSpline(second) as typeof first, reverseSpline(first) as typeof first, pts[0], pts[m]);
+  // A piece with no through point left is a curve with the given directions, not a straight line.
+  const bare = splineCurve([0, 0], [10, 0], { through: [], ends: [[0, 1], [0, -1]] });
+  near2(unit(ends(bare)[0].d), [0, 1]);
+  near2(unit(ends(bare)[1].d), [0, -1]);
+});

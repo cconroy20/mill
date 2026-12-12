@@ -776,7 +776,13 @@ export function solveSketch(profiles: Profile[], dims: SketchDim[], opts: SolveO
     return signedDistance(anchorPoint(profiles, d.b)!, lineOf(profiles, d.la)!) < 0 ? -1 : 1;
   });
 
-  const attempt = (hold: Set<number>): { out: Profile[]; res: number[][]; ok: boolean } => {
+  /**
+   * Least squares from the drawn positions, over the equations `use`. With `nudge`, the start first moves a little
+   * in a fixed scatter. At points in a line, or at two points in one place, a distance has no slope across the line
+   * or away from the point, and the solver could never leave the start. Once the nudged start converges, the scatter
+   * is taken back out and the solve runs again, so the shapes that no constraint holds end where they were drawn.
+   */
+  const attempt = (hold: Set<number>, use: number[], nudge = false): { out: Profile[]; res: number[][]; ok: boolean } => {
     const out = profiles.map(clone);
     const params = buildParams(
       out,
@@ -787,79 +793,115 @@ export function solveSketch(profiles: Profile[], dims: SketchDim[], opts: SolveO
       sizes,
       bends,
     );
-    const evalAll = (): number[][] => equations.map((d, k) => residual(out, d, signs[k]));
+    const evalAll = (): number[][] => use.map((k) => residual(out, equations[k], signs[k]));
     const flat = (r: number[][]): number[] => r.flat();
     const norm = (v: number[]): number => Math.sqrt(v.reduce((s, x) => s + x * x, 0));
     let res = evalAll();
     let r = flat(res);
     const m = r.length;
     if (m === 0 || params.length === 0) return { out, res, ok: norm(r) < TOL };
-    let lambda = 1e-9;
-    for (let iter = 0; iter < 80 && Math.max(...r.map(Math.abs)) > 1e-11; iter++) {
-      // Jacobian by central differences.
-      const h = 1e-6;
-      const J: number[][] = Array.from({ length: m }, () => new Array<number>(params.length).fill(0));
-      params.forEach((p, j) => {
-        p.add(h);
-        const plus = flat(evalAll());
-        p.add(-2 * h);
-        const minus = flat(evalAll());
-        p.add(h);
-        // Entries below the noise of the differences are exact zeros: this equation does not depend on this number.
-        for (let i = 0; i < m; i++) {
-          const v = (plus[i] - minus[i]) / (2 * h);
-          J[i][j] = Math.abs(v) < 1e-6 ? 0 : v;
-        }
-      });
-      // Minimum-norm step in weighted coordinates: step = W J^T (J W J^T + lambda I)^-1 (-r).
-      let improved = false;
-      for (let tries = 0; tries < 12 && !improved; tries++) {
-        const A: number[][] = Array.from({ length: m }, () => new Array<number>(m).fill(0));
-        let trace = 0;
-        for (let i = 0; i < m; i++) {
-          for (let k = i; k < m; k++) {
-            let s = 0;
-            for (let j = 0; j < params.length; j++) s += J[i][j] * params[j].weight * J[k][j];
-            A[i][k] = A[k][i] = s;
+    const converge = () => {
+      let lambda = 1e-9;
+      for (let iter = 0; iter < 80 && Math.max(...r.map(Math.abs)) > 1e-11; iter++) {
+        // Jacobian by central differences.
+        const h = 1e-6;
+        const J: number[][] = Array.from({ length: m }, () => new Array<number>(params.length).fill(0));
+        params.forEach((p, j) => {
+          p.add(h);
+          const plus = flat(evalAll());
+          p.add(-2 * h);
+          const minus = flat(evalAll());
+          p.add(h);
+          // Entries below the noise of the differences are exact zeros: this equation does not depend on this number.
+          for (let i = 0; i < m; i++) {
+            const v = (plus[i] - minus[i]) / (2 * h);
+            J[i][j] = Math.abs(v) < 1e-6 ? 0 : v;
           }
-          trace += A[i][i];
-        }
-        const damp = lambda * (trace / m || 1);
-        for (let i = 0; i < m; i++) A[i][i] += damp;
-        const y = solveLinear(A, r.map((v) => -v));
-        const step = params.map((p, j) => {
-          let s = 0;
-          for (let i = 0; i < m; i++) s += J[i][j] * y[i];
-          return p.weight * s;
         });
-        params.forEach((p, j) => p.add(step[j]));
-        const next = evalAll();
-        const nr = flat(next);
-        if (norm(nr) < norm(r) || norm(nr) < 1e-11) {
-          res = next;
-          r = nr;
-          lambda = Math.max(lambda / 10, 1e-12);
-          improved = true;
-        } else {
-          params.forEach((p, j) => p.add(-step[j]));
-          lambda *= 10;
+        // Minimum-norm step in weighted coordinates: step = W J^T (J W J^T + lambda I)^-1 (-r).
+        let improved = false;
+        for (let tries = 0; tries < 12 && !improved; tries++) {
+          const A: number[][] = Array.from({ length: m }, () => new Array<number>(m).fill(0));
+          let trace = 0;
+          for (let i = 0; i < m; i++) {
+            for (let k = i; k < m; k++) {
+              let s = 0;
+              for (let j = 0; j < params.length; j++) s += J[i][j] * params[j].weight * J[k][j];
+              A[i][k] = A[k][i] = s;
+            }
+            trace += A[i][i];
+          }
+          const damp = lambda * (trace / m || 1);
+          for (let i = 0; i < m; i++) A[i][i] += damp;
+          const y = solveLinear(A, r.map((v) => -v));
+          const step = params.map((p, j) => {
+            let s = 0;
+            for (let i = 0; i < m; i++) s += J[i][j] * y[i];
+            return p.weight * s;
+          });
+          params.forEach((p, j) => p.add(step[j]));
+          const next = evalAll();
+          const nr = flat(next);
+          if (norm(nr) < norm(r) || norm(nr) < 1e-11) {
+            res = next;
+            r = nr;
+            lambda = Math.max(lambda / 10, 1e-12);
+            improved = true;
+          } else {
+            params.forEach((p, j) => p.add(-step[j]));
+            lambda *= 10;
+          }
         }
+        if (!improved) break;
       }
-      if (!improved) break;
+    };
+    // A fixed scatter near 1e-3 (millimeters for a position), the same on every solve. The numbers of a shape come in
+    // x, y pairs, so a point set apart from another one heads to the right and a little up.
+    const scatter = params.map((_, j) => (j % 2 ? 3e-4 : 1e-3) * (1 + 0.5 * Math.sin(12.9898 * (j + 1) + 78.233)));
+    if (nudge) {
+      params.forEach((p, j) => p.add(scatter[j]));
+      res = evalAll();
+      r = flat(res);
+    }
+    converge();
+    if (nudge && Math.max(...r.map(Math.abs)) < TOL) {
+      params.forEach((p, j) => p.add(-scatter[j]));
+      res = evalAll();
+      r = flat(res);
+      converge();
     }
     return { out, res, ok: Math.max(...r.map(Math.abs)) < TOL };
   };
 
   const held = new Set<number>((opts.hold ?? []).filter((i) => i >= 0 && i < n));
-  let sol = attempt(held);
-  if (!sol.ok && held.size) sol = attempt(new Set());
+  const unmet = (res: number[]) => res.some((v) => Math.abs(v) > TOL);
+  const solve = (use: number[]) => {
+    let sol = attempt(held, use);
+    if (!sol.ok && held.size) sol = attempt(new Set(), use);
+    // Only a distance can be stuck at its start, so other conflicts are not solved again.
+    const stuck = () => use.some((k, j) => kindOf(equations[k]) === "dist" && unmet(sol.res[j]));
+    for (const h of held.size ? [held, new Set<number>()] : [held]) {
+      if (sol.ok || !stuck()) break;
+      const again = attempt(h, use, true);
+      if (again.ok) sol = again;
+    }
+    return { ...sol, use };
+  };
+  let sol = solve(equations.map((_, k) => k));
+  // Constraints in conflict pull the shapes to a compromise that meets none of the constraints, and the sketch would
+  // keep that compromise. The newest constraint not met is left out until the rest can be met. The shapes then meet
+  // the others; the constraints left out are the ones reported.
+  for (let tries = 0; !sol.ok && tries < 8; tries++) {
+    const failing = sol.use.filter((_, j) => unmet(sol.res[j]));
+    if (!failing.length) break;
+    sol = solve(sol.use.filter((k) => k !== failing[failing.length - 1]));
+  }
   const out = sol.out;
+  equations.forEach((d, k) => {
+    if (unmet(residual(out, d, signs[k]))) problems.push({ id: d.id, message: "Conflicts with another dimension or constraint" });
+  });
   out.forEach(roundProfile);
   out.forEach((p, i) => followEnds(profiles[i], p));
-
-  equations.forEach((d, k) => {
-    if (sol.res[k].some((v) => Math.abs(v) > TOL)) problems.push({ id: d.id, message: "Conflicts with another dimension or constraint" });
-  });
 
   // Freedom left: every shape may move, plus the sizes the constraints opened up, minus what the constraints pin.
   let dof = 0;

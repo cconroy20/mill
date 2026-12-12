@@ -338,7 +338,9 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
   const pose = new Map<string, Pose>([...ids].map((id) => [id, { pos: [...byId.get(id)!.pos] as V3, quat: [...byId.get(id)!.quat] as Quat }]));
   const start = new Map([...pose].map(([id, p]) => [id, { pos: [...p.pos] as V3, quat: [...p.quat] as Quat }]));
 
-  const all = (): number[] => live.flatMap(({ m, ga, gb, gc, at }) => residual(m, ga, gb, pose.get(m.a.inst)!, pose.get(m.b.inst)!, scale, gc, at));
+  // Mates left out of the solve because they conflict with the others (see below).
+  const left = new Set<(typeof live)[number]>();
+  const residuals = (mates: typeof live): number[] => mates.flatMap((e) => (left.has(e) ? [] : residual(e.m, e.ga, e.gb, pose.get(e.m.a.inst)!, pose.get(e.m.b.inst)!, scale, e.gc, e.at)));
   const valueOf = (e: (typeof live)[number]) => rangeValue(e.m, e.ga, e.gb, pose.get(e.m.a.inst)!, pose.get(e.m.b.inst)!, e.gc);
   const norm2 = (r: number[]) => r.reduce((s, v) => s + v * v, 0);
   const step = (id: string, d: number[], from: Pose): Pose => ({
@@ -405,8 +407,31 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
     pm.pos = add(pm.pos, mul(side, Math.abs(m.offset) / Math.hypot(...side)));
   }
 
-  /** Damped least squares over the instances in `free`; returns the number of passes. */
+  // Parts mated to each other form groups that share no mate, and each group is solved alone: one system for all
+  // the parts would grow with the cube of their number.
+  const matesOf = new Map<string, typeof live>();
+  for (const e of live) {
+    const g = find(e.m.a.inst);
+    const list = matesOf.get(g);
+    if (list) list.push(e);
+    else matesOf.set(g, [e]);
+  }
   const relax = (free: string[]): number => {
+    const byGroup = new Map<string, string[]>();
+    for (const id of free) {
+      const g = find(id);
+      const list = byGroup.get(g);
+      if (list) list.push(id);
+      else byGroup.set(g, [id]);
+    }
+    let passes = 0;
+    for (const [g, ids] of byGroup) passes = Math.max(passes, relaxGroup(ids, matesOf.get(g) ?? []));
+    return passes;
+  };
+
+  /** Damped least squares over the instances in `free`, for the mates of their group; returns the number of passes. */
+  const relaxGroup = (free: string[], mates: typeof live): number => {
+    const all = () => residuals(mates);
     // Unknowns: for each free instance a shift (mm) and a turn about its own origin, the turn scaled to a length.
     const nu = free.length * 6;
     let r = all();
@@ -486,6 +511,18 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
   }
   if (pinned) passes += relax(free);
 
+  // Mates in conflict pull the parts to a compromise that meets none of the mates, and the assembly would keep that
+  // compromise. The newest mate not met is left out until the rest can be met. The parts then meet the others; the
+  // mates left out are the ones reported. A mate between two parts held still is reported and changes nothing.
+  const close = 1e-6 * scale;
+  const unmet = ({ m, ga, gb, gc }: (typeof live)[number]) => residual(m, ga, gb, pose.get(m.a.inst)!, pose.get(m.b.inst)!, scale, gc).some((v) => Math.abs(v) > close);
+  for (let tries = 0; tries < 8; tries++) {
+    const failing = live.filter((e) => !left.has(e) && !(still.has(e.m.a.inst) && still.has(e.m.b.inst)) && unmet(e));
+    if (!failing.length) break;
+    left.add(failing[failing.length - 1]);
+    passes += relax(free);
+  }
+
   // Gear mates: the turn of one part about its center line sets the turn of the other. The part moved by hand
   // leads; in a train of gears that nothing has moved, a fixed part leads, or else the first part of the first mate.
   const turned = new Set<string>();
@@ -550,11 +587,10 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
     }
   }
 
-  // Report the mates that are still off, and write the new placements.
-  const close = 1e-6 * scale;
-  for (const { m, ga, gb, gc } of live) {
-    const rm = residual(m, ga, gb, pose.get(m.a.inst)!, pose.get(m.b.inst)!, scale, gc); // with the ranges in full
-    if (rm.some((v) => Math.abs(v) > close)) errors[m.id] = still.has(m.a.inst) && still.has(m.b.inst) ? "Both parts of this mate are fixed in place" : "This mate cannot be met together with the other mates";
+  // Report the mates that are still off (with the ranges in full), and write the new placements.
+  for (const e of live) {
+    const { m } = e;
+    if (unmet(e)) errors[m.id] = still.has(m.a.inst) && still.has(m.b.inst) ? "Both parts of this mate are fixed in place" : "This mate cannot be met together with the other mates";
   }
   const moved: string[] = [];
   for (const id of ids) {

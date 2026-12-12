@@ -116,7 +116,7 @@ await step("Measure gives the distance between faces of two parts", async () => 
 let stepText = "";
 await step("Export writes the whole assembly as one STEP file", async () => {
   await page.click('#filebtns [data-tool="Export"]'); await settle(200);
-  assert.deepEqual(await page.locator("#menu button span").allTextContents(), ["For 3D Printing", "Picture PNG", "Movie", "STEP", "GLB", "Drawing", "Parts list CSV"]);
+  assert.deepEqual(await page.locator("#menu button span").allTextContents(), ["For 3D Printing", "Picture PNG", "Movie", "STEP", "STL", "3MF", "OBJ", "GLB", "Drawing", "Parts list CSV"]);
   const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.locator("#menu button", { hasText: "STEP" }).click()]);
   assert.equal(dl.suggestedFilename(), "Assembly.step");
   stepText = fs.readFileSync(await dl.path(), "utf8");
@@ -140,6 +140,23 @@ await step("Export writes the whole assembly as one GLB file, the parts in their
   const want = await st("a.asm.instances.map((i) => i.pos.map((v) => +(v / 1000).toFixed(6)))");
   assert.deepEqual(json.nodes.slice(1).map((n) => n.translation.map((v) => +v.toFixed(6))), want);
   assert.equal(json.materials.length, 2);
+});
+
+await step("Export writes the whole assembly as STL and as 3MF, each part in its place", async () => {
+  await page.click('#filebtns [data-tool="Export"]'); await settle(200);
+  const [stl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.locator("#menu button", { hasText: "STL" }).click()]);
+  assert.equal(stl.suggestedFilename(), "Assembly.stl");
+  const bytes = fs.readFileSync(await stl.path());
+  const tris = await st("a.asm.instances.reduce((n, i) => n + a.built.get(i.part).result.mesh.indices.length / 3, 0)");
+  assert.equal(bytes.readUInt32LE(80), tris);
+  assert.equal(bytes.length, 84 + 50 * tris);
+  await page.click('#filebtns [data-tool="Export"]'); await settle(200);
+  const [mf] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.locator("#menu button", { hasText: "3MF" }).click()]);
+  assert.equal(mf.suggestedFilename(), "Assembly.3mf");
+  const model = fs.readFileSync(await mf.path()).toString("utf8");
+  assert.equal(model.match(/<object /g).length, 2, "the two bars share one object");
+  const shifts = [...model.matchAll(/<item objectid="\d+" transform="([^"]+)"\/>/g)].map((r) => r[1].split(" ").slice(9).map(Number));
+  assert.deepEqual(shifts, await st("a.asm.instances.map((i) => i.pos.map((v) => +v.toFixed(9)))"));
 });
 
 await step("the drawing of the assembly opens in the drawing dialog: one isometric view with balloons over the parts list; the part numbers are set there and saved with the assembly", async () => {

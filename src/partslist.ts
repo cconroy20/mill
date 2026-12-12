@@ -153,7 +153,7 @@ const RULES: [RegExp, string, boolean][] = [
   [/molybdenum/, "Molybdenum", true],
   [/tantalum/, "Tantalum", true],
   [/beryllium/, "Beryllium S-200F", true],
-  [/\blead\b(?![- ]?free)/, "Lead", true],
+  [/\blead\b(?![- _]?(free|screws?|nuts?|in|out|wires?)\b)/, "Lead", true],
   [/\bzinc\b(?![- ]?(plated|coated))/, "Zinc", true],
   [/zamak/, "Zinc", false],
   // Steel by grade.
@@ -176,12 +176,12 @@ const RULES: [RegExp, string, boolean][] = [
   [/\bpeek\b/, "PEEK (Victrex 450G)", true],
   [/\bptfe\b|teflon/, "PTFE", true],
   [/uhmw/, "UHMW-PE", true],
+  [/\bpet\b|mylar|polyethylene\s*terephthalate/, "PET", true],
   [/\bhdpe\b|high[- ]density\s*polyethylene|pe\s*high\s*density/, "HDPE", true],
   [/polyethylene|\bldpe\b|\bpe\b/, "HDPE", false],
   [/polypropylene|\bpp\b/, "Polypropylene", true],
   [/\bpvc\b|polyvinyl\s*chloride/, "PVC (rigid)", true],
   [/\bpetg\b/, "PETG (Prusament)", true],
-  [/\bpet\b|mylar|polyethylene\s*terephthalate/, "PET", true],
   [/kapton|polyimide/, "Kapton HN", true],
   [/\bg-?10\b|\bfr-?4\b/, "G10/FR4", true],
   [/\bpla\b/, "PLA (Prusament)", true],
@@ -228,8 +228,17 @@ const RULES: [RegExp, string, boolean][] = [
   [/nickel(?![- ]?(plated|coated))/, "Nickel 200", false],
   [/tool\s*steel/, "Tool steel A2", false],
   [/alloy\s*steel|chromoly|chrome[- ]moly/, "Steel 4140", false],
-  [/\bsteel\b|\b1[01]\d\d\b|carbon\s*steel|mild\s*steel/, "Steel 1018", false],
+  [/\bsteel\b|carbon\s*steel|mild\s*steel/, "Steel 1018", false],
+  [/\b1[01]\d\d\b/, "Steel 1018", false],
 ];
+
+/**
+ * A rule that knows a grade by its number alone (2024, 304, A36). Such a number may as well be a revision, a year or a
+ * size, so it counts only where the text names no other material.
+ */
+const gradeOnly = (re: RegExp): boolean => !/[a-z]{3,}/i.test(re.source.replace(/\\[bsdw]/g, ""));
+/** The family of a library material, its first word: aluminum, stainless, steel. */
+const familyOf = (name: string): string => name.split(/[\s,(]/)[0].toLowerCase();
 
 const BY_NAME = new Map(ALL_MATERIALS.map((m) => [m.name.toLowerCase(), m]));
 
@@ -241,14 +250,18 @@ export function noMaterial(text: string): boolean {
 /** The library material that a material named in a parts list stands for, or null if there is none. */
 export function materialFor(text: string): { entry: MaterialEntry; exact: boolean } | null {
   if (noMaterial(text)) return null;
-  const named = BY_NAME.get(text.trim().toLowerCase());
-  if (named) return { entry: named, exact: true };
+  const exactName = BY_NAME.get(text.trim().toLowerCase());
+  if (exactName) return { entry: exactName, exact: true };
   // SolidWorks marks the source of its data in parentheses: (SS), (SN), (SW).
   const s = text.toLowerCase().replace(/\((ss|sn|sw|sc)\)/g, " ").replace(/\s+/g, " ").trim();
-  for (const [re, name, exact] of RULES) {
-    if (re.test(s)) return { entry: BY_NAME.get(name.toLowerCase())!, exact };
-  }
-  return null;
+  // The first rule that names a material wins, in the order of RULES. A grade by number wins over that rule only if the
+  // text also names the family of the grade ("aluminum 2024", "steel 1018"): beside the name of another material
+  // ("Rev 2024 Delrin") the number is not a grade.
+  const hits = RULES.filter(([re]) => re.test(s));
+  const named = hits.filter(([re]) => !gradeOnly(re));
+  const grade = hits.find(([re]) => gradeOnly(re));
+  const pick = grade && (!named.length || named.some(([, n]) => familyOf(n) === familyOf(grade[1]))) ? grade : named[0];
+  return pick ? { entry: BY_NAME.get(pick[1].toLowerCase())!, exact: pick[2] } : null;
 }
 
 // ---------- rows to parts ----------

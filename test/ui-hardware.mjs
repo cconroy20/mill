@@ -28,6 +28,12 @@ await step("the Hardware panel opens with a screw, its table numbers and their s
   assert.match(text, /Head diameter\s*10 mm/);
   assert.match(text, /ISO 4762:2004, Table 1/);
   assert.doesNotMatch(text, /Sketch/);
+  // Escape closes the panel, as it closes the Shapes panel; the button opens the panel again.
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("Escape"); await settle(200);
+  assert.equal(await st("a.showHardware"), false);
+  await page.click('#tools [data-tool="Hardware"]'); await settle(200);
+  assert.equal(await st("a.showHardware"), true);
 });
 
 await step("Add places an M4 x 12 screw; a second Add places one more of the same part", async () => {

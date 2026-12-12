@@ -96,6 +96,12 @@ test("tapped holes are cut at the tap-drill diameter and carry the thread", () =
   assert.deepEqual(holeCallout({ ...h, throughAll: true }), ["M6X1 THRU"]);
 });
 
+test("inch tap drills: 7/8 in for 1-8 UNC and 59/64 in for 1-12 UNF (Machinery's Handbook)", () => {
+  close(sizeOf("inch", "1-8").tapDrill, 0.875 * 25.4, 1e-4);
+  close(sizeOf("inch", "1-12").tapDrill, (59 / 64) * 25.4, 1e-4);
+  close(sizeOf("inch", "1/4-20").tapDrill, 0.201 * 25.4, 1e-4);
+});
+
 test("a hole for a heat-set insert takes its size from the insert chart and has a flat bottom", () => {
   const h = hole(TOP, [[-10, 0], [10, 0]], {}, "insert", "iso", "M3");
   // M3: a 4.0 mm hole; inserts are 4 to 6 mm long, and the hole starts as deep as the longest.

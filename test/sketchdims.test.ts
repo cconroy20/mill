@@ -61,8 +61,11 @@ test("order does not matter when later dimensions would disturb earlier ones", (
 test("conflicting dimensions are reported", () => {
   const dims: SketchDim[] = [edgeDim, { ...edgeDim, id: "d2", value: -8 }];
   const r = solveSketch([plate(), hole()], dims);
-  assert.ok(r.problems.length >= 1);
+  // The newer dimension is the conflict; the hole meets the older one, not a compromise between the two.
+  assert.deepEqual(r.problems.map((p) => p.id), ["d2"]);
   assert.ok(r.problems.every((p) => /conflicts with another dimension/i.test(p.message)));
+  assert.equal((r.profiles[1] as any).x, 15);
+  near(r.values.d2, -5);
   const again = solveSketch([plate(), hole()], [edgeDim, { ...edgeDim, id: "d2" }]);
   assert.deepEqual(again.problems, [], "the same value twice is not a conflict");
 });
@@ -163,6 +166,28 @@ test("aligned distance: the follower moves along the line joining the points and
   near((r.profiles[1] as any).x, 6, 1e-7);
   near((r.profiles[1] as any).y, 8, 1e-7);
   near(r.values.d, 10, 1e-8);
+});
+
+test("distances that start from points in a line, or from two points in one place, still solve", () => {
+  const D = (id: string, a: number, b: number, value: number): SketchDim => ({ id, kind: "dist", a: P(a, "center"), b: P(b, "center"), axis: "x", value });
+  // A 3-4-5 triangle from three centers drawn in a row: the solver must leave the line.
+  const row: Profile[] = [hole(0, 0), hole(10, 0), hole(20, 0)];
+  const tri = solveSketch(row, [D("a", 0, 1, 3), D("b", 1, 2, 4), D("c", 0, 2, 5)]);
+  assert.deepEqual(tri.problems, []);
+  near(dist(tri.profiles, P(0, "center"), P(1, "center")), 3, 1e-7);
+  near(dist(tri.profiles, P(1, "center"), P(2, "center")), 4, 1e-7);
+  near(dist(tri.profiles, P(0, "center"), P(2, "center")), 5, 1e-7);
+  // 10 + 10 cannot make 30: still a conflict, reported on the newest of the three.
+  const flat = solveSketch(row, [D("a", 0, 1, 10), D("b", 1, 2, 10), D("c", 0, 2, 30)]);
+  assert.deepEqual(flat.problems.map((p) => p.id), ["c"]);
+  // Two circles at one center set 10 apart; a third circle that nothing holds stays where it was drawn.
+  const pr: Profile[] = [hole(0, 0), hole(0, 0), hole(30, 7)];
+  const apart = solveSketch(pr, [D("d", 0, 1, 10)]);
+  assert.deepEqual(apart.problems, []);
+  near(apart.values.d, 10, 1e-8);
+  assert.deepEqual([(apart.profiles[0] as any).x, (apart.profiles[0] as any).y], [0, 0]);
+  assert.deepEqual([(apart.profiles[2] as any).x, (apart.profiles[2] as any).y], [30, 7]);
+  assert.ok((apart.profiles[1] as any).x > 9, "the circle heads to the right");
 });
 
 test("rectangle corners and edge midpoints as anchors, on a rotated rectangle", () => {

@@ -156,6 +156,52 @@ export function crossings(g: Geo, h: Geo): { pt: V2; u: number; v: number }[] {
   return out;
 }
 
+/**
+ * A point where a closed outline of lines, arcs and splines crosses itself, or null. Neighboring pieces may meet
+ * only at the point they share. A corner that rests on another edge touches without crossing and is left alone.
+ */
+export function selfCrossing(p: Extract<Profile, { type: "poly" }>): V2 | null {
+  const all = polySegments(p);
+  const xs = all.flatMap((s) => [s.a[0], s.b[0]]);
+  const ys = all.flatMap((s) => [s.a[1], s.b[1]]);
+  const size = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) || 1;
+  const tol = 1e-6 * size;
+  // A fillet that takes the whole of an edge leaves the edge with no length: drop it, so its neighbors meet.
+  const segs = all.filter((s) => s.curve || s.bulge || Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]) > tol);
+  const n = segs.length;
+  if (n < 3) return null;
+  // Bounding boxes, padded by the bow of an arc and by the spread of the poles of a spline.
+  const boxes = segs.map((s) => {
+    let pts: V2[] = [s.a, s.b];
+    let pad = tol;
+    if (s.curve) pts = pts.concat(s.curve.poles);
+    else if (s.bulge) {
+      const arc = bulgeArc(s.a, s.b, s.bulge);
+      if (Math.abs(s.bulge) > 1) pts = [[arc.c[0] - arc.r, arc.c[1] - arc.r], [arc.c[0] + arc.r, arc.c[1] + arc.r]];
+      else pad += (Math.abs(s.bulge) * Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1])) / 2;
+    }
+    const bx = pts.map((q) => q[0]);
+    const by = pts.map((q) => q[1]);
+    return { x0: Math.min(...bx) - pad, x1: Math.max(...bx) + pad, y0: Math.min(...by) - pad, y1: Math.max(...by) + pad };
+  });
+  const inside = (u: number) => u > 1e-6 && u < 1 - 1e-6;
+  const order = segs.map((_, i) => i).sort((i, j) => boxes[i].x0 - boxes[j].x0);
+  for (let oi = 0; oi < n; oi++) {
+    const i = order[oi];
+    for (let oj = oi + 1; oj < n && boxes[order[oj]].x0 <= boxes[i].x1; oj++) {
+      const j = order[oj];
+      if (boxes[j].y0 > boxes[i].y1 || boxes[j].y1 < boxes[i].y0) continue;
+      // The point the two pieces share when they are neighbors.
+      const shared = (j - i + n) % n === 1 ? segs[j].a : (i - j + n) % n === 1 ? segs[i].a : null;
+      for (const c of crossings(segs[i], segs[j])) {
+        if (shared ? Math.hypot(c.pt[0] - shared[0], c.pt[1] - shared[1]) <= 1e3 * tol : !inside(c.u) || !inside(c.v)) continue;
+        return c.pt;
+      }
+    }
+  }
+  return null;
+}
+
 // ---------- closed shapes as paths ----------
 
 export interface Converted {

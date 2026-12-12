@@ -45,6 +45,26 @@ test("overlap: parts that cross share volume; parts that touch or stand apart sh
   near(R.measureVolume(plate), 4000);
 });
 
+test("overlap: a pair the kernel cannot intersect is listed as failed, not as clear", () => {
+  const plate = bodyOf(block(40, 20, 5));
+  const bar = bodyOf(block(10, 10, 10));
+  // A plate whose copies refuse to intersect, as a kernel error would.
+  const balky = (shape: any): any => new Proxy(shape, {
+    get(t, k) {
+      if (k === "clone") return () => balky(t.clone());
+      if (k === "intersect") return () => { throw new Error("BRep_API: command not done"); };
+      const v = t[k];
+      return typeof v === "function" ? v.bind(t) : v;
+    },
+  });
+  const item = (id: string, body: any, pos: [number, number, number]): PlacedBody => ({ id, name: id, body, pos, quat: [0, 0, 0, 1] });
+  const found = overlaps([item("plate", balky(plate), [0, 0, 0]), item("bar", bar, [5, 0, 3]), item("far", bar, [200, 0, 0])]);
+  assert.equal(found.length, 1);
+  assert.deepEqual([found[0].a, found[0].b, found[0].failed, found[0].volume], ["plate", "bar", true, 0]);
+  // The box is where the boxes of the two parts meet.
+  near(found[0].box.min[2], 3); near(found[0].box.max[2], 5);
+});
+
 test("clearance: parts closer than the limit, leaving out parts that touch or overlap", () => {
   const plate = bodyOf(block(40, 20, 5));
   const bar = bodyOf(block(10, 10, 10));

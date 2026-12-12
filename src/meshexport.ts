@@ -1,4 +1,5 @@
-// Mesh file formats written from the triangle mesh of the part: OBJ, PLY, glTF binary (GLB) and 3MF.
+// Mesh file formats written from the triangle mesh of a part or of the parts of an assembly in their places: STL, OBJ,
+// PLY, glTF binary (GLB) and 3MF.
 // Lengths are millimeters, except GLB, where the glTF rule of meters applies.
 
 export interface TriMesh {
@@ -9,14 +10,35 @@ export interface TriMesh {
 
 const enc = new TextEncoder();
 
-export function toOBJ(m: TriMesh, name = "part"): string {
-  const out: string[] = [`# ${name}, millimeters`, `o ${name}`];
+/** A name on one line of a text file: line breaks, tabs and other control characters become spaces. */
+function oneLine(name: string): string {
+  return name.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim() || "part";
+}
+
+/** A name in an XML attribute or element: escaped, with the control characters XML 1.0 forbids taken out. */
+function xmlText(name: string): string {
+  return name
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/[\t\n\r]/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+/** The vertices, normals and triangles of one OBJ object, numbered from `base` (the vertices written before it). */
+function objBody(out: string[], m: TriMesh, base: number): void {
   for (let i = 0; i < m.positions.length; i += 3) out.push(`v ${m.positions[i]} ${m.positions[i + 1]} ${m.positions[i + 2]}`);
   for (let i = 0; i < m.normals.length; i += 3) out.push(`vn ${m.normals[i]} ${m.normals[i + 1]} ${m.normals[i + 2]}`);
   for (let i = 0; i < m.indices.length; i += 3) {
-    const [a, b, c] = [m.indices[i] + 1, m.indices[i + 1] + 1, m.indices[i + 2] + 1];
+    const [a, b, c] = [base + m.indices[i] + 1, base + m.indices[i + 1] + 1, base + m.indices[i + 2] + 1];
     out.push(`f ${a}//${a} ${b}//${b} ${c}//${c}`);
   }
+}
+
+export function toOBJ(m: TriMesh, name = "part"): string {
+  const out: string[] = [`# ${oneLine(name)}, millimeters`, `o ${oneLine(name)}`];
+  objBody(out, m, 0);
   return out.join("\n") + "\n";
 }
 
@@ -333,7 +355,7 @@ export function weld(m: TriMesh): { verts: number[]; tris: number[] } {
  * shift (and, if `turned`, a quarter turn about Z first, which keeps the piece on the positive side of its corner).
  */
 export function to3MFPlate(objects: { name: string; mesh: TriMesh; size: [number, number] }[], items: { object: number; x: number; y: number; turned?: boolean }[], title = "plate"): ArrayBuffer {
-  const clean = (t: string) => t.replace(/[<>&"]/g, "");
+  const clean = xmlText;
   const x: string[] = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
     `<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">`,
@@ -357,13 +379,7 @@ export function to3MFPlate(objects: { name: string; mesh: TriMesh; size: [number
     x.push(`<item objectid="${it.object + 1}" transform="${m}"/>`);
   }
   x.push(`</build></model>`);
-  const types = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>`;
-  const rels = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>`;
-  return zipStored([
-    { name: "[Content_Types].xml", data: enc.encode(types) },
-    { name: "_rels/.rels", data: enc.encode(rels) },
-    { name: "3D/3dmodel.model", data: enc.encode(x.join("\n")) },
-  ]);
+  return pack3MF(x.join("\n"));
 }
 
 export function to3MF(m: TriMesh, name = "part"): ArrayBuffer {
@@ -371,18 +387,114 @@ export function to3MF(m: TriMesh, name = "part"): ArrayBuffer {
   const x: string[] = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
     `<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">`,
-    `<metadata name="Title">${name.replace(/[<>&"]/g, "")}</metadata><metadata name="Application">Mill</metadata>`,
+    `<metadata name="Title">${xmlText(name)}</metadata><metadata name="Application">Mill</metadata>`,
     `<resources><object id="1" type="model"><mesh><vertices>`,
   ];
   for (let i = 0; i < verts.length; i += 3) x.push(`<vertex x="${+verts[i].toFixed(5)}" y="${+verts[i + 1].toFixed(5)}" z="${+verts[i + 2].toFixed(5)}"/>`);
   x.push(`</vertices><triangles>`);
   for (let i = 0; i < tris.length; i += 3) x.push(`<triangle v1="${tris[i]}" v2="${tris[i + 1]}" v3="${tris[i + 2]}"/>`);
   x.push(`</triangles></mesh></object></resources><build><item objectid="1"/></build></model>`);
+  return pack3MF(x.join("\n"));
+}
+
+/** A 3MF package around its model file. */
+function pack3MF(model: string): ArrayBuffer {
   const types = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>`;
   const rels = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>`;
   return zipStored([
     { name: "[Content_Types].xml", data: enc.encode(types) },
     { name: "_rels/.rels", data: enc.encode(rels) },
-    { name: "3D/3dmodel.model", data: enc.encode(x.join("\n")) },
+    { name: "3D/3dmodel.model", data: enc.encode(model) },
   ]);
+}
+
+/** The rotation of a unit quaternion [x, y, z, w], as a 3 x 3 matrix by rows. */
+function rotation([x, y, z, w]: [number, number, number, number]): number[] {
+  return [
+    1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+    2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+    2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y),
+  ];
+}
+
+/** The mesh of a part moved to its place in the assembly. */
+export function placeMesh(p: PlacedMesh): TriMesh {
+  const r = rotation(p.quat);
+  const src = p.mesh.positions, nsrc = p.mesh.normals;
+  const positions = new Float32Array(src.length);
+  const normals = new Float32Array(nsrc.length);
+  for (let i = 0; i < src.length; i += 3) {
+    const x = src[i], y = src[i + 1], z = src[i + 2];
+    for (let k = 0; k < 3; k++) positions[i + k] = r[3 * k] * x + r[3 * k + 1] * y + r[3 * k + 2] * z + p.pos[k];
+  }
+  for (let i = 0; i < nsrc.length; i += 3) {
+    const x = nsrc[i], y = nsrc[i + 1], z = nsrc[i + 2];
+    for (let k = 0; k < 3; k++) normals[i + k] = r[3 * k] * x + r[3 * k + 1] * y + r[3 * k + 2] * z;
+  }
+  return { positions, normals, indices: p.mesh.indices };
+}
+
+/** Binary STL of an assembly: the triangles of each placed part, in its place, in one list (STL holds no names). */
+export function toAssemblySTL(placed: PlacedMesh[], name = "assembly"): ArrayBuffer {
+  const meshes = placed.filter((p) => p.mesh.indices.length).map(placeMesh);
+  const nv = meshes.reduce((n, m) => n + m.positions.length, 0);
+  const ni = meshes.reduce((n, m) => n + m.indices.length, 0);
+  const all: TriMesh = { positions: new Float32Array(nv), normals: new Float32Array(nv), indices: new Uint32Array(ni) };
+  let v = 0, t = 0;
+  for (const m of meshes) {
+    all.positions.set(m.positions, v);
+    all.normals.set(m.normals, v);
+    for (let i = 0; i < m.indices.length; i++) all.indices[t + i] = m.indices[i] + v / 3;
+    v += m.positions.length;
+    t += m.indices.length;
+  }
+  return toSTL(all, name);
+}
+
+/** OBJ of an assembly: one object for each placed part, named as the placement, in its place. */
+export function toAssemblyOBJ(placed: PlacedMesh[], name = "assembly"): string {
+  const out: string[] = [`# ${oneLine(name)}, millimeters`];
+  let base = 0;
+  for (const p of placed) {
+    if (!p.mesh.indices.length) continue;
+    out.push(`o ${oneLine(p.name)}`);
+    objBody(out, placeMesh(p), base);
+    base += p.mesh.positions.length / 3;
+  }
+  return out.join("\n") + "\n";
+}
+
+/**
+ * 3MF of an assembly: each part once, as an object named for the part, and one build item for each placement, which
+ * puts the object in its place. Lengths are millimeters.
+ */
+export function toAssembly3MF(placed: PlacedMesh[], name = "assembly"): ArrayBuffer {
+  const x: string[] = [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">`,
+    `<metadata name="Title">${xmlText(name)}</metadata><metadata name="Application">Mill</metadata>`,
+    `<resources>`,
+  ];
+  const ids = new Map<string, number>();
+  const items: string[] = [];
+  for (const p of placed) {
+    if (!p.mesh.indices.length) continue;
+    let id = ids.get(p.key);
+    if (id === undefined) {
+      id = ids.size + 1;
+      ids.set(p.key, id);
+      const { verts, tris } = weld(p.mesh);
+      x.push(`<object id="${id}" type="model" name="${xmlText(p.name.replace(/:\d+$/, ""))}"><mesh><vertices>`);
+      for (let i = 0; i < verts.length; i += 3) x.push(`<vertex x="${+verts[i].toFixed(5)}" y="${+verts[i + 1].toFixed(5)}" z="${+verts[i + 2].toFixed(5)}"/>`);
+      x.push(`</vertices><triangles>`);
+      for (let i = 0; i < tris.length; i += 3) x.push(`<triangle v1="${tris[i]}" v2="${tris[i + 1]}" v3="${tris[i + 2]}"/>`);
+      x.push(`</triangles></mesh></object>`);
+    }
+    // 3MF writes the transform for a point as a row (x' = x m00 + y m10 + z m20 + m30): the columns of the rotation, then the shift.
+    const r = rotation(p.quat);
+    const m = [r[0], r[3], r[6], r[1], r[4], r[7], r[2], r[5], r[8], ...p.pos].map((v) => +v.toFixed(9));
+    items.push(`<item objectid="${id}" transform="${m.join(" ")}"/>`);
+  }
+  x.push(`</resources><build>`, ...items, `</build></model>`);
+  return pack3MF(x.join("\n"));
 }

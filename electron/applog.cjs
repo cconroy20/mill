@@ -2,7 +2,8 @@
 // crashes. One file per launch in the log folder; the last 10 launches are kept. Nothing leaves the machine.
 //
 // The log names no files: paths and file names become "~" and "<a SLDPRT file>", so that a log can be sent on without
-// the names of the parts in it.
+// the names of the files in it. An error message can still quote the name of a feature or a part. The crash reports
+// (the crashes folder beside the logs) are memory dumps and are not scrubbed; the README says so.
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");

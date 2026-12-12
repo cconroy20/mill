@@ -63,6 +63,35 @@ await step("the unit is saved with the part, and mm brings the numbers back", as
   assert.match(await page.textContent("#partinfo"), /76\.2 × 25\.4 × 10\s*mm/);
 });
 
+await step("a custom density is typed in the material panel, with no dialog (the desktop app has no prompt)", async () => {
+  let dialogs = 0;
+  page.on("dialog", (d) => { dialogs++; void d.dismiss(); });
+  await page.selectOption("#partinfo select.matsel >> nth=0", "custom"); await settle(300);
+  assert.equal(await st("s.doc.material?.name"), "Custom");
+  await page.locator('#partinfo [data-key="density"]').fill("1/2 + 7.35");
+  await page.locator('#partinfo [data-key="density"]').press("Enter"); await settle(300);
+  near(await st("s.doc.material.density"), 7.85);
+  assert.match(await page.textContent("#partinfo"), /Mass/);
+  assert.equal(dialogs, 0);
+});
+
+await step("a part opened from a file has no changes; a switch of units is a change, and closing the tab asks", async () => {
+  const asked = [];
+  page.removeAllListeners("dialog");
+  page.on("dialog", (d) => { asked.push(d.message()); void d.dismiss(); });
+  await page.evaluate((d) => window.mill.runCommand("open-document", { name: "units.mill", text: JSON.stringify(d), path: "/tmp/units.mill" }), { ...doc, units: undefined });
+  await page.evaluate(() => window.mill.tabs.settled()); await waitBuild();
+  assert.equal(await st("s.filePath"), "/tmp/units.mill");
+  assert.equal(await page.locator("#tabs .tab.active .tabdot").count(), 0, "a file just opened shows no unsaved mark, even one written before parts kept a unit");
+  await page.click('#unitseg [data-unit="in"]'); await waitBuild();
+  assert.equal(await st("s.undo.length"), 0);
+  assert.equal(await page.locator("#tabs .tab.active .tabdot").count(), 1);
+  await page.evaluate(() => window.mill.tabs.close()); await settle(300);
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /^Close units\?/);
+  assert.equal(await st("s.filePath"), "/tmp/units.mill", "Cancel keeps the tab");
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
 await browser.close(); await server.close();

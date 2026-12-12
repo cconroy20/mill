@@ -21,6 +21,11 @@ test("inches: bare numbers are inches, units and names are taken as written", ()
   near(evalLength("12 mm"), 12);
   near(evalLength("2 * t", { t: 6 }), 12);
   near(evalLength("= 3"), 76.2);
+  near(evalLength("1/2"), 12.7);
+  near(evalLength("1 1/2"), 38.1);
+  near(evalLength("1/2 in"), 12.7);
+  near(evalLength("10/2 mm"), 5);
+  assert.equal(evalLength("1,5"), null);
   assert.equal(evalLength("abc"), null);
   assert.equal(fmtLen(50.8), "2");
   assert.equal(fmtLen(6.35, 3), "0.25");

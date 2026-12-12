@@ -1,7 +1,7 @@
 // The assembly model: parts, placements, rotations and boxes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { copyPlacements, linkedWrites, refreshLinked, repeatInstance, addInstance, addPart, anglesFromQuat, applyMat, assemblyBox, axisQuat, duplicateInstance, emptyAssembly, freeSpot, isAssemblyText, matrixOf, mulQuat, parseAssembly, placedBox, quatFromAngles, relativePlacement, removeInstance, renamePart, rotate } from "../src/assembly.ts";
+import { copyPlacements, linkedWrites, refreshLinked, repeatInstance, addInstance, addPart, anglesFromQuat, applyMat, assemblyBox, axisQuat, duplicateInstance, emptyAssembly, freeSpot, isAssemblyText, matrixOf, mulQuat, parseAssembly, placedBox, quatFromAngles, readMillAssembly, relativePlacement, removeInstance, renamePart, rotate } from "../src/assembly.ts";
 import type { Quat } from "../src/assembly.ts";
 import { emptyDocument } from "../src/model.ts";
 import type { PartDocument, V3 } from "../src/model.ts";
@@ -109,6 +109,16 @@ test("files: an assembly round-trips, and bad files are refused", () => {
   const back = parseAssembly(JSON.stringify(broken));
   assert.equal(back.instances.length, 1);
   assert.deepEqual(back.instances[0].quat, [0, 0, 0, 1]);
+  assert.deepEqual(readMillAssembly(JSON.stringify(broken)).notes, ["1 placement names a part the file does not hold, and was left out"]);
+  // A part whose document cannot be read opens empty, with its placements, and the rest of the assembly opens.
+  const bad = JSON.parse(text);
+  addPart(bad, plate("Second"));
+  bad.parts[0].doc = { format: "something else" };
+  const read = readMillAssembly(JSON.stringify(bad));
+  assert.deepEqual(read.notes, ['The part "Plate" cannot be read and opens empty']);
+  assert.deepEqual(read.doc.parts[0].doc.features, []);
+  assert.equal(read.doc.parts[1].doc.features.length, plate("Second").features.length);
+  assert.equal(read.doc.instances.length, 2);
   // The drawing of the assembly is kept with it; a drawing that is not an object is dropped.
   const drawn = { ...JSON.parse(text), drawing: { sheet: "B", items: { [asm.parts[0].id]: { number: "MA-0101" } } } };
   assert.deepEqual(parseAssembly(JSON.stringify(drawn)).drawing, drawn.drawing);
@@ -196,18 +206,19 @@ test("linked part files: the assembly follows the files when opened, and the fil
   const asm = emptyAssembly("Rig");
   const disk = new Map<string, string>();
   const read = async (path: string) => disk.get(path) ?? null;
+  const seen = new Map<string, string>();
   disk.set("/parts/plate.mill", JSON.stringify(plate("Plate")));
   disk.set("/parts/pin.step", "ISO-10303-21; first");
   const a = addPart(asm, plate("Plate"), { source: "plate.mill", path: "/parts/plate.mill" });
   addPart(asm, { ...emptyDocument("Pin"), features: [{ id: "i", type: "import", name: "Import", format: "step", data: "ISO-10303-21; first" }] }, { source: "pin.step", path: "/parts/pin.step" });
   addPart(asm, plate("Loose", 33)); // not linked
   // Nothing differs yet.
-  assert.deepEqual(await refreshLinked(asm, read), []);
-  assert.deepEqual(await linkedWrites(asm, read), []);
+  assert.deepEqual(await refreshLinked(asm, read, seen), { changed: [], missing: [] });
+  assert.deepEqual(await linkedWrites(asm, read, seen), { writes: [], newer: [] });
   // The files change on disk: a wider, renamed plate and a new STEP file.
   disk.set("/parts/plate.mill", JSON.stringify(plate("Base Plate", 50)));
   disk.set("/parts/pin.step", "ISO-10303-21; second");
-  assert.deepEqual(await refreshLinked(asm, read), ["Base Plate", "Pin"]);
+  assert.deepEqual(await refreshLinked(asm, read, seen), { changed: ["Base Plate", "Pin"], missing: [] });
   const part = asm.parts.find((p) => p.id === a.part)!;
   assert.equal((part.doc.features[0] as any).profiles[0].w, 50);
   assert.equal(asm.instances[0].name, "Base Plate:1");
@@ -215,20 +226,38 @@ test("linked part files: the assembly follows the files when opened, and the fil
   // The part is edited inside the assembly: the save writes the Mill file again, and never the STEP file.
   (part.doc.features[1] as any).distance = 9;
   (asm.parts[1].doc.features as any[]).push({ id: "x", type: "mirror", name: "Mirror", plane: "XY" });
-  const writes = await linkedWrites(asm, read);
+  const { writes } = await linkedWrites(asm, read, seen);
   assert.deepEqual(writes.map((w) => w.path), ["/parts/plate.mill"]);
   assert.equal(JSON.parse(writes[0].text).features[1].distance, 9);
+  disk.set(writes[0].path, writes[0].text);
+  seen.set(writes[0].path, JSON.stringify(JSON.parse(writes[0].text)));
+  // The file is changed elsewhere after the save. The assembly, changed or not, never writes over the newer file.
+  disk.set("/parts/plate.mill", JSON.stringify({ ...part.doc, features: [part.doc.features[0], { ...part.doc.features[1], distance: 12 }] }));
+  assert.deepEqual(await linkedWrites(asm, read, seen), { writes: [], newer: ["plate.mill"] });
+  (part.doc.features[1] as any).distance = 4;
+  assert.deepEqual(await linkedWrites(asm, read, seen), { writes: [], newer: ["plate.mill"] });
+  // A file the assembly has not read is not written either.
+  assert.deepEqual(await linkedWrites(asm, read, new Map()), { writes: [], newer: ["plate.mill"] });
   // A missing or broken file leaves the copy in the assembly alone, and a save neither makes nor replaces such a file.
   disk.delete("/parts/plate.mill");
   disk.set("/parts/pin.step", "ISO-10303-21; third");
-  assert.deepEqual(await refreshLinked(asm, read), ["Pin"]);
+  assert.deepEqual(await refreshLinked(asm, read, seen), { changed: ["Pin"], missing: ["Base Plate"] });
   assert.equal(asm.parts[1].doc.features.length, 2, "features added on top of the import are kept");
-  assert.deepEqual(await linkedWrites(asm, read), []);
+  assert.deepEqual(await linkedWrites(asm, read, seen), { writes: [], newer: [] });
   disk.set("/parts/plate.mill", "not json");
-  assert.deepEqual(await refreshLinked(asm, read), []);
-  assert.deepEqual(await linkedWrites(asm, read), []);
+  assert.deepEqual(await refreshLinked(asm, read, seen), { changed: [], missing: [] });
+  assert.deepEqual(await linkedWrites(asm, read, seen), { writes: [], newer: [] });
+  // A project moved to another folder: a file missing from its path is found by name beside the assembly file.
+  disk.delete("/parts/plate.mill");
+  disk.delete("/parts/pin.step");
+  disk.set("/moved/plate.mill", JSON.stringify(plate("Base Plate", 50)));
+  assert.deepEqual(await refreshLinked(asm, read, seen, "/moved"), { changed: ["Base Plate"], missing: ["Pin"] });
+  assert.equal(part.path, "/moved/plate.mill");
+  assert.equal((part.doc.features[1] as any).distance, 5);
+  assert.equal(asm.parts[1].path, "/parts/pin.step");
   // A path that does not end in .mill is never written, whatever the file holds.
   part.path = "/etc/important.json";
   disk.set("/etc/important.json", JSON.stringify(plate("x")));
-  assert.deepEqual(await linkedWrites(asm, read), []);
+  seen.set("/etc/important.json", JSON.stringify(plate("x")));
+  assert.deepEqual(await linkedWrites(asm, read, seen), { writes: [], newer: [] });
 });

@@ -25,6 +25,12 @@ export interface FaceSig {
   name?: string;
   /** The surface type (FaceMeta.type) of a face that is not flat; absent for a flat face. */
   t?: string;
+  /**
+   * The x axis of the frame of a flat face when a profile or holes were placed on the face. An edit that tilts the
+   * face keeps that direction (projected onto the face), so the profile does not turn. References saved before this
+   * field, and references of other kinds, have none.
+   */
+  x?: V3;
 }
 
 /** One of the two faces that meet at an edge: its surface type and, if flat, its normal. */
@@ -863,8 +869,34 @@ export interface ToleranceBlock {
   mm: number[];
   inch: number[];
 }
+/** Revision letters leave out I, O, Q, S, X and Z (ASME Y14.35). */
+const REV_LETTERS = "ABCDEFGHJKLMNPRTUVWY";
+
+/**
+ * The revision after `last`: A after none, the next number after a number, and the next letter after a letter, with
+ * AA after Y, AB after AA and BA after AY (ASME Y14.35). A revision Mill cannot count on from gives "".
+ */
+export function nextRevision(last: string): string {
+  const rev = last.trim().toUpperCase();
+  if (!rev) return "A";
+  if (/^\d+$/.test(rev)) return String(Number(rev) + 1);
+  if (![...rev].every((c) => REV_LETTERS.includes(c))) return "";
+  const out = [...rev];
+  for (let k = out.length - 1; k >= 0; k--) {
+    const at = REV_LETTERS.indexOf(out[k]);
+    if (at < REV_LETTERS.length - 1) {
+      out[k] = REV_LETTERS[at + 1];
+      return out.join("");
+    }
+    out[k] = REV_LETTERS[0];
+  }
+  return REV_LETTERS[0] + out.join("");
+}
+
 export const TOL_CLASSES = { mm: [0, 1, 2, 3], inch: [1, 2, 3, 4] };
 export const TOL_DEFAULT: ToleranceBlock = { mm: [1, 0.2, 0.13, 0.05], inch: [0.1, 0.01, 0.005, 0.0005] };
+/** The general tolerance note of a new drawing, in its units (tolStyle "note"). */
+export const TOL_NOTE_DEFAULT = { mm: "\u00b10.1 unless noted", inch: "\u00b1.005 unless noted" };
 export const GENERAL_NOTES_DEFAULT = "INTERPRET DIMENSIONS AND TOLERANCES PER ASME Y14.5-2018.\nALL DIMENSIONS ARE IN MILLIMETERS.";
 /** A detail view: a circle on one of the views, drawn again larger elsewhere on the sheet. */
 export interface DetailView {
@@ -995,7 +1027,7 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   units: "mm",
   tolStyle: d === undefined ? "block" : "note",
   tolAngle: 0.5,
-  tolerance: "\u00b10.1 unless noted",
+  tolerance: TOL_NOTE_DEFAULT[d?.units ?? "mm"],
   drawnBy: "",
   number: "",
   revision: "",
@@ -1008,6 +1040,9 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   quantity: "",
   material: "",
   ...d,
+  // An inch drawing saved with the note of a millimeter drawing (a default that did not follow the units) reads
+  // ±0.1 in, which no one meant: it takes the inch note.
+  ...(d?.units === "inch" && d.tolerance?.trim() === TOL_NOTE_DEFAULT.mm ? { tolerance: TOL_NOTE_DEFAULT.inch } : {}),
   tolBlock: { mm: [...(d?.tolBlock?.mm ?? TOL_DEFAULT.mm)], inch: [...(d?.tolBlock?.inch ?? TOL_DEFAULT.inch)] },
   revisions: (d?.revisions ?? []).map((r) => ({ ...r })),
   views: { front: true, top: true, right: true, left: false, back: false, bottom: false, iso: true, ...d?.views },
@@ -1044,6 +1079,33 @@ export function cornerRadius(p: { w: number; h: number; cr?: number }): number {
 
 export function emptyDocument(name = "Untitled"): PartDocument {
   return { format: "mill-part", version: 1, name, units: "mm", features: [] };
+}
+
+/** The newest file version this Mill reads, of parts and of assemblies. */
+export const FILE_VERSION = 1;
+
+/**
+ * Why a part document read from a file cannot be used, or null when it can: a newer file version, or a field of the
+ * wrong type where the program reads it at once (parameters, expressions, profiles, dimensions). A file passes when
+ * the parts that are read can be read; the rebuild reports a feature that is wrong in other ways.
+ */
+export function partProblem(doc: unknown): string | null {
+  const d = doc as Record<string, any> | null;
+  if (!d || typeof d !== "object" || d.format !== "mill-part" || !Array.isArray(d.features)) return "This is not a Mill part file";
+  if (typeof d.version === "number" && d.version > FILE_VERSION) return `This part was saved by a newer version of Mill (file version ${d.version}). Update Mill to open the part`;
+  const obj = (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v);
+  const texts = (v: unknown) => v === undefined || (obj(v) && Object.values(v as object).every((e) => typeof e === "string"));
+  const damaged = (what: string) => `The part file is damaged: ${what}`;
+  if (d.params !== undefined && !(Array.isArray(d.params) && d.params.every((q: any) => obj(q) && typeof q.name === "string" && typeof q.expr === "string"))) return damaged("the parameters are not a list of names and expressions");
+  for (const [k, f] of (d.features as any[]).entries()) {
+    if (!obj(f) || typeof f.id !== "string" || typeof f.type !== "string") return damaged(`feature ${k + 1} has no id or no type`);
+    const name = typeof f.name === "string" ? f.name : f.id;
+    if (!texts(f.exprs)) return damaged(`the expressions of ${name} are not text`);
+    if (f.type !== "sketch") continue;
+    if (!Array.isArray(f.profiles) || !f.profiles.every((p: any) => obj(p) && typeof p.type === "string" && texts(p.exprs))) return damaged(`the shapes of ${name} are not a list of shapes`);
+    if (f.dims !== undefined && !(Array.isArray(f.dims) && f.dims.every((q: any) => obj(q) && (q.expr === undefined || typeof q.expr === "string")))) return damaged(`the dimensions of ${name} are not a list of dimensions`);
+  }
+  return null;
 }
 
 // ---------- vector helpers ----------
@@ -1144,19 +1206,29 @@ export function baseFrame(name: BasePlane, offset = 0): Frame {
 /**
  * Frame on a planar face. The origin is the projection of the world origin onto the
  * face plane, so sketch coordinates do not shift when the face is resized.
- * The y axis points as far up (+z) as the plane allows.
+ * The y axis points as far up (+z) as the plane allows; a face within 2.5° of level takes world x for its x axis.
+ * With `x` in the signature (the x axis when the face was picked), the x axis is that direction laid onto the face,
+ * so a profile on the face does not turn by a quarter when an edit tilts the face past 2.5°.
  */
 export function faceFrame(sig: FaceSig): Frame {
   const n = unit(sig.n);
   const o = scale(n, dot(n, sig.c));
   let x: V3;
-  if (Math.abs(n[2]) > 0.999) {
+  const kept = sig.x ? sub(sig.x, scale(n, dot(sig.x, n))) : null;
+  if (kept && Math.hypot(...kept) > 0.1) {
+    x = unit(kept);
+  } else if (Math.abs(n[2]) > 0.999) {
     x = [1, 0, 0];
   } else {
     x = unit(cross([0, 0, 1], n));
   }
   const y = unit(cross(n, x));
   return { o, x, y, n };
+}
+
+/** The signature of a flat face with the x axis of its frame kept, for a profile or holes placed on the face. */
+export function withFrameX(sig: FaceSig): FaceSig {
+  return sig.x || sig.t ? sig : { ...sig, x: faceFrame(sig).x };
 }
 
 /** The frame of a plane. A reference plane is looked up in `datums` (the frames of a build, by feature id). */
@@ -1648,14 +1720,63 @@ export function builtShapes(profiles: Profile[]): { shapes: BuiltShape[]; proble
 }
 
 export function profileDepths(profiles: Profile[]): number[] {
-  return profiles.map((p, i) => {
-    const s = profileSample(p);
+  return profileNesting(profiles).depths;
+}
+
+/**
+ * The nesting depth of each shape, and whether a shape touches the outline of a shape it lies in (a circle tangent to
+ * the inside of a rectangle), where a cut in the plane may fail.
+ */
+export function profileNesting(profiles: Profile[]): { depths: number[]; touches: boolean[] } {
+  const loops = profiles.map((p) => profileLoops(p, 64).flat());
+  const boxes = loops.map((pts) => {
+    const xs = pts.map((q) => q[0]);
+    const ys = pts.map((q) => q[1]);
+    return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+  });
+  const areas = profiles.map(profileArea);
+  const touches = profiles.map(() => false);
+  const depths = profiles.map((p, i) => {
     let depth = 0;
     profiles.forEach((q, j) => {
-      if (i !== j && profileArea(q) > profileArea(p) && profileContains(q, s)) depth++;
+      if (i === j || !(areas[j] > areas[i])) return;
+      const r = profileInside(loops[i], boxes[i], q, boxes[j]);
+      if (r === "no") return;
+      depth++;
+      if (r === "touches") touches[i] = true;
     });
     return depth;
   });
+  return { depths, touches };
+}
+
+/**
+ * Whether a shape lies within another: no point of its outline falls outside the other, a point on the other's
+ * outline included. A shape that crosses the outline of a larger one is not within it, and the two are joined.
+ * A circle that touches the outline from inside is within it, and "touches".
+ */
+function profileInside(pts: V2[], box: { x0: number; x1: number; y0: number; y1: number }, q: Profile, qBox: typeof box): "no" | "yes" | "touches" {
+  const size = Math.max(qBox.x1 - qBox.x0, qBox.y1 - qBox.y0, 1e-9);
+  // The outline of a curved shape is drawn with chords, so a point on the curve may lie a little outside them.
+  const tol = 1e-4 * size;
+  if (box.x0 < qBox.x0 - tol || box.x1 > qBox.x1 + tol || box.y0 < qBox.y0 - tol || box.y1 > qBox.y1 + tol) return "no";
+  let edges: [V2, V2][] | null = null;
+  let touches = false;
+  for (const s of pts) {
+    if (profileContains(q, s)) continue;
+    edges ??= profileLoops(q, 512).flatMap((l) => l.map((a, k) => [a, l[(k + 1) % l.length]] as [V2, V2]));
+    if (!edges.some(([a, b]) => segDist(s, a, b) <= tol)) return "no";
+    touches = true;
+  }
+  return touches ? "touches" : "yes";
+}
+
+function segDist(p: V2, a: V2, b: V2): number {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const l2 = dx * dx + dy * dy;
+  const t = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0;
+  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
 }
 
 let idCounter = 0;

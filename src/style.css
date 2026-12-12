@@ -33,6 +33,8 @@ button, .row, .prow, input, select { transition: background-color var(--ease), c
 ::selection { background: rgba(37, 99, 235, 0.22); }
 *::-webkit-scrollbar { width: 9px; height: 9px; }
 *::-webkit-scrollbar-thumb { background: rgba(15, 23, 42, 0.16); border-radius: 9px; border: 2px solid transparent; background-clip: content-box; }
+/* A panel cut off at its lower edge fades there while more of the panel lies below (scrollHint in util.ts). */
+#inspector.more, #printpanel.more, .ddlg-side.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 44px), rgba(0, 0, 0, 0.15)); mask-image: linear-gradient(to bottom, #000 calc(100% - 44px), rgba(0, 0, 0, 0.15)); }
 *::-webkit-scrollbar-thumb:hover { background: rgba(15, 23, 42, 0.3); background-clip: content-box; border: 2px solid transparent; }
 button { font: inherit; color: inherit; }
 #app {
@@ -179,6 +181,10 @@ body.native.mac #helpbtn { top: 8px; }
 .row:hover .rowbtn, .row.suppressed .rowbtn.eye { display: inline-flex; }
 .row .rowbtn:hover { background: var(--press); }
 .empty { padding: 10px 10px; color: var(--muted); line-height: 1.5; }
+.startcard { display: flex; flex-direction: column; gap: 6px; }
+.startcard p { margin: 0 0 4px; }
+.startcard .btn { justify-content: center; }
+.startcard .note { margin: 4px 0 0; font-size: 11px; }
 .empty kbd, #hint kbd { font: inherit; font-size: 11px; background: var(--hover); border: 1px solid var(--line); border-radius: 5px; padding: 0 4px; }
 #partinfo { border-top: 1px solid var(--line); padding: 12px 16px 14px; background: rgba(255, 255, 255, 0.45); color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.7; }
 #partinfo b { color: var(--text); font-weight: 600; }
@@ -272,6 +278,10 @@ input.slide::-moz-range-thumb { width: 11px; height: 11px; border-radius: 50%; b
 /* The All / Magnetic / Nonmagnetic switch over a material menu: three buttons across the panel, each as wide as its word allows. */
 .seg.magseg { display: flex; margin: 2px 0 6px; }
 .seg.magseg button { flex: 1 1 auto; height: 24px; padding: 0 8px; font-size: 12px; }
+/* A switch too wide for one row sits under its label, two choices to a row; an odd last choice takes the whole row. */
+.seg.rows { display: grid; grid-template-columns: 1fr 1fr; }
+.seg.rows button { white-space: nowrap; }
+.seg.rows button:last-child:nth-child(odd) { grid-column: span 2; }
 .check { display: flex; align-items: center; gap: 8px; margin: 6px 0; min-height: 26px; cursor: pointer; }
 .check input { width: 15px; height: 15px; accent-color: var(--accent); }
 .note { color: var(--muted); line-height: 1.45; margin: 6px 0; }
@@ -348,6 +358,8 @@ body.sketching #tools { display: none; }
 .matprop b { font-weight: 550; color: var(--text); }
 .matprop .u { color: var(--muted); }
 .matprop.matmag { display: block; white-space: normal; flex-basis: 100%; }
+.matrho { width: 5.5em; height: 22px; border: 1px solid var(--line); border-radius: 6px; background: var(--solid); font: inherit; color: var(--text); padding: 0 5px; }
+.matrho.bad { border-color: #b45309; }
 #hint span + span { margin-left: 22px; }
 #viewbtns .vsep { width: 1px; background: var(--line); margin: 3px 3px; }
 #viewbtns button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
@@ -746,6 +758,7 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 #help .helprow { display: flex; gap: 12px; align-items: baseline; margin: 5px 0; white-space: nowrap; }
 #help kbd { min-width: 150px; font: 600 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); }
 #help .helprow span { color: #475467; }
+#help .helpnote { margin-top: 10px; max-width: 330px; font-size: 12px; line-height: 1.45; color: var(--muted); }
 #help .insp-close { position: absolute; right: 10px; top: 8px; }
 #help .help-tour { margin-top: 14px; flex: none; padding: 0 14px; }
 #help .help-tour + .help-tour { margin-top: 8px; }

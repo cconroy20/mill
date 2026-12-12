@@ -24,7 +24,7 @@ The app contains the geometry kernel. No other software is required. The apps ar
 - Windows. Run the installer. At "Windows protected your PC", click More info, then Run anyway.
 - Linux. Run `sudo apt install ./Mill-linux-amd64.deb`, or make the AppImage executable with `chmod +x` and run the file.
 
-The Mac build is the one in daily use. The Windows and Linux builds pass the same tests on GitHub but have had little use on real machines. Each launch writes a log. Window > Show Log Folder opens the folder. The logs name no files. Mill sends nothing anywhere. To report a problem, send the newest log.
+The Mac build is the one in daily use. The Windows and Linux builds pass the same tests on GitHub but have had little use on real machines. Each launch writes a log. Window > Show Log Folder opens the folder. In the logs, the kind of a file stands in for its path and name. An error message can still quote the name of a feature or a part. The crash reports, in the crashes folder, hold the memory of Mill at the time of a crash and can name files. Mill sends nothing anywhere. To report a problem, send the newest log.
 
 ## Parts
 
@@ -66,7 +66,7 @@ The ? button at the top right of the window lists the keys for the tools on scre
 
 ## The Claude box
 
-The Claude button at the bottom right of the view takes typed requests, such as "make the plate 316 stainless" or "do the holes of the lid line up with the base?". The box is optional and uses the Claude Code sign-in on the computer. Undo reverses each request. The box runs Claude Code with no permission prompts, so Claude can search the web, run commands, and read and write files. A web page can hold text written to mislead Claude, so the box suits work that the user would let Claude Code do unattended.
+The Claude button at the bottom right of the view takes typed requests, such as "make the plate 316 stainless" or "do the holes of the lid line up with the base?". The box is optional and uses the Claude Code sign-in on the computer. Undo reverses each request. The box runs Claude Code with no permission prompts, so Claude can search the web, run commands, and read and write files. A web page, or a part or assembly from someone else, can hold text written to mislead Claude. Mill sends the text of the open file to Claude marked as data, which lowers that risk without removing the risk. The box suits work that the user would let Claude Code do unattended.
 
 ## Limits
 

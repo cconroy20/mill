@@ -36,6 +36,19 @@ test("an L-shaped outline: corners meet sharp, the inside corner moves in step, 
   nearPts(inner.pts, [[2, 2], [18, 2], [18, 8], [8, 8], [8, 18], [2, 18]]);
 });
 
+test("an inward offset past half the width is refused, not turned inside out", () => {
+  const strip: V2[] = [[0, 0], [10, 0], [10, 4], [0, 4]];
+  // Width 4: an offset of -1.9 leaves a strip 0.2 wide; -2 and -3 would turn the short edges end for end.
+  const ok = offsetProfile({ type: "poly", pts: strip }, -1.9) as Extract<Profile, { type: "poly" }>;
+  nearPts(ok.pts, [[1.9, 1.9], [8.1, 1.9], [8.1, 2.1], [1.9, 2.1]]);
+  for (const d of [-2, -3]) assert.equal(typeof offsetProfile({ type: "poly", pts: strip }, d), "string");
+  assert.equal(typeof offsetProfile({ type: "poly", pts: [...strip].reverse() }, -3), "string");
+  // A square shrunk past nothing turns both ways at once, so the area keeps its sign; the edges still catch it.
+  assert.equal(typeof offsetProfile({ type: "poly", pts: [[0, 0], [4, 0], [4, 4], [0, 4]] }, -3), "string");
+  // A triangle whose long side is a shallow arc bowing in: too far in, the arc and the lines cross over.
+  assert.equal(typeof offsetProfile({ type: "poly", pts: [[0, 0], [10, 0], [5, 3]], bulge: [-0.2, 0, 0] }, -4), "string");
+});
+
 test("arcs keep their centers, and fillets grow at outside corners and shrink at inside ones", () => {
   // A square with its right side a half circle bowing out (counterclockwise outline).
   const d = offsetProfile({ type: "poly", pts: [[0, 0], [10, 0], [10, 10], [0, 10]], bulge: [0, 1, 0, 0] }, 1) as Extract<Profile, { type: "poly" }>;

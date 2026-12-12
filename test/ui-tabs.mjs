@@ -68,12 +68,14 @@ await step("a new assembly opens in a third tab with a copy of the part; Add Par
   await page.evaluate(() => window.mill.runCommand("new-assembly"));
   await page.waitForFunction(() => window.mill.asm.active && document.querySelectorAll("#tree .row").length === 1, null, { timeout: 30000 }); await quiet();
   assert.deepEqual(await tabsNow(), ["part:Sample Plate", "*assembly:Assembly", "part:Cylinder"]);
+  assert.equal(await page.locator("#tabs .tab.active .tabdot").count(), 0, "a new assembly has no changes to save");
   await page.click('#tools [data-tool="Add Part"]'); await settle(200);
   const items = await page.$$eval("#menu button span", (b) => b.map((x) => x.textContent));
   assert.deepEqual(items, ["From a file…", "By part number…", "Sample Plate", "Cylinder"]);
   await page.click('#menu button:has-text("Cylinder")');
   await page.waitForFunction(() => window.mill.asm.asm?.instances.length === 2, null, { timeout: 30000 }); await quiet();
   assert.equal(await st("a.asm.parts[1].name"), "Cylinder");
+  assert.equal(await page.locator("#tabs .tab.active .tabdot").count(), 1, "a part added is a change");
   // The copy in the assembly has the changed diameter of the tab.
   near(await st("a.built.get(a.asm.instances[1].part).result.volume"), Math.PI * 400 * 30);
   await shot("tabs-2-assembly");

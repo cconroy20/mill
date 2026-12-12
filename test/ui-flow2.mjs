@@ -77,6 +77,29 @@ await step("mirror", async () => {
   near(await st("s.result.bbox.min[0]"), -40);
 });
 
+await step("Escape just after a tool made a feature takes the feature back; after a change, Escape keeps the feature", async () => {
+  const types = () => st("s.doc.features.map(f => f.type)");
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("Escape"); await waitBuild();
+  assert.deepEqual(await types(), ["sketch", "extrude"]);
+  assert.match(await page.textContent("#toast"), /Mirror.* was not kept/);
+  near(await st("s.result.bbox.min[0]"), 0);
+  // Shell with no face picked leaves nothing behind.
+  await page.click('[data-tool="Shell"]'); await waitBuild();
+  assert.equal(await st("s.mode.kind"), "pickRefs");
+  await page.keyboard.press("Escape"); await waitBuild();
+  assert.equal(await st("s.mode.kind"), "idle");
+  assert.deepEqual(await types(), ["sketch", "extrude"]);
+  assert.match(await page.textContent("#toast"), /Shell.* was not kept: no faces were chosen/);
+  // A pattern that was changed stays when Escape is pressed.
+  await page.click('[data-tool="Pattern"]'); await waitBuild();
+  await typeField("count", "2");
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("Escape"); await waitBuild();
+  assert.deepEqual(await types(), ["sketch", "extrude", "pattern"]);
+  assert.equal(await st("s.selFeature"), null);
+});
+
 await step("revolve from the toolbar: pick plane, draw, finish", async () => {
   await load([]);
   await page.click('[data-tool="Revolve"]');

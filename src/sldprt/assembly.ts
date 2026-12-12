@@ -68,6 +68,9 @@ const attrs = (tag: string) => {
 const numbers = (s: string | undefined) => (s ?? "").trim().split(/\s+/).filter(Boolean).map(Number);
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
+/** The most components the tree of one assembly may hold, sub-assemblies counted at each placement. */
+export const MAX_COMPONENTS = 500_000;
+
 /** The component tree of an assembly from the XML of swXmlContents/COMPINSTANCETREE. */
 export function parseComponentTree(xml: string): SwAssembly {
   const files = new Map<string, { kind: "part" | "assembly"; path: string }>();
@@ -96,13 +99,23 @@ export function parseComponentTree(xml: string): SwAssembly {
     const b = numbers(m?.attrs.get("swBoundingBox"));
     return b.length === 6 && b.every(Number.isFinite) ? b : undefined;
   };
-  const components = (m: Model, depth: number): SwComponent[] =>
+  // The models from the top down to the one being read: a model that holds itself, directly or further down, is not
+  // opened again. A file that names the same sub-assembly over and over cannot grow the tree without end either.
+  const onPath = new Set<Model>([top]);
+  let count = 0;
+  const components = (m: Model): SwComponent[] =>
     m.refs.map((r) => {
+      if (++count > MAX_COMPONENTS) throw new Error(`The assembly holds more than ${MAX_COMPONENTS.toLocaleString("en-US")} components. Mill opens assemblies up to that size`);
       const model = models.get(r.get("swModelRef") ?? "");
       const file = files.get(model?.attrs.get("swFileRef") ?? "");
       const path = file?.path ?? "";
       const t = numbers(r.get("swTransform"));
-      const sub = model && model !== m && model.refs.length && depth < 64 ? components(model, depth + 1) : [];
+      let sub: SwComponent[] = [];
+      if (model && model.refs.length && !onPath.has(model) && onPath.size < 64) {
+        onPath.add(model);
+        sub = components(model);
+        onPath.delete(model);
+      }
       const box = boxOf(model);
       return {
         name: `${r.get("swName") ?? r.get("swComponentName") ?? "Component"}<${r.get("swReferenceNumber") ?? "1"}>`,
@@ -119,7 +132,7 @@ export function parseComponentTree(xml: string): SwAssembly {
       };
     });
   const box = boxOf(top);
-  return { components: components(top, 0), ...(box ? { box } : {}) };
+  return { components: components(top), ...(box ? { box } : {}) };
 }
 
 /** The component tree of a SolidWorks assembly file. */

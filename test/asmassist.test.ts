@@ -128,6 +128,7 @@ test("changePart: the part, the complete feature list and the optional fields ar
   assert.throws(() => parseAsmReply('{"note":"","actions":[{"do":"changePart","part":"Plate"}]}'), /needs the complete feature list/);
   assert.throws(() => parseAsmReply('{"note":"","actions":[{"do":"changePart","part":"Plate","features":[],"params":[{"name":"t"}]}]}'), /params as a list/);
   assert.match(assemblySystemPrompt([]), /"do":"changePart"/);
+  assert.match(assemblySystemPrompt([]), /between <file-data> and <\/file-data> tags/);
 });
 
 test("where a placement puts a part: not turned, quarter turns by axis names, other turns as directions", () => {

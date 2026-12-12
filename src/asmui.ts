@@ -43,7 +43,7 @@ import {
   renamePart,
   setPlacementConfig,
 } from "./assembly.ts";
-import type { AsmGroup, AsmInstance, AsmRow, AsmPart, AssemblyDocument, Box, ColorMode, Quat, Repeat } from "./assembly.ts";
+import type { AsmGroup, AsmInstance, AsmRow, AsmPart, AssemblyDocument, Box, ColorMode, LinkSeen, Quat, Repeat } from "./assembly.ts";
 import type { BuildResult, FaceMeta } from "./engine.ts";
 import { findMateFace, measureFaces, rangeOf, slotEnd, solveMates } from "./mates.ts";
 import type { FaceMeasure, Mate, MateEnd, MateGeom } from "./mates.ts";
@@ -55,7 +55,7 @@ import type { MaterialPlan, PartsList } from "./partslist.ts";
 import { HARDWARE, hardwareDims, hardwareDoc, hardwareFamily, hardwareSeat, hardwareShortName, sizeForBore } from "./hardware.ts";
 import { holesLike, seatInHole } from "./insert.ts";
 import { newShapesState, renderShapesPanel } from "./shapesui.ts";
-import { to3MFPlate, toAssemblyGLB } from "./meshexport.ts";
+import { to3MFPlate, toAssembly3MF, toAssemblyGLB, toAssemblyOBJ, toAssemblySTL } from "./meshexport.ts";
 import type { TriMesh } from "./meshexport.ts";
 import { bedChoices, bedFrame, onBed, packPlates } from "./printcheck.ts";
 import { PRINTERS } from "./printers.ts";
@@ -75,10 +75,10 @@ import { openDrawingDialog } from "./drawingui.ts";
 import type { DrawingItem } from "./drawingui.ts";
 import type { AsmSheetInfo, PartMeta } from "./drawing.ts";
 import type { PurchaseRules } from "./purchased.ts";
-import { asmDrawingOf, DRAWING_MAX_PARTS, drawingTooLarge, emptyDocument, MISSING_GEOMETRY, newId, nextName } from "./model.ts";
+import { asmDrawingOf, DRAWING_MAX_PARTS, drawingTooLarge, emptyDocument, MISSING_GEOMETRY, newId, nextName, partProblem } from "./model.ts";
 import type { DrawingSettings, Finish, HoleFeature, ImportFeature, PartDocument, V3 } from "./model.ts";
 import { matchHoles } from "./holematch.ts";
-import type { HoleSpec } from "./holematch.ts";
+import type { HoleSpec, KnownThread } from "./holematch.ts";
 import { defaultHole, standardOf } from "./holes.ts";
 import { evalLength, evalNumber, fmtArea, fmtLen, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow } from "./util.ts";
 import { COLORS } from "./viewer.ts";
@@ -102,6 +102,8 @@ export interface AsmSession {
   view: { dir: V3; target: V3; zoom: number };
   /** The parts as built, kept while the assembly is put aside, so that coming back builds nothing again. */
   built: Map<string, BuiltPart>;
+  /** The linked part files as the assembly last read or wrote them. */
+  seen: LinkSeen;
 }
 
 /** One part of an assembly as built: the stamp of the feature list the result was built from, and the result. */
@@ -284,6 +286,8 @@ export class AssemblyUI {
   private undoStack: string[] = [];
   private redoStack: string[] = [];
   private built = new Map<string, BuiltPart>();
+  /** The linked Mill part files as this assembly last read or wrote them: a save never writes over a newer file. */
+  private linkSeen: LinkSeen = new Map();
   /** The holes and pins of each built part, by the stamp of the build they were found in. */
   private linesCache = new Map<string, { stamp: number; lines: RoundLine[] }>();
   private stamp = 0;
@@ -312,7 +316,7 @@ export class AssemblyUI {
   suspend(): AsmSession | null {
     if (!this.asm) return null;
     this.syncEditedPart();
-    const s: AsmSession = { asm: this.asm, filePath: this.filePath, dirty: this.dirty, undo: this.undoStack, redo: this.redoStack, pool: new Map(this.docPool), built: this.built, view: this.deps.viewer.getView() };
+    const s: AsmSession = { asm: this.asm, filePath: this.filePath, dirty: this.dirty, undo: this.undoStack, redo: this.redoStack, pool: new Map(this.docPool), built: this.built, view: this.deps.viewer.getView(), seen: this.linkSeen };
     // The built parts go with the session, and the kernel keeps its caches of the parts: coming back builds nothing again.
     this.built = new Map();
     this.linesCache.clear();
@@ -345,6 +349,7 @@ export class AssemblyUI {
     this.docPool.clear();
     this.undoStack = [];
     this.redoStack = [];
+    this.linkSeen = opts.session?.seen ?? new Map();
     if (opts.session) {
       this.dirty = opts.session.dirty;
       this.docPool = new Map(opts.session.pool);
@@ -361,13 +366,18 @@ export class AssemblyUI {
     this.deps.refresh();
     // Linked parts are brought up to date from their files before anything is built.
     if (!opts.session && this.deps.readFile && asm.parts.some((p) => p.path)) {
-      const changed = await refreshLinked(asm, this.deps.readFile);
+      const folder = this.filePath?.replace(/[\\/][^\\/]*$/, "");
+      const { changed, missing } = await refreshLinked(asm, this.deps.readFile, this.linkSeen, folder);
       if (this.asm !== asm) return;
+      const few = (names: string[]) => `${names.slice(0, 4).join(", ")}${names.length > 4 ? ` and ${names.length - 4} more` : ""}`;
+      const notes: string[] = [];
       if (changed.length) {
         this.dirty = true;
         this.deps.changed();
-        this.deps.toast(`Updated from ${changed.length === 1 ? "the linked file" : "the linked files"}: ${changed.slice(0, 4).join(", ")}${changed.length > 4 ? ` and ${changed.length - 4} more` : ""}`, 5000);
+        notes.push(`Updated from ${changed.length === 1 ? "the linked file" : "the linked files"}: ${few(changed)}`);
       }
+      if (missing.length) notes.push(`${missing.length === 1 ? "The linked file of this part was" : "The linked files of these parts were"} not found, and the assembly keeps its own ${missing.length === 1 ? "copy" : "copies"}: ${few(missing)}`);
+      if (notes.length) this.deps.toast(notes.join(". "), missing.length ? 8000 : 5000);
     }
     await this.rebuild();
     if (this.asm !== asm) return;
@@ -461,10 +471,19 @@ export class AssemblyUI {
     this.deps.changed();
     // Linked Mill part files follow the assembly, so that the files and the assembly agree after a save.
     let wrote = 0;
+    let newer: string[] = [];
     if (this.deps.readFile && this.deps.writeFile) {
-      for (const w of await linkedWrites(this.asm, this.deps.readFile)) if (await this.deps.writeFile(w.path, w.text)) wrote++;
+      const linked = await linkedWrites(this.asm, this.deps.readFile, this.linkSeen);
+      for (const w of linked.writes)
+        if (await this.deps.writeFile(w.path, w.text)) {
+          wrote++;
+          this.linkSeen.set(w.path, JSON.stringify(JSON.parse(w.text)));
+        }
+      newer = linked.newer;
     }
-    this.deps.toast(`Saved ${path ? path.split(/[\\/]/).pop() : `${name}.millasm`}${wrote ? ` and ${wrote} linked part file${wrote === 1 ? "" : "s"}` : ""}`);
+    const saved = `Saved ${path ? path.split(/[\\/]/).pop() : `${name}.millasm`}${wrote ? ` and ${wrote} linked part file${wrote === 1 ? "" : "s"}` : ""}`;
+    if (!newer.length) return void this.deps.toast(saved);
+    this.deps.toast(`${saved}. Not written, as ${newer.length === 1 ? "the file" : "each file"} changed on disk after the assembly read ${newer.length === 1 ? "the file" : "the files"}: ${newer.join(", ")}. Close and open the assembly again to take in the newer ${newer.length === 1 ? "file" : "files"}`, 9000);
   }
 
   /**
@@ -673,7 +692,11 @@ export class AssemblyUI {
       return;
     }
     v.setContext(null);
-    this.solve(false);
+    // Parts the mates move from where the file has them (a part changed since the save) are a change to save.
+    if (this.solve(false) && !this.dirty) {
+      this.dirty = true;
+      this.deps.changed();
+    }
     v.setAssembly(asm.instances.map((i) => this.item(i)).filter((x): x is PlacedItem => !!x));
     this.applySelection();
     this.render();
@@ -709,25 +732,28 @@ export class AssemblyUI {
     return f.axis ? { kind: "axis", p: f.axis.p, d: f.axis.d, r: f.axis.r } : null;
   };
 
-  /** Bring the parts to where the mates want them. With `paint` the view and the panels follow at once. */
-  /** Solve the mates. With paint "live" the parts move on screen but the panels are left alone (a slider is being dragged). */
-  private solve(paint: boolean | "live" = true, driver?: string): void {
+  /**
+   * Solve the mates and return how many parts moved. With `paint` the view and the panels follow at once; with
+   * "live" the parts move on screen but the panels are left alone (a slider is being dragged).
+   */
+  private solve(paint: boolean | "live" = true, driver?: string): number {
     const asm = this.asm;
-    if (!asm) return;
+    if (!asm) return 0;
     const box = assemblyBox(asm, this.boxOf);
     const scale = box ? Math.max(10, Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]) / 2) : 50;
     // In a gear mate the part that was moved by hand (the driver) turns the other part.
     const r = solveMates(asm.instances, asm.mates ?? [], this.geomOf, scale, driver);
     this.mateErrors = r.errors;
-    if (!paint) return;
+    if (!paint) return r.moved.length;
     for (const id of r.moved) {
       const i = asm.instances.find((q) => q.id === id)!;
       this.deps.viewer.movePlaced(id, i.pos, i.quat);
     }
-    if (paint === "live") return;
+    if (paint === "live") return r.moved.length;
     this.renderTree();
     this.renderInspector();
     this.renderInfo();
+    return r.moved.length;
   }
 
   /** The face range of a face in the triangle list of its part, for tinting. */
@@ -1438,6 +1464,7 @@ export class AssemblyUI {
   async addDocument(doc: PartDocument, source?: string, path?: string): Promise<void> {
     const asm = this.asm;
     if (!asm) return;
+    if (path && doc.format === "mill-part") this.linkSeen.set(path, JSON.stringify(doc));
     let inst!: AsmInstance;
     this.edit(() => (inst = addPart(asm, doc, { source, path })));
     await this.place(inst);
@@ -1462,7 +1489,9 @@ export class AssemblyUI {
       } else {
         const doc = JSON.parse(text);
         if (doc?.format === "mill-assembly") throw new Error("An assembly cannot be added to an assembly yet. Add the parts one by one");
-        if (!doc || doc.format !== "mill-part" || !Array.isArray(doc.features)) throw new Error(`${name} is not a Mill part or a STEP file`);
+        if (doc?.format !== "mill-part") throw new Error(`${name} is not a Mill part or a STEP file`);
+        const bad = partProblem(doc);
+        if (bad) throw new Error(`${name}: ${bad}`);
         await this.addDocument(doc as PartDocument, name, path);
       }
       this.deps.toast(`Added ${name}`);
@@ -2009,6 +2038,26 @@ export class AssemblyUI {
     return lines;
   }
 
+  /**
+   * The tapped holes of a part from its Hole features (tapped, or for an insert), in the coordinates of the part, and
+   * whether every hole of the part comes from its features. A part with an imported solid, or a feature that copies
+   * other features (pattern, mirror, move, combine), may have holes no Hole feature names.
+   */
+  private threadsOf(partId: string): { threads: KnownThread[]; known: boolean } {
+    const part = this.asm?.parts.find((p) => p.id === partId);
+    const b = this.built.get(partId);
+    if (!part || !b) return { threads: [], known: false };
+    const threads: KnownThread[] = [];
+    for (const f of part.doc.features) {
+      if (f.type !== "hole" || f.suppressed || (f.kind !== "tapped" && f.kind !== "insert")) continue;
+      const fr = b.result.frames?.[f.id];
+      if (!fr) continue;
+      for (const [u, v] of f.positions) threads.push({ p: [0, 1, 2].map((k) => fr.o[k] + u * fr.x[k] + v * fr.y[k]) as V3, d: fr.n, standard: f.standard, size: f.size });
+    }
+    const copies = new Set(["import", "pattern", "mirror", "move", "combine"]);
+    return { threads, known: !part.doc.features.some((f) => copies.has(f.type)) };
+  }
+
   /** The report of the holes action: the lines of `these` paired with those of `others`, as Mill works them out. */
   private holesReport(these: AsmInstance[], others: AsmInstance[], tol: number, label: string | undefined, withGiven: boolean): { brief: string; text: string } {
     const named = (list: AsmInstance[]): string => (list.length === 1 ? list[0].name : `${list.length.toLocaleString("en-US")} placements`);
@@ -2480,6 +2529,7 @@ export class AssemblyUI {
     const path = await this.deps.write(`${name}.mill`, JSON.stringify(part.doc, null, 2), null, { name: "Mill part", ext: "mill" });
     if (path === null) return;
     if (path) {
+      this.linkSeen.set(path, JSON.stringify(part.doc));
       this.edit(() => {
         part.path = path;
         part.source = path.split(/[\\/]/).pop();
@@ -2526,7 +2576,10 @@ export class AssemblyUI {
       const found = await this.deps.kernel.asmOverlaps(await this.placedRefs());
       if (this.asm !== asm) return;
       this.overlapsFound = found;
-      this.deps.toast(found.length ? `${found.length} pair${found.length === 1 ? "" : "s"} of parts overlap` : "No parts overlap", 3600);
+      const hits = found.filter((o) => !o.failed).length;
+      const failed = found.length - hits;
+      const said = hits ? `${hits} pair${hits === 1 ? "" : "s"} of parts overlap` : failed ? "No other parts overlap" : "No parts overlap";
+      this.deps.toast(failed ? `${said}. ${failed} pair${failed === 1 ? "" : "s"} could not be checked` : said, failed ? 6000 : 3600);
       this.render();
     } catch (err: any) {
       this.deps.toast(String(err?.message ?? err), 4200);
@@ -2614,7 +2667,7 @@ export class AssemblyUI {
     const b = part ? this.built.get(part.id) : undefined;
     if (!asm || !inst || !part) return void this.deps.toast("Select the part that should take the holes");
     if (!b?.result.mesh) return void this.deps.toast(`${part.name} has no solid yet`);
-    const neighbors = asm.instances.filter((i) => i.id !== inst.id && !i.hidden).map((i) => ({ id: i.id, pos: i.pos, quat: i.quat, lines: this.linesOf(i.part) ?? [] }));
+    const neighbors = asm.instances.filter((i) => i.id !== inst.id && !i.hidden).map((i) => ({ id: i.id, pos: i.pos, quat: i.quat, lines: this.linesOf(i.part) ?? [], ...this.threadsOf(i.part) }));
     const found = matchHoles({ faces: b.result.faces, mesh: b.result.mesh, pos: inst.pos, quat: inst.quat, own: this.linesOf(part.id) ?? [] }, neighbors);
     if (!found.length) return void this.deps.toast(`No hole, pin or screw of another part meets a flat face of ${part.name}`, 3600);
     const features = part.doc.features.slice();
@@ -2667,11 +2720,14 @@ export class AssemblyUI {
         doc = stepPart(name.replace(/\.[^.]+$/, ""), text);
       } else {
         const parsed = JSON.parse(text);
-        if (!parsed || parsed.format !== "mill-part" || !Array.isArray(parsed.features)) throw new Error(`${name} is not a Mill part or a STEP file`);
+        if (parsed?.format !== "mill-part") throw new Error(`${name} is not a Mill part or a STEP file`);
+        const bad = partProblem(parsed);
+        if (bad) throw new Error(`${name}: ${bad}`);
         doc = parsed as PartDocument;
       }
       const ids = new Set(instIds.filter((id) => asm.instances.some((i) => i.id === id)));
       if (!ids.size) return;
+      if (path && doc.format === "mill-part") this.linkSeen.set(path, JSON.stringify(doc));
       this.edit(() => replacePart(asm, ids, doc, { source: name, path }));
       await this.rebuild();
       if (this.asm !== asm) return;
@@ -2718,7 +2774,11 @@ export class AssemblyUI {
   }
 
   /** The assembly as one GLB file (glTF binary): every shown part in its place and its color, for web pages, slides and viewers. */
-  async exportGLB(): Promise<void> {
+  /**
+   * The whole assembly as one mesh file: GLB (the parts in their colors), STL, 3MF or OBJ. Each shown placement is a
+   * part in its place; a hidden part is left out.
+   */
+  async exportMesh(kind: "glb" | "stl" | "3mf" | "obj"): Promise<void> {
     const asm = this.asm;
     if (!asm) return;
     try {
@@ -2729,7 +2789,10 @@ export class AssemblyUI {
       }
       if (!placed.length) return void this.deps.toast("The assembly has no parts to export");
       const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
-      if (await this.deps.saveAs(`${name}.glb`, toAssemblyGLB(placed, asm.name || "Assembly"), "model/gltf-binary", "GLB", "glb")) this.deps.toast(`Exported ${name}.glb with ${placed.length} part${placed.length === 1 ? "" : "s"}`);
+      const title = asm.name || "Assembly";
+      const data = kind === "glb" ? toAssemblyGLB(placed, title) : kind === "stl" ? toAssemblySTL(placed, title) : kind === "3mf" ? toAssembly3MF(placed, title) : toAssemblyOBJ(placed, title);
+      const mime = { glb: "model/gltf-binary", stl: "model/stl", "3mf": "model/3mf", obj: "model/obj" }[kind];
+      if (await this.deps.saveAs(`${name}.${kind}`, data, mime, kind.toUpperCase(), kind)) this.deps.toast(`Exported ${name}.${kind} with ${placed.length} part${placed.length === 1 ? "" : "s"}`);
     } catch (err: any) {
       this.deps.toast(String(err?.message ?? err), 4200);
     }
@@ -3323,6 +3386,7 @@ export class AssemblyUI {
     else if (k === "m") this.setTool(this.tool === "measure" ? "move" : "measure");
     else if (ev.key === "Escape" && this.tool === "mate") this.firstPick ? ((this.firstPick = null), this.paintFaces(), this.renderStatus()) : this.setTool("move");
     else if (ev.key === "Escape" && this.showShapes) this.toggleShapes();
+    else if (ev.key === "Escape" && this.showHardware) this.toggleHardware();
     else if (ev.key === "Escape") this.selectedMate ? this.selectMate(null) : this.select(null);
     else if (k === "a") this.setTool(this.tool === "mate" ? "move" : "mate");
     else if (ev.key === "Delete" || ev.key === "Backspace") this.deleteSelected();
@@ -3731,7 +3795,7 @@ export class AssemblyUI {
             "div",
             {
               class: "row overlap error",
-              title: "These two parts share volume. Click to show both",
+              title: o.failed ? "The kernel could not intersect these two parts, so the check cannot tell if they overlap. Click to show both" : "These two parts share volume. Click to show both",
               onclick: () => {
                 this.selected = null;
                 this.selectedMate = null;
@@ -3739,9 +3803,9 @@ export class AssemblyUI {
                 this.deps.viewer.setPlacedHighlight(null, [o.a, o.b]);
               },
             },
-            h("span", { class: "badge", html: "!" }),
+            h("span", { class: "badge", html: o.failed ? "?" : "!" }),
             h("span", { class: "name" }, `${nameOf(o.a)} and ${nameOf(o.b)}`),
-            h("span", { class: "tag" }, `${fmtNum(o.volume, o.volume < 10 ? 2 : 0)} mm³`),
+            h("span", { class: "tag" }, o.failed ? "not checked" : `${fmtNum(o.volume, o.volume < 10 ? 2 : 0)} mm³`),
           ),
         );
       }

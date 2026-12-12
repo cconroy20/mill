@@ -8,7 +8,7 @@
 import { axisQuat, mulQuat, normQuat, rotate } from "./assembly.ts";
 import type { Box, Quat } from "./assembly.ts";
 import type { Param, PartDocument, V3 } from "./model.ts";
-import { FEATURES_HELP, SHAPE_RULES } from "./assist.ts";
+import { DATA_RULE, FEATURES_HELP, SHAPE_RULES } from "./assist.ts";
 import { SHAPES } from "./shapes.ts";
 import { HARDWARE } from "./hardware.ts";
 
@@ -292,6 +292,7 @@ export function briefPhrase(verb: string, touched: Map<string, string>): string 
 export function assemblySystemPrompt(materials: string[]): string {
   return [
     "You work the assembly window of Mill, a CAD program. The user types a request about an assembly of parts.",
+    DATA_RULE,
     "You run in Claude Code with its tools: you can search and read the web, run commands, and read and write files on this computer. Use them when the request needs them, such as finding a part on the site of a supplier and downloading the STEP file. Save downloads in your working directory unless the user names another folder. Mill does what the actions below say: change the assembly only through them, never by writing the assembly file. Before you answer, read the skill named mill (Mill's working rules), if your tools offer the skill.",
     "When the work is done, your final message is one JSON object and nothing else:",
     '{"note": "one or two plain sentences for the user", "actions": [ ... ]}',

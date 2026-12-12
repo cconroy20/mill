@@ -101,3 +101,28 @@ test("a bore of no standard size asks for a plain hole of the same diameter", ()
   assert.deepEqual(bore(0.0785 * 25.4), { kind: "simple", standard: "inch", size: "3-48", fit: "normal" });
   assert.deepEqual(bore(0.159 * 25.4), { kind: "simple", standard: "inch", size: "10-32", fit: "normal" });
 });
+
+test("with the features of the neighbor known, a plain 5 mm hole asks for a 5 mm hole and a tapped M4 hole for M4 clearance; a dowel asks for its own size", () => {
+  const base = built([
+    ...box(60, 40, 10),
+    { id: "s5", type: "sketch", name: "s5", plane: { kind: "base", name: "XY", offset: 10 }, profiles: [{ type: "circle", x: 30, y: 20, r: 2.5 }] },
+    { id: "c5", type: "extrude", name: "c5", sketch: "s5", distance: 10, op: "cut" },
+    hole("tapped", 10, [[10, 10]]),
+  ]);
+  const pr = built(box(60, 40, 5, "p"));
+  const fr = base.frames.h;
+  const threads = [{ p: [0, 1, 2].map((k) => fr.o[k] + 10 * fr.x[k] + 10 * fr.y[k]) as V3, d: fr.n, standard: "iso" as const, size: "M4" }];
+  const plate = { faces: pr.faces, mesh: pr.mesh!, pos: [0, 0, 10] as V3, quat: [0, 0, 0, 1] as [number, number, number, number], own: [] };
+  const nb = { id: "base", pos: [0, 0, 0] as V3, quat: [0, 0, 0, 1] as [number, number, number, number], lines: roundLines(base.faces, base.mesh) };
+  const specs = (found: ReturnType<typeof matchHoles>) => found.map((m) => m.spec).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  assert.deepEqual(specs(matchHoles(plate, [{ ...nb, threads, known: true }])), [
+    { kind: "simple", diameter: 5 },
+    { kind: "simple", standard: "iso", size: "M4", fit: "normal" },
+  ]);
+  // Without the features (an imported solid), the 5 mm bore reads as the tap drill of M6, as before.
+  assert.deepEqual(specs(matchHoles(plate, [nb])).map((q) => ("size" in q ? q.size : q.diameter)), ["M4", "M6"]);
+  // A 4 mm pin with no head is a dowel: a 4 mm hole. With a head it is a screw: M4 clearance.
+  const pin = (wide: number) => specFor({ kind: "pin", p: [0, 0, 0], d: [0, 0, 1], t0: 0, t1: 12, dia: 4, wide });
+  assert.deepEqual(pin(4), { kind: "simple", diameter: 4 });
+  assert.deepEqual(pin(7), { kind: "simple", standard: "iso", size: "M4", fit: "normal" });
+});

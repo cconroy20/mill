@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { emptyTwoD, twodPrims, twodSheet, twodSheetToDXF, twodToDXF, twodToPDF, twodToSVG, twodFromDXF } from "../src/twod.ts";
-import { hatchSegments, regionLoops, shapeHatch } from "../src/twodhatch.ts";
+import { HATCH_MAX_LINES, hatchSegments, minHatchSpacing, regionLoops, shapeHatch } from "../src/twodhatch.ts";
 import { parseDXFFile } from "../src/dxf.ts";
 import type { Profile, SketchDim, TwoDDocument } from "../src/model.ts";
 
@@ -93,3 +93,13 @@ test("the sheet as DXF and PDF holds the dimension text and the hatch", () => {
 function near(a: number, b: number, rel = 1e-6) {
   assert.ok(Math.abs(a - b) <= rel * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
 }
+
+test("a hatch spacing too fine for the shape is drawn with at most 2,000 lines", () => {
+  const square: [number, number][][] = [[[0, 0], [100, 0], [100, 100], [0, 100]]];
+  assert.equal(hatchSegments(square, { pattern: "lines", spacing: 1, angle: 0 }).length, 100);
+  // A spacing of a micrometer would give 100,000 lines.
+  const n = hatchSegments(square, { pattern: "lines", spacing: 0.001, angle: 0 }).length;
+  assert.ok(n <= HATCH_MAX_LINES + 1 && n >= HATCH_MAX_LINES - 1, `${n} lines`);
+  // The panel refuses a spacing below the diagonal over 2,000.
+  assert.ok(Math.abs(minHatchSpacing(square) - Math.hypot(100, 100) / HATCH_MAX_LINES) < 1e-12);
+});

@@ -150,7 +150,8 @@ test("a plate file holds each distinct part once and places each copy", () => {
   const text = Buffer.from(data).toString("latin1");
   assert.ok(text.includes('unit="millimeter"'));
   assert.equal((text.match(/<object /g) ?? []).length, 1);
-  assert.ok(text.includes('name="Wedge A"'));
+  // The name is kept, with the characters XML reserves written as entities.
+  assert.ok(text.includes('name="Wedge &lt;A&gt;"'));
   assert.deepEqual([...text.matchAll(/<item objectid="(\d+)" transform="([^"]+)"/g)].map((m) => [m[1], m[2]]), [["1", "1 0 0 0 1 0 0 0 1 6 6 0"], ["1", "0 1 0 -1 0 0 0 0 1 35 6 0"]]);
   // The turned copy: the corner (10, 5) of the piece goes to (35 - 5, 6 + 10) = (30, 16), inside the box that starts at (30, 6).
   const m = "0 1 0 -1 0 0 0 0 1 35 6 0".split(" ").map(Number);

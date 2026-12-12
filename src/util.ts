@@ -20,54 +20,185 @@ const FUNCS: Record<string, (...a: number[]) => number> = {
 };
 /** Names a parameter cannot take: units, functions and constants. */
 export const RESERVED = new Set([...Object.keys(UNITS), ...Object.keys(FUNCS), "pi", "e"]);
-const IDENT = /[a-z_][a-z0-9_]*/g;
 
-/** The names an expression refers to, lowercased, without units, functions and constants. */
-export function exprNames(text: string): string[] {
-  const t = text.toLowerCase().replace(/(\d*\.?\d+(?:e[+-]?\d+)?)\s*(mm|cm|mil|thou|um|µm|in|ft|m)\b/g, "0");
-  return [...new Set((t.match(IDENT) ?? []).filter((n) => !RESERVED.has(n)))];
+// ---------- expressions ----------
+// A typed value is read by a small parser, never run as code. A unit applies to the number, fraction or
+// parenthesis just before it: "1/2 in" is half an inch, "1 1/2 in" an inch and a half, "(t + 2) mm" a sum.
+// Quantities written one after another add up: "1 ft 6 in", `3' 2"`. A comma separates the arguments of a
+// function and is refused anywhere else, so "1,5" is an error, never 5.
+
+type Tok = { k: "num"; v: number; int: boolean } | { k: "id"; v: string } | { k: "op"; v: string };
+
+/** The tokens of an expression, or null at a character that has no place in one. */
+function tokens(text: string): Tok[] | null {
+  const out: Tok[] = [];
+  const t = text.toLowerCase().replace(/μ/g, "µ"); // the Greek mu typed for the micro sign
+  let i = 0;
+  while (i < t.length) {
+    const c = t[i];
+    if (/\s/.test(c)) { i++; continue; }
+    const num = /^(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/.exec(t.slice(i));
+    if (num) {
+      out.push({ k: "num", v: Number(num[0]), int: /^\d+$/.test(num[0]) });
+      i += num[0].length;
+      continue;
+    }
+    const id = /^(?:µm|[a-z_][a-z0-9_]*)/.exec(t.slice(i));
+    if (id) {
+      out.push({ k: "id", v: id[0] });
+      i += id[0].length;
+      continue;
+    }
+    if (t.startsWith("**", i)) { out.push({ k: "op", v: "^" }); i += 2; continue; }
+    if ("+-*/^(),\"'".includes(c)) { out.push({ k: "op", v: c }); i++; continue; }
+    return null;
+  }
+  return out;
 }
 
-/**
- * Evaluate a typed dimension: plain numbers, arithmetic ("25.4*2", "(10+5)/2"), units ("1in", "2.5 cm"),
- * functions (sqrt, sin and others, angles in degrees), pi, and named values passed in `vars` (names are
- * matched without regard to case). Returns millimeters (or a bare number), or null if invalid.
- */
-export function evalNumber(text: string, vars: Record<string, number> = {}): number | null {
-  let t = text.trim().toLowerCase();
-  if (!t) return null;
-  if (t.startsWith("=")) t = t.slice(1);
-  t = t.replace(/(\d*\.?\d+(?:e[+-]?\d+)?)\s*(mm|cm|mil|thou|um|µm|in|ft|m|"|')(?![a-z0-9_])/g, (_, num, u) => `(${num}*${UNITS[u]})`);
-  t = t.replace(/\^/g, "**");
-  // Names become entries of the argument arrays, so the text that is run holds only numbers, operators and v[i] or f[i].
-  const lower: Record<string, number> = {};
-  for (const [k, v] of Object.entries(vars)) lower[k.toLowerCase()] = v;
-  const values: number[] = [];
-  const funcs: ((...a: number[]) => number)[] = [];
-  let bad = false;
-  t = t.replace(/(\d*\.?\d+(?:e[+-]?\d+)?)|([a-z_][a-z0-9_]*)/g, (m, num, name) => {
-    if (num !== undefined) return m;
-    if (name === "pi") return `(${Math.PI})`;
-    if (name in lower) {
-      values.push(lower[name]);
-      return `v[${values.length - 1}]`;
+/** What an expression comes to, and whether it names a unit or a value. */
+interface Parsed {
+  value: number;
+  unit: boolean;
+  names: string[];
+}
+
+function parseExpr(text: string, vars: Record<string, number>): Parsed | null {
+  let src = text.trim();
+  if (src.startsWith("=")) src = src.slice(1);
+  const toks = tokens(src);
+  if (!toks || !toks.length) return null;
+  const lower = new Map<string, number>();
+  for (const [k, v] of Object.entries(vars)) lower.set(k.toLowerCase(), v);
+  const names: string[] = [];
+  let unit = false;
+  let pos = 0;
+  const peek = (n = 0): Tok | undefined => toks[pos + n];
+  const isOp = (tk: Tok | undefined, v: string) => tk?.k === "op" && tk.v === v;
+  const unitOf = (tk: Tok | undefined): number | undefined =>
+    tk && (tk.k === "id" || (tk.k === "op" && (tk.v === '"' || tk.v === "'"))) && Object.hasOwn(UNITS, tk.v) ? UNITS[tk.v] : undefined;
+  const fail = (): never => { throw new Error("syntax"); };
+
+  /** A number as written: 2, 1/2 or 1 1/2 when a unit follows, 1 1/2 also without one. */
+  const literal = (): number => {
+    const a = peek() as Extract<Tok, { k: "num" }>;
+    const b = peek(1), c = peek(2), d = peek(3);
+    // A mixed number: whole number, then a fraction of whole numbers.
+    if (a.int && b?.k === "num" && b.int && isOp(c, "/") && d?.k === "num" && d.int) {
+      pos += 4;
+      return a.v + b.v / d.v;
     }
-    if (name in FUNCS) {
-      funcs.push(FUNCS[name]);
-      return `f[${funcs.length - 1}]`;
+    // A fraction that a unit follows is one quantity.
+    if (isOp(b, "/") && c?.k === "num" && unitOf(d) !== undefined) {
+      pos += 3;
+      return a.v / c.v;
     }
-    bad = true;
-    return m;
-  });
-  if (bad) return null;
-  if (!/^(?:[0-9+\-*/().,\se]|[vf]\[\d+\])*$/.test(t)) return null;
-  if (/\*\*\s*\*|\/\//.test(t)) return null;
+    pos++;
+    return a.v;
+  };
+
+  /** A number, a name, a call or a parenthesis, with any unit after it and any quantities that follow it. */
+  const postfix = (): number => {
+    let v = primary();
+    const u = unitOf(peek());
+    if (u === undefined) return v;
+    pos++;
+    unit = true;
+    v *= u;
+    // Quantities one after another add: 1 ft 6 in.
+    while (peek()?.k === "num") {
+      const save = pos;
+      const w = literal();
+      const u2 = unitOf(peek());
+      if (u2 === undefined) { pos = save; break; }
+      pos++;
+      v += w * u2;
+    }
+    return v;
+  };
+
+  const primary = (): number => {
+    const tk = peek();
+    if (!tk) return fail();
+    if (tk.k === "num") return literal();
+    if (isOp(tk, "(")) {
+      pos++;
+      const v = expr();
+      if (!isOp(peek(), ")")) fail();
+      pos++;
+      return v;
+    }
+    if (tk.k === "id") {
+      pos++;
+      if (tk.v === "pi") return Math.PI;
+      if (lower.has(tk.v)) {
+        names.push(tk.v);
+        return lower.get(tk.v)!;
+      }
+      if (Object.hasOwn(FUNCS, tk.v) && isOp(peek(), "(")) {
+        pos++;
+        const args = [expr()];
+        while (isOp(peek(), ",")) { pos++; args.push(expr()); }
+        if (!isOp(peek(), ")")) fail();
+        pos++;
+        return FUNCS[tk.v](...args);
+      }
+    }
+    return fail();
+  };
+
+  // A power binds tighter than a sign, so -2^2 is -4; the exponent may carry its own sign, as in 2^-1.
+  const power = (): number => {
+    const base = postfix();
+    if (!isOp(peek(), "^")) return base;
+    pos++;
+    return base ** unary();
+  };
+  const unary = (): number => {
+    if (isOp(peek(), "-")) { pos++; return -unary(); }
+    if (isOp(peek(), "+")) { pos++; return unary(); }
+    return power();
+  };
+  const term = (): number => {
+    let v = unary();
+    for (;;) {
+      if (isOp(peek(), "*")) { pos++; v *= unary(); }
+      else if (isOp(peek(), "/")) { pos++; v /= unary(); }
+      else return v;
+    }
+  };
+  const expr = (): number => {
+    let v = term();
+    for (;;) {
+      if (isOp(peek(), "+")) { pos++; v += term(); }
+      else if (isOp(peek(), "-")) { pos++; v -= term(); }
+      else return v;
+    }
+  };
+
   try {
-    const v = Function("v", "f", `"use strict"; return (${t});`)(values, funcs);
-    return typeof v === "number" && Number.isFinite(v) ? v : null;
+    const value = expr();
+    if (pos !== toks.length || !Number.isFinite(value)) return null;
+    return { value, unit, names };
   } catch {
     return null;
   }
+}
+
+/** The names an expression refers to, lowercased, without units, functions and constants. */
+export function exprNames(text: string): string[] {
+  const toks = tokens(text.trim().replace(/^=/, "")) ?? [];
+  return [...new Set(toks.flatMap((tk) => (tk.k === "id" && !RESERVED.has(tk.v) ? [tk.v] : [])))];
+}
+
+/**
+ * Evaluate a typed dimension: plain numbers, fractions ("1/2", "1 1/2"), arithmetic ("25.4*2", "(10+5)/2"),
+ * units ("1in", "2.5 cm", "1/2 in"), functions (sqrt, sin and others, angles in degrees), pi, and named values
+ * passed in `vars` (names are matched without regard to case). Returns millimeters (or a bare number), or null
+ * if invalid.
+ */
+export function evalNumber(text: string, vars: Record<string, number> = {}): number | null {
+  return parseExpr(text, vars)?.value ?? null;
 }
 
 // ---------- display units ----------
@@ -92,17 +223,14 @@ export const fmtVolume = (v: number): string => (lengthUnit === "in" ? `${fmtNum
 /** An area in square millimeters, in the display unit. */
 export const fmtArea = (a: number): string => (lengthUnit === "in" ? `${fmtNum(a / 25.4 ** 2, 3)} in²` : a >= 10000 ? `${fmtNum(a / 100, 1)} cm²` : `${fmtNum(a, 1)} mm²`);
 
-const HAS_UNIT = new RegExp(`(?<![a-z_])(${Object.keys(UNITS).sort((a, b) => b.length - a.length).map((u) => u.replace(/[^a-z]/g, "\\$&")).join("|")})(?![a-z0-9_])`, "i");
-
 /**
  * A typed length, in millimeters. A plain number or plain arithmetic ("2", "1/2 + 0.25") is read in the display
  * unit. Text with a unit ("2 in", "12 mm") or with a parameter name ("2 * t") is taken as written, in millimeters.
  */
 export function evalLength(text: string, vars: Record<string, number> = {}): number | null {
-  const v = evalNumber(text, vars);
-  if (v === null || lengthUnit === "mm") return v;
-  const t = text.trim().replace(/^=\s*/, "");
-  return exprNames(t).length || HAS_UNIT.test(t) ? v : v * 25.4;
+  const p = parseExpr(text, vars);
+  if (!p) return null;
+  return lengthUnit === "mm" || p.unit || p.names.length ? p.value : p.value * 25.4;
 }
 
 /** How a plain number typed in the display unit is written so that its meaning never changes: "2" becomes "2 in". */
@@ -237,6 +365,26 @@ export const ICONS: Record<string, string> = {
 };
 
 /** Scroll a list just far enough that one of its rows is in view (the list must be the offset parent of the row). */
+/**
+ * Marks a panel that scrolls with the class "more" while part of the panel lies below its lower edge; the style fades
+ * that edge, so a cut-off panel shows that the panel goes on.
+ */
+export function scrollHint(el: HTMLElement): void {
+  let queued = false;
+  const check = () => {
+    queued = false;
+    el.classList.toggle("more", el.scrollHeight - el.scrollTop - el.clientHeight > 4);
+  };
+  const later = () => {
+    if (!queued) requestAnimationFrame(check);
+    queued = true;
+  };
+  el.addEventListener("scroll", later, { passive: true });
+  new ResizeObserver(later).observe(el);
+  new MutationObserver(later).observe(el, { childList: true, subtree: true });
+  later();
+}
+
 export function revealRow(list: HTMLElement, row: HTMLElement): void {
   const top = row.offsetTop;
   const bottom = top + row.offsetHeight;

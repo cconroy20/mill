@@ -20,12 +20,17 @@ export interface BomRow {
 
 /** `volumeOf` gives the volume of a part in mm^3. Hidden placements count: they are still in the assembly. */
 export function billOfMaterials(asm: AssemblyDocument, volumeOf: (partId: string) => number | null | undefined, purchased: (part: AsmPart) => BomRow["purchased"] = (p) => (p.purchased ? (p.hardware ? "hardware" : "yes") : "")): BomRow[] {
+  // Placements counted in one pass: a count per part by a sweep of the placements would grow as parts x placements.
+  const counts = new Map<string, number>();
+  for (const i of asm.instances) counts.set(i.part, (counts.get(i.part) ?? 0) + 1);
+  const magnetism = new Map<string, Magnetism>();
+  for (const m of ALL_MATERIALS) if (!magnetism.has(m.name)) magnetism.set(m.name, m.magnetic);
   return asm.parts
     .map((p) => {
-      const count = asm.instances.filter((i) => i.part === p.id).length;
+      const count = counts.get(p.id) ?? 0;
       const vol = volumeOf(p.id);
       const each = p.doc.material && vol ? (vol / 1000) * p.doc.material.density : null;
-      const magnetic: BomRow["magnetic"] = ALL_MATERIALS.find((m) => m.name === p.doc.material?.name)?.magnetic ?? "";
+      const magnetic: BomRow["magnetic"] = (p.doc.material && magnetism.get(p.doc.material.name)) ?? "";
       return { part: p.id, name: p.name, count, material: p.doc.material?.name ?? "", magnetic, each, total: each === null ? null : each * count, source: p.source ?? "", purchased: purchased(p) };
     })
     .filter((r) => r.count > 0);

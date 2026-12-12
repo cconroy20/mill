@@ -6,10 +6,10 @@ import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
 import { parseDXFSheet } from "../src/dxf.ts";
 import type { Prim, SheetPrim } from "../src/dxf.ts";
-import { holeNotes, chamferNotes } from "../src/holes.ts";
+import { holeNotes, chamferNotes, defaultHole } from "../src/holes.ts";
 import { drawingCheck, drawingSheet, fmtDim, layoutSheet, sheetToDXF, sheetToPDF, textBox } from "../src/drawing.ts";
 import { sheetToSVG } from "../src/drawingui.ts";
-import { drawingOf, scaleLabel } from "../src/model.ts";
+import { drawingOf, nextRevision, scaleLabel } from "../src/model.ts";
 import type { V2 } from "../src/model.ts";
 import type { Sheet } from "../src/drawing.ts";
 import { textWidth } from "../src/pdf.ts";
@@ -582,6 +582,31 @@ test("tapped hole callout carries the thread designation and depth", () => {
   eng.dispose();
 });
 
+test("hole callouts: features of one drill size keep their own callouts; a plain hole the size of a counterbore keeps its own", () => {
+  const eng = new Engine();
+  const hole = (id: string, kind: string, pos: number[][], extra: object = {}) => ({ id, type: "hole", name: id, face: { c: [0, 0, 12], n: [0, 0, 1] }, positions: pos, ...defaultHole(kind as any, "iso", "M5", "normal"), throughAll: true, ...extra });
+  const feats: any[] = [
+    { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 100, h: 60 }, { type: "circle", x: 30, y: 0, r: 5 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 12, op: "add" },
+    hole("cb", "counterbore", [[-30, 15], [-30, -15]], { cboreDia: 10, cboreDepth: 5 }),
+    hole("cs", "countersink", [[0, 15]]),
+  ];
+  assert.deepEqual(eng.rebuild(feats).errors, {});
+  const notes = holeNotes(feats);
+  const sheet = drawingSheet(eng.body, { name: "t", date: "x", holes: notes }, drawingOf(), inventory(eng.body, eng.recognizeHoles()));
+  const text = (key: string) => sheet.dims.find((d) => d.key === key)?.text;
+  // The two counterbores and the countersink share the Ø5.5 drill, and each keeps its own second line.
+  const five = sheet.dims.filter((d) => d.key.startsWith("dia:top:5.5")).map((d) => d.text).sort();
+  assert.deepEqual(five, ["2X Ø5.5 THRU", "Ø5.5 THRU"]);
+  const runs = textsOf(sheet.prims).map((t) => t.s);
+  // The counterbore line (its depth symbol is drawn as lines) and the countersink line.
+  assert.equal(runs.filter((s) => s === "Ø10.0").length, 2, runs.join(" | "));
+  assert.ok(runs.includes("Ø11.2 X 90°"), runs.join(" | "));
+  // The sketched Ø10 hole is called out, though Ø10 is also the counterbore of the other holes.
+  assert.equal(text("dia:top:10"), "Ø10.0");
+  eng.dispose();
+});
+
 test("section plane: axis and offset choose the replaced view, the cut and the cutting line", () => {
   assert.equal(drawingOf({}).sectionAxis, "y");
   assert.equal(drawingOf({}).sectionOffset, 0);
@@ -767,6 +792,12 @@ test("tolerance block: values keep the decimals of their class; a saved drawing 
   const title = texts(fresh.prims, "TITLE");
   for (const t of ["TOLERANCES, UNLESS OTHERWISE SPECIFIED", "X", "±1", "X.X", "±0.2", "X.XX", "±0.13", "X.XXX", "±0.050", "ANGLES", "±0.5°", "SHEET", "1 OF 1"]) assert.ok(title.includes(t), `title block has ${t}`);
   assert.ok(!title.includes("GENERAL TOLERANCE"));
+  // The symbol of third-angle projection: the end view, two circles of one center, stands in the title block.
+  assert.ok(title.includes("3RD ANGLE"));
+  const rings = fresh.prims.filter((p): p is Extract<Prim, { t: "circle" }> => p.t === "circle" && p.layer === "TITLE");
+  assert.equal(rings.length, 2);
+  assert.ok(Math.hypot(rings[0].c[0] - rings[1].c[0], rings[0].c[1] - rings[1].c[1]) < 1e-9);
+  assert.deepEqual(rings.map((r) => r.r).sort(), [1.25, 2.5]);
   const notes = texts(fresh.prims, "NOTES");
   assert.deepEqual(notes, ["NOTES, UNLESS OTHERWISE SPECIFIED:", "1. INTERPRET DIMENSIONS AND TOLERANCES PER ASME Y14.5-2018.", "2. ALL DIMENSIONS ARE IN MILLIMETERS."]);
   // A tolerance of its own: the size takes the decimals of its limits.
@@ -788,6 +819,12 @@ test("tolerance block: values keep the decimals of their class; a saved drawing 
   for (const v of ["80", "6.35", "12.5"]) assert.ok(dims(saved).includes(v), `${v} in ${dims(saved).join("|")}`);
   assert.ok(texts(saved.prims, "TITLE").includes("GENERAL TOLERANCE") && texts(saved.prims, "TITLE").includes("±0.1 UNLESS NOTED"));
   assert.deepEqual(texts(saved.prims, "NOTES"), []);
+  // The general note of an inch drawing is in inches, also where an older drawing saved the millimeter note.
+  for (const st of [{ units: "inch" as const }, { units: "inch" as const, tolerance: "±0.1 unless noted" }]) {
+    const title = texts(layoutSheet(box, meta, st).prims, "TITLE");
+    assert.ok(title.includes("±.005 UNLESS NOTED") && !title.includes("±0.1 UNLESS NOTED"), title.join("|"));
+  }
+  assert.equal(drawingOf({ units: "inch", tolerance: "±.010 unless noted" }).tolerance, "±.010 unless noted");
 });
 
 test("revision block, numbered notes and zones", () => {
@@ -1149,4 +1186,9 @@ test("sheets: a section or a detail on another sheet than its cutting line or ci
   assert.ok(dlab.p[1] > dscale.p[1] && dscale.p[1] > dfrom!.p[1], "the label, the scale, then the sheet of the circle");
   assert.ok(textBox(dlab).y1 < circle.c[1] - circle.r, "all under the detail");
   eng.dispose();
+});
+
+test("the next revision: letters without I, O, Q, S, X and Z, AA after Y, and numbers count on", () => {
+  const seq = ["", "A", "H", "N", "R", "Y", "AA", "AY", "BA", "YY", "3", "b", "AI", "Rev 2"].map(nextRevision);
+  assert.deepEqual(seq, ["A", "B", "J", "P", "T", "AA", "AB", "BA", "BB", "AAA", "4", "C", "", ""]);
 });

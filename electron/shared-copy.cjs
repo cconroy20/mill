@@ -75,35 +75,56 @@ async function writeShared(target, text, refs, cache) {
   return fs.statSync(target).size;
 }
 
+const NOT_WHOLE = "The file is not a whole copy for sharing";
+
 /** Reads a line of digits at `at`: the number, and where the next line starts. */
 async function readNumberLine(fd, at) {
   const buf = Buffer.alloc(24);
   const { bytesRead } = await fd.read(buf, 0, buf.length, at);
   const end = buf.subarray(0, bytesRead).indexOf(10);
-  if (end < 1) throw new Error("The file is not a whole copy for sharing");
-  const n = Number(buf.toString("latin1", 0, end));
-  if (!Number.isFinite(n)) throw new Error("The file is not a whole copy for sharing");
-  return { n, next: at + end + 1 };
+  const digits = end < 1 ? "" : buf.toString("latin1", 0, end);
+  if (!/^\d{1,15}$/.test(digits)) throw new Error(NOT_WHOLE);
+  return { n: Number(digits), next: at + end + 1 };
+}
+
+/** Reads exactly `n` bytes at `at`, which the caller has checked lie inside the file. */
+async function readExactly(fd, n, at) {
+  const buf = Buffer.alloc(n);
+  for (let done = 0; done < n; ) {
+    const { bytesRead } = await fd.read(buf, done, n - done, at + done);
+    if (!bytesRead) throw new Error(NOT_WHOLE);
+    done += bytesRead;
+  }
+  return buf;
 }
 
 /**
  * Reads a copy for sharing: the solids go to the cache of this computer (a solid already there is kept), and the
- * text of the assembly is returned.
+ * text of the assembly is returned. Each length in the file is checked against the size of the file before anything
+ * is read or written, so a damaged or made-up file cannot ask for more memory or disk than the file itself holds.
  */
 async function readShared(file, cache) {
   const fd = await fs.promises.open(file, "r");
   try {
+    const size = (await fd.stat()).size;
     const head = await readNumberLine(fd, MAGIC.length);
-    const body = Buffer.alloc(head.n);
-    await fd.read(body, 0, head.n, head.next);
+    if (head.next + head.n + 1 > size) throw new Error(NOT_WHOLE);
+    const body = await readExactly(fd, head.n, head.next);
     const listHead = await readNumberLine(fd, head.next + head.n + 1);
-    const listBuf = Buffer.alloc(listHead.n);
-    await fd.read(listBuf, 0, listHead.n, listHead.next);
-    const list = JSON.parse(listBuf.toString("utf8"));
+    if (listHead.next + listHead.n > size) throw new Error(NOT_WHOLE);
+    let list;
+    try {
+      list = JSON.parse((await readExactly(fd, listHead.n, listHead.next)).toString("utf8"));
+    } catch {
+      throw new Error(NOT_WHOLE);
+    }
     let at = listHead.next + listHead.n;
+    if (!Array.isArray(list) || !list.every((e) => Array.isArray(e) && typeof e[0] === "string" && Number.isSafeInteger(e[1]) && e[1] >= 0)) throw new Error(NOT_WHOLE);
+    if (at + list.reduce((t, e) => t + e[1], 0) > size) throw new Error(NOT_WHOLE);
+    const targets = list.map(([ref]) => refFile(cache, ref));
     const buf = Buffer.allocUnsafe(PIECE);
-    for (const [ref, bytes] of list) {
-      const target = refFile(cache, ref);
+    for (const [k, [, bytes]] of list.entries()) {
+      const target = targets[k];
       if (!fs.existsSync(target)) {
         await fs.promises.mkdir(path.dirname(target), { recursive: true });
         const tmp = `${target}.${process.pid}.tmp`;
@@ -112,13 +133,16 @@ async function readShared(file, cache) {
           for (let done = 0; done < bytes; ) {
             const want = Math.min(PIECE, bytes - done);
             const { bytesRead } = await fd.read(buf, 0, want, at + done);
-            if (!bytesRead) throw new Error("The file is not a whole copy for sharing");
+            if (!bytesRead) throw new Error(NOT_WHOLE);
             await out.write(buf, 0, bytesRead);
             done += bytesRead;
           }
-        } finally {
+        } catch (err) {
           await out.close();
+          await fs.promises.rm(tmp, { force: true });
+          throw err;
         }
+        await out.close();
         await fs.promises.rename(tmp, target);
       }
       at += bytes;

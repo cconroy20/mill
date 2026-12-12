@@ -4,6 +4,16 @@ import type { Hatch, Profile, V2 } from "./model.ts";
 import { builtShapes, profileContains, profileLoops } from "./model.ts";
 
 export const HATCH_DEFAULT: Hatch = { pattern: "lines", spacing: 2, angle: 45 };
+/** The most lines in one set of hatch lines. A finer spacing (from a file) is drawn at the spacing that gives this many. */
+export const HATCH_MAX_LINES = 2000;
+
+/** The smallest spacing that keeps the hatch of the loops within HATCH_MAX_LINES lines at any angle. */
+export function minHatchSpacing(loops: V2[][]): number {
+  let lo: V2 = [Infinity, Infinity];
+  let hi: V2 = [-Infinity, -Infinity];
+  for (const l of loops) for (const q of l) (lo = [Math.min(lo[0], q[0]), Math.min(lo[1], q[1])]), (hi = [Math.max(hi[0], q[0]), Math.max(hi[1], q[1])]);
+  return Number.isFinite(lo[0]) ? Math.hypot(hi[0] - lo[0], hi[1] - lo[1]) / HATCH_MAX_LINES : 0;
+}
 
 /** The closed outlines of the region of shape `i`: its own loops and those of the shapes inside it. Empty if the shape is not closed. */
 export function regionLoops(profiles: Profile[], i: number): V2[][] {
@@ -32,6 +42,7 @@ function parallel(loops: V2[][], spacing: number, angle: number): [V2, V2][] {
   for (const r of rings) for (const q of r) (lo = Math.min(lo, q[1])), (hi = Math.max(hi, q[1]));
   const out: [V2, V2][] = [];
   if (!(spacing > 0) || !isFinite(lo)) return out;
+  spacing = Math.max(spacing, (hi - lo) / HATCH_MAX_LINES);
   const back = (u: number, v: number): V2 => [u * d[0] + v * n[0], u * d[1] + v * n[1]];
   for (let k = Math.ceil(lo / spacing); k * spacing <= hi; k++) {
     // A hair off the exact line, so that a line through a vertex is counted once.

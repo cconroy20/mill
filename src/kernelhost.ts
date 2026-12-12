@@ -28,8 +28,16 @@ function partInventory() {
   return inventoryOf(eng.shownBody, () => eng.recognizeHoles());
 }
 
-/** The placed solids of an assembly, from the parts built last. A part with no solid is left out. */
+/**
+ * The placed solids of an assembly, from the parts built last. A part with no solid is left out. A part whose build
+ * has left the cache would be left out with no word, so that is an error.
+ */
 function placedBodies(items: { id: string; name: string; key: string; pos: any; quat: any; color?: string; item?: string }[]): PlacedBody[] {
+  const keys = new Set(items.map((i) => i.key));
+  if ([...keys].some((k) => !partEngines.has(k))) {
+    const max = maxPartEngines();
+    throw new Error(`The assembly has ${keys.size.toLocaleString("en-US")} different parts, more than the ${max.toLocaleString("en-US")} the kernel holds at once${K.native ? "" : ". The desktop app holds 20,000"}`);
+  }
   const out: PlacedBody[] = [];
   for (const i of items) {
     const body = partEngines.get(i.key)?.body;

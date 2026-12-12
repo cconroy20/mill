@@ -106,3 +106,44 @@ test("a reference plane gives its offset from the plane it was made from", async
   assert.equal(ftc09.get("Plane1"), undefined);
   assert.equal(ftc09.get("Front Plane"), undefined);
 });
+
+test("a crafted part file cannot inflate past the declared size of a section or the budget of the file", async () => {
+  const { deflateSync } = await import("fflate");
+  const { readStream, extractTransmits, inflateBudget } = await import("../src/sldprt/container.ts");
+  const name = "Contents/Bomb";
+  const swap = (c: number) => ((c << 4) | (c >> 4)) & 255;
+  // A section of the 2015+ storage: a marker, sizes, the name with its nibbles swapped, then raw deflate data.
+  const bodies = new Map<number, Uint8Array>();
+  const section = (declared: number, size: number): Uint8Array => {
+    if (!bodies.has(size)) bodies.set(size, deflateSync(new Uint8Array(size), { level: 9 }));
+    const body = bodies.get(size)!;
+    const head = new Uint8Array(26 + name.length);
+    head.set([0x14, 0x00, 0x06, 0x00, 0x08, 0x00]);
+    const dv = new DataView(head.buffer);
+    dv.setUint32(14, body.length, true);
+    dv.setUint32(18, declared, true);
+    dv.setUint32(22, name.length, true);
+    for (let k = 0; k < name.length; k++) head[26 + k] = swap(name.charCodeAt(k));
+    const out = new Uint8Array(head.length + body.length);
+    out.set(head);
+    out.set(body, head.length);
+    return out;
+  };
+  const join = (parts: Uint8Array[]) => {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let o = 0;
+    for (const p of parts) (out.set(p, o), (o += p.length));
+    return out;
+  };
+  // An honest section reads back whole.
+  assert.equal(readStream(section(5000, 5000), name)?.length, 5000);
+  // A section that declares 100 bytes and holds 50 MB is not read.
+  const t0 = performance.now();
+  assert.equal(readStream(section(100, 50e6), name), null);
+  // Six sections that each declare and hold 190 MB (1.1 GB from approximately 1 MB of file) stop at the budget.
+  const bomb = join(Array.from({ length: 6 }, () => section(190e6, 190e6)));
+  assert.ok(inflateBudget(bomb.length).left < 190e6);
+  assert.equal(readStream(bomb, name), null);
+  assert.equal(extractTransmits(bomb), null);
+  assert.ok(performance.now() - t0 < 20000, "the reads end quickly");
+});

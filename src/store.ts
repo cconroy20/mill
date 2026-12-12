@@ -83,6 +83,26 @@ export async function recall(key: string): Promise<string | null> {
   }
 }
 
+/** Drop the document kept under a key. */
+export function forget(key: string): void {
+  waiting.delete(key);
+  try {
+    if (localStorage.getItem(key) === MARK) void idb("readwrite", (s) => s.delete(key)).catch(() => {});
+    localStorage.removeItem(key);
+  } catch {
+    /* storage is unavailable */
+  }
+}
+
+/** The keys that start with a prefix. */
+export function keysWith(prefix: string): string[] {
+  try {
+    return Object.keys(localStorage).filter((k) => k.startsWith(prefix));
+  } catch {
+    return [];
+  }
+}
+
 /** Resolves when every large document handed to keep() has been written (used before a reload in tests). */
 export async function settled(): Promise<void> {
   while (waiting.size || busy.size) await new Promise((r) => setTimeout(r, 20));

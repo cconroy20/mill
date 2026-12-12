@@ -7,6 +7,7 @@ import { Engine, FULL_ROUND, topoOf } from "../src/engine.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "../src/engine.ts";
 import { checkMesh } from "../src/meshcheck.ts";
 import type { EdgeSig, Feature, FaceSig, Profile, PlaneRef } from "../src/model.ts";
+import { withFrameX } from "../src/model.ts";
 
 before(async () => {
   await initKernel();
@@ -135,6 +136,52 @@ test("nested profiles become holes; islands are kept", () => {
   healthy(r);
   close(r.volume, (2400 - Math.PI * 225 + 36 - Math.PI * 9) * 5);
   eng.dispose();
+});
+
+test("a shape that crosses the outline of a larger one is joined to it; a shape that touches the outline from inside is a hole", () => {
+  const build = (profiles: Profile[]) => {
+    const eng = new Engine();
+    const r = eng.rebuild([sketch("s", XY, profiles), extrude("e", "s", 1)]);
+    eng.dispose();
+    return r;
+  };
+  const square: Profile = { type: "rect", x: 0, y: 0, w: 20, h: 20 };
+  // The first point of the small rectangle lies inside the square, and most of it lies outside.
+  close(build([square, { type: "rect", x: 15, y: 5, w: 12, h: 6 }]).volume, 400 + 72 - 6);
+  close(build([square, { type: "circle", x: 0, y: 10, r: 3 }]).volume, 400 + (Math.PI * 9) / 2);
+  close(build([square, { type: "circle", x: -5, y: 0, r: 5 }]).volume, 400 - Math.PI * 25, 1e-6);
+  // A tangent hole at the top, and a circle inscribed in the square: the native kernel cuts both; the WebAssembly
+  // kernel may fail, and then says so in place of leaving the hole out.
+  for (const [c, r] of [[[0, 5], 5], [[0, 0], 10]] as [[number, number], number][]) {
+    const res = build([square, { type: "circle", x: c[0], y: c[1], r }]);
+    if (Object.keys(res.errors).length) assert.match(res.errors.e, /touches the outline/);
+    else close(res.volume, 400 - Math.PI * r * r, 1e-6);
+  }
+});
+
+test("an outline that crosses itself is an error; corners and fillets that only meet are not", () => {
+  const build = (profiles: Profile[]) => {
+    const eng = new Engine();
+    const r = eng.rebuild([sketch("s", XY, profiles), extrude("e", "s", 1)]);
+    eng.dispose();
+    return r;
+  };
+  const crossed = /crosses itself/;
+  // A bowtie, a rectangle with a corner pulled down across the bottom edge, and a half circle bowed in across the
+  // opposite edge of a strip narrower than the radius.
+  assert.match(build([{ type: "poly", pts: [[0, 0], [10, 10], [10, 0], [0, 10]] }]).errors.e, crossed);
+  assert.match(build([{ type: "poly", pts: [[0, 0], [20, 0], [20, 10], [5, -5], [0, 10]] }]).errors.e, crossed);
+  assert.match(build([{ type: "poly", pts: [[0, 0], [4, 0], [4, 10], [0, 10]], bulge: [0, -1, 0, 0] }]).errors.e, crossed);
+  // A loop of a path crosses itself the same way: the segments cross without sharing a point.
+  const P = (id: number, x: number, y: number) => ({ id, x, y });
+  const bow: Profile = { type: "path", next: 9, pts: [P(1, 0, 0), P(2, 10, 10), P(3, 10, 0), P(4, 0, 10)], segs: [{ id: 5, a: 1, b: 2 }, { id: 6, a: 2, b: 3 }, { id: 7, a: 3, b: 4 }, { id: 8, a: 4, b: 1 }] };
+  assert.match(build([bow]).errors.e, crossed);
+  // Fillets that take the whole of each edge make a circle; a tangent arc ends a slot; an L has an inside corner.
+  const round = build([{ type: "poly", pts: [[0, 0], [10, 0], [10, 10], [0, 10]], fillet: [5, 5, 5, 5] }]);
+  assert.deepEqual(round.errors, {});
+  close(round.volume, Math.PI * 25, 1e-6);
+  assert.deepEqual(build([{ type: "poly", pts: [[0, 0], [10, 0], [10, 4], [0, 4]], bulge: [0, 1, 0, 1] }]).errors, {});
+  assert.deepEqual(build([{ type: "poly", pts: [[0, 0], [20, 0], [20, 10], [10, 10], [10, 20], [0, 20]] }]).errors, {});
 });
 
 test("polygon and slot profiles", () => {
@@ -1095,5 +1142,35 @@ test("an extrude with a taper leans its walls in toward the far end", () => {
   healthy(r, "taper with a hole");
   const cone = (r1: number, r2: number) => ((Math.PI * 10) / 3) * (r1 * r1 + r1 * r2 + r2 * r2);
   close(r.volume, cone(10, 10 - 10 * t) - cone(4, 4 + 10 * t), 1e-6);
+  eng.dispose();
+});
+
+test("a profile on a face keeps its direction when an edit tilts the face past 2.5 degrees", () => {
+  const eng = new Engine();
+  // A wedge: the outline in the front plane, extruded along -y; the top face slopes about the y axis by the angle.
+  const XZ: PlaneRef = { kind: "base", name: "XZ" };
+  const wedge = (deg: number): Feature[] => {
+    const rise = 40 * Math.tan((deg * Math.PI) / 180);
+    return [
+      sketch("s1", XZ, [{ type: "poly", pts: [[0, 0], [40, 0], [40, 10], [0, 10 + rise]] }]),
+      extrude("e1", "s1", 20),
+    ];
+  };
+  const r2 = eng.rebuild(wedge(2));
+  healthy(r2);
+  const top = r2.faces.find((f) => f.n[2] > 0.9)!;
+  const pad = (s: FaceSig): Feature[] => [sketch("s2", { kind: "face", sig: s }, [{ type: "rect", x: 0, y: 0, w: 4, h: 4 }]), extrude("e2", "s2", 2)];
+  // At 2 degrees the frame of the top face takes world x.
+  const kept = withFrameX({ c: top.c, n: top.n, name: top.name });
+  assert.deepEqual(kept.x, [1, 0, 0]);
+  // At 3 degrees, a reference that kept its x axis still points along world x (laid on the face); one saved without
+  // the axis turns by a quarter, to world y.
+  const r3 = eng.rebuild([...wedge(3), ...pad(kept)]);
+  healthy(r3, "kept");
+  const x3 = r3.frames.s2.x;
+  assert.ok(x3[0] > 0.99 && Math.abs(x3[1]) < 1e-9, `kept x ${x3}`);
+  const old = eng.rebuild([...wedge(3), ...pad({ c: top.c, n: top.n, name: top.name })]);
+  healthy(old, "old");
+  assert.ok(Math.abs(old.frames.s2.x[1] - 1) < 1e-9, `old x ${old.frames.s2.x}`);
   eng.dispose();
 });

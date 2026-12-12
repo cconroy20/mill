@@ -31,6 +31,8 @@ export interface Overlap {
   volume: number;
   /** The box around the shared volume. */
   box: { min: V3; max: V3 };
+  /** The kernel could not intersect the two parts, so the check cannot tell: volume is 0 and box is where the boxes of the parts meet. */
+  failed?: true;
 }
 
 /** A copy of a solid moved to its place in the assembly. The caller deletes the copy. */
@@ -48,7 +50,7 @@ export function placed(body: any, pos: V3, quat: Quat): any {
 
 /**
  * Pairs of placed parts that share volume. Parts that only touch (a face on a face) share none. A shared volume
- * below one millionth of the smaller part is taken as touching.
+ * below one millionth of the smaller part is taken as touching. A pair the kernel cannot intersect is listed as failed.
  */
 export function overlaps(items: PlacedBody[]): Overlap[] {
   const shapes = items.map((i) => placed(i.body, i.pos, i.quat));
@@ -79,7 +81,10 @@ export function overlaps(items: PlacedBody[]): Overlap[] {
             out.push({ a: items[i].id, b: items[j].id, volume, box: { min: [...lo] as V3, max: [...hi] as V3 } });
           }
         } catch {
-          /* no common solid: the parts do not overlap */
+          // The check cannot say: the pair is listed, so a failed intersection does not read as no overlap.
+          const min = [0, 1, 2].map((k) => Math.max(a0[k], b0[k])) as V3;
+          const max = [0, 1, 2].map((k) => Math.min(a1[k], b1[k])) as V3;
+          out.push({ a: items[i].id, b: items[j].id, volume: 0, box: { min, max }, failed: true });
         } finally {
           common?.delete?.();
         }

@@ -45,9 +45,13 @@ const STANDARD = /(?<![a-z])(iso|din|nas|nasm)[ _-]?\d{2,6}(?![0-9])/i;
 /** A catalog number of the form 91251A540: four or five digits, a letter, two to four digits. */
 const CATALOG = /(?<![a-z0-9])\d{4,5}[a-z]\d{2,4}(?![0-9])/i;
 
+/** An aluminum alloy with its temper, written without the hyphen (6061T651, 5052H32): the form of a catalog number, and not one. */
+const ALLOY_TEMPER = /^[1-7]\d{3}[th]\d+$/i;
+
 /** The catalog number in the name of a part (91251A540), in capitals, or null if the name has none. */
 export function catalogNumber(name: string): string | null {
-  return CATALOG.exec(name)?.[0].toUpperCase() ?? null;
+  for (const m of name.matchAll(new RegExp(CATALOG.source, "gi"))) if (!ALLOY_TEMPER.test(m[0])) return m[0].toUpperCase();
+  return null;
 }
 
 /** True if the name begins with the prefix, or has the prefix right after a character that is not a letter or digit ("Copy of ABC_..."). */
@@ -64,14 +68,23 @@ export function parsePrefixes(text: string): string[] {
   return text.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
 }
 
+/** Words after a fastener word that make the name one of a feature or a shape: a bolt circle, a pin fin, a screw boss. */
+const NOT_FASTENER = /^[\s_-]*(circle|pattern|holes?|fins?|pcd|spacing|pitch|slots?|boss(es)?)(?![a-z])/i;
+
+/** True if the name has a fastener word that names a fastener ("Bolt" in "Bolt M6", not in "Bolt Circle Plate"). */
+function fastenerWord(name: string): boolean {
+  for (const m of name.matchAll(new RegExp(FASTENER.source, "gi"))) if (!NOT_FASTENER.test(name.slice(m.index + m[0].length))) return true;
+  return false;
+}
+
 /** True if the name says the part is a fastener: a fastener word, a metric thread with a length, or a fastener standard. */
 export function fastenerByName(name: string): boolean {
-  return FASTENER.test(name) || THREAD.test(name) || STANDARD.test(name);
+  return fastenerWord(name) || THREAD.test(name) || STANDARD.test(name);
 }
 
 /** True if the name marks a bought part of any kind. */
 export function purchasedByName(name: string, prefixes: string[]): boolean {
-  return prefixes.some((p) => hasPrefix(name, p)) || fastenerByName(name) || BOUGHT.test(name) || CATALOG.test(name);
+  return prefixes.some((p) => hasPrefix(name, p)) || fastenerByName(name) || BOUGHT.test(name) || catalogNumber(name) !== null;
 }
 
 /** True for a part small enough, or shaped enough like a screw, to be hardware. `size` is along each axis, in millimeters. */

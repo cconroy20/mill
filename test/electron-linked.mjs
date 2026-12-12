@@ -66,10 +66,17 @@ await page.evaluate(() => window.mill.asm.save()); await settle();
 assert.equal(JSON.parse(fs.readFileSync(partPath, "utf8")).features[1].distance, 12, "the linked part file follows the assembly");
 assert.equal(JSON.parse(fs.readFileSync(asmPath, "utf8")).parts.find((p) => p.name === "Bar").doc.features[1].distance, 12);
 
+// A part file changed elsewhere after the assembly read the file is not written over, and the save says so.
+fs.writeFileSync(partPath, JSON.stringify(bar(50, 15)));
+await page.evaluate(() => { const a = window.mill.asm; a.asm.parts.find((p) => p.name === "Bar").doc.features[1].distance = 13; });
+await page.evaluate(() => window.mill.asm.save()); await settle();
+assert.equal(JSON.parse(fs.readFileSync(partPath, "utf8")).features[1].distance, 15, "a newer part file is left alone");
+assert.match(await page.textContent("#toast"), /Not written, as the file changed on disk after the assembly read the file: bar\.mill/);
+
 // With the link cut, the file is no longer written.
 await page.evaluate(() => { const a = window.mill.asm; const p = a.asm.parts.find((q) => q.name === "Bar"); delete p.path; p.doc.features[1].distance = 20; });
 await page.evaluate(() => window.mill.asm.save()); await settle();
-assert.equal(JSON.parse(fs.readFileSync(partPath, "utf8")).features[1].distance, 12);
+assert.equal(JSON.parse(fs.readFileSync(partPath, "utf8")).features[1].distance, 15);
 
 // Save Part to File writes the part and links the part to the new file (the save dialog is stubbed).
 const outPath = path.join(dir, "bar copy.mill");

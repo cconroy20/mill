@@ -2194,6 +2194,27 @@ interface Plan {
   parts: Box[];
 }
 
+/**
+ * The symbol of third-angle projection (ASME Y14.3, ISO 128): a truncated cone seen from the side, with the view of its
+ * small end to the right of it, and the center lines of the two views. `cx`, `cy` is the middle of the symbol.
+ */
+function thirdAngleSymbol(c: { add: (p: SheetPrim, keep: boolean) => void }, cx: number, cy: number): void {
+  const D = 5; // the large end; the small end is half as wide, and the cone as long as the large end is wide
+  const gap = D / 2;
+  const x0 = cx - (D + gap + D) / 2;
+  const x1 = x0 + D;
+  const ec = x1 + gap + D / 2; // the center of the end view
+  const line = (a: V2, b: V2, layer = "TITLE") => c.add({ t: "line", a, b, layer }, false);
+  line([x0, cy - D / 2], [x0, cy + D / 2]);
+  line([x1, cy - D / 4], [x1, cy + D / 4]);
+  line([x0, cy + D / 2], [x1, cy + D / 4]);
+  line([x0, cy - D / 2], [x1, cy - D / 4]);
+  c.add({ t: "circle", c: [ec, cy], r: D / 2, layer: "TITLE" }, false);
+  c.add({ t: "circle", c: [ec, cy], r: D / 4, layer: "TITLE" }, false);
+  line([x0 - 0.8, cy], [ec + D / 2 + 0.8, cy], "DIMENSIONS");
+  line([ec, cy - D / 2 - 0.8], [ec, cy + D / 2 + 0.8], "DIMENSIONS");
+}
+
 function titleBlockHeight(meta: PartMeta, st: DrawingSettings): number {
   return 14 + (meta.material || meta.massG !== undefined || st.quantity.trim() ? 11 : 0) + tolRowHeight(st) + 11 + 11;
 }
@@ -3626,8 +3647,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   // Callouts (diameter, radius, chamfer): one per view and diameter, one per radius, one per chamfer size; "4X"
   // when several share it. A circle that matches a hole feature gets that feature's callout lines; its
   // counterbore or countersink circle does not get a callout of its own.
-  const noteBy = new Map((meta.holes ?? []).map((n) => [noteKey(n.dia), n] as const));
-  const noteAux = new Set((meta.holes ?? []).flatMap((n) => n.aux.map(noteKey)));
+  const holeNotes: HoleNote[] = meta.holes ?? [];
   const BLOCK_BOXES = pages.map((pg) => pg.blockBoxes.map((b) => inflate(b, 1)));
   const CALL_AREA: Box = { x0: MARGIN + 3, y0: MARGIN + 3, x1: sheet.w - MARGIN - 3, y1: sheet.h - MARGIN - 3 };
   const originOf = (pv: Placed): V2 => {
@@ -4209,21 +4229,52 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const pair = PAIR[v.name] ? pvOf(PAIR[v.name]!) : undefined;
     const paired = pair ? circlesOf(pair) : [];
     const found = circlesOf(v).filter((e) => !paired.some((g) => Math.abs(g.r - e.r) < 1e-4 && near3(g.c, e.c)));
-    const circles = found.map((e) => e.q);
-    const groups = new Map<string, typeof circles>();
-    for (const q of circles) {
-      const k = fmtDim((2 * q.r) / v.s);
-      groups.set(k, [...(groups.get(k) ?? []), q]);
+    const inView = circlesOf(v);
+    const keyOf = (e: { q: { r: number } }) => fmtDim((2 * e.q.r) / v.s);
+    // The diameters of the circles concentric with a circle of the view, itself included.
+    const ringsAt = (e: { c: V3 }) => new Set(inView.filter((g) => near3(g.c, e.c)).map(keyOf));
+    // A counterbore or countersink circle round the bore of a hole feature gets no callout of its own.
+    const isAux = (e: (typeof found)[number]) => {
+      const k = keyOf(e);
+      const rings = ringsAt(e);
+      return holeNotes.some((n) => n.aux.some((a) => noteKey(a) === k) && rings.has(noteKey(n.dia)));
+    };
+    // The hole feature a circle belongs to: of those drilled to its diameter, the one whose counterbore or
+    // countersink circle is drawn round it, else one with none. Two features of one drill size keep their own callouts.
+    const noteOf = (e: (typeof found)[number]): number => {
+      const k = keyOf(e);
+      const rings = ringsAt(e);
+      let best = -1;
+      let bestScore = -Infinity;
+      holeNotes.forEach((n, i) => {
+        if (noteKey(n.dia) !== k) return;
+        const met = n.aux.filter((a) => rings.has(noteKey(a))).length;
+        const score = met === n.aux.length ? 10 + met : met - n.aux.length;
+        if (score > bestScore) (best = i), (bestScore = score);
+      });
+      return best;
+    };
+    const groups = new Map<string, { k: string; note?: HoleNote; cs: (typeof found)[number]["q"][] }>();
+    for (const e of found) {
+      if (isAux(e)) continue;
+      const k = keyOf(e);
+      const i = noteOf(e);
+      const g = groups.get(`${k}|${i}`) ?? { k, note: holeNotes[i], cs: [] };
+      g.cs.push(e.q);
+      groups.set(`${k}|${i}`, g);
     }
-    for (const [k, cs] of groups) {
-      if (!noteBy.has(k) && noteAux.has(k)) continue;
+    // The first group of a diameter keeps the plain key, so the settings saved with older drawings still apply.
+    const seenKeys = new Map<string, number>();
+    for (const { k, note, cs } of groups.values()) {
+      const nth = (seenKeys.get(k) ?? 0) + 1;
+      seenKeys.set(k, nth);
       const count = cs.length > 1 ? `${cs.length}X ` : "";
-      const key = `dia:${v.name}:${k}`;
+      const key = nth === 1 ? `dia:${v.name}:${k}` : `dia:${v.name}:${k}:${nth}`;
       // A thread named on the callout, or the thread of a tapped hole: the callout names it, and a thin arc of about
       // three quarters of a circle marks the other diameter of the thread (the major one round a hole drilled to the
       // minor, the minor one inside a shaft turned to the major). The open quarter faces up and to the right.
       const named = st.overrides[key]?.thread?.trim().toUpperCase();
-      const threadName = named || noteBy.get(k)?.thread;
+      const threadName = named || note?.thread;
       const spec = threadName ? threadSpec(threadName) : null;
       if (spec && !st.overrides[key]?.hidden) {
         for (const q of cs) {
@@ -4232,7 +4283,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
           if (Math.abs(other - d) > 1e-6) c.add({ t: "arc", c: q.c, r: (other / 2) * v.s, a0: 100, a1: 350, layer: dimLayer }, false);
         }
       }
-      const base = named ? [`${count}${named}`] : noteBy.has(k) ? noteBy.get(k)!.lines.map((t, i) => (i === 0 ? count + t : t)) : [`${count}Ø${k}`];
+      const base = named ? [`${count}${named}`] : note ? note.lines.map((t, i) => (i === 0 ? count + t : t)) : [`${count}Ø${k}`];
       const desc = `${v.name[0].toUpperCase() + v.name.slice(1)} view: diameter ${k}`;
       if (wantHide(key, desc, calloutLines(base, undefined, st)[0])) continue;
       let lines = calloutLines(base, st.overrides[key], st);
@@ -4248,7 +4299,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       for (const e of found) {
         if (!cs.includes(e.q)) continue;
         const look = AXMAP[v.name].look;
-        cover.circles.push({ axis: look, c: e.c, r: e.r, key, note: !!named || noteBy.has(k) });
+        cover.circles.push({ axis: look, c: e.c, r: e.r, key, note: !!named || !!note });
         // A diameter also places the circle's sides about its center.
         for (const ax of [0, 1, 2] as Axis[]) if (ax !== look) cover.lin.push({ axis: ax, a: e.c[ax] - e.r, b: e.c[ax], key }, { axis: ax, a: e.c[ax], b: e.c[ax] + e.r, key });
       }
@@ -4477,11 +4528,12 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       rows.push({
         h: 11,
         cells: [
-          { w: 28, label: "SCALE", value: scaleLabel(s) },
-          { w: 28, label: "UNITS", value: st.units === "inch" ? "IN [MM]" : "MM" },
-          { w: 38, label: "DATE", value: date },
-          { w: 24, label: "SIZE", value: sheet.size },
-          { w: 32, label: "SHEET", value: `1 OF ${N}` },
+          { w: 24, label: "SCALE", value: scaleLabel(s) },
+          { w: 24, label: "UNITS", value: st.units === "inch" ? "IN [MM]" : "MM" },
+          { w: 30, label: "DATE", value: date },
+          { w: 16, label: "SIZE", value: sheet.size },
+          { w: 26, label: "SHEET", value: `1 OF ${N}` },
+          { w: 30, label: "3RD ANGLE", value: "", draw: (x0, y0, x1) => thirdAngleSymbol(c, (x0 + x1) / 2, y0 + 3.9) },
         ],
       });
       rows.push({

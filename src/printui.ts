@@ -9,7 +9,7 @@ import { to3MF, toSTL } from "./meshexport.ts";
 import { bedChoices, bedFrame, fitsBed, onBed, wallCheck } from "./printcheck.ts";
 import type { BedChoice, WallCheck } from "./printcheck.ts";
 import { PRINTERS, PRINT_DEFAULTS } from "./printers.ts";
-import { evalNumber, fmtLen, fmtNum, getLengthUnit, h } from "./util.ts";
+import { evalNumber, fmtLen, fmtNum, getLengthUnit, h, scrollHint } from "./util.ts";
 import type { Viewer } from "./viewer.ts";
 
 export interface PrintHost {
@@ -69,6 +69,7 @@ export function openPrintPanel(host: PrintHost): PrintPanel {
   const set = loadSettings();
   const el = h("div", { id: "printpanel", class: "glass" });
   document.getElementById("viewport")!.append(el);
+  scrollHint(el);
   let choices: BedChoice[] = [];
   let chosen = 0; // index into choices
   let walls: WallCheck | null = null;

@@ -1,6 +1,7 @@
 # Builds Mill for the Mac (Apple silicon), Linux and Windows, runs the engine tests on each, and on a version tag
 # (v1.2) publishes the downloads as a release. OpenCASCADE comes from conda-forge at one fixed
-# version, so that every platform has the same kernel.
+# version, so that every platform has the same kernel. Each action is pinned to a commit, with its tag in a comment:
+# a tag can be moved, and the release job may write to the repository.
 name: Build
 
 on:
@@ -29,12 +30,12 @@ jobs:
           - { name: linux-x64, os: ubuntu-24.04, packages: "cxx-compiler patchelf", softgl: "1" }
           - { name: windows-x64, os: windows-2022, packages: "" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
       - name: OpenCASCADE
-        uses: mamba-org/setup-micromamba@v2
+        uses: mamba-org/setup-micromamba@add3a49764cedee8ee24e82dfde87f5bc2914462 # v2
         with:
           environment-name: occt
           create-args: occt=7.9.3=novtk* cmake ninja ${{ matrix.packages }}
@@ -44,7 +45,7 @@ jobs:
         run: node scripts/ci-env.mjs
       - name: Compiler of Visual Studio
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
       - name: Install
         run: npm ci
       - name: Type check
@@ -135,7 +136,7 @@ jobs:
           node scripts/ci-run.mjs "geometry cache test" node test/electron-geomcache.mjs release/win-unpacked/Mill.exe
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item release/*.exe out/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.name }}
           path: out/*
@@ -149,11 +150,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: out
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: out/*
           generate_release_notes: true

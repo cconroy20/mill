@@ -126,6 +126,13 @@ function offsetPoly(p: Poly, d: number): Poly | string {
     if (!at) return "The outline cannot be offset that far: two edges no longer meet";
     pts.push(at);
   }
+  // Past half the width of the outline an inward offset turns edges end for end, and the outline comes back
+  // inside out. Each edge must keep its direction, and the area its sign (checked below).
+  for (let k = 0; k < n; k++) {
+    if (dot(sub(pts[(k + 1) % n], pts[k]), sub(p.pts[(k + 1) % n], p.pts[k])) <= 0) {
+      return `The outline cannot be offset that far ${d < 0 ? "inward" : "outward"}: an edge would shrink past nothing`;
+    }
+  }
   const out: Poly = { ...(copyOf(p) as Poly), pts: pts.map(pt6) };
   if (p.bulge?.some(Boolean)) {
     out.bulge = p.pts.map((_, k) => {
@@ -156,6 +163,7 @@ function offsetPoly(p: Poly, d: number): Poly | string {
     if (f.some(Boolean)) out.fillet = f;
     else delete out.fillet;
   }
+  if (s * outlineArea(out) <= 0) return "The outline cannot be offset that far inward: the shape would shrink past nothing";
   return out;
 }
 

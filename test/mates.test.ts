@@ -121,11 +121,13 @@ test("a chain: a pin sits in a plate that sits on a base, and nothing fixed mean
 test("mates that cannot be met together, missing faces and two fixed parts are reported", () => {
   const base = inst("base", [0, 0, 0], [0, 0, 0, 1], true);
   const lid = inst("lid", [0, 0, 30]);
-  // The lid cannot sit on the top and 5 above the top at once.
+  // The lid cannot sit on the top and 5 above the top at once. The newer mate is the one reported, and the lid meets
+  // the older one in place of a compromise 2.5 above the top.
   const clash = [mate("a", "flat", end("lid", "bottom"), end("base", "top")), mate("b", "flat", end("lid", "bottom"), end("base", "top"), { offset: 5 })];
   const r = solveMates([base, lid], clash, geomOf);
-  assert.equal(Object.keys(r.errors).length, 2);
-  assert.match(r.errors.a, /cannot be met/);
+  assert.deepEqual(Object.keys(r.errors), ["b"]);
+  assert.match(r.errors.b, /cannot be met/);
+  near([world(lid, [0, 0, 0])[2]], [10]);
   const gone = solveMates([base, lid], [mate("g", "flat", end("lid", "nowhere"), end("base", "top"))], geomOf);
   assert.match(gone.errors.g, /no longer exists/);
   const pinned = inst("lid", [0, 0, 30], [0, 0, 0, 1], true);

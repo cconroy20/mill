@@ -66,7 +66,14 @@ await step("the list follows changes while it shows; Done closes it", async () =
   await waitPreview();
   await settle(900);
   assert.equal(await result(), null, "no check after Done");
-  await page.click("#dd-close");
+  // Escape closes the Check pane first, and the drawing only at a second press.
+  await page.click("#dd-check");
+  await waitResult("Every feature is called out");
+  await page.keyboard.press("Escape"); await settle(200);
+  assert.equal(await page.locator("#drawcheck").isVisible(), false);
+  assert.equal(await page.locator("#dd-close").isVisible(), true, "the drawing stays open");
+  await page.keyboard.press("Escape"); await settle(300);
+  assert.equal(await page.locator("#dd-close").count(), 0, "a second Escape closes the drawing");
 });
 
 await step("a hidden callout shows as a gap with Show", async () => {

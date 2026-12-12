@@ -160,11 +160,38 @@ left = await utilities();
 for (let i = 0; i < 50 && left > before; i++) { await page.waitForTimeout(100); left = await utilities(); }
 assert.ok(left <= before, `the kernel process of the read past its memory limit has ended (${left} vs ${before})`);
 console.log("a read past its memory limit is stopped");
+// A kernel process that stops is reported, and the window asks for a new one: the next change builds the part again.
+if (wantNative) {
+  const pids = await app.evaluate(({ app }) => app.getAppMetrics().filter((m) => m.type === "Utility" && /geometry kernel/i.test(m.name ?? "")).map((m) => m.pid));
+  assert.ok(pids.length >= 1, "the kernel processes are found");
+  for (const pid of pids) process.kill(pid, "SIGKILL");
+  await page.waitForFunction(() => /geometry kernel stopped/.test(document.getElementById("toast")?.textContent ?? ""), null, { timeout: 15000 });
+  await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "Desk test 3", units: "mm", features: [
+    { id: "s1", type: "sketch", name: "Sketch 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 60, h: 40 }] },
+    { id: "e1", type: "extrude", name: "Extrude 1", sketch: "s1", distance: 20, op: "add" } ] }));
+  await page.waitForFunction(() => window.mill.state.doc.name === "Desk test 3" && Math.abs((window.mill.state.result?.volume ?? 0) - 48000) < 1e-6, null, { timeout: 60000 });
+  assert.equal(await page.evaluate(() => window.mill.kernel.native), true, "the new kernel is native again");
+  console.log("a kernel process that stops is reported, and a new one builds the part");
+}
 console.log("console errors:", errors.length ? errors : "none");
 fs.rmSync(out); fs.rmSync(stepOut); fs.rmSync(pdfOut);
+// The window never leaves the app. A link to the web goes to the browser; a file address is not opened at all.
+await app.evaluate(({ shell }) => { globalThis.millOpened = []; shell.openExternal = async (u) => { globalThis.millOpened.push(u); }; });
+const home = page.url();
+await page.evaluate(() => { location.href = "https://example.com/"; });
+await page.waitForTimeout(500);
+assert.equal(page.url(), home, "the window stays on the app");
+assert.equal(await page.evaluate(() => !!window.mill?.state.ready), true);
+await page.evaluate(() => { window.open("file:///etc/hosts"); window.open("https://example.org/"); });
+await page.waitForTimeout(300);
+assert.deepEqual(await app.evaluate(() => globalThis.millOpened), ["https://example.com/", "https://example.org/"]);
+console.log("the window stays on the app; only web links go to the browser");
 // A window with changes that are not saved asks before closing. Cancel keeps the window; Close lets the window go.
+// A part just opened has no changes; a switch of units is a change.
 await page.evaluate(() => window.mill.setDocument({ ...window.mill.state.doc, name: "Desk test 2" }));
 await page.waitForFunction(() => document.title.startsWith("Desk test 2"), null, { timeout: 10000 });
+assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isDocumentEdited?.() ?? false), false, "a part just opened is not edited");
+await page.evaluate(() => window.mill.runCommand("units", window.mill.state.doc.units === "in" ? "mm" : "in"));
 await page.waitForTimeout(300);
 await app.evaluate(({ dialog, BrowserWindow }) => {
   globalThis.millAsked = [];

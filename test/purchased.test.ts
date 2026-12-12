@@ -58,3 +58,12 @@ test("the verdict: bought or not, hardware or another purchased part, and why", 
   assert.deepEqual(purchasedKind("Part 7", 576, [4, 4, 12], R, 2), { hardware: true, by: "count" }, "a part of two bodies");
   assert.deepEqual(purchasedKind("Screw M3x8", 576, [3, 3, 8], R, 830), { hardware: true, by: "name" }, "the name decides first");
 });
+
+test("names of features and shapes are not fasteners; an alloy with its temper is not a catalog number", async () => {
+  const { catalogNumber } = await import("../src/purchased.ts");
+  for (const n of ["Bolt Circle Plate", "Pin Fin Heatsink", "Screw boss cover", "Dowel hole pattern"]) assert.equal(purchasedByName(n, []), false, n);
+  for (const n of ["Bolt M6", "Dowel pin 4 x 12", "Pin, clevis", "Nut plate"]) assert.equal(fastenerByName(n), true, n);
+  assert.equal(catalogNumber("Base plate 6061T651"), null);
+  assert.equal(purchasedByName("Base plate 6061T651", []), false);
+  assert.equal(catalogNumber("Spacer 91251A540"), "91251A540");
+});

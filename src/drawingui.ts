@@ -3,9 +3,9 @@
 import type { SheetPrim } from "./dxf.ts";
 import type { CheckResult, CheckRow, DimInfo, Handle, Sheet } from "./drawing.ts";
 import type { DimOverride, DrawingSettings, SheetView, V2 } from "./model.ts";
-import { drawingOf, MAX_SHEETS, SCALES, SHEETS, scaleLabel, TOL_CLASSES } from "./model.ts";
+import { drawingOf, MAX_SHEETS, nextRevision, SCALES, SHEETS, scaleLabel, TOL_CLASSES, TOL_NOTE_DEFAULT } from "./model.ts";
 import { STYLE, textWidth } from "./pdf.ts";
-import { h } from "./util.ts";
+import { h, scrollHint } from "./util.ts";
 import { FIT_CLASSES } from "./fits.ts";
 import { THREAD_NAMES } from "./holes.ts";
 import { DETAIL_LETTERS } from "./detail.ts";
@@ -941,12 +941,20 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       h("div", { id: "dd-checkres", class: n ? "ddlg-checkres warn" : "ddlg-checkres" }, n ? `${n} ${n === 1 ? "item" : "items"} not called out` : "Every feature is called out"),
       ...r.rows.map((q) => h("div", { class: "ddlg-hid", "data-check": q.id }, h("span", {}, q.text, q.hint ? h("small", { class: "check-hint" }, q.hint) : null), q.fix ? h("button", { type: "button", class: "btn", onclick: () => applyFix(q) }, q.fix.label) : null)),
       ...(r.notChecked ? [h("div", { class: "note", title: "Faces sloped to all three axes, the faces of a profile sloped many ways, and curved faces other than holes, bosses and rounded edges" }, `${r.notChecked} ${r.notChecked === 1 ? "face" : "faces"} not checked`)] : []),
-      h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-checkdone", onclick: () => { checkSeq++; clearTimeout(checkTimer); checked = null; checkBtn.disabled = false; renderCheck(); } }, "Done")),
+      h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-checkdone", onclick: () => closeCheck() }, "Done")),
     );
+  };
+  const closeCheck = () => {
+    checkSeq++;
+    clearTimeout(checkTimer);
+    checked = null;
+    checkBtn.disabled = false;
+    renderCheck();
   };
 
   // ----- controls -----
   const side = h("aside", { class: "ddlg-side" });
+  scrollHint(side);
   /** The part's own material first (or None), then None when the part has one, then the library. */
   const materialOptions = () => {
     const own = host.partMaterial();
@@ -973,20 +981,14 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         .split("\n")
         .map((t) => (t.trim().toUpperCase() === UNIT_NOTES[was] ? UNIT_NOTES[u] : t))
         .join("\n");
+      // The general tolerance follows the units while it is the default: ±0.1 mm becomes ±.005 in.
+      if (st.tolerance.trim().toUpperCase() === TOL_NOTE_DEFAULT[was].toUpperCase()) st.tolerance = TOL_NOTE_DEFAULT[u];
     });
   const today = () => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   };
-  // Revision letters leave out I, O, Q, S, X and Z (ASME Y14.35).
-  const REV_LETTERS = "ABCDEFGHJKLMNPRTUVWY";
-  const nextRev = () => {
-    const last = st.revisions[st.revisions.length - 1]?.rev.trim().toUpperCase() ?? "";
-    if (!last) return "A";
-    if (/^\d+$/.test(last)) return String(Number(last) + 1);
-    const k = REV_LETTERS.indexOf(last);
-    return k >= 0 && last.length === 1 ? (REV_LETTERS[k + 1] ?? "") : "";
-  };
+  const nextRev = () => nextRevision(st.revisions[st.revisions.length - 1]?.rev ?? "");
   /** The tolerances of geometric tolerancing, shown in the drawing's units and kept in millimeters; an empty field is 0. */
   const gdtRows = () => {
     const inch = st.units === "inch";
@@ -1314,7 +1316,9 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   // The dialog owns the keyboard: tool shortcuts of the application stay out.
   const onKey = (ev: KeyboardEvent) => {
     ev.stopPropagation();
+    // Escape steps back one level: a note being placed, then the Check pane, then the dialog.
     if (ev.key === "Escape" && placing !== null) startPlacing(null);
+    else if (ev.key === "Escape" && !checkBox.hidden) closeCheck();
     else if (ev.key === "Escape") close();
   };
   window.addEventListener("keydown", onKey, true);

@@ -12,13 +12,36 @@ export interface OrderFeature {
   sketches?: string[];
 }
 
-/** Ids of the features that a feature is built from. Face and edge references are matched by geometry, not by id, so they are not listed. */
+/**
+ * Ids of the features that a feature is built from: profiles, source features, and the reference planes and axes
+ * it stands on. Face and edge references are matched by geometry, not by id, so they are not listed.
+ */
 export function dependencies(f: OrderFeature): string[] {
-  if ((f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "helix") && f.sketch) return [f.sketch];
-  if (f.type === "sweep") return [f.sketch, f.path].filter((v): v is string => !!v);
-  if (f.type === "loft") return (f.sketches ?? []).slice();
-  if ((f.type === "pattern" || f.type === "mirror") && f.source) return [f.source];
-  return [];
+  const out = datumRefs(f);
+  if ((f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "helix") && f.sketch) out.unshift(f.sketch);
+  else if (f.type === "sweep") out.unshift(...[f.sketch, f.path].filter((v): v is string => !!v));
+  else if (f.type === "loft") out.unshift(...(f.sketches ?? []));
+  else if ((f.type === "pattern" || f.type === "mirror") && f.source) out.unshift(f.source);
+  return out;
+}
+
+/** The reference planes and axes a feature names: a profile on a plane, a mirror or a pattern about one, and so on. */
+function datumRefs(f: OrderFeature): string[] {
+  const g = f as unknown as Record<string, any>;
+  const out: string[] = [];
+  const ref = (r: any) => {
+    if (r && r.kind === "datum" && typeof r.id === "string" && !out.includes(r.id)) out.push(r.id);
+  };
+  // The fields that hold a plane or an axis (model.ts): a profile's plane, a draft's neutral plane, a split's plane,
+  // the plane and axis a reference plane is made from, the planes a reference axis lies in.
+  for (const k of ["plane", "neutral", "at", "from", "about"]) ref(g[k]);
+  if (g.on?.kind === "planes") {
+    ref(g.on.a);
+    ref(g.on.b);
+  }
+  // A pattern, a mirror or a move along a reference plane or axis.
+  if (typeof g.datum === "string" && !out.includes(g.datum)) out.push(g.datum);
+  return out;
 }
 
 /** The list after moving the feature at index `from` so that it ends at index `to`. Does not check dependencies. */

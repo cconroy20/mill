@@ -108,9 +108,10 @@ await step("edit a value by double-click, select and delete a dimension", async 
   assert.equal(await st("m.sketcher.dims.length"), 1);
 });
 
-await step("a conflicting pair shows in the select color with a message", async () => {
+await step("a conflicting dimension shows in the select color with a message; the hole keeps to the first", async () => {
   await st("(m.sketcher.dims.push({ ...m.sketcher.dims[0], id: 'dx', value: -3 }), m.sketcher.resolve(), m.sketcher.render(), 1)");
-  assert.ok(await st("m.sketcher.problems.size >= 1"));
+  assert.deepEqual(await st("[...m.sketcher.problems.keys()]"), ["dx"]);
+  near(await st("m.sketcher.profiles[1].x"), 40 - 25.4);
   const title = await page.locator("[data-dim] title").first().textContent();
   assert.match(title, /conflicts/i);
   await shot("dims-5-conflict");

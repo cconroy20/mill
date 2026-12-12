@@ -11,13 +11,33 @@ const HELV = [
   556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
 ];
 
+// The characters of WinAnsiEncoding (the encoding of the PDF font) at 0x80 to 0x9f, which are not those of Latin-1.
+const WIN_ANSI_HIGH = "€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ";
+// Characters outside WinAnsiEncoding that have a close stand-in inside it: Greek mu, the diameter sign, the minus sign.
+const STAND_IN: Record<string, string> = { "\u03bc": "\u00b5", "\u2300": "\u00d8", "\u2212": "-", "\u2010": "-", "\u2011": "-", "\u00a0": " " };
+
+/** The byte of a character in WinAnsiEncoding, or null for a character the encoding lacks. */
+function winAnsi(ch: string): number | null {
+  const c = (STAND_IN[ch] ?? ch).codePointAt(0)!;
+  if ((c >= 32 && c <= 126) || (c >= 160 && c <= 255)) return c;
+  const k = WIN_ANSI_HIGH.indexOf(STAND_IN[ch] ?? ch);
+  return k >= 0 && WIN_ANSI_HIGH.charCodeAt(k) > 0x9f ? 0x80 + k : null;
+}
+
+// Advance widths of Helvetica above 126 that the sheets use, by WinAnsi byte, in 1/1000 em (Adobe core-14 AFM).
+const HELV_HIGH: Record<number, number> = {
+  0x80: 556, 0x85: 1000, 0x89: 1000, 0x91: 222, 0x92: 222, 0x93: 333, 0x94: 333, 0x95: 350, 0x96: 556, 0x97: 1000, 0x99: 1000,
+  0xa0: 278, 0xa7: 556, 0xa9: 737, 0xae: 737, 0xb0: 400, 0xb1: 584, 0xb2: 333, 0xb3: 333, 0xb5: 556, 0xb9: 333, 0xbc: 834, 0xbd: 834, 0xbe: 834,
+  0xd7: 584, 0xd8: 778, 0xf7: 584, 0xf8: 611,
+};
+
 /** Width of a string in Helvetica at the given text height (same units as `h`); the symbols of symbols.ts at their own widths. */
 export function textWidth(s: string, h: number): number {
   let w = 0;
   for (const ch of s) {
-    const c = ch.charCodeAt(0);
     const sym = symbolAdvance(ch);
-    w += sym !== undefined ? sym * 1000 : c === 0xd8 ? 778 : c === 0xb0 ? 400 : c === 0xb1 ? 584 : c >= 32 && c <= 126 ? HELV[c - 32] : 556;
+    const b = sym === undefined ? (winAnsi(ch) ?? 63) : 0; // a character the font lacks prints as "?"
+    w += sym !== undefined ? sym * 1000 : b <= 126 ? HELV[b - 32] : (HELV_HIGH[b] ?? 556);
   }
   return (w * h) / 1000;
 }
@@ -49,15 +69,15 @@ const f = (v: number): string => {
   return s.replace(/\.?0+$/, "") || "0";
 };
 
-/** PDF string literal in WinAnsi: bytes above 127 as octal escapes, characters beyond Latin-1 as "?". */
+/** PDF string literal in WinAnsiEncoding: bytes above 126 as octal escapes, characters the encoding lacks as "?". */
 function pdfString(s: string): string {
   let out = "";
   for (const ch of s) {
-    const c = ch.charCodeAt(0);
+    const b = winAnsi(ch);
     if (ch === "(" || ch === ")" || ch === "\\") out += "\\" + ch;
-    else if (c >= 32 && c <= 126) out += ch;
-    else if (c >= 160 && c <= 255) out += "\\" + c.toString(8);
-    else out += "?";
+    else if (b === null) out += "?";
+    else if (b <= 126) out += String.fromCharCode(b);
+    else out += "\\" + b.toString(8);
   }
   return `(${out})`;
 }

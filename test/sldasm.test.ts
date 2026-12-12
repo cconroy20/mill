@@ -135,3 +135,20 @@ test("an assembly file in the storage of SolidWorks 2015 and later gives its tre
   assert.ok(near(list[1].pos, [200, 0, 0]));
   assert.throws(() => readAssembly(new Uint8Array(16)), /no list of components/);
 });
+
+test("an assembly that holds itself, or names one sub-assembly over and over, opens or is refused at once", () => {
+  const ref = (to: string, k: number) => `<swReference swModelRef="${to}" swName="${to}" swReferenceNumber="${k}"/>`;
+  // A holds B twice and B holds A twice: A is not opened inside itself.
+  const cyclic = `<swFile id="f1" swDocType="ASSEMBLY" swPath="C:\\a.SLDASM"/>
+<swModel id="top">${ref("A", 1)}</swModel>
+<swModel id="A" swFileRef="f1">${ref("B", 1)}${ref("B", 2)}</swModel>
+<swModel id="B" swFileRef="f1">${ref("A", 1)}${ref("A", 2)}</swModel>`;
+  const t0 = performance.now();
+  const asm = parseComponentTree(cyclic);
+  const count = (cs: { children: any[] }[]): number => cs.reduce((n, c) => n + 1 + count(c.children), 0);
+  assert.equal(count(asm.components), 7);
+  // Thirty levels, each naming the next level twice: 2^30 placements in a few hundred bytes.
+  const deep = [`<swModel id="top">${ref("m0", 1)}</swModel>`, ...Array.from({ length: 30 }, (_, k) => `<swModel id="m${k}">${ref(`m${k + 1}`, 1)}${ref(`m${k + 1}`, 2)}</swModel>`), `<swModel id="m30"/>`].join("\n");
+  assert.throws(() => parseComponentTree(deep), /more than 500,000 components/);
+  assert.ok(performance.now() - t0 < 10000, "both end quickly");
+});

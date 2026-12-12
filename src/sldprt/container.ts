@@ -10,7 +10,7 @@
 //   u32 blob size | 16-byte marker 231dd571-da81-48a2-a858-98b21b89ef99 | u32 inflated size | u32 deflated size |
 //   zlib data ( | u32 inflated size | u32 deflated size | zlib data )*
 // A blob may follow, within about 200 bytes, a UTF-16 name record ff fe ff <len> <text>, the SolidWorks body name.
-import { inflateSync, unzlibSync, Unzlib } from "fflate";
+import { Inflate, Unzlib } from "fflate";
 
 export type TransmitKind = "partition" | "part" | "deltas" | "other";
 
@@ -78,26 +78,60 @@ function kindOf(data: Uint8Array): TransmitKind {
   return "other";
 }
 
-/** A zlib stream inflated; a stream cut short gives what precedes the cut, and a corrupt one throws. */
-function unzlibLenient(data: Uint8Array): Uint8Array {
+/**
+ * What the streams of one file may inflate to in all. Real part files inflate to approximately 4 times their size;
+ * the budget stands far above that and keeps a small crafted file from filling the memory (one of 290 KB inflated to 1.1 GB).
+ */
+export interface Budget {
+  left: number;
+}
+export const inflateBudget = (fileSize: number): Budget => ({ left: Math.min(2e9, 64e6 + 64 * fileSize) });
+
+/** A stream that would inflate past its declared size or past the budget of the file. */
+class TooLarge extends Error {}
+
+/**
+ * A deflate stream inflated in steps, so that no step can grow large: zlib-wrapped or raw, at most `cap` bytes and at
+ * most what the budget has left. A corrupt stream throws, and so does one that grows too large. With `lenient`, a
+ * stream cut short gives what precedes the cut.
+ */
+function inflateCapped(data: Uint8Array, opts: { zlib: boolean; cap: number; budget: Budget; lenient?: boolean }): Uint8Array {
+  const parts: Uint8Array[] = [];
+  const room = Math.min(opts.cap, opts.budget.left);
+  let n = 0;
+  const take = (chunk: Uint8Array) => {
+    n += chunk.length;
+    if (n > room) throw new TooLarge("The stream inflates past its size");
+    parts.push(chunk);
+  };
+  const z = opts.zlib ? new Unzlib(take) : new Inflate(take);
+  const STEP = 1 << 14; // 16 KB of input inflate to 17 MB at most
   try {
-    return unzlibSync(data);
-  } catch {
-    const parts: Uint8Array[] = [];
-    const z = new Unzlib((chunk) => parts.push(chunk));
-    z.push(data, false);
-    return concat(parts);
+    for (let i = 0; i < data.length; i += STEP) z.push(data.subarray(i, Math.min(data.length, i + STEP)), false);
+    try {
+      z.push(new Uint8Array(0), true);
+    } catch (err) {
+      if (err instanceof TooLarge || !opts.lenient) throw err;
+    }
+  } finally {
+    opts.budget.left -= n;
   }
+  return concat(parts);
+}
+
+/** A zlib stream inflated; a stream cut short gives what precedes the cut, and a corrupt one throws. */
+function unzlibLenient(data: Uint8Array, budget: Budget): Uint8Array {
+  return inflateCapped(data, { zlib: true, cap: Infinity, budget, lenient: true });
 }
 
 /** The first chunk of a blob inflated, and any continuation chunks up to `limit`. */
-function inflateChunks(data: Uint8Array, pos: number, limit: number, firstCsz: number): Uint8Array {
+function inflateChunks(data: Uint8Array, pos: number, limit: number, firstCsz: number, budget: Budget): Uint8Array {
   const out: Uint8Array[] = [];
   let csz = firstCsz;
   for (;;) {
     if (csz <= 0 || pos + csz > data.length) break;
     try {
-      out.push(unzlibLenient(data.subarray(pos, pos + csz)));
+      out.push(unzlibLenient(data.subarray(pos, pos + csz), budget));
     } catch {
       break;
     }
@@ -116,15 +150,15 @@ export interface Blob {
   data: Uint8Array;
 }
 
-/** Every marked blob in `data`, inflated, with its body name if any. */
-export function findBlobs(data: Uint8Array): Blob[] {
+/** Every marked blob in `data`, inflated, with its body name if any. The inflated blobs share the budget of the file. */
+export function findBlobs(data: Uint8Array, budget: Budget = inflateBudget(data.length)): Blob[] {
   const out: Blob[] = [];
-  for (let h = find(data, MARKER); h >= 0; h = find(data, MARKER, h + MARKER.length)) {
+  for (let h = find(data, MARKER); h >= 0 && budget.left > 0; h = find(data, MARKER, h + MARKER.length)) {
     if (h < 4 || h + 24 > data.length) continue;
     const blobSize = u32(data, h - 4);
     const csz = u32(data, h + 20);
     const limit = blobSize ? Math.min(data.length, h - 4 + 4 + blobSize + 8) : data.length;
-    const payload = inflateChunks(data, h + 24, limit, csz);
+    const payload = inflateChunks(data, h + 24, limit, csz, budget);
     if (!payload.length) continue;
     // The last name record (ff fe ff, then a length byte) in the 200 bytes before the marker.
     let name = "";
@@ -152,10 +186,10 @@ export function findBlobs(data: Uint8Array): Blob[] {
   return out;
 }
 
-/** Every section of a 2015+ file that inflates, with its offset. */
-function* sw3dSections(buf: Uint8Array): Generator<[number, Uint8Array]> {
+/** Every section of a 2015+ file that inflates, with its offset. A section inflates to its declared size at most. */
+function* sw3dSections(buf: Uint8Array, budget: Budget = inflateBudget(buf.length)): Generator<[number, Uint8Array]> {
   const n = buf.length;
-  for (let idx = find(buf, SW3D_MARKER); idx >= 0 && idx + SW3D_HEADER <= n; idx = find(buf, SW3D_MARKER, idx + 1)) {
+  for (let idx = find(buf, SW3D_MARKER); idx >= 0 && idx + SW3D_HEADER <= n && budget.left > 0; idx = find(buf, SW3D_MARKER, idx + 1)) {
     const csz = u32(buf, idx + 14);
     const dsz = u32(buf, idx + 18);
     const nl = u32(buf, idx + 22);
@@ -165,7 +199,7 @@ function* sw3dSections(buf: Uint8Array): Generator<[number, Uint8Array]> {
       if (end <= n) {
         let section: Uint8Array | null = null;
         try {
-          section = inflateSync(buf.subarray(start, end));
+          section = inflateCapped(buf.subarray(start, end), { zlib: false, cap: dsz, budget });
         } catch {
           section = null;
         }
@@ -295,6 +329,7 @@ export function extractTransmits(buf: Uint8Array): Extraction | null {
       return null;
     }
     const ext: Extraction = { format: "ole2", transmits: [] };
+    const budget = inflateBudget(buf.length);
     for (const e of ole.entries) {
       if (e.type !== 2 || e.startSector < 0 || e.size <= 0) continue;
       let data: Uint8Array | null = null;
@@ -304,14 +339,15 @@ export function extractTransmits(buf: Uint8Array): Extraction | null {
         continue;
       }
       if (!data || find(data, MARKER) < 0) continue;
-      for (const b of findBlobs(data)) ext.transmits.push({ format: "ole2", location: e.name, kind: kindOf(b.data), name: b.name, data: b.data });
+      for (const b of findBlobs(data, budget)) ext.transmits.push({ format: "ole2", location: e.name, kind: kindOf(b.data), name: b.name, data: b.data });
     }
     return ext.transmits.length ? ext : null;
   }
   const ext: Extraction = { format: "sw3d", transmits: [] };
-  for (const [off, section] of sw3dSections(buf)) {
+  const budget = inflateBudget(buf.length);
+  for (const [off, section] of sw3dSections(buf, budget)) {
     if (find(section, MARKER) < 0) continue;
-    for (const b of findBlobs(section)) ext.transmits.push({ format: "sw3d", location: `section@${off}`, kind: kindOf(b.data), name: b.name, data: b.data });
+    for (const b of findBlobs(section, budget)) ext.transmits.push({ format: "sw3d", location: `section@${off}`, kind: kindOf(b.data), name: b.name, data: b.data });
   }
   return ext.transmits.length ? ext : null;
 }

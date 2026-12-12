@@ -1,4 +1,4 @@
-// Mesh export formats: OBJ, PLY, GLB and 3MF written from the mesh of a block.
+// Mesh export formats: OBJ, PLY, GLB and 3MF written from the mesh of a block, and STL, OBJ, 3MF and GLB of an assembly.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
-import { to3MF, toAssemblyGLB, toGLB, toOBJ, toPLY, weld, crc32 } from "../src/meshexport.ts";
+import { to3MF, toAssembly3MF, toAssemblyGLB, toAssemblyOBJ, toAssemblySTL, toGLB, toOBJ, toPLY, placeMesh, weld, crc32 } from "../src/meshexport.ts";
 
 before(async () => {
   await initKernel();
@@ -107,4 +107,49 @@ test("the GLB of an assembly: one node for each placed part, a shared mesh for a
   assert.equal(json.buffers[0].byteLength, binLen);
   for (const v of json.bufferViews) assert.ok(v.byteOffset % 4 === 0 && v.byteOffset + v.byteLength <= binLen);
   assert.equal(json.accessors[2].count, m.indices.length);
+});
+
+test("STL, OBJ and 3MF of an assembly: each placed part in its place, and names that cannot break the file", () => {
+  const m = block();
+  const turn: [number, number, number, number] = [0, 0, Math.SQRT1_2, Math.SQRT1_2];
+  const empty = { positions: new Float32Array(0), normals: new Float32Array(0), indices: new Uint32Array(0) };
+  const placed = [
+    { name: 'A&B <"x">:1', key: "p", mesh: m, pos: [0, 0, 0] as [number, number, number], quat: [0, 0, 0, 1] as [number, number, number, number] },
+    { name: "Bar:1", key: "b", mesh: m, pos: [50, 0, 10] as [number, number, number], quat: turn },
+    { name: "Bar:2\nv 9 9 9", key: "b", mesh: m, pos: [50, 40, 10] as [number, number, number], quat: [0, 0, 0, 1] as [number, number, number, number] },
+    { name: "Gone:1", key: "g", mesh: empty, pos: [0, 0, 0] as [number, number, number], quat: [0, 0, 0, 1] as [number, number, number, number] },
+  ];
+  const box = (pos: ArrayLike<number>) => {
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < pos.length; i++) { lo[i % 3] = Math.min(lo[i % 3], pos[i]); hi[i % 3] = Math.max(hi[i % 3], pos[i]); }
+    return [...lo, ...hi].map((v) => Math.round(v * 1000) / 1000);
+  };
+  // The block is 40 x 20 x 10 about the origin; a quarter turn about Z and the shift put it at x 40 to 60, y -20 to 20, z 10 to 20.
+  assert.deepEqual(box(m.positions), [-20, -10, 0, 20, 10, 10]);
+  assert.deepEqual(box(placeMesh(placed[1]).positions), [40, -20, 10, 60, 20, 20]);
+  // STL: the triangles of the three placed parts, the turned bar among them.
+  const stl = new DataView(toAssemblySTL(placed, "Rig"));
+  const n = stl.getUint32(80, true);
+  assert.equal(n, (3 * m.indices.length) / 3);
+  const corners: number[] = [];
+  for (let t = 0; t < n; t++) for (let k = 3; k < 12; k++) corners.push(stl.getFloat32(84 + 50 * t + 4 * k, true));
+  assert.deepEqual(box(corners), [-20, -20, 0, 70, 50, 20]);
+  // OBJ: one object for each placed part; a line break in a name stays inside the name.
+  const obj = toAssemblyOBJ(placed, "Rig").split("\n");
+  assert.deepEqual(obj.filter((l) => l.startsWith("o ")), ['o A&B <"x">:1', "o Bar:1", "o Bar:2 v 9 9 9"]);
+  const nv = m.positions.length / 3;
+  assert.equal(obj.filter((l) => l.startsWith("v ")).length, 3 * nv);
+  const faces = obj.filter((l) => l.startsWith("f ")).flatMap((l) => l.slice(2).split(" ").map((w) => +w.split("/")[0]));
+  assert.equal(Math.max(...faces), 3 * nv);
+  assert.equal(Math.min(...faces.slice(faces.length / 3)), nv + 1, "the second object counts on from the first");
+  // 3MF: the bar once, placed twice; the transform turns and shifts; names are escaped.
+  const model = new TextDecoder().decode(new Uint8Array(toAssembly3MF(placed, "Rig & co")));
+  assert.equal(model.match(/<object /g)!.length, 2);
+  assert.match(model, /<object id="1" type="model" name="A&amp;B &lt;&quot;x&quot;&gt;">/);
+  assert.match(model, /<metadata name="Title">Rig &amp; co<\/metadata>/);
+  assert.deepEqual([...model.matchAll(/<item objectid="(\d)" transform="([^"]+)"\/>/g)].map((r) => [r[1], r[2]]), [
+    ["1", "1 0 0 0 1 0 0 0 1 0 0 0"],
+    ["2", "0 1 0 -1 0 0 0 0 1 50 0 10"],
+    ["2", "1 0 0 0 1 0 0 0 1 50 40 10"],
+  ]);
 });

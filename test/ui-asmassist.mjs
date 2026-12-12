@@ -179,7 +179,8 @@ await step("the box keeps the conversation: Claude sees the last 12 exchanges, t
   assert.match(prompt, /User: lift the post 10 mm and put the second plate 50 mm above the origin\nYou answered: \{"note":"","actions":\[\{"do":"move","where":\{"placement":"Post:3"\},"by":\[0,0,10\]\}/);
   assert.match(prompt, /User: move the gearbox\nYou answered: .*\nMill reported: Moved\. No part matched the move action\./);
   assert.match(prompt, /User: move everything\nYou answered: .*\nMill could not use the answer: Claude's move action needs either by or to/);
-  assert.match(prompt, /What follows is the state now\.\n\nAssembly "rig"/);
+  // The state of the assembly comes as file data, in tags that mark it as data.
+  assert.match(prompt, /What follows is the state now\.\n\n<file-data>\nAssembly "rig"/);
   assert.ok(!prompt.includes("User: hide the posts"), "the first exchanges are past the last 12");
   // The box shows every exchange, the first one too, with the last request at the bottom.
   const you = await page.$$eval("#assist-past .assist-you", (els) => els.map((e) => e.textContent));
@@ -192,7 +193,7 @@ await step("the box keeps the conversation: Claude sees the last 12 exchanges, t
   assert.equal(await page.isVisible("#assist-clear"), false);
   await answer({ note: "", actions: [{ do: "count", where: { name: "plate" }, label: "Plates" }] });
   await ask("how many plates");
-  assert.match(await page.evaluate(() => window.__asked[0].prompt), /^Assembly "rig"/);
+  assert.match(await page.evaluate(() => window.__asked[0].prompt), /^<file-data>\nAssembly "rig"/);
 });
 
 // Two drilled plates, one on the other, and a pin: Mill finds the holes and the pin from the built parts.
