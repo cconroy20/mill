@@ -281,6 +281,17 @@ function twistOf(q: Quat, ref: Quat, d: V3): number {
 const nearTurn = (deg: number, to: number): number => deg + 360 * Math.round((to - deg) / 360);
 
 /** Solve A x = b for a small dense symmetric system by elimination with pivoting. Returns null if singular. */
+/** The full symmetric matrix of a lower envelope (see solveEnvelope). */
+function dense(rows: Float64Array[], first: number[]): number[][] {
+  const n = rows.length;
+  const A = Array.from({ length: n }, () => new Array<number>(n).fill(0));
+  rows.forEach((row, i) => row.forEach((v, k) => {
+    A[i][first[i] + k] = v;
+    A[first[i] + k][i] = v;
+  }));
+  return A;
+}
+
 function solveLinear(A: number[][], b: number[]): number[] | null {
   const n = b.length;
   const M = A.map((row, i) => [...row, b[i]]);
@@ -300,6 +311,71 @@ function solveLinear(A: number[][], b: number[]): number[] | null {
     let v = M[r][n];
     for (let k = r + 1; k < n; k++) v -= M[r][k] * x[k];
     x[r] = v / M[r][r];
+  }
+  return x;
+}
+
+/**
+ * An order of the parts that keeps mated parts near each other (reverse Cuthill-McKee), so that the system of a
+ * chain or a tree of parts is a band about the diagonal. `links` lists the parts each part is mated to.
+ */
+function bandOrder(links: number[][]): number[] {
+  const n = links.length;
+  const seen = new Array<boolean>(n).fill(false);
+  const out: number[] = [];
+  const byDegree = [...Array(n).keys()].sort((a, b) => links[a].length - links[b].length);
+  for (const start of byDegree) {
+    if (seen[start]) continue;
+    seen[start] = true;
+    const queue = [start];
+    for (let q = 0; q < queue.length; q++) {
+      const v = queue[q];
+      out.push(v);
+      for (const w of [...links[v]].sort((a, b) => links[a].length - links[b].length)) {
+        if (seen[w]) continue;
+        seen[w] = true;
+        queue.push(w);
+      }
+    }
+  }
+  return out.reverse();
+}
+
+/**
+ * Solve A x = b for a symmetric positive definite A held as its lower envelope: row i holds the entries from column
+ * first[i] to the diagonal. Cholesky fills in nothing left of the first entry of a row, so the factor takes the same
+ * rows, and in the band order of the parts the work grows with the number of parts and the square of the width of
+ * the band. Null if a pivot is not positive.
+ */
+function solveEnvelope(rows: Float64Array[], first: number[], b: number[]): number[] | null {
+  const n = b.length;
+  const L = rows.map((row) => row.slice());
+  for (let i = 0; i < n; i++) {
+    const fi = first[i];
+    const Li = L[i];
+    for (let j = fi; j <= i; j++) {
+      const fj = first[j];
+      const Lj = L[j];
+      let v = Li[j - fi];
+      for (let k = Math.max(fi, fj); k < j; k++) v -= Li[k - fi] * Lj[k - fj];
+      if (j < i) Li[j - fi] = v / Lj[j - fj];
+      else {
+        if (!(v > 0)) return null;
+        Li[i - fi] = Math.sqrt(v);
+      }
+    }
+  }
+  // L y = b, then L^T x = y, both in place.
+  const x = b.slice();
+  for (let i = 0; i < n; i++) {
+    const fi = first[i];
+    for (let k = fi; k < i; k++) x[i] -= L[i][k - fi] * x[k];
+    x[i] /= L[i][i - fi];
+  }
+  for (let i = n - 1; i >= 0; i--) {
+    const fi = first[i];
+    x[i] /= L[i][i - fi];
+    for (let k = fi; k < i; k++) x[k] -= L[i][k - fi] * x[i];
   }
   return x;
 }
@@ -392,7 +468,8 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
 
   // Mates left out of the solve because they conflict with the others (see below).
   const left = new Set<(typeof live)[number]>();
-  const residuals = (mates: typeof live): number[] => mates.flatMap((e) => (left.has(e) ? [] : residual(e.m, e.ga, e.gb, pose.get(e.m.a.inst)!, pose.get(e.m.b.inst)!, scale, e.gc, e.at, e.gd)));
+  const residualOf = (e: (typeof live)[number]): number[] => (left.has(e) ? [] : residual(e.m, e.ga, e.gb, pose.get(e.m.a.inst)!, pose.get(e.m.b.inst)!, scale, e.gc, e.at, e.gd));
+  const residuals = (mates: typeof live): number[] => mates.flatMap(residualOf);
   const valueOf = (e: (typeof live)[number]) => rangeValue(e.m, e.ga, e.gb, pose.get(e.m.a.inst)!, pose.get(e.m.b.inst)!, e.gc);
   const norm2 = (r: number[]) => r.reduce((s, v) => s + v * v, 0);
   const step = (id: string, d: number[], from: Pose): Pose => ({
@@ -482,46 +559,97 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
   };
 
   /** Damped least squares over the instances in `free`, for the mates of their group; returns the number of passes. */
-  const relaxGroup = (free: string[], mates: typeof live): number => {
+  const relaxGroup = (unordered: string[], mates: typeof live): number => {
+    // The parts in band order: the unknowns of mated parts sit near each other in the system.
+    const at = new Map(unordered.map((id, k) => [id, k]));
+    const links: number[][] = unordered.map(() => []);
+    for (const e of mates) {
+      const a = at.get(e.m.a.inst);
+      const b = at.get(e.m.b.inst);
+      if (a === undefined || b === undefined || a === b || links[a].includes(b)) continue;
+      links[a].push(b);
+      links[b].push(a);
+    }
+    const order = bandOrder(links);
+    const free = order.map((k) => unordered[k]);
+    const posOf = new Array<number>(order.length);
+    order.forEach((k, p) => (posOf[k] = p));
     const all = () => residuals(mates);
     // Unknowns: for each free instance a shift (mm) and a turn about its own origin, the turn scaled to a length.
     const nu = free.length * 6;
+    // The envelope of the system: the first unknown that each unknown shares a mate with.
+    const first: number[] = [];
+    free.forEach((_, p) => {
+      const lo = Math.min(p, ...links[order[p]].map((k) => posOf[k]));
+      for (let c = 0; c < 6; c++) first.push(lo * 6);
+    });
     let r = all();
     let cost = norm2(r);
     let lambda = 1e-6;
     let passes = 0;
     const tol = 1e-20 * scale * scale;
+    // A step of one part changes only the residuals of the mates of that part: the rows of each mate, and the mates
+    // of each part, so that the Jacobian takes one pass over the mates and not one for each unknown.
+    const mine = new Map<string, number[]>(free.map((id) => [id, []]));
+    mates.forEach((e, j) => {
+      mine.get(e.m.a.inst)?.push(j);
+      if (e.m.b.inst !== e.m.a.inst) mine.get(e.m.b.inst)?.push(j);
+    });
     for (; passes < 120 && free.length && cost > tol; passes++) {
-      // Jacobian by small steps in each unknown.
+      const firstRow: number[] = [];
+      let rows = 0;
+      for (const e of mates) {
+        firstRow.push(rows);
+        rows += residualOf(e).length;
+      }
+      // Jacobian by small steps in each unknown, kept as the nonzero entries of each row: a row has at most the 12
+      // unknowns of the two parts of its mate.
       const h = 1e-5 * scale;
-      const J: number[][] = r.map(() => new Array<number>(nu).fill(0));
+      const Jcol: number[][] = r.map(() => []);
+      const Jval: number[][] = r.map(() => []);
       free.forEach((id, k) => {
         const base = pose.get(id)!;
+        const js = mine.get(id)!;
         for (let c = 0; c < 6; c++) {
           const d = [0, 0, 0, 0, 0, 0];
           d[c] = h;
           pose.set(id, step(id, d, base));
-          const rp = all();
+          const rp = js.map((j) => residualOf(mates[j]));
           d[c] = -h;
           pose.set(id, step(id, d, base));
-          const rm = all();
-          for (let i = 0; i < r.length; i++) J[i][k * 6 + c] = (rp[i] - rm[i]) / (2 * h);
+          const rm = js.map((j) => residualOf(mates[j]));
+          js.forEach((j, q) => {
+            for (let i = 0; i < rp[q].length; i++) {
+              const v = (rp[q][i] - rm[q][i]) / (2 * h);
+              if (v === 0) continue;
+              Jcol[firstRow[j] + i].push(k * 6 + c);
+              Jval[firstRow[j] + i].push(v);
+            }
+          });
         }
         pose.set(id, base);
       });
-      const JtJ: number[][] = Array.from({ length: nu }, () => new Array<number>(nu).fill(0));
+      // J^T J over its lower envelope, and J^T r.
+      const JtJ = first.map((f, a) => new Float64Array(a - f + 1));
       const Jtr = new Array<number>(nu).fill(0);
       for (let i = 0; i < r.length; i++) {
-        for (let a = 0; a < nu; a++) {
-          if (J[i][a] === 0) continue;
-          Jtr[a] += J[i][a] * r[i];
-          for (let b = 0; b < nu; b++) JtJ[a][b] += J[i][a] * J[i][b];
+        const cols = Jcol[i];
+        const vals = Jval[i];
+        for (let p = 0; p < cols.length; p++) {
+          const a = cols[p];
+          Jtr[a] += vals[p] * r[i];
+          const row = JtJ[a];
+          for (let q = 0; q < cols.length; q++) if (cols[q] <= a) row[cols[q] - first[a]] += vals[p] * vals[q];
         }
       }
       let better = false;
       for (let tries = 0; tries < 12 && !better; tries++) {
-        const A = JtJ.map((row, a) => row.map((v, b) => (a === b ? v + lambda * (1 + v) : v)));
-        const d = solveLinear(A, Jtr.map((v) => -v));
+        const A = JtJ.map((row, a) => {
+          const out = row.slice();
+          out[a - first[a]] += lambda * (1 + out[a - first[a]]);
+          return out;
+        });
+        const d = solveEnvelope(A, first, Jtr.map((v) => -v)) ?? solveLinear(dense(A, first), Jtr.map((v) => -v));
         if (!d) {
           lambda *= 10;
           continue;

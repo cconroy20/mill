@@ -498,3 +498,22 @@ test("screw and rack mates are reported when the part to slide is fixed, or the 
   z.mates[2].pitch = 0;
   assert.ok(solveMates(z.all, z.mates, geomOf).errors.sc);
 });
+
+test("a stack of 60 parts, each mated to the one below, is solved as one group: each part sits on the one below, pin in hole", () => {
+  const all = [inst("p0", [0, 0, 0], [0, 0, 0, 1], true)];
+  const mates: Mate[] = [];
+  for (let k = 1; k <= 60; k++) {
+    all.push(inst(`p${k}`, [k * 3, -k, k * 12 + 5], axisQuat([1, 0, 0], 10 + k)));
+    mates.push(mate(`f${k}`, "flat", end(`p${k}`, "bottom"), end(`p${k - 1}`, "top")));
+    mates.push(mate(`a${k}`, "axis", end(`p${k}`, "pin"), end(`p${k - 1}`, "hole1")));
+  }
+  const r = solveMates(all, mates, geomOf);
+  assert.deepEqual(r.errors, {});
+  // The pin of each part is on the hole1 line of the part below; the bottom of each is on the top of the one below.
+  for (let k = 1; k <= 60; k++) {
+    near(rotate(all[k].quat, [0, 0, -1]), [0, 0, -1]);
+    const pin = world(all[k], [0, 0, 0]);
+    const hole = world(all[k - 1], [10, 5, 10]);
+    near(pin, hole, 1e-5);
+  }
+});
