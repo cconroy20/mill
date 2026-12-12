@@ -14,7 +14,7 @@
 // A panel has two faces. Side A is the face the normal of the panel points out of, at w = 0; the material lies
 // beyond, from w = -t to 0.
 import type { Frame, Profile, V2, V3 } from "./model.ts";
-import { add, builtShapes, cross, dot, profileOutline, scale, sub, unit } from "./model.ts";
+import { add, builtShapes, cross, dot, inPolygon, profileOutline, scale, sub, unit } from "./model.ts";
 import type { SheetSection } from "./sheetmetal.ts";
 
 export interface Relief {
@@ -108,15 +108,7 @@ export function loopsOf(shapes: Profile[]): V2[][] {
 
 /** True if the point lies inside the region of the loops (even-odd: a loop inside a loop is a hole). */
 export function inLoops(loops: V2[][], q: V2): boolean {
-  let inside = false;
-  for (const lp of loops) {
-    for (let i = 0, j = lp.length - 1; i < lp.length; j = i++) {
-      const a = lp[i];
-      const b = lp[j];
-      if (a[1] > q[1] !== b[1] > q[1] && q[0] < ((b[0] - a[0]) * (q[1] - a[1])) / (b[1] - a[1]) + a[0]) inside = !inside;
-    }
-  }
-  return inside;
+  return loops.filter((lp) => inPolygon(lp, q)).length % 2 === 1;
 }
 
 /** True if the point is in the material of the panel. */

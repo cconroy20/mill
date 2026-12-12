@@ -5,7 +5,7 @@ import { R } from "./kernel/index.ts";
 import type { Prim, SheetPrim, TextPrim } from "./dxf.ts";
 import { primSegments, projectionPrims, projectionPrimsFast, writeDXF } from "./dxf.ts";
 import type { DetailView, DimOverride, DrawingSettings, SheetSize, V2, V3 } from "./model.ts";
-import { drawingOf, MAX_SHEETS, SCALES, SHEETS, scaleLabel, TOL_CLASSES } from "./model.ts";
+import { drawingOf, inPolygon, MAX_SHEETS, SCALES, SHEETS, scaleLabel, TOL_CLASSES } from "./model.ts";
 import type { SheetView } from "./model.ts";
 import type { ChamferNote, HoleNote } from "./holes.ts";
 import { threadSpec } from "./holes.ts";
@@ -997,15 +997,7 @@ function loopsOf(prims: Prim[]): Loops {
   loops.sort((x, y) => y.area - x.area);
   const outer = loops[0];
   const inner = loops.filter((l) => outer && l.area < 0.98 * outer.area && l.area > 0.01);
-  const inside = (q: V2, pts: V2[]) => {
-    let c = false;
-    for (let i = 0, k = pts.length - 1; i < pts.length; k = i++) {
-      const [xi, yi] = pts[i];
-      const [xk, yk] = pts[k];
-      if (yi > q[1] !== yk > q[1] && q[0] < ((xk - xi) * (q[1] - yi)) / (yk - yi) + xi) c = !c;
-    }
-    return c;
-  };
+  const inside = (q: V2, pts: V2[]) => inPolygon(pts, q);
   return {
     where(q) {
       if (!outer || !inside(q, outer.pts)) return "out";
@@ -4833,15 +4825,7 @@ function dropIsoSeams(prims: Prim[]): Prim[] {
     }
   }
   const loops = chains.filter((c) => c.length > 3 && near(c[0], c[c.length - 1]));
-  const inside = (q: V2, loop: V2[]) => {
-    let c = false;
-    for (let i = 0, k = loop.length - 1; i < loop.length; k = i++) {
-      const [xi, yi] = loop[i];
-      const [xk, yk] = loop[k];
-      if (yi > q[1] !== yk > q[1] && q[0] < ((xk - xi) * (q[1] - yi)) / (yk - yi) + xi) c = !c;
-    }
-    return c;
-  };
+  const inside = (q: V2, loop: V2[]) => inPolygon(loop, q);
   return prims.filter((p) => {
     if (p.t !== "line") return true;
     // Wall lines of a hole run along z, which is vertical on the screen; edges of a slot or pocket do not.

@@ -1490,6 +1490,17 @@ export function profileArea(p: Profile): number {
   }
 }
 
+/** True if the point lies inside the closed run of points (even-odd: the edges crossed on the way out are counted). */
+export function inPolygon(pts: V2[], q: V2): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i];
+    const b = pts[j];
+    if (a[1] > q[1] !== b[1] > q[1] && q[0] < ((b[0] - a[0]) * (q[1] - a[1])) / (b[1] - a[1]) + a[0]) inside = !inside;
+  }
+  return inside;
+}
+
 /** True if the point lies inside the profile. */
 export function profileContains(p: Profile, q: V2): boolean {
   switch (p.type) {
@@ -1509,16 +1520,8 @@ export function profileContains(p: Profile, q: V2): boolean {
     case "text":
       // Inside a letter: inside an odd number of the outlines of the letters (the counter of an o is outside).
       return textContours(p).flat().filter((c) => profileContains({ type: "poly", pts: flatten(c) }, q)).length % 2 === 1;
-    default: {
-      const pts = profileOutline(p);
-      let inside = false;
-      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-        const [xi, yi] = pts[i];
-        const [xj, yj] = pts[j];
-        if (yi > q[1] !== yj > q[1] && q[0] < ((xj - xi) * (q[1] - yi)) / (yj - yi) + xi) inside = !inside;
-      }
-      return inside;
-    }
+    default:
+      return inPolygon(profileOutline(p), q);
   }
 }
 

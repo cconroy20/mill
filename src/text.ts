@@ -3,6 +3,7 @@
 // (the counter of an o) is a hole. Pure module: no DOM, no kernel.
 import { FONT, GLYPHS, KERN } from "./fontdata.ts";
 import type { V2 } from "./model.ts";
+import { inPolygon } from "./model.ts";
 
 /** What a text shape needs: the words, the center of the line, the height of a capital letter, the turn in degrees. */
 export interface TextSpec {
@@ -155,17 +156,6 @@ export function flatten(c: TextContour, steps = 6): V2[] {
   return pts;
 }
 
-/** Whether the point q lies inside the closed run of points. */
-function inside(pts: V2[], q: V2): boolean {
-  let c = false;
-  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-    const a = pts[i];
-    const b = pts[j];
-    if (a[1] > q[1] !== b[1] > q[1] && q[0] < ((b[0] - a[0]) * (q[1] - a[1])) / (b[1] - a[1]) + a[0]) c = !c;
-  }
-  return c;
-}
-
 /**
  * The outlines of a letter with how deep each lies inside the others: 0 for an outer outline, 1 for a hole in it,
  * 2 for an island in a hole. Built in that order, the outlines of even depth add and those of odd depth cut.
@@ -173,7 +163,7 @@ function inside(pts: V2[], q: V2): boolean {
 export function letterDepths(letter: TextContour[]): { contour: TextContour; depth: number }[] {
   const flat = letter.map((c) => flatten(c));
   return letter
-    .map((contour, i) => ({ contour, depth: flat.filter((other, j) => j !== i && inside(other, flat[i][0])).length }))
+    .map((contour, i) => ({ contour, depth: flat.filter((other, j) => j !== i && inPolygon(other, flat[i][0])).length }))
     .sort((a, b) => a.depth - b.depth);
 }
 
