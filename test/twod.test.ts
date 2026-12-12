@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
 import { importOutlines } from "../src/outlines.ts";
-import { parseDXFFile } from "../src/dxf.ts";
+import { parseDXFFile } from "./dxfread.ts";
 import { TWOD_ID, addLayer, defaultLayers, emptyTwoD, isTwoDText, layerById, makePartFeatures, moveToLayer, parseTwoD, partToTwod, removeLayer, renameLayer, serializeTwoD, shapesOf, twodFromDXF, twodPrims, twodSheet, twodToDXF, twodToPart, twodToPDF, twodToSVG } from "../src/twod.ts";
 import type { Profile, TwoDDocument } from "../src/model.ts";
 

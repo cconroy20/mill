@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
-import { parseDXFSheet } from "../src/dxf.ts";
+import { parseDXFSheet } from "./dxfread.ts";
 import type { Prim, SheetPrim } from "../src/dxf.ts";
 import { holeNotes, chamferNotes, defaultHole } from "../src/holes.ts";
 import { drawingCheck, drawingSheet, fmtDim, layoutSheet, sheetToDXF, sheetToPDF, textBox } from "../src/drawing.ts";

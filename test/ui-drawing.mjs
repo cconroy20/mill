@@ -253,7 +253,7 @@ await step("Save PDF and Save DXF match the preview", async () => {
   for (const v of ["(C. CONROY)", "(MP-007)", "(MOUNTING BLOCK)", "(REF 40.00 \\2610.05 TYP)", "(REVISIONS)"]) assert.ok(ptxt.includes(v), `PDF has ${v}`);
   const dxf = await grab("#dd-dxfbtn");
   assert.match(dxf.name, /drawing\.dxf$/);
-  const { parseDXFSheet } = await import("../src/dxf.ts");
+  const { parseDXFSheet } = await import("./dxfread.ts");
   const prims = parseDXFSheet(dxf.data.toString("utf8"));
   const texts = prims.filter((p) => p.t === "text").map((p) => p.s);
   for (const v of ["C. CONROY", "MP-007", "MOUNTING BLOCK", "REF 40.00 \u00b10.05 TYP", "4X \u00d86.00"]) assert.ok(texts.includes(v), `DXF has ${v}: ${texts.join("|")}`);
@@ -269,7 +269,7 @@ await step("hidden dimensions stay out of the files", async () => {
   await dim("overall:z").locator(".fillhit").first().click();
   await page.click("#dd-hide"); await waitPreview();
   const dxf = await grab("#dd-dxfbtn");
-  const { parseDXFSheet } = await import("../src/dxf.ts");
+  const { parseDXFSheet } = await import("./dxfread.ts");
   const dims = parseDXFSheet(dxf.data.toString("utf8")).filter((p) => p.t === "text" && p.layer === "DIMENSIONS").map((p) => p.s);
   assert.ok(!dims.includes("12.00"), `no height dimension: ${dims.join("|")}`);
 });

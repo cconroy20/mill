@@ -5,7 +5,8 @@ import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
 import type { Feature, PlaneRef, Profile, SketchDim } from "../src/model.ts";
 import { solveSketch } from "../src/sketchdims.ts";
-import { sketchToDXF, parseDXF } from "../src/dxf.ts";
+import { sketchToDXF } from "../src/dxf.ts";
+import { parseDXF } from "./dxfread.ts";
 
 before(async () => {
   await initKernel();

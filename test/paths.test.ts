@@ -7,7 +7,8 @@ import { checkMesh } from "../src/meshcheck.ts";
 import { builtShapes, pathChains, profileArea, profileContains } from "../src/model.ts";
 import type { Feature, PathProfile, PlaneRef, Profile, SketchDim } from "../src/model.ts";
 import { solveSketch } from "../src/sketchdims.ts";
-import { sketchToDXF, parseDXF } from "../src/dxf.ts";
+import { sketchToDXF } from "../src/dxf.ts";
+import { parseDXF } from "./dxfread.ts";
 
 before(async () => {
   await initKernel();

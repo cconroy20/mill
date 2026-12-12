@@ -20,11 +20,10 @@ The wrong values, the lost work, the security items, the silent omissions and th
 
 ## Cleanup
 
-- [src/app.ts](src/app.ts) (8.5k lines, after the tutorials moved to [src/tours/](src/tours/)) could fall to approximately 3.5k. The inspector (~1,900, with `renderInspectorBody` at 722 lines) becomes a table of per-feature functions; the 2D and drawing code (~1,000), the files, tabs, SolidWorks, vendor and movie code (~1,200) and the Claude box (~280) each move to a module.
+- [src/app.ts](src/app.ts) is down to 3.6k lines, after the tutorials, the inspector, the profile panel, the feature tools, holes, 2D designs, exports, opening files and the Claude box moved to modules of their own. `renderInspectorBody` in [src/inspector.ts](src/inspector.ts) is still one function of 718 lines, a branch for each type of feature; a table of per-feature functions would split it. The tabs (~560 lines) and the toolbar, banner and feature list (~700) remain in app.ts.
 - Very long units: `AssemblyUI` in [src/asmui.ts](src/asmui.ts) (4,550 lines), `layoutSheet` in [src/drawing.ts:2645](src/drawing.ts#L2645) (2,013), `buildOne` in [src/engine.ts:1336](src/engine.ts#L1336) (923), `FeatureImporter` in [src/sldprt/features.ts](src/sldprt/features.ts) (4,400).
-- The number field is written at least five times (app, asmui, printui, shapesui), with different precision. One shared field is also the place for the parser fixes.
-- Undo history and tab sessions exist twice, for parts and assemblies. 35 `localStorage` calls use three parse styles.
-- Vector helpers are declared again in approximately 22 files, although [src/model.ts:1051](src/model.ts#L1051) exports them. Point-in-polygon appears in four places. Two DXF readers ([src/outlines.ts:290](src/outlines.ts#L290), [src/dxf.ts:264](src/dxf.ts#L264)).
+- Undo history and tab sessions exist twice, for parts and assemblies.
+- The 2D vector helpers (`sub2`, `dot2`) are declared in [src/sheetmodel.ts](src/sheetmodel.ts) and [src/sheetmetal.ts](src/sheetmetal.ts), and the SolidWorks reader in [src/sldprt/](src/sldprt/) keeps vector helpers of its own.
 - Tests: approximately 1,200 lines of setup repeated across the 70 `ui-*.mjs` files; `test:ui` is one 69-file `&&` chain that omits `ui-smoke.mjs`; approximately 30 test files define their own `near` with different tolerances.
 
 ## Missing features

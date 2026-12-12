@@ -7,7 +7,8 @@ import { checkMesh } from "../src/meshcheck.ts";
 import { bulgeArc, bulgeMid, bulgeThrough, polySegments, profileArea, profileContains, profileOutline } from "../src/model.ts";
 import type { Feature, PlaneRef, Profile, SketchDim, V2 } from "../src/model.ts";
 import { arcRadius, profileLine, profilePoint, solveSketch } from "../src/sketchdims.ts";
-import { sketchToDXF, parseDXF } from "../src/dxf.ts";
+import { sketchToDXF } from "../src/dxf.ts";
+import { parseDXF } from "./dxfread.ts";
 
 before(async () => {
   await initKernel();

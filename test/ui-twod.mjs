@@ -260,7 +260,7 @@ await step("a distance and an angle dimension appear in the sheet DXF as TEXT wi
   assert.ok((await st("m.sketcher.dims.some((d) => d.kind === 'angle')")), "an angle dimension: " + JSON.stringify(await st("m.sketcher.dims")) + JSON.stringify(await st("m.sketcher.profiles.map((p) => p.type)")));
   const f = await downloaded(() => page.evaluate(() => window.mill.runCommand("export", "twod-sheet-dxf")));
   const text = readFileSync(f.path, "utf8");
-  const { parseDXFSheet } = await import("../src/dxf.ts");
+  const { parseDXFSheet } = await import("./dxfread.ts");
   const texts = parseDXFSheet(text).filter((p) => p.t === "text" && p.layer === "DIMENSIONS").map((p) => p.s);
   assert.ok(texts.some((t) => /^\d+(\.\d+)?$/.test(t)), `a distance: ${texts.join("|")}`);
   assert.ok(texts.some((t) => /^60(\.0+)?\u00b0$/.test(t)), `an angle: ${texts.join("|")}`);

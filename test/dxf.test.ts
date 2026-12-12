@@ -3,7 +3,8 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
-import { facePrims, joinCircles, parseDXF, parseDXFSheet, projectionPrims, projectionToDXF, sketchToDXF, writeDXF, faceToDXF } from "../src/dxf.ts";
+import { facePrims, joinCircles, projectionPrims, projectionToDXF, sketchToDXF, writeDXF, faceToDXF } from "../src/dxf.ts";
+import { parseDXF, parseDXFSheet } from "./dxfread.ts";
 import type { Prim } from "../src/dxf.ts";
 import type { Feature } from "../src/model.ts";
 

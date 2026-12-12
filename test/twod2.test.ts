@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { emptyTwoD, twodPrims, twodSheet, twodSheetToDXF, twodToDXF, twodToPDF, twodToSVG, twodFromDXF } from "../src/twod.ts";
 import { HATCH_MAX_LINES, hatchSegments, minHatchSpacing, regionLoops, shapeHatch } from "../src/twodhatch.ts";
-import { parseDXFFile } from "../src/dxf.ts";
+import { parseDXFFile } from "./dxfread.ts";
 import type { Profile, SketchDim, TwoDDocument } from "../src/model.ts";
 
 const total = (s: [number[], number[]][]) => s.reduce((n, [a, b]) => n + Math.hypot(b[0] - a[0], b[1] - a[1]), 0);

@@ -287,10 +287,17 @@ function splinePoint(degree: number, knots: number[], ctrl: V2[], weights: numbe
   return [d[degree][0] / d[degree][2], d[degree][1] / d[degree][2]];
 }
 
-export function readDXF(text: string): { pieces: Piece[]; units: string; skipped: Record<string, number> } {
+/** The group codes of a DXF file with their values, in order. */
+export function dxfPairs(text: string): [number, string][] {
   const lines = text.split(/\r?\n/);
-  const pairs: Pair[] = [];
+  const pairs: [number, string][] = [];
   for (let i = 0; i + 1 < lines.length; i += 2) pairs.push([parseInt(lines[i].trim(), 10), lines[i + 1].trim()]);
+  return pairs;
+}
+
+/** The pieces of the outlines of a DXF file, in millimeters: the one DXF reader of the app. */
+export function readDXF(text: string): { pieces: Piece[]; units: string; skipped: Record<string, number> } {
+  const pairs: Pair[] = dxfPairs(text);
   const skipped: Record<string, number> = {};
   // The unit of the drawing, from the header.
   let scale = 1;
