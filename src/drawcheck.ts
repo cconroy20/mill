@@ -64,6 +64,42 @@ export interface Inventory {
   other: number;
 }
 
+/**
+ * Text cut into the part or raised on the part (a text shape extruded). A drawing calls the text out by a note and
+ * gives the letters no dimensions; the check leaves the faces of the letters out.
+ */
+export interface TextMark {
+  /** The extrude feature, for the key of the note. */
+  id: string;
+  text: string;
+  /** The height of the capital letters, mm. */
+  size: number;
+  /** How deep the letters are cut or how high they stand, mm; null for a cut through the part. */
+  depth: number | null;
+  op: "cut" | "add";
+  /** The normal of the profile plane, in part coordinates. */
+  n: V3;
+  /** The box round each letter in part coordinates: a corner, and the three edges from that corner. */
+  boxes: { o: V3; e: [V3, V3, V3] }[];
+}
+
+/** Whether a point of the part lies in the box of a letter of a text, within `tol` (mm). */
+export function inText(texts: readonly TextMark[], q: V3, tol: number): boolean {
+  for (const t of texts) {
+    for (const b of t.boxes) {
+      const w = sub(q, b.o);
+      // The three edges of a box are square to one another, so the point is inside when its part along each edge is.
+      const inside = b.e.every((e) => {
+        const len = Math.hypot(...e);
+        const s = len > 0 ? dot(w, e) / len : 0;
+        return s >= -tol && s <= len + tol;
+      });
+      if (inside) return true;
+    }
+  }
+  return false;
+}
+
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 /** The axis a unit vector runs along, or null. */
@@ -83,23 +119,35 @@ const vec = (v: any): V3 => (Array.isArray(v) ? [v[0], v[1], v[2]] : [v.x, v.y, 
 const cache = new WeakMap<object, Inventory>();
 
 /** The inventory of a solid, kept for the life of the solid. `holes` are the holes recognized in it. */
-export function inventoryOf(body: any, holes: () => RecognizedHole[]): Inventory {
+export function inventoryOf(body: any, holes: () => RecognizedHole[], texts: readonly TextMark[] = []): Inventory {
   let inv = cache.get(body);
   if (!inv) {
-    inv = inventory(body, holes());
+    inv = inventory(body, holes(), texts);
     cache.set(body, inv);
   }
   return inv;
 }
 
-export function inventory(body: any, holes: RecognizedHole[]): Inventory {
+/** `texts`: the text shapes of the part, whose letters are left out (TextMark). */
+export function inventory(body: any, holes: RecognizedHole[], texts: readonly TextMark[] = []): Inventory {
   const [lo, hi] = body.boundingBox.bounds as [V3, V3];
   const size = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
   const tol = 1e-5 * size;
   const inv: Inventory = { lo, hi, levels: [], rounds: [], radii: [], chamfers: [], slopes: [], other: 0 };
+  // The middle of a face of a letter lies in the box of the letter, as the middle of any face lies within a box round the face.
+  const letterTol = 1e-3 * size;
+  const ofLetter = (f: any): boolean => {
+    if (!texts.length) return false;
+    try {
+      return inText(texts, vec(f.center), letterTol);
+    } catch {
+      return false;
+    }
+  };
 
-  // Holes along an axis; the coaxial cylinders and cones that belong to them are not features of their own.
-  const hs = holes.map((h) => ({ h, axis: axisOf(h.dir) }));
+  // Holes along an axis; the coaxial cylinders and cones that belong to them are not features of their own. A round
+  // pit in the text (the dot of an engraved i) is a letter, not a hole.
+  const hs = holes.filter((h) => !inText(texts, h.at, letterTol)).map((h) => ({ h, axis: axisOf(h.dir) }));
   /** The hole a face belongs to: on its axis and, for a flat face (area given), no larger than its widest circle. */
   const onHole = (p: V3, d: V3, r?: number, area?: number): number => {
     for (let i = 0; i < hs.length; i++) {
@@ -138,6 +186,7 @@ export function inventory(body: any, holes: RecognizedHole[]): Inventory {
   }
   const cyls: Cyl[] = [];
   for (const f of body.faces as any[]) {
+    if (ofLetter(f)) continue;
     const sd = K.surface(f);
     if (sd.type === "plane") {
       let n: V3;
