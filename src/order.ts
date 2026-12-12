@@ -41,6 +41,7 @@ function datumRefs(f: OrderFeature): string[] {
   }
   // A pattern, a mirror or a move along a reference plane or axis.
   if (typeof g.datum === "string" && !out.includes(g.datum)) out.push(g.datum);
+  if (typeof g.datum2 === "string" && !out.includes(g.datum2)) out.push(g.datum2);
   return out;
 }
 

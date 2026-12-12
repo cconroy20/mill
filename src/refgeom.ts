@@ -40,6 +40,7 @@ export function usesDatum(f: Feature, ids: Set<string>): boolean {
   const plane = (r: PlaneRef | undefined) => r?.kind === "datum" && ids.has(r.id);
   const axis = (r: AxisRef | undefined) => r?.kind === "datum" && ids.has(r.id);
   if (f.type === "sketch") return plane(f.plane);
+  if (f.type === "pattern" && f.datum2 && ids.has(f.datum2)) return true;
   if (f.type === "mirror" || f.type === "pattern" || f.type === "move") return !!f.datum && ids.has(f.datum);
   if (f.type === "plane") return plane(f.from) || axis(f.about);
   if (f.type === "axis") return f.on.kind === "planes" && (plane(f.on.a) || plane(f.on.b));

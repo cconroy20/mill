@@ -515,6 +515,14 @@ export interface PatternFeature extends FeatureBase {
   datum?: string;
   count: number;
   spacing: number; // mm for linear; total degrees for circular
+  /**
+   * A second direction of a linear pattern, which makes a grid: `count2` rows (the first row included) `spacing2` mm
+   * apart along `axis2`, or along the reference axis `datum2`. A count2 below 2 leaves one row.
+   */
+  axis2?: "x" | "y" | "z";
+  datum2?: string;
+  count2?: number;
+  spacing2?: number;
 }
 
 // ---- Hole tool (types for src/holes.ts) ----

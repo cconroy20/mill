@@ -2053,7 +2053,8 @@ export class Engine {
           // still there.
           const live = own.bodies?.filter((id) => bodies.some((b) => b.id === id));
           const scope: BodyScope = live?.length === own.bodies?.length && live?.length ? { bodies: live } : {};
-          this.buildPattern(f, features, index, f.datum ? datum(f.datum, "axis").axis! : null, () => material(scope.bodies), (copy, op) => applyTool(copy, op, scope, "The pattern", false));
+          const line2 = f.kind === "linear" && f.datum2 && (f.count2 ?? 1) >= 2 ? datum(f.datum2, "axis").axis! : null;
+          this.buildPattern(f, features, index, f.datum ? datum(f.datum, "axis").axis! : null, line2, () => material(scope.bodies), (copy, op) => applyTool(copy, op, scope, "The pattern", false));
           checkSolid(body, "The pattern");
           break;
         }
@@ -2799,28 +2800,38 @@ export class Engine {
 
   /**
    * The copies of a pattern, each handed to `apply` with the operation of the patterned feature. `part` gives the
-   * material that a copy up to next runs into, as built so far.
+   * material that a copy up to next runs into, as built so far. A linear pattern with a second direction is a grid:
+   * the copy in row k2 of column k is named @k.k2 (@k in the first row, as in a pattern of one row).
    */
-  private buildPattern(f: PatternFeature, features: Feature[], index: number, line: Line | null, part: () => any | null, apply: (copy: Named, op: "add" | "cut") => void): void {
+  private buildPattern(f: PatternFeature, features: Feature[], index: number, line: Line | null, line2: Line | null, part: () => any | null, apply: (copy: Named, op: "add" | "cut") => void): void {
     const j = features.findIndex((g) => g.id === f.source);
     if (j < 0 || j >= index) throw new Error("The patterned feature is missing");
     const src = this.cache[j]?.tool;
     if (!src) throw new Error("The patterned feature has no geometry");
     const count = Math.round(f.count);
     if (!(count >= 2)) throw new Error("Count must be at least 2");
-    if (count > 200) throw new Error("Count is limited to 200");
-    const ax: V3 = line ? unit(line.d) : f.axis === "x" ? [1, 0, 0] : f.axis === "y" ? [0, 1, 0] : [0, 0, 1];
+    const rows = f.kind === "linear" ? Math.max(1, Math.round(f.count2 ?? 1)) : 1;
+    if (!Number.isFinite(rows)) throw new Error("The count of the second direction must be a number");
+    if (count * rows > 200) throw new Error(rows > 1 ? "A grid is limited to 200 copies" : "Count is limited to 200");
+    const axisOf = (a: "x" | "y" | "z" | undefined, l: Line | null): V3 => (l ? unit(l.d) : a === "x" ? [1, 0, 0] : a === "y" ? [0, 1, 0] : [0, 0, 1]);
+    const ax = axisOf(f.axis, line);
+    const ax2 = axisOf(f.axis2 ?? "y", line2);
+    if (rows > 1 && Math.hypot(...cross(ax, ax2)) < 1e-9) throw new Error("The two directions of the grid are parallel");
+    if (rows > 1 && !Number.isFinite(f.spacing2 ?? 0)) throw new Error("The spacing of the second direction must be a number");
     const center: V3 = line ? line.p : [0, 0, 0];
-    for (let k = 1; k < count; k++) {
-      // Evenly spaced over the total angle; a full circle does not repeat the first copy.
-      const round = Math.abs(Math.abs(f.spacing) - 360) < 1e-9;
-      const angle = f.kind === "linear" ? 0 : (round ? f.spacing / count : f.spacing / (count - 1)) * k;
-      const t = scale(ax, f.spacing * k);
-      const move = (shape: any): any => (f.kind === "linear" ? shape.translate(t[0], t[1], t[2]) : shape.rotate(angle, center, ax));
-      const turn = (d: V3): V3 => (f.kind === "linear" ? d : rotateAbout(d, ax, angle));
-      const copy = this.copyTool(j, move, turn, part, (n) => `${n}@${k}`);
-      apply(copy, src.op);
-      copy.shape.delete();
+    for (let k2 = 0; k2 < rows; k2++) {
+      for (let k = 0; k < count; k++) {
+        if (k === 0 && k2 === 0) continue;
+        // Evenly spaced over the total angle; a full circle does not repeat the first copy.
+        const round = Math.abs(Math.abs(f.spacing) - 360) < 1e-9;
+        const angle = f.kind === "linear" ? 0 : (round ? f.spacing / count : f.spacing / (count - 1)) * k;
+        const t = add(scale(ax, f.spacing * k), scale(ax2, (f.spacing2 ?? 0) * k2));
+        const move = (shape: any): any => (f.kind === "linear" ? shape.translate(t[0], t[1], t[2]) : shape.rotate(angle, center, ax));
+        const turn = (d: V3): V3 => (f.kind === "linear" ? d : rotateAbout(d, ax, angle));
+        const copy = this.copyTool(j, move, turn, part, (n) => (k2 ? `${n}@${k}.${k2}` : `${n}@${k}`));
+        apply(copy, src.op);
+        copy.shape.delete();
+      }
     }
   }
 

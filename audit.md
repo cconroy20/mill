@@ -4,10 +4,11 @@ Findings of the audit of 12 December 2026, by area. Fourteen agents read the cod
 
 ## Order of work
 
-The wrong values, the lost work, the security items, the silent omissions and the interface errors are fixed, as are the first groups of the original order on first use. Suggested order for the rest:
+The wrong values, the lost work, the security items, the interface errors and most of the cleanup are done. Suggested order for the rest:
 
-1. Interface usability and the smaller items.
-2. Cleanup, then features.
+1. The decisions for Charlie: the export patterns and the decimals of the tolerance classes.
+2. The missing features, in the order of their list.
+3. The long units of the cleanup, each when its code next changes.
 
 ## Silent omissions and stalls
 
@@ -28,7 +29,7 @@ The wrong values, the lost work, the security items, the silent omissions and th
 
 Needed for credible mechanical work, most important first. Items already in [TODO.md](TODO.md) are left out.
 
-1. Pattern. Today one source feature (extrude, revolve or hole), linear or circular, along one axis ([src/model.ts:499](src/model.ts#L499)). Missing: a grid, a sketch-driven pattern, and patterns of fillets and chamfers.
+1. Pattern. Today one source feature (extrude, revolve or hole), linear or circular, along one axis or over a grid of two ([src/model.ts:499](src/model.ts#L499)). Missing: a sketch-driven pattern, and patterns of fillets and chamfers.
 2. Threads: cosmetic threads read by the drawing, and modeled threads.
 3. Thin extrude of an open profile, and rib.
 4. Drawings: sections on any plane, offset sections, auxiliary and break views; surface-finish symbols; user-placed datums and GD&T; hole tables.

@@ -688,7 +688,14 @@ function patternPanel(el: HTMLElement, f: Extract<Feature, { type: "pattern" }>,
       edit(() => {
         f.kind = v;
         f.spacing = v === "circular" ? 360 : 20;
-        if (v === "circular") f.axis = "z";
+        if (v === "circular") {
+          f.axis = "z";
+          // A circular pattern has no rows.
+          delete f.count2;
+          delete f.spacing2;
+          delete f.axis2;
+          delete f.datum2;
+        }
       }),
     ),
   );
@@ -706,6 +713,33 @@ function patternPanel(el: HTMLElement, f: Extract<Feature, { type: "pattern" }>,
   el.append(numField("count", "Count", () => f.count, set(f, "count"), { unit: "", min: 2, max: 200, integer: true, slider: [2, Math.max(12, niceCeil(f.count))] }));
   if (f.kind === "linear") el.append(numField("spacing", "Spacing", () => f.spacing, set(f, "spacing"), { slider: signedSlider(f.spacing, 1) }));
   else el.append(numField("spacing", "Total angle", () => f.spacing, set(f, "spacing"), { unit: "°", min: -360, max: 360, step: 15, slider: [f.spacing < 0 ? -360 : 0, 360] }));
+  if (f.kind !== "linear") return;
+  // A second direction makes a grid: rows of the copies along another axis.
+  const grid = (f.count2 ?? 1) >= 2;
+  el.append(
+    segField<string>("Rows along", [["none", "None"], ["x", "X"], ["y", "Y"], ["z", "Z"], ...axes.map((g): [string, string] => [g.id, g.name])], () => (grid ? (f.datum2 ?? f.axis2 ?? "y") : "none"), (v) =>
+      edit(() => {
+        if (v === "none") {
+          delete f.count2;
+          delete f.spacing2;
+          delete f.axis2;
+          delete f.datum2;
+          return;
+        }
+        if (!grid) {
+          f.count2 = 2;
+          f.spacing2 = f.spacing || 20;
+        }
+        if (v === "x" || v === "y" || v === "z") {
+          f.axis2 = v;
+          delete f.datum2;
+        } else f.datum2 = v;
+      }),
+    ),
+  );
+  if (!grid) return;
+  el.append(numField("count2", "Rows", () => f.count2 ?? 1, set(f, "count2"), { unit: "", min: 1, max: 200, integer: true, slider: [1, Math.max(12, niceCeil(f.count2 ?? 1))] }));
+  el.append(numField("spacing2", "Row spacing", () => f.spacing2 ?? 0, set(f, "spacing2"), { slider: signedSlider(f.spacing2 ?? 0, 1) }));
 }
 
 /** The fields of an orient. */

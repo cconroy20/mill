@@ -758,6 +758,36 @@ test("linear and circular patterns of a cut", () => {
   eng.dispose();
 });
 
+test("a grid pattern of a cut: copies along two directions, with the limits on its size and directions", () => {
+  const eng = new Engine();
+  const feats: Feature[] = [
+    sketch("s1", XY, [{ type: "rect", x: 0, y: 0, w: 100, h: 100 }]),
+    extrude("e1", "s1", 5),
+    sketch("s2", XY, [{ type: "circle", x: -30, y: -30, r: 4 }]),
+    { id: "c", type: "extrude", name: "c", sketch: "s2", distance: 5, op: "cut", flip: true },
+    { id: "p", type: "pattern", name: "p", source: "c", kind: "linear", axis: "x", count: 3, spacing: 20, axis2: "y", count2: 2, spacing2: 15 },
+  ];
+  let r = eng.rebuild(feats);
+  healthy(r, "grid");
+  close(r.volume, 50000 - 6 * Math.PI * 16 * 5);
+  const holes = r.faces.filter((f) => f.type === "CYLINDRE");
+  assert.equal(holes.length, 6);
+  // One hole at each point of the grid: x at -30, -10 and 10, y at -30 and -15.
+  const centers = holes.map((f) => `${Math.round(f.c[0])},${Math.round(f.c[1])}`).sort();
+  assert.deepEqual(centers, ["-10,-15", "-10,-30", "-30,-15", "-30,-30", "10,-15", "10,-30"]);
+  // A second count of 1 leaves one row.
+  feats[4] = { ...(feats[4] as any), count2: 1 };
+  r = eng.rebuild(feats);
+  healthy(r, "one row");
+  close(r.volume, 50000 - 3 * Math.PI * 16 * 5);
+  // More than 200 copies in all, and two parallel directions, are refused.
+  feats[4] = { ...(feats[4] as any), count: 20, count2: 11, spacing: 1, spacing2: 1 };
+  assert.match(eng.rebuild(feats).errors.p ?? "", /limited to 200 copies/);
+  feats[4] = { ...(feats[4] as any), count: 3, count2: 2, spacing: 20, spacing2: 15, axis2: "x" };
+  assert.match(eng.rebuild(feats).errors.p ?? "", /parallel/);
+  eng.dispose();
+});
+
 test("mirror about a base plane", () => {
   const eng = new Engine();
   const feats: Feature[] = [
