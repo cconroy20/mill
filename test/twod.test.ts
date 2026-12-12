@@ -2,6 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import { importOutlines } from "../src/outlines.ts";
 import { parseDXFFile } from "./dxfread.ts";
@@ -29,7 +30,7 @@ function plate(): TwoDDocument {
   return d;
 }
 
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-6);
 
 test("the file format: a design round-trips through the document in memory and through text", () => {
   const d = plate();

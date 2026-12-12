@@ -2,14 +2,10 @@
 // dimension), the list kept current while it shows, and Done.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, boot, finish } from "./ui.mjs";
 
 fs.mkdirSync("test/shots", { recursive: true });
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 4).join(" | ")}`); await shot(`fail-drawcheck-${name.replace(/\W+/g, "_")}`); }
-};
+const step = makeStep("drawcheck-", 4);
 // A plate with a blind hole drilled into its back face: the front view shows the hole only as hidden lines.
 const features = [
   { id: "s1", type: "sketch", name: "Sketch 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 40, y: 25, w: 80, h: 50 }] },
@@ -34,8 +30,7 @@ const openDialog = async () => {
   await waitPreview();
 };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 
 await step("Check lists the hole the front view hides; Turn On Back fixes it", async () => {
   await load(null);
@@ -91,7 +86,4 @@ await step("a hidden callout shows as a gap with Show", async () => {
   await page.click("#dd-close");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

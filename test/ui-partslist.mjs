@@ -2,14 +2,10 @@
 // step, and the panel shows what matched.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, url, makeStep, makeSt, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-partslist-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const a = m.asm; return ${expr}; })()`);
+const step = makeStep("partslist-");
+const st = makeSt("a");
 const quiet = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(500); };
 const disc = (name, r) => ({ format: "mill-part", version: 1, name, units: "mm", features: [
   { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "circle", x: 0, y: 0, r }] },
@@ -17,8 +13,7 @@ const disc = (name, r) => ({ format: "mill-part", version: 1, name, units: "mm",
 ] });
 const materialOf = (name) => st(`a.asm.parts.find((p) => p.name === ${JSON.stringify(name)}).doc.material?.name ?? null`);
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((text) => window.mill.setDocument(JSON.parse(text)), fs.readFileSync(new URL("../public/default-part.mill", import.meta.url), "utf8"));
 await quiet();
 await page.evaluate(() => window.mill.runCommand("new-assembly"));
@@ -72,7 +67,4 @@ await step("one undo takes all of the materials back; a file with no Material co
   assert.doesNotMatch(await page.textContent("#inspector"), /Materials from Parts List/);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

@@ -2,6 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearAbs } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import type { Feature, PlaneRef, Profile, SketchDim } from "../src/model.ts";
 import { solveSketch } from "../src/sketchdims.ts";
@@ -13,7 +14,7 @@ before(async () => {
 });
 
 const XY: PlaneRef = { kind: "base", name: "XY" };
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol, `expected ${b}, got ${a}`);
+const near = nearAbs(1e-6);
 
 test("construction shapes are left out of the solid and the DXF", () => {
   const profiles: Profile[] = [

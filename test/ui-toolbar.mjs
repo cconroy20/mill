@@ -1,13 +1,9 @@
 // The top bar at every window width: the three groups stay inside the window and clear of each other, and the tool labels show as far as the bar has room for them, those of the tools used least going first.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, url, makeStep, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-toolbar-${name.replace(/\W+/g, "_")}`); }
-};
+const step = makeStep("toolbar-");
 const probe = () => page.evaluate(() => {
   const bar = document.getElementById("topbar");
   const [b] = [...bar.children].map((p) => p.getBoundingClientRect());
@@ -34,8 +30,7 @@ const sweep = async (widths) => {
 };
 const WIDTHS = [1000, 1100, 1300, 1440, 1512, 1600, 1700, 1800, 1900, 2000, 2200, 2560];
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 
 await page.evaluate((text) => window.mill.setDocument(JSON.parse(text)), fs.readFileSync(new URL("../public/default-part.mill", import.meta.url), "utf8"));
 await settle(1500);
@@ -170,7 +165,4 @@ await step("a profile being drawn: the bar still fits", async () => {
   await sweep([1100, 1500, 1900, 2560]);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

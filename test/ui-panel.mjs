@@ -1,20 +1,14 @@
 // Dimension panel in the sketch inspector: edit numbers, name, drive, delete, fix, hover, undo.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, results, makeStep, st, nearRel, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail-panel-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const near = (a, b, tol = 1e-6) => assert.ok(Math.abs(a - b) < tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const step = makeStep("panel-", 5);
+const near = nearRel(1e-6, true);
 const typeInto = async (sel, text) => { await page.click(sel); await page.keyboard.press("Meta+a"); if (text) await page.keyboard.type(text); else await page.keyboard.press("Backspace"); await page.keyboard.press("Enter"); await settle(150); };
 const undoDepth = () => st("m.state.mode.undo.length");
 const statusText = () => page.textContent("#dp-status");
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await settle(500);
 // A plate and two holes in a sketch; hole B hangs 30 mm right of hole A (dimension), hole A is 20 mm left of the plate center.
 await page.evaluate(() => { window.mill.setDocument({ format: "mill-part", version: 1, name: "panel", units: "mm", features: [
@@ -233,7 +227,4 @@ await step("Finish stays clickable beside the wide inspector", async () => {
   await shot("panel-8-full");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

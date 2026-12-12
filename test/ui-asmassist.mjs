@@ -1,14 +1,10 @@
 // The Claude box in an assembly: Claude sees a summary of the assembly and answers with actions from a fixed set,
 // which Mill applies as one undo step; counts and masses are worked out by Mill. Claude is replaced by set answers.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, settle, browser, makeStep, makeSt, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail-asmassist-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const v = m.viewer; const a = m.asm; return ${expr}; })()`);
+const step = makeStep("asmassist-", 5);
+const st = makeSt("v", "a");
 const XY = { kind: "base", name: "XY" };
 const block = (name, w, d, hgt) => ({ format: "mill-part", version: 1, name, units: "mm", features: [
   { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w, h: d }] },
@@ -37,8 +33,7 @@ const ask = async (request) => {
 };
 const brief = () => page.textContent("#assist-note .assist-brief-text");
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((text) => window.mill.runCommand("open-document", { name: "rig.millasm", text, path: null }), JSON.stringify(rig));
 await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.built.size === 2 && window.mill.viewer.placed.size === 5, null, { timeout: 60000 });
 await settle(400);
@@ -349,7 +344,4 @@ await step("a part the user changed while Claude worked is left as the user made
   assert.equal(await st("a.asm.parts.find((p) => p.id === 'pA').doc.material.name"), "Brass");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish({ style: "colon" });

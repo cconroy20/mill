@@ -1,33 +1,20 @@
 // Projected edges in the profile editor: the Project tool, a constraint picked straight on an edge of the part,
 // and a hole that follows the edge when the part changes. Real mouse events.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, makeStep, st, skPt, click, makeWaitBuild, nearRel, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-project-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const skPt = async (x, y) => page.evaluate(([x, y]) => {
-  const m = window.mill; const f = m.sketcher.frame;
-  const w = [f.o[0] + f.x[0] * x + f.y[0] * y, f.o[1] + f.x[1] * x + f.y[1] * y, f.o[2] + f.x[2] * x + f.y[2] * y];
-  const p = m.viewer.project(w); const r = m.viewer.dom.getBoundingClientRect();
-  return [r.left + p[0], r.top + p[1]];
-}, [x, y]);
-const click = async (p) => { await page.mouse.move(p[0], p[1]); await page.mouse.click(p[0], p[1]); await settle(120); };
+const step = makeStep("project-");
 const drag = async (a, b) => { await page.mouse.move(a[0], a[1]); await page.mouse.down(); await page.mouse.move((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, { steps: 4 }); await page.mouse.move(b[0], b[1], { steps: 4 }); await page.mouse.up(); await settle(150); };
-const near = (a, b, tol = 1e-4) => assert.ok(Math.abs(a - b) < tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-4, true);
 const key = async (k) => { await page.evaluate(() => document.activeElement?.blur()); await page.keyboard.press(k); await settle(60); };
-const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
+const waitBuild = makeWaitBuild(700);
 // Plate from x = 0 to x = 60, y = -15 to 15, 10 thick.
 const doc = { format: "mill-part", version: 1, name: "project", units: "mm", features: [
   { id: "s1", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 30, y: 0, w: 60, h: 30 }] },
   { id: "e1", type: "extrude", name: "Extrude 1", sketch: "s1", distance: 10, op: "add" },
 ] };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((d) => window.mill.setDocument(d), doc); await waitBuild();
 
 await step("the Project tool brings an edge of the top face into the profile", async () => {
@@ -85,7 +72,4 @@ await step("the cut follows the edge when the plate is made wider", async () => 
   await shot("project-2-follows");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

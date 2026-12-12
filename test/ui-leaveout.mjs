@@ -4,14 +4,10 @@
 // next import of the same file.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, url, makeStep, makeSt, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail-leaveout-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const v = m.viewer; const a = m.asm; return ${expr}; })()`);
+const step = makeStep("leaveout-", 5);
+const st = makeSt("v", "a");
 const box = fs.readFileSync(new URL("./fixtures/box.brep", import.meta.url), "utf8");
 
 // Nine solids, all the same box: rack 1 (cable: 0, 1; posts: 2, 3), rack 2 (cable: 4, 5; posts: 6, 7), base: 8.
@@ -35,8 +31,7 @@ const importRig = () => page.evaluate(([split, tree]) => {
   window.mill.asm.placeSplit("rig.step", split, [], tree, () => {}, undefined).then(() => (window.__done = true));
 }, [split, tree()]);
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate(() => localStorage.setItem("mill-choose-from", "5"));
 await page.evaluate(() => window.mill.runCommand("new-assembly"));
 await page.waitForFunction(() => window.mill.asm.active, null, { timeout: 30000 });
@@ -82,7 +77,4 @@ await step("the choice is kept for the next import of the same file, and Cancel 
   assert.equal(await page.locator('#inspector [data-key="leave-place"]').count(), 0);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish({ style: "colon" });

@@ -2,6 +2,7 @@
 // sets of placements, and the report.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { nearAbs } from "./near.ts";
 import { lineReport, pairLines, placeLine, roundLines } from "../src/lineup.ts";
 import type { Placed, RoundFace, RoundLine } from "../src/lineup.ts";
 import { axisQuat } from "../src/assembly.ts";
@@ -42,7 +43,7 @@ function meshOf(pieces: Piece[]): { faces: RoundFace[]; mesh: { positions: numbe
   return { faces, mesh: { positions, normals, indices, faceGroups } };
 }
 
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) < tol, `${a} vs ${b}`);
+const near = nearAbs(1e-6, true);
 
 test("a hole, a hole in two halves, a counterbore and a pin are found; a rounded corner is not", () => {
   const { faces, mesh } = meshOf([

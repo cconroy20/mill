@@ -1,13 +1,9 @@
 // A part of an assembly opened in a tab of its own: the menu of a placed part, the linked tab, and changes that go back to the assembly.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, makeSt, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail-parttab-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; const v = m.viewer; const a = m.asm; return ${expr}; })()`);
+const step = makeStep("parttab-", 5);
+const st = makeSt("s", "v", "a");
 const asmShown = (n) => page.waitForFunction((n) => window.mill.asm.active && window.mill.asm.asm.instances.length === n && window.mill.viewer.placed.size === n, n, { timeout: 60000 });
 const partShown = () => page.waitForFunction(() => !window.mill.asm.open && window.mill.state.result?.mesh && !window.mill.viewer.animating, null, { timeout: 60000 });
 const XY = { kind: "base", name: "XY" };
@@ -30,8 +26,7 @@ const height = (part) => st(`(() => { const b = a.built.get(${JSON.stringify(par
 let asked = 0;
 page.on("dialog", (d) => { asked++; void d.accept(); });
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((text) => window.mill.runCommand("open-document", { name: "rig.millasm", text, path: null }), JSON.stringify(rig));
 await asmShown(3); await settle(500);
 const asmTab = await st("m.tabs.list().find((t) => t.active).id");
@@ -118,7 +113,4 @@ await step("the panel of a placed part and the line of the part in the list open
   assert.doesNotMatch(await page.getAttribute("#tabs .tab.active", "class"), /linked/);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish({ style: "colon" });

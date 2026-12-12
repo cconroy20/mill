@@ -1,15 +1,10 @@
 // Sheet metal features in the app: Edge Flange on a picked edge, Sketched Bend from a line of a profile, Sheet Cut
 // from the shapes of a profile, Show Flat in the 3D view, and the flat pattern of the whole part.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, url, makeStep, st, makeWaitBuild, nearRel, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-sheetmetal-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(900); };
+const step = makeStep("sheetmetal-");
+const waitBuild = makeWaitBuild(900);
 const quarter = (Math.PI / 2) * (2 + 0.5 * 2);
 const base = [
   { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 80, h: 40 }] },
@@ -20,7 +15,7 @@ const open = async (features) => {
   await waitBuild();
 };
 const menu = async (item) => { await page.click('#tools [data-tool="Sheet"]'); await settle(150); await page.locator("#menu button", { hasText: new RegExp(`^${item}$`) }).click(); };
-const near = (a, b, tol = 1e-3) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-3);
 
 await page.goto(url);
 await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
@@ -114,7 +109,4 @@ await step("Miter Flange on two picked edges makes both flanges and meets them a
   await shot("sheetmetal-4-miter");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

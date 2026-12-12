@@ -2,13 +2,14 @@
 // the record of a circular pattern holds (circularParams in src/sldprt/features.ts). No kernel needed.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { nearVec } from "./near.ts";
 import { circularParams } from "../src/sldprt/features.ts";
 import { millSpacing, stepAngles, turnOfPairs, turnsOfPairs } from "../src/sldprt/turn.ts";
 import type { FacePair } from "../src/sldprt/turn.ts";
 import type { SolidFace } from "../src/sldprt/faces.ts";
 
 const face = (f: Partial<SolidFace>): SolidFace => ({ id: 0, names: [], raw: [], type: "PLANE", nb: [], ...f });
-const near = (a: number[], b: number[], tol = 1e-6): void => a.forEach((x, i) => assert.ok(Math.abs(x - b[i]) < tol, `${a} vs ${b}`));
+const near = nearVec(1e-6, true);
 
 // A hole and two copies, a pattern of 3 turned by 45 degrees about the y axis through (50.8, y, 12.7): the numbers of
 // the hole that a NIST part patterns.

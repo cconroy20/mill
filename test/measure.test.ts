@@ -2,6 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "../src/engine.ts";
 import { measureRefs } from "../src/measurekernel.ts";
@@ -26,7 +27,7 @@ async function build(features: Feature[]): Promise<{ eng: Engine; r: BuildResult
   return { eng, r };
 }
 
-const near = (a: number, b: number, tol = 1e-9, what = "") => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `${what} expected ${b}, got ${a}`);
+const near = nearRel(1e-9);
 const face = (r: BuildResult, f: (m: FaceMeta) => boolean): FaceMeta => {
   const m = r.faces.filter(f);
   assert.equal(m.length, 1, `expected one face, found ${m.length}`);

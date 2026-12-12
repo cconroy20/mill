@@ -1,12 +1,8 @@
 // A long parts list: a field above the list finds parts by name, and a part picked in the view is scrolled into the list.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail-findpart-${name.replace(/\W+/g, "_")}`); }
-};
+const step = makeStep("findpart-", 5);
 const XY = { kind: "base", name: "XY" };
 const block = (name, w) => ({ format: "mill-part", version: 1, name, units: "mm", features: [
   { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w, h: w }] },
@@ -27,8 +23,7 @@ const open = async (doc) => {
 };
 const rows = () => page.evaluate(() => [...document.querySelectorAll("#tree .row")].filter((r) => r.dataset.group || r.dataset.id || r.dataset.part).map((r) => r.querySelector(".name").textContent + (r.dataset.group ? ` [${r.querySelector(".tag").textContent}]` : "")));
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 
 await step("a short list has no find field", async () => {
   await open({ ...big, instances: big.instances.slice(0, 6) });
@@ -78,7 +73,4 @@ await step("a selected part stays in the list while another text is found", asyn
   await page.fill("#treefind", ""); await settle(200);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

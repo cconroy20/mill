@@ -3,13 +3,9 @@
 // and Next build the part as the plan has it; a step done by hand moves the card on by itself; Chapters builds the
 // part up to the start of any chapter.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, makeStep, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-parttour-${name.replace(/\W+/g, "_")}`); }
-};
+const step = makeStep("parttour-");
 const card = () => page.evaluate(() => ({
   index: window.mill.tour.index(),
   count: document.querySelector("#tour .tour-count")?.textContent ?? null,
@@ -50,8 +46,7 @@ const titles = [
   "Render the part", "Make a drawing",
 ];
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await settle(600);
 
 await step("Make a Part opens a tab of its own and a wide card in chapters, with a picture and no Show Me", async () => {
@@ -233,7 +228,4 @@ await step("the help panel and the closing button", async () => {
   await page.click('#tour [data-key="tour-close"]');
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

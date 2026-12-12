@@ -1,23 +1,17 @@
 // The Orient tool: select a flat face, click Orient; the part lies on that face with its long side along X.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, makeStep, st, makeWaitBuild, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-orient-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(900); };
+const step = makeStep("orient-");
+const waitBuild = makeWaitBuild(900);
 const size = () => st("s.result.bbox.max.map((v, i) => +(v - s.result.bbox.min[i]).toFixed(4))");
 const doc = { format: "mill-part", version: 1, name: "bar", units: "mm", features: [
   { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 20, y: 7, w: 9, h: 3 }] },
   { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 35, op: "add" },
 ] };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((d) => window.mill.setDocument(d), doc); await waitBuild();
 
 await step("without a selected face the tool asks for one", async () => {
@@ -116,7 +110,4 @@ if (real && fs.existsSync(real)) {
   });
 }
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

@@ -2,6 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import { checkMesh } from "../src/meshcheck.ts";
 import type { Feature, Frame, V3 } from "../src/model.ts";
@@ -11,7 +12,7 @@ before(async () => {
   await initKernel();
 });
 
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-6);
 // A bar standing on end: 9 x 3 in plan, 35 tall, off to one side of the origin, with a hole through its broad face.
 const bar: Feature[] = [
   { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 20, y: 7, w: 9, h: 3 }] },

@@ -2,6 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import { edgeInPlane, faceFrame, projectEdge } from "../src/model.ts";
 import type { Feature, Profile, SketchDim } from "../src/model.ts";
@@ -10,7 +11,7 @@ before(async () => {
   await initKernel();
 });
 
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-6);
 const plate = (w: number): Feature[] => [
   { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: w / 2, y: 0, w, h: 30 }] },
   { id: "e", type: "extrude", name: "e", sketch: "s", distance: 10, op: "add" },

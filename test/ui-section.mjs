@@ -1,12 +1,8 @@
 // Section view: the cut hides one side, the cap fills the cut face in the flat color of the part, and picking ignores hidden geometry.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, url, makeStep, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 4).join(" | ")}`); await shot(`fail-section-${name.replace(/\W+/g, "_")}`); }
-};
+const step = makeStep("section-", 4);
 await page.goto(url);
 await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
 // A 80 x 50 x 30 block with a 20 mm through hole along z at the origin.
@@ -69,7 +65,4 @@ await step("iso view and closing the section", async () => {
   assert.ok(c[3] > 200, "the whole part is back");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

@@ -1,15 +1,11 @@
 // Parts of more than one body: the Bodies list in the left panel (names, rename, highlight), New body on an add,
 // the Bodies picker on a cut, Mirror of bodies, Combine and Delete Bodies (Tools menu commands). Screenshots go to PREVIEW_DIR if set.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, settle, makeStep, makeWaitBuild, boot, finish } from "./ui.mjs";
 
 const out = process.env.PREVIEW_DIR;
 const snap = async (name) => { if (out) await page.screenshot({ path: `${out}/${name}.png` }); };
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 14).join(" | ")}`); await shot(`fail-bodies-${name.replace(/\W+/g, "_")}`); }
-};
+const step = makeStep("bodies-", 14);
 const XY = { kind: "base", name: "XY" };
 const block = (id, cx, w, more = {}) => [
   { id: `${id}s`, type: "sketch", name: `Profile ${id}`, plane: XY, profiles: [{ type: "rect", x: cx, y: 10, w, h: 20 }] },
@@ -24,7 +20,7 @@ const doc = [
   { id: "k", type: "extrude", name: "Cut 1", sketch: "ks", distance: 10, op: "cut", throughAll: true, symmetric: true },
 ];
 const mill = (fn, arg) => page.evaluate(fn, arg);
-const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
+const waitBuild = makeWaitBuild(700);
 const rebuilt = async (fn, arg) => {
   await page.evaluate(() => { window.__r = window.mill.state.result; });
   await page.evaluate(fn, arg);
@@ -34,8 +30,7 @@ const rebuilt = async (fn, arg) => {
 const bodyIds = () => mill(() => (window.mill.state.result.bodies ?? []).map((b) => b.id));
 const feat = (id) => mill((id) => JSON.parse(JSON.stringify(window.mill.state.doc.features.find((g) => g.id === id))), id);
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await rebuilt((features) => window.mill.setDocument({ format: "mill-part", version: 1, name: "bodies", units: "mm", features }), doc);
 await mill(() => window.mill.viewer.view("iso")); await waitBuild();
 
@@ -145,7 +140,4 @@ await step("Combine is not a button of the top bar", async () => {
   assert.equal(await page.locator('#tools [data-tool="Combine"]').count(), 0);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

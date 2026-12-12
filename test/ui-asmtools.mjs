@@ -1,16 +1,12 @@
 // The Tools menu of an assembly: Check Clearance, Check Hole Alignment and Show Center of Mass, and Replace… in the
 // menu of a part, which keeps the place and the mates of the placement.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, makeSt, nearAbs, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-asmtools-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; const a = m.asm; return ${expr}; })()`);
+const step = makeStep("asmtools-");
+const st = makeSt("s", "a");
 const quiet = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
-const near = (got, want, tol = 1e-3) => assert.ok(Math.abs(got - want) < tol, `${got} is not ${want}`);
+const near = nearAbs(1e-3, true);
 // A block 40 x 20 x 10 with a hole of diameter 6 at x = 10, and a rod of diameter 5.6 and length 20. The name
 // "Rod" keeps the rod out of the hardware, which the clearance check leaves out.
 const block = { format: "mill-part", version: 1, name: "Block", units: "mm", material: { name: "Aluminum 6061-T6", density: 2.7 }, features: [
@@ -27,8 +23,7 @@ const place = async (name, pos) => {
   await page.evaluate(() => window.mill.asm.select(null)); await settle(150);
 };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((d) => window.mill.setDocument(d), block);
 await quiet();
 await page.evaluate(() => window.mill.runCommand("new-assembly"));
@@ -155,7 +150,4 @@ await step("the menu of a part offers Replace…, and Replace All… for a part 
   assert.ok((await menuOf("Rod:1")).includes("Replace All…"));
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

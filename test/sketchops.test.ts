@@ -2,11 +2,12 @@
 // mirror (about an axis or any line, arcs turned the other way), and linear and circular patterns.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { nearAbs } from "./near.ts";
 import { mirrorProfile, offsetProfile, patternProfiles } from "../src/sketchops.ts";
 import { profileArea } from "../src/model.ts";
 import type { Profile, V2 } from "../src/model.ts";
 
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol, `expected ${b}, got ${a}`);
+const near = nearAbs(1e-6);
 const nearPts = (a: V2[], b: V2[]) => {
   assert.equal(a.length, b.length);
   a.forEach((p, k) => (near(p[0], b[k][0]), near(p[1], b[k][1])));

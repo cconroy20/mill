@@ -1,15 +1,10 @@
 // The mm / in switch in the top bar: every length shown converts, typed numbers are read in the display unit,
 // and the part itself stays the same.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, st, makeWaitBuild, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-units-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
+const step = makeStep("units-");
+const waitBuild = makeWaitBuild(700);
 const type = async (sel, text) => { await page.locator(sel).click(); await page.keyboard.press("Meta+a"); await page.keyboard.type(text); await page.keyboard.press("Enter"); await waitBuild(); };
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `expected ${b}, got ${a}`);
 const doc = { format: "mill-part", version: 1, name: "units", units: "mm", features: [
@@ -17,8 +12,7 @@ const doc = { format: "mill-part", version: 1, name: "units", units: "mm", featu
   { id: "e1", type: "extrude", name: "Extrude 1", sketch: "s1", distance: 12.7, op: "add" },
 ] };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((d) => window.mill.setDocument(d), doc); await waitBuild();
 
 await step("switching to inches converts the size readout and the fields", async () => {
@@ -92,7 +86,4 @@ await step("a part opened from a file has no changes; a switch of units is a cha
   assert.equal(await st("s.filePath"), "/tmp/units.mill", "Cancel keeps the tab");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

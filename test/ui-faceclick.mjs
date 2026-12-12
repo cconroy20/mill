@@ -1,15 +1,10 @@
 // A click on a face of the part opens the feature that made the face, ready to edit.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, url, makeStep, st, makeWaitBuild, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-faceclick-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(900); };
+const step = makeStep("faceclick-");
+const waitBuild = makeWaitBuild(900);
 // A screen point where the face under the cursor has a name that starts with the given text.
 const find = (start, pts) => page.evaluate(([start, pts]) => {
   const m = window.mill; const r = m.viewer.dom.getBoundingClientRect();
@@ -25,8 +20,7 @@ const ring = (r, z, cx = 0, cy = 0) => Array.from({ length: 24 }, (_, k) => [cx 
 const slot = (side) => [5, 5.8, 6.6, 7.4].flatMap((z) => [-4, -2, 0, 2, 4].flatMap((y) => [14.05, 15, 16.5, 18, 18.95].map((x) => [side * x, y, z])));
 const clickFace = async (start, pts) => { const at = await find(start, pts); assert.ok(at, `a visible point on a face named ${start}*`); await page.mouse.click(at[0], at[1]); await settle(300); };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((text) => window.mill.setDocument(JSON.parse(text)), fs.readFileSync(new URL("../public/default-part.mill", import.meta.url), "utf8"));
 await waitBuild();
 
@@ -94,7 +88,4 @@ await step("the ? key shows the shortcuts of the part tools, and Esc closes the 
   assert.equal(await page.locator("#help").count(), 0);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

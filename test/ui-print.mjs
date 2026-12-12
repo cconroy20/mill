@@ -1,14 +1,10 @@
 // The 3D Print panel: the face on the bed, the checks, the preview, and the exported file as laid on the bed.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, url, makeStep, makeSt, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail-print-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; const v = m.viewer; return ${expr}; })()`);
+const step = makeStep("print-", 5);
+const st = makeSt("s", "v");
 const built = () => page.waitForFunction(() => window.mill.state.result?.mesh && !window.mill.viewer.animating, null, { timeout: 30000 });
 const line = (key) => page.textContent(`#printpanel [data-key="print-${key}"]`);
 const XY = { kind: "base", name: "XY" };
@@ -37,8 +33,7 @@ const stl = (buf) => {
   return { n, lo, hi, vol };
 };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((d) => window.mill.setDocument(d), tee); await built(); await settle(400);
 
 await step("the panel opens from Export, suggests the face for the bed, and reports the checks", async () => {
@@ -156,7 +151,4 @@ await step("an assembly exports its printed parts on a plate, each copy placed, 
   assert.match(await page.textContent("#toast"), /Saved rig-print\.3mf for the Bambu Lab P1S: 3 printed parts \(2 distinct\) on 1 plate\. Left out: 1 piece of hardware\./);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish({ style: "colon" });

@@ -1,19 +1,13 @@
 // Holes found in an imported solid: a plate with four kinds of hole is exported to STEP and imported again, the
 // holes are listed by size, and each group is made editable (filled and drilled again as a Hole feature).
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, makeStep, st, makeWaitBuild, nearRel, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-foundholes-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(900); };
-const near = (a, b, tol = 1e-4) => assert.ok(Math.abs(a - b) < tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const step = makeStep("foundholes-");
+const waitBuild = makeWaitBuild(900);
+const near = nearRel(1e-4, true);
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 
 // Build the plate natively, then turn the part into a STEP import.
 await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "plate", units: "mm", features: [
@@ -154,7 +148,4 @@ await step("rolled back above an Orient, holes found in the part as shown become
   near(await st("s.result.volume"), volume, 3e-4);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

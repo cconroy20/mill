@@ -2,13 +2,14 @@
 // positions worked out from boxes (place, align, turn, circle).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { nearVec } from "./near.ts";
 import { alignOffset, assemblySummary, assemblySystemPrompt, boxOfAll, briefPhrase, circleStep, frameText, parseAsmReply, partDetails, placeOffset, turnAbout } from "../src/asmassist.ts";
 import type { PartDetail } from "../src/asmassist.ts";
 import { axisQuat } from "../src/assembly.ts";
 import type { Box } from "../src/assembly.ts";
 
 const box = (min: number[], max: number[]): Box => ({ min: min as [number, number, number], max: max as [number, number, number] });
-const near = (a: number[], b: number[], tol = 1e-9) => assert.ok(a.every((v, k) => Math.abs(v - b[k]) < tol), `${JSON.stringify(a)} vs ${JSON.stringify(b)}`);
+const near = nearVec(1e-9, true);
 
 test("place: against each side of a box, with a gap, centered on the side or not", () => {
   const plate = box([-20, -15, 0], [20, 15, 5]);

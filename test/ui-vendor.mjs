@@ -1,16 +1,11 @@
 // Add Part > By part number in the browser: the form takes a vendor and a part number, refuses a part number that
 // is not one, and opens the vendor's page of the part in a new tab (the desktop app opens a window of its own).
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, browser, makeStep, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-vendor-${name.replace(/\W+/g, "_")}`); }
-};
+const step = makeStep("vendor-");
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate(() => window.mill.runCommand("new-assembly"));
 await page.waitForFunction(() => window.mill.asm.active, null, { timeout: 30000 });
 await settle(600);
@@ -41,7 +36,4 @@ await step("a part number that is not one is refused; Enter on a good one opens 
   assert.ok(await page.locator("#menu").isHidden());
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

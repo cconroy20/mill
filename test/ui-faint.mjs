@@ -1,14 +1,14 @@
 // Faint parts and sub-assemblies: drawn as ghosts, passed over by a click in the view, still in the assembly; Faint,
 // Faint Others, Show All, Option-click on the eye, undo, and the file.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeSt, boot, finish } from "./ui.mjs";
 
 const results = [];
 const step = async (name, fn) => {
   try { await fn(); results.push(`ok   ${name}`); }
   catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")} @${(e.stack.match(/ui-faint.mjs:(\d+)/) ?? [])[1]}`); await shot(`fail-faint-${name.replace(/\W+/g, "_")}`); }
 };
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const v = m.viewer; const a = m.asm; return ${expr}; })()`);
+const st = makeSt("v", "a");
 const XY = { kind: "base", name: "XY" };
 const block = (name, w, d, hgt) => ({ format: "mill-part", version: 1, name, units: "mm", features: [
   { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w, h: d }] },
@@ -37,8 +37,7 @@ const centerOf = (id) => page.evaluate((id) => {
 }, id);
 const pickAt = async (id) => { const [x, y] = await centerOf(id); return page.evaluate(([x, y]) => window.mill.viewer.pickPlaced(x, y)?.id ?? null, [x, y]); };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((text) => window.mill.runCommand("open-document", { name: "rig.millasm", text, path: null }), JSON.stringify(rig));
 await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.instances.length === 5 && window.mill.viewer.placed.size === 5, null, { timeout: 60000 });
 await settle(600);
@@ -112,7 +111,4 @@ await step("Faint applies to the whole selection, and the file keeps it", async 
   assert.equal(await ghost("c"), true);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish({ style: "colon" });

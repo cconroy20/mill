@@ -1,12 +1,8 @@
 // Hole tool: pick a face, click points, standard sizes, kinds, editable positions, pattern.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 4).join(" | ")}`); await shot(`fail-holes-${name.replace(/\W+/g, "_")}`); }
-};
+const step = makeStep("holes-", 4);
 const XY = { kind: "base", name: "XY" };
 // Block 60 x 40 x 20, top face at z = 20.
 const doc = [
@@ -29,8 +25,7 @@ const seg = (name) => page.locator(`#inspector .seg button:text-is("${name}")`).
 const field = (key) => page.locator(`#inspector input[data-key="${key}"]`);
 const setField = async (key, text) => { const f = field(key); await f.click(); await f.fill(text); await f.press("Enter"); await settle(300); };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((features) => { window.__r = window.mill.state.result; window.mill.setDocument({ format: "mill-part", version: 1, name: "holes", units: "mm", features }); }, doc);
 await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__r, null, { timeout: 30000 });
 await page.evaluate(() => window.mill.viewer.view("top"));
@@ -257,7 +252,4 @@ await step("a hole on a side face runs into the part", async () => {
   await shot("holes-7-side-iso");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

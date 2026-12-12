@@ -1,13 +1,9 @@
 // The feature list: each profile listed inside the feature built from it, reordering by dragging a line, the
 // rollback bar, and the menu of a row (rename, roll back, suppress).
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, makeWaitBuild, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 4).join(" | ")}`); await shot(`fail-order-${name.replace(/\W+/g, "_")}`); }
-};
+const step = makeStep("order-", 4);
 const XY = { kind: "base", name: "XY" };
 // Block 40 x 40 x 10 (vol 16000), pad 10 x 10 x 20 on top via second sketch (vol 2000), and a third extrude of the first
 // sketch, 5 deep, inside the block (adds nothing). The first sketch is listed inside Extrude 1 only.
@@ -22,7 +18,7 @@ const VOL = 16000 + 2000;
 const ids = () => page.evaluate(() => window.mill.state.doc.features.map((f) => f.id).join(","));
 const vol = () => page.evaluate(() => window.mill.state.result.volume);
 const rows = () => page.evaluate(() => [...document.querySelectorAll("#tree .row[data-id]")].map((r) => (r.classList.contains("child") ? "  " : "") + r.dataset.id).join(","));
-const waitBuild = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(500); };
+const waitBuild = makeWaitBuild(500);
 const load = async () => {
   await page.evaluate((features) => { window.__r = window.mill.state.result; window.mill.setDocument({ format: "mill-part", version: 1, name: "order", units: "mm", features }); }, doc);
   await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__r, null, { timeout: 30000 });
@@ -32,8 +28,7 @@ const rowBox = async (id) => page.locator(`.row[data-id="${id}"]`).boundingBox()
 const dragTo = async (from, x, y, steps = 8) => { await page.mouse.move(from[0], from[1]); await page.mouse.down(); await page.mouse.move(x, y, { steps }); };
 const menu = async (id, key) => { await page.locator(`#tree .row[data-id="${id}"]`).click({ button: "right" }); await settle(150); await page.click(`#menu [data-key="${key}"]`); await settle(150); };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await load();
 
 await step("initial volume and order; each profile is folded inside the first feature built from it", async () => {
@@ -170,7 +165,4 @@ await step("opening a document resets the rollback", async () => {
   assert.ok(Math.abs(await vol() - VOL) < 1);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

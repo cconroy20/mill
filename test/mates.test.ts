@@ -1,6 +1,7 @@
 // The mate solver: flat faces brought into one plane, round faces onto one center line, with the least motion.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { nearVec } from "./near.ts";
 import { applyMat, axisQuat, matrixOf, mulQuat, rotate } from "../src/assembly.ts";
 import type { AsmInstance, Quat } from "../src/assembly.ts";
 import { findMateFace, measureFaces, solveMates } from "../src/mates.ts";
@@ -28,7 +29,7 @@ const end = (i: string, face: string): MateEnd => ({ inst: i, face: { name: face
 const geomOf = (e: MateEnd): MateGeom | null => GEOM[e.face.name!] ?? null;
 const mate = (id: string, kind: Mate["kind"], a: MateEnd, b: MateEnd, more: Partial<Mate> = {}): Mate => ({ id, name: id, kind, a, b, ...more });
 const world = (i: AsmInstance, p: V3) => applyMat(matrixOf(i.pos, i.quat), p);
-const near = (a: number[], b: number[], tol = 1e-6) => assert.ok(a.every((v, k) => Math.abs(v - b[k]) < tol), `expected ${b}, got ${a}`);
+const near = nearVec(1e-6, true);
 
 test("a flat mate: the moving part turns over and comes down onto the fixed face, and keeps its place sideways", () => {
   const base = inst("base", [0, 0, 0], [0, 0, 0, 1], true);

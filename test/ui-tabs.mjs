@@ -1,22 +1,17 @@
 // Tabs: several parts and assemblies open at once, each with its own undo history, file and view.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, url, makeStep, makeSt, nearRel, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-tabs-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; const a = m.asm; return ${expr}; })()`);
+const step = makeStep("tabs-");
+const st = makeSt("s", "a");
 const quiet = async () => { await page.evaluate(() => window.mill.tabs.settled()); await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
 const tabsNow = () => st("m.tabs.list().map((t) => (t.active ? '*' : '') + t.kind + ':' + t.name)");
-const near = (a, b, tol = 2e-3) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(2e-3);
 let asked = 0;
 page.on("dialog", (d) => { asked++; void d.accept(); });
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 const plate = fs.readFileSync(new URL("../public/default-part.mill", import.meta.url), "utf8");
 
 await step("one tab at the start; a file opens into the empty tab, a second part opens beside", async () => {
@@ -154,7 +149,4 @@ await step("a tab that is not in view closes without coming into view", async ()
   assert.deepEqual(await tabsNow(), ["*part:Untitled"]);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

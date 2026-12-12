@@ -2,23 +2,11 @@
 // reopen, Reopen Last Session, DXF, SVG and PDF export, and Make Part.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, url, makeStep, st, skPt, click, makeIdle, nearRel, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-twod-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const skPt = async (x, y) => page.evaluate(([x, y]) => {
-  const m = window.mill; const f = m.sketcher.frame;
-  const w = [f.o[0] + f.x[0] * x + f.y[0] * y, f.o[1] + f.x[1] * x + f.y[1] * y, f.o[2] + f.x[2] * x + f.y[2] * y];
-  const p = m.viewer.project(w); const r = m.viewer.dom.getBoundingClientRect();
-  return [r.left + p[0], r.top + p[1]];
-}, [x, y]);
-const click = async (p) => { await page.mouse.move(p[0], p[1]); await page.mouse.click(p[0], p[1]); await settle(120); };
-const near = (a, b, tol = 1e-6) => assert.ok(Math.abs(a - b) < tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
-const idle = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(200); };
+const step = makeStep("twod-");
+const near = nearRel(1e-6, true);
+const idle = makeIdle(200);
 const plain = url.replace("?empty", "");
 /** The file a click or a command downloads. */
 const downloaded = async (run) => {
@@ -26,8 +14,7 @@ const downloaded = async (run) => {
   return { name: dl.suggestedFilename(), path: await dl.path() };
 };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await settle(500);
 
 await step("File > New 2D Design opens a tab with the profile editor on a flat view and a layers panel", async () => {
@@ -312,7 +299,4 @@ await step("Make Part extrudes the closed shapes to a thickness, with the hole, 
   assert.equal(await st("m.sketcher.profiles.length"), 2);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

@@ -2,14 +2,10 @@
 // pointer, the pointer leaving the view, and in an assembly a pick that sees the parts as drawn at rest, through
 // the section view too.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, settle, url, makeStep, makeSt, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail-pick-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const v = m.viewer; const a = m.asm; return ${expr}; })()`);
+const step = makeStep("pick-", 5);
+const st = makeSt("v", "a");
 // The point on screen of a point of the model.
 const screenOf = (p) => page.evaluate((p) => {
   const v = window.mill.viewer;
@@ -163,7 +159,4 @@ await step("a part far behind the point the view turns about is still drawn: the
   assert.ok(await st("v.camera.near <= -5000 && v.camera.far >= 5000"));
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish({ style: "colon" });

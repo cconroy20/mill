@@ -3,6 +3,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
+import { nearRel } from "./near.ts";
 import { Engine, edgeLine } from "../src/engine.ts";
 import type { EdgeMeta } from "../src/engine.ts";
 import type { EdgeSig, Feature, V3 } from "../src/model.ts";
@@ -11,7 +12,7 @@ before(async () => {
   await initKernel();
 });
 
-const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `expected ${b}, got ${a}`);
+const near = nearRel(1e-6);
 const nearV = (a: V3, b: V3, tol = 1e-6) => a.forEach((v, k) => near(v, b[k], tol));
 const sig = (e: EdgeMeta): EdgeSig => ({ m: e.m, d: e.d, type: e.type, len: e.len, adj: e.adj, name: e.name });
 

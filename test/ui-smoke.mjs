@@ -1,8 +1,5 @@
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
-await page.goto(url);
-await page.evaluate(() => localStorage.clear());
-await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+import { page, shot, settle, errors, browser, server, boot } from "./ui.mjs";
+await boot();
 await settle(600);
 await shot("01-empty");
 await page.evaluate(() => {

@@ -1,17 +1,11 @@
 // Text in a profile: the Text tool puts a line of text where it is clicked with the words selected in the panel, the
 // letters are drawn in the sketch and picked anywhere in their box, and a cut engraves them into the face.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, makeStep, st, worldPt, makeClick, boot, finish } from "./ui.mjs";
 import { profileArea } from "../src/model.ts";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 6).join(" | ")}`); await shot(`fail-text-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const s = m.state; return ${expr}; })()`);
-const worldPt = async (w) => page.evaluate((w) => { const m = window.mill; const p = m.viewer.project(w); const r = m.viewer.dom.getBoundingClientRect(); return [r.left + p[0], r.top + p[1]]; }, w);
-const click = async (p) => { await page.mouse.move(p[0], p[1]); await page.mouse.click(p[0], p[1]); await settle(150); };
+const step = makeStep("text-");
+const click = makeClick(150);
 const key = async (k) => { await page.evaluate(() => document.activeElement?.blur()); await page.keyboard.press(k); await settle(80); };
 const typeIn = async (k, v) => { const f = page.locator(`#inspector input[data-key="${k}"]`); await f.fill(String(v)); await f.press("Enter"); await settle(150); };
 const quiet = async () => { await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(700); };
@@ -22,8 +16,7 @@ const doc = [
   { id: "e1", type: "extrude", name: "Extrude 1", sketch: "s1", distance: 5, op: "add" },
 ];
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((features) => { window.__r = window.mill.state.result; window.mill.setDocument({ format: "mill-part", version: 1, name: "plate", units: "mm", features }); }, doc);
 await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__r, null, { timeout: 30000 });
 await quiet();
@@ -84,7 +77,4 @@ await step("Enter finishes, and a cut 0.5 deep engraves the letters", async () =
   await shot("text-2-engraved");
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish();

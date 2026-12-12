@@ -1,13 +1,9 @@
 // Sub-assemblies in the parts list: a line that opens, hide and show for everything inside, delete, undo, and the file.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, makeStep, makeSt, boot, finish } from "./ui.mjs";
 
-const results = [];
-const step = async (name, fn) => {
-  try { await fn(); results.push(`ok   ${name}`); }
-  catch (e) { results.push(`FAIL ${name}: ${e.message.split("\n").slice(0, 5).join(" | ")}`); await shot(`fail-groups-${name.replace(/\W+/g, "_")}`); }
-};
-const st = (expr) => page.evaluate(`(() => { const m = window.mill; const v = m.viewer; const a = m.asm; return ${expr}; })()`);
+const step = makeStep("groups-", 5);
+const st = makeSt("v", "a");
 const built = (n) => page.waitForFunction((n) => window.mill.asm.active && window.mill.asm.asm.instances.length === n && window.mill.viewer.placed.size === window.mill.asm.asm.instances.filter((i) => !i.hidden).length, n, { timeout: 60000 });
 const XY = { kind: "base", name: "XY" };
 const block = (name, w, d, hgt) => ({ format: "mill-part", version: 1, name, units: "mm", features: [
@@ -28,8 +24,7 @@ const rig = { format: "mill-assembly", version: 1, name: "rig", units: "mm",
 const rows = () => page.evaluate(() => [...document.querySelectorAll("#tree .row")].filter((r) => r.dataset.group || r.dataset.id).map((r) => (r.dataset.group ? `[${r.querySelector(".name").textContent} ${r.querySelector(".tag").textContent}]` : r.querySelector(".name").textContent)));
 const rowBtn = async (group, title) => { const row = page.locator(`#tree .row[data-group="${group}"]`); await row.hover(); await row.locator(`.rowbtn[title^="${title}"]`).click(); };
 
-await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload();
-await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
+await boot();
 await page.evaluate((text) => window.mill.runCommand("open-document", { name: "rig.millasm", text, path: null }), JSON.stringify(rig));
 await built(5); await settle(500);
 
@@ -207,7 +202,4 @@ await step("a copy of a part stays in the sub-assembly, and the file keeps the s
   assert.deepEqual(await rows(), ["[Stage 4 parts]", "Post:3", "Plate:2"]);
 });
 
-console.log(results.join("\n"));
-console.log(errors.length ? `console errors:\n${errors.join("\n")}` : "console errors: none");
-await browser.close(); await server.close();
-process.exit(results.some((r) => r.startsWith("FAIL")) || errors.length ? 1 : 0);
+await finish({ style: "colon" });

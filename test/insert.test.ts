@@ -3,6 +3,7 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { initKernel } from "./setup.ts";
+import { nearAbs } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import type { FaceMeta } from "../src/engine.ts";
 import { holesLike, seatInHole } from "../src/insert.ts";
@@ -18,7 +19,7 @@ before(async () => {
   assert.deepEqual(r.errors, {});
   faces = r.faces;
 });
-const near = (a: number, b: number, tol = 1e-3) => assert.ok(Math.abs(a - b) <= tol, `expected ${b}, got ${a}`);
+const near = nearAbs(1e-3);
 // The plate is 8 thick with four counterbored M4 holes at (+-23, +-13) and a 10 mm bore through an 18 mm boss that rises to z = 18.
 const round = (x: number, y: number, r?: number) => faces.filter((f) => f.axis && Math.abs(f.axis.d[2]) > 0.999 && Math.hypot(f.axis.p[0] - x, f.axis.p[1] - y) < 1e-3 && (r === undefined || Math.abs(f.axis.r - r) < 1e-3));
 
