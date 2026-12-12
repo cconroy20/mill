@@ -209,8 +209,6 @@ export type LengthUnit = "mm" | "in";
 let lengthUnit: LengthUnit = "mm";
 export const setLengthUnit = (u: LengthUnit): void => void (lengthUnit = u);
 export const getLengthUnit = (): LengthUnit => lengthUnit;
-/** Millimeters per display unit. */
-export const unitScale = (): number => (lengthUnit === "in" ? 25.4 : 1);
 
 /** A length in millimeters as a number in the display unit (one more decimal for inches). */
 export function fmtLen(mm: number, digits = 3): string {
@@ -231,12 +229,6 @@ export function evalLength(text: string, vars: Record<string, number> = {}): num
   const p = parseExpr(text, vars);
   if (!p) return null;
   return lengthUnit === "mm" || p.unit || p.names.length ? p.value : p.value * 25.4;
-}
-
-/** How a plain number typed in the display unit is written so that its meaning never changes: "2" becomes "2 in". */
-export function pinUnit(text: string): string {
-  const t = text.trim();
-  return lengthUnit === "in" && /^[-+]?[0-9.]+(e[-+]?\d+)?$/i.test(t) ? `${t} in` : t;
 }
 
 export function fmtNum(v: number, digits = 3): string {

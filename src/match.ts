@@ -223,8 +223,3 @@ export function resolveEdges(edges: EdgeLike[], sigs: EdgeSig[], diag: number): 
 export function matchEdges(edges: EdgeLike[], sigs: EdgeSig[], diag: number): number[] {
   return resolveEdges(edges, sigs, diag).map((h) => h.index);
 }
-
-/** Index of the edge that matches one signature, or -1. `diag` is the size of the part. */
-export function matchEdge(edges: EdgeLike[], sig: EdgeSig, diag: number): number {
-  return matchEdges(edges, [sig], diag)[0];
-}

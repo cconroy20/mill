@@ -7,7 +7,6 @@ import { closestOnSpline, domain, evalSpline, sampleSpline, splineCurve, splitSp
 import type { BSpline } from "./spline.ts";
 import { dropProfile, kindOf } from "./sketchdims.ts";
 
-const TOL = 1e-7;
 
 /** A line or arc between two points, for geometry. */
 export interface Geo {

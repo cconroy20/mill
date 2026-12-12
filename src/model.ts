@@ -1522,11 +1522,6 @@ export function profileContains(p: Profile, q: V2): boolean {
   }
 }
 
-/** A point on the boundary of a profile. */
-export function profileSample(p: Profile): V2 {
-  return profileOutline(p, 16)[0];
-}
-
 /**
  * Nesting depth of each profile: 0 for an outer boundary, 1 for a hole inside it,
  * 2 for an island inside the hole, and so on.
@@ -1583,9 +1578,6 @@ export function projectEdge(e: { type: string; a: V3; b: V3; m: V3; len: number;
   }
   return null;
 }
-
-/** The shapes of a sketch that are built into the solid (construction shapes left out). */
-export const builtProfiles = (profiles: Profile[]): Profile[] => profiles.filter((p) => !p.construction);
 
 /** Points along a line or arc from a to b, both ends included. */
 export function segmentPoints(a: V2, b: V2, bulge: number, segments = 64): V2[] {

@@ -20,11 +20,6 @@ interface Bore {
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const along = (p: V3, d: V3, t: number): V3 => [p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t];
-const pnt = (g: any): V3 => {
-  const out: V3 = [g.X(), g.Y(), g.Z()];
-  g.delete?.();
-  return out;
-};
 
 /** A direction with a fixed sign, so that two faces on one axis give the same vector. */
 function canon(d: V3): V3 {

@@ -407,10 +407,6 @@ export function parseDXFFile(text: string): FilePrim[] {
 
 // ---------- sketches ----------
 
-export function profilePrims(p: Profile): Prim[] {
-  return profileFilePrims(p, false) as Prim[];
-}
-
 /** The pieces of a shape for a file: with `exact`, a spline segment is one SPLINE; otherwise a fine open polyline. */
 export function profileFilePrims(p: Profile, exact = true): (Prim | SplinePrim)[] {
   switch (p.type) {

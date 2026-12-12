@@ -18,7 +18,7 @@ export let tour: Tour | null = null;
 export let tourPart = "";
 export let tourAsm = "";
 /** The waits of the shows are multiplied by this (tests run the shows faster). */
-export let tourPace = 1;
+let tourPace = 1;
 
 /** What Show Me starts a step over from: the part, the assembly and the assembly tab as the card found them. */
 interface TourSaved {

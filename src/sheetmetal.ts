@@ -8,11 +8,9 @@
 // the inner face (the K-factor), so a bend of angle θ takes θ (r + K t) of the length of the flat sheet. The pattern
 // is read from the finished solid: the faces of side A are laid flat, the walls by a turn and a shift and the bends
 // by unrolling, so the holes and cuts made after the bends are in the pattern too.
-import { K } from "./kernel/index.ts";
-import { edgePrim, primSegments } from "./dxf.ts";
+import { primSegments } from "./dxf.ts";
 import type { Prim, SheetPrim } from "./dxf.ts";
-import type { Frame, V2, V3 } from "./model.ts";
-import { add, dot, scale, sub, toWorld, unit } from "./model.ts";
+import type { Frame, V2 } from "./model.ts";
 
 /** A straight wall of the sheet: where side A starts, the direction along the chain, the length, and where it starts in the flat. */
 export interface SheetWall {
@@ -156,12 +154,6 @@ export interface FlatPattern {
   /** The thickness of the sheet (mm). */
   thickness?: number;
 }
-
-const tuple = (v: any): V3 => {
-  const out: V3 = [v.x, v.y, v.z];
-  v.delete?.();
-  return out;
-};
 
 export function shiftPrim(p: SheetPrim, dx: number, dy: number): SheetPrim {
   const m = (q: V2): V2 => [q[0] + dx, q[1] + dy];

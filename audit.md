@@ -25,7 +25,6 @@ The wrong values, the lost work, the security items, the silent omissions and th
 - The number field is written at least five times (app, asmui, printui, shapesui), with different precision. One shared field is also the place for the parser fixes.
 - Undo history and tab sessions exist twice, for parts and assemblies. 35 `localStorage` calls use three parse styles.
 - Vector helpers are declared again in approximately 22 files, although [src/model.ts:1051](src/model.ts#L1051) exports them. Point-in-polygon appears in four places. Two DXF readers ([src/outlines.ts:290](src/outlines.ts#L290), [src/dxf.ts:264](src/dxf.ts#L264)).
-- Approximately 20 unused exports and a dozen unused locals; `noUnusedLocals` in the CI type check would keep them out.
 - Tests: approximately 1,200 lines of setup repeated across the 70 `ui-*.mjs` files; `test:ui` is one 69-file `&&` chain that omits `ui-smoke.mjs`; approximately 30 test files define their own `near` with different tolerances.
 
 ## Missing features

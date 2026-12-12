@@ -102,7 +102,7 @@ import { openFlatDialog } from "./flatui.ts";
 import { canMove, featureBlocks, moveBlock, moveFeature } from "./order.ts";
 import type { FeatureBlock } from "./order.ts";
 import { HATCH_DEFAULT, HATCH_MAX_LINES, minHatchSpacing, regionLoops, shapeHatch } from "./twodhatch.ts";
-import { LAYER_COLORS, emptyTwoD, TWOD_ID, TWOD_NAME, addLayer, layerById, makePartFeatures, moveToLayer, parseTwoD, partToTwod, removeLayer, renameLayer, serializeTwoD, shapesOf, sheetOf, twodFromDXF, twodSheet, twodSheetToDXF, twodToDXF, twodToPDF, twodToPart, twodToSVG } from "./twod.ts";
+import { emptyTwoD, TWOD_ID, TWOD_NAME, addLayer, layerById, makePartFeatures, moveToLayer, parseTwoD, partToTwod, removeLayer, renameLayer, serializeTwoD, shapesOf, sheetOf, twodFromDXF, twodSheet, twodSheetToDXF, twodToDXF, twodToPDF, twodToPart, twodToSVG } from "./twod.ts";
 import type { Layer, TwoDSheet } from "./model.ts";
 import { partProblem, SCALES, SHEETS, scaleLabel } from "./model.ts";
 import { applyHoleNumbers, chamferNotes, defaultHole, HOLE_STANDARDS, holeNotes, holeNumbers, INSERT_SOURCE, INSERTS, insertOf, sizeOf, standardOf } from "./holes.ts";

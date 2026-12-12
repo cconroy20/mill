@@ -12,7 +12,7 @@ import { chainSegments, projectionPrims, projectionPrimsFast } from "../src/dxf.
 import { R } from "../src/kernel/index.ts";
 import type { AsmRow, PartMeta } from "../src/drawing.ts";
 import { hardwareDoc } from "../src/hardware.ts";
-import { DRAWING_MAX_PARTS, emptyDocument } from "../src/model.ts";
+import { DRAWING_MAX_PARTS } from "../src/model.ts";
 import type { Feature } from "../src/model.ts";
 
 before(async () => {

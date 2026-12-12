@@ -1058,7 +1058,6 @@ const isMain = (n: AnyView): n is ViewName => n === "front" || n === "top" || n 
 type Side = "left" | "right" | "top" | "bottom";
 type Kind = "overall" | "pos" | "step" | "pocket" | "size";
 const SIDES: Side[] = ["left", "right", "top", "bottom"];
-const VIEWS: ViewName[] = ["front", "top", "right"];
 const ALL_VIEWS: AnyView[] = ["front", "top", "right", "left", "back", "bottom"];
 const AXES: Record<AnyView, [string, string]> = { front: ["x", "z"], top: ["x", "y"], right: ["y", "z"], left: ["y", "z"], back: ["x", "z"], bottom: ["x", "y"] };
 /** The axis of the part along the horizontal (u) and vertical (v) axis of a view, with the sign, and the axis it looks along. */

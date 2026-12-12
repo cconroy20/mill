@@ -50,7 +50,7 @@ import { edgePrim, primSegments } from "./dxf.ts";
 import type { Prim, SheetPrim } from "./dxf.ts";
 import { joinLines, sheetSection, shiftPrim } from "./sheetmetal.ts";
 import { checkModel } from "./sheetcheck.ts";
-import { DEFAULT_RELIEF, addMiterFlange, addCorner, flangeRect, addCut, addJog, addEdgeFlange, addSketchedBend, bendLines, bendPlace, coversStrip, foldsOf, loopsOf, modelFromPlate, modelFromSection, panelOf, stripRect, stripWedges } from "./sheetmodel.ts";
+import { DEFAULT_RELIEF, addMiterFlange, addCorner, flangeRect, addCut, addJog, addEdgeFlange, addSketchedBend, bendLines, bendPlace, coversStrip, foldsOf, loopsOf, modelFromPlate, modelFromSection, stripRect, stripWedges } from "./sheetmodel.ts";
 import type { SBend, SheetModel } from "./sheetmodel.ts";
 import type { FlatPattern, SheetInfo } from "./sheetmetal.ts";
 import { carryNames, edgeNameList, nameExtrusion, nameRevolution, nameRevolvedFaces, polylineSegs, uniqueNames } from "./naming.ts";

@@ -808,8 +808,3 @@ export function useNativeKernel(addon: Addon): void {
   K = nativeOps(addon);
 }
 
-/** Back to the WebAssembly kernel (tests run both). */
-export function useWasmKernel(): void {
-  R = replicad;
-  K = wasmOps;
-}

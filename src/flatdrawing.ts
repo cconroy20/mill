@@ -28,7 +28,6 @@ const COLS = [14, 24, 22, 22];
 export function flatSheet(fp: FlatPattern, info: { name: string; material?: string }): FlatSheet {
   const rows = fp.bends.length;
   const tableW = COLS.reduce((a, b) => a + b, 0);
-  const tableH = (rows + 2) * ROW;
   let pick: { sheet: (typeof SHEETS)[number]; scale: [number, string] } | null = null;
   const sheets = [...SHEETS].filter((s) => s.size === "A4" || s.size === "A3" || s.size === "A2" || s.size === "A1").sort((a, b) => a.w * a.h - b.w * b.h);
   for (const sheet of sheets) {

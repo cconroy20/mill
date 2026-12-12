@@ -49,7 +49,6 @@ const fillet = (id: string, radius: number, edges: EdgeSig[]): Feature => ({ id,
 const chamfer = (id: string, distance: number, edges: EdgeSig[]): Feature => ({ id, type: "chamfer", name: id, distance, edges });
 
 const near = (a: number, b: number, tol = 1e-4) => Math.abs(a - b) < tol;
-const near3 = (a: V3, b: V3, tol = 1e-4) => near(a[0], b[0], tol) && near(a[1], b[1], tol) && near(a[2], b[2], tol);
 const vertical = (e: EdgeMeta) => !e.seam && e.type === "LINE" && Math.abs(e.d[2]) > 0.9;
 /** Center of a closed circular edge: its start point and its midpoint are opposite. */
 const circleCenter = (e: EdgeMeta): V3 => [(e.a[0] + e.m[0]) / 2, (e.a[1] + e.m[1]) / 2, (e.a[2] + e.m[2]) / 2];

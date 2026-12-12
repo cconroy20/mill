@@ -883,11 +883,6 @@ export function bendLines(m: SheetModel): BendLine[] {
   return out;
 }
 
-/** The faces a flat part is made of: each panel and each strip with the clips and cuts that apply, in the flat. */
-export function flatParts(m: SheetModel): { panels: { pn: SPanel }[]; strips: SBend[] } {
-  return { panels: m.panels.map((pn) => ({ pn })), strips: m.bends };
-}
-
 /** A region of the strip as shapes in the flat: its rectangle. */
 export function stripRect(b: SBend): Profile {
   return rectAlong(at2(at2(b.p, b.m, b.len / 2), left2(b.m), (b.s0 + b.s1) / 2), b.m, b.len, b.s1 - b.s0);

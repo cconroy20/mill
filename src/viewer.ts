@@ -1800,7 +1800,6 @@ export class Viewer {
    * `end` puts the view back as it was. Between frames the caller moves the camera (`aim`) or the section.
    */
   beginMovie(width: number, height: number, shadow: boolean, background = "#ffffff"): MovieFrames {
-    const cssW = Math.max(1, this.dom.clientWidth);
     const cssH = Math.max(1, this.dom.clientHeight);
     const was = { ratio: this.renderer.getPixelRatio(), furniture: this.furniture.visible, planes: this.planeGroup.visible, handle: this.gizmoHelper?.visible ?? false, ground: this.ground.visible, view: this.getView() };
     const hover = this.hover;
@@ -2538,7 +2537,7 @@ export class Viewer {
     }
     for (const [, list] of copies) {
       const { geom } = this.placedGeometry(list[0]);
-      const { mat, showy, seeThrough, cut } = this.placedMaterial(list[0], geom, ghost);
+      const { mat, showy, cut } = this.placedMaterial(list[0], geom, ghost);
       mat.color.set(0xffffff); // each copy has a color of its own
       const mesh = new THREE.InstancedMesh(geom, mat, list.length);
       const batch: Batch = { mesh, stencils: [], ids: list.map((i) => i.id), box: null!, radius: 0, centers: new Float32Array(0), groups: [], where: new Int32Array(0), tier: "full", edges: null, thin: showy ? null : this.placedGeometry(list[0]).thin };
@@ -2610,7 +2609,7 @@ export class Viewer {
       if (copies.has(item.key) && !item.faint) continue;
       const { geom, lines } = this.placedGeometry(item);
       const faint = ghost || !!item.faint;
-      const { mat, color, showy, seeThrough, cut } = this.placedMaterial(item, geom, faint);
+      const { mat, color, showy, cut } = this.placedMaterial(item, geom, faint);
       const mesh = new THREE.Mesh(geom, mat);
       mesh.castShadow = showy;
       mesh.receiveShadow = showy;
