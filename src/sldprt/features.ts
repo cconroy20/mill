@@ -1556,16 +1556,22 @@ export class FeatureImporter {
   private wallContour(sk: SwSketch, f: SwFeature): { id: string; sides: Map<number, string> } {
     const fail = new Fail(`The placement of ${sk.name} is not read yet`);
     const g = sk.segments.filter((x) => !x.construction);
-    if (!g.length || g.some((x) => x.kind !== "arc" || x.a !== x.b)) throw fail;
+    if (g.some((x) => x.kind !== "arc" || x.a !== x.b)) throw fail;
     // The radius of each circle of the sketch; the stored round walls of the feature, on parallel axes, place them.
     const radii: number[] = [];
+    // A sketch whose points the file does not give (a null point record) has no radius: the round walls of the feature
+    // are its circles, and the walls say how many there are.
+    let blind = !g.length;
     for (const c of g) {
       const rim = sk.points[c.a], mid = sk.points[(c as { c: number }).c] ?? [0, 0];
-      if (!rim) throw fail;
+      if (!rim) {
+        blind = true;
+        continue;
+      }
       radii.push(Math.hypot(rim[0] - mid[0], rim[1] - mid[1]));
     }
     const mine = (this.solid?.faces ?? []).filter((w) => (w.type === "CYLINDER" || w.type === "CONE") && w.p && w.a && w.r !== undefined && w.names.some((nm) => nm[0]?.feature === f.record.id));
-    const walls = mine.filter((w) => radii.some((r) => Math.abs(w.r! - r) < 1e-6 * (1 + r)));
+    const walls = blind ? mine.filter((w) => w.type === "CYLINDER") : mine.filter((w) => radii.some((r) => Math.abs(w.r! - r) < 1e-6 * (1 + r)));
     if (!walls.length) throw fail;
     // A cylinder the part cuts into several faces (a round cut through a hex bar leaves one arc face per side) has all
     // its faces on one axis; the faces of one axis are one circle.
@@ -1583,7 +1589,7 @@ export class FeatureImporter {
       if (!taken.some((t) => Math.hypot(t.x - c.x, t.y - c.y) < 1e-6 * (1 + c.r) && Math.abs(t.r - c.r) < 1e-6 * (1 + c.r))) taken.push(c);
     }
     // One circle in the sketch makes one circle; with several, every distinct wall circle stands for one of them.
-    if (taken.length !== g.length) throw fail;
+    if (!blind && taken.length !== g.length) throw fail;
     for (const c of taken) profiles.push({ type: "circle", x: c.x, y: c.y, r: c.r });
     this.lastSw = sw;
     let id = `sw${sk.id}c`;
