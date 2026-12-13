@@ -62,6 +62,7 @@ export const STYLE: Record<string, { w: number; dash?: number[] }> = {
   OUTLINE: { w: 0.35 },
   BEND: { w: 0.18, dash: [4, 1.5] },
   NOTES: { w: 0.18 },
+  BREAK: { w: 0.18 },
 };
 
 const f = (v: number): string => {

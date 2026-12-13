@@ -4,7 +4,7 @@
 import { R } from "./kernel/index.ts";
 import type { Prim, SheetPrim, TextPrim } from "./dxf.ts";
 import { primSegments, projectionPrims, projectionPrimsFast, writeDXF } from "./dxf.ts";
-import type { DetailView, DimOverride, DrawingSettings, SheetSize, V2, V3 } from "./model.ts";
+import type { AuxView, DetailView, DimOverride, DrawingSettings, SectionView, SheetSize, V2, V3 } from "./model.ts";
 import { drawingOf, inPolygon, MAX_SHEETS, SCALES, SHEETS, scaleLabel, TOL_CLASSES } from "./model.ts";
 import type { SheetView } from "./model.ts";
 import type { ChamferNote, HoleNote } from "./holes.ts";
@@ -17,6 +17,8 @@ import type { Axis, Cover, Inventory, Slope, TextMark } from "./drawcheck.ts";
 import { isoX, isoY, shadeIso } from "./shade.ts";
 import { FLATNESS, MMC, PERPENDICULAR, POSITION, PROFILE, symbolAdvance, symbolStrokes } from "./symbols.ts";
 import { viewOffsets } from "./drawlayout.ts";
+import type { AuxData, InclinedFace } from "./drawviews.ts";
+import { auxProjection, breakLine, breakMaps, breakPrims, cutArrow, cutLine, inclinedFaces, phantomDashes, PARENT_UV, sectionPlanes, sectionProjection, squeeze, VIEW_OF_AXIS } from "./drawviews.ts";
 export { moveAlone, moveAll, viewOffsets } from "./drawlayout.ts";
 import type { Shade } from "./shade.ts";
 
@@ -66,7 +68,7 @@ export type { ChamferNote };
  * is behind the plane); a plane normal to x is seen from the right (the kept half is left of the plane).
  */
 export interface SectionData {
-  axis: "x" | "y";
+  axis: "x" | "y" | "z";
   /** Visible lines of the kept half in the coordinates of the view it replaces (front for y, right for x). */
   front: Prim[];
   boundary: V2[][]; // polylines around the cut face in the same coordinates, for the hatching
@@ -74,6 +76,9 @@ export interface SectionData {
   /** The bounding box range of the axis, for the offset limit. */
   lo: number;
   hi: number;
+  /** An offset section: the coordinate of each plane of the cutting line, and where the line steps from one to the next (drawviews.ts). */
+  legs?: number[];
+  walls?: number[];
 }
 
 export interface ViewPrims {
@@ -95,6 +100,8 @@ export interface ViewPrims {
   /** The shaded picture of the part for the isometric view (shade.ts), `px` pixels along the longer side. */
   shade?: (px: number) => Shade | null;
   section?: SectionData;
+  /** The sections and auxiliary views of the settings in order (null where a cut leaves nothing), and the inclined faces for the dialog. */
+  more?: { sections: (SectionData | null)[]; aux: (AuxData | null)[]; faces: InclinedFace[]; box: { lo: V3; hi: V3 } };
 }
 
 /** A picture on the sheet: the shaded isometric view, under the lines of the view, in the box (sheet mm). */
@@ -148,7 +155,12 @@ export interface Sheet {
   views?: DrawingSettings["views"];
   fits: boolean; // false when a fixed sheet and scale leave the views outside the border
   /** The section as drawn: its axis, the offset after clamping, and the largest offset the part allows (mm). */
-  section?: { axis: "x" | "y"; offset: number; limit: number };
+  section?: { axis: "x" | "y" | "z"; offset: number; limit: number };
+  /**
+   * The views of drawviews.ts as drawn, on the first sheet: for each section its plane within the limit, whether it
+   * stands on the sheet, the inclined faces to choose an auxiliary view from, and the box of the part for the breaks.
+   */
+  extras?: { short?: boolean; sections: { offset: number; limit: number; shown: boolean; letter: string; run: [number, number]; mid: number }[]; aux: { shown: boolean; letter: string }[]; faces: InclinedFace[]; box: { lo: V3; hi: V3 } };
   /** Pictures under the lines: the shaded isometric view. */
   images: SheetImage[];
   /** What the sheet dimensions and calls out, in part coordinates, for the check (drawcheck.ts). */
@@ -2727,9 +2739,25 @@ function expandSymbols(prims: SheetPrim[]): SheetPrim[] {
 }
 
 const isFull = (p: Prim): p is Extract<Prim, { t: "circle" }> => p.t === "circle";
+/** The views that can carry the cutting line of a section, the one a stepped line needs first. */
+const HOSTS: Record<"x" | "y" | "z", ("top" | "front" | "right")[]> = { y: ["top", "right"], x: ["top", "front"], z: ["front", "right"] };
 
 /** Lay out the sheet from the projected views. `opts` are the drawing settings (missing fields take the defaults). */
 export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSettings>): Sheet {
+  let sh = layoutOnce(views, meta, opts);
+  // A section or auxiliary view (drawviews.ts) that finds no room on the sheet takes the next smaller scale; a scale
+  // chosen by hand is kept.
+  for (let k = 0; k < 6 && sh.extras?.short && drawingOf(opts).scale === "auto"; k++) {
+    const smaller = Math.max(0, ...SCALES.filter((q) => q < sh.scale * (1 - 1e-9)));
+    if (!smaller) break;
+    const again = layoutOnce(views, meta, { ...opts, scale: smaller });
+    if (again.scale >= sh.scale) break;
+    sh = again;
+  }
+  return sh;
+}
+
+function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSettings>): Sheet {
   const st0 = drawingOf(opts);
   // A drawing of an assembly: the overall sizes for reference, the parts list and the balloons, and none of the
   // dimensions, callouts and detail views of a part.
@@ -2760,6 +2788,15 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
         z1: Math.max(bF.y1, bR.y1),
       };
   const geo: Geo = { W: ext.x1 - ext.x0, D: ext.y1 - ext.y0, H: ext.z1 - ext.z0 };
+  // Breaks (drawviews.ts): the views along an axis with a break are shorter by the stretch left out, less the gap.
+  const lo3: V3 = [ext.x0, ext.y0, ext.z0];
+  const hi3: V3 = [ext.x1, ext.y1, ext.z1];
+  const breaksOf = (v: AnyView) => (asm ? {} : breakMaps(st0.breaks, AXMAP[v], lo3, hi3));
+  const cutBy = (k: number): number => {
+    const m = breakMaps(asm ? [] : st0.breaks, { u: [k, 1], v: [-1, 1] }, lo3, hi3).u;
+    return m ? m.z1 - m.z0 - m.g : 0;
+  };
+  const geoA: Geo = { W: geo.W - cutBy(0), D: geo.D - cutBy(1), H: geo.H - cutBy(2) };
 
   // Geometric tolerancing takes the faces of a part, which a drawing of an assembly does not have. A part is turned
   // about an axis when the view along the axis shows its outline as one circle. The profile note follows the general notes.
@@ -2777,12 +2814,15 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const st = gd?.note ? { ...st0, generalNotes: [st0.generalNotes.trim(), gd.note].filter(Boolean).join("\n") } : st0;
 
   // A section normal to y replaces the front view; one normal to x replaces the right view.
-  const sec = st.section ? views.section : undefined;
+  // A section added in the list (drawviews.ts) that replaces a view takes the place of the section of the settings.
+  const repIdx = asm || st.section ? -1 : st.sections.findIndex((q, i) => q.replaces && !!views.more?.sections[i]);
+  const sec = st.section ? views.section : repIdx >= 0 ? views.more!.sections[repIdx]! : undefined;
   const secPrims = sec
-    ? markText(sec.axis === "y" ? "front" : "right", clean(sec.front).filter((p) => p.layer === "VISIBLE" && !(p.t === "poly" && (primBox(p).x1 - primBox(p).x0 < 1e-6 || primBox(p).y1 - primBox(p).y0 < 1e-6))), texts)
+    ? markText(VIEW_OF_AXIS[sec.axis], clean(sec.front).filter((p) => p.layer === "VISIBLE" && !(p.t === "poly" && (primBox(p).x1 - primBox(p).x0 < 1e-6 || primBox(p).y1 - primBox(p).y0 < 1e-6))), texts)
     : [];
   const front = sec && sec.axis === "y" ? secPrims : frontFull;
   const right = sec && sec.axis === "x" ? secPrims : rightFull;
+  const topV = sec && sec.axis === "z" ? secPrims : top;
 
   const shown: Record<AnyView, boolean> = { front: st.views.front, top: st.views.top, right: st.views.right, left: st.views.left && !!leftView, back: st.views.back && !!backView, bottom: st.views.bottom && !!bottomView };
   const anyOrtho = shown.front || shown.top || shown.right || shown.left || shown.back || shown.bottom;
@@ -2791,7 +2831,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const data: Partial<Record<AnyView, { vis: Prim[]; hid: Prim[] }>> = {};
   const dimData = (ps: Prim[]) => ({ vis: ps.filter((p) => p.layer === "VISIBLE" && p.mark === undefined), hid: ps.filter((p) => p.layer === "HIDDEN" && p.mark === undefined) });
   if (shown.front) data.front = dimData(front);
-  if (shown.top) data.top = dimData(top);
+  if (shown.top) data.top = dimData(topV);
   if (shown.right) data.right = dimData(right);
   if (shown.left) data.left = dimData(leftView!);
   if (shown.back) data.back = dimData(backView!);
@@ -2866,13 +2906,17 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   for (const d of st.details) if (typeof d.sheet === "number" && d.sheet >= 1) holds.add(Math.min(N, Math.floor(d.sheet)) - 1);
   for (const n of st.notes ?? []) if (n.text.trim() && typeof n.sheet === "number" && n.sheet >= 1) holds.add(Math.min(N, Math.floor(n.sheet)) - 1);
   const floating = hasIso && isoPin === undefined ? 1 : 0;
-  const areaOf: Record<AnyView, number> = { front: geo.W * geo.H, top: geo.W * geo.D, right: geo.D * geo.H, left: geo.D * geo.H, back: geo.W * geo.H, bottom: geo.W * geo.D };
+  const areaOf: Record<AnyView, number> = { front: geoA.W * geoA.H, top: geoA.W * geoA.D, right: geoA.D * geoA.H, left: geoA.D * geoA.H, back: geoA.W * geoA.H, bottom: geoA.W * geoA.D };
   // A view on a sheet without the front view is labeled with its name, under its dimensions; the section has its own label.
-  const labeled = (v: AnyView, here: Set<AnyView>): boolean => anyOrtho && shown.front && v !== "front" && !here.has("front") && !(sec && sec.axis === "x" && v === "right");
+  const labeled = (v: AnyView, here: Set<AnyView>): boolean => anyOrtho && shown.front && v !== "front" && !here.has("front") && !(sec && VIEW_OF_AXIS[sec.axis] === v);
   // The section replaces the front view (a cut across y) or the right view (a cut across x). The cutting line stands in
   // the top view, else in the other of the two that shows the plane edge-on.
-  const secName: AnyView | undefined = sec && shown[sec.axis === "y" ? "front" : "right"] ? (sec.axis === "y" ? "front" : "right") : undefined;
-  const cutHost: AnyView | undefined = !secName ? undefined : shown.top ? "top" : secName === "front" ? (shown.right ? "right" : undefined) : shown.front ? "front" : undefined;
+  const secName: AnyView | undefined = sec && shown[VIEW_OF_AXIS[sec.axis]] ? VIEW_OF_AXIS[sec.axis] : undefined;
+  const hostOf = (sd: SectionData): AnyView | undefined => {
+    const list = HOSTS[sd.axis].filter((h) => shown[h]);
+    return (sd.walls?.length ? list.filter((h) => h === HOSTS[sd.axis][0]) : list)[0];
+  };
+  const cutHost: AnyView | undefined = !secName ? undefined : hostOf(sec!);
   const blocksOf = (k: number, w: number, h: number, notes: boolean) => {
     if (k) return contBlocks(w);
     const b = sheetBlocks(meta, st, w, h);
@@ -2892,7 +2936,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const under = (v: AnyView) => (labeled(v, here) ? LABEL_ROOM : v === secName ? LABEL_ROOM + (cutHost && !here.has(cutHost) ? TITLE_LINE : 0) : 0);
     const dp = members.some((v) => under(v) > 0) ? (Object.fromEntries(ALL_VIEWS.map((v) => [v, { ...d0[v], bottom: d0[v].bottom + under(v) }])) as Depths) : d0;
     const sub = Object.fromEntries(ALL_VIEWS.map((v) => [v, here.has(v)])) as Record<AnyView, boolean>;
-    return arrange(sh, s, geo, dp, sub, (w, h) => blockList(blocksOf(k, w, h, notes)), loose);
+    return arrange(sh, s, geoA, dp, sub, (w, h) => blockList(blocksOf(k, w, h, notes)), loose);
   };
   interface Spread {
     sheetOf: Record<AnyView, number>;
@@ -3070,7 +3114,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
         const space = new FreeSpace(sheet.w, sheet.h);
         for (const b of blockList(k ? contBlocks(sheet.w) : blocks)) space.box(b.x0 - 5, b.y0 - 5, b.x1 + 5, b.y1 + 5);
         for (const b of p.parts) space.box(b.x0 - GAP_X / 2, b.y0 - GAP_Y / 2, b.x1 + GAP_X / 2, b.y1 + GAP_Y / 2);
-        const front: Box | null = membersOf(k).includes("front") ? { x0: p.X0, y0: p.Y0, x1: p.X0 + geo.W * s, y1: p.Y0 + geo.H * s } : null;
+        const front: Box | null = membersOf(k).includes("front") ? { x0: p.X0, y0: p.Y0, x1: p.X0 + geoA.W * s, y1: p.Y0 + geoA.H * s } : null;
         let dropped = false;
         for (const v of mine) {
           const asked = typeof viewScaleOf(v) === "number";
@@ -3167,6 +3211,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const placed: Placed[] = [];
   // The frames of all the sheets, to find a view by name.
   const frames: Sheet["frames"] = [];
+  /** The lines of each view as drawn, with the breaks closed up, in the coordinates the view has before its break. */
+  const closedUp = new Map<AnyView, Prim[]>();
   const mk = (name: AnyView, ps: Prim[], refU: number, refV: number, [x0, y0]: V2): void => {
     use(sheetOf[name]);
     c.grp = `view:${name}`;
@@ -3178,23 +3224,37 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const fr = { name, u0: refU, v0: refV, x: ox, y: oy, s: sv, box: { x0: 0, y0: 0, x1: 0, y1: 0 } };
     frames.push(fr);
     P.frames.push(fr);
+    // A break leaves out a stretch: the lines close up, and the maps of the view take the same step.
+    const brk = breaksOf(name);
+    if (brk.u) ps = breakPrims(ps, 0, brk.u);
+    if (brk.v) ps = breakPrims(ps, 1, brk.v);
+    closedUp.set(name, ps);
     const moved = ps.map((p) => place(p, { x0: refU, y0: refV }, sv, ox, oy));
-    const tu = (u: number) => (u - refU) * sv + ox;
-    const tv = (v: number) => (v - refV) * sv + oy;
+    const tu = (u: number) => (squeeze(u, brk.u) - refU) * sv + ox;
+    const tv = (v: number) => (squeeze(v, brk.v) - refV) * sv + oy;
     const pv: Placed = { name, pg: P.k, s: sv, tu, tv, pb: { x0: tu(rg.u[0]), x1: tu(rg.u[1]), y0: tv(rg.v[0]), y1: tv(rg.v[1]) }, prims: moved.filter((p) => p.mark === undefined), marks: moved.filter((p) => p.mark !== undefined) };
     fr.box = { ...pv.pb };
     P.handles.push({ grp: c.grp, box: { ...pv.pb }, drag: "xy", scale: sv });
     placed.push(pv);
     moved.forEach((p) => c.add(p));
+    // The break lines stand where the two ends of the part meet the gap.
+    for (const [d, b] of [["u", brk.u], ["v", brk.v]] as const) {
+      if (!b) continue;
+      for (const z of [b.z0, b.z1]) {
+        const lo = d === "u" ? pv.pb.y0 : pv.pb.x0;
+        const hi = d === "u" ? pv.pb.y1 : pv.pb.x1;
+        c.add({ t: "poly", pts: breakLine(d === "u" ? tu(z) : tv(z), lo - 1.5, hi + 1.5, d === "u"), closed: false, layer: "BREAK" }, false);
+      }
+    }
   };
   if (shown.front) mk("front", front, ext.x0, ext.z0, at.front);
-  if (shown.top) mk("top", top, ext.x0, ext.y0, at.top);
+  if (shown.top) mk("top", topV, ext.x0, ext.y0, at.top);
   if (shown.right) mk("right", right, ext.y0, ext.z0, at.right);
   if (shown.left) mk("left", leftView!, -ext.y1, ext.z0, at.left);
   if (shown.back) mk("back", backView!, -ext.x1, ext.z0, at.back);
   if (shown.bottom) mk("bottom", bottomView!, ext.x0, -ext.y1, at.bottom);
   const pvOf = (n: AnyView) => placed.find((p) => p.name === n);
-  const viewPrims = (n: AnyView): Prim[] => (n === "front" ? front : n === "top" ? top : n === "right" ? right : n === "left" ? leftView ?? [] : n === "back" ? backView ?? [] : bottomView ?? []);
+  const viewPrims = (n: AnyView): Prim[] => (n === "front" ? front : n === "top" ? topV : n === "right" ? right : n === "left" ? leftView ?? [] : n === "back" ? backView ?? [] : bottomView ?? []);
 
   // Center marks of circles: a solid cross at the center and, round a circle large enough, center-line arms past a
   // gap that reach CM_OVER beyond the circle. A small circle gets the cross alone, reaching CM_OVER beyond it.
@@ -3254,66 +3314,71 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
   const crossRefs: { k: number; grp: string; near: V2[]; s: string }[] = [];
   /** Where the far end of a cross-reference stands: its sheet, and its zone when the sheets have zones. */
   const whereIs = (k: number, p: V2) => `SHEET ${k + 1}${st.zones ? `, ZONE ${zoneAt(sheet.w, sheet.h, p)}` : ""}`;
+  let extrasInfo: Sheet["extras"];
   let secFrom = ""; // the line under the section label when the cutting line stands on another sheet
+
+  /**
+   * The cutting line of a section on the view `hostName`, which shows the plane edge-on: phantom dashes, with a step at
+   * each wall of an offset section, and an arrow and the letter at each end (ASME Y14.3). Returns where the letters
+   * stand, and on a sheet apart from the section, the line under the section label.
+   */
+  const cutOn = (sd: SectionData, hostName: AnyView | undefined, letter: string): { letters: V2[]; pg: number; grp: string; mid: V2; dir: V2 } | null => {
+    const host = hostName ? pvOf(hostName) : undefined;
+    const line = host && (hostName === "front" || hostName === "top" || hostName === "right") ? cutLine(sd, hostName, host, 4) : null;
+    if (!host || !line) return null;
+    use(host.pg);
+    c.grp = `view:${host.name}`;
+    for (const [a, b] of phantomDashes(line.pts)) c.add({ t: "line", a, b, layer: "CUTTING" });
+    // Arrows at both ends point the way the section is viewed; the letter stands beyond each.
+    const letters: V2[] = [];
+    const aw = textWidth(letter, VIEW_H);
+    for (const end of [line.pts[0], line.pts[line.pts.length - 1]]) {
+      const ar = cutArrow(end, line.dir, aw, CAP * VIEW_H);
+      c.add({ t: "line", a: ar.shaft[0], b: ar.shaft[1], layer: "CUTTING" });
+      c.add({ t: "tri", pts: ar.head, layer: "CUTTING" }, false);
+      const horizontal = Math.abs(line.dir[0]) > 0.5;
+      const [lx, ly] = ar.letter;
+      if (horizontal) c.add({ t: "text", p: [lx + (line.dir[0] < 0 ? aw / 2 : -aw / 2), ly - (CAP * VIEW_H) / 2], h: VIEW_H, s: letter, align: line.dir[0] < 0 ? "r" : "l", layer: "CUTTING" });
+      else c.add({ t: "text", p: [lx, ly - (CAP * VIEW_H) / 2], h: VIEW_H, s: letter, align: "c", layer: "CUTTING" });
+      letters.push([lx, ly]);
+    }
+    return { letters, pg: host.pg, grp: c.grp, mid: [(line.pts[0][0] + line.pts[line.pts.length - 1][0]) / 2, (line.pts[0][1] + line.pts[line.pts.length - 1][1]) / 2], dir: line.dir };
+  };
+  /** A cutting line or view arrow on sheet `pg` and the view it belongs to on sheet `at.pg`: the cross-references of each (ASME Y14.3). */
+  const refer = (done: { letters: V2[]; pg: number; grp: string; mid: V2 }, at: { pg: number; at: V2 }): string => {
+    if (done.pg === at.pg) return "";
+    crossRefs.push({ k: done.pg, grp: done.grp, near: done.letters, s: `SEE ${whereIs(at.pg, at.at)}` });
+    return `FROM ${whereIs(done.pg, done.mid)}`;
+  };
+  /** The hatching of the cut faces of a section in the view `pf`, with the stretch of a break left out. */
+  const hatchSection = (sd: SectionData, pf: Placed, brk: { u?: ReturnType<typeof breaksOf>["u"]; v?: ReturnType<typeof breaksOf>["v"] }) => {
+    if (!brk.u && !brk.v) {
+      const segs: Seg[] = [];
+      for (const poly of sd.boundary) for (let i = 0; i + 1 < poly.length; i++) segs.push([[pf.tu(poly[i][0]), pf.tv(poly[i][1])], [pf.tu(poly[i + 1][0]), pf.tv(poly[i + 1][1])]]);
+      for (const [a, b] of hatchLines(segs, 3)) c.add({ t: "line", a, b, layer: "HATCH" }, false);
+      return;
+    }
+    // With a break, the lines are found on the whole section and the stretch is left out of them.
+    const segs: Seg[] = [];
+    for (const poly of sd.boundary) for (let i = 0; i + 1 < poly.length; i++) segs.push([poly[i], poly[i + 1]]);
+    let lines: Prim[] = hatchLines(segs, 3 / pf.s).map(([a, b]) => ({ t: "line", a, b, layer: "HATCH" }));
+    if (brk.u) lines = breakPrims(lines, 0, brk.u);
+    if (brk.v) lines = breakPrims(lines, 1, brk.v);
+    const rg = rangeOf(pf.name, ext);
+    const lu = (q: number) => pf.tu(rg.u[0]) + (q - rg.u[0]) * pf.s;
+    const lv = (q: number) => pf.tv(rg.v[0]) + (q - rg.v[0]) * pf.s;
+    for (const l of lines) if (l.t === "line") c.add({ ...l, a: [lu(l.a[0]), lv(l.a[1])], b: [lu(l.b[0]), lv(l.b[1])] }, false);
+  };
 
   // Section: hatching, and the cutting line in a view that shows the plane edge-on. The label goes under the section
   // view once its dimensions are in place.
   const secView = secName ? pvOf(secName) : undefined;
   if (sec && secView) {
-    const pf = secView;
-    use(pf.pg);
-    c.grp = `view:${pf.name}`;
-    const segs: Seg[] = [];
-    for (const poly of sec.boundary) for (let i = 0; i + 1 < poly.length; i++) segs.push([[pf.tu(poly[i][0]), pf.tv(poly[i][1])], [pf.tu(poly[i + 1][0]), pf.tv(poly[i + 1][1])]]);
-    for (const [a, b] of hatchLines(segs, 3)) c.add({ t: "line", a, b, layer: "HATCH" }, false);
-    // The plane is a horizontal line in the top view for a cut normal to y and a vertical line there for a cut normal
-    // to x. The right view shows a y cut as a vertical line, the front view an x cut. Arrows point the way the
-    // section is viewed: toward +y for the front view, toward -x for the right view.
-    const hostPv = cutHost ? pvOf(cutHost) : undefined;
-    const horizontal = sec.axis === "y" && cutHost === "top";
-    const host = hostPv ? { pv: hostPv, horizontal, along: sec.axis === "y" ? 1 : -1, at: horizontal ? hostPv.tv(sec.cut) : hostPv.tu(sec.cut) } : null;
-    if (host) {
-      use(host.pv.pg);
-      c.grp = `view:${host.pv.name}`;
-      const P = (al: number, cr: number): V2 => (host.horizontal ? [al, cr] : [cr, al]);
-      const lo = host.horizontal ? host.pv.pb.x0 - 4 : host.pv.pb.y0 - 4;
-      const hi = host.horizontal ? host.pv.pb.x1 + 4 : host.pv.pb.y1 + 4;
-      const at = host.at;
-      // Phantom line: long dash, then two short dashes, with gaps between.
-      let x = lo;
-      let k = 0;
-      while (x < hi - 1e-6) {
-        const len = k % 3 === 0 ? 6.35 : 1.27;
-        const e = Math.min(hi, x + len);
-        c.add({ t: "line", a: P(x, at), b: P(e, at), layer: "CUTTING" });
-        x = e + 1.27;
-        k++;
-      }
-      // Arrows at both ends, pointing along `along` on the cross axis (up or right for +, down or left for -).
-      // The horizontal cut in the top view puts the arrows above (+y); a vertical cut puts them to the side.
-      const sgn = host.along;
-      const letters: V2[] = [];
-      const aw = textWidth("A", VIEW_H);
-      for (const xe of [lo, hi]) {
-        const base = at + sgn * 6;
-        const tip = at + sgn * 10.6;
-        c.add({ t: "line", a: P(xe, at), b: P(xe, base) , layer: "CUTTING" });
-        c.add({ t: "tri", pts: [P(xe, tip), P(xe - 0.7, base), P(xe + 0.7, base)], layer: "CUTTING" }, false);
-        const lab = P(xe, at + sgn * 12);
-        // The letter sits beyond the arrow; for a vertical line pointing left it is right-aligned.
-        if (host.horizontal) {
-          c.add({ t: "text", p: [lab[0], lab[1]], h: VIEW_H, s: "A", align: "c", layer: "CUTTING" });
-          letters.push([lab[0], lab[1] + (CAP * VIEW_H) / 2]);
-        } else {
-          c.add({ t: "text", p: [lab[0] + (sgn < 0 ? -1 : 1) * 0.5, lab[1] - (CAP * VIEW_H) / 2], h: VIEW_H, s: "A", align: sgn < 0 ? "r" : "l", layer: "CUTTING" });
-          letters.push([lab[0] + (sgn < 0 ? -1 : 1) * (0.5 + aw / 2), lab[1]]);
-        }
-      }
-      if (host.pv.pg !== pf.pg) {
-        crossRefs.push({ k: host.pv.pg, grp: c.grp, near: letters, s: `SEE ${whereIs(pf.pg, [(pf.pb.x0 + pf.pb.x1) / 2, (pf.pb.y0 + pf.pb.y1) / 2])}` });
-        secFrom = `FROM ${whereIs(host.pv.pg, P((lo + hi) / 2, at))}`;
-      }
-    }
+    use(secView.pg);
+    c.grp = `view:${secView.name}`;
+    hatchSection(sec, secView, breaksOf(secView.name));
+    const done = cutOn(sec, cutHost, "A");
+    if (done) secFrom = refer(done, { pg: secView.pg, at: [(secView.pb.x0 + secView.pb.x1) / 2, (secView.pb.y0 + secView.pb.y1) / 2] });
   }
 
   // Dimension stacks.
@@ -3606,10 +3671,12 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       c.grp = grp;
       const ox = spot.x + w / 2;
       const oy = spot.y + gap + labH + 3 + R;
-      const toDetail = (p: Prim) => place(p, { x0: d.c[0], y0: d.c[1] }, ks, ox, oy);
-      for (const p of clipToCircle(viewPrims(d.view), d.c, d.r)) c.add(toDetail(p));
+      // On a view with a break, the circle is where the closed-up lines are.
+      const dc: V2 = [squeeze(d.c[0], breaksOf(d.view).u), squeeze(d.c[1], breaksOf(d.view).v)];
+      const toDetail = (p: Prim) => place(p, { x0: dc[0], y0: dc[1] }, ks, ox, oy);
+      for (const p of clipToCircle(closedUp.get(d.view) ?? viewPrims(d.view), dc, d.r)) c.add(toDetail(p));
       // A detail of the section keeps its hatching.
-      if (sec && secView && secView.name === d.view) {
+      if (sec && secView && secView.name === d.view && !breaksOf(d.view).u && !breaksOf(d.view).v) {
         const segs: Seg[] = [];
         for (const poly of sec.boundary) for (let i = 0; i + 1 < poly.length; i++) segs.push([[(poly[i][0] - d.c[0]) * ks + ox, (poly[i][1] - d.c[1]) * ks + oy], [(poly[i + 1][0] - d.c[0]) * ks + ox, (poly[i + 1][1] - d.c[1]) * ks + oy]]);
         const lines: Prim[] = hatchLines(segs, 3).map(([a, b]) => ({ t: "line", a, b, layer: "HATCH" }));
@@ -3632,6 +3699,180 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       }
       if (from) crossRefs.push({ k: pv.pg, grp: `view:${pv.name}`, near: [letterAt(d)], s: `SEE ${whereIs(dk, [ox, oy])}` });
     }
+  }
+
+  // More views (drawviews.ts): sections added to the list, which stand out of projection under their names, and auxiliary
+  // views. The cutting line or view arrow goes on its host view first, so that the views placed next keep clear of it.
+  // A view is placed in the free space nearest the way its arrows point, on the sheet of its host unless put on another.
+  if (!asm && views.more) {
+    const more = views.more;
+    const letters = [...(sec ? [] : ["A"]), ...DETAIL_LETTERS.slice(st.details.length + grooveDetails.size)];
+    let nextLetter = 0;
+    const letterOf = new Map<string, string>();
+    interface Made {
+      grp: string;
+      label: string;
+      alias: AnyView;
+      prims: Prim[];
+      /** The box of the lines in the coordinates of the view, and the dimensions on each side. */
+      box: Box;
+      stacks: Record<Side, Item[]>;
+      depth: Record<Side, number>;
+      host: Placed;
+      home: V2;
+      pin?: number;
+      at?: V2;
+      cut: { letters: V2[]; pg: number; grp: string; mid: V2 };
+      hatch?: SectionData;
+      key: string;
+    }
+    const made: Made[] = [];
+    const visibleOnly = (ps: Prim[]) => clean(ps).filter((p) => p.layer === "VISIBLE" && !(p.t === "poly" && (primBox(p).x1 - primBox(p).x0 < 1e-6 || primBox(p).y1 - primBox(p).y0 < 1e-6)));
+    const emptyStacks = (): Record<Side, Item[]> => ({ left: [], right: [], top: [], bottom: [] });
+    /** The dimensions of a view of its own: those no other view gives, with their keys marked for the view, less the hidden. */
+    const keep = (i: number, alias: AnyView, items: Record<Side, Item[]>, tag: string): Record<Side, Item[]> => {
+      const own = tag === "xa"; // the sizes of an auxiliary view are in its own axes, not those of the part
+      const out = emptyStacks();
+      const tol = 1e-4 * Math.hypot(geo.W, geo.D, geo.H);
+      for (const sd of SIDES) {
+        out[sd] = items[sd]
+          .filter((it) => it.kind !== "overall")
+          .filter((it) => own || !spansOf(alias, sd, it).every((sp) => cover.lin.some((l) => l.axis === sp.axis && Math.abs(l.a - sp.a) < tol && Math.abs(l.b - sp.b) < tol)))
+          .map((it) => ({ ...it, ...(it.key ? { key: `${tag}${i}:${it.key}` } : {}) }))
+          .filter((it) => {
+            if (!it.key || !st.overrides[it.key]?.hidden) return true;
+            hiddenDims.push({ key: it.key, desc: it.desc, text: labelPlain(itemLabel({ ...it, key: undefined }, st)) });
+            return false;
+          });
+      }
+      return out;
+    };
+    const depthOf = (stacks: Record<Side, Item[]>, rg: { u: [number, number]; v: [number, number] }) => {
+      const d = {} as Record<Side, number>;
+      for (const sd of SIDES) d[sd] = sideDepth(stacks[sd], (sd === "top" || sd === "bottom" ? rg.u : rg.v)[0], st, s, sd === "top" || sd === "bottom");
+      return d;
+    };
+    st.sections.forEach((sv, i) => {
+      if (i === repIdx) return;
+      const sd = more.sections[i];
+      const letter = letters[nextLetter++] ?? "?";
+      letterOf.set(`s${i}`, letter);
+      if (!sd) return;
+      const hostName = hostOf(sd);
+      const host = hostName ? pvOf(hostName) : undefined;
+      const cut = host ? cutOn(sd, hostName, letter) : null;
+      if (!host || !cut) return;
+      const alias = VIEW_OF_AXIS[sd.axis];
+      const prims = visibleOnly(sd.front);
+      const rg = rangeOf(alias, ext);
+      let stacks = emptyStacks();
+      try {
+        stacks = keep(i, alias, extract({ [alias]: dimData(prims) }, ext, st, holeDias, views.inv).stacks[alias], "xs");
+      } catch {
+        /* the view is drawn without dimensions */
+      }
+      made.push({ grp: `xs:${i}`, label: `SECTION ${letter}-${letter}`, alias, prims, box: { x0: rg.u[0], x1: rg.u[1], y0: rg.v[0], y1: rg.v[1] }, stacks, depth: depthOf(stacks, rg), host, home: cut.dir, pin: sv.sheet, at: sv.at, cut, hatch: sd, key: `${i}` });
+    });
+    st.auxViews.forEach((av, i) => {
+      const ad = more.aux[i];
+      const letter = letters[nextLetter++] ?? "?";
+      letterOf.set(`a${i}`, letter);
+      const host = ad ? pvOf(ad.parent) : undefined;
+      if (!ad || !host) return;
+      // The view arrow on the parent, aimed at the trace of the face and square to it.
+      const pa = PARENT_UV[ad.parent];
+      const p0: V2 = [host.tu(av.c[0] * pa.r[0] + av.c[1] * pa.r[1] + av.c[2] * pa.r[2]), host.tv(av.c[0] * pa.u[0] + av.c[1] * pa.u[1] + av.c[2] * pa.u[2])];
+      use(host.pg);
+      c.grp = `view:${host.name}`;
+      const out = ad.toward;
+      const end: V2 = [p0[0] + out[0] * 12.6, p0[1] + out[1] * 12.6];
+      const aw = textWidth(letter, VIEW_H);
+      const ar = cutArrow(end, [-out[0], -out[1]], aw, CAP * VIEW_H);
+      c.add({ t: "line", a: ar.shaft[0], b: ar.shaft[1], layer: "CUTTING" });
+      c.add({ t: "tri", pts: ar.head, layer: "CUTTING" }, false);
+      const ext1 = Math.abs(out[0]) > 0.5 ? aw / 2 + 0.5 : (CAP * VIEW_H) / 2;
+      const lp: V2 = [end[0] + out[0] * (1.5 + ext1), end[1] + out[1] * (1.5 + ext1)];
+      c.add({ t: "text", p: [lp[0], lp[1] - (CAP * VIEW_H) / 2], h: VIEW_H, s: letter, align: "c", layer: "CUTTING" });
+      const prims = visibleOnly(ad.prims);
+      if (!prims.length) return;
+      const box = boxOf(prims);
+      const stacks = emptyStacks();
+      const f = ad.face;
+      if (f && f.u1 - f.u0 > 0.01 && f.v1 - f.v0 > 0.01) {
+        stacks.bottom.push({ key: "w", kind: "size", desc: `True width of the face of view ${letter}`, a: f.u0, b: f.u1, value: f.u1 - f.u0, ea: f.v0, eb: f.v0 });
+        stacks.right.push({ key: "h", kind: "size", desc: `True height of the face of view ${letter}`, a: f.v0, b: f.v1, value: f.v1 - f.v0, ea: f.u1, eb: f.u1 });
+      }
+      const kept = keep(i, "front", stacks, "xa");
+      made.push({ grp: `xa:${i}`, label: `VIEW ${letter}`, alias: "front", prims, box, stacks: kept, depth: depthOf(kept, { u: [box.x0, box.x1], v: [box.y0, box.y1] }), host, home: out, pin: av.sheet, at: av.at, cut: { letters: [], pg: host.pg, grp: `view:${host.name}`, mid: p0 }, key: `a${i}` });
+    });
+    const spaces = new Map<number, FreeSpace>();
+    const shownKeys = new Set<string>();
+    let noRoom = false;
+    for (const m of made) {
+      const dk = typeof m.pin === "number" && m.pin >= 1 ? Math.min(N, Math.floor(m.pin)) - 1 : m.host.pg;
+      if (!spaces.has(dk)) spaces.set(dk, freeSpace(dk));
+      const space = spaces.get(dk)!;
+      const rg = { u: [m.box.x0, m.box.x1] as [number, number], v: [m.box.y0, m.box.y1] as [number, number] };
+      const d = m.depth;
+      const lines = [{ s: m.label, h: VIEW_H }];
+      const apart = dk !== m.host.pg;
+      const labH = LABEL_GAP + CAP * VIEW_H + (apart ? TITLE_LINE : 0) + 3;
+      const gap = 3;
+      const vw = (rg.u[1] - rg.u[0]) * s;
+      const vh = (rg.v[1] - rg.v[0]) * s;
+      const w = Math.max(vw + d.left + d.right, textWidth(m.label, VIEW_H)) + 2 * gap;
+      const hgt = vh + d.top + d.bottom + labH + 2 * gap;
+      const hc: V2 = [(m.host.pb.x0 + m.host.pb.x1) / 2, (m.host.pb.y0 + m.host.pb.y1) / 2];
+      const far = Math.abs(m.home[0]) * ((m.host.pb.x1 - m.host.pb.x0) / 2 + w / 2) + Math.abs(m.home[1]) * ((m.host.pb.y1 - m.host.pb.y0) / 2 + hgt / 2) + 20;
+      const home: V2 = [hc[0] + m.home[0] * far, hc[1] + m.home[1] * far];
+      const spot = m.at ? { x: m.at[0] - w / 2, y: m.at[1] - hgt / 2, clear: true } : space.find(w, hgt, sheetArea, (x, y) => Math.hypot(x + w / 2 - home[0], y + hgt / 2 - home[1]) / 1000);
+      if (!spot || !spot.clear) noRoom = true;
+      if (!spot) {
+        detailsFit = false;
+        continue;
+      }
+      if (!spot.clear) detailsFit = false;
+      shownKeys.add(m.key);
+      use(dk);
+      c.grp = m.grp;
+      const ox = spot.x + gap + d.left + (w - 2 * gap - vw - d.left - d.right) / 2;
+      const oy = spot.y + gap + labH + d.bottom;
+      const tu = (u: number) => (u - rg.u[0]) * s + ox;
+      const tv = (v: number) => (v - rg.v[0]) * s + oy;
+      const prims = m.prims.map((p) => place(p, { x0: rg.u[0], y0: rg.v[0] }, s, ox, oy));
+      prims.forEach((p) => c.add(p));
+      const pb: Box = { x0: tu(rg.u[0]), x1: tu(rg.u[1]), y0: tv(rg.v[0]), y1: tv(rg.v[1]) };
+      const pv: Placed = { name: m.alias, pg: dk, s, tu, tv, pb, prims };
+      if (m.hatch) hatchSection(m.hatch, pv, {});
+      for (const sd of SIDES) {
+        emitSide(c, pv, sd, m.stacks[sd], st, s, ext);
+        if (m.hatch) for (const it of m.stacks[sd]) if (it.key) for (const sp of spansOf(m.alias, sd, it)) cover.lin.push({ ...sp, key: it.key });
+      }
+      const from = refer(m.cut, { pg: dk, at: [(pb.x0 + pb.x1) / 2, (pb.y0 + pb.y1) / 2] });
+      const all = [...lines, ...(from ? [{ s: from, h: TEXT_H }] : [])];
+      let y = lowUnder(pv, Math.max(...all.map((l) => textWidth(l.s, l.h))) / 2 + 2) - LABEL_GAP - CAP * VIEW_H;
+      for (const l of all) {
+        c.add({ t: "text", p: [(pb.x0 + pb.x1) / 2, y], h: l.h, s: l.s, align: "c", layer: "TITLE" });
+        y -= TITLE_LINE;
+      }
+      const b: Box = { x0: spot.x, y0: spot.y, x1: spot.x + w, y1: spot.y + hgt };
+      space.box(b.x0, b.y0, b.x1, b.y1);
+      detailBoxes[dk].push(b);
+      P.handles.push({ grp: m.grp, box: b, drag: "xy" });
+    }
+    // For the dialog: what each section and view came to.
+    const [blo, bhi] = [lo3, hi3];
+    extrasInfo = {
+      ...(noRoom ? { short: true } : {}),
+      sections: st.sections.map((sv, i) => {
+        const pl = sectionPlanes(sv, more.box.lo, more.box.hi);
+        const k = pl.axis;
+        return { offset: pl.legs[0] - (more.box.lo[k] + more.box.hi[k]) / 2, limit: pl.limit, shown: i === repIdx ? !!secName : shownKeys.has(String(i)), letter: i === repIdx ? "A" : letterOf.get(`s${i}`) ?? "", run: pl.run, mid: (pl.run[0] + pl.run[1]) / 2 };
+      }),
+      aux: st.auxViews.map((_, i) => ({ shown: shownKeys.has(`a${i}`), letter: letterOf.get(`a${i}`) ?? "" })),
+      faces: more.faces,
+      box: { lo: blo, hi: bhi },
+    };
   }
 
   // Isometric view in the free corner of its sheet, visible lines only, beside any detail views there.
@@ -4794,7 +5035,7 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     sheetNo: pg.k + 1,
     sheetCount: N,
   }));
-  return { ...out[0], ...(N > 1 ? { more: out.slice(1) } : {}), section: sec ? { axis: sec.axis, offset: sec.cut - (sec.lo + sec.hi) / 2, limit: Math.max(0, (sec.hi - sec.lo) / 2 - Math.max(0.01, 1e-4 * (sec.hi - sec.lo))) } : undefined };
+  return { ...out[0], ...(N > 1 ? { more: out.slice(1) } : {}), ...(extrasInfo ? { extras: extrasInfo } : {}), section: st.section && sec ? { axis: sec.axis, offset: sec.cut - (sec.lo + sec.hi) / 2, limit: Math.max(0, (sec.hi - sec.lo) / 2 - Math.max(0.01, 1e-4 * (sec.hi - sec.lo))) } : undefined };
 }
 
 // ---------- engine-facing entry points ----------
@@ -4937,7 +5178,7 @@ const sectionCache = new WeakMap<object, Map<string, SectionData | null>>();
  * views and the section on request. With `fast` (a deflection, mm) the views are found on a mesh, visible lines only,
  * as for a whole assembly.
  */
-export function projectViews(body: any, opts: { section?: boolean; axis?: "x" | "y"; offset?: number; left?: boolean; back?: boolean; bottom?: boolean; fast?: number } = {}): ViewPrims {
+export function projectViews(body: any, opts: { section?: boolean; axis?: "x" | "y" | "z"; offset?: number; left?: boolean; back?: boolean; bottom?: boolean; fast?: number; sections?: SectionView[]; aux?: AuxView[] } = {}): ViewPrims {
   if (!body) throw new Error("Nothing to export");
   const fast = opts.fast;
   const proj = (view: string) => (fast ? projectionPrimsFast(body, view, fast) : projectionPrims(body, view));
@@ -4959,7 +5200,8 @@ export function projectViews(body: any, opts: { section?: boolean; axis?: "x" | 
   if (opts.left && !v.left) v.left = proj("right");
   if (opts.back && !v.back) v.back = proj("back");
   if (opts.bottom && !v.bottom) v.bottom = proj("top");
-  if (!opts.section) return v;
+  const more = !fast ? moreViews(body, opts.sections ?? [], opts.aux ?? []) : undefined;
+  if (!opts.section) return more ? { ...v, more } : v;
   const axis = opts.axis ?? "y";
   const k = axis === "y" ? 1 : 0;
   const [bmin, bmax] = body.boundingBox.bounds as [number[], number[]];
@@ -4967,8 +5209,35 @@ export function projectViews(body: any, opts: { section?: boolean; axis?: "x" | 
   const cache = sectionCache.get(body) ?? new Map<string, SectionData | null>();
   sectionCache.set(body, cache);
   const key = `${axis}:${at.toFixed(4)}`;
-  if (!cache.has(key)) cache.set(key, sectionData(body, axis, opts.offset ?? 0));
-  return { ...v, section: cache.get(key) ?? undefined };
+  if (!cache.has(key)) cache.set(key, axis === "z" ? sectionProjection(body, { axis, offset: opts.offset ?? 0 }) : sectionData(body, axis, opts.offset ?? 0));
+  return { ...v, section: cache.get(key) ?? undefined, ...(more ? { more } : {}) };
+}
+
+const moreCache = new WeakMap<object, Map<string, SectionData | AuxData | null>>();
+/** The sections and auxiliary views of the settings, found once for each body and kept (a move on the sheet does not cut the part again). */
+function moreViews(body: any, sections: SectionView[], aux: AuxView[]): NonNullable<ViewPrims["more"]> {
+  const cache = moreCache.get(body) ?? new Map<string, SectionData | AuxData | null>();
+  moreCache.set(body, cache);
+  const get = <T extends SectionData | AuxData>(key: string, make: () => T | null): T | null => {
+    if (!cache.has(key)) {
+      if (cache.size >= 24) cache.delete(cache.keys().next().value!);
+      let v: T | null = null;
+      try {
+        v = make();
+      } catch {
+        v = null;
+      }
+      cache.set(key, v);
+    }
+    return cache.get(key) as T | null;
+  };
+  const [lo, hi] = body.boundingBox.bounds as [V3, V3];
+  return {
+    sections: sections.map((q) => get(`s|${q.axis}|${q.offset}|${JSON.stringify(q.steps ?? [])}`, () => sectionProjection(body, q))),
+    aux: aux.map((q) => get(`a|${q.n.join(",")}|${q.c.join(",")}`, () => auxProjection(body, q))),
+    faces: inclinedFaces(body),
+    box: { lo, hi },
+  };
 }
 
 const isoCamera = () => new R.ProjectionCamera([0, 0, 0], [1, -1, 1], [1, 1, 0]);
@@ -5132,7 +5401,7 @@ export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<Drawi
         isoOnlyCache.set(body, v);
         return v;
       })())
-    : viewsOf(body, { section: st.section, axis: st.sectionAxis, offset: st.sectionOffset, left: st.views.left, back: st.views.back, bottom: st.views.bottom, fast });
+    : viewsOf(body, { section: st.section, axis: st.sectionAxis, offset: st.sectionOffset, left: st.views.left, back: st.views.back, bottom: st.views.bottom, fast, sections: st.sections, aux: st.auxViews });
   const shade = shaded && body && st.views.iso ? (px: number) => shadeOf(body, px) : undefined;
   return { ...layoutSheet({ ...views, ...(inv ? { inv } : {}), ...(shade ? { shade } : {}) }, m, st), views: { ...st.views } };
 }
@@ -5165,7 +5434,7 @@ function thinViews(body: any, meta: PartMeta, st: DrawingSettings, inv: Inventor
 export interface CheckRow {
   id: string;
   text: string;
-  fix?: { label: string; views?: Partial<DrawingSettings["views"]>; show?: string; section?: "x" | "y"; sheet?: SheetSize; detail?: DetailView; addSheet?: boolean };
+  fix?: { label: string; views?: Partial<DrawingSettings["views"]>; show?: string; section?: "x" | "y"; sheet?: SheetSize; detail?: DetailView; addSheet?: boolean; addSection?: SectionView };
   /** What to try by hand when no change the check can make calls the item out. */
   hint?: string;
 }
@@ -5220,6 +5489,17 @@ export function drawingCheck(body: any, meta: PartMeta, settings: Partial<Drawin
       if (rows.find((r) => r.id === g.id)?.fix) break;
     }
   }
+  // The depth of a blind hole: a section through its axis, along the first axis across it whose view the sheet shows.
+  for (const g of gaps) {
+    const round = g.round;
+    if (!g.id.endsWith(":depth") || !round || rows.find((r) => r.id === g.id)?.fix) continue;
+    const [lo, hi] = inv.lo.length ? [inv.lo, inv.hi] : [[0, 0, 0], [0, 0, 0]];
+    for (const axis of [1, 0, 2].filter((k) => k !== round.axis)) {
+      const sv: SectionView = { axis: (["x", "y", "z"] as const)[axis], offset: round.c[axis] - (lo[axis] + hi[axis]) / 2 };
+      attempt({ sections: [...st.sections, sv] }, { label: "Add Section", addSection: sv });
+      if (rows.find((r) => r.id === g.id)?.fix) break;
+    }
+  }
   // A larger sheet of the same series, at the same scale: more room between the views.
   const series = SHEETS.filter((q) => /^A\d$/.test(q.size) === /^A\d$/.test(first.size));
   const bigger = series[series.findIndex((q) => q.size === first.size) + 1];
@@ -5261,15 +5541,15 @@ function checkHint(id: string, st: DrawingSettings): string {
  * sheet out again without projecting the part again. A few section choices are kept for each body.
  */
 const projections = new WeakMap<object, Map<string, ViewPrims>>();
-function viewsOf(body: any, opts: { section: boolean; axis: "x" | "y"; offset: number; left: boolean; back: boolean; bottom: boolean; fast?: number }): ViewPrims {
+function viewsOf(body: any, opts: { section: boolean; axis: "x" | "y" | "z"; offset: number; left: boolean; back: boolean; bottom: boolean; fast?: number; sections?: SectionView[]; aux?: AuxView[] }): ViewPrims {
   if (!body || typeof body !== "object") return projectViews(body, opts);
-  const key = `${opts.section ? `${opts.axis}|${opts.offset}` : "-"}|${opts.left ? "L" : ""}${opts.back ? "B" : ""}${opts.bottom ? "U" : ""}${opts.fast ? `|F${opts.fast}` : ""}`;
+  const key = `${opts.section ? `${opts.axis}|${opts.offset}` : "-"}|${opts.left ? "L" : ""}${opts.back ? "B" : ""}${opts.bottom ? "U" : ""}${opts.fast ? `|F${opts.fast}` : ""}|${JSON.stringify([opts.sections?.map((q) => [q.axis, q.offset, q.steps]), opts.aux?.map((q) => [q.c, q.n])])}`;
   const kept = projections.get(body) ?? new Map<string, ViewPrims>();
   projections.set(body, kept);
   let v = kept.get(key);
   if (!v) {
     v = projectViews(body, opts);
-    if (kept.size >= 6) kept.delete(kept.keys().next().value!);
+    if (kept.size >= 12) kept.delete(kept.keys().next().value!);
     kept.set(key, v);
   }
   return v;
