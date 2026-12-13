@@ -101,6 +101,45 @@ await step("pattern a cut to the circles of a sketch: Type Sketch picks the sket
   await settle(300); await shot("51-pattern-sketch");
 });
 
+await step("pattern a boss with its fillet: the Pattern tool on the fillet repeats both, and the checks choose the features", async () => {
+  const base = [
+    { id: "s", type: "sketch", name: "Sketch 1", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w: 100, h: 60 }] },
+    { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 5, op: "add" },
+    { id: "s2", type: "sketch", name: "Sketch 2", plane: { kind: "base", name: "XY", offset: 5 }, profiles: [{ type: "circle", x: -30, y: 0, r: 6 }] },
+    { id: "b", type: "extrude", name: "Boss", sketch: "s2", distance: 10, op: "add" },
+  ];
+  await load(base);
+  const rim = await page.evaluate(() => {
+    const e = window.mill.state.result.edges.find((e) => e.type === "CIRCLE" && Math.abs(e.m[2] - 15) < 1e-6);
+    return { m: e.m, d: e.d, type: e.type, len: e.len, adj: e.adj };
+  });
+  await load([...base, { id: "f", type: "fillet", name: "Fillet 1", radius: 2, edges: [rim] }]);
+  const plain = await st("s.result.volume");
+  const boss = Math.PI * 36 * 10;
+  const lost = plain - (6000 * 1 * 5 + boss);
+  await page.click('.row[data-id="f"]');
+  await page.click('[data-tool="Pattern"]'); await waitBuild();
+  assert.deepEqual(await st("s.doc.features[5].sources"), ["b", "f"]);
+  assert.equal(await st("s.doc.features[5].source"), "b");
+  assert.deepEqual(await st("s.result.errors"), {});
+  near(await st("s.result.volume"), 30000 + 3 * (boss + lost), 1e-6);
+  // Take the fillet off the list: the copies are sharp, and the document is back to one source.
+  await page.click('#inspector input[data-key="pattern-source-f"]'); await waitBuild();
+  assert.equal(await st("s.doc.features[5].sources"), undefined);
+  near(await st("s.result.volume"), 30000 + 3 * boss + lost, 1e-6);
+  // The last source cannot be unchecked.
+  await page.click('#inspector input[data-key="pattern-source-b"]'); await waitBuild();
+  assert.equal(await st("s.doc.features[5].source"), "b");
+  assert.equal(await page.locator('#inspector input[data-key="pattern-source-b"]').isChecked(), true);
+  // A fillet alone gives a clear error.
+  await page.click('#inspector input[data-key="pattern-source-f"]'); await waitBuild();
+  await page.click('#inspector input[data-key="pattern-source-b"]'); await waitBuild();
+  assert.equal(await st("s.doc.features[5].source"), "f");
+  assert.equal(await st("s.doc.features[5].sources"), undefined);
+  assert.match(JSON.stringify(await st("s.result.errors")), /must also hold the feature that makes their edges/);
+  await settle(300); await shot("51-pattern-fillet");
+});
+
 await step("mirror", async () => {
   await load([
     { id: "s", type: "sketch", name: "Sketch 1", plane: XY, profiles: [{ type: "rect", x: 20, y: 0, w: 40, h: 30 }, { type: "circle", x: 28, y: 0, r: 6 }] },

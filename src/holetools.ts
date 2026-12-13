@@ -2,7 +2,7 @@
 import type { BuildResult, FaceMeta } from "./engine.ts";
 import { matchFace } from "./match.ts";
 import type { ExtrudeFeature, FaceSig, Feature, Frame, HoleFeature, HoleFit, HoleKind, PartDocument, SketchFeature, V2, V3 } from "./model.ts";
-import { add, cross, dist, dot, frameOf, newId, nextName, profileOutline, scale, sub, toLocal, toWorld, faceFrame, withFrameX, baseFrame, placeFrame, unplaceDir, unplacePoint } from "./model.ts";
+import { add, patternSources, cross, dist, dot, frameOf, newId, nextName, profileOutline, scale, sub, toLocal, toWorld, faceFrame, withFrameX, baseFrame, placeFrame, unplaceDir, unplacePoint } from "./model.ts";
 import { fmtLen, fmtNum, getLengthUnit, h } from "./util.ts";
 import { groupHoles } from "./recognized.ts";
 import { identifyHoles as cutsToHoles, standardSize as holeSize } from "./cutholes.ts";
@@ -252,7 +252,10 @@ export async function identifyAsHole(f: ExtrudeFeature): Promise<void> {
     const list = features();
     list.splice(indexOf(f.id), 1, ...holes);
     if (dropSketch) list.splice(indexOf(sk.id), 1);
-    for (const g of list) if (g.type === "pattern" && g.source === f.id) g.source = holes[0].id;
+    for (const g of list) {
+      if (g.type === "pattern" && g.sources) g.sources = g.sources.map((id) => (id === f.id ? holes[0].id : id));
+      if (g.type === "pattern" && g.source === f.id) g.source = holes[0].id;
+    }
     if (bar !== undefined) placeRollback(bar === f.id ? indexOf(holes[0].id) : indexOf(bar));
   });
   await rebuild();
@@ -699,7 +702,7 @@ export function deleteFeature(id: string): void {
     for (const f of features()) {
       if (doomed.has(f.id)) continue;
       const dep = ((f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut") && doomed.has(f.sketch)) || (f.type === "helix" && doomed.has(f.sketch)) || (f.type === "sweep" && (doomed.has(f.sketch) || doomed.has(f.path))) || (f.type === "loft" && f.sketches.some((id) => doomed.has(id)));
-      const dep2 = ((f.type === "pattern" || f.type === "mirror") && !!f.source && doomed.has(f.source)) || usesDatum(f, doomed);
+      const dep2 = ((f.type === "pattern" ? patternSources(f).some((id) => doomed.has(id)) : f.type === "mirror" && !!f.source && doomed.has(f.source))) || usesDatum(f, doomed);
       if (dep || dep2) {
         doomed.add(f.id);
         grew = true;

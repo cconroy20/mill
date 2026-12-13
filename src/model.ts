@@ -507,8 +507,14 @@ export interface DraftFeature extends FeatureBase {
 
 export interface PatternFeature extends FeatureBase {
   type: "pattern";
-  /** Features (extrudes, revolves or holes) whose tool bodies are repeated. */
+  /** The feature (an extrude, revolve or hole) whose tool body is repeated; with `sources`, the first of them. */
   source: string;
+  /**
+   * Several features repeated together, in the order of the feature list (`source` is the first): a boss and the hole
+   * in it, or a boss and the fillet on its edges. A fillet or chamfer among them rounds the matching edges of each
+   * copy of the geometry the other features make. Absent for one source.
+   */
+  sources?: string[];
   /** linear: along a line; circular: around an axis; sketch: to the centers of the circles of the sketch `sketch`. */
   kind: "linear" | "circular" | "sketch";
   axis: "x" | "y" | "z";
@@ -530,6 +536,11 @@ export interface PatternFeature extends FeatureBase {
    * left out.
    */
   sketch?: string;
+}
+
+/** The ids of the features a pattern repeats: `sources`, or the one `source`. */
+export function patternSources(f: { source: string; sources?: string[] }): string[] {
+  return f.sources?.length ? f.sources : [f.source];
 }
 
 // ---- Hole tool (types for src/holes.ts) ----

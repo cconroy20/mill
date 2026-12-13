@@ -344,15 +344,18 @@ export function dropFresh(): boolean {
 export function toolPattern(): void {
   if (state.mode.kind !== "idle") return;
   const sf = featureById(state.selFeature);
-  const src =
-    sf && (sf.type === "extrude" || sf.type === "revolve" || sf.type === "sweep" || sf.type === "loft" || sf.type === "hole")
-      ? sf
-      : [...features()].reverse().find((f) => f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "loft" || f.type === "hole");
-  if (!src) {
+  const tools = ["extrude", "revolve", "sweep", "loft", "hole"];
+  const blends = ["fillet", "chamfer"];
+  const list = features();
+  // A fillet or chamfer is repeated with the nearest feature before it that has a tool body.
+  const from = sf && blends.includes(sf.type) ? list.indexOf(sf) : list.length;
+  const base = sf && tools.includes(sf.type) ? sf : [...list.slice(0, from)].reverse().find((f) => tools.includes(f.type));
+  if (!base) {
     toast("Select an extrude, cut or hole to pattern");
     return;
   }
-  addFresh({ id: newId("pt"), type: "pattern", name: nextName(features(), "Pattern"), source: src.id, kind: "linear", axis: "x", count: 3, spacing: 20 });
+  const sources = sf && blends.includes(sf.type) ? [base.id, sf.id] : [base.id];
+  addFresh({ id: newId("pt"), type: "pattern", name: nextName(features(), "Pattern"), source: sources[0], ...(sources.length > 1 ? { sources } : {}), kind: "linear", axis: "x", count: 3, spacing: 20 });
 }
 
 export function toolMirror(): void {

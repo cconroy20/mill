@@ -1,7 +1,7 @@
 // The inspector: the panel of the selected feature, with the fields, checks and choices of each type of feature.
 import { solvedProfiles } from "./sketchdims.ts";
 import type { Feature, FilletPoint, HelixFeature, PlaneRef, SketchFeature } from "./model.ts";
-import { sweepSpine } from "./model.ts";
+import { patternSources, sweepSpine } from "./model.ts";
 import { fmtLen, fmtNum, h, ICONS } from "./util.ts";
 import { renderShapesPanel } from "./shapesui.ts";
 import { datumsBefore, pickButton, planeInspector, refName } from "./refgeom.ts";
@@ -685,10 +685,42 @@ function placesBefore(f: Feature): SketchFeature[] {
   return list.slice(0, list.indexOf(f)).filter((g): g is SketchFeature => g.type === "sketch" && g.profiles.some((p) => p.type === "circle"));
 }
 
+/** The features before a pattern that it can repeat: those with a tool body, and the fillets and chamfers on their edges. */
+function patternChoices(f: Feature): Feature[] {
+  const list = features();
+  return list.slice(0, list.indexOf(f)).filter((g) => ["extrude", "revolve", "sweep", "loft", "hole", "fillet", "chamfer"].includes(g.type));
+}
+
+/** The features a pattern repeats, one check each: several may be chosen, and at least one stays chosen. */
+function patternSourceChecks(el: HTMLElement, f: Extract<Feature, { type: "pattern" }>): void {
+  const choices = patternChoices(f);
+  const chosen = patternSources(f);
+  const missing = chosen.filter((id) => !choices.some((g) => g.id === id));
+  const list = h("div", { class: "bodychecks" });
+  const rows: [string, string][] = [...choices.map((g): [string, string] => [g.id, g.name]), ...missing.map((id): [string, string] => [id, "A missing feature"])];
+  for (const [id, name] of rows) {
+    const input = h("input", { type: "checkbox", checked: chosen.includes(id), "data-key": `pattern-source-${id}` });
+    input.addEventListener("change", () => {
+      const next = rows.map(([r]) => r).filter((r) => (r === id ? input.checked : patternSources(f).includes(r)));
+      if (next.length) {
+        edit(() => {
+          f.source = next[0];
+          if (next.length > 1) f.sources = next;
+          else delete f.sources;
+        });
+      }
+      renderInspector();
+    });
+    list.append(h("label", { class: "check" }, input, name));
+  }
+  el.append(h("div", { class: "field stack", title: "The features the pattern repeats together, such as a boss and the hole in it. A fillet or chamfer rounds the matching edges of each copy of the other features" }, h("label", {}, "Repeats"), list));
+  if (choices.some((g) => (g.type === "fillet" || g.type === "chamfer") && chosen.includes(g.id)))
+    el.append(h("div", { class: "note" }, "A fillet or chamfer rounds the matching edges of each copy. Choose the feature that makes those edges too."));
+}
+
 /** The fields of a pattern. */
 function patternPanel(el: HTMLElement, f: Extract<Feature, { type: "pattern" }>, m: Mode): void {
-  const src = featureById(f.source);
-  el.append(h("div", { class: "note" }, `Repeats ${src?.name ?? "a missing feature"}.`));
+  patternSourceChecks(el, f);
   const type = segField("Type", [["linear", "Linear"], ["circular", "Circular"], ["sketch", "Sketch"]], () => f.kind, (v) =>
     edit(() => {
       f.kind = v;

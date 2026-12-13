@@ -8,6 +8,7 @@ export interface OrderFeature {
   type: string;
   sketch?: string;
   source?: string;
+  sources?: string[];
   path?: string;
   sketches?: string[];
 }
@@ -21,7 +22,7 @@ export function dependencies(f: OrderFeature): string[] {
   if ((f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "helix") && f.sketch) out.unshift(f.sketch);
   else if (f.type === "sweep") out.unshift(...[f.sketch, f.path].filter((v): v is string => !!v));
   else if (f.type === "loft") out.unshift(...(f.sketches ?? []));
-  else if ((f.type === "pattern" || f.type === "mirror") && f.source) out.unshift(f.source, ...(f.type === "pattern" && f.sketch ? [f.sketch] : []));
+  else if ((f.type === "pattern" || f.type === "mirror") && f.source) out.unshift(...(f.type === "pattern" && f.sources?.length ? f.sources : [f.source]), ...(f.type === "pattern" && f.sketch ? [f.sketch] : []));
   return out;
 }
 
