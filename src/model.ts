@@ -576,6 +576,8 @@ export interface MirrorFeature extends FeatureBase {
   source?: string;
   /** Whole bodies to mirror, in place of `source`: each mirror image is a body of its own (SolidWorks: Mirror of bodies). */
   bodies?: string[];
+  /** The part becomes its own mirror image: the image replaces the body, where otherwise the body and its image are united. A mirrored part of an assembly (the opposite hand) is made this way. */
+  replace?: boolean;
 }
 
 /**

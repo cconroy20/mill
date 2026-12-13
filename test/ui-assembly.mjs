@@ -257,6 +257,59 @@ await step("Repeat places a row of the selected part as one undo step", async ()
   assert.equal(await st("a.asm.instances.length"), 3);
 });
 
+await step("a pattern follows its source, a copy can be dissolved, and a mirrored placement follows the part", async () => {
+  await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances[2].id); }); await settle(200);
+  const before = await st("a.asm.instances.length");
+  const from = await st("a.asm.instances[2].pos.slice()");
+  await page.locator('#inspector button[data-key="pattern"]').click(); await settle(150);
+  await page.click('#pat-axis [data-v="y"]'); await settle(150);
+  const count = page.locator('#inspector input[data-key="pcount"]');
+  await count.fill("3"); await count.press("Enter"); await settle(150);
+  const sp = page.locator('#inspector input[data-key="pspace"]');
+  await sp.fill("25"); await sp.press("Enter"); await settle(150);
+  await page.locator('#inspector button[data-key="pattern-go"]').click(); await quiet();
+  assert.equal(await st("a.asm.instances.length"), before + 2);
+  assert.deepEqual(await st("a.asm.instances.filter((i) => i.pattern).map((i) => i.pos)"), [1, 2].map((k) => [from[0], from[1] + 25 * k, from[2]]));
+  assert.equal(await st("a.asm.patterns.length"), 1);
+  await shot("assembly-4-pattern");
+  // The source moves: the copies follow.
+  const x = page.locator('#inspector input[data-key="p0"]');
+  await x.fill(String(from[0] + 12)); await x.press("Enter"); await quiet();
+  assert.deepEqual(await st("a.asm.instances.filter((i) => i.pattern).map((i) => i.pos)"), [1, 2].map((k) => [from[0] + 12, from[1] + 25 * k, from[2]]));
+  // The count and the spacing change from the panel of the source.
+  const n = page.locator('#inspector input[data-key="pat-line-count"]');
+  await n.fill("4"); await n.press("Enter"); await quiet();
+  assert.equal(await st("a.asm.instances.length"), before + 3);
+  const gap = page.locator('#inspector input[data-key="pat-line-spacing"]');
+  await gap.fill("30"); await gap.press("Enter"); await quiet();
+  assert.deepEqual(await st(`a.asm.instances.filter((i) => i.pattern).map((i) => +(i.pos[1] - ${from[1]}).toFixed(6))`), [30, 60, 90]);
+  // A copy shows its pattern and dissolves into an independent placement.
+  await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances.find((i) => i.pattern).id); }); await settle(200);
+  assert.match(await page.textContent('#inspector [data-key="pattern-copy"]'), /A copy in Linear Pattern/);
+  await page.click('#inspector [data-key="pattern-dissolve"]'); await quiet();
+  assert.equal(await st("a.asm.instances.filter((i) => i.pattern).length"), 2);
+  assert.equal(await st("a.asm.instances.length"), before + 3);
+  // Mirror about the YZ plane, moved 100 along X: a placement that follows the part.
+  await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances[2].id); }); await settle(200);
+  await page.locator('#inspector button[data-key="mirror"]').click(); await settle(150);
+  const off = page.locator('#inspector input[data-key="moffset"]');
+  await off.fill("100"); await off.press("Enter"); await settle(150);
+  await page.click('#inspector [data-key="mirror-YZ"]'); await quiet();
+  assert.equal(await st("a.asm.patterns.filter((p) => p.kind === 'mirror').length"), 1);
+  const twin = await st("a.asm.instances.find((i) => i.pattern && a.asm.patterns.find((p) => p.id === i.pattern.id).kind === 'mirror').pos.slice()");
+  const src = await st("a.asm.instances[2].pos.slice()");
+  assert.ok(Math.abs(twin[0] + src[0] - 200) < 40, "the mirrored placement lies across the plane x = 100");
+  assert.equal(twin[1], src[1]);
+  await x.fill(String(src[0] + 20)); await x.press("Enter"); await quiet();
+  const moved = await st("a.asm.instances.find((i) => i.pattern && a.asm.patterns.find((p) => p.id === i.pattern.id).kind === 'mirror').pos[0]");
+  assert.ok(Math.abs(moved - (twin[0] - 20)) < 1e-6, "the mirrored placement moves the other way with the source");
+  await shot("assembly-4-mirror");
+  // Back to the three placements.
+  for (let k = 0; k < 20 && (await st("a.asm.instances.length")) !== before; k++) { await page.keyboard.press("Meta+z"); await quiet(); }
+  assert.equal(await st("a.asm.instances.length"), before);
+  assert.equal(await st("a.asm.patterns === undefined"), true);
+});
+
 await step("the Colors list of the toolbar recolors the parts by position, in one undo step", async () => {
   // The Colors button opens the list of palettes and looks, the one in use marked; a second press closes the list.
   const current = async () => { await page.click("#colorsbtn"); await settle(150); const name = await page.textContent("#menu button.on span"); await page.click("#colorsbtn"); await settle(100); return name; };
