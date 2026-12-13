@@ -66,7 +66,7 @@ await step("Add section puts a section of its own on the sheet, with its cutting
   await page.fill("#dd-sx-off1", "10"); await waitPreview();
   assert.ok((await svgText()).includes("SECTION B-B"));
   assert.equal((await stored()).sections[1].offset, 10);
-  assert.match(await page.innerText("#dd-sx-note1"), /lettered B/);
+  assert.match(await page.innerText("#dd-sx-note1"), /Lettered B/);
   await shot("drawviews-1-sections");
 });
 

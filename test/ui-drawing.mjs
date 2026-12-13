@@ -366,6 +366,26 @@ await step("the menu of common notes adds a note to the general notes and the sh
   await page.click("#dd-close");
 });
 
+await step("the groups of the panel fold under their headings, and a folded group stays folded in the next drawing", async () => {
+  await openDialog();
+  const heads = await page.evaluate(() => [...document.querySelectorAll("#drawdlg .ddlg-fold > summary")].map((q) => q.textContent));
+  assert.deepEqual(heads, ["Sheet", "Views", "Sections, details and breaks", "Dimensions", "Notes", "Annotations", "Title block", "Revisions"]);
+  assert.equal(await page.locator("#dd-qty").isVisible(), true);
+  await page.click('#drawdlg [data-fold="title"] > summary');
+  assert.equal(await page.locator("#dd-qty").isVisible(), false, "the title block folds away");
+  await page.click("#dd-close");
+  await openDialog();
+  assert.equal(await page.locator("#dd-qty").isVisible(), false, "still folded in the next drawing");
+  await page.click('#drawdlg [data-fold="title"] > summary');
+  assert.equal(await page.locator("#dd-qty").isVisible(), true);
+  // Section A-A shows its choices only while it is on.
+  assert.equal(await page.locator("#dd-secaxis").count(), 0);
+  await page.check("#dd-section"); await waitPreview();
+  assert.equal(await page.locator("#dd-secaxis").count(), 1);
+  await page.uncheck("#dd-section"); await waitPreview();
+  await page.click("#dd-close");
+});
+
 await step("shortcuts of the application stay out while the dialog is open", async () => {
   const before = await page.evaluate(() => window.mill.state.mode.kind);
   await openDialog();

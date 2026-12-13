@@ -167,6 +167,16 @@ export interface DrawingDialog {
 }
 
 let current: DrawingDialog | null = null;
+/** The groups of the drawing panel that the user folded, by key; read once, written at each fold. */
+const FOLD_KEY = "mill-drawing-folded";
+const foldedGroups = new Set<string>(((): string[] => {
+  try {
+    const v = JSON.parse(localStorage.getItem(FOLD_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((k) => typeof k === "string") : [];
+  } catch {
+    return [];
+  }
+})());
 
 export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   current?.close();
@@ -781,6 +791,26 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   };
 
   // ----- control builders -----
+  /**
+   * A group of the panel under a heading that folds it away. The groups folded are kept between drawings (all start
+   * open).
+   */
+  const fold = (key: string, title: string, ...kids: (Node | string | null | undefined)[]) => {
+    const el = h("details", { class: "ddlg-fold", "data-fold": key }, h("summary", {}, title), ...kids.filter((k): k is Node | string => k != null)) as HTMLDetailsElement;
+    el.open = !foldedGroups.has(key);
+    el.addEventListener("toggle", () => {
+      if (el.open) foldedGroups.delete(key);
+      else foldedGroups.add(key);
+      try {
+        localStorage.setItem(FOLD_KEY, JSON.stringify([...foldedGroups]));
+      } catch {
+        // A browser that keeps no storage forgets the folds when the window closes.
+      }
+    });
+    return el;
+  };
+  /** A heading within a group. */
+  const sub = (title: string, note?: string) => [h("h5", {}, title), ...(note ? [h("div", { class: "note" }, note)] : [])];
   const seg = <T extends string | number | boolean>(options: { v: T; label: string }[], get: () => T, set: (v: T) => void, id?: string) => {
     const box = h("div", { class: "seg", id });
     const paint = () => [...box.children].forEach((b, i) => b.classList.toggle("on", options[i].v === get()));
@@ -852,7 +882,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       return;
     }
     renderedSig = sig;
-    selBox.replaceChildren(h("h4", {}, "Selected dimension"));
+    selBox.replaceChildren(h("h5", {}, "Selected dimension"));
     if (!selected || !info) {
       selBox.append(h("div", { class: "note" }, "None"));
       return;
@@ -924,7 +954,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   };
 
   function renderHidden() {
-    hiddenBox.replaceChildren(h("h4", {}, "Hidden dimensions"));
+    hiddenBox.replaceChildren(h("h5", {}, "Hidden dimensions"));
     const list: DimInfo[] = whole?.hiddenDims ?? [];
     if (!list.length) {
       hiddenBox.append(h("div", { class: "note" }, "No dimensions are hidden."));
@@ -1219,7 +1249,6 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     !host.items
       ? []
       : [
-          h("h4", {}, "Parts list"),
           ...(host.subassemblies
             ? [toggle("dd-subparts", "Parts of sub-assemblies on lines of their own", () => !!st.subassembliesAsParts, (v) => {
                 change(() => {
@@ -1239,10 +1268,15 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         ];
   /** The section and the detail views of a part drawing. */
   const partViews = () => [
-    toggle("dd-section", "Section A-A", () => st.section, (v) => change(() => (st.section = v))),
-    row("Section replaces", seg([{ v: "y", label: "Front view" }, { v: "x", label: "Right view" }, { v: "z", label: "Top view" }], () => st.sectionAxis, (v) => change(() => (st.sectionAxis = v as DrawingSettings["sectionAxis"])), "dd-secaxis")),
-    row("Offset from middle (mm)", text("dd-secoff", String(st.sectionOffset), (v) => { const n = numOf(v); if (n !== null) change(() => (st.sectionOffset = n)); }, "short")),
+    toggle("dd-section", "Section A-A in place of a view", () => st.section, (v) => { change(() => (st.section = v)); build(); }),
+    ...(st.section
+      ? [
+          row("Section replaces", seg([{ v: "y", label: "Front" }, { v: "x", label: "Right" }, { v: "z", label: "Top" }], () => st.sectionAxis, (v) => change(() => (st.sectionAxis = v as DrawingSettings["sectionAxis"])), "dd-secaxis")),
+          row("Offset from middle (mm)", text("dd-secoff", String(st.sectionOffset), (v) => { const n = numOf(v); if (n !== null) change(() => (st.sectionOffset = n)); }, "short")),
+        ]
+      : []),
     secNote,
+    ...sub("Detail views"),
     ...st.details.map((d, i) =>
       h("div", { class: "ddlg-detail", "data-detail": String(i) },
         row(`Detail ${DETAIL_LETTERS[i] ?? "?"} radius (mm)`, text(`dd-detr${i}`, String(d.r), (v) => { const n = numOf(v); if (n !== null && n > 0) change(() => (st.details[i].r = n)); }, "short")),
@@ -1274,11 +1308,12 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       const el = side.querySelector(`#dd-sx-note${i}`);
       const info = ex?.sections[i];
       if (!el) return;
-      el.textContent = !info
+      const said = !info
         ? ""
         : !info.shown
           ? `Not drawn: ${q.replaces ? `the ${FOR_VIEW[q.axis]} view must be shown` : `a view that shows the plane edge-on must be shown${q.steps?.length ? " (the top view, or the front view for z)" : ""}`}.`
           : `${q.replaces ? "Replaces the " + FOR_VIEW[q.axis] + " view; " : ""}${info.letter ? `lettered ${info.letter}; ` : ""}the plane stays within ${Number(info.limit.toFixed(2))} mm of the middle${Math.abs(info.offset - q.offset) > 1e-9 ? `; the drawing uses ${Number(info.offset.toFixed(2))} mm` : ""}.`;
+      el.textContent = said.charAt(0).toUpperCase() + said.slice(1);
     });
     st.auxViews.forEach((_, i) => {
       const el = side.querySelector(`#dd-aux-note${i}`);
@@ -1301,7 +1336,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     const box = whole?.extras?.box;
     const same = (a: number[], b: number[]) => a.every((v, k) => Math.abs(v - b[k]) < 1e-6);
     return [
-      h("div", { class: "note" }, "Sections on a plane normal to X, Y or Z, each with its own cutting line"),
+      ...sub("Other sections", "On a plane normal to X, Y or Z, each with its own cutting line"),
       ...st.sections.map((q, i) =>
         h("div", { class: "ddlg-detail", "data-section": String(i) },
           row(`Section ${i + 1}: plane normal to`, seg(AXES3, () => q.axis as string, (v) => { change(() => { q.axis = v as "x" | "y" | "z"; delete q.at; }); }, `dd-sx-axis${i}`)),
@@ -1321,7 +1356,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         ),
       ),
       h("button", { type: "button", class: "btn", id: "dd-sx-add", onclick: () => { change(() => st.sections.push({ axis: "x", offset: 0 })); build(); } }, "Add section"),
-      h("div", { class: "note" }, "Auxiliary views, square to an inclined flat face"),
+      ...sub("Auxiliary views", "Square to an inclined flat face"),
       ...st.auxViews.map((a, i) =>
         h("div", { class: "ddlg-detail", "data-aux": String(i) },
           row(`View ${i + 1}`, select(`dd-aux-face${i}`, [...(faces.some((f) => same(f.n, a.n) && same(f.c, a.c)) ? [] : [{ v: "-1", label: "Face picked earlier" }]), ...faces.map((f, k) => ({ v: String(k), label: faceText(k, f) }))], String(faces.findIndex((f) => same(f.n, a.n) && same(f.c, a.c))), (v) => {
@@ -1341,7 +1376,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
             build();
           }))
         : h("div", { class: "note", id: "dd-aux-none" }, "The part has no inclined flat face."),
-      h("div", { class: "note" }, "Breaks shorten a long part; dimensions across a break keep the true length"),
+      ...sub("Breaks", "A break shortens a long part. Dimensions across a break keep the true length."),
       ...st.breaks.map((b, i) =>
         h("div", { class: "ddlg-detail", "data-break": String(i) },
           row("Break along", seg(AXES3, () => b.axis as string, (v) => { change(() => (b.axis = v as "x" | "y" | "z")); }, `dd-br-axis${i}`)),
@@ -1411,12 +1446,11 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     const views = (["front", "top", "right", "left", "back", "bottom"] as const).filter((v) => st.views[v]);
     const ht = st.holeTable;
     return [
-      h("h4", {}, "Annotations"),
       row(`All surfaces Ra (${roughnessUnit(st)})`, text("dd-finishgen", st.finishGeneral, (v) => change(() => (st.finishGeneral = v)), "short")),
       ...st.finishes.map(finishRows),
       ...st.gdtMarks.map(gdtRowsOf),
       h("div", { class: "ddlg-btns" },
-        addBtn("dd-finishadd", "Add surface finish", "Click an edge, an extension line or a dimension; drag the symbol to move it", "finish"),
+        addBtn("dd-finishadd", "Add finish", "A surface finish symbol: click an edge, an extension line or a dimension; drag the symbol to move it", "finish"),
         addBtn("dd-datumadd", "Add datum", "Click an edge or the text of a dimension to attach a datum feature symbol", "datum"),
         addBtn("dd-frameadd", "Add frame", "Click an edge or the text of a dimension to attach a feature control frame", "frame"),
       ),
@@ -1440,111 +1474,119 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     fillViewScales();
     side.replaceChildren(
       checkBox,
-      h("h4", {}, "Sheet"),
-      row("Sheet size", select("dd-sheet", [{ v: "auto", label: "Auto (smallest ANSI)" }, ...SHEETS.map((s) => ({ v: s.size, label: s.label }))], st.sheet, (v) => change(() => (st.sheet = v as DrawingSettings["sheet"])))),
-      row("Scale", select("dd-scale", scaleOptions(), String(st.scale), (v) => change(() => (st.scale = v === "auto" ? "auto" : Number(v))))),
-      h("div", { class: "ddlg-row ddlg-slider" }, scaleSlider()),
-      toggle("dd-zones", "Zones around the border", () => st.zones, (v) => change(() => (st.zones = v))),
-      h("div", { class: "ddlg-btns" },
-        h("button", { type: "button", class: "btn", id: "dd-sheetadd", title: "Add a sheet: the views spread over the sheets at the largest scale they allow", disabled: st.sheetCount >= MAX_SHEETS, onclick: addSheet }, "Add sheet"),
-        h("button", { type: "button", class: "btn", id: "dd-sheetdel", title: "Remove the last sheet and put its views back on the other sheets", disabled: st.sheetCount <= 1, onclick: removeSheet }, "Remove sheet"),
-      ),
-      h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-resetpos", title: "Put every view, dimension and note moved or resized by hand back where the sheet places it, at the sheet scale", disabled: !moved(), onclick: resetPositions }, "Reset layout")),
-      h("h4", {}, "Views"),
-      h("div", { class: "ddlg-checks" },
-        viewToggle("dd-front", "Front", "front"),
-        viewToggle("dd-top", "Top", "top"),
-        viewToggle("dd-right", "Right", "right"),
-        viewToggle("dd-left", "Left", "left"),
-        viewToggle("dd-back", "Back", "back"),
-        viewToggle("dd-bottom", "Bottom", "bottom"),
-        viewToggle("dd-iso", "Isometric", "iso"),
-      ),
-      ...sheetMenus(),
-      vscaleBox,
-      ...(asmItems ? [] : partViews()),
-      ...(asmItems ? [] : moreViews()),
-      ...partsList(),
-      h("h4", {}, "Dimensions"),
-      ...(asmItems ? [] : [row("Positions", seg([{ v: "baseline", label: "Baseline" }, { v: "ordinate", label: "Ordinate" }], () => st.dimStyle, (v) => change(() => (st.dimStyle = v as DrawingSettings["dimStyle"])), "dd-style"))]),
-      row("Tolerances", seg([{ v: "block", label: "By decimals" }, { v: "note", label: "One note" }], () => st.tolStyle, (v) => { change(() => (st.tolStyle = v as DrawingSettings["tolStyle"])); build(); }, "dd-tolstyle")),
-      row("Decimal places", select("dd-decimals", decimalOptions(), String(st.decimals), (v) => change(() => (st.decimals = Number(v))))),
-      row("Units", seg([{ v: "mm", label: "mm" }, { v: "inch", label: "inch [mm]" }], () => st.units, (v) => { setUnits(v as DrawingSettings["units"]); build(); }, "dd-units")),
-      ...(asmItems ? [] : [toggle("dd-gdt", "Geometric tolerancing: datums, frames, basic positions", () => st.gdt, (v) => { change(() => (st.gdt = v)); build(); }), ...(st.gdt ? gdtRows() : [])]),
-      selBox,
-      hiddenBox,
-      h("h4", {}, "Notes"),
-      h("div", { class: "ddlg-note" },
-        h("label", { for: "dd-gnotes" }, "General notes, one per line, numbered on the sheet"),
-        area("dd-gnotes", st.generalNotes, (v) => { change(() => (st.generalNotes = v)); refreshNoteMenu(); }),
-      ),
-      row("Common notes", noteMenu()),
-      ...st.notes.map((n, i) =>
-        h("div", { class: "ddlg-note", "data-note": String(i) },
-          area(`dd-note${i}`, n.text, (v) => change(() => (st.notes[i].text = v))),
-          ...(st.sheetCount > 1
-            ? [row("Sheet", select(`dd-notes${i}`, sheetChoices(), String(n.sheet ?? 1), (v) => change(() => {
-                if (v === "1") delete st.notes[i].sheet;
-                else st.notes[i].sheet = Number(v);
-                delete st.notes[i].at;
-              })))]
-            : []),
-          h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: `dd-notedel${i}`, onclick: () => { change(() => st.notes.splice(i, 1)); noteSel = null; build(); } }, "Delete")),
+      fold("sheet", "Sheet",
+        row("Sheet size", select("dd-sheet", [{ v: "auto", label: "Auto (smallest ANSI)" }, ...SHEETS.map((s) => ({ v: s.size, label: s.label }))], st.sheet, (v) => change(() => (st.sheet = v as DrawingSettings["sheet"])))),
+        row("Scale", select("dd-scale", scaleOptions(), String(st.scale), (v) => change(() => (st.scale = v === "auto" ? "auto" : Number(v))))),
+        h("div", { class: "ddlg-row ddlg-slider" }, scaleSlider()),
+        toggle("dd-zones", "Zones around the border", () => st.zones, (v) => change(() => (st.zones = v))),
+        h("div", { class: "ddlg-btns" },
+          h("button", { type: "button", class: "btn", id: "dd-sheetadd", title: "Add a sheet: the views spread over the sheets at the largest scale they allow", disabled: st.sheetCount >= MAX_SHEETS, onclick: addSheet }, "Add sheet"),
+          h("button", { type: "button", class: "btn", id: "dd-sheetdel", title: "Remove the last sheet and put its views back on the other sheets", disabled: st.sheetCount <= 1, onclick: removeSheet }, "Remove sheet"),
+          h("button", { type: "button", class: "btn", id: "dd-resetpos", title: "Put every view, dimension and note moved or resized by hand back where the sheet places it, at the sheet scale", disabled: !moved(), onclick: resetPositions }, "Reset layout"),
         ),
       ),
-      h("button", { type: "button", class: "btn", id: "dd-noteadd", title: "A note goes in free space near the lower left corner; drag it anywhere", onclick: () => {
-        // A new note goes on the sheet shown.
-        change(() => st.notes.push({ text: "", ...(pageNo > 0 ? { sheet: pageNo + 1 } : {}) }));
-        build();
-        (side.querySelector(`#dd-note${st.notes.length - 1}`) as HTMLTextAreaElement | null)?.focus();
-      } }, "Add note"),
-      ...(asmItems ? [] : annotationRows()),
-      h("h4", {}, "Title block"),
-      ...(asmItems ? [] : [row("Material", select("dd-material", materialOptions(), st.material, (v) => change(() => (st.material = v))))]),
-      row("Quantity", text("dd-qty", st.quantity, (v) => change(() => (st.quantity = v)), "short")),
-      ...(st.tolStyle === "block"
-        ? [
-            ...TOL_CLASSES[st.units].map((d, i) =>
-              row(`${classLabel(d)} \u00b1 (${st.units === "inch" ? "in" : "mm"})`, text(`dd-tolc${i}`, st.tolBlock[st.units][i] > 0 ? String(st.tolBlock[st.units][i]) : "", (v) => {
-                const n = v.trim() === "" ? 0 : numOf(v);
-                if (n !== null && n >= 0) change(() => (st.tolBlock[st.units][i] = n));
-              }, "short")),
-            ),
-            row("Angles \u00b1 (\u00b0)", text("dd-tolang", st.tolAngle > 0 ? String(st.tolAngle) : "", (v) => {
-              const n = v.trim() === "" ? 0 : numOf(v);
-              if (n !== null && n >= 0) change(() => (st.tolAngle = n));
-            }, "short")),
-          ]
-        : [row("General tolerance", text("dd-tol", st.tolerance, (v) => change(() => (st.tolerance = v)), "wide"))]),
-      row("Drawn by", text("dd-by", st.drawnBy, (v) => change(() => (st.drawnBy = v)), "wide")),
-      row("Drawing number", text("dd-num", st.number, (v) => change(() => (st.number = v)), "wide")),
-      row("Revision", text("dd-rev", st.revision, (v) => change(() => (st.revision = v)), "short")),
-      h("h4", {}, "Revisions"),
-      ...st.revisions.map((r, i) =>
-        h("div", { class: "ddlg-detail", "data-rev": String(i) },
-          row("Rev", text(`dd-revr${i}`, r.rev, (v) => change(() => {
-            // The revision of the title block follows the latest line of the block.
-            if (i === st.revisions.length - 1 && st.revision === st.revisions[i].rev) {
-              st.revision = v;
-              const f = side.querySelector("#dd-rev") as HTMLInputElement | null;
-              if (f) f.value = v;
-            }
-            st.revisions[i].rev = v;
-          }), "short")),
-          row("Description", text(`dd-revd${i}`, r.description, (v) => change(() => (st.revisions[i].description = v)), "wide")),
-          row("Date", text(`dd-revt${i}`, r.date, (v) => change(() => (st.revisions[i].date = v)), "wide")),
-          row("Approved", text(`dd-reva${i}`, r.approved, (v) => change(() => (st.revisions[i].approved = v)), "wide")),
-          h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: `dd-revdel${i}`, onclick: () => { change(() => st.revisions.splice(i, 1)); build(); } }, "Delete")),
+      fold("views", "Views",
+        h("div", { class: "ddlg-checks" },
+          viewToggle("dd-front", "Front", "front"),
+          viewToggle("dd-top", "Top", "top"),
+          viewToggle("dd-right", "Right", "right"),
+          viewToggle("dd-left", "Left", "left"),
+          viewToggle("dd-back", "Back", "back"),
+          viewToggle("dd-bottom", "Bottom", "bottom"),
+          viewToggle("dd-iso", "Isometric", "iso"),
         ),
+        ...sheetMenus(),
+        vscaleBox,
       ),
-      h("button", { type: "button", class: "btn", id: "dd-revadd", title: "A line of the revision block in the upper right corner", onclick: () => {
-        change(() => {
-          st.revisions.push({ rev: nextRev(), description: "", date: today(), approved: "" });
-          st.revision = st.revisions[st.revisions.length - 1].rev;
-        });
-        build();
-        (side.querySelector(`#dd-revd${st.revisions.length - 1}`) as HTMLInputElement | null)?.focus();
-      } }, "Add revision"),
+      ...(asmItems ? [] : [fold("more", "Sections, details and breaks", ...partViews(), ...moreViews())]),
+      ...(asmItems ? [fold("parts", "Parts list", ...partsList())] : []),
+      fold("dims", "Dimensions",
+        ...(asmItems ? [] : [row("Positions", seg([{ v: "baseline", label: "Baseline" }, { v: "ordinate", label: "Ordinate" }], () => st.dimStyle, (v) => change(() => (st.dimStyle = v as DrawingSettings["dimStyle"])), "dd-style"))]),
+        row("Tolerances", seg([{ v: "block", label: "By decimals" }, { v: "note", label: "One note" }], () => st.tolStyle, (v) => { change(() => (st.tolStyle = v as DrawingSettings["tolStyle"])); build(); }, "dd-tolstyle")),
+        row("Decimal places", select("dd-decimals", decimalOptions(), String(st.decimals), (v) => change(() => (st.decimals = Number(v))))),
+        row("Units", seg([{ v: "mm", label: "mm" }, { v: "inch", label: "inch [mm]" }], () => st.units, (v) => { setUnits(v as DrawingSettings["units"]); build(); }, "dd-units")),
+        ...(asmItems ? [] : [toggle("dd-gdt", "Geometric tolerancing: datums, frames, basic positions", () => st.gdt, (v) => { change(() => (st.gdt = v)); build(); }), ...(st.gdt ? gdtRows() : [])]),
+        selBox,
+        hiddenBox,
+      ),
+      fold("notes", "Notes",
+        h("div", { class: "ddlg-note" },
+          h("label", { for: "dd-gnotes" }, "General notes, one per line, numbered on the sheet"),
+          area("dd-gnotes", st.generalNotes, (v) => { change(() => (st.generalNotes = v)); refreshNoteMenu(); }),
+        ),
+        row("Common notes", noteMenu()),
+        ...st.notes.map((n, i) =>
+          h("div", { class: "ddlg-note", "data-note": String(i) },
+            area(`dd-note${i}`, n.text, (v) => change(() => (st.notes[i].text = v))),
+            ...(st.sheetCount > 1
+              ? [row("Sheet", select(`dd-notes${i}`, sheetChoices(), String(n.sheet ?? 1), (v) => change(() => {
+                  if (v === "1") delete st.notes[i].sheet;
+                  else st.notes[i].sheet = Number(v);
+                  delete st.notes[i].at;
+                })))]
+              : []),
+            h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: `dd-notedel${i}`, onclick: () => { change(() => st.notes.splice(i, 1)); noteSel = null; build(); } }, "Delete")),
+          ),
+        ),
+        h("button", { type: "button", class: "btn", id: "dd-noteadd", title: "A note goes in free space near the lower left corner; drag it anywhere", onclick: () => {
+          // A new note goes on the sheet shown.
+          change(() => st.notes.push({ text: "", ...(pageNo > 0 ? { sheet: pageNo + 1 } : {}) }));
+          build();
+          (side.querySelector(`#dd-note${st.notes.length - 1}`) as HTMLTextAreaElement | null)?.focus();
+        } }, "Add note"),
+      ),
+      ...(asmItems ? [] : [fold("annot", "Annotations", ...annotationRows())]),
+      fold("title", "Title block",
+        ...(asmItems ? [] : [row("Material", select("dd-material", materialOptions(), st.material, (v) => change(() => (st.material = v))))]),
+        row("Quantity", text("dd-qty", st.quantity, (v) => change(() => (st.quantity = v)), "short")),
+        row("Drawn by", text("dd-by", st.drawnBy, (v) => change(() => (st.drawnBy = v)), "wide")),
+        row("Drawing number", text("dd-num", st.number, (v) => change(() => (st.number = v)), "wide")),
+        row("Revision", text("dd-rev", st.revision, (v) => change(() => (st.revision = v)), "short")),
+        ...(st.tolStyle === "block"
+          ? [
+              ...sub(`Tolerance block (${st.units === "inch" ? "in" : "mm"})`),
+              h("div", { class: "ddlg-tolgrid" },
+                ...TOL_CLASSES[st.units].map((d, i) =>
+                  row(`${classLabel(d)} \u00b1`, text(`dd-tolc${i}`, st.tolBlock[st.units][i] > 0 ? String(st.tolBlock[st.units][i]) : "", (v) => {
+                    const n = v.trim() === "" ? 0 : numOf(v);
+                    if (n !== null && n >= 0) change(() => (st.tolBlock[st.units][i] = n));
+                  }, "short")),
+                ),
+                row("Angles \u00b1 (\u00b0)", text("dd-tolang", st.tolAngle > 0 ? String(st.tolAngle) : "", (v) => {
+                  const n = v.trim() === "" ? 0 : numOf(v);
+                  if (n !== null && n >= 0) change(() => (st.tolAngle = n));
+                }, "short")),
+              ),
+            ]
+          : [row("General tolerance", text("dd-tol", st.tolerance, (v) => change(() => (st.tolerance = v)), "wide"))]),
+      ),
+      fold("revisions", "Revisions",
+        ...st.revisions.map((r, i) =>
+          h("div", { class: "ddlg-detail", "data-rev": String(i) },
+            row("Rev", text(`dd-revr${i}`, r.rev, (v) => change(() => {
+              // The revision of the title block follows the latest line of the block.
+              if (i === st.revisions.length - 1 && st.revision === st.revisions[i].rev) {
+                st.revision = v;
+                const f = side.querySelector("#dd-rev") as HTMLInputElement | null;
+                if (f) f.value = v;
+              }
+              st.revisions[i].rev = v;
+            }), "short")),
+            row("Description", text(`dd-revd${i}`, r.description, (v) => change(() => (st.revisions[i].description = v)), "wide")),
+            row("Date", text(`dd-revt${i}`, r.date, (v) => change(() => (st.revisions[i].date = v)), "wide")),
+            row("Approved", text(`dd-reva${i}`, r.approved, (v) => change(() => (st.revisions[i].approved = v)), "wide")),
+            h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: `dd-revdel${i}`, onclick: () => { change(() => st.revisions.splice(i, 1)); build(); } }, "Delete")),
+          ),
+        ),
+        h("button", { type: "button", class: "btn", id: "dd-revadd", title: "A line of the revision block in the upper right corner", onclick: () => {
+          change(() => {
+            st.revisions.push({ rev: nextRev(), description: "", date: today(), approved: "" });
+            st.revision = st.revisions[st.revisions.length - 1].rev;
+          });
+          build();
+          (side.querySelector(`#dd-revd${st.revisions.length - 1}`) as HTMLInputElement | null)?.focus();
+        } }, "Add revision"),
+      ),
     );
     renderSelected();
     renderHidden();
