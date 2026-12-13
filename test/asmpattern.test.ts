@@ -210,3 +210,30 @@ import { featuresStamp } from "../src/asmpattern.ts";
 function stampOf(asm: AssemblyDocument): string {
   return featuresStamp(asm.parts[0].doc.features);
 }
+
+test("a circle about the center line of a round face follows the part of the face", () => {
+  const asm = emptyAssembly();
+  const a = addPart(asm, doc("Plate", block(20, 10, 5)));
+  const b = addPart(asm, doc("Hub", block(10, 10, 5)));
+  const hub = asm.instances.find((i) => i.id === b.id)!;
+  hub.pos = [50, 0, 0];
+  const src = asm.instances.find((i) => i.id === a.id)!;
+  src.pos = [80, 0, 0];
+  // The face axis runs along z through (2, 0) of the hub: world (52, 0, z).
+  const p = addPattern(asm, a.id, { kind: "circle", dir: [0, 0, 1], count: 4, spacing: 0, angle: 360, axisOf: { inst: b.id, p: [2, 0, 0], d: [0, 0, 1] } })!;
+  assert.deepEqual(p.through, [52, 0, 0]);
+  const copies = asm.instances.filter((i) => i.pattern);
+  assert.deepEqual(copies.map((i) => i.pos.map((v) => Math.round(v * 1e6) / 1e6 + 0)), [[52, 28, 0], [24, 0, 0], [52, -28, 0]]);
+  // The hub moves and turns a quarter turn about x: the axis lies along y now.
+  hub.pos = [50, 10, 0];
+  hub.quat = axisQuat([1, 0, 0], 90);
+  evalPatterns(asm);
+  assert.ok(Math.abs(p.dir[1]) > 0.999 && Math.abs(p.dir[2]) < 1e-9);
+  assert.ok(copies.every((i) => Math.abs(i.pos[1]) < 1e-6 && Math.abs(Math.hypot(i.pos[0] - 52, i.pos[2]) - 28) < 1e-6), "the copies turn about the new axis, at the radius of the source");
+  // Deleted, the part leaves the axis where it was; the file round trip drops the dangling reference.
+  const kept = [...p.dir];
+  removeInstance(asm, b.id);
+  evalPatterns(asm);
+  assert.deepEqual(p.dir, kept);
+  assert.equal(readMillAssembly(JSON.stringify(asm)).doc.patterns?.[0].axisOf, undefined);
+});
