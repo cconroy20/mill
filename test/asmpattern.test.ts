@@ -6,9 +6,9 @@ import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
 import { addPart, axisQuat, emptyAssembly, readMillAssembly, removeInstance, replacePart } from "../src/assembly.ts";
 import type { AssemblyDocument } from "../src/assembly.ts";
-import { mirrorSymmetry, overlaps, placed } from "../src/asmkernel.ts";
+import { overlaps, placed } from "../src/asmkernel.ts";
 import { billOfMaterials } from "../src/bom.ts";
-import { addPattern, dissolveCopy, evalPatterns, mirrorPlacement, oppositePart, removePattern, syncOppositeParts, updatePattern } from "../src/asmpattern.ts";
+import { addPattern, dissolveCopy, evalPatterns, meshSymmetry, mirrorPlacement, oppositePart, removePattern, syncOppositeParts, updatePattern } from "../src/asmpattern.ts";
 import { emptyDocument } from "../src/model.ts";
 import type { Feature, PartDocument } from "../src/model.ts";
 
@@ -165,8 +165,9 @@ test("mirrorPlacement: the placed image of the part is the mirror image of the p
 const near = (a: number, b: number, rel = 1e-6) => assert.ok(Math.abs(a - b) <= rel * Math.max(1, Math.abs(b)), `${a} is not ${b}`);
 
 test("a handed part gets an opposite-hand part, made again when the source changes; a symmetric part is placed again", () => {
-  assert.equal(mirrorSymmetry(bodyOf(handed())), null);
-  const sym = mirrorSymmetry(bodyOf(block(20, 10, 5)));
+  const meshOf = (f: Feature[]) => new Engine().rebuild(f).mesh!.positions;
+  assert.equal(meshSymmetry(meshOf(handed())), null);
+  const sym = meshSymmetry(meshOf(block(20, 10, 5)));
   assert.ok(sym);
   const asm = emptyAssembly();
   const a = addPart(asm, doc("Bracket", handed()));

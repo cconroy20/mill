@@ -334,3 +334,55 @@ export function removePattern(asm: AssemblyDocument, id: string, keep: boolean):
     asm.parts = asm.parts.filter((q) => used.has(q.id));
   }
 }
+
+// ---------- symmetry of a part ----------
+
+/**
+ * The coordinate plane of a part about which the part is its own mirror image, found from the vertices of its mesh:
+ * an axis (0 for x) and the coordinate of the plane (the middle of the box of the part), or null for a handed part.
+ * A symmetric part is placed again, in a turned place, as the mirror image of a placement; a handed part needs its
+ * opposite hand. A symmetric part whose mesh is not symmetric is taken as handed, which is safe: its opposite hand is
+ * the same shape.
+ */
+export function meshSymmetry(positions: ArrayLike<number>): { axis: 0 | 1 | 2; at: number } | null {
+  const n = Math.floor(positions.length / 3);
+  if (n < 4 || n > 400000) return null;
+  const lo = [Infinity, Infinity, Infinity];
+  const hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) {
+    lo[k] = Math.min(lo[k], positions[3 * i + k]);
+    hi[k] = Math.max(hi[k], positions[3 * i + k]);
+  }
+  const diag = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+  if (!(diag > 0)) return null;
+  const tol = 2e-5 * diag;
+  const cell = 4 * tol;
+  const key = (x: number, y: number, z: number): string => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
+  const grid = new Map<string, number[]>();
+  for (let i = 0; i < n; i++) {
+    const k = key(positions[3 * i], positions[3 * i + 1], positions[3 * i + 2]);
+    const list = grid.get(k);
+    if (list) list.push(i);
+    else grid.set(k, [i]);
+  }
+  const has = (x: number, y: number, z: number): boolean => {
+    const cx = Math.floor(x / cell), cy = Math.floor(y / cell), cz = Math.floor(z / cell);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
+      for (const i of grid.get(`${cx + a},${cy + b},${cz + c}`) ?? []) {
+        if (Math.abs(positions[3 * i] - x) <= tol && Math.abs(positions[3 * i + 1] - y) <= tol && Math.abs(positions[3 * i + 2] - z) <= tol) return true;
+      }
+    }
+    return false;
+  };
+  for (const axis of [0, 1, 2] as const) {
+    const at = (lo[axis] + hi[axis]) / 2;
+    let ok = true;
+    for (let i = 0; i < n && ok; i++) {
+      const p = [positions[3 * i], positions[3 * i + 1], positions[3 * i + 2]];
+      p[axis] = 2 * at - p[axis];
+      ok = has(p[0], p[1], p[2]);
+    }
+    if (ok) return { axis, at: +at.toFixed(9) };
+  }
+  return null;
+}
