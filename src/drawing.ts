@@ -9,6 +9,7 @@ import { drawingOf, inPolygon, MAX_SHEETS, SCALES, SHEETS, scaleLabel, TOL_CLASS
 import type { SheetView } from "./model.ts";
 import type { ChamferNote, HoleNote } from "./holes.ts";
 import { threadSpec } from "./holes.ts";
+import type { ThreadNote } from "./threads.ts";
 import { fitDeviations } from "./fits.ts";
 import { clipToCircle, convexHull, DETAIL_LETTERS, FreeSpace, growConvex, offsetConvex, placeConvex } from "./detail.ts";
 import { textWidth, writePDFPages } from "./pdf.ts";
@@ -27,6 +28,8 @@ export interface PartMeta {
   date?: string; // ISO; defaults to today
   /** Callouts of hole features (src/holes.ts); a circle of matching diameter gets the standard callout. */
   holes?: HoleNote[];
+  /** Threads of the thread features (src/threads.ts): the minor diameter is drawn as thin lines along the axis. The callouts go in `holes`. */
+  threads?: ThreadNote[];
   /** Chamfer features: distance (both legs, 45 degrees) and the number of edges chamfered with it. */
   chamfers?: ChamferNote[];
   /** An assembly drawing: the title block reads ASSEMBLY, and the sheet carries a parts list and balloons. */
@@ -3246,6 +3249,19 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
         const reach = dx ? reachU : reachV;
         for (const [a, b] of chainSegs([cx + dx * from, cy + dy * from], [cx + dx * reach, cy + dy * reach])) c.add({ t: "line", a, b, layer: "CENTER" });
       }
+    }
+    // The minor diameter of a thread on a shaft, as two thin lines along its length in a view across the axis (ASME Y14.6).
+    for (const th of asm ? [] : meta.threads ?? []) {
+      if (!th.external) continue;
+      const am = AXMAP[pv.name];
+      if (Math.abs(th.p1[am.look] - th.p0[am.look]) > 1e-6) continue;
+      const at = (q: V3): V2 => [pv.tu(am.u[1] * q[am.u[0]]), pv.tv(am.v[1] * q[am.v[0]])];
+      const a = at(th.p0);
+      const b = at(th.p1);
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len < 1e-6) continue;
+      const n: V2 = [(-(b[1] - a[1]) / len) * (th.minor / 2) * pv.s, ((b[0] - a[0]) / len) * (th.minor / 2) * pv.s];
+      for (const sg of [1, -1]) c.add({ t: "line", a: [a[0] + sg * n[0], a[1] + sg * n[1]], b: [b[0] + sg * n[0], b[1] + sg * n[1]], layer: dimLayer });
     }
   }
 
