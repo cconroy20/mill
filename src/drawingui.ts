@@ -2,7 +2,8 @@
 // inline SVG) and the controls that shape the sheet. Settings are stored in the part document.
 import type { SheetPrim } from "./dxf.ts";
 import type { CheckResult, CheckRow, DimInfo, Handle, Sheet } from "./drawing.ts";
-import type { DimOverride, DrawingSettings, SheetView, V2 } from "./model.ts";
+import type { DimOverride, DrawingSettings, FinishLay, FinishMark, GdtMark, MarkTarget, SheetView, V2 } from "./model.ts";
+import { DATUM_LETTERS, GDT_CHARS, LAYS, nextDatumLetter, pickEdge, roughnessUnit } from "./drawnotes.ts";
 import { drawingOf, MAX_SHEETS, nextRevision, SCALES, SHEETS, scaleLabel, TOL_CLASSES, TOL_NOTE_DEFAULT } from "./model.ts";
 import { STYLE, textWidth } from "./pdf.ts";
 import { h, scrollHint } from "./util.ts";
@@ -179,6 +180,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   let selected: string | null = null;
   // A detail view waiting for a click on a view: its index, or the length of the list for a new one.
   let placing: number | null = null;
+  // An annotation waiting for a click on an edge or a dimension (drawnotes.ts).
+  let marking: "finish" | "datum" | "frame" | null = null;
   let seq = 0;
   let timer = 0;
   let drawnOnce = false;
@@ -335,12 +338,44 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     build();
     return true;
   };
+  /** The annotation placed by a click on an edge, an extension line or the text of a dimension. */
+  const markAt = (ev: MouseEvent): boolean => {
+    const ctm = svgEl()?.getScreenCTM();
+    if (!sheet || !ctm) return false;
+    const pt = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(ctm.inverse());
+    const hit = (ev.target as Element).closest?.(".dim") as HTMLElement | null;
+    const onText = !!hit && (ev.target as Element).tagName.toLowerCase() === "polygon" && !!hit.dataset.key;
+    const target: MarkTarget | null = onText ? { dim: hit!.dataset.key } : pickEdge(sheet, pt.x, sheet.h - pt.y, Math.max(1.5, 6 / ctm.a));
+    if (!target) {
+      status.textContent = "Click an edge of a view, an extension line or the text of a dimension";
+      return true;
+    }
+    const kind = marking!;
+    change(() => {
+      if (kind === "finish") st.finishes.push({ target, ra: "3.2", removal: "required", lay: "", allowance: "" });
+      else if (kind === "datum") st.gdtMarks.push({ target, kind: "datum", letter: nextDatumLetter([...allDims().map((d) => d.key.startsWith("datum:") ? d.key.slice(6) : ""), ...st.gdtMarks.filter((m) => m.kind === "datum").map((m) => m.letter)]), char: "flatness", tol: 0, dia: false, mod: "", refs: [] });
+      else st.gdtMarks.push({ target, kind: "frame", letter: "", char: "position", tol: st.gdtPosition, dia: true, mod: "M", refs: st.gdtMarks.filter((m) => m.kind === "datum").slice(0, 3).map((m) => ({ letter: m.letter, mod: "" as const })) });
+    });
+    startMarking(null);
+    build();
+    return true;
+  };
+  const startMarking = (k: typeof marking) => {
+    marking = k;
+    preview.classList.toggle("placing", k !== null);
+    if (k !== null) {
+      if (placing !== null) startPlacing(null);
+      status.classList.remove("warn");
+      status.textContent = `Click an edge, an extension line or a dimension to place the ${k === "finish" ? "surface finish symbol" : k === "datum" ? "datum feature symbol" : "feature control frame"}`;
+    } else status.textContent = statusText();
+  };
   preview.addEventListener("click", (ev) => {
     if (dragged) {
       dragged = false;
       return;
     }
     if (placing !== null && placeAt(ev)) return;
+    if (marking !== null && markAt(ev)) return;
     const g = (ev.target as Element).closest?.(".dim") as HTMLElement | null;
     selected = g ? (g.dataset.key ?? null) : null;
     markSelected();
@@ -446,7 +481,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   let grab: { what: Grab; x: number; y: number; d: V2; id: number } | null = null;
   const handleOf = (grp: string) => sheet?.handles.find((q) => q.grp === grp);
   preview.addEventListener("pointerdown", (ev) => {
-    if (ev.button !== 0 || placing !== null || !sheet) return;
+    if (ev.button !== 0 || placing !== null || marking !== null || !sheet) return;
     const t = ev.target as Element;
     const grip = layout ? (t.closest?.(".grip") as SVGElement | null) : null;
     // Dimensions move only outside layout editing, views and detail views only in it; notes move in both.
@@ -562,6 +597,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
           else if (q.startsWith("detail:") && st.details[Number(q.slice(7))]) st.details[Number(q.slice(7))].at ??= plus(centerOf(hd), [0, 0]);
           else if (q.startsWith("gdet:")) overrideOf(q).at ??= plus(centerOf(hd), [0, 0]);
           else if (q.startsWith("note:") && st.notes[Number(q.slice(5))]) st.notes[Number(q.slice(5))].at ??= plus([hd.box.x0, hd.box.y1], [0, 0]);
+          else if (q === "holetable" && st.holeTable) st.holeTable.at ??= plus([hd.box.x0, hd.box.y1], [0, 0]);
         }
         const carry = st.views.front && st.views.right;
         // A view carries only the views on its own sheet, and an enlarged view stands apart from the others; all the
@@ -577,6 +613,11 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       else if (g.startsWith("detail:")) {
         const i = Number(g.slice(7));
         if (st.details[i]) st.details[i].at = plus(centerOf(what.hd), d);
+      } else if (g.startsWith("finish:") || g.startsWith("gdtm:")) {
+        const m = (g.startsWith("finish:") ? st.finishes : st.gdtMarks)[Number(g.slice(g.indexOf(":") + 1))];
+        if (m) m.off = plus(m.off, d);
+      } else if (g === "holetable") {
+        if (st.holeTable) st.holeTable.at = plus([what.hd.box.x0, what.hd.box.y1], d);
       } else if (g.startsWith("gdet:")) overrideOf(g).at = plus(centerOf(what.hd), d); else if (g.startsWith("note:")) {
         const i = Number(g.slice(5));
         if (st.notes[i]) st.notes[i].at = plus([what.hd.box.x0, what.hd.box.y1], d);
@@ -746,7 +787,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     el.value = value;
     return el;
   };
-  const moved = () => Object.keys(st.moves).length > 0 || Object.keys(st.scales).length > 0 || Object.keys(st.viewScales).length > 0 || st.details.some((d) => d.at) || st.notes.some((n) => n.at) || Object.values(st.overrides).some((o) => o.offset || o.at);
+  const moved = () => Object.keys(st.moves).length > 0 || Object.keys(st.scales).length > 0 || Object.keys(st.viewScales).length > 0 || st.details.some((d) => d.at) || st.notes.some((n) => n.at) || !!st.holeTable?.at || st.finishes.some((m) => m.off) || st.gdtMarks.some((m) => m.off) || Object.values(st.overrides).some((o) => o.offset || o.at);
   const resetPositions = () => {
     change(() => {
       st.moves = {};
@@ -754,6 +795,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       st.viewScales = {};
       for (const d of st.details) delete d.at;
       for (const n of st.notes) delete n.at;
+      if (st.holeTable) delete st.holeTable.at;
+      for (const m of [...st.finishes, ...st.gdtMarks]) delete m.off;
       for (const key of Object.keys(st.overrides)) {
         delete st.overrides[key].offset;
         delete st.overrides[key].at;
@@ -1175,6 +1218,79 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     h("button", { type: "button", class: "btn", id: "dd-detadd", onclick: () => startPlacing(st.details.length) }, "Add detail view"),
   ];
 
+  // ----- annotations placed by hand: surface finish, datums, frames and the hole table -----
+  const MODS = [{ v: "", label: "None" }, { v: "M", label: "Maximum (M)" }, { v: "L", label: "Least (L)" }];
+  const delBtn = (id: string, fn: () => void) => h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id, onclick: () => { change(fn); build(); } }, "Delete"));
+  const finishRows = (m: FinishMark, i: number) => {
+    const u = roughnessUnit(st);
+    return h("div", { class: "ddlg-detail", "data-finish": String(i) },
+      row(`Finish Ra (${u})`, text(`dd-fin${i}ra`, m.ra, (v) => change(() => (m.ra = v)), "short")),
+      row("Material removal", select(`dd-fin${i}rm`, [{ v: "required", label: "Required" }, { v: "any", label: "Either" }, { v: "prohibited", label: "Prohibited" }], m.removal, (v) => change(() => (m.removal = v as FinishMark["removal"])))),
+      row("Lay", select(`dd-fin${i}lay`, LAYS.map((q) => ({ v: q.v, label: q.label })), m.lay, (v) => change(() => (m.lay = v as FinishLay)))),
+      row(`Allowance (${st.units === "inch" ? "in" : "mm"})`, text(`dd-fin${i}al`, m.allowance, (v) => change(() => (m.allowance = v)), "short")),
+      toggle(`dd-fin${i}flip`, "Other side of the edge", () => !!m.flip, (v) => change(() => (m.flip = v || undefined))),
+      delBtn(`dd-findel${i}`, () => st.finishes.splice(i, 1)),
+    );
+  };
+  const gdtRowsOf = (m: GdtMark, i: number) => {
+    const letters = (id: string, v: string, set: (q: string) => void, none = false) => select(id, [...(none ? [{ v: "", label: "None" }] : []), ...DATUM_LETTERS.map((l) => ({ v: l, label: l }))], v, set);
+    const inch = st.units === "inch";
+    if (m.kind === "datum") {
+      return h("div", { class: "ddlg-detail", "data-gdtm": String(i) },
+        row("Datum", letters(`dd-gm${i}letter`, m.letter, (v) => change(() => (m.letter = v)))),
+        toggle(`dd-gm${i}flip`, "Other side of the edge", () => !!m.flip, (v) => change(() => (m.flip = v || undefined))),
+        delBtn(`dd-gmdel${i}`, () => st.gdtMarks.splice(i, 1)),
+      );
+    }
+    return h("div", { class: "ddlg-detail", "data-gdtm": String(i) },
+      row("Characteristic", select(`dd-gm${i}char`, GDT_CHARS.map((q) => ({ v: q.v, label: q.label })), m.char, (v) => change(() => (m.char = v as GdtMark["char"])))),
+      row(`Tolerance (${inch ? "in" : "mm"})`, text(`dd-gm${i}tol`, m.tol > 0 ? num(inch ? m.tol / 25.4 : m.tol) : "", (v) => {
+        const n = v.trim() === "" ? 0 : numOf(v);
+        if (n !== null && n >= 0) change(() => (m.tol = inch ? n * 25.4 : n));
+      }, "short")),
+      toggle(`dd-gm${i}dia`, "Diameter zone", () => m.dia, (v) => change(() => (m.dia = v))),
+      row("Material condition", select(`dd-gm${i}mod`, MODS, m.mod, (v) => change(() => (m.mod = v as GdtMark["mod"])))),
+      ...[0, 1, 2].map((k) => row(`Datum ${k + 1}`,
+        letters(`dd-gm${i}ref${k}`, m.refs[k]?.letter ?? "", (v) => change(() => {
+          if (v) m.refs[k] = { letter: v, mod: m.refs[k]?.mod ?? "" };
+          else m.refs.splice(k);
+        }), true),
+        select(`dd-gm${i}rmod${k}`, MODS, m.refs[k]?.mod ?? "", (v) => change(() => { if (m.refs[k]) m.refs[k].mod = v as "" | "M" | "L"; })),
+      )),
+      toggle(`dd-gm${i}flip`, "Other side of the edge", () => !!m.flip, (v) => change(() => (m.flip = v || undefined))),
+      delBtn(`dd-gmdel${i}`, () => st.gdtMarks.splice(i, 1)),
+    );
+  };
+  const annotationRows = () => {
+    const addBtn = (id: string, label: string, title: string, k: "finish" | "datum" | "frame") => h("button", { type: "button", class: "btn", id, title, onclick: () => startMarking(marking === k ? null : k) }, label);
+    const views = (["front", "top", "right", "left", "back", "bottom"] as const).filter((v) => st.views[v]);
+    const ht = st.holeTable;
+    return [
+      h("h4", {}, "Annotations"),
+      row(`All surfaces Ra (${roughnessUnit(st)})`, text("dd-finishgen", st.finishGeneral, (v) => change(() => (st.finishGeneral = v)), "short")),
+      ...st.finishes.map(finishRows),
+      ...st.gdtMarks.map(gdtRowsOf),
+      h("div", { class: "ddlg-btns" },
+        addBtn("dd-finishadd", "Add surface finish", "Click an edge, an extension line or a dimension; drag the symbol to move it", "finish"),
+        addBtn("dd-datumadd", "Add datum", "Click an edge or the text of a dimension to attach a datum feature symbol", "datum"),
+        addBtn("dd-frameadd", "Add frame", "Click an edge or the text of a dimension to attach a feature control frame", "frame"),
+      ),
+      toggle("dd-holetable", "Hole table in place of the hole callouts and positions", () => !!ht, (v) => {
+        change(() => {
+          if (v) st.holeTable = { view: views.includes("top") ? "top" : (views[0] ?? "top"), origin: "corner" };
+          else delete st.holeTable;
+        });
+        build();
+      }),
+      ...(ht
+        ? [
+            row("Table of the holes in", select("dd-htview", views.map((v) => ({ v, label: VIEW_NAMES.find(([q]) => q === v)?.[1] ?? v })), ht.view, (v) => change(() => { st.holeTable!.view = v as NonNullable<DrawingSettings["holeTable"]>["view"]; delete st.holeTable!.at; }))),
+            row("X and Y from", select("dd-htorigin", [{ v: "corner", label: "Low corner of the part" }, { v: "center", label: "Center of the part" }, { v: "first", label: "First hole" }], ht.origin, (v) => change(() => (st.holeTable!.origin = v as NonNullable<DrawingSettings["holeTable"]>["origin"]))),),
+          ]
+        : []),
+    ];
+  };
+
   const build = () => {
     fillViewScales();
     side.replaceChildren(
@@ -1235,6 +1351,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         build();
         (side.querySelector(`#dd-note${st.notes.length - 1}`) as HTMLTextAreaElement | null)?.focus();
       } }, "Add note"),
+      ...(asmItems ? [] : annotationRows()),
       h("h4", {}, "Title block"),
       ...(asmItems ? [] : [row("Material", select("dd-material", materialOptions(), st.material, (v) => change(() => (st.material = v))))]),
       row("Quantity", text("dd-qty", st.quantity, (v) => change(() => (st.quantity = v)), "short")),
@@ -1317,7 +1434,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   const onKey = (ev: KeyboardEvent) => {
     ev.stopPropagation();
     // Escape steps back one level: a note being placed, then the Check pane, then the dialog.
-    if (ev.key === "Escape" && placing !== null) startPlacing(null);
+    if (ev.key === "Escape" && marking !== null) startMarking(null);
+    else if (ev.key === "Escape" && placing !== null) startPlacing(null);
     else if (ev.key === "Escape" && !checkBox.hidden) closeCheck();
     else if (ev.key === "Escape") close();
   };

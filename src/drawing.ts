@@ -17,6 +17,8 @@ import type { Axis, Cover, Inventory, Slope, TextMark } from "./drawcheck.ts";
 import { isoX, isoY, shadeIso } from "./shade.ts";
 import { FLATNESS, MMC, PERPENDICULAR, POSITION, PROFILE, symbolAdvance, symbolStrokes } from "./symbols.ts";
 import { viewOffsets } from "./drawlayout.ts";
+import { anchorOf, coordText, datumSymbol as userDatum, finishNotes, finishSymbol, frameSymbol, holeTable, sizeTag } from "./drawnotes.ts";
+import type { HoleRow } from "./drawnotes.ts";
 export { moveAlone, moveAll, viewOffsets } from "./drawlayout.ts";
 import type { Shade } from "./shade.ts";
 
@@ -265,8 +267,8 @@ function numText(v: number, dp: number, st: DrawingSettings): string {
 /** The decimals of a dimension: its own choice, or the sheet's. */
 const dpOf = (ov: DimOverride | undefined, st: DrawingSettings): number => ov?.dp ?? st.decimals;
 
-/** Capitals, as the sheet letters its notes and blocks. A unit after the micro sign stays as typed (3.2 µm). */
-const caps = (s: string): string => s.replace(/\u00b5[A-Za-z]*|[^\u00b5]+/g, (m) => (m[0] === "\u00b5" ? m : m.toUpperCase()));
+/** Capitals, as the sheet letters its notes and blocks. A unit after the micro sign stays as typed (3.2 µm), and so does Ra. */
+const caps = (s: string): string => s.replace(/\u00b5[A-Za-z]*|\bRa\b|(?:(?!\bRa\b)[^\u00b5])+/g, (m) => (m[0] === "\u00b5" || m === "Ra" ? m : m.toUpperCase()));
 
 // ---------- geometry helpers ----------
 
@@ -2774,7 +2776,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     if (o && !corner) turned ??= { axis: AXMAP[n].look, c: toPart(n, o.c[0], o.c[1]), r: o.r };
   }
   const gd = st0.gdt && views.inv ? gdtOf(views.inv, st0, edgeOn, faceOn, turned) : null;
-  const st = gd?.note ? { ...st0, generalNotes: [st0.generalNotes.trim(), gd.note].filter(Boolean).join("\n") } : st0;
+  const addNotes = [gd?.note, ...finishNotes(st0)].filter((t): t is string => !!t);
+  const st = addNotes.length ? { ...st0, generalNotes: [st0.generalNotes.trim(), ...addNotes].filter(Boolean).join("\n") } : st0;
 
   // A section normal to y replaces the front view; one normal to x replaces the right view.
   const sec = st.section ? views.section : undefined;
@@ -2811,6 +2814,12 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
         return false;
       });
     }
+  }
+  // The hole table: the holes of one view are listed and tagged, and the positions and bolt circles of the view are
+  // left out when the table gives every circle of it (a boss or a slot keeps them).
+  const tabView: AnyView | null = !asm && st.holeTable && views.inv && shown[st.holeTable.view as AnyView] ? (st.holeTable.view as AnyView) : null;
+  if (tabView && !views.inv!.rounds.some((q) => q.kind === "boss" && q.axis === AXMAP[tabView].look)) {
+    for (const sd of SIDES) stacks[tabView][sd] = stacks[tabView][sd].filter((it) => !(it.key ?? "").startsWith(`pos:${tabView}:`));
   }
   // Circle centers and the positions of sloped faces placed from a datum face are basic dimensions.
   const gdTol = 1e-4 * Math.hypot(geo.W, geo.D, geo.H);
@@ -4293,6 +4302,8 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     const flat = (dir: "u" | "v") => m[dir][1] === 1 && gd.datums.some((d) => d.at !== undefined && d.axis === m[dir][0]);
     return flat("u") && flat("v");
   };
+  /** The holes listed in the hole table (drawnotes.ts), with their circles on the sheet. */
+  const tabled: { v: Placed; qc: V2; qr: number; u: number; w: number; size: string; depth: string; dia: number; tag?: string }[] = [];
   for (const v of asm ? [] : placed) {
     use(v.pg);
     c.grp = `view:${v.name}`;
@@ -4356,6 +4367,24 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       }
       const base = named ? [`${count}${named}`] : note ? note.lines.map((t, i) => (i === 0 ? count + t : t)) : [`${count}Ø${k}`];
       const desc = `${v.name[0].toUpperCase() + v.name.slice(1)} view: diameter ${k}`;
+      // A hole listed in the table gets a tag in the view and no callout.
+      if (tabView === v.name && views.inv) {
+        const look = AXMAP[v.name].look;
+        const mine = found.filter((e) => cs.includes(e.q));
+        if (mine.length && mine.every((e) => isHole(e, look))) {
+          const size = calloutLines(named ? [named] : note ? note.lines : [`Ø${k}`], st.overrides[key], st).map(plainLine).join(" ");
+          for (const e of mine) {
+            const rf = views.inv.rounds.find((q) => q.kind === "hole" && q.axis === look && Math.abs(q.r - e.r) < 1e-4 * Math.max(1, q.r) && near3(q.c, e.c));
+            const end = rf?.ends?.[0];
+            const depth = rf?.through ? "THRU" : end === undefined ? "" : coordText(Math.min(Math.abs(end - views.inv.lo[look]), Math.abs(end - views.inv.hi[look])), st.units, st.decimals);
+            tabled.push({ v, qc: e.q.c, qr: e.q.r, u: (e.q.c[0] - v.tu(0)) / v.s, w: (e.q.c[1] - v.tv(0)) / v.s, size, depth, dia: 2 * e.r });
+            // The table gives the size, the depth and the position of the hole from the low end of each axis across it.
+            cover.circles.push({ axis: look, c: e.c, r: e.r, key: "holetable", note: true });
+            for (const ax of [0, 1, 2] as Axis[]) if (ax !== look) cover.lin.push({ axis: ax, a: views.inv.lo[ax], b: e.c[ax], key: "holetable" });
+          }
+          continue;
+        }
+      }
       if (wantHide(key, desc, calloutLines(base, undefined, st)[0])) continue;
       let lines = calloutLines(base, st.overrides[key], st);
       // Geometric tolerancing: the outline of a turned part is a datum; a hole located from the datums takes a position frame.
@@ -4375,10 +4404,25 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
         for (const ax of [0, 1, 2] as Axis[]) if (ax !== look) cover.lin.push({ axis: ax, a: e.c[ax] - e.r, b: e.c[ax], key }, { axis: ax, a: e.c[ax], b: e.c[ax] + e.r, key });
       }
     }
+    // The tags of the table: A, B, ... for the sizes from the largest, and 1, 2, ... for the holes of a size, in reading order.
+    if (tabView === v.name && tabled.length) {
+      const sizes = [...new Map(tabled.map((q) => [q.size, q.dia] as const))].sort((p, q) => q[1] - p[1] || (p[0] < q[0] ? -1 : 1)).map(([t]) => t);
+      for (const [i, size] of sizes.entries()) {
+        tabled
+          .filter((q) => q.size === size)
+          .sort((p, q) => q.w - p.w || p.u - q.u)
+          .forEach((q, j) => (q.tag = `${sizeTag(i)}${j + 1}`));
+      }
+      // Each tag stands at the upper right of its hole.
+      for (const q of tabled) {
+        const d = q.qr * Math.SQRT1_2 + 0.8;
+        c.add({ t: "text", p: [q.qc[0] + d, q.qc[1] + d], h: TEXT_H, s: q.tag!, align: "l", layer: dimLayer });
+      }
+    }
   }
   for (const pt of all.patterns) {
     const v = pvOf(pt.view);
-    if (!v) continue;
+    if (!v || (pt.view === tabView && tabled.length)) continue;
     const key = `bc:${pt.view}:${kn(2 * pt.R)}`;
     const base = [`\u00d8${fmtDim(2 * pt.R)}`];
     const desc = `${pt.view[0].toUpperCase() + pt.view.slice(1)} view: bolt circle diameter`;
@@ -4753,9 +4797,74 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
     }
   }
 
+  // Annotations placed by hand (drawnotes.ts): surface finish symbols, datum feature symbols and feature control frames.
+  {
+    const frameOf = (view: string) => {
+      for (const pg of pages) {
+        const f = pg.frames.find((q) => q.name === view);
+        if (f) return { x: f.x, y: f.y, s: f.s, u0: f.u0, v0: f.v0, page: pg.k };
+      }
+      return undefined;
+    };
+    const dimBox = (key: string): { page: number; box: Box } | undefined => {
+      for (const pg of pages) {
+        const ts = pg.c.out.filter((p): p is Extract<SheetPrim, { t: "text" }> => p.t === "text" && (p as { key?: string }).key === key);
+        if (ts.length) return { page: pg.k, box: ts.map((t) => textBox(t)).reduce((a, b) => unionBox(a, b)) };
+      }
+      return undefined;
+    };
+    const emit = (grp: string, a: ReturnType<typeof anchorOf>, page: number, draw: (an: NonNullable<ReturnType<typeof anchorOf>>) => { prims: SheetPrim[]; box: Box }) => {
+      if (!a) return;
+      const q = draw(a);
+      use(page);
+      c.grp = grp;
+      for (const p of q.prims) c.add(p, false);
+      P.handles.push({ grp, box: q.box, drag: "xy" });
+      c.grp = undefined;
+    };
+    const place = (t: { view?: string; dim?: string }, flip: boolean | undefined, target: Parameters<typeof anchorOf>[0], grp: string, draw: (an: NonNullable<ReturnType<typeof anchorOf>>) => { prims: SheetPrim[]; box: Box }) => {
+      const page = t.dim !== undefined ? dimBox(t.dim)?.page : t.view ? frameOf(t.view)?.page : undefined;
+      if (page === undefined) return;
+      emit(grp, anchorOf(target, flip, frameOf, (k) => dimBox(k)?.box), page, draw);
+    };
+    if (!asm) {
+      (st.finishes ?? []).forEach((m, i) => place(m.target, m.flip, m.target, `finish:${i}`, (an) => finishSymbol(an, m)));
+      (st.gdtMarks ?? []).forEach((m, i) => place(m.target, m.flip, m.target, `gdtm:${i}`, (an) => (m.kind === "datum" ? userDatum(an, m) : frameSymbol(an, m, st.units))));
+    }
+  }
+
+  // The hole table, in free space toward the upper right corner of the sheet of its view, or where it was put.
+  if (tabView && tabled.length) {
+    const pg = tabled[0].v.pg;
+    const rows: HoleRow[] = [];
+    const first = [...tabled].sort((p, q) => (p.tag! < q.tag! ? -1 : p.tag! > q.tag! ? 1 : 0))[0];
+    const rg = rangeOf(tabView, ext);
+    const origin: V2 = st.holeTable!.origin === "center" ? [(rg.u[0] + rg.u[1]) / 2, (rg.v[0] + rg.v[1]) / 2] : st.holeTable!.origin === "first" ? [first.u, first.w] : [rg.u[0], rg.v[0]];
+    const tagKey = (t: string) => [t.replace(/\d+$/, ""), Number(t.replace(/^\D+/, ""))] as const;
+    for (const q of [...tabled].sort((p, r) => { const a = tagKey(p.tag!); const b = tagKey(r.tag!); return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]; })) {
+      rows.push({ tag: q.tag!, x: coordText(q.u - origin[0], st.units, st.decimals), y: coordText(q.w - origin[1], st.units, st.decimals), size: q.size, depth: q.depth });
+    }
+    const sp = freeSpace(pg);
+    for (const hd of pages[pg].handles) sp.box(hd.box.x0 - 2, hd.box.y0 - 2, hd.box.x1 + 2, hd.box.y1 + 2);
+    const maxH = sheetArea.y1 - sheetArea.y0;
+    const probe = holeTable(rows, [0, 0], st.units, maxH).box;
+    const w = probe.x1 - probe.x0;
+    const hgt = -probe.y0;
+    const at = st.holeTable!.at;
+    const spot = at ? { x: at[0], y: at[1] - hgt } : sp.find(w, hgt, sheetArea, (x, y) => Math.hypot(x + w - sheetArea.x1, y + hgt - sheetArea.y1) / 1000);
+    if (spot) {
+      const q = holeTable(rows, [spot.x, spot.y + hgt], st.units, maxH);
+      use(pg);
+      c.grp = "holetable";
+      for (const p of q.prims) c.add(p, false);
+      P.handles.push({ grp: c.grp, box: q.box, drag: "xy" });
+      c.grp = undefined;
+    }
+  }
+
   // Anything moved by hand must stay inside the border.
   let inside = true;
-  if (Object.keys(mv).length || Object.keys(st.scales ?? {}).length || Object.keys(st.viewScales ?? {}).length || st.details.some((d) => d.at) || (st.notes ?? []).some((n) => n.at) || Object.values(st.overrides).some((o) => o.at || o.offset)) {
+  if (Object.keys(mv).length || st.holeTable?.at || (st.finishes ?? []).some((m) => m.off) || (st.gdtMarks ?? []).some((m) => m.off) || Object.keys(st.scales ?? {}).length || Object.keys(st.viewScales ?? {}).length || st.details.some((d) => d.at) || (st.notes ?? []).some((n) => n.at) || Object.values(st.overrides).some((o) => o.at || o.offset)) {
     outside: for (const pg of pages) {
       for (const p of pg.c.out) {
         if (!p.grp) continue;
