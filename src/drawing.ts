@@ -241,19 +241,25 @@ const exactDecimals = (v: number, max: number): number => {
 };
 
 /**
- * A value in the drawing's units as the sheet writes it. With a tolerance block the value takes the decimals of its
- * class `dp`, trailing zeros kept, or more when the value is exact with more (6.35 in the X.X class), up to three in
- * millimeters and four in inches; inches drop the leading zero (.250). Without the block, `dp` decimals at most and
- * trailing zeros dropped.
+ * `v` rounded to `d` decimals, a half away from zero (6.35 to 6.4). A value less than 1e-6 below the half counts as
+ * the half, so a measured 6.3499999 rounds as 6.35 does.
+ */
+const roundHalfUp = (v: number, d: number): number => {
+  const k = 10 ** d;
+  return (Math.sign(v) * Math.round((Math.abs(v) + 1e-6) * k)) / k;
+};
+
+/**
+ * A value in the drawing's units as the sheet writes it. With a tolerance block the value is rounded to the decimals
+ * of its class `dp`, trailing zeros kept, so the value printed tells the class (6.35 prints as 6.4 in the X.X class;
+ * a dimension that must show 6.35 takes the X.XX class); inches drop the leading zero (.250). Without the block,
+ * `dp` decimals at most and trailing zeros dropped.
  */
 function numText(v: number, dp: number, st: DrawingSettings): string {
   if (st.tolStyle !== "block") return trimNum(v, dp);
-  const inch = st.units === "inch";
-  const exact = exactDecimals(v, inch ? 4 : 3);
-  const d = Math.max(dp, exact);
-  let s = v.toFixed(d);
+  let s = roundHalfUp(v, dp).toFixed(dp);
   if (Number(s) === 0) s = s.replace("-", "");
-  return inch ? s.replace(/^(-?)0\./, "$1.") : s;
+  return st.units === "inch" ? s.replace(/^(-?)0\./, "$1.") : s;
 }
 
 /** The decimals of a dimension: its own choice, or the sheet's. */

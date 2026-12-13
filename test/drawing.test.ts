@@ -698,7 +698,7 @@ test("ordinates: an extension line starts at the outline where the feature stand
     { id: "e", type: "extrude", name: "e", sketch: "s", distance: 25, op: "add" },
   ]);
   const sh = drawingSheet(eng.body, { name: "l", date: "x" });
-  const d = sh.dims.find((q) => q.text === "23.76");
+  const d = sh.dims.find((q) => q.text === "23.8"); // 23.76 in the X.X class
   assert.ok(d, sh.dims.map((q) => q.text).join(" "));
   const frame = sh.frames.find((f) => f.name === d.grp?.slice(5));
   assert.ok(frame, d.grp);
@@ -782,14 +782,18 @@ test("a new drawing of a plate leaves out the right view; a block and a drawing 
   block.dispose();
 });
 
-test("tolerance block: values keep the decimals of their class; a saved drawing keeps its general note", () => {
+test("tolerance block: values are rounded to the decimals of their class; a saved drawing keeps its general note", () => {
   const rect = (wd: number, ht: number): Prim[] => [{ t: "poly", pts: [[0, 0], [wd, 0], [wd, ht], [0, ht]], closed: true, layer: "OUTLINE" }];
   const box = { top: rect(80, 6.35), front: rect(80, 12.5), right: rect(6.35, 12.5) };
   const meta = { name: "t", date: "x" };
   const dims = (sh: Sheet) => texts(sh.prims, "DIMENSIONS");
-  // A new drawing: X.X by default, trailing zeros kept, more decimals where the value needs them.
+  // A new drawing: X.X by default, trailing zeros kept, a value with more decimals rounded to the class (6.35 to 6.4).
   const fresh = layoutSheet(box, meta);
-  for (const v of ["80.0", "6.35", "12.5"]) assert.ok(dims(fresh).includes(v), `${v} in ${dims(fresh).join("|")}`);
+  for (const v of ["80.0", "6.4", "12.5"]) assert.ok(dims(fresh).includes(v), `${v} in ${dims(fresh).join("|")}`);
+  assert.ok(!dims(fresh).includes("6.35"));
+  // The X.XX class for that dimension shows 6.35.
+  const key635 = fresh.dims.find((d) => d.text === "6.4")!.key;
+  assert.ok(layoutSheet(box, meta, { ...drawingOf(), overrides: { [key635]: { dp: 2 } } }).dims.some((d) => d.text === "6.35"));
   const title = texts(fresh.prims, "TITLE");
   for (const t of ["TOLERANCES, UNLESS OTHERWISE SPECIFIED", "X", "±1", "X.X", "±0.2", "X.XX", "±0.13", "X.XXX", "±0.050", "ANGLES", "±0.5°", "SHEET", "1 OF 1"]) assert.ok(title.includes(t), `title block has ${t}`);
   assert.ok(!title.includes("GENERAL TOLERANCE"));

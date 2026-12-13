@@ -6,17 +6,13 @@ Findings of the audit of 12 December 2026, by area. Fourteen agents read the cod
 
 The wrong values, the lost work, the security items, the interface errors and most of the cleanup are done. Suggested order for the rest:
 
-1. The decisions for Charlie: the export patterns and the decimals of the tolerance classes.
+1. The smaller items.
 2. The missing features, in the order of their list.
 3. The long units of the cleanup, each when its code next changes.
 
 ## Silent omissions and stalls
 
 - WebAssembly memory grows over many rebuilds with objects that wait for the garbage collector, which does not see the memory of the kernel. The edge reads of the engine no longer leave such objects, and the growth over 1,500 rebuilds of a small filleted part fell from 105–376 MB to 105–217 MB with no turn of the event loop (105–151 MB with one, as in the app). Most of what is left comes from the 2D sketch code and the measures of replicad itself. With collection forced, memory stays flat.
-
-## Interface usability
-
-- Exports follow three patterns. A file with no choices goes to the save dialog (in the browser, a download and a note). Picture, Movie and Drawing open a menu or a dialog with their choices. Print opens a side panel, since the view shows the bed. Moving Print into a dialog would hide the bed; the present split is a decision for Charlie.
 
 ## Cleanup
 
@@ -40,7 +36,6 @@ Nice to have: loft guide curves, sweep twist and guide curves, variable-thicknes
 
 ## Smaller items
 
-- With a tolerance block, a value exact to more decimals than its class prints them all (.1875 in the .XXX class, 6.35 in X.X), so the dimension falls in a finer tolerance class than the one chosen. The code does this on purpose; rounding to the class instead is a decision for Charlie ([src/drawing.ts:234](src/drawing.ts#L234)).
 - The live configuration of a SolidWorks part is chosen by size, in two different ways, and the active-configuration marker is not read ([src/sldprt/index.ts:108](src/sldprt/index.ts#L108), [src/sldprt/container.ts:323](src/sldprt/container.ts#L323)).
 - A stack of 320 parts, each mated to the one below, leaves 2 mates unmet: the mate solver stops after 120 passes. A stack of 160 solves in 0.4 s.
 - The native kernel measures the volume of an extruded ellipse with a second loop (a hole) approximately 0.3 percent off; WebAssembly agrees with the exact value to 1e-4, as does native for an ellipse alone ([test/ellipsesketch.test.ts](test/ellipsesketch.test.ts) allows 5e-3).
