@@ -358,7 +358,7 @@ export function mergePaths(sk: Sketch, into: number, from: number): { sketch: Sk
     sk.dims,
     from,
     into,
-    (at) => (at[0] === "v" ? (`v${map.get(num(at))}` as AnchorAt) : at[0] === "m" ? (`m${map.get(-num(at))}` as AnchorAt) : null),
+    (at) => (at[0] === "v" ? (`v${map.get(num(at))}` as AnchorAt) : at[0] === "m" ? (`m${map.get(-num(at))}` as AnchorAt) : at[0] === "a" ? (`a${map.get(-num(at))}` as AnchorAt) : null),
     (e) => map.get(-e) ?? null,
   );
   const d = dropProfile(profiles, r.dims, from);
@@ -527,7 +527,7 @@ export function trim(sk: Sketch, index: number, seg: number, q: V2): { sketch: S
   profiles[index] = path;
   // Dimensions and constraints on what no longer exists go with it.
   const segIds = new Set(path.segs.map((o) => o.id));
-  const alive = (a: Anchor) => a.kind !== "profile" || a.index !== index || a.at === "center" || (a.at[0] === "v" ? used.has(Number(a.at.slice(1))) : a.at[0] === "m" ? segIds.has(Number(a.at.slice(1))) : false);
+  const alive = (a: Anchor) => a.kind !== "profile" || a.index !== index || a.at === "center" || (a.at[0] === "v" ? used.has(Number(a.at.slice(1))) : a.at[0] === "m" || a.at[0] === "a" ? segIds.has(Number(a.at.slice(1))) : false);
   const lineAlive = (l: LineRef | undefined) => !l || l.index !== index || segIds.has(l.edge);
   const kept = dims.filter((d) => alive(d.a) && alive(d.b) && lineAlive(d.la) && lineAlive(d.lb));
   dropped += dims.length - kept.length;

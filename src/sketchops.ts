@@ -3,6 +3,7 @@
 import { bulgeArc, cornerRadius } from "./model.ts";
 import type { Profile, V2 } from "./model.ts";
 import { mapSpline } from "./spline.ts";
+import { ellipseOf, ellipseOffset } from "./ellipse.ts";
 
 type Poly = Extract<Profile, { type: "poly" }>;
 
@@ -168,7 +169,7 @@ function offsetPoly(p: Poly, d: number): Poly | string {
 }
 
 /**
- * A copy of a shape offset by `d`: larger all round for d > 0, smaller for d < 0. Rectangles, circles, slots and
+ * A copy of a shape offset by `d`: larger all round for d > 0, smaller for d < 0. Rectangles, circles, slots, ellipses and
  * outlines; a message for a free path or for a distance that would shrink the shape past nothing.
  */
 export function offsetProfile(p: Profile, d: number): Profile | string {
@@ -194,9 +195,17 @@ export function offsetProfile(p: Profile, d: number): Profile | string {
     }
     case "poly":
       return offsetPoly(c, d);
-    case "path":
+    case "path": {
+      // An ellipse has no offset that is an ellipse: the copy is a closed path of splines on the exact offset curve.
+      const e = ellipseOf(c);
+      if (e) {
+        const out = ellipseOffset(e, d);
+        return out;
+      }
+      return "Offset works on rectangles, circles, slots, ellipses and closed outlines";
+    }
     case "text":
-      return "Offset works on rectangles, circles, slots and closed outlines";
+      return "Offset works on rectangles, circles, slots, ellipses and closed outlines";
   }
 }
 
@@ -312,6 +321,11 @@ function placed(p: Profile, dx: number, dy: number, deg: number, center: V2): Pr
       break;
   }
   return c;
+}
+
+/** A copy of a shape moved by (dx, dy). */
+export function movedProfile(p: Profile, dx: number, dy: number): Profile {
+  return placed(p, dx, dy, 0, [0, 0]);
 }
 
 export type SketchPattern = { kind: "linear"; count: number; dx: number; dy: number } | { kind: "circular"; count: number; center: V2; angle: number };

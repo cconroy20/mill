@@ -3,6 +3,7 @@
 // is kept exact, as a spline segment of a path. Lengths come out in millimeters. Pure module: text in, profile shapes out.
 
 import type { PathPoint, PathSegment, Profile, V2 } from "./model.ts";
+import { ellipseCurves } from "./ellipse.ts";
 import { domain, evalSpline, mapSpline, splitSpline } from "./spline.ts";
 import type { BSpline, SplineData } from "./spline.ts";
 
@@ -295,8 +296,15 @@ export function dxfPairs(text: string): [number, string][] {
   return pairs;
 }
 
+/** What a caller may ask of the DXF reader: the length of one drawing unit in mm (in place of the one the file names), a factor on all lengths, and ellipses kept as exact splines (in place of arcs fitted to them). */
+export interface DXFOptions {
+  unitMm?: number;
+  scale?: number;
+  exactEllipses?: boolean;
+}
+
 /** The pieces of the outlines of a DXF file, in millimeters: the one DXF reader of the app. */
-export function readDXF(text: string): { pieces: Piece[]; units: string; skipped: Record<string, number> } {
+export function readDXF(text: string, opts: DXFOptions = {}): { pieces: Piece[]; units: string; skipped: Record<string, number> } {
   const pairs: Pair[] = dxfPairs(text);
   const skipped: Record<string, number> = {};
   // The unit of the drawing, from the header.
@@ -307,6 +315,11 @@ export function readDXF(text: string): { pieces: Piece[]; units: string; skipped
     const u = DXF_UNITS[parseInt(pairs[iu + 1][1], 10)];
     if (u) [scale, units] = u;
   }
+  if (opts.unitMm !== undefined && opts.unitMm > 0) {
+    scale = opts.unitMm;
+    units = "the chosen unit";
+  }
+  if (opts.scale !== undefined && opts.scale > 0) scale *= opts.scale;
   // Entities, each as its list of pairs. A POLYLINE keeps its vertices; a block keeps its entities.
   interface Entity {
     kind: string;
@@ -407,6 +420,11 @@ export function readDXF(text: string): { pieces: Piece[]; units: string; skipped
         let u1 = num(f, 42, 2 * Math.PI);
         while (u1 <= u0 + 1e-12) u1 += 2 * Math.PI;
         const at = (u: number): V2 => [c[0] + major[0] * Math.cos(u) - major[1] * ratio * Math.sin(u), c[1] + major[1] * Math.cos(u) + major[0] * ratio * Math.sin(u)];
+        if (opts.exactEllipses) {
+          const v: V2 = [-major[1] * ratio, major[0] * ratio];
+          for (const bs of ellipseCurves(c, major, v, u0, u1 - u0)) local.push({ a: bs.poles[0], b: bs.poles[bs.poles.length - 1], bulge: 0, spline: bs });
+          break;
+        }
         const n = Math.max(1, Math.ceil((u1 - u0) / (Math.PI / 2) - 1e-9));
         for (let k = 0; k < n; k++) fitCurve(at, u0 + ((u1 - u0) * k) / n, u0 + ((u1 - u0) * (k + 1)) / n, local);
         break;
@@ -783,7 +801,7 @@ export function importDXFLayers(text: string): OutlineImport & { layers: string[
 }
 
 /** The outlines of a DXF or SVG file as the shapes of one profile, in millimeters. */
-export function importOutlines(kind: "dxf" | "svg", text: string): OutlineImport {
-  const { pieces, units, skipped } = kind === "dxf" ? readDXF(text) : readSVG(text);
+export function importOutlines(kind: "dxf" | "svg", text: string, opts: DXFOptions = {}): OutlineImport {
+  const { pieces, units, skipped } = kind === "dxf" ? readDXF(text, opts) : readSVG(text);
   return { ...joinPieces(pieces), units, skipped };
 }

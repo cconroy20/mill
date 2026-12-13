@@ -8,7 +8,8 @@ import { dimGeometry, isDimension, mirrorAxis, labelDefault, lineEnds, pointerKi
 import { evalLength, evalNumber, exprNames, fmtLen, getLengthUnit } from "./util.ts";
 import { pruneShapeExprs, setShapeNumber } from "./params.ts";
 import { interpolate, isThrough, moveSplineEnds, sampleSpline, splineCurve } from "./spline.ts";
-import { ellipsePath } from "./ellipse.ts";
+import { ellipseOf, ellipsePath } from "./ellipse.ts";
+import { movedProfile } from "./sketchops.ts";
 import { shapeHatch } from "./twodhatch.ts";
 import { extend, extendTarget, nearestSegment, split, trim, trimPiece, weld } from "./pathops.ts";
 
@@ -1306,6 +1307,31 @@ export class Sketcher {
     this.render();
   }
 
+  /** The shapes of the latest insert of a drawing file: Move acts on these while they are all still in the sketch. */
+  private inserted: Profile[] = [];
+
+  /** Add the shapes of a drawing file as one undo step, and remember them as a set that `moveInserted` can move. */
+  insertShapes(ps: Profile[]): void {
+    this.addShapes(ps);
+    this.inserted = ps;
+  }
+
+  /** True while the shapes of the latest insert are all in the sketch (an undo or a delete ends that). */
+  get hasInserted(): boolean {
+    return this.inserted.length > 0 && this.inserted.every((p) => this.profiles.includes(p));
+  }
+
+  /** Move the shapes of the latest insert by (dx, dy), as one undo step. Returns false if they are no longer all there. */
+  moveInserted(dx: number, dy: number): boolean {
+    if (!this.hasInserted) return false;
+    for (const p of this.inserted) Object.assign(p, movedProfile(p, dx, dy));
+    this.resolve();
+    this.cb.onChange(true);
+    this.cb.onSelect();
+    this.render();
+    return true;
+  }
+
   /** True while a click on a straight line is awaited (the line to mirror a shape in). */
   get wantsLine(): boolean {
     return !!this.lineWanted;
@@ -1646,9 +1672,9 @@ export class Sketcher {
       case "collinear":
         return { line: true };
       case "midpoint":
-        return first ? (first.t === "line" ? { pt: true } : { line: true }) : { pt: true, line: true };
+        return first ? (first.t === "pt" ? { line: true, arc: true } : { pt: true }) : { pt: true, line: true, arc: true };
       case "concentric":
-        return { rim: true, pt: true };
+        return { rim: true, pt: true, arc: true };
       case "tangent":
         return !first ? { line: true, rim: true, arc: true } : first.t === "line" ? { rim: true, arc: true } : { line: true };
       case "equal":
@@ -1679,9 +1705,9 @@ export class Sketcher {
       case "collinear":
         return n ? "Pick the line that moves" : "Pick the first line";
       case "midpoint":
-        return n ? (this.picks[0].t === "line" ? "Pick the point that goes to the middle" : "Pick the line") : "Pick a line, or the point that goes to its middle";
+        return n ? (this.picks[0].t === "pt" ? "Pick the line or arc" : "Pick the point that goes to the middle") : "Pick a line or an arc, or the point that goes to its middle";
       case "concentric":
-        return n ? "Pick the circle or point that moves" : "Pick a circle, a slot end or a point";
+        return n ? "Pick the circle or point that moves" : "Pick a circle, an arc of an outline, a slot end or a point";
       case "tangent":
         return n ? (this.picks[0].t === "arc" ? "Pick the line next to the arc" : this.picks[0].t === "line" ? "Pick a circle, or the arc next to the line" : "Pick the line") : "Pick a line, a circle or an arc edge";
       case "equal":
@@ -1753,7 +1779,12 @@ export class Sketcher {
     }
     const h = this.pickOrProject(m, this.allowNow());
     if (this.picks.length === 0) {
-      if (!h) return;
+      if (!h) {
+        // The curve of an ellipse: a radius dimension, from the center to the nearer end of an axis.
+        const dim = this.ellipseRadiusDim(m);
+        if (dim) this.placeDim(false, dim);
+        return;
+      }
       if (h.t === "rim") this.radiusField(h, ev.shiftKey);
       else this.picks = [h];
       this.render();
@@ -1773,9 +1804,35 @@ export class Sketcher {
     this.render();
   }
 
+  /**
+   * The radius dimension of the ellipse whose curve is under the pointer (in pixels): from the center to the end of
+   * the axis nearest the pointer, so a click near an end of the long axis dimensions the long radius.
+   */
+  private ellipseRadiusDim(m: V2): SketchDim | null {
+    let best: { index: number; pts: V2[]; d: number } | null = null;
+    this.profiles.forEach((p, index) => {
+      if (p.type !== "path" || !ellipseOf(p)) return;
+      const line = profileOutline(p, 48).map((q) => this.px(q));
+      for (let k = 1; k < line.length; k++) {
+        const d = segDistance(m, line[k - 1], line[k]);
+        if (d < 6 && (!best || d < best.d)) best = { index, pts: p.pts.map((q) => [q.x, q.y] as V2), d };
+      }
+    });
+    if (!best) return null;
+    const { index, pts } = best as { index: number; pts: V2[] };
+    const p = this.profiles[index] as Extract<Profile, { type: "path" }>;
+    let near = 0;
+    pts.forEach((q, k) => {
+      const here = this.px(q);
+      const there = this.px(pts[near]);
+      if (Math.hypot(here[0] - m[0], here[1] - m[1]) < Math.hypot(there[0] - m[0], there[1] - m[1])) near = k;
+    });
+    return this.newDim("dist", { a: { kind: "profile", index, at: "center" }, b: { kind: "profile", index, at: `v${p.pts[near].id}` } });
+  }
+
   /** Open the value field for a dimension at the pointer, which also fixes where its label sits. */
-  private placeDim(lengthMode: boolean): void {
-    const dim = this.draftDim(lengthMode);
+  private placeDim(lengthMode: boolean, given?: SketchDim): void {
+    const dim = given ?? this.draftDim(lengthMode);
     const L = this.mouseSk;
     if (!dim || !L) return;
     const def = labelDefault(this.profiles, dim, 1, 0);
@@ -1832,7 +1889,7 @@ export class Sketcher {
       this.addDim(d);
     };
     const same = (p: Pick, q: Pick) =>
-      p.t === "pt" ? q.t === "pt" && p.anchor.kind === q.anchor.kind && (p.anchor.kind === "origin" || (q.anchor.kind === "profile" && p.anchor.index === q.anchor.index && p.anchor.at === q.anchor.at)) : p.t === "line" ? q.t === "line" && p.index === q.index && p.edge === q.edge : q.t === "rim" && p.index === q.index;
+      p.t === "pt" ? q.t === "pt" && p.anchor.kind === q.anchor.kind && (p.anchor.kind === "origin" || (q.anchor.kind === "profile" && p.anchor.index === q.anchor.index && p.anchor.at === q.anchor.at)) : p.t === "line" || p.t === "arc" ? q.t === p.t && p.index === (q as typeof p).index && p.edge === (q as typeof p).edge : q.t === "rim" && p.index === q.index;
     switch (this.tool) {
       case "coincident":
       case "symmetric":
@@ -1895,15 +1952,15 @@ export class Sketcher {
         return;
       }
       case "midpoint": {
-        // A line and a point, in either order: the point goes to the middle of the line.
+        // A line or an arc and a point, in either order: the point goes to the middle of the line, or halfway along the arc.
         if (!first) {
           this.picks = [h];
           this.render();
           return;
         }
-        const ln = first.t === "line" ? first : h;
+        const ln = first.t === "pt" ? h : first;
         const pt = first.t === "pt" ? first : h;
-        if (ln.t !== "line" || pt.t !== "pt") return;
+        if ((ln.t !== "line" && ln.t !== "arc") || pt.t !== "pt") return;
         if (pt.anchor.kind === "profile" && pt.anchor.index === ln.index) {
           const [e0, e1] = this.lineAnchors(ln.index, ln.edge);
           if ([e0, e1].some((e) => e.kind === "profile" && pt.anchor.kind === "profile" && e.at === pt.anchor.at)) {
@@ -1915,8 +1972,8 @@ export class Sketcher {
         return;
       }
       case "concentric": {
-        // A circle, a slot end or a point, twice: the second shape moves its center onto the center of the first.
-        const anchorOf = (q: Pick): Anchor | null => (q.t === "pt" ? q.anchor : q.t === "rim" ? { kind: "profile", index: q.index, at: q.end } : null);
+        // A circle, an arc of an outline, a slot end or a point, twice: the second shape moves its center onto the center of the first.
+        const anchorOf = (q: Pick): Anchor | null => (q.t === "pt" ? q.anchor : q.t === "rim" ? { kind: "profile", index: q.index, at: q.end } : q.t === "arc" ? { kind: "profile", index: q.index, at: `a${q.edge}` } : null);
         const b = anchorOf(h);
         if (!b) return;
         if (!first) {

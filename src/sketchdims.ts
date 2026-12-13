@@ -9,6 +9,8 @@
 //      two points on the same shape, an angle, a parallel or perpendicular line, or an equal size.
 //   3. Where several followers could move, the one further down the chain of references moves most.
 import { bulgeArc, bulgeMid, profileOutline } from "./model.ts";
+import { ellipseOf, ellipsePath } from "./ellipse.ts";
+import type { EllipseShape } from "./ellipse.ts";
 import { domain, evalSpline, isThrough, moveSplineEnds, splineCurve } from "./spline.ts";
 import type { Anchor, AnchorAt, DimKind, LineRef, Profile, SizeRef, SketchDim, SketchFeature, V2 } from "./model.ts";
 
@@ -121,6 +123,11 @@ export function profilePoint(p: Profile, at: AnchorAt): V2 | null {
       const q = p.pts.find((o) => o.id === k);
       return q ? [q.x, q.y] : null;
     }
+    if (at[0] === "a") {
+      const sg = p.segs.find((o) => o.id === k);
+      const e = sg?.bulge ? pathEnds(p, k) : null;
+      return e ? bulgeArc(e[0], e[1], sg!.bulge!).c : null;
+    }
     if (at[0] === "m") {
       const e = pathEnds(p, k);
       const sg = p.segs.find((o) => o.id === k)!;
@@ -136,6 +143,7 @@ export function profilePoint(p: Profile, at: AnchorAt): V2 | null {
   if (p.type === "poly" && k < p.pts.length) {
     if (at[0] === "v") return [p.pts[k][0], p.pts[k][1]];
     if (at[0] === "m") return bulgeMid(p.pts[k], p.pts[(k + 1) % p.pts.length], p.bulge?.[k] || 0);
+    if (at[0] === "a") return p.bulge?.[k] ? bulgeArc(p.pts[k], p.pts[(k + 1) % p.pts.length], p.bulge[k]).c : null;
   }
   return null;
 }
@@ -219,6 +227,21 @@ function signedDistance(pt: V2, [p, q]: [V2, V2]): number {
   const dx = q[0] - p[0];
   const dy = q[1] - p[1];
   return (dx * (pt[1] - p[1]) - dy * (pt[0] - p[0])) / (Math.hypot(dx, dy) || 1);
+}
+
+/** The middle of a line (its midpoint) or of an arc edge of an outline (the point of the arc halfway along it), or null. */
+export function edgeMiddle(profiles: Profile[], l: LineRef | undefined): V2 | null {
+  const p = l ? profiles[l.index] : undefined;
+  if (!l || !p) return null;
+  const e = lineOf(profiles, l);
+  if (e) return mid(e[0], e[1]);
+  if (p.type === "path") {
+    const sg = p.segs.find((o) => o.id === l.edge);
+    const ends = sg?.bulge ? pathEnds(p, l.edge) : null;
+    return ends ? bulgeMid(ends[0], ends[1], sg!.bulge!) : null;
+  }
+  if (p.type === "poly" && p.bulge?.[l.edge] && l.edge >= 0 && l.edge < p.pts.length) return bulgeMid(p.pts[l.edge], p.pts[(l.edge + 1) % p.pts.length], p.bulge[l.edge]);
+  return null;
 }
 
 /** Center and radius of an arc segment of a path, or null if the reference is not such an arc. */
@@ -359,8 +382,10 @@ function structural(profiles: Profile[], d: SketchDim): string | null {
       if (!ln(d.la) || !pt(d.b)) return gone;
       return d.b.kind === "origin" ? "The point cannot be the origin" : null;
     case "online":
-    case "midpoint":
       if (!ln(d.la) || !pt(d.b)) return gone;
+      return null;
+    case "midpoint":
+      if (!edgeMiddle(profiles, d.la) || !pt(d.b)) return gone;
       return null;
     case "tangent": {
       if (d.lb) return ln(d.la) && arcTangent(profiles, d.la, d.lb) ? null : "Tangency needs a line and the arc next to the line";
@@ -409,11 +434,15 @@ function rolesOf(profiles: Profile[], d: SketchDim): Roles {
     if (fol !== null) r.followers.push(fol);
   };
   switch (kind) {
+    case "concentric":
+      // The follower arc of an outline gives way first by its bend, then by the points of the outline.
+      for (const an of [d.b.kind === "origin" ? d.a : d.b]) if (an.kind === "profile" && an.at[0] === "a") r.bend.push({ index: an.index, edge: Number(an.at.slice(1)) });
+      pair(profileIndex(d.a), profileIndex(d.b));
+      break;
     case "dx":
     case "dy":
     case "dist":
     case "coincident":
-    case "concentric":
     case "horizontal":
     case "vertical":
       pair(profileIndex(d.a), profileIndex(d.b));
@@ -540,9 +569,9 @@ function residual(profiles: Profile[], d: SketchDim, sign: number): number[] {
     case "online":
       return [signedDistance(pb(), la())];
     case "midpoint": {
-      const [p, q] = la();
+      const m = edgeMiddle(profiles, d.la)!;
       const b = pb();
-      return [b[0] - (p[0] + q[0]) / 2, b[1] - (p[1] + q[1]) / 2];
+      return [b[0] - m[0], b[1] - m[1]];
     }
     case "collinear": {
       const a = la();
@@ -637,6 +666,8 @@ const round9 = (v: number): number => Math.round(v * 1e9) / 1e9;
 /** The exact B-splines of a path follow the end points the solver moved. */
 function followEnds(before: Profile, after: Profile): void {
   if (before.type !== "path" || after.type !== "path") return;
+  // An ellipse is rebuilt from its numbers at each step, so its pieces already follow its points.
+  if (ellipseOf(before)) return;
   const was = new Map(before.pts.map((q) => [q.id, q]));
   const now = new Map(after.pts.map((q) => [q.id, q]));
   for (const sg of after.segs) {
@@ -671,6 +702,26 @@ function buildParams(
     const p = () => out[i] as any;
     const wantShape = shape.has(i);
     const wantRot = rotate.has(i);
+    const ell = p0.type === "path" ? ellipseOf(p0) : null;
+    if (ell) {
+      // An ellipse keeps its shape: its center, radii and angle are the numbers, and the four pieces are rebuilt from them.
+      const edit = (f: (e: EllipseShape, d: number) => Partial<EllipseShape>) => (d: number) => {
+        const e = ellipseOf(out[i] as any);
+        if (e) out[i] = ellipsePath({ ...e, ...f(e, d) }, out[i] as any);
+      };
+      if (movable(i)) {
+        push(edit((e, d) => ({ x: e.x + d })));
+        push(edit((e, d) => ({ y: e.y + d })));
+      }
+      const stiff = 0.1;
+      if (wantShape) {
+        push(edit((e, d) => ({ a: Math.max(e.a + d, 1e-4) })), stiff);
+        push(edit((e, d) => ({ b: Math.max(e.b + d, 1e-4) })), stiff);
+      }
+      // One degree of rotation moves the end of the long axis about a * pi / 180.
+      if (wantShape || wantRot) push(edit((e, d) => ({ rot: e.rot + d / ((e.a * RAD) || 1) })), stiff);
+      return;
+    }
     if (p0.type === "path") {
       // Every point of a path moves by itself, so a dimension on one point leaves the rest of the path where it is.
       if (movable(i) || wantShape || wantRot) {
