@@ -276,6 +276,35 @@ await step("midpoint, concentric and collinear through the Constrain menu", asyn
   await cancelSketch();
 });
 
+await step("midpoint and concentric take the arc of an outline", async () => {
+  await newSketch();
+  // A tab whose right end is a half circle of radius 10 about (10, 0): edge 1 of the outline.
+  await st("(m.sketcher.profiles.push({ type: 'poly', pts: [[-30, -10], [10, -10], [10, 10], [-30, 10]], bulge: [0, 1, 0, 0] }), m.sketcher.resolve(), m.sketcher.render(), 1)");
+  await drawCircle(-10, 22, 3);
+  await drawCircle(-10, -22, 3);
+  assert.equal(await st("m.sketcher.profiles.length"), 3);
+  await page.getByTitle(/^Constraints:/).click(); await settle(150);
+  await key("z");
+  assert.equal(await st("m.sketcher.tool"), "midpoint");
+  const r = 10 * Math.SQRT1_2;
+  await click(await skPt(10 + r, r)); await click(await cpt(1));
+  let d = await dims();
+  assert.equal(d.length, 1); assert.equal(d[0].kind, "midpoint");
+  assert.deepEqual(d[0].la, { index: 0, edge: 1 });
+  near((await prof(1)).x, 20); near((await prof(1)).y, 0);
+  await shot("constraints-10-arc-midpoint");
+  const menu = async (title) => { if (!(await page.getByTitle(title, { exact: true }).count())) { await page.getByTitle(/^Constraints:/).click(); await settle(150); } await page.getByTitle(title, { exact: true }).click(); await settle(100); };
+  await menu("Concentric");
+  await click(await skPt(10 + r, -r)); await click(await rimPt(2, 45));
+  d = await dims();
+  assert.equal(d[1].kind, "concentric");
+  assert.equal(d[1].a.at, "a1");
+  near((await prof(2)).x, 10); near((await prof(2)).y, 0);
+  assert.equal(await st("m.sketcher.problems.size"), 0);
+  await shot("constraints-11-arc-concentric");
+  await cancelSketch();
+});
+
 // ---------------- scenario 3: degrees of freedom ----------------
 await step("the freedom readout counts down to Fully defined", async () => {
   await newSketch();

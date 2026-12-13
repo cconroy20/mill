@@ -50,12 +50,63 @@ await step("the panel edits radii, angle and center; undo takes the edit back", 
   near((await radii())[2], 0, 1e-6);
 });
 
+await step("the Dimension tool on the curve sets a radius, and the ellipse stays an ellipse", async () => {
+  await key("d");
+  assert.equal(await st("m.sketcher.tool"), "dim");
+  // The ellipse is turned a quarter: its long axis runs up. A point of the curve near the end of the short axis.
+  const t = (deg, b = 8) => [-b * Math.sin(deg * Math.PI / 180), 30 * Math.cos(deg * Math.PI / 180)];
+  const minor = t(70);
+  const P = await skPt(minor[0], minor[1]);
+  await click(P);
+  await page.waitForSelector(".sk-dimfield");
+  near(Number(await page.inputValue(".sk-dimfield")), 8, 1e-3);
+  await page.keyboard.press("Meta+a"); await page.keyboard.type("5"); await page.keyboard.press("Enter"); await settle(200);
+  let d = await st("m.sketcher.dims");
+  assert.equal(d.length, 1);
+  assert.equal(d[0].kind, "dist");
+  let [a, b] = await radii();
+  near(a, 30, 1e-6); near(b, 5, 1e-6);
+  // The end of the long axis, from the curve a little way along.
+  const major = t(30, 5);
+  await click(await skPt(major[0], major[1]));
+  await page.waitForSelector(".sk-dimfield");
+  await page.keyboard.press("Meta+a"); await page.keyboard.type("25"); await page.keyboard.press("Enter"); await settle(200);
+  d = await st("m.sketcher.dims");
+  assert.equal(d.length, 2);
+  [a, b] = await radii();
+  near(a, 25, 1e-6); near(b, 5, 1e-6);
+  assert.equal(await st("m.sketcher.problems.size"), 0);
+  const p = await st("m.sketcher.profiles[0]");
+  assert.ok(p.segs.every((s) => s.spline && s.spline.weights), "still exact rational pieces");
+  await shot("ellipse-3-radii");
+  await key("v");
+});
+
+await step("Offset of an ellipse adds a closed path of splines a distance away", async () => {
+  await click(await skPt(0, 25)); // the end of the long axis
+  assert.equal(await st("m.sketcher.selected"), 0);
+  await page.click('#inspector .dp-cp:has-text("Offset")'); await settle(150);
+  await typeInto('#inspector input[data-key="cp-dist"]', "2");
+  await page.click('#inspector [data-key="cp-offset"]'); await settle(250);
+  assert.equal(await st("m.sketcher.profiles.length"), 2);
+  const q = await st("m.sketcher.profiles[1]");
+  assert.equal(q.type, "path"); assert.equal(q.segs.length, 4);
+  assert.ok(q.segs.every((s) => s.spline && s.spline.through), "splines through the points of the offset curve");
+  // The ends of the axes are 2 farther from the center.
+  near(Math.hypot(q.pts[0].x, q.pts[0].y), 27, 1e-6);
+  near(Math.hypot(q.pts[1].x, q.pts[1].y), 7, 1e-6);
+  await shot("ellipse-4-offset");
+  // Undo takes the copy back.
+  await page.keyboard.press("Meta+z"); await settle(200);
+  assert.equal(await st("m.sketcher.profiles.length"), 1);
+});
+
 await step("finishing the profile and extruding builds the elliptic cylinder", async () => {
   await page.locator('#banner [data-tool="Finish"]').click(); await waitBuild();
   const ext = await st("s.doc.features.find((f) => f.type === 'extrude')");
   assert.ok(ext, "finishing the profile made an extrude");
   assert.deepEqual(await st("s.result.errors"), {});
-  near(await st("s.result.volume"), Math.PI * 30 * 8 * ext.distance, 1e-3);
+  near(await st("s.result.volume"), Math.PI * 25 * 5 * ext.distance, 1e-3);
   await shot("ellipse-2-solid");
 });
 
