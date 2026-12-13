@@ -181,6 +181,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   let selected: string | null = null;
   // A detail view waiting for a click on a view: its index, or the length of the list for a new one.
   let placing: number | null = null;
+  let moreSeen = "";
   let seq = 0;
   let timer = 0;
   let drawnOnce = false;
@@ -244,11 +245,18 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         syncSheets();
         fillViewScales();
         showPage(pageNo);
+        // The inclined faces and the box of the part, known after a layout, fill the lists of the added views.
+        const moreSig = JSON.stringify([sh.extras?.faces, sh.extras?.box]);
+        if (moreSig !== moreSeen) {
+          moreSeen = moreSig;
+          build();
+        }
+        syncMoreNotes();
         const sc = sh.section;
         secNote.textContent = !st.section
           ? ""
           : !sc
-            ? `The ${st.sectionAxis === "y" ? "front" : "right"} view must be shown for the section.`
+            ? `The ${st.sectionAxis === "y" ? "front" : st.sectionAxis === "x" ? "right" : "top"} view must be shown for the section.`
             : `The plane stays within ${Number(sc.limit.toFixed(2))} mm of the middle${Math.abs(sc.offset - st.sectionOffset) > 1e-9 ? `; the drawing uses ${Number(sc.offset.toFixed(2))} mm` : ""}.`;
         renderSelected(false);
         renderHidden();
@@ -563,6 +571,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
           }
           else if (q.startsWith("detail:") && st.details[Number(q.slice(7))]) st.details[Number(q.slice(7))].at ??= plus(centerOf(hd), [0, 0]);
           else if (q.startsWith("gdet:")) overrideOf(q).at ??= plus(centerOf(hd), [0, 0]);
+          else if (q.startsWith("xs:") && st.sections[Number(q.slice(3))]) st.sections[Number(q.slice(3))].at ??= plus(centerOf(hd), [0, 0]);
+          else if (q.startsWith("xa:") && st.auxViews[Number(q.slice(3))]) st.auxViews[Number(q.slice(3))].at ??= plus(centerOf(hd), [0, 0]);
           else if (q.startsWith("note:") && st.notes[Number(q.slice(5))]) st.notes[Number(q.slice(5))].at ??= plus([hd.box.x0, hd.box.y1], [0, 0]);
         }
         const carry = st.views.front && st.views.right;
@@ -579,7 +589,10 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       else if (g.startsWith("detail:")) {
         const i = Number(g.slice(7));
         if (st.details[i]) st.details[i].at = plus(centerOf(what.hd), d);
-      } else if (g.startsWith("gdet:")) overrideOf(g).at = plus(centerOf(what.hd), d); else if (g.startsWith("note:")) {
+      } else if (g.startsWith("gdet:")) overrideOf(g).at = plus(centerOf(what.hd), d);
+      else if (g.startsWith("xs:") && st.sections[Number(g.slice(3))]) st.sections[Number(g.slice(3))].at = plus(centerOf(what.hd), d);
+      else if (g.startsWith("xa:") && st.auxViews[Number(g.slice(3))]) st.auxViews[Number(g.slice(3))].at = plus(centerOf(what.hd), d);
+      else if (g.startsWith("note:")) {
         const i = Number(g.slice(5));
         if (st.notes[i]) st.notes[i].at = plus([what.hd.box.x0, what.hd.box.y1], d);
       }
@@ -587,7 +600,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   }
 
   /** A view or detail view (one added by hand, or one of a set of grooves): moved and resized only while the layout is edited. */
-  const isBlock = (grp: string) => grp.startsWith("view:") || grp.startsWith("detail:") || grp.startsWith("gdet:");
+  const isBlock = (grp: string) => grp.startsWith("view:") || grp.startsWith("detail:") || grp.startsWith("gdet:") || grp.startsWith("xs:") || grp.startsWith("xa:");
   const orthoOf = (grp: string): Ortho | null => {
     const k = grp.startsWith("view:") ? (grp.slice(5) as Ortho) : null;
     return k && ORTHO.includes(k) ? k : null;
@@ -748,13 +761,14 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     el.value = value;
     return el;
   };
-  const moved = () => Object.keys(st.moves).length > 0 || Object.keys(st.scales).length > 0 || Object.keys(st.viewScales).length > 0 || st.details.some((d) => d.at) || st.notes.some((n) => n.at) || Object.values(st.overrides).some((o) => o.offset || o.at);
+  const moved = () => Object.keys(st.moves).length > 0 || Object.keys(st.scales).length > 0 || Object.keys(st.viewScales).length > 0 || st.details.some((d) => d.at) || st.sections.some((q) => q.at) || st.auxViews.some((q) => q.at) || st.notes.some((n) => n.at) || Object.values(st.overrides).some((o) => o.offset || o.at);
   const resetPositions = () => {
     change(() => {
       st.moves = {};
       st.scales = {};
       st.viewScales = {};
       for (const d of st.details) delete d.at;
+      for (const q of [...st.sections, ...st.auxViews]) delete q.at;
       for (const n of st.notes) delete n.at;
       for (const key of Object.keys(st.overrides)) {
         delete st.overrides[key].offset;
@@ -923,12 +937,13 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         st.sectionAxis = f.section;
       }
       if (f.detail) st.details.push(f.detail);
+      if (f.addSection) st.sections.push({ ...f.addSection });
       if (f.sheet) {
         st.scale = sheet?.scale ?? st.scale;
         st.sheet = f.sheet;
       }
     });
-    if (f.views || f.section || f.sheet) build();
+    if (f.views || f.section || f.sheet || f.addSection) build();
   };
   const renderCheck = () => {
     const r = checked;
@@ -1057,7 +1072,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
    */
   let vscaleSig = "";
   function fillViewScales() {
-    const sec = st.section ? (st.sectionAxis === "y" ? "front" : "right") : null;
+    const sec = st.section ? (st.sectionAxis === "y" ? "front" : st.sectionAxis === "x" ? "right" : "top") : null;
     const list = VIEW_NAMES.filter(([v]) => v !== "front" && v !== "iso" && v !== sec && st.views[v]) as [BigView, string][];
     const s = sheet?.scale ?? 1;
     const show = list.some(([v]) => bigScale(v) !== null || st.viewScales[v] !== undefined);
@@ -1108,7 +1123,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     change(() => {
       st.sheetCount = Math.max(1, st.sheetCount - 1);
       for (const [v] of VIEW_NAMES) if ((st.onSheet[v] ?? 0) > st.sheetCount) delete st.onSheet[v];
-      for (const q of [...st.details, ...st.notes]) {
+      for (const q of [...st.details, ...st.sections, ...st.auxViews, ...st.notes]) {
         if ((q.sheet ?? 0) <= st.sheetCount) continue;
         delete q.sheet;
         delete q.at;
@@ -1182,7 +1197,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   /** The section and the detail views of a part drawing. */
   const partViews = () => [
     toggle("dd-section", "Section A-A", () => st.section, (v) => change(() => (st.section = v))),
-    row("Section replaces", seg([{ v: "y", label: "Front view" }, { v: "x", label: "Right view" }], () => st.sectionAxis, (v) => change(() => (st.sectionAxis = v as DrawingSettings["sectionAxis"])), "dd-secaxis")),
+    row("Section replaces", seg([{ v: "y", label: "Front view" }, { v: "x", label: "Right view" }, { v: "z", label: "Top view" }], () => st.sectionAxis, (v) => change(() => (st.sectionAxis = v as DrawingSettings["sectionAxis"])), "dd-secaxis")),
     row("Offset from middle (mm)", text("dd-secoff", String(st.sectionOffset), (v) => { const n = numOf(v); if (n !== null) change(() => (st.sectionOffset = n)); }, "short")),
     secNote,
     ...st.details.map((d, i) =>
@@ -1204,6 +1219,106 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     ),
     h("button", { type: "button", class: "btn", id: "dd-detadd", onclick: () => startPlacing(st.details.length) }, "Add detail view"),
   ];
+
+
+  // ----- sections, auxiliary views and breaks (src/drawviews.ts) -----
+  const AXES3 = [{ v: "x", label: "X" }, { v: "y", label: "Y" }, { v: "z", label: "Z" }];
+  const FOR_VIEW = { x: "right", y: "front", z: "top" } as const;
+  /** What a section or auxiliary view came to on the sheet, written under its controls after each layout. */
+  const syncMoreNotes = () => {
+    const ex = whole?.extras;
+    st.sections.forEach((q, i) => {
+      const el = side.querySelector(`#dd-sx-note${i}`);
+      const info = ex?.sections[i];
+      if (!el) return;
+      el.textContent = !info
+        ? ""
+        : !info.shown
+          ? `Not drawn: ${q.replaces ? `the ${FOR_VIEW[q.axis]} view must be shown` : `a view that shows the plane edge-on must be shown${q.steps?.length ? " (the top view, or the front view for z)" : ""}`}.`
+          : `${q.replaces ? "Replaces the " + FOR_VIEW[q.axis] + " view; " : ""}${info.letter ? `lettered ${info.letter}; ` : ""}the plane stays within ${Number(info.limit.toFixed(2))} mm of the middle${Math.abs(info.offset - q.offset) > 1e-9 ? `; the drawing uses ${Number(info.offset.toFixed(2))} mm` : ""}.`;
+    });
+    st.auxViews.forEach((_, i) => {
+      const el = side.querySelector(`#dd-aux-note${i}`);
+      const info = ex?.aux[i];
+      if (el) el.textContent = !info ? "" : info.shown ? `Lettered ${info.letter}.` : "Not drawn: the view that shows the face edge-on must be shown.";
+    });
+  };
+  const sheetPick = (id: string, q: { sheet?: number; at?: V2 }) =>
+    st.sheetCount > 1
+      ? [row("Sheet", select(id, [{ v: "", label: "With its view" }, ...sheetChoices()], String(q.sheet ?? ""), (v) => change(() => {
+          if (v) q.sheet = Number(v);
+          else delete q.sheet;
+          delete q.at;
+        })))]
+      : [];
+  const faceText = (k: number, f: { c: number[]; deg: number; area: number }) => `Face ${k + 1}: tilted ${fmtN(f.deg)}\u00b0, ${fmtN(f.area)} mm\u00b2, near ${f.c.map((v) => fmtN(v)).join(", ")}`;
+  const fmtN = (v: number) => String(Number(v.toFixed(2)));
+  const moreViews = () => {
+    const faces = whole?.extras?.faces ?? [];
+    const box = whole?.extras?.box;
+    const same = (a: number[], b: number[]) => a.every((v, k) => Math.abs(v - b[k]) < 1e-6);
+    return [
+      h("div", { class: "note" }, "Sections on a plane normal to X, Y or Z, each with its own cutting line"),
+      ...st.sections.map((q, i) =>
+        h("div", { class: "ddlg-detail", "data-section": String(i) },
+          row(`Section ${i + 1}: plane normal to`, seg(AXES3, () => q.axis as string, (v) => { change(() => { q.axis = v as "x" | "y" | "z"; delete q.at; }); }, `dd-sx-axis${i}`)),
+          row("Offset from middle (mm)", text(`dd-sx-off${i}`, String(q.offset), (v) => { const n = numOf(v); if (n !== null) change(() => (q.offset = n)); }, "short")),
+          toggle(`dd-sx-rep${i}`, "Replaces the view that looks into the cut", () => !!q.replaces, (v) => { change(() => { if (v) q.replaces = true; else delete q.replaces; delete q.at; }); }),
+          ...(q.steps ?? []).flatMap((t, j) => [
+            row(`Step ${j + 1} at (mm)`, text(`dd-sx-stat${i}-${j}`, String(t.at), (v) => { const n = numOf(v); if (n !== null) change(() => (t.at = n)); }, "short")),
+            row("then offset (mm)", text(`dd-sx-stoff${i}-${j}`, String(t.offset), (v) => { const n = numOf(v); if (n !== null) change(() => (t.offset = n)); }, "short")),
+          ]),
+          ...sheetPick(`dd-sx-sheet${i}`, q),
+          h("div", { class: "ddlg-btns" },
+            h("button", { type: "button", class: "btn", id: `dd-sx-step${i}`, title: "The cutting line steps to another plane along its length: an offset section", onclick: () => { change(() => { (q.steps ??= []).push({ at: 0, offset: q.steps?.length ? q.steps[q.steps.length - 1].offset : q.offset }); }); build(); } }, "Add step"),
+            h("button", { type: "button", class: "btn", id: `dd-sx-unstep${i}`, disabled: !q.steps?.length, onclick: () => { change(() => { q.steps!.pop(); if (!q.steps!.length) delete q.steps; }); build(); } }, "Remove step"),
+            h("button", { type: "button", class: "btn", id: `dd-sx-del${i}`, onclick: () => { change(() => st.sections.splice(i, 1)); build(); } }, "Delete"),
+          ),
+          h("div", { id: `dd-sx-note${i}`, class: "note" }),
+        ),
+      ),
+      h("button", { type: "button", class: "btn", id: "dd-sx-add", onclick: () => { change(() => st.sections.push({ axis: "x", offset: 0 })); build(); } }, "Add section"),
+      h("div", { class: "note" }, "Auxiliary views, square to an inclined flat face"),
+      ...st.auxViews.map((a, i) =>
+        h("div", { class: "ddlg-detail", "data-aux": String(i) },
+          row(`View ${i + 1}`, select(`dd-aux-face${i}`, [...(faces.some((f) => same(f.n, a.n) && same(f.c, a.c)) ? [] : [{ v: "-1", label: "Face picked earlier" }]), ...faces.map((f, k) => ({ v: String(k), label: faceText(k, f) }))], String(faces.findIndex((f) => same(f.n, a.n) && same(f.c, a.c))), (v) => {
+            const f = faces[Number(v)];
+            if (f) change(() => { a.c = [...f.c] as typeof a.c; a.n = [...f.n] as typeof a.n; delete a.at; });
+          })),
+          ...sheetPick(`dd-aux-sheet${i}`, a),
+          h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: `dd-aux-del${i}`, onclick: () => { change(() => st.auxViews.splice(i, 1)); build(); } }, "Delete")),
+          h("div", { id: `dd-aux-note${i}`, class: "note" }),
+        ),
+      ),
+      faces.length
+        ? row("Add auxiliary view", select("dd-aux-add", [{ v: "", label: "Choose a face" }, ...faces.map((f, k) => ({ v: String(k), label: faceText(k, f) }))], "", (v) => {
+            const f = faces[Number(v)];
+            if (!f) return;
+            change(() => st.auxViews.push({ c: [...f.c] as [number, number, number], n: [...f.n] as [number, number, number] }));
+            build();
+          }))
+        : h("div", { class: "note", id: "dd-aux-none" }, "The part has no inclined flat face."),
+      h("div", { class: "note" }, "Breaks shorten a long part; dimensions across a break keep the true length"),
+      ...st.breaks.map((b, i) =>
+        h("div", { class: "ddlg-detail", "data-break": String(i) },
+          row("Break along", seg(AXES3, () => b.axis as string, (v) => { change(() => (b.axis = v as "x" | "y" | "z")); }, `dd-br-axis${i}`)),
+          row("Leave out from (mm)", text(`dd-br-from${i}`, String(b.from), (v) => { const n = numOf(v); if (n !== null) change(() => (b.from = n)); }, "short")),
+          row("to (mm)", text(`dd-br-to${i}`, String(b.to), (v) => { const n = numOf(v); if (n !== null) change(() => (b.to = n)); }, "short")),
+          h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: `dd-br-del${i}`, onclick: () => { change(() => st.breaks.splice(i, 1)); build(); } }, "Delete")),
+        ),
+      ),
+      h("button", { type: "button", class: "btn", id: "dd-br-add", title: "Leaves out the middle third of the longest side of the part", disabled: !box || st.breaks.length >= 3, onclick: () => {
+        if (!box) return;
+        const used = new Set(st.breaks.map((q) => q.axis));
+        const order = [0, 1, 2].sort((p, q) => box.hi[q] - box.lo[q] - (box.hi[p] - box.lo[p])).filter((k) => !used.has(["x", "y", "z"][k] as "x"));
+        const k = order[0];
+        if (k === undefined) return;
+        const L = box.hi[k] - box.lo[k];
+        change(() => st.breaks.push({ axis: (["x", "y", "z"] as const)[k], from: Number((box.lo[k] + L / 3).toFixed(1)), to: Number((box.lo[k] + (2 * L) / 3).toFixed(1)) }));
+        build();
+      } }, "Add break"),
+    ];
+  };
 
   const build = () => {
     fillViewScales();
@@ -1232,6 +1347,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       ...sheetMenus(),
       vscaleBox,
       ...(asmItems ? [] : partViews()),
+      ...(asmItems ? [] : moreViews()),
       ...partsList(),
       h("h4", {}, "Dimensions"),
       ...(asmItems ? [] : [row("Positions", seg([{ v: "baseline", label: "Baseline" }, { v: "ordinate", label: "Ordinate" }], () => st.dimStyle, (v) => change(() => (st.dimStyle = v as DrawingSettings["dimStyle"])), "dd-style"))]),
@@ -1315,6 +1431,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     );
     renderSelected();
     renderHidden();
+    syncMoreNotes();
   };
   build();
 

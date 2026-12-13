@@ -992,6 +992,45 @@ export interface DetailView {
   /** The sheet the enlarged view stands on, numbered from 1; without it, the sheet of the view it enlarges. */
   sheet?: number;
 }
+/** One step of an offset section: past `at` along the cutting line, the plane stands at `offset` (both mm from the middle of the box). */
+export interface SectionStep {
+  at: number;
+  offset: number;
+}
+/**
+ * A section view added to the drawing (src/drawviews.ts). The plane is normal to `axis`, `offset` mm from the middle of
+ * the box; with `steps` the cutting line steps from one plane to the next (an offset section). A section stands out of
+ * projection under its name unless it `replaces` the view that looks along the cut (front for y, right for x, top for z).
+ */
+export interface SectionView {
+  axis: "x" | "y" | "z";
+  offset: number;
+  steps?: SectionStep[];
+  replaces?: boolean;
+  /** Moved by hand: the center of the view with its label, paper mm on the sheet. */
+  at?: V2;
+  /** The sheet the view stands on, numbered from 1; without it, the sheet of the view that carries the cutting line. */
+  sheet?: number;
+}
+/**
+ * An auxiliary view: the part seen square to an inclined flat face, which shows in its true shape. `c` is a point of
+ * the face and `n` its normal pointing out of the part, in part coordinates.
+ */
+export interface AuxView {
+  c: V3;
+  n: V3;
+  at?: V2;
+  sheet?: number;
+}
+/**
+ * A break: the part is shortened along `axis` by leaving out the stretch from `from` to `to` (part coordinates, mm).
+ * The views along that axis close the gap and show break lines; dimensions across the break keep the true length.
+ */
+export interface PartBreak {
+  axis: "x" | "y" | "z";
+  from: number;
+  to: number;
+}
 /** A note on the sheet: lines of text, at the top left corner given (paper mm), or in free space when not moved. */
 export interface DrawingNote {
   text: string;
@@ -1027,8 +1066,8 @@ export interface DrawingSettings {
    */
   autoViews: boolean;
   section: boolean;
-  /** Axis the section plane is normal to: y replaces the front view, x replaces the right view. */
-  sectionAxis: "x" | "y";
+  /** Axis the section plane is normal to: y replaces the front view, x the right view, z the top view. */
+  sectionAxis: "x" | "y" | "z";
   /** Distance of the section plane from the middle of the bounding box, mm (clamped inside the box). */
   sectionOffset: number;
   dimStyle: "baseline" | "ordinate";
@@ -1067,6 +1106,13 @@ export interface DrawingSettings {
   gdtProfile: number;
   overrides: Record<string, DimOverride>;
   details: DetailView[];
+  /**
+   * More kinds of views (src/drawviews.ts): sections on any plane, each with its own cutting line, auxiliary views, and
+   * breaks that shorten a long part. The section of `section` above stays as it was.
+   */
+  sections: SectionView[];
+  auxViews: AuxView[];
+  breaks: PartBreak[];
   notes: DrawingNote[];
   /**
    * Views moved by hand, paper mm. The front view carries the other projections with it, and the right view carries
@@ -1131,6 +1177,9 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   viewScales: { ...d?.viewScales },
   overrides: { ...d?.overrides },
   details: [...(d?.details ?? [])],
+  sections: (d?.sections ?? []).map((q) => ({ ...q })),
+  auxViews: (d?.auxViews ?? []).map((q) => ({ ...q })),
+  breaks: (d?.breaks ?? []).map((q) => ({ ...q })),
   notes: [...(d?.notes ?? [])],
   moves: { ...d?.moves },
   scales: { ...d?.scales },
