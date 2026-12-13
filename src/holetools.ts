@@ -17,6 +17,8 @@ import type { Mode } from "./app.ts";
 
 export let foundHoles: { doc: string; groups: { key: string; holes: RecognizedHole[] }[] } | null = null;
 let findingHoles = false;
+/** The group of found holes being made editable or filled, while the part builds. */
+let takingHoles: { key: string; fill: boolean } | null = null;
 
 /** Text for one group: "4 × ⌀6 through", "2 × ⌀5.5 through, counterbore ⌀10 × 5.4". */
 function holeGroupText(hs: RecognizedHole[]): string {
@@ -47,7 +49,8 @@ export async function findHoles(): Promise<void> {
 }
 
 export function foundHolesSection(el: HTMLElement): void {
-  const fresh = foundHoles && foundHoles.doc === JSON.stringify(features()) ? foundHoles : null;
+  // The list holds while a group is being taken (the features change under the list meanwhile).
+  const fresh = foundHoles && (takingHoles || foundHoles.doc === JSON.stringify(features())) ? foundHoles : null;
   el.append(h("div", { class: "hole-head" }, "Holes in the solid"));
   if (!fresh) {
     el.append(
@@ -61,15 +64,31 @@ export function foundHolesSection(el: HTMLElement): void {
   }
   const total = fresh.groups.reduce((n, g) => n + g.holes.length, 0);
   el.append(h("div", { class: "note" }, `${total} hole${total === 1 ? "" : "s"} in ${fresh.groups.length} size${fresh.groups.length === 1 ? "" : "s"}.`));
-  // A group made editable or filled leaves the list. The list of the other groups stays, found again in the new part,
-  // so the groups can be taken one after another.
-  const take = async (holes: RecognizedHole[], fill: boolean): Promise<void> => {
+  // A group made editable or filled leaves the list; the other groups stay, so the groups can be taken one after
+  // another. Their holes keep their places, sizes and directions in the new part, and so need not be found again (a
+  // slow search in a large solid). The faces that light up under the pointer are looked up again by place and area.
+  const take = async (group: (typeof fresh.groups)[number], fill: boolean): Promise<void> => {
+    if (takingHoles) return;
     const at = state.selFeature;
-    if (!(await makeHolesEditable(holes, fill, false, true))) return;
+    const rest = fresh.groups.filter((q) => q !== group);
+    const was = new Map((state.result?.faces ?? []).map((q) => [q.id, q]));
+    takingHoles = { key: group.key, fill };
+    renderInspector();
+    const made = await makeHolesEditable(group.holes, fill, false, true).finally(() => (takingHoles = null));
+    if (!made) return void renderInspector();
+    const now = state.result?.faces ?? [];
+    const tol = 1e-5 * partDiag();
+    const moved = (id: number): number[] => {
+      const a = was.get(id);
+      const b = a && now.find((q) => dist(q.c, a.c) <= tol && Math.abs(q.area - a.area) <= 1e-4 * a.area + tol * tol);
+      return b ? [b.id] : [];
+    };
+    foundHoles = { doc: JSON.stringify(features()), groups: rest.map((q) => ({ ...q, holes: q.holes.map((w) => ({ ...w, faces: w.faces.flatMap(moved) })) })) };
     if (at) selectFeature(at);
-    await findHoles();
+    else renderInspector();
   };
   fresh.groups.forEach((g, k) => {
+    const busy = takingHoles?.key === g.key;
     const ids = new Set(g.holes.flatMap((q) => q.faces));
     const show = (on: boolean) => {
       state.sel = on ? (state.result?.faces ?? []).filter((q) => ids.has(q.id)).map((q) => ({ kind: "face" as const, id: q.id })) : [];
@@ -78,8 +97,8 @@ export function foundHolesSection(el: HTMLElement): void {
     el.append(
       h("div", { class: "found-hole", "data-group": String(k), onmouseenter: () => show(true), onmouseleave: () => show(false) },
         h("span", {}, holeGroupText(g.holes)),
-        h("button", { class: "btn", title: "Fill these holes and drill the same holes again as a Hole feature whose sizes can be changed", onclick: () => void take(g.holes, false) }, "Make Editable"),
-        h("button", { class: "btn", "data-act": "fill", title: "Remove these holes. The holes are filled with material", onclick: () => void take(g.holes, true) }, "Fill")),
+        h("button", { class: "btn", disabled: !!takingHoles, title: "Fill these holes and drill the same holes again as a Hole feature whose sizes can be changed", onclick: () => void take(g, false) }, busy && !takingHoles!.fill ? "Working…" : "Make Editable"),
+        h("button", { class: "btn", "data-act": "fill", disabled: !!takingHoles, title: "Remove these holes. The holes are filled with material", onclick: () => void take(g, true) }, busy && takingHoles!.fill ? "Filling…" : "Fill")),
     );
   });
 }

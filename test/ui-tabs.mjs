@@ -188,4 +188,32 @@ await step("a tab set aside with changes comes into view to be saved, then close
   assert.deepEqual(await tabsNow(), ["*part:Untitled"]);
 });
 
+await step("a part tab that comes back shows its part at once, also when the tab in view closes; the build follows", async () => {
+  await page.evaluate((text) => window.mill.runCommand("open-document", { name: "plate.mill", text, path: null }), plate); await quiet();
+  const plateVol = await st("s.result.volume");
+  await page.click("#tabs .tabadd"); await quiet();
+  await page.click('#tools [data-tool="Shapes"]'); await settle(200);
+  await page.click('#inspector [data-key="shape-make"]'); await quiet();
+  const shapeVol = await st("s.result.volume");
+  assert.deepEqual((await tabsNow()).map((t) => t.startsWith("*")), [false, true]);
+  // Each build now takes two seconds: what the view shows at once is the last build the tab kept.
+  await page.evaluate(() => { const k = window.mill.kernel; window.realRebuild = k.rebuild; k.rebuild = (...a) => new Promise((r) => setTimeout(r, 2000)).then(() => window.realRebuild.apply(k, a)); });
+  await page.click("#tabs .tab >> nth=0"); await settle(150);
+  near(await st("m.viewer.lastResult.volume"), plateVol);
+  near(await st("s.result.volume"), plateVol);
+  await page.click("#tabs .tab.active .tabclose"); await settle(150);
+  assert.equal((await tabsNow()).length, 1);
+  near(await st("m.viewer.lastResult.volume"), shapeVol);
+  await quiet();
+  await page.evaluate(() => { window.mill.kernel.rebuild = window.realRebuild; });
+  near(await st("m.viewer.lastResult.volume"), shapeVol);
+  // A part opened from a file clears the view of the part before it at once, and shows once built.
+  await page.evaluate(() => { const k = window.mill.kernel; k.rebuild = (...a) => new Promise((r) => setTimeout(r, 2000)).then(() => window.realRebuild.apply(k, a)); });
+  await page.evaluate((text) => void window.mill.runCommand("open-document", { name: "plate.mill", text, path: null }), plate); await settle(300);
+  assert.equal(await st("m.viewer.lastResult"), null);
+  await quiet(); await page.waitForFunction(() => window.mill.state.result?.mesh, null, { timeout: 30000 });
+  await page.evaluate(() => { window.mill.kernel.rebuild = window.realRebuild; });
+  near(await st("m.viewer.lastResult.volume"), plateVol);
+});
+
 await finish();

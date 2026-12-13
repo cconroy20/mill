@@ -77,6 +77,12 @@ await step("each group becomes a Hole feature with the same volume, and the new 
     // The Import stays picked, and the list holds the groups that are left, for the next click.
     assert.equal(await st("s.selFeature"), "i");
     if (k < 3) await page.waitForFunction((left) => document.querySelectorAll(".found-hole").length === left, 3 - k, { timeout: 30000 });
+    if (k === 0) {
+      // The groups left light up their holes in the new part.
+      await page.hover('.found-hole[data-group="0"]'); await settle(200);
+      assert.ok((await st("s.sel.length")) > 0, "pointing at a row left shows the holes");
+      await page.mouse.move(700, 500); await settle(100);
+    }
   }
   assert.equal(await st("s.doc.features.filter((f) => f.type === 'hole').length"), 4);
   // The list was found again after the last group: nothing is left but the holes that are now features.

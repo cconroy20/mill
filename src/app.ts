@@ -480,17 +480,26 @@ async function rebuild(): Promise<void> {
   // A build that ends after a switch to another tab belongs to the part left behind, which builds again when shown.
   if (!res || state.doc !== doc || asm.active || twodInView()) return;
   rebuildCount++;
+  if (res.names && adoptNames(res.names)) autosave(); // references saved without a name now carry one
+  if (res.externals && adoptExternals(res.externals)) autosave(); // projected edges moved with the part
+  showBuilt(res);
+}
+
+/**
+ * Show a build of the part in view: the solid, its planes and datums, and the panels that depend on the solid.
+ * `kept` marks the last build of a tab that comes back into view, shown until the kernel has built the part again:
+ * the kernel holds another part meanwhile, so nothing here asks the kernel.
+ */
+function showBuilt(res: BuildResult, kept = false): void {
   const hadBody = !!state.result?.mesh;
   state.result = res;
   if (hadBody !== !!res.mesh) renderToolbar(); // tools that need a solid switch on or off
-  if (res.names && adoptNames(res.names)) autosave(); // references saved without a name now carry one
-  if (res.externals && adoptExternals(res.externals)) autosave(); // projected edges moved with the part
   viewer.setPartLook(state.doc.material || state.doc.finish ? lookOf(state.doc.material?.name, state.doc.finish) : null);
   viewer.setResult(res, { ghost: state.mode.kind === "sketch" });
-  if (flatView && state.mode.kind !== "sketch") void showFlatView();
+  if (flatView && state.mode.kind !== "sketch" && !kept) void showFlatView();
   viewer.placeBasePlanes(res.view ?? []);
   showDatumsOf(res);
-  printPanel?.refresh();
+  if (!kept) printPanel?.refresh();
   // Keep only selections that still exist; in reference-picking mode re-derive them from the feature.
   if (state.mode.kind === "pickRefs" || state.mode.kind === "holePlace") {
     state.sel = refsToSelection(featureById(state.mode.id));
@@ -498,7 +507,7 @@ async function rebuild(): Promise<void> {
     state.sel = state.sel.filter((s) => (s.kind === "face" ? viewer.faceMeta(s.id) : viewer.edgeMeta(s.id)));
   }
   viewer.setSelection(state.sel);
-  measure.onRebuild();
+  if (!kept) measure.onRebuild();
   // An empty part shows its three planes to start a profile on; an assembly never does.
   viewer.showBasePlanes(planesWanted());
   renderTree();
@@ -2429,6 +2438,8 @@ interface PartSession {
   filePath: string | null;
   savedJson: string;
   view: ReturnType<Viewer["getView"]>;
+  /** The last build of the part, shown at once when the tab comes back (none if the list was rolled back). */
+  result?: BuildResult | null;
 }
 interface Tab {
   id: string;
@@ -2608,7 +2619,7 @@ function stashInView(): void {
     t.name = state.doc.name || "Untitled";
     t.edited = partEdited();
     sendLinked(t);
-    t.part = { doc: state.doc, undo: state.undo, redo: state.redo, filePath: state.filePath, savedJson: state.savedJson, view: viewer.getView() };
+    t.part = { doc: state.doc, undo: state.undo, redo: state.redo, filePath: state.filePath, savedJson: state.savedJson, view: viewer.getView(), result: rollback === null ? state.result : null };
     t.asm = undefined;
   }
 }
@@ -2646,7 +2657,7 @@ async function showTab(t: Tab): Promise<void> {
       if (names.length) toast(`${names.length === 1 ? names[0] : `${names.length} parts`} updated from ${names.length === 1 ? "the part tab" : "the part tabs"}`, 3200);
     }
   } else {
-    const p = t.part ?? { doc: { ...emptyDocument(), units: getLengthUnit() }, undo: [], redo: [], filePath: null, savedJson: "", view: null };
+    const p: Omit<PartSession, "view"> & { view: PartSession["view"] | null } = t.part ?? { doc: { ...emptyDocument(), units: getLengthUnit() }, undo: [], redo: [], filePath: null, savedJson: "", view: null };
     t.part = undefined;
     if (t.link) {
       // A part of an assembly: if the assembly changed the part since this tab was left, the tab follows the assembly.
@@ -2660,10 +2671,11 @@ async function showTab(t: Tab): Promise<void> {
         p.undo = [];
         p.redo = [];
         p.savedJson = JSON.stringify(p.doc);
+        p.result = null;
         toast(`${theirs.name} was changed in the assembly. This tab shows the part as the assembly has the part now`, 4200);
       }
     }
-    setDocument(p.doc, { filePath: p.filePath, session: { undo: p.undo, redo: p.redo, savedJson: p.savedJson, view: p.view } });
+    setDocument(p.doc, { filePath: p.filePath, session: { undo: p.undo, redo: p.redo, savedJson: p.savedJson, view: p.view, result: p.result } });
   }
   renderTabs();
 }
@@ -2817,7 +2829,7 @@ function renderTabs(): void {
   if (!$("assist").hidden) refreshAssist();
 }
 
-function setDocument(doc: PartDocument, opts: { fit?: boolean; filePath?: string | null; inAssembly?: boolean; view?: PartSession["view"]; session?: { undo: string[]; redo: string[]; savedJson: string; view: PartSession["view"] | null } } = {}): void {
+function setDocument(doc: PartDocument, opts: { fit?: boolean; filePath?: string | null; inAssembly?: boolean; view?: PartSession["view"]; session?: { undo: string[]; redo: string[]; savedJson: string; view: PartSession["view"] | null; result?: BuildResult | null } } = {}): void {
   if (!opts.inAssembly) asm.close(); // a part opened by itself replaces an open assembly
   if (twodActive()) leaveTwoD();
   state.doc = doc;
@@ -2848,9 +2860,21 @@ function setDocument(doc: PartDocument, opts: { fit?: boolean; filePath?: string
   }
   opened();
   autosave();
+  // The part shown before goes from the view at once. A tab that comes back shows its last build until the kernel
+  // has built the part again; any other part shows once built.
+  const kept = opts.session?.result?.mesh ? opts.session.result : null;
+  if (!opts.inAssembly) {
+    state.result = kept;
+    if (!kept) viewer.setResult(null);
+  }
   renderAll();
   const view = opts.view ?? opts.session?.view;
+  if (kept) {
+    showBuilt(kept, true);
+    if (view) viewer.setView(view, false);
+  }
   docBuilt = rebuild().then(() => {
+    if (kept) return;
     if (view) viewer.setView(view, false);
     else if (opts.fit !== false) viewer.view("iso", false);
   });
