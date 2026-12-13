@@ -1456,7 +1456,10 @@ export class Engine {
    * the face that lies farthest along the axis (taken to point the way its largest part does), or at the other end with
    * `fromEnd`, and runs inward. The groove starts one pitch outside the face, so that the cut leaves no stub there.
    */
-  private buildThread(f: ThreadFeature, face: any, meta: FaceMeta, spec: { major: number; minor: number; pitch: number }): { geom: ThreadGeom; shape: any | null } {
+  private buildThread(f: ThreadFeature, shape: any, index: number, spec: { major: number; minor: number; pitch: number }): { geom: ThreadGeom; shape: any | null } {
+    const topo = topoOf(shape);
+    const face = topo.faces[index];
+    const meta = topo.fmeta[index];
     const ax = meta.axis;
     if (!ax) throw new Error("The face of a thread must be a cylinder. Pick the outside of a shaft or the wall of a bore");
     if (!Number.isFinite(f.length) || f.length < 0) throw new Error("The thread length must be a number, 0 or more");
@@ -1479,12 +1482,33 @@ export class Engine {
     const [lo, hi] = dot(up, d0) > 0 ? [at(v0), at(v1)] : [at(v1), at(v0)];
     const span = norm(sub(hi, lo));
     if (!(span > 1e-6)) throw new Error("The round face of the thread has no length");
-    const from = f.fromEnd ? lo : hi;
-    const into: V3 = f.fromEnd ? up : scale(up, -1);
-    const length = f.length > 0 ? Math.min(f.length, span) : span;
     // On a shaft the outward normal of the face points away from the axis, in a bore toward it.
     const radial = sub(mid, add(ax.p, scale(d0, dot(sub(mid, ax.p), d0))));
     const external = dot(unit(vec(face.normalAt(mid))), radial) > 0;
+    // An end of the face is closed when the thread cannot start outside it: on a shaft, a face next to the end stands out
+    // past the radius of the face (a shoulder); in a bore, none does (the bottom of a blind bore).
+    const closedAt = (v: number): boolean => {
+      const edgesOf = (fi: number) => topo.emeta.flatMap((e, ei) => (topo.faceOfEdge[ei].includes(fi) ? [e] : []));
+      const reach = (e: EdgeMeta) => norm(sub(sub(e.m, ax.p), scale(d0, dot(sub(e.m, ax.p), d0))));
+      const tol = 1e-4 * (1 + Math.abs(v1 - v0));
+      let stands = false;
+      for (const e of edgesOf(index)) {
+        if (e.seam || Math.abs(dot(sub(e.m, ax.p), d0) - v) > tol) continue;
+        for (const fi of topo.faceOfEdge[topo.emeta.indexOf(e)]) {
+          if (fi !== index && edgesOf(fi).some((g) => reach(g) > ax.r + 1e-6 * (1 + ax.r))) stands = true;
+        }
+      }
+      return external ? stands : !stands;
+    };
+    const closedLo = closedAt(dot(up, d0) > 0 ? v0 : v1);
+    const closedHi = closedAt(dot(up, d0) > 0 ? v1 : v0);
+    // The thread starts at the free end of the face; with both ends alike, at the end farthest along the axis.
+    const startLo = closedHi !== closedLo ? closedHi : false;
+    const fromLo = f.fromEnd ? !startLo : startLo;
+    const from = fromLo ? lo : hi;
+    const into: V3 = fromLo ? up : scale(up, -1);
+    const closedStart = fromLo ? closedLo : closedHi;
+    const length = f.length > 0 ? Math.min(f.length, span) : span;
     const diameter = 2 * ax.r;
     if (Math.abs(spec.major - diameter) > 0.25 * spec.major) throw new Error(`The thread ${f.thread} is ${Number(spec.major.toFixed(2))} mm across, and the face is ${Number(diameter.toFixed(2))} mm across. Pick a thread of the size of the face`);
     const geom: ThreadGeom = { p0: from, p1: add(from, scale(into, length)), r: ax.r, external, span };
@@ -1493,11 +1517,16 @@ export class Engine {
     const P = spec.pitch;
     if (!(length >= P)) throw new Error(`The thread is shorter than its pitch of ${Number(P.toFixed(3))} mm. Make the thread longer`);
     const poly = threadGroove(spec.major, spec.minor, P, ax.r, external, Math.max(0.2 * P, 0.05));
-    // The helix turns about the axis from a start one pitch outside the face; the groove ends flush with the length.
-    const start = sub(from, scale(into, P));
-    const lead = Math.abs(into[0]) < 0.9 ? ([1, 0, 0] as V3) : ([0, 1, 0] as V3);
-    const u = unit(cross(into, lead));
-    const rise = length + P - (7 * P) / 16;
+    // The helix turns about the axis from a start one pitch outside the face, so that the cut leaves no stub. Where the
+    // start end is closed (a shoulder, the bottom of a blind bore) it starts inside the face instead, the whole groove
+    // clear of the end, which the groove would notch. The groove ends flush with the length.
+    const half = Math.max(...poly.map((q) => Math.abs(q[1]))) + 0.01 * P;
+    const lead = closedStart ? -half : P;
+    const start = sub(from, scale(into, lead));
+    const side = Math.abs(into[0]) < 0.9 ? ([1, 0, 0] as V3) : ([0, 1, 0] as V3);
+    const u = unit(cross(into, side));
+    const rise = length + lead - half;
+    if (!(rise > 0.05 * P)) throw new Error(`The thread is too short to start clear of the shoulder. Make the thread longer than ${Number((2 * half).toFixed(3))} mm`);
     const g: HelixGeom = { c: start, a: into, u, w: cross(into, u), r0: (spec.major + spec.minor) / 4, sgn: f.leftHand ? -1 : 1, k: 0, sections: [{ pitch: P, turns: rise / P }] };
     const wire: any = this.helixWire(g);
     const frame: Frame = { o: start, x: u, y: into, n: cross(u, into) };
@@ -2391,7 +2420,7 @@ export class Engine {
           const { k, hit } = faceOn(f.face);
           if (!hit.found) throw refError("The round face of the thread", hit, "Pick the face again.");
           focus(Math.max(0, k));
-          const made = this.buildThread(f, hit.found.face, hit.found.meta, spec);
+          const made = this.buildThread(f, all()!.shape, hit.index, spec);
           entry.thread = made.geom;
           if (made.shape) {
             // The faces carry the id of the feature, so that a click on one of them opens the thread.

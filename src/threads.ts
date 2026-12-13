@@ -68,6 +68,8 @@ export interface ThreadNote {
   p0: V3;
   p1: V3;
   external: boolean;
+  /** The thread runs the whole length of its face, so no line marks its end. */
+  full: boolean;
 }
 
 const num = (v: number): string => {
@@ -92,7 +94,7 @@ export function threadNotes(features: { type: string; suppressed?: boolean; id?:
     const length = Math.hypot(geom.p1[0] - geom.p0[0], geom.p1[1] - geom.p0[1], geom.p1[2] - geom.p0[2]);
     const name = threadCallout(f, geom.external);
     holes.push({ dia: 2 * geom.r, aux: [], lines: [name, geom.external ? `LENGTH ${num(length)}` : `${DEPTH} ${num(length)}`], thread: f.thread.trim() });
-    threads.push({ name, major: spec.major, minor: spec.minor, pitch: spec.pitch, p0: geom.p0, p1: geom.p1, external: geom.external });
+    threads.push({ name, major: spec.major, minor: spec.minor, pitch: spec.pitch, p0: geom.p0, p1: geom.p1, external: geom.external, full: length >= geom.span - 1e-6 });
   }
   return { holes, threads };
 }
