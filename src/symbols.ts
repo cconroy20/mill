@@ -16,6 +16,13 @@ const dome = (cx: number, cy: number, r: number): [number, number][] => [
   [cx + r, cy],
 ];
 
+/** An arrow from the lower left (x0, 0) to the upper right, 1.2c across, with an open head. */
+const arrow = (x0: number): [number, number][][] => {
+  const tx = x0 + 1.2 * C;
+  const ty = 0.95 * C;
+  return [[[x0, 0.05 * C], [tx, ty]], [[tx - 0.5 * C, ty], [tx, ty], [tx, ty - 0.5 * C]]];
+};
+
 /** Strokes of a symbol as polylines, (x along the baseline from the start of its advance, y up), em. */
 const GLYPHS: Record<string, { adv: number; lines: [number, number][][] }> = {
   // Counterbore and spotface
@@ -55,6 +62,19 @@ const GLYPHS: Record<string, { adv: number; lines: [number, number][][] }> = {
     adv: 1.5 * C + 2 * SIDE,
     lines: [[[SIDE, 0], [SIDE + 1.5 * C, 0]], [[SIDE + 0.75 * C, 0], [SIDE + 0.75 * C, 1.1 * C]]],
   },
+  // Parallelism: two slanted parallel lines.
+  "\u2225": {
+    adv: 1.5 * C + 2 * SIDE,
+    lines: [[[SIDE + 0.1 * C, 0], [SIDE + 0.7 * C, C]], [[SIDE + 0.8 * C, 0], [SIDE + 1.4 * C, C]]],
+  },
+  // Circular runout: an arrow rising to the right; total runout: two of them.
+  "\u2197": { adv: 1.5 * C + 2 * SIDE, lines: arrow(SIDE + 0.1 * C) },
+  "\u21d7": { adv: 1.9 * C + 2 * SIDE, lines: [...arrow(SIDE + 0.1 * C), ...arrow(SIDE + 0.5 * C)] },
+  // Least material condition: a circle 1.5c across with an L.
+  "\u24c1": {
+    adv: 1.5 * C + 2 * SIDE,
+    lines: [ring(SIDE + 0.75 * C, C / 2, 0.75 * C), [[SIDE + 0.5 * C, 0.85 * C], [SIDE + 0.5 * C, 0.15 * C], [SIDE + 1.0 * C, 0.15 * C]]],
+  },
   // Profile of a surface: a half circle closed by its diameter.
   "⌓": { adv: 1.8 * C + 2 * SIDE, lines: [dome(SIDE + 0.9 * C, 0.05 * C, 0.9 * C)] },
 };
@@ -73,3 +93,7 @@ export const MMC = "Ⓜ";
 export const FLATNESS = "⏥";
 export const PERPENDICULAR = "⟂";
 export const PROFILE = "⌓";
+export const PARALLELISM = "\u2225";
+export const RUNOUT = "\u2197";
+export const TOTAL_RUNOUT = "\u21d7";
+export const LMC = "\u24c1";

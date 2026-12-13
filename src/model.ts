@@ -1042,6 +1042,61 @@ export interface DrawingNote {
 export type SheetView = "front" | "top" | "right" | "left" | "back" | "bottom" | "iso";
 /** The most sheets a drawing can have. */
 export const MAX_SHEETS = 4;
+/**
+ * What a mark placed by hand attaches to: a point on a line of a view (u, v in the coordinates of the view, mm of the
+ * part) with the unit normal n pointing out of the material, or a dimension by its key.
+ */
+export interface MarkTarget {
+  view?: Exclude<SheetView, "iso">;
+  u?: number;
+  v?: number;
+  n?: V2;
+  dim?: string;
+}
+/** Lay of a surface (ASME Y14.36): parallel, perpendicular, crossed, multidirectional, circular, radial, particulate. */
+export type FinishLay = "" | "=" | "\u22a5" | "X" | "M" | "C" | "R" | "P";
+/** A surface finish symbol placed by hand. */
+export interface FinishMark {
+  target: MarkTarget;
+  /** Roughness average Ra in micrometers (inch drawings: microinches), as typed. */
+  ra: string;
+  /** "required": material removal by machining (a bar on the symbol); "prohibited": a circle; "any": the plain symbol. */
+  removal: "required" | "prohibited" | "any";
+  lay: FinishLay;
+  /** Machining allowance, in the units of the drawing, as typed. */
+  allowance: string;
+  /** The symbol stands on the other side of the edge. */
+  flip?: boolean;
+  /** Moved by hand: paper mm from where the sheet puts it. */
+  off?: V2;
+}
+export type GdtChar = "position" | "flatness" | "perpendicularity" | "parallelism" | "profile" | "runout" | "totalrunout";
+/** A datum feature symbol or a feature control frame placed by hand (ASME Y14.5). */
+export interface GdtMark {
+  target: MarkTarget;
+  kind: "datum" | "frame";
+  /** The letter of a datum feature symbol. */
+  letter: string;
+  char: GdtChar;
+  /** The tolerance in millimeters (shown in inches on an inch drawing), 0 for none. */
+  tol: number;
+  dia: boolean;
+  /** Material condition of the tolerance: maximum, least, or none. */
+  mod: "" | "M" | "L";
+  /** Datum references in order, up to three. */
+  refs: { letter: string; mod: "" | "M" | "L" }[];
+  /** The symbol stands on the other side of the edge. */
+  flip?: boolean;
+  off?: V2;
+}
+/** The holes of a view in a table, with a tag beside each hole, in place of the callouts and position dimensions. */
+export interface HoleTable {
+  view: Exclude<SheetView, "iso">;
+  /** X and Y run from the low corner of the part in the view, from its center, or from the first hole. */
+  origin: "corner" | "center" | "first";
+  /** Moved by hand: the upper left corner of the table, paper mm. */
+  at?: V2;
+}
 export interface DrawingSettings {
   sheet: DrawingSheetName;
   scale: "auto" | number; // paper / model
@@ -1115,6 +1170,15 @@ export interface DrawingSettings {
   breaks: PartBreak[];
   notes: DrawingNote[];
   /**
+   * Annotations placed by hand (drawnotes.ts): surface finish symbols, datum feature symbols and feature control
+   * frames, the general finish (Ra in micrometers or microinches, "" for none) and the hole table of a view. A saved
+   * drawing without these has none.
+   */
+  finishes: FinishMark[];
+  gdtMarks: GdtMark[];
+  finishGeneral: string;
+  holeTable?: HoleTable;
+  /**
    * Views moved by hand, paper mm. The front view carries the other projections with it, and the right view carries
    * the back view; each also moves by its own entry (see moveAlone in drawing.ts, which moves one view and holds the
    * rest). The isometric view is placed by its center.
@@ -1181,6 +1245,10 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   auxViews: (d?.auxViews ?? []).map((q) => ({ ...q })),
   breaks: (d?.breaks ?? []).map((q) => ({ ...q })),
   notes: [...(d?.notes ?? [])],
+  finishes: (d?.finishes ?? []).map((m) => JSON.parse(JSON.stringify(m))),
+  gdtMarks: (d?.gdtMarks ?? []).map((m) => JSON.parse(JSON.stringify(m))),
+  finishGeneral: d?.finishGeneral ?? "",
+  ...(d?.holeTable ? { holeTable: { ...d.holeTable } } : {}),
   moves: { ...d?.moves },
   scales: { ...d?.scales },
 });
