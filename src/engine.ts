@@ -36,6 +36,7 @@ import type {
   SheetFeature,
   SketchFeature,
   SweepFeature,
+  ThreadFeature,
   V2,
   V3,
 } from "./model.ts";
@@ -45,7 +46,9 @@ import { MISSING_GEOMETRY, patternSources, add, builtShapes, projectEdge, sweepS
 import type { Place } from "./model.ts";
 import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef, resolvePlane } from "./match.ts";
 import type { Hit } from "./match.ts";
-import { holeToolProfile } from "./holes.ts";
+import { holeToolProfile, threadSpec } from "./holes.ts";
+import { threadGroove } from "./threads.ts";
+import type { ThreadGeom } from "./threads.ts";
 import { selfCrossing } from "./pathops.ts";
 import type { Chain } from "./thin.ts";
 import { chainsOf, leftOfChord, sweepPolys, wallPolys, wallRange } from "./thin.ts";
@@ -116,6 +119,8 @@ export interface BuildResult {
   frames: Record<string, Frame>;
   /** The lines of the reference axes, by feature id. */
   axes: Record<string, Line>;
+  /** Where each thread feature runs on the axis of its face, by feature id (src/threads.ts). */
+  threads?: Record<string, ThreadGeom>;
   /** For a variable fillet, by feature id: the vertices of its edges and the radius at each, where the part is shown. */
   marks?: Record<string, FilletMark[]>;
   /** For a fillet or chamfer that would take a whole face, by feature id: how much smaller (mm) it was built. */
@@ -176,6 +181,8 @@ interface CacheEntry {
   helix?: HelixGeom;
   /** For a reference axis: a point on the line and the direction of the line. */
   axis?: Line;
+  /** For a thread: where it runs on the axis of its face. */
+  thread?: ThreadGeom;
   /** For a sketch with projected edges: its shapes with those edges redrawn from the body. */
   profiles?: Profile[];
   /** For a sheet metal feature: what its flat pattern needs. */
@@ -1444,6 +1451,74 @@ export class Engine {
     return R.assembleWire(edges);
   }
 
+  /**
+   * Where a thread runs on its round face, and for a modeled thread the groove to cut. The thread starts at the end of
+   * the face that lies farthest along the axis (taken to point the way its largest part does), or at the other end with
+   * `fromEnd`, and runs inward. The groove starts one pitch outside the face, so that the cut leaves no stub there.
+   */
+  private buildThread(f: ThreadFeature, face: any, meta: FaceMeta, spec: { major: number; minor: number; pitch: number }): { geom: ThreadGeom; shape: any | null } {
+    const ax = meta.axis;
+    if (!ax) throw new Error("The face of a thread must be a cylinder. Pick the outside of a shaft or the wall of a bore");
+    if (!Number.isFinite(f.length) || f.length < 0) throw new Error("The thread length must be a number, 0 or more");
+    const range = K.surfaceRange(face);
+    let v0 = 0;
+    let v1 = 0;
+    let mid: V3 = [0, 0, 0];
+    try {
+      if (range.type !== "cylinder") throw new Error("The face of a thread must be a cylinder. Pick the outside of a shaft or the wall of a bore");
+      v0 = range.v0;
+      v1 = range.v1;
+      mid = range.value((range.u0 + range.u1) / 2, (v0 + v1) / 2);
+    } finally {
+      range.dispose();
+    }
+    const d0 = unit(ax.d);
+    const big = [0, 1, 2].reduce((b, i) => (Math.abs(d0[i]) > Math.abs(d0[b]) ? i : b), 0);
+    const up: V3 = d0[big] >= 0 ? d0 : scale(d0, -1);
+    const at = (v: number): V3 => add(ax.p, scale(d0, v));
+    const [lo, hi] = dot(up, d0) > 0 ? [at(v0), at(v1)] : [at(v1), at(v0)];
+    const span = norm(sub(hi, lo));
+    if (!(span > 1e-6)) throw new Error("The round face of the thread has no length");
+    const from = f.fromEnd ? lo : hi;
+    const into: V3 = f.fromEnd ? up : scale(up, -1);
+    const length = f.length > 0 ? Math.min(f.length, span) : span;
+    // On a shaft the outward normal of the face points away from the axis, in a bore toward it.
+    const radial = sub(mid, add(ax.p, scale(d0, dot(sub(mid, ax.p), d0))));
+    const external = dot(unit(vec(face.normalAt(mid))), radial) > 0;
+    const diameter = 2 * ax.r;
+    if (Math.abs(spec.major - diameter) > 0.25 * spec.major) throw new Error(`The thread ${f.thread} is ${Number(spec.major.toFixed(2))} mm across, and the face is ${Number(diameter.toFixed(2))} mm across. Pick a thread of the size of the face`);
+    const geom: ThreadGeom = { p0: from, p1: add(from, scale(into, length)), r: ax.r, external, span };
+    if (!f.modeled) return { geom, shape: null };
+
+    const P = spec.pitch;
+    if (!(length >= P)) throw new Error(`The thread is shorter than its pitch of ${Number(P.toFixed(3))} mm. Make the thread longer`);
+    const poly = threadGroove(spec.major, spec.minor, P, ax.r, external, Math.max(0.2 * P, 0.05));
+    // The helix turns about the axis from a start one pitch outside the face; the groove ends flush with the length.
+    const start = sub(from, scale(into, P));
+    const lead = Math.abs(into[0]) < 0.9 ? ([1, 0, 0] as V3) : ([0, 1, 0] as V3);
+    const u = unit(cross(into, lead));
+    const rise = length + P - (7 * P) / 16;
+    const g: HelixGeom = { c: start, a: into, u, w: cross(into, u), r0: (spec.major + spec.minor) / 4, sgn: f.leftHand ? -1 : 1, k: 0, sections: [{ pitch: P, turns: rise / P }] };
+    const wire: any = this.helixWire(g);
+    const frame: Frame = { o: start, x: u, y: into, n: cross(u, into) };
+    let out: any = null;
+    try {
+      const drawn: any = sketchDrawing([{ type: "poly", pts: poly }]).sketchOnPlane(makePlane(frame));
+      const sec: any = drawn.face();
+      try {
+        out = K.pipeShell(wire, sec, into, false);
+      } finally {
+        sec.delete?.();
+      }
+      if (!R.isShape3D(out)) throw new Error("The groove of the thread did not make a solid");
+    } catch (err) {
+      throw err instanceof Error && !/WebAssembly|BindingError|Geometry kernel error/.test(String(err)) ? err : new Error("The groove of the thread could not be built. Try a longer thread, or a cosmetic thread");
+    } finally {
+      wire.delete?.();
+    }
+    return { geom, shape: unify(out) };
+  }
+
   /** The solid swept by the closed shapes of one sketch along the path drawn in another, or along a helix. */
   private buildSweepSolid(f: SweepFeature, section: { sk: SketchFeature; frame: Frame }, path: { sk: SketchFeature; frame: Frame } | HelixGeom): any {
     if (f.sketch === f.path) throw new Error("The cross-section and the path of a sweep must be two different profiles");
@@ -2307,6 +2382,23 @@ export class Engine {
           focus(Math.max(0, faceOn(f.face).k));
           take(this.pushPull(f, { shape: body, names }));
           checkSolid(body, "The push/pull");
+          break;
+        }
+        case "thread": {
+          if (!body) throw new Error("There is no solid to put a thread on");
+          const spec = threadSpec(f.thread);
+          if (!spec) throw new Error(`"${f.thread}" is not a thread Mill knows. Pick a designation from the list, such as M6x1 or 1/4-20 UNC`);
+          const { k, hit } = faceOn(f.face);
+          if (!hit.found) throw refError("The round face of the thread", hit, "Pick the face again.");
+          focus(Math.max(0, k));
+          const made = this.buildThread(f, hit.found.face, hit.found.meta, spec);
+          entry.thread = made.geom;
+          if (made.shape) {
+            // The faces carry the id of the feature, so that a click on one of them opens the thread.
+            const tool: Named = { shape: made.shape, names: new Map(topoOf(made.shape).hashes.map((hsh, j) => [hsh, `${f.id}.skin${j}`])) };
+            entry.tool = { ...tool, op: "cut" };
+            applyTool(tool, "cut", {}, "The thread");
+          }
           break;
         }
         case "plane": {
@@ -3198,6 +3290,7 @@ export class Engine {
     const axes: Record<string, Line> = {};
     const marks: Record<string, FilletMark[]> = {};
     const short: Record<string, number> = {};
+    const threads: Record<string, ThreadGeom> = {};
     // Frames and axes are reported where the part ends up: moved with the part by each Orient later in the list.
     // Rolled back above an Orient, the part stays where that Orient put the part when last built.
     const view: Place[] = [];
@@ -3220,6 +3313,7 @@ export class Engine {
       }
       if (e.marks) marks[f.id] = e.marks.map((m) => ({ ...m, at: placePoint(m.at, moves) }));
       if (e.short && !e.error) short[f.id] = e.short;
+      if (e.thread && !f.suppressed && !e.error) threads[f.id] = moves.length ? { ...e.thread, p0: placePoint(e.thread.p0, moves), p1: placePoint(e.thread.p1, moves) } : e.thread;
       if (e.axis) axes[f.id] = moves.length ? { p: placePoint(e.axis.p, moves), d: placeDir(e.axis.d, moves) } : e.axis;
     });
 
@@ -3258,6 +3352,7 @@ export class Engine {
       marks,
       ...(Object.keys(short).length ? { short } : {}),
       axes,
+      ...(Object.keys(threads).length ? { threads } : {}),
       volume: 0,
       area: 0,
       bbox: null,

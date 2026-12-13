@@ -39,7 +39,7 @@ The Mac build is the one in daily use. The Windows and Linux builds pass the sam
 Mill opens with an empty part. Window > Quick Tutorial goes through the main tools one step at a time. Window > Make a Part builds a small rocket thruster with most of the tools of a part.
 
 - Profile (S) draws on a plane or a flat face: rectangles, circles, slots, lines, arcs, splines and text, sized with dimensions and constraints. Number fields accept units and arithmetic, such as `3in` or `25.4*2`.
-- Extrude (E), Revolve, Loft and Sweep make solids from profiles. Extrude with Thin wall turns a line, an arc, an open chain or a closed shape into a wall or a tube, and Rib fills the space between a line and the part. Hole (H), Fillet (F), Chamfer, Draft, Shell, Push/Pull (P), Pattern and Mirror shape the solid further.
+- Extrude (E), Revolve, Loft and Sweep make solids from profiles. Extrude with Thin wall turns a line, an arc, an open chain or a closed shape into a wall or a tube. Rib fills the space between a line and the part. Hole (H), Fillet (F), Chamfer, Draft, Shell, Push/Pull (P), Pattern and Mirror shape the solid further. Thread puts a cosmetic thread on a shaft or in a bore, which the drawing calls out, or cuts the helical groove of the thread.
 - A part can hold several bodies, which the Tools menu combines, splits or deletes.
 - Sheet starts a sheet metal part with flanges, hems, jogs and corners. Export > Flat Pattern saves the flat outline with the bend lines.
 - A click on a face opens the feature that made the face. Features can be reordered in the list. The bar below the list rolls the part back to an earlier step.

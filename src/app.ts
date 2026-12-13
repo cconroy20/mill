@@ -67,12 +67,13 @@ import type { FeatureBlock } from "./order.ts";
 import { TWOD_ID, TWOD_NAME, parseTwoD, serializeTwoD, shapesOf, twodFromDXF, twodToPart } from "./twod.ts";
 import { partProblem, patternSources } from "./model.ts";
 import { chamferNotes, holeNotes } from "./holes.ts";
+import { threadNotes } from "./threads.ts";
 import { setTourPace, startTour, tour, tourAsm, tourPart } from "./tours/index.ts";
 import { refreshAssist, setAssistAsk, startAssist, toggleAssist } from "./assistbox.ts";
 import { isIges, stepNameOfIges } from "./iges.ts";
 import { holesNote, importHoles, isSldprt, largeStepPath, openFile, sldprtToAssembly } from "./opening.ts";
 import { closeMenu, exportFile, openExportMenu, printPanel, syncExportMenu, togglePrint } from "./exports.ts";
-import { datumMenu, lineEdge, pickDatumAt, planesWanted, sheetMenu, showDatumsOf, toolOrient, toolPushPull } from "./refgeom.ts";
+import { datumMenu, lineEdge, pickDatumAt, planesWanted, sheetMenu, showDatumsOf, toolOrient, toolPushPull, toolThread } from "./refgeom.ts";
 import { deleteFeature, enterHolePlace, enterPickRefs, exitHolePlace, exitPickRefs, findHoles, foundHoles, holeClick, holeModeActive, holePoint, identifyHolesOnImport, leaveHoleMode, makeHolesEditable, setHoleCursor, startHoles, toolHole } from "./holetools.ts";
 import type { HolesMade } from "./holetools.ts";
 import { hasOpenChain } from "./thin.ts";
@@ -100,7 +101,7 @@ type Mode =
   | { kind: "sketch"; id: string; isNew: boolean; plane: PlaneRef; then?: Then; undo: string[]; redo: string[] }
   | { kind: "pickRefs"; id: string; isNew?: boolean; slot?: "along" }
   /** Waiting for a click on a flat face: for the holes of the Hole tool, or (with `then`) for Push/Pull or Orient. */
-  | { kind: "holePick"; then?: "pushpull" | "orient" }
+  | { kind: "holePick"; then?: "pushpull" | "orient" | "thread" }
   | { kind: "holePlace"; id: string }
   /**
    * Waiting for a click for a reference plane or axis: a plane or flat face to start a new plane from ("plane"), an
@@ -526,7 +527,7 @@ function refsToSelection(f: Feature | undefined): Sel[] {
     const i = f.upTo ? matchFace(res.faces, shownFaceSig(f.upTo)) : -1;
     return i >= 0 ? [{ kind: "face", id: res.faces[i].id }] : [];
   }
-  if (f.type === "hole") {
+  if (f.type === "hole" || f.type === "thread") {
     const i = matchFace(res.faces, shownFaceSig(f.face));
     return i >= 0 ? [{ kind: "face", id: res.faces[i].id }] : [];
   }
@@ -1165,13 +1166,14 @@ function handleClick(ev: PointerEvent): void {
   if (m.kind === "holePick") {
     if (p?.kind !== "face") return;
     const meta = viewer.faceMeta(p.id);
-    if (!meta?.planar) return void toast(m.then ? "Click a flat face" : "Pick a flat face for the holes");
+    if (!meta || (m.then === "thread" ? !meta.axis : !meta.planar)) return void toast(m.then === "thread" ? "Click the outside of a shaft or the wall of a bore" : m.then ? "Click a flat face" : "Pick a flat face for the holes");
     if (!m.then) return void startHoles(faceSig(meta));
     // Push/Pull and Orient were started with no face chosen: the face clicked now is the choice.
     state.mode = { kind: "idle" };
     state.sel = [{ kind: "face", id: p.id }];
     viewer.setSelection(state.sel);
     if (m.then === "pushpull") toolPushPull();
+    else if (m.then === "thread") toolThread();
     else toolOrient();
     return;
   }
@@ -1342,6 +1344,7 @@ function renderToolbar(): void {
     t("chamfer", "Chamfer", "Bevel edges: click Chamfer, then the edges", () => toolEdgeFeature("chamfer"), { body: true, active: picking === "chamfer" }),
     t("shell", "Shell", "Hollow the part: click Shell, then the faces to leave open", () => toolShell(), { body: true, active: picking === "shell" }),
     t("hole", "Hole", "Add holes of a standard size: pick a flat face, then click the points (H)", () => toolHole(), { body: true, active: holeModeActive() }),
+    t("thread", "Thread", "Thread: click here, then the round face of a shaft or a bore. A cosmetic thread names the thread on the drawing and leaves the solid as it is; a modeled thread cuts the helical groove", () => toolThread(), { body: true, active: m.kind === "holePick" && m.then === "thread" }),
     sep(),
     t("pattern", "Pattern", "Repeat a feature in a line or circle", () => toolPattern(), { body: true }),
     t("mirror", "Mirror", "Mirror the part about a plane", () => toolMirror(), { body: true }),
@@ -1513,7 +1516,7 @@ function renderBanner(): void {
     const ask = m.slot === "plane" ? "Plane: click a plane, a flat face or a reference plane to start from" : m.slot === "from" ? "Click a plane, a flat face or a reference plane" : m.slot === "axis" ? "Axis: click a straight or round edge" : "Click a straight or round edge";
     el.append(h("span", { class: "title" }, ask), tb("close", "Cancel", "Cancel (Esc)", cancelMode));
   } else if (m.kind === "holePick") {
-    const ask = m.then === "pushpull" ? "Push/Pull: click the flat face to move" : m.then === "orient" ? "Orient: click the flat face that should be the bottom" : "Pick a flat face for the holes";
+    const ask = m.then === "thread" ? "Thread: click the round face of a shaft or a bore" : m.then === "pushpull" ? "Push/Pull: click the flat face to move" : m.then === "orient" ? "Orient: click the flat face that should be the bottom" : "Pick a flat face for the holes";
     el.append(h("span", { class: "title" }, ask), tb("close", "Cancel", "Cancel (Esc)", () => exitHolePlace(true)));
   } else if (m.kind === "holePlace") {
     const hf = featureById(m.id);
@@ -1562,6 +1565,7 @@ const FEATURE_ICON: Record<Feature["type"], string> = {
   splitbody: "cut",
   plane: "plane",
   axis: "axis",
+  thread: "thread",
 };
 
 /** Features whose profiles are listed open in the feature list (view state). */
@@ -3037,7 +3041,8 @@ function drawingMeta(s: Partial<DrawingSettings> | undefined = state.doc.drawing
   const pick = s?.material;
   const lib = pick && pick !== "none" ? ALL_MATERIALS.find((m) => m.name === pick) : undefined;
   const material = pick === "none" ? undefined : lib ? { name: lib.name, density: lib.density } : state.doc.material;
-  return { name: state.doc.name || "Untitled", material, holes: holeNotes(features()), chamfers: chamferNotes(features()) };
+  const threads = threadNotes(features(), state.result?.threads);
+  return { name: state.doc.name || "Untitled", material, holes: [...holeNotes(features()), ...threads.holes], threads: threads.threads, chamfers: chamferNotes(features()) };
 }
 
 function openDrawing(): void {
@@ -3518,6 +3523,7 @@ const asm = new AssemblyUI({
 // Hooks for automated tests and debugging from the console.
 (window as any).mill = {
   asm,
+  drawingMeta: () => drawingMeta(),
   tabs: {
     list: () => tabs.map((t) => ({ id: t.id, kind: t.id === activeTab ? (asm.open ? "assembly" : "part") : t.kind, name: t.id === activeTab ? (asm.open ? asm.asm!.name : state.doc.name) : t.name, active: t.id === activeTab })),
     show: switchTab,

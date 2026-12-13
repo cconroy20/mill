@@ -3,9 +3,10 @@
 // vertical edges"), which this module turns into the stored references by building the part step by step.
 import type { AxisRef, EdgeSig, FaceSig, Feature, Finish, HoleFeature, Param, PartDocument, PlaneRef, V3 } from "./model.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "./engine.ts";
-import { defaultHole, HOLE_STANDARDS } from "./holes.ts";
+import { defaultHole, HOLE_STANDARDS, threadSpec } from "./holes.ts";
 import { ALL_MATERIALS } from "./materials.ts";
-import { dist, dot } from "./model.ts";
+import { dist, dot, sub } from "./model.ts";
+import { THREAD_GROUPS } from "./threads.ts";
 
 export interface AssistReply {
   note: string;
@@ -92,6 +93,7 @@ draft: {"id","name","type":"draft","faces":[FACE...],"neutral":PLANE,"angle":deg
 hole: {"id","name","type":"hole","face":FACE,"positions":[[x,y],...],"kind":"simple"|"counterbore"|"countersink"|"tapped","standard":"iso"|"inch","size":SIZE,"fit":"close"|"normal"|"loose","throughAll":true|false,"depth":mm}
   Positions are in the sketch axes of the face (see above). With "throughAll": true, add "upToNext": true to stop each hole where it first comes out of the part. SIZE for iso: ${HOLE_STANDARDS.find((s) => s.id === "iso")!.sizes.map((z) => z.id).join(", ")}. SIZE for inch: ${HOLE_STANDARDS.find((s) => s.id === "inch")!.sizes.map((z) => z.id).join(", ")}. The diameters follow the size; for another diameter add "diameter": mm and "custom": true. For a plain round hole of arbitrary diameter, a sketch circle with a cut extrude also works.
 pattern: {"id","name","type":"pattern","source":featureId,"kind":"linear"|"circular","axis":"x"|"y"|"z","count":n,"spacing":mm or total degrees}  (repeats an extrude, revolve or hole; add "sources": [featureId, ...] to repeat several features together, such as a boss and the hole in it, or a boss and the fillet or chamfer on its edges, with "source" the first of them: a fillet or chamfer among the sources rounds the matching edges of each copy of the other sources, so the boss must be a source too, and a fillet with a variable radius cannot be repeated; count includes the original; circular turns about the world axis; add "datum": axisId to repeat along or around a reference axis instead; a linear pattern takes a second direction for a grid with "axis2" (or "datum2"), "count2" and "spacing2"; "kind":"sketch" with "sketch": sketchId puts a copy at the center of each circle of that sketch, moved in its plane from the middle of the original)
+thread: {"id","name","type":"thread","face":ROUND,"thread":DESIGNATION,"length":mm}  (a thread on the outside of a shaft or the wall of a bore. The thread is cosmetic unless "modeled": true: the solid does not change, the drawing calls out the thread and draws its minor diameter. "length" runs from the end of the face with the larger coordinate along its axis, "fromEnd": true starts at the other end, and 0 means the whole face. "tclass" is the class of fit, such as "6g" or "2A" (the usual class where it is left out; "" leaves the class out). With "modeled": true the feature cuts the helical groove of the thread, which is slow to build: about a second for each turn, so keep the length short; "leftHand": true makes a left-hand thread. DESIGNATION is a metric thread such as "M6x1" or "M10x1.25" (ISO 261, coarse and fine) or a Unified one such as "1/4-20 UNC" or "#10-32 UNF"; it must be close to the size of the face: ${THREAD_GROUPS.map((g) => `${g.label}: ${g.names.join(", ")}`).join("; ")})
 orient: {"id","name","type":"orient","face":FACE,"spin":0}  (turns the whole body so that the face lies on the XY plane as the bottom, then turns the body by spin degrees about z and centers the body over the origin; "up": true puts the face on top)
 pushpull: {"id","name","type":"pushpull","face":FACE,"distance":mm}  (moves a flat face along its outward normal: a positive distance adds material in front of the face, a negative distance removes material behind the face; chamfers and fillets around the face move with the face. Use this to make an imported or finished body longer, shorter, thicker or thinner; "alone": true moves only the flat face)
 move: {"id","name","type":"move","dx":mm,"dy":mm,"dz":mm,"angle":degrees,"axis":"x"|"y"|"z"}  (moves the whole body: turns the body by angle degrees about the world axis through the origin (right-hand rule), then shifts the body by dx, dy, dz; add "datum": axisId to turn about a reference axis instead; "copy": true keeps the body where it is and adds "count" moved copies, each moved once more than the one before)
@@ -100,6 +102,7 @@ plane: {"id","name","type":"plane","from":PLANE,"offset":mm,"angle":0}  (a refer
 axis: {"id","name","type":"axis","on":{"kind":"edge","pick":EDGE}} or {"id","name","type":"axis","on":{"kind":"planes","a":PLANE,"b":PLANE}}  (a reference axis: adds no material; a pattern can repeat along or around the axis. A straight edge gives the line of the edge; a circular edge gives the center line of the circle; two planes give the line where the two cross)
 AXIS is {"kind":"base","name":"x"|"y"|"z"}, {"kind":"datum","id":axisId}, or {"kind":"edge","pick":EDGE} where EDGE is one selector of EDGES that matches exactly one straight or circular edge.
 
+ROUND selects one cylindrical face of the body as built so far: {"round":true,"near":[x,y,z]} is the cylindrical face whose surface lies nearest the point; add "radius":mm to take only the cylinders of that radius.
 FACE selects one flat face of the body as built so far: {"normal":"+z"} is the flat face with that outward normal lying farthest along that direction (allowed: +x -x +y -y +z -z); add "near":[x,y,z] to take instead the face with that normal whose center is nearest the point; {"near":[x,y,z]} alone takes the nearest flat face.
 EDGES selects edges of the body as built so far: "all" for every edge, or a list of selectors; each selector is an object whose conditions must all hold:
   "parallel":"x"|"y"|"z"  straight edges along that axis
@@ -155,6 +158,19 @@ ${SHAPE_RULES}`;
 
 function pickFace(faces: FaceMeta[], sel: any): FaceMeta | string {
   if (!sel || typeof sel !== "object") return "A face selector must be an object";
+  if (sel.round) {
+    // The cylinder whose surface lies nearest the point: the distance of the point from the axis, less the radius, counts.
+    let round = faces.filter((f) => f.axis && (typeof sel.radius !== "number" || Math.abs(f.axis.r - sel.radius) < 1e-3 * Math.max(1, sel.radius)));
+    if (!round.length) return typeof sel.radius === "number" ? `The body has no cylindrical face of radius ${sel.radius}` : "The body has no cylindrical face";
+    if (!(Array.isArray(sel.near) && sel.near.length === 3)) return round.length === 1 ? round[0] : "A round face selector needs \"near\" when the body has several cylindrical faces";
+    const gap = (f: FaceMeta) => {
+      const q = sub(sel.near as V3, f.axis!.p);
+      const along = dot(q, f.axis!.d);
+      return Math.abs(Math.hypot(...sub(q, [f.axis!.d[0] * along, f.axis!.d[1] * along, f.axis!.d[2] * along])) - f.axis!.r);
+    };
+    round = round.sort((a, b) => gap(a) - gap(b));
+    return round[0];
+  }
   let cand = faces.filter((f) => f.planar);
   let dir: V3 | null = null;
   if (sel.normal !== undefined) {
@@ -226,7 +242,7 @@ export function describeDoc(doc: PartDocument): { text: string; kept: Map<string
     if (f.type === "hole") return { ...f, face: keep(f.id, 0, f.face) };
     if (f.type === "extrude" && f.upTo) return { ...f, upTo: keep(f.id, 0, f.upTo) };
     if (f.type === "orient" && f.face) return { ...f, face: keep(f.id, 0, f.face) };
-    if (f.type === "pushpull") return { ...f, face: keep(f.id, 0, f.face) };
+    if (f.type === "pushpull" || f.type === "thread") return { ...f, face: keep(f.id, 0, f.face) };
     if (f.type === "sketch" && f.plane.kind === "face") return { ...f, plane: { kind: "face", pick: keep(f.id, 0, f.plane.sig) } };
     const plane = (r: PlaneRef, k: number) => (r.kind === "face" ? { kind: "face", pick: keep(f.id, k, r.sig) } : r);
     if (f.type === "plane") return { ...f, from: plane(f.from, 0), ...(f.about?.kind === "edge" ? { about: { kind: "edge", pick: keep(f.id, 2, f.about.sig) } } : {}) };
@@ -330,7 +346,7 @@ export function resolveMaterial(want: NonNullable<AssistReply["material"]>): { n
   return `The material "${name}" is not on the list; give {"name", "density"} with the density in g/cm^3, or use an exact name from the list`;
 }
 
-const TYPES = new Set(["orient", "move", "pushpull", "sweep", "sheet", "edgeflange", "miterflange", "sketchbend", "corner", "hem", "jog", "sheetcut", "loft", "import", "sketch", "extrude", "revolve", "rib", "fillet", "chamfer", "shell", "draft", "pattern", "hole", "mirror", "plane", "axis"]);
+const TYPES = new Set(["orient", "move", "pushpull", "thread", "sweep", "sheet", "edgeflange", "miterflange", "sketchbend", "corner", "hem", "jog", "sheetcut", "loft", "import", "sketch", "extrude", "revolve", "rib", "fillet", "chamfer", "shell", "draft", "pattern", "hole", "mirror", "plane", "axis"]);
 
 /**
  * Turn the features of an answer into stored features: selectors become references, taken from the body
@@ -359,7 +375,7 @@ export async function resolveFeatures(raw: any[], old: PartDocument, kept: Map<s
     const b = await bodyNow();
     if (typeof b === "string") return `${what}: ${b}`;
     const f = pickFace(b.faces, sel);
-    return typeof f === "string" ? `${what}: ${f}` : faceSig(f);
+    return typeof f === "string" ? `${what}: ${f}` : { ...faceSig(f), ...(f.planar ? {} : { t: f.type }) };
   };
   // A reference plane or axis made by a feature earlier in the answer.
   const earlier = (id: unknown, type: "plane" | "axis") => out.some((g) => g.id === id && g.type === type);
@@ -468,6 +484,13 @@ export async function resolveFeatures(raw: any[], old: PartDocument, kept: Map<s
       if (typeof s === "string") return s;
       f.face = s;
       if (typeof f.distance !== "number") return `Push/Pull "${f.id}" needs a "distance"`;
+    } else if (f.type === "thread") {
+      const s = await face(f.face, `Thread "${f.id}"`);
+      if (typeof s === "string") return s;
+      f.face = s;
+      if (typeof f.thread !== "string" || !threadSpec(f.thread)) return `Thread "${f.id}" needs a "thread" designation such as "M6x1" or "1/4-20 UNC"`;
+      if (f.length === undefined) f.length = 0;
+      if (typeof f.length !== "number" || f.length < 0) return `Thread "${f.id}" needs a "length" of 0 or more`;
     } else if (f.type === "orient") {
       if (f.face !== undefined) {
         const s = await face(f.face, `Orient "${f.id}"`);

@@ -3,6 +3,7 @@
 import type { BuildResult, EdgeMeta } from "./engine.ts";
 import type { AxisRef, EdgeSig, Feature, PlaneFeature, PlaneRef } from "./model.ts";
 import { newId, nextName } from "./model.ts";
+import { nearestThread } from "./threads.ts";
 import { h } from "./util.ts";
 import { closeMenu } from "./exports.ts";
 import { toolCorner, toolEdgeFlange, toolHelix, toolHem, toolJog, toolMiterFlange, toolSheet, toolSheetCut, toolSketchBend } from "./featuretools.ts";
@@ -258,6 +259,28 @@ export function toolOrient(): void {
       renderInspector();
     } else viewer.fit();
   });
+}
+
+/** A thread on the selected round face: the outside of a shaft or the wall of a bore. The feature is cosmetic until the panel models it. */
+export function toolThread(): void {
+  if (state.mode.kind !== "idle") return;
+  if (!state.result?.mesh) {
+    toast("There is no solid yet");
+    return;
+  }
+  const faces = selectedFaces().filter((f) => f.axis);
+  if (faces.length !== 1) {
+    state.mode = { kind: "holePick", then: "thread" };
+    state.sel = [];
+    viewer.setSelection([]);
+    renderAll();
+    return;
+  }
+  const meta = faces[0];
+  // The coarse metric thread that suits the diameter of the face, or the nearest inch size.
+  const thread = nearestThread(2 * meta.axis!.r);
+  addFeature({ id: newId("th"), type: "thread", name: nextName(features(), "Thread"), face: { ...faceSig(meta), t: meta.type }, thread, length: 0 });
+  toast("A cosmetic thread: the drawing names it and draws its minor diameter. Tick Model the thread to cut the groove", 5200);
 }
 
 /** Push or pull the selected flat face. The feature starts at zero distance; the arrow or the field sets the distance. */

@@ -11,6 +11,8 @@ import { checkField, endField, lengthSlider, niceCeil, numField, segField, signe
 import { clearMarkSel, markSel } from "./overlay.ts";
 import { renderSketchInspector } from "./profilepanel.ts";
 import { hasOpenChain } from "./thin.ts";
+import { THREAD_CLASSES, THREAD_GROUPS, defaultThreadClass, isInchThread } from "./threads.ts";
+import { threadSpec } from "./holes.ts";
 import { $, FEATURE_ICON, PROFILE_FOR, asm, clearGuide, closeShapes, dropExpr, edit, editSketch, featureById, features, fieldRefs, guide, inNewTab, kernel, openFlat, selectFeature, setDocument, shapesOpen, shapesState, state, toast, toggleShapes, toolSketch, viewer } from "./app.ts";
 import type { ExprSlot, Mode } from "./app.ts";
 
@@ -158,6 +160,7 @@ const PANELS: { [T in Feature["type"]]?: (el: HTMLElement, f: Extract<Feature, {
   pattern: patternPanel,
   orient: orientPanel,
   pushpull: pushpullPanel,
+  thread: threadPanel,
   mirror: mirrorPanel,
   combine: combinePanel,
   splitbody: splitbodyPanel,
@@ -852,6 +855,31 @@ function orientPanel(el: HTMLElement, f: Extract<Feature, { type: "orient" }>, m
 function pushpullPanel(el: HTMLElement, f: Extract<Feature, { type: "pushpull" }>, m: Mode): void {
   el.append(numField("distance", "Distance", () => f.distance, set(f, "distance"), { slider: signedSlider(f.distance, 0.5) }));
   el.append(checkField("Bevels and rounds move with the face", () => !f.alone, (v) => edit(() => (f.alone = v ? undefined : true))));
+}
+
+/** The fields of a thread: the designation and class, the length, and whether the groove is modeled. */
+function threadPanel(el: HTMLElement, f: Extract<Feature, { type: "thread" }>, m: Mode): void {
+  const geom = state.result?.threads?.[f.id];
+  const external = geom ? geom.external : true;
+  const select = h("select", { "data-key": "thread-name", title: "The thread, as a drawing calls it out: metric coarse and fine, and the Unified coarse and fine series" });
+  for (const g of THREAD_GROUPS) select.append(h("optgroup", { label: g.label }, ...g.names.map((n) => h("option", { value: n, selected: f.thread === n }, n))));
+  if (!THREAD_GROUPS.some((g) => g.names.includes(f.thread))) select.append(h("option", { value: f.thread, selected: true }, f.thread));
+  select.addEventListener("change", () => edit(() => (f.thread = select.value)));
+  el.append(h("div", { class: "field" }, h("label", {}, "Thread"), select));
+  const classes = isInchThread(f.thread) ? THREAD_CLASSES.inch : THREAD_CLASSES.metric;
+  const cls = h("input", { type: "text", "data-key": "thread-class", list: "thread-classes", value: f.tclass ?? defaultThreadClass(f.thread, external), spellcheck: false, title: "The class of fit, such as 6g or 2A. Empty leaves the class out of the callout" }) as HTMLInputElement;
+  cls.addEventListener("change", () => edit(() => (f.tclass = cls.value.trim())));
+  el.append(h("div", { class: "field" }, h("label", {}, "Class"), cls, h("datalist", { id: "thread-classes" }, ...(external ? classes.external : classes.internal).map((c) => h("option", { value: c })))));
+  el.append(numField("length", "Length", () => f.length, set(f, "length"), { min: 0, slider: lengthSlider(f.length) }));
+  el.append(h("div", { class: "note" }, "A length of 0 threads the whole face."));
+  el.append(checkField("Start at the other end", () => !!f.fromEnd, (v) => edit(() => (f.fromEnd = v ? true : undefined))));
+  el.append(checkField("Model the thread", () => !!f.modeled, (v) => edit(() => { f.modeled = v ? true : undefined; if (!v) f.leftHand = undefined; })));
+  const spec = threadSpec(f.thread);
+  if (f.modeled) {
+    el.append(checkField("Left-hand thread", () => !!f.leftHand, (v) => edit(() => (f.leftHand = v ? true : undefined))));
+    const turns = spec && geom ? Math.hypot(geom.p1[0] - geom.p0[0], geom.p1[1] - geom.p0[1], geom.p1[2] - geom.p0[2]) / spec.pitch : 0;
+    el.append(h("div", { class: "note" }, `A modeled thread is slow to build${turns ? `: ${fmtNum(turns, 0)} turns take about ${fmtNum(Math.max(1, turns * 0.7), 0)} seconds` : ""}. The groove starts one pitch outside the face and has the 60° form of the thread, cut between the minor and major diameters. Leave the thread cosmetic while you design the part.`));
+  } else el.append(h("div", { class: "note" }, "A cosmetic thread leaves the solid as it is. The drawing calls out the thread and draws its minor diameter."));
 }
 
 /** The fields of a mirror. */

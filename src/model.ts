@@ -721,6 +721,25 @@ export interface PushPullFeature extends FeatureBase {
 }
 
 /**
+ * A thread on a round face: the outside of a shaft or the wall of a bore. `thread` is the designation as a callout writes
+ * it ("M6x1", "1/4-20 UNC"; see src/threads.ts) and `tclass` the class of fit ("6g", "2A"; the usual class where it is
+ * missing). The thread starts at one end of the face and runs `length` mm along it (0 for the whole face), from the other
+ * end with `fromEnd`. A cosmetic thread leaves the solid as it is, and the drawing names the thread and draws its minor
+ * diameter. With `modeled` the feature cuts the helical groove of the thread, which is slow to build.
+ */
+export interface ThreadFeature extends FeatureBase {
+  type: "thread";
+  face: FaceSig;
+  thread: string;
+  tclass?: string;
+  length: number;
+  fromEnd?: boolean;
+  modeled?: boolean;
+  /** A left-hand thread. Otherwise the thread is right-hand. */
+  leftHand?: boolean;
+}
+
+/**
  * The start of the error for a part whose geometry is held in the geometry cache of the desktop app but is not in
  * the cache of this computer (another computer, or a cleared cache). The window then reads the STEP file again.
  */
@@ -771,7 +790,8 @@ export type Feature =
   | AxisFeature
   | OrientFeature
   | MoveFeature
-  | PushPullFeature;
+  | PushPullFeature
+  | ThreadFeature;
 
 export type Finish = "machined" | "polished" | "matte" | "black";
 
