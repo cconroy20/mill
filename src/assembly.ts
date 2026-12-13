@@ -5,6 +5,7 @@ import { emptyDocument, FILE_VERSION, newId, partProblem } from "./model.ts";
 import { withConfig } from "./configs.ts";
 import type { DrawingSettings, PartDocument, V3 } from "./model.ts";
 import type { Mate } from "./mates.ts";
+import { evalPatterns } from "./asmpattern.ts";
 import type { PurchasedBy } from "./purchased.ts";
 
 /** A rotation as a unit quaternion [x, y, z, w]. */
@@ -35,6 +36,8 @@ export interface AsmPart {
   bodies?: number;
   /** For a part made when a placement took another configuration of a part: the id of that first part. */
   variantOf?: string;
+  /** For the opposite hand of a part (a part made by Mirror): the id of the part it mirrors. The part is made again when the source part changes. */
+  mirrorOf?: string;
 }
 
 export interface AsmInstance {
@@ -51,8 +54,42 @@ export interface AsmInstance {
   fixed?: boolean;
   /** The sub-assembly that holds the placement (the id of a group), if any. */
   group?: string;
+  /** A copy made by a pattern (AsmPattern): which pattern and which place in it. The pattern sets the placement of the copy; Dissolve makes the copy an independent placement. */
+  pattern?: { id: string; slot: [number, number] };
 }
 
+/**
+ * A pattern of placements that follows its source: the copies are placements of the assembly like any other (the parts
+ * list, the mass, the checks, the drawings and the exports count them), and each solve of the mates puts them in place
+ * again from the placement of the source (asmpattern.ts). A "line" repeats along `dir` (and along `dir2` for a grid), a
+ * "circle" turns about the line through `through` along `dir`, a "mirror" reflects the source in a plane.
+ */
+export interface AsmPattern {
+  id: string;
+  name: string;
+  /** The placement the copies follow. */
+  source: string;
+  kind: "line" | "circle" | "mirror";
+  /** Line: the direction of the row. Circle: the axis. */
+  dir: V3;
+  /** Number of places along the first direction, or around the circle, counting the source. */
+  count: number;
+  /** Line: the distance between places. */
+  spacing: number;
+  /** A second direction of a grid (line only). */
+  dir2?: V3;
+  count2?: number;
+  spacing2?: number;
+  /** Circle: a point on the axis (the origin when absent), and the whole angle covered (360 is a full circle). */
+  through?: V3;
+  angle?: number;
+  /** Mirror: the plane, as a point and a normal. */
+  plane?: { o: V3; n: V3 };
+  /** Mirror of a part that is its own mirror image about a plane parallel to a coordinate plane of the part: the same part is placed again, in a turned place. `stamp` is the feature list of the part when this was found. */
+  symmetric?: { axis: 0 | 1 | 2; at: number; stamp: string };
+  /** Places a user deleted from the pattern. */
+  skip?: [number, number][];
+}
 /** A sub-assembly: a named set of placed parts, which may sit inside another. Groups come in with a STEP assembly. */
 export interface AsmGroup {
   id: string;
@@ -80,6 +117,8 @@ export interface AssemblyDocument {
   palette?: string;
   /** Sub-assemblies (see AsmGroup). */
   groups?: AsmGroup[];
+  /** Patterns of placements that follow their source (see AsmPattern). */
+  patterns?: AsmPattern[];
   /** The drawing of the assembly (Export > Drawing): the settings of its sheet, as a part keeps those of its own. */
   drawing?: Partial<DrawingSettings>;
 }
@@ -206,6 +245,12 @@ export function readMillAssembly(text: string): { doc: AssemblyDocument; notes: 
   if (groups.length) a.groups = groups;
   else delete a.groups;
   const placed = new Set(a.instances.map((i: AsmInstance) => i.id));
+  // Patterns: one needs a source that is placed; a copy of a pattern that is gone is an independent placement.
+  const patterns: AsmPattern[] = (Array.isArray(a.patterns) ? a.patterns : []).filter((p: AsmPattern) => p && typeof p.id === "string" && placed.has(p.source) && (p.kind === "line" || p.kind === "circle" || p.kind === "mirror") && Array.isArray(p.dir) && p.dir.length === 3);
+  const patternIds = new Set(patterns.map((p) => p.id));
+  for (const i of a.instances as AsmInstance[]) if (i.pattern !== undefined && !(i.pattern && patternIds.has(i.pattern.id) && Array.isArray(i.pattern.slot))) delete i.pattern;
+  if (patterns.length) a.patterns = patterns;
+  else delete a.patterns;
   a.mates = (Array.isArray(a.mates) ? a.mates : []).filter((m: Mate) => m && m.a && m.b && placed.has(m.a.inst) && placed.has(m.b.inst));
   return { doc: a as AssemblyDocument, notes };
 }
@@ -384,7 +429,7 @@ export function setPlacementConfig(asm: AssemblyDocument, instId: string, config
 }
 
 /** "Plate:1", "Plate:2": the part name and the next free number. */
-function instanceName(asm: AssemblyDocument, part: AsmPart): string {
+export function instanceName(asm: AssemblyDocument, part: AsmPart): string {
   const used = new Set(asm.instances.map((i) => i.name));
   for (let n = 1; ; n++) if (!used.has(`${part.name}:${n}`)) return `${part.name}:${n}`;
 }
@@ -442,6 +487,8 @@ export function replacePart(asm: AssemblyDocument, instIds: Set<string>, doc: Pa
     inst.name = "";
     inst.name = instanceName(asm, part);
   }
+  // The copies of a pattern take the new part of their source before the parts no longer placed leave.
+  if (asm.patterns?.length) evalPatterns(asm);
   const used = new Set(asm.instances.map((i) => i.part));
   asm.parts = asm.parts.filter((p) => used.has(p.id));
   return part;
@@ -615,6 +662,18 @@ export function removeInstance(asm: AssemblyDocument, id: string): void {
 
 /** Take several placements out at once, with their mates, the parts no longer placed, and the groups left empty. */
 export function removeInstances(asm: AssemblyDocument, ids: Set<string>): void {
+  if (asm.patterns?.length) {
+    // A pattern goes with its source, copies included. A copy deleted alone leaves its place empty.
+    ids = new Set(ids);
+    const gone = new Set(asm.patterns.filter((p) => ids.has(p.source)).map((p) => p.id));
+    for (const i of asm.instances) if (i.pattern && gone.has(i.pattern.id)) ids.add(i.id);
+    for (const i of asm.instances) {
+      const p = i.pattern && !gone.has(i.pattern.id) && ids.has(i.id) ? asm.patterns.find((q) => q.id === i.pattern!.id) : undefined;
+      if (p) (p.skip ??= []).push([...i.pattern!.slot]);
+    }
+    asm.patterns = asm.patterns.filter((p) => !gone.has(p.id));
+    if (!asm.patterns.length) delete asm.patterns;
+  }
   asm.instances = asm.instances.filter((i) => !ids.has(i.id));
   if (asm.mates) asm.mates = asm.mates.filter((m) => !ids.has(m.a.inst) && !ids.has(m.b.inst));
   const used = new Set(asm.instances.map((i) => i.part));

@@ -313,3 +313,36 @@ export async function splitShape(shape: any, format: SplitStep["format"], emit: 
     return out;
   }
 }
+
+/**
+ * The coordinate plane of a part about which the part is its own mirror image, as an axis (0 for x) and the
+ * coordinate of the plane (the middle of the box of the part), or null for a handed part. A symmetric part is
+ * placed again, in a turned place, as the mirror image of a placement; a handed part needs its opposite hand.
+ * The part must share all but a millionth of its volume with its image.
+ */
+export function mirrorSymmetry(body: any): { axis: 0 | 1 | 2; at: number } | null {
+  const vol = R.measureVolume(body) as number;
+  if (!(vol > 0)) return null;
+  const [lo, hi] = body.boundingBox.bounds as [V3, V3];
+  for (const axis of [0, 1, 2] as const) {
+    const at = (lo[axis] + hi[axis]) / 2;
+    const n: V3 = [0, 0, 0];
+    n[axis] = 1;
+    const o: V3 = [0, 0, 0];
+    o[axis] = at;
+    const x: V3 = axis === 0 ? [0, 1, 0] : [1, 0, 0];
+    let image: any = null;
+    let common: any = null;
+    try {
+      image = body.clone().mirror(new R.Plane(o, x, n), o);
+      common = body.clone().intersect(image.clone());
+      if ((R.measureVolume(common) as number) > vol * (1 - 1e-6)) return { axis, at: +at.toFixed(9) };
+    } catch {
+      // The kernel cannot say: the part is taken as handed.
+    } finally {
+      image?.delete?.();
+      common?.delete?.();
+    }
+  }
+  return null;
+}

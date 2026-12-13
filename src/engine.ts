@@ -2223,6 +2223,12 @@ export class Engine {
             setBodies([...bodies, ...images]);
             break;
           }
+          if (f.replace) {
+            // The opposite hand: each body is replaced by its own image.
+            setBodies(bodies.map((b) => ({ ...b, ...image(b) })));
+            checkSolid(body, "The mirror");
+            break;
+          }
           // The whole part: each body joins its own image.
           setBodies(
             bodies.map((b) => {
