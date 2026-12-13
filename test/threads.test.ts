@@ -173,3 +173,74 @@ test("the assistant reads a thread feature with a round face selector", async ()
   assert.ok(!r2.ok);
   eng.dispose();
 });
+
+// A shaft 6 mm across and 20 mm long with a collar 12 mm across, 4 mm thick, under it (z -4 to 0) or over it (z 20 to 24).
+const collared = (top: boolean): Feature[] => [
+  ...shaft(),
+  { id: "s3", type: "sketch", name: "s3", plane: { kind: "base", name: "XY", offset: top ? 20 : -4 }, profiles: [{ type: "circle", x: 0, y: 0, r: 6 }] },
+  { id: "e3", type: "extrude", name: "e3", sketch: "s3", distance: 4, op: "add" },
+];
+const thin = (r: BuildResult): FaceMeta => r.faces.find((f) => f.axis && Math.abs(f.axis.r - 3) < 1e-6)!;
+
+test("the thread starts at the free end of a shaft with a shoulder, and fromEnd flips it", () => {
+  const eng = new Engine();
+  for (const top of [false, true]) {
+    const feats = collared(top);
+    const plain = eng.rebuild(feats);
+    const face = thin(plain);
+    // Collar under the shaft: the free end is the top, z = 20. Collar over it: the free end is z = 0.
+    const free = top ? 0 : 20;
+    const near = eng.rebuild([...feats, thread(face, { length: 8 })]).threads!.th;
+    assert.ok(Math.abs(near.p0[2] - free) < 1e-6, `collar ${top ? "over" : "under"}: starts at ${near.p0[2]}`);
+    const flipped = eng.rebuild([...feats, thread(face, { length: 8, fromEnd: true })]).threads!.th;
+    assert.ok(Math.abs(flipped.p0[2] - (top ? 20 : 0)) < 1e-6);
+  }
+  // A bore: the free end is the entrance, z = 12; the bottom of a blind bore is closed.
+  const blind = bored().map((f) => (f.id === "c" ? ({ ...f, throughAll: false, distance: 8 } as Feature) : f));
+  const plain = eng.rebuild(blind);
+  assert.deepEqual(plain.errors, {});
+  const g = eng.rebuild([...blind, thread(round(plain), { length: 6 })]).threads!.th;
+  assert.ok(Math.abs(g.p0[2] - 12) < 1e-6 && Math.abs(g.p1[2] - 6) < 1e-6, JSON.stringify(g));
+  eng.dispose();
+});
+
+test("a modeled thread started at a shoulder stays clear of it", () => {
+  const spec = threadSpec("M6x1")!;
+  const { area, radius } = threadGrooveArea(spec.major, spec.minor, spec.pitch, true);
+  const eng = new Engine();
+  const feats = collared(false);
+  const plain = eng.rebuild(feats);
+  // From the shoulder end (z = 0): the whole groove lies in the shaft, and the collar keeps its volume.
+  const r = eng.rebuild([...feats, thread(thin(plain), { modeled: true, length: 8, fromEnd: true })]);
+  healthy(r);
+  const expected = (area * 2 * Math.PI * radius * (8 - (7 * spec.pitch) / 8)) / spec.pitch;
+  const removed = plain.volume - r.volume;
+  assert.ok(Math.abs(removed - expected) < 0.02 * expected, `removed ${removed}, expected ${expected}`);
+  const collar = r.faces.filter((f) => f.planar && f.n[2] > 0.99 && Math.abs(f.c[2]) < 1e-6);
+  assert.ok(collar.some((f) => Math.abs(f.area - (Math.PI * 36 - Math.PI * 9)) < 1e-6), "the shoulder face is whole");
+  eng.dispose();
+});
+
+test("the drawing marks the end of a thread, and draws the major diameter of a thread in a bore as hidden lines", () => {
+  const spec = threadSpec("M6x1")!;
+  const sheetOf = (feats: Feature[], more: object) => {
+    const eng = new Engine();
+    const r = eng.rebuild([...feats, thread(round(eng.rebuild(feats)), more)]);
+    const { holes, threads } = threadNotes([...feats, thread(round(r), more)], r.threads);
+    const sheet = drawingSheet(eng.body, { name: "t", date: "x", holes, threads });
+    eng.dispose();
+    return sheet;
+  };
+  const along = (sheet: ReturnType<typeof sheetOf>, layer: string, length: number) => sheet.prims.filter((p): p is Extract<Prim, { t: "line" }> => p.t === "line" && p.layer === layer && Math.abs(Math.hypot(p.b[0] - p.a[0], p.b[1] - p.a[1]) - length) < 1e-6);
+  // A shaft threaded 8 mm of 20: a thick line the major diameter long closes the thread in each side view.
+  const s1 = sheetOf(shaft(), { length: 8 });
+  assert.equal(along(s1, "VISIBLE", spec.major * s1.scale).length >= 2, true, "end lines of the thread of a shaft");
+  // The whole face: no line across.
+  const s2 = sheetOf(shaft(), { length: 0 });
+  assert.equal(along(s2, "DIMENSIONS", 20 * s2.scale).length, 4, "thin lines run the whole length");
+  // A bore: hidden lines of the major diameter along the thread, and a hidden line across at its end.
+  const s3 = sheetOf(bored(), { length: 8 });
+  assert.ok(along(s3, "HIDDEN", 8 * s3.scale).length >= 2, "hidden lines along the thread");
+  assert.ok(along(s3, "HIDDEN", spec.major * s3.scale).length >= 2, "a hidden line across at the end of the thread");
+  assert.equal(along(s3, "DIMENSIONS", 8 * s3.scale).length, 0, "no thin lines in a bore");
+});

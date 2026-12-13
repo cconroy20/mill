@@ -1,6 +1,6 @@
 // The Thread tool: a cosmetic thread on a round face reaches the drawing data; a modeled thread cuts a groove.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, makeStep, st, makeWaitBuild, boot, finish } from "./ui.mjs";
+import { page, shot, settle, errors, makeStep, st, makeWaitBuild, boot, finish, worldPt } from "./ui.mjs";
 
 const step = makeStep("threads-");
 const waitBuild = makeWaitBuild(900);
@@ -67,6 +67,27 @@ await step("a modeled thread says that it is slow, cuts the groove, and can be t
   await shot("threads-2-modeled");
   await page.getByLabel("Model the thread").uncheck(); await waitBuild();
   assert.ok(Math.abs((await st("s.result.volume")) - volume) < 1e-9);
+});
+
+await step("Pick Face puts the thread on another round face", async () => {
+  await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "collar", units: "mm", features: [
+    { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "circle", x: 0, y: 0, r: 3 }] },
+    { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: 20, op: "add" },
+    { id: "s3", type: "sketch", name: "Profile 2", plane: { kind: "base", name: "XY", offset: -4 }, profiles: [{ type: "circle", x: 0, y: 0, r: 6 }] },
+    { id: "e3", type: "extrude", name: "Extrude 2", sketch: "s3", distance: 4, op: "add" },
+  ] })); await waitBuild();
+  await page.evaluate(() => { const m = window.mill; const f = m.state.result.faces.find((q) => q.axis && q.axis.r < 4); m.state.sel = [{ kind: "face", id: f.id }]; m.viewer.setSelection(m.state.sel); });
+  await page.click('[data-tool="Thread"]'); await waitBuild();
+  assert.equal(await st("s.doc.features.at(-1).thread"), "M6x1");
+  await page.selectOption('#inspector select[data-key="thread-name"]', "M12x1.75"); await waitBuild();
+  assert.match(await st("Object.values(s.result.errors)[0]"), /across/);
+  await page.click('#inspector [data-key="thread-face"]'); await settle(300);
+  assert.equal(await st("s.mode.kind"), "pickRefs");
+  const [x, y] = await worldPt([4.2, -4.2, -2]);
+  await page.mouse.click(x, y); await waitBuild();
+  assert.equal(await st("s.mode.kind"), "idle");
+  assert.deepEqual(await st("s.result.errors"), {});
+  assert.ok(Math.abs((await st("Object.values(s.result.threads)[0].r")) - 6) < 1e-6);
 });
 
 await finish();

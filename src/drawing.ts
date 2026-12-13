@@ -3250,9 +3250,10 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
         for (const [a, b] of chainSegs([cx + dx * from, cy + dy * from], [cx + dx * reach, cy + dy * reach])) c.add({ t: "line", a, b, layer: "CENTER" });
       }
     }
-    // The minor diameter of a thread on a shaft, as two thin lines along its length in a view across the axis (ASME Y14.6).
+    // A thread, simplified as ASME Y14.6 shows it, in a view across the axis. On a shaft, two thin lines at the minor
+    // diameter; in a bore, two hidden lines at the major diameter (the bore itself shows the minor). Where the thread
+    // stops short of the end of its face, a line across at the major diameter marks the end of the thread.
     for (const th of asm ? [] : meta.threads ?? []) {
-      if (!th.external) continue;
       const am = AXMAP[pv.name];
       if (Math.abs(th.p1[am.look] - th.p0[am.look]) > 1e-6) continue;
       const at = (q: V3): V2 => [pv.tu(am.u[1] * q[am.u[0]]), pv.tv(am.v[1] * q[am.v[0]])];
@@ -3260,8 +3261,15 @@ export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<Dra
       const b = at(th.p1);
       const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
       if (len < 1e-6) continue;
-      const n: V2 = [(-(b[1] - a[1]) / len) * (th.minor / 2) * pv.s, ((b[0] - a[0]) / len) * (th.minor / 2) * pv.s];
-      for (const sg of [1, -1]) c.add({ t: "line", a: [a[0] + sg * n[0], a[1] + sg * n[1]], b: [b[0] + sg * n[0], b[1] + sg * n[1]], layer: dimLayer });
+      const side = (dia: number): V2 => [(-(b[1] - a[1]) / len) * (dia / 2) * pv.s, ((b[0] - a[0]) / len) * (dia / 2) * pv.s];
+      const dia = th.external ? th.minor : th.major;
+      const layer = th.external ? dimLayer : "HIDDEN";
+      const n = side(dia);
+      for (const sg of [1, -1]) c.add({ t: "line", a: [a[0] + sg * n[0], a[1] + sg * n[1]], b: [b[0] + sg * n[0], b[1] + sg * n[1]], layer });
+      if (!th.full) {
+        const e = side(th.major);
+        c.add({ t: "line", a: [b[0] + e[0], b[1] + e[1]], b: [b[0] - e[0], b[1] - e[1]], layer: th.external ? "VISIBLE" : "HIDDEN" });
+      }
     }
   }
 

@@ -785,6 +785,10 @@ function pushpullPanel(el: HTMLElement, f: Extract<Feature, { type: "pushpull" }
 function threadPanel(el: HTMLElement, f: Extract<Feature, { type: "thread" }>, m: Mode): void {
   const geom = state.result?.threads?.[f.id];
   const external = geom ? geom.external : true;
+  el.append(
+    h("div", { class: "field" }, h("label", {}, "Face"),
+      h("button", { class: "btn" + (m.kind === "pickRefs" ? " primary" : ""), "data-key": "thread-face", title: "Click another round face for this thread", onclick: () => (m.kind === "pickRefs" ? exitPickRefs() : enterPickRefs(f.id)) }, m.kind === "pickRefs" ? "Done" : "Pick Face")),
+  );
   const select = h("select", { "data-key": "thread-name", title: "The thread, as a drawing calls it out: metric coarse and fine, and the Unified coarse and fine series" });
   for (const g of THREAD_GROUPS) select.append(h("optgroup", { label: g.label }, ...g.names.map((n) => h("option", { value: n, selected: f.thread === n }, n))));
   if (!THREAD_GROUPS.some((g) => g.names.includes(f.thread))) select.append(h("option", { value: f.thread, selected: true }, f.thread));

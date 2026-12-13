@@ -1012,7 +1012,7 @@ function wantPick(): { faces?: boolean; edges?: boolean; planes?: boolean; datum
   if (m.kind === "pickRefs") {
     const f = featureById(m.id);
     if (m.slot === "along") return { edges: true };
-    return f?.type === "shell" || f?.type === "draft" || f?.type === "extrude" ? { faces: true } : { edges: true };
+    return f?.type === "shell" || f?.type === "draft" || f?.type === "extrude" || f?.type === "thread" ? { faces: true } : { edges: true };
   }
   if (m.kind === "idle") return { faces: true, edges: true, planes: features().length === 0, datums: true };
   return {};
@@ -1199,6 +1199,17 @@ function handleClick(ev: PointerEvent): void {
         return;
       }
       edit(() => (f.edge = edgeSig(meta)));
+      exitPickRefs();
+      return;
+    }
+    if (f.type === "thread") {
+      // One round face carries the thread; the pick is done at once.
+      const meta = p.kind === "face" ? viewer.faceMeta(p.id) : null;
+      if (!meta?.axis) {
+        toast("Click the outside of a shaft or the wall of a bore");
+        return;
+      }
+      edit(() => (f.face = { ...faceSig(meta), t: meta.type }));
       exitPickRefs();
       return;
     }
@@ -1520,7 +1531,7 @@ function renderBanner(): void {
     );
   } else if (m.kind === "pickRefs") {
     const f = featureById(m.id);
-    const what = f?.type === "shell" ? "faces to open" : f?.type === "draft" ? "faces to tilt" : f?.type === "extrude" ? (m.slot === "along" ? "the edge to extrude along" : "the face to end on") : "edges";
+    const what = f?.type === "shell" ? "faces to open" : f?.type === "draft" ? "faces to tilt" : f?.type === "thread" ? "the round face of the thread" : f?.type === "extrude" ? (m.slot === "along" ? "the edge to extrude along" : "the face to end on") : "edges";
     el.append(h("span", { class: "title" }, `Click ${what} for ${f?.name ?? ""}`), tb("check", "Done", "Done (Enter)", exitPickRefs, { primary: true }));
   }
 }
