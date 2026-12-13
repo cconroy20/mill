@@ -35,6 +35,9 @@ await boot();
 await step("Check lists the hole the front view hides; Turn On Back fixes it", async () => {
   await load(null);
   await openDialog();
+  // A new drawing draws the back view, the only view that shows the hole round.
+  assert.equal(await page.locator("#dd-back").isChecked(), true);
+  await page.uncheck("#dd-back"); await waitPreview();
   assert.equal(await page.locator("#drawcheck").isVisible(), false, "no result before Check");
   await page.click("#dd-check");
   await waitResult("2 items not called out");

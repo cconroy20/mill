@@ -8,7 +8,7 @@ import { Engine } from "../src/engine.ts";
 import { parseDXFSheet } from "./dxfread.ts";
 import type { Prim, SheetPrim } from "../src/dxf.ts";
 import { holeNotes, chamferNotes, defaultHole } from "../src/holes.ts";
-import { drawingCheck, drawingSheet, fmtDim, layoutSheet, sheetToDXF, sheetToPDF, textBox } from "../src/drawing.ts";
+import { CHOOSE_LIMIT, drawingCheck, drawingSheet, fmtDim, layoutSheet, sheetToDXF, sheetToPDF, textBox } from "../src/drawing.ts";
 import { sheetToSVG } from "../src/drawingui.ts";
 import { drawingOf, nextRevision, scaleLabel } from "../src/model.ts";
 import type { V2 } from "../src/model.ts";
@@ -19,6 +19,8 @@ import { DEPTH } from "../src/symbols.ts";
 
 before(async () => {
   await initKernel();
+  // The views of a new drawing are chosen in full, however slow the machine.
+  CHOOSE_LIMIT.ms = Infinity;
 });
 
 const rectProfile = (w: number, h: number) => ({ type: "rect" as const, x: w / 2, y: h / 2, w, h });
@@ -765,21 +767,45 @@ test("bolt circle: a diameter and an angle place the holes; a round part takes i
   eng.dispose();
 });
 
-test("a new drawing of a plate leaves out the right view; a block and a drawing with its own views keep it", () => {
+test("a new drawing draws the fewest views that call out the part; a drawing with its own views keeps them", () => {
   const meta = { name: "t", date: "x" };
-  const plate = build(holeFeatures(6));
-  const inv = inventory(plate.body, plate.recognizeHoles());
-  const auto = drawingSheet(plate.body, meta, undefined, inv);
-  assert.deepEqual([auto.views!.front, auto.views!.top, auto.views!.right], [true, true, false]);
-  assert.deepEqual(gapsOf(inv, auto.cover).map((g) => g.text), [], "nothing is lost");
-  assert.equal(drawingSheet(plate.body, meta, {}, inv).views!.right, true, "saved settings keep their views");
+  const on = (q: Sheet) => Object.entries(q.views!).filter(([, b]) => b).map(([k]) => k).join(",");
+  const plate = (more: any[]) => [
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [rectProfile(80, 50)] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 12, op: "add" },
+    ...more,
+  ];
+  const parts: [string, any[], string][] = [
+    // The top view places the holes and the front view gives the height, for a plate and for a block.
+    ["plate", holeFeatures(6), "front,top,iso"],
+    ["block", holeFeatures(30), "front,top,iso"],
+    // A hole along x: the right view shows the hole round and the width of the plate.
+    ["side hole", plate([
+      { id: "s2", type: "sketch", name: "s2", plane: { kind: "base", name: "YZ" }, profiles: [{ type: "circle", x: 30, y: 6, r: 2.5 }] },
+      { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 200, op: "cut", symmetric: true },
+    ]), "front,right,iso"],
+    // A blind hole in the bottom face: the top view would draw the hole only dashed.
+    ["bottom hole", plate([
+      { id: "s2", type: "sketch", name: "s2", plane: XY, profiles: [{ type: "circle", x: 20, y: 15, r: 2 }] },
+      { id: "e2", type: "extrude", name: "e2", sketch: "s2", distance: 10, op: "cut", symmetric: true },
+    ]), "front,bottom,iso"],
+  ];
+  for (const [name, features, views] of parts) {
+    const eng = build(features);
+    const inv = inventory(eng.body, eng.recognizeHoles());
+    const auto = drawingSheet(eng.body, meta, undefined, inv);
+    assert.equal(on(auto), views, name);
+    assert.deepEqual(auto.sections, [], name);
+    assert.deepEqual(gapsOf(inv, auto.cover).map((g) => g.text), [], `${name}: nothing is lost`);
+    assert.equal(on(drawingSheet(eng.body, meta, {}, inv)), "front,top,right,iso", `${name}: saved settings keep their views`);
+    // A search that would run out of time keeps the views of the settings.
+    CHOOSE_LIMIT.ms = 0;
+    assert.equal(on(drawingSheet(eng.body, meta, undefined, inv)), "front,top,right,iso", `${name}: out of time`);
+    CHOOSE_LIMIT.ms = Infinity;
+    eng.dispose();
+  }
   assert.equal(drawingOf(undefined).autoViews, true);
   assert.equal(drawingOf({}).autoViews, false);
-  plate.dispose();
-  const block = build(holeFeatures(30));
-  const binv = inventory(block.body, block.recognizeHoles());
-  assert.equal(drawingSheet(block.body, meta, undefined, binv).views!.right, true);
-  block.dispose();
 });
 
 test("tolerance block: values are rounded to the decimals of their class; a saved drawing keeps its general note", () => {
@@ -1060,8 +1086,10 @@ test("a view whose positions crowd at the sheet scale is drawn apart at a larger
   ]);
   const inv = inventory(eng.body, eng.recognizeHoles());
   const meta = { name: "g", date: "x" };
+  // The defaults of a new drawing, with the front, top and right views.
+  const fresh = { ...drawingOf(), autoViews: false };
   const frame = (q: Sheet, v: string) => q.frames.find((f) => f.name === v)!;
-  const sh = drawingSheet(eng.body, meta, undefined, inv);
+  const sh = drawingSheet(eng.body, meta, fresh, inv);
   const top = frame(sh, "top");
   assert.ok(top.s >= 1.5 * sh.scale, `top ${top.s}, sheet ${sh.scale}`);
   assert.equal(frame(sh, "right").s, sh.scale, "the right view stays at the sheet scale");
@@ -1070,14 +1098,14 @@ test("a view whose positions crowd at the sheet scale is drawn apart at a larger
   assert.ok(title.some((t) => t.startsWith("ISOMETRIC")), "the isometric view finds room elsewhere");
   assert.deepEqual(gapsOf(inv, sh.cover), []);
   // 0 keeps the view in projection at the sheet scale; a scale given by hand is kept.
-  const flat = drawingSheet(eng.body, meta, { ...drawingOf(), viewScales: { top: 0 } }, inv);
+  const flat = drawingSheet(eng.body, meta, { ...fresh, viewScales: { top: 0 } }, inv);
   assert.equal(frame(flat, "top").s, flat.scale);
   assert.ok(Math.abs(frame(flat, "top").x - frame(flat, "front").x) < 1e-6, "above the front view");
   assert.ok(!texts(flat.prims, "TITLE").includes("TOP VIEW"));
-  const eight = drawingSheet(eng.body, meta, { ...drawingOf(), viewScales: { top: 8 } }, inv);
+  const eight = drawingSheet(eng.body, meta, { ...fresh, viewScales: { top: 8 } }, inv);
   assert.equal(frame(eight, "top").s, 8);
   // A move of the front view carries the right view but not the enlarged view.
-  const mv = drawingSheet(eng.body, meta, { ...drawingOf(), moves: { front: [10, 0] } }, inv);
+  const mv = drawingSheet(eng.body, meta, { ...fresh, moves: { front: [10, 0] } }, inv);
   assert.ok(Math.abs(frame(mv, "front").x - frame(sh, "front").x - 10) < 1e-6 && Math.abs(frame(mv, "right").x - frame(sh, "right").x - 10) < 1e-6);
   assert.ok(Math.abs(frame(mv, "top").x - top.x) < 1e-6 && Math.abs(frame(mv, "top").y - top.y) < 1e-6);
   eng.dispose();
@@ -1092,10 +1120,12 @@ test("sheets: the views spread over two sheets at a larger scale, each view on o
   ]);
   const inv = inventory(eng.body, eng.recognizeHoles());
   const meta = { name: "Block", date: "x" };
+  // The defaults of a new drawing, with the front, top and right views.
+  const fresh = { ...drawingOf(), autoViews: false };
   const all = (q: Sheet): Sheet[] => [q, ...(q.more ?? [])];
   const viewsOn = (q: Sheet) => q.handles.map((hd) => hd.grp).filter((g) => g.startsWith("view:")).map((g) => g.slice(5));
-  const one = drawingSheet(eng.body, meta, undefined, inv);
-  const two = drawingSheet(eng.body, meta, { ...drawingOf(), sheetCount: 2 }, inv);
+  const one = drawingSheet(eng.body, meta, fresh, inv);
+  const two = drawingSheet(eng.body, meta, { ...fresh, sheetCount: 2 }, inv);
   assert.equal(one.more, undefined);
   assert.equal(two.sheetCount, 2);
   assert.deepEqual(all(two).map((q) => q.sheetNo), [1, 2]);
@@ -1114,14 +1144,14 @@ test("sheets: the views spread over two sheets at a larger scale, each view on o
   for (const v of viewsOn(second).filter((n) => n !== "iso")) assert.ok(texts(second.prims, "TITLE").includes(`${v.toUpperCase()} VIEW`), `${v} view labeled`);
   assert.deepEqual(gapsOf(inv, two.cover).map((g) => g.id), gapsOf(inv, one.cover).map((g) => g.id), "the check sees all the sheets");
   // A view put on a sheet by hand stays there; at one scale the sheets carry the dimensions of one sheet, each once.
-  const fixed = drawingSheet(eng.body, meta, { ...drawingOf(), scale: 1 }, inv);
-  const pinned = drawingSheet(eng.body, meta, { ...drawingOf(), scale: 1, sheetCount: 2, onSheet: { right: 2, iso: 1 } }, inv);
+  const fixed = drawingSheet(eng.body, meta, { ...fresh, scale: 1 }, inv);
+  const pinned = drawingSheet(eng.body, meta, { ...fresh, scale: 1, sheetCount: 2, onSheet: { right: 2, iso: 1 } }, inv);
   assert.deepEqual(viewsOn(pinned.more![0]), ["right"]);
   assert.ok(texts(pinned.more![0].prims, "TITLE").includes("RIGHT VIEW"));
   assert.ok(!texts(pinned.prims, "TITLE").some((t) => t.endsWith(" VIEW")), "views in projection with the front view have no label");
   assert.deepEqual(all(pinned).flatMap((q) => q.dims.map((d) => d.key)).sort(), keys(fixed));
   // Fewer sheets than the view was put on: the view goes on the last.
-  assert.equal(drawingSheet(eng.body, meta, { ...drawingOf(), scale: 1, onSheet: { right: 2 } }, inv).more, undefined);
+  assert.equal(drawingSheet(eng.body, meta, { ...fresh, scale: 1, onSheet: { right: 2 } }, inv).more, undefined);
   // One page of the PDF for each sheet; the DXF puts the sheets side by side.
   const pdf = Buffer.from(sheetToPDF(two, "Block")).toString("latin1");
   assert.match(pdf, /\/Type \/Pages \/Kids \[\d+ 0 R \d+ 0 R\] \/Count 2/);

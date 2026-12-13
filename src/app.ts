@@ -56,6 +56,7 @@ import {
   unplacePoint } from "./model.ts";
 import { download, evalLength, evalNumber, exprNames, fmtArea, fmtLen, fmtLenUnit, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow, scrollHint, setLengthUnit } from "./util.ts";
 import type { LengthUnit } from "./util.ts";
+import { busyKernel } from "./busy.ts";
 import { newShapesState } from "./shapesui.ts";
 import { groundOf } from "./ground.ts";
 import type { RecognizedHole } from "./recognized.ts";
@@ -585,6 +586,8 @@ const shownFrameOf = (plane: PlaneRef): Frame => (plane.kind === "datum" ? frame
 
 // A kernel that stopped, or a rebuild that failed outright, would otherwise leave the part as it was with no word.
 kernel.onTrouble = (msg) => toast(msg, 9000);
+// A task of the kernel that takes over a second shows under the view with dots that count up: the app has not stopped.
+kernel.onBusy = busyKernel;
 
 let toastTimer = 0;
 /** A short message at the bottom of the view; an empty message takes the message away. */

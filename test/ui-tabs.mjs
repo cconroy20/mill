@@ -216,4 +216,21 @@ await step("a part tab that comes back shows its part at once, also when the tab
   near(await st("m.viewer.lastResult.volume"), plateVol);
 });
 
+await step("a build that takes over a second shows its task under the view, with dots that count up", async () => {
+  const busy = () => page.evaluate(() => { const el = document.querySelector("#busy"); return el.classList.contains("show") ? el.textContent : null; });
+  assert.equal(await busy(), null);
+  // Each request reaches the kernel 2.5 s late.
+  await page.evaluate(() => { const k = window.mill.kernel; window.realLink = k.link; k.link = k.link.then((l) => ({ ...l, post: (msg) => setTimeout(() => l.post(msg), 2500) })); });
+  await page.evaluate((text) => void window.mill.runCommand("open-document", { name: "plate.mill", text, path: null }), plate);
+  await settle(500);
+  assert.equal(await busy(), null, "nothing shows for a short wait");
+  await page.waitForFunction(() => document.querySelector("#busy.show"), null, { timeout: 3000 });
+  assert.equal(await busy(), "Building the part");
+  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector("#busy .dots"), "::after").animationName), "dots");
+  await shot("tabs-busy");
+  await page.waitForFunction(() => !document.querySelector("#busy.show"), null, { timeout: 30000 });
+  await page.evaluate(() => { window.mill.kernel.link = window.realLink; });
+  await quiet();
+});
+
 await finish();

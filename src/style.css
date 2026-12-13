@@ -314,6 +314,14 @@ body:has(#topbar.snug) #viewbtns button, body:has(#topbar.snug) #assistwrap butt
 /* Messages stand above the row of view buttons, which stays in reach. */
 #toast { position: absolute; bottom: 76px; left: 50%; transform: translate(-50%, 8px); background: rgba(17, 24, 39, 0.88); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); color: #fff; padding: 9px 16px; border-radius: 999px; opacity: 0; transition: opacity 0.2s, transform 0.2s; pointer-events: none; max-width: 70%; box-shadow: 0 10px 30px -8px rgba(15, 23, 42, 0.5); }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
+/* A task that takes a while: its name with dots that count up, above the row of view buttons. */
+#busy { position: absolute; bottom: 48px; left: 50%; transform: translate(-50%, 6px); z-index: 7; display: flex; align-items: center; gap: 8px; background: rgba(17, 24, 39, 0.82); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); color: #fff; font-size: 12.5px; padding: 6px 14px 6px 10px; border-radius: 999px; opacity: 0; transition: opacity 0.2s, transform 0.2s; pointer-events: none; white-space: nowrap; }
+#busy.show { opacity: 1; transform: translate(-50%, 0); }
+body:has(#busy.show) #toast { bottom: 90px; }
+#busy .spinner { width: 11px; height: 11px; border-color: rgba(255, 255, 255, 0.3); border-top-color: #fff; }
+/* Dots that count up after the words of a task under way. */
+.dots::after { content: ""; display: inline-block; width: 1.1em; text-align: left; animation: dots 1.2s infinite; }
+@keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
 #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 12px; color: var(--muted); background: rgba(238, 242, 248, 0.7); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
 #loading.done { display: none; }
 .spinner { width: 18px; height: 18px; border: 2px solid #c9d2dd; border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
@@ -678,7 +686,20 @@ body.sketching #tools { display: none; }
 .ddlg-prev.dragging .grip { display: none; }
 #dd-layout.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .ddlg-note { margin: 6px 0; }
-.ddlg-note textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font: inherit; background: var(--solid); color: var(--text); resize: vertical; }
+.ddlg-note textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; font: inherit; line-height: 1.4; background: var(--solid); color: var(--text); resize: none; }
+/* A heading of a group in a fold, with the control that adds to the group at its right. */
+.ddlg-subhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 12px 0 2px; }
+.ddlg-fold > .ddlg-subhead:first-of-type { margin-top: 4px; }
+.ddlg-side .ddlg-subhead h5 { margin: 0; }
+.ddlg-subhead + .note { margin: 0 0 6px; font-size: 12px; }
+.ddlg-subhead select { max-width: 170px; }
+/* A note placed on the sheet: its text, the sheet it stands on and a delete button on one line. */
+.ddlg-noterow { display: flex; align-items: flex-start; gap: 6px; margin: 4px 0; }
+.ddlg-noterow textarea { flex: 1; min-width: 0; }
+.ddlg-noterow select { flex: none; max-width: 92px; }
+.ddlg-side .btn.icon { width: 30px; height: 30px; padding: 0; display: grid; place-items: center; color: var(--muted); }
+.ddlg-side .btn.icon svg { width: 16px; height: 16px; }
+.ddlg-side .btn.icon:hover { color: var(--danger); }
 .ddlg-note textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .ddlg-detail { margin: 8px 0; padding-top: 6px; border-top: 1px solid var(--line); }
 .ddlg-btns { display: flex; gap: 6px; justify-content: flex-end; margin: 4px 0; }

@@ -50,8 +50,8 @@ await step("Export menu has one Drawing item and opens the dialog", async () => 
   assert.ok(await dim("overall:x").count() === 1 && await dim("pos:top:x:10").count() === 1, "automatic dimensions are in the preview");
   const t = await svgText();
   assert.ok(t.includes("4X Ø6.0") && t.includes("MP") === false, t.join("|"));
-  // A plate: a new drawing leaves out the right view, which shows only an edge.
-  assert.equal(await page.isChecked("#dd-right"), false, "the right view of a plate starts off");
+  // A plate: a new drawing draws the front and top views, which dimension the whole plate.
+  assert.deepEqual(await page.evaluate(() => ["front", "top", "right", "left", "back", "bottom"].filter((v) => document.querySelector(`#dd-${v}`).checked)), ["front", "top"]);
   assert.equal(await page.locator('#drawprev .handle[data-grp="view:right"]').count(), 0);
 });
 
@@ -84,6 +84,11 @@ await step("views and the section toggle", async () => {
   assert.equal(await page.locator('#drawprev .handle[data-grp="view:right"]').count(), 1, "the right view turned on by hand");
   const s = await stored();
   assert.ok(s.views.right && s.autoViews === false, "the views are the drawing's own once chosen");
+  // Choose views draws the fewest views again.
+  await page.click("#dd-chooseviews"); await waitPreview(); await waitPreview();
+  assert.equal(await page.isChecked("#dd-right"), false);
+  assert.equal(await page.locator('#drawprev .handle[data-grp="view:right"]').count(), 0);
+  await page.check("#dd-right"); await waitPreview();
   await page.check("#dd-section"); await waitPreview();
   const t = await svgText();
   assert.ok(t.includes("SECTION A-A") && (await cutMarks()) === 2, "section label and the two A marks of the cutting line");

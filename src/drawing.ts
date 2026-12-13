@@ -14,7 +14,7 @@ import { fitDeviations } from "./fits.ts";
 import { clipToCircle, convexHull, DETAIL_LETTERS, FreeSpace, growConvex, offsetConvex, placeConvex } from "./detail.ts";
 import { textWidth, writePDFPages } from "./pdf.ts";
 import { AXIS_NAME, gapsOf, Joiner, MAX_SLOPE_DIRS } from "./drawcheck.ts";
-import type { Axis, Cover, Inventory, Slope, TextMark } from "./drawcheck.ts";
+import type { Axis, Cover, Gap, Inventory, Slope, TextMark } from "./drawcheck.ts";
 import { isoX, isoY, shadeIso } from "./shade.ts";
 import { FLATNESS, MMC, PERPENDICULAR, POSITION, PROFILE, symbolAdvance, symbolStrokes } from "./symbols.ts";
 import { viewOffsets } from "./drawlayout.ts";
@@ -156,8 +156,10 @@ export interface Sheet {
   prims: SheetPrim[];
   dims: DimInfo[]; // dimensions drawn
   hiddenDims: DimInfo[]; // automatic dimensions the user has hidden
-  /** The views drawn: those of the settings, or for a new drawing of a thin part those chosen for it (drawingSheet). */
+  /** The views drawn: those of the settings, or for a new drawing those chosen for it (drawingSheet). */
   views?: DrawingSettings["views"];
+  /** The added sections drawn: those of the settings, with those chosen for a new drawing (drawingSheet). */
+  sections?: SectionView[];
   fits: boolean; // false when a fixed sheet and scale leave the views outside the border
   /** The section as drawn: its axis, the offset after clamping, and the largest offset the part allows (mm). */
   section?: { axis: "x" | "y" | "z"; offset: number; limit: number };
@@ -508,6 +510,67 @@ function segsCross(a: Seg, b: Seg): boolean {
   const d3 = o(a[0], a[1], b[0]);
   const d4 = o(a[0], a[1], b[1]);
   return d1 * d2 < 0 && d3 * d4 < 0;
+}
+
+/**
+ * The obstacles of a sheet in a grid of cells, for the callout search: `within` gives, in their order, those whose box
+ * meets a box. `reach` covers the tests of the search: the clearance of a leader (segsNear) and a line along a
+ * leader (segsAlong).
+ */
+function obstacleIndex(obstacles: Obstacle[]): { reach: number; within: (q: Box) => Obstacle[] } {
+  const CELL = 10;
+  const n = obstacles.length;
+  // The box of each obstacle: x0, y0, x1, y1.
+  const bx = new Float64Array(4 * n);
+  const cells = new Map<number, number[]>();
+  const wide: number[] = [];
+  const at = (i: number, j: number) => (i + 4096) * 8192 + (j + 4096);
+  let clr = 0;
+  for (let k = 0; k < n; k++) {
+    const [a, b] = obstacles[k].seg;
+    const x0 = Math.min(a[0], b[0]);
+    const y0 = Math.min(a[1], b[1]);
+    const x1 = Math.max(a[0], b[0]);
+    const y1 = Math.max(a[1], b[1]);
+    bx.set([x0, y0, x1, y1], 4 * k);
+    clr = Math.max(clr, obstacles[k].clr);
+    const [i0, i1, j0, j1] = [Math.floor(x0 / CELL), Math.floor(x1 / CELL), Math.floor(y0 / CELL), Math.floor(y1 / CELL)];
+    // A long slanted line would fill many cells: such lines are tried for each box.
+    if ((i1 - i0 + 1) * (j1 - j0 + 1) > 64) {
+      wide.push(k);
+      continue;
+    }
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+      const list = cells.get(at(i, j));
+      if (list) list.push(k);
+      else cells.set(at(i, j), [k]);
+    }
+  }
+  // The query that last took each obstacle: an obstacle in several cells is taken once.
+  const seen = new Int32Array(n);
+  let query = 0;
+  return {
+    reach: Math.max(clr, 0.6) + 1e-6,
+    within: (q: Box) => {
+      query++;
+      const ks: number[] = [];
+      const take = (k: number) => {
+        if (seen[k] === query) return;
+        seen[k] = query;
+        const o = 4 * k;
+        if (bx[o] <= q.x1 && q.x0 <= bx[o + 2] && bx[o + 1] <= q.y1 && q.y0 <= bx[o + 3]) ks.push(k);
+      };
+      for (const k of wide) take(k);
+      for (let i = Math.floor(q.x0 / CELL); i <= Math.floor(q.x1 / CELL); i++) {
+        for (let j = Math.floor(q.y0 / CELL); j <= Math.floor(q.y1 / CELL); j++) {
+          const list = cells.get(at(i, j));
+          if (list) for (const k of list) take(k);
+        }
+      }
+      ks.sort((a, b) => a - b);
+      return ks.map((k) => obstacles[k]);
+    },
+  };
 }
 
 /** Hatch lines at 45 degrees inside the region bounded by the segments (even-odd rule). */
@@ -2775,9 +2838,10 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
   const topHoles = circleFeatures(top.filter((p) => p.layer === "VISIBLE" && p.mark === undefined), Infinity, Infinity, false);
   const rightFull = markText("right", clean(views.right, topHoles.map((f) => ({ p: f.c[1], r: f.r }))), texts);
   // Seen from the left, the seams of the holes along z stand at -y.
-  const leftView = views.left ? markText("left", clean(views.left, topHoles.map((f) => ({ p: -f.c[1], r: f.r }))), texts) : null;
-  const backView = views.back ? markText("back", clean(views.back), texts) : null;
-  const bottomView = views.bottom ? markText("bottom", clean(views.bottom), texts) : null;
+  // The cache of projections keeps a view once projected: a view the settings leave off is not prepared.
+  const leftView = views.left && st0.views.left ? markText("left", clean(views.left, topHoles.map((f) => ({ p: -f.c[1], r: f.r }))), texts) : null;
+  const backView = views.back && st0.views.back ? markText("back", clean(views.back), texts) : null;
+  const bottomView = views.bottom && st0.views.bottom ? markText("bottom", clean(views.bottom), texts) : null;
   const vis = (ps: Prim[]) => ps.filter((p) => p.layer === "VISIBLE");
   const bF = boxOf(vis(frontFull));
   const bT = boxOf(vis(top));
@@ -4022,9 +4086,9 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
   const searchCallout = (targets: Target[], lines: string[], voids: Loops, opt: CalloutOpt): { cost: number; cand: Cand; len: number; side: number } | null => {
     const block = blockOf(lines, opt);
     let best: { cost: number; cand: Cand; len: number; side: number } | null = null;
+    const near = obstacleIndex(c.obstacles);
     targets.forEach((t, ti) => {
       const own = new Set(t.own.map((sg) => sg.toString()));
-      const others = c.obstacles.filter((o) => !own.has(o.id));
       t.cands.forEach((cand, ci) => {
         const sides = opt.term ? [1] : Math.abs(cand.d[0]) > 0.25 ? [cand.d[0] >= 0 ? 1 : -1] : [1, -1];
         for (const len of LENS) {
@@ -4043,7 +4107,12 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
             if (best && cost >= best.cost) continue;
             const hitBoxes = all.map((b) => inflate(b, 0.8));
             const textHits = all.map((b) => inflate(b, 0.5));
-            for (const o of others) {
+            // Only a line within reach of the text, the leader or the shoulder adds to the cost.
+            const reach = near.reach;
+            const lead = (a: V2, b: V2): Box => ({ x0: Math.min(a[0], b[0]) - reach, y0: Math.min(a[1], b[1]) - reach, x1: Math.max(a[0], b[0]) + reach, y1: Math.max(a[1], b[1]) + reach });
+            const span = [...hitBoxes, lead(cand.p0, p1), ...(opt.term ? [] : [lead(p1, p2)])].reduce((m, b) => ({ x0: Math.min(m.x0, b.x0), y0: Math.min(m.y0, b.y0), x1: Math.max(m.x1, b.x1), y1: Math.max(m.y1, b.y1) }));
+            for (const o of near.within(span)) {
+              if (own.has(o.id)) continue;
               if (hitBoxes.some((b) => segHitsBox(o.seg[0], o.seg[1], b))) cost += o.text;
               if (segsNear(o.seg, [cand.p0, p1], o.clr) || (!opt.term && segsNear(o.seg, [p1, p2], o.clr))) cost += o.leader;
               // A leader lying along a line reads as part of it.
@@ -5519,7 +5588,13 @@ export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<Drawi
     }
   }
   let st = drawingOf(settings);
-  if (st.autoViews) st = { ...st, views: inv ? thinViews(body, m, st, inv) : st.views, autoViews: false };
+  if (st.autoViews && inv) {
+    const chosen = chooseViews(body, m, st, inv, shaded);
+    // The sheet of the views chosen was laid out in the search.
+    if (chosen.sheet) return chosen.sheet;
+    st = { ...st, views: chosen.views, sections: chosen.sections, autoViews: false };
+  }
+  st = { ...st, autoViews: false };
   // A sheet with the isometric view alone projects nothing else: the extents of the solid size the sheet. Hidden-line
   // removal over a whole assembly takes the most time of a drawing.
   const isoOnly = !!body && typeof body === "object" && st.views.iso && !st.section && !ALL_VIEWS.some((n) => st.views[n]);
@@ -5536,31 +5611,84 @@ export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<Drawi
       })())
     : viewsOf(body, { section: st.section, axis: st.sectionAxis, offset: st.sectionOffset, left: st.views.left, back: st.views.back, bottom: st.views.bottom, fast, sections: st.sections, aux: st.auxViews });
   const shade = shaded && body && st.views.iso ? (px: number) => shadeOf(body, px) : undefined;
-  return { ...layoutSheet({ ...views, ...(inv ? { inv } : {}), ...(shade ? { shade } : {}) }, m, st), views: { ...st.views } };
+  return { ...layoutSheet({ ...views, ...(inv ? { inv } : {}), ...(shade ? { shade } : {}) }, m, st), views: { ...st.views }, sections: st.sections.map((q) => ({ ...q })) };
 }
 
 /**
- * The views of a new drawing of a thin part. A part much thinner along one axis than along the others (a plate, a
- * ring) needs its face view and one edge view: the edge view at the side goes (the right view of a part lying flat,
- * the top view of one standing), unless the drawing check finds something missing without it that it finds given
- * with it.
+ * The time the choice of views may take, in milliseconds: past it, a new drawing takes the views of the settings. The
+ * tests lift the limit, so that a slow machine chooses as a fast one does.
  */
-function thinViews(body: any, meta: PartMeta, st: DrawingSettings, inv: Inventory): DrawingSettings["views"] {
-  const size = [0, 1, 2].map((k) => inv.hi[k] - inv.lo[k]);
-  const [t, mid] = [0, 1, 2].sort((a, b) => size[a] - size[b]);
-  if (!(size[t] < 0.25 * size[mid])) return st.views;
-  const drop: ViewName = t === 2 ? "right" : "top";
-  const face: ViewName = t === 2 ? "top" : t === 1 ? "front" : "right";
-  if (!st.views[drop] || !st.views[face]) return st.views;
-  const without = { ...st.views, [drop]: false };
-  const gapsWith = (views: DrawingSettings["views"]) => new Set(gapsOf(inv, drawingSheet(body, meta, { ...st, views, autoViews: false }, inv, false).cover).map((g) => g.id));
-  try {
-    const all = gapsWith(st.views);
-    for (const id of gapsWith(without)) if (!all.has(id)) return st.views;
-    return without;
-  } catch {
-    return st.views;
+export const CHOOSE_LIMIT = { ms: 8000 };
+
+/**
+ * The views of a new drawing: the fewest projected views that call out what the drawing must give (drawcheck.ts),
+ * found by laying the sheet out with each choice. The front view is always drawn. The view that leaves the fewest
+ * items missing joins next (top, right, left, bottom, back on a tie), until no view leaves fewer; a view the others
+ * make needless then goes. A blind hole whose depth no view gives gets a section through its axis. A part with faces
+ * the check cannot judge (curved or sloped many ways) keeps the top and right views. The isometric view stays as set.
+ * A part whose layouts take so long that the search would pass CHOOSE_LIMIT keeps the views of the settings. `sheet` is
+ * the sheet of the views chosen, when the search laid it out.
+ */
+function chooseViews(body: any, meta: PartMeta, st: DrawingSettings, inv: Inventory, shaded: boolean): Pick<DrawingSettings, "views" | "sections"> & { sheet?: Sheet } {
+  const t0 = performance.now();
+  const late = () => performance.now() - t0 > CHOOSE_LIMIT.ms;
+  const ORDER = ["top", "right", "left", "bottom", "back"] as const;
+  const keep = inv.other > 0 ? new Set<string>(["front", "top", "right"]) : new Set<string>(["front"]);
+  const sheets = new Map<string, Sheet>();
+  const gapsWith = (views: DrawingSettings["views"], sections: SectionView[]): Gap[] | null => {
+    try {
+      const sheet = drawingSheet(body, meta, { ...st, views, sections, autoViews: false }, inv, shaded);
+      sheets.set(JSON.stringify([views, sections]), sheet);
+      return gapsOf(inv, sheet.cover);
+    } catch {
+      return null;
+    }
+  };
+  const done = (views: DrawingSettings["views"], sections: SectionView[]) => ({ views, sections, sheet: sheets.get(JSON.stringify([views, sections])) });
+  let views: DrawingSettings["views"] = { front: true, top: keep.has("top"), right: keep.has("right"), left: false, back: false, bottom: false, iso: st.views.iso };
+  let sections = st.sections;
+  const start = gapsWith(views, sections);
+  if (!start) return done(st.views, st.sections);
+  let gaps: Gap[] = start;
+  while (gaps.length) {
+    let best: { v: (typeof ORDER)[number]; g: Gap[] } | null = null;
+    for (const v of ORDER) {
+      if (views[v]) continue;
+      // Out of time before the views call out what they can: the views of the settings.
+      if (late()) return done(st.views, st.sections);
+      const g = gapsWith({ ...views, [v]: true }, sections);
+      if (g && g.length < (best?.g.length ?? gaps.length)) best = { v, g };
+    }
+    if (!best) break;
+    views = { ...views, [best.v]: true };
+    gaps = best.g;
   }
+  for (const v of [...ORDER].reverse()) {
+    if (!views[v] || keep.has(v) || late()) continue;
+    const without = { ...views, [v]: false };
+    const ids = new Set<string>(gaps.map((q) => q.id));
+    const g = gapsWith(without, sections);
+    if (g && g.every((q) => ids.has(q.id))) {
+      views = without;
+      gaps = g;
+    }
+  }
+  // The depth of a blind hole: a section through its axis, along the first axis across it that the sheet can cut.
+  for (const hole of gaps.filter((q) => q.id.endsWith(":depth") && q.round)) {
+    if (sections.length >= st.sections.length + 3 || !gaps.some((q) => q.id === hole.id)) continue;
+    const round = hole.round!;
+    for (const axis of [1, 0, 2].filter((k) => k !== round.axis)) {
+      if (late()) break;
+      const sv: SectionView = { axis: (["x", "y", "z"] as const)[axis], offset: round.c[axis] - (inv.lo[axis] + inv.hi[axis]) / 2 };
+      const g = gapsWith(views, [...sections, sv]);
+      if (g && g.length < gaps.length && !g.some((q) => q.id === hole.id)) {
+        sections = [...sections, sv];
+        gaps = g;
+        break;
+      }
+    }
+  }
+  return done(views, sections);
 }
 
 /** A line of the drawing check: what is not called out, and the change that would call it out, if one would. */
@@ -5585,8 +5713,8 @@ export interface CheckResult {
  */
 export function drawingCheck(body: any, meta: PartMeta, settings: Partial<DrawingSettings> | undefined, inv: Inventory): CheckResult {
   const first = drawingSheet(body, meta, settings, inv, false);
-  // The changes are tried on the views drawn: those chosen for a new drawing of a thin part, if so.
-  const st = { ...drawingOf(settings), views: { ...drawingOf(settings).views, ...first.views }, autoViews: false };
+  // The changes are tried on the views drawn: those chosen for a new drawing, if so.
+  const st = { ...drawingOf(settings), views: { ...drawingOf(settings).views, ...first.views }, sections: first.sections ?? drawingOf(settings).sections, autoViews: false };
   const gaps = gapsOf(inv, first.cover);
   const rows: CheckRow[] = gaps.map((g) => ({ id: g.id, text: g.text }));
   const open = () => rows.filter((r) => !r.fix);

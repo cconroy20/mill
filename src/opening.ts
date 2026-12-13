@@ -1,5 +1,6 @@
 // Opening files: SolidWorks parts and assemblies (as features when the features rebuild the stored solid), and large
 // STEP files that the native kernel reads from disk.
+import { busyWhile } from "./busy.ts";
 import { stepPart } from "./asmui.ts";
 import { bulkPlacer, emptyAssembly } from "./assembly.ts";
 import { fileKey, partFiles, placements, readAssembly } from "./sldprt/assembly.ts";
@@ -31,6 +32,9 @@ function stopSldWorker(one: NonNullable<typeof sldWorker>, err: Error): void {
 
 /** The STEP text of a SolidWorks part, and the converter's warnings. */
 function sldprtStep(name: string, bytes: Uint8Array): Promise<{ step: string; warnings: string[]; surfaces?: number }> {
+  return busyWhile("Reading the SolidWorks file", convertSldprt(name, bytes));
+}
+function convertSldprt(name: string, bytes: Uint8Array): Promise<{ step: string; warnings: string[]; surfaces?: number }> {
   if (!sldWorker) {
     const one = { w: new Worker(new URL("./sldprt/worker.ts", import.meta.url), { type: "module" }), waiting: new Map<number, (err: Error) => void>() };
     // A worker that stops (out of memory, for one) would leave the request waiting with no word.

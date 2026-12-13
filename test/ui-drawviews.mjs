@@ -44,6 +44,11 @@ await page.click('[data-tool="Export"]');
 await page.click("#menu >> text=Drawing");
 await page.waitForSelector("#drawdlg");
 await waitPreview();
+// The steps below use the right view, which a new drawing of the bar leaves out.
+if (!(await page.isChecked("#dd-right"))) {
+  await page.check("#dd-right");
+  await waitPreview();
+}
 
 await step("the section of the settings can replace the top view", async () => {
   await page.check("#dd-section"); await waitPreview();

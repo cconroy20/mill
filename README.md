@@ -9,7 +9,7 @@ Pictures, a movie and the downloads are on the [Mill website](https://cconroy20.
 ## Key features
 
 - Very large assemblies. An assembly can hold half a million placed parts. A 370 MB STEP file of 5500 solids saves as a 2 MB assembly that reopens in approximately one second.
-- Automatic drawings. Export > Drawing lays out the views at a standard scale with the dimensions and hole callouts read from the solid. Geometric tolerancing (ASME Y14.5) is added at the tolerances set for the drawing. A check lists the holes, faces and edges that the sheet does not dimension. Assembly drawings carry balloons and a parts list.
+- Automatic drawings. Export > Drawing picks the fewest views that dimension the whole part and lays them out at a standard scale, with the dimensions and hole callouts read from the solid. Geometric tolerancing (ASME Y14.5) is added at the tolerances set for the drawing. A check lists the holes, faces and edges that the sheet does not dimension. Assembly drawings carry balloons and a parts list.
 - SolidWorks files. Mill opens SolidWorks parts and assemblies from SolidWorks 2015 and later, with no copy of SolidWorks needed. Where the features of a part rebuild, the part opens with a feature list that can be edited.
 - Hardware and catalog parts. Add Part places standard screws, nuts, washers and dowel pins, or a McMaster-Carr or Thorlabs part by catalog number. Match Holes drills a part to fit the screws of a neighbor.
 - Typed requests to Claude. A box in the window takes requests such as "start with a 2 inch cube with chamfered edges". Undo reverses each request.

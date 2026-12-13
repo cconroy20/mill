@@ -54,7 +54,7 @@ export function foundHolesSection(el: HTMLElement): void {
   el.append(h("div", { class: "hole-head" }, "Holes in the solid"));
   if (!fresh) {
     el.append(
-      h("div", { class: "btnrow" }, h("button", { class: "btn", id: "findholes", disabled: findingHoles, onclick: () => void findHoles() }, findingHoles ? "Finding…" : "Find Holes")),
+      h("div", { class: "btnrow" }, h("button", { class: "btn", id: "findholes", disabled: findingHoles, onclick: () => void findHoles() }, findingHoles ? h("span", { class: "dots" }, "Finding") : "Find Holes")),
     );
     return;
   }
@@ -97,8 +97,8 @@ export function foundHolesSection(el: HTMLElement): void {
     el.append(
       h("div", { class: "found-hole", "data-group": String(k), onmouseenter: () => show(true), onmouseleave: () => show(false) },
         h("span", {}, holeGroupText(g.holes)),
-        h("button", { class: "btn", disabled: !!takingHoles, title: "Fill these holes and drill the same holes again as a Hole feature whose sizes can be changed", onclick: () => void take(g, false) }, busy && !takingHoles!.fill ? "Working…" : "Make Editable"),
-        h("button", { class: "btn", "data-act": "fill", disabled: !!takingHoles, title: "Remove these holes. The holes are filled with material", onclick: () => void take(g, true) }, busy && takingHoles!.fill ? "Filling…" : "Fill")),
+        h("button", { class: "btn", disabled: !!takingHoles, title: "Fill these holes and drill the same holes again as a Hole feature whose sizes can be changed", onclick: () => void take(g, false) }, busy && !takingHoles!.fill ? h("span", { class: "dots" }, "Working") : "Make Editable"),
+        h("button", { class: "btn", "data-act": "fill", disabled: !!takingHoles, title: "Remove these holes. The holes are filled with material", onclick: () => void take(g, true) }, busy && takingHoles!.fill ? h("span", { class: "dots" }, "Filling") : "Fill")),
     );
   });
 }

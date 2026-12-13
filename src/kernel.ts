@@ -28,6 +28,43 @@ interface Link {
   native: boolean;
 }
 
+/** A request that has waited this long, in milliseconds, is shown as a task under way (Kernel.onBusy). */
+export const BUSY_AFTER_MS = 1000;
+
+/** The words for the task of a request; the start of the kernel has a word of its own. */
+const BUSY_TASKS: Record<string, string> = {
+  rebuild: "Building the part",
+  buildPart: "Building the parts",
+  asmOverlaps: "Checking for overlaps",
+  asmClearances: "Measuring the clearances",
+  asmSTEP: "Writing the STEP file",
+  exportSTEP: "Writing the STEP file",
+  asmIGES: "Writing the IGES file",
+  exportIGES: "Writing the IGES file",
+  igesToSTEP: "Reading the IGES file",
+  splitSTEP: "Reading the STEP file",
+  splitSTEPFile: "Reading the STEP file",
+  exportSTL: "Writing the STL file",
+  printMesh: "Preparing the print",
+  asmSheet: "Laying out the drawing",
+  drawingSheet: "Laying out the drawing",
+  asmDrawing: "Writing the drawing",
+  drawingDXF: "Writing the drawing",
+  drawingPDF: "Writing the drawing",
+  drawingCheck: "Checking the drawing",
+  recognizeHoles: "Finding the holes",
+  measure: "Measuring",
+  flatPattern: "Unfolding the part",
+  flatResult: "Unfolding the part",
+  flatDrawing: "Laying out the flat pattern",
+  flatDXF: "Writing the flat pattern",
+  sheetCheck: "Checking the sheet metal",
+  dxfFace: "Projecting the part",
+  dxfSketch: "Projecting the part",
+  dxfProjection: "Projecting the part",
+};
+const busyTask = (type: string): string | null => (type === "init" ? null : (BUSY_TASKS[type] ?? "Working"));
+
 export class Kernel {
   private link: Promise<Link>;
   /** Helper kernels of the desktop app: the parts of an assembly are built on them side by side. */
@@ -45,6 +82,15 @@ export class Kernel {
   nativeProblem = "";
   private seq = 0;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+  /** The requests not yet answered: what each asks for and when it was sent. */
+  private running = new Map<number, { type: string; t: number }>();
+  private busyTimer: ReturnType<typeof setInterval> | null = null;
+  private busyTask: string | null = null;
+  /**
+   * Told the task of the oldest request once the request has waited over BUSY_AFTER_MS, and null once no request has.
+   * The app shows the task, so that a long wait does not look like a program that has stopped.
+   */
+  onBusy: ((task: string | null) => void) | null = null;
   // Rebuild requests are coalesced: while one runs, only the most recent waits.
   private busy = false;
   private queued: { features: Feature[]; upTo?: number; resolve: (r: BuildResult | null) => void } | null = null;
@@ -65,6 +111,8 @@ export class Kernel {
     const p = this.pending.get(id);
     if (!p) return;
     this.pending.delete(id);
+    this.running.delete(id);
+    this.checkBusy();
     if (ok) p.resolve(result);
     else p.reject(new Error(error));
   };
@@ -98,6 +146,8 @@ export class Kernel {
     const err = Object.assign(new Error(`The geometry kernel stopped: ${why}`), { stopped: true });
     const waiting = [...this.pending.values()];
     this.pending.clear();
+    this.running.clear();
+    this.checkBusy();
     this.helpers = [];
     this.home.clear();
     this.load = [];
@@ -172,10 +222,27 @@ export class Kernel {
   /** `lane` picks a helper kernel (by any number); without one the request goes to the main kernel. */
   private call<T>(type: string, payload?: any, lane?: number): Promise<T> {
     const id = ++this.seq;
+    this.running.set(id, { type, t: performance.now() });
+    this.busyTimer ??= setInterval(() => this.checkBusy(), 250);
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       void this.link.then((l) => (lane !== undefined && this.helpers.length ? this.helpers[lane % this.helpers.length] : l).post({ id, type, payload }));
     });
+  }
+
+  /** Tell the app when the oldest request has waited long enough to be worth a word, and when no request has. */
+  private checkBusy(): void {
+    let oldest: { type: string; t: number } | null = null;
+    for (const r of this.running.values()) if (!oldest || r.t < oldest.t) oldest = r;
+    const task = oldest && performance.now() - oldest.t > BUSY_AFTER_MS ? busyTask(oldest.type) : null;
+    if (task !== this.busyTask) {
+      this.busyTask = task;
+      this.onBusy?.(task);
+    }
+    if (!this.running.size && this.busyTimer) {
+      clearInterval(this.busyTimer);
+      this.busyTimer = null;
+    }
   }
 
   init(): Promise<boolean> {

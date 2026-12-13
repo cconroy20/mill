@@ -6,7 +6,7 @@ import type { DimOverride, DrawingSettings, FinishLay, FinishMark, GdtMark, Mark
 import { DATUM_LETTERS, GDT_CHARS, LAYS, nextDatumLetter, pickEdge, roughnessUnit } from "./drawnotes.ts";
 import { drawingOf, MAX_SHEETS, nextRevision, SCALES, SHEETS, scaleLabel, TOL_CLASSES, TOL_NOTE_DEFAULT } from "./model.ts";
 import { STYLE, textWidth } from "./pdf.ts";
-import { h, scrollHint } from "./util.ts";
+import { h, ICONS, scrollHint } from "./util.ts";
 import { FIT_CLASSES } from "./fits.ts";
 import { THREAD_NAMES } from "./holes.ts";
 import { DETAIL_LETTERS } from "./detail.ts";
@@ -180,7 +180,7 @@ const foldedGroups = new Set<string>(((): string[] => {
 
 export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   current?.close();
-  // A drawing never saved takes the defaults of a new one, which choose the views of a thin part.
+  // A drawing never saved takes the defaults of a new one, which choose the views the part needs.
   const saved = host.settings();
   const st: DrawingSettings = drawingOf(saved ? JSON.parse(JSON.stringify(saved)) : undefined);
   // The sheet shown in the preview, and the first sheet, which carries what belongs to the whole drawing.
@@ -239,7 +239,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     clearTimeout(timer);
     timer = window.setTimeout(async () => {
       const mine = ++seq;
-      status.textContent = drawnOnce ? "Updating the preview" : (host.firstWait ?? "Updating the preview");
+      // The dots count up while the sheet is laid out; the next word in the status line takes their place.
+      status.replaceChildren(h("span", { class: "dots" }, drawnOnce ? "Updating the preview" : (host.firstWait ?? "Updating the preview")));
       try {
         const sh = await host.sheet(JSON.parse(JSON.stringify(st)));
         if (mine !== seq) return;
@@ -247,12 +248,13 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         whole = sh;
         pageNo = Math.min(pageNo, sheetList().length - 1);
         sheet = sheetList()[pageNo];
-        // The views chosen for a new drawing become the drawing's own: the boxes show them.
+        // The views and sections chosen for a new drawing become the drawing's own: the boxes and the list show them.
         if (st.autoViews && sh.views) {
           st.autoViews = false;
-          const was = JSON.stringify(st.views);
+          const was = JSON.stringify([st.views, st.sections]);
           Object.assign(st.views, sh.views);
-          if (JSON.stringify(st.views) !== was) build();
+          if (sh.sections) st.sections = sh.sections.map((q) => ({ ...q }));
+          if (JSON.stringify([st.views, st.sections]) !== was) build();
         }
         syncScale();
         syncSheets();
@@ -827,9 +829,17 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     const el = h("input", { id, type: "text", class: cls, value, spellcheck: false, oninput: () => set(el.value) });
     return el;
   };
-  const area = (id: string, value: string, set: (v: string) => void) => {
-    const el = h("textarea", { id, rows: 3, spellcheck: false, oninput: () => set((el as HTMLTextAreaElement).value) }) as HTMLTextAreaElement;
+  /** A text box that grows with its lines, from `rows` lines up to twelve; `label` names the box for a screen reader. */
+  const area = (id: string, value: string, set: (v: string) => void, rows = 3, label?: string, placeholder?: string) => {
+    const el = h("textarea", { id, rows, spellcheck: false, placeholder, "aria-label": label, oninput: () => { fit(); set(el.value); } }) as HTMLTextAreaElement;
+    const fit = () => {
+      el.rows = Math.min(12, Math.max(rows, el.value.split("\n").length));
+      // A long line wraps: the box grows until the text fits, once the box is shown.
+      while (el.rows < 12 && el.clientHeight && el.scrollHeight > el.clientHeight) el.rows++;
+    };
     el.value = value;
+    fit();
+    requestAnimationFrame(fit);
     return el;
   };
   const moved = () => Object.keys(st.moves).length > 0 || Object.keys(st.scales).length > 0 || Object.keys(st.viewScales).length > 0 || st.details.some((d) => d.at) || st.sections.some((q) => q.at) || st.auxViews.some((q) => q.at) || st.notes.some((n) => n.at) || !!st.holeTable?.at || st.finishes.some((m) => m.off) || st.gdtMarks.some((m) => m.off) || Object.values(st.overrides).some((o) => o.offset || o.at);
@@ -1495,6 +1505,9 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
           viewToggle("dd-bottom", "Bottom", "bottom"),
           viewToggle("dd-iso", "Isometric", "iso"),
         ),
+        ...(asmItems ? [] : [h("div", { class: "ddlg-btns" },
+          h("button", { type: "button", class: "btn", id: "dd-chooseviews", title: "Draw the fewest views that show what the drawing must give, with a section through a blind hole whose depth no view shows", onclick: () => change(() => (st.autoViews = true)) }, "Choose views"),
+        )]),
         ...sheetMenus(),
         vscaleBox,
       ),
@@ -1510,30 +1523,34 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         hiddenBox,
       ),
       fold("notes", "Notes",
+        h("div", { class: "ddlg-subhead" }, h("h5", {}, "General notes"), noteMenu()),
+        h("div", { class: "note" }, "One per line, numbered on the sheet."),
         h("div", { class: "ddlg-note" },
-          h("label", { for: "dd-gnotes" }, "General notes, one per line, numbered on the sheet"),
-          area("dd-gnotes", st.generalNotes, (v) => { change(() => (st.generalNotes = v)); refreshNoteMenu(); }),
+          area("dd-gnotes", st.generalNotes, (v) => { change(() => (st.generalNotes = v)); refreshNoteMenu(); }, 3, "General notes"),
         ),
-        row("Common notes", noteMenu()),
+        h("div", { class: "ddlg-subhead" },
+          h("h5", {}, "Notes placed on the sheet"),
+          h("button", { type: "button", class: "btn", id: "dd-noteadd", title: "A note goes in free space near the lower left corner; drag it anywhere", onclick: () => {
+            // A new note goes on the sheet shown.
+            change(() => st.notes.push({ text: "", ...(pageNo > 0 ? { sheet: pageNo + 1 } : {}) }));
+            build();
+            (side.querySelector(`#dd-note${st.notes.length - 1}`) as HTMLTextAreaElement | null)?.focus();
+          } }, "Add note"),
+        ),
+        h("div", { class: "note" }, "Text apart from the numbered list. Drag a note on the sheet to move it."),
         ...st.notes.map((n, i) =>
-          h("div", { class: "ddlg-note", "data-note": String(i) },
-            area(`dd-note${i}`, n.text, (v) => change(() => (st.notes[i].text = v))),
+          h("div", { class: "ddlg-note ddlg-noterow", "data-note": String(i) },
+            area(`dd-note${i}`, n.text, (v) => change(() => (st.notes[i].text = v)), 1, `Note ${i + 1}`, "Text of the note"),
             ...(st.sheetCount > 1
-              ? [row("Sheet", select(`dd-notes${i}`, sheetChoices(), String(n.sheet ?? 1), (v) => change(() => {
+              ? [select(`dd-notes${i}`, sheetChoices(), String(n.sheet ?? 1), (v) => change(() => {
                   if (v === "1") delete st.notes[i].sheet;
                   else st.notes[i].sheet = Number(v);
                   delete st.notes[i].at;
-                })))]
+                }))]
               : []),
-            h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: `dd-notedel${i}`, onclick: () => { change(() => st.notes.splice(i, 1)); noteSel = null; build(); } }, "Delete")),
+            h("button", { type: "button", class: "btn icon", id: `dd-notedel${i}`, title: "Delete the note", "aria-label": `Delete note ${i + 1}`, html: ICONS.trash, onclick: () => { change(() => st.notes.splice(i, 1)); noteSel = null; build(); } }),
           ),
         ),
-        h("button", { type: "button", class: "btn", id: "dd-noteadd", title: "A note goes in free space near the lower left corner; drag it anywhere", onclick: () => {
-          // A new note goes on the sheet shown.
-          change(() => st.notes.push({ text: "", ...(pageNo > 0 ? { sheet: pageNo + 1 } : {}) }));
-          build();
-          (side.querySelector(`#dd-note${st.notes.length - 1}`) as HTMLTextAreaElement | null)?.focus();
-        } }, "Add note"),
       ),
       ...(asmItems ? [] : [fold("annot", "Annotations", ...annotationRows())]),
       fold("title", "Title block",

@@ -65,6 +65,9 @@ const dragShift = async (sel, dx, dy) => {
 
 await step("views stay put outside Edit layout; in it each view moves alone, snaps into line, moves with all by Shift, and resizes", async () => {
   await openDialog();
+  // A new drawing of this plate draws the front and top views: the right view is turned on by hand.
+  assert.equal(await page.isChecked("#dd-right"), false);
+  await page.check("#dd-right"); await waitPreview();
   assert.equal(await page.locator("#dd-resetpos").isDisabled(), true);
   assert.equal(await pressPoint('#drawprev .handle[data-grp="view:top"]'), null, "no press lands on a view outside Edit layout");
   await page.click("#dd-layout");

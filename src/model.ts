@@ -1116,8 +1116,9 @@ export interface DrawingSettings {
   /** The left, back and bottom views start off. */
   views: { front: boolean; top: boolean; right: boolean; left: boolean; back: boolean; bottom: boolean; iso: boolean };
   /**
-   * A new drawing: a thin part (a plate, a ring) leaves out the edge view at the side when the drawing check finds
-   * nothing missing without it. The sheet reports the views it drew; once they are chosen the flag is false.
+   * A new drawing: the sheet draws the fewest views that call out what the drawing must give, with a section through
+   * a blind hole whose depth no view gives (drawing.ts chooseViews). The sheet reports the views and sections it drew;
+   * once they are adopted the flag is false.
    */
   autoViews: boolean;
   section: boolean;
