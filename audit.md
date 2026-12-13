@@ -12,7 +12,7 @@ The wrong values, the lost work, the security items, the interface errors and mo
 
 ## Silent omissions and stalls
 
-- WebAssembly memory grows over many rebuilds with objects that wait for the garbage collector, which does not see the memory of the kernel. The edge reads of the engine no longer leave such objects, and the growth over 1,500 rebuilds of a small filleted part fell from 105–376 MB to 105–217 MB with no turn of the event loop (105–151 MB with one, as in the app). Most of what is left comes from the 2D sketch code and the measures of replicad itself. With collection forced, memory stays flat.
+- WebAssembly memory grows over many rebuilds with objects that wait for the garbage collector, which does not see the memory of the kernel. Over 1,500 rebuilds of a small filleted part the heap grows from 100 MB to 300–430 MB. `replicad.cast` of a raw shape leaves the raw shape behind for good, in Mill's own calls and inside replicad's `fuse`, `cut`, `simplify`, `extrude` and `translate`. The rest of the growth appears only when the engine meshes the part. The heap size is too coarse a measure to find its cause. Branch f-bugs2 (commit 66ed291) deletes the raw shapes on the main sketch, boolean and fillet path, with a probe in test/memoryprobe.test.ts; it is held back from audit because the gain with a turn of the event loop, as in the app, is nil and the change adds risk of use after deletion. A malloc counter would be the next measure.
 
 ## Cleanup
 
@@ -36,7 +36,6 @@ Nice to have: loft guide curves, sweep twist and guide curves, variable-thicknes
 ## Smaller items
 
 - The marker of the active configuration of a SolidWorks part is not read, since none of the test files has more than one configuration. One function now chooses the live partition for the three readers, and `activeConfigMarker` in [src/sldprt/container.ts](src/sldprt/container.ts) is where a reader of the marker goes.
-- The native kernel measures the volume of an extruded ellipse with a second loop (a hole) approximately 0.3 percent off; WebAssembly agrees with the exact value to 1e-4, as does native for an ellipse alone ([test/ellipsesketch.test.ts](test/ellipsesketch.test.ts) allows 5e-3).
 
 ## Checked and found correct
 
