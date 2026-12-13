@@ -217,3 +217,61 @@ export function ellipseOf(p: PathProfile): EllipseShape | null {
   if (u[0] * v[1] - u[1] * v[0] < 0) return null;
   return { x: c[0], y: c[1], a: lu, b: lv, rot: Math.atan2(u[1], u[0]) / RAD };
 }
+
+/** The point of the offset curve at the parameter t: the point of the ellipse moved d along its outward normal. */
+function offsetPoint(e: EllipseShape, d: number, t: number): V2 {
+  const { c, u, v } = axes(e);
+  const L = Math.hypot(e.b * Math.cos(t), e.a * Math.sin(t));
+  const x = e.a * Math.cos(t) + (d * e.b * Math.cos(t)) / L;
+  const y = e.b * Math.sin(t) + (d * e.a * Math.sin(t)) / L;
+  return [c[0] + (x * u[0]) / e.a + (y * v[0]) / e.b, c[1] + (x * u[1]) / e.a + (y * v[1]) / e.b];
+}
+
+/**
+ * The curve a distance `d` from an ellipse (outward for d > 0, inward for d < 0). It is no ellipse, so the result is a
+ * closed path of four spline pieces, one from each end of an axis to the next, each through 47 points of the exact
+ * offset curve, spaced evenly along it, and tangent to it at the ends of the axes. A message
+ * when an inward distance reaches the smallest radius of curvature of the ellipse (b^2 / a at the ends of the major
+ * axis), where the offset curve forms cusps.
+ */
+export function ellipseOffset(e: EllipseShape, d: number): PathProfile | string {
+  const lo = Math.min(e.a, e.b);
+  const hi = Math.max(e.a, e.b);
+  if (d < 0 && -d >= (lo * lo) / hi - 1e-9) return `The offset of an ellipse cannot go inward by ${Math.round(-d * 1e6) / 1e6}: the curve would fold at the ends of the long axis`;
+  const per = 48;
+  const rot = e.rot * RAD;
+  const cs = Math.cos(rot);
+  const sn = Math.sin(rot);
+  const ends: V2[] = [0, 1, 2, 3].map((k) => offsetPoint(e, d, (k * Math.PI) / 2));
+  const dir = (k: number): V2 => {
+    // The offset curve has the tangent of the ellipse where the axes cross it: (-sin t) along a, (cos t) along b.
+    const t = (k * Math.PI) / 2;
+    const s = -Math.sin(t);
+    const c = Math.cos(t);
+    return [s * cs - c * sn, s * sn + c * cs];
+  };
+  const pts = ends.map((q, k) => ({ id: k + 1, x: q[0], y: q[1] }));
+  const segs = [0, 1, 2, 3].map((k) => {
+    // Equal steps of arc length along the offset curve put the points close together where it bends hard.
+    const fine = 400;
+    const ts: number[] = [];
+    const cum: number[] = [0];
+    let prev = offsetPoint(e, d, (k * Math.PI) / 2);
+    for (let i = 0; i <= fine; i++) {
+      const t = ((k + i / fine) * Math.PI) / 2;
+      ts.push(t);
+      const q = offsetPoint(e, d, t);
+      if (i) cum.push(cum[i - 1] + Math.hypot(q[0] - prev[0], q[1] - prev[1]));
+      prev = q;
+    }
+    const through: V2[] = [];
+    for (let i = 1, j = 0; i < per; i++) {
+      const want = (cum[fine] * i) / per;
+      while (cum[j + 1] < want) j++;
+      const f = (want - cum[j]) / (cum[j + 1] - cum[j] || 1);
+      through.push(offsetPoint(e, d, ts[j] + f * (ts[j + 1] - ts[j])));
+    }
+    return { id: 101 + k, a: k + 1, b: ((k + 1) % 4) + 1, spline: { through, ends: [dir(k), dir(k + 1)] as [V2, V2] } };
+  });
+  return { type: "path", pts, segs, next: 200 };
+}

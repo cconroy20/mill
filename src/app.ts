@@ -12,6 +12,7 @@ import { importOutlines, outlineKind } from "./outlines.ts";
 import { Kernel } from "./kernel.ts";
 import { Viewer, COLORS } from "./viewer.ts";
 import type { Sel, Section } from "./viewer.ts";
+import { chooseDxfToInsert } from "./dxfinsert.ts";
 import { Sketcher } from "./sketcher.ts";
 import type { SketchState, SketchTool } from "./sketcher.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "./engine.ts";
@@ -1282,7 +1283,7 @@ function handleClick(ev: PointerEvent): void {
 const LABEL_RANK: Record<string, 2 | 3> = {
   Shapes: 3, Datum: 3, Loft: 3, Sweep: 3, Sheet: 3, "Push/Pull": 3, Orient: 3,
   Revolve: 2, Chamfer: 2, Shell: 2, Pattern: 2, Mirror: 2,
-  Select: 3, Text: 3, Project: 3, Extend: 3, Split: 3,
+  Select: 3, Text: 3, Project: 3, Extend: 3, Split: 3, "Insert DXF": 3,
   "Center rect": 2, Ellipse: 2, Slot: 2, Spline: 2, Trim: 2, Construction: 2, Hatch: 2,
 };
 
@@ -1489,6 +1490,7 @@ function renderBanner(): void {
       ...(flat ? [] : [tb("project", "Project", "Project (Y): click an edge of the part that lies in the plane of the profile to bring the edge in as a guide that follows the part. The Dimension and constraint tools also take such an edge directly", () => sketcher.setTool("project"), { active: sketcher.tool === "project" })]),
       tb("extend", "Extend", "Extend (U): click a path segment near the free end to lengthen the segment to the next crossing", () => sketcher.setTool("extend"), { active: sketcher.tool === "extend" }),
       tb("split", "Split", "Split (B): click a line or arc to put a point there. The two parts stay in line", () => sketcher.setTool("split"), { active: sketcher.tool === "split" }),
+      tb("file", "Insert DXF", "Insert DXF: choose a DXF file and bring its lines, arcs, circles, polylines, ellipses and splines into the profile at a unit and a scale, with the origin of the file at the origin of the profile. The panel then moves the inserted shapes", () => chooseDxfToInsert()),
       t("dim", "dim", "Dimension", "D"),
       constrainMenu(),
       ...(flat ? [tb("hatch", "Hatch", "Hatch the picked closed shape: lines or crossed lines at a spacing and an angle. The region is the shape less the shapes inside it", () => openHatchMenu())] : []),

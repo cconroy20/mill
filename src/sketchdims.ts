@@ -9,6 +9,8 @@
 //      two points on the same shape, an angle, a parallel or perpendicular line, or an equal size.
 //   3. Where several followers could move, the one further down the chain of references moves most.
 import { bulgeArc, bulgeMid, profileOutline } from "./model.ts";
+import { ellipseOf, ellipsePath } from "./ellipse.ts";
+import type { EllipseShape } from "./ellipse.ts";
 import { domain, evalSpline, isThrough, moveSplineEnds, splineCurve } from "./spline.ts";
 import type { Anchor, AnchorAt, DimKind, LineRef, Profile, SizeRef, SketchDim, SketchFeature, V2 } from "./model.ts";
 
@@ -664,6 +666,8 @@ const round9 = (v: number): number => Math.round(v * 1e9) / 1e9;
 /** The exact B-splines of a path follow the end points the solver moved. */
 function followEnds(before: Profile, after: Profile): void {
   if (before.type !== "path" || after.type !== "path") return;
+  // An ellipse is rebuilt from its numbers at each step, so its pieces already follow its points.
+  if (ellipseOf(before)) return;
   const was = new Map(before.pts.map((q) => [q.id, q]));
   const now = new Map(after.pts.map((q) => [q.id, q]));
   for (const sg of after.segs) {
@@ -698,6 +702,26 @@ function buildParams(
     const p = () => out[i] as any;
     const wantShape = shape.has(i);
     const wantRot = rotate.has(i);
+    const ell = p0.type === "path" ? ellipseOf(p0) : null;
+    if (ell) {
+      // An ellipse keeps its shape: its center, radii and angle are the numbers, and the four pieces are rebuilt from them.
+      const edit = (f: (e: EllipseShape, d: number) => Partial<EllipseShape>) => (d: number) => {
+        const e = ellipseOf(out[i] as any);
+        if (e) out[i] = ellipsePath({ ...e, ...f(e, d) }, out[i] as any);
+      };
+      if (movable(i)) {
+        push(edit((e, d) => ({ x: e.x + d })));
+        push(edit((e, d) => ({ y: e.y + d })));
+      }
+      const stiff = 0.1;
+      if (wantShape) {
+        push(edit((e, d) => ({ a: Math.max(e.a + d, 1e-4) })), stiff);
+        push(edit((e, d) => ({ b: Math.max(e.b + d, 1e-4) })), stiff);
+      }
+      // One degree of rotation moves the end of the long axis about a * pi / 180.
+      if (wantShape || wantRot) push(edit((e, d) => ({ rot: e.rot + d / ((e.a * RAD) || 1) })), stiff);
+      return;
+    }
     if (p0.type === "path") {
       // Every point of a path moves by itself, so a dimension on one point leaves the rest of the path where it is.
       if (movable(i) || wantShape || wantRot) {
