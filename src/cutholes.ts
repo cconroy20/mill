@@ -12,7 +12,7 @@
 
 import type { BuildResult } from "./engine.ts";
 import type { ExtrudeFeature, FaceSig, Feature, Frame, HoleFeature, HoleFit, SketchFeature, V2, V3 } from "./model.ts";
-import { dist, faceFrame, newId, nextName, scale, toLocal, toWorld } from "./model.ts";
+import { dist, patternSources, faceFrame, newId, nextName, scale, toLocal, toWorld } from "./model.ts";
 import { defaultHole, HOLE_STANDARDS } from "./holes.ts";
 import { cmp3 } from "./naming.ts";
 
@@ -138,7 +138,7 @@ export function planCutHoles(
       const t = text.get(h.id)!;
       if (named.test(t)) users.push(h);
       if (t.includes(self)) {
-        if ((h.type === "pattern" || h.type === "mirror") && h.source === f.id) sources++;
+        if ((h.type === "pattern" ? patternSources(h).includes(f.id) : h.type === "mirror" && h.source === f.id)) sources++;
         else blocked = `used by ${h.type}`;
       }
       if (blocked) break;
@@ -225,7 +225,10 @@ export function applyCutHoles(list: Feature[], plans: CutHoles[]): Feature[] {
       const s = out.findIndex((g) => g.id === p.sketch);
       if (s >= 0) out.splice(s, 1);
     }
-    for (const g of out) if ((g.type === "pattern" || g.type === "mirror") && g.source === p.cut) g.source = holes[0].id;
+    for (const g of out) {
+      if (g.type === "pattern" && g.sources) g.sources = g.sources.map((id) => (id === p.cut ? holes[0].id : id));
+      if ((g.type === "pattern" || g.type === "mirror") && g.source === p.cut) g.source = holes[0].id;
+    }
     // Names of faces and edges of the cut become names of the faces of the holes.
     const rename = renamer(p.cut, p.naming, holes);
     for (let i = 0; i < out.length; i++) if (!holes.includes(out[i] as HoleFeature)) out[i] = carried(out[i], rename) ?? out[i];

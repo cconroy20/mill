@@ -65,7 +65,7 @@ import { openFlatDialog } from "./flatui.ts";
 import { canMove, featureBlocks, moveBlock, moveFeature } from "./order.ts";
 import type { FeatureBlock } from "./order.ts";
 import { TWOD_ID, TWOD_NAME, parseTwoD, serializeTwoD, shapesOf, twodFromDXF, twodToPart } from "./twod.ts";
-import { partProblem } from "./model.ts";
+import { partProblem, patternSources } from "./model.ts";
 import { chamferNotes, holeNotes } from "./holes.ts";
 import { setTourPace, startTour, tour, tourAsm, tourPart } from "./tours/index.ts";
 import { refreshAssist, setAssistAsk, startAssist, toggleAssist } from "./assistbox.ts";
@@ -646,7 +646,7 @@ function featureOfFace(face: FaceMeta | undefined): Feature | null {
   if (!owner) return null;
   if (/@\d+/.test(face.name)) {
     const id = owner.id;
-    const pattern = all.find((f) => f.type === "pattern" && f.source === id);
+    const pattern = all.find((f) => f.type === "pattern" && patternSources(f).includes(id));
     if (pattern) return pattern;
   }
   return owner;

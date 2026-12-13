@@ -22,6 +22,8 @@ import type {
   RibFeature,
   FaceSig,
   Feature,
+  FilletFeature,
+  ChamferFeature,
   Frame,
   HoleFeature,
   LoftFeature,
@@ -38,7 +40,7 @@ import type {
 } from "./model.ts";
 import { meshInertia } from "./massprops.ts";
 import type { Tensor6 } from "./massprops.ts";
-import { MISSING_GEOMETRY, add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, bulgeThrough, cornerRadius, cross, dist, frameOf, norm, orientTurn, placeDir, placeFrame, placePoint, polySegments, profileArea, profileNesting, rotateAbout, scale, sub, turnedFrame, unit, dot } from "./model.ts";
+import { MISSING_GEOMETRY, patternSources, add, builtShapes, projectEdge, sweepSpine, toWorld, bulgeMid, bulgeThrough, cornerRadius, cross, dist, frameOf, norm, orientTurn, placeDir, placeFrame, placePoint, polySegments, profileArea, profileNesting, rotateAbout, scale, sub, turnedFrame, unit, dot } from "./model.ts";
 import type { Place } from "./model.ts";
 import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef, resolvePlane } from "./match.ts";
 import type { Hit } from "./match.ts";
@@ -200,6 +202,23 @@ export interface Line {
 }
 
 /** A solid with the names of its faces. */
+/** One copy of a pattern: the motion of the tool bodies and of a point, the way a direction turns, and the mark on the names of its faces. */
+interface Placement {
+  move: (shape: any) => any;
+  turn: (d: V3) => V3;
+  point: (p: V3) => V3;
+  tag: (name: string) => string;
+  circular: boolean;
+}
+
+/** An edge of a fillet or chamfer that a pattern repeats (see Engine.edgeOrigins). */
+interface EdgeOrigin {
+  mid: V3;
+  type: string;
+  len: number;
+  faces: (string | undefined)[];
+}
+
 interface Named {
   shape: any;
   names: Names;
@@ -752,6 +771,11 @@ function unify(shape: any): any {
   } catch {
     return shape;
   }
+}
+
+/** A face name without the #n marks that tell apart faces of one name. */
+function plain(name: string): string {
+  return name.replace(/#\d+/g, "");
 }
 
 /** Names of a solid's faces by position in its face list, so that a copy of the solid can inherit them. */
@@ -2053,54 +2077,10 @@ export class Engine {
             const targets = resolveEdges(body, sigs, names, adjective);
             if (!targets.length) throw new Error("Select at least one edge");
             const noun = f.type === "fillet" ? "The fillet" : "The chamfer";
-            // A chamfer at an angle: the face of each edge that the distance runs along, and the angle in radians.
-            let along: { faces: any[]; angle: number } | undefined;
-            if (f.type === "chamfer" && f.angle !== undefined && Math.abs(f.angle - 45) > 1e-9) {
-              if (!(f.angle > 0 && f.angle < 90)) throw new Error("The angle must be between 0 and 90 degrees");
-              along = { faces: targets.map((t) => distanceFace(body, t, !!f.flip)), angle: (f.angle * Math.PI) / 180 };
-            }
-            // A variable radius: the radius law of each contour that has a radius of its own somewhere.
-            let lawsFor: ((shrink: number) => (number[] | null)[]) | undefined;
-            if (f.type === "fillet" && f.variable) {
-              const vary = f.variable;
-              const plan = K.filletPlan(body, targets);
-              const diag = this.bodyDiag(body);
-              const make = (shrink: number) => filletLaws(plan, vary.points, f.radius, vary.transition !== "straight", diag, shrink);
-              marks.push(...make(0).marks);
-              lawsFor = (shrink) => make(shrink).laws;
-            }
-            let made: Named;
-            try {
-              made = this.edgeFeature(f.id, f.type, size, { shape: body, names }, targets, along, lawsFor?.(0));
-            } catch (err) {
-              // A blend as wide as a face next to the edge takes the whole face, which the kernel cannot do: a size
-              // smaller by 0.5 um leaves a strip of that face too narrow to see. The strip must stay well above the
-              // 0.1 um to which the kernel fits blend surfaces, or later booleans on the part go wrong without an error.
-              try {
-                const less = Math.min(FULL_ROUND, 0.05 * size);
-                made = this.edgeFeature(f.id, f.type, size - less, { shape: body, names }, targets, along, lawsFor?.(less));
-                entry.short = less;
-              } catch {
-                // A fillet of straight inside corners that runs past a narrow face: each corner is filled instead.
-                let filled: Named | null = null;
-                if (f.type === "fillet" && !f.variable) {
-                  try {
-                    filled = this.cornerFill(f.id, size, { shape: body, names }, targets);
-                  } catch {
-                    // Not a corner that a fill can make: the kernel's failure stands.
-                    filled = null;
-                  }
-                }
-                if (filled) made = filled;
-                // The kernel gives no reason here; an edge blend nearly always fails because the size does not fit.
-                else throw err instanceof Error && !/WebAssembly/.test(String(err)) ? err : new Error(`${noun} could not be built. The ${f.type === "fillet" ? "radius" : "distance"} is probably too large for the edges or the faces next to the edges`);
-              }
-            }
-            // A size that does not fit can also come back as a broken solid that spills outside the body.
-            const [a0, a1] = body.boundingBox.bounds as [V3, V3];
-            const [b0, b1] = made.shape.boundingBox.bounds as [V3, V3];
-            const slack = 1e-6 * (this.bodyDiag(body) + 1);
-            if ([0, 1, 2].some((k) => b0[k] < a0[k] - slack || b1[k] > a1[k] + slack)) throw new Error(`${noun} is too large for the edges or the faces next to the edges`);
+            const blended = this.blendEdges(f, { shape: body, names }, targets);
+            if (blended.short !== undefined) entry.short = blended.short;
+            marks.push(...blended.marks);
+            const made = blended.made;
             take(made);
             checkSolid(body, noun);
           }
@@ -2181,15 +2161,39 @@ export class Engine {
           break;
         }
         case "pattern": {
-          const j = features.findIndex((g) => g.id === f.source);
-          const own = j >= 0 ? scopeOf(features[j]) : {};
-          // A copy is not a new body: it joins the bodies it touches, and starts a body only where it touches none. The
-          // source may name bodies that later features joined into one: the copies then work on whichever of them are
-          // still there.
-          const live = own.bodies?.filter((id) => bodies.some((b) => b.id === id));
-          const scope: BodyScope = live?.length === own.bodies?.length && live?.length ? { bodies: live } : {};
+          const parts = this.patternParts(f, features, index);
           const line2 = f.kind === "linear" && f.datum2 && (f.count2 ?? 1) >= 2 ? datum(f.datum2, "axis").axis! : null;
-          this.buildPattern(f, features, index, f.kind !== "sketch" && f.datum ? datum(f.datum, "axis").axis! : null, line2, () => material(scope.bodies), (copy, op) => applyTool(copy, op, scope, "The pattern", false));
+          const places = this.patternPlacements(f, features, index, f.kind !== "sketch" && f.datum ? datum(f.datum, "axis").axis! : null, line2, parts.filter((p) => !p.blend).map((p) => this.cache[p.j].tool!.shape));
+          // A face belongs to the repeated geometry if a repeated feature made it; a copy names it with its own mark.
+          const ownNames = new Set(parts.filter((p) => !p.blend).flatMap((p) => [...this.cache[p.j].tool!.names.values()].map(plain)));
+          const owned = (n: string): boolean => ownNames.has(plain(n)) || parts.some((p) => n.startsWith(`${features[p.j].id}.`));
+          const origins = new Map(parts.filter((p) => p.blend).map((p) => [p.j, this.edgeOrigins(features[p.j] as FilletFeature | ChamferFeature, p.j)]));
+          for (const place of places) {
+            for (const part of parts) {
+              const g = features[part.j];
+              if (part.blend) {
+                // The edges of this copy that match the edges of the fillet: the same faces, at the moved place.
+                const found = origins.get(part.j)!.map((o) => this.copyEdge(o, bodies, place, owned, g.name));
+                const groups = new Map<number, any[]>();
+                for (const e of found) groups.set(e.k, [...(groups.get(e.k) ?? []), e.edge]);
+                for (const [k, targets] of groups) {
+                  focus(k);
+                  take(this.blendEdges(g as FilletFeature | ChamferFeature, { shape: body, names }, targets).made);
+                  checkSolid(body, "The pattern");
+                }
+                continue;
+              }
+              // A copy is not a new body: it joins the bodies it touches, and starts a body only where it touches none. The
+              // source may name bodies that later features joined into one: the copies then work on whichever of them are
+              // still there.
+              const own = scopeOf(g);
+              const live = own.bodies?.filter((id) => bodies.some((b) => b.id === id));
+              const scope: BodyScope = live?.length === own.bodies?.length && live?.length ? { bodies: live } : {};
+              const copy = this.copyTool(part.j, place.move, place.turn, () => material(scope.bodies), place.tag);
+              applyTool(copy, this.cache[part.j].tool!.op, scope, "The pattern", false);
+              copy.shape.delete();
+            }
+          }
           checkSolid(body, "The pattern");
           break;
         }
@@ -2692,6 +2696,66 @@ export class Engine {
     return tool;
   }
 
+  /**
+   * The fillet or chamfer `f` on the edges `targets` of `body`. `short` is the amount by which the size was cut to
+   * keep a strip of a face next to the edge; `marks` are the radii of a variable fillet at its vertices.
+   */
+  private blendEdges(f: FilletFeature | ChamferFeature, body: Named, targets: any[]): { made: Named; short?: number; marks: FilletMark[] } {
+    const size = f.type === "fillet" ? f.radius : f.distance;
+    const noun = f.type === "fillet" ? "The fillet" : "The chamfer";
+    const marks: FilletMark[] = [];
+    let short: number | undefined;
+    // A chamfer at an angle: the face of each edge that the distance runs along, and the angle in radians.
+    let along: { faces: any[]; angle: number } | undefined;
+    if (f.type === "chamfer" && f.angle !== undefined && Math.abs(f.angle - 45) > 1e-9) {
+      if (!(f.angle > 0 && f.angle < 90)) throw new Error("The angle must be between 0 and 90 degrees");
+      along = { faces: targets.map((t) => distanceFace(body.shape, t, !!f.flip)), angle: (f.angle * Math.PI) / 180 };
+    }
+    // A variable radius: the radius law of each contour that has a radius of its own somewhere.
+    let lawsFor: ((shrink: number) => (number[] | null)[]) | undefined;
+    if (f.type === "fillet" && f.variable) {
+      const vary = f.variable;
+      const plan = K.filletPlan(body.shape, targets);
+      const diag = this.bodyDiag(body.shape);
+      const make = (shrink: number) => filletLaws(plan, vary.points, f.radius, vary.transition !== "straight", diag, shrink);
+      marks.push(...make(0).marks);
+      lawsFor = (shrink) => make(shrink).laws;
+    }
+    let made: Named;
+    try {
+      made = this.edgeFeature(f.id, f.type, size, body, targets, along, lawsFor?.(0));
+    } catch (err) {
+      // A blend as wide as a face next to the edge takes the whole face, which the kernel cannot do: a size
+      // smaller by 0.5 um leaves a strip of that face too narrow to see. The strip must stay well above the
+      // 0.1 um to which the kernel fits blend surfaces, or later booleans on the part go wrong without an error.
+      try {
+        const less = Math.min(FULL_ROUND, 0.05 * size);
+        made = this.edgeFeature(f.id, f.type, size - less, body, targets, along, lawsFor?.(less));
+        short = less;
+      } catch {
+        // A fillet of straight inside corners that runs past a narrow face: each corner is filled instead.
+        let filled: Named | null = null;
+        if (f.type === "fillet" && !f.variable) {
+          try {
+            filled = this.cornerFill(f.id, size, body, targets);
+          } catch {
+            // Not a corner that a fill can make: the kernel's failure stands.
+            filled = null;
+          }
+        }
+        if (filled) made = filled;
+        // The kernel gives no reason here; an edge blend nearly always fails because the size does not fit.
+        else throw err instanceof Error && !/WebAssembly/.test(String(err)) ? err : new Error(`${noun} could not be built. The ${f.type === "fillet" ? "radius" : "distance"} is probably too large for the edges or the faces next to the edges`);
+      }
+    }
+    // A size that does not fit can also come back as a broken solid that spills outside the body.
+    const [a0, a1] = body.shape.boundingBox.bounds as [V3, V3];
+    const [b0, b1] = made.shape.boundingBox.bounds as [V3, V3];
+    const slack = 1e-6 * (this.bodyDiag(body.shape) + 1);
+    if ([0, 1, 2].some((k) => b0[k] < a0[k] - slack || b1[k] > a1[k] + slack)) throw new Error(`${noun} is too large for the edges or the faces next to the edges`);
+    return { made, short, marks };
+  }
+
   /** Fillet or chamfer the given edges. The faces made along the edges are named after the edges. */
   private edgeFeature(id: string, type: "fillet" | "chamfer", size: number, body: Named, targets: any[], along?: { faces: any[]; angle: number }, laws?: (number[] | null)[]): Named {
     const topo = topoOf(body.shape);
@@ -2940,16 +3004,12 @@ export class Engine {
   }
 
   /**
-   * The copies of a pattern, each handed to `apply` with the operation of the patterned feature. `part` gives the
-   * material that a copy up to next runs into, as built so far. A linear pattern with a second direction is a grid:
-   * the copy in row k2 of column k is named @k.k2 (@k in the first row, as in a pattern of one row).
+   * The places of the copies of a pattern, as motions of the tool bodies. A linear pattern with a second direction is a
+   * grid: the copy in row k2 of column k is named @k.k2 (@k in the first row, as in a pattern of one row). `tools` are
+   * the shapes the pattern repeats; a pattern to a sketch measures the middle of the original on them.
    */
-  private buildPattern(f: PatternFeature, features: Feature[], index: number, line: Line | null, line2: Line | null, part: () => any | null, apply: (copy: Named, op: "add" | "cut") => void): void {
-    const j = features.findIndex((g) => g.id === f.source);
-    if (j < 0 || j >= index) throw new Error("The patterned feature is missing");
-    const src = this.cache[j]?.tool;
-    if (!src) throw new Error("The patterned feature has no geometry");
-    if (f.kind === "sketch") return this.buildSketchPattern(f, features, index, j, src, part, apply);
+  private patternPlacements(f: PatternFeature, features: Feature[], index: number, line: Line | null, line2: Line | null, tools: any[]): Placement[] {
+    if (f.kind === "sketch") return this.sketchPlacements(f, features, index, tools);
     const count = Math.round(f.count);
     if (!(count >= 2)) throw new Error("Count must be at least 2");
     const rows = f.kind === "linear" ? Math.max(1, Math.round(f.count2 ?? 1)) : 1;
@@ -2961,6 +3021,7 @@ export class Engine {
     if (rows > 1 && Math.hypot(...cross(ax, ax2)) < 1e-9) throw new Error("The two directions of the grid are parallel");
     if (rows > 1 && !Number.isFinite(f.spacing2 ?? 0)) throw new Error("The spacing of the second direction must be a number");
     const center: V3 = line ? line.p : [0, 0, 0];
+    const out: Placement[] = [];
     for (let k2 = 0; k2 < rows; k2++) {
       for (let k = 0; k < count; k++) {
         if (k === 0 && k2 === 0) continue;
@@ -2968,17 +3029,20 @@ export class Engine {
         const round = Math.abs(Math.abs(f.spacing) - 360) < 1e-9;
         const angle = f.kind === "linear" ? 0 : (round ? f.spacing / count : f.spacing / (count - 1)) * k;
         const t = add(scale(ax, f.spacing * k), scale(ax2, (f.spacing2 ?? 0) * k2));
-        const move = (shape: any): any => (f.kind === "linear" ? shape.translate(t[0], t[1], t[2]) : shape.rotate(angle, center, ax));
-        const turn = (d: V3): V3 => (f.kind === "linear" ? d : rotateAbout(d, ax, angle));
-        const copy = this.copyTool(j, move, turn, part, (n) => (k2 ? `${n}@${k}.${k2}` : `${n}@${k}`));
-        apply(copy, src.op);
-        copy.shape.delete();
+        out.push({
+          move: (shape) => (f.kind === "linear" ? shape.translate(t[0], t[1], t[2]) : shape.rotate(angle, center, ax)),
+          turn: (d) => (f.kind === "linear" ? d : rotateAbout(d, ax, angle)),
+          point: (p) => (f.kind === "linear" ? add(p, t) : add(center, rotateAbout(sub(p, center), ax, angle))),
+          tag: (n) => (k2 ? `${n}@${k}.${k2}` : `${n}@${k}`),
+          circular: f.kind === "circular",
+        });
       }
     }
+    return out;
   }
 
-  /** A pattern to the centers of the circles of a sketch (see PatternFeature.sketch). */
-  private buildSketchPattern(f: PatternFeature, features: Feature[], index: number, j: number, src: Named & { op: "add" | "cut" }, part: () => any | null, apply: (copy: Named, op: "add" | "cut") => void): void {
+  /** The places of a pattern to the centers of the circles of a sketch (see PatternFeature.sketch). */
+  private sketchPlacements(f: PatternFeature, features: Feature[], index: number, tools: any[]): Placement[] {
     const k = features.findIndex((g) => g.id === f.sketch);
     const sk = k >= 0 && k < index ? features[k] : null;
     if (!sk || sk.type !== "sketch") throw new Error("Choose the sketch whose circles place the copies");
@@ -2987,17 +3051,92 @@ export class Engine {
     const centers = sk.profiles.flatMap((p) => (p.type === "circle" ? [add(frame.o, add(scale(frame.x, p.x), scale(frame.y, p.y)))] : []));
     if (!centers.length) throw new Error("The sketch that places the copies has no circles: a copy goes to the center of each circle");
     if (centers.length > 200) throw new Error("Count is limited to 200");
-    const [lo, hi] = src.shape.boundingBox.bounds as [V3, V3];
+    let lo: V3 = [Infinity, Infinity, Infinity];
+    let hi: V3 = [-Infinity, -Infinity, -Infinity];
+    for (const shape of tools) {
+      const [a, b] = shape.boundingBox.bounds as [V3, V3];
+      lo = [0, 1, 2].map((i) => Math.min(lo[i], a[i])) as V3;
+      hi = [0, 1, 2].map((i) => Math.max(hi[i], b[i])) as V3;
+    }
     const middle = scale(add(lo, hi), 0.5);
+    const out: Placement[] = [];
     centers.forEach((c, n) => {
       // The move from the middle of the original to the center, in the plane of the sketch.
       const d = sub(c, middle);
       const t = sub(d, scale(frame.n, dot(d, frame.n)));
       if (Math.hypot(...t) < 1e-3) return; // the original stands there
-      const copy = this.copyTool(j, (shape) => shape.translate(t[0], t[1], t[2]), (v) => v, part, (name) => `${name}@${n + 1}`);
-      apply(copy, src.op);
-      copy.shape.delete();
+      out.push({ move: (shape) => shape.translate(t[0], t[1], t[2]), turn: (v) => v, point: (p) => add(p, t), tag: (name) => `${name}@${n + 1}`, circular: false });
     });
+    return out;
+  }
+
+  /**
+   * The edges of the fillet or chamfer `f` (feature j) on the part as it stood before the fillet: the middle of each and
+   * the names of the two faces that meet there (undefined for a face with no name).
+   */
+  private edgeOrigins(f: FilletFeature | ChamferFeature, j: number): EdgeOrigin[] {
+    const before = j > 0 ? this.cache[j - 1]?.bodies : [];
+    if (!before?.length) throw new Error(`${f.name} has no part to round`);
+    const part = compoundOf(before);
+    if (before.length > 1) this.temps.push(part.shape);
+    const found = resolveEdges(part.shape, f.edges, part.names, f.type === "fillet" ? "filleted" : "chamfered");
+    const { topo, faces } = namedTopo(part.shape, part.names);
+    return found.map((e) => {
+      const i = topo.edges.indexOf(e);
+      return { mid: topo.emeta[i].m, type: topo.emeta[i].type, len: topo.emeta[i].len, faces: topo.faceOfEdge[i].map((fi) => faces[fi].name) };
+    });
+  }
+
+  /**
+   * The edge of the part that corresponds, in one copy of a pattern, to the edge `o` of the original: of the edges between
+   * the faces that the copy names as the original's faces (or, for faces without names, of the edges alike in kind and
+   * length), the one nearest to where the motion of the copy takes the middle of the original edge.
+   */
+  private copyEdge(o: EdgeOrigin, bodies: Body[], place: Placement, owned: (n: string) => boolean, what: string): { k: number; edge: any } {
+    const mid = place.point(o.mid);
+    const want = o.faces.map((n) => (n === undefined ? undefined : plain(owned(n) ? place.tag(n) : n)));
+    const byName = want.length === 2 && want.every((n) => n !== undefined);
+    let best: { k: number; edge: any; d: number } | null = null;
+    bodies.forEach((b, k) => {
+      const { topo, faces } = namedTopo(b.shape, b.names);
+      const tol = 1e-4 * (1 + this.bodyDiag(b.shape));
+      topo.emeta.forEach((m, i) => {
+        if (m.seam) return;
+        const d = dist(m.m, mid);
+        if (byName) {
+          const have = topo.faceOfEdge[i].map((fi) => faces[fi].name);
+          if (have.length !== 2 || have.some((n) => n === undefined)) return;
+          const [a, c] = have.map((n) => plain(n!));
+          if (!((a === want[0] && c === want[1]) || (a === want[1] && c === want[0]))) return;
+        } else if (m.type !== o.type || Math.abs(m.len - o.len) > 1e-6 * (1 + o.len) || d > tol) return;
+        if (!best || d < best.d) best = { k, edge: topo.edges[i], d };
+      });
+    });
+    if (!best) throw new Error(`The pattern could not round a copy: ${what} has an edge that is not on the geometry the pattern repeats, or that a copy does not have`);
+    return best;
+  }
+
+  /**
+   * What a pattern repeats, in the order of the feature list: the features with a tool body (extrudes, revolves,
+   * holes) and the fillets and chamfers on the edges of that geometry. Throws for a source that cannot be repeated.
+   */
+  private patternParts(f: PatternFeature, features: Feature[], index: number): { j: number; blend: boolean }[] {
+    const js = patternSources(f).map((id) => features.findIndex((g) => g.id === id));
+    if (js.some((j) => j < 0 || j >= index)) throw new Error("The patterned feature is missing");
+    const parts = [...new Set(js)].sort((a, b) => a - b).map((j) => {
+      const g = features[j];
+      if (g.suppressed) throw new Error(`The pattern repeats ${g.name}, which is suppressed`);
+      if (this.cache[j]?.error) throw new Error(`The pattern repeats ${g.name}, which has an error`);
+      if (g.type === "fillet" || g.type === "chamfer") {
+        if (g.type === "fillet" && g.variable) throw new Error(`${g.name} has a variable radius, which a pattern cannot repeat. Use one radius, or pattern the geometry and round the copies by hand`);
+        if (g.type === "chamfer" && g.angle !== undefined && Math.abs(g.angle - 45) > 1e-9 && f.kind === "circular") throw new Error(`${g.name} is a chamfer at an angle, which a circular pattern cannot repeat: the face its distance runs along differs from copy to copy`);
+        return { j, blend: true };
+      }
+      if (!this.cache[j]?.tool) throw new Error(`The pattern cannot repeat ${g.name}. Choose extrudes, revolves, holes, fillets or chamfers`);
+      return { j, blend: false };
+    });
+    if (!parts.some((p) => !p.blend)) throw new Error("A pattern of fillets or chamfers must also hold the feature that makes their edges, such as the extrude of the boss they round");
+    return parts;
   }
 
   /** Rebuild the part. Features unchanged since the last call are reused from the cache. */

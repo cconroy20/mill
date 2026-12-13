@@ -818,6 +818,140 @@ test("a sketch pattern of a cut: a copy at the center of each circle of a sketch
   eng.dispose();
 });
 
+/** A plate with a boss of radius 6 and height 10 at (-30, 0), a hole of radius 2 through the boss, and the circular edges of the boss at z. */
+function bossPart(): { feats: Feature[]; edgesAt: (r: BuildResult, z: number, radius: number) => EdgeSig[] } {
+  const feats: Feature[] = [
+    sketch("s1", XY, [{ type: "rect", x: 0, y: 0, w: 100, h: 100 }]),
+    extrude("e1", "s1", 5),
+    sketch("s2", { kind: "base", name: "XY", offset: 5 }, [{ type: "circle", x: -30, y: 0, r: 6 }]),
+    extrude("b", "s2", 10),
+  ];
+  const edgesAt = (r: BuildResult, z: number, radius: number): EdgeSig[] =>
+    r.edges.filter((e) => e.type === "CIRCLE" && Math.abs(e.m[2] - z) < 1e-6 && Math.abs(e.len - 2 * Math.PI * radius) < 1e-6).map(sig);
+  return { feats, edgesAt };
+}
+
+test("a pattern of several features: a boss and the hole in it are repeated together", () => {
+  const eng = new Engine();
+  const { feats } = bossPart();
+  feats.push(sketch("s3", { kind: "base", name: "XY", offset: 5 }, [{ type: "circle", x: -30, y: 0, r: 2 }]));
+  feats.push({ ...extrude("c", "s3", 10, "cut", { flip: true }) });
+  let r = eng.rebuild(feats);
+  healthy(r, "boss with a hole");
+  const one = Math.PI * (36 - 4) * 10;
+  close(r.volume, 50000 + one, 1e-9, "one boss");
+  // The boss alone, repeated: copies of the boss without its hole.
+  const pattern = { id: "p", type: "pattern", name: "p", source: "b", kind: "linear", axis: "x", count: 3, spacing: 25 } as const;
+  r = eng.rebuild([...feats, { ...pattern }]);
+  healthy(r, "boss only");
+  close(r.volume, 50000 + one + 2 * Math.PI * 36 * 10, 1e-9, "boss only volume");
+  // The boss and its hole: three bosses with a hole each.
+  r = eng.rebuild([...feats, { ...pattern, sources: ["b", "c"] }]);
+  healthy(r, "boss and hole");
+  close(r.volume, 50000 + 3 * one, 1e-9, "boss and hole volume");
+  assert.equal(r.faces.filter((f) => f.type === "CYLINDRE").length, 6);
+  // The order of the list of sources does not matter: the features are repeated in the order of the part.
+  r = eng.rebuild([...feats, { ...pattern, source: "c", sources: ["c", "b"] }]);
+  healthy(r, "sources out of order");
+  close(r.volume, 50000 + 3 * one, 1e-9, "sources out of order volume");
+  // A circular pattern and a grid take several sources too.
+  r = eng.rebuild([...feats, { id: "p", type: "pattern", name: "p", source: "b", sources: ["b", "c"], kind: "circular", axis: "z", count: 4, spacing: 360 } as Feature]);
+  healthy(r, "circular");
+  close(r.volume, 50000 + 4 * one, 1e-9, "circular volume");
+  r = eng.rebuild([...feats, { ...pattern, sources: ["b", "c"], count: 2, count2: 2, axis2: "y", spacing2: 30 } as Feature]);
+  healthy(r, "grid");
+  close(r.volume, 50000 + 4 * one, 1e-9, "grid volume");
+  // A source that makes no tool body is refused with its name.
+  r = eng.rebuild([...feats, { ...pattern, sources: ["b", "s3"] }]);
+  assert.match(r.errors.p ?? "", /cannot repeat s3/);
+  eng.dispose();
+});
+
+test("a pattern of a boss and the fillet or chamfer on its edges: each copy is rounded", () => {
+  const eng = new Engine();
+  const { feats, edgesAt } = bossPart();
+  let r = eng.rebuild(feats);
+  const top = edgesAt(r, 15, 6);
+  const foot = edgesAt(r, 5, 6);
+  assert.equal(top.length, 1);
+  assert.equal(foot.length, 1);
+  const rounded = (extra: Feature[]): number => {
+    const q = eng.rebuild([...feats, ...extra]);
+    healthy(q, "one rounded boss");
+    return q.volume;
+  };
+  const pattern = { id: "p", type: "pattern", name: "p", source: "b", kind: "linear", axis: "x", count: 3, spacing: 25 } as const;
+  const cases: [string, Feature, number][] = [
+    ["fillet of the rim", { id: "f", type: "fillet", name: "f", radius: 2, edges: top }, 0],
+    ["chamfer of the rim", { id: "f", type: "chamfer", name: "f", distance: 1.5, edges: top }, 0],
+    ["fillet of the foot, where the boss meets the plate", { id: "f", type: "fillet", name: "f", radius: 1.5, edges: foot }, 0],
+    ["fillet of the rim and the foot", { id: "f", type: "fillet", name: "f", radius: 1.5, edges: [...top, ...foot] }, 0],
+  ];
+  for (const [label, fe] of cases) {
+    const single = rounded([fe]);
+    const lost = single - (50000 + Math.PI * 36 * 10);
+    // Three bosses, each rounded as the first is: the volume of a plain boss changes by the same amount for each.
+    r = eng.rebuild([...feats, fe, { ...pattern, sources: ["b", "f"] } as Feature]);
+    healthy(r, label);
+    close(r.volume, 50000 + 3 * Math.PI * 36 * 10 + 3 * lost, 1e-9, label);
+    // The same on a circular pattern and on a pattern to the circles of a sketch.
+    r = eng.rebuild([...feats, fe, { ...pattern, sources: ["b", "f"], kind: "circular", axis: "z", count: 4, spacing: 360 } as Feature]);
+    healthy(r, `${label}, circular`);
+    close(r.volume, 50000 + 4 * Math.PI * 36 * 10 + 4 * lost, 1e-9, `${label}, circular`);
+  }
+  // Without the fillet in the sources the copies stay sharp.
+  r = eng.rebuild([...feats, cases[0][1], { ...pattern } as Feature]);
+  healthy(r, "boss alone");
+  const lost = rounded([cases[0][1]]) - (50000 + Math.PI * 36 * 10);
+  close(r.volume, 50000 + 3 * Math.PI * 36 * 10 + lost, 1e-9, "only the original is rounded");
+  // The fillet comes after a hole in the boss: all three are repeated together.
+  const withHole = [...feats, sketch("s3", { kind: "base", name: "XY", offset: 5 }, [{ type: "circle", x: -30, y: 0, r: 2 }]), extrude("c", "s3", 10, "cut", { flip: true })];
+  r = eng.rebuild(withHole);
+  const rim = edgesAt(r, 15, 6);
+  const f3: Feature = { id: "f", type: "fillet", name: "f", radius: 1, edges: rim };
+  r = eng.rebuild([...withHole, f3]);
+  healthy(r, "rounded boss with a hole");
+  const kept = r.volume - 50000;
+  r = eng.rebuild([...withHole, f3, { ...pattern, sources: ["b", "c", "f"] } as Feature]);
+  healthy(r, "boss, hole and fillet");
+  close(r.volume, 50000 + 3 * kept, 1e-9, "boss, hole and fillet volume");
+  // A sketch pattern.
+  const places = sketch("sp", { kind: "base", name: "XY", offset: 5 }, [{ type: "circle", x: -30, y: 0, r: 1 }, { type: "circle", x: 0, y: 20, r: 1 }, { type: "circle", x: 30, y: -20, r: 1 }]);
+  r = eng.rebuild([...withHole, f3, places, { id: "p", type: "pattern", name: "p", source: "b", sources: ["b", "c", "f"], kind: "sketch", sketch: "sp", axis: "x", count: 2, spacing: 20 } as Feature]);
+  healthy(r, "sketch pattern of boss, hole and fillet");
+  close(r.volume, 50000 + 3 * kept, 1e-9, "sketch pattern volume");
+  eng.dispose();
+});
+
+test("a pattern says why a source cannot be repeated", () => {
+  const eng = new Engine();
+  const { feats, edgesAt } = bossPart();
+  let r = eng.rebuild(feats);
+  const top = edgesAt(r, 15, 6);
+  const fillet = (extra = {}): Feature => ({ id: "f", type: "fillet", name: "f", radius: 2, edges: top, ...extra }) as Feature;
+  const pattern = (sources: string[]): Feature => ({ id: "p", type: "pattern", name: "p", source: sources[0], sources, kind: "linear", axis: "x", count: 3, spacing: 25 }) as Feature;
+  // A fillet alone has no geometry of its own to repeat.
+  r = eng.rebuild([...feats, fillet(), pattern(["f"])]);
+  assert.match(r.errors.p ?? "", /must also hold the feature that makes their edges/);
+  // A fillet of a variable radius.
+  r = eng.rebuild([...feats, fillet({ variable: { transition: "smooth", points: [{ at: top[0].m, radius: 1 }] } }), pattern(["b", "f"])]);
+  assert.match(r.errors.p ?? "", /variable radius/);
+  // An edge of the plate is not on the repeated geometry.
+  const plate = r.edges.filter((e) => Math.abs(e.m[2] - 5) < 1e-6 && e.type === "LINE").slice(0, 1).map(sig);
+  r = eng.rebuild([...feats, fillet({ edges: plate }), pattern(["b", "f"])]);
+  assert.match(r.errors.p ?? "", /not on the geometry the pattern repeats/);
+  // A suppressed source.
+  r = eng.rebuild([...feats, fillet({ suppressed: true }), pattern(["b", "f"])]);
+  assert.match(r.errors.p ?? "", /suppressed/);
+  // A fillet that failed.
+  r = eng.rebuild([...feats, fillet({ radius: 50 }), pattern(["b", "f"])]);
+  assert.match(r.errors.p ?? "", /has an error/);
+  // A missing source.
+  r = eng.rebuild([...feats, pattern(["b", "gone"])]);
+  assert.match(r.errors.p ?? "", /missing/);
+  eng.dispose();
+});
+
 test("mirror about a base plane", () => {
   const eng = new Engine();
   const feats: Feature[] = [
