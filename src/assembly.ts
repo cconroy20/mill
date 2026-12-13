@@ -83,6 +83,8 @@ export interface AsmPattern {
   /** Circle: a point on the axis (the origin when absent), and the whole angle covered (360 is a full circle). */
   through?: V3;
   angle?: number;
+  /** Circle: the axis is the center line of a round face of a placed part, given in the frame of that part. The axis follows the part when it moves; `dir` and `through` keep the last place, which stands if the part is deleted. */
+  axisOf?: { inst: string; p: V3; d: V3 };
   /** Mirror: the plane, as a point and a normal. */
   plane?: { o: V3; n: V3 };
   /** Mirror of a part that is its own mirror image about a plane parallel to a coordinate plane of the part: the same part is placed again, in a turned place. `stamp` is the feature list of the part when this was found. */
@@ -247,6 +249,7 @@ export function readMillAssembly(text: string): { doc: AssemblyDocument; notes: 
   const placed = new Set(a.instances.map((i: AsmInstance) => i.id));
   // Patterns: one needs a source that is placed; a copy of a pattern that is gone is an independent placement.
   const patterns: AsmPattern[] = (Array.isArray(a.patterns) ? a.patterns : []).filter((p: AsmPattern) => p && typeof p.id === "string" && placed.has(p.source) && (p.kind === "line" || p.kind === "circle" || p.kind === "mirror") && Array.isArray(p.dir) && p.dir.length === 3);
+  for (const p of patterns) if (p.axisOf !== undefined && !(p.axisOf && placed.has(p.axisOf.inst) && Array.isArray(p.axisOf.p) && Array.isArray(p.axisOf.d))) delete p.axisOf;
   const patternIds = new Set(patterns.map((p) => p.id));
   for (const i of a.instances as AsmInstance[]) if (i.pattern !== undefined && !(i.pattern && patternIds.has(i.pattern.id) && Array.isArray(i.pattern.slot))) delete i.pattern;
   if (patterns.length) a.patterns = patterns;

@@ -219,6 +219,17 @@ export function evalPatterns(asm: AssemblyDocument): { moved: string[]; structur
     const src = byId.get(p.source);
     if (!src) continue;
     const have = copies.get(p.id) ?? new Map<string, AsmInstance>();
+    // A circle about the center line of a round face follows the part of the face.
+    const home = p.axisOf && byId.get(p.axisOf.inst);
+    if (p.axisOf && home) {
+      const m = matrixOf(home.pos, home.quat);
+      const o = [0, 1, 2].map((i) => m[i] * p.axisOf!.p[0] + m[4 + i] * p.axisOf!.p[1] + m[8 + i] * p.axisOf!.p[2] + m[12 + i]) as V3;
+      const d = rotate(home.quat, p.axisOf.d);
+      if (!same(p.through ?? [0, 0, 0], clean(o)) || !same(p.dir, clean(d))) {
+        p.through = clean(o);
+        p.dir = clean(d);
+      }
+    }
     const want = slotsOf(p);
     const keys = new Set(want.map((s) => `${s[0]},${s[1]}`));
     for (const [key, inst] of have) if (!keys.has(key)) drop.add(inst.id);

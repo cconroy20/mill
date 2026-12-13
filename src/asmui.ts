@@ -110,7 +110,7 @@ const MATE_TYPES: [MateMode, string][] = [
   ["screw", "Screw: two round faces, the screw and the nut. A turn slides the nut by the pitch"],
   ["rack", "Rack and pinion: a round face (pinion) and a flat face (rack). A turn slides the rack"],
 ];
-type Tool = "move" | "turn" | "mate" | "measure" | "insert" | "orient" | "mirror";
+type Tool = "move" | "turn" | "mate" | "measure" | "insert" | "orient" | "mirror" | "axis";
 
 /** An assembly put aside while another tab is in view: the document, its file, and its undo history. */
 export interface AsmSession {
@@ -271,6 +271,8 @@ export class AssemblyUI {
   mirrorOffset = 0;
   /** The placement the Mirror tool will mirror, while the tool waits for a flat face. */
   private mirrorSource: string | null = null;
+  /** The placement the Pick Axis tool will make a circular pattern of, while the tool waits for a round face. */
+  private axisSource: string | null = null;
   /** Parts whose many placements are listed one by one in the parts list. */
   private openGroups = new Set<string>();
   /** The sub-assemblies whose lines are open in the list. */
@@ -827,7 +829,7 @@ export class AssemblyUI {
       const faces = this.facesOf(this.hoverFace.inst);
       for (const f of this.hw.everyHole ? holesLike(faces, this.hoverFace.face) : [this.hoverFace.face]) marks.push(...this.mark(this.hoverFace.inst, f, COLORS.hover));
     }
-    if ((this.tool === "orient" || this.tool === "mirror") && this.hoverFace) marks.push(...this.mark(this.hoverFace.inst, this.hoverFace.face, COLORS.hover));
+    if ((this.tool === "orient" || this.tool === "mirror" || this.tool === "axis") && this.hoverFace) marks.push(...this.mark(this.hoverFace.inst, this.hoverFace.face, COLORS.hover));
     if (this.tool === "mate" || this.tool === "measure") {
       if (this.tool === "measure" && this.measured && !this.firstPick) for (const end of [this.measured.a, this.measured.b]) marks.push(...this.mark(end.inst, end.face, COLORS.select));
       if (this.firstPick) marks.push(...this.mark(this.firstPick.inst, this.firstPick.face, COLORS.select));
@@ -1054,6 +1056,26 @@ export class AssemblyUI {
     const source = this.mirrorSource;
     this.setTool("move");
     if (source) this.mirrorPlacement(source, { o, n });
+  }
+
+  /** Pick Axis: a click on a round face makes the circular pattern of the form about the center line of the face. */
+  private axisClick(ev: PointerEvent | MouseEvent): void {
+    const hit = this.faceAt(ev);
+    if (!hit) return;
+    if (!hit.face.axis) return void this.deps.toast("Pick a round face, such as a hole or a pin");
+    const asm = this.asm;
+    const source = this.axisSource;
+    const f = this.patternForm;
+    this.setTool("move");
+    if (!asm || !source) return;
+    const { p, d } = hit.face.axis;
+    const spec: PatternSpec = { kind: "circle", dir: [0, 0, 1], count: f.count, spacing: 0, angle: f.angle, axisOf: { inst: hit.inst, p: [...p] as V3, d: [...d] as V3 } };
+    let made: AsmPattern | null = null;
+    this.edit(() => (made = addPattern(asm, source, spec)));
+    if (!made) return void this.deps.toast("The pattern needs between 2 and 500 places");
+    this.solve(false);
+    void this.rebuild();
+    this.deps.toast(`${(made as AsmPattern).name}: the copies turn about the center line of the face and follow ${asm.instances.find((i) => i.id === hit.inst)?.name ?? "its part"}`, 4200);
   }
 
   /**
@@ -3532,13 +3554,14 @@ export class AssemblyUI {
     if (this.tool === "measure") return this.measureClick(ev);
     if (this.tool === "orient") return this.orientClick(ev);
     if (this.tool === "mirror") return this.mirrorClick(ev);
+    if (this.tool === "axis") return this.axisClick(ev);
     if (this.deps.viewer.handleBusy) return;
     const p = this.deps.viewer.pickPlaced(ev.clientX, ev.clientY);
     this.select(p && p.id !== this.selected ? p.id : p ? this.selected : null);
   }
 
   doubleClick(ev: MouseEvent): void {
-    if (this.deps.viewer.handleBusy || this.tool === "mate" || this.tool === "measure" || this.tool === "insert" || this.tool === "orient" || this.tool === "mirror") return;
+    if (this.deps.viewer.handleBusy || this.tool === "mate" || this.tool === "measure" || this.tool === "insert" || this.tool === "orient" || this.tool === "mirror" || this.tool === "axis") return;
     const p = this.deps.viewer.pickPlaced(ev.clientX, ev.clientY);
     if (p) this.editPart(p.id);
   }
@@ -3556,10 +3579,10 @@ export class AssemblyUI {
 
   hover(ev: PointerEvent): void {
     const v = this.deps.viewer;
-    if (this.tool === "mate" || this.tool === "measure" || this.tool === "insert" || this.tool === "orient" || this.tool === "mirror") {
+    if (this.tool === "mate" || this.tool === "measure" || this.tool === "insert" || this.tool === "orient" || this.tool === "mirror" || this.tool === "axis") {
       const hit = this.faceAt(ev);
       // Orient takes flat faces only; Insert takes round faces only; Mate and Measure take both.
-      this.hoverFace = hit && (this.tool === "orient" || this.tool === "mirror" ? hit.face.planar : hit.face.axis || (hit.face.planar && this.tool !== "insert")) ? hit : null;
+      this.hoverFace = hit && (this.tool === "axis" ? hit.face.axis : this.tool === "orient" || this.tool === "mirror" ? hit.face.planar : hit.face.axis || (hit.face.planar && this.tool !== "insert")) ? hit : null;
       v.setPlacedHighlight(null, []);
       v.dom.style.cursor = this.hoverFace ? "pointer" : "";
       this.paintFaces();
@@ -3574,7 +3597,7 @@ export class AssemblyUI {
   key(ev: KeyboardEvent): boolean {
     const k = ev.key.toLowerCase();
     if (ev.key === "Escape" && !$("menu").hidden) $("menu").hidden = true;
-    else if (ev.key === "Escape" && (this.tool === "measure" || this.tool === "insert" || this.tool === "orient" || this.tool === "mirror")) this.setTool("move");
+    else if (ev.key === "Escape" && (this.tool === "measure" || this.tool === "insert" || this.tool === "orient" || this.tool === "mirror" || this.tool === "axis")) this.setTool("move");
     else if (k === "m") this.setTool(this.tool === "measure" ? "move" : "measure");
     else if (ev.key === "Escape" && this.tool === "mate") this.firstPick || this.slidePicks.length ? ((this.firstPick = null), (this.slidePicks = []), this.paintFaces(), this.renderStatus()) : this.setTool("move");
     else if (ev.key === "Escape" && this.showShapes) this.toggleShapes();
@@ -3621,6 +3644,8 @@ export class AssemblyUI {
         ? this.firstPick
           ? "Now click the second face"
           : "Measure: click two faces"
+        : this.tool === "axis"
+        ? "Circular pattern: click a round face. The copies turn about its center line. Esc ends"
         : this.tool === "mirror"
         ? "Mirror: click the flat face to mirror the part about. Esc ends"
         : this.tool === "orient"
@@ -3747,6 +3772,16 @@ export class AssemblyUI {
     // While a text is typed in the find field, the list holds the parts whose names hold the text (and the selected part).
     const hit = (inst: AsmInstance): boolean =>
       !q || inst.id === this.selected || inst.name.toLowerCase().includes(q) || shown(inst).toLowerCase().includes(q) || !!partOf(asm, inst)?.name.toLowerCase().includes(q);
+    // A copy made by a pattern, and a part that is the opposite hand of another, are marked as the panel of the part says.
+    const patternTag = (inst: AsmInstance): HTMLElement | null => {
+      const p = inst.pattern ? asm.patterns?.find((q) => q.id === inst.pattern!.id) : undefined;
+      if (p) {
+        const from = asm.instances.find((i) => i.id === p.source)?.name ?? "its source";
+        return h("span", { class: "tag", "data-key": "pattern-tag", title: p.kind === "mirror" ? `${p.name}: the mirror image of ${from}. The placement follows ${from}` : `${p.name}: a copy that follows ${from}. Dissolve it in the panel of the part to make it independent` }, p.kind === "mirror" ? "mirror" : "copy");
+      }
+      const opposite = partOf(asm, inst)?.mirrorOf ? asm.parts.find((q) => q.id === partOf(asm, inst)!.mirrorOf) : undefined;
+      return opposite ? h("span", { class: "tag", "data-key": "pattern-tag", title: `The part is the opposite hand of ${opposite.name}` }, "opp. hand") : null;
+    };
     const rowOf = (inst: AsmInstance, child: boolean): HTMLElement => {
       const err = Object.keys(this.built.get(inst.part)?.result.errors ?? {}).length;
       const row = h(
@@ -3768,6 +3803,7 @@ export class AssemblyUI {
         h("span", { class: "swatch", style: `background:${inst.color ?? PART_COLORS[0]}` }),
         h("span", { class: "name" }, shown(inst)),
         inst.fixed ? h("span", { class: "tag", title: "Fixed in place: mates move the other parts" }, "fixed") : null,
+        patternTag(inst),
         err ? h("span", { class: "badge", html: "!" }) : null,
         h("button", {
           class: "rowbtn eye",
@@ -4466,6 +4502,7 @@ export class AssemblyUI {
         changed();
         void this.rebuild();
       };
+      if (p.axisOf) el.append(h("div", { class: "note", "data-key": `${key}-axis` }, `About the center line of a round face of ${asm.instances.find((i) => i.id === p.axisOf!.inst)?.name ?? "a part now deleted (the axis stays where it was)"}`));
       if (p.kind !== "mirror") {
         el.append(num(`${key}-count`, p.kind === "line" ? "Count" : "Places", p.count, "", { digits: 0 }, (v) => apply({ count: Math.round(v) })));
         if (p.kind === "line") el.append(num(`${key}-spacing`, "Spacing", p.spacing, getLengthUnit(), { length: true }, (v) => apply({ spacing: v })));
@@ -4496,7 +4533,10 @@ export class AssemblyUI {
           el.append(num("pcount2", "Count 2", f.count2, "", { digits: 0 }, (v) => { f.count2 = Math.max(1, Math.min(500, Math.round(v))); this.renderInspector(); }));
           el.append(num("pspace2", "Spacing 2", f.spacing2, getLengthUnit(), { length: true }, (v) => { f.spacing2 = v; this.renderInspector(); }));
         }
-      } else el.append(num("pangle", "Total angle", f.angle, "°", {}, (v) => { f.angle = v; this.renderInspector(); }));
+      } else {
+        el.append(num("pangle", "Total angle", f.angle, "°", {}, (v) => { f.angle = v; this.renderInspector(); }));
+        el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", "data-key": "pattern-pick", title: "Click a round face of a part: the copies turn about its center line and follow the part when it moves. Make Pattern turns them about a world axis through the origin", onclick: () => { this.axisSource = inst.id; this.setTool("axis"); } }, "Pick Axis")));
+      }
       el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "pattern-go", title: "Copies that follow this part when it moves, is mated or is replaced", onclick: () => {
         const spec: PatternSpec = f.kind === "line"
           ? { kind: "line", dir: AXIS[f.axis], count: f.count, spacing: f.spacing, ...(f.grid ? { dir2: AXIS[f.axis2], count2: f.count2, spacing2: f.spacing2 } : {}) }

@@ -310,6 +310,70 @@ await step("a pattern follows its source, a copy can be dissolved, and a mirrore
   assert.equal(await st("a.asm.patterns === undefined"), true);
 });
 
+await step("Mirror About a Face, Pick Axis for a circular pattern, and the marks in the parts list", async () => {
+  const before = await st("a.asm.instances.length");
+  await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances[2].id); }); await settle(200);
+  // Mirror about the top face of the other bar: click the face in the view.
+  const top = await page.evaluate(() => {
+    const m = window.mill; const a = m.asm; const i = a.asm.instances[1];
+    const f = a.facesOf(i.id).find((q) => q.planar && q.n[2] > 0.999);
+    const w = [i.pos[0] + f.c[0], i.pos[1] + f.c[1], i.pos[2] + f.c[2]];
+    const p = m.viewer.project(w); const r = m.viewer.dom.getBoundingClientRect();
+    return { x: r.left + p[0], y: r.top + p[1], z: w[2] };
+  });
+  if (!(await page.locator('#inspector button[data-key="mirror-face"]').count())) { await page.locator('#inspector button[data-key="mirror"]').click(); await settle(150); }
+  await page.locator('#inspector button[data-key="mirror-face"]').click(); await settle(150);
+  assert.equal(await st("a.tool"), "mirror");
+  await page.mouse.move(top.x, top.y); await settle(150);
+  await page.mouse.click(top.x, top.y); await quiet();
+  assert.equal(await st("a.tool"), "move");
+  const mirrored = await st("a.asm.patterns.filter((p) => p.kind === 'mirror').map((p) => p.plane)");
+  assert.equal(mirrored.length, 1);
+  assert.ok(Math.abs(mirrored[0].n[2]) > 0.999 && Math.abs(mirrored[0].o[2] - top.z) < 1e-6, "the plane is the plane of the clicked face");
+  assert.equal(await st("a.asm.instances.length"), before + 1);
+  // The mirrored placement is marked in the list, with the name of the pattern in the tooltip.
+  await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances.find((i) => i.pattern).id); }); await settle(250);
+  assert.equal(await page.locator('#tree .tag[data-key="pattern-tag"]').count(), 1);
+  assert.match(await page.getAttribute('#tree .tag[data-key="pattern-tag"]', "title"), /Mirror: the mirror image of/);
+  // Pick Axis: a circular pattern about the center line of a round face of the plate.
+  await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances[2].id); }); await settle(200);
+  if (!(await page.locator('#inspector button[data-key="pattern-go"]').count())) { await page.locator('#inspector button[data-key="pattern"]').click(); await settle(150); }
+  await page.click('#pat-kind [data-v="circle"]'); await settle(150);
+  await page.locator('#inspector button[data-key="pattern-pick"]').click(); await settle(150);
+  assert.equal(await st("a.tool"), "axis");
+  const spots = await page.evaluate(() => {
+    const m = window.mill; const a = m.asm; const b = a.placedBoxOf(a.asm.instances[0]); const r = m.viewer.dom.getBoundingClientRect();
+    const xs = []; const ys = [];
+    for (const x of [b.min[0], b.max[0]]) for (const y of [b.min[1], b.max[1]]) for (const z of [b.min[2], b.max[2]]) { const p = m.viewer.project([x, y, z]); xs.push(r.left + p[0]); ys.push(r.top + p[1]); }
+    const out = []; const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    for (let i = 0; i <= 30; i++) for (let j = 0; j <= 30; j++) out.push([x0 + ((x1 - x0) * i) / 30, y0 + ((y1 - y0) * j) / 30]);
+    return out;
+  });
+  let picked = false;
+  for (const [x, y] of spots) {
+    await page.mouse.move(x, y);
+    if (await st("!!a.hoverFace && !!a.hoverFace.face.axis")) { await page.mouse.click(x, y); picked = true; break; }
+  }
+  assert.ok(picked, "a round face of the plate lies under the pointer somewhere");
+  await quiet();
+  assert.equal(await st("a.tool"), "move");
+  const circ = await st("a.asm.patterns.filter((p) => p.kind === 'circle').map((p) => p.axisOf.inst === a.asm.instances[0].id)");
+  assert.deepEqual(circ, [true]);
+  assert.equal(await st("a.asm.instances.length"), before + 1 + 2);
+  // Moving the plate moves the axis, and the copies turn about the new place.
+  const c0 = await st("a.asm.instances.filter((i) => i.pattern && a.asm.patterns.find((p) => p.id === i.pattern.id).kind === 'circle').map((i) => i.pos.slice())");
+  await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances[0].id); }); await settle(200);
+  const px = page.locator('#inspector input[data-key="p0"]');
+  const x0 = await st("a.asm.instances[0].pos[0]");
+  await px.fill(String(x0 + 30)); await px.press("Enter"); await quiet();
+  const c1 = await st("a.asm.instances.filter((i) => i.pattern && a.asm.patterns.find((p) => p.id === i.pattern.id).kind === 'circle').map((i) => i.pos.slice())");
+  assert.notDeepEqual(c1, c0);
+  await shot("assembly-4-axis");
+  for (let k = 0; k < 20 && (await st("a.asm.instances.length")) !== before; k++) { await page.keyboard.press("Meta+z"); await quiet(); }
+  assert.equal(await st("a.asm.instances.length"), before);
+  assert.equal(await st("a.asm.patterns === undefined"), true);
+});
+
 await step("the Colors list of the toolbar recolors the parts by position, in one undo step", async () => {
   // The Colors button opens the list of palettes and looks, the one in use marked; a second press closes the list.
   const current = async () => { await page.click("#colorsbtn"); await settle(150); const name = await page.textContent("#menu button.on span"); await page.click("#colorsbtn"); await settle(100); return name; };
