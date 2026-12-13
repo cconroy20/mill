@@ -1197,3 +1197,35 @@ test("the next revision: letters without I, O, Q, S, X and Z, AA after Y, and nu
   const seq = ["", "A", "H", "N", "R", "Y", "AA", "AY", "BA", "YY", "3", "b", "AI", "Rev 2"].map(nextRevision);
   assert.deepEqual(seq, ["A", "B", "J", "P", "T", "AA", "AB", "BA", "BB", "AAA", "4", "C", "", ""]);
 });
+
+test("common notes: units, filled-in values, and adding", async () => {
+  const { commonNotes, addNote, hasNote, convertNotes } = await import("../src/drawnotes-catalog.ts");
+  const ctx = { units: "mm" as const, partNumber: "mp-100", revision: "b", material: "6061-T6 Aluminum" };
+  const flat = (c: typeof ctx | { units: "inch"; partNumber: string; revision: string; material: string }) => Object.fromEntries(commonNotes(c).flatMap((g) => g.notes).map((n) => [n.id, n.text]));
+  const mm = flat(ctx);
+  const inch = flat({ ...ctx, units: "inch" });
+  assert.deepEqual(commonNotes(ctx).map((g) => g.group), ["Edges", "Finish", "Material and treatment", "Machining defaults", "Marking and inspection", "Threads and hardware"]);
+  assert.equal(mm["break-edges"], "BREAK ALL SHARP EDGES 0.25-0.5 MM.");
+  assert.equal(inch["break-edges"], "BREAK ALL SHARP EDGES .010-.020 IN [0.25-0.5].");
+  assert.match(mm["thread-class"], /6H/);
+  assert.match(inch["thread-class"], /2B/);
+  assert.match(mm.roughness, /RA 3\.2 µm/);
+  assert.match(inch.roughness, /125 µIN/);
+  // Values Mill knows.
+  assert.equal(mm.material, "MATERIAL: 6061-T6 ALUMINUM.");
+  assert.match(mm.mark, /PART NUMBER MP-100 AND REVISION B/);
+  const blank = flat({ ...ctx, partNumber: "", revision: "", material: "" });
+  assert.equal(blank.material, "MATERIAL PER TITLE BLOCK.");
+  assert.match(blank.mark, /^MARK PART NUMBER AND REVISION\./);
+  // No spelling outside American, and ids are unique.
+  const all = commonNotes(ctx).flatMap((g) => g.notes);
+  assert.equal(new Set(all.map((n) => n.id)).size, all.length);
+  // Adding skips a note that is already there; the text of a note converts with the units.
+  let g = addNote("", mm["deburr"]);
+  g = addNote(g, mm["break-edges"]);
+  assert.equal(addNote(g, mm["deburr"].toLowerCase()), g);
+  assert.ok(hasNote(g, mm["break-edges"]));
+  assert.equal(g.split("\n").length, 2);
+  const conv = convertNotes(g + "\nMY OWN NOTE.", ctx, { ...ctx, units: "inch" });
+  assert.ok(conv.includes(inch["break-edges"]) && conv.endsWith("MY OWN NOTE."));
+});

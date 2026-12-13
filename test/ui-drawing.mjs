@@ -351,6 +351,21 @@ await step("chamfer callout appears with a count and can be hidden", async () =>
   await page.click("#dd-close");
 });
 
+await step("the menu of common notes adds a note to the general notes and the sheet", async () => {
+  await openDialog();
+  await page.fill("#dd-gnotes", "ALL DIMENSIONS ARE IN MILLIMETERS."); await waitPreview();
+  await page.selectOption("#dd-notemenu", { label: "Break all sharp edges" }); await waitPreview();
+  const notes = await page.inputValue("#dd-gnotes");
+  assert.ok(notes.endsWith("\nBREAK ALL SHARP EDGES 0.25-0.5 MM."), notes);
+  assert.ok((await svgText()).includes("2. BREAK ALL SHARP EDGES 0.25-0.5 MM."), "the note is on the sheet");
+  assert.equal(await page.locator('#dd-notemenu option:checked').innerText(), "Add a common note...");
+  assert.equal(await page.locator('#dd-notemenu option[data-note-id="break-edges"]').isDisabled(), true, "a note in the list is disabled");
+  await page.click('#dd-units [data-v="inch"]'); await waitPreview();
+  assert.ok((await page.inputValue("#dd-gnotes")).includes("BREAK ALL SHARP EDGES .010-.020 IN [0.25-0.5]."), "the size follows the units");
+  await page.click('#dd-units [data-v="mm"]'); await waitPreview();
+  await page.click("#dd-close");
+});
+
 await step("shortcuts of the application stay out while the dialog is open", async () => {
   const before = await page.evaluate(() => window.mill.state.mode.kind);
   await openDialog();

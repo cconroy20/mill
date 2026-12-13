@@ -11,6 +11,8 @@ import { THREAD_NAMES } from "./holes.ts";
 import { DETAIL_LETTERS } from "./detail.ts";
 import { moveAlone, moveAll, ORTHO } from "./drawlayout.ts";
 import type { Ortho } from "./drawlayout.ts";
+import { addNote, commonNotes, convertNotes, hasNote } from "./drawnotes-catalog.ts";
+import type { NoteContext } from "./drawnotes-catalog.ts";
 
 /** A projected view that may be drawn at a scale of its own. */
 type BigView = keyof DrawingSettings["viewScales"];
@@ -974,6 +976,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   const setUnits = (u: DrawingSettings["units"]) =>
     change(() => {
       const was = st.units;
+      const ctxWas = noteContext();
       st.units = u;
       // The default class follows the units, and so does the note that names them.
       if (st.tolStyle === "block" && !TOL_CLASSES[u].includes(st.decimals)) st.decimals = u === "inch" ? 3 : 1;
@@ -981,12 +984,39 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         .split("\n")
         .map((t) => (t.trim().toUpperCase() === UNIT_NOTES[was] ? UNIT_NOTES[u] : t))
         .join("\n");
+      // A common note from the menu follows the units too.
+      st.generalNotes = convertNotes(st.generalNotes, ctxWas, noteContext());
       // The general tolerance follows the units while it is the default: ±0.1 mm becomes ±.005 in.
       if (st.tolerance.trim().toUpperCase() === TOL_NOTE_DEFAULT[was].toUpperCase()) st.tolerance = TOL_NOTE_DEFAULT[u];
     });
   const today = () => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  /** The part number, revision, material and units that the menu of common notes fills in. */
+  const noteContext = (): NoteContext => ({
+    units: st.units,
+    partNumber: st.number,
+    revision: st.revision || st.revisions[st.revisions.length - 1]?.rev || "",
+    material: asmItems ? "" : st.material === "none" ? "" : st.material || host.partMaterial() || "",
+  });
+  /** The menu of common notes: a choice adds the note to the general notes, and a note already there is disabled. */
+  const noteMenu = () => {
+    const ctx = noteContext();
+    const el = h("select", { id: "dd-notemenu", title: "Adds a common note to the general notes; the note can be edited afterward", onchange: () => {
+      const text = el.value;
+      if (!text) return;
+      change(() => (st.generalNotes = addNote(st.generalNotes, text)));
+      build();
+    } },
+    h("option", { value: "" }, "Add a common note..."),
+    ...commonNotes(ctx).map((g) => h("optgroup", { label: g.group },
+      ...g.notes.map((n) => h("option", { value: n.text, "data-note-id": n.id, disabled: hasNote(st.generalNotes, n.text) }, n.label)))));
+    return el as HTMLSelectElement;
+  };
+  /** Disables the choices of the menu whose note is already in the general notes (after the text was typed). */
+  const refreshNoteMenu = () => {
+    for (const o of side.querySelectorAll<HTMLOptionElement>("#dd-notemenu option[data-note-id]")) o.disabled = hasNote(st.generalNotes, o.value);
   };
   const nextRev = () => nextRevision(st.revisions[st.revisions.length - 1]?.rev ?? "");
   /** The tolerances of geometric tolerancing, shown in the drawing's units and kept in millimeters; an empty field is 0. */
@@ -1214,8 +1244,9 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       h("h4", {}, "Notes"),
       h("div", { class: "ddlg-note" },
         h("label", { for: "dd-gnotes" }, "General notes, one per line, numbered on the sheet"),
-        area("dd-gnotes", st.generalNotes, (v) => change(() => (st.generalNotes = v))),
+        area("dd-gnotes", st.generalNotes, (v) => { change(() => (st.generalNotes = v)); refreshNoteMenu(); }),
       ),
+      row("Common notes", noteMenu()),
       ...st.notes.map((n, i) =>
         h("div", { class: "ddlg-note", "data-note": String(i) },
           area(`dd-note${i}`, n.text, (v) => change(() => (st.notes[i].text = v))),
