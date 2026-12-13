@@ -518,3 +518,24 @@ test("a stack of 60 parts, each mated to the one below, is solved as one group: 
     near(pin, hole, 1e-5);
   }
 });
+
+test("long stacks of 320 and 1,000 parts, each mated to the one below, meet every mate in a short time", () => {
+  for (const n of [320, 1000]) {
+    const all = [inst("p0", [0, 0, 0], [0, 0, 0, 1], true)];
+    const mates: Mate[] = [];
+    for (let k = 1; k <= n; k++) {
+      all.push(inst(`p${k}`, [k * 3, -k, k * 12 + 5], axisQuat([1, 0, 0], 10 + k)));
+      mates.push(mate(`f${k}`, "flat", end(`p${k}`, "bottom"), end(`p${k - 1}`, "top")));
+      mates.push(mate(`a${k}`, "axis", end(`p${k}`, "pin"), end(`p${k - 1}`, "hole1")));
+    }
+    const t0 = Date.now();
+    const r = solveMates(all, mates, geomOf);
+    const ms = Date.now() - t0;
+    assert.deepEqual(r.errors, {}, `${n} parts`);
+    assert.ok(ms < 60_000, `${n} parts took ${ms} ms`);
+    for (let k = 1; k <= n; k++) {
+      near(rotate(all[k].quat, [0, 0, -1]), [0, 0, -1]);
+      near(world(all[k], [0, 0, 0]), world(all[k - 1], [10, 5, 10]), 1e-5);
+    }
+  }
+});
