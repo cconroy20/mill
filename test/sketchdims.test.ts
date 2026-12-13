@@ -400,3 +400,54 @@ test("concentric: a circle moves onto the center of another; a point and a slot 
   assert.equal(solveSketch([hole(1, 1)], []).dof, 2);
   assert.equal(solveSketch([hole(1, 1)], [{ ...base, id: "z", kind: "concentric", a: { kind: "origin" }, b: P(0, "center") }]).dof, 0);
 });
+
+/** A rounded tab: a line along the bottom, a half circle of radius 5 on the right, then the closing line. The arc is segment 102 of the path and edge 1 of the polygon. */
+const tabPath = (dx = 0): Profile => ({
+  type: "path",
+  pts: [{ id: 1, x: dx, y: 0 }, { id: 2, x: dx + 20, y: 0 }, { id: 3, x: dx + 20, y: 10 }, { id: 4, x: dx, y: 10 }],
+  segs: [{ id: 101, a: 1, b: 2 }, { id: 102, a: 2, b: 3, bulge: 1 }, { id: 103, a: 3, b: 4 }, { id: 104, a: 4, b: 1 }],
+  next: 200,
+});
+const tabPoly = (dx = 0): Profile => ({ type: "poly", pts: [[dx, 0], [dx + 20, 0], [dx + 20, 10], [dx, 10]], bulge: [0, 1, 0, 0] });
+
+test("concentric takes the arc of an outline, on a path and on a polygon", () => {
+  for (const tab of [tabPath, tabPoly]) {
+    const edge = tab === tabPath ? 102 : 1;
+    const arc = { kind: "profile", index: 1, at: `a${edge}` } as const;
+    // The arc center is at (20, 5).
+    near(anchorPoint([hole(0, 0), tab()], arc)![0], 20, 1e-9);
+    near(anchorPoint([hole(0, 0), tab()], arc)![1], 5, 1e-9);
+    // A hole moves onto the center of the arc.
+    let r = solveSketch([hole(3, 4), tab()], [{ ...base, id: "k", kind: "concentric", a: arc, b: P(0, "center") }]);
+    assert.deepEqual(r.problems, []);
+    assert.deepEqual([(r.profiles[0] as any).x, (r.profiles[0] as any).y], [20, 5]);
+    // The arc moves onto the center of a hole, and keeps its radius.
+    r = solveSketch([hole(30, 12), tab()], [{ ...base, id: "k", kind: "concentric", a: P(0, "center"), b: arc }]);
+    assert.deepEqual(r.problems, []);
+    const c = anchorPoint(r.profiles, arc)!;
+    near(c[0], 30, 1e-6);
+    near(c[1], 12, 1e-6);
+    // Two arcs of two outlines.
+    const other = { kind: "profile", index: 0, at: `a${edge}` } as const;
+    r = solveSketch([tab(), tab(50)], [{ ...base, id: "k", kind: "concentric", a: other, b: arc }]);
+    assert.deepEqual(r.problems, []);
+    near(anchorPoint(r.profiles, arc)![0], anchorPoint(r.profiles, other)![0], 1e-6);
+    near(anchorPoint(r.profiles, arc)![1], anchorPoint(r.profiles, other)![1], 1e-6);
+  }
+});
+
+test("midpoint takes the arc of an outline: a point goes halfway along the arc", () => {
+  for (const tab of [tabPath, tabPoly]) {
+    const edge = tab === tabPath ? 102 : 1;
+    const r = solveSketch([tab(), hole(3, 4)], [{ ...base, id: "m", kind: "midpoint", la: { index: 0, edge }, b: P(1, "center") }]);
+    assert.deepEqual(r.problems, []);
+    // The half circle bulges to the right, so its middle is at (25, 5).
+    near((r.profiles[1] as any).x, 25, 1e-9);
+    near((r.profiles[1] as any).y, 5, 1e-9);
+  }
+  // A line that is not there is a problem, as before.
+  const bad = solveSketch([tabPath(), hole()], [{ ...base, id: "m", kind: "midpoint", la: { index: 0, edge: 101 }, b: P(1, "center") }]);
+  assert.deepEqual(bad.problems, []);
+  const gone = solveSketch([tabPath(), hole()], [{ ...base, id: "m", kind: "midpoint", la: { index: 0, edge: 999 }, b: P(1, "center") }]);
+  assert.equal(gone.problems.length, 1);
+});

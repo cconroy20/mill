@@ -43,13 +43,15 @@ function atText(at: string): string {
       return `vertex ${k + 1}`;
     case "m":
       return `edge ${k + 1} middle`;
+    case "a":
+      return `edge ${k + 1} arc center`;
   }
   return at;
 }
 
 export function anchorText(profiles: Profile[], a: Anchor): string {
   if (a.kind === "origin") return "origin";
-  if (profiles[a.index]?.type === "path" && (a.at[0] === "v" || a.at[0] === "m")) return `${shapeName(profiles, a.index)} ${a.at[0] === "v" ? "point" : "segment"} ${a.at.slice(1)}${a.at[0] === "m" ? " middle" : ""}`;
+  if (profiles[a.index]?.type === "path" && (a.at[0] === "v" || a.at[0] === "m" || a.at[0] === "a")) return `${shapeName(profiles, a.index)} ${a.at[0] === "v" ? "point" : "segment"} ${a.at.slice(1)}${a.at[0] === "m" ? " middle" : a.at[0] === "a" ? " arc center" : ""}`;
   return `${shapeName(profiles, a.index)} ${atText(a.at)}`;
 }
 

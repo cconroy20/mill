@@ -1646,9 +1646,9 @@ export class Sketcher {
       case "collinear":
         return { line: true };
       case "midpoint":
-        return first ? (first.t === "line" ? { pt: true } : { line: true }) : { pt: true, line: true };
+        return first ? (first.t === "pt" ? { line: true, arc: true } : { pt: true }) : { pt: true, line: true, arc: true };
       case "concentric":
-        return { rim: true, pt: true };
+        return { rim: true, pt: true, arc: true };
       case "tangent":
         return !first ? { line: true, rim: true, arc: true } : first.t === "line" ? { rim: true, arc: true } : { line: true };
       case "equal":
@@ -1679,9 +1679,9 @@ export class Sketcher {
       case "collinear":
         return n ? "Pick the line that moves" : "Pick the first line";
       case "midpoint":
-        return n ? (this.picks[0].t === "line" ? "Pick the point that goes to the middle" : "Pick the line") : "Pick a line, or the point that goes to its middle";
+        return n ? (this.picks[0].t === "pt" ? "Pick the line or arc" : "Pick the point that goes to the middle") : "Pick a line or an arc, or the point that goes to its middle";
       case "concentric":
-        return n ? "Pick the circle or point that moves" : "Pick a circle, a slot end or a point";
+        return n ? "Pick the circle or point that moves" : "Pick a circle, an arc of an outline, a slot end or a point";
       case "tangent":
         return n ? (this.picks[0].t === "arc" ? "Pick the line next to the arc" : this.picks[0].t === "line" ? "Pick a circle, or the arc next to the line" : "Pick the line") : "Pick a line, a circle or an arc edge";
       case "equal":
@@ -1832,7 +1832,7 @@ export class Sketcher {
       this.addDim(d);
     };
     const same = (p: Pick, q: Pick) =>
-      p.t === "pt" ? q.t === "pt" && p.anchor.kind === q.anchor.kind && (p.anchor.kind === "origin" || (q.anchor.kind === "profile" && p.anchor.index === q.anchor.index && p.anchor.at === q.anchor.at)) : p.t === "line" ? q.t === "line" && p.index === q.index && p.edge === q.edge : q.t === "rim" && p.index === q.index;
+      p.t === "pt" ? q.t === "pt" && p.anchor.kind === q.anchor.kind && (p.anchor.kind === "origin" || (q.anchor.kind === "profile" && p.anchor.index === q.anchor.index && p.anchor.at === q.anchor.at)) : p.t === "line" || p.t === "arc" ? q.t === p.t && p.index === (q as typeof p).index && p.edge === (q as typeof p).edge : q.t === "rim" && p.index === q.index;
     switch (this.tool) {
       case "coincident":
       case "symmetric":
@@ -1895,15 +1895,15 @@ export class Sketcher {
         return;
       }
       case "midpoint": {
-        // A line and a point, in either order: the point goes to the middle of the line.
+        // A line or an arc and a point, in either order: the point goes to the middle of the line, or halfway along the arc.
         if (!first) {
           this.picks = [h];
           this.render();
           return;
         }
-        const ln = first.t === "line" ? first : h;
+        const ln = first.t === "pt" ? h : first;
         const pt = first.t === "pt" ? first : h;
-        if (ln.t !== "line" || pt.t !== "pt") return;
+        if ((ln.t !== "line" && ln.t !== "arc") || pt.t !== "pt") return;
         if (pt.anchor.kind === "profile" && pt.anchor.index === ln.index) {
           const [e0, e1] = this.lineAnchors(ln.index, ln.edge);
           if ([e0, e1].some((e) => e.kind === "profile" && pt.anchor.kind === "profile" && e.at === pt.anchor.at)) {
@@ -1915,8 +1915,8 @@ export class Sketcher {
         return;
       }
       case "concentric": {
-        // A circle, a slot end or a point, twice: the second shape moves its center onto the center of the first.
-        const anchorOf = (q: Pick): Anchor | null => (q.t === "pt" ? q.anchor : q.t === "rim" ? { kind: "profile", index: q.index, at: q.end } : null);
+        // A circle, an arc of an outline, a slot end or a point, twice: the second shape moves its center onto the center of the first.
+        const anchorOf = (q: Pick): Anchor | null => (q.t === "pt" ? q.anchor : q.t === "rim" ? { kind: "profile", index: q.index, at: q.end } : q.t === "arc" ? { kind: "profile", index: q.index, at: `a${q.edge}` } : null);
         const b = anchorOf(h);
         if (!b) return;
         if (!first) {

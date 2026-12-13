@@ -154,7 +154,7 @@ interface FeatureBase {
  *   v0..vN            polygon vertices
  *   m0..mN            midpoints of the polygon edges (edge k runs from vertex k to vertex k + 1)
  */
-export type AnchorAt = "center" | "left" | "right" | "top" | "bottom" | "p1" | "p2" | `c${number}` | `e${number}` | `v${number}` | `m${number}`;
+export type AnchorAt = "center" | "left" | "right" | "top" | "bottom" | "p1" | "p2" | `c${number}` | `e${number}` | `v${number}` | `m${number}` | `a${number}`;
 export type Anchor = { kind: "origin" } | { kind: "profile"; index: number; at: AnchorAt };
 
 /** A straight line on a shape: rectangle edge 0..3 (bottom, right, top, left), polygon edge k, or the axis of a slot (edge 0). */
@@ -177,8 +177,8 @@ export type DimKind =
   | "online" // point b lies on line la (extended as far as needed)
   | "angle" // angle of line la from the sketch x axis = value (degrees), or from la to lb if lb is given
   | "coincident" // b sits on a
-  | "concentric" // b sits on a, where both are centers of circles or slot ends (or one is a point)
-  | "midpoint" // point b sits at the middle of line la
+  | "concentric" // b sits on a, where both are centers of circles, slot ends or arcs of an outline (or one is a point)
+  | "midpoint" // point b sits at the middle of line la, or of the arc la (the point of the arc halfway along it)
   | "collinear" // line lb lies on the infinite line of la
   | "horizontal" // a and b share a y coordinate
   | "vertical" // a and b share an x coordinate
