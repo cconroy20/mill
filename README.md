@@ -30,7 +30,9 @@ The app contains the geometry kernel. No other software is required. The apps ar
 - Windows. Run the installer. At "Windows protected your PC", click More info, then Run anyway.
 - Linux. Run `sudo apt install ./Mill-linux-amd64.deb`, or make the AppImage executable with `chmod +x` and run the file.
 
-The Mac build is the one in daily use. The Windows and Linux builds pass the same tests on GitHub but have had little use on real machines. Each launch writes a log. Window > Show Log Folder opens the folder. In the logs, the kind of a file stands in for its path and name. An error message can still quote the name of a feature or a part. The crash reports, in the crashes folder, hold the memory of Mill at the time of a crash and can name files. Mill sends nothing anywhere. To report a problem, send the newest log.
+Mill > Check for Updates (Window > Check for Updates on Windows and Linux) asks GitHub for the newest release and compares the version number with the copy in use. A newer release opens in the browser. Mill asks only when the menu item is chosen.
+
+The Mac build is the one in daily use. The Windows and Linux builds pass the same tests on GitHub but have had little use on real machines. Each launch writes a log. Window > Show Log Folder opens the folder. In the logs, the kind of a file stands in for its path and name. An error message can still quote the name of a feature or a part. The crash reports, in the crashes folder, hold the memory of Mill at the time of a crash and can name files. Mill sends no logs or crash reports anywhere. To report a problem, send the newest log.
 
 ## Parts
 

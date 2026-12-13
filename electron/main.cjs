@@ -11,6 +11,7 @@ if (HIDDEN) {
 const { isShared, readShared, writeShared } = require("./shared-copy.cjs");
 const { openVendorPart } = require("./vendors.cjs");
 const applog = require("./applog.cjs");
+const updates = require("./updates.cjs");
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -200,14 +201,34 @@ const ASSEMBLY_EXPORTS = [
   ["Parts List CSV…", "bom"],
 ];
 
+/** Check for Updates: asks GitHub for the newest release and says whether this copy is behind it. */
+let updateCheck = null;
+async function checkForUpdates() {
+  if (updateCheck) return updateCheck; // a second click while the first check runs waits for that answer
+  updateCheck = (async () => {
+    const r = await updates.checkForUpdates(app.getVersion(), (url, opts) => net.fetch(url, opts));
+    applog.line("main", r.state === "error" ? `update check: ${r.reason}` : `update check: the latest release is ${r.latest}, this is ${r.current}`);
+    const m = updates.updateMessage(r);
+    const box = { type: r.state === "error" ? "warning" : "info", message: m.message, detail: m.detail, buttons: m.buttons, defaultId: 0, cancelId: m.buttons.length - 1 };
+    const { response } = await (win && !win.isDestroyed() ? dialog.showMessageBox(win, box) : dialog.showMessageBox(box));
+    if (response === 0 && m.open) shell.openExternal(m.open);
+    return r;
+  })().finally(() => (updateCheck = null));
+  return updateCheck;
+}
+
 function buildMenu() {
   const isMac = process.platform === "darwin";
+  const updateItem = { id: "check-updates", label: "Check for Updates…", click: () => void checkForUpdates() };
   const cmd = (label, command, accelerator, arg) => ({ label, accelerator, click: () => send(command, arg) });
   const exportItems = (exportState.twod ? TWOD_EXPORTS : exportState.assembly ? ASSEMBLY_EXPORTS : PART_EXPORTS).map((e) =>
     e ? { label: e[0], enabled: !exportState.on || exportState.on.includes(e[1]), click: () => send("export", e[1]) } : { type: "separator" },
   );
   const template = [
-    ...(isMac ? [{ role: "appMenu" }] : []),
+    // The stock application menu, with Check for Updates under About as on other Mac programs.
+    ...(isMac
+      ? [{ role: "appMenu", submenu: [{ role: "about" }, updateItem, { type: "separator" }, { role: "services" }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { role: "quit" }] }]
+      : []),
     {
       label: "File",
       submenu: [
@@ -281,7 +302,7 @@ function buildMenu() {
     },
     { label: "Export", submenu: exportItems },
     // Not the stock window menu: its Close Window would take Cmd+W, which closes a tab here.
-    { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }, ...(isMac ? [{ type: "separator" }, { role: "front" }] : []), { type: "separator" }, cmd("Help", "help"), cmd("Quick Tutorial", "tutorial"), cmd("Make a Part", "parttour"), { type: "separator" }, { label: "Show Log Folder", click: () => shell.openPath(applog.dir || app.getPath("userData")) }] },
+    { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }, ...(isMac ? [{ type: "separator" }, { role: "front" }] : []), { type: "separator" }, cmd("Help", "help"), cmd("Quick Tutorial", "tutorial"), cmd("Make a Part", "parttour"), ...(isMac ? [] : [updateItem]), { type: "separator" }, { label: "Show Log Folder", click: () => shell.openPath(applog.dir || app.getPath("userData")) }] },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }

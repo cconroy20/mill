@@ -56,6 +56,10 @@ if [ "$1" != "--no-dist" ]; then
   node test/electron-vendor.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-vendor.log 2>&1; rc=$?
   tail -1 /tmp/mill-electron-vendor.log
   note desktop-vendor-part $rc
+  # Check for Updates: the newest release from a local stand-in for GitHub, the message box and the release page opened.
+  node test/electron-updates.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-updates.log 2>&1; rc=$?
+  tail -1 /tmp/mill-electron-updates.log
+  note desktop-check-updates $rc
   # The built-in kernel still starts when the native one is switched off.
   MILL_KERNEL=wasm node test/electron-smoke.mjs > /tmp/mill-electron-wasm.log 2>&1; rc=$?
   tail -1 /tmp/mill-electron-wasm.log
