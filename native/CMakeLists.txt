@@ -25,7 +25,7 @@ target_compile_definitions(millkernel PRIVATE NAPI_VERSION=8 NAPI_CPP_EXCEPTIONS
 target_link_directories(millkernel PRIVATE ${OpenCASCADE_LIBRARY_DIR})
 target_link_libraries(millkernel PRIVATE
   TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKBO TKBool TKFillet TKOffset
-  TKShHealing TKMesh TKHLR TKXSBase TKDESTEP TKDE TKCDF TKLCAF TKXCAF TKCAF)
+  TKShHealing TKMesh TKHLR TKXSBase TKDESTEP TKDEIGES TKDE TKCDF TKLCAF TKXCAF TKCAF)
 if(APPLE)
   # The symbols of Node itself are found when the add-on is loaded.
   target_link_options(millkernel PRIVATE -undefined dynamic_lookup)

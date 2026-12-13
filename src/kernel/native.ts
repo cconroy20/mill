@@ -404,9 +404,23 @@ export function makeNative(k: Addon) {
     importSTEP: async (blob: Blob): Promise<Shape> => new Shape(k.readStep(await blob.text())),
     // The desktop app reads a STEP file of any size from disk, and keeps part geometry in a cache of binary files.
     importSTEPFile: (path: string): Shape => new Shape(k.readStepFile(path)),
+    // STEP through XCAF (a newer add-on only): the shape as importSTEP gives it, with the names, structure and colors of the products on `wrapped.xcaf`.
+    ...(typeof k.readStepXcaf === "function"
+      ? {
+          importSTEPXcaf: async (blob: Blob): Promise<Shape> => new Shape(k.readStepXcaf(await blob.text(), false)),
+          importSTEPFileXcaf: (path: string): Shape => new Shape(k.readStepXcaf(path, true)),
+        }
+      : {}),
+    // IGES (a newer add-on only).
+    ...(typeof k.readIges === "function"
+      ? {
+          importIGES: async (blob: Blob): Promise<Shape> => new Shape(k.readIges(await blob.text())),
+          exportIGES: (items: { shape: Shape }[]): Blob => new Blob([k.writeIges(items.map((i) => i.shape.wrapped))], { type: "application/iges" }),
+        }
+      : {}),
     readShapeFile: (path: string): Shape => new Shape(k.readShapeFile(path)),
     writeShapeFile: (s: Shape, path: string): void => k.writeShapeFile(s.wrapped, path),
-    exportSTEP: (items: { shape: Shape; name?: string; color?: string }[]): Blob => new Blob([k.writeStepNamed(items.map((i) => ({ shape: i.shape.wrapped, name: i.name, color: i.color })))], { type: "application/STEP" }),
+    exportSTEP: (items: { shape: Shape; name?: string; color?: string; faceColors?: { face: number; color: string }[] }[]): Blob => new Blob([k.writeStepNamed(items.map((i) => ({ shape: i.shape.wrapped, name: i.name, color: i.color, faceColors: i.faceColors })))], { type: "application/STEP" }),
     ProjectionCamera,
     drawProjection,
     // An add-on built before the polygonal projection has none: the drawing then uses drawProjection.

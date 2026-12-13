@@ -7,6 +7,15 @@
 #include <TopTools_FormatVersion.hxx>
 #include <STEPControl_Reader.hxx>
 #include <STEPControl_Writer.hxx>
+#include <STEPCAFControl_Reader.hxx>
+#include <IGESControl_Reader.hxx>
+#include <IGESControl_Writer.hxx>
+#include <TDF_Label.hxx>
+#include <TDF_LabelSequence.hxx>
+#include <TDF_ChildIterator.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopExp.hxx>
+#include <unordered_map>
 #include <Quantity_Color.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <TCollection_ExtendedString.hxx>
@@ -26,6 +35,12 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Iterator.hxx>
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <vector>
 
@@ -210,7 +225,7 @@ static Napi::Value WriteStep(const Napi::CallbackInfo& info) {
   });
 }
 
-// writeStepNamed(items): one STEP file of several shapes, each { shape, name, color? } with the color as "#rrggbb".
+// writeStepNamed(items): one STEP file of several shapes, each { shape, name, color?, faceColors? } with the color as "#rrggbb".
 static Napi::Value WriteStepNamed(const Napi::CallbackInfo& info) {
   return guarded(info, [&]() -> Napi::Value {
     Napi::Env env = info.Env();
@@ -225,11 +240,25 @@ static Napi::Value WriteStepNamed(const Napi::CallbackInfo& info) {
         const std::string name = it.Get("name").As<Napi::String>().Utf8Value();
         TDataStd_Name::Set(label, TCollection_ExtendedString(name.c_str(), true));
       }
-      if (it.Get("color").IsString()) {
-        const std::string hex = it.Get("color").As<Napi::String>().Utf8Value();
-        if (hex.size() == 7 && hex[0] == '#') {
-          const auto ch = [&](int k) { return std::stoi(hex.substr(1 + 2 * k, 2), nullptr, 16) / 255.0; };
-          colors->SetColor(label, Quantity_Color(ch(0), ch(1), ch(2), Quantity_TOC_sRGB), XCAFDoc_ColorSurf);
+      const auto rgb = [](const std::string& hex, Quantity_Color& out) {
+        if (hex.size() != 7 || hex[0] != '#') return false;
+        const auto ch = [&](int k) { return std::stoi(hex.substr(1 + 2 * k, 2), nullptr, 16) / 255.0; };
+        out = Quantity_Color(ch(0), ch(1), ch(2), Quantity_TOC_sRGB);
+        return true;
+      };
+      Quantity_Color c;
+      if (it.Get("color").IsString() && rgb(it.Get("color").As<Napi::String>().Utf8Value(), c)) colors->SetColor(label, c, XCAFDoc_ColorSurf);
+      // faceColors: [{ face, color }], the face by its place (from 1) among the faces of the shape.
+      if (it.Get("faceColors").IsArray()) {
+        TopTools_IndexedMapOfShape faces;
+        TopExp::MapShapes(ShapeObj::Of(it.Get("shape")), TopAbs_FACE, faces);
+        Napi::Array fc = it.Get("faceColors").As<Napi::Array>();
+        for (uint32_t k = 0; k < fc.Length(); k++) {
+          Napi::Object f = fc.Get(k).As<Napi::Object>();
+          const int n = f.Get("face").As<Napi::Number>().Int32Value();
+          if (n < 1 || n > faces.Extent() || !f.Get("color").IsString() || !rgb(f.Get("color").As<Napi::String>().Utf8Value(), c)) continue;
+          TDF_Label sub = shapes->AddSubShape(label, faces(n));
+          if (!sub.IsNull()) colors->SetColor(sub, c, XCAFDoc_ColorSurf);
         }
       }
     }
@@ -239,6 +268,262 @@ static Napi::Value WriteStepNamed(const Napi::CallbackInfo& info) {
     if (!writer.Transfer(doc, STEPControl_AsIs)) throw Napi::Error::New(env, "The assembly could not be written as STEP");
     std::ostringstream out;
     if (writer.ChangeWriter().WriteStream(out) != IFSelect_RetDone) throw Napi::Error::New(env, "The STEP file could not be written");
+    return Napi::String::New(env, out.str());
+  });
+}
+
+
+// ---------- STEP through XCAF ----------
+// The XCAF reader gives what the plain reader leaves out: the name of each product, the structure of the assemblies
+// (which product is placed inside which) and the colors of solids and faces. readStepXcaf returns the same shape as
+// readStep, with a table of the products of the file. The program matches the table to the solids it finds in the
+// shape (stepnames.ts, fromXcaf).
+
+struct Product {
+  std::string name;
+  std::vector<int> children; // the products placed inside this one, in the order of the file (a product placed twice is listed twice)
+  struct Solid {
+    int faces = 0;
+    std::string color; // "#rrggbb", or empty
+  };
+  std::vector<Solid> solids;
+  double uses = 0; // how many times the product is placed in the whole (1 for a product at the top)
+};
+
+static std::string hexOf(const Quantity_Color& c) {
+  Standard_Real r, g, b;
+  c.Values(r, g, b, Quantity_TOC_sRGB);
+  char buf[8];
+  const auto q = [](double v) { return (int)std::lround(std::min(1.0, std::max(0.0, v)) * 255); };
+  snprintf(buf, sizeof buf, "#%02x%02x%02x", q(r), q(g), q(b));
+  return buf;
+}
+
+static std::string nameOf(const TDF_Label& label) {
+  Handle(TDataStd_Name) n;
+  if (!label.FindAttribute(TDataStd_Name::GetID(), n)) return "";
+  const TCollection_ExtendedString& ext = n->Get();
+  const Standard_Integer len = ext.LengthOfCString();
+  std::vector<char> buf(len + 1, 0);
+  Standard_PCharacter p = buf.data();
+  ext.ToUTF8CString(p);
+  return std::string(buf.data(), len);
+}
+
+struct XcafTable {
+  Handle(XCAFDoc_ShapeTool) shapes;
+  Handle(XCAFDoc_ColorTool) colors;
+  std::vector<Product> products;
+  std::unordered_map<TDF_Label, int> ids;
+  std::vector<int> order; // each product after the products placed inside it
+
+  bool colorOf(const TDF_Label& l, std::string& out) {
+    Quantity_Color c;
+    if (colors->GetColor(l, XCAFDoc_ColorSurf, c) || colors->GetColor(l, XCAFDoc_ColorGen, c) || colors->GetColor(l, XCAFDoc_ColorCurv, c)) {
+      out = hexOf(c);
+      return true;
+    }
+    return false;
+  }
+
+  int visit(const TDF_Label& l, int depth) {
+    auto it = ids.find(l);
+    if (it != ids.end()) return it->second;
+    const int id = (int)products.size();
+    ids[l] = id;
+    products.emplace_back();
+    products[id].name = nameOf(l);
+    if (shapes->IsAssembly(l) && depth < 200) {
+      TDF_LabelSequence comps;
+      shapes->GetComponents(l, comps);
+      std::vector<int> kids;
+      for (Standard_Integer i = 1; i <= comps.Length(); i++) {
+        TDF_Label ref;
+        if (shapes->GetReferredShape(comps.Value(i), ref)) kids.push_back(visit(ref, depth + 1));
+      }
+      products[id].children = kids;
+    } else {
+      solidsOf(l, id);
+    }
+    order.push_back(id);
+    return id;
+  }
+
+  // The solids of a simple shape, each with its number of faces and its color: its own, or else the color most of its faces have.
+  void solidsOf(const TDF_Label& l, int id) {
+    TopoDS_Shape shape = shapes->GetShape(l);
+    if (shape.IsNull()) return;
+    // Colors on the parts of this shape: its solids and faces carry labels below it.
+    NCollection_DataMap<TopoDS_Shape, std::string, TopTools_ShapeMapHasher> below;
+    for (TDF_ChildIterator ch(l); ch.More(); ch.Next()) {
+      TopoDS_Shape sub;
+      if (!shapes->GetShape(ch.Value(), sub)) continue;
+      std::string c;
+      if (colorOf(ch.Value(), c)) below.Bind(sub, c);
+    }
+    std::string whole;
+    const bool wholeColor = colorOf(l, whole);
+    for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
+      Product::Solid s;
+      TopTools_IndexedMapOfShape faces;
+      TopExp::MapShapes(ex.Current(), TopAbs_FACE, faces);
+      s.faces = faces.Extent();
+      if (below.IsBound(ex.Current())) s.color = below.Find(ex.Current());
+      else {
+        std::map<std::string, int> seen;
+        for (int k = 1; k <= faces.Extent(); k++)
+          if (below.IsBound(faces(k))) seen[below.Find(faces(k))]++;
+        std::string best;
+        int most = 0;
+        for (auto& kv : seen)
+          if (kv.second > most) most = kv.second, best = kv.first;
+        // Faces of one color on a part of other faces: the part takes the color only if the color covers most of it.
+        if (most * 2 > s.faces) s.color = best;
+        else if (wholeColor) s.color = whole;
+      }
+      products[id].solids.push_back(s);
+    }
+  }
+};
+
+static Napi::Value xcafTable(Napi::Env env, const Handle(TDocStd_Document)& doc, XcafTable& t, TopoDS_Shape& all) {
+  t.shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+  t.colors = XCAFDoc_DocumentTool::ColorTool(doc->Main());
+  TDF_LabelSequence frees;
+  t.shapes->GetFreeShapes(frees);
+  if (frees.IsEmpty()) throw Napi::Error::New(env, "The STEP file holds no solid");
+  std::vector<int> tops;
+  for (Standard_Integer i = 1; i <= frees.Length(); i++) tops.push_back(t.visit(frees.Value(i), 0));
+  if (frees.Length() == 1) all = t.shapes->GetShape(frees.Value(1));
+  else {
+    BRep_Builder b;
+    TopoDS_Compound c;
+    b.MakeCompound(c);
+    for (Standard_Integer i = 1; i <= frees.Length(); i++) b.Add(c, t.shapes->GetShape(frees.Value(i)));
+    all = c;
+  }
+  // Placements: a product at the top is placed once; each component adds the placements of the assembly that holds it.
+  // `order` lists a product after everything it places, so the walk from the end meets an assembly before its parts.
+  for (int id : tops) t.products[id].uses += 1;
+  for (auto r = t.order.rbegin(); r != t.order.rend(); ++r)
+    for (int c : t.products[*r].children) t.products[c].uses += t.products[*r].uses;
+  // The top assembly: of the products at the top that place others, the one with most components.
+  int top = -1;
+  size_t most = 0;
+  for (int id : tops)
+    if (!t.products[id].children.empty() && t.products[id].children.size() > most) most = t.products[id].children.size(), top = id;
+  Napi::Object out = Napi::Object::New(env);
+  Napi::Array list = Napi::Array::New(env, t.products.size());
+  for (size_t i = 0; i < t.products.size(); i++) {
+    const Product& p = t.products[i];
+    Napi::Object o = Napi::Object::New(env);
+    o.Set("name", Napi::String::New(env, p.name));
+    o.Set("uses", Napi::Number::New(env, p.uses));
+    Napi::Array kids = Napi::Array::New(env, p.children.size());
+    for (size_t k = 0; k < p.children.size(); k++) kids.Set((uint32_t)k, Napi::Number::New(env, p.children[k]));
+    o.Set("children", kids);
+    Napi::Array sol = Napi::Array::New(env, p.solids.size());
+    for (size_t k = 0; k < p.solids.size(); k++) {
+      Napi::Object so = Napi::Object::New(env);
+      so.Set("faces", Napi::Number::New(env, p.solids[k].faces));
+      if (!p.solids[k].color.empty()) so.Set("color", Napi::String::New(env, p.solids[k].color));
+      sol.Set((uint32_t)k, so);
+    }
+    o.Set("solids", sol);
+    list.Set((uint32_t)i, o);
+  }
+  out.Set("products", list);
+  out.Set("top", Napi::Number::New(env, top));
+  return out;
+}
+
+// readStepXcaf(text or buffer, fromFile): as readStep (or readStepFile with `fromFile` true, the first argument then
+// being the path), with the property `xcaf` on the shape: { products, top } as described above.
+static Napi::Value ReadStepXcaf(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    Napi::Env env = info.Env();
+    const bool fromFile = info.Length() > 1 && info[1].IsBoolean() && info[1].As<Napi::Boolean>().Value();
+    Handle(TDocStd_Document) doc = new TDocStd_Document("XmlXCAF");
+    STEPCAFControl_Reader reader;
+    reader.SetColorMode(true);
+    reader.SetNameMode(true);
+    reader.SetLayerMode(false);
+    reader.SetPropsMode(false);
+    reader.SetMatMode(false);
+    reader.SetGDTMode(false);
+    reader.SetViewMode(false);
+    reader.SetSHUOMode(false);
+    IFSelect_ReturnStatus status;
+    if (fromFile) status = reader.ReadFile(info[0].As<Napi::String>().Utf8Value().c_str());
+    else {
+      std::string text;
+      if (info[0].IsBuffer()) {
+        Napi::Buffer<char> b = info[0].As<Napi::Buffer<char>>();
+        text.assign(b.Data(), b.Length());
+      } else text = info[0].As<Napi::String>().Utf8Value();
+      std::istringstream in(text);
+      status = reader.ReadStream("mill.step", in);
+    }
+    if (status != IFSelect_RetDone) throw Napi::Error::New(env, "The STEP file could not be read");
+    if (!reader.Transfer(doc)) throw Napi::Error::New(env, "The STEP file holds no solid");
+    XcafTable table;
+    TopoDS_Shape all;
+    Napi::Value xc = xcafTable(env, doc, table, all);
+    if (all.IsNull()) throw Napi::Error::New(env, "The STEP file holds no solid");
+    Napi::Value v = healedShape(env, all);
+    v.As<Napi::Object>().Set("xcaf", xc);
+    return v;
+  });
+}
+
+// ---------- IGES ----------
+
+// readIges(text or buffer): the shape in an IGES file, in millimeters, with surfaces made into solids where they close.
+static Napi::Value ReadIges(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    Napi::Env env = info.Env();
+    std::string text;
+    if (info[0].IsBuffer()) {
+      Napi::Buffer<char> b = info[0].As<Napi::Buffer<char>>();
+      text.assign(b.Data(), b.Length());
+    } else text = info[0].As<Napi::String>().Utf8Value();
+    // The IGES reader takes a file name: the text goes to a file of the temporary folder for the read.
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / ("mill-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".igs");
+    {
+      std::ofstream out(file, std::ios::binary);
+      out.write(text.data(), (std::streamsize)text.size());
+      if (!out) throw Napi::Error::New(env, "The IGES file could not be read: no room in the temporary folder");
+    }
+    IGESControl_Reader reader;
+    IFSelect_ReturnStatus st;
+    try {
+      st = reader.ReadFile(file.string().c_str());
+    } catch (...) {
+      std::error_code ec;
+      std::filesystem::remove(file, ec);
+      throw;
+    }
+    std::error_code ec;
+    std::filesystem::remove(file, ec);
+    if (st != IFSelect_RetDone) throw Napi::Error::New(env, "The IGES file could not be read");
+    reader.TransferRoots();
+    TopoDS_Shape shape = reader.OneShape();
+    if (shape.IsNull()) throw Napi::Error::New(env, "The IGES file holds no solid and no surface");
+    return healedShape(env, shape);
+  });
+}
+
+// writeIges(shapes): the text of an IGES file with the shapes as solids (BRep entities), in millimeters.
+static Napi::Value WriteIges(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    Napi::Env env = info.Env();
+    IGESControl_Writer writer("MM", 1);
+    Napi::Array items = info[0].As<Napi::Array>();
+    for (uint32_t i = 0; i < items.Length(); i++)
+      if (!writer.AddShape(ShapeObj::Of(items.Get(i)))) throw Napi::Error::New(env, "A shape could not be written as IGES");
+    writer.ComputeModel();
+    std::ostringstream out;
+    if (!writer.Write(out)) throw Napi::Error::New(env, "The IGES file could not be written");
     return Napi::String::New(env, out.str());
   });
 }
@@ -296,4 +581,7 @@ void initExchange(Napi::Env env, Napi::Object exports) {
   addFn(env, exports, "readStepFile", ReadStepFile);
   addFn(env, exports, "writeStep", WriteStep);
   addFn(env, exports, "writeStepNamed", WriteStepNamed);
+  addFn(env, exports, "readStepXcaf", ReadStepXcaf);
+  addFn(env, exports, "readIges", ReadIges);
+  addFn(env, exports, "writeIges", WriteIges);
 }

@@ -69,6 +69,7 @@ import { partProblem } from "./model.ts";
 import { chamferNotes, holeNotes } from "./holes.ts";
 import { setTourPace, startTour, tour, tourAsm, tourPart } from "./tours/index.ts";
 import { refreshAssist, setAssistAsk, startAssist, toggleAssist } from "./assistbox.ts";
+import { isIges, stepNameOfIges } from "./iges.ts";
 import { holesNote, importHoles, isSldprt, largeStepPath, openFile, sldprtToAssembly } from "./opening.ts";
 import { closeMenu, exportFile, openExportMenu, printPanel, syncExportMenu, togglePrint } from "./exports.ts";
 import { datumMenu, lineEdge, pickDatumAt, planesWanted, sheetMenu, showDatumsOf, toolOrient, toolPushPull } from "./refgeom.ts";
@@ -2880,6 +2881,11 @@ function stepHasManySolids(text: string): boolean {
 /** Open a part file, or bring in a STEP file as the base solid (or as an added body if a part is open). `note`
  *  follows "Imported <name>" in the message. */
 function openText(name: string, text: string, filePath: string | null = null, note = ""): void {
+  // An IGES file is turned into STEP text by the native kernel, and opens as a STEP file does.
+  if (isIges(name, text)) {
+    void kernel.igesToSTEP(text).then((step) => openText(stepNameOfIges(name), step, null, `${note} from IGES`), (err: any) => toast(String(err?.message ?? err), 6000));
+    return;
+  }
   try {
     // A file opens in its own tab; the tab in view is used only if that tab is an empty part.
     if (isAssemblyText(text)) {

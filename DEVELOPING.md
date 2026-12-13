@@ -16,7 +16,7 @@ npm run app            # build Mill and open the desktop app
 npm run dist           # package release/mac-arm64/Mill.app
 ```
 
-Without the native kernel, Mill uses a WebAssembly build of OpenCASCADE, which is slower and limited to STEP files below 30 MB.
+Without the native kernel, Mill uses a WebAssembly build of OpenCASCADE, which is slower and limited to STEP files below 30 MB. That build has no XCAF reader and no IGES classes: STEP names and structure are then read from the text of the file (`src/stepnames.ts`), and IGES import and export are off.
 
 ## Tests
 

@@ -19,11 +19,11 @@ import type { BuildResult } from "./engine.ts";
 import type { Feature } from "./model.ts";
 import { splitShape } from "./asmkernel.ts";
 import type { SplitStep } from "./asmkernel.ts";
-import { stepRecords, stepSolids, stepTree } from "./stepnames.ts";
+import { fromXcaf, stepRecords, stepSolids, stepTree } from "./stepnames.ts";
 import type { StepRecords } from "./stepnames.ts";
 
 /** Bump when the split of a file changes, so that files are split again. */
-const SPLIT_VERSION = 1;
+const SPLIT_VERSION = 2; // 2: names and colors from XCAF
 /** Bump when the build of a part for display changes (meshing, face data), so that old meshes are not used. */
 const MESH_VERSION = 1;
 
@@ -120,9 +120,18 @@ export async function splitSTEPFile(file: string): Promise<SplitStep & { key: st
   } catch {
     /* not split before, or not whole: split now */
   }
+  // Through XCAF the names, structure and colors come with the shape, and the file is not read a second time for its text.
+  let shape: any = null;
+  if (typeof R.importSTEPFileXcaf === "function") {
+    try {
+      shape = R.importSTEPFileXcaf(file);
+    } catch {
+      /* the plain reader and the text give the names */
+    }
+  }
   const records: StepRecords = new Map();
-  await readPieces(file, records);
-  const shape: any = R.importSTEPFile(file);
+  if (!shape?.wrapped?.xcaf) await readPieces(file, records);
+  shape ??= R.importSTEPFile(file);
   let split: SplitStep;
   try {
     split = await splitShape(
@@ -138,7 +147,7 @@ export async function splitSTEPFile(file: string): Promise<SplitStep & { key: st
   } finally {
     shape.delete?.();
   }
-  split.names = { solids: stepSolids(records), tree: stepTree(records) };
+  split.names = shape.wrapped?.xcaf ? fromXcaf(shape.wrapped.xcaf) : { solids: stepSolids(records), tree: stepTree(records) };
   writeWhole(splitFile, (tmp) => fs.writeFileSync(tmp, JSON.stringify({ version: SPLIT_VERSION, file: path.basename(file), split })));
   return { ...split, key };
 }
