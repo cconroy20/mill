@@ -170,3 +170,18 @@ test("the short line of an answer: what changed in the part, and the first sente
   assert.match(firstSentence("word ".repeat(60), 40), /^(word ){7}word…$/);
   assert.equal(briefOf(["2 parts added", "", "holes checked: 3 of 4 line up"]), "2 parts added; holes checked: 3 of 4 line up");
 });
+
+test("a thin extrude and a rib are checked: a wall thickness above zero, known sides", async () => {
+  const line = { type: "path", next: 9, pts: [{ id: 1, x: 0, y: 0 }, { id: 2, x: 30, y: 0 }], segs: [{ id: 3, a: 1, b: 2 }] };
+  const wall = (extra: object): unknown[] => [...cube, { id: "s2", name: "Sketch 2", type: "sketch", plane: { kind: "base", name: "XY", offset: 50.8 }, profiles: [line] }, { id: "e2", name: "Extrude 2", type: "extrude", sketch: "s2", distance: 10, op: "add", ...extra }];
+  const ok = await runAssist("x", empty(), deps([{ note: "", features: wall({ thin: 2, thinSide: "mid" }) }]), 1);
+  assert.equal(ok.ok, true, ok.note);
+  const bad = await runAssist("x", empty(), deps([{ note: "", features: wall({ thin: 0 }) }]), 1);
+  assert.equal(bad.ok, false);
+  assert.match(bad.note, /wall thickness/);
+  const side = await runAssist("x", empty(), deps([{ note: "", features: wall({ thin: 2, thinSide: "left" }) }]), 1);
+  assert.match(side.note, /thinSide/);
+  const rib = (extra: object): unknown[] => [...cube, { id: "s2", name: "Sketch 2", type: "sketch", plane: { kind: "base", name: "XY" }, profiles: [line] }, { id: "r", name: "Rib 1", type: "rib", sketch: "s2", ...extra }];
+  assert.match((await runAssist("x", empty(), deps([{ note: "", features: rib({}) }]), 1)).note, /thickness/);
+  assert.match((await runAssist("x", empty(), deps([{ note: "", features: rib({ thickness: 2, direction: "up" }) }]), 1)).note, /direction/);
+});

@@ -698,7 +698,7 @@ export function deleteFeature(id: string): void {
     grew = false;
     for (const f of features()) {
       if (doomed.has(f.id)) continue;
-      const dep = ((f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut") && doomed.has(f.sketch)) || (f.type === "helix" && doomed.has(f.sketch)) || (f.type === "sweep" && (doomed.has(f.sketch) || doomed.has(f.path))) || (f.type === "loft" && f.sketches.some((id) => doomed.has(id)));
+      const dep = ((f.type === "extrude" || f.type === "revolve" || f.type === "rib" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut") && doomed.has(f.sketch)) || (f.type === "helix" && doomed.has(f.sketch)) || (f.type === "sweep" && (doomed.has(f.sketch) || doomed.has(f.path))) || (f.type === "loft" && f.sketches.some((id) => doomed.has(id)));
       const dep2 = ((f.type === "pattern" || f.type === "mirror") && !!f.source && doomed.has(f.source)) || usesDatum(f, doomed);
       if (dep || dep2) {
         doomed.add(f.id);

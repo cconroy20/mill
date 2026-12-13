@@ -19,6 +19,7 @@ import type {
   BodyScope,
   EdgeSig,
   ExtrudeFeature,
+  RibFeature,
   FaceSig,
   Feature,
   Frame,
@@ -43,6 +44,8 @@ import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef, resolve
 import type { Hit } from "./match.ts";
 import { holeToolProfile } from "./holes.ts";
 import { selfCrossing } from "./pathops.ts";
+import type { Chain } from "./thin.ts";
+import { chainsOf, leftOfChord, sweepPolys, wallPolys, wallRange } from "./thin.ts";
 import { flatten, letterDepths, textContours } from "./text.ts";
 import type { TextMark } from "./drawcheck.ts";
 import type { TextContour } from "./text.ts";
@@ -335,6 +338,29 @@ function textDrawing(p: Extract<Profile, { type: "text" }>): any {
   }
   if (!all) throw new Error("Text needs at least one letter");
   return all;
+}
+
+/** The polygons whose union is the wall of a thin extrude. */
+function thinPolys(f: { thin?: number; thinSide?: "one" | "other" | "mid" }, sk: SketchFeature): Profile[] {
+  const t = f.thin ?? 0;
+  if (!(t > 0) || !Number.isFinite(t)) throw new Error("The wall thickness must be positive");
+  const chains = chainsOf(solvedProfiles(sk));
+  if (!chains.length) throw new Error("The profile is empty");
+  const [lo, hi] = wallRange(t, f.thinSide);
+  return wallPolys(chains, lo, hi);
+}
+
+/**
+ * The union of the prisms of the shapes. The shapes are fused as solids: a fuse in the plane drops the hole that a ring
+ * of shapes encloses.
+ */
+function fusedPrism(shapes: Profile[], plane: any, distance: number, opts: { extrusionDirection?: V3 } = {}): any {
+  let out: any = null;
+  for (const p of shapes) {
+    const one = profileDrawing(p).sketchOnPlane(plane).extrude(distance, opts);
+    out = out === null ? one : out.fuse(one);
+  }
+  return unify(out);
 }
 
 /** Combine the profiles of a sketch into one drawing; nested profiles become holes. */
@@ -1059,10 +1085,12 @@ export class Engine {
       total = d + d2;
     }
     const plane = makePlane({ ...frame, o: origin });
-    const drawing = sketchDrawing(solvedProfiles(sk));
-    const sketch = drawing.sketchOnPlane(plane);
+    const thin = f.thin !== undefined ? thinPolys(f, sk) : null;
+    const sketch = thin ? null : sketchDrawing(solvedProfiles(sk)).sketchOnPlane(plane);
     let shape: any;
-    if (f.taper) {
+    if (thin && f.taper) throw new Error("A taper does not combine with a thin wall. Turn one off");
+    if (thin) shape = fusedPrism(thin, plane, sign * total, f.along ? { extrusionDirection: u } : {});
+    else if (f.taper) {
       if (f.along || f.symmetric || f.distance2 !== undefined || f.throughAll || f.upToNext || f.upToFace || reach) throw new Error("A taper needs a blind End, one direction and the direction of the profile normal");
       if (!(Math.abs(f.taper) < 90)) throw new Error("The taper must be between -90 and 90 degrees");
       const parts: any[] = Array.isArray((sketch as any).sketches) ? (sketch as any).sketches : [sketch];
@@ -1216,6 +1244,102 @@ export class Engine {
     outside.delete?.();
     if (runs || !keep.length) return null;
     return keep.length === 1 ? keep[0] : R.makeCompound(keep);
+  }
+
+  /**
+   * The solid of a rib: for each chain of the profile, the region between the chain (extended along its ends) and the
+   * part, in the plane of the profile, given a thickness square to the plane. The chain is carried toward the part as
+   * a strip that runs well past the part, and the strip is cut by the part: the piece next to the chain that the part
+   * closes in on all sides is the rib. A strip whose piece runs out into open space, toward the edge of the strip,
+   * does not meet the part on that side.
+   */
+  private buildRib(f: RibFeature, sk: SketchFeature, frame: Frame, body: any): any {
+    const t = f.thickness;
+    if (!(t > 0) || !Number.isFinite(t)) throw new Error("The thickness must be positive");
+    const chains = chainsOf(solvedProfiles(sk));
+    if (chains.some((c) => c.closed)) throw new Error("A rib is made from an open line or chain. Draw the rib as a line, or make the closed shapes of the profile construction shapes");
+    if (!chains.length) throw new Error("A rib needs an open line or chain in its profile");
+    const [bmin, bmax] = body.boundingBox.bounds as [V3, V3];
+    const diag = dist(bmin, bmax) || 1;
+    const reach = 4 * (diag + dist(frame.o, scale(add(bmin, bmax), 0.5))) + 10;
+    const local = (q: V3): V2 => [dot(sub(q, frame.o), frame.x), dot(sub(q, frame.o), frame.y)];
+    const box = (b: [V3, V3]): [V2, V2] => {
+      const lo: V2 = [Infinity, Infinity];
+      const hi: V2 = [-Infinity, -Infinity];
+      for (const x of [b[0][0], b[1][0]]) for (const y of [b[0][1], b[1][1]]) for (const z of [b[0][2], b[1][2]]) {
+        const q = local([x, y, z]);
+        for (let k = 0; k < 2; k++) {
+          lo[k] = Math.min(lo[k], q[k]);
+          hi[k] = Math.max(hi[k], q[k]);
+        }
+      }
+      return [lo, hi];
+    };
+    const [blo, bhi] = box([bmin, bmax]);
+    const margin = 0.05 * diag + 1;
+    const side = f.side ?? "mid";
+    const origin = side === "mid" ? add(frame.o, scale(frame.n, -t / 2)) : frame.o;
+    const plane = makePlane({ ...frame, o: origin });
+    const prism = (polys: Profile[]): any => fusedPrism(polys, plane, side === "other" ? -t : t);
+    const tol = 1e-6 * (1 + diag);
+    const free = (s: any): void => {
+      try {
+        s.delete?.();
+      } catch {
+        /* already freed */
+      }
+    };
+    /** The pieces of the rib on one side of a chain, or null when the part does not close the strip in on that side. */
+    const grow = (chain: Chain, dir: V2): any[] | null => {
+      const tool = prism(sweepPolys(chain, dir, reach, reach));
+      const tag = prism(sweepPolys(chain, dir, 1e-3 * (1 + diag), 0));
+      const b = body.clone();
+      let outside: any;
+      try {
+        outside = tool.cut(b);
+      } finally {
+        free(tool);
+        free(b);
+      }
+      const keep: any[] = [];
+      let runs = false;
+      for (const cell of R.iterTopo(outside.wrapped, "solid")) {
+        const solid: any = R.cast(cell);
+        if ((K.distance(solid, tag)?.distance ?? Infinity) > tol) continue;
+        const [lo, hi] = box(solid.boundingBox.bounds as [V3, V3]);
+        if (lo[0] < blo[0] - margin || lo[1] < blo[1] - margin || hi[0] > bhi[0] + margin || hi[1] > bhi[1] + margin) runs = true;
+        keep.push(solid);
+      }
+      free(tag);
+      free(outside);
+      return runs || !keep.length ? null : keep;
+    };
+    const out: any[] = [];
+    for (const chain of chains) {
+      const left = leftOfChord(chain);
+      if (!left) throw new Error("The two ends of the chain meet. A rib needs a chain with two ends");
+      const sides: V2[] = f.direction === "left" ? [left] : f.direction === "right" ? [[-left[0], -left[1]]] : [left, [-left[0], -left[1]]];
+      let best: any[] | null = null;
+      let bestVolume = Infinity;
+      for (const dir of sides) {
+        const got = grow(chain, dir);
+        if (!got) continue;
+        const v = got.reduce((sum, solid) => sum + R.measureVolume(solid), 0);
+        if (v < bestVolume) {
+          best = got;
+          bestVolume = v;
+        }
+      }
+      if (!best) {
+        throw new Error(
+          f.direction
+            ? "The rib does not meet the part on the side picked. Flip the direction, or extend the line toward the part"
+            : "The rib does not meet the part: from neither side of the line does the part close in the region between the line and the part. Draw the line across a corner of the part, or between two faces of it",
+        );
+      }
+      out.push(...best);
+    }
+    return out.length === 1 ? out[0] : R.makeCompound(out);
   }
 
   private buildRevolveSolid(f: RevolveFeature, sk: SketchFeature, frame: Frame): any {
@@ -1723,7 +1847,8 @@ export class Engine {
             reach = 4 * (dist(bmin, bmax) + dist(frame.o, scale(add(bmin, bmax), 0.5))) + 10;
           }
           const made = this.buildSketchSolid(f, sk, frame, all()?.shape ?? null, reach);
-          const profiles = solvedProfiles(sk);
+          // The faces of a thin wall lie along the edges of the polygons of the wall.
+          const profiles = f.thin !== undefined ? thinPolys(f, sk) : solvedProfiles(sk);
           const nameIt = (shape: any): Names =>
             this.nameTool(shape, (faces, hashes, info, size) => nameExtrusion(faces, hashes, info, f.id, frame, made.origin, made.height, profiles, size));
           let endNames: Names | null = null;
@@ -1783,6 +1908,16 @@ export class Engine {
           const tool: Named = { shape, names: toolNames };
           entry.tool = { ...tool, op: f.op };
           applyTool(tool, f.op, f, "The revolve");
+          break;
+        }
+        case "rib": {
+          const { sk, frame } = findSketch(f.sketch);
+          const target = material(f.bodies) ?? body;
+          if (!target) throw new Error("There is no part for the rib to meet");
+          const shape = this.buildRib(f, sk, frame, target);
+          // The faces carry the id of the feature, so that a click on one of them opens the rib.
+          const tool: Named = { shape, names: new Map(topoOf(shape).hashes.map((hsh, k) => [hsh, `${f.id}.rib${k}`])) };
+          applyTool(tool, "add", f, "The rib");
           break;
         }
         case "loft": {

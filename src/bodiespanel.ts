@@ -40,9 +40,9 @@ export function bodyChecks(label: string, pool: string[], get: () => string[], s
 
 /** On an add, New body; on a cut or a hole, which bodies it works on (with more than one body). */
 export function bodyFields(el: HTMLElement, f: Feature): void {
-  if (f.type !== "extrude" && f.type !== "revolve" && f.type !== "sweep" && f.type !== "loft" && f.type !== "sheet" && f.type !== "import" && f.type !== "hole") return;
+  if (f.type !== "extrude" && f.type !== "revolve" && f.type !== "rib" && f.type !== "sweep" && f.type !== "loft" && f.type !== "sheet" && f.type !== "import" && f.type !== "hole") return;
   const pool = bodiesBefore(f.id);
-  const cut = f.type === "hole" || (f.type !== "sheet" && f.type !== "import" && f.op === "cut");
+  const cut = f.type === "hole" || (f.type !== "sheet" && f.type !== "import" && f.type !== "rib" && f.op === "cut");
   if (cut) {
     if (pool.length < 2) return;
     el.append(bodyChecks("Bodies", pool, () => f.bodies ?? pool, (ids) => edit(() => (f.bodies = ids.length === pool.length ? undefined : ids)), 1));
@@ -50,7 +50,7 @@ export function bodyFields(el: HTMLElement, f: Feature): void {
   }
   // The first solid of a part has no body to stand apart from.
   const k = features().indexOf(f);
-  const solidBefore = features().slice(0, k).some((g) => ["extrude", "revolve", "sweep", "loft", "sheet", "import"].includes(g.type) && (g as { op?: string }).op !== "cut");
+  const solidBefore = features().slice(0, k).some((g) => ["extrude", "revolve", "rib", "sweep", "loft", "sheet", "import"].includes(g.type) && (g as { op?: string }).op !== "cut");
   if (!solidBefore) return;
   const box = checkField("New body", () => !!f.newBody, (v) => edit(() => (f.newBody = v || undefined)));
   box.title = "Keep the result as a body of its own, apart from the bodies it meets. Without it, the result joins every body it touches";
