@@ -318,6 +318,12 @@ export const ICONS: Record<string, string> = {
   chamfer: P('<path d="M4 20v-9l7-7h9"/><path d="M4 20h16V4" stroke-dasharray="2.5 3" opacity=".55"/>'),
   shell: P('<path d="M4 6h16v13H4z"/><path d="M7.5 6v9.5h9V6"/>'),
   draft: P('<path d="M5 20h14l-3-15H8z"/><path d="M5 20V5M19 20V5" stroke-dasharray="2.5 3" opacity=".55"/>'),
+  // The kinds of hole, each in section through the part: a drilled hole, a counterbore, a countersink, a tapped hole and a heat-set insert.
+  holeSimple: P('<path d="M3 6h6v11l3 3 3-3V6h6"/>'),
+  holeCbore: P('<path d="M3 6h3v5h3v6l3 3 3-3v-6h3V6h3"/>'),
+  holeCsink: P('<path d="M3 6h2l4 5v6l3 3 3-3v-6l4-5h2"/>'),
+  holeTapped: P('<path d="M3 6h5l2 2-2 2 2 2-2 2 2 2-1 1 3 3 3-3-1-1 2-2-2-2 2-2-2-2 2-2h5"/>'),
+  holeInsert: P('<path d="M3 6h4v14h10V6h4"/><path d="M10 6v10h4V6"/><path d="M7 10l3-3M7 14l3-3M7 18l3-3M14 10l3-3M14 14l3-3M14 18l3-3" opacity=".55"/>'),
   hole: P('<circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="12" r="7.5" opacity=".55"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3" opacity=".55"/>'),
   pattern: P('<rect x="3.5" y="3.5" width="6" height="6" rx="1"/><rect x="14.5" y="3.5" width="6" height="6" rx="1" opacity=".55"/><rect x="3.5" y="14.5" width="6" height="6" rx="1" opacity=".55"/><rect x="14.5" y="14.5" width="6" height="6" rx="1" opacity=".55"/>'),
   datum: P('<path d="M3 15.5l6-4h12l-6 4z"/><path d="M12 3v18" />'),

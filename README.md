@@ -57,7 +57,7 @@ File > New Assembly starts an assembly with the part that is open.
 
 ## Materials
 
-The material menu sets the mass of a part. The panel below the menu gives the density, Young's modulus, thermal expansion and magnetism. A switch narrows the menu to the magnetic or the nonmagnetic materials. The finish menu sets the look in the Render view.
+The material menu sets the mass of a part. The panel below the menu gives the density, Young's modulus, thermal expansion and magnetism. View > Material List narrows the menu to the magnetic or the nonmagnetic materials. The finish menu sets the look in the Render view.
 
 ## 2D designs
 

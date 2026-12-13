@@ -3,14 +3,14 @@ import type { BuildResult, FaceMeta } from "./engine.ts";
 import { matchFace } from "./match.ts";
 import type { ExtrudeFeature, FaceSig, Feature, Frame, HoleFeature, HoleFit, HoleKind, PartDocument, SketchFeature, V2, V3 } from "./model.ts";
 import { add, patternSources, cross, dist, dot, frameOf, newId, nextName, profileOutline, scale, sub, toLocal, toWorld, faceFrame, withFrameX, baseFrame, placeFrame, unplaceDir, unplacePoint } from "./model.ts";
-import { fmtLen, fmtNum, getLengthUnit, h } from "./util.ts";
+import { fmtLen, fmtNum, getLengthUnit, h, ICONS } from "./util.ts";
 import { groupHoles } from "./recognized.ts";
 import { identifyHoles as cutsToHoles, standardSize as holeSize } from "./cutholes.ts";
 import type { RecognizedHole } from "./recognized.ts";
 import { applyHoleNumbers, defaultHole, HOLE_STANDARDS, holeNumbers, INSERT_SOURCE, INSERTS, insertOf, sizeOf, standardOf } from "./holes.ts";
 import { someNames } from "./opening.ts";
 import { usesDatum } from "./refgeom.ts";
-import { checkField, endField, numField, segField } from "./fields.ts";
+import { checkField, endField, numField, segField, segIconField } from "./fields.ts";
 import { renderInspector } from "./inspector.ts";
 import { addFeature, asm, dropExpr, edit, faceSig, featureById, features, indexOf, insertAtBar, kernel, partDiag, placeRollback, rebuild, refsToSelection, renderAll, renderBanner, renderHistoryButtons, rollback, selectFeature, selectedFaces, shownFaceSig, shownMove, state, toast, undo, viewer } from "./app.ts";
 import type { Mode } from "./app.ts";
@@ -61,6 +61,14 @@ export function foundHolesSection(el: HTMLElement): void {
   }
   const total = fresh.groups.reduce((n, g) => n + g.holes.length, 0);
   el.append(h("div", { class: "note" }, `${total} hole${total === 1 ? "" : "s"} in ${fresh.groups.length} size${fresh.groups.length === 1 ? "" : "s"}.`));
+  // A group made editable or filled leaves the list. The list of the other groups stays, found again in the new part,
+  // so the groups can be taken one after another.
+  const take = async (holes: RecognizedHole[], fill: boolean): Promise<void> => {
+    const at = state.selFeature;
+    if (!(await makeHolesEditable(holes, fill, false, true))) return;
+    if (at) selectFeature(at);
+    await findHoles();
+  };
   fresh.groups.forEach((g, k) => {
     const ids = new Set(g.holes.flatMap((q) => q.faces));
     const show = (on: boolean) => {
@@ -70,8 +78,8 @@ export function foundHolesSection(el: HTMLElement): void {
     el.append(
       h("div", { class: "found-hole", "data-group": String(k), onmouseenter: () => show(true), onmouseleave: () => show(false) },
         h("span", {}, holeGroupText(g.holes)),
-        h("button", { class: "btn", title: "Fill these holes and drill the same holes again as a Hole feature whose sizes can be changed", onclick: () => void makeHolesEditable(g.holes) }, "Make Editable"),
-        h("button", { class: "btn", "data-act": "fill", title: "Remove these holes. The holes are filled with material", onclick: () => void makeHolesEditable(g.holes, true) }, "Fill")),
+        h("button", { class: "btn", title: "Fill these holes and drill the same holes again as a Hole feature whose sizes can be changed", onclick: () => void take(g.holes, false) }, "Make Editable"),
+        h("button", { class: "btn", "data-act": "fill", title: "Remove these holes. The holes are filled with material", onclick: () => void take(g.holes, true) }, "Fill")),
     );
   });
 }
@@ -79,9 +87,9 @@ export function foundHolesSection(el: HTMLElement): void {
 /**
  * Replace recognized holes by a Hole feature: a plug (a profile of circles on the entry face, extruded into the
  * part) fills them, then a Hole feature drills the same sizes at the same places. The volume must come out the
- * same; if not, the change is undone.
+ * same; if not, the change is undone. The new feature is picked, unless `stay` keeps the feature picked before.
  */
-export async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false, quiet = false): Promise<boolean> {
+export async function makeHolesEditable(holes: RecognizedHole[], fillOnly = false, quiet = false, stay = false): Promise<boolean> {
   const tell = (text: string, ms?: number): void => void (quiet || toast(text, ms));
   const res = state.result;
   if (!res?.bbox || state.mode.kind !== "idle") return false;
@@ -133,7 +141,7 @@ export async function makeHolesEditable(holes: RecognizedHole[], fillOnly = fals
       return false;
     }
     foundHoles = null;
-    selectFeature(plug.id);
+    if (!stay) selectFeature(plug.id);
     tell(`${holes.length} hole${holes.length === 1 ? "" : "s"} filled`);
     return true;
   }
@@ -160,7 +168,7 @@ export async function makeHolesEditable(holes: RecognizedHole[], fillOnly = fals
     return false;
   }
   foundHoles = null;
-  if (!quiet) selectFeature(hole.id);
+  if (!quiet && !stay) selectFeature(hole.id);
   tell(`${holes.length} hole${holes.length === 1 ? " is" : "s are"} now a Hole feature`);
   return true;
 }
@@ -603,7 +611,7 @@ export function holeInspector(el: HTMLElement, f: HoleFeature, m: Mode): void {
   el.append(h("div", { class: "note" }, `${f.positions.length} hole${f.positions.length === 1 ? "" : "s"} on a flat face.`));
   el.append(
     h("div", { class: "hole-kind" },
-      segField<HoleKind>("Kind", [["simple", "Simple"], ["counterbore", "Cbore"], ["countersink", "Csink"], ["tapped", "Tapped"], ["insert", "Insert"]], () => f.kind, (v) => refill({ kind: v }))),
+      segIconField<HoleKind>("Kind", [["simple", "Simple", ICONS.holeSimple], ["counterbore", "Counterbore", ICONS.holeCbore], ["countersink", "Countersink", ICONS.holeCsink], ["tapped", "Tapped", ICONS.holeTapped], ["insert", "Insert", ICONS.holeInsert]], () => f.kind, (v) => refill({ kind: v }))),
   );
   el.append(segField("Standard", HOLE_STANDARDS.map((s) => [s.id, s.id === "iso" ? "ISO" : "Inch"] as [string, string]), () => f.standard, (v) => refill({ standard: v as HoleFeature["standard"] })));
   const select = h("select", { class: "matsel", title: "Standard screw size" });

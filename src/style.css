@@ -276,8 +276,7 @@ input.slide::-moz-range-thumb { width: 11px; height: 11px; border-radius: 50%; b
 .seg button:hover { color: var(--text); }
 .seg button.on { background: var(--solid); color: var(--accent); font-weight: 600; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.16); }
 /* The All / Magnetic / Nonmagnetic switch over a material menu: three buttons across the panel, each as wide as its word allows. */
-.seg.magseg { display: flex; margin: 2px 0 6px; }
-.seg.magseg button { flex: 1 1 auto; height: 24px; padding: 0 8px; font-size: 12px; }
+.matrow .matfilter { margin: 0 0 4px; }
 /* A switch too wide for one row sits under its label, two choices to a row; an odd last choice takes the whole row. */
 .seg.rows { display: grid; grid-template-columns: 1fr 1fr; }
 .field.tight .seg button { padding: 0 7px; }
@@ -559,11 +558,13 @@ body.sketching #tools { display: none; }
 #inspector .matrow select.matsel { max-width: none; }
 .hole-del { flex: none; width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; }
 .hole-del:hover { background: var(--hover); color: var(--text); }
-#inspector .hole-kind .seg button { padding: 0 7px; }
-.hole-kind .field { flex-wrap: wrap; gap: 2px; }
-.hole-kind .field label { flex-basis: 100%; }
+.hole-kind .field { flex-wrap: wrap; gap: 4px; }
+.hole-kind .field label { flex-basis: 100%; display: flex; justify-content: space-between; }
 .hole-kind .seg { display: flex; width: 100%; }
-.hole-kind .seg button { flex: 1; padding: 0 4px; }
+/* Buttons that show an icon (segIconField): the name of the choice made sits at the right of the label. */
+.seg.icons button { flex: 1; min-width: 0; height: 30px; padding: 0; display: flex; align-items: center; justify-content: center; }
+.seg.icons button svg { width: 22px; height: 22px; }
+.field label .segname { color: var(--text); font-weight: 550; }
 
 /* ----- Parameters panel ----- */
 /* The Parameters panel floats at the top left of the view; View > Parameters opens and closes the panel. */
@@ -593,6 +594,14 @@ body.sketching #tools { display: none; }
 /* A number field whose value comes from an expression. */
 .field input.has-expr { color: var(--accent); font-weight: 600; }
 .field input.bad-expr { border-color: var(--select); color: var(--select); }
+/* A question with buttons (askbox.ts): unsaved changes in a tab that closes */
+.askdim { z-index: 90; }
+.askbox { width: min(380px, 92vw); padding: 20px 22px 18px; border-radius: 16px; background: rgba(255, 255, 255, 0.96); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass); border: 1px solid rgba(255, 255, 255, 0.85); box-shadow: var(--shadow), 0 30px 80px -20px rgba(15, 23, 42, 0.45); }
+.askbox .askmsg { margin: 0; font-size: 14px; font-weight: 650; }
+.askbox .askdetail { margin: 6px 0 0; color: var(--muted); line-height: 1.45; }
+.askbox .askbtns { display: flex; gap: 8px; margin-top: 18px; }
+.askbox .askbtns .btn { flex: 1; }
+.askbox .askbtns .btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
 /* Drawing dialog */
 .ddlg-dim { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; background: rgba(15, 23, 42, 0.42); animation: pop 140ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 .ddlg { width: min(1320px, 95vw); height: min(840px, 92vh); display: grid; grid-template-rows: auto 1fr auto; border-radius: 18px; overflow: hidden; background: var(--panel); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass); border: 1px solid rgba(255, 255, 255, 0.85); box-shadow: var(--shadow), 0 30px 80px -20px rgba(15, 23, 42, 0.45); }

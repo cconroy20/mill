@@ -22,6 +22,8 @@ const px = (p) => page.evaluate((p) => { const r = window.mill.viewer.dom.getBou
 const click = async (p) => { const [x, y] = await px(p); await page.mouse.move(x, y); await page.mouse.click(x, y); await settle(350); };
 const pickSel = (label, value) => page.locator("#inspector select").selectOption(value);
 const seg = (name) => page.locator(`#inspector .seg button:text-is("${name}")`).click();
+// The kind of hole: buttons with an icon each, named in a tip.
+const kindOf = (name) => page.locator(`#inspector .hole-kind button[aria-label="${name}"]`).click();
 const field = (key) => page.locator(`#inspector input[data-key="${key}"]`);
 const setField = async (key, text) => { const f = field(key); await f.click(); await f.fill(text); await f.press("Enter"); await settle(300); };
 
@@ -70,6 +72,9 @@ await step("Enter finishes; the inspector lists the holes and the size", async (
   const box = async (sel) => page.locator(sel).first().boundingBox();
   const insp = await box("#inspector"), kind = await box("#inspector .hole-kind .seg"), std = await box("#inspector .seg");
   assert.ok(kind.x + kind.width <= insp.x + insp.width + 1, "the Kind buttons fit in the inspector");
+  assert.ok(kind.height < 40, "the Kind buttons stay on one line");
+  assert.deepEqual(await page.$$eval("#inspector .hole-kind button", (b) => b.map((x) => x.title)), ["Simple", "Counterbore", "Countersink", "Tapped", "Insert"]);
+  assert.equal(await page.textContent("#inspector .hole-kind .segname"), "Simple");
   assert.ok(std.height < 40, "the Standard buttons stay on one line");
   await shot("holes-3-inspector");
 });
@@ -97,7 +102,7 @@ await step("inch standard: closest size, close and normal fits only", async () =
 });
 
 await step("counterbore fills in the head pocket", async () => {
-  await seg("Cbore");
+  await kindOf("Counterbore");
   const f = await hole();
   assert.equal(f.cboreDia, 11);
   assert.equal(f.cboreDepth, 6);
@@ -120,7 +125,7 @@ await step("editing a number marks it custom; reset returns to the standard", as
 });
 
 await step("countersink and a blind depth", async () => {
-  await seg("Csink");
+  await kindOf("Countersink");
   const f = await hole();
   assert.equal(f.cskDia, 13.44);
   assert.equal(f.cskAngle, 90);
@@ -136,7 +141,7 @@ await step("countersink and a blind depth", async () => {
 });
 
 await step("tapped holes use the tap drill and show the thread", async () => {
-  await seg("Tapped");
+  await kindOf("Tapped");
   const f = await hole();
   assert.equal(f.diameter, 5);
   assert.equal(f.thread, "M6x1");
@@ -145,7 +150,7 @@ await step("tapped holes use the tap drill and show the thread", async () => {
 });
 
 await step("a hole for a heat-set insert: the size list of the inserts, the hole of the chart, and back to a screw size", async () => {
-  await seg("Insert"); await settle(400);
+  await kindOf("Insert"); await settle(400);
   let f = await hole();
   assert.equal(f.kind, "insert");
   assert.equal(f.size, "M6");
@@ -166,7 +171,7 @@ await step("a hole for a heat-set insert: the size list of the inserts, the hole
   assert.equal(f.diameter, 3.7);
   await shot("holes-3b-insert");
   // M2.5 is no screw size of the Hole tool: a tapped hole takes the nearest size.
-  await seg("Tapped"); await settle(400);
+  await kindOf("Tapped"); await settle(400);
   f = await hole();
   assert.equal(f.kind, "tapped");
   assert.equal(f.size, "M3");
@@ -174,7 +179,7 @@ await step("a hole for a heat-set insert: the size list of the inserts, the hole
 });
 
 await step("positions: edit X, delete, add", async () => {
-  await seg("Simple");
+  await kindOf("Simple");
   await seg("Through all");
   await settle(300);
   assert.equal((await hole()).throughAll, true);

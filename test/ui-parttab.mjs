@@ -107,7 +107,12 @@ await step("the panel of a placed part and the line of the part in the list open
   await page.evaluate(() => window.mill.asm.select("b")); await settle(200);
   await page.click('#inspector [data-key="opentab"]'); await partShown(); await settle(400);
   assert.deepEqual(await tabsNow(), ["assembly:rig", "*part:Post"]);
-  await page.evaluate((id) => window.mill.tabs.close(id), asmTab); await settle(400);
+  // The assembly holds the change made in the part tab: the question comes, and Discard closes the assembly.
+  await page.evaluate((id) => void window.mill.tabs.close(id), asmTab);
+  await page.waitForSelector("#askdlg", { timeout: 10000 });
+  assert.equal(await page.textContent("#askdlg .askdetail"), "rig has changes that are not saved to a file.");
+  await page.click('#askdlg button:text-is("Discard")');
+  await page.evaluate(() => window.mill.tabs.settled()); await settle(400);
   assert.deepEqual(await tabsNow(), ["*part:Post"]);
   assert.deepEqual(await st("m.tabs.links().filter(Boolean)"), []);
   assert.doesNotMatch(await page.getAttribute("#tabs .tab.active", "class"), /linked/);

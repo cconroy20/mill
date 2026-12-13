@@ -91,7 +91,7 @@ import { COLORS } from "./viewer.ts";
 import { CLAY_COLOR, CLAY_LOOK, FINISHES, KIND_COLORS, guessedLook, lookOf } from "./looks.ts";
 import type { PartKind } from "./looks.ts";
 import { outlineKind } from "./outlines.ts";
-import { magnetSwitch, materialGroups } from "./materialmenu.ts";
+import { magnetNote, materialGroups } from "./materialmenu.ts";
 import { ALL_MATERIALS, MAGNETISM_LABEL } from "./materials.ts";
 import type { PlacedItem, Viewer } from "./viewer.ts";
 
@@ -497,11 +497,12 @@ export class AssemblyUI {
     return a as AssemblyDocument;
   }
 
-  async save(forceDialog = false): Promise<void> {
-    if (!this.asm) return;
+  /** Save the assembly, and the linked part files with the assembly. Returns false if nothing was written (the save dialog was canceled). */
+  async save(forceDialog = false): Promise<boolean> {
+    if (!this.asm) return false;
     const name = (this.asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
     const path = await this.deps.write(`${name}.millasm`, this.text(true), forceDialog ? null : this.filePath);
-    if (path === null) return;
+    if (path === null) return false;
     if (path) this.filePath = path;
     this.dirty = false;
     this.deps.changed();
@@ -518,8 +519,9 @@ export class AssemblyUI {
       newer = linked.newer;
     }
     const saved = `Saved ${path ? path.split(/[\\/]/).pop() : `${name}.millasm`}${wrote ? ` and ${wrote} linked part file${wrote === 1 ? "" : "s"}` : ""}`;
-    if (!newer.length) return void this.deps.toast(saved);
-    this.deps.toast(`${saved}. Not written, as ${newer.length === 1 ? "the file" : "each file"} changed on disk after the assembly read ${newer.length === 1 ? "the file" : "the files"}: ${newer.join(", ")}. Close and open the assembly again to take in the newer ${newer.length === 1 ? "file" : "files"}`, 9000);
+    if (!newer.length) this.deps.toast(saved);
+    else this.deps.toast(`${saved}. Not written, as ${newer.length === 1 ? "the file" : "each file"} changed on disk after the assembly read ${newer.length === 1 ? "the file" : "the files"}: ${newer.join(", ")}. Close and open the assembly again to take in the newer ${newer.length === 1 ? "file" : "files"}`, 9000);
+    return true;
   }
 
   /**
@@ -4267,8 +4269,8 @@ export class AssemblyUI {
       if (material.value === "" || q) this.setGroupLook(group.id, { material: q ? { name: q.name, density: q.density } : null });
     });
     finish.addEventListener("change", () => this.setGroupLook(group.id, { finish: finish.value as Finish }));
-    // The switch and the two menus span the panel, as in the part panel, so long names show in full.
-    el.append(h("div", { class: "matrow" }, magnetSwitch(() => this.renderInspector()), material, finish));
+    // The two menus span the panel, as in the part panel, so long names show in full.
+    el.append(h("div", { class: "matrow" }, magnetNote(), material, finish));
     // The mass of the parts inside, from the materials set so far.
     const rows = billOfMaterials({ ...asm, instances: members }, (id) => this.built.get(id)?.result.volume);
     const known = rows.filter((r) => r.total !== null);
@@ -5054,8 +5056,8 @@ export class AssemblyUI {
         const v = finish.value as Finish;
         apply(() => (part.doc = { ...part.doc, finish: v === "machined" ? undefined : v }));
       });
-      // The switch and the two menus span the panel, as in the part panel, so long names show in full.
-      el.append(h("div", { class: "matrow" }, magnetSwitch(() => this.renderInspector()), material, finish));
+      // The two menus span the panel, as in the part panel, so long names show in full.
+      el.append(h("div", { class: "matrow" }, magnetNote(), material, finish));
       // The magnetism of the material, with any condition on a muted line under the value.
       if (known) el.append(h("div", { class: "field fact", "data-key": "info-magnetic", title: "Pull of a hand magnet at room temperature" }, h("label", {}, "Magnetism"), h("b", {}, MAGNETISM_LABEL[known.magnetic], known.magneticNote ? h("span", { class: "factnote" }, known.magneticNote) : null)));
       // A part with configurations: the configuration of this placement.

@@ -74,12 +74,14 @@ await step("each group becomes a Hole feature with the same volume, and the new 
     await waitBuild();
     assert.deepEqual(await st("s.result.errors"), {});
     near(await st("s.result.volume"), volume, 3e-4);
+    // The Import stays picked, and the list holds the groups that are left, for the next click.
+    assert.equal(await st("s.selFeature"), "i");
+    if (k < 3) await page.waitForFunction((left) => document.querySelectorAll(".found-hole").length === left, 3 - k, { timeout: 30000 });
   }
   assert.equal(await st("s.doc.features.filter((f) => f.type === 'hole').length"), 4);
-  await page.evaluate(() => window.mill.actions.selectFeature("i")); await settle(200);
-  await page.click("#findholes");
+  // The list was found again after the last group: nothing is left but the holes that are now features.
   await page.waitForFunction(() => /No round holes/.test(document.querySelector("#inspector").textContent), null, { timeout: 30000 });
-  // Nothing is left to find but the holes that are now features; widen the pair of plain holes from 6 to 8 mm.
+  // Widen the pair of plain holes from 6 to 8 mm.
   const id = await st("s.doc.features.find((f) => f.type === 'hole' && f.positions.length === 2).id");
   await page.evaluate((id) => { const m = window.mill; m.edit(() => { m.state.doc.features.find((f) => f.id === id).diameter = 8; }); }, id);
   await waitBuild();

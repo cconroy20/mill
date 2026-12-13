@@ -7,12 +7,14 @@ import { ALL_MATERIALS, MAGNETISM_LABEL } from "./materials.ts";
 import { catalogNumber } from "./purchased.ts";
 import { inertiaTables, principal, scaledTensor } from "./massprops.ts";
 import { FINISHES, lookOf } from "./looks.ts";
-import { magnetSwitch, materialGroups } from "./materialmenu.ts";
+import { magnetNote, materialGroups } from "./materialmenu.ts";
 import { importOutlines, outlineKind } from "./outlines.ts";
 import { Kernel } from "./kernel.ts";
 import { Viewer, COLORS } from "./viewer.ts";
 import type { Sel, Section } from "./viewer.ts";
 import { chooseDxfToInsert } from "./dxfinsert.ts";
+import { askBox } from "./askbox.ts";
+import type { AskOptions } from "./askbox.ts";
 import { Sketcher } from "./sketcher.ts";
 import type { SketchState, SketchTool } from "./sketcher.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "./engine.ts";
@@ -144,6 +146,10 @@ interface NativeBridge {
   setExportState?(st: { assembly: boolean; on: string[]; check: boolean; com: boolean; match: boolean; part: boolean; twod?: boolean }): void;
   /** A line for the log of the launch (kind "note"), or "ready" once the window has finished starting. */
   log?(kind: "note" | "ready", text?: string): void;
+  /** Asks a question in a message box of the system: the index of the button pressed. */
+  ask?(o: AskOptions): Promise<number>;
+  /** Closes the window once the tabs with unsaved changes are saved (Save in the question asked as the window closes). */
+  closeSaved?(): void;
 }
 const native: NativeBridge | undefined = (window as any).millNative;
 if (native) document.body.classList.add("native");
@@ -1935,7 +1941,7 @@ function materialRow(volumeMm3: number): HTMLElement {
     edit(() => (state.doc.finish = v === "machined" ? undefined : v));
     if (!viewer.quickRender) toggleQuickRender(true); // a finish shows only in the Render view
   });
-  return h("div", { class: "matrow" }, magnetSwitch(renderPartInfo), select, finish, mass, props);
+  return h("div", { class: "matrow" }, magnetNote(), select, finish, mass, props);
 }
 
 
@@ -2694,16 +2700,38 @@ function inNewTab(fill: () => void | Promise<void>): Promise<void> {
   return switching;
 }
 
-/** Close a tab, after a question if the tab holds changes that are not saved. The last tab leaves an empty part. */
+/** The question asked before changes that are not saved to a file are lost: Save, Discard or Cancel. */
+async function askUnsaved(detail: string): Promise<"save" | "discard" | "cancel"> {
+  const o: AskOptions = { message: "There are unsaved changes.", detail, buttons: ["Save", "Discard", "Cancel"], defaultId: 0, cancelId: 2 };
+  const k = native?.ask ? await native.ask(o) : await askBox(o);
+  return k === 0 ? "save" : k === 1 ? "discard" : "cancel";
+}
+
+/**
+ * Close a tab. A tab with changes that are not saved asks first: Save writes the file and closes the tab, Discard
+ * closes the tab, and Cancel keeps the tab. A tab set aside comes into view to be saved. The last tab leaves an empty part.
+ */
 function closeTab(id: string = activeTab): Promise<void> {
   switching = switching.then(async () => {
     const k = tabs.findIndex((q) => q.id === id);
     if (k < 0) return;
-    const inView = id === activeTab;
+    let inView = id === activeTab;
     if (inView) await settleInView();
     const edited = inView ? (asm.open ? asm.edited && asm.asm!.instances.length > 0 : partEdited()) : tabs[k].edited;
     const name = inView ? (asm.open ? asm.asm!.name || "Assembly" : state.doc.name || "Untitled") : tabs[k].name;
-    if (edited && !confirm(`Close ${name}? The changes are kept only if the file was saved.`)) return;
+    if (edited) {
+      const answer = await askUnsaved(`${name} has changes that are not saved to a file.`);
+      if (answer === "cancel") return;
+      if (answer === "save") {
+        if (!inView) {
+          await settleInView();
+          stashInView();
+          await showTab(tabs[k]);
+          inView = true;
+        }
+        if (!(await saveDocument())) return;
+      }
+    }
     // A part of an assembly goes back to the assembly. Part tabs of an assembly that closes become parts of their own.
     if (inView && !asm.open) sendLinked(tabs[k]);
     const freed = tabs.filter((q) => q.link?.tab === id);
@@ -2723,6 +2751,33 @@ function closeTab(id: string = activeTab): Promise<void> {
     await showTab(tabs[Math.min(k, tabs.length - 1)]);
   });
   return switching;
+}
+
+/**
+ * Save each tab with changes that are not saved, one after another, then close the window: Save in the question the
+ * desktop app asks as the window closes. A changed part of an assembly is saved with the assembly, which comes into
+ * view for that. A save that is canceled leaves the window open.
+ */
+async function saveAllAndClose(): Promise<void> {
+  await switching;
+  const saved = new Set<string>();
+  for (let n = 0; n < 4 * tabs.length + 4; n++) {
+    await settleInView();
+    const link = asm.open ? undefined : linkInView();
+    const edited = asm.open ? asm.edited && asm.asm!.instances.length > 0 : link ? partChanged() : partEdited();
+    if (edited && link) {
+      await switchTab(link.tab);
+      continue;
+    }
+    if (edited && !saved.has(activeTab)) {
+      if (!(await saveDocument())) return;
+      saved.add(activeTab);
+      continue;
+    }
+    const next = tabs.find((t) => t.id !== activeTab && t.edited && !saved.has(t.id));
+    if (!next) return native?.closeSaved?.();
+    await switchTab(next.id);
+  }
 }
 
 /** The parts open in other tabs, for Add Part of an assembly. */
@@ -2819,11 +2874,15 @@ function newDocument(): void {
   void inNewTab(() => setDocument({ ...emptyDocument(), units }));
 }
 
-async function saveDocument(forceDialog = false): Promise<void> {
+/** Save the part or assembly in view. Returns false if nothing was written (the save dialog was canceled). */
+async function saveDocument(forceDialog = false): Promise<boolean> {
   if (asm.open) return asm.save(forceDialog);
   // A part of an assembly is kept by the assembly. Save As still writes the part to a file of its own.
   const link = linkInView();
-  if (link && !forceDialog) return toast(`This part belongs to ${tabs.find((q) => q.id === link.tab)?.name ?? "an assembly"} and is saved with that assembly. Save As writes a separate part file`, 5200);
+  if (link && !forceDialog) {
+    toast(`This part belongs to ${tabs.find((q) => q.id === link.tab)?.name ?? "an assembly"} and is saved with that assembly. Save As writes a separate part file`, 5200);
+    return false;
+  }
   syncTwoD();
   const text = twodInView() ? serializeTwoD(state.doc) : JSON.stringify(state.doc, null, 2);
   if (native) {
@@ -2833,16 +2892,18 @@ async function saveDocument(forceDialog = false): Promise<void> {
       filters: [{ name: twodInView() ? `Mill ${TWOD_NAME}` : "Mill part", extensions: ["mill"] }],
       filePath: forceDialog ? undefined : (state.filePath ?? undefined),
     });
-    if (!path) return;
+    if (!path) return false;
     state.filePath = path;
     state.savedJson = JSON.stringify(state.doc);
     updateTitle();
     toast(`Saved ${path.split(/[\\/]/).pop()}`);
-    return;
+    return true;
   }
   download(`${safeName()}.mill`, text, "application/json");
   state.savedJson = JSON.stringify(state.doc);
+  updateTitle();
   toast(`Saved ${safeName()}.mill`);
+  return true;
 }
 
 function safeName(): string {
@@ -3611,6 +3672,7 @@ export {
   clearGuide,
   closeShapes,
   closeTab,
+  saveAllAndClose,
   docBuilt,
   drawingMeta,
   dropExpr,

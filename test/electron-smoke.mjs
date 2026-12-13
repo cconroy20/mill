@@ -103,6 +103,18 @@ assert.deepEqual(toolsList[6], { label: "Make Part…", enabled: false }, `the T
 const checkEntry = toolsList.slice(toolsList.findIndex((e) => e.label === "Check Overlaps"));
 // File > Identify Holes on Import is checked until turned off.
 assert.equal(await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById("identify-holes-import")?.checked), true, "Identify Holes on Import is checked");
+// View > Material List narrows the material menu of the panel; the panel then says so. All Materials lists the library again.
+const materialsListed = () => page.evaluate(() => document.querySelectorAll("#partinfo select.matsel optgroup option").length);
+const pick = (id) => app.evaluate(({ Menu }, id) => Menu.getApplicationMenu().getMenuItemById(id).click(), id);
+assert.equal(await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById("magnet-all")?.checked), true, "View > Material List starts with all materials");
+const allListed = await materialsListed();
+await pick("magnet-nonmagnetic");
+await page.waitForFunction(() => /Nonmagnetic materials only/.test(document.body.textContent), null, { timeout: 5000 });
+assert.ok((await materialsListed()) < allListed, "fewer materials are listed");
+await pick("magnet-all");
+await page.waitForFunction(() => !/materials only/.test(document.body.textContent), null, { timeout: 5000 });
+assert.equal(await materialsListed(), allListed);
+console.log("View > Material List narrows the material menu");
 assert.deepEqual(checkEntry, ["Check Overlaps", "Check Clearance", "Check Hole Alignment", "Match Holes", "Show Center of Mass"].map((label) => ({ label, enabled: false })), `the Tools menu: ${JSON.stringify(checkEntry)}`);
 let exportList = [];
 for (let k = 0; k < 40; k++) {
@@ -186,22 +198,44 @@ await page.evaluate(() => { window.open("file:///etc/hosts"); window.open("https
 await page.waitForTimeout(300);
 assert.deepEqual(await app.evaluate(() => globalThis.millOpened), ["https://example.com/", "https://example.org/"]);
 console.log("the window stays on the app; only web links go to the browser");
-// A window with changes that are not saved asks before closing. Cancel keeps the window; Close lets the window go.
-// A part just opened has no changes; a switch of units is a change.
+// Changes that are not saved bring a question before a tab or the window closes: Save, Discard or Cancel, in a
+// message box of the system. A part just opened has no changes; a switch of units is a change.
 await page.evaluate(() => window.mill.setDocument({ ...window.mill.state.doc, name: "Desk test 2" }));
 await page.waitForFunction(() => document.title.startsWith("Desk test 2"), null, { timeout: 10000 });
 assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isDocumentEdited?.() ?? false), false, "a part just opened is not edited");
 await page.evaluate(() => window.mill.runCommand("units", window.mill.state.doc.units === "in" ? "mm" : "in"));
 await page.waitForTimeout(300);
+const box = (opts) => `${opts.message} | ${opts.detail} | ${opts.buttons.join("/")}`;
+await app.evaluate(({ dialog }) => {
+  globalThis.millAsked = [];
+  dialog.showMessageBox = async (_win, opts) => { globalThis.millAsked.push(`${opts.message} | ${opts.detail} | ${opts.buttons.join("/")}`); return { response: opts.cancelId }; };
+});
+await page.evaluate(() => window.mill.runCommand("close-tab"));
+await page.evaluate(() => window.mill.tabs.settled());
+assert.deepEqual(await app.evaluate(() => globalThis.millAsked), [box({ message: "There are unsaved changes.", detail: "Desk test 2 has changes that are not saved to a file.", buttons: ["Save", "Discard", "Cancel"] })]);
+assert.equal(await page.evaluate(() => window.mill.state.doc.name), "Desk test 2", "Cancel keeps the tab");
+assert.equal(await page.locator("#askdlg").count(), 0, "the desktop app asks in a message box of the system");
+// The window: Cancel keeps the window open.
 await app.evaluate(({ dialog, BrowserWindow }) => {
   globalThis.millAsked = [];
-  dialog.showMessageBoxSync = (_win, opts) => { globalThis.millAsked.push(`${opts.message} | ${opts.detail} | ${opts.buttons.join("/")}`); return 0; };
+  dialog.showMessageBoxSync = (_win, opts) => { globalThis.millAsked.push(`${opts.message} | ${opts.detail} | ${opts.buttons.join("/")}`); return opts.cancelId; };
   BrowserWindow.getAllWindows()[0].close();
 });
 await page.waitForTimeout(500);
 const asked = await app.evaluate(({ BrowserWindow }) => ({ asked: globalThis.millAsked, windows: BrowserWindow.getAllWindows().length }));
 assert.equal(asked.windows, 1, "Cancel keeps the window");
-assert.deepEqual(asked.asked, ["Close Mill with unsaved changes? | Desk test 2 has changes that are not saved to a file. | Cancel/Close"]);
-await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1; });
-await app.close();
+assert.deepEqual(asked.asked, [box({ message: "There are unsaved changes.", detail: "Desk test 2 has changes that are not saved to a file.", buttons: ["Save", "Discard", "Cancel"] })]);
+// Save writes the part to a file, then the window closes without a second question.
+const saveOut = path.join(os.tmpdir(), `mill-smoke-close-${Date.now()}.mill`);
+await app.evaluate(({ dialog, BrowserWindow }, out) => {
+  globalThis.millAsked = [];
+  dialog.showMessageBoxSync = (_win, opts) => { globalThis.millAsked.push(opts.message); return 0; };
+  dialog.showSaveDialog = async () => ({ canceled: false, filePath: out });
+  BrowserWindow.getAllWindows()[0].close();
+}, saveOut);
+await page.waitForEvent("close", { timeout: 30000 });
+assert.equal(JSON.parse(fs.readFileSync(saveOut, "utf8")).name, "Desk test 2");
+fs.rmSync(saveOut, { force: true });
+console.log("unsaved changes: Cancel keeps a tab and the window; Save writes the file and closes the window");
+await Promise.race([app.close(), new Promise((r) => setTimeout(r, 10000))]).catch(() => {});
 console.log("desktop smoke test passed");

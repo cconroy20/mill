@@ -10,6 +10,12 @@ const tabsNow = () => st("m.tabs.list().map((t) => (t.active ? '*' : '') + t.kin
 const near = nearRel(2e-3);
 let asked = 0;
 page.on("dialog", (d) => { asked++; void d.accept(); });
+// The question asked before unsaved changes are lost, in a box over the window: the text, and the buttons from left to right.
+const question = async () => {
+  await page.waitForSelector("#askdlg", { timeout: 10000 });
+  return page.evaluate(() => [...document.querySelectorAll("#askdlg p, #askdlg button")].map((e) => e.textContent).join(" | "));
+};
+const answer = async (label) => { await question(); asked++; await page.click(`#askdlg button:text-is("${label}")`); };
 
 await boot();
 const plate = fs.readFileSync(new URL("../public/default-part.mill", import.meta.url), "utf8");
@@ -126,16 +132,34 @@ await step("Ctrl+Tab goes round the tabs; closing asks only where changes would 
   asked = 0;
   await page.click("#tabs .tab.active .tabclose"); await quiet();
   assert.equal(asked, 0);
+  assert.equal(await page.locator("#askdlg").count(), 0);
   assert.deepEqual(await tabsNow(), ["*assembly:Assembly", "part:Cylinder"]);
-  // The assembly has changes: one question.
-  await page.click("#tabs .tab.active .tabclose"); await quiet();
-  assert.equal(asked, 1);
+  // The assembly has changes: the question offers Cancel, Discard and Save. Cancel and Escape keep the tab; Discard closes the tab.
+  await page.click("#tabs .tab.active .tabclose");
+  assert.equal(await question(), "There are unsaved changes. | Assembly has changes that are not saved to a file. | Cancel | Discard | Save");
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Save", "Save is the button Enter presses");
+  await settle(300); await shot("tabs-3-unsaved");
+  await answer("Cancel"); await quiet();
+  assert.deepEqual(await tabsNow(), ["*assembly:Assembly", "part:Cylinder"]);
+  const placed = await st("a.asm.instances.length");
+  await page.click("#tabs .tab.active .tabclose"); await question();
+  await page.keyboard.press("Meta+z"); // the shortcuts of the app wait while the question is open
+  assert.equal(await st("a.asm.instances.length"), placed);
+  await page.keyboard.press("Escape"); await quiet();
+  assert.equal(await page.locator("#askdlg").count(), 0);
+  assert.deepEqual(await tabsNow(), ["*assembly:Assembly", "part:Cylinder"]);
+  await page.click("#tabs .tab.active .tabclose");
+  await answer("Discard"); await quiet();
   assert.deepEqual(await tabsNow(), ["*part:Cylinder"]);
   assert.equal(await st("a.active"), false);
   near(await st("s.result.volume"), Math.PI * 400 * 30);
-  // The changed cylinder asks too; then one empty part is left.
-  await page.click("#tabs .tab.active .tabclose"); await quiet();
-  assert.equal(asked, 2);
+  // Save writes the changed cylinder to a file, then closes the tab; one empty part is left.
+  await page.click("#tabs .tab.active .tabclose");
+  const [file] = await Promise.all([page.waitForEvent("download"), answer("Save")]);
+  await quiet();
+  assert.equal(file.suggestedFilename(), "Cylinder.mill");
+  const saved = JSON.parse(fs.readFileSync(await file.path(), "utf8"));
+  assert.equal(saved.name, "Cylinder");
   assert.deepEqual(await tabsNow(), ["*part:Untitled"]);
   assert.equal(await st("s.doc.features.length"), 0);
 });
@@ -146,6 +170,21 @@ await step("a tab that is not in view closes without coming into view", async ()
   assert.deepEqual(await tabsNow(), ["part:Sample Plate", "*part:Untitled"]);
   await page.hover("#tabs .tab >> nth=0");
   await page.click("#tabs .tab >> nth=0 >> .tabclose"); await quiet();
+  assert.deepEqual(await tabsNow(), ["*part:Untitled"]);
+});
+
+await step("a tab set aside with changes comes into view to be saved, then closes", async () => {
+  await page.evaluate((text) => window.mill.runCommand("open-document", { name: "plate.mill", text, path: null }), plate); await quiet();
+  await page.evaluate(() => window.mill.edit(() => { const f = window.mill.state.doc.features.find((q) => q.type === "extrude"); f.name += " changed"; })); await quiet();
+  await page.click("#tabs .tabadd"); await quiet();
+  assert.deepEqual(await tabsNow(), ["part:Sample Plate", "*part:Untitled"]);
+  await page.hover("#tabs .tab >> nth=0");
+  await page.click("#tabs .tab >> nth=0 >> .tabclose");
+  assert.match(await question(), /^There are unsaved changes\. \| Sample Plate has changes/);
+  const [file] = await Promise.all([page.waitForEvent("download"), answer("Save")]);
+  await quiet();
+  assert.equal(file.suggestedFilename(), "Sample Plate.mill");
+  assert.ok(JSON.parse(fs.readFileSync(await file.path(), "utf8")).features.some((f) => / changed$/.test(f.name)));
   assert.deepEqual(await tabsNow(), ["*part:Untitled"]);
 });
 

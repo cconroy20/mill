@@ -202,6 +202,20 @@ export function segField<T extends string>(label: string, options: [T, string][]
   return h("div", { class: "field" }, h("label", {}, label), seg);
 }
 
+/**
+ * A row of buttons with an icon each, for choices whose names are too long for a row of words. Each button names
+ * its choice in a tip, and the name of the choice made follows the label.
+ */
+export function segIconField<T extends string>(label: string, options: [T, string, string][], get: () => T, set: (v: T) => void): HTMLElement {
+  const seg = h("div", { class: "seg icons" });
+  for (const [val, name, icon] of options) {
+    const on = get() === val;
+    seg.append(h("button", { class: on ? "on" : "", title: name, "aria-label": name, "aria-pressed": String(on), html: icon, onclick: () => { set(val); renderInspector(); } }));
+  }
+  const chosen = options.find(([v]) => v === get())?.[1] ?? "";
+  return h("div", { class: "field" }, h("label", {}, label, h("span", { class: "segname" }, chosen)), seg);
+}
+
 /** Where an extrude or a hole ends: at its distance or depth, through all, where a cut first comes out of the part, or on a picked face. */
 export function endField(blind: string, f: { throughAll?: boolean; upToNext?: boolean; upToFace?: boolean }, only?: "extrude-add" | "extrude-cut"): HTMLElement {
   type End = "blind" | "all" | "next" | "face";

@@ -1,5 +1,6 @@
-// The option groups of a material menu, and the All / Magnetic / Nonmagnetic switch that filters the groups.
-// One filter serves the material menus of the part panel and of the assembly, and holds for the session.
+// The option groups of a material menu, filtered by magnetism: all materials, the magnetic ones or the nonmagnetic
+// ones. View > Material List of the desktop app sets the filter. One filter serves the material menus of the part
+// panel and of the assembly, and holds for the session.
 import { h } from "./util.ts";
 import { MATERIAL_LIBRARY, passesMagnetFilter } from "./materials.ts";
 import type { MagnetFilter } from "./materials.ts";
@@ -20,17 +21,14 @@ export function materialGroups(selected: (name: string) => boolean): HTMLOptGrou
   return groups;
 }
 
-const CHOICES: [MagnetFilter, string, string][] = [
-  ["all", "All", "List all the materials of the library"],
-  ["magnetic", "Magnetic", "List the magnetic and slightly magnetic materials"],
-  ["nonmagnetic", "Nonmagnetic", "List the nonmagnetic materials"],
-];
+/** Set the filter (View > Material List). The caller draws the menus again. */
+export function setMagnetFilter(f: string): MagnetFilter {
+  filter = f === "magnetic" || f === "nonmagnetic" ? f : "all";
+  return filter;
+}
 
-/** The switch over a material menu. `changed` runs after a click and draws the menu again. */
-export function magnetSwitch(changed: () => void): HTMLElement {
-  const seg = h("div", { class: "seg magseg", "data-key": "magnet-filter" });
-  for (const [f, text, title] of CHOICES) {
-    seg.append(h("button", { class: filter === f ? "on" : "", "data-filter": f, title, onclick: () => { filter = f; changed(); } }, text));
-  }
-  return seg;
+/** A line over a material menu while the filter leaves materials out, which names the filter and where to change it. */
+export function magnetNote(): HTMLElement | null {
+  if (filter === "all") return null;
+  return h("div", { class: "note matfilter", "data-key": "magnet-filter" }, `${filter === "magnetic" ? "Magnetic" : "Nonmagnetic"} materials only (View > Material List)`);
 }

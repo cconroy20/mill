@@ -186,6 +186,8 @@ const TWOD_NAME = "2D Design";
 let menuUnits = "mm";
 // File > Identify Holes on Import, kept for a menu built again; the window reports the saved setting at start.
 let menuIdentifyHoles = true;
+// The filter of the material menus (View > Material List). A page that loads starts with all materials listed.
+let menuMagnet = "all";
 const PART_EXPORTS = [
   ["For 3D Printing…", "print"], ["Picture PNG…", "png"], ["Movie…", "movie"], null,
   ["STEP…", "step"], ["IGES…", "iges"], ["STL…", "stl"], ["3MF…", "3mf"], ["OBJ…", "obj"], ["GLB…", "glb"], ["PLY…", "ply"], null,
@@ -275,6 +277,12 @@ function buildMenu() {
           { id: "units-mm", label: "Millimeters", type: "radio", checked: menuUnits !== "in", click: () => send("units", "mm") },
           { id: "units-in", label: "Inches", type: "radio", checked: menuUnits === "in", click: () => send("units", "in") },
         ] },
+        // The material menus of the panels list all materials, or only the magnetic or the nonmagnetic ones.
+        { label: "Material List", submenu: [
+          { id: "magnet-all", label: "All Materials", type: "radio", checked: menuMagnet === "all", click: () => { menuMagnet = "all"; send("magnet-filter", "all"); } },
+          { id: "magnet-magnetic", label: "Magnetic Materials", type: "radio", checked: menuMagnet === "magnetic", click: () => { menuMagnet = "magnetic"; send("magnet-filter", "magnetic"); } },
+          { id: "magnet-nonmagnetic", label: "Nonmagnetic Materials", type: "radio", checked: menuMagnet === "nonmagnetic", click: () => { menuMagnet = "nonmagnetic"; send("magnet-filter", "nonmagnetic"); } },
+        ] },
         // macOS adds Enter Full Screen to a menu named View by itself; elsewhere the entry is ours.
         ...(isMac ? [] : [{ type: "separator" }, { role: "togglefullscreen" }]),
       ],
@@ -315,6 +323,10 @@ function buildMenu() {
 let kernelHost = null;
 // Names of the tabs with changes that are not saved to a file, as the window last reported them.
 let unsavedTabs = [];
+// The page saved the tabs after Save in the question asked as the window closed: the window closes without asking again,
+// and a quit that was stopped for the save goes on.
+let closeSaved = false;
+let quitAfterSave = false;
 // More kernel processes for the parts of an assembly, which are built side by side. The first process stays the
 // one that holds whole assemblies (overlap check, STEP export, drawings).
 let kernelHelpers = [];
@@ -534,6 +546,9 @@ function createWindow() {
     return { action: "deny" };
   });
   win.webContents.on("did-finish-load", () => {
+    menuMagnet = "all";
+    const all = Menu.getApplicationMenu()?.getMenuItemById("magnet-all");
+    if (all) all.checked = true;
     if (pendingOpen) {
       const f = pendingOpen;
       pendingOpen = null;
@@ -542,23 +557,31 @@ function createWindow() {
     }
   });
   // A window with changes that are not saved to a file asks before closing (the close button, Quit, or a restart).
+  // Save has the page save the tabs one after another; the page then closes the window (mill:close-saved).
+  // Discard closes the window. Cancel keeps the window open, and a quit stops.
   win.on("close", (ev) => {
     const n = unsavedTabs.length;
-    if (!n) return;
+    if (!n || closeSaved) return;
     const names = unsavedTabs.slice(0, 6).join(", ") + (n > 6 ? ` and ${n - 6} more` : "");
     const choice = dialog.showMessageBoxSync(win, {
       type: "warning",
-      buttons: ["Cancel", "Close"],
+      buttons: ["Save", "Discard", "Cancel"],
       defaultId: 0,
-      cancelId: 0,
-      message: "Close Mill with unsaved changes?",
+      cancelId: 2,
+      noLink: true,
+      message: "There are unsaved changes.",
       detail: n === 1 ? `${names} has changes that are not saved to a file.` : `${n} tabs have changes that are not saved to a file: ${names}.`,
     });
-    if (choice === 0) ev.preventDefault();
+    if (choice === 1) return;
+    ev.preventDefault();
+    quitAfterSave = choice === 0 && quitting;
+    quitting = false;
+    if (choice === 0) win.webContents.send("mill:command", "save-and-close");
   });
   win.on("closed", () => {
     win = null;
     unsavedTabs = [];
+    closeSaved = false;
   });
 }
 
@@ -876,6 +899,20 @@ ipcMain.handle("mill:claude-stop", () => {
   claudeChild.stopped = true;
   claudeChild.kill();
   return true;
+});
+
+// A question from the page, as a message box of the system: closing a tab with unsaved changes asks Save, Discard or Cancel.
+ipcMain.handle("mill:ask", async (_ev, { message, detail, buttons, defaultId, cancelId }) => {
+  if (!win) return cancelId;
+  const box = { type: "warning", message: String(message), detail: detail ? String(detail) : undefined, buttons: buttons.map(String), defaultId, cancelId, noLink: true };
+  return (await dialog.showMessageBox(win, box)).response;
+});
+
+ipcMain.on("mill:close-saved", () => {
+  if (!win) return;
+  closeSaved = true;
+  if (quitAfterSave) app.quit();
+  else win.close();
 });
 
 ipcMain.handle("mill:set-title", (_ev, { title, filePath, edited, unsaved }) => {

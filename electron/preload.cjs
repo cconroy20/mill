@@ -46,5 +46,9 @@ contextBridge.exposeInMainWorld("millNative", {
       return "";
     }
   },
+  // A question in a message box of the system: the index of the button pressed.
+  ask: (opts) => ipcRenderer.invoke("mill:ask", opts),
+  // The tabs are saved after Save in the question asked as the window closed: the window closes.
+  closeSaved: () => ipcRenderer.send("mill:close-saved"),
   onCommand: (fn) => ipcRenderer.on("mill:command", (_ev, command, arg) => fn(command, arg)),
 });

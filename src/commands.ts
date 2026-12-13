@@ -8,7 +8,8 @@ import { IDENTIFY_HOLES_KEY, identifyHoles } from "./holetools.ts";
 import { toolDraft, toolMove } from "./featuretools.ts";
 import { newTwoD, openMakePartMenu, twodInView } from "./twodpanel.ts";
 import { toolCombine, toolDeleteBodies, toolSplitBody } from "./bodiespanel.ts";
-import { activeTab, asm, closeTab, features, finishSketch, loadDefaultPart, newAssembly, newDocument, openDxfAsTwoD, openText, redo, reopenLastSession, saveDocument, setUnits, state, switchTab, tabs, toast, toggleHelp, toggleParams, toggleQuickRender, toggleShadow, undo, viewer } from "./app.ts";
+import { setMagnetFilter } from "./materialmenu.ts";
+import { activeTab, asm, closeTab, features, finishSketch, loadDefaultPart, newAssembly, newDocument, openDxfAsTwoD, openText, redo, renderPartInfo, reopenLastSession, saveAllAndClose, saveDocument, setUnits, state, switchTab, tabs, toast, toggleHelp, toggleParams, toggleQuickRender, toggleShadow, undo, viewer } from "./app.ts";
 
 /** Commands sent by the menus of the desktop app. */
 export function runCommand(command: string, arg: any): void {
@@ -19,6 +20,9 @@ export function runCommand(command: string, arg: any): void {
       break;
     case "close-tab":
       void closeTab();
+      break;
+    case "save-and-close":
+      void saveAllAndClose();
       break;
     case "next-tab":
     case "previous-tab": {
@@ -118,6 +122,11 @@ export function runCommand(command: string, arg: any): void {
       break;
     case "units":
       setUnits(arg === "in" ? "in" : "mm");
+      break;
+    case "magnet-filter":
+      setMagnetFilter(String(arg));
+      if (asm.open) asm.render();
+      else renderPartInfo();
       break;
     case "identify-holes-import":
       localStorage.setItem(IDENTIFY_HOLES_KEY, arg ? "1" : "0");

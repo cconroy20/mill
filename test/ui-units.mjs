@@ -80,9 +80,12 @@ await step("a part opened from a file has no changes; a switch of units is a cha
   await page.click('#unitseg [data-unit="in"]'); await waitBuild();
   assert.equal(await st("s.undo.length"), 0);
   assert.equal(await page.locator("#tabs .tab.active .tabdot").count(), 1);
-  await page.evaluate(() => window.mill.tabs.close()); await settle(300);
-  assert.equal(asked.length, 1);
-  assert.match(asked[0], /^Close units\?/);
+  await page.evaluate(() => void window.mill.tabs.close());
+  await page.waitForSelector("#askdlg", { timeout: 10000 });
+  assert.equal(await page.textContent("#askdlg .askdetail"), "units has changes that are not saved to a file.");
+  await page.click('#askdlg button:text-is("Cancel")');
+  await page.evaluate(() => window.mill.tabs.settled()); await settle(300);
+  assert.equal(asked.length, 0, "the browser asks in a box of the app");
   assert.equal(await st("s.filePath"), "/tmp/units.mill", "Cancel keeps the tab");
 });
 

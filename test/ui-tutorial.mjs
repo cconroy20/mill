@@ -342,8 +342,11 @@ await step("Show Me on a step before the assembly closes the assembly and starts
   assert.equal(await page.textContent('#tour [data-key="tour-show"]'), "Go There");
   await page.click('#tour [data-key="tour-show"]');
   await page.waitForFunction(() => document.querySelector('#tour [data-key="tour-show"]').textContent === "Show Me", null, { timeout: 30000 });
-  page.once("dialog", (d) => d.accept());
-  await showMe();
+  // The assembly holds changes: the app asks before the tab closes, and Discard lets the tab go.
+  const shown = showMe();
+  await page.waitForSelector("#askdlg", { timeout: 30000 });
+  await page.click('#askdlg button:text-is("Discard")');
+  await shown;
   const tabs = await page.evaluate(() => window.mill.tabs.list());
   assert.ok(!tabs.some((t) => t.id === assembly), "the assembly of the tutorial is closed");
   assert.equal(await page.evaluate(() => window.mill.tour.tabs().assembly), "");
