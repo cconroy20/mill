@@ -74,7 +74,8 @@ import { closeMenu, exportFile, openExportMenu, printPanel, syncExportMenu, togg
 import { datumMenu, lineEdge, pickDatumAt, planesWanted, sheetMenu, showDatumsOf, toolOrient, toolPushPull } from "./refgeom.ts";
 import { deleteFeature, enterHolePlace, enterPickRefs, exitHolePlace, exitPickRefs, findHoles, foundHoles, holeClick, holeModeActive, holePoint, identifyHolesOnImport, leaveHoleMode, makeHolesEditable, setHoleCursor, startHoles, toolHole } from "./holetools.ts";
 import type { HolesMade } from "./holetools.ts";
-import { defaultDistance, dropFresh, toolDraft, toolEdgeFeature, toolExtrude, toolLoft, toolMirror, toolMove, toolPattern, toolRevolve, toolSheet, toolShell, toolSweep } from "./featuretools.ts";
+import { hasOpenChain } from "./thin.ts";
+import { defaultDistance, defaultRibThickness, defaultWall, dropFresh, toolDraft, toolEdgeFeature, toolExtrude, toolLoft, toolMirror, toolMove, toolPattern, toolRevolve, toolRib, toolSheet, toolShell, toolSweep } from "./featuretools.ts";
 import { enterTwoD, leaveTwoD, makePart, newTwoD, openHatchMenu, openMakePartMenu, renderLayers, syncTwoD, twodActive, twodEdited, twodInView, twodLayers, twodMoveSelection, twodRestored } from "./twodpanel.ts";
 import { renderInspector, renderInspectorErrors } from "./inspector.ts";
 import { panelRefresh } from "./profilepanel.ts";
@@ -86,7 +87,7 @@ import { runCommand } from "./commands.ts";
  * What a new sketch becomes when finished: an extrude or a cut, a revolve, or (for a profile started from the guide of
  * Loft, Sweep or Sheet) a plain profile, after which that tool runs again.
  */
-type Then = "add" | "cut" | "revolve" | ProfileFor;
+type Then = "add" | "cut" | "revolve" | "rib" | ProfileFor;
 /** A tool that is built from profiles drawn first. */
 type ProfileFor = "loft" | "sweep" | "sheet";
 const PROFILE_FOR: Record<string, ProfileFor> = { Loft: "loft", Sweep: "sweep", "Sheet metal": "sheet" };
@@ -771,6 +772,8 @@ function finishSketch(save: boolean, stay = false): void {
     let made: Feature;
     if (m.then === "revolve") {
       made = { id: newId("rv"), type: "revolve", name: nextName(features(), "Revolve"), sketch: sk.id, axis: "y", angle: 360, op: "add" };
+    } else if (m.then === "rib" && hasBody) {
+      made = { id: newId("rb"), type: "rib", name: nextName(features(), "Rib"), sketch: sk.id, thickness: defaultRibThickness() };
     } else {
       const op = m.then === "cut" ? "cut" : "add";
       made = {
@@ -780,6 +783,8 @@ function finishSketch(save: boolean, stay = false): void {
         sketch: sk.id,
         distance: defaultDistance(profiles),
         op: hasBody ? op : "add",
+        // An open profile has no inside to fill: the extrude is a wall.
+        ...(hasOpenChain(profiles) ? { thin: defaultWall(profiles) } : {}),
       } as ExtrudeFeature;
     }
     edit(() => insertAtBar(sk, made));
@@ -1328,6 +1333,7 @@ function renderToolbar(): void {
     t("extrude", "Extrude", "Extrude a profile. Drag the arrow away from the part to add material, or into the part to cut (E)", () => toolExtrude("add"), { active: then === "add" || then === "cut" }),
     t("revolve", "Revolve", "Revolve a profile around an axis", () => toolRevolve(), { active: then === "revolve" }),
     t("loft", "Loft", "Loft: a solid through two or more profiles on different planes", () => toolLoft(), { active: guide?.title === "Loft" || then === "loft" }),
+    t("rib", "Rib", "Rib: a line drawn in a plane through the part, extended to the part, with a thickness. Fills the space between the line and the part, as in the corner between a wall and a floor", () => toolRib(), { body: true, active: then === "rib" }),
     t("sweep", "Sweep", "Sweep: carry the cross-section drawn in one profile along the path drawn in another", () => toolSweep(), { active: guide?.title === "Sweep" || then === "sweep" }),
     t("sheet", "Sheet", "Sheet metal: a sheet bent along lines, flanges on its edges, hems, jogs, corners and the flat pattern", () => sheetMenu(), { active: guide?.title === "Sheet metal" || then === "sheet" || picking === "edgeflange" || picking === "miterflange" || picking === "hem" || flatView }),
     sep(),
@@ -1465,6 +1471,7 @@ function renderBanner(): void {
     // A tool that was started with no profile says why a plane is asked for.
     const why =
       m.then === "revolve" ? "Revolve starts with a profile: pick a plane or a flat face"
+      : m.then === "rib" ? "A rib starts with a line: pick a plane or a flat face that cuts through the part"
       : m.then === "loft" ? "A profile for the loft: pick a plane, a reference plane or a flat face"
       : m.then === "sweep" ? "A profile for the sweep: pick a plane, a reference plane or a flat face"
       : m.then === "sheet" ? "The profile of the sheet: pick a plane or a flat face"
@@ -1530,6 +1537,7 @@ const FEATURE_ICON: Record<Feature["type"], string> = {
   sketch: "sketch",
   extrude: "extrude",
   revolve: "revolve",
+  rib: "rib",
   sweep: "sweep",
   helix: "helix",
   sheet: "sheet",
@@ -1613,7 +1621,7 @@ function renderTree(): void {
         ondblclick: () => {
           if (typing) return;
           if (f.type === "sketch") void editSketch(f.id);
-          else if (f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" || f.type === "helix") void editSketch(f.sketch);
+          else if (f.type === "extrude" || f.type === "revolve" || f.type === "rib" || f.type === "sweep" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" || f.type === "helix") void editSketch(f.sketch);
         },
         oncontextmenu: (ev: MouseEvent) => {
           ev.preventDefault();
@@ -1737,7 +1745,7 @@ function openFeatureMenu(f: Feature, x: number, y: number): void {
   const menu = $("menu");
   menu.innerHTML = "";
   const entry = (label: string, run: () => void, key = "") => h("button", { "data-key": key, onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
-  const sketchOf = f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" || f.type === "helix" ? f.sketch : null;
+  const sketchOf = f.type === "extrude" || f.type === "revolve" || f.type === "rib" || f.type === "sweep" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" || f.type === "helix" ? f.sketch : null;
   const at = rollbackUpTo();
   menu.append(
     f.type === "sketch" ? entry("Edit Profile", () => void editSketch(f.id), "edit-profile") : entry("Edit", () => selectFeature(f.id), "edit"),
@@ -3544,7 +3552,7 @@ const asm = new AssemblyUI({
     result: () => measure.result(),
   },
   order: { move: moveRow, rollback: () => rollbackUpTo() ?? null, setRollback: setRollback },
-  actions: { toolSketch, startSketch, finishSketch, toolExtrude, toolEdgeFeature, toolShell, toolDraft, toolMove, runCommand, toolHole, enterHolePlace, toolPattern, toolMirror, toolCombine, toolDeleteBodies, toolSplitBody, toolRevolve, editSketch, selectFeature, deleteFeature, undo, redo, enterPickRefs, exitPickRefs },
+  actions: { toolSketch, startSketch, finishSketch, toolExtrude, toolEdgeFeature, toolShell, toolDraft, toolMove, runCommand, toolHole, enterHolePlace, toolPattern, toolMirror, toolCombine, toolDeleteBodies, toolSplitBody, toolRevolve, toolRib, editSketch, selectFeature, deleteFeature, undo, redo, enterPickRefs, exitPickRefs },
 };
 
 void main();

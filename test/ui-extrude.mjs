@@ -130,4 +130,63 @@ await step("End 2 Up to next grows the second direction of a pad until it meets 
   assert.ok(Math.abs(await vol() - (32000 + 100 * 10)) < 1e-3, "5 mm each way, short of the block");
 });
 
+const setDoc = async (features) => {
+  await page.evaluate((features) => { window.__r = window.mill.state.result; window.mill.setDocument({ format: "mill-part", version: 1, name: "extrude", units: "mm", features }); }, features);
+  await page.waitForFunction(() => window.mill.state.result && window.mill.state.result !== window.__r, null, { timeout: 30000 });
+  await waitBuild();
+};
+const line = (x1, y1, x2, y2) => ({ type: "path", next: 9, pts: [{ id: 1, x: x1, y: y1 }, { id: 2, x: x2, y: y2 }], segs: [{ id: 3, a: 1, b: 2 }] });
+const field = async (key, text) => { await page.click(`#inspector input[data-key="${key}"]`); await page.keyboard.press("Meta+a"); await page.keyboard.type(text); await page.keyboard.press("Enter"); await waitBuild(); };
+
+await step("Thin wall extrudes an open line as a wall of a thickness, on one side or centered", async () => {
+  // The block with a 30 mm line on its top face, extruded 10 mm up.
+  await setDoc([...doc.slice(0, 2), { id: "s3", type: "sketch", name: "Sketch 3", plane: { kind: "base", name: "XY", offset: 20 }, profiles: [line(-15, 0, 15, 0)] }, { id: "e3", type: "extrude", name: "Extrude 3", sketch: "s3", distance: 10, op: "add" }]);
+  await page.evaluate(() => window.mill.actions.selectFeature("e3")); await waitBuild();
+  assert.ok(await page.evaluate(() => !!window.mill.state.result.errors.e3), "an open profile is an error without a wall");
+  assert.equal(await page.locator('#inspector .note:has-text("The profile is open")').count(), 1, "the panel says why");
+  await page.locator('#inspector label.check:has-text("Thin wall") input').check(); await waitBuild();
+  assert.equal(await page.evaluate(() => !!window.mill.state.result.errors.e3), false, "the wall builds");
+  assert.equal(await page.locator('#inspector input[data-key="thin"]').count(), 1, "the panel has Wall thickness");
+  assert.equal(await page.locator('#inspector input[data-key="taper"]').count(), 0, "a thin wall has no taper");
+  await field("thin", "3");
+  assert.equal(await page.evaluate(() => window.mill.state.doc.features.find((g) => g.id === "e3").thin), 3);
+  assert.ok(Math.abs(await vol() - (32000 + 30 * 3 * 10)) < 1e-3, "the wall is 30 x 3 x 10");
+  await page.locator('#inspector .field:has(> label:text-is("Wall side")) button:text-is("Centered")').click(); await waitBuild();
+  assert.equal(await page.evaluate(() => window.mill.state.doc.features.find((g) => g.id === "e3").thinSide), "mid");
+  assert.ok(Math.abs(await vol() - (32000 + 30 * 3 * 10)) < 1e-3, "centered, the same volume");
+  await shot("extrude-3-thin");
+  await page.locator('#inspector label.check:has-text("Thin wall") input').uncheck(); await waitBuild();
+  assert.equal(await page.evaluate(() => window.mill.state.doc.features.find((g) => g.id === "e3").thin), undefined);
+});
+
+await step("Rib fills the space between a line and the part: the toolbar button makes it from the selected profile", async () => {
+  // An L of two arms 10 thick and 20 deep, with the inside corner at (10, 10), and a line across the corner at mid depth.
+  const L = { type: "poly", pts: [[0, 0], [60, 0], [60, 10], [10, 10], [10, 60], [0, 60]] };
+  await setDoc([
+    { id: "s1", type: "sketch", name: "Sketch 1", plane: XY, profiles: [L] },
+    { id: "e1", type: "extrude", name: "Extrude 1", sketch: "s1", distance: 20, op: "add" },
+    { id: "s2", type: "sketch", name: "Sketch 2", plane: { kind: "base", name: "XY", offset: 10 }, profiles: [line(30, 10, 10, 30)] },
+  ]);
+  const part = await vol();
+  assert.equal(await page.locator('#tools [data-tool="Rib"]').count(), 1, "the toolbar has Rib");
+  await page.evaluate(() => window.mill.actions.selectFeature("s2")); await waitBuild();
+  await page.locator('#tools [data-tool="Rib"]').click(); await waitBuild();
+  const rib = await page.evaluate(() => window.mill.state.doc.features.find((g) => g.type === "rib"));
+  assert.ok(rib && rib.sketch === "s2" && rib.thickness > 0, "a rib is made from the profile");
+  assert.equal(await page.evaluate(() => Object.keys(window.mill.state.result.errors).length), 0, "the rib builds");
+  assert.ok(Math.abs(await vol() - (part + 200 * rib.thickness)) < 1e-3, "the triangle between the line and the corner");
+  await field("thickness", "4");
+  assert.ok(Math.abs(await vol() - (part + 800)) < 1e-3, "4 thick");
+  assert.equal(await page.locator('#inspector .field:has(> label:text-is("Grows toward")) button.on, #inspector .field:has(> label:text-is("Grows toward")) button:text-is("Auto")').count() > 0, true);
+  // Pointing the rib away from the corner leaves open space: the panel reports the error.
+  const wrong = await page.evaluate(() => { const r = window.mill.state.doc.features.find((g) => g.type === "rib"); return r.id; });
+  for (const side of ["Left", "Right"]) {
+    await page.locator(`#inspector .field:has(> label:text-is("Grows toward")) button:text-is("${side}")`).click(); await waitBuild();
+    const err = await page.evaluate((id) => window.mill.state.result.errors[id] ?? "", wrong);
+    if (err) assert.match(err, /does not meet the part on the side picked/);
+    else assert.ok(Math.abs(await vol() - (part + 800)) < 1e-3, "the side that meets the part");
+  }
+  await shot("extrude-4-rib");
+});
+
 await finish();

@@ -261,6 +261,29 @@ export interface ExtrudeFeature extends FeatureBase, BodyScope {
    * and the direction of the profile normal.
    */
   taper?: number;
+  /**
+   * A thin extrude: the walls of the profile, `thin` mm thick, in place of the solid inside it (SolidWorks: Thin
+   * Feature). An open chain of lines and arcs gives a wall; a closed shape gives a tube. `thinSide` puts the wall on
+   * the right of the chain as drawn from its first end (for a closed shape, outside it), on the other side, or
+   * centered on the profile. Absent: one side. The profile must hold lines and arcs only. Not with `taper`.
+   */
+  thin?: number;
+  thinSide?: "one" | "other" | "mid";
+}
+
+/**
+ * A rib (SolidWorks: Rib): the open line or chain of a profile, extended along its ends, carried in the plane of the
+ * profile toward the part until it meets the part, and given a thickness square to the plane. `direction` picks the
+ * side of the chain the rib grows toward (left or right of the line from the first to the last end of the chain);
+ * absent, the side from which the rib is closed in by the part, the smaller rib when both sides are.
+ */
+export interface RibFeature extends FeatureBase, BodyScope {
+  type: "rib";
+  sketch: string;
+  thickness: number;
+  /** Where the thickness lies about the profile plane: both sides, the side the normal points to, or the other. Absent: both. */
+  side?: "mid" | "one" | "other";
+  direction?: "left" | "right";
 }
 
 export interface RevolveFeature extends FeatureBase, BodyScope {
@@ -709,6 +732,7 @@ export type Feature =
   | SketchFeature
   | ExtrudeFeature
   | RevolveFeature
+  | RibFeature
   | SweepFeature
   | HelixFeature
   | SheetFeature

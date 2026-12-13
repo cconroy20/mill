@@ -4,6 +4,7 @@ import { solvedProfiles } from "./sketchdims.ts";
 import type { Feature, HelixFeature, Profile, SketchFeature } from "./model.ts";
 import { newId, nextName, profileArea, builtShapes, sweepSpine } from "./model.ts";
 import { enterPickRefs } from "./holetools.ts";
+import { hasOpenChain } from "./thin.ts";
 import { addFeature, edgeSig, faceSig, featureById, features, focusField, partDiag, selectedEdges, selectedFaces, showGuide, state, toast, toolSketch, undo } from "./app.ts";
 
 export function defaultDistance(profiles: Profile[]): number {
@@ -15,14 +16,14 @@ export function defaultDistance(profiles: Profile[]): number {
 }
 
 function unusedSketch(): SketchFeature | undefined {
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "rib" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   return [...features()].reverse().find((f) => f.type === "sketch" && !used.has(f.id)) as SketchFeature | undefined;
 }
 
 /** Loft: a solid through the unused profiles that hold one closed shape each, in the order they were drawn. */
 export function toolLoft(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "rib" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id) && builtShapes(solvedProfiles(f)).shapes.length === 1);
   if (free.length < 2) {
     showGuide({
@@ -47,7 +48,7 @@ export function toolLoft(): void {
  */
 export function toolSweep(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "rib" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id)).reverse();
   const spineOf = (sk: SketchFeature) => sweepSpine(solvedProfiles(sk));
   const sf = featureById(state.selFeature);
@@ -80,7 +81,7 @@ export function toolSweep(): void {
  */
 export function toolHelix(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "rib" || f.type === "sheet" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   const circleOf = (sk: SketchFeature) => sk.profiles.find((p): p is Extract<Profile, { type: "circle" }> => p.type === "circle" && !p.external);
   const sf = featureById(state.selFeature);
   const sk = sf?.type === "sketch" && circleOf(sf) ? sf : features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id) && !!circleOf(f)).reverse()[0];
@@ -106,7 +107,7 @@ export function toolHelix(): void {
  */
 export function toolSheet(): void {
   if (state.mode.kind !== "idle") return;
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "rib" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "helix" ? [f.sketch] : f.type === "loft" ? f.sketches : [])));
   const free = features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id)).reverse();
   const chainOf = (sk: SketchFeature) => {
     const sp = sweepSpine(solvedProfiles(sk));
@@ -135,7 +136,7 @@ export function toolSheet(): void {
 
 /** A profile for a sketched bend or a sheet cut: the selected one, or the newest one not used yet that holds `wanted`. */
 function sheetProfile(wanted: (sk: SketchFeature) => boolean): SketchFeature | undefined {
-  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
+  const used = new Set(features().flatMap((f) => (f.type === "extrude" || f.type === "revolve" || f.type === "rib" || f.type === "sheet" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut" ? [f.sketch] : f.type === "sweep" ? [f.sketch, f.path] : f.type === "loft" ? f.sketches : [])));
   const sf = featureById(state.selFeature);
   if (sf?.type === "sketch" && wanted(sf)) return sf;
   return features().filter((f): f is SketchFeature => f.type === "sketch" && !used.has(f.id) && wanted(f)).reverse()[0];
@@ -238,6 +239,16 @@ export function toolSheetCut(): void {
   addFeature({ id: newId("sc"), type: "sheetcut", name: nextName(features(), "Sheet Cut"), sketch: sk.id });
 }
 
+/** The wall of a thin extrude that a new extrude of an open profile starts with: a fifth of the distance. */
+export function defaultWall(profiles: Profile[]): number {
+  return Math.max(0.5, +(defaultDistance(profiles) / 5).toPrecision(1));
+}
+
+/** The thickness a new rib starts with: a fortieth of the size of the part. */
+export function defaultRibThickness(): number {
+  return Math.max(1, Math.round(partDiag() / 40));
+}
+
 export function toolExtrude(op: "add" | "cut"): void {
   if (state.mode.kind !== "idle") return;
   const sf = featureById(state.selFeature);
@@ -250,6 +261,7 @@ export function toolExtrude(op: "add" | "cut"): void {
       sketch: sk.id,
       distance: defaultDistance(sk.profiles),
       op: state.result?.mesh ? op : "add",
+      ...(hasOpenChain(solvedProfiles(sk)) ? { thin: defaultWall(sk.profiles) } : {}),
     });
     setTimeout(() => focusField(["distance"]), 30);
     return;
@@ -267,6 +279,19 @@ export function toolRevolve(): void {
     return;
   }
   addFeature({ id: newId("rv"), type: "revolve", name: nextName(features(), "Revolve"), sketch: sk.id, axis: "y", angle: 360, op: "add" });
+}
+
+/** Rib: a line of an unused profile (or the selected profile) becomes a rib; with no profile, one is drawn first. */
+export function toolRib(): void {
+  if (state.mode.kind !== "idle") return;
+  const sf = featureById(state.selFeature);
+  const sk = sf?.type === "sketch" ? sf : unusedSketch();
+  if (!sk) {
+    toolSketch("rib");
+    return;
+  }
+  addFeature({ id: newId("rb"), type: "rib", name: nextName(features(), "Rib"), sketch: sk.id, thickness: defaultRibThickness() });
+  setTimeout(() => focusField(["thickness"]), 30);
 }
 
 export function toolEdgeFeature(type: "fillet" | "chamfer"): void {
@@ -347,7 +372,7 @@ export function toolPattern(): void {
   const src =
     sf && (sf.type === "extrude" || sf.type === "revolve" || sf.type === "sweep" || sf.type === "loft" || sf.type === "hole")
       ? sf
-      : [...features()].reverse().find((f) => f.type === "extrude" || f.type === "revolve" || f.type === "sweep" || f.type === "loft" || f.type === "hole");
+      : [...features()].reverse().find((f) => f.type === "extrude" || f.type === "revolve" || f.type === "rib" || f.type === "sweep" || f.type === "loft" || f.type === "hole");
   if (!src) {
     toast("Select an extrude, cut or hole to pattern");
     return;

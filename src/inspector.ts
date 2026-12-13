@@ -10,6 +10,7 @@ import { bodiesBefore, bodyChecks, bodyFields, bodyName } from "./bodiespanel.ts
 import { checkField, endField, lengthSlider, niceCeil, numField, segField, signedSlider } from "./fields.ts";
 import { clearMarkSel, markSel } from "./overlay.ts";
 import { renderSketchInspector } from "./profilepanel.ts";
+import { hasOpenChain } from "./thin.ts";
 import { $, FEATURE_ICON, PROFILE_FOR, asm, clearGuide, closeShapes, dropExpr, edit, editSketch, featureById, features, fieldRefs, guide, inNewTab, kernel, openFlat, selectFeature, setDocument, shapesOpen, shapesState, state, toast, toggleShapes, toolSketch, viewer } from "./app.ts";
 import type { ExprSlot, Mode } from "./app.ts";
 
@@ -136,6 +137,7 @@ const PANELS: { [T in Feature["type"]]?: (el: HTMLElement, f: Extract<Feature, {
   sketch: sketchPanel,
   extrude: extrudePanel,
   revolve: revolvePanel,
+  rib: ribPanel,
   loft: loftPanel,
   sweep: sweepPanel,
   helix: helixPanel,
@@ -231,7 +233,8 @@ function extrudePanel(el: HTMLElement, f: Extract<Feature, { type: "extrude" }>,
     }
     if (f.distance2 !== undefined && !(f.op === "add" && f.upToNext2)) el.append(numField("distance2", "Distance 2", () => f.distance2 ?? 0, set(f, "distance2"), { min: 0.001, slider: lengthSlider(f.distance2) }));
   }
-  if (blind && f.distance2 === undefined && !f.symmetric && !f.along) {
+  thinFields(el, f);
+  if (blind && f.distance2 === undefined && !f.symmetric && !f.along && f.thin === undefined) {
     const taper = numField("taper", "Taper", () => f.taper ?? 0, (v, phase) => edit(() => (f.taper = v ? v : undefined), phase), { unit: "°", min: -89, max: 89, step: 1, slider: [-15, 15] });
     taper.title = "The angle by which the walls lean inward toward the far end (0: straight walls). A negative angle leans the walls outward";
     el.append(taper);
@@ -259,6 +262,47 @@ function extrudePanel(el: HTMLElement, f: Extract<Feature, { type: "extrude" }>,
       f.op === "cut" ? h("button", { class: "btn", id: "identifyhole", title: "Make this cut of circles a Hole feature, with screw sizes, threads, counterbores and countersinks", onclick: () => void identifyAsHole(f) }, "Identify as Hole") : null,
     ),
   );
+}
+
+/** The thin wall of an extrude: the wall thickness and the side of the profile it takes. */
+function thinFields(el: HTMLElement, f: Extract<Feature, { type: "extrude" }>): void {
+  const sk = featureById(f.sketch);
+  const open = sk?.type === "sketch" && hasOpenChain(sk.profiles);
+  const on = checkField("Thin wall", () => f.thin !== undefined, (v) =>
+    edit(() => {
+      if (v) {
+        f.thin = f.thin ?? Math.max(0.5, +(f.distance / 5).toPrecision(2));
+        f.taper = undefined;
+      } else {
+        f.thin = undefined;
+        f.thinSide = undefined;
+        dropExpr(f, "thin");
+      }
+    }),
+  );
+  on.title = "Extrude the walls of the profile, of a thickness you give, in place of the solid inside it. A line, an arc or an open chain of them gives a wall; a closed shape gives a tube. The profile holds lines and arcs only";
+  el.append(on);
+  if (f.thin === undefined) {
+    if (open) el.append(h("div", { class: "note" }, "The profile is open. Turn on Thin wall to extrude it."));
+    return;
+  }
+  el.append(numField("thin", "Wall thickness", () => f.thin ?? 0, set(f, "thin"), { min: 0.001, slider: lengthSlider(f.thin) }));
+  const side = segField<string>("Wall side", [["one", "Side 1"], ["other", "Side 2"], ["mid", "Centered"]], () => f.thinSide ?? "one", (v) => edit(() => (f.thinSide = v === "one" ? undefined : (v as "other" | "mid"))));
+  side.title = "Side 1 is the right of an open chain, drawn from its first end, and the outside of a closed shape. Side 2 is the other side. Centered puts half of the thickness on each side";
+  el.append(side);
+}
+
+/** The fields of a rib. */
+function ribPanel(el: HTMLElement, f: Extract<Feature, { type: "rib" }>, m: Mode): void {
+  el.append(numField("thickness", "Thickness", () => f.thickness, set(f, "thickness"), { min: 0.001, slider: lengthSlider(f.thickness) }));
+  const side = segField<string>("Thickness side", [["mid", "Centered"], ["one", "Side 1"], ["other", "Side 2"]], () => f.side ?? "mid", (v) => edit(() => (f.side = v === "mid" ? undefined : (v as "one" | "other"))));
+  side.title = "Centered puts half of the thickness on each side of the profile plane. Side 1 is the side the normal of the plane points to";
+  el.append(side);
+  const dir = segField<string>("Grows toward", [["auto", "Auto"], ["left", "Left"], ["right", "Right"]], () => f.direction ?? "auto", (v) => edit(() => (f.direction = v === "auto" ? undefined : (v as "left" | "right"))));
+  dir.title = "The side of the line on which the rib fills the space up to the part. Left and right are as seen along the line from its first end to its last. Auto takes the side that the part closes in, the smaller rib if both sides are closed in";
+  el.append(dir);
+  el.append(h("div", { class: "note" }, "The rib grows in the plane of the profile, from the line, extended along its ends, to the part. The plane must cut through the part, so that the thickness lies inside the extent of the part. A line or an open chain of lines and arcs."));
+  el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile")));
 }
 
 /** The fields of a revolve. */

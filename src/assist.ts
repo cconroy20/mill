@@ -52,12 +52,14 @@ sketch: {"id","name","type":"sketch","plane":PLANE,"profiles":[PROFILE...]}
     {"type":"circle","x":cx,"y":cy,"r":radius}
     {"type":"slot","x1","y1","x2","y2","r"}  (rounded slot between two centers)
     {"type":"poly","pts":[[x,y],...],"bulge":[...],"fillet":[...]}  (closed outline, counterclockwise; edge k runs from point k to point k+1; bulge[k] bends edge k into an arc and equals tan(included angle / 4), positive for a counterclockwise arc, 0 for a line; fillet[k] rounds the corner at point k; both optional)
-    {"type":"path","pts":[{"id":1,"x":0,"y":0},...],"segs":[{"id":10,"a":1,"b":2,"bulge":0},...],"next":50}  (free lines, arcs and splines that share points by id; a segment with "spline":{"through":[[x,y],...]} is a smooth curve from point a through those interior points to point b (the points are not path points, and "bulge" is ignored); "spline":{"degree":3,"poles":[[x,y],...],"weights":[...],"knots":[...],"mults":[...]} is an exact B-spline whose first pole is point a and last pole is point b (weights optional; knots are the distinct knots with their multiplicities); a spline cannot be offset, extended or used in sheet metal; every point must join exactly two segments so that the segments form closed loops (the path sketch of a sweep and the sketch of a bent sheet are the exceptions: there the segments form one open chain); "next" is larger than every id; keep the ids of a path you are given)
+    {"type":"path","pts":[{"id":1,"x":0,"y":0},...],"segs":[{"id":10,"a":1,"b":2,"bulge":0},...],"next":50}  (free lines, arcs and splines that share points by id; a segment with "spline":{"through":[[x,y],...]} is a smooth curve from point a through those interior points to point b (the points are not path points, and "bulge" is ignored); "spline":{"degree":3,"poles":[[x,y],...],"weights":[...],"knots":[...],"mults":[...]} is an exact B-spline whose first pole is point a and last pole is point b (weights optional; knots are the distinct knots with their multiplicities); a spline cannot be offset, extended or used in sheet metal; every point must join exactly two segments so that the segments form closed loops (the path sketch of a sweep, the sketch of a bent sheet, the sketch of a rib and a sketch for a thin extrude are the exceptions: there the segments form open chains); "next" is larger than every id; keep the ids of a path you are given)
   A shape drawn inside another shape of the same sketch is a hole in that shape. Add "construction": true to a shape that is only a guide.
 
 extrude: {"id","name","type":"extrude","sketch":sketchId,"distance":mm,"op":"add"|"cut"}
   "add" grows along the sketch normal; "cut" removes material against the normal (into the part below a sketch on a face). Optional: "symmetric": true (half to each side), "distance2": mm (a second depth on the other side of the sketch: "distance" runs one way and "distance2" the other; it needs a blind end, so not with "throughAll", "upToNext" or "upToFace", and not with "symmetric"), "throughAll": true (cuts only), "upToNext": true (with throughAll on a cut: the cut stops where it first comes out of the part; alone on an add: the add grows from its sketch until it meets the part, and "distance" is then ignored), "upToFace": true with "upTo": FACE (the extrude, add or cut, runs from its sketch to the surface of that face of the part, extended past the face's edges; "distance" is then ignored), "flip": true (reverse direction). Each extrude needs its own sketch.
+  Thin wall: "thin": mm makes a wall of that thickness from the lines and arcs of the profile in place of the solid inside (a line, an arc or an open chain gives a wall, a closed shape gives a tube; no splines or text; not with "taper"). "thinSide": "one" (default: the right of an open chain, drawn from its first end, and the outside of a closed shape), "other" or "mid" (centered on the profile). An open chain is a "path" profile whose segments form a chain with two ends; an extrude of an open chain needs "thin".
 
+rib: {"id","name","type":"rib","sketch":sketchId,"thickness":mm}  (a rib: the sketch holds one open line, arc or chain of them, drawn in a plane that cuts through the part; the rib fills the space between the line, extended along its ends, and the part, in the plane of the sketch, and has the thickness square to the plane. Optional: "side": "mid" (default, centered on the plane) | "one" (toward the normal) | "other"; "direction": "left" | "right" (the side of the line, from its first end to its last, that the rib grows toward; default: the side that the part closes in). The part must close the space in on that side. Limits: the rib grows in the plane of the sketch, not square to it, and the thickness must lie inside the extent of the part.)
 revolve: {"id","name","type":"revolve","sketch":sketchId,"axis":"x"|"y","angle":360,"op":"add"|"cut"}  (optional "offset": mm, moves the axis across itself within the profile plane)
   Turns the sketch about the sketch x or y axis through the sketch origin. The profile must lie on one side of the axis.
 
@@ -328,7 +330,7 @@ export function resolveMaterial(want: NonNullable<AssistReply["material"]>): { n
   return `The material "${name}" is not on the list; give {"name", "density"} with the density in g/cm^3, or use an exact name from the list`;
 }
 
-const TYPES = new Set(["orient", "move", "pushpull", "sweep", "sheet", "edgeflange", "miterflange", "sketchbend", "corner", "hem", "jog", "sheetcut", "loft", "import", "sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "draft", "pattern", "hole", "mirror", "plane", "axis"]);
+const TYPES = new Set(["orient", "move", "pushpull", "sweep", "sheet", "edgeflange", "miterflange", "sketchbend", "corner", "hem", "jog", "sheetcut", "loft", "import", "sketch", "extrude", "revolve", "rib", "fillet", "chamfer", "shell", "draft", "pattern", "hole", "mirror", "plane", "axis"]);
 
 /**
  * Turn the features of an answer into stored features: selectors become references, taken from the body
@@ -396,6 +398,17 @@ export async function resolveFeatures(raw: any[], old: PartDocument, kept: Map<s
   for (const r of raw) {
     if (!TYPES.has(r.type)) return `Unknown feature type "${r.type}"`;
     const f: any = { ...r };
+    if (f.type === "extrude" && f.thin !== undefined) {
+      if (typeof f.thin !== "number" || !(f.thin > 0)) return `Extrude "${f.id}": "thin" must be a wall thickness in mm above zero`;
+      if (f.thinSide !== undefined && !["one", "other", "mid"].includes(f.thinSide)) return `Extrude "${f.id}": "thinSide" is "one", "other" or "mid"`;
+      if (f.taper) return `Extrude "${f.id}": a thin wall does not combine with "taper"`;
+    }
+    if (f.type === "rib") {
+      if (typeof f.sketch !== "string") return `Rib "${f.id}" needs a "sketch"`;
+      if (typeof f.thickness !== "number" || !(f.thickness > 0)) return `Rib "${f.id}" needs a "thickness" in mm above zero`;
+      if (f.side !== undefined && !["mid", "one", "other"].includes(f.side)) return `Rib "${f.id}": "side" is "mid", "one" or "other"`;
+      if (f.direction !== undefined && !["left", "right"].includes(f.direction)) return `Rib "${f.id}": "direction" is "left" or "right"`;
+    }
     if (f.type === "import") {
       const prev = old.features.find((g) => g.id === f.id && g.type === "import");
       if (!prev) return "An import feature can only be kept, not made";

@@ -1243,3 +1243,165 @@ test("a profile on a face keeps its direction when an edit tilts the face past 2
   assert.ok(Math.abs(old.frames.s2.x[1] - 1) < 1e-9, `old x ${old.frames.s2.x}`);
   eng.dispose();
 });
+
+// ---- Thin extrude and rib ----
+
+const pt = (id: number, x: number, y: number) => ({ id, x, y });
+/** An open chain of one path: points as [x, y], the segments between neighbors, with the bulge of each (0 for a line). */
+function chain(points: [number, number][], bulges: number[] = []): Profile {
+  return {
+    type: "path",
+    next: 100,
+    pts: points.map(([x, y], k) => pt(k + 1, x, y)),
+    segs: points.slice(1).map((_, k) => ({ id: 50 + k, a: k + 1, b: k + 2, ...(bulges[k] ? { bulge: bulges[k] } : {}) })),
+  };
+}
+
+test("thin extrude of an open line, a chain and an arc: the wall, to either side or centered", () => {
+  const eng = new Engine();
+  const wall = (profile: Profile, extra: object): BuildResult => eng.rebuild([sketch("s1", XY, [profile]), extrude("e1", "s1", 10, "add", extra)]);
+  // A line 40 long: a wall of 40 x 2 x 10 whichever side it takes.
+  for (const side of ["one", "other", "mid"]) {
+    const r = wall(chain([[0, 0], [40, 0]]), { thin: 2, thinSide: side });
+    healthy(r, `line ${side}`);
+    close(r.volume, 40 * 2 * 10);
+  }
+  // One side is to the right of the line as drawn (-y for a line toward +x), the other to the left.
+  assert.ok(Math.abs(wall(chain([[0, 0], [40, 0]]), { thin: 2, thinSide: "one" }).bbox!.min[1] + 2) < 1e-6);
+  assert.ok(Math.abs(wall(chain([[0, 0], [40, 0]]), { thin: 2, thinSide: "other" }).bbox!.max[1] - 2) < 1e-6);
+  // The default is one side.
+  close(wall(chain([[0, 0], [40, 0]]), { thin: 2 }).bbox!.min[1], -2);
+  // An L of 40 and 30 turns left: the mitered outside corner adds a square of the thickness on the right, the inside
+  // corner takes it away on the left.
+  for (const [side, area] of [["one", 144], ["other", 136], ["mid", 140]] as [string, number][]) {
+    const r = wall(chain([[0, 0], [40, 0], [40, 30]]), { thin: 2, thinSide: side });
+    healthy(r, `L ${side}`);
+    close(r.volume, area * 10, 1e-9, side);
+  }
+  // A U of three lines turns twice, once to the left and once to the left again.
+  const u = wall(chain([[0, 0], [20, 0], [20, 20], [0, 20]]), { thin: 3, thinSide: "mid" });
+  healthy(u, "U");
+  close(u.volume, 60 * 3 * 10);
+  // A half circle of radius 10, centered 2 thick: the area between radius 9 and 11.
+  const arc = wall(chain([[10, 0], [-10, 0]], [1]), { thin: 2, thinSide: "mid" });
+  healthy(arc, "arc");
+  close(arc.volume, (Math.PI / 2) * (121 - 81) * 10, 1e-9);
+  // A line that runs on into a quarter circle of radius 10 (the bulge of a quarter turn is tan(22.5 deg)), the wall on
+  // the left, inside the turn: a strip of 20 x 2 and the quarter ring between radius 8 and 10.
+  const bend = wall(chain([[0, 0], [20, 0], [30, 10]], [0, Math.tan(Math.PI / 8)]), { thin: 2, thinSide: "other" });
+  healthy(bend, "bend");
+  close(bend.volume, (40 + 9 * Math.PI) * 10, 1e-9);
+  // A line, then an arc that leaves it at an angle: the wall on the right takes a round join, a sector of the wall's
+  // thickness about the corner, over the turn between the two.
+  const bulge = 0.5;
+  const sweep = 4 * Math.atan(bulge);
+  const radius = (20 * (1 + bulge * bulge)) / (4 * bulge);
+  const turn = Math.PI / 2 - sweep / 2;
+  const round = wall(chain([[0, 0], [20, 0], [20, 20]], [0, bulge]), { thin: 2, thinSide: "one" });
+  healthy(round, "round join");
+  close(round.volume, (40 + (sweep / 2) * ((radius + 2) ** 2 - radius ** 2) + (turn / 2) * 4) * 10, 1e-9);
+  // A wall thicker than the radius of its arc is refused.
+  assert.match(wall(chain([[10, 0], [-10, 0]], [1]), { thin: 12, thinSide: "other" }).errors.e1 ?? "", /thicker than the radius/);
+  // A thin cut removes the wall from a block.
+  const cut = eng.rebuild([...box(40, 20, 10), sketch("s2", XY, [chain([[-30, 0], [30, 0]])]), extrude("c", "s2", 10, "cut", { thin: 4, thinSide: "mid", flip: true })]);
+  healthy(cut, "cut");
+  close(cut.volume, 8000 - 40 * 4 * 10);
+  eng.dispose();
+});
+
+test("thin extrude of a closed profile makes a tube", () => {
+  const eng = new Engine();
+  const tube = (profile: Profile, side: string, t = 2): BuildResult => eng.rebuild([sketch("s1", XY, [profile]), extrude("e1", "s1", 10, "add", { thin: t, thinSide: side })]);
+  const rect: Profile = { type: "rect", x: 0, y: 0, w: 20, h: 20 };
+  close(tube(rect, "one").volume, (24 * 24 - 20 * 20) * 10);
+  close(tube(rect, "other").volume, (20 * 20 - 16 * 16) * 10);
+  close(tube(rect, "mid").volume, (22 * 22 - 18 * 18) * 10);
+  const circle: Profile = { type: "circle", x: 0, y: 0, r: 10 };
+  for (const [side, ro, ri] of [["one", 12, 10], ["other", 10, 8], ["mid", 11, 9]] as [string, number, number][]) {
+    const r = tube(circle, side);
+    healthy(r, `circle ${side}`);
+    close(r.volume, Math.PI * (ro * ro - ri * ri) * 10);
+  }
+  // A rounded rectangle and a slot keep their curves: the area of the offset shape.
+  const rounded = tube({ type: "rect", x: 0, y: 0, w: 20, h: 20, cr: 4 }, "other");
+  healthy(rounded, "rounded");
+  // Inside by 2 of a 20 x 20 square with corner radius 4: the shape of 16 x 16 with corner radius 2.
+  const area = (w: number, r: number) => w * w - (4 - Math.PI) * r * r;
+  close(rounded.volume, (area(20, 4) - area(16, 2)) * 10, 1e-9);
+  const slot = tube({ type: "slot", x1: -10, y1: 0, x2: 10, y2: 0, r: 5 }, "one");
+  healthy(slot, "slot");
+  close(slot.volume, (20 * 14 + Math.PI * 49 - (20 * 10 + Math.PI * 25)) * 10, 1e-9);
+  // A tube of two nested shapes: the walls of each.
+  const two = eng.rebuild([sketch("s1", XY, [{ type: "circle", x: 0, y: 0, r: 10 }, { type: "circle", x: 0, y: 0, r: 20 }]), extrude("e1", "s1", 10, "add", { thin: 2, thinSide: "other" })]);
+  healthy(two, "nested");
+  close(two.volume, Math.PI * (100 - 64 + 400 - 324) * 10);
+  // A wall thicker than the smaller dimension of an inside wall, and a taper with a thin wall, are refused.
+  assert.match(eng.rebuild([sketch("s1", XY, [chain([[0, 0], [10, 0]])]), extrude("e1", "s1", 10, "add", { thin: -1 })]).errors.e1 ?? "", /positive/);
+  assert.match(eng.rebuild([sketch("s1", XY, [chain([[0, 0], [10, 0]])]), extrude("e1", "s1", 10, "add", { thin: 1, taper: 5 })]).errors.e1 ?? "", /taper/);
+  // An open profile without a thin wall is still refused.
+  assert.match(eng.rebuild([sketch("s1", XY, [chain([[0, 0], [10, 0]])]), extrude("e1", "s1", 10)]).errors.e1 ?? "", /open end/);
+  eng.dispose();
+});
+
+test("rib: the region between a line and the corner of the part", () => {
+  const eng = new Engine();
+  // An L of two arms 10 thick and 20 deep, with the inside corner at (10, 10).
+  const L: Profile = { type: "poly", pts: [[0, 0], [60, 0], [60, 10], [10, 10], [10, 60], [0, 60]] };
+  const base: Feature[] = [sketch("s1", XY, [L]), extrude("e1", "s1", 20)];
+  const rib = (profile: Profile, extra: object = {}, offset = 0): BuildResult =>
+    eng.rebuild([...base, sketch("s2", { kind: "base", name: "XY", offset }, [profile]), { id: "r", type: "rib", name: "r", sketch: "s2", thickness: 4, side: "one", ...extra } as Feature]);
+  const part = eng.rebuild(base).volume;
+  // The line from (30, 10) to (10, 30): the triangle of legs 20 and 4 thick.
+  const r = rib(chain([[30, 10], [10, 30]]));
+  healthy(r, "rib");
+  close(r.volume, part + 200 * 4);
+  // A shorter line, ending in space, is extended to the faces: the same rib.
+  const short = rib(chain([[25, 15], [15, 25]]));
+  healthy(short, "short");
+  close(short.volume, part + 200 * 4);
+  // Centered on a profile plane inside the part, the rib is 2 to each side; on one side it is 4 thick from the plane.
+  const mid = rib(chain([[30, 10], [10, 30]]), { side: "mid" }, 10);
+  healthy(mid, "mid");
+  close(mid.volume, part + 200 * 4);
+  assert.ok(Math.abs(mid.bbox!.max[2] - 20) < 1e-6 && Math.abs(mid.bbox!.min[2]) < 1e-6);
+  const other = rib(chain([[30, 10], [10, 30]]), { side: "other" }, 10);
+  healthy(other, "other");
+  close(other.volume, part + 200 * 4);
+  // A rib on the end face of the part, with its thickness outside the part, is not closed in by the part.
+  assert.match(rib(chain([[30, 10], [10, 30]]), { side: "other" }).errors.r ?? "", /does not meet the part/);
+  // The direction can be picked: toward the corner is the left of a line drawn from (30, 10) to (10, 30)?
+  const toward = rib(chain([[30, 10], [10, 30]]), { direction: "left" });
+  const away = rib(chain([[30, 10], [10, 30]]), { direction: "right" });
+  const ok = [toward, away].filter((x) => !x.errors.r);
+  assert.equal(ok.length, 1, "one side meets the part");
+  close(ok[0].volume, part + 200 * 4);
+  assert.match([toward, away].find((x) => x.errors.r)!.errors.r, /does not meet the part on the side picked/);
+  // A bent chain: two lines that meet in a corner, both with their ends at the faces, closed in by the corner.
+  const bent = rib(chain([[30, 10], [20, 20], [10, 30]]));
+  healthy(bent, "bent");
+  close(bent.volume, part + 200 * 4);
+  // An arc of a quarter turn bowed away from the corner: the triangle and the circular segment of radius 20.
+  const bow = rib(chain([[30, 10], [10, 30]], [Math.tan(Math.PI / 8)]));
+  healthy(bow, "arc");
+  close(bow.volume, part + (200 + 200 * (Math.PI / 2 - 1)) * 4, 1e-9);
+  // A line in open space, parallel to an arm and far from the corner, does not meet the part.
+  assert.match(rib(chain([[5, 100], [30, 100]])).errors.r ?? "", /does not meet the part/);
+  // A rib needs an open chain, and the part to meet.
+  assert.match(rib({ type: "rect", x: 20, y: 20, w: 5, h: 5 }).errors.r ?? "", /open line or chain/);
+  assert.match(eng.rebuild([sketch("s2", XY, [chain([[0, 0], [10, 0]])]), { id: "r", type: "rib", name: "r", sketch: "s2", thickness: 4 } as Feature]).errors.r ?? "", /no part|no solid/);
+  eng.dispose();
+});
+
+test("rib across a round pocket: a curved chain", () => {
+  const eng = new Engine();
+  // A block with a round pocket, and a rib across the corner between the pocket wall and the floor.
+  const base: Feature[] = [...box(100, 100, 20), sketch("p", XY, [{ type: "circle", x: 0, y: 0, r: 30 }]), { id: "pk", type: "extrude", name: "pk", sketch: "p", distance: 10, op: "cut", flip: true } as Feature];
+  const built = eng.rebuild(base);
+  healthy(built, "pocket");
+  // A line across the pocket, from wall to wall at y = 10, carried toward the floor of the pocket? The floor is below
+  // the sketch plane, so draw in the XZ plane: the line from (-20, -5) to (20, -5), 5 above the floor.
+  const rib = eng.rebuild([...base, sketch("s2", { kind: "base", name: "XZ" }, [chain([[-30, 5], [30, 5]])]), { id: "r", type: "rib", name: "r", sketch: "s2", thickness: 4, side: "mid" } as Feature]);
+  healthy(rib, "rib");
+  close(rib.volume, built.volume + 5 * 4 * 60, 1e-3);
+  eng.dispose();
+});

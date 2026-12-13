@@ -358,6 +358,7 @@ export const ICONS: Record<string, string> = {
   list: P('<path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01" stroke-width="2.4"/>'),
   info: P('<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5"/><path d="M12 7.7v.01" stroke-width="2.4"/>'),
   mate: P('<rect x="3.5" y="8" width="7" height="8" rx="1"/><rect x="13.5" y="8" width="7" height="8" rx="1" opacity=".55"/><path d="M10.5 12h3M9 4.5l3 2.5 3-2.5M9 19.5l3-2.5 3 2.5"/>'),
+  rib: P('<path d="M4 20h16M4 4v16"/><path d="M4 9l11 11" opacity=".55"/><path d="M4 14l6 6"/>'),
   loft: P('<ellipse cx="12" cy="18" rx="8" ry="2.5"/><ellipse cx="12" cy="6" rx="4" ry="1.6"/><path d="M4 18L8 6M20 18L16 6" opacity=".55"/>'),
   sheet: P('<path d="M5 4v12a4 4 0 0 0 4 4h11v-3H9a1 1 0 0 1-1-1V4z"/>'),
   flatview: P('<path d="M3 15h18v3H3z"/><path d="M3 15l4-6h14l-4 6" opacity=".55"/>'),
