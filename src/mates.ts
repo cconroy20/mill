@@ -421,6 +421,9 @@ function solveEnvelope(rows: Float64Array[], first: number[], b: number[]): numb
   return x;
 }
 
+/** A group with more free parts than this is placed part by part before the solve of the group as a whole. */
+const CHAIN = 40;
+
 /**
  * Move the free instances so that the mates are met. `geomOf` gives the face of a mate end in the coordinates of
  * its part, or null if the face no longer exists. Fixed instances stay; if a group of mated parts has no fixed
@@ -520,16 +523,16 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
   // A flat mate that is more than a quarter turn off is first turned the short way to the right side. From
   // exactly the wrong way round, small steps cannot tell which way to turn.
   const world0 = (pz: Pose, p: V3) => applyMat(matrixOf(pz.pos, pz.quat), p);
-  for (const { m, ga, gb } of live) {
-    if ((m.kind !== "flat" && m.kind !== "parallel" && m.kind !== "slider") || ga.kind !== "plane" || gb.kind !== "plane") continue;
-    const moveA = !still.has(m.a.inst);
-    if (!moveA && still.has(m.b.inst)) continue;
+  const turnFlat = ({ m, ga, gb }: (typeof live)[number], mover?: string) => {
+    if ((m.kind !== "flat" && m.kind !== "parallel" && m.kind !== "slider") || ga.kind !== "plane" || gb.kind !== "plane") return;
+    const moveA = mover === undefined ? !still.has(m.a.inst) : m.a.inst === mover;
+    if (mover === undefined ? !moveA && still.has(m.b.inst) : m.a.inst !== mover && m.b.inst !== mover) return;
     const [gm, gs, pm, ps] = moveA ? [ga, gb, pose.get(m.a.inst)!, pose.get(m.b.inst)!] : [gb, ga, pose.get(m.b.inst)!, pose.get(m.a.inst)!];
     const nm = rotate(pm.quat, gm.n);
     const ns = rotate(ps.quat, gs.n);
     const want = m.flip ? ns : mul(ns, -1);
     const c = dot(nm, want);
-    if (c > 0) continue;
+    if (c > 0) return;
     let axis = cross(nm, want);
     if (Math.hypot(...axis) < 1e-6) axis = cross(nm, Math.abs(nm[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]);
     const len = Math.hypot(...axis);
@@ -537,14 +540,15 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
     const pivot = world0(pm, gm.p);
     pm.pos = add(pivot, rotate(q, sub(pm.pos, pivot)));
     pm.quat = normQuat(mulQuat(q, pm.quat));
-  }
+  };
+  for (const e of live) turnFlat(e);
 
   // An angle mate that starts from faces lying flat on each other (or back to back) gives small steps no
   // direction either: the mover is first turned to the wanted angle about a line in the face.
-  for (const { m, ga, gb } of live) {
-    if (m.kind !== "angle" || ga.kind !== "plane" || gb.kind !== "plane") continue;
-    const moveA = !still.has(m.a.inst);
-    if (!moveA && still.has(m.b.inst)) continue;
+  const turnAngle = ({ m, ga, gb }: (typeof live)[number], mover?: string) => {
+    if (m.kind !== "angle" || ga.kind !== "plane" || gb.kind !== "plane") return;
+    const moveA = mover === undefined ? !still.has(m.a.inst) : m.a.inst === mover;
+    if (mover === undefined ? !moveA && still.has(m.b.inst) : m.a.inst !== mover && m.b.inst !== mover) return;
     const [gm, gs, pm, ps] = moveA ? [ga, gb, pose.get(m.a.inst)!, pose.get(m.b.inst)!] : [gb, ga, pose.get(m.b.inst)!, pose.get(m.a.inst)!];
     const nm = rotate(pm.quat, gm.n);
     const ns = rotate(ps.quat, gs.n);
@@ -554,13 +558,14 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
     const deg = (now * 180) / Math.PI;
     // With a range, the nearest angle in the range.
     const target = range ? ((deg - outside(deg, range[0], range[1])) * Math.PI) / 180 : want > Math.PI ? 2 * Math.PI - want : want;
-    if (Math.sin(now) > 0.05 || Math.abs(now - target) < 1e-9) continue; // already tilted: the small steps find the way
+    if (Math.sin(now) > 0.05 || Math.abs(now - target) < 1e-9) return; // already tilted: the small steps find the way
     const axis = cross(nm, Math.abs(nm[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]);
     const q = turnQuat(mul(axis, (target - now) / Math.hypot(...axis)));
     const pivot = world0(pm, gm.p);
     pm.pos = add(pivot, rotate(q, sub(pm.pos, pivot)));
     pm.quat = normQuat(mulQuat(q, pm.quat));
-  }
+  };
+  for (const e of live) turnAngle(e);
 
   // Two center lines that are to stand a distance apart, but start as one line, give small steps no direction:
   // the mover is first shifted sideways by the distance.
@@ -615,6 +620,46 @@ export function solveMates(instances: AsmInstance[], mates: Mate[], geomOf: (end
     const free = order.map((k) => unordered[k]);
     const posOf = new Array<number>(order.length);
     order.forEach((k, p) => (posOf[k] = p));
+    // A long chain of parts, all started far from their places, converges in a number of passes that grows with its
+    // length: each pass fixes the parts only a little, because their errors add up along the chain. Placing the
+    // parts one at a time, from the parts held still outward, each against the parts already placed, gives the
+    // passes below a start that is close.
+    if (free.length > CHAIN) {
+      const placed = new Set<string>();
+      for (const e of mates) for (const id of [e.m.a.inst, e.m.b.inst]) if (!at.has(id)) placed.add(id);
+      const todo = new Set(free);
+      const touching = new Map<string, typeof live>(free.map((id) => [id, []]));
+      for (const e of mates) {
+        touching.get(e.m.a.inst)?.push(e);
+        if (e.m.b.inst !== e.m.a.inst) touching.get(e.m.b.inst)?.push(e);
+      }
+      const queue = free.filter((id) => touching.get(id)!.some((e) => placed.has(e.m.a.inst) || placed.has(e.m.b.inst)));
+      queue.forEach((id) => todo.delete(id));
+      for (let q = 0; q < queue.length || todo.size; q++) {
+        // A part that no placed part reaches (the group had no part held still) starts a new chain.
+        const id = q < queue.length ? queue[q] : [...todo][0];
+        if (q >= queue.length) {
+          todo.delete(id);
+          queue.push(id);
+        }
+        const against = touching.get(id)!.filter((e) => {
+          const other = e.m.a.inst === id ? e.m.b.inst : e.m.a.inst;
+          return other !== id && placed.has(other);
+        });
+        if (against.length) {
+          for (const e of against) {
+            turnFlat(e, id);
+            turnAngle(e, id);
+          }
+          relaxGroup([id], against);
+        }
+        placed.add(id);
+        for (const e of touching.get(id)!) {
+          const other = e.m.a.inst === id ? e.m.b.inst : e.m.a.inst;
+          if (todo.delete(other)) queue.push(other);
+        }
+      }
+    }
     const all = () => residuals(mates);
     // Unknowns: for each free instance a shift (mm) and a turn about its own origin, the turn scaled to a length.
     const nu = free.length * 6;

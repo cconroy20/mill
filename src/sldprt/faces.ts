@@ -7,7 +7,7 @@
 // (65, Shell1, t, 0, 74, Boss-Extrude1, t, 0, 10) is the offset of side face 10 of Boss-Extrude1.
 //
 // Lengths are in millimeters, as in Mill (Parasolid stores meters).
-import { extractTransmits } from "./container.ts";
+import { extractTransmits, livePartition } from "./container.ts";
 import { readXt, nodeName } from "./xt.ts";
 import type { XtFile, XtNode } from "./xt.ts";
 
@@ -79,10 +79,10 @@ export function splitName(L: number[], times: Map<number, number>): NamePart[] {
   return starts.map((s, k) => ({ feature: L[s + 1], values: L.slice(s + 4, k + 1 < starts.length ? starts[k + 1] : L.length) }));
 }
 
-/** The faces of the live solid of a part file (the largest partition), or null if the file holds none. */
+/** The faces of the live solid of a part file (the partition that `livePartition` takes), or null if the file holds none. */
 export function solidFaces(bytes: Uint8Array): SolidFaces | null {
   const ext = extractTransmits(bytes);
-  const part = ext?.transmits.filter((t) => t.kind === "partition").sort((a, b) => b.data.length - a.data.length)[0];
+  const part = ext ? livePartition(bytes, ext) : null;
   if (!part) return null;
   const xt = readXt(part.data);
   const faces: SolidFace[] = [];

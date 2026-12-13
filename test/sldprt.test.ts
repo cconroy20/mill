@@ -6,6 +6,9 @@ import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
 import { R } from "../src/kernel/index.ts";
 import { looksLikeSldprt, sldprtToStep, SldprtError } from "../src/sldprt/index.ts";
+import { extractTransmits, liveConfig, livePartition, partitionConfig, readPartition } from "../src/sldprt/container.ts";
+import type { Transmit } from "../src/sldprt/container.ts";
+import { solidFaces } from "../src/sldprt/faces.ts";
 
 const dir = new URL("./fixtures/sldprt/", import.meta.url);
 const part = (name: string) => new Uint8Array(readFileSync(new URL(name, dir)));
@@ -147,3 +150,40 @@ test("a crafted part file cannot inflate past the declared size of a section or 
   assert.equal(extractTransmits(bomb), null);
   assert.ok(performance.now() - t0 < 20000, "the reads end quickly");
 });
+
+test("the live partition: the active configuration when marked, else the most faces, and one answer for every reader", () => {
+  const a = extractTransmits(part("nist_ctc_05_asme1_rd_sw1802.SLDPRT"))!;
+  const b = extractTransmits(part("nist_ftc_11_asme1_rb_sw1802.SLDPRT"))!;
+  const big = (e: typeof a) => e.transmits.filter((t) => t.kind === "partition").sort((x, y) => readPartition(y).faces - readPartition(x).faces)[0];
+  const first = big(a);
+  const second = big(b);
+  assert.ok(readPartition(first).faces > readPartition(second).faces && readPartition(second).faces > 0);
+  // Two configurations: Config-0 holds the smaller solid and Config-1 the larger one, so the size rule disagrees with a marker on 0.
+  const small0 = { ...second, format: "ole2" as const, location: "Config-0-Partition" };
+  const large1 = { ...first, format: "ole2" as const, location: "Config-1-Partition" };
+  const empty = ext0("Config-2-Partition", a);
+  const ext = { format: "ole2" as const, transmits: [small0, large1, empty] };
+  const bytes = new Uint8Array(0);
+  assert.equal(livePartition(bytes, ext, null), large1, "no marker: the most faces");
+  assert.equal(livePartition(bytes, ext, 1), large1);
+  assert.equal(livePartition(bytes, ext, 0), small0, "the marker wins over the size");
+  assert.equal(livePartition(bytes, ext, 2), large1, "a marked partition with no faces falls back to the size rule");
+  assert.equal(livePartition(bytes, ext, 7), large1, "a marker with no partition falls back to the size rule");
+  assert.equal(partitionConfig(bytes, small0), 0);
+  assert.equal(partitionConfig(bytes, large1), 1);
+});
+
+test("the converter, the faces of the live solid and the feature reader all use the partition that livePartition takes", () => {
+  for (const f of ["nist_ftc_11_asme1_rb_sw1802.SLDPRT", "nist_ctc_05_asme1_rd_sw1802.SLDPRT", "nist_ftc_09_asme1_rd_sw1802.SLDPRT"]) {
+    const bytes = part(f);
+    const live = livePartition(bytes, extractTransmits(bytes)!)!;
+    assert.equal(sldprtToStep(bytes, f).modelerVersion, readPartition(live).xt!.modelerVersion, f);
+    assert.equal(solidFaces(bytes)!.faces.length, [...readPartition(live).xt!.nodes.values()].filter((n) => n.type === 14).length, f);
+    assert.equal(liveConfig(bytes), partitionConfig(bytes, live) ?? 0, f);
+  }
+});
+
+function ext0(location: string, e: { transmits: Transmit[] }): Transmit {
+  const t = e.transmits.filter((x) => x.kind === "partition").sort((x, y) => readPartition(x).faces - readPartition(y).faces)[0];
+  return { ...t, format: "ole2", location, data: t.data.slice() };
+}

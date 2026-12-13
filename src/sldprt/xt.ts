@@ -393,3 +393,33 @@ export function readXt(buf: Uint8Array): XtFile {
   xt.trailingBytes = buf.length - r.pos;
   return xt;
 }
+
+/** The bodies of a transmit: the body chain of a WORLD (partition), the body of a part transmit, or the bodies of a part block. */
+export function bodiesOf(xt: XtFile): XtNode[] {
+  const root = xt.get(xt.rootIndex);
+  if (!root) return [];
+  if (root.type === 101) return xt.chain(xt.deref(root, "body"), "next"); // WORLD (partition)
+  if (root.type === 12) return [root]; // BODY (part transmit)
+  if (root.type === 74 || root.type === 176) {
+    // a pointer list, or a part block
+    const out: XtNode[] = [];
+    for (const p of (root.f.entries ?? []) as number[]) {
+      const n = xt.get(p);
+      if (n && n.type === 12) out.push(n);
+    }
+    return out;
+  }
+  return [];
+}
+
+/** The faces of a body, over all its regions and shells. */
+export function faceCount(xt: XtFile, body: XtNode): number {
+  let n = 0;
+  for (const region of xt.chain(xt.deref(body, "region"), "next")) {
+    for (const sh of xt.chain(xt.deref(region, "shell"), "next")) {
+      n += xt.chain(xt.deref(sh, "face"), "next").length;
+      n += xt.chain(xt.deref(sh, "front_face"), "next_front").length;
+    }
+  }
+  return n;
+}

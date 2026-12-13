@@ -5,13 +5,14 @@
 // sldprt2step authors, Apache License 2.0; see NOTICE and LICENSE-APACHE in this folder. Changes: TypeScript.
 //
 // The live geometry:
-// 1. Every partition transmit is read; the body chain of its WORLD gives the live bodies. The partition with the most
-//    faces is taken (SolidWorks keeps an empty first partition next to the real one).
+// 1. Every partition transmit is read; the body chain of its WORLD gives the live bodies. The partition of the active
+//    configuration is taken when the file marks one, else the partition with the most faces (SolidWorks keeps an empty
+//    first partition next to the real one). `livePartition` in container.ts makes this choice for every reader.
 // 2. When no partition holds a solid, the standalone part transmits are taken: this is how SolidWorks stores imported
 //    bodies (feature Imported1, bodies Imported1 to N) when the partition is empty. A warning records the fallback.
-import { extractTransmits } from "./container.ts";
+import { extractTransmits, livePartition, readPartition } from "./container.ts";
 import type { Transmit } from "./container.ts";
-import { readXt, XtError } from "./xt.ts";
+import { bodiesOf, faceCount, XtError } from "./xt.ts";
 import type { XtFile, XtNode } from "./xt.ts";
 import { ConvertError, writeStep } from "./step.ts";
 import { GeomError } from "./geom.ts";
@@ -52,41 +53,9 @@ export function looksLikeSldprt(bytes: Uint8Array): boolean {
   return false;
 }
 
-function bodiesOf(xt: XtFile): XtNode[] {
-  const root = xt.get(xt.rootIndex);
-  if (!root) return [];
-  if (root.type === 101) return xt.chain(xt.deref(root, "body"), "next"); // WORLD (partition)
-  if (root.type === 12) return [root]; // BODY (part transmit)
-  if (root.type === 74 || root.type === 176) {
-    // a pointer list, or a part block
-    const out: XtNode[] = [];
-    for (const p of (root.f.entries ?? []) as number[]) {
-      const n = xt.get(p);
-      if (n && n.type === 12) out.push(n);
-    }
-    return out;
-  }
-  return [];
-}
-
-function faceCount(xt: XtFile, body: XtNode): number {
-  let n = 0;
-  for (const region of xt.chain(xt.deref(body, "region"), "next")) {
-    for (const sh of xt.chain(xt.deref(region, "shell"), "next")) {
-      n += xt.chain(xt.deref(sh, "face"), "next").length;
-      n += xt.chain(xt.deref(sh, "front_face"), "next_front").length;
-    }
-  }
-  return n;
-}
-
 function parse(t: Transmit): [XtFile | null, string | null] {
-  try {
-    return [readXt(t.data), null];
-  } catch (err: any) {
-    if (err instanceof XtError) return [null, err.message];
-    throw err;
-  }
+  const p = readPartition(t);
+  return [p.xt, p.error];
 }
 
 const KINDS: Record<number, string> = { 2: "wire", 3: "sheet", 6: "general" };
@@ -99,15 +68,14 @@ function convert(buf: Uint8Array, fileName: string): SldprtResult {
   const parseErrors: string[] = [];
   // 1. The partitions.
   let best: [number, XtFile, XtNode[], Transmit] | null = null;
+  const live = livePartition(buf, ext);
   for (const t of ext.transmits.filter((x) => x.kind === "partition")) {
     const [xt, err] = parse(t);
-    if (!xt) {
-      parseErrors.push(`${t.location}: ${err}`);
-      continue;
+    if (!xt) parseErrors.push(`${t.location}: ${err}`);
+    else if (t === live) {
+      const bodies = bodiesOf(xt);
+      best = [bodies.reduce((s, b) => s + faceCount(xt, b), 0), xt, bodies, t];
     }
-    const bodies = bodiesOf(xt);
-    const faces = bodies.reduce((s, b) => s + faceCount(xt, b), 0);
-    if (!best || faces > best[0]) best = [faces, xt, bodies, t];
   }
   const chosen: [XtFile, XtNode, string][] = [];
   let modeler = 0;

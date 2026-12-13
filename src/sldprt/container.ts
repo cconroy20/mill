@@ -11,6 +11,8 @@
 //   zlib data ( | u32 inflated size | u32 deflated size | zlib data )*
 // A blob may follow, within about 200 bytes, a UTF-16 name record ff fe ff <len> <text>, the SolidWorks body name.
 import { Inflate, Unzlib } from "fflate";
+import { bodiesOf, faceCount, readXt, XtError } from "./xt.ts";
+import type { XtFile } from "./xt.ts";
 
 export type TransmitKind = "partition" | "part" | "deltas" | "other";
 
@@ -352,15 +354,68 @@ export function extractTransmits(buf: Uint8Array): Extraction | null {
   return ext.transmits.length ? ext : null;
 }
 
+/** A partition transmit parsed once: its Parasolid file (null when it does not parse), the error, and its face count (-1 when it does not parse). */
+export interface PartitionRead {
+  xt: XtFile | null;
+  error: string | null;
+  faces: number;
+}
+const reads = new WeakMap<Uint8Array, PartitionRead>();
+
+/** A transmit parsed and its faces counted, kept for the next ask. */
+export function readPartition(t: Transmit): PartitionRead {
+  let r = reads.get(t.data);
+  if (!r) {
+    try {
+      const xt = readXt(t.data);
+      r = { xt, error: null, faces: bodiesOf(xt).reduce((s, b) => s + faceCount(xt, b), 0) };
+    } catch (err: any) {
+      if (!(err instanceof XtError)) throw err;
+      r = { xt: null, error: err.message, faces: -1 };
+    }
+    reads.set(t.data, r);
+  }
+  return r;
+}
+
+/** The configuration that a partition transmit belongs to, from the number in its Config-N-Partition name; null when the name has none. */
+export function partitionConfig(buf: Uint8Array, t: Transmit): number | null {
+  const name = t.format === "sw3d" ? sw3dName(buf, Number(t.location.replace(/^section@/, ""))) : t.location;
+  const m = /Config-(\d+)-Partition/.exec(name);
+  return m ? Number(m[1]) : null;
+}
+
 /**
- * The configuration whose partition is the live solid (the largest partition, as `solidFaces` takes it): the feature
- * tree that built that solid is the one of the same configuration. 0 when the file does not say.
+ * The number of the configuration that the file marks as active, or null when it marks none. The part files at hand
+ * hold one configuration each, and the streams that name configurations (Contents/CMgrHdr2, Contents/CMgr,
+ * Contents/CnfgObjs, docProps/Config-N-Properties.xml) show no field that differs from one configuration to another,
+ * so no marker is read yet. This function is where one is to be read.
+ */
+export function activeConfigMarker(_buf: Uint8Array): number | null {
+  return null;
+}
+
+/**
+ * The partition transmit that holds the live solid, and the one place that decides it: the partition of the active
+ * configuration when the file marks one and that partition holds faces, else the partition with the most faces.
+ * `marker` overrides the marker that the file gives. Null when the file has no partition that parses.
+ */
+export function livePartition(buf: Uint8Array, ext: Extraction, marker: number | null = activeConfigMarker(buf)): Transmit | null {
+  const parts = ext.transmits.filter((t) => t.kind === "partition" && readPartition(t).xt);
+  const most = (list: Transmit[]) => list.reduce<Transmit | null>((b, t) => (!b || readPartition(t).faces > readPartition(b).faces ? t : b), null);
+  if (marker !== null) {
+    const marked = most(parts.filter((t) => partitionConfig(buf, t) === marker));
+    if (marked && readPartition(marked).faces > 0) return marked;
+  }
+  return most(parts);
+}
+
+/**
+ * The configuration whose partition is the live solid, as `livePartition` takes it: the feature tree that built that
+ * solid is the one of the same configuration. 0 when the file does not say.
  */
 export function liveConfig(buf: Uint8Array): number {
   const ext = extractTransmits(buf);
-  const part = ext?.transmits.filter((t) => t.kind === "partition").sort((a, b) => b.data.length - a.data.length)[0];
-  if (!part) return 0;
-  const name = part.format === "sw3d" ? sw3dName(buf, Number(part.location.replace(/^section@/, ""))) : part.location;
-  const m = /Config-(\d+)-Partition/.exec(name);
-  return m ? Number(m[1]) : 0;
+  const part = ext ? livePartition(buf, ext) : null;
+  return (part && partitionConfig(buf, part)) ?? 0;
 }
