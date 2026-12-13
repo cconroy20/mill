@@ -7,7 +7,7 @@ Findings of the audit of 12 December 2026, by area. Fourteen agents read the cod
 The wrong values, the lost work, the security items, the interface errors and most of the cleanup are done. Suggested order for the rest:
 
 1. The smaller items.
-2. The missing features, in the order of their list.
+2. What is left of the missing features.
 3. The long units of the cleanup, each when its code next changes.
 
 ## Silent omissions and stalls
@@ -22,22 +22,20 @@ The wrong values, the lost work, the security items, the interface errors and mo
 
 ## Missing features
 
-Needed for credible mechanical work, most important first. Items already in [TODO.md](TODO.md) are left out.
+The seven features of the audit are in. What is left of them:
 
-1. Pattern. Today one source feature (extrude, revolve or hole), linear along one axis or over a grid of two, circular, or to the circles of a sketch ([src/model.ts:499](src/model.ts#L499)). Missing: patterns of fillets and chamfers, and of several features at once.
-2. Threads: a cosmetic thread on a shaft, which the drawing reads (today a tapped hole carries its thread to the drawing, and a diameter callout takes a typed thread name); a thread feature that models the thread from its size (today a helix and a sweep model one by hand).
-3. Thin extrude of an open profile, and rib.
-4. Drawings: sections on any plane, offset sections, auxiliary and break views; surface-finish symbols; user-placed datums and GD&T; hole tables.
-5. Assemblies: a component pattern that follows its source when the source moves (today Repeat > Make Copies places copies once, in a row or around a circle), and a mirrored placement.
-6. STEP import through XCAF for colors, names and hierarchy (now scraped from the text). IGES in and out, which OpenCASCADE provides.
-7. Sketch: a DXF placed into a sketch on a face. An ellipse takes no offset and no dimension of its radii; midpoint and concentric take no arc of an outline.
+1. Pattern: a fillet whose edges run on past the repeated feature is refused; a pattern cannot repeat a pattern.
+2. Rib: the rib grows in the sketch plane only, not normal to it. Thin walls and ribs take no splines or text.
+3. STEP through XCAF and IGES work on the native kernel only. The WebAssembly kernel would need a custom OpenCASCADE build with `STEPCAFControl_Reader` and the IGES classes.
+4. Drawings: an auxiliary view is chosen from a list of the inclined faces (no click on the sheet) and is always a full view. Marks placed by hand do not avoid the dimensions. A hole table covers the through holes of one view.
+5. Assemblies: a mirror plane taken from a face stays where the face was when the part moves.
+6. Sketch: no equal constraint on ellipse radii; an inserted DXF moves as a set from its panel, not by a drag.
 
 Nice to have: loft guide curves, sweep twist and guide curves, variable-thickness shell, face and full-round fillets, design tables from CSV, collision detection while dragging, surface tools, weldments, FEA.
 
 ## Smaller items
 
-- The live configuration of a SolidWorks part is chosen by size, in two different ways, and the active-configuration marker is not read ([src/sldprt/index.ts:108](src/sldprt/index.ts#L108), [src/sldprt/container.ts:323](src/sldprt/container.ts#L323)).
-- A stack of 320 parts, each mated to the one below, leaves 2 mates unmet: the mate solver stops after 120 passes. A stack of 160 solves in 0.4 s.
+- The marker of the active configuration of a SolidWorks part is not read, since none of the test files has more than one configuration. One function now chooses the live partition for the three readers, and `activeConfigMarker` in [src/sldprt/container.ts](src/sldprt/container.ts) is where a reader of the marker goes.
 - The native kernel measures the volume of an extruded ellipse with a second loop (a hole) approximately 0.3 percent off; WebAssembly agrees with the exact value to 1e-4, as does native for an ellipse alone ([test/ellipsesketch.test.ts](test/ellipsesketch.test.ts) allows 5e-3).
 
 ## Checked and found correct
