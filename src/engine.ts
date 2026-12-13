@@ -8,6 +8,7 @@ import { filletLaws } from "./varfillet.ts";
 import { pointInMesh, recognizeHoles } from "./recognize.ts";
 import type { RecognizedHole } from "./recognize.ts";
 import { K, R } from "./kernel/index.ts";
+import { NO_IGES } from "./iges.ts";
 import { splineCurve } from "./spline.ts";
 import { ellipseSweep, fitEllipse } from "./ellipse.ts";
 import { helixCurves, helixGeom, helixStartTangent } from "./helix.ts";
@@ -3714,6 +3715,13 @@ export class Engine {
   exportSTEP(): Blob {
     if (!this.shownBody) throw new Error("Nothing to export");
     return this.shownBody.blobSTEP();
+  }
+
+  /** The solid as an IGES file (native kernel only). */
+  exportIGES(): Blob {
+    if (!this.shownBody) throw new Error("Nothing to export");
+    if (typeof R.exportIGES !== "function") throw new Error(NO_IGES);
+    return R.exportIGES([{ shape: this.shownBody }]);
   }
 
   /**

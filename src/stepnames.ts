@@ -11,6 +11,8 @@ export interface StepSolid {
   faces: number;
   /** How many times the product is placed in assemblies of the file (1 if never placed as a component). */
   uses: number;
+  /** The color of the solid as "#rrggbb", where the file gives one (read through XCAF only). */
+  color?: string;
 }
 
 /** Text of a STEP string: doubled quotes and the \X2\....\X0\ and \X\.. escapes for other alphabets. */
@@ -302,4 +304,57 @@ export function groupSolids(nesting: Nesting, tree: StepNode | null, solidFaces:
   };
   walk(0, tree, null);
   return out;
+}
+
+// ---------- names, structure and colors from XCAF ----------
+
+/**
+ * The products of a STEP file as the XCAF reader of the native kernel reports them: one entry per product, with the
+ * products placed inside it (indices, in the order of the file) and, for a product that holds geometry, its solids.
+ */
+export interface XcafProducts {
+  products: { name: string; uses: number; children: number[]; solids: { faces: number; color?: string }[] }[];
+  /** The top assembly of the file, or -1 if the file has none. */
+  top: number;
+}
+
+/**
+ * The same records as `stepSolids` and `stepTree` give, from the table of the XCAF reader. The names are those of
+ * the products, the face counts are those of the solids the kernel holds (so that they match its solids exactly), and
+ * the placements are counted through every level of the assemblies.
+ */
+export function fromXcaf(x: XcafProducts): { solids: StepSolid[]; tree: StepNode | null } {
+  const solids: StepSolid[] = [];
+  for (const p of x.products) for (const s of p.solids) solids.push({ product: p.name, solid: "", faces: s.faces, uses: Math.max(1, p.uses), ...(s.color ? { color: s.color } : {}) });
+  const nodes = new Map<number, StepNode>();
+  const build = (i: number, above: Set<number>): StepNode => {
+    const have = nodes.get(i);
+    if (have) return have;
+    const p = x.products[i];
+    const node: StepNode = { name: tidy(p.name), children: [], faces: p.solids.map((s) => s.faces) };
+    nodes.set(i, node);
+    above.add(i);
+    for (const c of p.children) if (!above.has(c)) node.children.push(build(c, above));
+    above.delete(i);
+    return node;
+  };
+  return { solids, tree: x.top >= 0 ? build(x.top, new Set()) : null };
+}
+
+/**
+ * The color of each solid the kernel found, from the colors of the solids of the file with the same number of faces
+ * and of placements. A solid has a color only if every solid that fits it has the same one. `names` (from
+ * `nameSolids` or the groups) narrows the fit to the products with that name.
+ */
+export function colorSolids(found: StepSolid[], solids: { faces: number; uses: number }[], names: (string | null)[] = []): (string | undefined)[] {
+  return solids.map((s, k) => {
+    let fit = found.filter((f) => f.faces === s.faces && f.uses === s.uses);
+    const name = names[k];
+    if (name) {
+      const byName = fit.filter((f) => name.startsWith(tidy(f.product) || f.product));
+      if (byName.length) fit = byName;
+    }
+    const colors = new Set(fit.map((f) => f.color ?? ""));
+    return colors.size === 1 && fit.length ? fit[0].color : undefined;
+  });
 }

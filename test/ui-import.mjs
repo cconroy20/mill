@@ -228,6 +228,23 @@ await step("a part opened from a STEP file is laid on its ground, with the Orien
   await shot("import-grounded");
 });
 
+await step("IGES: the file input takes IGES files, and the browser kernel says it has no IGES reader or writer", async () => {
+  assert.match(await page.getAttribute("#fileinput", "accept"), /\.igs,\.iges/);
+  await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "Untitled", units: "mm", features: [] }));
+  await settle(300);
+  await page.setInputFiles("#fileinput", { name: "bracket.igs", mimeType: "model/iges", buffer: Buffer.from(`${" ".repeat(72)}S      1\n`) });
+  await page.waitForFunction(() => /IGES files need the native kernel/.test(document.querySelector("#toast").textContent), null, { timeout: 30000 });
+  // The Export menu lists IGES only where the kernel can write it.
+  await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "src", units: "mm", features: [
+    { id: "s1", name: "Sketch 1", type: "sketch", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 20, h: 20 }] },
+    { id: "e1", name: "Extrude 1", type: "extrude", sketch: "s1", distance: 5, op: "add" } ] }));
+  await idle();
+  await page.click('[data-tool="Export"]');
+  const items = await page.locator("#menu button").allInnerTexts();
+  assert.ok(items.some((t) => /^STEP/.test(t)), items.join(" | "));
+  assert.ok(!items.some((t) => /^IGES/.test(t)), items.join(" | "));
+});
+
 console.log(results.join("\n"));
 console.log(errors.length ? "console errors:\n" + errors.join("\n") : "no console errors");
 await browser.close(); await server.close();

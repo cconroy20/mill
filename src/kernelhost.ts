@@ -6,7 +6,7 @@ import { withHoleClearance } from "./printcheck.ts";
 import { flatSheet } from "./flatdrawing.ts";
 import { K } from "./kernel/index.ts";
 import { measureRefs } from "./measurekernel.ts";
-import { assemblySheet, assemblySTEP, clearances, overlaps, splitSTEP } from "./asmkernel.ts";
+import { assemblyIGES, assemblySheet, assemblySTEP, clearances, igesToSTEP, overlaps, splitSTEP } from "./asmkernel.ts";
 import type { PlacedBody } from "./asmkernel.ts";
 import { faceToDXF, sketchToDXF, projectionToDXF, writeDXF } from "./dxf.ts";
 import { drawingCheck, drawingSheet, sheetToDXF, sheetToPDF } from "./drawing.ts";
@@ -135,6 +135,13 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         result = await assemblySTEP(placedBodies(payload.items)).arrayBuffer();
         transfer.push(result);
         break;
+      case "asmIGES":
+        result = await assemblyIGES(placedBodies(payload.items)).arrayBuffer();
+        transfer.push(result);
+        break;
+      case "igesToSTEP":
+        result = await igesToSTEP(payload.text);
+        break;
       case "asmSheet":
         result = assemblySheet(placedBodies(payload.items), payload.meta, payload.settings);
         break;
@@ -175,6 +182,10 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
       }
       case "exportSTEP":
         result = await eng.exportSTEP().arrayBuffer();
+        transfer.push(result);
+        break;
+      case "exportIGES":
+        result = await eng.exportIGES().arrayBuffer();
         transfer.push(result);
         break;
       case "exportSTL":

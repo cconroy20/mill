@@ -9,6 +9,7 @@ import { solvedProfiles } from "./sketchdims.ts";
 import type { SketchFeature } from "./model.ts";
 import { download, h } from "./util.ts";
 import { to3MF, toGLB, toOBJ, toPLY } from "./meshexport.ts";
+import { NO_IGES } from "./iges.ts";
 import { shapesOf } from "./twod.ts";
 import { exportTwoD, twodInView } from "./twodpanel.ts";
 import { $, asm, drawingMeta, featureById, features, kernel, native, openDrawing, openFlat, safeName, saveAs, selectFeature, selectedFaces, state, toast, viewer } from "./app.ts";
@@ -18,12 +19,13 @@ export function closeMenu(): void {
   $("menu").dataset.owner = "";
 }
 
-export type ExportKind = "print" | "png" | "png-noshadow" | "movie" | "bom" | "step" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf" | "flat" | "twod-dxf" | "twod-svg" | "twod-pdf" | "twod-sheet-dxf";
+export type ExportKind = "print" | "png" | "png-noshadow" | "movie" | "bom" | "step" | "iges" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf" | "flat" | "twod-dxf" | "twod-svg" | "twod-pdf" | "twod-sheet-dxf";
 
 function exportAvailable(kind: ExportKind): boolean {
   if (kind.startsWith("twod-")) return twodInView() && shapesOf(state.doc).profiles.length > 0;
   if (twodInView()) return false;
   const hasBody = !!state.result?.mesh && state.mode.kind === "idle";
+  if (kind === "iges") return hasBody && kernel.native; // the WebAssembly build of OpenCASCADE has no IGES classes
   if (kind === "dxf-sketch") return featureById(state.selFeature)?.type === "sketch";
   if (kind === "dxf-face") return hasBody && selectedFaces().some((f) => f.planar);
   if (kind === "flat") return hasBody && features().some((f) => f.type === "sheet" && !f.suppressed && !state.result?.errors[f.id]) && !features().some((f) => (f.type === "edgeflange" || f.type === "sketchbend" || f.type === "jog" || f.type === "sheetcut") && !f.suppressed && state.result?.errors[f.id]);
@@ -286,12 +288,13 @@ export async function exportFile(kind: ExportKind): Promise<void> {
   if (kind === "print") return togglePrint(true);
   if (asm.active) {
     if (kind === "step") return asm.exportSTEP();
+    if (kind === "iges") return kernel.native ? asm.exportIGES() : void toast(NO_IGES, 6000);
     if (kind === "glb" || kind === "stl" || kind === "3mf" || kind === "obj") return asm.exportMesh(kind);
     if (kind === "bom") return asm.exportBom();
     if (kind === "drawing") return asm.openDrawing();
     if (kind === "drawing-pdf") return asm.exportDrawing("pdf");
     if (kind === "drawing-dxf") return asm.exportDrawing("dxf");
-    return void toast("A whole assembly exports as STEP, STL, 3MF, OBJ, GLB or a drawing. For other formats, open a part of the assembly and export the part", 4200);
+    return void toast("A whole assembly exports as STEP, IGES, STL, 3MF, OBJ, GLB or a drawing. For other formats, open a part of the assembly and export the part", 4200);
   }
   if (kind === "bom") return void toast("A parts list belongs to an assembly. Start one with File > New Assembly", 4200);
   try {
@@ -310,6 +313,9 @@ export async function exportFile(kind: ExportKind): Promise<void> {
     if (kind === "step") {
       ok = await saveAs(`${base}.step`, await kernel.exportSTEP(), "model/step", "STEP", "step");
       what = `${base}.step`;
+    } else if (kind === "iges") {
+      ok = await saveAs(`${base}.igs`, await kernel.exportIGES(), "model/iges", "IGES", "igs");
+      what = `${base}.igs`;
     } else if (kind === "stl") {
       ok = await saveAs(`${base}.stl`, await kernel.exportSTL(), "model/stl", "STL", "stl");
       what = `${base}.stl`;
@@ -368,6 +374,7 @@ export function openExportMenu(): void {
       entry("Movie", "An orbit, or a section sweeping across", () => openMovieMenu()),
       h("hr"),
       entry("STEP", "Each part as a named solid", () => void asm.exportSTEP()),
+      ...(kernel.native ? [entry("IGES", "Each part as a solid in its place", () => void asm.exportIGES())] : []),
       entry("STL", "Mesh of the parts in their places, for 3D printing", () => void asm.exportMesh("stl")),
       entry("3MF", "Each part once, placed as in the assembly, in millimeters", () => void asm.exportMesh("3mf")),
       entry("OBJ", "One object for each placed part, for graphics programs", () => void asm.exportMesh("obj")),
@@ -409,6 +416,7 @@ export function openExportMenu(): void {
     item("Movie", "An orbit, or a section sweeping across", "movie"),
     h("hr"),
     item("STEP", "Solid, for CAD and machine shops", "step"),
+    ...(kernel.native ? [item("IGES", "Solid, for older CAD programs", "iges")] : []),
     item("STL", "Mesh, for 3D printing", "stl"),
     item("3MF", "Mesh with units, for 3D printing", "3mf"),
     item("OBJ", "Mesh, for graphics programs", "obj"),
@@ -429,8 +437,8 @@ export function openExportMenu(): void {
 }
 
 // The exports of a part and of an assembly, as the Export menu of the desktop app lists them (electron/main.cjs).
-const PART_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "stl", "3mf", "obj", "glb", "ply", "dxf-face", "dxf-sketch", "dxf-top", "dxf-front", "dxf-right", "drawing", "flat"];
-const ASSEMBLY_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "stl", "3mf", "obj", "glb", "drawing", "bom"];
+const PART_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "iges", "stl", "3mf", "obj", "glb", "ply", "dxf-face", "dxf-sketch", "dxf-top", "dxf-front", "dxf-right", "drawing", "flat"];
+const ASSEMBLY_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "iges", "stl", "3mf", "obj", "glb", "drawing", "bom"];
 const TWOD_EXPORTS: ExportKind[] = ["twod-dxf", "twod-svg", "twod-pdf", "twod-sheet-dxf"];
 let sentExportState = "";
 /**
@@ -440,7 +448,7 @@ let sentExportState = "";
  */
 export function syncExportMenu(): void {
   const st = asm.active
-    ? { assembly: true, on: ASSEMBLY_EXPORTS, check: asm.asm!.instances.length > 1, com: asm.showCom, match: asm.asm!.instances.length > 1 && !!asm.selected, part: false }
+    ? { assembly: true, on: ASSEMBLY_EXPORTS.filter((k) => k !== "iges" || kernel.native), check: asm.asm!.instances.length > 1, com: asm.showCom, match: asm.asm!.instances.length > 1 && !!asm.selected, part: false }
     : twodInView()
     ? { assembly: false, on: TWOD_EXPORTS.filter(exportAvailable), check: false, com: false, match: false, part: false, twod: true }
     : { assembly: false, on: PART_EXPORTS.filter(exportAvailable), check: false, com: false, match: false, part: !!state.result?.mesh };

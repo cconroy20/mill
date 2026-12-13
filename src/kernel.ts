@@ -243,6 +243,14 @@ export class Kernel {
   asmSTEP(items: PlacedRef[]): Promise<ArrayBuffer> {
     return this.call("asmSTEP", { items });
   }
+  /** One IGES file with every placed part in its place (native kernel only). */
+  asmIGES(items: PlacedRef[]): Promise<ArrayBuffer> {
+    return this.call("asmIGES", { items });
+  }
+  /** An IGES file as STEP text (native kernel only). */
+  igesToSTEP(text: string): Promise<string> {
+    return this.call("igesToSTEP", { text });
+  }
   /** A drawing of the whole assembly (the views, overall sizes, parts list and balloons), as a PDF file or as DXF text. */
   asmDrawing(items: PlacedRef[], meta: PartMeta, format: "pdf" | "dxf", settings?: Partial<DrawingSettings>): Promise<ArrayBuffer | string> {
     return this.call("asmDrawing", { items, meta, format, settings });
@@ -367,6 +375,9 @@ export class Kernel {
   }
   exportSTEP(): Promise<ArrayBuffer> {
     return this.call("exportSTEP");
+  }
+  exportIGES(): Promise<ArrayBuffer> {
+    return this.call("exportIGES");
   }
   exportSTL(): Promise<ArrayBuffer> {
     return this.call("exportSTL");

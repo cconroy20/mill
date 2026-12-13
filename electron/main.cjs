@@ -84,7 +84,7 @@ const DIST = path.join(__dirname, "..", "dist");
 const DEV_URL = process.env.MILL_DEV_URL || "";
 let win = null;
 /** The kinds of file that Open takes, and that the app opens when one is named on the command line. */
-const OPEN_EXTENSIONS = ["mill", "millasm", "json", "step", "stp", "sldprt", "sldasm", "dxf", "svg"];
+const OPEN_EXTENSIONS = ["mill", "millasm", "json", "step", "stp", "igs", "iges", "sldprt", "sldasm", "dxf", "svg"];
 let pendingOpen = null; // file passed on the command line or by double-click before the window exists
 
 protocol.registerSchemesAsPrivileged([
@@ -102,7 +102,7 @@ function remember(file) {
     const real = fs.realpathSync(file);
     const tmp = fs.realpathSync(os.tmpdir());
     if (real.startsWith(tmp) || real.startsWith("/tmp/") || real.startsWith("/private/tmp/")) return;
-    if (/\.(mill|millasm|step|stp|sldprt|sldasm)$/i.test(real)) app.addRecentDocument(real);
+    if (/\.(mill|millasm|step|stp|igs|iges|sldprt|sldasm)$/i.test(real)) app.addRecentDocument(real);
   } catch {
     /* a file that cannot be resolved is not remembered */
   }
@@ -159,7 +159,7 @@ async function chooseAndOpen() {
     title: "Open part",
     properties: ["openFile"],
     filters: [
-      { name: "Parts, assemblies, STEP files and drawings", extensions: OPEN_EXTENSIONS },
+      { name: "Parts, assemblies, STEP and IGES files and drawings", extensions: OPEN_EXTENSIONS },
     ],
   });
   if (!r.canceled && r.filePaths[0]) openPath(r.filePaths[0]);
@@ -188,7 +188,7 @@ let menuUnits = "mm";
 let menuIdentifyHoles = true;
 const PART_EXPORTS = [
   ["For 3D Printing…", "print"], ["Picture PNG…", "png"], ["Movie…", "movie"], null,
-  ["STEP…", "step"], ["STL…", "stl"], ["3MF…", "3mf"], ["OBJ…", "obj"], ["GLB…", "glb"], ["PLY…", "ply"], null,
+  ["STEP…", "step"], ["IGES…", "iges"], ["STL…", "stl"], ["3MF…", "3mf"], ["OBJ…", "obj"], ["GLB…", "glb"], ["PLY…", "ply"], null,
   ["DXF of Selected Face…", "dxf-face"], ["DXF of Selected Profile…", "dxf-sketch"], null,
   ["DXF Top View…", "dxf-top"], ["DXF Front View…", "dxf-front"], ["DXF Right View…", "dxf-right"], null,
   ["Drawing…", "drawing"], ["Flat Pattern…", "flat"],
@@ -196,7 +196,7 @@ const PART_EXPORTS = [
 const TWOD_EXPORTS = [["DXF…", "twod-dxf"], ["SVG…", "twod-svg"], ["PDF…", "twod-pdf"], ["Sheet DXF…", "twod-sheet-dxf"]];
 const ASSEMBLY_EXPORTS = [
   ["For 3D Printing…", "print"], ["Picture PNG…", "png"], ["Movie…", "movie"], null,
-  ["STEP…", "step"], ["STL…", "stl"], ["3MF…", "3mf"], ["OBJ…", "obj"], ["GLB…", "glb"], null,
+  ["STEP…", "step"], ["IGES…", "iges"], ["STL…", "stl"], ["3MF…", "3mf"], ["OBJ…", "obj"], ["GLB…", "glb"], null,
   ["Drawing…", "drawing"], null,
   ["Parts List CSV…", "bom"],
 ];
@@ -642,7 +642,7 @@ ipcMain.handle("mill:save-shared", async (_ev, { defaultName, text, refs }) => {
 
 // A file the window was given (dropped, or chosen in the page), opened as File > Open would open the file.
 ipcMain.on("mill:open-path", (_ev, file) => {
-  if (typeof file === "string" && /\.(mill|millasm|json|step|stp|sldprt|sldasm|dxf|svg)$/i.test(file) && fs.existsSync(file)) openPath(file);
+  if (typeof file === "string" && /\.(mill|millasm|json|step|stp|igs|iges|sldprt|sldasm|dxf|svg)$/i.test(file) && fs.existsSync(file)) openPath(file);
 });
 
 // A part by vendor part number: the vendor's page opens in a window of its own, and the STEP file downloaded there

@@ -67,7 +67,8 @@ import { PRINTERS } from "./printers.ts";
 import { loadSettings } from "./printui.ts";
 import type { PlacedMesh } from "./meshexport.ts";
 import type { HardwareKind } from "./hardware.ts";
-import { groupSolids, nameSolids, stepSolids, stepTree } from "./stepnames.ts";
+import { isIges, stepNameOfIges } from "./iges.ts";
+import { colorSolids, groupSolids, nameSolids, stepSolids, stepTree } from "./stepnames.ts";
 import type { SolidGroups, StepNode, StepSolid } from "./stepnames.ts";
 import { alignOffset, assemblySummary, boxOfAll, briefPhrase, circleStep, matcher, middle, MOST_NEW, partDetails, placeOffset, textMatch, turnAbout } from "./asmassist.ts";
 import type { AsmReply, GroupFacts, PartFacts, PlacementFacts, Where } from "./asmassist.ts";
@@ -1664,6 +1665,12 @@ export class AssemblyUI {
    */
   async addFile(name: string, text: string, path?: string, props?: { vendor: string; number: string }): Promise<void> {
     try {
+      // An IGES file is turned into STEP text by the native kernel, and comes in as a STEP file does.
+      if (isIges(name, text)) {
+        text = await this.deps.kernel.igesToSTEP(text);
+        name = stepNameOfIges(name);
+        path = undefined;
+      }
       // A flat drawing is not a part yet: File > Open makes a profile from the outlines, to extrude into a part.
       if (outlineKind(name, text.slice(0, 4000))) return void this.deps.toast(`${name} holds flat outlines and no solid. Open the file with File > Open to make a part from the outlines, then add that part here`, 7000);
       const base = name.replace(/\.[^.]+$/, "");
@@ -1672,7 +1679,7 @@ export class AssemblyUI {
         if (!this.deps.kernel.native && text.length > 30e6) throw new Error("This STEP file is too large for the built-in kernel (limit 30 MB). The desktop app with the native kernel has no limit");
         const read = await this.readStep(name, text.length, () => this.deps.kernel.splitSTEP(text));
         if (!read || !this.asm) return;
-        if (read.split.places.length > 1) return void (await this.placeSplit(name, read.split, stepSolids(text), stepTree(text), read.lap));
+        if (read.split.places.length > 1) return void (await this.placeSplit(name, read.split, read.split.names?.solids ?? stepSolids(text), read.split.names?.tree ?? stepTree(text), read.lap));
         const doc = stepPart(base, text);
         if (props) Object.assign(doc, { vendor: props.vendor, drawing: { ...doc.drawing, number: props.number } });
         await this.addDocument(doc, name, path);
@@ -2415,6 +2422,8 @@ export class AssemblyUI {
       nth.set(nm, c);
       return shared.get(nm) === 1 || c === 1 ? nm : `${nm} (${c})`;
     });
+    // The colors the file gives to its solids (read through XCAF), by the same fit.
+    const colors = colorSolids(solids, split.parts.map((_p, k) => ({ faces: split.faces[k], uses: uses[k] })), names);
     lap("names");
     // A large file: components can be left out before anything is placed (cables, say, of which there are thousands).
     let left: boolean[] = [];
@@ -2476,6 +2485,7 @@ export class AssemblyUI {
         placedNow.push(inst);
         inst.pos = pl.pos;
         inst.quat = pl.quat;
+        if (colors[pl.part]) inst.color = colors[pl.part];
         if (g !== null) inst.group = groups[g]!.id;
         else if (whole) inst.group = whole.id;
       });
@@ -2904,6 +2914,10 @@ export class AssemblyUI {
     try {
       if (outlineKind(name, text.slice(0, 4000))) throw new Error(`${name} holds flat outlines and no solid`);
       let doc: PartDocument;
+      if (isIges(name, text)) {
+        text = await this.deps.kernel.igesToSTEP(text);
+        name = stepNameOfIges(name);
+      }
       if (/\.(step|stp)$/i.test(name) || text.trimStart().startsWith("ISO-10303-21")) {
         if (!this.deps.kernel.native && text.length > 30e6) throw new Error("This STEP file is too large for the built-in kernel (limit 30 MB). The desktop app with the native kernel has no limit");
         const read = await this.readStep(name, text.length, () => this.deps.kernel.splitSTEP(text));
@@ -2960,6 +2974,21 @@ export class AssemblyUI {
       const data = await this.deps.kernel.asmSTEP(refs);
       const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
       if (await this.deps.saveAs(`${name}.step`, data, "application/step", "STEP", "step")) this.deps.toast(`Exported ${name}.step with ${refs.length} part${refs.length === 1 ? "" : "s"}`);
+    } catch (err: any) {
+      this.deps.toast(String(err?.message ?? err), 4200);
+    }
+  }
+
+  /** The whole assembly as one IGES file: each placed part a solid in its place (native kernel only). */
+  async exportIGES(): Promise<void> {
+    const asm = this.asm;
+    if (!asm) return;
+    try {
+      const refs = await this.placedRefs();
+      if (!refs.length) return void this.deps.toast("The assembly has no parts to export");
+      const data = await this.deps.kernel.asmIGES(refs);
+      const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
+      if (await this.deps.saveAs(`${name}.igs`, data, "model/iges", "IGES", "igs")) this.deps.toast(`Exported ${name}.igs with ${refs.length} part${refs.length === 1 ? "" : "s"}`);
     } catch (err: any) {
       this.deps.toast(String(err?.message ?? err), 4200);
     }

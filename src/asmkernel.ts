@@ -1,12 +1,14 @@
 // Kernel work on a whole assembly: placed solids checked for overlap, written to one STEP file, and a STEP file
 // with several solids split into its solids. Runs in the worker (and directly in Node for tests).
 import { K, R } from "./kernel/index.ts";
+import { NO_IGES } from "./iges.ts";
 import { shareImport } from "./engine.ts";
 import type { Quat } from "./assembly.ts";
 import { DRAWING_MAX_PARTS, drawingTooLarge } from "./model.ts";
 import type { V3, DrawingSettings } from "./model.ts";
 import { drawingSheet, isoAnchors } from "./drawing.ts";
 import type { PartMeta, Sheet } from "./drawing.ts";
+import { fromXcaf } from "./stepnames.ts";
 import type { StepNode, StepSolid } from "./stepnames.ts";
 
 export interface PlacedBody {
@@ -190,6 +192,29 @@ export function assemblySheet(items: PlacedBody[], meta: PartMeta, settings?: Pa
   return drawingSheet(whole, m, settings, undefined, false);
 }
 
+/** One IGES file with every placed part as a solid in its place (IGES holds no names or colors of parts here). Native kernel only. */
+export function assemblyIGES(items: PlacedBody[]): Blob {
+  if (!items.length) throw new Error("The assembly has no parts to export");
+  if (typeof R.exportIGES !== "function") throw new Error(NO_IGES);
+  const shapes = items.map((i) => placed(i.body, i.pos, i.quat));
+  try {
+    return R.exportIGES(shapes.map((shape) => ({ shape })));
+  } finally {
+    for (const s of shapes) s.delete?.();
+  }
+}
+
+/** An IGES file as STEP text, which the rest of the program reads as it reads any STEP file. Native kernel only. */
+export async function igesToSTEP(text: string): Promise<string> {
+  if (typeof R.importIGES !== "function") throw new Error(NO_IGES);
+  const shape: any = await R.importIGES(new Blob([text]));
+  try {
+    return await (shape.blobSTEP() as Blob).text();
+  } finally {
+    shape.delete?.();
+  }
+}
+
 /** One STEP file with every placed part as a named, colored solid in its place. */
 export function assemblySTEP(items: PlacedBody[]): Blob {
   if (!items.length) throw new Error("The assembly has no parts to export");
@@ -245,17 +270,23 @@ function quatOfMatrix(m: number[][]): Quat {
  * stored only once keeps its place in its own geometry (position zero, no turn).
  */
 export async function splitSTEP(text: string): Promise<SplitStep> {
-  const shape: any = await R.importSTEP(new Blob([text]));
+  // The native kernel reads the file through XCAF: the names, the structure and the colors come with the shape.
+  // A file that XCAF cannot read, and the WebAssembly kernel, take the plain reader (the names are then read from the text).
+  let shape: any;
+  if (typeof R.importSTEPXcaf === "function") shape = await R.importSTEPXcaf(new Blob([text])).catch(() => null);
+  shape ??= await R.importSTEP(new Blob([text]));
   try {
     // The native kernel hands each solid over in its own text form, which is written and read back many times
     // faster than STEP; the WebAssembly kernel keeps to STEP.
     const format: "step" | "brep" = K.native ? "brep" : "step";
-    return await splitShape(shape, format, async (wrapped) => {
+    const split = await splitShape(shape, format, async (wrapped) => {
       const solid: any = R.cast(wrapped);
       const out: string = format === "brep" ? solid.serialize() : await (solid.blobSTEP() as Blob).text();
       shareImport(out, solid); // the part made from this text need not read the text again
       return out;
     }, text);
+    if (shape.wrapped?.xcaf) split.names = fromXcaf(shape.wrapped.xcaf);
+    return split;
   } finally {
     shape.delete?.();
   }
