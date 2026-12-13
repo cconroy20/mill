@@ -217,11 +217,13 @@ export function makeNative(k: Addon) {
     rotate(deg: number, center: V2 = [0, 0]): Drawing {
       return new Drawing(k.transform(this.shape, turnMatrix(deg, [center[0], center[1], 0], [0, 0, 1])));
     }
+    // The merge of same-domain edges is left off in the plane: it joins the pieces of a B-spline outline (an ellipse)
+    // into one curve that it approximates, and the face then measures 6e-4 too large. WebAssembly does not merge either.
     fuse(other: Drawing): Drawing {
-      return new Drawing(k.boolean(this.shape, other.shape, "fuse", true));
+      return new Drawing(k.boolean(this.shape, other.shape, "fuse", false));
     }
     cut(other: Drawing): Drawing {
-      return new Drawing(k.boolean(this.shape, other.shape, "cut", true));
+      return new Drawing(k.boolean(this.shape, other.shape, "cut", false));
     }
     sketchOnPlane(plane: Plane): Sketches {
       const { xDir: x, yDir: y, zDir: z, origin: o } = plane;

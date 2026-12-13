@@ -66,10 +66,10 @@ test("a profile with an ellipse extrudes to the volume of the elliptic cylinder"
 test("an ellipse with a round hole through it, and a plate with an elliptic hole", () => {
   let r = new Engine().rebuild(feats([ellipsePath({ x: 0, y: 0, a: 10, b: 4, rot: 0 }), { type: "circle", x: 0, y: 0, r: 2 }]));
   assert.deepEqual(r.errors, {});
-  near(r.volume, (Math.PI * 40 - Math.PI * 4) * 5, 5e-3); // the native kernel measures spline faces to 3e-3 here
+  near(r.volume, (Math.PI * 40 - Math.PI * 4) * 5, 1e-4);
   r = new Engine().rebuild(feats([{ type: "rect", x: 0, y: 0, w: 40, h: 20 }, ellipsePath({ x: 0, y: 0, a: 10, b: 4, rot: 40 })]));
   assert.deepEqual(r.errors, {});
-  near(r.volume, (800 - Math.PI * 40) * 5, 5e-3);
+  near(r.volume, (800 - Math.PI * 40) * 5, 1e-4);
 });
 
 test("the DXF writer gives the four exact pieces as splines", async () => {
