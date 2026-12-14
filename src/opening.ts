@@ -4,7 +4,7 @@ import { busyWhile } from "./busy.ts";
 import { purchaseRules, stepPart } from "./asmui.ts";
 import { purchasedByName } from "./purchased.ts";
 import { bulkPlacer, emptyAssembly } from "./assembly.ts";
-import { fileKey, partFiles, placements, readAssembly } from "./sldprt/assembly.ts";
+import { copyAffixes, fileKey, locateParts, partFiles, placements, readAssembly, withAffix } from "./sldprt/assembly.ts";
 import type { SwComponent } from "./sldprt/assembly.ts";
 import type { PartDocument } from "./model.ts";
 import { emptyDocument, newId } from "./model.ts";
@@ -208,19 +208,33 @@ export async function openSldasm(name: string, bytes: Uint8Array, from: { path?:
   }
   if (!list.length) return void toast(`${name} places no parts`, 6000);
   const files = partFiles(list);
-  // Where each part file is: by path beside the assembly (desktop app), or among the files chosen with it.
+  // Where each part file is: by path beside the assembly (desktop app), or among the files chosen with it. A part file
+  // is looked for under the name the assembly gives, then under that name as a copy of the design renamed the files.
   const read = new Map<string, () => Promise<Uint8Array | null>>();
+  let renamed: [string, string] | undefined;
   if (from.path && native?.findParts && native.readPart) {
     toast(`Looking for the parts of ${name}…`, 600000);
-    const paths = await native.findParts(from.path, files);
+    const names = [...files, ...copyAffixes(name).flatMap((a) => files.map((f) => withAffix(f, a)))];
+    const paths = await native.findParts(from.path, names);
+    const byName = new Map(names.map((n, k) => [fileKey(n), paths[k]]));
+    const where = locateParts(name, files, (n) => byName.get(fileKey(n)) ?? null);
+    renamed = where.affix;
     files.forEach((f, k) => {
-      const p = paths[k];
+      const p = where.at[k];
       if (p) read.set(fileKey(f), async () => {
         const b = await native!.readPart!(p);
         return b ? new Uint8Array(b) : null;
       });
     });
-  } else for (const file of from.files ?? []) read.set(fileKey(file.name), async () => new Uint8Array(await file.arrayBuffer()));
+  } else {
+    const chosen = new Map((from.files ?? []).map((file) => [fileKey(file.name), file]));
+    const where = locateParts(name, files, (n) => chosen.get(fileKey(n)) ?? null);
+    renamed = where.affix;
+    files.forEach((f, k) => {
+      const file = where.at[k];
+      if (file) read.set(fileKey(f), async () => new Uint8Array(await file.arrayBuffer()));
+    });
+  }
   const docs = new Map<string, PartDocument>();
   const missing: string[] = [];
   const unread: string[] = [];
@@ -307,6 +321,7 @@ export async function openSldasm(name: string, bytes: Uint8Array, from: { path?:
   const sizes = files.filter((f) => (configs.get(fileKey(f))?.size ?? 0) > 1);
   let note = `${placed} placed part${placed === 1 ? "" : "s"} from ${docs.size} part file${docs.size === 1 ? "" : "s"}, ${features} as editable features`;
   if (holes) note += `. ${holes === 1 ? "1 cut is now a hole" : `${holes} cuts are now holes`}`;
+  if (renamed) note += `. The part files were found with "${renamed[0] || renamed[1]}" ${renamed[0] ? "before" : "after"} their names`;
   if (missing.length) note += `. Not found ${from.path ? "beside the assembly" : "among the chosen files"}: ${someNames(missing)}`;
   if (empty.length) note += `. No solid in: ${someNames(empty)}`;
   if (unread.length) note += `. Could not be read: ${someNames(unread)}`;
@@ -317,6 +332,7 @@ export async function openSldasm(name: string, bytes: Uint8Array, from: { path?:
 }
 
 export async function openFile(file: File, others: File[] = []): Promise<void> {
+  if (/\.slddrw$/i.test(file.name)) return void toast(`Mill does not read SolidWorks drawings such as ${file.name}. Open the assembly (.SLDASM) or a part (.SLDPRT) that the drawing shows`, 8000);
   if (/\.sldasm$/i.test(file.name)) return openSldasm(file.name, new Uint8Array(await file.arrayBuffer()), { path: native?.pathOf?.(file) || null, files: others });
   if (isSldprt(file.name)) return openSldprt(file.name, new Uint8Array(await file.arrayBuffer()));
   // The desktop app opens an assembly file by path: a copy for sharing holds geometry that the main process unpacks.

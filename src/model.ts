@@ -502,6 +502,12 @@ export interface ChamferFeature extends FeatureBase {
    */
   angle?: number;
   flip?: boolean;
+  /**
+   * The edges, by their place in `edges`, whose distance runs along the other face from the one `flip` gives. A rod
+   * chamfered alike at both ends needs one: the face that looks most nearly up is the end face at the top and the side
+   * of the rod at the bottom.
+   */
+  flipEdges?: number[];
 }
 
 export interface ShellFeature extends FeatureBase {

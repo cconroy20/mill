@@ -285,6 +285,57 @@ await step("a chamfer at an angle: Angle and Flip side in the panel", async () =
   await shot("flow2-chamfer-angle");
 });
 
+await step("a chamfer at an angle: Flip Edges turns the edge of a face clicked", async () => {
+  await page.evaluate((fs) => window.mill.setDocument({ format: "mill-part", version: 1, name: "chamfer", units: "mm", features: fs }), block);
+  await waitBuild();
+  // The top and bottom edges on the +y side, at 30 degrees: the face that looks most nearly up is the top face at the
+  // top edge and the side face at the bottom edge.
+  await page.evaluate(() => {
+    const m = window.mill;
+    const at = (z) => m.state.result.edges.find((q) => q.type === "LINE" && Math.abs(q.d[0]) > 0.9 && Math.abs(q.m[1] - 20) < 1e-6 && Math.abs(q.m[2] - z) < 1e-6);
+    const sig = (e) => ({ m: e.m, d: e.d, type: e.type, len: e.len, adj: e.adj, name: e.name });
+    m.edit(() => m.state.doc.features.push({ id: "ch", type: "chamfer", name: "Chamfer 1", distance: 2, angle: 30, edges: [sig(at(20)), sig(at(0))] }));
+    m.actions.selectFeature("ch");
+  });
+  await waitBuild();
+  const flat = (z) => st(`s.result.faces.find((f) => f.planar && Math.abs(Math.abs(f.n[2]) - 1) < 1e-6 && Math.abs(f.c[2] - ${z}) < 1e-6).area`);
+  const tan30 = Math.tan(Math.PI / 6);
+  near(await flat(20), 60 * 38, 1e-6);
+  near(await flat(0), 60 * (40 - 2 * tan30), 1e-6);
+  await page.click('#inspector button[data-key="flip-edges"]'); await waitBuild();
+  assert.equal(await st("s.mode.kind"), "pickRefs");
+  assert.equal(await st("s.mode.slot"), "flip");
+  // Seen from below on the +y side, the middle of the face along the bottom edge.
+  await page.evaluate(() => window.mill.viewer.setView({ dir: [0.2, 1, -0.6], target: [0, 0, 10], zoom: window.mill.viewer.camera.zoom }, false));
+  await settle(300);
+  await click(await worldPt([10, 20 - tan30, 1])); await waitBuild();
+  assert.deepEqual(await st("s.doc.features.find((f) => f.id === 'ch').flipEdges"), [1]);
+  assert.deepEqual(await st("s.result.errors"), {});
+  near(await flat(0), 60 * 38, 1e-6);
+  near(await flat(20), 60 * 38, 1e-6);
+  assert.equal(await st("s.sel.length"), 1, "the face of the turned edge is shown picked");
+  assert.match(await page.locator("#inspector").innerText(), /1 edge takes the distance along the other face/);
+  await shot("flow2-chamfer-flip-edges");
+  // A second click turns the edge back.
+  await click(await worldPt([10, 20 - 1, 2 * tan30 / 2])); await waitBuild();
+  assert.equal(await st("s.doc.features.find((f) => f.id === 'ch').flipEdges"), undefined);
+  near(await flat(0), 60 * (40 - 2 * tan30), 1e-6);
+  await page.keyboard.press("Enter"); await waitBuild();
+  assert.equal(await st("s.mode.kind"), "idle");
+  // The bottom edge turned again, then the top edge taken out of the list: the bottom edge, now first, stays turned.
+  await page.evaluate(() => window.mill.edit(() => (window.mill.state.doc.features.find((f) => f.id === "ch").flipEdges = [1])));
+  await waitBuild();
+  await page.click('#inspector button:has-text("Change")'); await waitBuild();
+  assert.equal(await st("s.mode.kind"), "pickRefs");
+  await page.evaluate(() => window.mill.viewer.setView({ dir: [0.2, 1, 0.6], target: [0, 0, 10], zoom: window.mill.viewer.camera.zoom }, false));
+  await settle(300);
+  await click(await worldPt([10, 20, 20])); await waitBuild();
+  assert.equal(await st("s.doc.features.find((f) => f.id === 'ch').edges.length"), 1);
+  assert.deepEqual(await st("s.doc.features.find((f) => f.id === 'ch').flipEdges"), [0]);
+  await page.keyboard.press("Enter"); await waitBuild();
+  near(await flat(0), 60 * 38, 1e-6);
+});
+
 await step("draft (the Tools menu): pick two side faces, set the angle, pick a face as the neutral plane, flip", async () => {
   await load(block);
   await page.evaluate(() => window.mill.actions.runCommand("draft")); await waitBuild();

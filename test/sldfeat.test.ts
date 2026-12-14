@@ -335,6 +335,35 @@ test("a profile reads past split corners, doubled lines and stale entities", () 
   assert.deepEqual([...sides.keys()].sort(), [1, 2, 3, 4]);
 });
 
+// The tip of a turned part drawn for a revolve: a line square to the axis runs past the axis to the other side, and the
+// outline (the line from its top to the tip, the axis back from the tip) closes on the middle of that line. The outline
+// is the triangle; the part of the line beyond the axis bounds nothing.
+test("a profile that closes on the middle of a line ends there", () => {
+  const sk: SwSketch = {
+    name: "Sketch7",
+    id: 1,
+    points: [[145, 1.25], [145, -1.25], [147.1651, 0], [145, 0]],
+    segments: [
+      { kind: "line", id: 20, a: 0, b: 1, construction: false },
+      { kind: "line", id: 21, a: 0, b: 2, construction: false },
+      { kind: "line", id: 19, a: 2, b: 3, construction: false },
+    ],
+    on: null,
+  };
+  const frame = { x: [1, 0, 0], y: [0, 1, 0], n: [0, 0, 1], o: [0, 0, 0] } as any;
+  const { profiles, sides } = profilesOf(sk, frame, frameOf({ kind: "base", name: "XY" }), new Set([19, 20, 21]));
+  assert.equal(profiles.length, 1);
+  const p = profiles[0] as any;
+  assert.equal(p.segs.length, 3);
+  const at = (id: number) => p.pts.find((q: any) => q.id === id);
+  // Each corner of the triangle, and no point below the axis.
+  assert.ok(p.pts.every((q: any) => q.y >= -1e-12));
+  assert.deepEqual(p.segs.map((g: any) => g.id).sort(), [19, 20, 21]);
+  const side = p.segs.find((g: any) => g.id === 20);
+  assert.deepEqual([at(side.a), at(side.b)].map((q: any) => [q.x, q.y]).sort((u: number[], v: number[]) => u[1] - v[1]), [[145, 0], [145, 1.25]]);
+  assert.deepEqual([...sides.keys()].sort(), [19, 20, 21]);
+});
+
 // A notch drawn in from the edge of the part: the open chain is closed by the straight line between the ends of what
 // is left once the pieces that run along the edge are dropped.
 test("a profile of an open notch is closed along the edge of the part", () => {
