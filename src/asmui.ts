@@ -63,8 +63,17 @@ import { newShapesState, renderShapesPanel } from "./shapesui.ts";
 import { to3MFPlate, toAssembly3MF, toAssemblyGLB, toAssemblyOBJ, toAssemblySTL } from "./meshexport.ts";
 import type { TriMesh } from "./meshexport.ts";
 import { bedChoices, bedFrame, onBed, packPlates } from "./printcheck.ts";
+import type { Mesh as TriSurface } from "./printcheck.ts";
 import { PRINTERS } from "./printers.ts";
-import { loadSettings } from "./printui.ts";
+import { loadSettings, printBuildOf } from "./printui.ts";
+import { cutsByPart, findFits, roundFaces } from "./printmods.ts";
+import type { Fit, FitPlacement, PrintChange, RoundFace } from "./printmods.ts";
+import { loadModelSettings, renderAsmPrint } from "./asmprint.ts";
+import type { AsmPrintState } from "./asmprint.ts";
+import { LOOSE_SIZE, MODEL_ANGLE, bedRoom, partShape, planModel, remeshTolerance } from "./scaledmodel.ts";
+import type { ModelJob } from "./modelpieces.ts";
+import type { ModelItem, ModelPlan, PartShape } from "./scaledmodel.ts";
+import { convexHull } from "./hull.ts";
 import type { PlacedMesh } from "./meshexport.ts";
 import type { HardwareKind } from "./hardware.ts";
 import { isIges, stepNameOfIges } from "./iges.ts";
@@ -592,6 +601,32 @@ export class AssemblyUI {
     this.show();
     this.showSeconds = +((performance.now() - t0) / 1000).toFixed(1);
     void this.recoverGeometry();
+    void this.warmShapes(asm);
+  }
+
+  /**
+   * The shape of each built part for a scaled model, found after the build a few parts at a time between frames, so
+   * that the 3D Print panel of a large assembly opens without a wait. Stops once another assembly opens.
+   */
+  private async warmShapes(asm: AssemblyDocument): Promise<void> {
+    let t = performance.now();
+    for (const p of asm.parts) {
+      if (this.asm !== asm) return;
+      this.shapeOf(p.id);
+      if (performance.now() - t > 20) {
+        await new Promise((r) => setTimeout(r, 0));
+        t = performance.now();
+      }
+    }
+  }
+
+  /** The shape of a built part for a scaled model, found once for each build of the part; null for a part with no mesh. */
+  private shapeOf(id: string): PartShape | null {
+    const b = this.built.get(id);
+    if (!b?.result.mesh) return null;
+    let kept = this.shapesCache.get(id);
+    if (!kept || kept.stamp !== b.stamp) this.shapesCache.set(id, (kept = { stamp: b.stamp, shape: partShape(b.result.mesh) }));
+    return kept.shape;
   }
 
   /** STEP files whose parts were missing and that were read again (or could not be), by path: each is tried once. */
@@ -727,7 +762,9 @@ export class AssemblyUI {
     const look = mode === "clay" ? CLAY_LOOK : m.material || m.finish ? lookOf(m.material, m.finish) : guessedLook(m.kind);
     // The working view: the color of the part, or the color of its kind, or clay, or the one color of all the parts.
     const color = mode === "clay" ? CLAY_COLOR : mode === "kind" ? KIND_COLORS[m.kind][m.shade % KIND_COLORS[m.kind].length] : mode === "one" ? this.asm!.oneColor ?? PART_COLORS[0] : (inst.color ?? PART_COLORS[0]);
-    return { id: inst.id, key: `${inst.part}:${b.stamp}`, mesh: b.result.mesh, edges: b.result.edges, pos, quat, color, look, faces: b.result.faces, surface: !!b.result.surface, ...(inst.faint ? { faint: true } : {}) };
+    // While the 3D Print panel shows a scaled model, the parts the model leaves out are drawn faint.
+    const faint = inst.faint || this.modelLeft?.has(inst.id);
+    return { id: inst.id, key: `${inst.part}:${b.stamp}`, mesh: b.result.mesh, edges: b.result.edges, pos, quat, color, look, faces: b.result.faces, surface: !!b.result.surface, ...(faint ? { faint: true } : {}) };
   }
 
   private show(): void {
@@ -825,7 +862,7 @@ export class AssemblyUI {
   }
 
   private paintFaces(): void {
-    const marks: { id: string; start: number; count: number; color: number }[] = [];
+    const marks: { id: string; start: number; count: number; color: number }[] = this.printMarks();
     const m = this.asm?.mates?.find((q) => q.id === this.selectedMate);
     if (m) for (const end of [m.a, m.b]) marks.push(...this.mark(end.inst, findMateFace(this.facesOf(end.inst), end.face), COLORS.select));
     if (this.tool === "insert" && this.hoverFace) {
@@ -1524,6 +1561,7 @@ export class AssemblyUI {
     this.selected = id;
     this.selectedGroup = null;
     if (id) {
+      this.dropPrint();
       this.selectedMate = null;
       this.showBom = false;
       this.listReport = null;
@@ -2713,6 +2751,7 @@ export class AssemblyUI {
 
   setTool(tool: Tool): void {
     this.tool = tool;
+    this.dropPrint();
     this.firstPick = this.hoverFace = null;
     this.slidePicks = [];
     this.madeNote = null;
@@ -3044,30 +3083,225 @@ export class AssemblyUI {
     }
   }
 
+  /** The 3D Print panel of the assembly, while open (asmprint.ts). */
+  private printing: AsmPrintState | null = null;
+  /** The placements a scaled model leaves out, drawn faint while the panel shows the model. */
+  private modelLeft: Set<string> | null = null;
+  /** Whether the round fits of the open panel have been found. */
+  private fitsFound = false;
+  /** The shape of each built part for a scaled model, and the corners of its hull, by the stamp of the build they were found in. */
+  private shapesCache = new Map<string, { stamp: number; shape: PartShape | null }>();
+  private hullsCache = new Map<string, { stamp: number; corners: Float32Array | null }>();
+  /** The round faces of each built part, by the stamp of the build they were found in. */
+  private roundsCache = new Map<string, { stamp: number; rounds: RoundFace[] }>();
+
+  /** The placements to print, the distinct parts among them, and the bought pieces left out. */
+  private printScope(): { count: Map<string, number>; printed: AsmPart[]; hardware: number; bought: number } {
+    const asm = this.asm!;
+    const count = new Map<string, number>();
+    for (const i of asm.instances) if (!i.hidden) count.set(i.part, (count.get(i.part) ?? 0) + 1);
+    const parts = asm.parts.filter((p) => count.has(p.id));
+    const printed = parts.filter((p) => !this.isPurchased(p) && this.built.get(p.id)?.result.mesh);
+    const sum = (list: AsmPart[]) => list.reduce((a, p) => a + count.get(p.id)!, 0);
+    return { count, printed, hardware: sum(parts.filter((p) => this.isHardware(p))), bought: sum(parts.filter((p) => this.isPurchased(p) && !this.isHardware(p))) };
+  }
+
+  /**
+   * The round fits between placed parts that are tighter than the gap of the print settings. Hardware from the library
+   * takes no part: a screw sits in its thread and a pin is pressed in on purpose.
+   */
+  private printFits(gap: number): Fit[] {
+    const asm = this.asm!;
+    const placed: FitPlacement[] = [];
+    for (const i of asm.instances) {
+      const part = i.hidden ? undefined : partOf(asm, i);
+      const b = this.built.get(i.part);
+      if (!part || !b || this.isHardware(part)) continue;
+      let kept = this.roundsCache.get(i.part);
+      if (!kept || kept.stamp !== b.stamp) {
+        kept = { stamp: b.stamp, rounds: roundFaces(b.result.faces, b.result.mesh) };
+        this.roundsCache.set(i.part, kept);
+      }
+      if (kept.rounds.length) placed.push({ inst: i.id, part: i.part, name: i.name, pos: i.pos, quat: i.quat, printed: !this.isPurchased(part), rounds: kept.rounds });
+    }
+    return findFits(placed, gap);
+  }
+
+  /**
+   * The round fits of the open panel, found the first time the panel shows the printed parts: a scaled model needs
+   * none, and the search over a large assembly takes a while.
+   */
+  private findFits(): void {
+    const st = this.printing;
+    if (!st || this.fitsFound || loadModelSettings().mode === "model") return;
+    const set = loadSettings();
+    st.fits = set.fits ? this.printFits(set.gap) : [];
+    this.fitsFound = true;
+  }
+
+  /** Open the 3D Print panel of the assembly: the changes for printing, the round fits, and the export on plates. */
+  openPrint(): void {
+    if (!this.asm) return;
+    this.setTool("move");
+    this.selected = null;
+    this.selectedMate = null;
+    this.showBom = false;
+    this.listReport = null;
+    this.showHardware = false;
+    this.showShapes = false;
+    const scope = this.printScope();
+    this.printing = { fits: [], busy: false, made: null, plan: null, pieces: null, counts: { printed: [...scope.printed].reduce((a, p) => a + scope.count.get(p.id)!, 0), distinct: scope.printed.length, hardware: scope.hardware, bought: scope.bought } };
+    this.fitsFound = false;
+    this.findFits();
+    this.applySelection();
+    this.replan();
+    this.render();
+    this.paintFaces();
+  }
+
+  /** The 3D Print panel gives way to another tool: the parts a scaled model left out come back to full strength. */
+  private dropPrint(): void {
+    this.printing = null;
+    if (this.modelLeft) {
+      this.modelLeft = null;
+      this.show();
+    }
+  }
+
+  closePrint(): void {
+    if (!this.printing) return;
+    this.printing = null;
+    this.replan();
+    this.paintFaces();
+    this.renderInspector();
+  }
+
+  /** The placements of the assembly as a scaled model sees them: shown, with the sub-assembly at the top that holds each. */
+  private modelItems(): ModelItem[] {
+    const asm = this.asm!;
+    const parent = new Map((asm.groups ?? []).map((g) => [g.id, g.parent]));
+    const topOf = new Map<string, string>();
+    const top = (g: string): string => {
+      let t = topOf.get(g);
+      if (t === undefined) {
+        t = g;
+        for (let k = 0; k < 1000 && parent.get(t); k++) t = parent.get(t)!;
+        topOf.set(g, t);
+      }
+      return t;
+    };
+    const parts = new Map(asm.parts.map((p) => [p.id, p]));
+    const out: ModelItem[] = [];
+    for (const i of asm.instances) {
+      const part = parts.get(i.part);
+      if (i.hidden || !part) continue;
+      const kind = this.isHardware(part) ? "hardware" : this.isPurchased(part) ? "bought" : "made";
+      out.push({ id: i.id, part: i.part, name: i.name, pos: i.pos, quat: i.quat, ...(i.group ? { group: i.group, top: top(i.group) } : {}), kind });
+    }
+    return out;
+  }
+
+  /** The scaled model as the settings of the panel make it, from the meshes of the parts as shown. */
+  private modelPlan(): ModelPlan {
+    const asm = this.asm!;
+    // A part of surfaces that enclose no volume has no solid to print: the model leaves it out.
+    const shapes = new Map<string, PartShape>();
+    for (const p of asm.parts) {
+      const shape = this.built.get(p.id)?.result.surface ? null : this.shapeOf(p.id);
+      if (shape) shapes.set(p.id, shape);
+    }
+    const printer = PRINTERS.find((q) => q.id === loadSettings().printer)!;
+    // The corners of the hull of a part, found from its mesh as shown the first time an outline asks for them.
+    const hullOf = (id: string): Float32Array | null => {
+      const b = this.built.get(id);
+      const kept = this.hullsCache.get(id);
+      if (kept && b && kept.stamp === b.stamp) return kept.corners;
+      const corners = b?.result.mesh ? (convexHull(b.result.mesh.positions)?.positions ?? null) : null;
+      if (b) this.hullsCache.set(id, { stamp: b.stamp, corners });
+      return corners;
+    };
+    return planModel(this.modelItems(), shapes, asm.groups ?? [], asm.name || "Assembly", loadModelSettings(), printer.bed, hullOf);
+  }
+
+  /** The plan of the scaled model again, while the panel shows the model; the parts left out are drawn faint. */
+  private replan(): void {
+    const st = this.printing;
+    const model = !!st && !!this.asm && loadModelSettings().mode === "model";
+    if (st) st.plan = model ? this.modelPlan() : null;
+    let left: Set<string> | null = null;
+    if (model && st!.plan) {
+      // The parts inside an outline stay at full strength: the outline stands for them in the model.
+      const kept = new Set(st!.plan.pieces.flatMap((p) => [...p.items, ...p.outlines.flatMap((o) => o.items)].map((i) => i.id)));
+      left = new Set(this.asm!.instances.filter((i) => !i.hidden && !kept.has(i.id)).map((i) => i.id));
+    }
+    const same = left === this.modelLeft || (!!left && !!this.modelLeft && left.size === this.modelLeft.size && [...left].every((id) => this.modelLeft!.has(id)));
+    this.modelLeft = left;
+    if (!same) this.show();
+  }
+
+  /** The faces that the print loosens for a fit, marked while the panel is open. */
+  private printMarks(): { id: string; start: number; count: number; color: number }[] {
+    if (!this.printing) return [];
+    return this.printing.fits.flatMap((f) => {
+      const inst = f.side === "bore" ? f.bore.inst : f.shaft.inst;
+      return this.mark(inst, this.facesOf(inst).find((x) => x.id === f.face), COLORS.select);
+    });
+  }
+
+  private renderPrint(el: HTMLElement): void {
+    this.deps.viewer.rightInset = 272;
+    const set = loadSettings();
+    renderAsmPrint(el, this.printing!, set, loadModelSettings(), {
+      changed: (refit) => {
+        if (refit && this.printing) {
+          const now = loadSettings();
+          this.printing.fits = now.fits ? this.printFits(now.gap) : [];
+          this.paintFaces();
+        }
+        this.renderInspector();
+      },
+      export: () => void this.exportPrint(),
+      close: () => this.closePrint(),
+      modelChanged: () => {
+        this.findFits();
+        this.replan();
+        this.paintFaces();
+        this.renderInspector();
+      },
+      exportModel: () => void this.exportModel(),
+    });
+  }
+
   /**
    * The printed parts of the assembly on print plates, as one 3MF file: each distinct part once for each of its
-   * placements, laid on the face that needs the least support. Hardware from the library is left out (screws,
-   * nuts, washers and pins are bought). The printer and the hole clearance are those last set in the 3D Print panel.
+   * placements, laid on the face that needs the least support, with the changes for printing of the 3D Print panel
+   * and the round fits loosened. Bought parts are left out (screws, nuts, washers and pins from the library, rails).
    */
   async exportPrint(): Promise<void> {
     const asm = this.asm;
     if (!asm) return;
+    const st = this.printing;
     try {
       const set = loadSettings();
       const printer = PRINTERS.find((p) => p.id === set.printer)!;
-      const count = new Map<string, number>();
-      for (const i of asm.instances) if (!i.hidden) count.set(i.part, (count.get(i.part) ?? 0) + 1);
-      const parts = asm.parts.filter((p) => count.has(p.id));
-      const bought = parts.filter((p) => this.isPurchased(p));
-      const printed = parts.filter((p) => !bought.includes(p) && this.built.get(p.id)?.result.mesh);
-      if (!printed.length) return void this.deps.toast(bought.length ? "The assembly holds only hardware from the library: nothing to print" : "The assembly has no parts to print");
+      const { count, printed, hardware, bought } = this.printScope();
+      if (!printed.length) return void this.deps.toast(hardware + bought ? "The assembly holds only bought parts: nothing to print" : "The assembly has no parts to print");
+      if (st) {
+        st.busy = true;
+        this.renderInspector();
+      }
+      const fits = set.fits ? this.printFits(set.gap) : [];
+      const cuts = cutsByPart(fits);
       const objects: { name: string; mesh: TriMesh; size: [number, number] }[] = [];
       const sizes: [number, number][] = [];
       const owner: number[] = [];
+      const made: { part: string; changes: PrintChange[]; skipped: PrintChange[] }[] = [];
       for (const [k, part] of printed.entries()) {
         if (printed.length > 3) this.deps.toast(`Preparing part ${k + 1} of ${printed.length} for printing`, 600000);
-        const fine = await this.deps.kernel.printMesh(part.doc.features, set.clearance, true);
-        const best = bedChoices(fine, this.built.get(part.id)!.result.faces, set.angle)[0];
+        const shown = this.built.get(part.id)!.result;
+        const best = bedChoices(shown.mesh!, shown.faces, set.angle)[0];
+        const { mesh: fine, plan } = await this.deps.kernel.printPart(part.doc.features, printBuildOf(shown.mesh!, best.down, set), { fits: cuts.get(part.id) ?? [] });
+        made.push({ part: part.name, changes: plan.changes.filter((c) => c.group !== "clearance"), skipped: plan.skipped });
         // The part with its corner at the origin: a bed of the size of the part itself.
         const loose = bedFrame(fine, best.down, [0, 0]);
         const frame = bedFrame(fine, best.down, [loose.size[0], loose.size[1]]);
@@ -3083,15 +3317,131 @@ export class AssemblyUI {
       const plates = Math.max(...spots.map((s) => s.plate)) + 1;
       const tooLarge = new Set(spots.map((s, k) => (s.tooLarge ? owner[k] : -1)).filter((k) => k >= 0));
       const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
-      const left = bought.reduce((a, p) => a + count.get(p.id)!, 0);
+      const left = [hardware ? `${hardware} piece${hardware === 1 ? "" : "s"} of hardware` : "", bought ? `${bought} bought part${bought === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
+      const changed = made.reduce((a, m) => a + m.changes.length, 0);
+      if (st) st.made = made;
+      this.deps.toast("");
       if (await this.deps.saveAs(`${name}-print.3mf`, to3MFPlate(objects, items, asm.name || "Assembly"), "model/3mf", "3MF", "3mf")) {
         this.deps.toast(
-          `Saved ${name}-print.3mf for the ${printer.name}: ${items.length} printed part${items.length === 1 ? "" : "s"} (${printed.length} distinct) on ${plates} plate${plates === 1 ? "" : "s"}.${left ? ` Left out: ${left} piece${left === 1 ? "" : "s"} of hardware.` : ""}${tooLarge.size ? ` ${tooLarge.size} part${tooLarge.size === 1 ? " is" : "s are"} larger than the bed.` : ""}`,
+          `Saved ${name}-print.3mf for the ${printer.name}: ${items.length} printed part${items.length === 1 ? "" : "s"} (${printed.length} distinct) on ${plates} plate${plates === 1 ? "" : "s"}.${left ? ` Left out: ${left}.` : ""}${changed ? ` Changes for printing: ${changed}.` : ""}${fits.length ? ` Round fits loosened: ${fits.length}.` : ""}${tooLarge.size ? ` ${tooLarge.size} part${tooLarge.size === 1 ? " is" : "s are"} larger than the bed.` : ""}`,
           7000,
         );
       }
     } catch (err: any) {
       this.deps.toast(String(err?.message ?? err), 5200);
+    } finally {
+      if (st) st.busy = false;
+      if (this.printing) this.renderInspector();
+    }
+  }
+
+
+  /**
+   * The scaled model as one 3MF file: each piece one object, laid on the side that needs the least support, on as
+   * many plates as the pieces take. Each part's mesh is made lighter while the surface moves less than the model's
+   * tolerance at its scale. The pieces are made in a worker (modelworker.ts).
+   */
+  async exportModel(): Promise<void> {
+    const asm = this.asm;
+    const st = this.printing;
+    if (!asm) return;
+    try {
+      const set = loadSettings();
+      const mset = loadModelSettings();
+      const printer = PRINTERS.find((p) => p.id === set.printer)!;
+      const plan = this.modelPlan();
+      if (!plan.pieces.length) return void this.deps.toast("No part of the assembly is large enough to print at this scale");
+      if (st) {
+        st.busy = true;
+        this.renderInspector();
+      }
+      // The meshes of parts for the model: a part much smaller than the model's tolerance asks for is meshed again from
+      // its solid, a few at a time, for a lighter mesh; the others, and a part with no solid, keep the mesh shown.
+      const parts = new Map(asm.parts.map((p) => [p.id, p]));
+      const meshesOf = async (ids: string[], what: string): Promise<Map<string, TriSurface>> => {
+        const meshes = new Map<string, TriSurface>();
+        const again = ids.map((id) => ({ id, tolerance: remeshTolerance(plan.shapes.get(id)!, plan.scale) })).filter((r) => r.tolerance !== null);
+        const BATCH = 20;
+        for (let k = 0; k < again.length; k += BATCH) {
+          if (again.length > BATCH) this.deps.toast(`Meshing ${what} ${k + 1} of ${again.length} for the model`, 600000);
+          const batch = again.slice(k, k + BATCH);
+          const got = await this.deps.kernel.modelMeshes(batch.map((r) => ({ key: r.id, features: parts.get(r.id)!.doc.features, tolerance: r.tolerance! })), MODEL_ANGLE);
+          batch.forEach((r, j) => {
+            if (got[j]?.indices.length) meshes.set(r.id, got[j]!);
+          });
+        }
+        for (const id of ids) {
+          const m = this.built.get(id)?.result.mesh;
+          if (!meshes.has(id) && m) meshes.set(id, { positions: m.positions, indices: m.indices });
+        }
+        return meshes;
+      };
+      // The parts printed as they are. The hardware and small parts that may join others wait until the worker finds
+      // the few that may join two solids and asks for their meshes.
+      const meshes = await meshesOf([...new Set(plan.pieces.flatMap((p) => p.items.map((i) => i.part)))], "part");
+      const outlined = new Set(plan.pieces.flatMap((p) => p.outlines.flatMap((o) => o.items.map((i) => i.part))));
+      const hulls: [string, Float32Array][] = [];
+      for (const id of outlined) {
+        const h = plan.hullOf(id);
+        if (h) hulls.push([id, Float32Array.from(h)]);
+      }
+      const job: ModelJob = { pieces: plan.pieces, scale: plan.scale, wall: plan.wall, thick: [...plan.thick], meshes: [...meshes], hulls, room: bedRoom(printer.bed, mset), angle: set.angle, fill: mset.fill ? mset.gap : 0 };
+      const base = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
+      const ratio = fmtNum(plan.ratio, 2);
+      const file = `${base}-model-1to${ratio}.3mf`;
+      // The pieces and the file are made in a worker, so that the window stays responsive.
+      const worker = new Worker(new URL("./modelworker.ts", import.meta.url), { type: "module" });
+      let out: { pieces: NonNullable<AsmPrintState["pieces"]>; plates: number; data: ArrayBuffer; dropped: number; cut: { pieces: number; sections: number }; joined: number; bars: number };
+      try {
+        out = await new Promise((resolve, reject) => {
+          worker.onmessage = (ev: MessageEvent) => {
+            const r = ev.data;
+            if (r.kind === "progress") {
+              if (r.of > 1) this.deps.toast(`Making piece ${r.piece + 1} of ${r.of} of the model`, 600000);
+            } else if (r.kind === "need") {
+              meshesOf(r.parts, "joining part").then((got) => worker.postMessage({ kind: "meshes", meshes: [...got] }), reject);
+            } else if (r.kind === "done") resolve(r);
+            else reject(new Error(r.message));
+          };
+          worker.onerror = (ev) => reject(new Error(ev.message || "The model could not be made"));
+          worker.postMessage({ job, bed: [printer.bed[0], printer.bed[1]], title: `${asm.name || "Assembly"} at 1:${ratio}` });
+        });
+      } finally {
+        worker.terminate();
+      }
+      const { pieces, plates, data, dropped, cut, joined, bars } = out;
+      const large = pieces.filter((m) => !m.fits).length;
+      const loose = pieces.filter((m) => m.loose).length;
+      if (st) st.pieces = pieces;
+      const n = plan.pieces.reduce((a, p) => a + p.items.length, 0);
+      // The parts kept to join others are no longer left out.
+      const left = plan.left.small + plan.left.hardware + plan.left.bought + plan.left.unbuilt - joined;
+      // The note of progress goes before the save dialog, so that a canceled save leaves no note behind.
+      this.deps.toast("");
+      if (await this.deps.saveAs(file, data, "model/3mf", "3MF", "3mf")) {
+        const num = (v: number) => v.toLocaleString("en-US");
+        const plural = (v: number, word: string) => `${num(v)} ${word}${v === 1 ? "" : "s"}`;
+        const what = [n + joined ? plural(n + joined, "part") : "", plan.outlined ? plural(plan.outlined, "outline") : ""].filter(Boolean).join(" and ");
+        const notes = [
+          `Saved ${file} for the ${printer.name}: ${plural(pieces.length, "piece")} at 1:${ratio} on ${plural(plates, "plate")}, with ${what}.`,
+          left ? `Left out: ${plural(left, "part")}.` : "",
+          joined ? `${joined === 1 ? "One small part or piece of hardware stays" : `${num(joined)} small parts or pieces of hardware stay`} in the model to join others.` : "",
+          bars ? `${bars === 1 ? "One bar bridges a narrow gap" : `${num(bars)} bars bridge narrow gaps`} between parts.` : "",
+          loose ? `${loose === 1 ? "One loose piece, free of the rest, prints" : `${num(loose)} loose pieces, free of the rest, print`} separately.` : "",
+          dropped ? `${dropped === 1 ? "One loose piece shorter than" : `${num(dropped)} loose pieces shorter than`} ${LOOSE_SIZE} mm ${dropped === 1 ? "is" : "are"} left out.` : "",
+          cut.pieces ? `${cut.pieces === 1 ? "One piece larger than the bed is" : `${num(cut.pieces)} pieces larger than the bed are`} cut into ${num(cut.sections)} sections.` : "",
+          large ? `${large === 1 ? "One piece is" : `${num(large)} pieces are`} still larger than the bed.` : "",
+        ];
+        this.deps.toast(
+          notes.filter(Boolean).join(" "),
+          7000,
+        );
+      }
+    } catch (err: any) {
+      this.deps.toast(String(err?.message ?? err), 5200);
+    } finally {
+      if (st) st.busy = false;
+      if (this.printing) this.renderInspector();
     }
   }
 
@@ -3728,6 +4078,7 @@ export class AssemblyUI {
   key(ev: KeyboardEvent): boolean {
     const k = ev.key.toLowerCase();
     if (ev.key === "Escape" && !$("menu").hidden) $("menu").hidden = true;
+    else if (ev.key === "Escape" && this.printing) this.closePrint();
     else if (ev.key === "Escape" && (this.tool === "measure" || this.tool === "insert" || this.tool === "orient" || this.tool === "mirror" || this.tool === "axis")) this.setTool("move");
     else if (k === "m") this.setTool(this.tool === "measure" ? "move" : "measure");
     else if (ev.key === "Escape" && this.tool === "mate") this.firstPick || this.slidePicks.length ? ((this.firstPick = null), (this.slidePicks = []), this.paintFaces(), this.renderStatus()) : this.setTool("move");
@@ -5022,6 +5373,7 @@ export class AssemblyUI {
     el.innerHTML = "";
     el.classList.toggle("pinning", !!this.choosing);
     if (this.choosing) return this.renderLeaveOut(el);
+    if (this.printing) return this.renderPrint(el);
     if (this.tool === "measure") {
       el.classList.add("show");
       this.deps.viewer.rightInset = 272;

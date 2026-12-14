@@ -1,16 +1,21 @@
-// The 3D Print panel: which face goes on the print bed, what the printer will have trouble with, and the export of
-// the part as laid on the bed. The checks are in printcheck.ts; the printers and the limits in printers.ts.
+// The 3D Print panel: which face goes on the print bed, what the printer will have trouble with, the changes that make
+// the part print well (printmods.ts), shown on the part as laid on the bed, and the export of the part as changed. The
+// checks are in printcheck.ts; the printers and the limits in printers.ts.
 
 import type { BuildResult } from "./engine.ts";
+import type { PrintReport } from "./kernel.ts";
 import type { Feature, V3 } from "./model.ts";
 import type { RecognizedHole } from "./recognize.ts";
-import type { TriMesh } from "./meshexport.ts";
 import { to3MF, toSTL } from "./meshexport.ts";
-import { bedChoices, bedFrame, fitsBed, onBed, wallCheck } from "./printcheck.ts";
+import { bedChoices, bedFrame, bedLevel, fitsBed, onBed, overhangArea, wallCheck } from "./printcheck.ts";
 import type { BedChoice, WallCheck } from "./printcheck.ts";
+import type { PrintBuild } from "./printbuild.ts";
+import type { PrintChange, PrintChoices } from "./printmods.ts";
 import { PRINTERS, PRINT_DEFAULTS } from "./printers.ts";
 import { fieldRow, fmtLen, fmtNum, getLengthUnit, h, numberInput, scrollHint } from "./util.ts";
 import type { Viewer } from "./viewer.ts";
+
+type FineMesh = { positions: Float32Array; normals: Float32Array; indices: Uint32Array };
 
 export interface PrintHost {
   viewer: Viewer;
@@ -19,7 +24,11 @@ export interface PrintHost {
   features(): Feature[];
   material(): { name: string; density: number } | undefined;
   holes(): Promise<RecognizedHole[]>;
-  printMesh(features: Feature[], clearance: number): Promise<TriMesh>;
+  /** The part built with the changes for the print: as shown on screen (`preview`), or the fine mesh of the file. */
+  printPart(features: Feature[], print: PrintBuild, opts: { preview: true }): Promise<{ result: BuildResult; plan: PrintReport }>;
+  printPart(features: Feature[], print: PrintBuild): Promise<{ mesh: FineMesh; plan: PrintReport }>;
+  /** Show the part as changed for the print in the view, or the part as designed (null). */
+  show(result: BuildResult | null): void;
   write(name: string, data: string | ArrayBuffer, mime: string, kind: string, ext: string): Promise<boolean>;
   baseName(): string;
   toast(msg: string, ms?: number): void;
@@ -34,15 +43,37 @@ export interface Settings {
   minHole: number;
   clearance: number;
   format: "3mf" | "stl";
+  /** The changes for printing (printmods.ts), each on or off, the chamfer on the bed and the gap of a round fit, mm. */
+  teardrop: boolean;
+  bedEdges: boolean;
+  inserts: boolean;
+  chamfer: number;
+  /** In an assembly: round fits tighter than `gap` are loosened. */
+  fits: boolean;
+  gap: number;
 }
 const KEY = "mill-print";
 
-/** The print settings last used (printer, limits, hole clearance, file type), or the defaults. */
+/** The print settings last used (printer, limits, changes for printing, file type), or the defaults. */
 export function loadSettings(): Settings {
-  const d: Settings = { printer: PRINTERS[0].id, angle: PRINT_DEFAULTS.supportAngle, minWall: PRINT_DEFAULTS.minWall, minHole: PRINT_DEFAULTS.minHole, clearance: PRINT_DEFAULTS.holeClearance, format: "3mf" };
+  const d: Settings = {
+    printer: PRINTERS[0].id,
+    angle: PRINT_DEFAULTS.supportAngle,
+    minWall: PRINT_DEFAULTS.minWall,
+    minHole: PRINT_DEFAULTS.minHole,
+    clearance: PRINT_DEFAULTS.holeClearance,
+    format: "3mf",
+    teardrop: true,
+    bedEdges: true,
+    inserts: true,
+    chamfer: PRINT_DEFAULTS.bedChamfer,
+    fits: true,
+    gap: PRINT_DEFAULTS.fitGap,
+  };
   try {
     const s = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-    for (const k of ["angle", "minWall", "minHole", "clearance"] as const) if (typeof s[k] === "number" && isFinite(s[k]) && s[k] >= 0) d[k] = s[k];
+    for (const k of ["angle", "minWall", "minHole", "clearance", "chamfer", "gap"] as const) if (typeof s[k] === "number" && isFinite(s[k]) && s[k] >= 0) d[k] = s[k];
+    for (const k of ["teardrop", "bedEdges", "inserts", "fits"] as const) if (typeof s[k] === "boolean") d[k] = s[k];
     if (PRINTERS.some((p) => p.id === s.printer)) d.printer = s.printer;
     if (s.format === "stl") d.format = "stl";
   } catch {
@@ -50,6 +81,17 @@ export function loadSettings(): Settings {
   }
   return d;
 }
+
+export const saveSettings = (set: Settings): void => localStorage.setItem(KEY, JSON.stringify(set));
+
+/** The changes the settings ask for. */
+export const printChoices = (set: Settings): PrintChoices => ({ teardrop: set.teardrop, bedEdges: set.bedEdges, inserts: set.inserts, chamfer: set.chamfer, angle: set.angle, clearance: set.clearance });
+
+/** True if the settings ask for any change to the part. */
+export const anyChange = (set: Settings): boolean => set.teardrop || set.bedEdges || set.inserts || set.clearance > 0;
+
+/** What the worker needs to build a part for the print, laid with `down` toward the bed. */
+export const printBuildOf = (mesh: { positions: Float32Array; indices: Uint32Array }, down: V3, set: Settings): PrintBuild => ({ down, level: bedLevel(mesh, down), choices: printChoices(set), unit: getLengthUnit() === "in" ? "in" : "mm" });
 
 /** A plain name for the way a part is laid: by the side that goes down. */
 function sideName(down: V3): string {
@@ -77,9 +119,29 @@ export function openPrintPanel(host: PrintHost): PrintPanel {
   let busy = false;
   let open = true;
   let run = 0;
+  // The part as changed for the print, with the area that needs support; the build under way; why the build failed.
+  let printed: { result: BuildResult; plan: PrintReport; overhang: number } | null = null;
+  let building = false;
+  let failed: string | null = null;
+  let ask = 0;
 
-  const save = () => localStorage.setItem(KEY, JSON.stringify(set));
+  const save = () => saveSettings(set);
   const printer = () => PRINTERS.find((p) => p.id === set.printer)!;
+  /** The part in view: as changed for the print once that build is in, else as designed. */
+  const shown = (): BuildResult | null => printed?.result ?? host.result();
+
+  /** The wall check, on the part in view. The check takes a moment on a large part: the panel shows first, then the result. */
+  const measureWalls = (): void => {
+    const mine = run;
+    walls = null;
+    setTimeout(() => {
+      if (mine !== run || !open) return;
+      const now = shown();
+      if (!now?.mesh) return;
+      walls = wallCheck(now.mesh, set.minWall);
+      render();
+    }, 30);
+  };
 
   /** The slow checks (walls, holes), worked out once for a build of the part. */
   const measure = (): void => {
@@ -88,14 +150,7 @@ export function openPrintPanel(host: PrintHost): PrintPanel {
     walls = null;
     holes = null;
     if (!r?.mesh) return;
-    // The wall check takes a moment on a large part: the panel shows first, then the result.
-    setTimeout(() => {
-      if (mine !== run || !open) return;
-      const now = host.result();
-      if (!now?.mesh) return;
-      walls = wallCheck(now.mesh, set.minWall);
-      render();
-    }, 30);
+    measureWalls();
     void host.holes().then((found) => {
       if (mine !== run || !open) return;
       holes = found;
@@ -114,8 +169,47 @@ export function openPrintPanel(host: PrintHost): PrintPanel {
     chosen = again >= 0 ? again : 0;
   };
 
-  const preview = (): void => {
+  /**
+   * Build the part with the changes for the print, for the way the part lies, and show that build in place of the part
+   * as designed. With no change asked for, the part as designed stays in view.
+   */
+  const prepare = (): void => {
     const r = host.result();
+    const c = choices[chosen];
+    const mine = ++ask;
+    const had = !!printed;
+    printed = null;
+    failed = null;
+    building = false;
+    if (!r?.mesh || !c || !anyChange(set)) {
+      if (had) {
+        host.show(null);
+        measureWalls();
+      }
+      return;
+    }
+    building = true;
+    host.printPart(host.features(), printBuildOf(r.mesh, c.down, set), { preview: true }).then(
+      (out) => {
+        if (mine !== ask || !open) return;
+        building = false;
+        printed = { result: out.result, plan: out.plan, overhang: out.result.mesh ? overhangArea(out.result.mesh, c.down, set.angle) : c.overhang };
+        host.show(out.result);
+        measureWalls();
+        render();
+      },
+      (err: any) => {
+        if (mine !== ask || !open) return;
+        building = false;
+        failed = String(err?.message ?? err);
+        if (had) host.show(null);
+        render();
+      },
+    );
+  };
+
+  const preview = (): void => {
+    const r = shown();
     const c = choices[chosen];
     if (!r?.mesh || !c) return host.viewer.setPrintPreview(null);
     const bed = printer().bed;
@@ -123,12 +217,13 @@ export function openPrintPanel(host: PrintHost): PrintPanel {
     host.viewer.setPrintPreview({ down: c.down, angle: set.angle, thinFaces: walls ? walls.faces : [], bed: { o: frame.o, x: frame.x, y: frame.y, z: frame.z, size: [bed[0], bed[1]] } });
   };
 
-  const number = (key: keyof Pick<Settings, "angle" | "minWall" | "minHole" | "clearance">, label: string, unit: string, title: string, max: number): HTMLElement => {
+  const number = (key: keyof Pick<Settings, "angle" | "minWall" | "minHole" | "clearance" | "chamfer">, label: string, unit: string, title: string, max: number): HTMLElement => {
     const input = numberInput(set[key], (v) => {
       set[key] = v;
       save();
       if (key === "angle") choose();
-      if (key === "minWall") measure();
+      if (key === "minWall") measureWalls();
+      if (key === "angle" || key === "clearance" || key === "chamfer") prepare();
       render();
     }, { key: `print-${key}`, ok: (v) => v >= 0 && v <= max });
     return fieldRow(label, input, unit, title);
@@ -141,19 +236,47 @@ export function openPrintPanel(host: PrintHost): PrintPanel {
     busy = true;
     render();
     try {
-      const fine = await host.printMesh(host.features(), set.clearance);
+      const { mesh: fine, plan } = await host.printPart(host.features(), printBuildOf(r.mesh, c.down, set));
       const bed = printer().bed;
       const laid = onBed(fine, bedFrame(fine, c.down, [bed[0], bed[1]]));
       const base = host.baseName();
       const data = set.format === "3mf" ? to3MF(laid, base) : toSTL(laid, base);
       const ok = await host.write(`${base}.${set.format}`, data, set.format === "3mf" ? "model/3mf" : "model/stl", set.format.toUpperCase(), set.format);
-      if (ok) host.toast(`Saved ${base}.${set.format} for the ${printer().name}: ${fmtNum(fine.indices.length / 3, 0)} triangles, laid with the ${sideName(c.down).toLowerCase()} on the bed${set.clearance ? `, holes ${fmtNum(set.clearance, 3)} mm larger` : ""}`, 6000);
+      const made = plan.changes.filter((x) => x.group !== "clearance").length;
+      const extra = [made ? `${made} change${made === 1 ? "" : "s"} for printing` : "", set.clearance ? `holes ${fmtNum(set.clearance, 3)} mm larger` : ""].filter(Boolean).join(", ");
+      if (ok) host.toast(`Saved ${base}.${set.format} for the ${printer().name}: ${fmtNum(fine.indices.length / 3, 0)} triangles, laid with the ${sideName(c.down).toLowerCase()} on the bed${extra ? `, ${extra}` : ""}`, 6000);
     } catch (err: any) {
       host.toast(String(err?.message ?? err), 6000);
     } finally {
       busy = false;
       if (open) render();
     }
+  };
+
+  /** The changes of one kind made to the part in view, and the places left as drawn, under the box that turns them on. */
+  const changeList = (group: PrintChange["group"], none: string): HTMLElement | null => {
+    if (!printed && !building) return null;
+    const list = h("div", { class: "printchanges", "data-key": `print-changes-${group}` });
+    if (building) list.append(h("div", { class: "printchange" }, h("span", { class: "dots" }, "Building")));
+    else {
+      const done = printed!.plan.changes.filter((c) => c.group === group);
+      const left = printed!.plan.skipped.filter((c) => c.group === group);
+      for (const c of done) list.append(h("div", { class: "printchange" }, c.text));
+      for (const c of left) list.append(h("div", { class: "printchange left" }, c.text));
+      if (!done.length && !left.length) list.append(h("div", { class: "printchange" }, none));
+    }
+    return list;
+  };
+
+  const toggle = (key: "teardrop" | "bedEdges" | "inserts", label: string, title: string): HTMLElement => {
+    const box = h("input", { type: "checkbox", checked: set[key], "data-key": `print-${key}` }) as HTMLInputElement;
+    box.addEventListener("change", () => {
+      set[key] = box.checked;
+      save();
+      prepare();
+      render();
+    });
+    return h("label", { class: "check", title }, box, label);
   };
 
   function render(): void {
@@ -182,21 +305,24 @@ export function openPrintPanel(host: PrintHost): PrintPanel {
     choices.forEach((q, k) => way.append(h("option", { value: String(k), selected: k === chosen }, `${sideName(q.down)}${q.asModeled ? " (as modeled)" : ""}: ${q.overhang < 0.5 ? "no support" : `support ${area(q.overhang)}`}`)));
     way.addEventListener("change", () => {
       chosen = Number(way.value);
+      prepare();
       render();
     });
     el.append(h("div", { class: "field stack" }, h("label", {}, "On the bed"), way));
     if (chosen !== 0) el.append(h("div", { class: "note" }, `The ${sideName(choices[0].down).toLowerCase()} on the bed needs the least support.`));
 
-    // The report.
+    // The report, on the part in view.
     const report = h("div", { class: "printreport" });
     const line = (key: string, ok: boolean, text: string) => report.append(h("div", { class: `printline${ok ? "" : " warn"}`, "data-key": `print-${key}` }, h("span", { class: "printmark" }, ok ? "✓" : "!"), h("span", {}, text)));
-    const mesh = r.mesh;
+    const mesh = shown()!.mesh!;
     const frame = bedFrame(mesh, c.down, [p.bed[0], p.bed[1]]);
     const size = `${fmtLen(frame.size[0], 2)} × ${fmtLen(frame.size[1], 2)} × ${fmtLen(frame.size[2], 2)} ${getLengthUnit()}`;
     const fits = fitsBed(frame.size, p.bed);
     line("size", fits, fits ? `Size on the bed ${size}: inside the ${p.bed[0]} × ${p.bed[1]} × ${p.bed[2]} mm of the ${p.name}` : `Size on the bed ${size}: too large for the ${p.bed[0]} × ${p.bed[1]} × ${p.bed[2]} mm of the ${p.name}`);
     if (p.note && fits) report.append(h("div", { class: "note" }, `${p.note}.`));
-    line("support", c.overhang < 0.5, c.overhang < 0.5 ? "No surface needs support" : `${area(c.overhang)} of surface needs support (orange): surfaces that face the bed and lean less than ${fmtNum(set.angle, 1)}° from the horizontal`);
+    const hang = printed ? printed.overhang : c.overhang;
+    const designed = printed && Math.abs(printed.overhang - c.overhang) >= 0.5 ? `; ${c.overhang < 0.5 ? "none" : area(c.overhang)} as designed` : "";
+    line("support", hang < 0.5, hang < 0.5 ? `No surface needs support${designed}` : `${area(hang)} of surface needs support (orange): surfaces that face the bed and lean less than ${fmtNum(set.angle, 1)}° from the horizontal${designed}`);
     if (!walls) report.append(h("div", { class: "printline", "data-key": "print-walls" }, h("span", { class: "printmark" }, "…"), h("span", {}, "Measuring the walls")));
     else if (!isFinite(walls.thinnest)) line("walls", true, "No wall was found to measure");
     else line("walls", walls.thinnest >= set.minWall, walls.thinnest >= set.minWall ? `Thinnest wall ${fmtLen(walls.thinnest, 2)} ${getLengthUnit()}` : `Thinnest wall ${fmtLen(walls.thinnest, 2)} ${getLengthUnit()}, below the limit of ${fmtLen(set.minWall, 2)} ${getLengthUnit()} (blue)`);
@@ -211,13 +337,23 @@ export function openPrintPanel(host: PrintHost): PrintPanel {
     report.append(h("div", { class: "printline", "data-key": "print-mass" }, h("span", { class: "printmark" }, ""), h("span", {}, mat ? `Volume ${fmtNum(cm3, 2)} cm³: at most ${fmtNum(cm3 * mat.density, cm3 * mat.density < 10 ? 2 : 1)} g of ${mat.name}, if printed solid` : `Volume ${fmtNum(cm3, 2)} cm³. Choose a material for the part to see the mass`)));
     el.append(report);
 
+    // The changes for printing: each on or off, with what each did to this part.
+    el.append(h("h4", {}, "Changes for printing"));
+    el.append(h("div", { class: "note" }, "The file holds the part with these changes, as the view shows the part. The part as designed stays as drawn."));
+    if (failed) el.append(h("div", { class: "printline warn", "data-key": "print-failed" }, h("span", { class: "printmark" }, "!"), h("span", {}, failed)));
+    const add = (...xs: (HTMLElement | null)[]) => el.append(...xs.filter((x): x is HTMLElement => !!x));
+    add(toggle("teardrop", "Teardrop holes", "A hole that lies on its side takes a 45° peak at the top, cut off level with the top of the hole, so the top prints without support. Holes for inserts stay round"), set.teardrop ? changeList("teardrop", "No hole of the Hole tool lies on its side") : null);
+    add(toggle("bedEdges", "Chamfers on the bed", "A fillet on the bed becomes a 45° chamfer, which prints without support. The steep edges on the bed take a small chamfer, which takes up the spread of the first layers"));
+    if (set.bedEdges) add(number("chamfer", "Chamfer", "mm", "The chamfer on the steep edges that stand on the bed. Zero leaves those edges sharp", 5), changeList("bed", "No edge on the bed to change"));
+    add(toggle("inserts", "Heat-set inserts", "A tapped hole becomes a hole for a heat-set insert of the same thread, which a soldering iron melts into the print"), set.inserts ? changeList("insert", "No tapped hole of the Hole tool") : null);
+    add(number("clearance", "Hole clearance", "mm", "Added to the diameter of each hole made with the Hole tool. Printed holes come out smaller than drawn", 5), set.clearance ? changeList("clearance", "No hole of the Hole tool") : null);
+
     // Limits and export.
     el.append(h("h4", {}, "Limits"));
     el.append(
       number("angle", "Support below", "°", "Bambu Studio adds support under a surface that leans less than this from the horizontal (30° unless changed there)", 89),
       number("minWall", "Thinnest wall", "mm", "Walls thinner than this are marked. 0.8 mm is two printed lines of the 0.4 mm nozzle", 100),
       number("minHole", "Smallest hole", "mm", "Round holes below this diameter are counted. Small holes tend to close up in the print", 100),
-      number("clearance", "Hole clearance", "mm", "Added to the diameter of each hole made with the Hole tool, in the exported file only. Printed holes come out smaller than drawn", 5),
     );
     const seg = h("div", { class: "seg", id: "printformat" });
     for (const [v, label] of [["3mf", "3MF"], ["stl", "STL"]] as ["3mf" | "stl", string][]) seg.append(h("button", { class: set.format === v ? "on" : "", "data-v": v, onclick: () => { set.format = v; save(); render(); } }, label));
@@ -230,19 +366,24 @@ export function openPrintPanel(host: PrintHost): PrintPanel {
     if (!open) return;
     open = false;
     run++;
+    ask++;
     el.remove();
+    if (printed) host.show(null);
+    printed = null;
     host.viewer.setPrintPreview(null);
     host.closed();
   }
 
   choose();
   measure();
+  prepare();
   render();
   return {
     close,
     refresh: () => {
       choose();
       measure();
+      prepare();
       render();
     },
   };

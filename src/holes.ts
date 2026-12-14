@@ -304,6 +304,36 @@ export function holeToolProfile(f: HoleFeature, through: number): V2[] {
 }
 
 /**
+ * The caps that make the round bores of a hole into teardrops for a 3D print: for the bore, and for the counterbore if
+ * there is one, the part of the teardrop outside the circle. The outline lies square to the center line, x across the
+ * hole and y up the print; the flanks leave the circle at 45 degrees and are cut off level with the top of the circle.
+ * The outline also holds the center, so the cap and the bore overlap. Each cap runs along the center line from `top`
+ * down to `bottom`, heights measured outward from the face as in holeToolProfile.
+ */
+export function teardropCaps(f: HoleFeature, through: number): { outline: V2[]; top: number; bottom: number }[] {
+  const over = f.fromPlane ? 0 : OVERSHOOT;
+  const caps = [{ outline: teardropOutline(f.diameter / 2), top: over, bottom: -(f.throughAll ? through : f.depth) }];
+  if (f.kind === "counterbore" && (f.cboreDia ?? 0) > f.diameter && (f.cboreDepth ?? 0) > 0) caps.push({ outline: teardropOutline(f.cboreDia! / 2), top: over, bottom: -f.cboreDepth! });
+  return caps;
+}
+
+/**
+ * The cap of a teardrop on a circle of radius r about the origin, the peak toward +y: the center, the two points where
+ * the 45 degree flanks leave the circle, and the two ends of the flat top, level with the top of the circle.
+ */
+export function teardropOutline(r: number): V2[] {
+  const k = Math.SQRT1_2;
+  const t = Math.SQRT2 - 1; // where a flank meets the top, for a radius of one
+  return [[0, 0], [r * k, r * k], [r * t, r], [-r * t, r], [-r * k, r * k]];
+}
+
+/**
+ * The area a teardrop adds to a circle of radius r: the trapezoid between the chord through the two tangent points, the
+ * flanks and the top, less the segment of the circle above that chord (a quarter of the circle).
+ */
+export const teardropExtraArea = (r: number): number => r * r * (2 * Math.SQRT2 - 2.5) - (r * r * (Math.PI / 2 - 1)) / 2;
+
+/**
  * Volume of the material one hole removes, closed form (tests and sanity checks).
  * The tool beyond the face is not counted.
  */

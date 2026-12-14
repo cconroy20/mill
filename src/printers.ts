@@ -38,5 +38,11 @@ export const PRINTERS: Printer[] = [
  *   holeClearance Added to the diameter of each hole made with the Hole tool. Zero leaves the holes as designed;
  *                 Bambu Studio has its own "X-Y hole compensation", which is also zero unless set
  *                 (xy_hole_compensation = 0 in fdm_process_common.json).
+ *   bedChamfer    The chamfer on the steep edges that stand on the bed, which takes up the spread of the first layers
+ *                 (elephant's foot): 0.4 mm, a convention of this program. Bambu Studio also narrows the first layer by
+ *                 0.15 mm (elefant_foot_compensation in resources/profiles/BBL/process/fdm_process_single_0.20.json).
+ *   fitGap        The gap left between the faces of a round fit in an assembly, on the radius: 0.5 mm, the clearance
+ *                 between two moving or connecting parts recommended for fused deposition modeling (Protolabs, "Design
+ *                 Rules for 3D Printing", column "Connecting/moving parts", same document as minWall).
  */
-export const PRINT_DEFAULTS = { supportAngle: 30, lineWidth: 0.42, minWall: 0.8, minHole: 2, holeClearance: 0 };
+export const PRINT_DEFAULTS = { supportAngle: 30, lineWidth: 0.42, minWall: 0.8, minHole: 2, holeClearance: 0, bedChamfer: 0.4, fitGap: 0.5 };

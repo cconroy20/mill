@@ -32,6 +32,11 @@ function reach(mesh: Mesh, d: V3): [number, number] {
   return [lo, hi];
 }
 
+/** The level of the bed along `down` when the part lies with `down` toward the bed: the farthest reach of the part that way. */
+export function bedLevel(mesh: Mesh, down: V3): number {
+  return reach(mesh, unit(down))[1];
+}
+
 /**
  * The area that needs support when the part is printed with `down` toward the bed: surfaces that face downward
  * and lean less than `angle` degrees from the horizontal, other than the surfaces that lie on the bed.

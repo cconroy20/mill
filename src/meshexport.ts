@@ -326,6 +326,64 @@ export function zipStored(files: { name: string; data: Uint8Array }[]): ArrayBuf
   return out.buffer;
 }
 
+/** Data compressed by deflate (raw, as a zip file holds it), with the compressor of the browser or of Node. */
+async function deflateRaw(data: Uint8Array): Promise<Uint8Array> {
+  const stream = new Blob([data as BlobPart]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/** A zip archive with each file compressed by deflate. */
+export async function zipDeflated(files: { name: string; data: Uint8Array }[]): Promise<ArrayBuffer> {
+  const parts: Uint8Array[] = [];
+  const central: Uint8Array[] = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name);
+    const crc = crc32(f.data);
+    const packed = await deflateRaw(f.data);
+    const local = new Uint8Array(30 + name.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(8, 8, true); // deflate
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, packed.length, true);
+    lv.setUint32(22, f.data.length, true);
+    lv.setUint16(26, name.length, true);
+    local.set(name, 30);
+    const cen = new Uint8Array(46 + name.length);
+    const cv = new DataView(cen.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(10, 8, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, packed.length, true);
+    cv.setUint32(24, f.data.length, true);
+    cv.setUint16(28, name.length, true);
+    cv.setUint32(42, offset, true);
+    cen.set(name, 46);
+    parts.push(local, packed);
+    central.push(cen);
+    offset += local.length + packed.length;
+  }
+  const csize = central.reduce((s, c) => s + c.length, 0);
+  const end = new Uint8Array(22);
+  const ev = new DataView(end.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, files.length, true);
+  ev.setUint16(10, files.length, true);
+  ev.setUint32(12, csize, true);
+  ev.setUint32(16, offset, true);
+  const out = new Uint8Array(offset + csize + 22);
+  let o = 0;
+  for (const p of [...parts, ...central, end]) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out.buffer;
+}
+
 /** Vertices that share a position become one vertex, so the 3MF mesh is closed where the solid is. */
 export function weld(m: TriMesh): { verts: number[]; tris: number[] } {
   const map = new Map<string, number>();
@@ -351,19 +409,59 @@ export function weld(m: TriMesh): { verts: number[]; tris: number[] } {
 }
 
 /**
- * A 3MF file with several parts on a print plate: each distinct part is one object, and each copy is placed by a
- * shift (and, if `turned`, a quarter turn about Z first, which keeps the piece on the positive side of its corner).
+ * Text written in chunks of a few megabytes, each encoded as it fills, so that the model file of a large print never
+ * stands as one string.
  */
-export function to3MFPlate(objects: { name: string; mesh: TriMesh; size: [number, number] }[], items: { object: number; x: number; y: number; turned?: boolean }[], title = "plate"): ArrayBuffer {
+class Chunks {
+  private done: Uint8Array[] = [];
+  private lines: string[] = [];
+  private size = 0;
+  push(line: string): void {
+    this.lines.push(line);
+    this.size += line.length;
+    if (this.size > 1 << 22) this.flush();
+  }
+  private flush(): void {
+    if (!this.lines.length) return;
+    this.done.push(enc.encode(this.lines.join("\n") + "\n"));
+    this.lines = [];
+    this.size = 0;
+  }
+  bytes(): Uint8Array {
+    this.flush();
+    const out = new Uint8Array(this.done.reduce((n, d) => n + d.length, 0));
+    let o = 0;
+    for (const d of this.done) {
+      out.set(d, o);
+      o += d.length;
+    }
+    return out;
+  }
+}
+
+export interface PlateObject {
+  name: string;
+  mesh: { positions: Float32Array; indices: Uint32Array };
+  size: [number, number];
+  welded?: boolean;
+}
+export interface PlateItem {
+  object: number;
+  x: number;
+  y: number;
+  turned?: boolean;
+}
+
+/** The model file of a 3MF print plate. */
+function plateModel(objects: PlateObject[], items: PlateItem[], title: string): Uint8Array {
   const clean = xmlText;
-  const x: string[] = [
-    `<?xml version="1.0" encoding="UTF-8"?>`,
-    `<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">`,
-    `<metadata name="Title">${clean(title)}</metadata><metadata name="Application">Mill</metadata>`,
-    `<resources>`,
-  ];
+  const x = new Chunks();
+  x.push(`<?xml version="1.0" encoding="UTF-8"?>`);
+  x.push(`<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">`);
+  x.push(`<metadata name="Title">${clean(title)}</metadata><metadata name="Application">Mill</metadata>`);
+  x.push(`<resources>`);
   objects.forEach((o, k) => {
-    const { verts, tris } = weld(o.mesh);
+    const { verts, tris } = o.welded ? { verts: o.mesh.positions, tris: o.mesh.indices } : weld(o.mesh as TriMesh);
     x.push(`<object id="${k + 1}" type="model" name="${clean(o.name)}"><mesh><vertices>`);
     for (let i = 0; i < verts.length; i += 3) x.push(`<vertex x="${+verts[i].toFixed(5)}" y="${+verts[i + 1].toFixed(5)}" z="${+verts[i + 2].toFixed(5)}"/>`);
     x.push(`</vertices><triangles>`);
@@ -379,7 +477,22 @@ export function to3MFPlate(objects: { name: string; mesh: TriMesh; size: [number
     x.push(`<item objectid="${it.object + 1}" transform="${m}"/>`);
   }
   x.push(`</build></model>`);
-  return pack3MF(x.join("\n"));
+  return x.bytes();
+}
+
+/**
+ * A 3MF file with several parts on a print plate: each distinct part is one object, and each copy is placed by a
+ * shift (and, if `turned`, a quarter turn about Z first, which keeps the piece on the positive side of its corner).
+ * An object marked `welded` is written as it is: its vertices are not merged, which keeps the separate shells of a
+ * piece of a scaled model apart where they touch.
+ */
+export function to3MFPlate(objects: PlateObject[], items: PlateItem[], title = "plate"): ArrayBuffer {
+  return pack3MF(plateModel(objects, items, title));
+}
+
+/** The same 3MF file compressed, for a large print such as a scaled model of an assembly. */
+export async function to3MFPlateDeflated(objects: PlateObject[], items: PlateItem[], title = "plate"): Promise<ArrayBuffer> {
+  return zipDeflated(packageFiles(plateModel(objects, items, title)));
 }
 
 export function to3MF(m: TriMesh, name = "part"): ArrayBuffer {
@@ -397,15 +510,20 @@ export function to3MF(m: TriMesh, name = "part"): ArrayBuffer {
   return pack3MF(x.join("\n"));
 }
 
-/** A 3MF package around its model file. */
-function pack3MF(model: string): ArrayBuffer {
+/** The files of a 3MF package around its model file. */
+function packageFiles(model: string | Uint8Array): { name: string; data: Uint8Array }[] {
   const types = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>`;
   const rels = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>`;
-  return zipStored([
+  return [
     { name: "[Content_Types].xml", data: enc.encode(types) },
     { name: "_rels/.rels", data: enc.encode(rels) },
-    { name: "3D/3dmodel.model", data: enc.encode(model) },
-  ]);
+    { name: "3D/3dmodel.model", data: typeof model === "string" ? enc.encode(model) : model },
+  ];
+}
+
+/** A 3MF package around its model file, stored uncompressed. */
+function pack3MF(model: string | Uint8Array): ArrayBuffer {
+  return zipStored(packageFiles(model));
 }
 
 /** The rotation of a unit quaternion [x, y, z, w], as a 3 x 3 matrix by rows. */

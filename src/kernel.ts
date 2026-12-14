@@ -31,6 +31,14 @@ import type { CheckResult, PartMeta, Sheet } from "./drawing.ts";
 import type { DrawingSettings } from "./model.ts";
 import type { FlatPattern } from "./sheetmetal.ts";
 import type { FeatureImport } from "./sldprt/features.ts";
+import type { PrintBuild } from "./printbuild.ts";
+import type { FitCut, PrintChange } from "./printmods.ts";
+
+/** The changes a build for a 3D print made, and the places it left as drawn, in words. */
+export interface PrintReport {
+  changes: PrintChange[];
+  skipped: PrintChange[];
+}
 
 /** Where the requests go: the native kernel of the desktop app, or the WebAssembly kernel in a web worker. */
 interface Link {
@@ -55,7 +63,8 @@ const BUSY_TASKS: Record<string, string> = {
   splitSTEP: "Reading the STEP file",
   splitSTEPFile: "Reading the STEP file",
   exportSTL: "Writing the STL file",
-  printMesh: "Preparing the print",
+  printPart: "Preparing the print",
+  modelMeshes: "Meshing the scaled model",
   asmSheet: "Laying out the drawing",
   asmPartSheet: "Laying out the drawing",
   asmPartCheck: "Checking the drawing",
@@ -472,9 +481,22 @@ export class Kernel {
   exportSTL(): Promise<ArrayBuffer> {
     return this.call("exportSTL");
   }
-  /** The fine mesh of the part for a 3D print; with a clearance, the holes of the Hole tool are built that much larger. */
-  printMesh(features: Feature[], clearance: number, rebuild = false): Promise<{ positions: Float32Array; normals: Float32Array; indices: Uint32Array }> {
-    return this.call("printMesh", { features, clearance, rebuild });
+  /**
+   * The part built for a 3D print, with the changes for the print (printbuild.ts) and the changes made, in words. With
+   * `preview` the build as shown on screen (faces, edges, display mesh); otherwise the fine mesh of the print, with the
+   * round fits of `fits` loosened.
+   */
+  printPart(features: Feature[], print: PrintBuild, opts: { preview: true }): Promise<{ result: BuildResult; plan: PrintReport }>;
+  printPart(features: Feature[], print: PrintBuild, opts?: { preview?: false; fits?: FitCut[] }): Promise<{ mesh: { positions: Float32Array; normals: Float32Array; indices: Uint32Array }; plan: PrintReport }>;
+  printPart(features: Feature[], print: PrintBuild, opts: { preview?: boolean; fits?: FitCut[] } = {}): Promise<any> {
+    return this.call("printPart", { features, print, preview: !!opts.preview, fits: opts.fits ?? [] });
+  }
+  /**
+   * The solids of parts of an assembly meshed for a scaled model, each at its chord `tolerance` (mm), with facets
+   * at most `angle` (radians) apart. `key` names the part as given to buildPart; null where a part has no solid.
+   */
+  modelMeshes(parts: { key: string; features: Feature[]; tolerance: number }[], angle: number): Promise<({ key: string; positions: Float32Array; indices: Uint32Array } | null)[]> {
+    return this.call("modelMeshes", { parts, angle });
   }
   dxfFace(faceId: number): Promise<string> {
     return this.call("dxfFace", { faceId });

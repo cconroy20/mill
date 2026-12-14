@@ -1,12 +1,13 @@
 // Exports: the export menu, pictures, movies, the 3D Print panel and the files of the part, the assembly and the 2D
 // design.
 import { openPrintPanel } from "./printui.ts";
-import type { PrintPanel } from "./printui.ts";
+import type { PrintHost, PrintPanel } from "./printui.ts";
+import type { PrintBuild } from "./printbuild.ts";
 import { MOVIE_DEFAULTS, MOVIE_FPS, SWEEP_ENDS, makeMovie } from "./movie.ts";
 import type { MovieKind, MovieSettings, SweepFrom, SweepMode } from "./movie.ts";
 import type { Section } from "./viewer.ts";
 import { solvedProfiles } from "./sketchdims.ts";
-import type { SketchFeature } from "./model.ts";
+import type { Feature, SketchFeature } from "./model.ts";
 import { download, h } from "./util.ts";
 import { to3MF, toGLB, toOBJ, toPLY } from "./meshexport.ts";
 import { NO_IGES } from "./iges.ts";
@@ -269,7 +270,11 @@ export function togglePrint(on = !printPanel): void {
     features,
     material: () => state.doc.material,
     holes: () => kernel.recognizeHoles(),
-    printMesh: (list, clearance) => kernel.printMesh(list, clearance),
+    printPart: ((list: Feature[], print: PrintBuild, opts?: { preview: true }) => kernel.printPart(list, print, opts as any)) as PrintHost["printPart"],
+    show: (r) => {
+      // The part as changed for the print stands in for the part in view while the panel is open.
+      viewer.setResult(r ?? state.result, { ghost: state.mode.kind === "sketch" });
+    },
     write: saveAs,
     baseName: safeName,
     toast,
@@ -284,7 +289,7 @@ export async function exportFile(kind: ExportKind): Promise<void> {
   if (kind === "png") return openPictureMenu();
   if (kind === "movie") return openMovieMenu();
   if (kind === "png-noshadow") return openPictureMenu(false);
-  if (kind === "print" && asm.active) return asm.exportPrint();
+  if (kind === "print" && asm.active) return asm.openPrint();
   if (kind === "print") return togglePrint(true);
   if (asm.active) {
     if (kind === "step") return asm.exportSTEP();
@@ -369,7 +374,7 @@ export function openExportMenu(): void {
     // An assembly exports as a whole: solids, a drawing of the parts as placed, or the parts list.
     const entry = (label: string, note: string, run: () => void) => h("button", { title: note, onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
     menu.append(
-      entry("For 3D Printing", "Printed parts laid out on a plate", () => void asm.exportPrint()),
+      entry("For 3D Printing", "Printed parts on plates, changed for printing", () => asm.openPrint()),
       entry("Picture PNG", "The view, on a clear or colored background", () => openPictureMenu()),
       entry("Movie", "An orbit, or a section sweeping across", () => openMovieMenu()),
       h("hr"),
@@ -411,7 +416,7 @@ export function openExportMenu(): void {
       },
     }, h("span", {}, label));
   menu.append(
-    item("For 3D Printing", "Checks, bed face and a fine mesh", "print"),
+    item("For 3D Printing", "Checks, bed face and changes for printing", "print"),
     item("Picture PNG", "The view, on a clear or colored background", "png"),
     item("Movie", "An orbit, or a section sweeping across", "movie"),
     h("hr"),

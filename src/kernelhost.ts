@@ -1,8 +1,10 @@
 // The requests the geometry kernel answers, whichever kernel is behind them: the WebAssembly kernel in a web
 // worker (worker.ts) or the native kernel in a process of its own (nativehost.ts).
-import { Engine, forgetSharedImports } from "./engine.ts";
+import { Engine, forgetSharedImports, readRef } from "./engine.ts";
 import type { BuildResult } from "./engine.ts";
-import { withHoleClearance } from "./printcheck.ts";
+import { buildForPrint } from "./printbuild.ts";
+import type { PrintBuild } from "./printbuild.ts";
+import type { V3 } from "./model.ts";
 import { flatSheet } from "./flatdrawing.ts";
 import { K } from "./kernel/index.ts";
 import { measureRefs } from "./measurekernel.ts";
@@ -16,12 +18,26 @@ import { inventoryOf } from "./drawcheck.ts";
 import { importFeatures } from "./sldprt/features.ts";
 
 let engine: Engine | null = null;
-/** The engine that builds a part again for a 3D print with a hole clearance. */
+/** The engine that builds a part again for a 3D print, with the changes for the print (printbuild.ts). */
 let printEngine: Engine | null = null;
 // One engine per part of an assembly, by part id, so that each part keeps its own build cache. Oldest go first.
 const partEngines = new Map<string, Engine>();
 // The WebAssembly kernel has 4 GB in all; the native kernel has the memory of the machine.
 const maxPartEngines = (): number => (K.native ? 20000 : 400);
+
+/** The engine that holds the part `key`, made if there is none, as the most recently used; the oldest beyond the limit are let go. */
+function holdPart(key: string): Engine {
+  let pe = partEngines.get(key);
+  if (pe) partEngines.delete(key);
+  else pe = new Engine();
+  partEngines.set(key, pe); // most recently used last
+  while (partEngines.size > maxPartEngines()) {
+    const [oldest, old] = partEngines.entries().next().value!;
+    old.dispose();
+    partEngines.delete(oldest);
+  }
+  return pe;
+}
 
 /** What the drawing of the part built last must call out; kept with the solid, so the holes are found once. */
 function partInventory() {
@@ -140,21 +156,49 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
             break;
           }
         }
-        let pe = partEngines.get(payload.key);
-        if (pe) partEngines.delete(payload.key);
-        else pe = new Engine();
-        partEngines.set(payload.key, pe); // most recently used last
-        while (partEngines.size > maxPartEngines()) {
-          const [oldest, old] = partEngines.entries().next().value!;
-          old.dispose();
-          partEngines.delete(oldest);
-        }
+        const pe = holdPart(payload.key);
         await pe.prepare(payload.features);
         // In an assembly a part is one of many on screen: a part with very fine detail gets a lighter mesh.
         result = pe.rebuild(payload.features, payload.body ? { mesh: false } : PART_MESH);
         // A build that took a while, or of an imported solid, is kept on disk for the next time the part is opened.
         if (disk && !payload.body && (result.ms >= 100 || payload.features.some((f: any) => f.type === "import"))) disk.meshPut(payload.features, PART_MESH, result);
         if (result.mesh) transfer.push(result.mesh.positions.buffer, result.mesh.normals.buffer, result.mesh.indices.buffer, result.mesh.lines.buffer);
+        break;
+      }
+      case "modelMeshes": {
+        // The solids of parts of an assembly meshed for a scaled model, at the tolerance of the model's scale. A part
+        // that is one solid of the geometry cache is read from the cache and meshed as read; a build of the part takes
+        // ten times as long. Another part is built here if the kernel does not hold its solid. A part with no solid gets
+        // no mesh (null).
+        const out: ({ key: string; positions: Float32Array; indices: Uint32Array } | null)[] = [];
+        for (const { key, features, tolerance } of payload.parts as { key: string; features: any[]; tolerance: number }[]) {
+          let read: any = null;
+          try {
+            let body = partEngines.get(key)?.body ?? null;
+            const only = features.length === 1 ? features[0] : null;
+            if (!body && only?.type === "import" && only.format === "ref" && !only.suppressed) body = read = readRef(only.data);
+            else if (!body) {
+              const pe = holdPart(key);
+              await pe.prepare(features);
+              pe.rebuild(features, { mesh: false });
+              body = pe.body;
+            }
+            if (!body) {
+              out.push(null);
+              continue;
+            }
+            const m = body.mesh({ tolerance, angularTolerance: payload.angle });
+            const positions = new Float32Array(m.vertices);
+            const indices = new Uint32Array(m.triangles);
+            out.push({ key, positions, indices });
+            transfer.push(positions.buffer as ArrayBuffer, indices.buffer as ArrayBuffer);
+          } catch {
+            out.push(null);
+          } finally {
+            read?.delete?.();
+          }
+        }
+        result = out;
         break;
       }
       case "asmOverlaps":
@@ -239,22 +283,24 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
       case "sldprtFeatures":
         result = await importFeatures(payload.bytes);
         break;
-      case "printMesh": {
-        // With a hole clearance the part is built again, with larger holes, on an engine of its own: the part on
-        // screen keeps its build. Without one the solid as built is meshed.
-        // A part of an assembly is built here too (`rebuild`): the engine of the part tools holds another part then.
-        let source = eng;
-        if (payload.clearance || payload.rebuild) {
-          const features = withHoleClearance(payload.features, payload.clearance);
-          printEngine ??= new Engine();
-          await printEngine.prepare(features);
-          const built = printEngine.rebuild(features, { mesh: false });
-          const errors = Object.values(built.errors);
-          if (errors.length) throw new Error(`The part could not be built for printing: ${errors[0]}`);
-          source = printEngine;
+      case "printPart": {
+        // The part is built again, with the changes for the print, on an engine of its own: the part on screen keeps
+        // its build. A part of an assembly is built here too: the engine of the part tools holds another part then.
+        const o = payload.print as PrintBuild;
+        printEngine ??= new Engine();
+        const built = await buildForPrint(printEngine, payload.features, o, { mesh: !!payload.preview });
+        const plan = { changes: built.plan.changes, skipped: built.plan.skipped };
+        if (payload.preview) {
+          result = { result: built.result, plan };
+          const m = built.result.mesh;
+          if (m) transfer.push(...([m.positions, m.normals, m.indices, m.lines].map((a) => a.buffer) as ArrayBuffer[]));
+        } else {
+          // A bore cut larger for a fit takes a teardrop too when the part has teardrops and the bore lies on its side.
+          const up = o.choices.teardrop ? { dir: [0 - o.down[0], 0 - o.down[1], 0 - o.down[2]] as V3, limit: Math.sin((o.choices.angle * Math.PI) / 180) } : undefined;
+          const mesh = printEngine.printMesh(payload.fits ?? [], up);
+          result = { mesh, plan };
+          transfer.push(...([mesh.positions, mesh.normals, mesh.indices].map((a) => a.buffer) as ArrayBuffer[]));
         }
-        result = source.printMesh();
-        transfer.push(result.positions.buffer, result.normals.buffer, result.indices.buffer);
         break;
       }
       case "measure":

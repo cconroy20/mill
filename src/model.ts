@@ -599,6 +599,13 @@ export interface HoleFeature extends FeatureBase, BodyScope {
   threadDepth?: number; // tapped holes
   thread?: string; // designation shown on the drawing, e.g. "M4x0.7"
   custom?: boolean; // a number was edited away from the standard
+  /**
+   * The upward direction of a 3D print, in the coordinates of the part: each bore and counterbore then takes a 45 degree
+   * peak toward it (a teardrop), so the top of a hole that lies on its side prints without support. The peak is cut off
+   * at the top of the circle, so the hole is no taller than drawn. Set only on the copy of the feature list that the 3D
+   * Print panel builds (printmods.ts), never in a saved part.
+   */
+  teardrop?: V3;
 }
 
 export interface MirrorFeature extends FeatureBase {

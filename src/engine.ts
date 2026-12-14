@@ -46,7 +46,9 @@ import { MISSING_GEOMETRY, patternSources, add, builtShapes, projectEdge, sweepS
 import type { Place } from "./model.ts";
 import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef, resolvePlane } from "./match.ts";
 import type { Hit } from "./match.ts";
-import { holeToolProfile, threadSpec } from "./holes.ts";
+import { holeToolProfile, teardropCaps, teardropOutline, threadSpec } from "./holes.ts";
+import { across } from "./printmods.ts";
+import type { FitCut } from "./printmods.ts";
 import { threadGroove } from "./threads.ts";
 import type { ThreadGeom } from "./threads.ts";
 import { selfCrossing } from "./pathops.ts";
@@ -751,6 +753,49 @@ function extendedFace(face: any, reach: number): any {
   return out ?? face.clone();
 }
 
+/**
+ * A copy of the solid with each round fit made looser (printmods.ts): a bore cut out to a larger radius, or a shaft
+ * turned down by cutting away a tube, along the length of the face, a hundredth of a millimeter more at each end. With
+ * `up`, a bore that lies on its side (its line within the support angle of the horizontal) is cut as a teardrop.
+ */
+export function loosenFits(solid: any, fits: FitCut[], up?: { dir: V3; limit: number }): any {
+  const END = 0.01;
+  let out = solid;
+  for (const c of fits) {
+    const d = unit(c.d);
+    const length = c.t1 - c.t0 + 2 * END;
+    const plane = new R.Plane(add(c.p, scale(d, c.t0 - END)), across(d), d);
+    const rod = (r: number) => R.drawCircle(r).sketchOnPlane(plane).extrude(length);
+    let tool: any;
+    if (c.shaft !== undefined) {
+      const outer = rod(c.shaft + 0.05);
+      const inner = rod(c.r);
+      tool = outer.cut(inner);
+      outer.delete();
+      inner.delete();
+    } else {
+      tool = rod(c.r);
+      const side = up ? sub(up.dir, scale(d, dot(up.dir, d))) : null;
+      if (up && side && Math.abs(dot(up.dir, d)) < up.limit && norm(side) > 0.1) {
+        const u = unit(side);
+        const [, ...outline] = teardropOutline(c.r);
+        let pen: any = R.draw([0, 0]);
+        for (const p of outline) pen = pen.lineTo(p);
+        const cap = pen.close().sketchOnPlane(new R.Plane(add(c.p, scale(d, c.t0 - END)), cross(u, d), d)).extrude(length);
+        const both = tool.fuse(cap);
+        tool.delete();
+        cap.delete();
+        tool = both;
+      }
+    }
+    const next = out.cut(tool);
+    tool.delete();
+    if (out !== solid) out.delete();
+    out = next;
+  }
+  return out;
+}
+
 /** Merge faces that share a surface (e.g., the two halves of a drawn circle) and their edges. */
 function unify(shape: any): any {
   try {
@@ -904,6 +949,11 @@ function checkSolid(shape: any, what: string): void {
 let refLoader: ((ref: string) => any) | null = null;
 export function setRefLoader(load: ((ref: string) => any) | null): void {
   refLoader = load;
+}
+/** The solid of the geometry cache by name, read with the loader the desktop app sets. */
+export function readRef(ref: string): any {
+  if (!refLoader) throw new Error(MISSING_GEOMETRY);
+  return refLoader(ref);
 }
 
 function hashText(text: string): string {
@@ -1630,21 +1680,40 @@ export class Engine {
       sig = { c: hit.meta.c, n: hit.meta.n, x: f.face.x };
     }
     const frame = frameOf({ kind: "face", sig });
-    const pts = holeToolProfile(f, this.bodyDiag(body) + 1);
+    const through = this.bodyDiag(body) + 1;
+    const pts = holeToolProfile(f, through);
+    const caps = f.teardrop ? teardropCaps(f, through) : [];
+    // The peak of a teardrop points up the print, square to the center line of the holes.
+    let up: V3 | null = null;
+    if (f.teardrop) {
+      const across = sub(f.teardrop, scale(frame.n, dot(f.teardrop, frame.n)));
+      if (norm(across) > 0.1) up = unit(across);
+    }
     let tool: any = null;
-    for (const [u, v] of f.positions) {
-      const center = add(frame.o, add(scale(frame.x, u), scale(frame.y, v)));
-      // Local plane: x along the face x axis, y along the outward normal, so (radius, height) maps straight in.
-      const plane = new R.Plane(center, frame.x, scale(frame.y, -1));
-      let pen: any = R.draw(pts[0]);
-      for (let i = 1; i < pts.length; i++) pen = pen.lineTo(pts[i]);
-      const one = pen.close().sketchOnPlane(plane).revolve(frame.n, { origin: center, angle: 360 });
+    const join = (one: any): void => {
       if (!tool) tool = one;
       else {
         const next = tool.fuse(one);
         tool.delete();
         one.delete();
         tool = next;
+      }
+    };
+    for (const [u, v] of f.positions) {
+      const center = add(frame.o, add(scale(frame.x, u), scale(frame.y, v)));
+      // Local plane: x along the face x axis, y along the outward normal, so (radius, height) maps straight in.
+      const plane = new R.Plane(center, frame.x, scale(frame.y, -1));
+      let pen: any = R.draw(pts[0]);
+      for (let i = 1; i < pts.length; i++) pen = pen.lineTo(pts[i]);
+      join(pen.close().sketchOnPlane(plane).revolve(frame.n, { origin: center, angle: 360 }));
+      if (!up) continue;
+      // Each cap is a prism on the center line: drawn square to the line, with x across the hole and y up the print,
+      // at the outer end of the bore, and pushed into the part.
+      for (const cap of caps) {
+        const capPlane = new R.Plane(add(center, scale(frame.n, cap.top)), cross(up, frame.n), frame.n);
+        let p: any = R.draw(cap.outline[0]);
+        for (let i = 1; i < cap.outline.length; i++) p = p.lineTo(cap.outline[i]);
+        join(p.close().sketchOnPlane(capPlane).extrude(-(cap.top - cap.bottom)));
       }
     }
     return { shape: unify(tool), frame, pts };
@@ -3852,11 +3921,26 @@ export class Engine {
    * The mesh for a 3D print: finer on curved faces than the mesh on screen (flat faces are exact either way).
    * The facets stay within 0.01 mm of the true surface and turn by at most 0.05 rad from one to the next.
    */
-  printMesh(): { positions: Float32Array; normals: Float32Array; indices: Uint32Array } {
-    const solid = this.moved ?? this.body;
-    if (!solid) throw new Error("There is no solid to print");
-    const m = solid.mesh({ tolerance: 0.01, angularTolerance: 0.05 });
-    return { positions: new Float32Array(m.vertices), normals: new Float32Array(m.normals), indices: new Uint32Array(m.triangles) };
+  printMesh(fits: FitCut[] = [], up?: { dir: V3; limit: number }): { positions: Float32Array; normals: Float32Array; indices: Uint32Array } {
+    const built = this.moved ?? this.body;
+    if (!built) throw new Error("There is no solid to print");
+    const solid = fits.length ? loosenFits(built, fits, up) : built;
+    try {
+      const m = solid.mesh({ tolerance: 0.01, angularTolerance: 0.05 });
+      return { positions: new Float32Array(m.vertices), normals: new Float32Array(m.normals), indices: new Uint32Array(m.triangles) };
+    } finally {
+      if (solid !== built) solid.delete?.();
+    }
+  }
+
+  /** The volume of the solid as built, with the fits loosened (tests). */
+  printVolume(fits: FitCut[] = [], up?: { dir: V3; limit: number }): number {
+    const built = this.moved ?? this.body;
+    if (!built) return 0;
+    const solid = fits.length ? loosenFits(built, fits, up) : built;
+    const v = R.measureVolume(solid);
+    if (solid !== built) solid.delete?.();
+    return v;
   }
 
   exportSTL(): Blob {

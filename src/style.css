@@ -237,6 +237,9 @@ body.native.mac #helpbtn { top: 8px; }
 .printmark { font-weight: 700; color: #2f7d4f; text-align: center; }
 .printline.warn .printmark { color: #b45309; }
 .printline.warn { color: #7a3d05; }
+.printchanges { margin: -2px 0 8px 23px; display: grid; gap: 3px; font-size: 12px; line-height: 1.35; color: var(--muted); }
+.printchange.left { color: #7a3d05; }
+#printpanel .check, #inspector .printchanges + .check { margin-bottom: 2px; }
 @keyframes pop { from { opacity: 0; transform: translateY(-6px) scale(0.985); } to { opacity: 1; transform: none; } }
 #inspector.show { display: block; }
 #inspector h3 { margin: 0 0 12px; font-size: 14px; font-weight: 680; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
