@@ -13,9 +13,9 @@ const path = require("node:path");
 const MAGIC = "MILL-SHARED 1\n";
 const PIECE = 16 << 20;
 
-/** The file of a solid in the cache, from its name "<file>/<n>" (see src/geomcache.ts). */
+/** The file of a solid in the cache, from its name "<file>/<n>", <file> perhaps with "-2" at the end (see src/geomcache.ts). */
 function refFile(cache, ref) {
-  const m = /^([0-9a-f]{8,64})\/(\d+)$/.exec(ref);
+  const m = /^([0-9a-f]{8,64}(?:-\d+)?)\/(\d+)$/.exec(ref);
   if (!m) throw new Error(`${ref} is not the name of a solid in the cache`);
   return path.join(cache, "parts", m[1], `${m[2]}.bin`);
 }

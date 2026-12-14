@@ -63,28 +63,26 @@ try {
   assert.ok(b1.part === "Block" && !b1.hidden && b1.group === "", JSON.stringify(b1));
   assert.ok(b2.part === "Block" && b2.hidden, JSON.stringify(b2));
   assert.ok(pl.part === "Plaque é" && pl.group === "Sub", JSON.stringify(pl));
-  // Each part lies in its own frame as the part would lie opened by itself: an Orient at the end lays the part on its
-  // ground. The placement takes the move back, so each point of a part stands where SolidWorks places that point.
-  const placeOf = (name) => page.evaluate(async (name) => {
-    const fs = window.mill.asm.asm.parts.find((p) => p.name === name).doc.features;
-    if (fs.at(-1)?.type !== "orient") return null;
-    return (await window.mill.kernel.rebuild(fs, fs.length - 1))?.view?.[0] ?? null;
-  }, name);
-  const rotate = ([x, y, z, w], v) => {
-    const cx = y * v[2] - z * v[1], cy = z * v[0] - x * v[2], cz = x * v[1] - y * v[0];
-    return [v[0] + 2 * (w * cx + y * cz - z * cy), v[1] + 2 * (w * cy + z * cx - x * cz), v[2] + 2 * (w * cz + x * cy - y * cx)];
-  };
-  const turnAbout = (p, k, deg) => {
-    const t = (deg * Math.PI) / 180, c = Math.cos(t), sn = Math.sin(t), n = Math.hypot(...k), u = k.map((v) => v / n);
-    const kx = [u[1] * p[2] - u[2] * p[1], u[2] * p[0] - u[0] * p[2], u[0] * p[1] - u[1] * p[0]], kp = u[0] * p[0] + u[1] * p[1] + u[2] * p[2];
-    return p.map((v, i) => v * c + kx[i] * sn + u[i] * kp * (1 - c));
-  };
-  const moved = (p, place) => (place ? place.turns.reduce((q, t) => turnAbout(q, t.axis, t.angle), p).map((v, i) => v + place.shift[i]) : p);
-  const world = (inst, p) => rotate(inst.quat, p).map((v, i) => v + inst.pos[i]);
-  const grounded = { Block: await placeOf("Block"), "Plaque é": await placeOf("Plaque é") };
-  console.log(`laid on the ground: ${Object.entries(grounded).filter(([, g]) => g).map(([n]) => n).join(", ") || "none"}`);
+  // Each part keeps the frame of its SolidWorks file, placed where SolidWorks places the part.
+  for (const p of seen.parts) assert.ok(!p.features.includes("orient"), `${p.name}: ${p.features}`);
   for (const [inst, pos, quat] of [[b1, [0, 0, 0], [0, 0, 0, 1]], [b2, [200, 0, 0], [0, 0, s, s]], [pl, [200, 0, 100], [0, 0, s, s]]])
-    for (const p of [[0, 0, 0], [10, 0, 0], [0, 20, 0], [0, 0, 30]]) assert.ok(near(world(inst, moved(p, grounded[inst.part])), world({ pos, quat }, p)), `${inst.part} at ${p}: ${JSON.stringify(inst)}`);
+    assert.ok(near(inst.pos, pos) && near(inst.quat, quat), JSON.stringify(inst));
+  // The drawing of each part shows the part as placed, squared with the views: the largest flat face of each part
+  // lies square to an axis of the sheet.
+  const squared = await page.evaluate(() => {
+    const a = window.mill.asm;
+    const rotate = ([x, y, z, w], v) => {
+      const cx = y * v[2] - z * v[1], cy = z * v[0] - x * v[2], cz = x * v[1] - y * v[0];
+      return [v[0] + 2 * (w * cx + y * cz - z * cy), v[1] + 2 * (w * cy + z * cx - x * cz), v[2] + 2 * (w * cz + x * cy - y * cx)];
+    };
+    return a.drawingParts(undefined, {}).map(({ id, ref }) => {
+      const part = a.asm.parts.find((p) => p.id === id);
+      const q = ref.turn ?? a.asm.instances.find((i) => i.part === id && !i.hidden).quat;
+      const n = a.built.get(id).result.faces.filter((f) => f.planar).sort((f, g) => g.area - f.area)[0].n;
+      return [part.name, rotate(q, n).map((x) => Math.abs(x)).some((x) => Math.abs(x - 1) < 1e-6)];
+    }).sort();
+  });
+  assert.deepEqual(squared, [["Block", true], ["Plaque é", true]]);
   assert.match(seen.toast, /^Opened Top\.SLDASM: 3 placed parts from 2 part files, 2 as editable features\. Not found beside the assembly: Gone\.SLDPRT$/);
   assert.deepEqual(errors, []);
   console.log("SolidWorks assembly test passed");

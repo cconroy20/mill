@@ -307,11 +307,8 @@ export async function splitShape(shape: any, format: SplitStep["format"], emit: 
     if (!solids.length && !loose.length) throw new Error("The STEP file contains no solid and no surface");
     // Group the solids that are one shape placed several times.
     const groups: { first: any; members: number[] }[] = [];
-    solids.forEach((s, k) => {
-      const g = groups.find((q) => K.partner(q.first, s));
-      if (g) g.members.push(k);
-      else groups.push({ first: s, members: [k] });
-    });
+    const groupOf = K.partnerGroups(solids);
+    solids.forEach((s, k) => (groups[groupOf[k]] ??= { first: s, members: [] }).members.push(k));
     const out: SplitStep = { parts: [], format, faces: [], places: solids.map(() => ({ part: 0, pos: [0, 0, 0] as V3, quat: [0, 0, 0, 1] as Quat })) };
     const nesting = K.nesting(shape.wrapped);
     if (nesting) out.nesting = nesting;

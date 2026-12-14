@@ -2,9 +2,10 @@
 // desktop app (nativehost.ts), which have the file system; the folder comes from MILL_CACHE_DIR.
 //
 // parts/<file>/<n>.bin  the distinct solids of a large STEP file, in the kernel's binary form. <file> names the
-//                       content of the STEP file (a hash), so a file read again, or a copy of the file, finds the
-//                       solids already there. A document names a solid as "<file>/<n>" (an import feature of
-//                       format "ref") and holds no geometry.
+//                       content of the STEP file (a hash, followed by "-2" for a file whose parts were mended after
+//                       the read), so a file read again, or a copy of the file, finds the solids already there. A
+//                       document names a solid as "<file>/<n>" (an import feature of format "ref") and holds no
+//                       geometry.
 // parts/<file>/split.json  how the solids are placed and named, so the same file is split once.
 // meshes/<hash>.bin     the build of a part for display (mesh, faces, edges, measures), by the features of the
 //                       part. A part found here is drawn without a build; the kernel builds the solid only for a
@@ -45,7 +46,7 @@ function writeWhole(file: string, write: (tmp: string) => void): void {
 
 /** The file of a solid in the cache, from the name of the solid in a document ("<file>/<n>"). */
 function refFile(ref: string): string {
-  const m = /^([0-9a-f]{8,64})\/(\d+)$/.exec(ref);
+  const m = /^([0-9a-f]{8,64}(?:-\d+)?)\/(\d+)$/.exec(ref);
   if (!m) throw new Error(`${MISSING_GEOMETRY} (the name ${ref} is not valid)`);
   return path.join(partsDir(), m[1], `${m[2]}.bin`);
 }
@@ -107,11 +108,11 @@ export function fileKey(file: string): Promise<string> {
 /**
  * Splits a STEP file read from disk into parts, as `splitSTEP` does with a text. The solids go to the cache and
  * the result names each solid ("ref" format), with the product names read from the file. A file split before is
- * not read again.
+ * not read again. `legacy` reads the file with the first reader, for the parts of an assembly saved then (model.ts, legacyKey).
  */
-export async function splitSTEPFile(file: string): Promise<SplitStep & { key: string }> {
+export async function splitSTEPFile(file: string, legacy = false): Promise<SplitStep & { key: string }> {
   if (!root()) throw new Error("The geometry cache is not available");
-  const key = await fileKey(file);
+  const key = (await fileKey(file)) + (legacy ? "" : "-2");
   const dir = path.join(partsDir(), key);
   const splitFile = path.join(dir, "split.json");
   try {
@@ -124,7 +125,7 @@ export async function splitSTEPFile(file: string): Promise<SplitStep & { key: st
   let shape: any = null;
   if (typeof R.importSTEPFileXcaf === "function") {
     try {
-      shape = R.importSTEPFileXcaf(file);
+      shape = R.importSTEPFileXcaf(file, legacy);
     } catch {
       /* the plain reader and the text give the names */
     }

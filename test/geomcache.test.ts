@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { initKernel, NATIVE } from "./setup.ts";
 import { Engine, setRefLoader } from "../src/engine.ts";
-import { MISSING_GEOMETRY } from "../src/model.ts";
+import { legacyKey, MISSING_GEOMETRY } from "../src/model.ts";
 import type { Feature } from "../src/model.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/blocks.step", import.meta.url));
@@ -31,6 +31,7 @@ const refPart = (ref: string): Feature[] => [{ id: "i", type: "import", name: "i
 test("a STEP file read from disk is split into solids in the cache, with the names of the products", { skip: !NATIVE && "native kernel only" }, async () => {
   const split = await cache.splitSTEPFile(fixture);
   assert.equal(split.format, "ref");
+  assert.match(split.key, /^[0-9a-f]{32}-2$/); // the parts mended after the read are kept apart from parts read before
   assert.equal(split.places.length, 3);
   assert.deepEqual(split.parts, [0, 1, 2].map((n) => `${split.key}/${n}`));
   for (const ref of split.parts) assert.ok(fs.existsSync(path.join(dir, "parts", split.key, `${ref.split("/")[1]}.bin`)));
@@ -48,6 +49,25 @@ test("a STEP file read from disk is split into solids in the cache, with the nam
   assert.ok(performance.now() - t < 2000);
   assert.deepEqual(again.parts, split.parts);
   assert.deepEqual(again.places, split.places);
+});
+
+test("the parts of an assembly saved before are read again by the first reader, under the key they were saved with", { skip: !NATIVE && "native kernel only" }, async () => {
+  const now = await cache.splitSTEPFile(fixture);
+  const before = await cache.splitSTEPFile(fixture, true);
+  assert.equal(before.key, now.key.replace(/-2$/, ""));
+  assert.ok(legacyKey(before.key) && !legacyKey(now.key));
+  assert.deepEqual(before.parts, [0, 1, 2].map((n) => `${before.key}/${n}`));
+  const volumes = async (refs: string[]): Promise<number[]> => {
+    const out: number[] = [];
+    for (const ref of refs) {
+      const eng = new Engine();
+      const feats = refPart(ref);
+      await eng.prepare(feats);
+      out.push(+eng.rebuild(feats).volume.toFixed(3));
+    }
+    return out;
+  };
+  assert.deepEqual(await volumes(before.parts), await volumes(now.parts));
 });
 
 test("a part whose geometry is not in the cache reports the missing geometry", { skip: !NATIVE && "native kernel only" }, async () => {

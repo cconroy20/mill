@@ -19,6 +19,7 @@
 #include <BRep_Builder.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Iterator.hxx>
+#include <unordered_map>
 #include <vector>
 #include <gp_Circ.hxx>
 #include <gp_Pln.hxx>
@@ -316,6 +317,21 @@ static Napi::Value Partner(const Napi::CallbackInfo& info) {
   return Napi::Boolean::New(info.Env(), ShapeObj::Of(info[0]).IsPartner(ShapeObj::Of(info[1])));
 }
 
+// partnerGroups(shapes): for each shape, the number of its group. The shapes of a group are the same geometry,
+// placed (perhaps) in different places, as partner tells; the groups are numbered in the order of their first shapes.
+static Napi::Value PartnerGroups(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    Napi::Array in = info[0].As<Napi::Array>();
+    std::unordered_map<const TopoDS_TShape*, int32_t> groups;
+    Napi::Int32Array out = Napi::Int32Array::New(info.Env(), in.Length());
+    for (uint32_t i = 0; i < in.Length(); i++) {
+      const int32_t next = (int32_t)groups.size();
+      out[i] = groups.emplace(ShapeObj::Of(in.Get(i)).TShape().get(), next).first->second;
+    }
+    return out;
+  });
+}
+
 // placement(shape): the 3 x 4 matrix of the placement of the shape, row by row.
 static Napi::Value Placement(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
@@ -424,6 +440,7 @@ void initInfo(Napi::Env env, Napi::Object exports) {
   addFn(env, exports, "distance", Distance);
   addFn(env, exports, "same", Same);
   addFn(env, exports, "partner", Partner);
+  addFn(env, exports, "partnerGroups", PartnerGroups);
   addFn(env, exports, "placement", Placement);
   addFn(env, exports, "unplaced", Unplaced);
   addFn(env, exports, "nesting", Nesting);

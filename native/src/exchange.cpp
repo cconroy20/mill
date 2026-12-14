@@ -36,7 +36,24 @@
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <thread>
+#include <unordered_set>
+#include <Standard_Version.hxx>
+#include <Interface_InterfaceModel.hxx>
+#include <Message_ProgressRange.hxx>
+#include <STEPConstruct_UnitContext.hxx>
+#include <StepGeom_GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx.hxx>
+#include <StepRepr_GlobalUnitAssignedContext.hxx>
+#include <StepRepr_GlobalUncertaintyAssignedContext.hxx>
+#if OCC_VERSION_HEX >= 0x070900
+#include <DESTEP_Parameters.hxx>
+#include <ShapeProcess.hxx>
+#include <XSAlgo.hxx>
+#include <XSAlgo_ShapeProcessor.hxx>
+#define MILL_MEND_AFTER 1
+#endif
 #include <map>
 #include <chrono>
 #include <filesystem>
@@ -177,6 +194,116 @@ static Napi::Value healedShape(Napi::Env env, const TopoDS_Shape& read) {
   return v;
 }
 
+// ---------- mending the parts after the read ----------
+// The STEP reader can mend each shape as it makes the shape (shape healing: the curves of the edges on the faces,
+// which a file from SolidWorks leaves out, the tolerances, the orientation of faces and skins). The reader mends on
+// one thread. The mending takes most of the time of the read of a large file (VIA000061T: approximately 300 s of
+// 430 s). The XCAF reader below reads the parts unmended. Each distinct part is then mended once, several parts at a
+// time, and put back wherever the part is placed.
+
+typedef std::unordered_map<const TopoDS_TShape*, TopoDS_Shape> ByTShape;
+
+// A piece to mend: a shape that is not a compound, or a compound of surfaces only (a part of surfaces, mended whole).
+static bool isPiece(const TopoDS_Shape& s) {
+  if (s.ShapeType() != TopAbs_COMPOUND) return true;
+  for (TopoDS_Iterator it(s); it.More(); it.Next()) {
+    const TopAbs_ShapeEnum kind = it.Value().ShapeType();
+    if (kind == TopAbs_COMPOUND || kind == TopAbs_COMPSOLID || kind == TopAbs_SOLID) return false;
+  }
+  return true;
+}
+
+// The distinct pieces of a shape, each once, at its own origin.
+static void findPieces(const TopoDS_Shape& s, std::unordered_set<const TopoDS_TShape*>& seen, std::vector<TopoDS_Shape>& pieces) {
+  if (s.IsNull() || !seen.insert(s.TShape().get()).second) return;
+  if (isPiece(s)) {
+    pieces.push_back(s.Located(TopLoc_Location()).Oriented(TopAbs_FORWARD));
+    return;
+  }
+  for (TopoDS_Iterator it(s, false, false); it.More(); it.Next()) findPieces(it.Value(), seen, pieces);
+}
+
+// The precision of a STEP file in millimeters (its uncertainty of length), as the reader takes the precision; 0 if
+// the file gives none.
+static double precisionOf(STEPCAFControl_Reader& reader) {
+  Handle(Interface_InterfaceModel) model = reader.ChangeReader().Model();
+  if (model.IsNull()) return 0;
+  for (Standard_Integer i = 1; i <= model->NbEntities(); i++) {
+    Handle(StepGeom_GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx) ctx =
+      Handle(StepGeom_GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx)::DownCast(model->Value(i));
+    if (ctx.IsNull()) continue;
+    STEPConstruct_UnitContext units;
+    units.ComputeFactors(ctx->GlobalUnitAssignedContext());
+    units.ComputeTolerance(ctx->GlobalUncertaintyAssignedContext());
+    if (!units.HasUncertainty()) continue;
+    const double p = units.Uncertainty() * units.LengthFactor();
+    return p > 0 && p < 1 ? p : 0;
+  }
+  return 0;
+}
+
+#ifdef MILL_MEND_AFTER
+// Mends each piece as the STEP reader would, on several threads, the largest pieces first (the parts of a large
+// file differ in size by thousands of times; the largest set the time). A piece that cannot be mended stays as read.
+static void mendPieces(const std::vector<TopoDS_Shape>& pieces, double precision, ByTShape& mended) {
+  std::vector<std::pair<int, size_t>> order;
+  order.reserve(pieces.size());
+  for (size_t i = 0; i < pieces.size(); i++) order.emplace_back(countFaces(pieces[i]), i);
+  std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  DE_ShapeFixParameters params = DESTEP_Parameters::GetDefaultShapeFixParameters();
+  if (precision > 0) params.Tolerance3d = precision;
+  ShapeProcess::OperationsFlags ops;
+  ops.set(ShapeProcess::Operation::FixShape);
+  XSAlgo::Init();
+  std::vector<TopoDS_Shape> out(pieces.size());
+  std::atomic<size_t> next{0};
+  auto work = [&]() {
+    for (size_t k; (k = next++) < order.size();) {
+      const size_t i = order[k].second;
+      try {
+        XSAlgo_ShapeProcessor fix(params);
+        out[i] = fix.ProcessShape(pieces[i], ops, Message_ProgressRange());
+      } catch (...) {
+        out[i].Nullify();
+      }
+      if (out[i].IsNull()) out[i] = pieces[i];
+    }
+  };
+  const size_t threads = std::min<size_t>(pieces.size(), std::max(1u, std::min(8u, std::thread::hardware_concurrency())));
+  std::vector<std::thread> pool;
+  for (size_t t = 1; t < threads; t++) pool.emplace_back(work);
+  work();
+  for (std::thread& t : pool) t.join();
+  for (size_t i = 0; i < pieces.size(); i++) mended.emplace(pieces[i].TShape().get(), out[i]);
+}
+#endif
+
+// The shape with each piece in `mended` replaced by its mended shape, in the same place. Each compound is made again
+// once, so a sub-assembly placed several times stays one shape.
+static TopoDS_Shape withMended(const TopoDS_Shape& s, const ByTShape& mended, ByTShape& made) {
+  if (s.IsNull()) return s;
+  const TopoDS_TShape* t = s.TShape().get();
+  TopoDS_Shape base;
+  auto m = mended.find(t);
+  if (m != mended.end()) base = m->second;
+  else if (s.ShapeType() != TopAbs_COMPOUND) return s;
+  else {
+    auto d = made.find(t);
+    if (d != made.end()) base = d->second;
+    else {
+      BRep_Builder b;
+      TopoDS_Compound c;
+      b.MakeCompound(c);
+      for (TopoDS_Iterator it(s, false, false); it.More(); it.Next()) b.Add(c, withMended(it.Value(), mended, made));
+      made.emplace(t, c);
+      base = c;
+    }
+  }
+  base.Move(s.Location());
+  base.Compose(s.Orientation());
+  return base;
+}
+
 // readStep(text): the shape in a STEP file (a compound, if the file holds several roots).
 static Napi::Value ReadStep(const Napi::CallbackInfo& info) {
   return guarded(info, [&]() -> Napi::Value {
@@ -313,6 +440,7 @@ static std::string nameOf(const TDF_Label& label) {
 struct XcafTable {
   Handle(XCAFDoc_ShapeTool) shapes;
   Handle(XCAFDoc_ColorTool) colors;
+  const ByTShape* mended = nullptr; // the parts mended after the read, whose faces are counted in place of the faces read
   std::vector<Product> products;
   std::unordered_map<TDF_Label, int> ids;
   std::vector<int> order; // each product after the products placed inside it
@@ -381,19 +509,23 @@ struct XcafTable {
         if (most * 2 > s.faces) s.color = best;
         else if (wholeColor) s.color = whole;
       }
+      if (mended) {
+        auto m = mended->find(ex.Current().TShape().get());
+        if (m != mended->end()) s.faces = countFaces(m->second);
+      }
       products[id].solids.push_back(s);
     }
   }
 };
 
-static Napi::Value xcafTable(Napi::Env env, const Handle(TDocStd_Document)& doc, XcafTable& t, TopoDS_Shape& all) {
+// The table of the products of a file read through XCAF, and in `all` the shape of the file. With `mend` at 0 or
+// more, the parts were read unmended: each is mended here, with `mend` as the precision (0: the default).
+static Napi::Value xcafTable(Napi::Env env, const Handle(TDocStd_Document)& doc, XcafTable& t, TopoDS_Shape& all, double mend) {
   t.shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
   t.colors = XCAFDoc_DocumentTool::ColorTool(doc->Main());
   TDF_LabelSequence frees;
   t.shapes->GetFreeShapes(frees);
   if (frees.IsEmpty()) throw Napi::Error::New(env, "The STEP file holds no solid");
-  std::vector<int> tops;
-  for (Standard_Integer i = 1; i <= frees.Length(); i++) tops.push_back(t.visit(frees.Value(i), 0));
   if (frees.Length() == 1) all = t.shapes->GetShape(frees.Value(1));
   else {
     BRep_Builder b;
@@ -402,6 +534,21 @@ static Napi::Value xcafTable(Napi::Env env, const Handle(TDocStd_Document)& doc,
     for (Standard_Integer i = 1; i <= frees.Length(); i++) b.Add(c, t.shapes->GetShape(frees.Value(i)));
     all = c;
   }
+  ByTShape mended;
+#ifdef MILL_MEND_AFTER
+  if (mend >= 0) {
+    std::unordered_set<const TopoDS_TShape*> seen;
+    std::vector<TopoDS_Shape> pieces;
+    findPieces(all, seen, pieces);
+    mendPieces(pieces, mend, mended);
+    ByTShape made;
+    all = withMended(all, mended, made);
+    t.mended = &mended;
+  }
+#endif
+  std::vector<int> tops;
+  for (Standard_Integer i = 1; i <= frees.Length(); i++) tops.push_back(t.visit(frees.Value(i), 0));
+  t.mended = nullptr;
   // Placements: a product at the top is placed once; each component adds the placements of the assembly that holds it.
   // `order` lists a product after everything it places, so the walk from the end meets an assembly before its parts.
   for (int id : tops) t.products[id].uses += 1;
@@ -437,12 +584,19 @@ static Napi::Value xcafTable(Napi::Env env, const Handle(TDocStd_Document)& doc,
   return out;
 }
 
-// readStepXcaf(text or buffer, fromFile): as readStep (or readStepFile with `fromFile` true, the first argument then
-// being the path), with the property `xcaf` on the shape: { products, top } as described above.
+// readStepXcaf(text or buffer, fromFile, mendAfter): as readStep (or readStepFile with `fromFile` true, the first
+// argument then being the path), with the property `xcaf` on the shape: { products, top } as described above. With
+// `mendAfter` true each distinct part is mended once after the read (see "mending the parts after the read");
+// without, the reader mends the parts as it reads them, as files read before were.
 static Napi::Value ReadStepXcaf(const Napi::CallbackInfo& info) {
   return guarded(info, [&]() -> Napi::Value {
     Napi::Env env = info.Env();
     const bool fromFile = info.Length() > 1 && info[1].IsBoolean() && info[1].As<Napi::Boolean>().Value();
+#ifdef MILL_MEND_AFTER
+    const bool mendAfter = info.Length() > 2 && info[2].IsBoolean() && info[2].As<Napi::Boolean>().Value();
+#else
+    const bool mendAfter = false;
+#endif
     Handle(TDocStd_Document) doc = new TDocStd_Document("XmlXCAF");
     STEPCAFControl_Reader reader;
     reader.SetColorMode(true);
@@ -465,10 +619,15 @@ static Napi::Value ReadStepXcaf(const Napi::CallbackInfo& info) {
       status = reader.ReadStream("mill.step", in);
     }
     if (status != IFSelect_RetDone) throw Napi::Error::New(env, "The STEP file could not be read");
+#ifdef MILL_MEND_AFTER
+    // No mending in the read: the flags are set once the file is read, as the read starts the session they belong to.
+    if (mendAfter) reader.SetShapeProcessFlags(ShapeProcess::OperationsFlags());
+#endif
+    const double mend = mendAfter ? precisionOf(reader) : -1;
     if (!reader.Transfer(doc)) throw Napi::Error::New(env, "The STEP file holds no solid");
     XcafTable table;
     TopoDS_Shape all;
-    Napi::Value xc = xcafTable(env, doc, table, all);
+    Napi::Value xc = xcafTable(env, doc, table, all, mend);
     if (all.IsNull()) throw Napi::Error::New(env, "The STEP file holds no solid");
     Napi::Value v = healedShape(env, all);
     v.As<Napi::Object>().Set("xcaf", xc);

@@ -91,7 +91,7 @@ import type { DrawingItem } from "./drawingui.ts";
 import type { AsmSheetInfo, PartMeta } from "./drawing.ts";
 import type { PurchaseRules } from "./purchased.ts";
 import { partDrawingMeta } from "./partmeta.ts";
-import { asmDrawingOf, drawingOf, DRAWING_MAX_PARTS, drawingTooLarge, emptyDocument, MISSING_GEOMETRY, newId, nextName, partProblem } from "./model.ts";
+import { asmDrawingOf, drawingOf, DRAWING_MAX_PARTS, drawingTooLarge, emptyDocument, legacyKey, MISSING_GEOMETRY, newId, nextName, partProblem } from "./model.ts";
 import type { DrawingSettings, Finish, HoleFeature, ImportFeature, PartDocument, V3 } from "./model.ts";
 import { matchHoles } from "./holematch.ts";
 import type { HoleSpec, KnownThread } from "./holematch.ts";
@@ -101,6 +101,7 @@ import { COLORS } from "./viewer.ts";
 import { CLAY_COLOR, CLAY_LOOK, FINISHES, KIND_COLORS, guessedLook, lookOf } from "./looks.ts";
 import type { PartKind } from "./looks.ts";
 import { outlineKind } from "./outlines.ts";
+import { drawingTurn } from "./drawturn.ts";
 import { magnetNote, materialGroups } from "./materialmenu.ts";
 import { ALL_MATERIALS, MAGNETISM_LABEL } from "./materials.ts";
 import type { PlacedItem, Viewer } from "./viewer.ts";
@@ -235,6 +236,17 @@ export const stepPart = (label: string, data: string, format: "step" | "brep" | 
   ...emptyDocument(label),
   features: [{ id: newId("im"), type: "import", name: `Import ${label}`, format, data, ...(source ? { source } : {}) }],
 });
+
+/**
+ * Whether the drawing of a part shows the part as it sits in the assembly (drawturn.ts): a part from another program's
+ * file keeps the frame of that program. An Orient in the features of the part sets how the part lies, so a part with
+ * one is drawn in its own frame, as are the parts made in Mill.
+ */
+export function drawnAsPlaced(part: AsmPart): boolean {
+  const features = part.doc.features;
+  if (features.some((f) => f.type === "orient" && !f.suppressed)) return false;
+  return /\.(step|stp|sldprt|sldasm|iges|igs)$/i.test(part.source ?? "") || features.some((f) => f.type === "import");
+}
 
 export class AssemblyUI {
   asm: AssemblyDocument | null = null;
@@ -661,13 +673,15 @@ export class AssemblyUI {
         const name = source.split(/[\\/]/).pop()!;
         const lead = `The geometry of ${parts.length} part${parts.length === 1 ? "" : "s"} from ${name} is not in the cache of this computer`;
         let file = source;
-        let read = await this.readStep(name, 0, () => this.deps.kernel.splitSTEPFile(file)).catch(() => null);
+        // Parts read by the first reader are read again by the first reader (model.ts, legacyKey).
+        const legacy = legacyKey(key);
+        let read = await this.readStep(name, 0, () => this.deps.kernel.splitSTEPFile(file, legacy)).catch(() => null);
         // The STEP file is not where the parts say: the user may know where the file is now.
         if (!read && this.deps.chooseStep && confirm(`${lead}, and ${name} is not at ${source}. Find the STEP file?`)) {
           const chosen = await this.deps.chooseStep(`Find ${name}`);
           if (chosen) {
             file = chosen;
-            read = await this.readStep(chosen.split(/[\\/]/).pop()!, 0, () => this.deps.kernel.splitSTEPFile(chosen)).catch((err) => (this.deps.toast(String(err?.message ?? err), 6000), null));
+            read = await this.readStep(chosen.split(/[\\/]/).pop()!, 0, () => this.deps.kernel.splitSTEPFile(chosen, legacy)).catch((err) => (this.deps.toast(String(err?.message ?? err), 6000), null));
           }
         }
         if (this.asm !== asm) return;
@@ -3503,7 +3517,7 @@ export class AssemblyUI {
    * sub-assembly at the line of the sub-assembly). Each comes with the description and the part number it takes from
    * the parts list, and the count placed. Empty when the settings leave the parts out.
    */
-  private drawingPages(groupId: string | undefined, s: Partial<DrawingSettings> | undefined): { part: AsmPart; label: string; name: string; number: string; count: number }[] {
+  private drawingPages(groupId: string | undefined, s: Partial<DrawingSettings> | undefined): { part: AsmPart; label: string; name: string; number: string; count: number; turn?: Quat }[] {
     const asm = this.asm;
     if (!asm || s?.partSheets === false) return [];
     const inScope = groupId === undefined ? asm.instances : groupInstances(asm, groupId);
@@ -3520,6 +3534,9 @@ export class AssemblyUI {
     const rank = (id: string) => lineOf.get(id)?.item ?? Infinity;
     const rows = new Map(this.bomRows(shown).map((r) => [r.part, r]));
     const set = s?.items ?? {};
+    // The first placement shown of each part, which a part from another program's file is drawn as it sits in.
+    const firstOf = new Map<string, AsmInstance>();
+    for (const i of shown) if (!firstOf.has(i.part)) firstOf.set(i.part, i);
     return asm.parts
       .filter((p) => rows.has(p.id) && !this.isPurchased(p))
       .sort((a, b) => rank(a.id) - rank(b.id))
@@ -3529,7 +3546,10 @@ export class AssemblyUI {
         const name = set[part.id]?.name?.trim() || item?.name || row.description || part.name;
         const line = lineOf.get(part.id);
         const label = item ? `${item.item}. ${name}` : line ? `${name} (in ${line.item}. ${set[line.part]?.name?.trim() || line.name})` : name;
-        return { part, label, name, number: set[part.id]?.number?.trim() || row.number, count: row.count };
+        const at = firstOf.get(part.id);
+        const built = this.built.get(part.id)?.result;
+        const turn = at && built && drawnAsPlaced(part) ? this.drawTurn(built, at.quat) : undefined;
+        return { part, label, name, number: set[part.id]?.number?.trim() || row.number, count: row.count, turn };
       });
   }
 
@@ -3549,8 +3569,20 @@ export class AssemblyUI {
       quantity: own?.quantity?.trim() || String(page.count),
     };
     const p = page.part;
-    return { key: p.id, meta: partDrawingMeta(page.name, p.doc.material, p.doc.features, this.built.get(p.id)?.result.threads, settings), settings };
+    const ref: PartSheetRef = { key: p.id, meta: partDrawingMeta(page.name, p.doc.material, p.doc.features, this.built.get(p.id)?.result.threads, settings), settings };
+    if (page.turn) ref.turn = page.turn;
+    return ref;
   }
+
+  /** The turn of the drawing of a part built as `built` and placed with `quat` (drawturn.ts), kept with the build. */
+  private drawTurn(built: BuildResult, quat: Quat): Quat | undefined {
+    const was = this.drawTurns.get(built);
+    if (was && was.quat.every((x, k) => x === quat[k])) return was.turn;
+    const turn = drawingTurn(quat, built.faces) ?? undefined;
+    this.drawTurns.set(built, { quat: [...quat], turn });
+    return turn;
+  }
+  private drawTurns = new WeakMap<BuildResult, { quat: Quat; turn: Quat | undefined }>();
 
   /** The drawings of the made parts of a drawing of the assembly, as the PDF carries them after the assembly (see drawingPages). */
   drawingParts(groupId: string | undefined, s: Partial<DrawingSettings> | undefined): { id: string; label: string; ref: PartSheetRef }[] {

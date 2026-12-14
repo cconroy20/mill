@@ -3465,12 +3465,13 @@ export class Engine {
     if (body) {
       // A part that is only an imported solid (one of many in an assembly) takes the quick box of the native
       // kernel: the exact box of free-form faces costs more than everything else in the build.
-      const importOnly = features.length > 0 && features.every((g) => g.type === "import");
+      // A part from another program's file stays an imported solid with the Orient that lays the solid on the ground.
+      const importOnly = features.some((g) => g.type === "import") && features.every((g) => g.type === "import" || g.type === "orient");
       const [bmin, bmax] = ((importOnly && body.quickBox) || body.boundingBox).bounds as [V3, V3];
       result.bbox = { min: [...bmin] as V3, max: [...bmax] as V3 };
       const named = namedTopo(body, names);
       // A surface body (an imported file of surfaces) encloses nothing: the volume is none, whatever the kernel sums up.
-      const surface = importOnly && features.every((g) => g.type === "import" && this.imports.get(hashText(g.data))?.surface);
+      const surface = importOnly && features.every((g) => g.type !== "import" || this.imports.get(hashText(g.data))?.surface);
       if (surface) result.surface = true;
       // With more than one body, the mass and the check are of the bodies joined (where two overlap, they count once).
       const solid = many ? this.body : body;

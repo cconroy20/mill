@@ -377,12 +377,12 @@ export async function identifyHoles(quiet = false, opening = false): Promise<Hol
  * The hole pass of cutholes.ts on a list of features that builds as `before`: the part in view, or a part of an
  * assembly as the assembly opens.
  */
-async function holePass(list: Feature[], before: BuildResult): Promise<Awaited<ReturnType<typeof cutsToHoles>>> {
+async function holePass(list: Feature[], before: BuildResult, light = false): Promise<Awaited<ReturnType<typeof cutsToHoles>>> {
   // The frame of a profile on a reference plane comes from a build. Frames are reported where the part ends up, so
   // a build stopped at the first Orient or Move gives them where the features are built, with the moves to undo.
   const stop = list.findIndex((g) => !g.suppressed && (g.type === "orient" || (g.type === "move" && !g.copy)));
   const onDatum = list.some((g) => g.type === "sketch" && g.plane.kind === "datum");
-  const early = stop < 0 || !onDatum ? before : await kernel.rebuild(list, stop);
+  const early = stop < 0 || !onDatum ? before : await kernel.rebuild(list, stop, light);
   const view = early?.view ?? [];
   const built = (sk: SketchFeature): Frame | null => {
     if (sk.plane.kind === "face") return faceFrame(sk.plane.sig);
@@ -391,15 +391,15 @@ async function holePass(list: Feature[], before: BuildResult): Promise<Awaited<R
     if (!fr || (stop >= 0 && list.findIndex((g) => g.id === sk.id) >= stop)) return null;
     return { o: unplacePoint(fr.o, view), x: unplaceDir(fr.x, view), y: unplaceDir(fr.y, view), n: unplaceDir(fr.n, view) };
   };
-  return cutsToHoles(list, before, built, (l) => kernel.rebuild(l), getLengthUnit() === "in");
+  return cutsToHoles(list, before, built, (l) => kernel.rebuild(l, undefined, light), getLengthUnit() === "in");
 }
 
-/** File > Identify Holes on Import for a part of an assembly: the cuts of the part that became holes. */
+/** File > Identify Holes on Import for a part of an assembly: the cuts of the part that became holes. The builds have the lighter mesh of a part among many. */
 export async function partHoles(doc: PartDocument): Promise<number> {
   try {
-    const before = await kernel.rebuild(doc.features);
+    const before = await kernel.rebuild(doc.features, undefined, true);
     if (!before?.mesh || Object.keys(before.errors).length) return 0;
-    const out = await holePass(doc.features, before);
+    const out = await holePass(doc.features, before, true);
     if (out.made.length) doc.features = out.list;
     return out.made.length;
   } catch {

@@ -121,6 +121,29 @@ test("STEP files read the same through XCAF as through the plain reader", { skip
   await assert.rejects(async () => (R as any).importSTEPXcaf(new Blob(["not a step file"])));
 });
 
+test("a file without the curves of its edges on its faces (as SolidWorks writes STEP) is mended after the read", { skip: !NATIVE }, async () => {
+  const text = fs.readFileSync(fileURLToPath(new URL("./fixtures/blocks.step", import.meta.url)), "utf8");
+  // The edges keep their curves in space only. The round face of the pin needs the curves on the face, which the
+  // mending makes: without the mending the pin is not a valid solid.
+  const inSpace = new Map([...text.matchAll(/#(\d+)\s*=\s*(?:SURFACE_CURVE|SEAM_CURVE)\s*\(\s*'[^']*'\s*,\s*#(\d+)/g)].map((m) => [m[1], m[2]]));
+  const bare = text.replace(/(EDGE_CURVE\s*\(\s*'[^']*'\s*,\s*#\d+\s*,\s*#\d+\s*,\s*)#(\d+)/g, (all, head: string, id: string) => (inSpace.has(id) ? `${head}#${inSpace.get(id)}` : all));
+  assert.notEqual(bare, text);
+  const built = async (t: string) => {
+    const split = await splitSTEP(t);
+    const out: string[] = [];
+    for (const part of split.parts) {
+      const e = new Engine();
+      const feats: Feature[] = [{ id: "i", type: "import", name: "i", format: split.format, data: part }];
+      await e.prepare(feats);
+      const r = e.rebuild(feats);
+      out.push(`${r.valid ? "valid" : "not valid"} ${r.volume.toFixed(3)}`);
+    }
+    return out.sort();
+  };
+  assert.deepEqual(await built(bare), await built(text));
+  assert.ok((await built(bare)).every((p) => p.startsWith("valid")));
+});
+
 test("the WebAssembly kernel has no XCAF reader: names come from the text", { skip: NATIVE }, async () => {
   assert.equal((R as any).importSTEPXcaf, undefined);
   const text = fs.readFileSync(fileURLToPath(new URL("./fixtures/blocks.step", import.meta.url)), "utf8");
