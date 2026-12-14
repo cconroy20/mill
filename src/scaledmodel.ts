@@ -391,7 +391,7 @@ export function bedRoom(bed: [number, number, number], set: ModelSettings): V3 {
 }
 
 /** The corners of the parts of a set of placements, each part by the corners of its hull, in their places. */
-function placedCorners(items: ModelItem[], hullOf: (part: string) => ArrayLike<number> | null): Float64Array {
+export function placedCorners(items: ModelItem[], hullOf: (part: string) => ArrayLike<number> | null): Float64Array {
   let n = 0;
   for (const i of items) n += hullOf(i.part)?.length ?? 0;
   const out = new Float64Array(n);
@@ -497,11 +497,19 @@ export function planModel(
       if (!m) memo.set(g, (m = [...(direct.get(g) ?? []), ...(kids.get(g) ?? []).flatMap(members)]));
       return m;
     };
+    // The box of a sub-assembly, from the boxes of the parts and of the sub-assemblies of the next level. Each box is
+    // found once.
+    const groupBoxes = new Map<string, { lo: V3; hi: V3 }>();
+    const groupBox = (g: string): { lo: V3; hi: V3 } => {
+      let b = groupBoxes.get(g);
+      if (!b) groupBoxes.set(g, (b = boxOf(direct.get(g) ?? [], (kids.get(g) ?? []).map(groupBox))));
+      return b;
+    };
     const compact = new Map<string, boolean>();
     const visit = (g: string): void => {
       const m = members(g);
       if (m.length < 2) return;
-      const b = boxOf(m);
+      const b = groupBox(g);
       const e = [0, 1, 2].map((k) => b.hi[k] - b.lo[k]).sort((x, y) => x - y);
       if (e[1] * scale < set.outlineSize) {
         const sig = m.map((i) => i.part).sort().join(",");
@@ -581,28 +589,54 @@ export function planModel(
   return { scale, ratio, pieces, left, wall: set.thicken ? set.minWall : 0, thick, thickened, size, shapes, outlined, outlinedParts, hullOf };
 }
 
-/** A mesh with each vertex once: corners closer than 1e-5 mm are one vertex, and triangles that collapse are dropped. */
+/**
+ * A mesh with each vertex once: corners that round to the same multiple of 1e-5 mm along each axis are one vertex, and
+ * triangles that collapse are dropped. The vertices keep the order in which they first come. The work is done in typed
+ * arrays (a table of the rounded corners, found by a hash), so that a large mesh takes little of the memory that
+ * scripts share.
+ */
 export function welded(m: Mesh): Mesh {
-  const map = new Map<string, number>();
   const p = m.positions;
-  const remap = new Uint32Array(p.length / 3);
-  const verts: number[] = [];
-  for (let i = 0; i < remap.length; i++) {
-    const key = `${Math.round(p[3 * i] * 1e5)},${Math.round(p[3 * i + 1] * 1e5)},${Math.round(p[3 * i + 2] * 1e5)}`;
-    let j = map.get(key);
-    if (j === undefined) {
-      j = verts.length / 3;
-      map.set(key, j);
-      verts.push(p[3 * i], p[3 * i + 1], p[3 * i + 2]);
+  const nv = p.length / 3;
+  const remap = new Uint32Array(nv);
+  const verts = new Float32Array(p.length);
+  const keys = new Float64Array(p.length);
+  let size = 1;
+  while (size < 2 * nv) size *= 2;
+  const table = new Int32Array(size).fill(-1);
+  const same = (a: number, b: number) => a === b || (a !== a && b !== b);
+  let n = 0;
+  for (let i = 0; i < nv; i++) {
+    const x = Math.round(p[3 * i] * 1e5), y = Math.round(p[3 * i + 1] * 1e5), z = Math.round(p[3 * i + 2] * 1e5);
+    let h = (Math.imul(x | 0, 73856093) ^ Math.imul(y | 0, 19349663) ^ Math.imul(z | 0, 83492791)) & (size - 1);
+    let j = table[h];
+    while (j >= 0 && !(same(keys[3 * j], x) && same(keys[3 * j + 1], y) && same(keys[3 * j + 2], z))) {
+      h = (h + 1) & (size - 1);
+      j = table[h];
+    }
+    if (j < 0) {
+      j = n++;
+      table[h] = j;
+      keys[3 * j] = x;
+      keys[3 * j + 1] = y;
+      keys[3 * j + 2] = z;
+      verts[3 * j] = p[3 * i];
+      verts[3 * j + 1] = p[3 * i + 1];
+      verts[3 * j + 2] = p[3 * i + 2];
     }
     remap[i] = j;
   }
-  const tris: number[] = [];
+  const tris = new Uint32Array(m.indices.length);
+  let t3 = 0;
   for (let t = 0; t < m.indices.length; t += 3) {
     const a = remap[m.indices[t]], b = remap[m.indices[t + 1]], c = remap[m.indices[t + 2]];
-    if (a !== b && b !== c && a !== c) tris.push(a, b, c);
+    if (a !== b && b !== c && a !== c) {
+      tris[t3++] = a;
+      tris[t3++] = b;
+      tris[t3++] = c;
+    }
   }
-  return { positions: Float32Array.from(verts), indices: Uint32Array.from(tris) };
+  return { positions: verts.slice(0, 3 * n), indices: tris.slice(0, t3) };
 }
 
 /** A mesh of separate closed shells, each named for the placement or the sub-assembly it stands for. */
@@ -611,25 +645,48 @@ export interface ShellMesh extends Mesh {
   shells: (Shell & { name: string; joiner?: boolean })[];
 }
 
+/** The mesh of a part in its own frame as a piece holds the part: welded, then thickened by the stretches, if any. */
+export function thickened(m: Mesh, st: Stretch[] | undefined): Mesh {
+  return st ? { positions: stretched(m.positions, st), indices: m.indices } : m;
+}
+
+/**
+ * The mesh of an outline, full size in the assembly, thickened like a part where the outline is thinner than the wall;
+ * null where the hull of the parts spans no solid.
+ */
+export function outlineSolid(o: ModelOutline, plan: PieceInputs): Mesh | null {
+  return outlineStretched(outlineMesh(o.items, plan.hullOf), plan);
+}
+
+/** The hull of an outline (outlineMesh) thickened where thinner than the wall, as outlineSolid gives the outline. */
+export function outlineStretched(hull: Mesh | null, plan: Pick<PieceInputs, "scale" | "wall">): Mesh | null {
+  if (!hull) return null;
+  const sh = plan.wall > 0 ? partShape(hull) : null;
+  const st = sh ? thickening(sh, plan.scale, plan.wall) : [];
+  return { positions: st.length ? stretched(hull.positions, st) : hull.positions, indices: hull.indices };
+}
+
 /**
  * The mesh of one piece at the scale of the model, along the axes of the assembly: each placement a closed shell of its
  * own (the meshes of the parts are welded each on its own, never to one another), then each outline, then each part
- * kept only where it joins others (marked `joiner`). `meshes` holds
- * the mesh of each part, welded, in the part's own frame. `lighter`, if given, makes the mesh of each part (after any
- * thickening) and of each outline lighter, in the units of the assembly; the key names the part, or the outline's
- * sub-assembly after "outline:".
+ * kept only where it joins others (marked `joiner`). `meshes` holds the mesh of each part, welded, in the part's own
+ * frame. `lighter`, if given, gives the mesh of each part (after any thickening) and of each outline, made lighter, in
+ * the units of the assembly, from `make`, which gives the mesh before (null for none); the key names the part, or the
+ * outline's sub-assembly after "outline:". A lighter mesh found already, on another core, needs no `make`.
  */
-export function pieceMesh(piece: ModelPiece, plan: PieceInputs, meshes: Map<string, Mesh>, lighter?: (key: string, m: Mesh) => Mesh): ShellMesh {
+export function pieceMesh(piece: ModelPiece, plan: PieceInputs, meshes: Pick<Map<string, Mesh>, "get">, lighter?: (key: string, make: () => Mesh | null) => Mesh | null): ShellMesh {
   const shells: ShellMesh["shells"] = [];
   const joiners = piece.joiners ?? [];
   // The mesh of each part of the piece in its own frame, thickened.
   const local = new Map<string, Mesh>();
   for (const i of [...piece.items, ...joiners]) {
-    const m = meshes.get(i.part);
-    if (!m || local.has(i.part)) continue;
-    const st = plan.thick.get(i.part);
-    const t = st ? { positions: stretched(m.positions, st), indices: m.indices } : m;
-    local.set(i.part, lighter ? lighter(i.part, t) : t);
+    if (local.has(i.part)) continue;
+    const make = () => {
+      const m = meshes.get(i.part);
+      return m ? thickened(m, plan.thick.get(i.part)) : null;
+    };
+    const m = lighter ? lighter(i.part, make) : make();
+    if (m) local.set(i.part, m);
   }
   let nv = 0;
   let nt = 0;
@@ -639,15 +696,11 @@ export function pieceMesh(piece: ModelPiece, plan: PieceInputs, meshes: Map<stri
     nv += m.positions.length;
     nt += m.indices.length;
   }
-  // The outlines, full size in the assembly, each thickened like a part where it is thinner than the wall.
+  // The outlines, full size in the assembly.
   const outs: (Mesh & { name: string })[] = [];
   for (const o of piece.outlines) {
-    const hull = outlineMesh(o.items, plan.hullOf);
-    if (!hull) continue;
-    const sh = plan.wall > 0 ? partShape(hull) : null;
-    const st = sh ? thickening(sh, plan.scale, plan.wall) : [];
-    const t = { positions: st.length ? stretched(hull.positions, st) : hull.positions, indices: hull.indices };
-    const m = lighter ? lighter(`outline:${o.group}`, t) : t;
+    const m = lighter ? lighter(`outline:${o.group}`, () => outlineSolid(o, plan)) : outlineSolid(o, plan);
+    if (!m) continue;
     outs.push({ name: o.name, ...m });
     nv += m.positions.length;
     nt += m.indices.length;
@@ -957,7 +1010,11 @@ function flatNormals(mesh: Mesh, count: number, open: Float32Array | null): V3[]
  */
 export function openShare(m: Mesh | ShellMesh): Float32Array | null {
   if (!("shells" in m) || m.shells.length < 2) return null;
-  const share = buriedFaces(m, m.shells, FUSE_GAP);
+  return openFrom(buriedFaces(m, m.shells, FUSE_GAP));
+}
+
+/** The share of each triangle on the outer surface from the share buried (buriedFaces with FUSE_GAP), in place; null where none is buried. */
+export function openFrom(share: Float32Array): Float32Array | null {
   if (!share.some((x) => x > 0)) return null;
   for (let t = 0; t < share.length; t++) share[t] = 1 - share[t];
   return share;
@@ -1001,10 +1058,10 @@ const REST = 4;
 /**
  * Lay a piece on the bed: on a side of the assembly's box or on one of the largest flat areas of the piece, choosing
  * a way that fits the room on the bed, rests on the bed, and needs the least support (then the lowest print, then the
- * largest contact with the bed).
+ * largest contact with the bed). `open` is the share of each triangle on the outer surface (openShare), where found
+ * already.
  */
-export function layPiece(mesh: Mesh | ShellMesh, room: V3, angle: number): LaidPiece {
-  const open = openShare(mesh);
+export function layPiece(mesh: Mesh | ShellMesh, room: V3, angle: number, open = openShare(mesh)): LaidPiece {
   const downs: V3[] = [];
   const add = (v: V3) => {
     if (!downs.some((o) => o[0] * v[0] + o[1] * v[1] + o[2] * v[2] > 1 - 1e-6)) downs.push(v);

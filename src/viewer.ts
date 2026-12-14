@@ -597,6 +597,8 @@ export class Viewer {
   private gizmoHelper: THREE.Object3D | null = null;
   private faceMarks: THREE.Mesh[] = [];
   private lastPlaced: PlacedItem[] | null = null;
+  /** The placed parts of the last fill by id, and by part: where each stands in `lastPlaced` (Viewer.setPlacedFaint). */
+  private placedIndex: { items: PlacedItem[]; at: Map<string, number>; byKey: Map<string, number[]> } | null = null;
   private faceMarkKey = "[]";
   /** Called while a placed part is dragged with the move or turn handle, and once more (done) when released. */
   onPlacedChange: ((id: string, pos: V3, quat: [number, number, number, number], done: boolean) => void) | null = null;
@@ -2205,6 +2207,7 @@ export class Viewer {
         o.mid.castShadow = o.mesh.castShadow;
         o.mid.receiveShadow = o.mesh.receiveShadow;
         o.mid.userData.placedId = o.mesh.userData.placedId; // picked as drawn
+        if (o.mesh.userData.faint) o.mid.userData.faint = true;
         o.mid.raycast = treeRaycast;
         o.group.add(o.mid);
       }
@@ -2507,171 +2510,258 @@ export class Viewer {
     });
   }
 
+  /** The copies and the boxes of a batch, freed on the graphics card (the part mesh is kept, see dropUnusedGeometry). */
+  private dropBatch(b: Batch): void {
+    b.box.geometry.dispose();
+    (b.box.material as THREE.Material).dispose();
+    for (const m of [b.mesh, b.box, ...b.stencils, ...(b.cap ? [b.cap] : []), ...b.groups.map((g) => g.mesh), ...[b.mid, ...b.groups.map((g) => g.mid)].filter((x): x is THREE.InstancedMesh => !!x)]) m.dispose();
+    for (const e of [b.edges, ...b.groups.map((g) => g.edges)]) {
+      if (!e) continue;
+      e.geometry.dispose();
+      (e.material as THREE.Material).dispose();
+    }
+  }
+
+  /** The objects of a batch in the scene: the copies, their boxes, the section passes, the groups by place, the edge lines. */
+  private batchObjects(b: Batch): THREE.Object3D[] {
+    return [b.mesh, b.box, ...b.stencils, b.cap, b.mid, b.edges, ...b.groups.flatMap((g) => [g.mesh, g.mid, g.edges])].filter((x): x is THREE.InstancedMesh | THREE.LineSegments => !!x);
+  }
+
+  /** In a large assembly, the copies of each part placed more than once, by part. A faint part is drawn alone, as a ghost. */
+  private batchesOf(items: PlacedItem[]): Map<string, PlacedItem[]> {
+    const copies = new Map<string, PlacedItem[]>();
+    for (const item of items) {
+      if (item.faint) continue;
+      const list = copies.get(item.key);
+      if (list) list.push(item);
+      else copies.set(item.key, [item]);
+    }
+    for (const [key, list] of copies) if (list.length < 2) copies.delete(key);
+    return copies;
+  }
+
   private fillPlaced(group: THREE.Group, items: PlacedItem[], ghost: boolean, into?: Map<string, ShownObject>): void {
     // The batches of the last fill: their copies and their boxes are freed on the graphics card (the part meshes are kept, see dropUnusedGeometry).
     for (const o of group.children) {
       for (const c of o.children) if (c instanceof THREE.Mesh && c.geometry instanceof THREE.BoxGeometry) c.geometry.dispose(); // the boxes of parts placed once
       const b = o.userData.batch as Batch | undefined;
-      if (!b || o !== b.mesh) continue;
-      b.box.geometry.dispose();
-      (b.box.material as THREE.Material).dispose();
-      for (const m of [b.mesh, b.box, ...b.stencils, ...(b.cap ? [b.cap] : []), ...b.groups.map((g) => g.mesh), ...[b.mid, ...b.groups.map((g) => g.mid)].filter((x): x is THREE.InstancedMesh => !!x)]) m.dispose();
-      for (const e of [b.edges, ...b.groups.map((g) => g.edges)]) {
-        if (!e) continue;
-        e.geometry.dispose();
-        (e.material as THREE.Material).dispose();
-      }
+      if (b && o === b.mesh) this.dropBatch(b);
     }
     group.clear();
     // A large assembly: the copies of each part placed more than once go into one batch.
-    const copies = new Map<string, PlacedItem[]>();
     const large = items.length >= batchFrom();
-    if (large) {
-      for (const item of items) {
-        if (item.faint) continue; // a faint part is drawn alone, as a ghost
-        const list = copies.get(item.key);
-        if (list) list.push(item);
-        else copies.set(item.key, [item]);
-      }
-      for (const [key, list] of copies) if (list.length < 2) copies.delete(key);
-    }
-    for (const [, list] of copies) {
-      const { geom } = this.placedGeometry(list[0]);
-      const { mat, showy, cut } = this.placedMaterial(list[0], geom, ghost);
-      mat.color.set(0xffffff); // each copy has a color of its own
-      const mesh = new THREE.InstancedMesh(geom, mat, list.length);
-      const batch: Batch = { mesh, stencils: [], ids: list.map((i) => i.id), box: null!, radius: 0, centers: new Float32Array(0), groups: [], where: new Int32Array(0), tier: "full", edges: null, thin: showy ? null : this.placedGeometry(list[0]).thin };
-      list.forEach((item, k) => {
-        mesh.setMatrixAt(k, matrixOf(item.pos, item.quat));
-        const color = new THREE.Color(showy ? (item.look ?? PLAIN_LOOK).color : item.color);
-        mesh.setColorAt(k, color);
-        into?.set(item.id, { batch, index: k, color, pos: [...item.pos] as V3, quat: [...item.quat] as [number, number, number, number] });
+    const copies = large ? this.batchesOf(items) : new Map<string, PlacedItem[]>();
+    for (const [, list] of copies) this.addBatch(group, list, ghost, into);
+    for (const item of items) if (!copies.has(item.key) || item.faint) this.addPlaced(group, item, ghost, large, into);
+  }
+
+  /**
+   * Draw some placed parts faint, or at full strength again, without making the whole scene again: only the objects
+   * of the parts that change are made again, each part placed once and each batch of copies as the full fill makes
+   * them. Each part stays where the view shows the part now.
+   */
+  setPlacedFaint(faint: Map<string, boolean>): void {
+    const items = this.lastPlaced;
+    if (!items || !this.asmGroup.visible) return;
+    if (this.placedIndex?.items !== items) {
+      const at = new Map<string, number>();
+      const byKey = new Map<string, number[]>();
+      items.forEach((item, k) => {
+        at.set(item.id, k);
+        const list = byKey.get(item.key);
+        if (list) list.push(k);
+        else byKey.set(item.key, [k]);
       });
-      mesh.castShadow = showy;
-      mesh.receiveShadow = showy;
-      mesh.userData.batch = batch;
-      mesh.computeBoundingSphere();
-      group.add(mesh);
-      // The stand-in of each copy at a small size on screen: the bounding box of the part, 12 triangles in place of thousands.
-      const boxGeom = boxOf(geom);
-      const boxMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: mat.metalness, roughness: mat.roughness, side: THREE.DoubleSide, transparent: mat.transparent, opacity: mat.opacity, depthWrite: mat.depthWrite, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: mat.polygonOffsetUnits });
-      if (cut) {
-        boxMat.clippingPlanes = [this.clipPlane];
-        boxMat.clipShadows = true; // a box cut away casts no shadow
+      this.placedIndex = { items, at, byKey };
+    }
+    const { at, byKey } = this.placedIndex;
+    const keys = new Set<string>();
+    for (const [id, f] of faint) {
+      const k = at.get(id);
+      if (k !== undefined && !!items[k].faint !== f) keys.add(items[k].key);
+    }
+    if (!keys.size) return;
+    const target = this.gizmoTarget;
+    this.gizmo?.detach();
+    this.setPlacedFaces([]);
+    const group = this.asmGroup;
+    const large = items.length >= batchFrom();
+    for (const key of keys) {
+      const batches = new Set<Batch>();
+      const list: PlacedItem[] = [];
+      for (const k of byKey.get(key)!) {
+        const item = items[k];
+        const o = this.placed.get(item.id);
+        const f = faint.get(item.id) ?? !!item.faint;
+        const pos: V3 = !o ? item.pos : o.batch ? [...o.pos] : [o.group.position.x, o.group.position.y, o.group.position.z];
+        const quat: [number, number, number, number] = !o ? item.quat : o.batch ? [...o.quat] : [o.group.quaternion.x, o.group.quaternion.y, o.group.quaternion.z, o.group.quaternion.w];
+        const { faint: _, ...rest } = item;
+        items[k] = { ...rest, pos, quat, ...(f ? { faint: true } : {}) };
+        list.push(items[k]);
+        if (o?.batch) batches.add(o.batch);
+        else if (o) {
+          group.remove(o.group);
+          o.box?.geometry.dispose();
+          (o.mesh.material as THREE.Material).dispose();
+          o.lines?.material.dispose();
+        }
+        this.placed.delete(item.id);
       }
-      const box = new THREE.InstancedMesh(boxGeom, boxMat, list.length);
-      box.instanceMatrix = mesh.instanceMatrix;
-      box.instanceColor = mesh.instanceColor;
+      for (const b of batches) {
+        group.remove(...this.batchObjects(b));
+        this.dropBatch(b);
+      }
+      const copies = large ? this.batchesOf(list) : new Map<string, PlacedItem[]>();
+      for (const [, l] of copies) this.addBatch(group, l, false, this.placed);
+      for (const item of list) if (!copies.has(item.key) || item.faint) this.addPlaced(group, item, false, large, this.placed);
+    }
+    if (this.asmHover && !this.placed.has(this.asmHover)) this.asmHover = null;
+    this.tinted = new Set([...this.tinted].filter((id) => this.placed.get(id)?.batch));
+    this.paintPlaced();
+    if (target && this.placed.has(target) && this.gizmo) this.gizmo.attach(this.handleObject(target)!);
+    this.needsRender = true;
+  }
+
+  /** The copies of one part as one batch, drawn as instances of one mesh. */
+  private addBatch(group: THREE.Group, list: PlacedItem[], ghost: boolean, into?: Map<string, ShownObject>): void {
+    const { geom } = this.placedGeometry(list[0]);
+    const { mat, showy, cut } = this.placedMaterial(list[0], geom, ghost);
+    mat.color.set(0xffffff); // each copy has a color of its own
+    const mesh = new THREE.InstancedMesh(geom, mat, list.length);
+    const batch: Batch = { mesh, stencils: [], ids: list.map((i) => i.id), box: null!, radius: 0, centers: new Float32Array(0), groups: [], where: new Int32Array(0), tier: "full", edges: null, thin: showy ? null : this.placedGeometry(list[0]).thin };
+    list.forEach((item, k) => {
+      mesh.setMatrixAt(k, matrixOf(item.pos, item.quat));
+      const color = new THREE.Color(showy ? (item.look ?? PLAIN_LOOK).color : item.color);
+      mesh.setColorAt(k, color);
+      into?.set(item.id, { batch, index: k, color, pos: [...item.pos] as V3, quat: [...item.quat] as [number, number, number, number] });
+    });
+    mesh.castShadow = showy;
+    mesh.receiveShadow = showy;
+    mesh.userData.batch = batch;
+    mesh.computeBoundingSphere();
+    group.add(mesh);
+    // The stand-in of each copy at a small size on screen: the bounding box of the part, 12 triangles in place of thousands.
+    const boxGeom = boxOf(geom);
+    const boxMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: mat.metalness, roughness: mat.roughness, side: THREE.DoubleSide, transparent: mat.transparent, opacity: mat.opacity, depthWrite: mat.depthWrite, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: mat.polygonOffsetUnits });
+    if (cut) {
+      boxMat.clippingPlanes = [this.clipPlane];
+      boxMat.clipShadows = true; // a box cut away casts no shadow
+    }
+    const box = new THREE.InstancedMesh(boxGeom, boxMat, list.length);
+    box.instanceMatrix = mesh.instanceMatrix;
+    box.instanceColor = mesh.instanceColor;
+    box.castShadow = mesh.castShadow;
+    box.receiveShadow = mesh.receiveShadow;
+    box.visible = false;
+    // Picked as drawn: while the copies are drawn as boxes, a click finds the boxes.
+    box.userData.batch = batch;
+    box.raycast = (raycaster, hits) => this.raycastBatch(batch, box, raycaster, hits);
+    box.computeBoundingSphere();
+    group.add(box);
+    batch.box = box;
+    batch.radius = geom.boundingSphere!.radius;
+    batch.centers = new Float32Array(3 * list.length);
+    list.forEach((item, k) => this.setCenter(batch, k, item.pos, item.quat));
+    mesh.raycast = (raycaster, hits) => this.raycastBatch(batch, mesh, raycaster, hits);
+    if (list.length >= 4 && list.length * ((geom.index?.count ?? 0) / 3) > groupTriangles()) this.groupByPlace(batch, group);
+    else if (batch.thin) {
+      batch.edges = this.batchEdges(batch.thin, mesh, cut, ghost);
+      group.add(batch.edges);
+    }
+    // The fill of a section counts the faces of closed solids only: an open skin would upset the count for every part around it.
+    if (cut && !list[0].surface) {
+      for (const sm of this.stencilMaterials()) {
+        const st = new THREE.InstancedMesh(geom, sm, list.length);
+        if (batch.stencils.length) st.instanceMatrix = batch.stencils[0].instanceMatrix;
+        st.count = 0;
+        st.renderOrder = 1;
+        st.frustumCulled = false; // the copies drawn change with the plane
+        st.visible = false;
+        batch.stencils.push(st);
+        group.add(st);
+      }
+      // The cut faces: one square for each copy across the plane, in the color of the copy (Viewer.cutCopies).
+      const capMat = this.capMaterial();
+      const cap = new THREE.InstancedMesh(CAP_QUAD, capMat, list.length);
+      cap.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3 * list.length), 3);
+      cap.count = 0;
+      cap.frustumCulled = false;
+      cap.visible = false;
+      cap.raycast = () => {};
+      cap.onBeforeRender = () => finishCap(capMat, mat, WHITE);
+      batch.cap = cap;
+      group.add(cap);
+    }
+  }
+
+  /** A part placed once, or a faint part, as an object of its own. */
+  private addPlaced(group: THREE.Group, item: PlacedItem, ghost: boolean, large: boolean, into?: Map<string, ShownObject>): void {
+    const { geom, lines } = this.placedGeometry(item);
+    const faint = ghost || !!item.faint;
+    const { mat, color, showy, cut } = this.placedMaterial(item, geom, faint);
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.castShadow = showy;
+    mesh.receiveShadow = showy;
+    mesh.userData.placedId = item.id;
+    if (item.faint) mesh.userData.faint = true;
+    mesh.userData.full = true;
+    mesh.raycast = treeRaycast;
+    const g = new THREE.Group();
+    g.position.set(item.pos[0], item.pos[1], item.pos[2]);
+    g.quaternion.set(item.quat[0], item.quat[1], item.quat[2], item.quat[3]);
+    g.add(mesh);
+    let ls: LineSegments2 | null = null;
+    if (lines && !showy) {
+      const lm = new LineMaterial({ color: COLORS.edge, linewidth: faint ? 1 : 1.35 });
+      if (cut) lm.clippingPlanes = [this.clipPlane];
+      lm.resolution.set(this.dom.clientWidth, this.dom.clientHeight);
+      ls = new LineSegments2(lines, lm);
+      if (faint) {
+        ls.material.transparent = true;
+        ls.material.opacity = 0.3;
+      }
+      g.add(ls);
+    }
+    const stencils: THREE.Mesh[] = [];
+    let cap: THREE.Mesh | undefined;
+    if (cut && !item.surface) {
+      // Stencil passes for the cut face, as for a single part: the cap is drawn where the plane is inside a solid.
+      // Not for a surface body, which encloses nothing and would upset the count for the parts around it.
+      for (const sm of this.stencilMaterials()) {
+        const stencil = new THREE.Mesh(geom, sm);
+        stencil.renderOrder = 1;
+        g.add(stencil);
+        stencils.push(stencil);
+      }
+      // The cut face, in the color of the part (the color of a part changes with a hover or a selection). The
+      // square is placed in the world at each frame, from the sphere around the part as the part now stands.
+      const capMat = this.capMaterial();
+      const square = new THREE.Mesh(CAP_QUAD, capMat);
+      square.matrixAutoUpdate = false;
+      square.frustumCulled = false;
+      square.raycast = () => {};
+      square.onBeforeRender = () => {
+        const sphere = mesh.geometry.boundingSphere!;
+        this.capMatrix(this.capCenter.copy(sphere.center).applyMatrix4(mesh.matrixWorld), sphere.radius, square.matrixWorld);
+        finishCap(capMat, mesh.material as THREE.MeshStandardMaterial);
+      };
+      g.add(square);
+      cap = square;
+    }
+    // A large assembly draws a part placed once by its size on screen too (applyDetail), a faint part as well: a
+    // scaled model leaves thousands of small parts faint.
+    let box: THREE.Mesh | undefined;
+    if (large && !ghost) {
+      box = new THREE.Mesh(boxOf(geom), mat);
       box.castShadow = mesh.castShadow;
       box.receiveShadow = mesh.receiveShadow;
       box.visible = false;
-      // Picked as drawn: while the copies are drawn as boxes, a click finds the boxes.
-      box.userData.batch = batch;
-      box.raycast = (raycaster, hits) => this.raycastBatch(batch, box, raycaster, hits);
-      box.computeBoundingSphere();
-      group.add(box);
-      batch.box = box;
-      batch.radius = geom.boundingSphere!.radius;
-      batch.centers = new Float32Array(3 * list.length);
-      list.forEach((item, k) => this.setCenter(batch, k, item.pos, item.quat));
-      mesh.raycast = (raycaster, hits) => this.raycastBatch(batch, mesh, raycaster, hits);
-      if (list.length >= 4 && list.length * ((geom.index?.count ?? 0) / 3) > groupTriangles()) this.groupByPlace(batch, group);
-      else if (batch.thin) {
-        batch.edges = this.batchEdges(batch.thin, mesh, cut, ghost);
-        group.add(batch.edges);
-      }
-      // The fill of a section counts the faces of closed solids only: an open skin would upset the count for every part around it.
-      if (cut && !list[0].surface) {
-        for (const sm of this.stencilMaterials()) {
-          const st = new THREE.InstancedMesh(geom, sm, list.length);
-          if (batch.stencils.length) st.instanceMatrix = batch.stencils[0].instanceMatrix;
-          st.count = 0;
-          st.renderOrder = 1;
-          st.frustumCulled = false; // the copies drawn change with the plane
-          st.visible = false;
-          batch.stencils.push(st);
-          group.add(st);
-        }
-        // The cut faces: one square for each copy across the plane, in the color of the copy (Viewer.cutCopies).
-        const capMat = this.capMaterial();
-        const cap = new THREE.InstancedMesh(CAP_QUAD, capMat, list.length);
-        cap.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3 * list.length), 3);
-        cap.count = 0;
-        cap.frustumCulled = false;
-        cap.visible = false;
-        cap.raycast = () => {};
-        cap.onBeforeRender = () => finishCap(capMat, mat, WHITE);
-        batch.cap = cap;
-        group.add(cap);
-      }
+      box.userData.placedId = item.id; // picked as drawn: a part drawn as its box is found by its box
+      if (item.faint) box.userData.faint = true;
+      g.add(box);
     }
-    for (const item of items) {
-      if (copies.has(item.key) && !item.faint) continue;
-      const { geom, lines } = this.placedGeometry(item);
-      const faint = ghost || !!item.faint;
-      const { mat, color, showy, cut } = this.placedMaterial(item, geom, faint);
-      const mesh = new THREE.Mesh(geom, mat);
-      mesh.castShadow = showy;
-      mesh.receiveShadow = showy;
-      mesh.userData.placedId = item.id;
-      if (item.faint) mesh.userData.faint = true;
-      mesh.userData.full = true;
-      mesh.raycast = treeRaycast;
-      const g = new THREE.Group();
-      g.position.set(item.pos[0], item.pos[1], item.pos[2]);
-      g.quaternion.set(item.quat[0], item.quat[1], item.quat[2], item.quat[3]);
-      g.add(mesh);
-      let ls: LineSegments2 | null = null;
-      if (lines && !showy) {
-        const lm = new LineMaterial({ color: COLORS.edge, linewidth: faint ? 1 : 1.35 });
-        if (cut) lm.clippingPlanes = [this.clipPlane];
-        lm.resolution.set(this.dom.clientWidth, this.dom.clientHeight);
-        ls = new LineSegments2(lines, lm);
-        if (faint) {
-          ls.material.transparent = true;
-          ls.material.opacity = 0.3;
-        }
-        g.add(ls);
-      }
-      const stencils: THREE.Mesh[] = [];
-      let cap: THREE.Mesh | undefined;
-      if (cut && !item.surface) {
-        // Stencil passes for the cut face, as for a single part: the cap is drawn where the plane is inside a solid.
-        // Not for a surface body, which encloses nothing and would upset the count for the parts around it.
-        for (const sm of this.stencilMaterials()) {
-          const stencil = new THREE.Mesh(geom, sm);
-          stencil.renderOrder = 1;
-          g.add(stencil);
-          stencils.push(stencil);
-        }
-        // The cut face, in the color of the part (the color of a part changes with a hover or a selection). The
-        // square is placed in the world at each frame, from the sphere around the part as the part now stands.
-        const capMat = this.capMaterial();
-        const square = new THREE.Mesh(CAP_QUAD, capMat);
-        square.matrixAutoUpdate = false;
-        square.frustumCulled = false;
-        square.raycast = () => {};
-        square.onBeforeRender = () => {
-          const sphere = mesh.geometry.boundingSphere!;
-          this.capMatrix(this.capCenter.copy(sphere.center).applyMatrix4(mesh.matrixWorld), sphere.radius, square.matrixWorld);
-          finishCap(capMat, mesh.material as THREE.MeshStandardMaterial);
-        };
-        g.add(square);
-        cap = square;
-      }
-      // A large assembly draws a part placed once by its size on screen too (applyDetail).
-      let box: THREE.Mesh | undefined;
-      if (large && !faint) {
-        box = new THREE.Mesh(boxOf(geom), mat);
-        box.castShadow = mesh.castShadow;
-        box.receiveShadow = mesh.receiveShadow;
-        box.visible = false;
-        box.userData.placedId = item.id; // picked as drawn: a part drawn as its box is found by its box
-        g.add(box);
-      }
-      group.add(g);
-      into?.set(item.id, { group: g, mesh, lines: ls, color, box, stencils, cap });
-    }
+    group.add(g);
+    into?.set(item.id, { group: g, mesh, lines: ls, color, box, stencils, cap });
   }
 
   private dropUnusedGeometry(): void {
@@ -2689,6 +2779,7 @@ export class Viewer {
   /** Show an assembly (the single part is hidden), or pass null to go back to the single part. */
   setAssembly(items: PlacedItem[] | null): void {
     this.lastPlaced = items;
+    this.placedIndex = null;
     const target = this.gizmoTarget;
     this.gizmo?.detach();
     this.setPlacedFaces([]);

@@ -66,7 +66,7 @@ import { bedChoices, bedFrame, onBed, packPlates } from "./printcheck.ts";
 import type { Mesh as TriSurface } from "./printcheck.ts";
 import { PRINTERS } from "./printers.ts";
 import { loadSettings, printBuildOf } from "./printui.ts";
-import { cutsByPart, findFits, roundFaces } from "./printmods.ts";
+import { cutsByPart, fitSteps, roundFaces } from "./printmods.ts";
 import type { Fit, FitPlacement, PrintChange, RoundFace } from "./printmods.ts";
 import { loadModelSettings, renderAsmPrint } from "./asmprint.ts";
 import type { AsmPrintState } from "./asmprint.ts";
@@ -216,6 +216,21 @@ export function purchaseRules(): PurchaseRules {
   return { ...PURCHASE_DEFAULTS, prefixes: parsePrefixes(localStorage.getItem(PREFIX_KEY) ?? "") };
 }
 
+/**
+ * The helpers of the model worker on cores of their own (modelpool.ts), and the number of triangles from which a piece's
+ * tests are shared among them. The helpers number two fewer than the cores, so that the window and the other programs
+ * keep cores of their own, and at most 8; meshes of fewer than 200,000 triangles take less time than handing them over.
+ * Conventions of this program; tests set others.
+ */
+function modelHelpers(): { helpers: number; from: number } {
+  const n = Number(localStorage.getItem("mill-model-helpers") ?? NaN);
+  const from = Number(localStorage.getItem("mill-parallel-from") ?? NaN);
+  return {
+    helpers: Number.isFinite(n) && n >= 0 ? Math.floor(n) : Math.max(0, Math.min(8, (navigator.hardwareConcurrency || 2) - 2)),
+    from: Number.isFinite(from) && from >= 0 ? from : 200000,
+  };
+}
+
 /** From this many solids on, an import asks which components to leave out before anything is placed (tests set fewer). */
 function chooseFrom(): number {
   const n = Number(localStorage.getItem("mill-choose-from"));
@@ -246,6 +261,22 @@ export function drawnAsPlaced(part: AsmPart): boolean {
   const features = part.doc.features;
   if (features.some((f) => f.type === "orient" && !f.suppressed)) return false;
   return /\.(step|stp|sldprt|sldasm|iges|igs)$/i.test(part.source ?? "") || features.some((f) => f.type === "import");
+}
+
+/**
+ * The milliseconds the search for round fits runs before the window takes a turn: a convention of this program, short
+ * enough that the window answers at once.
+ */
+const FIT_SLICE = 30;
+/** From this many placed parts on, the plan of a scaled model follows the drawing of the panel (a convention of this program). */
+const PLAN_LATER_FROM = 10000;
+
+/** A search for round fits, run a slice at a time: the gap searched for, the fits once found, the answer, and a stop. */
+interface FitSearch {
+  gap: number;
+  fits: Fit[] | null;
+  result: Promise<Fit[] | null>;
+  stop: () => void;
 }
 
 export class AssemblyUI {
@@ -621,6 +652,7 @@ export class AssemblyUI {
    * that the 3D Print panel of a large assembly opens without a wait. Stops once another assembly opens.
    */
   private async warmShapes(asm: AssemblyDocument): Promise<void> {
+    this.warmHulls(asm);
     let t = performance.now();
     for (const p of asm.parts) {
       if (this.asm !== asm) return;
@@ -631,6 +663,57 @@ export class AssemblyUI {
       }
     }
   }
+
+  /**
+   * The hull of each solid part placed in a sub-assembly (the outlines of a scaled model are hulls), found after the
+   * build by workers away from the window, so that the scaled model of a large assembly opens without a wait. A hull
+   * asked for before the workers are done is found at once (AssemblyUI.hullOf).
+   */
+  private warmHulls(asm: AssemblyDocument): void {
+    if (typeof Worker === "undefined") return;
+    const grouped = new Set(asm.instances.filter((i) => i.group && !i.hidden).map((i) => i.part));
+    const todo: { id: string; stamp: number; positions: Float32Array }[] = [];
+    for (const p of asm.parts) {
+      const b = this.built.get(p.id);
+      if (grouped.has(p.id) && b?.result.mesh && !b.result.surface && this.hullsCache.get(p.id)?.stamp !== b.stamp) todo.push({ id: p.id, stamp: b.stamp, positions: b.result.mesh.positions });
+    }
+    if (!todo.length) return;
+    // A share of about the same number of points for each worker, the largest parts first. The number of workers is
+    // a convention of this program: a few, so that the window and the other programs keep cores of their own.
+    const lanes = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 2));
+    const shares = Array.from({ length: Math.min(lanes, todo.length) }, () => ({ points: 0, parts: [] as typeof todo }));
+    for (const part of todo.sort((a, b) => b.positions.length - a.positions.length)) {
+      const share = shares.reduce((a, s) => (s.points < a.points ? s : a));
+      share.parts.push(part);
+      share.points += part.positions.length;
+    }
+    for (const share of shares) {
+      const stamps = new Map(share.parts.map((p) => [p.id, p.stamp]));
+      const worker = new Worker(new URL("./hullworker.ts", import.meta.url), { type: "module" });
+      worker.onmessage = (ev: MessageEvent) => {
+        worker.terminate();
+        if (this.asm !== asm) return;
+        for (const [id, corners] of ev.data as [string, Float32Array | null][]) {
+          const stamp = stamps.get(id)!;
+          if (this.built.get(id)?.stamp === stamp && this.hullsCache.get(id)?.stamp !== stamp) this.hullsCache.set(id, { stamp, corners });
+        }
+      };
+      worker.onerror = () => worker.terminate();
+      // A copy of the points of each part, handed over whole: the mesh stays with the view.
+      const parts = share.parts.map((p): [string, Float32Array] => [p.id, p.positions.slice()]);
+      worker.postMessage(parts, parts.map(([, p]) => p.buffer));
+    }
+  }
+
+  /** The corners of the hull of a part, found from its mesh as shown the first time they are needed. */
+  private hullOf = (id: string): Float32Array | null => {
+    const b = this.built.get(id);
+    const kept = this.hullsCache.get(id);
+    if (kept && b && kept.stamp === b.stamp) return kept.corners;
+    const corners = b?.result.mesh ? (convexHull(b.result.mesh.positions)?.positions ?? null) : null;
+    if (b) this.hullsCache.set(id, { stamp: b.stamp, corners });
+    return corners;
+  };
 
   /** The shape of a built part for a scaled model, found once for each build of the part; null for a part with no mesh. */
   private shapeOf(id: string): PartShape | null {
@@ -3120,37 +3203,91 @@ export class AssemblyUI {
     return { count, printed, hardware: sum(parts.filter((p) => this.isHardware(p))), bought: sum(parts.filter((p) => this.isPurchased(p) && !this.isHardware(p))) };
   }
 
-  /**
-   * The round fits between placed parts that are tighter than the gap of the print settings. Hardware from the library
-   * takes no part: a screw sits in its thread and a pin is pressed in on purpose.
-   */
-  private printFits(gap: number): Fit[] {
-    const asm = this.asm!;
-    const placed: FitPlacement[] = [];
-    for (const i of asm.instances) {
-      const part = i.hidden ? undefined : partOf(asm, i);
-      const b = this.built.get(i.part);
-      if (!part || !b || this.isHardware(part)) continue;
-      let kept = this.roundsCache.get(i.part);
-      if (!kept || kept.stamp !== b.stamp) {
-        kept = { stamp: b.stamp, rounds: roundFaces(b.result.faces, b.result.mesh) };
-        this.roundsCache.set(i.part, kept);
-      }
-      if (kept.rounds.length) placed.push({ inst: i.id, part: i.part, name: i.name, pos: i.pos, quat: i.quat, printed: !this.isPurchased(part), rounds: kept.rounds });
-    }
-    return findFits(placed, gap);
+  /** The search for the round fits that the panel shows: under way, or done (`fits`). */
+  private fitJob: FitSearch | null = null;
+
+  /** Stop the panel's search for round fits, if under way, and forget the search. */
+  private dropFits(): void {
+    this.fitJob?.stop();
+    this.fitJob = null;
   }
 
   /**
-   * The round fits of the open panel, found the first time the panel shows the printed parts: a scaled model needs
-   * none, and the search over a large assembly takes a while.
+   * A search for the round fits between placed parts that are tighter than `gap`. Hardware from the library takes no
+   * part: a screw sits in its thread and a pin is pressed in on purpose. The search runs at once until FIT_SLICE ms are
+   * spent, then a slice at a time between the window's other work, so that the window stays responsive through the
+   * search of a large assembly. `fits` holds the answer once found; the result is null for a search stopped early.
+   */
+  private searchFits(gap: number): FitSearch {
+    const asm = this.asm!;
+    let stopped = false;
+    let t = performance.now();
+    const goOn = async (): Promise<boolean> => {
+      await new Promise((r) => setTimeout(r, 0));
+      t = performance.now();
+      return !stopped;
+    };
+    const job: FitSearch = { gap, fits: null, result: Promise.resolve(null), stop: () => void (stopped = true) };
+    job.result = (async () => {
+      const placed: FitPlacement[] = [];
+      for (const i of asm.instances) {
+        if (performance.now() - t > FIT_SLICE && !(await goOn())) return null;
+        const part = i.hidden ? undefined : partOf(asm, i);
+        const b = this.built.get(i.part);
+        if (!part || !b || this.isHardware(part)) continue;
+        let kept = this.roundsCache.get(i.part);
+        if (!kept || kept.stamp !== b.stamp) {
+          kept = { stamp: b.stamp, rounds: roundFaces(b.result.faces, b.result.mesh) };
+          this.roundsCache.set(i.part, kept);
+        }
+        if (kept.rounds.length) placed.push({ inst: i.id, part: i.part, name: i.name, pos: i.pos, quat: i.quat, printed: !this.isPurchased(part), rounds: kept.rounds });
+      }
+      const steps = fitSteps(placed, gap);
+      for (;;) {
+        const r = steps.next();
+        if (r.done) return (job.fits = r.value);
+        if (performance.now() - t > FIT_SLICE && !(await goOn())) return null;
+      }
+    })();
+    return job;
+  }
+
+  /**
+   * The round fits of the open panel, searched for the first time the panel shows the printed parts: a scaled model
+   * needs none. The panel shows the search under way; showing the scaled model stops the search.
    */
   private findFits(): void {
     const st = this.printing;
-    if (!st || this.fitsFound || loadModelSettings().mode === "model") return;
-    const set = loadSettings();
-    st.fits = set.fits ? this.printFits(set.gap) : [];
+    if (!st) return;
+    if (loadModelSettings().mode === "model") {
+      if (this.fitJob && !this.fitJob.fits) {
+        this.dropFits();
+        this.fitsFound = false;
+      }
+      return;
+    }
+    if (this.fitsFound) return;
     this.fitsFound = true;
+    this.showFits(st);
+  }
+
+  /** Search for the round fits of the print settings, and show them in the panel once found. */
+  private showFits(st: AsmPrintState): void {
+    const set = loadSettings();
+    this.dropFits();
+    if (!set.fits) {
+      st.fits = [];
+      return;
+    }
+    const job = (this.fitJob = this.searchFits(set.gap));
+    st.fits = job.fits;
+    if (st.fits) return;
+    void job.result.then((fits) => {
+      if (!fits || this.printing !== st || this.fitJob !== job) return;
+      st.fits = fits;
+      this.paintFaces();
+      this.renderInspector();
+    });
   }
 
   /** Open the 3D Print panel of the assembly: the changes for printing, the round fits, and the export on plates. */
@@ -3168,23 +3305,52 @@ export class AssemblyUI {
     this.fitsFound = false;
     this.findFits();
     this.applySelection();
-    this.replan();
     this.render();
-    this.paintFaces();
+    this.planSoon();
+  }
+
+  /** A plan asked for and not yet begun (AssemblyUI.planSoon). */
+  private planPending = false;
+
+  /**
+   * The plan again. In a large assembly the plan takes a second or two, and follows once the panel has been drawn:
+   * the panel answers a click at once, and keeps the last plan until then, or says that the plan is under way. A
+   * smaller assembly is planned at once, as are the printed parts, which need no plan.
+   */
+  private planSoon(): void {
+    const st = this.printing;
+    if (!st || loadModelSettings().mode !== "model" || (this.asm?.instances.length ?? 0) < PLAN_LATER_FROM) {
+      this.replan();
+      this.paintFaces();
+      this.renderInspector();
+      return;
+    }
+    this.renderInspector();
+    if (this.planPending) return;
+    this.planPending = true;
+    // The frame is drawn between the two calls, with the panel as it is now.
+    requestAnimationFrame(() =>
+      setTimeout(() => {
+        this.planPending = false;
+        if (this.printing !== st) return;
+        this.replan();
+        this.paintFaces();
+        this.renderInspector();
+      }, 0),
+    );
   }
 
   /** The 3D Print panel gives way to another tool: the parts a scaled model left out come back to full strength. */
   private dropPrint(): void {
     this.printing = null;
-    if (this.modelLeft) {
-      this.modelLeft = null;
-      this.show();
-    }
+    this.dropFits();
+    if (this.modelLeft) this.leave(null);
   }
 
   closePrint(): void {
     if (!this.printing) return;
     this.printing = null;
+    this.dropFits();
     this.replan();
     this.paintFaces();
     this.renderInspector();
@@ -3225,16 +3391,7 @@ export class AssemblyUI {
       if (shape) shapes.set(p.id, shape);
     }
     const printer = PRINTERS.find((q) => q.id === loadSettings().printer)!;
-    // The corners of the hull of a part, found from its mesh as shown the first time an outline asks for them.
-    const hullOf = (id: string): Float32Array | null => {
-      const b = this.built.get(id);
-      const kept = this.hullsCache.get(id);
-      if (kept && b && kept.stamp === b.stamp) return kept.corners;
-      const corners = b?.result.mesh ? (convexHull(b.result.mesh.positions)?.positions ?? null) : null;
-      if (b) this.hullsCache.set(id, { stamp: b.stamp, corners });
-      return corners;
-    };
-    return planModel(this.modelItems(), shapes, asm.groups ?? [], asm.name || "Assembly", loadModelSettings(), printer.bed, hullOf);
+    return planModel(this.modelItems(), shapes, asm.groups ?? [], asm.name || "Assembly", loadModelSettings(), printer.bed, this.hullOf);
   }
 
   /** The plan of the scaled model again, while the panel shows the model; the parts left out are drawn faint. */
@@ -3249,14 +3406,29 @@ export class AssemblyUI {
       left = new Set(this.asm!.instances.filter((i) => !i.hidden && !kept.has(i.id)).map((i) => i.id));
     }
     const same = left === this.modelLeft || (!!left && !!this.modelLeft && left.size === this.modelLeft.size && [...left].every((id) => this.modelLeft!.has(id)));
+    if (!same) this.leave(left);
+  }
+
+  /**
+   * The parts a scaled model leaves out, drawn faint (null: none). Only the parts that change are drawn again: the
+   * whole scene of a large assembly takes seconds to make.
+   */
+  private leave(left: Set<string> | null): void {
+    const before = this.modelLeft;
     this.modelLeft = left;
-    if (!same) this.show();
+    if (this.editing) return this.show();
+    const faint = new Map<string, boolean>();
+    for (const id of left ?? []) if (!before?.has(id)) faint.set(id, true);
+    const back = new Set([...(before ?? [])].filter((id) => !left?.has(id)));
+    // A part that comes back stays faint if the user made the part faint.
+    if (back.size) for (const i of this.asm?.instances ?? []) if (back.has(i.id)) faint.set(i.id, !!i.faint);
+    this.deps.viewer.setPlacedFaint(faint);
   }
 
   /** The faces that the print loosens for a fit, marked while the panel is open. */
   private printMarks(): { id: string; start: number; count: number; color: number }[] {
     if (!this.printing) return [];
-    return this.printing.fits.flatMap((f) => {
+    return (this.printing.fits ?? []).flatMap((f) => {
       const inst = f.side === "bore" ? f.bore.inst : f.shaft.inst;
       return this.mark(inst, this.facesOf(inst).find((x) => x.id === f.face), COLORS.select);
     });
@@ -3268,8 +3440,7 @@ export class AssemblyUI {
     renderAsmPrint(el, this.printing!, set, loadModelSettings(), {
       changed: (refit) => {
         if (refit && this.printing) {
-          const now = loadSettings();
-          this.printing.fits = now.fits ? this.printFits(now.gap) : [];
+          this.showFits(this.printing);
           this.paintFaces();
         }
         this.renderInspector();
@@ -3278,9 +3449,7 @@ export class AssemblyUI {
       close: () => this.closePrint(),
       modelChanged: () => {
         this.findFits();
-        this.replan();
-        this.paintFaces();
-        this.renderInspector();
+        this.planSoon();
       },
       exportModel: () => void this.exportModel(),
     });
@@ -3304,7 +3473,9 @@ export class AssemblyUI {
         st.busy = true;
         this.renderInspector();
       }
-      const fits = set.fits ? this.printFits(set.gap) : [];
+      // The fits are found again for the assembly as it is now, a slice at a time.
+      if (set.fits) this.deps.toast("Looking for round fits between the placed parts", 600000);
+      const fits = set.fits ? ((await this.searchFits(set.gap).result) ?? []) : [];
       const cuts = cutsByPart(fits);
       const objects: { name: string; mesh: TriMesh; size: [number, number] }[] = [];
       const sizes: [number, number][] = [];
@@ -3359,6 +3530,23 @@ export class AssemblyUI {
     const asm = this.asm;
     const st = this.printing;
     if (!asm) return;
+    // The note of progress names the step and the time since the export began, renewed each second so that a long step
+    // shows the work going on.
+    const began = performance.now();
+    let status = "";
+    const elapsed = () => {
+      const s = Math.round((performance.now() - began) / 1000);
+      return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`;
+    };
+    const say = (text?: string) => {
+      if (text !== undefined) status = text;
+      if (status) this.deps.toast(`${status} (${elapsed()})`, 600000);
+    };
+    let tick: ReturnType<typeof setInterval> | undefined;
+    const quiet = () => {
+      clearInterval(tick);
+      tick = undefined;
+    };
     try {
       const set = loadSettings();
       const mset = loadModelSettings();
@@ -3369,21 +3557,29 @@ export class AssemblyUI {
         st.busy = true;
         this.renderInspector();
       }
+      tick = setInterval(() => say(), 1000);
       // The meshes of parts for the model: a part much smaller than the model's tolerance asks for is meshed again from
-      // its solid, a few at a time, for a lighter mesh; the others, and a part with no solid, keep the mesh shown.
+      // its solid, a few at a time, for a lighter mesh; the others, and a part with no solid, keep the mesh shown. The
+      // desktop app meshes as many batches at once as it has helper kernels.
       const parts = new Map(asm.parts.map((p) => [p.id, p]));
       const meshesOf = async (ids: string[], what: string): Promise<Map<string, TriSurface>> => {
         const meshes = new Map<string, TriSurface>();
         const again = ids.map((id) => ({ id, tolerance: remeshTolerance(plan.shapes.get(id)!, plan.scale) })).filter((r) => r.tolerance !== null);
         const BATCH = 20;
-        for (let k = 0; k < again.length; k += BATCH) {
-          if (again.length > BATCH) this.deps.toast(`Meshing ${what} ${k + 1} of ${again.length} for the model`, 600000);
-          const batch = again.slice(k, k + BATCH);
-          const got = await this.deps.kernel.modelMeshes(batch.map((r) => ({ key: r.id, features: parts.get(r.id)!.doc.features, tolerance: r.tolerance! })), MODEL_ANGLE);
-          batch.forEach((r, j) => {
-            if (got[j]?.indices.length) meshes.set(r.id, got[j]!);
-          });
-        }
+        let next = 0;
+        let done = 0;
+        const lane = async () => {
+          while (next < again.length) {
+            const batch = again.slice(next, (next += BATCH));
+            say(`Meshing ${what} ${Math.min(again.length, done + 1)} of ${again.length} for the model`);
+            const got = await this.deps.kernel.modelMeshes(batch.map((r) => ({ key: r.id, features: parts.get(r.id)!.doc.features, tolerance: r.tolerance! })), MODEL_ANGLE);
+            batch.forEach((r, j) => {
+              if (got[j]?.indices.length) meshes.set(r.id, got[j]!);
+            });
+            done += batch.length;
+          }
+        };
+        await Promise.all(Array.from({ length: this.deps.kernel.lanes }, lane));
         for (const id of ids) {
           const m = this.built.get(id)?.result.mesh;
           if (!meshes.has(id) && m) meshes.set(id, { positions: m.positions, indices: m.indices });
@@ -3411,17 +3607,19 @@ export class AssemblyUI {
           worker.onmessage = (ev: MessageEvent) => {
             const r = ev.data;
             if (r.kind === "progress") {
-              if (r.of > 1) this.deps.toast(`Making piece ${r.piece + 1} of ${r.of} of the model`, 600000);
+              const STEP: Record<string, string> = { mesh: "lightening the meshes of the parts", solids: "finding the parts that hold together", join: "joining parts and filling gaps", lay: "laying the pieces on the bed" };
+              say(r.step === "file" ? "Making the model: writing the file" : `Making the model${r.of > 1 ? `, piece ${r.piece + 1} of ${r.of}` : ""}: ${STEP[r.step] ?? r.step}`);
             } else if (r.kind === "need") {
               meshesOf(r.parts, "joining part").then((got) => worker.postMessage({ kind: "meshes", meshes: [...got] }), reject);
             } else if (r.kind === "done") resolve(r);
             else reject(new Error(r.message));
           };
           worker.onerror = (ev) => reject(new Error(ev.message || "The model could not be made"));
-          worker.postMessage({ job, bed: [printer.bed[0], printer.bed[1]], title: `${asm.name || "Assembly"} at 1:${ratio}` });
+          worker.postMessage({ job, bed: [printer.bed[0], printer.bed[1]], title: `${asm.name || "Assembly"} at 1:${ratio}`, ...modelHelpers() });
         });
       } finally {
         worker.terminate();
+        quiet();
       }
       const { pieces, plates, data, dropped, cut, joined, bars } = out;
       const large = pieces.filter((m) => !m.fits).length;
@@ -3452,8 +3650,10 @@ export class AssemblyUI {
         );
       }
     } catch (err: any) {
+      quiet();
       this.deps.toast(String(err?.message ?? err), 5200);
     } finally {
+      quiet();
       if (st) st.busy = false;
       if (this.printing) this.renderInspector();
     }

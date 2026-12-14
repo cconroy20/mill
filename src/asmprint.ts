@@ -42,7 +42,8 @@ export function saveModelSettings(m: ModelPanel): void {
 }
 
 export interface AsmPrintState {
-  fits: Fit[];
+  /** The round fits found, or null while the search is under way. */
+  fits: Fit[] | null;
   busy: boolean;
   /** The placements that go on the plates, the distinct parts among them, and the pieces left out. */
   counts: { printed: number; distinct: number; hardware: number; bought: number };
@@ -127,12 +128,13 @@ export function renderAsmPrint(el: HTMLElement, st: AsmPrintState, set: Settings
     const list = h("div", { class: "printchanges", "data-key": "aprint-fitlist" });
     const unit = getLengthUnit();
     const dia = (r: number) => `⌀${fmtLen(2 * r, 3)}`;
-    for (const f of st.fits.slice(0, LISTED)) {
+    if (!st.fits) list.append(h("div", { class: "printchange" }, h("span", { class: "dots" }, "Looking for round fits between the placed parts")));
+    for (const f of (st.fits ?? []).slice(0, LISTED)) {
       const what = f.side === "bore" ? `hole of ${f.bore.name} ${dia(f.bore.r)} → ${dia(f.cut.r)} ${unit}` : `${f.shaft.name} ${dia(f.shaft.r)} → ${dia(f.cut.r)} ${unit}`;
       list.append(h("div", { class: "printchange" }, `${f.shaft.name} in ${f.bore.name}: ${what}`));
     }
-    if (st.fits.length > LISTED) list.append(h("div", { class: "printchange" }, `and ${st.fits.length - LISTED} more`));
-    if (!st.fits.length) list.append(h("div", { class: "printchange" }, "No round fit is tighter than the gap"));
+    if (st.fits && st.fits.length > LISTED) list.append(h("div", { class: "printchange" }, `and ${st.fits.length - LISTED} more`));
+    if (st.fits && !st.fits.length) list.append(h("div", { class: "printchange" }, "No round fit is tighter than the gap"));
     el.append(list);
   }
 
@@ -200,7 +202,7 @@ function renderModel(el: HTMLElement, st: AsmPrintState, set: Settings, mset: Mo
         ? `At 1:${fmtNum(plan.ratio, 2)} the model measures ${size} mm, in ${pieces}, with ${what}.${left.length ? ` Left out: ${joinAnd(left)}.` : ""}${thick}${outlined}`
         : `At 1:${fmtNum(plan.ratio, 2)} no part is large enough to print.${left.length ? ` Left out: ${joinAnd(left)}.` : ""}`),
     );
-  }
+  } else el.append(h("div", { class: "note", "data-key": "aprint-planning" }, h("span", { class: "dots" }, "Planning the scaled model")));
 
   el.append(h("h4", {}, "Parts"));
   el.append(number("minSize", "Smallest part", "mm", "The model leaves out the parts shorter than this at its scale", (v) => v > 0 && v <= 100));

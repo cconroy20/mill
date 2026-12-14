@@ -293,6 +293,9 @@ export interface Fit {
   cut: FitCut;
 }
 
+/** The faces fitSteps handles between pauses. */
+const STEP = 2000;
+
 /**
  * The round fits between placed parts that are tighter than `gap` (mm, the gap wanted between the faces): a hole and a
  * shaft on one center line, of nearly one radius (the shaft at most 10 percent larger), that overlap along the line. At
@@ -300,6 +303,20 @@ export interface Fit {
  * is turned down. Each fit is found once.
  */
 export function findFits(placed: FitPlacement[], gap: number): Fit[] {
+  const steps = fitSteps(placed, gap);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/**
+ * The search of findFits in steps: the search pauses (yields) after each STEP faces, so that a caller can spread the
+ * search of a large assembly over time and keep the window responsive. The value at the end is the fits.
+ */
+export function* fitSteps(placed: FitPlacement[], gap: number): Generator<void, Fit[], void> {
+  // A count of the faces handled, for the pauses.
+  let n = 0;
   interface World {
     at: FitPlacement;
     f: RoundFace;
@@ -314,6 +331,7 @@ export function findFits(placed: FitPlacement[], gap: number): Fit[] {
       const p = add3(rotate(at.quat, f.p), at.pos);
       const d = unit(rotate(at.quat, f.d));
       all.push({ at, f, p, d, t0: f.t0, t1: f.t1 });
+      if (++n % STEP === 0) yield;
     }
   }
   // The faces grouped by the line they lie on: by direction (either way along the line) and by the point of the line
@@ -327,6 +345,7 @@ export function findFits(placed: FitPlacement[], gap: number): Fit[] {
   const foot = (p: V3, d: V3): V3 => sub(p, [d[0] * dot(p, d), d[1] * dot(p, d), d[2] * dot(p, d)]);
   const grid = new Map<string, World[]>();
   for (const w of all) {
+    if (++n % STEP === 0) yield;
     if (w.f.bore) continue;
     const d = canon(w.d);
     const key = lineKey(d, foot(w.p, d));
@@ -338,6 +357,7 @@ export function findFits(placed: FitPlacement[], gap: number): Fit[] {
   const near: V3[] = [];
   for (const a of [-1, 0, 1]) for (const b of [-1, 0, 1]) for (const c of [-1, 0, 1]) near.push([a, b, c]);
   for (const bore of all) {
+    if (++n % STEP === 0) yield;
     if (!bore.f.bore) continue;
     const d = canon(bore.d);
     const q = foot(bore.p, d);

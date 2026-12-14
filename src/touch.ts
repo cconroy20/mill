@@ -188,7 +188,8 @@ export function nearPoints(m: Mesh, a: Shell, b: Shell, r: number, boxA = shellB
 
 /**
  * Each pair of a triangle of shell a and a triangle of shell b whose boxes come within `r`, handed to `visit` until
- * `visit` answers true; the answer is true if `visit` did.
+ * `visit` answers true; the answer is true if `visit` did. The triangles and their boxes are kept in typed arrays, so
+ * that a large shell makes little work for the garbage collector and takes little of the memory that scripts share.
  */
 function nearTriangles(m: Mesh, a: Shell, b: Shell, r: number, boxA: Box, boxB: Box, visit: (t: [P, P, P], u: [P, P, P]) => boolean): boolean {
   // The region where both shells are, grown by r: only triangles that reach into it can meet.
@@ -199,49 +200,71 @@ function nearTriangles(m: Mesh, a: Shell, b: Shell, r: number, boxA: Box, boxB: 
     hi[k] = Math.min(boxA.hi[k], boxB.hi[k]) + r;
     if (lo[k] > hi[k]) return false;
   }
-  const near = (s: Shell): { t: [P, P, P]; lo: P; hi: P }[] => {
-    const out: { t: [P, P, P]; lo: P; hi: P }[] = [];
+  const p = m.positions;
+  const ix = m.indices;
+  /**
+   * The triangles of the shell that reach into the region, in order: the index of each triangle's first corner, and the
+   * triangle's box grown by r (lo, then hi).
+   */
+  const near = (s: Shell): { at: Int32Array; box: Float64Array } => {
+    const at = new Int32Array(s.count / 3);
+    const box = new Float64Array(2 * s.count);
+    let n = 0;
     for (let k = s.start; k < s.start + s.count; k += 3) {
-      const t: [P, P, P] = [corner(m, m.indices[k]), corner(m, m.indices[k + 1]), corner(m, m.indices[k + 2])];
-      const tlo: P = [Math.min(t[0][0], t[1][0], t[2][0]) - r, Math.min(t[0][1], t[1][1], t[2][1]) - r, Math.min(t[0][2], t[1][2], t[2][2]) - r];
-      const thi: P = [Math.max(t[0][0], t[1][0], t[2][0]) + r, Math.max(t[0][1], t[1][1], t[2][1]) + r, Math.max(t[0][2], t[1][2], t[2][2]) + r];
-      if (tlo[0] > hi[0] || thi[0] < lo[0] || tlo[1] > hi[1] || thi[1] < lo[1] || tlo[2] > hi[2] || thi[2] < lo[2]) continue;
-      out.push({ t, lo: tlo, hi: thi });
+      const i0 = 3 * ix[k], i1 = 3 * ix[k + 1], i2 = 3 * ix[k + 2];
+      const x0 = Math.min(p[i0], p[i1], p[i2]) - r, x1 = Math.max(p[i0], p[i1], p[i2]) + r;
+      const y0 = Math.min(p[i0 + 1], p[i1 + 1], p[i2 + 1]) - r, y1 = Math.max(p[i0 + 1], p[i1 + 1], p[i2 + 1]) + r;
+      const z0 = Math.min(p[i0 + 2], p[i1 + 2], p[i2 + 2]) - r, z1 = Math.max(p[i0 + 2], p[i1 + 2], p[i2 + 2]) + r;
+      if (x0 > hi[0] || x1 < lo[0] || y0 > hi[1] || y1 < lo[1] || z0 > hi[2] || z1 < lo[2]) continue;
+      at[n] = k;
+      const o = 6 * n++;
+      box[o] = x0;
+      box[o + 1] = y0;
+      box[o + 2] = z0;
+      box[o + 3] = x1;
+      box[o + 4] = y1;
+      box[o + 5] = z1;
     }
-    return out;
+    return { at: at.subarray(0, n), box: box.subarray(0, 6 * n) };
   };
+  const tri = (k: number): [P, P, P] => [corner(m, ix[k]), corner(m, ix[k + 1]), corner(m, ix[k + 2])];
   const ta = near(a);
-  if (!ta.length) return false;
+  if (!ta.at.length) return false;
   const tb = near(b);
-  if (!tb.length) return false;
-  // The triangles of b in a grid over the region, approximately as many cells as triangles, each triangle in each cell its box meets.
+  const nb = tb.at.length;
+  if (!nb) return false;
+  // The triangles of b in a grid over the region, approximately as many cells as triangles: each triangle in each cell
+  // its box meets, the triangles of a cell in their order (from head[c] up to head[c + 1] in `list`).
   const size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
-  const cell = Math.max(Math.cbrt((size[0] * size[1] * size[2]) / Math.max(tb.length, 1)), Math.max(...size) / 256, r, 1e-9);
+  const cell = Math.max(Math.cbrt((size[0] * size[1] * size[2]) / Math.max(nb, 1)), Math.max(...size) / 256, r, 1e-9);
   const dim = size.map((v) => Math.max(1, Math.ceil(v / cell)));
   const at = (v: number, k: number) => Math.min(dim[k] - 1, Math.max(0, Math.floor((v - lo[k]) / cell)));
-  const grid = new Map<number, number[]>();
-  tb.forEach((t, j) => {
-    for (let x = at(t.lo[0], 0); x <= at(t.hi[0], 0); x++)
-      for (let y = at(t.lo[1], 1); y <= at(t.hi[1], 1); y++)
-        for (let z = at(t.lo[2], 2); z <= at(t.hi[2], 2); z++) {
-          const key = (x * dim[1] + y) * dim[2] + z;
-          const list = grid.get(key);
-          if (list) list.push(j);
-          else grid.set(key, [j]);
-        }
-  });
-  const seen = new Int32Array(tb.length).fill(-1);
-  for (let i = 0; i < ta.length; i++) {
-    const t = ta[i];
-    for (let x = at(t.lo[0], 0); x <= at(t.hi[0], 0); x++)
-      for (let y = at(t.lo[1], 1); y <= at(t.hi[1], 1); y++)
-        for (let z = at(t.lo[2], 2); z <= at(t.hi[2], 2); z++) {
-          for (const j of grid.get((x * dim[1] + y) * dim[2] + z) ?? []) {
+  const B = tb.box;
+  const head = new Int32Array(dim[0] * dim[1] * dim[2] + 1);
+  const cellsOf = (j: number, each: (c: number) => void) => {
+    const x1 = at(B[6 * j + 3], 0), y1 = at(B[6 * j + 4], 1), z1 = at(B[6 * j + 5], 2);
+    for (let x = at(B[6 * j], 0); x <= x1; x++) for (let y = at(B[6 * j + 1], 1); y <= y1; y++) for (let z = at(B[6 * j + 2], 2); z <= z1; z++) each((x * dim[1] + y) * dim[2] + z);
+  };
+  for (let j = 0; j < nb; j++) cellsOf(j, (c) => head[c + 1]++);
+  for (let c = 1; c < head.length; c++) head[c] += head[c - 1];
+  const list = new Int32Array(head[head.length - 1]);
+  const fill = head.slice(0, head.length - 1);
+  for (let j = 0; j < nb; j++) cellsOf(j, (c) => (list[fill[c]++] = j));
+  const A = ta.box;
+  const seen = new Int32Array(nb).fill(-1);
+  for (let i = 0; i < ta.at.length; i++) {
+    const tlo0 = A[6 * i], tlo1 = A[6 * i + 1], tlo2 = A[6 * i + 2], thi0 = A[6 * i + 3], thi1 = A[6 * i + 4], thi2 = A[6 * i + 5];
+    let t: [P, P, P] | null = null;
+    for (let x = at(tlo0, 0); x <= at(thi0, 0); x++)
+      for (let y = at(tlo1, 1); y <= at(thi1, 1); y++)
+        for (let z = at(tlo2, 2); z <= at(thi2, 2); z++) {
+          const c = (x * dim[1] + y) * dim[2] + z;
+          for (let q = head[c]; q < head[c + 1]; q++) {
+            const j = list[q];
             if (seen[j] === i) continue;
             seen[j] = i;
-            const u = tb[j];
-            if (u.lo[0] > t.hi[0] + r || u.hi[0] < t.lo[0] - r || u.lo[1] > t.hi[1] + r || u.hi[1] < t.lo[1] - r || u.lo[2] > t.hi[2] + r || u.hi[2] < t.lo[2] - r) continue;
-            if (visit(t.t, u.t)) return true;
+            if (B[6 * j] > thi0 + r || B[6 * j + 3] < tlo0 - r || B[6 * j + 1] > thi1 + r || B[6 * j + 4] < tlo1 - r || B[6 * j + 2] > thi2 + r || B[6 * j + 5] < tlo2 - r) continue;
+            if (visit((t ??= tri(ta.at[i])), tri(tb.at[j]))) return true;
           }
         }
   }
@@ -317,17 +340,51 @@ function contains(m: Mesh, shells: Shell[], boxes: Box[], o: number, q: number):
 export function shellGroups(m: Mesh, shells: Shell[], r: number): number[] {
   const boxes = shells.map((s) => shellBox(m, s));
   const up = shells.map((_, i) => i);
+  return groupsOf(up, joinPairs(m, shells, boxes, r, nearPairs(boxes, r), up));
+}
+
+/** The pairs of shells whose boxes, grown by r, overlap (i, j in turn), in the order of the sweep: the pairs shellGroups tests. */
+export function nearPairs(boxes: Box[], r: number): Int32Array {
+  const out: number[] = [];
+  sweep(boxes, r, (i, j) => out.push(i, j));
+  return Int32Array.from(out);
+}
+
+/**
+ * Of the pairs (i, j in turn), those whose shells come closer than r or lie one inside the other, as pairs again. `up`
+ * holds the groups joined so far (a forest: each shell points to another of its group, a root to itself) and takes
+ * each pair found; a pair already in one group is not tested. The pairs may be shared among several workers, each with
+ * a forest of its own: the groups the pairs make come out the same (groupsOf).
+ */
+export function joinPairs(m: Mesh, shells: Shell[], boxes: Box[], r: number, pairs: ArrayLike<number>, up: number[]): Int32Array {
   const find = (i: number): number => {
     while (up[i] !== i) i = up[i] = up[up[i]];
     return i;
   };
-  // Pairs whose boxes, grown by r, overlap.
-  sweep(boxes, r, (i, j) => {
-    if (find(i) === find(j)) return;
-    if (shellsTouch(m, shells[i], shells[j], r, boxes[i], boxes[j]) || contains(m, shells, boxes, i, j) || contains(m, shells, boxes, j, i)) up[find(i)] = find(j);
-  });
+  const out: number[] = [];
+  for (let k = 0; k < pairs.length; k += 2) {
+    const i = pairs[k], j = pairs[k + 1];
+    if (find(i) === find(j)) continue;
+    if (shellsTouch(m, shells[i], shells[j], r, boxes[i], boxes[j]) || contains(m, shells, boxes, i, j) || contains(m, shells, boxes, j, i)) {
+      up[find(i)] = find(j);
+      out.push(i, j);
+    }
+  }
+  return Int32Array.from(out);
+}
+
+/**
+ * The group of each shell from the pairs that join shells (i, j in turn), numbered from 0 in the order of the first
+ * shell of each group. `up` is a forest of the shells (joinPairs), here joined by the pairs as well.
+ */
+export function groupsOf(up: number[], pairs: ArrayLike<number>): number[] {
+  const find = (i: number): number => {
+    while (up[i] !== i) i = up[i] = up[up[i]];
+    return i;
+  };
+  for (let k = 0; k < pairs.length; k += 2) up[find(pairs[k])] = find(pairs[k + 1]);
   const label = new Map<number, number>();
-  return shells.map((_, i) => {
+  return up.map((_, i) => {
     const root = find(i);
     if (!label.has(root)) label.set(root, label.size);
     return label.get(root)!;
@@ -342,9 +399,19 @@ export function shellGroups(m: Mesh, shells: Shell[], r: number): number[] {
  * stand in a grid across the ray, so that a ray meets only the triangles of its cell.
  */
 export function buriedFaces(m: Mesh, shells: Shell[], gap: number, spacing = 1): Float32Array {
+  const out = new Float32Array(m.indices.length / 3);
+  buriedRange(m, shells, gap, spacing)?.(0, out.length, out);
+  return out;
+}
+
+/**
+ * The work of buriedFaces made ready for a mesh: a function that finds the share of each triangle t from `from` up to
+ * `to` and puts the share in out[t - from], so that the triangles may be shared among several workers.
+ * Null where no triangle can be buried (fewer than two shells, or no shell near another).
+ */
+export function buriedRange(m: Mesh, shells: Shell[], gap: number, spacing = 1): ((from: number, to: number, out: Float32Array) => void) | null {
   const nt = m.indices.length / 3;
-  const out = new Float32Array(nt);
-  if (shells.length < 2) return out;
+  if (shells.length < 2) return null;
   const p = m.positions;
   const ix = m.indices;
   const boxes = shells.map((s) => shellBox(m, s));
@@ -363,7 +430,7 @@ export function buriedFaces(m: Mesh, shells: Shell[], gap: number, spacing = 1):
       near[order[y]].push(order[x]);
     }
   }
-  if (near.every((n) => !n.length)) return out;
+  if (near.every((n) => !n.length)) return null;
   // The direction of the rays, off the axes, and two directions across the rays.
   const d: P = [0.8017837, 0.5345225, 0.2672612];
   const u0 = cross(d, [0, 0, 1]);
@@ -452,27 +519,28 @@ export function buriedFaces(m: Mesh, shells: Shell[], gap: number, spacing = 1):
     for (const o of held) if (crossings[o] % 2 === 1) return true;
     return false;
   };
-  for (let t = 0; t < nt; t++) {
-    const s = shellOf[t];
-    if (s < 0 || !near[s].length) continue;
-    const a = 3 * ix[3 * t], b = 3 * ix[3 * t + 1], c = 3 * ix[3 * t + 2];
-    const e1x = p[b] - p[a], e1y = p[b + 1] - p[a + 1], e1z = p[b + 2] - p[a + 2];
-    const e2x = p[c] - p[a], e2y = p[c + 1] - p[a + 1], e2z = p[c + 2] - p[a + 2];
-    const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-    const nl = Math.hypot(nx, ny, nz);
-    if (!(nl > 0)) continue;
-    const ox = p[a] + (gap * nx) / nl, oy = p[a + 1] + (gap * ny) / nl, oz = p[a + 2] + (gap * nz) / nl;
-    // The points: the middles of the n x n smaller triangles of equal area that split the triangle.
-    const longest = Math.max(Math.hypot(e1x, e1y, e1z), Math.hypot(e2x, e2y, e2z), Math.hypot(e2x - e1x, e2y - e1y, e2z - e1z));
-    const n = Math.min(8, Math.max(1, Math.ceil(longest / spacing)));
-    let hits = 0;
-    for (let i = 0; i < n; i++)
-      for (let j = 0; i + j < n; j++)
-        for (const [bi, bj] of i + j < n - 1 ? [[i + 1 / 3, j + 1 / 3], [i + 2 / 3, j + 2 / 3]] : [[i + 1 / 3, j + 1 / 3]]) {
-          const su = bi / n, sv = bj / n;
-          if (inside(ox + su * e1x + sv * e2x, oy + su * e1y + sv * e2y, oz + su * e1z + sv * e2z, s)) hits++;
-        }
-    out[t] = hits / (n * n);
-  }
-  return out;
+  return (from, to, out) => {
+    for (let t = from; t < to; t++) {
+      const s = shellOf[t];
+      if (s < 0 || !near[s].length) continue;
+      const a = 3 * ix[3 * t], b = 3 * ix[3 * t + 1], c = 3 * ix[3 * t + 2];
+      const e1x = p[b] - p[a], e1y = p[b + 1] - p[a + 1], e1z = p[b + 2] - p[a + 2];
+      const e2x = p[c] - p[a], e2y = p[c + 1] - p[a + 1], e2z = p[c + 2] - p[a + 2];
+      const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+      const nl = Math.hypot(nx, ny, nz);
+      if (!(nl > 0)) continue;
+      const ox = p[a] + (gap * nx) / nl, oy = p[a + 1] + (gap * ny) / nl, oz = p[a + 2] + (gap * nz) / nl;
+      // The points: the middles of the n x n smaller triangles of equal area that split the triangle.
+      const longest = Math.max(Math.hypot(e1x, e1y, e1z), Math.hypot(e2x, e2y, e2z), Math.hypot(e2x - e1x, e2y - e1y, e2z - e1z));
+      const n = Math.min(8, Math.max(1, Math.ceil(longest / spacing)));
+      let hits = 0;
+      for (let i = 0; i < n; i++)
+        for (let j = 0; i + j < n; j++)
+          for (const [bi, bj] of i + j < n - 1 ? [[i + 1 / 3, j + 1 / 3], [i + 2 / 3, j + 2 / 3]] : [[i + 1 / 3, j + 1 / 3]]) {
+            const su = bi / n, sv = bj / n;
+            if (inside(ox + su * e1x + sv * e2x, oy + su * e1y + sv * e2y, oz + su * e1z + sv * e2z, s)) hits++;
+          }
+      out[t - from] = hits / (n * n);
+    }
+  };
 }

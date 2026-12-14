@@ -499,10 +499,35 @@ export class Kernel {
   }
   /**
    * The solids of parts of an assembly meshed for a scaled model, each at its chord `tolerance` (mm), with facets
-   * at most `angle` (radians) apart. `key` names the part as given to buildPart; null where a part has no solid.
+   * at most `angle` (radians) apart. `key` names the part as given to buildPart; null where a part has no solid. With
+   * helper kernels, each part is meshed by the helper that built the part and holds its solid, the helpers side by side.
    */
-  modelMeshes(parts: { key: string; features: Feature[]; tolerance: number }[], angle: number): Promise<({ key: string; positions: Float32Array; indices: Uint32Array } | null)[]> {
-    return this.call("modelMeshes", { parts, angle });
+  async modelMeshes(parts: { key: string; features: Feature[]; tolerance: number }[], angle: number): Promise<({ key: string; positions: Float32Array; indices: Uint32Array } | null)[]> {
+    type Got = ({ key: string; positions: Float32Array; indices: Uint32Array } | null)[];
+    if (!this.helpers.length) return this.call<Got>("modelMeshes", { parts, angle });
+    // A part no helper has built goes to the helper with the least to do.
+    const byLane = new Map<number, number[]>();
+    parts.forEach((p, k) => {
+      let lane = this.home.get(p.key);
+      if (lane === undefined) {
+        lane = 0;
+        for (let h = 1; h < this.helpers.length; h++) if (this.load[h] < this.load[lane]) lane = h;
+      }
+      (byLane.get(lane) ?? byLane.set(lane, []).get(lane)!).push(k);
+    });
+    const out: Got = parts.map(() => null);
+    await Promise.all(
+      [...byLane].map(async ([lane, ks]) => {
+        this.load[lane]++;
+        try {
+          const got = await this.call<Got>("modelMeshes", { parts: ks.map((k) => parts[k]), angle }, lane);
+          ks.forEach((k, j) => (out[k] = got[j]));
+        } finally {
+          this.load[lane]--;
+        }
+      }),
+    );
+    return out;
   }
   dxfFace(faceId: number): Promise<string> {
     return this.call("dxfFace", { faceId });

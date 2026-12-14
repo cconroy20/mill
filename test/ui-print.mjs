@@ -299,6 +299,8 @@ await step("a scaled model: hardware and parts too small are left out and drawn 
     ] };
   await page.evaluate((text) => window.mill.runCommand("open-document", { name: "bench.millasm", text, path: null }), JSON.stringify(model));
   await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.name === "bench" && window.mill.viewer.placed.size === 6, null, { timeout: 60000 }); await settle(500);
+  // Workers find the hulls of the four parts in sub-assemblies after the build, for the outlines of a scaled model.
+  await page.waitForFunction(() => ["pP", "pB", "pN", "pS"].every((id) => { const a = window.mill.asm, h = a.hullsCache.get(id); return h?.stamp === a.built.get(id)?.stamp && h.corners?.length >= 24; }), null, { timeout: 20000 });
   const faint = () => page.evaluate(() => { let n = 0; window.mill.viewer.asmGroup.traverse((o) => { if (o.userData?.faint) n++; }); return n; });
   await page.click('[data-tool="Export"]'); await page.click("#menu >> text=For 3D Printing"); await settle(400);
   await page.click('#inspector [data-key="aprint-mode-model"]'); await settle(300);
@@ -318,9 +320,18 @@ await step("a scaled model: hardware and parts too small are left out and drawn 
     const text = model3mf(fs.readFileSync(await dl.path()));
     return { names: [...text.matchAll(/<object id="\d+" type="model" name="([^"]+)"/g)].map((m) => m[1]), vols: vol3mf(text), toast: await page.textContent("#toast") };
   };
+  // The notes of progress name each step with the time since the export began.
+  await page.evaluate(() => {
+    window.__notes = [];
+    new MutationObserver(() => window.__notes.push(document.querySelector("#toast").textContent)).observe(document.querySelector("#toast"), { childList: true, characterData: true, subtree: true });
+  });
   // The screw, hardware left out of the model by itself, stays where the screw holds the cover to the block. The pin
   // stands in the cover beside the block and joins nothing: the pin goes.
   let out = await exportModel();
+  const notes = await page.evaluate(() => window.__notes);
+  for (const step of ["lightening the meshes of the parts", "finding the parts that hold together", "joining parts and filling gaps", "laying the pieces on the bed"])
+    assert.ok(notes.some((t) => t.startsWith(`Making the model, piece 1 of 2: ${step} (`) && /\(\d+ s\)$/.test(t)), `${step} in ${JSON.stringify(notes)}`);
+  assert.ok(notes.includes("Making the model: writing the file (0 s)") || notes.some((t) => /^Making the model: writing the file \(\d+ s\)$/.test(t)), JSON.stringify(notes));
   assert.deepEqual(out.names, ["Base", "Drive"]);
   // The block, the two plates thickened to 0.8 mm, and the screw, thickened to 0.8 mm across, at 1:10.
   const plates = 10 * 8 * 6 + 2 * 20 * 10 * 0.8;
@@ -342,6 +353,23 @@ await step("a scaled model: hardware and parts too small are left out and drawn 
   out = await exportModel();
   assert.deepEqual(out.names, ["Base", "Drive"]);
   assert.match(out.toast, /with 4 parts\. Left out: 2 parts\. [2-8] bars bridge narrow gaps between parts\.$/);
+  // Helpers on other cores (workers started by the model's worker) share the work of each piece, here even of a small
+  // piece: the file is the same as the one made without them.
+  const modelText = async () => {
+    const [dl] = await Promise.all([page.waitForEvent("download"), page.click('#inspector [data-key="aprint-export"]')]);
+    return model3mf(fs.readFileSync(await dl.path()));
+  };
+  await page.evaluate(() => localStorage.setItem("mill-model-helpers", "0"));
+  const home = await modelText();
+  const helpers = [];
+  const seen = (w) => { if (/modelhelper/.test(w.url())) helpers.push(w.url()); };
+  page.on("worker", seen);
+  await page.evaluate(() => { localStorage.setItem("mill-model-helpers", "2"); localStorage.setItem("mill-parallel-from", "0"); });
+  const shared = await modelText();
+  page.off("worker", seen);
+  await page.evaluate(() => { localStorage.removeItem("mill-model-helpers"); localStorage.removeItem("mill-parallel-from"); });
+  assert.ok(shared === home, `the file with helpers differs: ${shared.length} and ${home.length} characters`);
+  assert.equal(helpers.length, 2, `helpers started: ${JSON.stringify(helpers)}`);
   // The settings go back to the defaults for the steps that follow.
   await page.click('#inspector [data-key="aprint-joiners"]'); await settle(300);
   await gap.fill("0.4"); await gap.press("Enter"); await settle(300);
@@ -358,6 +386,56 @@ await step("a scaled model: hardware and parts too small are left out and drawn 
   assert.equal(await page.isVisible('#inspector [data-key="aprint-model"]'), true);
   await page.click('#inspector [data-key="aprint-mode-parts"]'); await settle(200);
   await page.keyboard.press("Escape"); await settle(200);
+});
+
+await step("a scaled model of a large assembly: the copies a model leaves out leave their batch to be drawn faint, and come back", async () => {
+  const Q = [0, 0, 0, 1];
+  const solid = (name, profile, distance) => ({ format: "mill-part", version: 1, name, units: "mm", features: [
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [profile] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance, op: "add" } ] });
+  // Batches from 4 placed parts on, as in an assembly of many thousands.
+  await page.evaluate(() => localStorage.setItem("mill-batch-from", "4"));
+  const model = { format: "mill-assembly", version: 1, name: "copies", units: "mm",
+    parts: [
+      { id: "pP", name: "Plate", doc: solid("Plate", { type: "rect", x: 0, y: 0, w: 200, h: 100 }, 3) },
+      { id: "pB", name: "Block", doc: solid("Block", { type: "rect", x: 0, y: 0, w: 40, h: 40 }, 30) },
+      { id: "pN", name: "Pin", doc: solid("Pin", { type: "circle", x: 0, y: 0, r: 2 }, 10) },
+    ],
+    instances: [
+      { id: "a", part: "pP", name: "Plate:1", pos: [0, 0, 0], quat: Q, fixed: true },
+      ...[0, 1, 2].map((k) => ({ id: `b${k}`, part: "pB", name: `Block:${k + 1}`, pos: [-60 + 60 * k, 0, 3], quat: Q })),
+      // The fourth pin is faint by the choice of the user.
+      ...[0, 1, 2, 3].map((k) => ({ id: `n${k}`, part: "pN", name: `Pin:${k + 1}`, pos: [-60 + 40 * k, 30, 3], quat: Q, ...(k === 3 ? { faint: true } : {}) })),
+    ] };
+  await page.evaluate((text) => window.mill.runCommand("open-document", { name: "copies.millasm", text, path: null }), JSON.stringify(model));
+  await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.name === "copies" && window.mill.viewer.placed.size === 8, null, { timeout: 60000 }); await settle(500);
+  const view = () => page.evaluate(() => {
+    const v = window.mill.viewer;
+    // A faint part of a large assembly has a box too, drawn while the part is small on screen.
+    const ghosts = new Set();
+    v.asmGroup.traverse((o) => { if (o.userData?.faint) ghosts.add(o.userData.placedId); });
+    const faint = ghosts.size;
+    const batches = v.asmGroup.children.filter((o) => o.userData.batch && o === o.userData.batch.mesh).map((o) => o.userData.batch.ids.join(" ")).sort();
+    return { faint, batches, placed: v.placed.size, pin: v.placedPosition("n1"), faintBox: !!v.placed.get("n3").box?.userData.faint };
+  });
+  const parts = { faint: 1, batches: ["b0 b1 b2", "n0 n1 n2"], placed: 8, pin: [-20, 30, 3], faintBox: true };
+  assert.deepEqual(await view(), parts);
+  await page.click('[data-tool="Export"]'); await page.click("#menu >> text=For 3D Printing"); await settle(400);
+  await page.click('#inspector [data-key="aprint-mode-model"]'); await settle(300);
+  // At 1:10 the pins are 1 mm long: all four are left out, drawn faint, each by itself.
+  assert.match(await page.textContent('#inspector [data-key="aprint-model"]'), /^At 1:10 .* with 4 parts\. Left out: 4 parts shorter than 2 mm\./);
+  assert.deepEqual(await view(), { ...parts, faint: 4, batches: ["b0 b1 b2"] });
+  // Back to the printed parts: the pins are a batch again, and the fourth pin stays faint.
+  await page.click('#inspector [data-key="aprint-mode-parts"]'); await settle(300);
+  assert.deepEqual(await view(), parts);
+  await page.click('#inspector [data-key="aprint-mode-model"]'); await settle(300);
+  assert.equal((await view()).faint, 4);
+  await page.keyboard.press("Escape"); await settle(300);
+  assert.deepEqual(await view(), parts);
+  await page.click('[data-tool="Export"]'); await page.click("#menu >> text=For 3D Printing"); await settle(400);
+  await page.click('#inspector [data-key="aprint-mode-parts"]'); await settle(200);
+  await page.keyboard.press("Escape"); await settle(200);
+  await page.evaluate(() => localStorage.removeItem("mill-batch-from"));
 });
 
 await finish({ style: "colon" });
