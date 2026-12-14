@@ -70,3 +70,27 @@ test("an assembly drawing carries the drawing of each part asked for after its o
   assert.match(lost.reply.error!, /Gone has no solid to draw/);
   await answer(ready, { id: 13, type: "forgetParts", payload: { keys: ["pa", "pb"] } });
 });
+
+test("a part sheet with a turn draws the part turned about the origin, with its holes found on the turned solid", async () => {
+  // A plate with a hole, drawn standing on the XZ plane. Laid flat by the turn, its drawing is that of the same plate
+  // drawn lying on the XY plane.
+  const plate = (plane: "XY" | "XZ", y: number): Feature[] => [
+    { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: plane }, profiles: [{ type: "rect", x: 0, y: 0, w: 60, h: 40 }, { type: "circle", x: 10, y, r: 3 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 6, op: "add" },
+  ];
+  for (const [id, key, features] of [[20, "pc", plate("XZ", 5)], [21, "pd", plate("XY", -5)]] as const) assert.equal((await answer(ready, { id, type: "buildPart", payload: { key, features, body: true } })).reply.ok, true);
+  const words = async (id: number, part: object) => {
+    const r = await answer(ready, { id, type: "asmPartSheet", payload: { part } });
+    assert.equal(r.reply.ok, true, r.reply.error);
+    return r.reply.result.prims.filter((p: any) => p.t === "text").map((p: any) => p.s);
+  };
+  const part = { key: "pc", meta: { name: "Plate" }, turn: [Math.SQRT1_2, 0, 0, Math.SQRT1_2] };
+  const lying = await words(22, { key: "pd", meta: { name: "Plate" } });
+  assert.deepEqual(await words(23, part), lying);
+  assert.notDeepEqual(await words(24, { key: "pc", meta: { name: "Plate" } }), lying, "without the turn, the plate stands");
+  // The hole is called out on the turned drawing.
+  const check = await answer(ready, { id: 25, type: "asmPartCheck", payload: { part } });
+  assert.equal(check.reply.ok, true, check.reply.error);
+  assert.deepEqual(check.reply.result.rows, []);
+  await answer(ready, { id: 26, type: "forgetParts", payload: { keys: ["pc", "pd"] } });
+});

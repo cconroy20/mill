@@ -322,4 +322,47 @@ await step("File > Open on a STEP file with several solids opens an assembly in 
   assert.equal(await st("m.tabs.list().find((t) => t.active).kind"), "assembly");
 });
 
+await step("the drawing of a part from a STEP assembly shows the part as it sits, turned the least to square it with the views", async () => {
+  // A plate standing on edge in its own frame (drawn on YZ: 80 along y, 50 along z, 12 thick), placed 10 degrees off flat.
+  const edge = { format: "mill-part", version: 1, name: "Edge", units: "mm", features: [
+    { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "YZ" }, profiles: [{ type: "rect", x: 0, y: 0, w: 80, h: 50 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 12, op: "add" }] };
+  page.once("dialog", (d) => d.accept());
+  await page.evaluate(() => window.mill.runCommand("new-assembly"));
+  await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.instances.length === 0, null, { timeout: 30000 });
+  await page.evaluate((d) => window.mill.asm.addFile(`${d.name}.mill`, JSON.stringify(d)), edge);
+  await page.waitForFunction(() => window.mill.asm.asm.instances.length === 1, null, { timeout: 30000 }); await quiet();
+  const t = (-80 * Math.PI) / 360;
+  await page.evaluate((q) => { window.mill.asm.asm.instances[0].quat = q; }, [0, Math.sin(t), 0, Math.cos(t)]);
+  const text = await page.evaluate(async () => { const a = window.mill.asm; return new TextDecoder().decode(await window.mill.kernel.asmSTEP(await a.placedRefs())); });
+  page.once("dialog", (d) => d.accept());
+  await page.evaluate(() => window.mill.runCommand("new-assembly"));
+  await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.instances.length === 0, null, { timeout: 30000 });
+  await page.evaluate((text) => window.mill.asm.addFile("tipped.step", text), text);
+  await page.waitForFunction(() => window.mill.asm.asm.instances.length === 1 && document.querySelectorAll("#tree .row").length === 1, null, { timeout: 120000 }); await quiet();
+  const got = await page.evaluate(async () => {
+    const a = window.mill.asm;
+    const [sheetPage] = a.drawingParts(undefined, {});
+    const inst = a.asm.instances[0];
+    const faces = a.built.get(inst.part).result.faces.filter((f) => f.planar).sort((p, q) => q.area - p.area);
+    const turn = (q, v) => {
+      const [x, y, z, w] = q;
+      const c = [y * v[2] - z * v[1], z * v[0] - x * v[2], x * v[1] - y * v[0]];
+      return [v[0] + 2 * (w * c[0] + y * c[2] - z * c[1]), v[1] + 2 * (w * c[1] + z * c[0] - x * c[2]), v[2] + 2 * (w * c[2] + x * c[1] - y * c[0])];
+    };
+    const q = sheetPage.ref.turn;
+    const dot = Math.abs(q.reduce((s, x, k) => s + x * inst.quat[k], 0));
+    const sheet = await window.mill.kernel.asmPartSheet(sheetPage.ref);
+    return {
+      types: a.asm.parts[0].doc.features.map((f) => f.type),
+      broad: turn(q, faces[0].n).map((x) => Math.abs(+x.toFixed(6))),
+      side: turn(q, faces[2].n).map((x) => Math.abs(+x.toFixed(6))),
+      angle: +((360 / Math.PI) * Math.acos(Math.min(1, dot))).toFixed(3),
+      drawn: sheet.prims.length > 0,
+    };
+  });
+  // The part keeps the frame of the file. The drawing lays the broad face flat and keeps the long side along y.
+  assert.deepEqual(got, { types: ["import"], broad: [0, 0, 1], side: [1, 0, 0], angle: 10, drawn: true });
+});
+
 await finish();

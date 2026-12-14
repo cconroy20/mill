@@ -38,6 +38,14 @@ test("a file of faces that do not close opens as a surface body with no volume",
   assert.equal(r.volume, 0);
   assert.ok(r.mesh && r.mesh.indices.length >= 5 * 6, "the faces are drawn");
   assert.ok(r.bbox && Math.abs(r.bbox.max[0] - r.bbox.min[0] - 40) < 1e-6);
+  // Laid on the ground by an Orient, the faces are still a surface body.
+  const eng = new Engine();
+  const laid: Feature[] = [{ id: "i", type: "import", name: "i", format: "step", data: text }, { id: "o", type: "orient", name: "o", face: { c: r.faces[0].c, n: r.faces[0].n }, spin: 90 }];
+  await eng.prepare(laid);
+  const r2 = eng.rebuild(laid);
+  assert.deepEqual(r2.errors, {});
+  assert.equal(r2.surface, true);
+  assert.equal(r2.volume, 0);
 });
 
 test("a file of loose faces that close is made a solid by the native kernel", async () => {

@@ -1,6 +1,6 @@
 // The requests the geometry kernel answers, whichever kernel is behind them: the WebAssembly kernel in a web
 // worker (worker.ts) or the native kernel in a process of its own (nativehost.ts).
-import { Engine, forgetSharedImports } from "./engine.ts";
+import { Engine, forgetSharedImports, tessellate } from "./engine.ts";
 import type { BuildResult } from "./engine.ts";
 import { withHoleClearance } from "./printcheck.ts";
 import { flatSheet } from "./flatdrawing.ts";
@@ -13,6 +13,10 @@ import { drawingCheck, drawingSheet, sheetsOf, sheetsToDXF, sheetsToPDF, sheetTo
 import type { PartMeta, Sheet } from "./drawing.ts";
 import type { PartSheetRef } from "./kernel.ts";
 import { inventoryOf } from "./drawcheck.ts";
+import type { TextMark } from "./drawcheck.ts";
+import { quatTurn, turnText } from "./drawturn.ts";
+import type { Quat } from "./assembly.ts";
+import { pointInMesh, recognizeHoles } from "./recognize.ts";
 import { importFeatures } from "./sldprt/features.ts";
 
 let engine: Engine | null = null;
@@ -57,13 +61,44 @@ function placedBodies(items: { id: string; name: string; key: string; pos: any; 
  */
 const partSheets = new WeakMap<object, Map<string, Sheet>>();
 
+/** The solids of the parts drawn turned (PartSheetRef.turn), by part: one each, made again when the part or the turn changes. */
+const turnedParts = new Map<string, { from: object; sig: string; body: any; texts: TextMark[] }>();
+
+function forgetTurned(key: string): void {
+  const t = turnedParts.get(key);
+  if (t && !K.native) t.body.delete();
+  turnedParts.delete(key);
+}
+
+/** The solid of a part turned as its drawing has it, with its texts. */
+function turnedPart(key: string, pe: Engine, body: any, turn: Quat): { body: any; texts: TextMark[] } {
+  const sig = turn.map((x) => x.toFixed(9)).join(",");
+  const was = turnedParts.get(key);
+  if (was && was.from === body && was.sig === sig) return was;
+  forgetTurned(key);
+  const { axis, deg } = quatTurn(turn);
+  const t = { from: body, sig, body: body.clone().rotate(deg, [0, 0, 0], axis), texts: pe.texts.map((m) => turnText(m, turn)) };
+  turnedParts.set(key, t);
+  return t;
+}
+
 /** The solid of a part of an assembly as built last for the assembly (buildPart with `body`), with what its drawing needs. */
 function partToDraw(p: PartSheetRef) {
   const pe = partEngines.get(p.key);
-  const body = pe?.shownBody;
-  if (!pe || !body) throw new Error(`${p.meta.name} has no solid to draw`);
-  const meta = pe.texts.length ? { ...p.meta, texts: pe.texts } : p.meta;
-  return { body, meta, inv: inventoryOf(body, () => pe.recognizeHoles(), pe.texts) };
+  const shown = pe?.shownBody;
+  if (!pe || !shown) throw new Error(`${p.meta.name} has no solid to draw`);
+  if (!p.turn) {
+    const meta = pe.texts.length ? { ...p.meta, texts: pe.texts } : p.meta;
+    return { body: shown, meta, inv: inventoryOf(shown, () => pe.recognizeHoles(), pe.texts) };
+  }
+  // The holes of the turned solid are found on that solid: a copy has faces of its own.
+  const { body, texts } = turnedPart(p.key, pe, shown, p.turn);
+  const holes = () => {
+    const [lo, hi] = body.boundingBox.bounds as [number[], number[]];
+    const mesh = tessellate(body, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 100);
+    return recognizeHoles(body, (q) => pointInMesh(mesh.positions, mesh.indices, q));
+  };
+  return { body, meta: texts.length ? { ...p.meta, texts } : p.meta, inv: inventoryOf(body, holes, texts) };
 }
 
 /** The drawing of a part of an assembly. */
@@ -118,7 +153,7 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         break;
       case "rebuild": {
         await eng.prepare(payload.features);
-        result = eng.rebuild(payload.features, { upTo: payload.upTo, mesh: true });
+        result = eng.rebuild(payload.features, payload.light ? { ...PART_MESH, upTo: payload.upTo } : { upTo: payload.upTo, mesh: true });
         if (result.mesh) {
           transfer.push(
             result.mesh.positions.buffer,
@@ -148,6 +183,7 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
           const [oldest, old] = partEngines.entries().next().value!;
           old.dispose();
           partEngines.delete(oldest);
+          forgetTurned(oldest);
         }
         await pe.prepare(payload.features);
         // In an assembly a part is one of many on screen: a part with very fine detail gets a lighter mesh.
@@ -206,6 +242,7 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         for (const key of payload.keys as string[]) {
           partEngines.get(key)?.dispose();
           partEngines.delete(key);
+          forgetTurned(key);
         }
         if (!partEngines.size) forgetSharedImports();
         result = true;
@@ -216,6 +253,7 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
           if ((payload.keep as string[]).includes(key)) continue;
           pe.dispose();
           partEngines.delete(key);
+          forgetTurned(key);
         }
         if (!(payload.keep as string[]).length) forgetSharedImports();
         result = true;

@@ -1,6 +1,7 @@
 // Main-thread client for the engine worker.
 import type { RecognizedHole } from "./recognized.ts";
 import type { Clearance, Overlap, SplitStep } from "./asmkernel.ts";
+import type { Quat } from "./assembly.ts";
 
 /** A placed part as the worker needs it: which built part, and where. */
 export interface PlacedRef {
@@ -22,6 +23,8 @@ export interface PartSheetRef {
   key: string;
   meta: PartMeta;
   settings?: Partial<DrawingSettings>;
+  /** How the drawing turns the part from its own frame, about the origin (drawturn.ts); absent for the part's own frame. */
+  turn?: Quat;
 }
 import type { BuildResult } from "./engine.ts";
 import type { FlatSheet } from "./flatdrawing.ts";
@@ -105,7 +108,7 @@ export class Kernel {
   onBusy: ((task: string | null) => void) | null = null;
   // Rebuild requests are coalesced: while one runs, only the most recent waits.
   private busy = false;
-  private queued: { features: Feature[]; upTo?: number; resolve: (r: BuildResult | null) => void } | null = null;
+  private queued: { features: Feature[]; upTo?: number; light: boolean; resolve: (r: BuildResult | null) => void } | null = null;
   /**
    * Told when the kernel fails in a way that no request reports: the kernel stopped, or a rebuild failed outright
    * (a rebuild that fails gives no result, and the part on screen would just stay as it was). The app shows the message.
@@ -261,21 +264,24 @@ export class Kernel {
     return this.call("init");
   }
 
-  /** Resolves with the build result, or null if a newer request replaced this one. */
-  rebuild(features: Feature[], upTo?: number): Promise<BuildResult | null> {
+  /**
+   * Resolves with the build result, or null if a newer request replaced this one. A `light` build has the lighter mesh
+   * of a part among many: enough to look at the part, not to show the part in the part tools.
+   */
+  rebuild(features: Feature[], upTo?: number, light = false): Promise<BuildResult | null> {
     return new Promise((resolve) => {
       if (this.busy) {
         this.queued?.resolve(null);
-        this.queued = { features, upTo, resolve };
+        this.queued = { features, upTo, light, resolve };
         return;
       }
-      this.run(features, upTo, resolve);
+      this.run(features, upTo, light, resolve);
     });
   }
 
-  private run(features: Feature[], upTo: number | undefined, resolve: (r: BuildResult | null) => void): void {
+  private run(features: Feature[], upTo: number | undefined, light: boolean, resolve: (r: BuildResult | null) => void): void {
     this.busy = true;
-    this.call<BuildResult>("rebuild", { features, upTo })
+    this.call<BuildResult>("rebuild", { features, upTo, light })
       .then(resolve, (err) => {
         console.error(err);
         // A stopped kernel has said so already.
@@ -286,7 +292,7 @@ export class Kernel {
         this.busy = false;
         const q = this.queued;
         this.queued = null;
-        if (q) this.run(q.features, q.upTo, q.resolve);
+        if (q) this.run(q.features, q.upTo, q.light, q.resolve);
       });
   }
 

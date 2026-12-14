@@ -1,13 +1,13 @@
 // Opening files: SolidWorks parts and assemblies (as features when the features rebuild the stored solid), and large
 // STEP files that the native kernel reads from disk.
 import { busyWhile } from "./busy.ts";
-import { stepPart } from "./asmui.ts";
-import { bulkPlacer, emptyAssembly, placeAfterMove } from "./assembly.ts";
+import { purchaseRules, stepPart } from "./asmui.ts";
+import { purchasedByName } from "./purchased.ts";
+import { bulkPlacer, emptyAssembly } from "./assembly.ts";
 import { fileKey, partFiles, placements, readAssembly } from "./sldprt/assembly.ts";
 import type { SwComponent } from "./sldprt/assembly.ts";
-import type { Feature, PartDocument, Place } from "./model.ts";
-import { emptyDocument, newId, nextName } from "./model.ts";
-import { groundOf } from "./ground.ts";
+import type { PartDocument } from "./model.ts";
+import { emptyDocument, newId } from "./model.ts";
 import { h } from "./util.ts";
 import { identifyHoles, identifyHolesOnImport, partHoles } from "./holetools.ts";
 import { asm, docBuilt, importSettled, inNewTab, kernel, layOnGround, native, openText, renderHistoryButtons, setDocument, state, toast } from "./app.ts";
@@ -169,12 +169,12 @@ export async function sldprtToAssembly(file: File, replace: string[] | null): Pr
 
 /**
  * A SolidWorks part as a part document: Mill features where the features of the file rebuild the solid stored in the
- * file, else the stored solid. `why` says why the features were not used.
+ * file, else the stored solid. `why` says why the features were not used. With `solid` the features are not read.
  */
-async function sldprtDocument(name: string, bytes: Uint8Array): Promise<{ doc: PartDocument; features: boolean; why: string }> {
+async function sldprtDocument(name: string, bytes: Uint8Array, solid = false): Promise<{ doc: PartDocument; features: boolean; why: string }> {
   const base = name.replace(/\.[^.]+$/, "");
-  let why = "";
-  try {
+  let why = solid ? "a bought part comes in as the stored solid" : "";
+  if (!solid) try {
     const f = await kernel.sldprtFeatures(bytes);
     logImportNotes(name, f);
     if (f.ok) return { doc: { ...emptyDocument(base), features: f.features }, features: true, why };
@@ -198,31 +198,6 @@ export function someNames(names: string[], most = 4): string {
  * suppressed component is left out and a hidden one comes in hidden. The desktop app looks for the part files in
  * the folder of the assembly and the folders inside it; in a browser the part files are chosen with the assembly.
  */
-/**
- * Lay a part of an assembly on its ground, as a part opened by itself is laid (layOnGround in app.ts): an Orient at the
- * end of its features. Returns how the Orient moves the part, for the placements of the part to take back; null when
- * the part already rests on its bottom or cannot be laid down.
- */
-async function groundPart(doc: PartDocument): Promise<Place | null> {
-  try {
-    const before = await kernel.rebuild(doc.features);
-    if (!before?.mesh || Object.keys(before.errors).length) return null;
-    const g = groundOf(before);
-    if (!g) return null;
-    const f: Feature = { id: newId("or"), type: "orient", name: nextName(doc.features, "Orient"), face: g.face, spin: g.spin };
-    const features = [...doc.features, f];
-    const after = await kernel.rebuild(features);
-    if (!after?.mesh || Object.keys(after.errors).length) return null;
-    // Rolled back above the Orient, the build reports how the Orient moved the part.
-    const place = (await kernel.rebuild(features, features.length - 1))?.view?.[0];
-    if (!place) return null;
-    doc.features = features;
-    return place;
-  } catch {
-    return null;
-  }
-}
-
 export async function openSldasm(name: string, bytes: Uint8Array, from: { path?: string | null; files?: File[] }): Promise<void> {
   const base = name.replace(/\.[^.]+$/, "");
   let list;
@@ -247,28 +222,34 @@ export async function openSldasm(name: string, bytes: Uint8Array, from: { path?:
     });
   } else for (const file of from.files ?? []) read.set(fileKey(file.name), async () => new Uint8Array(await file.arrayBuffer()));
   const docs = new Map<string, PartDocument>();
-  // How the Orient that lays each part on its ground moved the part, by file.
-  const grounds = new Map<string, Place>();
   const missing: string[] = [];
   const unread: string[] = [];
   const empty: string[] = [];
   let features = 0;
   let holes = 0;
-  for (const [k, f] of files.entries()) {
+  const rules = purchaseRules();
+  // The desktop app reads several part files at a time, each on a kernel process of its own. The builds that find
+  // holes take the main kernel, one part at a time.
+  let kernelFree: Promise<unknown> = Promise.resolve();
+  let done = 0;
+  const readPart = async (f: string): Promise<void> => {
     const get = read.get(fileKey(f));
     const got = get ? await get() : null;
     if (!got) {
       missing.push(f);
-      continue;
+      return;
     }
-    toast(`Reading ${name}: part ${k + 1} of ${files.length}, ${f}…`, 600000);
+    toast(`Reading ${name}: ${done} of ${files.length} part files read, now ${f}…`, 600000);
     try {
-      const r = await sldprtDocument(f, got);
-      if (r.features && identifyHolesOnImport()) holes += await partHoles(r.doc);
-      // Each part lies in its own frame as the part would lie opened by itself: its drawing and the part tools show
-      // the part so. The placements below take the turn back, so the assembly stays as SolidWorks has it.
-      const ground = await groundPart(r.doc);
-      if (ground) grounds.set(fileKey(f), ground);
+      // A part bought by name (a catalog number, a screw) comes in as the stored solid, as it is: reading the features
+      // of a screw with a modeled thread can take minutes, and a bought part is not edited or drawn.
+      const bought = purchasedByName(f.replace(/\.[^.]+$/, ""), rules.prefixes);
+      const r = await sldprtDocument(f, got, bought);
+      if (r.features && identifyHolesOnImport()) {
+        const turn = kernelFree.then(() => partHoles(r.doc));
+        kernelFree = turn;
+        holes += await turn;
+      }
       docs.set(fileKey(f), r.doc);
       if (r.features) features++;
     } catch (err: any) {
@@ -277,7 +258,15 @@ export async function openSldasm(name: string, bytes: Uint8Array, from: { path?:
       else unread.push(f);
       native?.log?.("note", sldprtError(f, err));
     }
-  }
+  };
+  const queue = [...files];
+  const reader = async (): Promise<void> => {
+    for (let f = queue.shift(); f !== undefined; f = queue.shift()) {
+      await readPart(f);
+      done++;
+    }
+  };
+  await Promise.all(Array.from({ length: kernel.native ? 3 : 1 }, reader));
   if (!docs.size) {
     const how = from.path ? "beside the assembly" : "among the files chosen with it. Choose the assembly and its part files together";
     return void toast(`None of the ${files.length} part files of ${name} were found ${how}`, 10000);
@@ -297,10 +286,8 @@ export async function openSldasm(name: string, bytes: Uint8Array, from: { path?:
     let id = partIds.get(key);
     if (!id) partIds.set(key, (id = placer.part(part, p.component.file).id));
     const inst = placer.place(id);
-    const ground = grounds.get(key);
-    const at = ground ? placeAfterMove(p.pos, p.quat, ground) : { pos: p.pos, quat: p.quat };
-    inst.pos = at.pos;
-    inst.quat = at.quat;
+    inst.pos = p.pos;
+    inst.quat = p.quat;
     if (p.hidden) inst.hidden = true;
     let parent: string | undefined;
     for (const c of p.within) {
