@@ -2,7 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { R } from "../src/kernel/index.ts";
+import { K, R } from "../src/kernel/index.ts";
 import { initKernel, NATIVE } from "./setup.ts";
 import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
@@ -119,6 +119,27 @@ test("one STEP file holds every placed part in its place, and splits back into i
     assert.deepEqual(one.places, [{ part: 0, pos: [0, 0, 0], quat: [0, 0, 0, 1] }]);
   }
   console.log(`   our own STEP assembly reads back as ${split.parts.length} distinct solids in ${split.places.length} places`);
+});
+
+test("solids that are one shape in several places fall in one group, numbered in the order of their first solids", async () => {
+  const text = await assemblySTEP([
+    { id: "a", name: "Bar:1", body: bodyOf(block(10, 10, 10)), pos: [0, 0, 0], quat: [0, 0, 0, 1] },
+    { id: "b", name: "Plate:1", body: bodyOf(block(40, 20, 5)), pos: [0, 30, 0], quat: [0, 0, 0, 1] },
+    { id: "c", name: "Post:1", body: bodyOf(block(5, 5, 30)), pos: [50, 0, 0], quat: [0, 0, 0, 1] },
+  ]).text();
+  const shape: any = await R.importSTEP(new Blob([text]));
+  const read = [...R.iterTopo(shape.wrapped, "solid")];
+  // The bar and the post once more, each taken from its place: the same geometry as before.
+  const solids = [...read, K.unplaced(read[0]), K.unplaced(read[2])];
+  assert.deepEqual(Array.from(K.partnerGroups(solids)), [0, 1, 2, 0, 2]);
+  // The groups the kernel makes in one pass are the groups that comparing each solid with the others gives.
+  const firsts: any[] = [];
+  const pairwise = solids.map((s) => {
+    const g = firsts.findIndex((f) => K.partner(f, s));
+    return g >= 0 ? g : firsts.push(s) - 1;
+  });
+  assert.deepEqual(Array.from(K.partnerGroups(solids)), pairwise);
+  shape.delete?.();
 });
 
 test("bill of materials: one row per distinct part, with counts, masses and a total", () => {

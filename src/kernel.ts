@@ -360,8 +360,8 @@ export class Kernel {
     return this.call("splitSTEP", { text });
   }
   /** As splitSTEP, for a STEP file that the kernel reads from disk (desktop app only). The solids go to the geometry cache. */
-  splitSTEPFile(path: string): Promise<SplitStep & { key: string }> {
-    return this.call("splitSTEPFile", { path });
+  splitSTEPFile(path: string, legacy = false): Promise<SplitStep & { key: string }> {
+    return this.call("splitSTEPFile", { path, legacy });
   }
   /** Free the build caches of the listed assembly parts (an assembly was closed; the parts of other open assemblies stay). */
   forgetParts(keys: string[]): Promise<boolean> {

@@ -119,7 +119,7 @@ function partSheetOf(p: PartSheetRef): Sheet {
 
 /** What the desktop app adds to the kernel: the geometry cache on disk (geomcache.ts). Absent in the browser. */
 export interface DiskCache {
-  splitSTEPFile(path: string): Promise<unknown>;
+  splitSTEPFile(path: string, legacy?: boolean): Promise<unknown>;
   meshGet(features: any[], opts: object): BuildResult | null;
   meshPut(features: any[], opts: object, result: BuildResult): void;
   /** False if a solid that the features name in the cache is not there (a mesh alone is then not enough). */
@@ -236,7 +236,7 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         break;
       case "splitSTEPFile":
         if (!disk) throw new Error("A STEP file is read from disk only by the desktop app");
-        result = await disk.splitSTEPFile(payload.path);
+        result = await disk.splitSTEPFile(payload.path, !!payload.legacy);
         break;
       case "forgetParts": {
         for (const key of payload.keys as string[]) {

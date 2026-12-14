@@ -407,10 +407,12 @@ export function makeNative(k: Addon) {
     // The desktop app reads a STEP file of any size from disk, and keeps part geometry in a cache of binary files.
     importSTEPFile: (path: string): Shape => new Shape(k.readStepFile(path)),
     // STEP through XCAF (a newer add-on only): the shape as importSTEP gives it, with the names, structure and colors of the products on `wrapped.xcaf`.
+    // Each distinct part is mended once after the read (exchange.cpp); `legacy` mends the parts in the read, as files
+    // read before were, for an assembly saved then (model.ts, legacyKey).
     ...(typeof k.readStepXcaf === "function"
       ? {
-          importSTEPXcaf: async (blob: Blob): Promise<Shape> => new Shape(k.readStepXcaf(await blob.text(), false)),
-          importSTEPFileXcaf: (path: string): Shape => new Shape(k.readStepXcaf(path, true)),
+          importSTEPXcaf: async (blob: Blob): Promise<Shape> => new Shape(k.readStepXcaf(await blob.text(), false, true)),
+          importSTEPFileXcaf: (path: string, legacy = false): Shape => new Shape(k.readStepXcaf(path, true, !legacy)),
         }
       : {}),
     // IGES (a newer add-on only).

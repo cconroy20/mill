@@ -82,7 +82,7 @@ import type { DrawingItem } from "./drawingui.ts";
 import type { AsmSheetInfo, PartMeta } from "./drawing.ts";
 import type { PurchaseRules } from "./purchased.ts";
 import { partDrawingMeta } from "./partmeta.ts";
-import { asmDrawingOf, drawingOf, DRAWING_MAX_PARTS, drawingTooLarge, emptyDocument, MISSING_GEOMETRY, newId, nextName, partProblem } from "./model.ts";
+import { asmDrawingOf, drawingOf, DRAWING_MAX_PARTS, drawingTooLarge, emptyDocument, legacyKey, MISSING_GEOMETRY, newId, nextName, partProblem } from "./model.ts";
 import type { DrawingSettings, Finish, HoleFeature, ImportFeature, PartDocument, V3 } from "./model.ts";
 import { matchHoles } from "./holematch.ts";
 import type { HoleSpec, KnownThread } from "./holematch.ts";
@@ -638,13 +638,15 @@ export class AssemblyUI {
         const name = source.split(/[\\/]/).pop()!;
         const lead = `The geometry of ${parts.length} part${parts.length === 1 ? "" : "s"} from ${name} is not in the cache of this computer`;
         let file = source;
-        let read = await this.readStep(name, 0, () => this.deps.kernel.splitSTEPFile(file)).catch(() => null);
+        // Parts read by the first reader are read again by the first reader (model.ts, legacyKey).
+        const legacy = legacyKey(key);
+        let read = await this.readStep(name, 0, () => this.deps.kernel.splitSTEPFile(file, legacy)).catch(() => null);
         // The STEP file is not where the parts say: the user may know where the file is now.
         if (!read && this.deps.chooseStep && confirm(`${lead}, and ${name} is not at ${source}. Find the STEP file?`)) {
           const chosen = await this.deps.chooseStep(`Find ${name}`);
           if (chosen) {
             file = chosen;
-            read = await this.readStep(chosen.split(/[\\/]/).pop()!, 0, () => this.deps.kernel.splitSTEPFile(chosen)).catch((err) => (this.deps.toast(String(err?.message ?? err), 6000), null));
+            read = await this.readStep(chosen.split(/[\\/]/).pop()!, 0, () => this.deps.kernel.splitSTEPFile(chosen, legacy)).catch((err) => (this.deps.toast(String(err?.message ?? err), 6000), null));
           }
         }
         if (this.asm !== asm) return;

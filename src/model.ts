@@ -745,6 +745,14 @@ export interface ThreadFeature extends FeatureBase {
  */
 export const MISSING_GEOMETRY = "The geometry of this part is not in the cache of this computer";
 
+/**
+ * True if the parts of a STEP file kept in the geometry cache under `key` (a hash of the file) were read by the first
+ * reader, which mended the parts as it read them. The reader since mends each distinct part once after the read, and
+ * its key ends in "-2". The two can make slightly different solids, so the parts of an assembly saved with the first
+ * reader are read again with the first reader.
+ */
+export const legacyKey = (key: string): boolean => !/-\d+$/.test(key);
+
 /** A solid brought in from a STEP file; later features cut, fillet and add to it. */
 export interface ImportFeature extends FeatureBase, BodyScope {
   type: "import";

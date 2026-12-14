@@ -99,6 +99,8 @@ export interface KernelOps {
   surfaceRange(face: any): { type: "cylinder" | "cone" | "other"; u0: number; u1: number; v0: number; v1: number; cylinder?: { p: V3; d: V3; r: number }; value(u: number, v: number): V3; dispose(): void };
   /** Raw solids from R.iterTopo: the same geometry, placed (perhaps) elsewhere. */
   partner(a: any, b: any): boolean;
+  /** For raw solids, the number of the group of each: the solids of a group are partners, and the groups are numbered in the order of their first solids. */
+  partnerGroups(raws: any[]): ArrayLike<number>;
   /** Where a raw solid is placed: the rotation (rows), the shift and the scale factor. */
   placement(raw: any): { m: number[][]; pos: V3; scale: number };
   /** A raw solid with its placement taken off. */
@@ -150,6 +152,15 @@ function wasmHistory(oc: any, builder: any, extra: { delete(): void }[] = []): H
       for (const e of extra) e.delete();
     },
   };
+}
+
+/** Groups raw solids by comparing each with the first solid of each group so far (see KernelOps.partnerGroups). */
+function groupPartners(raws: any[], partner: (a: any, b: any) => boolean): number[] {
+  const firsts: any[] = [];
+  return raws.map((s) => {
+    const g = firsts.findIndex((f) => partner(f, s));
+    return g >= 0 ? g : firsts.push(s) - 1;
+  });
 }
 
 const wasmOps: KernelOps = {
@@ -682,6 +693,7 @@ const wasmOps: KernelOps = {
     return out;
   },
   partner: (a, b) => a.IsPartner(b),
+  partnerGroups: (raws) => groupPartners(raws, (a, b) => a.IsPartner(b)),
   placement(raw) {
     const loc = raw.Location();
     const t = loc.Transformation();
@@ -796,6 +808,8 @@ function nativeOps(k: Addon): KernelOps {
       return { type, u0, u1, v0, v1, cylinder: d ? { p: d.p, d: d.d, r: d.r } : undefined, value: (u, v) => k.surfaceValue(face.wrapped, u, v), dispose: () => {} };
     },
     partner: (a, b) => k.partner(a, b),
+    // The add-on groups the solids in one pass (half a million solids in a large assembly); an older add-on compares pairs.
+    partnerGroups: (raws) => (typeof k.partnerGroups === "function" ? (k.partnerGroups(raws) as Int32Array) : groupPartners(raws, (a, b) => k.partner(a, b))),
     placement(raw) {
       const t = k.placement(raw) as number[];
       const m = [0, 1, 2].map((r) => [t[4 * r], t[4 * r + 1], t[4 * r + 2]]);
