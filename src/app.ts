@@ -70,8 +70,7 @@ import { canMove, featureBlocks, moveBlock, moveFeature } from "./order.ts";
 import type { FeatureBlock } from "./order.ts";
 import { TWOD_ID, TWOD_NAME, parseTwoD, serializeTwoD, shapesOf, twodFromDXF, twodToPart } from "./twod.ts";
 import { partProblem, patternSources } from "./model.ts";
-import { chamferNotes, holeNotes } from "./holes.ts";
-import { threadNotes } from "./threads.ts";
+import { partDrawingMeta } from "./partmeta.ts";
 import { setTourPace, startTour, tour, tourAsm, tourPart } from "./tours/index.ts";
 import { refreshAssist, setAssistAsk, startAssist, toggleAssist } from "./assistbox.ts";
 import { isIges, stepNameOfIges } from "./iges.ts";
@@ -3139,11 +3138,7 @@ async function vendorPart(vendor: string, pn: string): Promise<void> {
 
 /** What the title block shows of the part: the material may be another from the library, or none, for the drawing. */
 function drawingMeta(s: Partial<DrawingSettings> | undefined = state.doc.drawing) {
-  const pick = s?.material;
-  const lib = pick && pick !== "none" ? ALL_MATERIALS.find((m) => m.name === pick) : undefined;
-  const material = pick === "none" ? undefined : lib ? { name: lib.name, density: lib.density } : state.doc.material;
-  const threads = threadNotes(features(), state.result?.threads);
-  return { name: state.doc.name || "Untitled", material, holes: [...holeNotes(features()), ...threads.holes], threads: threads.threads, chamfers: chamferNotes(features()) };
+  return partDrawingMeta(state.doc.name || "Untitled", state.doc.material, features(), state.result?.threads, s);
 }
 
 function openDrawing(): void {

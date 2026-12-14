@@ -1204,6 +1204,11 @@ export interface DrawingSettings {
    * each sub-assembly (the parts of a sub-assembly are listed on the drawing of the sub-assembly).
    */
   subassembliesAsParts?: boolean;
+  /**
+   * A drawing of an assembly: false leaves out the drawings of the made parts, which otherwise follow the sheets of the
+   * assembly, each part on sheets of its own.
+   */
+  partSheets?: boolean;
 }
 
 export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({

@@ -5916,16 +5916,24 @@ function shifted(p: SheetPrim, dx: number, dy: number): SheetPrim {
   }
 }
 
+/** DXF of sheets side by side from left to right, 20 mm apart (the sheets of a drawing, or of several drawings). */
+export function sheetsToDXF(sheets: Sheet[]): string {
+  let x = 0;
+  const prims = sheets.flatMap((sh) => {
+    const at = x;
+    x += sh.w + 20;
+    return at ? sh.prims.map((p) => shifted(p, at, 0)) : sh.prims;
+  });
+  return writeDXF(prims, { noDefaultLayer: true });
+}
 /** DXF of the drawing: the sheets side by side from left to right, 20 mm apart. */
-export const sheetToDXF = (sheet: Sheet): string =>
-  writeDXF(
-    sheetsOf(sheet).flatMap((sh, k) => (k ? sh.prims.map((p) => shifted(p, k * (sheet.w + 20), 0)) : sh.prims)),
-    { noDefaultLayer: true },
-  );
+export const sheetToDXF = (sheet: Sheet): string => sheetsToDXF(sheetsOf(sheet));
 /** PDF of the drawing, one page for each sheet. */
-export const sheetToPDF = (sheet: Sheet, title = "Drawing"): Uint8Array =>
+export const sheetToPDF = (sheet: Sheet, title = "Drawing"): Uint8Array => sheetsToPDF(sheetsOf(sheet), title);
+/** PDF of sheets, one page for each, each page the size of its sheet. */
+export const sheetsToPDF = (sheets: Sheet[], title = "Drawing"): Uint8Array =>
   writePDFPages(
-    sheetsOf(sheet).map((sh) => ({
+    sheets.map((sh) => ({
       prims: sh.prims,
       width: sh.w,
       height: sh.h,

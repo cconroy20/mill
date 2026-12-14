@@ -9,8 +9,9 @@ import { measureRefs } from "./measurekernel.ts";
 import { assemblyIGES, assemblySheet, assemblySTEP, clearances, igesToSTEP, overlaps, splitSTEP } from "./asmkernel.ts";
 import type { PlacedBody } from "./asmkernel.ts";
 import { faceToDXF, sketchToDXF, projectionToDXF, writeDXF } from "./dxf.ts";
-import { drawingCheck, drawingSheet, sheetToDXF, sheetToPDF } from "./drawing.ts";
-import type { PartMeta } from "./drawing.ts";
+import { drawingCheck, drawingSheet, sheetsOf, sheetsToDXF, sheetsToPDF, sheetToDXF, sheetToPDF } from "./drawing.ts";
+import type { PartMeta, Sheet } from "./drawing.ts";
+import type { PartSheetRef } from "./kernel.ts";
 import { inventoryOf } from "./drawcheck.ts";
 import { importFeatures } from "./sldprt/features.ts";
 
@@ -48,6 +49,31 @@ function placedBodies(items: { id: string; name: string; key: string; pos: any; 
     if (body) out.push({ id: i.id, name: i.name, body, pos: i.pos, quat: i.quat, color: i.color, part: i.item ?? i.key });
   }
   return out;
+}
+
+/**
+ * The drawings of the parts of an assembly drawn last, by solid and then by the words and settings of the drawing: the
+ * preview of an assembly drawing shows one part at a time, and the PDF draws them all again.
+ */
+const partSheets = new WeakMap<object, Map<string, Sheet>>();
+
+/** The drawing of a part of an assembly, from the part as built last for the assembly (buildPart with `body`). */
+function partSheetOf(p: PartSheetRef): Sheet {
+  const pe = partEngines.get(p.key);
+  const body = pe?.shownBody;
+  if (!pe || !body) throw new Error(`${p.meta.name} has no solid to draw`);
+  let kept = partSheets.get(body);
+  if (!kept) partSheets.set(body, (kept = new Map()));
+  const sig = JSON.stringify([p.meta, p.settings ?? null]);
+  let sheet = kept.get(sig);
+  if (!sheet) {
+    const meta = pe.texts.length ? { ...p.meta, texts: pe.texts } : p.meta;
+    sheet = drawingSheet(body, meta, p.settings, inventoryOf(body, () => pe.recognizeHoles(), pe.texts));
+    // A few settings of each part at most: the drafter, the units or a part number changed in the dialog.
+    if (kept.size >= 4) kept.delete(kept.keys().next().value!);
+    kept.set(sig, sheet);
+  }
+  return sheet;
 }
 
 /** What the desktop app adds to the kernel: the geometry cache on disk (geomcache.ts). Absent in the browser. */
@@ -145,13 +171,17 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
       case "asmSheet":
         result = assemblySheet(placedBodies(payload.items), payload.meta, payload.settings);
         break;
+      case "asmPartSheet":
+        result = partSheetOf(payload.part);
+        break;
       case "asmDrawing": {
-        // The assembly as placed, on the same sheet as a part drawing.
+        // The assembly as placed, on the same sheet as a part drawing; then the drawing of each part asked for.
         const sheet = assemblySheet(placedBodies(payload.items), payload.meta, payload.settings);
+        const sheets = [...sheetsOf(sheet), ...((payload.parts ?? []) as PartSheetRef[]).flatMap((p) => sheetsOf(partSheetOf(p)))];
         if (payload.format === "pdf") {
-          result = sheetToPDF(sheet, payload.meta.name).buffer;
+          result = sheetsToPDF(sheets, payload.meta.name).buffer;
           transfer.push(result);
-        } else result = sheetToDXF(sheet);
+        } else result = sheetsToDXF(sheets);
         break;
       }
       case "splitSTEP":

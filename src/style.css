@@ -665,8 +665,10 @@ body.sketching #tools { display: none; }
 .ddlg-prevwrap { position: relative; min-height: 0; display: grid; }
 .ddlg-prevwrap > .ddlg-prev { min-height: 0; overflow: hidden; touch-action: none; }
 .ddlg-zoom { position: absolute; right: 10px; top: 10px; display: flex; gap: 4px; }
-.ddlg-pages { position: absolute; left: 10px; top: 10px; }
-.ddlg-pages[hidden] { display: none; }
+.ddlg-pages { position: absolute; left: 10px; top: 10px; display: flex; align-items: center; gap: 6px; max-width: calc(100% - 260px); }
+#dd-pages[hidden], #dd-partpage[hidden] { display: none; }
+.ddlg-side.ddlg-inert > .ddlg-fold:not([data-fold="partdwg"]) { opacity: 0.4; pointer-events: none; }
+#dd-partpage { height: 30px; max-width: 260px; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 0 9px; font: inherit; background: var(--solid); color: var(--text); }
 .ddlg-zoom .btn { flex: none; height: 26px; min-width: 30px; padding: 0 8px; font-variant-numeric: tabular-nums; }
 .ddlg-prev g[data-grp]:not(.dim) { pointer-events: none; }
 .ddlg-prev .handle { fill: transparent; stroke: none; pointer-events: all; cursor: move; }

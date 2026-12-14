@@ -9,7 +9,7 @@ Pictures, a movie and the downloads are on the [Mill website](https://cconroy20.
 ## Key features
 
 - Very large assemblies. An assembly can hold half a million placed parts. A 370 MB STEP file of 5500 solids saves as a 2 MB assembly that reopens in approximately one second.
-- Automatic drawings. Export > Drawing picks the fewest views that dimension the whole part and lays them out at a standard scale, with the dimensions and hole callouts read from the solid. Geometric tolerancing (ASME Y14.5) is added at the tolerances set for the drawing. A check lists the holes, faces and edges that the sheet does not dimension. Assembly drawings carry balloons and a parts list.
+- Automatic drawings. Export > Drawing picks the fewest views that dimension the whole part and lays them out at a standard scale, with the dimensions and hole callouts read from the solid. Geometric tolerancing (ASME Y14.5) is added at the tolerances set for the drawing. A check lists the holes, faces and edges that the sheet does not dimension. Assembly drawings carry balloons and a parts list. A drawing of each made part follows the assembly sheets, in the same PDF.
 - SolidWorks files. Mill opens SolidWorks parts and assemblies from SolidWorks 2015 and later, with no copy of SolidWorks needed. Where the features of a part rebuild, the part opens with a feature list that can be edited.
 - Hardware and catalog parts. Add Part places standard screws, nuts, washers and dowel pins, or a McMaster-Carr or Thorlabs part by catalog number. Match Holes drills a part to fit the screws of a neighbor.
 - Typed requests to Claude. A box in the window takes requests such as "start with a 2 inch cube with chamfered edges". Undo reverses each request.
@@ -67,7 +67,7 @@ File > New 2D Design opens a board for flat work, such as laser-cut plates, with
 
 - File > Open reads Mill files, STEP, IGES, DXF, SVG, and SolidWorks parts and assemblies from SolidWorks 2015 on. A SolidWorks part opens with an editable feature list where the features rebuild, and as the finished solid otherwise. Round holes in an imported solid become Hole features. A STEP assembly opens with the product names, the structure of its sub-assemblies and the colors of its solids as the file gives them, where the native kernel reads it. The desktop app reads STEP files of 50 MB or more straight from disk into a geometry cache. IGES files are read and written by the native kernel of the desktop app only.
 - ⌘S saves a part as a `.mill` file and an assembly as a `.millasm` file, both plain JSON.
-- Export writes STEP, IGES, STL, 3MF, OBJ, GLB, PLY, DXF, PNG and MP4 files. Export > Drawing makes a PDF or DXF drawing sheet with views, dimensions, hole callouts, tolerances and a title block. An assembly drawing adds balloons and a parts list.
+- Export writes STEP, IGES, STL, 3MF, OBJ, GLB, PLY, DXF, PNG and MP4 files. Export > Drawing makes a PDF or DXF drawing sheet with views, dimensions, hole callouts, tolerances and a title block. An assembly drawing adds balloons and a parts list. The drawings of the made parts follow on pages of their own.
 - Export > For 3D Printing checks a part against the bed of a Bambu Lab printer and writes 3MF or STL.
 
 The ? button at the top right of the window lists the keys for the tools on screen. On Windows and Linux, Ctrl takes the place of ⌘.

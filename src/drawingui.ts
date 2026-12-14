@@ -157,6 +157,10 @@ export interface DrawingHost {
   subassemblies?: boolean;
   /** The status shown while the first preview is drawn, when that takes long (the views of a large assembly). */
   firstWait?: string;
+  /** A drawing of an assembly: the made parts drawn on sheets of their own after the assembly, in order. */
+  parts?(s: DrawingSettings): { id: string; label: string }[];
+  /** The drawing of one of those parts, for the preview. */
+  partSheet?(id: string, s: DrawingSettings): Promise<Sheet>;
 }
 
 const STD_SCALES = SCALES.map((s) => ({ v: s, label: scaleLabel(s) }));
@@ -187,6 +191,13 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   let sheet: Sheet | null = null;
   let whole: Sheet | null = null;
   let pageNo = 0;
+  // The drawing of a part of an assembly shown in place of a sheet of the assembly: the part and its first sheet.
+  // The drawing of a part is shown as it is; the dialog edits only the sheets of the assembly.
+  let partId: string | null = null;
+  let partSheet: Sheet | null = null;
+  let partSeq = 0;
+  /** The sheet in the preview: of the assembly, or of the part shown. */
+  const shown = (): Sheet | null => (partId ? partSheet : sheet);
   const sheetList = (): Sheet[] => (whole ? [whole, ...(whole.more ?? [])] : []);
   const allDims = (): DimInfo[] => sheetList().flatMap((q) => q.dims);
   let selected: string | null = null;
@@ -220,9 +231,11 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     zoomBtn("dd-zoomout", "\u2212", "Zoom out", () => zoomBy(1 / 1.5)),
     zoomBtn("dd-zoomfit", "Fit", "Show the whole sheet", () => zoomTo(1)),
   );
-  // Tabs for the sheets of a drawing with more than one.
-  const pageBar = h("div", { class: "ddlg-pages seg", id: "dd-pages", hidden: true });
-  const prevWrap = h("div", { class: "ddlg-prevwrap" }, preview, pageBar, zoomBar);
+  // Tabs for the sheets of a drawing with more than one, and a menu of the drawings of the parts of an assembly.
+  const pageBar = h("div", { class: "seg", id: "dd-pages", hidden: true });
+  const partMenu = h("select", { id: "dd-partpage", title: "The drawing of each made part follows the sheets of the assembly", hidden: true }) as HTMLSelectElement;
+  partMenu.addEventListener("change", () => (partMenu.value ? showPart(partMenu.value) : showPage(pageNo)));
+  const prevWrap = h("div", { class: "ddlg-prevwrap" }, preview, h("div", { class: "ddlg-pages" }, pageBar, partMenu), zoomBar);
   const status = h("div", { id: "drawstatus", class: "ddlg-status" });
   const selBox = h("div", { id: "drawsel", class: "ddlg-group" });
   const hiddenBox = h("div", { id: "drawhidden", class: "ddlg-group" });
@@ -259,7 +272,9 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         syncScale();
         syncSheets();
         fillViewScales();
-        showPage(pageNo);
+        // A part shown stays shown, drawn again for the drafter, units or part number of the assembly drawing.
+        if (partId && host.parts?.(st).some((p) => p.id === partId)) showPart(partId);
+        else showPage(pageNo);
         // The inclined faces and the box of the part, known after a layout, fill the lists of the added views.
         const moreSig = JSON.stringify([sh.extras?.faces, sh.extras?.box]);
         if (moreSig !== moreSeen) {
@@ -279,7 +294,8 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
         if (mine !== seq) return;
         sheet = null;
         whole = null;
-        pageBar.hidden = true;
+        partId = partSheet = null;
+        pageBar.hidden = partMenu.hidden = true;
         preview.innerHTML = `<div class="ddlg-empty">${esc(String(err?.message ?? err))}</div>`;
         status.textContent = "";
       }
@@ -298,6 +314,12 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
 
   /** Sheet B, scale 1:1; with more than one sheet, the one shown. */
   const statusText = (): string => {
+    if (partId) {
+      if (!partSheet) return "";
+      const label = host.parts?.(st).find((p) => p.id === partId)?.label ?? "the part";
+      const more = partSheet.more?.length ? ` The PDF has all ${partSheet.more.length + 1} sheets of the part.` : "";
+      return `Drawing of ${label}, size ${partSheet.size}, scale ${partSheet.scaleLabel}. To change the drawing of a part, edit the part and open its drawing.${more}`;
+    }
     if (!whole || !sheet) return "";
     const warn = whole.fits ? "" : " The views do not fit this sheet at this scale.";
     const n = sheetList().length;
@@ -307,6 +329,12 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   function showPage(k: number) {
     const list = sheetList();
     if (!list.length) return;
+    const fromPart = partId !== null;
+    partId = partSheet = null;
+    partSeq++;
+    if (fromPart) zoom.k = 1;
+    side.classList.remove("ddlg-inert");
+    layoutBtn.disabled = false;
     pageNo = Math.max(0, Math.min(k, list.length - 1));
     sheet = list[pageNo];
     preview.innerHTML = sheetToSVG(sheet);
@@ -314,10 +342,52 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     (preview as HTMLElement & { sheet?: Sheet }).sheet = sheet; // for the tests, which aim clicks at the views
     status.textContent = placing !== null ? placeHint() : statusText();
     status.classList.toggle("warn", !whole!.fits);
-    pageBar.hidden = list.length < 2;
-    pageBar.replaceChildren(...list.map((_, i) => h("button", { type: "button", "data-v": String(i + 1), class: i === pageNo ? "on" : "", onclick: () => showPage(i) }, `Sheet ${i + 1}`)));
+    fillPages();
     markSelected();
     markNote();
+  }
+  /** The tabs of the sheets of the drawing and the menu of the drawings of the parts, with the one shown marked. */
+  function fillPages() {
+    const list = sheetList();
+    const parts = host.parts?.(st) ?? [];
+    pageBar.hidden = list.length < 2 && !parts.length;
+    pageBar.replaceChildren(...list.map((_, i) => h("button", { type: "button", "data-v": String(i + 1), class: !partId && i === pageNo ? "on" : "", onclick: () => showPage(i) }, `Sheet ${i + 1}`)));
+    partMenu.hidden = !parts.length;
+    partMenu.replaceChildren(h("option", { value: "" }, "Part drawings"), ...parts.map((p) => h("option", { value: p.id }, p.label)));
+    partMenu.value = partId ?? "";
+  }
+  /** Show the drawing of a part of an assembly, laid out by the kernel on request. */
+  function showPart(id: string) {
+    if (!host.partSheet) return;
+    if (placing !== null) startPlacing(null);
+    if (marking !== null) startMarking(null);
+    if (layout) setLayout(false);
+    if (partId !== id) zoom.k = 1;
+    partId = id;
+    // The controls of the panel set the sheets of the assembly: they rest while a part is shown.
+    side.classList.add("ddlg-inert");
+    layoutBtn.disabled = true;
+    selected = null;
+    renderSelected();
+    fillPages();
+    const mine = ++partSeq;
+    status.classList.remove("warn");
+    status.replaceChildren(h("span", { class: "dots" }, "Drawing the part"));
+    host.partSheet(id, JSON.parse(JSON.stringify(st))).then(
+      (sh) => {
+        if (mine !== partSeq || partId !== id) return;
+        partSheet = sh;
+        preview.innerHTML = sheetToSVG(sh);
+        applyZoom();
+        status.textContent = statusText();
+      },
+      (err: any) => {
+        if (mine !== partSeq || partId !== id) return;
+        partSheet = null;
+        preview.innerHTML = `<div class="ddlg-empty">${esc(String(err?.message ?? err))}</div>`;
+        status.textContent = "";
+      },
+    );
   }
 
   // ----- preview selection -----
@@ -396,6 +466,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       dragged = false;
       return;
     }
+    if (partId) return;
     if (placing !== null && placeAt(ev)) return;
     if (marking !== null && markAt(ev)) return;
     const g = (ev.target as Element).closest?.(".dim") as HTMLElement | null;
@@ -423,10 +494,11 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   const svgEl = () => preview.querySelector("svg") as SVGSVGElement | null;
   const applyZoom = () => {
     const svg = svgEl();
-    if (!svg || !sheet) return;
-    if (zoom.k <= 1) Object.assign(zoom, { k: 1, cx: sheet.w / 2, cy: sheet.h / 2 });
-    const w = sheet.w / zoom.k;
-    const hh = sheet.h / zoom.k;
+    const sh = shown();
+    if (!svg || !sh) return;
+    if (zoom.k <= 1) Object.assign(zoom, { k: 1, cx: sh.w / 2, cy: sh.h / 2 });
+    const w = sh.w / zoom.k;
+    const hh = sh.h / zoom.k;
     svg.setAttribute("viewBox", `${num(zoom.cx - w / 2)} ${num(zoom.cy - hh / 2)} ${num(w)} ${num(hh)}`);
     preview.classList.toggle("zoomed", zoom.k > 1);
     drawGrips();
@@ -436,7 +508,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
     const svg = svgEl();
     svg?.querySelector(".grips")?.remove();
     const ctm = svg?.getScreenCTM();
-    if (!svg || !sheet || !layout || !ctm || !ctm.a) return;
+    if (!svg || !sheet || !layout || partId || !ctm || !ctm.a) return;
     const g = (8 / ctm.a);
     const H = sheet.h;
     const rects = sheet.handles
@@ -471,7 +543,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   /** Zoom to k, keeping the point of the sheet under the screen point (x, y) where it is (the middle by default). */
   const zoomTo = (k: number, x?: number, y?: number) => {
     const svg = svgEl();
-    if (!svg || !sheet) return;
+    if (!svg || !shown()) return;
     const r = svg.getBoundingClientRect();
     const sx = x ?? r.left + r.width / 2;
     const sy = y ?? r.top + r.height / 2;
@@ -503,7 +575,13 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
   let grab: { what: Grab; x: number; y: number; d: V2; id: number } | null = null;
   const handleOf = (grp: string) => sheet?.handles.find((q) => q.grp === grp);
   preview.addEventListener("pointerdown", (ev) => {
-    if (ev.button !== 0 || placing !== null || marking !== null || !sheet) return;
+    if (ev.button !== 0 || placing !== null || marking !== null) return;
+    // The drawing of a part is only looked at: a zoomed sheet pans.
+    if (partId) {
+      if (zoom.k > 1) grab = { what: { kind: "pan", cx: zoom.cx, cy: zoom.cy }, x: ev.clientX, y: ev.clientY, d: [0, 0], id: ev.pointerId };
+      return;
+    }
+    if (!sheet) return;
     const t = ev.target as Element;
     const grip = layout ? (t.closest?.(".grip") as SVGElement | null) : null;
     // Dimensions move only outside layout editing, views and detail views only in it; notes move in both.
@@ -1255,6 +1333,23 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
    * The parts list of an assembly drawing: a sub-assembly on one line or its parts on lines of their own, then the part
    * number and the description of each item.
    */
+  /** The drawings of the made parts of an assembly, which follow the sheets of the assembly unless left out. */
+  const partDrawings = () => {
+    const n = host.parts?.({ ...st, partSheets: true }).length ?? 0;
+    return [
+      toggle("dd-partsheets", "A drawing of each made part", () => st.partSheets !== false, (v) => {
+        change(() => {
+          if (v) delete st.partSheets;
+          else st.partSheets = false;
+        });
+        build();
+      }),
+      h("div", { class: "note", id: "dd-partnote" },
+        n
+          ? `${n} made part${n === 1 ? "" : "s"}, each on sheets of ${n === 1 ? "its" : "their"} own after the assembly. Bought parts are left out. Each part keeps the settings of its own drawing; to change those settings, edit the part and open Export > Drawing.`
+          : "The assembly has no made parts to draw. Bought parts are left out."),
+    ];
+  };
   const partsList = () =>
     !host.items
       ? []
@@ -1513,6 +1608,7 @@ export function openDrawingDialog(host: DrawingHost): DrawingDialog {
       ),
       ...(asmItems ? [] : [fold("more", "Sections, details and breaks", ...partViews(), ...moreViews())]),
       ...(asmItems ? [fold("parts", "Parts list", ...partsList())] : []),
+      ...(host.parts ? [fold("partdwg", "Part drawings", ...partDrawings())] : []),
       fold("dims", "Dimensions",
         ...(asmItems ? [] : [row("Positions", seg([{ v: "baseline", label: "Baseline" }, { v: "ordinate", label: "Ordinate" }], () => st.dimStyle, (v) => change(() => (st.dimStyle = v as DrawingSettings["dimStyle"])), "dd-style"))]),
         row("Tolerances", seg([{ v: "block", label: "By decimals" }, { v: "note", label: "One note" }], () => st.tolStyle, (v) => { change(() => (st.tolStyle = v as DrawingSettings["tolStyle"])); build(); }, "dd-tolstyle")),

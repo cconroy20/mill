@@ -13,6 +13,16 @@ export interface PlacedRef {
   /** On a drawing of an assembly: the line of the parts list that holds the placement (the part, or a sub-assembly). */
   item?: string;
 }
+
+/**
+ * A part drawn on sheets of its own after the sheets of an assembly: which built part (as given to buildPart), the
+ * words of its title block and callouts, and the settings of its drawing.
+ */
+export interface PartSheetRef {
+  key: string;
+  meta: PartMeta;
+  settings?: Partial<DrawingSettings>;
+}
 import type { BuildResult } from "./engine.ts";
 import type { FlatSheet } from "./flatdrawing.ts";
 import type { MeasureReply, Ref } from "./measure.ts";
@@ -47,6 +57,7 @@ const BUSY_TASKS: Record<string, string> = {
   exportSTL: "Writing the STL file",
   printMesh: "Preparing the print",
   asmSheet: "Laying out the drawing",
+  asmPartSheet: "Laying out the drawing",
   drawingSheet: "Laying out the drawing",
   asmDrawing: "Writing the drawing",
   drawingDXF: "Writing the drawing",
@@ -318,9 +329,16 @@ export class Kernel {
   igesToSTEP(text: string): Promise<string> {
     return this.call("igesToSTEP", { text });
   }
-  /** A drawing of the whole assembly (the views, overall sizes, parts list and balloons), as a PDF file or as DXF text. */
-  asmDrawing(items: PlacedRef[], meta: PartMeta, format: "pdf" | "dxf", settings?: Partial<DrawingSettings>): Promise<ArrayBuffer | string> {
-    return this.call("asmDrawing", { items, meta, format, settings });
+  /**
+   * A drawing of the whole assembly (the views, overall sizes, parts list and balloons), as a PDF file or as DXF text,
+   * followed by the drawing of each part of `parts`.
+   */
+  asmDrawing(items: PlacedRef[], meta: PartMeta, format: "pdf" | "dxf", settings?: Partial<DrawingSettings>, parts: PartSheetRef[] = []): Promise<ArrayBuffer | string> {
+    return this.call("asmDrawing", { items, meta, format, settings, parts });
+  }
+  /** The drawing of one part of an assembly, as the drawing of the assembly carries it after its own sheets. */
+  asmPartSheet(part: PartSheetRef): Promise<Sheet> {
+    return this.call("asmPartSheet", { part });
   }
   /** The sheet of a drawing of the whole assembly, for the preview of the drawing dialog. */
   asmSheet(items: PlacedRef[], meta: PartMeta, settings?: Partial<DrawingSettings>): Promise<Sheet> {

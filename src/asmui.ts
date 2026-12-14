@@ -52,7 +52,7 @@ import { addPattern, dissolveCopy, evalPatterns, featuresStamp, meshSymmetry, pa
 import type { PatternSpec } from "./asmpattern.ts";
 import { findMateFace, mateValue, measureFaces, rangeOf, slotEnd, solveMates } from "./mates.ts";
 import type { FaceMeasure, Mate, MateEnd, MateGeom } from "./mates.ts";
-import type { Kernel, PlacedRef } from "./kernel.ts";
+import type { Kernel, PartSheetRef, PlacedRef } from "./kernel.ts";
 import type { Clearance, Overlap, SplitStep } from "./asmkernel.ts";
 import { billOfMaterials, bomCSV } from "./bom.ts";
 import { planMaterials, readPartsList } from "./partslist.ts";
@@ -81,7 +81,8 @@ import { openDrawingDialog } from "./drawingui.ts";
 import type { DrawingItem } from "./drawingui.ts";
 import type { AsmSheetInfo, PartMeta } from "./drawing.ts";
 import type { PurchaseRules } from "./purchased.ts";
-import { asmDrawingOf, DRAWING_MAX_PARTS, drawingTooLarge, emptyDocument, MISSING_GEOMETRY, newId, nextName, partProblem } from "./model.ts";
+import { partDrawingMeta } from "./partmeta.ts";
+import { asmDrawingOf, drawingOf, DRAWING_MAX_PARTS, drawingTooLarge, emptyDocument, MISSING_GEOMETRY, newId, nextName, partProblem } from "./model.ts";
 import type { DrawingSettings, Finish, HoleFeature, ImportFeature, PartDocument, V3 } from "./model.ts";
 import { matchHoles } from "./holematch.ts";
 import type { HoleSpec, KnownThread } from "./holematch.ts";
@@ -3146,6 +3147,51 @@ export class AssemblyUI {
     };
   }
 
+  /**
+   * The made parts of a drawing of the assembly, or of the sub-assembly `groupId`, each drawn on sheets of its own after
+   * the assembly: the parts shown, bought parts left out, in the order of their lines in the parts list (the parts of a
+   * sub-assembly at the line of the sub-assembly). A part takes the settings of its own drawing, or those of a new
+   * drawing with the drafter and units of the assembly drawing; the part number and the description set on the
+   * assembly drawing, and the count placed, go to its title block. Empty when the settings leave the parts out.
+   */
+  drawingParts(groupId: string | undefined, s: Partial<DrawingSettings> | undefined): { id: string; label: string; ref: PartSheetRef }[] {
+    const asm = this.asm;
+    if (!asm || s?.partSheets === false) return [];
+    const inScope = groupId === undefined ? asm.instances : groupInstances(asm, groupId);
+    const shown = inScope.filter((i) => !i.hidden && this.built.get(i.part)?.result.mesh);
+    const { items, unitOf } = this.drawingScope(groupId, !!s?.subassembliesAsParts);
+    const itemOf = new Map(items.map((it) => [it.part, it]));
+    // The first line of the parts list that holds each part: its own, or that of a sub-assembly.
+    const lineOf = new Map<string, DrawingItem>();
+    for (const i of shown) {
+      const line = itemOf.get(unitOf.get(i.id) ?? i.part);
+      const was = lineOf.get(i.part);
+      if (line && (!was || line.item < was.item)) lineOf.set(i.part, line);
+    }
+    const rank = (id: string) => lineOf.get(id)?.item ?? Infinity;
+    const rows = new Map(this.bomRows(shown).map((r) => [r.part, r]));
+    const set = s?.items ?? {};
+    return asm.parts
+      .filter((p) => rows.has(p.id) && !this.isPurchased(p))
+      .sort((a, b) => rank(a.id) - rank(b.id))
+      .map((p) => {
+        const row = rows.get(p.id);
+        const item = itemOf.get(p.id);
+        const name = set[p.id]?.name?.trim() || item?.name || row?.description || p.name;
+        const own = p.doc.drawing;
+        const base: Partial<DrawingSettings> = own ?? { ...drawingOf(), drawnBy: s?.drawnBy ?? "", units: s?.units ?? "mm" };
+        const settings: Partial<DrawingSettings> = {
+          ...base,
+          number: own?.number?.trim() || set[p.id]?.number?.trim() || row?.number || "",
+          quantity: own?.quantity?.trim() || String(row?.count ?? 1),
+        };
+        const meta = partDrawingMeta(name, p.doc.material, p.doc.features, this.built.get(p.id)?.result.threads, settings);
+        const line = lineOf.get(p.id);
+        const label = item ? `${item.item}. ${name}` : line ? `${name} (in ${line.item}. ${set[line.part]?.name?.trim() || line.name})` : name;
+        return { id: p.id, label, ref: { key: p.id, meta, settings } };
+      });
+  }
+
   /** The sub-assembly `groupId` if there is one by that id, else the assembly: its name and the settings of its drawing. */
   private drawingOwner(groupId?: string): { name: string; group?: AsmGroup } {
     const asm = this.asm!;
@@ -3201,7 +3247,7 @@ export class AssemblyUI {
       if (!src) return void this.deps.toast("The assembly has no parts to draw");
       this.deps.toast("Drawing the assembly", 60000);
       const st = asmDrawingOf(asm.drawing);
-      const data = await this.deps.kernel.asmDrawing(src.refs(st), src.meta(st), format, st);
+      const data = await this.deps.kernel.asmDrawing(src.refs(st), src.meta(st), format, st, this.drawingParts(undefined, st).map((p) => p.ref));
       const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
       const ok = format === "pdf" ? await this.deps.saveAs(`${name}.pdf`, data, "application/pdf", "PDF", "pdf") : await this.deps.saveAs(`${name}.dxf`, data, "application/dxf", "DXF", "dxf");
       this.deps.toast(ok ? `Saved the drawing of ${asm.name || "the assembly"}` : "", ok ? 2600 : 1);
@@ -3234,6 +3280,7 @@ export class AssemblyUI {
     const { refs, meta, scope } = src;
     const name = owner.name.replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
     const saved = () => (owner.group ? owner.group.drawing : asm.drawing);
+    const parts = (s: DrawingSettings) => this.drawingParts(groupId, s).map((p) => p.ref);
     let stepped = false;
     openDrawingDialog({
       settings: () => asmDrawingOf(saved()),
@@ -3247,8 +3294,13 @@ export class AssemblyUI {
         this.deps.changed();
       },
       sheet: (s) => this.deps.kernel.asmSheet(refs(s), meta(s), s),
-      pdf: async (s) => (await this.deps.kernel.asmDrawing(refs(s), meta(s), "pdf", s)) as ArrayBuffer,
-      dxf: async (s) => (await this.deps.kernel.asmDrawing(refs(s), meta(s), "dxf", s)) as string,
+      pdf: async (s) => (await this.deps.kernel.asmDrawing(refs(s), meta(s), "pdf", s, parts(s))) as ArrayBuffer,
+      dxf: async (s) => (await this.deps.kernel.asmDrawing(refs(s), meta(s), "dxf", s, parts(s))) as string,
+      parts: (s) => this.drawingParts(groupId, s).map((p) => ({ id: p.id, label: p.label })),
+      partSheet: (id, s) => {
+        const p = this.drawingParts(groupId, s).find((q) => q.id === id);
+        return p ? this.deps.kernel.asmPartSheet(p.ref) : Promise.reject(new Error("The part is no longer in the drawing"));
+      },
       write: (file, data, mime, kind, ext) => this.deps.saveAs(file, data, mime, kind, ext),
       baseName: () => name,
       toast: (m) => this.deps.toast(m),
