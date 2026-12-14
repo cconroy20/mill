@@ -22,8 +22,8 @@
 import { Engine, topoOf } from "../engine.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "../engine.ts";
 import { K, R } from "../kernel/index.ts";
-import { add, bulgeThrough, cross, dot, frameOf, norm, projectEdge, scale, sub, toLocal, unit } from "../model.ts";
-import type { BodyScope, EdgeSig, ExtrudeFeature, FaceSig, FilletPoint, Feature, Frame, HelixFeature, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, SweepFeature, V2, V3 } from "../model.ts";
+import { add, baseFrame, bulgeThrough, cross, dot, frameOf, norm, projectEdge, scale, sub, toLocal, turnedFrame, unit } from "../model.ts";
+import type { BodyScope, ChamferFeature, EdgeSig, ExtrudeFeature, FaceSig, FilletPoint, Feature, Frame, HelixFeature, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, SweepFeature, V2, V3 } from "../model.ts";
 import { liveConfig, readStream } from "./container.ts";
 import { solidFaces } from "./faces.ts";
 import type { NamePart, SolidFace, SolidFaces } from "./faces.ts";
@@ -214,7 +214,7 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
     });
   }
   // Entities marked as seldom bounding a region (`stale`) are left out, unless one swept a face of the stored solid.
-  const fresh = segs.filter((g) => !g.stale || swept.has(g.id));
+  let fresh = segs.filter((g) => !g.stale || swept.has(g.id));
   if (thin || rib) return { profiles: thinBands(sk, fresh.filter((g) => !full(g)), pt, local, thin ?? [0, 0], sides, rib && { dir: [dot(rib.dir, mill.x), dot(rib.dir, mill.y)], depth: rib.depth, align: rib.align }, flipLines), sides };
   const circles = fresh.filter(full);
   const degrees = (gs: SwSegment[]) => {
@@ -232,6 +232,49 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
     }
     return gs;
   };
+  // A line through the loose end of another segment (a T: the outline closes on part of the line, and the rest of the
+  // line runs on past it), split there. The piece whose two ends other segments share keeps the id of the line; the
+  // piece that runs on bounds no region, and the pruning takes it away.
+  const splitTees = (gs: SwSegment[]): SwSegment[] => {
+    const deg = new Map<number, number>();
+    for (const g of gs) if (!full(g)) for (const v of [g.a, g.b]) deg.set(v, (deg.get(v) ?? 0) + 1);
+    const loose = [...deg].filter(([v, d]) => d === 1 && placed(v)).map(([v]) => v);
+    let id = Math.max(0, ...sk.segments.map((g) => g.id)) + 1 + 2 * sk.segments.length;
+    const out: SwSegment[] = [];
+    for (const g of gs) {
+      if (g.kind !== "line" || !placed(g.a) || !placed(g.b)) {
+        out.push(g);
+        continue;
+      }
+      const [a, b] = [pt(g.a), pt(g.b)];
+      const ab: V2 = [b[0] - a[0], b[1] - a[1]];
+      const len2 = ab[0] * ab[0] + ab[1] * ab[1];
+      const cuts: { t: number; v: number }[] = [];
+      for (const v of loose) {
+        if (v === g.a || v === g.b) continue;
+        const p = pt(v);
+        const t = ((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2;
+        const off = Math.abs((p[0] - a[0]) * ab[1] - (p[1] - a[1]) * ab[0]) / Math.sqrt(len2);
+        if (t > 1e-6 && t < 1 - 1e-6 && off < tol * (1 + Math.hypot(p[0], p[1]))) cuts.push({ t, v });
+      }
+      if (!cuts.length) {
+        out.push(g);
+        continue;
+      }
+      const at = [g.a, ...cuts.sort((x, y) => x.t - y.t).map((c) => c.v), g.b];
+      const pieces: SwSegment[] = at.slice(1).map((v, k) => ({ ...g, a: at[k], b: v, id: id++ }));
+      const shared = (v: number) => gs.some((h) => h !== g && !full(h) && (h.a === v || h.b === v));
+      // The ends of the line count where another segment meets them; the cut points always do.
+      (pieces.find((q) => (q.a !== g.a || shared(g.a)) && (q.b !== g.b || shared(g.b))) ?? pieces[0]).id = g.id;
+      out.push(...pieces);
+    }
+    return out;
+  };
+  {
+    const teed = splitTees(fresh);
+    segs = [...segs.filter((g) => !fresh.includes(g)), ...teed];
+    fresh = teed;
+  }
   let open = prune(fresh.filter((g) => !full(g)));
   const outline = segs.filter((g) => !full(g) && swept.has(g.id));
   if ([...degrees(open).values()].some((d) => d > 2) || (!open.length && outline.length)) {
@@ -665,6 +708,8 @@ export class FeatureImporter {
   /** The direction of each extrude with one of its own, once read (see alongOf). */
   private alongs = new Map<number, V3 | undefined>();
   private doc: Feature[] = [];
+  /** The frames of the reference planes that the reader adds, by id (see turnedPlane). */
+  private datums: Record<string, Frame> = {};
   private made = new Map<number, Made>();
   private last: BuildResult | null = null;
   /** Volume of the part outside the stored solid, and of the stored solid outside the part; null until needed. */
@@ -766,7 +811,7 @@ export class FeatureImporter {
           case "extrude":
           case "cut":
             if (!f.sketches.length && !Object.keys(f.params).length && this.mirrorStub(f)) break;
-            this.extrude(f, kind);
+            this.extrudeOrAgain(f, kind);
             break;
           case "revolve":
           case "revcut":
@@ -1324,10 +1369,42 @@ export class FeatureImporter {
    * Add a profile for the sketch and return its id and the side-face names. With `shift`, the profile lies that far
    * (mm) along the normal of the SolidWorks sketch from the sketch's own plane (an extrude whose start is offset).
    */
+  /** The frame of a plane of the document, a reference plane that the reader added included. */
+  private frameOf(plane: PlaneRef): Frame {
+    return frameOf(plane, this.datums);
+  }
+
+  /**
+   * A reference plane for a sketch on a slanted plane that holds the direction of one of the model axes (a plane through
+   * the axis of a turned part at 45 degrees): the base plane through that axis nearest the slanted plane, turned about
+   * the axis and moved along the normal. One plane of the file is one reference plane, however many sketches lie on it.
+   * Null for a plane that holds the direction of no model axis.
+   */
+  private turnedPlane(sk: SwSketch, sw: SwFrame): PlaneRef | null {
+    const n = unit(sw.n);
+    const k = [0, 1, 2].find((i) => Math.abs(n[i]) < 1e-9);
+    if (k === undefined) return null;
+    const d: V3 = [0, 0, 0];
+    d[k] = 1;
+    const from = (["XY", "XZ", "YZ"] as const).filter((b) => Math.abs(dot(baseFrame(b).n, d)) < 1e-9).sort((p, q) => Math.abs(dot(baseFrame(q).n, n)) - Math.abs(dot(baseFrame(p).n, n)))[0];
+    const n0 = baseFrame(from).n;
+    const angle = Math.round(((Math.atan2(dot(n, cross(d, n0)), dot(n, n0)) * 180) / Math.PI) * 1e9) / 1e9;
+    const offset = dot(sw.o, n);
+    const held = sk.on?.kind === "plane" ? this.tree.planes.get(sk.on.plane) : undefined;
+    const id = held ? `sw${held.id}` : `sw${sk.id}p`;
+    if (!this.doc.some((g) => g.id === id)) {
+      const about = { kind: "base", name: (["x", "y", "z"] as const)[k] } as const;
+      this.doc.push({ id, name: held?.name ?? `${sk.name} plane`, type: "plane", from: { kind: "base", name: from }, about, angle, offset });
+      this.notes.push(`${held?.name ?? sk.name}: the ${from} plane turned ${angle.toPrecision(6)} degrees about the ${about.name} axis${offset ? `, moved ${offset.toPrecision(6)} mm` : ""}`);
+    }
+    this.datums[id] = turnedFrame(baseFrame(from), { p: [0, 0, 0], d }, angle, offset);
+    return { kind: "datum", id };
+  }
+
   /** The frame of a sketch in model space, in millimeters: the frame read from the file, or the model axes at the height of the plane or face. */
   private swFrameOf(sk: SwSketch): SwFrame {
     if (!sk.on) throw new Fail(`The placement of ${sk.name} is not read yet`);
-    if (sk.on.frame) return sk.on.frame;
+    if (sk.on.kind === "frame" || sk.on.frame) return sk.on.frame!;
     // The model axes, at the height of the plane or face.
     let z = 0;
     if (sk.on.kind === "plane") {
@@ -1353,13 +1430,13 @@ export class FeatureImporter {
       const face = this.findFace(sk.on.face, sw);
       if (face) plane = { kind: "face", sig: { c: face.c, n: face.n, ...(face.name ? { name: face.name } : {}) } };
     }
-    plane ??= basePlaneOf(sw);
+    plane ??= basePlaneOf(sw) ?? this.turnedPlane(sk, sw);
     if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
     const corner = thin || rib ? null : this.cornerOf(sk, sw, feature);
     this.cornerHint = corner;
     if (corner) this.notes.push(`${sk.name}: corner profile ${corner.opposite === null ? "spanned by its lines" : corner.opposite ? "around the corner, away from the span of its lines" : "spanned by its lines"} by the stored walls${corner.side ? `, cut toward ${corner.side > 0 ? "+" : "-"}n` : ""}`);
     const several = (this.tree.features[this.index.get(feature) ?? -1]?.bodies?.out.length ?? 0) > 1 && !thin && !rib;
-    const { profiles, sides } = profilesOf(sk, sw, frameOf(plane), this.swept(feature), thin, rib, !!corner?.opposite, several, flipLines);
+    const { profiles, sides } = profilesOf(sk, sw, this.frameOf(plane), this.swept(feature), thin, rib, !!corner?.opposite, several, flipLines);
     this.lastSw = sw;
     // A sketch that a second feature extrudes in other outlines (a feature with no sketch of its own) gets a new profile.
     let id = `sw${sk.id}${tag}`;
@@ -1368,6 +1445,66 @@ export class FeatureImporter {
     const feat: SketchFeature = { id, name, type: "sketch", plane, profiles };
     this.doc.push(feat);
     return { id, sides };
+  }
+
+  /**
+   * The profile of a sketch with no placement: the contour that the stored solid gives (see contour), or where it gives
+   * none, the sketch placed by the frame that follows its reference to a face (see SwSketch.near).
+   */
+  private contourOrNear(sk: SwSketch, f: SwFeature): { id: string; sides: Map<number, string> } {
+    // The frame stands first if a flat face of the part as rebuilt lies in its plane (the face the sketch is on), and the
+    // frame puts the lines and arcs of the sketch on the walls that the feature made from them.
+    const near = sk.near;
+    const onFace = (sw: SwFrame) => (this.last ?? this.build()).faces.some((g) => g.planar && Math.abs(Math.abs(dot(g.n, sw.n)) - 1) < 1e-9 && Math.abs(dot(sub(g.c, sw.o), sw.n)) < 1e-6 * (1 + Math.hypot(...g.c)));
+    if (near && !this.farFrames.has(sk) && onFace(near) && this.wallsFit(sk, f, near)) {
+      sk.on = { kind: "frame", frame: near };
+      this.notes.push(`${sk.name}: placed by the frame that follows its reference to a face, which puts its lines on the walls of the feature`);
+      return this.sketch(sk, f.record.id);
+    }
+    try {
+      return this.contour(sk, f);
+    } catch (err) {
+      if (!(err instanceof Fail) || !sk.near) throw err;
+      sk.on = { kind: "frame", frame: sk.near };
+      this.notes.push(`${sk.name}: placed by the frame that follows its reference to a face`);
+      return this.sketch(sk, f.record.id);
+    }
+  }
+
+  /**
+   * True if the frame `sw` puts each line of the sketch that swept a flat wall of the feature in the stored solid into
+   * the plane of that wall, and each arc that swept a round wall on the axis of that wall at its radius (one wall at
+   * least).
+   */
+  private wallsFit(sk: SwSketch, f: SwFeature, sw: SwFrame): boolean {
+    const world = (q: V2): V3 => add(sw.o, add(scale(sw.x, q[0]), scale(sw.y, q[1])));
+    const tol = (p: V3) => 1e-6 * (1 + Math.hypot(...p));
+    let checked = 0;
+    for (const face of this.solid?.faces ?? []) {
+      for (const nm of face.names) {
+        const part = nm.find((x) => x.feature === f.record.id && (x.values.length === 1 || x.values[1] === -1));
+        const g = part && sk.segments.find((x) => x.id === part.values[0] && !x.construction);
+        if (!g || !face.p) continue;
+        const ends = [sk.points[g.a], sk.points[g.b]];
+        if (g.kind === "line" && face.type === "PLANE" && face.n) {
+          if (ends.some((q) => !q)) continue;
+          for (const q of ends) {
+            const w = world(q!);
+            if (Math.abs(dot(sub(w, face.p), face.n)) > tol(w)) return false;
+          }
+          checked++;
+        } else if (g.kind === "arc" && face.type === "CYLINDER" && face.a && face.r !== undefined) {
+          const c = sk.points[g.c];
+          if (!c || !ends[0]) continue;
+          const w = world(c);
+          const d = sub(w, face.p);
+          if (Math.hypot(...sub(d, scale(face.a, dot(d, face.a)))) > tol(w)) return false;
+          if (Math.abs(Math.hypot(ends[0][0] - c[0], ends[0][1] - c[1]) - face.r) > tol(w)) return false;
+          checked++;
+        }
+      }
+    }
+    return checked > 0;
   }
 
   /**
@@ -1398,7 +1535,7 @@ export class FeatureImporter {
     const sw: SwFrame = { ...MODEL, o: cap.p!, n: cap.out ? scale(cap.out, -1) : cap.n! };
     const plane = basePlaneOf(sw);
     if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
-    const fr = frameOf(plane);
+    const fr = this.frameOf(plane);
     const topo = topoOf(this.target);
     const tol = 1e-6 * (1 + Math.hypot(...cap.p!));
     let fi = -1;
@@ -1581,7 +1718,7 @@ export class FeatureImporter {
     const sw: SwFrame = { ...MODEL, o: walls[0].p!, n: walls[0].a! };
     const plane = basePlaneOf(sw);
     if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
-    const fr = frameOf(plane);
+    const fr = this.frameOf(plane);
     const profiles: Profile[] = [];
     const taken: { x: number; y: number; r: number }[] = [];
     for (const w of walls) {
@@ -1796,18 +1933,7 @@ export class FeatureImporter {
         const made = (q: FaceMeta): boolean => (tilted ? !!q.name && tilted.has(q.name) : own ? !!q.name?.startsWith(prefix) : !before.has(key(q)));
         const gaps: number[] = [];
         r.faces.forEach((q, i) => {
-          if (!made(q) || !topo.faces[i]) return;
-          const vs = topo.faces[i].mesh({ tolerance: 0.5, angularTolerance: 0.3 }).vertices as ArrayLike<number>;
-          const n = Math.floor(vs.length / 3);
-          const step = Math.max(1, Math.floor(n / 40));
-          for (let j = 0; j < n; j += step) {
-            const pt = K.vertex([vs[3 * j], vs[3 * j + 1], vs[3 * j + 2]]);
-            try {
-              gaps.push(K.distance(pt, this.target)?.distance ?? Infinity);
-            } finally {
-              pt.delete?.();
-            }
-          }
+          if (made(q) && topo.faces[i]) this.gapsTo(topo.faces[i], gaps);
         });
         // The median gap: later features reshape parts of the faces (a later blend trims a blend), which the median passes over.
         gaps.sort((x, y) => x - y);
@@ -1831,6 +1957,24 @@ export class FeatureImporter {
     if (a.gap > 0.01) return null;
     const alike = scored.filter((s) => s.gap <= a.gap + 0.002);
     return alike.sort((p, q) => q.change - p.change)[0].v;
+  }
+
+  /**
+   * The distances to the stored solid of up to 40 mesh points of `face`, meshed to `tolerance` (mm), added to `out`. A
+   * point inside the stored solid is at no distance from it; to the faces of the solid with `skins`, its shells.
+   */
+  private gapsTo(face: any, out: number[], tolerance = 0.5, skins?: any[]): void {
+    const vs = face.mesh({ tolerance, angularTolerance: 0.3 }).vertices as ArrayLike<number>;
+    const n = Math.floor(vs.length / 3);
+    const step = Math.max(1, Math.floor(n / 40));
+    for (let j = 0; j < n; j += step) {
+      const pt = K.vertex([vs[3 * j], vs[3 * j + 1], vs[3 * j + 2]]);
+      try {
+        out.push(Math.min(...(skins ?? [this.target]).map((t) => K.distance(pt, t)?.distance ?? Infinity)));
+      } finally {
+        pt.delete?.();
+      }
+    }
   }
 
   /**
@@ -1876,7 +2020,7 @@ export class FeatureImporter {
   private capsAgree(f: SwFeature, v: ExtrudeFeature, seen?: { n: number }): boolean {
     if (v.upToFace) return true; // no depth to compare: the stored solid was tried against the version
     const sk = this.doc.find((g) => g.id === v.sketch) as SketchFeature;
-    const fr = frameOf(sk.plane);
+    const fr = this.frameOf(sk.plane);
     const sign = (v.op === "cut" ? -1 : 1) * (v.flip ? -1 : 1);
     // A profile read from the end cap (see contour) lies on that cap: the extrude runs from the end cap to the start cap.
     const fromEnd = this.contoured.has(v.sketch) && !v.symmetric && v.distance2 === undefined;
@@ -1912,7 +2056,7 @@ export class FeatureImporter {
 
   /** The height of the end cap of the feature in the stored solid above the profile plane, or 0. */
   private capDepth(f: SwFeature, sketch: string): number {
-    const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+    const fr = this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
     for (const face of this.solid?.faces ?? []) {
       if (face.type !== "PLANE" || !face.p || !face.n || Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
       // A cap carries a name for each loop of the profile, so any of the names of the feature may be the cap's.
@@ -1946,7 +2090,7 @@ export class FeatureImporter {
    * that ends at an offset from a surface has this floor, named like a side face when the cut is drafted.
    */
   private floorDepth(f: SwFeature, sketch: string): number {
-    const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+    const fr = this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
     const tol = 1e-6 * (1 + Math.hypot(...fr.o));
     let far = 0;
     for (const face of this.solid?.faces ?? []) {
@@ -1959,7 +2103,7 @@ export class FeatureImporter {
 
   /** The signed height of the end cap of the feature above the profile plane (along the Mill normal), or 0 if it has none. */
   private capHeight(f: SwFeature, sketch: string): number {
-    const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+    const fr = this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
     for (const face of this.solid?.faces ?? []) {
       if (face.type !== "PLANE" || !face.p || !face.n || Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
       const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && x.values[0] === 1 && x.values.slice(1).every((y) => y === 0 || y === 100000));
@@ -1970,7 +2114,7 @@ export class FeatureImporter {
 
   /** The signed height of the start cap of the feature above the profile plane (along the Mill normal), or 0 if it has none. */
   private startHeight(f: SwFeature, sketch: string): number {
-    const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+    const fr = this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
     for (const face of this.solid?.faces ?? []) {
       if (face.type !== "PLANE" || !face.p || !face.n || Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
       const part = face.names.map((nm) => nm[0]).find((x) => x?.feature === f.record.id && x.values[0] === 0 && x.values.slice(1).every((y) => y === 0));
@@ -1988,7 +2132,7 @@ export class FeatureImporter {
     const sk = this.doc.find((g) => g.id === id) as SketchFeature | undefined;
     const body = this.eng.body;
     if (!sk || !body || sk.profiles.length !== 1 || sk.profiles[0].type !== "path") return null;
-    const fr = frameOf(sk.plane);
+    const fr = this.frameOf(sk.plane);
     const [lo, hi] = body.boundingBox.bounds as [V3, V3];
     const box = [Infinity, -Infinity, Infinity, -Infinity];
     for (const x of [lo[0], hi[0]])
@@ -2015,10 +2159,35 @@ export class FeatureImporter {
   private swSense(v: Feature): string {
     if (v.type !== "extrude" || !this.lastSw) return "";
     const sk = this.doc.find((g) => g.id === v.sketch) as SketchFeature;
-    const n = frameOf(sk.plane).n;
+    const n = this.frameOf(sk.plane).n;
     const sign = (v.op === "cut" ? -1 : 1) * (v.flip ? -1 : 1);
     return v.symmetric ? " [sw both]" : v.distance2 !== undefined ? ` [sw ${dot(n, this.lastSw.n) * sign > 0 ? "+" : "-"}n first, then the other way]` : ` [sw ${dot(n, this.lastSw.n) * sign > 0 ? "+" : "-"}n]`;
   }
+
+  /**
+   * An extrude, read again from the contour that the stored solid gives when its sketch was placed by the frame after
+   * its face reference (see contourOrNear) and no version of the extrude fits: the frame can belong to a dimension of
+   * the sketch, which lies in another plane.
+   */
+  private extrudeOrAgain(f: SwFeature, kind: "extrude" | "cut"): void {
+    const docAt = this.doc.length, notesAt = this.notes.length;
+    try {
+      this.extrude(f, kind);
+    } catch (err) {
+      const sk = f.sketches.map((n) => this.tree.sketches.get(n)).find((x) => x?.on?.kind === "frame" && x.near);
+      if (!(err instanceof Fail) || !sk) throw err;
+      sk.on = null;
+      this.farFrames.add(sk);
+      this.doc.length = docAt;
+      this.notes.length = notesAt;
+      this.build();
+      this.base = null;
+      this.extrude(f, kind);
+    }
+  }
+
+  /** Sketches whose frame after the face reference led to no extrude that fits (see extrudeOrAgain). */
+  private farFrames = new Set<SwSketch>();
 
   private extrude(f: SwFeature, kind: "extrude" | "cut"): void {
     // D2 is the depth of a second direction: equal depths become a symmetric extrude, unequal ones an extrude with a
@@ -2057,7 +2226,7 @@ export class FeatureImporter {
     let sketch = "";
     const sketches: string[] = [];
     // A contour drawn on model edges has no placement of its own: it is read from the end cap in the stored solid.
-    const made = cands.map((cand) => ({ cand, ...(!sk.on && !isThin ? this.contour(sk, f) : this.sketch(sk, f.record.id, cand.thin, cand.tag)) }));
+    const made = cands.map((cand) => ({ cand, ...(!sk.on && !isThin ? this.contourOrNear(sk, f) : this.sketch(sk, f.record.id, cand.thin, cand.tag)) }));
     // A stored face named for a line of the profile shows the line is a wall of the band (not the middle) and, by
     // its outward normal, which side the band lies on: outside the material for a cut, inside it for a boss. Each
     // line with such a wall gets its band on that side (separate lines of one sketch can need different sides); the
@@ -2274,7 +2443,7 @@ export class FeatureImporter {
   /** True if the band of the profile `sketch` that has line `w.id` for an edge lies on the side `sign` of the stored normal. */
   private bandAgrees(sketch: string, w: { id: number; point: V3; n: V3 }, sign: number): boolean {
     const skf = this.doc.find((g) => g.id === sketch) as SketchFeature;
-    const fr = frameOf(skf.plane);
+    const fr = this.frameOf(skf.plane);
     for (const pr of skf.profiles) {
       if (pr.type !== "path" || !pr.segs.some((g) => g.id === w.id)) continue;
       const c = pr.pts.reduce((a, q) => add(a, add(scale(fr.x, q.x), scale(fr.y, q.y))), [0, 0, 0] as V3);
@@ -2342,7 +2511,7 @@ export class FeatureImporter {
 
   private upToSurfaceOn(f: SwFeature, kind: "extrude" | "cut", base: Omit<ExtrudeFeature, "distance">, flip: boolean, d1: number, why: string, up: FaceSig): Version | null {
     // A flat surface that the extrude runs along cannot end it: the depth of the record stands.
-    const along = frameOf((this.doc.find((g) => g.id === base.sketch) as SketchFeature).plane).n;
+    const along = this.frameOf((this.doc.find((g) => g.id === base.sketch) as SketchFeature).plane).n;
     if (!up.t && Math.abs(dot(up.n, along)) < 1e-6) return null;
     const tol = 1e-6 * this.vt + 1e-6;
     const adds = kind === "extrude";
@@ -2420,7 +2589,7 @@ export class FeatureImporter {
    * neighbors is flat and square to the axis off the profile plane.
    */
   private ownConeReach(f: SwFeature, sketch: string): number | null {
-    const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+    const fr = this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
     const faces = this.solid?.faces ?? [];
     let best = 0;
     for (const g of faces) {
@@ -2453,7 +2622,7 @@ export class FeatureImporter {
    * owns no such cone.
    */
   private storedConeReach(f: SwFeature, sketch: string): { reach: number; narrows: boolean } | null {
-    const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+    const fr = this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
     const cones = (this.solid?.faces ?? []).filter((g) => g.type === "CONE" && g.p && g.a && g.r !== undefined && g.half && Math.abs(Math.abs(dot(g.a, fr.n)) - 1) < 1e-9 && g.names.some((nm) => nm[0]?.feature === f.record.id));
     if (!cones.length || !this.target) return null;
     // The radius of cone g at the point q, and the distance of q from the axis.
@@ -2497,7 +2666,7 @@ export class FeatureImporter {
     if (!cones.length || !sk || !ext || ext.distance2 !== undefined || ext.symmetric || ext.throughAll || ext.upToNext) return false;
     const circles = sk.profiles.filter((q) => !q.construction);
     if (circles.length !== 1 || circles[0].type !== "circle") return false;
-    const fr = frameOf(sk.plane);
+    const fr = this.frameOf(sk.plane);
     if (Math.abs(Math.abs(fr.n[2]) - 1) > 1e-9) return false;
     const c = circles[0];
     const centre = add(fr.o, add(scale(fr.x, c.x), scale(fr.y, c.y)));
@@ -2585,7 +2754,7 @@ export class FeatureImporter {
       // The direction: a boss runs along the normal of the SolidWorks sketch, a cut against it, unless reversed. Mill
       // runs a boss along the normal of its own frame and a cut against it, unless flipped.
       const swSign = (kind === "cut" ? -1 : 1) * (end.reverse ? -1 : 1);
-      const millN = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane).n;
+      const millN = this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane).n;
       const flip = (kind === "cut" ? -1 : 1) * Math.sign(dot(millN, this.lastSw!.n)) !== swSign;
       const dir = flip ? { flip: true } : {};
       const what = ["blind", "through all", "up to next", "up to vertex", "up to surface", "offset from surface", "mid-plane", "up to body"][end.type] ?? `end condition ${end.type}`;
@@ -2608,7 +2777,7 @@ export class FeatureImporter {
         // A boss with no depth in the record that has faces of the part the same distance away on both sides of its
         // profile plane: it can run both ways to them, and the stored solid says.
         if (kind === "extrude" && f.params.D1 === undefined) {
-          const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+          const fr = this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
           const sides = [false, false];
           for (const face of (this.last ?? this.build()).faces) {
             if (!face.planar || Math.abs(Math.abs(dot(face.n, fr.n)) - 1) > 1e-9) continue;
@@ -2644,6 +2813,12 @@ export class FeatureImporter {
         versions.push({ label: `${why}cone to its apex, ${depth.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees, reversed`, feature: { ...base, distance: depth, taper, ...(flip ? {} : { flip: true }) }, other: true });
       }
       else if (end.type === 4 && (up = this.upToSurface(f, kind, base, flip, d1, why))) versions.push(up);
+      else if (end.type === 9 && kind === "cut") {
+        // Through all both ways from the profile plane (SolidWorks: Through All - Both). A D1 in the record is the blind
+        // depth left over from before; the stored solid decides between the cut through and the blind cuts (see choose).
+        versions.push({ label: `${why}through all, both sides`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, symmetric: true } });
+        if (d1 > 0) versions.push({ label: `${why}mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
+      }
       else if ((end.type === 1 || end.type === 2) && kind === "cut") {
         if (end.type === 2) versions.push({ label: `${why}up to next`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, upToNext: true, ...dir } });
         if (end.type === 2 && d1 > 0) versions.push({ label: `${why}up to next, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
@@ -2672,7 +2847,7 @@ export class FeatureImporter {
         // Where the stored faces of the cut lie wholly on one side of the profile plane, the cut runs that way: Mill cuts
         // against its normal unless flipped.
         const hint = this.cornerHint;
-        const want = hint?.side ? hint.side * dot(this.lastSw!.n, frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane).n) : 0;
+        const want = hint?.side ? hint.side * dot(this.lastSw!.n, this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane).n) : 0;
         if (want) versions.push({ label: `${why}through all (no depth, no floor), toward the stored walls`, feature: { ...base, distance: 1, throughAll: true, ...(want > 0 ? { flip: true } : {}) } });
         else {
           versions.push({ label: `${why}through all (no depth, no floor)`, feature: { ...base, distance: 1, throughAll: true, ...dir } });
@@ -2689,7 +2864,7 @@ export class FeatureImporter {
         if (end.type === 0 && kind === "extrude") {
           // A boss with no depth in the record runs up to the nearest flat face of the part that lies across the
           // profile plane. The later features of the file may have cut the stored solid there, so no search can say.
-          const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+          const fr = this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
           let best = Infinity;
           // Only the bodies the feature works on count: a face of another body is not one it can run up to.
           const lastR = this.last ?? this.build();
@@ -2747,7 +2922,7 @@ export class FeatureImporter {
           // A boss with no depth in its record: besides the nearest flat face (when there is one), the points the stored solid keeps for
           // the faces of the feature (a vertex of each wall) can lie at its far end. The depths they give are tried and
           // the stored solid decides (see choose).
-          const fr = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+          const fr = this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
           const hs: number[] = [];
           for (const g of this.solid?.faces ?? []) {
             if (!g.p || !g.names.some((nm) => nm.some((x) => x.feature === f.record.id))) continue;
@@ -2769,7 +2944,7 @@ export class FeatureImporter {
       if (end && end.type !== 0) throw new Fail("Mill gives a second depth to an extrude with a blind first direction only");
       const d2 = f.params.D2 * 1000;
       const swSign = (kind === "cut" ? -1 : 1) * (end?.reverse ? -1 : 1);
-      const millN = frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane).n;
+      const millN = this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane).n;
       const flip = (kind === "cut" ? -1 : 1) * Math.sign(dot(millN, this.lastSw!.n)) !== swSign;
       versions.push({ label: `${why}blind ${d1} mm and ${d2} mm the other way`, feature: { ...base, distance: d1, distance2: d2, ...(flip ? { flip: true } : {}) } });
       versions.push({ label: `${why}blind ${d1} mm and ${d2} mm the other way, reversed`, feature: { ...base, distance: d1, distance2: d2, ...(flip ? {} : { flip: true }) }, other: true });
@@ -2819,7 +2994,7 @@ export class FeatureImporter {
    */
   private taperSides(f: SwFeature, id: string, sketch: string, angle: number): void {
     const plane = (this.doc.find((g) => g.id === sketch) as SketchFeature).plane;
-    const N = frameOf(plane).n;
+    const N = this.frameOf(plane).n;
     const faces: FaceSig[] = [];
     for (const m of (this.last ?? this.build()).faces) {
       if (!m.name?.startsWith(`${id}.s`)) continue;
@@ -2830,7 +3005,7 @@ export class FeatureImporter {
     if (!faces.length) throw new Fail("The sides of the drafted extrude were not found");
     // A neutral plane on a face of the part is a plane that the boss itself can swallow (the face lies under the boss): an
     // axis plane at the same height stands in for it.
-    const neutral: PlaneRef = plane.kind === "face" ? (() => { const fr = frameOf(plane); return basePlaneThrough(fr.o, fr.n); })() ?? plane : plane;
+    const neutral: PlaneRef = plane.kind === "face" ? (() => { const fr = this.frameOf(plane); return basePlaneThrough(fr.o, fr.n); })() ?? plane : plane;
     const base = { id: `${id}d`, name: `${f.record.name} draft`, type: "draft" as const, faces, neutral, angle };
     const label = `draft ${angle.toPrecision(6)} degrees on ${faces.length} side${faces.length === 1 ? "" : "s"}`;
     let versions: Version[] = [{ label, feature: base }, { label: `${label}, flipped`, feature: { ...base, flip: true } }];
@@ -3167,7 +3342,7 @@ export class FeatureImporter {
       if (g.neutral.kind === "face") neutral = { kind: "face", sig: sig(g.neutral.sig) };
       else if (g.neutral.kind === "base") {
         // A base plane across the mirror lies at the opposite offset, and its normal (the pull) turns over.
-        const across = Math.abs(frameOf(g.neutral).n[ax]) > 0.5;
+        const across = Math.abs(this.frameOf(g.neutral).n[ax]) > 0.5;
         neutral = { ...g.neutral, ...(across && g.neutral.offset ? { offset: -g.neutral.offset } : {}) };
         if (across) flip = !flip;
       } else continue;
@@ -3349,7 +3524,7 @@ export class FeatureImporter {
     const first = this.sketch(sk, f.record.id, undefined, "", { dir: [1, 0, 0], depth: 1 });
     const sw = this.lastSw!;
     const skf = this.doc.find((g) => g.id === first.id) as SketchFeature;
-    const fr = frameOf(skf.plane);
+    const fr = this.frameOf(skf.plane);
     const swept = this.swept(f.record.id);
     // The extent of the wall across the profile plane, from the stored faces parallel to it.
     const hs: number[] = [];
@@ -3447,7 +3622,7 @@ export class FeatureImporter {
     const qid = `sw${sk.id}q${f.record.id}`;
     const growth = (dir: V3, plane: PlaneRef, profiles: Profile[]): { sketch: SketchFeature; grow: ExtrudeFeature } => ({
       sketch: { id: qid + "s", name: `${f.record.name} Profile`, type: "sketch", plane, profiles },
-      grow: { id: qid, name: f.record.name, type: "extrude", sketch: qid + "s", distance: h1 - h0, op: "add", upToNext: true, ...(dot(frameOf(plane).n, dir) < 0 ? { flip: true } : {}) },
+      grow: { id: qid, name: f.record.name, type: "extrude", sketch: qid + "s", distance: h1 - h0, op: "add", upToNext: true, ...(dot(this.frameOf(plane).n, dir) < 0 ? { flip: true } : {}) },
     });
     let best: { dir: V3; right: number; wrong: number; outside?: number; missing?: number } | null = null;
     const errs: string[] = [];
@@ -3463,7 +3638,7 @@ export class FeatureImporter {
       const o = add(fr.o, scale(dir, back - dot(fr.o, dir)));
       const plane = basePlaneOf({ o, x: e, y: fr.n, n: dir });
       if (!plane) continue;
-      const q = frameOf(plane);
+      const q = this.frameOf(plane);
       const corner = (a: number, b: number): V2 => toLocal(q, add(o, add(scale(fr.n, a), scale(e, b - dot(o, e)))));
       let pts: V2[] = [corner(h0, lo), corner(h1, lo), corner(h1, hi), corner(h0, hi)];
       const area = pts.reduce((t, p, i) => t + p[0] * pts[(i + 1) % 4][1] - pts[(i + 1) % 4][0] * p[1], 0);
@@ -3505,7 +3680,7 @@ export class FeatureImporter {
     const lo = Math.min(...ends.map((p) => dot(p, e))), hi = Math.max(...ends.map((p) => dot(p, e)));
     const o = add(fr.o, scale(dir, back - dot(fr.o, dir)));
     const plane = basePlaneOf({ o, x: e, y: fr.n, n: dir })!;
-    const q = frameOf(plane);
+    const q = this.frameOf(plane);
     const corner = (a: number, b: number): V2 => toLocal(q, add(o, add(scale(fr.n, a), scale(e, b - dot(o, e)))));
     let pts: V2[] = [corner(h0, lo), corner(h1, lo), corner(h1, hi), corner(h0, hi)];
     if (pts.reduce((t, p, i) => t + p[0] * pts[(i + 1) % 4][1] - pts[(i + 1) % 4][0] * p[1], 0) < 0) pts = pts.reverse();
@@ -4179,16 +4354,43 @@ export class FeatureImporter {
       const q = sub(d, sw.o);
       const at: V2 = [dot(q, sw.x), dot(q, sw.y)];
       if (!sk.points.some((v) => v && Math.hypot(v[0] - at[0], v[1] - at[1]) < 1e-3)) continue;
-      // Which way the bore lies from the plane: toward the planes of the stored faces across the bore's edges.
+      // Which way the bore lies from the plane: toward the planes of the stored faces across the bore's edges, or where
+      // none is flat (a hole across a round part), toward the material next to the bore.
       let side = 0;
       for (const id of s0.bore.nb) {
         const g = this.solid?.faces.find((h) => h.id === id);
         if (g?.type === "PLANE" && g.p) side += dot(sub(g.p, sw.o), a0);
       }
+      if (Math.abs(side) < 1e-9) side = this.materialSide(d, a0, s0.bore.r!);
       if (Math.abs(side) < 1e-9) continue;
       return { c: sw.o, n: side < 0 ? a0 : scale(a0, -1) };
     }
     return null;
+  }
+
+  /**
+   * The side of the plane through `p` square to `a` on which the stored solid holds material around a bore of radius
+   * `r` on the line through `p` along `a`: +1 along `a`, -1 against it, 0 if neither or both. Points just outside the bore
+   * at depths up to ten radii are tried on both sides.
+   */
+  private materialSide(p: V3, a: V3, r: number): number {
+    const u = unit(cross(a, Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
+    const v = cross(a, u);
+    const count = (sign: number): number => {
+      let n = 0;
+      for (const t of [0.5, 1, 2, 4, 10])
+        for (const w of [u, v, scale(u, -1), scale(v, -1)]) {
+          const pt = K.vertex(add(p, add(scale(a, sign * t * r), scale(w, 1.5 * r))));
+          try {
+            if ((K.distance(pt, this.target)?.distance ?? Infinity) < 1e-9) n++;
+          } finally {
+            pt.delete?.();
+          }
+        }
+      return n;
+    };
+    const ahead = count(1), behind = count(-1);
+    return ahead > 0 && behind === 0 ? 1 : behind > 0 && ahead === 0 ? -1 : 0;
   }
 
   private holeGroup(f: SwFeature, specs: { kind: "simple" | "counterbore" | "countersink"; bore: SolidFace; point?: SolidFace; csk?: SolidFace; cb?: SolidFace; floor?: SolidFace; top: SolidFace; inst: { wrap: NamePart[]; i: number; faces: Map<number, SolidFace> } }[], id: string, name: string, faceNames: Map<string, string>): void {
@@ -4226,7 +4428,7 @@ export class FeatureImporter {
     const startPlane = face ? null : this.holeStartPlane(f, s0, a0);
     if (!face && !startPlane) throw new Fail("The face the holes start on is not in the part as rebuilt");
     const sig = face ? { c: face.c, n: face.n, ...(face.name ? { name: face.name } : {}) } : startPlane!;
-    const fr = frameOf({ kind: "face", sig });
+    const fr = this.frameOf({ kind: "face", sig });
     // Depth below the face, along the hole.
     const below = (q: V3) => -dot(sub(q, fr.o), fr.n);
     const size = (sp: Spec) => {
@@ -4508,7 +4710,7 @@ export class FeatureImporter {
     const ch = chainHelices([piece], null);
     if (typeof ch === "string") throw new Fail(ch);
     const { id: sketch } = this.sketch(sk, f.record.id);
-    const frame = frameOf((this.doc[this.doc.length - 1] as SketchFeature).plane);
+    const frame = this.frameOf((this.doc[this.doc.length - 1] as SketchFeature).plane);
     const id = `sw${f.record.id}`;
     this.doc.push(this.millHelix(id, f.record.name, sketch, frame, ch));
     const err = this.build().errors[id];
@@ -4573,7 +4775,7 @@ export class FeatureImporter {
       if (typeof ch === "string") throw new Fail(ch);
       const plane = basePlaneThrough(ch.start, ch.axis);
       if (!plane) throw new Fail("The axis of the helix does not run along an axis of the model, which Mill cannot lay a circle across yet");
-      const frame = frameOf(plane);
+      const frame = this.frameOf(plane);
       const c = toLocal(frame, ch.center);
       const sid = `${id}c`, hid = `${id}h`;
       this.doc.push({ id: sid, name: "Helix circle", type: "sketch", plane, profiles: [{ type: "circle", x: c[0], y: c[1], r: ch.radius }] });
@@ -4600,7 +4802,7 @@ const feat: SweepFeature = { id, name: f.record.name, type: "sweep", sketch, pat
     const sk = this.sketchOf(f);
     const { id: sketch, sides } = this.sketch(sk, f.record.id);
     const feat = this.doc[this.doc.length - 1] as SketchFeature;
-    const frame = frameOf(feat.plane);
+    const frame = this.frameOf(feat.plane);
     const sw = sk.on?.frame ?? { ...MODEL, o: [0, 0, 0] as V3 };
     // The axis: that of the round faces the revolve made in the stored solid, else a construction line. Mill turns a
     // profile about the x or y axis of its plane, moved across itself by an offset, so the line must run along one.
@@ -4741,6 +4943,7 @@ const feat: SweepFeature = { id, name: f.record.name, type: "sweep", sketch, pat
       for (const at of a === 45 ? [a] : [a, 90 - a])
         for (const flip of [false, true]) versions.push({ label: `${size} mm at ${at.toFixed(3)} degrees${flip ? ", flipped" : ""}`, feature: { ...base, angle: at, ...(flip ? { flip } : {}) } });
       this.choose(f, kind, versions);
+      this.flipEach(f, id, a === 45 ? [a] : [a, 90 - a]);
       return;
     }
     if (vary) return this.varFillet(f, id, sigs, metas, which, radiusAt);
@@ -4782,6 +4985,80 @@ const feat: SweepFeature = { id, name: f.record.name, type: "sweep", sketch, pat
     const hair = this.last?.short?.[id];
     if (hair) this.notes.push(`${f.record.name}: ${(hair * 1000).toPrecision(2)} um smaller than drawn, as at full size the ${kind} takes a whole face`);
     this.base = null;
+  }
+
+  /**
+   * An angled chamfer whose edges take the distance along faces that Mill's one rule does not pick alike (the two ends
+   * of a rod: the face that looks most nearly up is the end face at the top and the side at the bottom). For each of the
+   * angles `angles`, each edge takes the distance along the face for which the chamfer's faces along the edge lie nearer
+   * the stored solid; the angle whose faces lie nearest stands if the part as a whole comes nearer the stored solid than
+   * with the chamfer as chosen.
+   */
+  private flipEach(f: SwFeature, id: string, angles: number[]): void {
+    const at = this.doc.length - 1;
+    const chosen = this.doc[at];
+    if (this.suppressing || !this.target || chosen?.id !== id || chosen.type !== "chamfer" || chosen.angle === undefined || chosen.edges.length < 2) return;
+    const names = chosen.edges.map((e) => e.name);
+    if (names.filter((n) => n).length < 2) return;
+    const tolerance = Math.min(0.5, chosen.distance / 4);
+    // A face that takes too much lies inside the stored solid: the distances are to the faces of the solid.
+    const skins = [...R.iterTopo(this.target.wrapped, "shell")].map((c: any) => R.cast(c));
+    // The mean distance to the faces of the stored solid of mesh points of the faces made along each edge (NaN for an
+    // edge with no name, whose faces cannot be told apart, and for a chamfer that cannot be built).
+    const gaps = (feat: ChamferFeature): number[] => {
+      this.doc[at] = feat;
+      const r = this.build();
+      if (r.errors[id] || !this.eng.body) return names.map(() => NaN);
+      const topo = topoOf(this.eng.body);
+      return names.map((n) => {
+        const ds: number[] = [];
+        if (n) r.faces.forEach((q, i) => q.name === `${id}.f:${n}` && topo.faces[i] && this.gapsTo(topo.faces[i], ds, tolerance, skins));
+        return ds.length ? ds.reduce((x, y) => x + y, 0) / ds.length : NaN;
+      });
+    };
+    const all = names.map((_, k) => k);
+    const { flip: _f, flipEdges: _e, ...plain } = chosen;
+    // Each angle with the face of each edge that its faces lie nearest, and the sum of those distances.
+    let best: { feature: ChamferFeature; sum: number } | null = null;
+    for (const angle of angles) {
+      const one = gaps({ ...plain, angle });
+      const other = gaps({ ...plain, angle, flip: true });
+      const pick = all.filter((k) => other[k] < one[k] / 2 - 1e-4);
+      const sum = all.reduce((t, k) => t + (pick.includes(k) ? other[k] : one[k]), 0);
+      if (!Number.isFinite(sum)) continue;
+      const feature: ChamferFeature = { ...plain, angle, ...(pick.length === all.length ? { flip: true } : pick.length ? { flipEdges: pick } : {}) };
+      if (!best || sum < best.sum) best = { feature, sum };
+    }
+    this.doc[at] = chosen;
+    const flips = (g: ChamferFeature) => all.map((k) => !!g.flip !== !!g.flipEdges?.includes(k)).join();
+    if (!best || (best.feature.angle === chosen.angle && flips(best.feature) === flips(chosen))) {
+      this.build();
+      return;
+    }
+    const next = best.feature;
+    if (!this.splined && !this.measureFails(false)) {
+      // The part as a whole, measured against the stored solid: material taken from inside it is wrong.
+      this.doc.pop();
+      this.build();
+      this.base = null;
+      const tol = 1e-6 * this.vt + 1e-6;
+      const [t0, t1] = [chosen, next].map((g) => this.trial({ label: "", feature: g }, false));
+      const better = !!t0 && !!t1 && (t1.wrong < t0.wrong - tol || (Math.abs(t1.wrong - t0.wrong) <= tol && t1.right > t0.right + tol));
+      this.doc.push(better ? next : chosen);
+      this.build();
+      const t = better ? t1 : t0;
+      this.base = t ? { outside: t.outside, missing: t.missing } : null;
+      if (!better) return;
+    } else {
+      this.doc[at] = next;
+      this.build();
+      this.base = null;
+    }
+    // The note of the version first chosen gives way to this one.
+    if (this.notes.at(-1)?.startsWith(`${f.record.name}: `)) this.notes.pop();
+    const list = (next.flipEdges ?? []).map((k) => k + 1);
+    const which = list.length ? `, edge${list.length > 1 ? "s" : ""} ${list.join(", ")} along the other face` : next.flip ? ", flipped" : "";
+    this.notes.push(`${f.record.name}: ${next.distance} mm at ${next.angle!.toFixed(3)} degrees${which} (the face of each edge read from the chamfer in the stored solid)`);
   }
 
   /**

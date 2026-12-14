@@ -26,7 +26,7 @@ import type { StepRecords } from "./stepnames.ts";
 /** Bump when the split of a file changes, so that files are split again. */
 const SPLIT_VERSION = 2; // 2: names and colors from XCAF
 /** Bump when the build of a part for display changes (meshing, face data), so that old meshes are not used. */
-const MESH_VERSION = 1;
+const MESH_VERSION = 2; // 2: the box of an imported solid from its mesh
 
 const root = (): string | null => process.env.MILL_CACHE_DIR || null;
 const partsDir = (): string => path.join(root()!, "parts");

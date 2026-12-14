@@ -208,3 +208,52 @@ export function partFiles(list: SwPlacement[]): string[] {
   for (const p of list) if (!p.component.virtual && !seen.has(fileKey(p.component.file))) seen.set(fileKey(p.component.file), p.component.file);
   return [...seen.values()];
 }
+
+/** Text added before and after the name of a file (the extension stays last). */
+export type Affix = [before: string, after: string];
+
+/**
+ * The texts that a copy of the design may have added to the name of each file, read from the name of the assembly
+ * file. A tool that copies a design (Pack and Go in SolidWorks, Copy Design in a vault) can put the same text before or
+ * after each name, as 20261211_ before VIA000996T-4.SLDPRT, while the assembly still names the files as they were. A
+ * text added before a name ends at a _, -, . or space; one added after starts at such a mark. The longest come first.
+ */
+export function copyAffixes(asmName: string): Affix[] {
+  const stem = asmName.replace(/\.[^.]+$/, "");
+  const mark = (c: string) => /[_\-. ]/.test(c);
+  const before: Affix[] = [];
+  const after: Affix[] = [];
+  for (let k = stem.length - 1; k >= 1; k--) if (mark(stem[k - 1])) before.push([stem.slice(0, k), ""]);
+  for (let k = 1; k < stem.length; k++) if (mark(stem[k])) after.push(["", stem.slice(k)]);
+  return [...before, ...after].slice(0, 16);
+}
+
+/** A file name with an affix added: the before text, the name, the after text, then the extension. */
+export function withAffix(file: string, [before, after]: Affix): string {
+  const dot = file.lastIndexOf(".");
+  return dot > 0 ? before + file.slice(0, dot) + after + file.slice(dot) : before + file + after;
+}
+
+/**
+ * Where each part file is: under the name the assembly gives, else under that name with the affix of a copied design
+ * (copyAffixes) that finds the most of the files not found by name. A name with an affix that the assembly itself
+ * gives to another file is not taken. `found` gives the file under a name, or null. `affix` is the affix used, when it
+ * found a file.
+ */
+export function locateParts<T>(asmName: string, files: string[], found: (name: string) => T | null): { at: (T | null)[]; affix?: Affix } {
+  const at = files.map((f) => found(f));
+  const named = new Set(files.map(fileKey));
+  const renamed = (f: string, a: Affix) => {
+    const n = withAffix(f, a);
+    return named.has(fileKey(n)) ? null : found(n);
+  };
+  let affix: Affix | undefined;
+  let most = 0;
+  if (at.some((x) => x === null))
+    for (const a of copyAffixes(asmName)) {
+      const n = files.filter((f, k) => at[k] === null && renamed(f, a) !== null).length;
+      if (n > most) [affix, most] = [a, n];
+    }
+  if (affix) files.forEach((f, k) => (at[k] ??= renamed(f, affix!)));
+  return { at, ...(affix ? { affix } : {}) };
+}

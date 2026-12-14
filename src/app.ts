@@ -19,7 +19,8 @@ import { Sketcher } from "./sketcher.ts";
 import type { SketchState, SketchTool } from "./sketcher.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "./engine.ts";
 import { matchEdges, matchFace } from "./match.ts";
-import type { DrawingSettings,
+import type { ChamferFeature,
+  DrawingSettings,
   EdgeSig,
   ExtrudeFeature,
   FaceSig,
@@ -102,7 +103,8 @@ type Mode =
   | { kind: "idle" }
   | { kind: "pickPlane"; then?: Then }
   | { kind: "sketch"; id: string; isNew: boolean; plane: PlaneRef; then?: Then; undo: string[]; redo: string[] }
-  | { kind: "pickRefs"; id: string; isNew?: boolean; slot?: "along" }
+  /** Picking the references of a feature; with `slot` "flip", the faces of a chamfer whose edges take the other face. */
+  | { kind: "pickRefs"; id: string; isNew?: boolean; slot?: "along" | "flip" }
   /** Waiting for a click on a flat face: for the holes of the Hole tool, or (with `then`) for Push/Pull or Orient. */
   | { kind: "holePick"; then?: "pushpull" | "orient" | "thread" }
   | { kind: "holePlace"; id: string }
@@ -434,7 +436,7 @@ function adoptNames(names: Record<string, string>): boolean {
 function viewUpTo(): number | undefined {
   const m = state.mode;
   if (m.kind === "sketch" && !m.isNew) return indexOf(m.id) + 1;
-  if (m.kind === "pickRefs") return indexOf(m.id);
+  if (m.kind === "pickRefs") return indexOf(m.id) + (m.slot === "flip" ? 1 : 0);
   if (m.kind === "pickDatum" && m.id) return indexOf(m.id);
   return rollbackUpTo();
 }
@@ -531,9 +533,25 @@ function partDiag(): number {
   return b ? dist(b.min, b.max) || 1 : 100;
 }
 
+/**
+ * The place in the chamfer's list of the edge along which the face named `name` was made, or -1. The face is named for
+ * the edge (engine.ts, edgeFeature), and a face that split in two carries #0 and #1 after the name.
+ */
+function chamferEdgeAt(f: ChamferFeature, name: string | undefined): number {
+  const prefix = `${f.id}.f:`;
+  if (!name?.startsWith(prefix)) return -1;
+  const edge = name.slice(prefix.length);
+  return f.edges.findIndex((e) => !!e.name && (edge === e.name || edge.startsWith(`${e.name}#`)));
+}
+
 function refsToSelection(f: Feature | undefined): Sel[] {
   const res = state.result;
   if (!f || !res) return [];
+  // The faces of a chamfer made along the edges that take the other face.
+  if (f.type === "chamfer" && state.mode.kind === "pickRefs" && state.mode.slot === "flip") {
+    const own = new Set(f.flipEdges ?? []);
+    return res.faces.filter((q) => own.has(chamferEdgeAt(f, q.name))).map((q) => ({ kind: "face", id: q.id }) as Sel);
+  }
   if (f.type === "fillet" || f.type === "chamfer") {
     return matchEdges(res.edges, f.edges.map(shownEdgeSig), partDiag())
       .filter((i) => i >= 0)
@@ -1036,6 +1054,7 @@ function wantPick(): { faces?: boolean; edges?: boolean; planes?: boolean; datum
   if (m.kind === "pickRefs") {
     const f = featureById(m.id);
     if (m.slot === "along") return { edges: true };
+    if (m.slot === "flip") return { faces: true };
     return f?.type === "shell" || f?.type === "draft" || f?.type === "extrude" || f?.type === "thread" ? { faces: true } : { edges: true };
   }
   if (m.kind === "idle") return { faces: true, edges: true, planes: features().length === 0, datums: true };
@@ -1207,6 +1226,19 @@ function handleClick(ev: PointerEvent): void {
     if (!p || p.kind === "plane" || p.kind === "datum") return;
     const f = featureById(m.id);
     if (!f) return;
+    if (m.slot === "flip") {
+      // A face of the chamfer turns the edge it was made along: the distance runs along the other face of that edge.
+      const k = f.type === "chamfer" && p.kind === "face" ? chamferEdgeAt(f, viewer.faceMeta(p.id)?.name) : -1;
+      if (f.type !== "chamfer" || k < 0) return void toast(`Click a face of ${f.name}`);
+      edit(() => {
+        const own = new Set(f.flipEdges ?? []);
+        if (own.has(k)) own.delete(k);
+        else own.add(k);
+        f.flipEdges = own.size ? [...own].sort((a, b) => a - b) : undefined;
+      });
+      renderInspector();
+      return;
+    }
     const i = state.sel.findIndex((s) => s.kind === p.kind && s.id === p.id);
     const next = state.sel.slice();
     if (i >= 0) next.splice(i, 1);
@@ -1262,7 +1294,17 @@ function handleClick(ev: PointerEvent): void {
     }
     edit(() => {
       if (f.type === "miterflange") f.edges = next.map((s) => edgeSig(viewer.edgeMeta(s.id)!));
-      else if (f.type === "fillet" || f.type === "chamfer") f.edges = next.map((s) => edgeSig(viewer.edgeMeta(s.id)!));
+      else if (f.type === "fillet" || f.type === "chamfer") {
+        // An edge that took the other face keeps that face while the edge stays in the list.
+        const res = state.result;
+        if (f.type === "chamfer" && f.flipEdges?.length && res) {
+          const at = matchEdges(res.edges, f.edges.map(shownEdgeSig), partDiag());
+          const turned = new Set(f.flipEdges.filter((i) => at[i] >= 0).map((i) => res.edges[at[i]].id));
+          const kept = next.flatMap((s, j) => (s.kind === "edge" && turned.has(s.id) ? [j] : []));
+          f.flipEdges = kept.length ? kept : undefined;
+        }
+        f.edges = next.map((s) => edgeSig(viewer.edgeMeta(s.id)!));
+      }
       else if (f.type === "shell" || f.type === "draft") f.faces = next.map((s) => faceSig(viewer.faceMeta(s.id)!));
     });
     state.sel = next;
@@ -1559,7 +1601,8 @@ function renderBanner(): void {
   } else if (m.kind === "pickRefs") {
     const f = featureById(m.id);
     const what = f?.type === "shell" ? "faces to open" : f?.type === "draft" ? "faces to tilt" : f?.type === "thread" ? "the round face of the thread" : f?.type === "extrude" ? (m.slot === "along" ? "the edge to extrude along" : "the face to end on") : "edges";
-    el.append(h("span", { class: "title" }, `Click ${what} for ${f?.name ?? ""}`), tb("check", "Done", "Done (Enter)", exitPickRefs, { primary: true }));
+    const title = m.slot === "flip" ? `Click faces of ${f?.name ?? ""} to run the distance along the other face` : `Click ${what} for ${f?.name ?? ""}`;
+    el.append(h("span", { class: "title" }, title), tb("check", "Done", "Done (Enter)", exitPickRefs, { primary: true }));
   }
 }
 
@@ -3415,6 +3458,8 @@ async function main(): Promise<void> {
     const sldasm = dropped.find((f) => /\.sldasm$/i.test(f.name));
     if (sldasm) return void openFile(sldasm, dropped.filter((f) => f !== sldasm));
     const file = ev.dataTransfer?.files?.[0];
+    // A SolidWorks drawing is not read: openFile says so, also over an assembly.
+    if (file && /\.slddrw$/i.test(file.name)) return void openFile(file);
     // A part or STEP file dropped on an assembly is added to the assembly; an assembly file is opened.
     const big = file ? largeStepPath(file) : null;
     if (file && /\.millasm$/i.test(file.name)) void openFile(file);

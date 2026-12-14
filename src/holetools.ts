@@ -681,7 +681,7 @@ export function holeInspector(el: HTMLElement, f: HoleFeature, m: Mode): void {
   );
 }
 
-export function enterPickRefs(id: string, isNew = false, slot?: "along"): void {
+export function enterPickRefs(id: string, isNew = false, slot?: "along" | "flip"): void {
   state.mode = { kind: "pickRefs", id, isNew, ...(slot ? { slot } : {}) };
   state.selFeature = id;
   renderAll();

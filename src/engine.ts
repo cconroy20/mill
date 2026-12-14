@@ -2243,15 +2243,15 @@ export class Engine {
           if (!(size > 0)) throw new Error(f.type === "fillet" ? "Radius must be positive" : "Distance must be positive");
           const adjective = f.type === "fillet" ? "filleted" : "chamfered";
           if (!f.edges.length) throw new Error("Select at least one edge");
-          // Each body blends the edges it holds.
-          const groups = byBody(f.edges, edgeOn);
+          // Each body blends the edges it holds (by their places in the feature's list).
+          const groups = byBody(f.edges.map((_, i) => i), (i) => edgeOn(f.edges[i]));
           const marks: FilletMark[] = [];
-          for (const [k, sigs] of groups) {
+          for (const [k, at] of groups) {
             focus(k);
-            const targets = resolveEdges(body, sigs, names, adjective);
+            const targets = resolveEdges(body, at.map((i) => f.edges[i]), names, adjective);
             if (!targets.length) throw new Error("Select at least one edge");
             const noun = f.type === "fillet" ? "The fillet" : "The chamfer";
-            const blended = this.blendEdges(f, { shape: body, names }, targets);
+            const blended = this.blendEdges(f, { shape: body, names }, targets, at);
             if (blended.short !== undefined) entry.short = blended.short;
             marks.push(...blended.marks);
             const made = blended.made;
@@ -2348,11 +2348,16 @@ export class Engine {
               if (part.blend) {
                 // The edges of this copy that match the edges of the fillet: the same faces, at the moved place.
                 const found = origins.get(part.j)!.map((o) => this.copyEdge(o, bodies, place, owned, g.name));
-                const groups = new Map<number, any[]>();
-                for (const e of found) groups.set(e.k, [...(groups.get(e.k) ?? []), e.edge]);
-                for (const [k, targets] of groups) {
+                const groups = new Map<number, { targets: any[]; at: number[] }>();
+                found.forEach((e, i) => {
+                  const grp = groups.get(e.k) ?? { targets: [], at: [] };
+                  grp.targets.push(e.edge);
+                  grp.at.push(i);
+                  groups.set(e.k, grp);
+                });
+                for (const [k, { targets, at }] of groups) {
                   focus(k);
-                  take(this.blendEdges(g as FilletFeature | ChamferFeature, { shape: body, names }, targets).made);
+                  take(this.blendEdges(g as FilletFeature | ChamferFeature, { shape: body, names }, targets, at).made);
                   checkSolid(body, "The pattern");
                 }
                 continue;
@@ -2888,10 +2893,11 @@ export class Engine {
   }
 
   /**
-   * The fillet or chamfer `f` on the edges `targets` of `body`. `short` is the amount by which the size was cut to
-   * keep a strip of a face next to the edge; `marks` are the radii of a variable fillet at its vertices.
+   * The fillet or chamfer `f` on the edges `targets` of `body`, which are the edges at the places `at` in the feature's
+   * list. `short` is the amount by which the size was cut to keep a strip of a face next to the edge; `marks` are the
+   * radii of a variable fillet at its vertices.
    */
-  private blendEdges(f: FilletFeature | ChamferFeature, body: Named, targets: any[]): { made: Named; short?: number; marks: FilletMark[] } {
+  private blendEdges(f: FilletFeature | ChamferFeature, body: Named, targets: any[], at: number[]): { made: Named; short?: number; marks: FilletMark[] } {
     const size = f.type === "fillet" ? f.radius : f.distance;
     const noun = f.type === "fillet" ? "The fillet" : "The chamfer";
     const marks: FilletMark[] = [];
@@ -2900,7 +2906,8 @@ export class Engine {
     let along: { faces: any[]; angle: number } | undefined;
     if (f.type === "chamfer" && f.angle !== undefined && Math.abs(f.angle - 45) > 1e-9) {
       if (!(f.angle > 0 && f.angle < 90)) throw new Error("The angle must be between 0 and 90 degrees");
-      along = { faces: targets.map((t) => distanceFace(body.shape, t, !!f.flip)), angle: (f.angle * Math.PI) / 180 };
+      const own = new Set(f.flipEdges ?? []);
+      along = { faces: targets.map((t, i) => distanceFace(body.shape, t, !!f.flip !== own.has(at[i]))), angle: (f.angle * Math.PI) / 180 };
     }
     // A variable radius: the radius law of each contour that has a radius of its own somewhere.
     let lawsFor: ((shrink: number) => (number[] | null)[]) | undefined;
@@ -3510,6 +3517,11 @@ export class Engine {
         // principal moments to approximately 1e-4 (5e-4 on the thruster), and a part among many, with its coarser
         // mesh, to a few tenths of a percent.
         if (!surface) result.inertia = inertiaOfMesh(result.mesh, result.volume, placer);
+        // The quick box bounds the control points of free-form faces, which can lie far outside the part (three
+        // times the width of a turned part from a SolidWorks file). The points of the mesh lie on the faces: their
+        // box, kept inside the quick box, is the box of the part to within the tolerance of the mesh, and exact
+        // where the extremes lie on flat faces.
+        if (importOnly && result.mesh) result.bbox = meshBox(result.mesh.positions, { min: [...bmin] as V3, max: [...bmax] as V3 });
       }
     }
     result.ms = performance.now() - t0;
@@ -3985,6 +3997,24 @@ function inertiaOfMesh(mesh: MeshData, volume: number, place?: (p: V3) => V3): T
   if (!r) return undefined;
   const k = volume > 0 && Math.abs(volume / r.volume - 1) < 0.05 ? volume / r.volume : 1;
   return r.tensor.map((x) => x * k) as Tensor6;
+}
+
+/** The box of the points of a mesh, kept inside `outer`; `outer` itself when the mesh has no points. */
+export function meshBox(positions: ArrayLike<number>, outer: { min: V3; max: V3 }): { min: V3; max: V3 } {
+  if (positions.length < 3) return outer;
+  const min: V3 = [Infinity, Infinity, Infinity];
+  const max: V3 = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i + 2 < positions.length; i += 3)
+    for (let k = 0; k < 3; k++) {
+      const v = positions[i + k];
+      if (v < min[k]) min[k] = v;
+      if (v > max[k]) max[k] = v;
+    }
+  for (let k = 0; k < 3; k++) {
+    min[k] = Math.max(min[k], outer.min[k]);
+    max[k] = Math.min(max[k], outer.max[k]);
+  }
+  return { min, max };
 }
 
 export function tessellate(shape: any, diag: number, coarse = 1): MeshData {

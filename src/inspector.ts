@@ -593,6 +593,15 @@ function edgeFeaturePanel(el: HTMLElement, f: Extract<Feature, { type: "fillet" 
       const flip = checkField("Flip side", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
       flip.title = "Run the distance along the other face of each edge. At first the distance runs along the face that looks most nearly up";
       el.append(flip);
+      // With several edges, each can take the other face on its own.
+      const turning = m.kind === "pickRefs" && m.slot === "flip";
+      const own = f.flipEdges?.length ?? 0;
+      if (f.edges.length > 1 || own) {
+        const one = h("button", { class: "btn" + (turning ? " primary" : ""), "data-key": "flip-edges", onclick: () => (turning ? exitPickRefs() : enterPickRefs(f.id, false, "flip")) }, turning ? "Done" : "Flip Edges");
+        one.title = "Click faces of the chamfer to run the distance along the other face of those edges only";
+        el.append(h("div", { class: "btnrow" }, one));
+      }
+      if (own) el.append(h("div", { class: "note" }, `${own} edge${own === 1 ? " takes" : "s take"} the distance along the other face.`));
     }
   }
   if (f.type === "fillet") {
@@ -632,7 +641,7 @@ function edgeFeaturePanel(el: HTMLElement, f: Extract<Feature, { type: "fillet" 
     h(
       "div",
       { class: "btnrow" },
-      m.kind === "pickRefs"
+      m.kind === "pickRefs" && !m.slot
         ? h("button", { class: "btn primary", onclick: exitPickRefs }, "Done")
         : h("button", { class: "btn", onclick: () => enterPickRefs(f.id) }, "Change"),
     ),

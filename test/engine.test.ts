@@ -1,9 +1,10 @@
 // Headless geometry checks. Run with: npm test
 import { test, before } from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { K, R } from "../src/kernel/index.ts";
 import { initKernel } from "./setup.ts";
-import { Engine, FULL_ROUND, topoOf } from "../src/engine.ts";
+import { Engine, FULL_ROUND, meshBox, topoOf } from "../src/engine.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "../src/engine.ts";
 import { checkMesh } from "../src/meshcheck.ts";
 import type { EdgeSig, Feature, FaceSig, Profile, PlaneRef } from "../src/model.ts";
@@ -300,6 +301,38 @@ test("a chamfer at an angle: the distance runs along the upper face, or along th
   close(even.volume, r.volume - 0.5 * 2 * 2 * 40);
   const bad = eng.rebuild([...feats, { id: "c", type: "chamfer", name: "c", distance: 2, angle: 90, edges: [sig(edge)] }]);
   assert.match(bad.errors.c, /between 0 and 90/);
+  eng.dispose();
+});
+
+test("each edge of a chamfer at an angle can take the distance along the other face", () => {
+  const eng = new Engine();
+  const feats = box(40, 20, 6);
+  const r = eng.rebuild(feats);
+  const yMax = Math.max(...r.edges.map((e) => e.m[1]));
+  const [zMin, zMax] = [Math.min(...r.edges.map((e) => e.m[2])), Math.max(...r.edges.map((e) => e.m[2]))];
+  const along = (z: number) => r.edges.find((e) => e.type === "LINE" && Math.abs(e.d[0]) > 0.9 && Math.abs(e.m[1] - yMax) < 1e-6 && Math.abs(e.m[2] - z) < 1e-6)!;
+  // The top and bottom edges on the +y side. The face that looks most nearly up is the top face at the top edge and
+  // the side face at the bottom edge, so one rule chamfers the two edges unlike.
+  const edges = [sig(along(zMax)), sig(along(zMin))];
+  const short = 2 * Math.tan(Math.PI / 6);
+  const widths = (extra: object): [number, number] => {
+    const c = eng.rebuild([...feats, { id: "c", type: "chamfer", name: "c", distance: 2, angle: 30, edges, ...extra } as Feature]);
+    healthy(c, "angled chamfer");
+    close(c.volume, r.volume - 2 * 0.5 * 2 * short * 40);
+    const flat = (z: number) => c.faces.find((f) => f.planar && Math.abs(Math.abs(f.n[2]) - 1) < 1e-6 && Math.abs(f.c[2] - z) < 1e-6)!.area / 40;
+    return [20 - flat(zMax), 20 - flat(zMin)];
+  };
+  // The width each chamfer takes from the top face and from the bottom face.
+  const [top, bottom] = widths({});
+  close(top, 2);
+  close(bottom, short);
+  const alike = widths({ flipEdges: [1] });
+  close(alike[0], 2);
+  close(alike[1], 2);
+  // Flip side turns each edge, the flipped edge too.
+  const turned = widths({ flip: true, flipEdges: [1] });
+  close(turned[0], short);
+  close(turned[1], short);
   eng.dispose();
 });
 
@@ -1538,4 +1571,24 @@ test("rib across a round pocket: a curved chain", () => {
   healthy(rib, "rib");
   close(rib.volume, built.volume + 5 * 4 * 60, 1e-3);
   eng.dispose();
+});
+
+test("the box of an imported solid is the box of the solid, not of the control points of its free-form faces", async () => {
+  // The spline wall bulges to y = 30.001; the control points of the spline reach y = 30.3 (the quick box of the
+  // native kernel).
+  const text = readFileSync(new URL("./fixtures/spline-wall.step", import.meta.url), "utf8");
+  const doc: Feature[] = [{ id: "i", type: "import", name: "i", format: "step", data: text } as Feature];
+  const eng = new Engine();
+  await eng.prepare(doc);
+  const r = eng.rebuild(doc);
+  assert.deepEqual(r.errors, {});
+  close(r.bbox!.max[1], 30.001, 2e-4);
+  assert.deepEqual(r.bbox!.min.map((v) => +v.toFixed(6)), [0, 0, 0]);
+  close(r.bbox!.max[0], 40, 1e-6);
+  close(r.bbox!.max[2], 10, 1e-6);
+  eng.dispose();
+  // The box of the mesh stays inside the outer box, and an empty mesh gives the outer box.
+  const outer = { min: [0, 0, 0] as [number, number, number], max: [10, 10, 10] as [number, number, number] };
+  assert.deepEqual(meshBox(new Float32Array([1, 2, 3, 4, -5, 6, 20, 7, 8]), outer), { min: [1, 0, 3], max: [10, 7, 8] });
+  assert.deepEqual(meshBox(new Float32Array(0), outer), outer);
 });

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileKey, parseComponentTree, partFiles, placements, readAssembly } from "../src/sldprt/assembly.ts";
+import { copyAffixes, fileKey, locateParts, parseComponentTree, partFiles, placements, readAssembly, withAffix } from "../src/sldprt/assembly.ts";
 import type { SwAssembly } from "../src/sldprt/assembly.ts";
 
 // A top assembly with a plate, a screw placed twice, and a sub-assembly (a bracket with a pin) placed once. The
@@ -123,6 +123,25 @@ test("real assemblies: the placed parts fill the box SolidWorks stores for each 
     checked++;
   }
   assert.ok(checked > 0, "no assembly in the folder has a stored box for every part");
+});
+
+test("part files renamed by a copy of the design are found under the new names", () => {
+  // A copy made with a date before each name: the assembly still names the files as they were.
+  assert.deepEqual(copyAffixes("20261211_VIA000996T.SLDASM"), [["20261211_", ""], ["", "_VIA000996T"]]);
+  assert.equal(withAffix("VIA000996T-4.SLDPRT", ["20261211_", ""]), "20261211_VIA000996T-4.SLDPRT");
+  assert.equal(withAffix("Plate.SLDPRT", ["", "_rev2"]), "Plate_rev2.SLDPRT");
+  const files = ["VIA000996T-4.SLDPRT", "VIA000996T-5.SLDPRT", "Fiber.SLDASM"];
+  const disk = (list: string[]) => (n: string) => list.find((d) => fileKey(d) === fileKey(n)) ?? null;
+  const copied = locateParts("20261211_VIA000996T.SLDASM", files, disk(["20261211_VIA000996T-4.SLDPRT", "20261211_via000996t-5.sldprt"]));
+  assert.deepEqual(copied, { at: ["20261211_VIA000996T-4.SLDPRT", "20261211_via000996t-5.sldprt", null], affix: ["20261211_", ""] });
+  // A text after the names, as the assembly carries it.
+  assert.deepEqual(locateParts("Mount rev2.SLDASM", ["Plate.SLDPRT"], disk(["Plate rev2.SLDPRT"])).at, ["Plate rev2.SLDPRT"]);
+  // A file under the name the assembly gives comes first; no affix is looked for when all are found.
+  assert.deepEqual(locateParts("Top_Mount.SLDASM", ["Plate.SLDPRT"], disk(["Plate.SLDPRT", "Top_Plate.SLDPRT"])), { at: ["Plate.SLDPRT"] });
+  // An affix that the name of the assembly does not show finds nothing: Top_Plate is another part.
+  assert.deepEqual(locateParts("Mount.SLDASM", ["Plate.SLDPRT"], disk(["Top_Plate.SLDPRT"])), { at: [null] });
+  // Nor is a file that the assembly names for a part of its own.
+  assert.deepEqual(locateParts("Top_Mount.SLDASM", ["Plate.SLDPRT", "Top_Plate.SLDPRT"], disk(["Top_Plate.SLDPRT"])), { at: [null, "Top_Plate.SLDPRT"] });
 });
 
 test("an assembly file in the storage of SolidWorks 2015 and later gives its tree", async () => {

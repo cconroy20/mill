@@ -79,8 +79,16 @@ export interface SwSketch {
   /** Points in millimeters, in the order of the point records; null for a point record with no coordinates. */
   points: (V2 | null)[];
   segments: SwSegment[];
-  /** The plane: a plane by node id, or a face by name. The frame is null when the sketch has the model axes. */
-  on: { kind: "plane"; plane: number; frame: SwFrame | null } | { kind: "face"; face: SwFaceName; frame: SwFrame | null } | null;
+  /**
+   * The plane: a plane by node id, or a face by name, or (as the reader of features sets it from `near`) a face known
+   * by its frame alone. The frame is null when the sketch has the model axes.
+   */
+  on: { kind: "plane"; plane: number; frame: SwFrame | null } | { kind: "face"; face: SwFaceName; frame: SwFrame | null } | { kind: "frame"; frame: SwFrame } | null;
+  /**
+   * For a sketch with no placement: the first frame after a reference to a face that the record does not name. The
+   * frame may place the sketch, or belong to a dimension of the sketch.
+   */
+  near?: SwFrame;
 }
 
 export interface SwEdge {
@@ -323,6 +331,11 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null, config: U
   const prefix = (x: string) => x.replace(/[\d\s]+$/, "");
   const known = new Map<string, string>();
   for (const r of raw) if (r.cls && !known.has(prefix(r.name))) known.set(prefix(r.name), r.cls);
+  // The names SolidWorks gives sketches, planes and axes. A part whose first sketch the user renamed (SK-Profile) writes
+  // the class with that record, and the sketches after it refer back to the class: their default names (Sketch6) tell
+  // which class the index stands for, so that a renamed sketch further on (SK-UnderCut) is read as a sketch too.
+  for (const [p, c] of [["Sketch", "moProfileFeature_c"], ["Plane", "moRefPlane_c"], ["Front Plane", "moRefPlane_c"], ["Top Plane", "moRefPlane_c"], ["Right Plane", "moRefPlane_c"], ["XY Plane", "moRefPlane_c"], ["XZ Plane", "moRefPlane_c"], ["YZ Plane", "moRefPlane_c"], ["Axis", "moRefAxis_c"], ["X-Axis", "moRefAxis_c"], ["Y-Axis", "moRefAxis_c"], ["Z-Axis", "moRefAxis_c"]])
+    if (!known.has(p)) known.set(p, c);
   // A record of a class written before refers back to the class by its index in the archive. The records named as
   // SolidWorks names them tell which class an index stands for, so a feature the user renamed gets its class too.
   const byRef = new Map<number, string>();
@@ -680,10 +693,25 @@ function readEntities(b: Uint8Array, s: string, i: number, j: number, sk: SwSket
 }
 
 /**
+ * The names that equations mention after an @, as in "D1@Sketch3" or "D4@SK-Profile", with where each mention starts.
+ * `s` holds the bytes of a stream, one character per byte; the names are UTF-16 text from the @ to the closing quote or
+ * the next @.
+ */
+export function mentionedNames(s: string): { at: number; name: string }[] {
+  const out: { at: number; name: string }[] = [];
+  const re = /@\0((?:[^\0"@][\0-\xff]){1,128})(?="\0|@\0)/g;
+  for (let m; (m = re.exec(s)); ) {
+    const t = m[1];
+    out.push({ at: m.index, name: Array.from({ length: t.length / 2 }, (_, k) => String.fromCharCode(t.charCodeAt(2 * k) | (t.charCodeAt(2 * k + 1) << 8))).join("") });
+  }
+  return out;
+}
+
+/**
  * The sketches that the base stream (Contents/Config-N) holds in full, by feature name. Each sgSketch object starts
  * with its class tag and a u32 count, then its entity records follow, with only dimension objects between them. The
  * object sits right after the equation that first names a dimension of the sketch, so the sketch is the nearest
- * earlier name of the form "D1@SketchN" that no object has taken yet and whose feature record is empty.
+ * earlier name, as in "D1@Sketch3" or "D4@SK-Profile", that no object has taken yet and whose feature record is empty.
  */
 function configSketches(base: Uint8Array, empty: Set<string>): Map<string, { b: Uint8Array; s: string; lo: number; hi: number }> {
   const out = new Map<string, { b: Uint8Array; s: string; lo: number; hi: number }>();
@@ -698,10 +726,8 @@ function configSketches(base: Uint8Array, empty: Set<string>): Map<string, { b: 
     if (last && h - last[1] < 1500) last[1] = h;
     else runs.push([h, h]);
   }
-  // The names an equation mentions, as UTF-16 text.
-  const mentions: { at: number; name: string }[] = [];
-  const re = /@\0((?:S\0k\0e\0t\0c\0h\0)(?:[0-9]\0)+)/g;
-  for (let m; (m = re.exec(s)); ) mentions.push({ at: m.index, name: m[1].replace(/\0/g, "") });
+  // A sketch may have any name (SK-Profile as well as Sketch3); the names of no empty sketch are passed over below.
+  const mentions = mentionedNames(s);
   const taken = new Set<string>();
   let from = 0;
   let lastPick: string | null = null;
@@ -759,6 +785,13 @@ function readSketch(b: Uint8Array, s: string, rec: SwRecord, i: number, j: numbe
       for (let q = g[g.length - 1].end; q + 96 <= j && !frame; q++) frame = frameAt(b, q);
       sk.on = { kind: "face", face: g[0].name, frame };
       break;
+    }
+    // A face that the record does not name (no group of face names follows the reference): the frame after the
+    // reference may place the sketch, if the sketch has lines and arcs to place.
+    if (!sk.on && sk.segments.some((g) => !g.construction)) {
+      let frame: SwFrame | null = null;
+      for (let q = hold.end; q + 96 <= j && !frame; q++) frame = frameAt(b, q);
+      if (frame) sk.near = frame;
     }
   }
   return sk;
