@@ -3,7 +3,7 @@
 // many times. Pure module: no DOM, no kernel.
 import { emptyDocument, FILE_VERSION, newId, partProblem } from "./model.ts";
 import { withConfig } from "./configs.ts";
-import type { DrawingSettings, PartDocument, V3 } from "./model.ts";
+import type { DrawingSettings, PartDocument, Place, V3 } from "./model.ts";
 import type { Mate } from "./mates.ts";
 import { evalPatterns } from "./asmpattern.ts";
 import type { PurchasedBy } from "./purchased.ts";
@@ -277,6 +277,18 @@ export function axisQuat(axis: V3, deg: number): Quat {
   const t = (deg * Math.PI) / 360;
   const s = Math.sin(t) / n;
   return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(t)];
+}
+
+/**
+ * The placement of a part after an Orient (or a Move) at the end of its features moved the part by `place` in its own
+ * frame: the part stays where it stood in the assembly.
+ */
+export function placeAfterMove(pos: V3, quat: Quat, place: Place): { pos: V3; quat: Quat } {
+  let turn: Quat = [0, 0, 0, 1];
+  for (const t of place.turns) turn = mulQuat(axisQuat(t.axis, t.angle), turn);
+  const q = normQuat(mulQuat(quat, [-turn[0], -turn[1], -turn[2], turn[3]]));
+  const s = rotate(q, place.shift);
+  return { pos: [pos[0] - s[0], pos[1] - s[1], pos[2] - s[2]], quat: q };
 }
 
 export function rotate(q: Quat, v: V3): V3 {

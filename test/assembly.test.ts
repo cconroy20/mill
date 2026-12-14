@@ -1,9 +1,9 @@
 // The assembly model: parts, placements, rotations and boxes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { copyPlacements, linkedWrites, refreshLinked, repeatInstance, addInstance, addPart, anglesFromQuat, applyMat, assemblyBox, assemblyMiddle, axisQuat, duplicateInstance, emptyAssembly, freeSpot, isAssemblyText, matrixOf, mulQuat, parseAssembly, placedBox, quatFromAngles, readMillAssembly, relativePlacement, removeInstance, renamePart, rotate } from "../src/assembly.ts";
+import { copyPlacements, linkedWrites, placeAfterMove, refreshLinked, repeatInstance, addInstance, addPart, anglesFromQuat, applyMat, assemblyBox, assemblyMiddle, axisQuat, duplicateInstance, emptyAssembly, freeSpot, isAssemblyText, matrixOf, mulQuat, parseAssembly, placedBox, quatFromAngles, readMillAssembly, relativePlacement, removeInstance, renamePart, rotate } from "../src/assembly.ts";
 import type { Quat } from "../src/assembly.ts";
-import { emptyDocument } from "../src/model.ts";
+import { emptyDocument, placePoint } from "../src/model.ts";
 import type { PartDocument, V3 } from "../src/model.ts";
 
 const close = (a: number[], b: number[], tol = 1e-9) => assert.ok(a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < tol), `expected ${b}, got ${a}`);
@@ -293,4 +293,15 @@ test("linked part files: the assembly follows the files when opened, and the fil
   disk.set("/etc/important.json", JSON.stringify(plate("x")));
   seen.set("/etc/important.json", JSON.stringify(plate("x")));
   assert.deepEqual(await linkedWrites(asm, read, seen), { writes: [], newer: [] });
+});
+
+test("a part moved in its own frame by an Orient keeps its place in the assembly when its placement takes the move back", () => {
+  // The Orient of a part with y up: a quarter turn about x lays the part down, a quarter turn about z sets the long side
+  // along x, then the shift centers the part over the origin.
+  const place = { turns: [{ axis: [1, 0, 0] as V3, angle: 90 }, { axis: [0, 0, 1] as V3, angle: 90 }], shift: [3, -7, 12.5] as V3 };
+  const before = { pos: [40, -15, 8] as V3, quat: axisQuat([0.3, -1, 0.5], 37) as Quat };
+  const after = placeAfterMove(before.pos, before.quat, place);
+  const world = (at: { pos: V3; quat: Quat }, p: V3): V3 => rotate(at.quat, p).map((v, k) => v + at.pos[k]) as V3;
+  for (const p of [[0, 0, 0], [10, 0, 0], [0, 25, -4], [-6, 3, 9]] as V3[]) close(world(after, placePoint(p, [place])), world(before, p), 1e-9);
+  close([Math.hypot(...after.quat)], [1]);
 });
