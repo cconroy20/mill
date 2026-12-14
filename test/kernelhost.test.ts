@@ -60,6 +60,10 @@ test("an assembly drawing carries the drawing of each part asked for after its o
   const dxf = await answer(ready, { id: 11, type: "asmDrawing", payload: { items, meta, format: "dxf", parts } });
   assert.equal(dxf.reply.ok, true, dxf.reply.error);
   assert.match(dxf.reply.result, /MA-0001/);
+  // The check of the drawing of a part: a plain plate is fully called out.
+  const check = await answer(ready, { id: 14, type: "asmPartCheck", payload: { part: parts[1] } });
+  assert.equal(check.reply.ok, true, check.reply.error);
+  assert.deepEqual(check.reply.result.rows, []);
   // A part whose build the kernel does not hold cannot be drawn.
   const lost = await answer(ready, { id: 12, type: "asmPartSheet", payload: { part: { key: "gone", meta: { name: "Gone" } } } });
   assert.equal(lost.reply.ok, false);

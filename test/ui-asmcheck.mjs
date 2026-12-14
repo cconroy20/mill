@@ -164,7 +164,7 @@ await step("the drawing of the assembly opens in the drawing dialog: one isometr
   // A new drawing of an assembly: the isometric view by itself, at the scale of the sheet, without a name; no
   // dimensions of a part, and none of the controls that only a part drawing has.
   assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#drawprev .handle[data-grp^="view:"]')].map((e) => e.dataset.grp)), ["view:iso"]);
-  for (const id of ["#dd-section", "#dd-detadd", "#dd-gdt", "#dd-material", "#dd-style", "#dd-check"]) assert.equal(await page.locator(id).count(), 0, `no ${id} for an assembly`);
+  for (const id of ["#dd-section", "#dd-detadd", "#dd-gdt", "#dd-material", "#dd-style"]) assert.equal(await page.locator(id).count(), 0, `no ${id} for an assembly`);
   const text = await svgText();
   assert.ok(!text.includes("ISOMETRIC"), "the main view has no name");
   for (const want of ["ASSEMBLY", "ITEM", "PART NUMBER", "DESCRIPTION", "MATERIAL", "QTY", "SAMPLE PLATE", "BAR", "2X"]) assert.ok(text.includes(want), `the sheet shows ${want}`);
@@ -176,26 +176,34 @@ await step("the drawing of the assembly opens in the drawing dialog: one isometr
   assert.ok((await svgText()).includes("MA-0101"), "the part number in the parts list");
   assert.deepEqual(await st("a.asm.drawing.items"), { [await st("a.asm.parts.find((p) => p.name === 'Sample Plate').id")]: { number: "MA-0101" } });
   await shot("asmcheck-2d-drawing");
-  // The drawing of each made part follows the assembly: a menu over the preview shows one at a time, as drawn.
+  // The drawing of each made part follows the assembly. The menu over the preview opens the drawing of a part in the
+  // same window, with the controls of a part drawing.
   const menu = () => page.evaluate(() => [...document.querySelectorAll("#dd-partpage option")].map((o) => o.textContent));
-  assert.deepEqual(await menu(), ["Part drawings", "1. Sample Plate", "2. Bar"]);
+  assert.deepEqual(await menu(), ["Assembly", "1. Sample Plate", "2. Bar"]);
   assert.match(await page.textContent("#dd-partnote"), /^2 made parts, each on sheets of their own after the assembly/);
+  assert.equal(await page.isVisible("#dd-check"), false, "no check of an assembly drawing");
   await page.selectOption("#dd-partpage", { label: "2. Bar" });
-  await page.waitForFunction(() => /^Drawing of 2\. Bar, size/.test(document.querySelector("#drawstatus")?.textContent ?? ""), null, { timeout: 120000 });
+  await waitPreview();
   let words = await svgText();
   assert.ok(words.includes("BAR") && !words.includes("ASSEMBLY") && !words.includes("ITEM"), `the drawing of the bar: ${words.join("|")}`);
   assert.ok(words.includes("QTY") && words.includes("2"), "the count placed in the title block");
-  assert.equal(await page.locator("#dd-pages button.on").count(), 0, "no sheet of the assembly marked");
-  assert.equal(await page.locator(".ddlg-side.ddlg-inert").count(), 1, "the controls of the assembly rest");
-  assert.equal(await page.isDisabled("#dd-layout"), true);
+  for (const id of ["#dd-gdt", "#dd-material", "#dd-chooseviews", "#dd-style"]) assert.equal(await page.locator(id).count(), 1, `${id} for the drawing of a part`);
+  assert.equal(await page.locator("#dd-partsheets").count(), 0);
+  assert.equal(await page.isVisible("#dd-check"), true, "the check of a part drawing");
+  // A change goes to the drawing kept with the part: the part number shows on the sheet of the bar and in the parts list.
+  await page.fill("#dd-num", "MA-0200"); await page.press("#dd-num", "Tab"); await waitPreview();
+  assert.ok((await svgText()).includes("MA-0200"));
+  assert.equal(await st("a.asm.parts.find((p) => p.name === 'Bar').doc.drawing.number"), "MA-0200");
+  await page.click("#dd-check");
+  await page.waitForSelector("#dd-checkres", { timeout: 120000 });
+  await page.click("#dd-checkdone");
   await shot("asmcheck-2d-partpage");
-  // A click on the drawing of a part selects nothing; the tab of the sheet brings the assembly back.
-  await page.click("#drawprev svg", { position: { x: 200, y: 200 } }); await settle(100);
-  assert.equal(await page.locator("#drawsel .ddlg-sel").count(), 0);
-  await page.click('#dd-pages button[data-v="1"]'); await settle(150);
-  assert.ok((await svgText()).includes("ASSEMBLY"));
-  assert.equal(await page.inputValue("#dd-partpage"), "");
-  assert.equal(await page.locator(".ddlg-side.ddlg-inert").count(), 0);
+  await page.selectOption("#dd-partpage", { label: "Assembly" });
+  await waitPreview();
+  words = await svgText();
+  assert.ok(words.includes("ASSEMBLY") && words.includes("MA-0200"), "the parts list takes the number of the drawing of the bar");
+  assert.equal(await page.locator("#dd-partsheets").count(), 1);
+  assert.equal(await page.isVisible("#dd-check"), false);
   const grab = async (sel) => {
     const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.click(sel)]);
     return dl;
@@ -205,6 +213,7 @@ await step("the drawing of the assembly opens in the drawing dialog: one isometr
   assert.equal(pdf.suggestedFilename(), "Assembly-drawing.pdf");
   const bytes = fs.readFileSync(await pdf.path());
   assert.equal(pages(bytes), 3, "the assembly, the plate and the bar");
+  assert.equal(bytes.toString("latin1").match(/\(MA-0200\) Tj/g)?.length, 2, "the number in the parts list and on the drawing of the bar");
   assert.equal(bytes.subarray(0, 5).toString(), "%PDF-");
   assert.ok(bytes.length > 3000, `a real drawing: ${bytes.length} bytes`);
   fs.writeFileSync(new URL("./shots/asmcheck-assembly-drawing.pdf", import.meta.url), bytes);

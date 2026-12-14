@@ -58,6 +58,7 @@ const BUSY_TASKS: Record<string, string> = {
   printMesh: "Preparing the print",
   asmSheet: "Laying out the drawing",
   asmPartSheet: "Laying out the drawing",
+  asmPartCheck: "Checking the drawing",
   drawingSheet: "Laying out the drawing",
   asmDrawing: "Writing the drawing",
   drawingDXF: "Writing the drawing",
@@ -339,6 +340,10 @@ export class Kernel {
   /** The drawing of one part of an assembly, as the drawing of the assembly carries it after its own sheets. */
   asmPartSheet(part: PartSheetRef): Promise<Sheet> {
     return this.call("asmPartSheet", { part });
+  }
+  /** What the drawing of one part of an assembly does not call out (as drawingCheck for the part of the part tools). */
+  asmPartCheck(part: PartSheetRef): Promise<CheckResult> {
+    return this.call("asmPartCheck", { part });
   }
   /** The sheet of a drawing of the whole assembly, for the preview of the drawing dialog. */
   asmSheet(items: PlacedRef[], meta: PartMeta, settings?: Partial<DrawingSettings>): Promise<Sheet> {

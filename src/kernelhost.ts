@@ -57,18 +57,24 @@ function placedBodies(items: { id: string; name: string; key: string; pos: any; 
  */
 const partSheets = new WeakMap<object, Map<string, Sheet>>();
 
-/** The drawing of a part of an assembly, from the part as built last for the assembly (buildPart with `body`). */
-function partSheetOf(p: PartSheetRef): Sheet {
+/** The solid of a part of an assembly as built last for the assembly (buildPart with `body`), with what its drawing needs. */
+function partToDraw(p: PartSheetRef) {
   const pe = partEngines.get(p.key);
   const body = pe?.shownBody;
   if (!pe || !body) throw new Error(`${p.meta.name} has no solid to draw`);
+  const meta = pe.texts.length ? { ...p.meta, texts: pe.texts } : p.meta;
+  return { body, meta, inv: inventoryOf(body, () => pe.recognizeHoles(), pe.texts) };
+}
+
+/** The drawing of a part of an assembly. */
+function partSheetOf(p: PartSheetRef): Sheet {
+  const { body, meta, inv } = partToDraw(p);
   let kept = partSheets.get(body);
   if (!kept) partSheets.set(body, (kept = new Map()));
   const sig = JSON.stringify([p.meta, p.settings ?? null]);
   let sheet = kept.get(sig);
   if (!sheet) {
-    const meta = pe.texts.length ? { ...p.meta, texts: pe.texts } : p.meta;
-    sheet = drawingSheet(body, meta, p.settings, inventoryOf(body, () => pe.recognizeHoles(), pe.texts));
+    sheet = drawingSheet(body, meta, p.settings, inv);
     // A few settings of each part at most: the drafter, the units or a part number changed in the dialog.
     if (kept.size >= 4) kept.delete(kept.keys().next().value!);
     kept.set(sig, sheet);
@@ -174,6 +180,11 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
       case "asmPartSheet":
         result = partSheetOf(payload.part);
         break;
+      case "asmPartCheck": {
+        const { body, meta, inv } = partToDraw(payload.part);
+        result = drawingCheck(body, meta, payload.part.settings, inv);
+        break;
+      }
       case "asmDrawing": {
         // The assembly as placed, on the same sheet as a part drawing; then the drawing of each part asked for.
         const sheet = assemblySheet(placedBodies(payload.items), payload.meta, payload.settings);
