@@ -2529,6 +2529,12 @@ export class FeatureImporter {
   private upToSurface(f: SwFeature, kind: "extrude" | "cut", base: Omit<ExtrudeFeature, "distance">, flip: boolean, d1: number, why: string): Version | null {
     // The end surface is the last reference that names a face of an earlier feature; where a record lists several such
     // references, each is tried and the version that does the least wrong against the stored solid stands.
+    // On a part with a sweep along a helix (a thread) the booleans against the stored solid can run away in time: the
+    // faces each version makes decide, up to each surface either way.
+    if (this.helixSwept) {
+      const versions = this.endSurfaces(f).flatMap((up) => [flip, !flip].map((turn) => ({ label: `${why}up to surface, the face of ${up.name ?? "the part"}`, feature: { ...base, distance: 1, upToFace: true, upTo: up, ...(turn ? { flip: true } : {}) } as ExtrudeFeature })));
+      return versions.length ? this.onStored(versions, true) : null;
+    }
     const adds = kind === "extrude";
     const tol = 1e-6 * this.vt + 1e-6;
     const scored: { v: Version; t: Trial | null }[] = [];
@@ -3575,25 +3581,15 @@ export class FeatureImporter {
       }
     }
     // No face of the split is left in the stored solid (a thread cut across it): the plane the record names is the
-    // tool, with the normal the plane has. A normal against the base plane's turns the base plane over about an axis in it.
+    // tool, taken with the normal of its base plane. The pieces come in the order of that normal whichever way the plane
+    // itself faces: a screw split under its head by a plane that faces down has the head as its first piece, and the
+    // cut of the thread works on the second, the shank.
     for (const r of f.refs) {
       const pl = this.tree.planes.get(r);
       const fr = pl?.frame ?? (pl?.front ? { ...MODEL, o: [0, 0, 0] as V3 } : null);
       if (!pl || !fr) continue;
-      for (const [name, bn] of bases) {
-        const s = dot(fr.n, bn as unknown as V3);
-        if (Math.abs(Math.abs(s) - 1) > 1e-9) continue;
-        if (s > 0) return { kind: "base", name, offset: dot(fr.o, bn as unknown as V3) };
-        const id = `sw${r}`;
-        if (!this.doc.some((g) => g.id === id)) {
-          const about = name === "YZ" ? ("y" as const) : ("x" as const);
-          const offset = dot(fr.o, fr.n);
-          this.doc.push({ id, name: pl.name, type: "plane", from: { kind: "base", name }, about: { kind: "base", name: about }, angle: 180, offset });
-          this.datums[id] = turnedFrame(baseFrame(name), { p: [0, 0, 0], d: about === "x" ? [1, 0, 0] : [0, 1, 0] }, 180, offset);
-          this.notes.push(`${pl.name}: the ${name} plane turned over, moved ${offset.toPrecision(6)} mm`);
-        }
-        return { kind: "datum", id };
-      }
+      for (const [name, bn] of bases)
+        if (Math.abs(Math.abs(dot(fr.n, bn as unknown as V3)) - 1) <= 1e-9) return { kind: "base", name, offset: dot(fr.o, bn as unknown as V3) };
     }
     return null;
   }
@@ -4918,6 +4914,7 @@ export class FeatureImporter {
     // through the axis square to the helix: a spring of round wire is a true tube, and the stored volume matches the tube
     // to 0.03%, against 0.2% to 0.8% for a profile kept to the axis. Along one helix the cross-section keeps its place
     // relative to the axis (the thread of a screw, whose stored flanks lie within 0.003 mm of that sweep).
+    if (op === "cut" && kind === "helix") this.clearCrest(sketch, this.helixPiece(this.helixFeature(pathId)!).piece);
     const feat: SweepFeature = { id, name: f.record.name, type: "sweep", sketch, path, op, ...(kind === "composite" ? { square: true } : {}) };
     this.doc.push(feat);
     const errors = this.build().errors;
@@ -4925,6 +4922,46 @@ export class FeatureImporter {
     this.made.set(f.record.id, { id, kind: op === "cut" ? "sweepcut" : "sweep" });
     this.base = null;
     this.notes.push(`${f.record.name}: ${op === "cut" ? "cut" : "boss"} along ${kind}`);
+  }
+
+  /**
+   * The cross-section of a thread cut along a helix with corners on the circle of the helix (the crest of the thread
+   * drawn on the round face it cuts): the kernel's boolean of the groove with the part then runs away in time and
+   * memory. Each such corner moves 0.01 mm farther from the axis along the line from its neighbor nearer the axis, so
+   * that the flanks inside the part stay as drawn and the groove ends just outside the part.
+   */
+  private clearCrest(sketch: string, piece: HelixPiece): void {
+    const sk = this.doc.find((g) => g.id === sketch) as SketchFeature | undefined;
+    if (!sk) return;
+    const fr = this.frameOf(sk.plane);
+    const along = (q: V3): V3 => sub(sub(q, piece.center), scale(piece.axis, dot(sub(q, piece.center), piece.axis)));
+    const r = norm(along(piece.start));
+    const reach = (p: { x: number; y: number }): number => norm(along(add(fr.o, add(scale(fr.x, p.x), scale(fr.y, p.y)))));
+    let moved = 0;
+    for (const prof of sk.profiles) {
+      if (prof.type !== "path") continue;
+      const at = new Map(prof.pts.map((p) => [p.id, p]));
+      const was = new Map(prof.pts.map((p) => [p.id, { x: p.x, y: p.y }]));
+      for (const p of prof.pts) {
+        if (Math.abs(reach(p) - r) > 1e-6 * (1 + r)) continue;
+        const segs = prof.segs.filter((g) => g.a === p.id || g.b === p.id);
+        if (segs.length !== 2 || segs.some((g) => g.bulge || g.spline)) continue;
+        // The neighbor nearer the axis: the flank runs from it to the corner, and on past the corner.
+        const ends = segs.map((g) => was.get(g.a === p.id ? g.b : g.a)!).filter((q) => q && reach(q) < r - 1e-6);
+        if (ends.length !== 1) continue;
+        const q = ends[0];
+        const rise = r - reach(q);
+        const t = 0.01 / rise;
+        const self = at.get(p.id)!;
+        self.x = p.x + (p.x - q.x) * t;
+        self.y = p.y + (p.y - q.y) * t;
+        moved++;
+      }
+    }
+    if (moved) {
+      this.build();
+      this.notes.push(`${sk.name}: ${moved} corner${moved === 1 ? "" : "s"} on the crest of the thread moved 0.01 mm out, past the round face the thread cuts`);
+    }
   }
 
   private revolve(f: SwFeature, kind: "revolve" | "revcut"): void {
