@@ -716,11 +716,15 @@ export function mentionedNames(s: string): { at: number; name: string }[] {
 
 /**
  * The sketches that the base stream (Contents/Config-N) holds in full, by feature name. Each sgSketch object starts
- * with its class tag and a u32 count, then its entity records follow, with only dimension objects between them. The
- * object sits right after the equation that first names a dimension of the sketch, so the sketch is the nearest
- * earlier name, as in "D1@Sketch3" or "D4@SK-Profile", that no object has taken yet and whose feature record is empty.
+ * with its class tag and a u32 count, then its entity records follow, with only dimension objects between them.
+ * SolidWorks writes an equation as its text, then the dimension on its left side, then the equation again as tokens, in
+ * which each name on the right side follows the dimension it names. A dimension appears in full once, with its sketch,
+ * at its first place. So the name that next follows a sketch object, as in "D1@Sketch3" or "D4@SK-Profile", is a name
+ * of that sketch. The object goes to the first name after it that no object has taken yet and whose feature record is
+ * empty. The name before the object can be another sketch's: after the text "D1@Sketch1" = "dia@Sketch2" comes the
+ * object of Sketch1, whose D1 the equation drives.
  */
-function configSketches(base: Uint8Array, empty: Set<string>): Map<string, { b: Uint8Array; s: string; lo: number; hi: number }> {
+export function configSketches(base: Uint8Array, empty: Set<string>): Map<string, { b: Uint8Array; s: string; lo: number; hi: number }> {
   const out = new Map<string, { b: Uint8Array; s: string; lo: number; hi: number }>();
   const s = byteString(base);
   const heads: number[] = [];
@@ -736,30 +740,17 @@ function configSketches(base: Uint8Array, empty: Set<string>): Map<string, { b: 
   // A sketch may have any name (SK-Profile as well as Sketch3); the names of no empty sketch are passed over below.
   const mentions = mentionedNames(s);
   const taken = new Set<string>();
-  let from = 0;
   let lastPick: string | null = null;
   let lastHi = 0;
   for (const [lo, hi] of runs) {
-    // The object header is 24 bytes or fewer before the first record, so mentions before that are the candidates.
-    let pick: string | null = null;
-    for (let k = mentions.length - 1; k >= 0; k--) {
-      const m = mentions[k];
-      if (m.at >= lo) continue;
-      if (m.at < from) break;
-      if (empty.has(m.name) && !taken.has(m.name)) {
-        pick = m.name;
-        break;
-      }
-    }
-    // A run no equation names, a little after the run of a sketch (the dimensions of the sketch lie between): the rest of
-    // that sketch (its points in the first run, its lines and arcs in the next).
-    if (!pick && lastPick && lo - lastHi < 4000) {
+    // A run with no name of a sketch between it and the run before, a little after that run (the dimensions of the
+    // sketch lie between): the rest of that sketch (its points in the first run, its lines and arcs in the next).
+    if (lastPick && lo - lastHi < 4000 && !mentions.some((m) => m.at >= lastHi && m.at < lo && empty.has(m.name))) {
       out.get(lastPick)!.hi = hi + 300;
       lastHi = hi;
-      from = hi;
       continue;
     }
-    from = hi;
+    const pick = mentions.find((m) => m.at > hi && empty.has(m.name) && !taken.has(m.name))?.name ?? null;
     if (pick) {
       taken.add(pick);
       out.set(pick, { b: base, s, lo, hi: hi + 300 });

@@ -26,7 +26,7 @@ Open:
 - Imported bodies. A part whose only feature is an imported body holds the geometry in a named Parasolid part. The stored solid of such a part is empty. A written design, waiting for review, reads that geometry as one exact import feature.
 - Sheet-metal features. The base flange, the bends and the flat pattern of a SolidWorks sheet-metal part are not read yet. A survey of the records is written and waits for review.
 - Helix parts. A spring whose pitch changes fails the point check of 0.005 mm at the change of pitch (0.0057 mm).
-- Catalog parts that still fall back to the stored solid. A thumb screw has its first sketch on the Right plane while the stored shank runs along z. A valve chamfers the corners of a hex with an outside cut and draft, which Mill does not have.
+- Catalog parts that still fall back to the stored solid. A thumb screw cuts its knurl to an offset from the round face of the head, which Mill does not have. A valve chamfers the corners of a hex with an outside cut and draft, which Mill does not have.
 - A lens barrel turned from one sketch stops at a cut whose sketch holds no closed outline.
 - Features of the test parts that do not read yet: a slanted wall and a cut that follows the contour of a wall.
 
