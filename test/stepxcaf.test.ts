@@ -53,6 +53,17 @@ test("fromXcaf: solids with product names and counted placements, and the produc
   const two = [{ product: "A", solid: "", faces: 6, uses: 1, color: "#111111" }, { product: "B", solid: "", faces: 6, uses: 1, color: "#222222" }];
   assert.deepEqual(colorSolids(two, [{ faces: 6, uses: 1 }]), [undefined]);
   assert.deepEqual(colorSolids(two, [{ faces: 6, uses: 1 }], ["B"]), ["#222222"]);
+  // A file that gives most of its solids one color, and no solid another (the default of SolidWorks), colors no solid:
+  // the parts keep the colors of the palette.
+  const plain = [
+    { product: "A", solid: "", faces: 6, uses: 1, color: "#cad1ee" },
+    { product: "B", solid: "", faces: 3, uses: 2, color: "#cad1ee" },
+    { product: "C", solid: "", faces: 9, uses: 1 },
+  ];
+  assert.deepEqual(colorSolids(plain, [{ faces: 6, uses: 1 }, { faces: 3, uses: 2 }, { faces: 9, uses: 1 }]), [undefined, undefined, undefined]);
+  // A second color tells parts apart, and the colors stay.
+  const told = [...plain.slice(0, 2), { ...plain[2], color: "#336699" }];
+  assert.deepEqual(colorSolids(told, [{ faces: 6, uses: 1 }, { faces: 3, uses: 2 }, { faces: 9, uses: 1 }]), ["#cad1ee", "#cad1ee", "#336699"]);
 });
 
 test("IGES files are told by extension or first line", () => {

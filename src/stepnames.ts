@@ -344,9 +344,14 @@ export function fromXcaf(x: XcafProducts): { solids: StepSolid[]; tree: StepNode
 /**
  * The color of each solid the kernel found, from the colors of the solids of the file with the same number of faces
  * and of placements. A solid has a color only if every solid that fits it has the same one. `names` (from
- * `nameSolids` or the groups) narrows the fit to the products with that name.
+ * `nameSolids` or the groups) narrows the fit to the products with that name. A file that gives more than half of its
+ * solids one color, and no solid another, colors by the default of the program that wrote the file (SolidWorks gives
+ * each solid a pale blue-gray): that color tells no part apart, and no solid takes the color. The parts then keep the
+ * colors of the palette. More than half is a convention of this program.
  */
 export function colorSolids(found: StepSolid[], solids: { faces: number; uses: number }[], names: (string | null)[] = []): (string | undefined)[] {
+  const colored = found.filter((f) => f.color);
+  if (new Set(colored.map((f) => f.color)).size === 1 && 2 * colored.length > found.length) return solids.map(() => undefined);
   return solids.map((s, k) => {
     let fit = found.filter((f) => f.faces === s.faces && f.uses === s.uses);
     const name = names[k];
