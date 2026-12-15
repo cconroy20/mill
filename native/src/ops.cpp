@@ -15,12 +15,15 @@
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepOffsetAPI_DraftAngle.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <BRepOffsetAPI_MakeOffset.hxx>
+#include <BRepOffsetAPI_MakeOffsetShape.hxx>
 #include <BRepOffsetAPI_MakePipe.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <gp_Dir.hxx>
@@ -383,20 +386,52 @@ static Napi::Value PipeShell(const Napi::CallbackInfo& info) {
 
 // ---------- booleans ----------
 
+static std::shared_ptr<BRepAlgoAPI_BooleanOperation> builtBoolean(const TopoDS_Shape& a, const TopoDS_Shape& b, const std::string& op, double fuzzy, Napi::Env env) {
+  std::shared_ptr<BRepAlgoAPI_BooleanOperation> mk;
+  // The constructors that take the shapes build the boolean at once; a call of Build after one of those builds the
+  // boolean a second time. The empty constructors build nothing.
+  if (op == "fuse") mk = std::make_shared<BRepAlgoAPI_Fuse>();
+  else if (op == "cut") mk = std::make_shared<BRepAlgoAPI_Cut>();
+  else if (op == "common") mk = std::make_shared<BRepAlgoAPI_Common>();
+  else throw Napi::TypeError::New(env, "Unknown boolean: " + op);
+  TopTools_ListOfShape args, tools;
+  args.Append(a);
+  tools.Append(b);
+  mk->SetArguments(args);
+  mk->SetTools(tools);
+  if (fuzzy > 0) mk->SetFuzzyValue(fuzzy);
+  mk->Build();
+  return mk;
+}
+
 static std::shared_ptr<BRepAlgoAPI_BooleanOperation> booleanOf(const Napi::CallbackInfo& info) {
   const TopoDS_Shape& a = ShapeObj::Of(info[0]);
   const TopoDS_Shape& b = ShapeObj::Of(info[1]);
   const std::string op = info[2].As<Napi::String>().Utf8Value();
-  std::shared_ptr<BRepAlgoAPI_BooleanOperation> mk;
-  if (op == "fuse") mk = std::make_shared<BRepAlgoAPI_Fuse>(a, b);
-  else if (op == "cut") mk = std::make_shared<BRepAlgoAPI_Cut>(a, b);
-  else if (op == "common") mk = std::make_shared<BRepAlgoAPI_Common>(a, b);
-  else throw Napi::TypeError::New(info.Env(), "Unknown boolean: " + op);
   // An optional fifth argument: the fuzzy value (mm), for solids that touch tangentially or coincide to within it.
-  if (info.Length() > 4 && info[4].IsNumber() && info[4].As<Napi::Number>().DoubleValue() > 0) mk->SetFuzzyValue(info[4].As<Napi::Number>().DoubleValue());
-  mk->Build();
+  const double fuzzy = info.Length() > 4 && info[4].IsNumber() ? info[4].As<Napi::Number>().DoubleValue() : 0;
+  std::shared_ptr<BRepAlgoAPI_BooleanOperation> mk = builtBoolean(a, b, op, fuzzy, info.Env());
   if (!mk->IsDone() || mk->HasErrors()) throw Napi::Error::New(info.Env(), "The solids could not be combined");
-  if (info.Length() > 3 && info[3].ToBoolean().Value()) mk->SimplifyResult(true, true, 0.001);
+  if (info.Length() > 3 && info[3].ToBoolean().Value()) {
+    TopTools_IndexedMapOfShape plain;
+    TopExp::MapShapes(mk->Shape(), TopAbs_FACE, plain);
+    mk->SimplifyResult(true, true, 0.001);
+    // Faces merged on a closed surface (a cylinder, a cone, a sphere, a torus) can leave the solid open, as the crossing
+    // grooves of a knurl do, whose floors lie on one cylinder. A result with such a merge is checked. When the check
+    // fails, the boolean is built again without the merge.
+    bool closed = false;
+    for (TopExp_Explorer ex(mk->Shape(), TopAbs_FACE); ex.More() && !closed; ex.Next()) {
+      if (plain.Contains(ex.Current())) continue;
+      BRepAdaptor_Surface s(TopoDS::Face(ex.Current()), false);
+      closed = s.IsUPeriodic() || s.IsVPeriodic();
+    }
+    // The check is of the topology only (a shell that closes, faces turned the right way), far quicker than the
+    // geometric check and enough to find the fault.
+    if (closed && !BRepCheck_Analyzer(mk->Shape(), false).IsValid()) {
+      std::shared_ptr<BRepAlgoAPI_BooleanOperation> raw = builtBoolean(a, b, op, fuzzy, info.Env());
+      if (raw->IsDone() && !raw->HasErrors() && BRepCheck_Analyzer(raw->Shape(), false).IsValid()) return raw;
+    }
+  }
   return mk;
 }
 
@@ -446,6 +481,19 @@ static Napi::Value FaceOnBounds(const Napi::CallbackInfo& info) {
                                info[3].As<Napi::Number>().DoubleValue(), info[4].As<Napi::Number>().DoubleValue(), Precision::Confusion());
     if (!mk.IsDone()) return info.Env().Null();
     return ShapeObj::Make(info.Env(), mk.Face().Moved(loc));
+  });
+}
+
+// offsetFace(face, d): a face on the surface of `face` moved `d` along the normal that points out of the face (in for a
+// negative d), over the same bounds; null if that fails.
+static Napi::Value OffsetFace(const Napi::CallbackInfo& info) {
+  return guarded(info, [&]() -> Napi::Value {
+    BRepOffsetAPI_MakeOffsetShape mk;
+    mk.PerformBySimple(ShapeObj::Of(info[0]), info[1].As<Napi::Number>().DoubleValue());
+    if (!mk.IsDone()) return info.Env().Null();
+    TopExp_Explorer ex(mk.Shape(), TopAbs_FACE);
+    if (!ex.More()) return info.Env().Null();
+    return ShapeObj::Make(info.Env(), ex.Current());
   });
 }
 
@@ -645,6 +693,7 @@ void initOps(Napi::Env env, Napi::Object exports) {
   addFn(env, exports, "prism", Prism);
   addFn(env, exports, "faceOnSurface", FaceOnSurface);
   addFn(env, exports, "faceOnBounds", FaceOnBounds);
+  addFn(env, exports, "offsetFace", OffsetFace);
   addFn(env, exports, "split", Split);
   addFn(env, exports, "revolve", Revolve);
   addFn(env, exports, "loft", Loft);

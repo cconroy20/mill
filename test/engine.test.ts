@@ -527,6 +527,72 @@ test("up to face: an add or a cut ends on the surface of a picked face, planar o
   eng.dispose();
 });
 
+test("offset from a face: the end of an up to face lies a set distance from the surface and follows its shape", () => {
+  const eng = new Engine();
+  const air = (z: number, profiles: Profile[]): Feature => sketch("bs", { kind: "base", name: "XY", offset: z }, profiles);
+  // A flat face: a boss from z = 30 down to the top of the slab (z = 10) stops 2 mm short with a positive offset; a
+  // pocket runs 2 mm into the slab with a negative one.
+  const slab = box(40, 20, 10);
+  const top = eng.rebuild(slab).faces.find((f) => f.planar && f.n[2] > 0.99)!;
+  const down = (op: "add" | "cut", offset: number): Feature[] => [...slab, air(30, [{ type: "circle", x: 0, y: 0, r: 4 }]), extrude("b", "bs", 1, op, { ...(op === "add" ? { flip: true } : {}), upToFace: true, upTo: fsig(top), offset })];
+  let r = eng.rebuild(down("add", 2));
+  healthy(r, "boss short of a face");
+  close(r.volume, 8000 + Math.PI * 16 * 18, 1e-9, "boss volume");
+  r = eng.rebuild(down("cut", -2));
+  healthy(r, "pocket past a face");
+  close(r.volume, 8000 - Math.PI * 16 * 2, 1e-9, "pocket volume");
+  assert.ok(r.faces.some((f) => f.name === "b.end" && Math.abs(f.c[2] - 8) < 1e-6), "the floor of the pocket takes the cap name");
+  // A round face, as on a knurled head: a strip on a plane that touches a rod of radius 10 along x, cut down to 0.5 mm
+  // under the round face. The groove keeps its depth across the rod: its floor is the cylinder of radius 9.5.
+  const rod: Feature[] = [sketch("rs", { kind: "base", name: "YZ" }, [{ type: "circle", x: 0, y: 0, r: 10 }]), extrude("re", "rs", 40, "add", { symmetric: true })];
+  r = eng.rebuild(rod);
+  const wall = r.faces.find((f) => f.type === "CYLINDRE")!;
+  const v0 = r.volume;
+  const disk = (R: number, a: number) => a * Math.sqrt(R * R - a * a) + R * R * Math.asin(a / R); // the width of a circle of radius R integrated over |y| < a
+  const groove = 2 * (disk(10, 4) - disk(9.5, 4));
+  const knurl = (z: number, extra: Feature[] = []): Feature[] => [...rod, air(z, [{ type: "rect", x: 0, y: 0, w: 2, h: 8 }]), extrude("c", "bs", 1, "cut", { upToFace: true, upTo: { ...fsig(wall), t: wall.type }, offset: -0.5 }), ...extra];
+  for (const z of [10, 11]) {
+    r = eng.rebuild(knurl(z));
+    healthy(r, `groove from z = ${z}`);
+    close(v0 - r.volume, groove, 1e-6, `groove volume from z = ${z}`);
+  }
+  // Short of the round face, from the plane that touches the rod: the profile lies inside the surface moved out, and
+  // the cut would run through the rod to the far side of that surface. Refused.
+  r = eng.rebuild(knurl(10).map((f) => (f.id === "c" ? { ...f, offset: 0.5 } : f)));
+  assert.match(r.errors.c ?? "", /closer to the face than the offset/);
+  // A pattern of the groove: each copy ends on the same offset surface.
+  r = eng.rebuild(knurl(10, [{ id: "pt", type: "pattern", name: "pt", source: "c", kind: "linear", axis: "x", count: 2, spacing: 2.5 } as Feature]));
+  healthy(r, "pattern of the groove");
+  close(v0 - r.volume, 2 * groove, 1e-6, "two grooves");
+  eng.dispose();
+});
+
+test("crossing grooves whose floors lie on one cylinder: a floor merged across the seam of the cylinder leaves a valid solid", () => {
+  // A knurl on a head of radius R: a slanted groove 0.127 mm under the round face, its mirror, and a copy of each a
+  // quarter turn about the axis. The floors of the grooves lie on one cylinder. With the copies at -90 degrees the
+  // floors of the two copies merge across the seam of that cylinder, a merge that can leave the solid open; at +90
+  // degrees they merge away from the seam. The two parts are mirror images, with the same volume.
+  const eng = new Engine();
+  const R = 5.7546875;
+  const head: Feature[] = [sketch("hs", { kind: "base", name: "XY", offset: 4.365625 }, [{ type: "circle", x: 0, y: 0, r: R }]), extrude("he", "hs", 3.96875)];
+  const wall = eng.rebuild(head).faces.find((f) => f.type === "CYLINDRE")!;
+  const strip: Profile = { type: "poly", pts: [[1.5402086976177518, 8.296256305840428], [1.438636749609082, 8.372493694159568], [-1.5402086976177534, 4.4037436941595685], [-1.4386367496090817, 4.327506305840426]] };
+  const knurl = (turn: number): Feature[] => [
+    ...head,
+    sketch("ks", { kind: "base", name: "XZ", offset: -R }, [strip]),
+    extrude("k", "ks", 1, "cut", { upToFace: true, upTo: { ...fsig(wall), t: wall.type }, offset: -0.127, flip: true }),
+    { id: "m", name: "m", type: "mirror", plane: "YZ", source: "k" } as Feature,
+    { id: "p1", name: "p1", type: "pattern", source: "k", kind: "circular", axis: "z", count: 2, spacing: turn } as Feature,
+    { id: "p2", name: "p2", type: "pattern", source: "m", kind: "circular", axis: "z", count: 2, spacing: turn } as Feature,
+  ];
+  const across = eng.rebuild(knurl(-90));
+  healthy(across, "copies across the seam");
+  const away = eng.rebuild(knurl(90));
+  healthy(away, "copies away from the seam");
+  close(across.volume, away.volume, 1e-8, "the two knurls");
+  eng.dispose();
+});
+
 test("up to next for an add: the boss grows from its profile until it meets the part, a slanted face or a cylinder", () => {
   const eng = new Engine();
   const XZ: PlaneRef = { kind: "base", name: "XZ" };

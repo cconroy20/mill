@@ -241,6 +241,12 @@ export interface ExtrudeFeature extends FeatureBase, BodyScope {
   upToFace?: boolean;
   /** The face an extrude up to face ends on, once picked. */
   upTo?: FaceSig;
+  /**
+   * With upToFace: the end lies this far (mm) from the surface of `upTo`, measured square to the surface, so that the
+   * end follows the shape of the face (SolidWorks: Offset From Surface). A positive offset stops short of the face, on
+   * the side of the profile; a negative one runs past the face.
+   */
+  offset?: number;
   symmetric?: boolean; // extrude half the distance to each side of the plane
   /** A second blind depth (mm) on the other side of the profile plane, so the extrude runs `distance` one way and `distance2` the other (SolidWorks: Direction 2). Absent for one direction. Needs a blind End; excludes `symmetric`. */
   distance2?: number;

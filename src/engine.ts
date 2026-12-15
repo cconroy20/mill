@@ -2107,12 +2107,43 @@ export class Engine {
             this.nameTool(shape, (faces, hashes, info, size) => nameExtrusion(faces, hashes, info, f.id, frame, made.origin, made.height, profiles, size));
           let endNames: Names | null = null;
           if (target) {
-            const ext = extendedFace(target, reach);
+            let ext = extendedFace(target, reach);
             const dir = made.dir;
-            const bounded = this.boundTool(made.shape, ext, dir);
+            let bounded = this.boundTool(made.shape, ext, dir);
             if (!bounded) {
               ext.delete?.();
               throw new Error("The profile does not reach the face. Pick a face in the direction of the extrusion, or flip the direction");
+            }
+            if (f.offset) {
+              // The side of the surface that holds the profile: at the point where the extrusion first meets the surface
+              // (the point of the plain end nearest the profile), the normal of the surface points either back toward
+              // the profile or on along the extrusion. A positive offset moves the end toward the profile. On the
+              // WebAssembly kernel R.makeCompound frees the input shapes; the compounds hold copies.
+              const topo = topoOf(made.shape);
+              const caps = R.makeCompound(topo.faces.filter((_: any, i: number) => topo.fmeta[i].type === "PLANE" && dot(topo.fmeta[i].n, dir) < -(1 - 1e-9)).map((x: any) => x.clone()));
+              const plain = topoOf(bounded.shape);
+              const ends = R.makeCompound(plain.faces.filter((_: any, i: number) => bounded!.end.includes(plain.hashes[i])).map((x: any) => x.clone()));
+              const meet = K.distance(caps, ends);
+              ends.delete?.();
+              const n = meet ? vec(ext.normalAt(meet.b)) : null;
+              const moved = n ? K.offsetFace(ext, dot(n, dir) < 0 ? f.offset : -f.offset) : null;
+              ext.delete?.();
+              bounded.shape.delete?.();
+              // When the moved surface touches or crosses the profile (a profile on a plane that touches a round face),
+              // no end lies short of the face: the extrusion would run on to the far side of that surface.
+              const crossed = moved && f.offset > 0 && (K.distance(caps, moved)?.distance ?? 0) <= 1e-7 * (1 + this.bodyDiag(made.shape));
+              caps.delete?.();
+              if (!moved) throw new Error("The face could not be offset by this distance. Try a smaller offset");
+              ext = moved;
+              if (crossed) {
+                ext.delete?.();
+                throw new Error("The profile lies closer to the face than the offset. Make the offset smaller, or flip the direction");
+              }
+              bounded = this.boundTool(made.shape, ext, dir);
+              if (!bounded) {
+                ext.delete?.();
+                throw new Error("The profile does not reach the offset face. Make the offset smaller, or flip the direction");
+              }
             }
             entry.full = { shape: made.shape, names: nameIt(made.shape), dir };
             entry.upToFace = ext;

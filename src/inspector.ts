@@ -207,6 +207,9 @@ function extrudePanel(el: HTMLElement, f: Extract<Feature, { type: "extrude" }>,
       h("div", { class: "field", "data-key": "upto-face" }, h("label", {}, "Face"),
         h("button", { class: "btn" + (m.kind === "pickRefs" && !m.slot ? " primary" : ""), onclick: () => (m.kind === "pickRefs" ? exitPickRefs() : enterPickRefs(f.id)) }, m.kind === "pickRefs" && !m.slot ? "Done" : f.upTo ? "Change" : "Pick")),
     );
+    const offset = numField("offset", "Offset", () => f.offset ?? 0, (v, phase) => edit(() => (f.offset = v ? v : undefined), phase), { slider: [-5, 5] });
+    offset.title = "The end lies this far from the face and follows the shape of the face. A positive offset stops short of the face; a negative offset runs past the face";
+    el.append(offset);
   } else if (!(f.op === "cut" && f.throughAll) && !(f.op === "add" && f.upToNext)) el.append(numField("distance", "Distance", () => f.distance, set(f, "distance"), { min: 0.001, slider: lengthSlider(f.distance) }));
   const blind = !f.upToFace && !f.throughAll && !(f.op === "add" && f.upToNext);
   if (!f.upToFace && !(f.op === "cut" && f.throughAll && f.upToNext) && !(f.op === "add" && f.upToNext)) {

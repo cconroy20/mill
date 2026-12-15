@@ -142,6 +142,8 @@ export interface KernelOps {
   faceBounds(face: any): [number, number, number, number];
   /** A face on the surface of `face` (the same surface) over the given parameter ranges, which may reach past its edges; null if the kernel cannot. */
   faceOnBounds(face: any, u0: number, u1: number, v0: number, v1: number): any | null;
+  /** A face on the surface of `face` moved `d` mm along the normal that points out of the face (in for a negative `d`), over the same bounds; null if the kernel cannot. */
+  offsetFace(face: any, d: number): any | null;
   /** A deep copy: it shares no face with the original (a clone may share the geometry and the faces). */
   copy(shape: any): any;
   /** `shape` cut into pieces (a compound of solids) along the faces of `tool`. */
@@ -203,6 +205,56 @@ function wasmListHashes(oc: any, list: any): number[] {
   }
   copy.delete();
   return out;
+}
+
+/** Hash codes of the faces of a raw shape (WebAssembly). */
+function wasmFaceHashes(oc: any, shape: any): number[] {
+  const ex = new oc.TopExp_Explorer(shape, oc.TopAbs_ShapeEnum.TopAbs_FACE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
+  const out: number[] = [];
+  try {
+    for (; ex.More(); ex.Next()) {
+      const f = ex.Current();
+      out.push(oc.ReplicadShapeHasher.HashCode(f, HASH_MAX));
+      f.delete?.();
+    }
+  } finally {
+    ex.delete();
+  }
+  return out;
+}
+
+/** True if a face of a raw shape that is not among `plain` (hash codes) lies on a closed surface (WebAssembly). */
+function wasmMergedOnClosed(oc: any, shape: any, plain: Set<number>): boolean {
+  const ex = new oc.TopExp_Explorer(shape, oc.TopAbs_ShapeEnum.TopAbs_FACE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
+  try {
+    for (; ex.More(); ex.Next()) {
+      const f = ex.Current();
+      try {
+        if (plain.has(oc.ReplicadShapeHasher.HashCode(f, HASH_MAX))) continue;
+        const face = oc.TopoDS.Face(f);
+        const s = new oc.BRepAdaptor_Surface(face, false);
+        const closed = s.IsUPeriodic() || s.IsVPeriodic();
+        s.delete();
+        face.delete?.();
+        if (closed) return true;
+      } finally {
+        f.delete?.();
+      }
+    }
+    return false;
+  } finally {
+    ex.delete();
+  }
+}
+
+/** True if a raw shape passes the check of its topology (a shell that closes, faces turned the right way). */
+function wasmTopologyValid(oc: any, shape: any): boolean {
+  const analyzer = new oc.BRepCheck_Analyzer(shape, false, false);
+  try {
+    return !!analyzer.IsValid();
+  } finally {
+    analyzer.delete();
+  }
 }
 
 function wasmHistory(oc: any, builder: any, extra: { delete(): void }[] = []): History {
@@ -368,12 +420,50 @@ const wasmOps: KernelOps = {
   },
   boolean(a, b, op, fuzzy) {
     const oc: any = replicad.getOC();
-    const builder = new (op === "add" ? oc.BRepAlgoAPI_Fuse : oc.BRepAlgoAPI_Cut)(a.wrapped, b.wrapped);
+    // The constructor that takes the shapes builds the boolean at once; a call of Build after it builds the boolean a
+    // second time. The empty constructor builds nothing.
+    const build = (): any => {
+      const builder = new (op === "add" ? oc.BRepAlgoAPI_Fuse : oc.BRepAlgoAPI_Cut)();
+      const args = new oc.NCollection_List_TopoDS_Shape();
+      const tools = new oc.NCollection_List_TopoDS_Shape();
+      try {
+        args.Append(a.wrapped).delete?.();
+        tools.Append(b.wrapped).delete?.();
+        builder.SetArguments(args);
+        builder.SetTools(tools);
+        // BRepAlgoAPI_Algo carries SetFuzzyValue in the WASM bindings (replicad_single.d.ts); a build without it ignores the argument.
+        if (fuzzy && fuzzy > 0 && typeof builder.SetFuzzyValue === "function") builder.SetFuzzyValue(fuzzy);
+        builder.Build();
+        return builder;
+      } catch (err) {
+        builder.delete();
+        throw err;
+      } finally {
+        args.delete();
+        tools.delete();
+      }
+    };
+    let builder = build();
     try {
-      // BRepAlgoAPI_Algo carries SetFuzzyValue in the WASM bindings (replicad_single.d.ts); a build without it ignores the argument.
-      if (fuzzy && fuzzy > 0 && typeof builder.SetFuzzyValue === "function") builder.SetFuzzyValue(fuzzy);
-      builder.Build();
+      const raw = builder.Shape();
+      const plain = new Set(wasmFaceHashes(oc, raw));
+      raw.delete();
       builder.SimplifyResult(true, true, 0.001);
+      // As in the native kernel (ops.cpp): a result with faces merged on a closed surface is checked, and built again
+      // without the merge when the check fails.
+      const merged = builder.Shape();
+      const bad = wasmMergedOnClosed(oc, merged, plain) && !wasmTopologyValid(oc, merged);
+      merged.delete();
+      if (bad) {
+        const again = build();
+        const shape = again.Shape();
+        const valid = again.IsDone() && !again.HasErrors() && wasmTopologyValid(oc, shape);
+        shape.delete();
+        if (valid) {
+          builder.delete();
+          builder = again;
+        } else again.delete();
+      }
       return { shape: castOwned(builder.Shape()), history: wasmHistory(oc, builder) };
     } catch (err) {
       builder.delete();
@@ -726,6 +816,23 @@ const wasmOps: KernelOps = {
       for (const m of made) m.delete?.();
     }
   },
+  offsetFace(face, d) {
+    const oc: any = replicad.getOC();
+    const mk = new oc.BRepOffsetAPI_MakeOffsetShape();
+    try {
+      mk.PerformBySimple(face.wrapped, d);
+      if (!mk.IsDone()) return null;
+      const shell = castOwned(mk.Shape());
+      const faces = shell.faces;
+      shell.delete?.();
+      for (const x of faces.slice(1)) x.delete?.();
+      return faces.length ? faces[0] : null;
+    } catch {
+      return null;
+    } finally {
+      mk.delete?.();
+    }
+  },
   copy(shape) {
     // A transform with copying (replicad's) rebuilds the shape and its geometry; a shift of nothing leaves it in place.
     return shape.translate(0, 0, 0);
@@ -923,6 +1030,10 @@ function nativeOps(k: Addon): KernelOps {
     faceBounds: (face) => k.surfaceBounds(face.wrapped),
     faceOnBounds(face, u0, u1, v0, v1) {
       const out = k.faceOnBounds(face.wrapped, u0, u1, v0, v1);
+      return out ? R.cast(out) : null;
+    },
+    offsetFace(face, d) {
+      const out = k.offsetFace(face.wrapped, d);
       return out ? R.cast(out) : null;
     },
     copy: (shape) => R.cast(k.copy(shape.wrapped)),

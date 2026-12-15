@@ -2551,6 +2551,30 @@ export class FeatureImporter {
     return scored[0].v;
   }
 
+  /**
+   * An extrude or cut that ends at an offset from a surface, where the end in the stored solid is no flat floor (the
+   * groove of a knurl, whose floor is the round face of the head moved in): an Up to face feature with that offset. D1
+   * is the offset. The side of the face (SolidWorks: Reverse offset) is not read: the versions take both sides of the
+   * face, in both directions. The stored solid picks one, as for an end up to a surface.
+   */
+  private offsetFromSurface(f: SwFeature, kind: "extrude" | "cut", base: Omit<ExtrudeFeature, "distance">, flip: boolean, d1: number, why: string): Version | null {
+    const versions: Version[] = [];
+    for (const up of this.endSurfaces(f))
+      for (const offset of [d1, -d1])
+        for (const turn of [flip, !flip])
+          versions.push({ label: `${why}offset from surface, ${d1.toPrecision(6)} mm ${offset > 0 ? "short of" : "past"} the face of ${up.name ?? "the part"}`, feature: { ...base, distance: 1, upToFace: true, upTo: up, offset, ...(turn ? { flip: true } : {}) } as ExtrudeFeature });
+    if (!versions.length) return null;
+    if (this.helixSwept) return this.onStored(versions, true);
+    const adds = kind === "extrude";
+    const tol = 1e-6 * this.vt + 1e-6;
+    let best: { v: Version; t: Trial } | null = null;
+    for (const v of versions) {
+      const t = this.trial(v, adds);
+      if (t && (!best || t.wrong < best.t.wrong - tol || (t.wrong <= best.t.wrong + tol && t.right > best.t.right + tol))) best = { v, t };
+    }
+    return best && best.t.right > tol ? best.v : null;
+  }
+
   private upToSurfaceOn(f: SwFeature, kind: "extrude" | "cut", base: Omit<ExtrudeFeature, "distance">, flip: boolean, d1: number, why: string, up: FaceSig): Version | null {
     // A flat surface that the extrude runs along cannot end it: the depth of the record stands.
     const along = this.frameOf((this.doc.find((g) => g.id === base.sketch) as SketchFeature).plane).n;
@@ -2859,6 +2883,7 @@ export class FeatureImporter {
         const depth = this.floorDepth(f, sketch);
         versions.push({ label: `${why}offset from surface, ${depth.toPrecision(6)} mm (floor)`, feature: { ...base, distance: depth, ...dir } });
       }
+      else if (end.type === 5 && d1 > 0 && (up = this.offsetFromSurface(f, kind, base, flip, d1, why))) versions.push(up);
       else if (end.type === 6 && d1 > 0) versions.push({ label: `${why}mid-plane ${d1} mm`, feature: { ...base, distance: d1, symmetric: true } });
       else if (end.type === 4 && kind === "extrude" && f.params.D1 === undefined && f.params.D3 && this.ownConeReach(f, sketch)) {
         // A drafted boss up to a surface whose stored solid keeps a cone of its own: the flat faces next to the cone lie at

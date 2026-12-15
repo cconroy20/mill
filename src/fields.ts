@@ -234,6 +234,8 @@ export function endField(blind: string, f: { throughAll?: boolean; upToNext?: bo
         f.throughAll = v === "blind" || v === "face" || only === "extrude-add" ? off : true;
         f.upToNext = v === "next" || undefined;
         f.upToFace = v === "face" || undefined;
+        // An offset from the face goes with an end on a face only.
+        if (v !== "face") (f as { offset?: number }).offset = undefined;
         // A second depth goes with a blind end only.
         if (v !== "blind" && !("depth" in f)) (f as { distance2?: number; upToNext2?: boolean }).distance2 = (f as { upToNext2?: boolean }).upToNext2 = undefined;
       }),
