@@ -1,5 +1,5 @@
 // The Claude box in the app, with canned answers in place of Claude: open the box, send a request, see the part,
-// undo, and see a failure reported without a change to the part.
+// undo, and see a failure reported without a change to the part; the size of the box, and its edges dragged.
 import assert from "node:assert/strict";
 import { page, shot, settle, errors, browser, makeStep, st, makeWaitBuild, boot, finish } from "./ui.mjs";
 
@@ -76,6 +76,41 @@ await step("an answer that does not build is reported and the part stays as befo
   assert.equal(await page.inputValue("#assist-input"), "round every edge by 40 mm");
   assert.equal(await page.locator("#assist-note .assist-done").count(), 0, "a request not done does not say Done");
   await shot("assist-2-failed");
+});
+
+await step("the box is at most a third of the view; its edges drag it taller or narrower, and a double click restores it", async () => {
+  const rect = () => page.evaluate(() => { const r = document.getElementById("assist").getBoundingClientRect(); const v = document.getElementById("viewport").getBoundingClientRect(); return { top: r.top, left: r.left, right: r.right, bottom: r.bottom, height: r.height, width: r.width, view: v.height }; });
+  // A long conversation: the box stops at a third of the view, the conversation scrolls, and the input stays in view.
+  await page.evaluate(() => document.getElementById("assist-past").append(Object.assign(document.createElement("div"), { id: "tall", style: "height: 2000px" })));
+  const r0 = await rect();
+  assert.ok(r0.height <= r0.view / 3 + 1, `height ${r0.height} of ${r0.view}`);
+  assert.ok(await page.evaluate(() => { const t = document.getElementById("assist-talk"); return t.scrollHeight > t.clientHeight; }), "the conversation scrolls");
+  assert.ok(await page.locator("#assist-input").isVisible());
+  // The top edge, dragged up 150 px: the box is 150 px taller, its bottom where it was.
+  await page.mouse.move(r0.left + r0.width / 2, r0.top);
+  await page.mouse.down();
+  await page.mouse.move(r0.left + r0.width / 2, r0.top - 75);
+  await page.mouse.move(r0.left + r0.width / 2, r0.top - 150);
+  await page.mouse.up();
+  const r1 = await rect();
+  assert.ok(Math.abs(r1.height - (r0.height + 150)) <= 1, `height ${r1.height}`);
+  assert.ok(Math.abs(r1.bottom - r0.bottom) <= 1);
+  // The left edge, dragged right 200 px: the box is 200 px narrower, its right edge where it was.
+  await page.mouse.move(r1.left, r1.top + r1.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(r1.left + 200, r1.top + r1.height / 2);
+  await page.mouse.up();
+  const r2 = await rect();
+  assert.ok(Math.abs(r2.width - (r1.width - 200)) <= 1, `width ${r2.width}`);
+  assert.ok(Math.abs(r2.right - r1.right) <= 1);
+  assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem("mill-assist-size"))), { height: Math.round(r1.height), width: Math.round(r2.width) });
+  await shot("assist-3-sized");
+  // A double click on the top edge goes back to the size the box starts at.
+  await page.mouse.dblclick(r2.left + r2.width / 2, r2.top);
+  const r3 = await rect();
+  assert.ok(Math.abs(r3.height - r0.height) <= 1 && Math.abs(r3.width - r0.width) <= 1, `back to ${r3.width} x ${r3.height}`);
+  assert.equal(await page.evaluate(() => localStorage.getItem("mill-assist-size")), null);
+  await page.evaluate(() => document.getElementById("tall").remove());
 });
 
 await finish();

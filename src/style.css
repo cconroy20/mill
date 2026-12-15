@@ -742,12 +742,24 @@ body.sketching #tools { display: none; }
 .ddlg footer .grow { flex: 1; }
 
 /* ===== Claude box ===== */
+/* The box grows with the conversation up to a third of the view; dragged to a size of its own (.sized), up to 85%. */
 #assist {
   position: absolute; left: 12px; right: 12px; bottom: 62px; z-index: 6;
+  display: flex; flex-direction: column; max-height: 33%; max-width: calc(100% - 24px); box-sizing: border-box;
   background: var(--panel); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass);
   border: 1px solid rgba(255, 255, 255, 0.85); box-shadow: var(--shadow); border-radius: var(--radius); padding: 10px 12px 12px;
 }
+#assist.sized { max-height: 85%; }
 #assist[hidden] { display: none; }
+#assist > .assist-head, #assist > .assist-row { flex: none; }
+/* The edges that size the box: the top, the left, and the corner between. */
+.assist-grip { position: absolute; z-index: 1; touch-action: none; }
+.assist-grip.top { left: 14px; right: 14px; top: -5px; height: 10px; cursor: ns-resize; }
+.assist-grip.left { top: 14px; bottom: 14px; left: -5px; width: 10px; cursor: ew-resize; }
+.assist-grip.corner { left: -6px; top: -6px; width: 18px; height: 18px; cursor: nwse-resize; }
+.assist-grip.top::after { content: ""; position: absolute; left: 50%; top: 3px; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--line); opacity: 0; transition: opacity 0.12s; }
+#assist:hover .assist-grip.top::after, #assist.sizing .assist-grip.top::after { opacity: 1; }
+#assist.sizing { user-select: none; }
 .assist-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
 .assist-x { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; padding: 2px 4px; border-radius: 6px; }
 .assist-x:hover { background: var(--hover); color: var(--text); }
@@ -757,7 +769,7 @@ body.sketching #tools { display: none; }
 #assist-send { align-self: flex-end; flex: none; width: auto; padding: 0 20px; height: 38px; font-size: 14px; }
 #assist-input { min-width: 0; }
 /* The conversation, above the input: each request, then the answer; the answer to the last request is the note. */
-.assist-talk { max-height: 320px; overflow-y: auto; margin-bottom: 8px; }
+.assist-talk { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin-bottom: 8px; }
 .assist-tools { display: flex; align-items: center; gap: 2px; }
 .assist-tools .assist-x[hidden] { display: none; }
 #assist-clear { font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; }

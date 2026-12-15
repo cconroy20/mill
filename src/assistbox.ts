@@ -134,6 +134,69 @@ export function refreshAssist(): void {
   showTalk();
 }
 
+/** The size the box was dragged to, kept between sessions; none for the box sized by its conversation. */
+const SIZE_KEY = "mill-assist-size";
+
+/** The least height and width of the box dragged by an edge, px: room for the header, one line and the input. */
+const LEAST_HEIGHT = 140;
+const LEAST_WIDTH = 320;
+
+/** The box at the size kept, or at its own size where none is kept. */
+function applySize(el: HTMLElement): void {
+  let size: { height?: number; width?: number } = {};
+  try {
+    size = JSON.parse(localStorage.getItem(SIZE_KEY) ?? "{}") ?? {};
+  } catch {}
+  const height = typeof size.height === "number" && size.height > 0 ? size.height : 0;
+  const width = typeof size.width === "number" && size.width > 0 ? size.width : 0;
+  el.classList.toggle("sized", !!height);
+  el.style.height = height ? `${height}px` : "";
+  el.style.width = width ? `${width}px` : "";
+  el.style.left = width ? "auto" : "";
+}
+
+/**
+ * An edge that sizes the box as it is dragged: the top edge sets the height, the left edge the width, the corner both
+ * (the box keeps its bottom and right edges). A double click goes back to the size of the conversation.
+ */
+function grip(el: HTMLElement, which: "top" | "left" | "corner"): HTMLElement {
+  const g = h("div", { class: `assist-grip ${which}`, title: "Drag to size the box; double-click for the size it starts at" });
+  g.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    g.setPointerCapture(ev.pointerId);
+    const view = el.parentElement!.getBoundingClientRect();
+    const start = el.getBoundingClientRect();
+    const [x0, y0] = [ev.clientX, ev.clientY];
+    el.classList.add("sizing");
+    const move = (e: PointerEvent) => {
+      if (which !== "left") {
+        el.classList.add("sized");
+        el.style.height = `${Math.round(Math.min(0.85 * view.height, Math.max(LEAST_HEIGHT, start.height + y0 - e.clientY)))}px`;
+      }
+      if (which !== "top") {
+        el.style.left = "auto";
+        el.style.width = `${Math.round(Math.min(view.width - 24, Math.max(LEAST_WIDTH, start.width + x0 - e.clientX)))}px`;
+      }
+    };
+    const up = () => {
+      g.removeEventListener("pointermove", move);
+      g.removeEventListener("pointerup", up);
+      g.removeEventListener("pointercancel", up);
+      el.classList.remove("sizing");
+      localStorage.setItem(SIZE_KEY, JSON.stringify({ height: parseFloat(el.style.height) || undefined, width: parseFloat(el.style.width) || undefined }));
+    };
+    g.addEventListener("pointermove", move);
+    g.addEventListener("pointerup", up);
+    g.addEventListener("pointercancel", up);
+  });
+  g.addEventListener("dblclick", () => {
+    localStorage.removeItem(SIZE_KEY);
+    applySize(el);
+  });
+  return g;
+}
+
 export function toggleAssist(show?: boolean): void {
   const el = $("assist");
   const on = show ?? !!el.hidden;
@@ -165,7 +228,11 @@ export function toggleAssist(show?: boolean): void {
       // The conversation above the input, newest at the bottom: the answer to the last request is the note.
       h("div", { id: "assist-talk", class: "assist-talk" }, h("div", { id: "assist-past" }), h("div", { id: "assist-note", class: "assist-note" })),
       h("div", { class: "assist-row" }, input, send),
+      grip(el, "top"),
+      grip(el, "left"),
+      grip(el, "corner"),
     );
+    applySize(el);
   }
   // In an assembly the box works on the parts of the assembly; while a part is edited in place, on that part.
   refreshAssist();
