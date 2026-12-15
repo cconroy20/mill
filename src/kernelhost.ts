@@ -58,7 +58,7 @@ const partMeta = (meta: PartMeta): PartMeta => (engine?.texts.length ? { ...meta
  * The placed solids of an assembly, from the parts built last. A part with no solid is left out. A part whose build
  * has left the cache would be left out with no word, so that is an error.
  */
-function placedBodies(items: { id: string; name: string; key: string; pos: any; quat: any; color?: string; item?: string }[]): PlacedBody[] {
+function placedBodies(items: { id: string; name: string; key: string; pos: any; quat: any; color?: string; item?: string; hardware?: boolean; whole?: boolean; off?: any }[]): PlacedBody[] {
   const keys = new Set(items.map((i) => i.key));
   if ([...keys].some((k) => !partEngines.has(k))) {
     const max = maxPartEngines();
@@ -67,7 +67,7 @@ function placedBodies(items: { id: string; name: string; key: string; pos: any; 
   const out: PlacedBody[] = [];
   for (const i of items) {
     const body = partEngines.get(i.key)?.body;
-    if (body) out.push({ id: i.id, name: i.name, body, pos: i.pos, quat: i.quat, color: i.color, part: i.item ?? i.key });
+    if (body) out.push({ id: i.id, name: i.name, body, pos: i.pos, quat: i.quat, color: i.color, part: i.item ?? i.key, ...(i.hardware ? { hardware: true } : {}), ...(i.whole ? { whole: true } : {}), ...(i.off ? { off: i.off } : {}) });
   }
   return out;
 }

@@ -13,6 +13,12 @@ export interface PlacedRef {
   color?: string;
   /** On a drawing of an assembly: the line of the parts list that holds the placement (the part, or a sub-assembly). */
   item?: string;
+  /** On a drawing of an assembly: hardware, which the limit on the parts of a drawing does not count. */
+  hardware?: boolean;
+  /** On a drawing of an assembly: a part a section leaves whole where its center line lies along the cutting plane (a screw, a pin, a shaft). */
+  whole?: boolean;
+  /** On a drawing of an assembly: how far the exploded view moves the placement from its place, mm. */
+  off?: [number, number, number];
 }
 
 /**

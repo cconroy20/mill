@@ -88,11 +88,13 @@ import type { Pairing, Placed, RoundLine } from "./lineup.ts";
 import { shapeDoc } from "./shapes.ts";
 import { PURCHASE_DEFAULTS, parsePrefixes, purchasedKind } from "./purchased.ts";
 import { openDrawingDialog } from "./drawingui.ts";
+import { explode } from "./explode.ts";
+import type { Exploded, ExplodeUnit } from "./explode.ts";
 import type { DrawingItem } from "./drawingui.ts";
 import type { AsmSheetInfo, PartMeta } from "./drawing.ts";
 import type { PurchaseRules } from "./purchased.ts";
 import { partDrawingMeta } from "./partmeta.ts";
-import { asmDrawingOf, drawingOf, DRAWING_MAX_PARTS, drawingTooLarge, emptyDocument, legacyKey, MISSING_GEOMETRY, newId, nextName, partProblem } from "./model.ts";
+import { asmDrawingOf, drawingOf, DRAWING_MAX_PARTS, DRAWING_MAX_PLACED, drawingTooLarge, emptyDocument, legacyKey, MISSING_GEOMETRY, newId, nextName, partProblem } from "./model.ts";
 import type { DrawingSettings, Finish, HoleFeature, ImportFeature, PartDocument, V3 } from "./model.ts";
 import { matchHoles } from "./holematch.ts";
 import type { HoleSpec, KnownThread } from "./holematch.ts";
@@ -1444,6 +1446,16 @@ export class AssemblyUI {
   /** True for hardware: the many small bought pieces (screws, nuts, inserts). */
   isHardware(part: AsmPart): boolean {
     return part.purchased === undefined ? this.fromLibrary(part) : part.purchased && !!part.hardware;
+  }
+
+  /**
+   * True for a part that a section of a drawing leaves whole where its center line lies along the plane (ASME Y14.3):
+   * hardware, and a part whose name or description calls it a pin, a shaft, a dowel, a key, a rod, an axle, a stud,
+   * a spindle, a bolt, a screw, a nut, a washer or a rivet.
+   */
+  leftWhole(part: AsmPart): boolean {
+    if (this.isPurchased(part) && this.isHardware(part)) return true;
+    return /\b(pins?|shafts?|dowels?|keys?|rods?|axles?|studs?|spindles?|bolts?|screws?|nuts?|washers?|rivets?)\b/i.test(`${part.name} ${part.doc.description ?? ""}`);
   }
 
   /** The placements of a sub-assembly at any depth, of the hardware, or of the other purchased parts. */
@@ -3761,9 +3773,11 @@ export class AssemblyUI {
       massG = each === null || massG === undefined ? undefined : massG + each * l.count;
       items.push({ part: l.key, item: items.length + 1, number: l.group.drawing?.number?.trim() || "", name: l.group.name, qty: l.count, material: "" });
     }
+    const partOf = new Map(asm.parts.map((p) => [p.id, p]));
     for (const r of this.bomRows(loose)) {
       massG = r.total === null || massG === undefined ? undefined : massG + r.total;
-      items.push({ part: r.part, item: items.length + 1, number: r.number, name: r.description || r.name, qty: r.count, material: r.material });
+      const part = partOf.get(r.part);
+      items.push({ part: r.part, item: items.length + 1, number: r.number, name: r.description || r.name, qty: r.count, material: r.material, ...(part && this.leftWhole(part) ? { whole: true } : {}) });
     }
     return { items, unitOf, massG: items.length ? massG : undefined, hasSubs: subs.length > 0 };
   }
@@ -3875,11 +3889,17 @@ export class AssemblyUI {
   } | null> {
     const asm = this.asm!;
     const only = groupId === undefined ? undefined : new Set(groupInstances(asm, groupId).map((i) => i.id));
-    // Counted before any part is read: a top-level assembly of thousands of parts is refused at once.
-    const count = asm.instances.filter((i) => !i.hidden && (!only || only.has(i.id))).length;
-    if (count > DRAWING_MAX_PARTS) throw new Error(drawingTooLarge(count, groupId === undefined ? "assembly" : "sub-assembly"));
+    // Counted before any part is read: a top-level assembly of thousands of parts is refused at once. The hardware is
+    // not counted against the limit on parts, only against the limit on placements.
+    const what = groupId === undefined ? "assembly" : "sub-assembly";
+    const shownHere = asm.instances.filter((i) => !i.hidden && (!only || only.has(i.id)));
+    const hardwareIds = new Set(asm.parts.filter((p) => this.isPurchased(p) && this.isHardware(p)).map((p) => p.id));
+    const count = shownHere.filter((i) => !hardwareIds.has(i.part)).length;
+    if (count > DRAWING_MAX_PARTS) throw new Error(drawingTooLarge(count, what));
+    if (shownHere.length > DRAWING_MAX_PLACED) throw new Error(drawingTooLarge(shownHere.length, what, true));
     const placed = await this.placedRefs(only);
     if (!placed.length) return null;
+    const wholeIds = new Set(asm.parts.filter((p) => this.leftWhole(p)).map((p) => p.id));
     let volume = 0;
     for (const r of placed) volume += this.built.get(r.key)?.result.volume ?? 0;
     const scopes = new Map<boolean, ReturnType<AssemblyUI["drawingScope"]>>();
@@ -3890,14 +3910,56 @@ export class AssemblyUI {
       return v;
     };
     const name = this.drawingOwner(groupId).name;
+    // The exploded view: a copy of a sub-assembly on one line of the parts list moves as one, as does each other placement.
+    const instById = new Map(asm.instances.map((i) => [i.id, i]));
+    const explodes = new Map<string, Exploded>();
+    const exploded = (s: Partial<DrawingSettings> | undefined): Exploded | null => {
+      if (!s?.explode) return null;
+      const key = JSON.stringify([!!s.subassembliesAsParts, s.explode]);
+      let ex = explodes.get(key);
+      if (!ex) {
+        const { unitOf } = scope(s);
+        const copyOf = new Map<string, string>();
+        if (!s.subassembliesAsParts) for (const g of (asm.groups ?? []).filter((q) => q.parent === groupId)) for (const i of groupInstances(asm, g.id)) copyOf.set(i.id, g.id);
+        const units = new Map<string, ExplodeUnit>();
+        for (const r of placed) {
+          const inst = instById.get(r.id);
+          if (!inst) continue;
+          const k = copyOf.get(r.id) ?? r.id;
+          let u = units.get(k);
+          if (!u) units.set(k, (u = { members: [], item: unitOf.get(r.id) ?? r.key }));
+          u.members.push(inst);
+        }
+        ex = explode([...units.values()], (i) => this.boxOf(i.part), asm.mates ?? [], this.geomOf, s.explode);
+        if (explodes.size >= 4) explodes.delete(explodes.keys().next().value!);
+        explodes.set(key, ex);
+      }
+      return ex;
+    };
     return {
       refs: (s) => {
         const { unitOf } = scope(s);
-        return placed.map((r) => ({ ...r, item: unitOf.get(r.id) ?? r.key }));
+        const ex = exploded(s);
+        return placed.map((r) => {
+          const whole = s?.whole?.[r.key] ?? wholeIds.has(r.key);
+          const off = ex?.off.get(r.id);
+          return { ...r, item: unitOf.get(r.id) ?? r.key, ...(hardwareIds.has(r.key) ? { hardware: true } : {}), ...(whole ? { whole: true } : {}), ...(off ? { off: [...off] as V3 } : {}) };
+        });
       },
       meta: (s) => {
         const sc = scope(s);
-        return { name, volumeMm3: volume, assembly: this.drawingList(sc.items, s), ...(sc.massG !== undefined ? { massG: sc.massG } : {}) };
+        const list = this.drawingList(sc.items, s);
+        // The items drawn again on sheets of their own: one copy of each, by the placements shown.
+        const shownIds = new Set(placed.map((r) => r.id));
+        const details = (s?.itemSheets ?? []).flatMap((key) => {
+          const it = sc.items.find((q) => q.part === key);
+          if (!it) return [];
+          const mine = (i: AsmInstance) => shownIds.has(i.id) && (sc.unitOf.get(i.id) ?? i.part) === key;
+          const ids = (key.startsWith("group:") ? groupInstances(asm, key.slice(6)).filter(mine) : asm.instances.filter(mine).slice(0, 1)).map((i) => i.id);
+          return ids.length ? [{ item: it.item, name: list.rows.find((r) => r.item === it.item)?.name ?? it.name, ids }] : [];
+        });
+        const trails = exploded(s)?.trails ?? [];
+        return { name, volumeMm3: volume, assembly: { ...list, ...(details.length ? { details } : {}), ...(trails.length ? { trails } : {}) }, ...(sc.massG !== undefined ? { massG: sc.massG } : {}) };
       },
       scope,
       forget: () => scopes.clear(),

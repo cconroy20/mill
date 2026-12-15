@@ -42,6 +42,11 @@ export interface PartMeta {
   massG?: number;
   /** Text cut into the part or raised on it: called out by a note, the letters given no dimensions. */
   texts?: TextMark[];
+  /**
+   * A sheet that goes on a drawing begun on other sheets (the sheet of an item of an assembly): the shorter title
+   * block of a later sheet, with `label` and `value` in its first box in place of ASSEMBLY and the name.
+   */
+  cont?: { label: string; value: string };
 }
 
 /** One row of the parts list of an assembly drawing. */
@@ -64,6 +69,10 @@ export interface AsmSheetInfo {
    * and other such points, for the sheet to aim at the one nearest the edge of the view.
    */
   balloons?: { item: number; p: V2; alt?: V2[] }[];
+  /** The items drawn again on sheets of their own after the assembly: the item number, its description and the placements of one copy. */
+  details?: { item: number; name: string; ids: string[] }[];
+  /** The exploded isometric view: a trail from each part that moved back toward its place, in the coordinates of the assembly. */
+  trails?: [V3, V3][];
 }
 
 export type { ChamferNote };
@@ -84,6 +93,11 @@ export interface SectionData {
   /** An offset section: the coordinate of each plane of the cutting line, and where the line steps from one to the next (drawviews.ts). */
   legs?: number[];
   walls?: number[];
+  /**
+   * A section of an assembly: the cut faces of each part on their own, each part hatched in its own style (see
+   * HATCH_STYLES), so that parts side by side are told apart. `boundary` holds them all.
+   */
+  parts?: { boundary: V2[][]; style: number }[];
 }
 
 export interface ViewPrims {
@@ -573,11 +587,22 @@ function obstacleIndex(obstacles: Obstacle[]): { reach: number; within: (q: Box)
   };
 }
 
-/** Hatch lines at 45 degrees inside the region bounded by the segments (even-odd rule). */
-function hatchLines(segs: Seg[], spacing: number): Seg[] {
+/** The styles of hatching that tell the parts of an assembly section apart: the angle (degrees) and the spacing (paper mm). */
+export const HATCH_STYLES: { angle: number; spacing: number }[] = [
+  { angle: 45, spacing: 3 },
+  { angle: 135, spacing: 3 },
+  { angle: 45, spacing: 1.8 },
+  { angle: 135, spacing: 1.8 },
+  { angle: 45, spacing: 4.5 },
+  { angle: 135, spacing: 4.5 },
+];
+
+/** Hatch lines at `angle` degrees inside the region bounded by the segments (even-odd rule). */
+function hatchLines(segs: Seg[], spacing: number, angle = 45): Seg[] {
   if (!segs.length) return [];
-  const d: V2 = [Math.SQRT1_2, Math.SQRT1_2];
-  const n: V2 = [-Math.SQRT1_2, Math.SQRT1_2];
+  const t = (angle * Math.PI) / 180;
+  const d: V2 = [Math.cos(t), Math.sin(t)];
+  const n: V2 = [-Math.sin(t), Math.cos(t)];
   const qOf = (p: V2) => p[0] * n[0] + p[1] * n[1];
   const pOf = (p: V2) => p[0] * d[0] + p[1] * d[1];
   let qmin = Infinity;
@@ -2448,7 +2473,8 @@ function generalNoteLines(st: DrawingSettings, maxW: number): { lines: { x: numb
  * revision block (upper right) and the general notes (lower left).
  */
 function sheetBlocks(meta: PartMeta, st: DrawingSettings, w: number, h: number): { title: Box; rev: Box | null; notes: Box | null } {
-  const lstH = listHeight(meta);
+  if (meta.cont) return contBlocks(w);
+  const lstH = listHeight(meta, st, h);
   const reserveH = titleBlockHeight(meta, st) + (lstH ? lstH + LIST_GAP : 0);
   const revH = revBlockHeight(st);
   const gn = generalNoteLines(st, Math.min(160, w - 2 * MARGIN - TB_W - 40));
@@ -2483,7 +2509,8 @@ function zoneAt(w: number, h: number, p: V2): string {
 
 const LIST_ROW = 7; // height of a row of the parts list with one line of text
 const LIST_LINE = 4.6; // each further line of a row
-const LIST_MAX = 12; // the rows of the list, the header and the row that counts the rest not included
+const LIST_PAD = 8; // the columns of a parts list on a sheet of its own keep this far from the border and apart
+const LIST_FIRST_MAX = 0.62; // the list on the first sheet stands at most this share of the height inside the border
 const LIST_GAP = 7; // the list stands this far above the title block
 type ListRow = AsmSheetInfo["rows"][number];
 /** The columns of the parts list, as wide together as the title block under it. */
@@ -2532,38 +2559,91 @@ function listCell(value: string, w: number): { lines: string[]; h: number } {
   return { lines, h };
 }
 
+type ListRowLayout = { cells: { lines: string[]; h: number }[]; h: number };
 interface ListLayout {
   /** The columns, without MATERIAL when no row names a material. */
   cols: typeof LIST_COLS;
-  /** The header, then each row shown: the lines of each cell and the height of the row. */
-  rows: { cells: { lines: string[]; h: number }[]; h: number }[];
-  /** The parts not shown, counted in a last row. */
-  more: number;
-  h: number;
+  /** The header: the lines of each cell and the height of the row. */
+  head: ListRowLayout;
+  /** Each row of the list, laid out as the header. */
+  rows: ListRowLayout[];
 }
 const listCache = new WeakMap<AsmSheetInfo, ListLayout | null>();
 
-/** The parts list: the header and all the rows, or the first rows and one that counts the rest. */
+/** The parts list: the header and all the rows, each cell in at most two lines. */
 function listLines(meta: PartMeta): ListLayout | null {
   const asm = meta.assembly;
   if (!asm?.rows.length) return null;
   if (listCache.has(asm)) return listCache.get(asm)!;
-  const shown = asm.rows.length <= LIST_MAX ? asm.rows : asm.rows.slice(0, LIST_MAX - 1);
-  const more = asm.rows.length - shown.length;
   const cols = asm.rows.some((r) => r.material.trim()) ? LIST_COLS : LIST_COLS_PLAIN;
-  const texts = [cols.map((k) => k.head), ...shown.map((r) => cols.map((k) => k.cell(r)))];
+  const texts = [cols.map((k) => k.head), ...asm.rows.map((r) => cols.map((k) => k.cell(r)))];
   const rows = texts.map((t) => {
     const cells = t.map((v, i) => listCell(v, cols[i].w));
     return { cells, h: LIST_ROW + (Math.max(...cells.map((q) => q.lines.length)) - 1) * LIST_LINE };
   });
-  const out = { cols, rows, more, h: rows.reduce((t, r) => t + r.h, 0) + (more ? LIST_ROW : 0) };
+  const out = { cols, head: rows[0], rows: rows.slice(1) };
   listCache.set(asm, out);
   return out;
 }
 
-/** Height of the parts list with its header, or 0 for a part drawing. */
-function listHeight(meta: PartMeta): number {
-  return listLines(meta)?.h ?? 0;
+/**
+ * The part of the parts list on the first sheet of height `h`: the header and the rows that fit between the title
+ * block and the revision block, up to LIST_FIRST_MAX of the height; when rows are left over, a last row says on which
+ * sheet the list goes on. `n` rows are shown; `h` is the height of the whole, 0 for a part drawing.
+ */
+function listOnFirst(meta: PartMeta, st: DrawingSettings, h: number): { lst: ListLayout; n: number; h: number } | null {
+  const lst = listLines(meta);
+  if (!lst) return null;
+  const inside = h - 2 * MARGIN;
+  const revH = revBlockHeight(st);
+  const room = Math.min(LIST_FIRST_MAX * inside, inside - titleBlockHeight(meta, st) - LIST_GAP - (revH ? revH + 10 : 0) - 4);
+  let used = lst.head.h + lst.rows.reduce((t, r) => t + r.h, 0);
+  if (used <= room) return { lst, n: lst.rows.length, h: used };
+  // Rows that do not fit leave room for the row that sends the reader on; at least one row stays.
+  used = lst.head.h + LIST_ROW;
+  let n = 0;
+  while (n < lst.rows.length - 1 && (n === 0 || used + lst.rows[n].h <= room)) used += lst.rows[n++].h;
+  return { lst, n, h: used };
+}
+
+/** Height of the parts list on the first sheet of height `h`, with its header, or 0 for a part drawing. */
+function listHeight(meta: PartMeta, st: DrawingSettings, h: number): number {
+  return listOnFirst(meta, st, h)?.h ?? 0;
+}
+
+/**
+ * A column of the parts list, its upper left corner at (x0, ytop): the header and the rows, ruled; with `more`, a last
+ * row whose note runs across the columns after the first.
+ */
+function drawList(c: { add: (p: SheetPrim, obstacle?: boolean) => void }, lst: ListLayout, rows: ListRowLayout[], x0: number, ytop: number, more?: string): void {
+  const x1 = x0 + TB_W;
+  const all = [lst.head, ...rows];
+  const h = all.reduce((t, r) => t + r.h, 0) + (more ? LIST_ROW : 0);
+  const line = (a: V2, b: V2) => c.add({ t: "line", a, b, layer: "TITLE" }, false);
+  line([x0, ytop], [x1, ytop]);
+  line([x1, ytop], [x1, ytop - h]);
+  line([x1, ytop - h], [x0, ytop - h]);
+  line([x0, ytop - h], [x0, ytop]);
+  let y = ytop;
+  all.forEach((row, ri) => {
+    if (ri > 0) line([x0, y], [x1, y]);
+    let cx = x0;
+    row.cells.forEach((cell, ci) => {
+      if (ci > 0) line([cx, y], [cx, y - row.h]);
+      // The lines of a cell stand in the middle of the row; the item numbers and counts are centered in their columns.
+      const mid = ci === 0 || ci === lst.cols.length - 1;
+      const y0 = y - (row.h - CAP * cell.h - (cell.lines.length - 1) * LIST_LINE) / 2 - CAP * cell.h;
+      cell.lines.forEach((t, li) => c.add({ t: "text", p: [mid ? cx + lst.cols[ci].w / 2 : cx + 1.5, y0 - li * LIST_LINE], h: cell.h, s: t, ...(mid ? { align: "c" as const } : {}), layer: "TITLE" }, false));
+      cx += lst.cols[ci].w;
+    });
+    y -= row.h;
+  });
+  if (more) {
+    line([x0, y], [x1, y]);
+    line([x0 + LIST_COLS[0].w, y], [x0 + LIST_COLS[0].w, y - LIST_ROW]);
+    const cell = listCell(more, TB_W - LIST_COLS[0].w);
+    c.add({ t: "text", p: [x0 + LIST_COLS[0].w + 1.5, y - (LIST_ROW + CAP * cell.h) / 2], h: cell.h, s: cell.lines.join(" "), layer: "TITLE" }, false);
+  }
 }
 
 /** Arrange the shown views for one sheet and scale; null when they do not fit outside the title block. */
@@ -2896,7 +2976,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
 
   // A section normal to y replaces the front view; one normal to x replaces the right view.
   // A section added in the list (drawviews.ts) that replaces a view takes the place of the section of the settings.
-  const repIdx = asm || st.section ? -1 : st.sections.findIndex((q, i) => q.replaces && !!views.more?.sections[i]);
+  const repIdx = st.section ? -1 : st.sections.findIndex((q, i) => q.replaces && !!views.more?.sections[i]);
   const sec = st.section ? views.section : repIdx >= 0 ? views.more!.sections[repIdx]! : undefined;
   const secPrims = sec
     ? markText(VIEW_OF_AXIS[sec.axis], clean(sec.front).filter((p) => p.layer === "VISIBLE" && !(p.t === "poly" && (primBox(p).x1 - primBox(p).x0 < 1e-6 || primBox(p).y1 - primBox(p).y0 < 1e-6))), texts)
@@ -2963,7 +3043,6 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
   };
 
   const tbH = titleBlockHeight(meta, st);
-  const lstH = listHeight(meta);
   const ansi = SHEETS.slice(0, 4);
   const scales = st.scale === "auto" ? SCALES : [st.scale];
 
@@ -3460,6 +3539,16 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
   };
   /** The hatching of the cut faces of a section in the view `pf`, with the stretch of a break left out. */
   const hatchSection = (sd: SectionData, pf: Placed, brk: { u?: ReturnType<typeof breaksOf>["u"]; v?: ReturnType<typeof breaksOf>["v"] }) => {
+    // An assembly: each part in its own style.
+    if (sd.parts) {
+      for (const part of sd.parts) {
+        const segs: Seg[] = [];
+        for (const poly of part.boundary) for (let i = 0; i + 1 < poly.length; i++) segs.push([[pf.tu(poly[i][0]), pf.tv(poly[i][1])], [pf.tu(poly[i + 1][0]), pf.tv(poly[i + 1][1])]]);
+        const hs = HATCH_STYLES[part.style] ?? HATCH_STYLES[0];
+        for (const [a, b] of hatchLines(segs, hs.spacing, hs.angle)) c.add({ t: "line", a, b, layer: "HATCH" }, false);
+      }
+      return;
+    }
     if (!brk.u && !brk.v) {
       const segs: Seg[] = [];
       for (const poly of sd.boundary) for (let i = 0; i + 1 < poly.length; i++) segs.push([[pf.tu(poly[i][0]), pf.tv(poly[i][1])], [pf.tu(poly[i + 1][0]), pf.tv(poly[i + 1][1])]]);
@@ -3816,7 +3905,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
   // More views (drawviews.ts): sections added to the list, which stand out of projection under their names, and auxiliary
   // views. The cutting line or view arrow goes on its host view first, so that the views placed next keep clear of it.
   // A view is placed in the free space nearest the way its arrows point, on the sheet of its host unless put on another.
-  if (!asm && views.more) {
+  if (views.more) {
     const more = views.more;
     const letters = [...(sec ? [] : ["A"]), ...DETAIL_LETTERS.slice(st.details.length + grooveDetails.size)];
     let nextLetter = 0;
@@ -3878,10 +3967,13 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       const prims = visibleOnly(sd.front);
       const rg = rangeOf(alias, ext);
       let stacks = emptyStacks();
-      try {
-        stacks = keep(i, alias, extract({ [alias]: dimData(prims) }, ext, st, holeDias, views.inv).stacks[alias], "xs");
-      } catch {
-        /* the view is drawn without dimensions */
+      // The section of an assembly has no dimensions: the views of the assembly give its sizes.
+      if (!asm) {
+        try {
+          stacks = keep(i, alias, extract({ [alias]: dimData(prims) }, ext, st, holeDias, views.inv).stacks[alias], "xs");
+        } catch {
+          /* the view is drawn without dimensions */
+        }
       }
       made.push({ grp: `xs:${i}`, label: `SECTION ${letter}-${letter}`, alias, prims, box: { x0: rg.u[0], x1: rg.u[1], y0: rg.v[0], y1: rg.v[1] }, stacks, depth: depthOf(stacks, rg), host, home: cut.dir, pin: sv.sheet, at: sv.at, cut, hatch: sd, key: `${i}` });
     });
@@ -4046,6 +4138,13 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       const sh = views.shade?.(px);
       if (sh) P.images.push({ grp: c.grp, x0: (sh.x0 - bI.x0) * si + ox, y0: (sh.y0 - bI.y0) * si + oy, x1: (sh.x1 - bI.x0) * si + ox, y1: (sh.y1 - bI.y0) * si + oy, shade: sh });
       isoVis.forEach((p) => c.add(place(p, bI, si, ox, oy)));
+      // An exploded view: thin phantom lines from the parts moved back toward their places.
+      for (const [a, b] of meta.assembly?.trails ?? []) {
+        const pa: V2 = [(isoX(a[0], a[1]) - bI.x0) * si + ox, (isoY(a[0], a[1], a[2]) - bI.y0) * si + oy];
+        const pb: V2 = [(isoX(b[0], b[1]) - bI.x0) * si + ox, (isoY(b[0], b[1], b[2]) - bI.y0) * si + oy];
+        if (Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) < 2) continue;
+        for (const [p, q] of phantomDashes([pa, pb])) c.add({ t: "line", a: p, b: q, layer: "CENTER" }, false);
+      }
       // The main view at the scale of the sheet needs no name.
       const capY = balloons.length ? oy - 7 - 2 * BALLOON_R - 2 : oy - 7;
       if (!isoMainBox || Math.abs(si - s) > 1e-9) c.add({ t: "text", p: [ox + iw / 2, capY], h: TEXT_H, s: Math.abs(si - s) > 1e-9 ? "ISOMETRIC, NOT TO SCALE" : "ISOMETRIC", align: "c", layer: "TITLE" });
@@ -4905,6 +5004,37 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     c.add({ t: "text", p: at, h: TEXT_H, s: r.s, align: best ? "l" : "c", layer: "NOTES" });
   }
 
+  // The rows of the parts list that the first sheet leaves over go on sheets of their own after the views, in columns
+  // read from the left: the column at the right edge stands over the title block, the others reach down to the border.
+  const listPages: { x0: number; ytop: number; rows: ListRowLayout[] }[][] = [];
+  {
+    const first = listOnFirst(meta, st, sheet.h);
+    let left = first ? first.lst.rows.slice(first.n) : [];
+    const head = first?.lst.head.h ?? 0;
+    const top = sheet.h - MARGIN - LIST_PAD;
+    const x0s: number[] = [];
+    for (let x1 = sheet.w - MARGIN; x1 - TB_W >= MARGIN + LIST_PAD - 1e-9; x1 -= TB_W + LIST_PAD) x0s.unshift(x1 - TB_W);
+    while (left.length) {
+      const cols: { x0: number; ytop: number; rows: ListRowLayout[] }[] = [];
+      x0s.forEach((x0, j) => {
+        if (!left.length) return;
+        const bottom = j === x0s.length - 1 ? MARGIN + CONT_TB_H + LIST_GAP : MARGIN + LIST_PAD;
+        let room = top - bottom - head;
+        let n = 0;
+        while (n < left.length && (n === 0 || left[n].h <= room)) room -= left[n++].h;
+        cols.push({ x0, ytop: top, rows: left.slice(0, n) });
+        left = left.slice(n);
+      });
+      listPages.push(cols);
+    }
+    for (let j = 0; j < listPages.length; j++) {
+      const k = pages.length;
+      const b = contBlocks(sheet.w);
+      pages.push({ k, plan: { X0: 0, Y0: 0, XR: 0, XL: 0, XB: 0, YT: 0, YB: 0, sheet, scale: s, fits: true, gw: 0, gh: 0, parts: [] }, c: newCtx(), blocks: b, blockBoxes: blockList(b), handles: [], images: [], frames: [] });
+    }
+  }
+  const NT = pages.length;
+
   // Border, zones and title block of each sheet; the revision block and the parts list on the first sheet only.
   for (const pg of pages) {
     use(pg.k);
@@ -4958,11 +5088,13 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     type Cell = { w: number; label: string; value: string; big?: boolean; draw?: (x0: number, y0: number, x1: number, y1: number) => void };
     const rows: { h: number; cells: Cell[] }[] = [];
     const date = meta.date ?? isoDate();
-    rows.push({ h: 14, cells: [{ w: TB_W, label: meta.assembly ? "ASSEMBLY" : "PART", value: caps(meta.name || "Untitled"), big: true }] });
+    // The first sheet of a drawing carries what belongs to the whole drawing; a sheet that goes on a drawing does not.
+    const lead = pg.k === 0 && !meta.cont;
+    rows.push({ h: 14, cells: [{ w: TB_W, label: meta.cont?.label ?? (meta.assembly ? "ASSEMBLY" : "PART"), value: caps(meta.cont?.value ?? (meta.name || "Untitled")), big: true }] });
     const qty = st.quantity.trim();
     const revs = revisionsOf(st);
     const revNow = caps(st.revision.trim() || (revs.length ? revs[revs.length - 1].rev : ""));
-    if (pg.k === 0 && (meta.material || meta.massG !== undefined || qty)) {
+    if (lead && (meta.material || meta.massG !== undefined || qty)) {
       const mass = meta.massG !== undefined ? fmtMass(meta.massG) : meta.material && meta.volumeMm3 !== undefined ? fmtMass((meta.volumeMm3 / 1000) * meta.material.density) : "";
       const material = caps(meta.material?.name ?? "");
       // An assembly has the materials of its parts in the parts list, and its whole mass here.
@@ -4978,7 +5110,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       });
     }
     // The tolerances: a block of one tolerance for each class of decimals, in columns of two, or the general note.
-    const entries = pg.k === 0 && st.tolStyle === "block" ? tolEntries(st) : [];
+    const entries = lead && st.tolStyle === "block" ? tolEntries(st) : [];
     if (entries.length) {
       rows.push({
         h: tolRowHeight(st),
@@ -5004,9 +5136,9 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
           },
         ],
       });
-    } else if (pg.k === 0 && st.tolStyle !== "block" && st.tolerance.trim()) rows.push({ h: 11, cells: [{ w: TB_W, label: "GENERAL TOLERANCE", value: caps(st.tolerance.trim()) }] });
+    } else if (lead && st.tolStyle !== "block" && st.tolerance.trim()) rows.push({ h: 11, cells: [{ w: TB_W, label: "GENERAL TOLERANCE", value: caps(st.tolerance.trim()) }] });
     // A later sheet: the part over the drawing number, revision, size, scale and sheet.
-    if (pg.k === 0) {
+    if (lead) {
       rows.push({
         h: 11,
         cells: [
@@ -5014,7 +5146,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
           { w: 24, label: "UNITS", value: st.units === "inch" ? "IN [MM]" : "MM" },
           { w: 30, label: "DATE", value: date },
           { w: 16, label: "SIZE", value: sheet.size },
-          { w: 26, label: "SHEET", value: `1 OF ${N}` },
+          { w: 26, label: "SHEET", value: `1 OF ${NT}` },
           { w: 30, label: "3RD ANGLE", value: "", draw: (x0, y0, x1) => thirdAngleSymbol(c, (x0 + x1) / 2, y0 + 3.9) },
         ],
       });
@@ -5034,12 +5166,12 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
           { w: 20, label: "REV", value: revNow },
           { w: 20, label: "SIZE", value: sheet.size },
           { w: 24, label: "SCALE", value: scaleLabel(s) },
-          { w: 24, label: "SHEET", value: `${pg.k + 1} OF ${N}` },
+          { w: 24, label: "SHEET", value: `${pg.k + 1} OF ${NT}` },
         ],
       });
     }
-    rect(tx0, by0, bx1, by0 + (pg.k ? CONT_TB_H : tbH), "TITLE");
-    let ytop = by0 + (pg.k ? CONT_TB_H : tbH);
+    rect(tx0, by0, bx1, by0 + (lead ? tbH : CONT_TB_H), "TITLE");
+    let ytop = by0 + (lead ? tbH : CONT_TB_H);
     rows.forEach((row, ri) => {
       const ybot = ytop - row.h;
       if (ri > 0) c.add({ t: "line", a: [tx0, ytop], b: [bx1, ytop], layer: "TITLE" }, false);
@@ -5061,7 +5193,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     });
 
     // The revision block in the upper right corner: REVISIONS over the columns REV, DESCRIPTION, DATE and APPROVED.
-    if (pg.k === 0 && blocks.rev) {
+    if (lead && blocks.rev) {
       const r = blocks.rev;
       rect(r.x0, r.y0, r.x1, r.y1, "TITLE");
       c.add({ t: "line", a: [r.x0, r.y1 - REV_HEAD], b: [r.x1, r.y1 - REV_HEAD], layer: "TITLE" }, false);
@@ -5090,32 +5222,14 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       });
     }
 
-    const lst = pg.k === 0 ? listLines(meta) : null;
-    if (lst) {
-      const ltop = by0 + tbH + LIST_GAP + lstH;
-      rect(tx0, ltop - lstH, bx1, ltop, "TITLE");
-      let ytop_ = ltop;
-      lst.rows.forEach((row, ri) => {
-        if (ri > 0) c.add({ t: "line", a: [tx0, ytop_], b: [bx1, ytop_], layer: "TITLE" }, false);
-        let cx = tx0;
-        row.cells.forEach((cell, ci) => {
-          if (ci > 0) c.add({ t: "line", a: [cx, ytop_], b: [cx, ytop_ - row.h], layer: "TITLE" }, false);
-          // The lines of a cell stand in the middle of the row; the item numbers and counts are centered in their columns.
-          const mid = ci === 0 || ci === lst.cols.length - 1;
-          const y0 = ytop_ - (row.h - CAP * cell.h - (cell.lines.length - 1) * LIST_LINE) / 2 - CAP * cell.h;
-          cell.lines.forEach((t, li) => c.add({ t: "text", p: [mid ? cx + lst.cols[ci].w / 2 : cx + 1.5, y0 - li * LIST_LINE], h: cell.h, s: t, ...(mid ? { align: "c" as const } : {}), layer: "TITLE" }, false));
-          cx += lst.cols[ci].w;
-        });
-        ytop_ -= row.h;
-      });
-      // The note that counts the rest runs across the columns after the first.
-      if (lst.more) {
-        c.add({ t: "line", a: [tx0, ytop_], b: [bx1, ytop_], layer: "TITLE" }, false);
-        c.add({ t: "line", a: [tx0 + LIST_COLS[0].w, ytop_], b: [tx0 + LIST_COLS[0].w, ytop_ - LIST_ROW], layer: "TITLE" }, false);
-        const cell = listCell(`AND ${lst.more} MORE PART${lst.more === 1 ? "" : "S"} (SEE THE CSV PARTS LIST)`, TB_W - LIST_COLS[0].w);
-        c.add({ t: "text", p: [tx0 + LIST_COLS[0].w + 1.5, ytop_ - (LIST_ROW + CAP * cell.h) / 2], h: cell.h, s: cell.lines.join(" "), layer: "TITLE" }, false);
-      }
+    // The parts list over the title block of the first sheet, and the rest of it on the sheets that follow the views.
+    const first = lead ? listOnFirst(meta, st, sheet.h) : null;
+    if (first) {
+      const ltop = by0 + tbH + LIST_GAP + first.h;
+      const rest = first.lst.rows.length - first.n;
+      drawList(c, first.lst, first.lst.rows.slice(0, first.n), tx0, ltop, rest ? `CONTINUED ON SHEET ${N + 1}` : undefined);
     }
+    for (const col of listPages[pg.k - N] ?? []) drawList(c, listLines(meta)!, col.rows, col.x0, col.ytop);
   }
 
   // Notes: lines of text in the free space nearest the lower left corner of their sheet, or where they were put.
@@ -5299,9 +5413,9 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     frames: pg.frames,
     handles: pg.handles,
     sheetNo: pg.k + 1,
-    sheetCount: N,
+    sheetCount: NT,
   }));
-  return { ...out[0], ...(N > 1 ? { more: out.slice(1) } : {}), ...(extrasInfo ? { extras: extrasInfo } : {}), section: st.section && sec ? { axis: sec.axis, offset: sec.cut - (sec.lo + sec.hi) / 2, limit: Math.max(0, (sec.hi - sec.lo) / 2 - Math.max(0.01, 1e-4 * (sec.hi - sec.lo))) } : undefined };
+  return { ...out[0], ...(NT > 1 ? { more: out.slice(1) } : {}), ...(extrasInfo ? { extras: extrasInfo } : {}), section: st.section && sec ? { axis: sec.axis, offset: sec.cut - (sec.lo + sec.hi) / 2, limit: Math.max(0, (sec.hi - sec.lo) / 2 - Math.max(0.01, 1e-4 * (sec.hi - sec.lo))) } : undefined };
 }
 
 // ---------- engine-facing entry points ----------
@@ -5642,7 +5756,7 @@ function shadeOf(body: any, px: number): Shade | null {
  * `inv` is what the drawing must call out (drawcheck.ts inventoryOf); a part drawing passes it, an assembly does not.
  * With `shaded` false the isometric view has its lines but not the picture under them (for the check).
  */
-export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<DrawingSettings>, inv?: Inventory, shaded = true): Sheet {
+export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<DrawingSettings>, inv?: Inventory, shaded = true, asm?: AsmViews): Sheet {
   const m = { ...meta };
   if (m.volumeMm3 === undefined && body) {
     try {
@@ -5664,7 +5778,14 @@ export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<Drawi
   const isoOnly = !!body && typeof body === "object" && st.views.iso && !st.section && !ALL_VIEWS.some((n) => st.views[n]);
   // The views of an assembly are found on a mesh, far faster than on the exact surfaces of hundreds of parts.
   const fast = m.assembly && body && typeof body === "object" ? fastDeflection(body) : undefined;
-  const views: ViewPrims = isoOnly
+  const isoOf = (shape: any): ViewPrims => {
+    // The quick box: no size is given on such a sheet, and the exact box of a whole assembly takes seconds.
+    const [lo, hi] = (shape.quickBox ?? shape.boundingBox).bounds as [V3, V3];
+    return { top: [], front: [], right: [], iso: isoPrims(shape, fast), box: { lo, hi } };
+  };
+  const views: ViewPrims = isoOnly && asm?.iso
+    ? isoOf(asm.iso)
+    : isoOnly
     ? (isoOnlyCache.get(body) ??
       (() => {
         // The quick box: no size is given on such a sheet, and the exact box of a whole assembly takes seconds.
@@ -5675,7 +5796,21 @@ export function drawingSheet(body: any, meta: PartMeta, settings?: Partial<Drawi
       })())
     : viewsOf(body, { section: st.section, axis: st.sectionAxis, offset: st.sectionOffset, left: st.views.left, back: st.views.back, bottom: st.views.bottom, fast, sections: st.sections, aux: st.auxViews });
   const shade = shaded && body && st.views.iso ? (px: number) => shadeOf(body, px) : undefined;
-  return { ...layoutSheet({ ...views, ...(inv ? { inv } : {}), ...(shade ? { shade } : {}) }, m, st), views: { ...st.views }, sections: st.sections.map((q) => ({ ...q })) };
+  // The sections of an assembly are cut part by part (asmkernel.ts); an exploded isometric view is drawn from the parts moved.
+  let all: ViewPrims = asm?.iso && !isoOnly ? { ...views, iso: isoPrims(asm.iso, fast) } : views;
+  if (asm?.section && st.sections.length && body && typeof body === "object") {
+    const [lo, hi] = (body.quickBox ?? body.boundingBox).bounds as [V3, V3];
+    all = { ...all, more: { sections: st.sections.map((q) => asm.section!(q)), aux: [], faces: [], box: { lo, hi } } };
+  }
+  return { ...layoutSheet({ ...all, ...(inv ? { inv } : {}), ...(shade ? { shade } : {}) }, m, st), views: { ...st.views }, sections: st.sections.map((q) => ({ ...q })) };
+}
+
+/** What the views of an assembly take from the placed parts, besides the whole (asmkernel.ts). */
+export interface AsmViews {
+  /** The section on the planes given, each part cut on its own. */
+  section?: (sv: SectionView) => SectionData | null;
+  /** The parts exploded, as one shape: the isometric view shows them in place of the whole. */
+  iso?: any;
 }
 
 /**
@@ -5960,6 +6095,21 @@ export function sheetFrame(w: number, h: number, info: FrameInfo): { prims: Shee
 
 /** The sheets of a drawing: the first and those after it. */
 export const sheetsOf = (sheet: Sheet): Sheet[] => [sheet, ...(sheet.more ?? [])];
+
+/**
+ * Sheets as one drawing, numbered from 1 in order: the number of each sheet and the SHEET box of each title block
+ * ("2 OF 5"). The first sheet carries the others.
+ */
+export function joinSheets(sheets: Sheet[]): Sheet {
+  const n = sheets.length;
+  const out = sheets.map(({ more: _more, ...sh }, k): Sheet => ({
+    ...sh,
+    sheetNo: k + 1,
+    sheetCount: n,
+    prims: sh.prims.map((p) => (p.t === "text" && p.layer === "TITLE" && /^\d+ OF \d+$/.test(p.s) ? { ...p, s: `${k + 1} OF ${n}` } : p)),
+  }));
+  return { ...out[0], ...(n > 1 ? { more: out.slice(1) } : {}) };
+}
 
 /** A primitive moved by (dx, dy). */
 function shifted(p: SheetPrim, dx: number, dy: number): SheetPrim {

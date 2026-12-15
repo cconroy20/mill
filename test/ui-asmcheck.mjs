@@ -262,6 +262,65 @@ await step("the drawing of the assembly opens in the drawing dialog: one isometr
   assert.equal(await st("a.asm.drawing.items !== undefined"), true);
 });
 
+await step("an item drawn again on a sheet of its own, a section that cuts each part on its own, and the isometric view exploded, each set in the parts list of the drawing dialog", async () => {
+  const waitPreview = async () => { await settle(250); await page.waitForFunction(() => document.querySelector("#drawprev svg") && !/^(Updating|Drawing the views)/.test(document.querySelector("#drawstatus")?.textContent ?? ""), null, { timeout: 120000 }); };
+  const svgText = () => page.evaluate(() => [...document.querySelectorAll("#drawprev svg text")].map((t) => t.textContent));
+  const before = await st("JSON.stringify(a.asm.drawing)");
+  await page.click('#filebtns [data-tool="Export"]'); await settle(200);
+  await page.locator("#menu button", { hasText: "Drawing" }).click();
+  await page.waitForSelector("#drawdlg", { timeout: 120000 });
+  await waitPreview();
+  const plateId = await st("a.asm.parts.find((p) => p.name === 'Sample Plate').id");
+  const barId = await st("a.asm.parts.find((p) => p.name === 'Bar').id");
+  const rowOf = (name) => page.locator(".ddlg-detail[data-item]", { hasText: name });
+  // The plate drawn again: a second sheet with ITEM 1 and the name of the plate in its title block, and no parts list.
+  assert.equal(await page.isVisible("#dd-pages"), false);
+  await rowOf("Sample Plate").locator('input[id^="dd-itemsheet"]').check(); await waitPreview();
+  assert.deepEqual(await st("a.asm.drawing.itemSheets"), [plateId]);
+  assert.equal(await page.locator("#dd-pages button").count(), 2);
+  await page.click('#dd-pages button[data-v="2"]'); await settle(150);
+  const two = await svgText();
+  assert.ok(two.includes("ITEM 1") && two.includes("SAMPLE PLATE") && two.includes("2 OF 2") && !two.includes("PART NUMBER"), `the sheet of the plate: ${two.join("|")}`);
+  await page.click('#dd-pages button[data-v="1"]'); await settle(150);
+  await rowOf("Sample Plate").locator('input[id^="dd-itemsheet"]').uncheck(); await waitPreview();
+  assert.equal(await st("a.asm.drawing.itemSheets ?? null"), null);
+  assert.equal(await page.isVisible("#dd-pages"), false);
+  // A section: Add section turns on the front and top views and draws SECTION A-A in place of the front view.
+  await page.click("#dd-sx-add"); await waitPreview();
+  assert.deepEqual(await st("a.asm.drawing.sections"), [{ axis: "y", offset: 0, replaces: true }]);
+  assert.deepEqual(await st("[a.asm.drawing.views.front, a.asm.drawing.views.top]"), [true, true]);
+  assert.ok((await svgText()).includes("SECTION A-A"), "the section on the sheet");
+  // The bar left whole by hand, and back to the default.
+  const whole = rowOf("Bar").locator('input[id^="dd-itemwhole"]');
+  assert.equal(await whole.isChecked(), false, "a bar is cut by default");
+  await whole.check(); await waitPreview();
+  assert.deepEqual(await st("a.asm.drawing.whole"), { [barId]: true });
+  await whole.uncheck(); await waitPreview();
+  assert.equal(await st("a.asm.drawing.whole ?? null"), null);
+  await page.click("#dd-sx-del0"); await waitPreview();
+  assert.equal(await page.locator('input[id^="dd-itemwhole"]').count(), 0, "no section, no choice");
+  // The isometric view exploded: the spacing, and a direction and a distance set by hand for the bars.
+  assert.equal(await page.locator('select[id^="dd-itemexdir"]').count(), 0);
+  await page.check("#dd-explode"); await waitPreview();
+  assert.deepEqual(await st("a.asm.drawing.explode"), {});
+  assert.equal(await st("a.asm.drawing.views.iso"), true);
+  await page.fill("#dd-spread", "2"); await waitPreview();
+  await rowOf("Bar").locator('select[id^="dd-itemexdir"]').selectOption("+x"); await waitPreview();
+  await rowOf("Bar").locator('input[id^="dd-itemexd"]').fill("40"); await waitPreview();
+  assert.deepEqual(await st("a.asm.drawing.explode"), { spread: 2, items: { [barId]: { dir: "+x", dist: 40 } } });
+  assert.equal(await page.locator('#drawprev .dim[data-key^="balloon:"]').count(), 2, "a balloon on each part, moved");
+  await shot("asmcheck-2d-exploded");
+  await rowOf("Bar").locator('select[id^="dd-itemexdir"]').selectOption(""); await waitPreview();
+  await rowOf("Bar").locator('input[id^="dd-itemexd"]').fill(""); await waitPreview();
+  assert.deepEqual(await st("a.asm.drawing.explode"), { spread: 2 });
+  await page.uncheck("#dd-explode"); await waitPreview();
+  assert.equal(await st("a.asm.drawing.explode ?? null"), null);
+  await page.click("#dd-close"); await settle(200);
+  // The changes of the dialog are one step of undo.
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.equal(await st("JSON.stringify(a.asm.drawing)"), before);
+});
+
 await step("a sub-assembly takes one line in the drawing of the assembly, or its parts lines of their own; its own drawing lists its parts", async () => {
   const waitPreview = async () => { await settle(250); await page.waitForFunction(() => document.querySelector("#drawprev svg") && !/^(Updating|Drawing the views)/.test(document.querySelector("#drawstatus")?.textContent ?? ""), null, { timeout: 120000 }); };
   const svgText = () => page.evaluate(() => [...document.querySelectorAll("#drawprev svg text")].map((t) => t.textContent));
@@ -301,11 +360,11 @@ await step("a sub-assembly takes one line in the drawing of the assembly, or its
   await page.click("#dd-close"); await settle(200);
 });
 
-await step("a drawing of more than 500 placed parts is refused at once, with a message that points to the sub-assemblies", async () => {
+await step("a drawing of more than 100 placed parts besides the hardware is refused at once, with a message that points to the sub-assemblies", async () => {
   await page.evaluate(async () => {
     const a = window.mill.asm;
     const base = a.asm.instances.find((i) => !i.hidden);
-    const added = 501 - a.asm.instances.filter((i) => !i.hidden).length;
+    const added = 101 - a.asm.instances.filter((i) => !i.hidden).length;
     for (let k = 0; k < added; k++) a.asm.instances.push({ ...base, id: `big${k}`, group: undefined });
     try {
       await a.openDrawing();
@@ -313,7 +372,7 @@ await step("a drawing of more than 500 placed parts is refused at once, with a m
       a.asm.instances.splice(a.asm.instances.length - added, added);
     }
   });
-  assert.match(await page.textContent("#toast"), /at most 500 placed parts; this assembly has 501\. Draw a sub-assembly instead/);
+  assert.match(await page.textContent("#toast"), /at most 100 placed parts besides the hardware; this assembly has 101\. Draw a sub-assembly instead/);
   assert.equal(await page.locator("#drawdlg").count(), 0, "no dialog");
 });
 

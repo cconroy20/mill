@@ -5,15 +5,18 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { initKernel } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
-import { assemblySheet } from "../src/asmkernel.ts";
+import { assemblySection, assemblySheet } from "../src/asmkernel.ts";
 import type { PlacedBody } from "../src/asmkernel.ts";
 import { BALLOON_R, sheetToDXF, sheetToPDF } from "../src/drawing.ts";
 import { chainSegments, projectionPrims, projectionPrimsFast } from "../src/dxf.ts";
 import { R } from "../src/kernel/index.ts";
 import type { AsmRow, PartMeta } from "../src/drawing.ts";
 import { hardwareDoc } from "../src/hardware.ts";
-import { DRAWING_MAX_PARTS } from "../src/model.ts";
-import type { Feature } from "../src/model.ts";
+import { DRAWING_MAX_PARTS, DRAWING_MAX_PLACED } from "../src/model.ts";
+import type { Feature, V3 } from "../src/model.ts";
+import { explode } from "../src/explode.ts";
+import type { AsmInstance, Box } from "../src/assembly.ts";
+import type { Mate, MateEnd, MateGeom } from "../src/mates.ts";
 
 before(async () => {
   await initKernel();
@@ -107,13 +110,47 @@ test("one balloon per part, numbered as the parts list, with a leader that ends 
   }
 });
 
-test("a long parts list is cut with a last row that counts the rest", () => {
+test("a long parts list goes on from the first sheet onto sheets of its own after the views, with every row and the sheet numbers counted", () => {
   const { items, meta } = fixture();
-  const rows: AsmRow[] = Array.from({ length: 25 }, (_, k) => ({ item: k + 1, name: `Bracket ${k + 1}`, qty: 1, material: "Steel 4140" }));
+  const rows: AsmRow[] = Array.from({ length: 140 }, (_, k) => ({ item: k + 1, name: `Bracket ${k + 1}`, qty: 1, material: "Steel 4140" }));
   const sheet = assemblySheet(items, { ...meta, assembly: { ...meta.assembly!, rows } });
+  const sheets = [sheet, ...(sheet.more ?? [])];
+  assert.ok(sheets.length >= 2, `${sheets.length} sheets`);
   const t = texts(sheet);
-  assert.ok(t.includes("AND 14 MORE PARTS (SEE THE CSV PARTS LIST)"));
-  assert.ok(t.includes("BRACKET 11") && !t.includes("BRACKET 12"));
+  assert.ok(t.includes("CONTINUED ON SHEET 2"), t.filter((x) => /CONTINUED/.test(x)).join(" "));
+  assert.ok(t.includes(`1 OF ${sheets.length}`));
+  // Each row stands once on one of the sheets, in order.
+  const all = sheets.flatMap((sh) => texts(sh));
+  for (let k = 1; k <= 140; k++) assert.equal(all.filter((x) => x === `BRACKET ${k}`).length, 1, `BRACKET ${k}`);
+  assert.ok(!all.some((x) => /MORE PARTS/.test(x)));
+  sheets.forEach((sh, k) => {
+    assert.equal(sh.sheetNo, k + 1);
+    assert.equal(sh.sheetCount, sheets.length);
+    assert.ok(texts(sh).includes(`${k + 1} OF ${sheets.length}`), `sheet ${k + 1}`);
+    // The list never runs over the border or the title block of its sheet.
+    for (const p of sh.prims) if (p.t === "text") assert.ok(p.p[0] > 0 && p.p[0] < sh.w && p.p[1] > 0 && p.p[1] < sh.h);
+  });
+  // A short list stays whole on the first sheet.
+  const short = texts(assemblySheet(items, { ...meta, assembly: { ...meta.assembly!, rows: rows.slice(0, 12) } }));
+  assert.ok(short.includes("BRACKET 12") && !short.some((x) => /CONTINUED/.test(x)));
+});
+
+test("an item drawn again on a sheet of its own: a later sheet with ITEM n and its description in the title block, its own larger scale, and the sheets numbered through", () => {
+  const { items, meta } = fixture();
+  const iso = { front: false, top: false, right: false, left: false, back: false, bottom: false, iso: true };
+  const sheet = assemblySheet(items, { ...meta, assembly: { ...meta.assembly!, details: [{ item: 2, name: "Socket head cap screw ISO 4762 M5 x 16", ids: ["i2"] }] } }, { views: iso });
+  const sheets = [sheet, ...(sheet.more ?? [])];
+  assert.equal(sheets.length, 2);
+  const [one, two] = sheets.map((sh) => texts(sh));
+  assert.ok(one.includes("1 OF 2") && two.includes("2 OF 2"));
+  assert.ok(two.includes("ITEM 2") && two.includes("SOCKET HEAD CAP SCREW ISO 4762 M5 X 16"));
+  assert.ok(!two.includes("ASSEMBLY") && !two.includes("PART NUMBER"), "no parts list on the sheet of the item");
+  // The screw, 21 mm long, is drawn larger than the whole, with its overall sizes for reference.
+  assert.ok(sheets[1].scale > sheets[0].scale, `${sheets[1].scaleLabel} vs ${sheets[0].scaleLabel}`);
+  assert.ok(two.includes("(21)"), two.filter((x) => x.startsWith("(")).join(" "));
+  // Nothing on that sheet answers to the dialog.
+  assert.equal(sheets[1].dims.length, 0);
+  assert.ok(sheets[1].prims.every((p) => !(p as { key?: string }).key && !(p as { grp?: string }).grp));
 });
 
 test("a parts list with no material named leaves the MATERIAL column out and gives its width to the description", () => {
@@ -192,11 +229,128 @@ test("the views of an assembly are found on a mesh (on the exact surfaces where 
   for (const q of ends(fast)) assert.ok(ends(exact).some((e) => Math.hypot(e[0] - q[0], e[1] - q[1]) < 1e-6), `an end of an edge at ${q}`);
 });
 
-test("a drawing of more parts than DRAWING_MAX_PARTS is refused with a message that points to the sub-assemblies", () => {
+/** The fixture with holes through the plate, a second plate under it, and the screws and washers marked as hardware left whole in sections. */
+function sectionFixture(): { items: PlacedBody[]; meta: PartMeta } {
+  const { items, meta } = fixture();
+  const holed = (t: number): Feature[] => [
+    { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 60, h: 40 }, { type: "circle", x: -15, y: 0, r: 2.75 }, { type: "circle", x: 15, y: 0, r: 2.75 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: t, op: "add" },
+  ];
+  items[0] = { ...items[0], body: bodyOf(holed(6)) };
+  for (const it of items.slice(1)) Object.assign(it, { hardware: true, whole: true });
+  items.push({ id: "i6", name: "Under plate", body: bodyOf(holed(8)), pos: [0, 0, -8], quat: Q, part: "p4" });
+  meta.assembly!.rows.push({ item: 4, number: "MA-0102", name: "Under plate", qty: 1, material: "Steel 4140" });
+  meta.assembly!.itemOf!.p4 = 4;
+  return { items, meta };
+}
+
+const rangeOf = (polys: [number, number][][], k: 0 | 1) => {
+  const v = polys.flat().map((q) => q[k]);
+  return [Math.min(...v), Math.max(...v)];
+};
+
+test("an assembly section cuts each part on its own and hatches the parts that touch in different styles; the screws along the plane are drawn whole, and are hatched when the plane crosses them", () => {
+  const { items } = sectionFixture();
+  // Through the center lines of the screws: the two plates are cut, and the screws and washers are not.
+  const y = assemblySection(items, { axis: "y", offset: 0 })!;
+  assert.equal(y.parts!.length, 2);
+  assert.notEqual(y.parts![0].style, y.parts![1].style);
+  for (const p of y.parts!) assert.ok(rangeOf(p.boundary, 1)[1] <= 6 + 1e-6, "only the plates are cut");
+  // The head of each screw is still drawn, whole, in the section (its top at z = 12).
+  for (const x of [-15, 15]) {
+    const pts = y.front.flatMap((p) => (p.t === "line" ? [p.a, p.b] : p.t === "poly" ? p.pts : []));
+    assert.ok(pts.some((q) => Math.abs(q[1] - 12) < 1e-3 && Math.abs(q[0] - x) < 4.5), `the head of the screw at x = ${x}`);
+  }
+  // A screw not marked whole is cut like any other part.
+  assert.equal(assemblySection(items.map((i) => ({ ...i, whole: false })), { axis: "y", offset: 0 })!.parts!.length, 6);
+  // Across the screws: each screw is hatched, both in one style (one part), and in a style other than the plate around it.
+  const z = assemblySection(items, { axis: "z", offset: 0 })!;
+  const screws = z.parts!.filter((p) => rangeOf(p.boundary, 0)[1] - rangeOf(p.boundary, 0)[0] < 6);
+  const plates = z.parts!.filter((p) => !screws.includes(p));
+  assert.equal(screws.length, 2);
+  assert.equal(plates.length, 1);
+  assert.equal(screws[0].style, screws[1].style);
+  assert.notEqual(screws[0].style, plates[0].style);
+});
+
+test("an assembly section on the sheet: SECTION A-A in place of the front view, with the cutting line on the top view and the hatching of the two plates at two angles", () => {
+  const { items, meta } = sectionFixture();
+  const views = { front: true, top: true, right: false, left: false, back: false, bottom: false, iso: false };
+  const sheet = assemblySheet(items, meta, { views, sections: [{ axis: "y", offset: 0, replaces: true }] });
+  const t = texts(sheet);
+  assert.ok(t.includes("SECTION A-A"), t.filter((x) => /SECTION/.test(x)).join(" "));
+  assert.ok(sheet.prims.some((p) => p.layer === "CUTTING"), "the cutting line");
+  const slopes = new Set(sheet.prims.flatMap((p) => (p.t === "line" && p.layer === "HATCH" ? [Math.sign((p.b[0] - p.a[0]) * (p.b[1] - p.a[1]))] : [])));
+  assert.deepEqual([...slopes].sort(), [-1, 1]);
+  // Only the overall sizes and the balloons: no dimension of a part in the section.
+  assert.ok(sheet.dims.every((d) => d.key.startsWith("overall:") || d.key.startsWith("balloon:")), sheet.dims.map((d) => d.key).join(" "));
+});
+
+test("an exploded view moves each part out of the part it is mated to: along the center line of a round face, else along the normal of a flat face, else out from the middle; a direction or a distance set by hand is used in place of the one found", () => {
+  const inst = (id: string, pos: V3, fixed = false): AsmInstance => ({ id, part: id, name: id, pos, quat: Q, ...(fixed ? { fixed } : {}) });
+  const own: Record<string, Box> = {
+    plate: { min: [-30, -20, 0], max: [30, 20, 6] },
+    cover: { min: [-30, -20, 0], max: [30, 20, 4] },
+    screw: { min: [-4, -4, 0], max: [4, 4, 20] },
+    pin: { min: [-10, -1, -1], max: [10, 1, 1] },
+  };
+  const insts = [inst("plate", [0, 0, 0], true), inst("cover", [0, 0, 6]), inst("screw", [-15, 0, 10]), inst("pin", [50, 0, 3])];
+  const face = (name: string) => ({ name, type: "", c: [0, 0, 0] as V3, n: [0, 0, 1] as V3 });
+  const mates: Mate[] = [
+    { id: "m1", name: "m1", kind: "flat", a: { inst: "plate", face: face("top") }, b: { inst: "cover", face: face("bottom") } },
+    { id: "m2", name: "m2", kind: "axis", a: { inst: "cover", face: face("hole") }, b: { inst: "screw", face: face("shank") } },
+  ];
+  // The center line of the hole points down, into the plate: the screw still goes up and out.
+  const geomOf = (end: MateEnd): MateGeom | null => (end.face.name === "top" ? { kind: "plane", p: [0, 0, 6], n: [0, 0, 1] } : end.face.name === "hole" ? { kind: "axis", p: [-15, 0, 0], d: [0, 0, -1] } : null);
+  const units = insts.map((i) => ({ members: [i], item: i.id }));
+  const run = (st = {}) => explode(units, (i) => own[i.id], mates, (e) => geomOf(e), st);
+  const near = (a: V3 | undefined, b: V3) => !!a && Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-9;
+  // The gap is 0.12 of the diagonal of the whole: x from -30 to 60, y from -20 to 20, z from 0 to 30.
+  const gap = 0.12 * Math.hypot(90, 40, 30);
+  const ex = run();
+  assert.ok(!ex.off.has("plate"), "the fixed part stays");
+  assert.ok(near(ex.off.get("cover"), [0, 0, 4 + gap]), `cover ${ex.off.get("cover")}`);
+  assert.ok(near(ex.off.get("screw"), [0, 0, 4 + gap + 20 + gap]), `screw ${ex.off.get("screw")}`);
+  assert.ok(near(ex.off.get("pin"), [20 + gap, 0, 0]), `pin ${ex.off.get("pin")}`);
+  // A trail for each part that moved, from its place (moved with the part it is mated to) to where it went, as long as the gap.
+  assert.equal(ex.trails.length, 3);
+  const screwTrail = ex.trails.find(([a]) => Math.abs(a[0] + 15) < 1e-9)!;
+  assert.ok(near(screwTrail[0], [-15, 0, 30 + 4 + gap]) && near(screwTrail[1], [-15, 0, 30 + 4 + 2 * gap]), JSON.stringify(screwTrail));
+  // Set by hand: a direction and a distance; a part that stays with the part it is mated to; twice the spacing.
+  assert.ok(near(run({ items: { screw: { dir: "-x", dist: 25 } } }).off.get("screw"), [-25, 0, 4 + gap]));
+  const stays = run({ items: { screw: { dir: "none" } } });
+  assert.ok(near(stays.off.get("screw"), [0, 0, 4 + gap]));
+  assert.equal(stays.trails.length, 2);
+  assert.ok(near(run({ spread: 2 }).off.get("cover"), [0, 0, 2 * (4 + gap)]));
+});
+
+test("an exploded assembly sheet: the isometric view of the parts moved apart, with a balloon on each part and the trails drawn as thin dashed lines", () => {
+  const { items, meta } = fixture();
+  const views = { front: false, top: false, right: false, left: false, back: false, bottom: false, iso: true };
+  const plain = assemblySheet(items, meta, { views, autoViews: false });
+  // The screws go up 30 mm and the washers 10 mm, out of the plate.
+  const off: Record<string, V3> = { i2: [0, 0, 30], i3: [0, 0, 30], i4: [0, 0, 10], i5: [0, 0, 10] };
+  const moved = items.map((i) => (off[i.id] ? { ...i, off: off[i.id] } : i));
+  const trails: [V3, V3][] = [[[-15, 0, 7], [-15, 0, 16]], [[15, 0, 7], [15, 0, 16]], [[-15, 0, 6], [-15, 0, 16]], [[15, 0, 6], [15, 0, 16]]];
+  const sheet = assemblySheet(moved, { ...meta, assembly: { ...meta.assembly!, trails } }, { views, autoViews: false });
+  const center = (sh: typeof sheet) => sh.prims.filter((p) => p.t === "line" && p.layer === "CENTER").length;
+  assert.ok(center(sheet) > center(plain) + 4, `${center(sheet)} vs ${center(plain)} center lines`);
+  assert.equal(sheet.prims.filter((p) => p.t === "circle" && Math.abs(p.r - BALLOON_R) < 1e-9).length, 3);
+  // The parts moved apart stand taller in the view than the parts in place: from z = -9 to 12 in place, from 0 to 42 moved.
+  const tall = (sh: typeof sheet) => {
+    const v = sh.handles.find((h) => h.grp === "view:iso")!.box;
+    return (v.y1 - v.y0) / sh.scale;
+  };
+  assert.ok(tall(sheet) > tall(plain) + 15, `${tall(sheet)} vs ${tall(plain)}`);
+});
+
+test("a drawing of more parts than DRAWING_MAX_PARTS besides the hardware, or of more placements than DRAWING_MAX_PLACED, is refused with a message that points to the sub-assemblies", () => {
   const body = bodyOf(plate);
-  const many: PlacedBody[] = Array.from({ length: DRAWING_MAX_PARTS + 1 }, (_, k) => ({ id: `i${k}`, name: "Plate", body, pos: [0, 0, 10 * k], quat: Q, part: "p1" }));
-  const meta = { name: "Big", assembly: { rows: [{ item: 1, number: "", name: "Plate", qty: many.length, material: "" }], itemOf: { p1: 1 } } } as PartMeta;
-  assert.throws(() => assemblySheet(many, meta), /at most 500 placed parts; this assembly has 501\. Draw a sub-assembly instead/);
+  const meta = (n: number) => ({ name: "Big", assembly: { rows: [{ item: 1, number: "", name: "Plate", qty: n, material: "" }], itemOf: { p1: 1 } } }) as PartMeta;
+  const parts: PlacedBody[] = Array.from({ length: DRAWING_MAX_PARTS + 1 }, (_, k) => ({ id: `i${k}`, name: "Plate", body, pos: [0, 0, 10 * k], quat: Q, part: "p1" }));
+  assert.throws(() => assemblySheet(parts, meta(parts.length)), /at most 100 placed parts besides the hardware; this assembly has 101\. Draw a sub-assembly instead/);
+  const all: PlacedBody[] = Array.from({ length: DRAWING_MAX_PLACED + 1 }, (_, k) => ({ id: `i${k}`, name: "Plate", body, pos: [0, 0, 10 * k], quat: Q, part: "p1", hardware: k >= 50 }));
+  assert.throws(() => assemblySheet(all, meta(all.length)), /at most 500 placed parts, hardware included; this assembly has 501\. Draw a sub-assembly instead/);
 });
 
 test("straight pieces joined into lines and polylines: a run in line becomes one line, a curve one polyline, and a corner or a branch point ends each", () => {

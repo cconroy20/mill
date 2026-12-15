@@ -16,7 +16,7 @@ const HOST_AXES = { front: [0, 2], top: [0, 1], right: [1, 2] } as const;
 /** The run of a stepped cutting line: the axis along which the line steps from one plane to the next. */
 const RUN: Record<Axis3, Axis3> = { x: "y", y: "x", z: "x" };
 /** Seen from the side of the viewer, the cut keeps the half beyond the plane: y above it, x and z below it. */
-const KEEP_ABOVE: Record<Axis3, boolean> = { y: true, x: false, z: false };
+export const KEEP_ABOVE: Record<Axis3, boolean> = { y: true, x: false, z: false };
 /** The direction the section is viewed in, along the axis of the plane (the arrows of the cutting line point this way). */
 export const LOOK_SIGN: Record<Axis3, number> = { y: 1, x: -1, z: -1 };
 
@@ -46,7 +46,7 @@ export function sectionPlanes(sv: SectionView, lo: V3, hi: V3): { legs: number[]
 }
 
 /** Whether the point lies inside the region the polylines enclose (even-odd rule). */
-function insideLoops(loops: V2[][], q: V2): boolean {
+export function insideLoops(loops: V2[][], q: V2): boolean {
   let n = 0;
   for (const pts of loops) {
     for (let i = 0; i + 1 < pts.length; i++) {

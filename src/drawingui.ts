@@ -127,6 +127,8 @@ export interface DrawingItem {
   name: string;
   qty: number;
   material: string;
+  /** A part that a section leaves whole by default where its center line lies along the plane (hardware, a pin, a shaft). */
+  whole?: boolean;
 }
 
 /** What the dialog needs from the application. */
@@ -1354,6 +1356,51 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     return el;
   };
   let asmItems = !!host.items;
+  /** The exploded isometric view of an assembly drawing: on or off, and the spacing. */
+  const explodeRows = () => [
+    toggle("dd-explode", "Isometric view exploded along the mates", () => !!st.explode, (v) => {
+      change(() => {
+        if (!v) return void delete st.explode;
+        st.explode = {};
+        st.autoViews = false;
+        st.views.iso = true;
+      });
+      build();
+    }),
+    ...(st.explode
+      ? [row("Spacing (times the automatic)", text("dd-spread", String(st.explode.spread ?? 1), (v) => {
+          const n = numOf(v);
+          if (n === null || n <= 0) return;
+          change(() => {
+            if (Math.abs(n - 1) < 1e-9) delete st.explode!.spread;
+            else st.explode!.spread = n;
+          });
+        }, "short"))]
+      : []),
+  ];
+  const EXPLODE_DIRS = [
+    { v: "", label: "Along its mates" },
+    { v: "+x", label: "+X" },
+    { v: "-x", label: "\u2212X" },
+    { v: "+y", label: "+Y" },
+    { v: "-y", label: "\u2212Y" },
+    { v: "+z", label: "+Z" },
+    { v: "-z", label: "\u2212Z" },
+    { v: "none", label: "Stays with its mate" },
+  ];
+  /** Set by hand how an item moves in the exploded view; undefined goes back to the automatic. */
+  const setExplode = (key: string, f: "dir" | "dist", v: string | number | undefined) => {
+    const ex = st.explode;
+    if (!ex) return;
+    const items = { ...ex.items };
+    const cur: Record<string, unknown> = { ...items[key] };
+    if (v === undefined) delete cur[f];
+    else cur[f] = v;
+    if (Object.keys(cur).length) items[key] = cur as NonNullable<typeof ex.items>[string];
+    else delete items[key];
+    if (Object.keys(items).length) ex.items = items;
+    else delete ex.items;
+  };
   /**
    * The parts list of an assembly drawing: a sub-assembly on one line or its parts on lines of their own, then the part
    * number and the description of each item.
@@ -1393,6 +1440,33 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
               row(`Item ${it.item}${it.qty > 1 ? ` (${it.qty}X)` : ""}`, h("span", { class: "note" }, it.name)),
               row("Part number", itemField(`dd-itemnum${i}`, st.items?.[it.part]?.number ?? "", it.number || "None", (v) => setItem(it.part, "number", v))),
               row("Description", itemField(`dd-itemdesc${i}`, st.items?.[it.part]?.name ?? "", it.name, (v) => setItem(it.part, "name", v))),
+              ...(st.sections.length && !it.part.startsWith("group:")
+                ? [toggle(`dd-itemwhole${i}`, "Left whole in sections", () => st.whole?.[it.part] ?? !!it.whole, (v) => change(() => {
+                    const w = { ...st.whole };
+                    if (v === !!it.whole) delete w[it.part];
+                    else w[it.part] = v;
+                    if (Object.keys(w).length) st.whole = w;
+                    else delete st.whole;
+                  }))]
+                : []),
+              ...(st.explode
+                ? [
+                    row("Exploded", select(`dd-itemexdir${i}`, EXPLODE_DIRS, st.explode.items?.[it.part]?.dir ?? "", (v) => change(() => setExplode(it.part, "dir", v || undefined)))),
+                    row("Distance (mm)", itemField(`dd-itemexd${i}`, st.explode.items?.[it.part]?.dist !== undefined ? String(st.explode.items[it.part].dist) : "", "Automatic", (v) => {
+                      const n = numOf(v);
+                      if (v.trim() === "" || n !== null) change(() => setExplode(it.part, "dist", n ?? undefined));
+                    })),
+                  ]
+                : []),
+              toggle(`dd-itemsheet${i}`, "Drawn again, larger, on a sheet of its own", () => (st.itemSheets ?? []).includes(it.part), (v) => change(() => {
+                const on = new Set(st.itemSheets ?? []);
+                if (v) on.add(it.part);
+                else on.delete(it.part);
+                // In the order of the parts list.
+                const keys = host.items!(st).map((q) => q.part).filter((k) => on.has(k));
+                if (keys.length) st.itemSheets = keys;
+                else delete st.itemSheets;
+              })),
             ),
           ),
         ];
@@ -1461,31 +1535,47 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
       : [];
   const faceText = (k: number, f: { c: number[]; deg: number; area: number }) => `Face ${k + 1}: tilted ${fmtN(f.deg)}\u00b0, ${fmtN(f.area)} mm\u00b2, near ${f.c.map((v) => fmtN(v)).join(", ")}`;
   const fmtN = (v: number) => String(Number(v.toFixed(2)));
+  /**
+   * The sections added to the list. On an assembly drawing, a new section replaces the front view, its cutting line in
+   * the top view; the two views are turned on for it.
+   */
+  const sectionRows = (asm = false) => [
+    ...(asm ? [h("div", { class: "note" }, "Each part is cut on its own and hatched in its own style. Hardware, pins and shafts along the plane are left whole.")] : sub("Other sections", "On a plane normal to X, Y or Z, each with its own cutting line")),
+    ...st.sections.map((q, i) =>
+      h("div", { class: "ddlg-detail", "data-section": String(i) },
+        row(`Section ${i + 1}: plane normal to`, seg(AXES3, () => q.axis as string, (v) => { change(() => { q.axis = v as "x" | "y" | "z"; delete q.at; }); }, `dd-sx-axis${i}`)),
+        row("Offset from middle (mm)", text(`dd-sx-off${i}`, String(q.offset), (v) => { const n = numOf(v); if (n !== null) change(() => (q.offset = n)); }, "short")),
+        toggle(`dd-sx-rep${i}`, "Replaces the view that looks into the cut", () => !!q.replaces, (v) => { change(() => { if (v) q.replaces = true; else delete q.replaces; delete q.at; }); }),
+        ...(q.steps ?? []).flatMap((t, j) => [
+          row(`Step ${j + 1} at (mm)`, text(`dd-sx-stat${i}-${j}`, String(t.at), (v) => { const n = numOf(v); if (n !== null) change(() => (t.at = n)); }, "short")),
+          row("then offset (mm)", text(`dd-sx-stoff${i}-${j}`, String(t.offset), (v) => { const n = numOf(v); if (n !== null) change(() => (t.offset = n)); }, "short")),
+        ]),
+        ...sheetPick(`dd-sx-sheet${i}`, q),
+        h("div", { class: "ddlg-btns" },
+          h("button", { type: "button", class: "btn", id: `dd-sx-step${i}`, title: "The cutting line steps to another plane along its length: an offset section", onclick: () => { change(() => { (q.steps ??= []).push({ at: 0, offset: q.steps?.length ? q.steps[q.steps.length - 1].offset : q.offset }); }); build(); } }, "Add step"),
+          h("button", { type: "button", class: "btn", id: `dd-sx-unstep${i}`, disabled: !q.steps?.length, onclick: () => { change(() => { q.steps!.pop(); if (!q.steps!.length) delete q.steps; }); build(); } }, "Remove step"),
+          h("button", { type: "button", class: "btn", id: `dd-sx-del${i}`, onclick: () => { change(() => st.sections.splice(i, 1)); build(); } }, "Delete"),
+        ),
+        h("div", { id: `dd-sx-note${i}`, class: "note" }),
+      ),
+    ),
+    h("button", { type: "button", class: "btn", id: "dd-sx-add", onclick: () => {
+      change(() => {
+        if (!asm) return void st.sections.push({ axis: "x", offset: 0 });
+        st.autoViews = false;
+        st.views.front = true;
+        st.views.top = true;
+        st.sections.push({ axis: "y", offset: 0, replaces: true });
+      });
+      build();
+    } }, "Add section"),
+  ];
   const moreViews = () => {
     const faces = whole?.extras?.faces ?? [];
     const box = whole?.extras?.box;
     const same = (a: number[], b: number[]) => a.every((v, k) => Math.abs(v - b[k]) < 1e-6);
     return [
-      ...sub("Other sections", "On a plane normal to X, Y or Z, each with its own cutting line"),
-      ...st.sections.map((q, i) =>
-        h("div", { class: "ddlg-detail", "data-section": String(i) },
-          row(`Section ${i + 1}: plane normal to`, seg(AXES3, () => q.axis as string, (v) => { change(() => { q.axis = v as "x" | "y" | "z"; delete q.at; }); }, `dd-sx-axis${i}`)),
-          row("Offset from middle (mm)", text(`dd-sx-off${i}`, String(q.offset), (v) => { const n = numOf(v); if (n !== null) change(() => (q.offset = n)); }, "short")),
-          toggle(`dd-sx-rep${i}`, "Replaces the view that looks into the cut", () => !!q.replaces, (v) => { change(() => { if (v) q.replaces = true; else delete q.replaces; delete q.at; }); }),
-          ...(q.steps ?? []).flatMap((t, j) => [
-            row(`Step ${j + 1} at (mm)`, text(`dd-sx-stat${i}-${j}`, String(t.at), (v) => { const n = numOf(v); if (n !== null) change(() => (t.at = n)); }, "short")),
-            row("then offset (mm)", text(`dd-sx-stoff${i}-${j}`, String(t.offset), (v) => { const n = numOf(v); if (n !== null) change(() => (t.offset = n)); }, "short")),
-          ]),
-          ...sheetPick(`dd-sx-sheet${i}`, q),
-          h("div", { class: "ddlg-btns" },
-            h("button", { type: "button", class: "btn", id: `dd-sx-step${i}`, title: "The cutting line steps to another plane along its length: an offset section", onclick: () => { change(() => { (q.steps ??= []).push({ at: 0, offset: q.steps?.length ? q.steps[q.steps.length - 1].offset : q.offset }); }); build(); } }, "Add step"),
-            h("button", { type: "button", class: "btn", id: `dd-sx-unstep${i}`, disabled: !q.steps?.length, onclick: () => { change(() => { q.steps!.pop(); if (!q.steps!.length) delete q.steps; }); build(); } }, "Remove step"),
-            h("button", { type: "button", class: "btn", id: `dd-sx-del${i}`, onclick: () => { change(() => st.sections.splice(i, 1)); build(); } }, "Delete"),
-          ),
-          h("div", { id: `dd-sx-note${i}`, class: "note" }),
-        ),
-      ),
-      h("button", { type: "button", class: "btn", id: "dd-sx-add", onclick: () => { change(() => st.sections.push({ axis: "x", offset: 0 })); build(); } }, "Add section"),
+      ...sectionRows(),
       ...sub("Auxiliary views", "Square to an inclined flat face"),
       ...st.auxViews.map((a, i) =>
         h("div", { class: "ddlg-detail", "data-aux": String(i) },
@@ -1677,12 +1767,13 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
           viewToggle("dd-bottom", "Bottom", "bottom"),
           viewToggle("dd-iso", "Isometric", "iso"),
         ),
+        ...(asmItems ? explodeRows() : []),
         ...(asmItems ? [] : [h("div", { class: "ddlg-btns" },
           h("button", { type: "button", class: "btn", id: "dd-chooseviews", title: "Draw the fewest views that show what the drawing must give, with a section through a blind hole whose depth no view shows", onclick: () => change(() => (st.autoViews = true)) }, "Choose views"),
         )]),
         vscaleBox,
       ),
-      ...(asmItems ? [] : [fold("more", "Sections, details and breaks", ...partViews(), ...moreViews())]),
+      ...(asmItems ? [fold("more", "Sections", ...sectionRows(true))] : [fold("more", "Sections, details and breaks", ...partViews(), ...moreViews())]),
       ...(asmItems ? [fold("parts", "Parts list", ...partsList())] : []),
       ...(host.parts ? [fold("partdwg", "Part drawings", ...partDrawings())] : []),
       fold("dims", "Dimensions",

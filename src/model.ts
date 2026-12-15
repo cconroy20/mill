@@ -1243,6 +1243,34 @@ export interface DrawingSettings {
    * assembly, each part on sheets of its own.
    */
   partSheets?: boolean;
+  /**
+   * A drawing of an assembly: the lines of the parts list (by the keys of `items`) drawn again on sheets of their own,
+   * after the sheets of the assembly, at the largest scale that fits.
+   */
+  itemSheets?: string[];
+  /**
+   * A drawing of an assembly: the parts a section leaves whole (true) or cuts (false), by part id, in place of the
+   * default. By default hardware, pins and shafts whose center line lies along the cutting plane are left whole.
+   */
+  whole?: Record<string, boolean>;
+  /** A drawing of an assembly: the isometric view drawn exploded, each part moved out of its place. */
+  explode?: ExplodeSettings;
+}
+
+/** How an item of an assembly drawing moves in the exploded view: the direction and the distance, where set by hand. */
+export interface ExplodeItem {
+  /** Along an axis of the assembly, or "none" to stay with the part it is mated to; absent, along its mates. */
+  dir?: "+x" | "-x" | "+y" | "-y" | "+z" | "-z" | "none";
+  /** How far it moves from the part it is mated to, mm; absent, its own length along the way and a gap. */
+  dist?: number;
+}
+
+/** The exploded isometric view of an assembly drawing. */
+export interface ExplodeSettings {
+  /** The automatic distances are multiplied by this (1 when absent). */
+  spread?: number;
+  /** The items set by hand, by the keys of `items`. */
+  items?: Record<string, ExplodeItem>;
 }
 
 export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
@@ -1292,6 +1320,9 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   ...(d?.holeTable ? { holeTable: { ...d.holeTable } } : {}),
   moves: { ...d?.moves },
   scales: { ...d?.scales },
+  ...(d?.itemSheets ? { itemSheets: [...d.itemSheets] } : {}),
+  ...(d?.whole ? { whole: { ...d.whole } } : {}),
+  ...(d?.explode ? { explode: JSON.parse(JSON.stringify(d.explode)) as ExplodeSettings } : {}),
 });
 
 /**
@@ -1302,14 +1333,19 @@ export const asmDrawingOf = (d?: Partial<DrawingSettings>): DrawingSettings =>
   d ? drawingOf(d) : { ...drawingOf(), autoViews: false, gdt: false, views: { front: false, top: false, right: false, left: false, back: false, bottom: false, iso: true } };
 
 /**
- * The most parts placed in an assembly or sub-assembly that a drawing takes. The hidden lines of a top-level assembly
- * of thousands of parts take hours and gigabytes of memory, with no way to stop them.
+ * The most parts placed in an assembly or sub-assembly that a drawing takes, the hardware not counted. A drawing of
+ * more is hard to read; the hidden lines of a top-level assembly of thousands of parts also take hours and gigabytes
+ * of memory, with no way to stop them.
  */
-export const DRAWING_MAX_PARTS = 500;
+export const DRAWING_MAX_PARTS = 100;
+/** The most placements a drawing takes, the hardware counted. */
+export const DRAWING_MAX_PLACED = 500;
 
-/** The message for a drawing of `count` placed parts, over DRAWING_MAX_PARTS. */
-export const drawingTooLarge = (count: number, what = "assembly"): string =>
-  `A drawing takes at most ${DRAWING_MAX_PARTS} placed parts; this ${what} has ${count}. Draw a sub-assembly instead, with Drawing… in its menu.`;
+/** The message for a drawing of `count` placed parts besides the hardware (over DRAWING_MAX_PARTS), or with `all`, of `count` placements in all (over DRAWING_MAX_PLACED). */
+export const drawingTooLarge = (count: number, what = "assembly", all = false): string =>
+  all
+    ? `A drawing takes at most ${DRAWING_MAX_PLACED} placed parts, hardware included; this ${what} has ${count}. Draw a sub-assembly instead, with Drawing… in its menu.`
+    : `A drawing takes at most ${DRAWING_MAX_PARTS} placed parts besides the hardware; this ${what} has ${count}. Draw a sub-assembly instead, with Drawing… in its menu.`;
 
 /** Corner radius of a rectangle, limited to what fits. */
 export function cornerRadius(p: { w: number; h: number; cr?: number }): number {

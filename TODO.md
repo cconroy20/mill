@@ -2,19 +2,6 @@
 
 Work planned or under way on Mill, by area. An item leaves the list when the change is on main.
 
-## Assembly drawings
-
-Planned, in this order, to start when approved:
-
-1. Item detail sheets. A second sheet with views of one item of the parts list, at a larger scale.
-2. Assembly sections. A section view through the assembly, with a separate hatch for each part. Fasteners, pins and shafts cut by the plane are drawn whole.
-3. Exploded views. The parts drawn apart along the directions in which they go together, with thin trail lines back to their places. The directions come from the mates and can be changed by hand.
-
-Open:
-
-- The limit of 500 placed parts per drawing, to be set from tests on real assemblies.
-- A balloon for a part with no edge in sight (hidden behind other parts, or in the same place as another part). Such a part has a line in the parts list and no balloon.
-
 ## Sheet metal
 
 - An option on Corner that extends the two flanges until the corner closes.

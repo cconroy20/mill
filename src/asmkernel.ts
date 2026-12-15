@@ -4,10 +4,15 @@ import { K, R } from "./kernel/index.ts";
 import { NO_IGES } from "./iges.ts";
 import { shareImport } from "./engine.ts";
 import type { Quat } from "./assembly.ts";
-import { DRAWING_MAX_PARTS, drawingTooLarge } from "./model.ts";
+import { rotate } from "./assembly.ts";
+import { insideLoops, KEEP_ABOVE, sectionPlanes } from "./drawviews.ts";
+import { projectionPrimsFast } from "./dxf.ts";
+import type { SectionView, V2 } from "./model.ts";
+import { DRAWING_MAX_PARTS, DRAWING_MAX_PLACED, drawingTooLarge } from "./model.ts";
 import type { V3, DrawingSettings } from "./model.ts";
-import { drawingSheet, isoAnchors } from "./drawing.ts";
-import type { PartMeta, Sheet } from "./drawing.ts";
+import { drawingOf } from "./model.ts";
+import { drawingSheet, HATCH_STYLES, isoAnchors, joinSheets, sheetsOf } from "./drawing.ts";
+import type { PartMeta, SectionData, Sheet } from "./drawing.ts";
 import { fromXcaf } from "./stepnames.ts";
 import type { StepNode, StepSolid } from "./stepnames.ts";
 
@@ -24,6 +29,12 @@ export interface PlacedBody {
    * sub-assembly): the placements of one line share a balloon.
    */
   part?: string;
+  /** Hardware, which the limit on the parts of a drawing does not count. */
+  hardware?: boolean;
+  /** Left whole by a section whose plane runs along its center line (a screw, a pin, a shaft). */
+  whole?: boolean;
+  /** How far the exploded view moves the part from its place, mm. */
+  off?: V3;
 }
 
 export interface Overlap {
@@ -141,6 +152,155 @@ export function assemblyShape(items: PlacedBody[]): any {
   return R.makeCompound(items.map((i) => placed(i.body, i.pos, i.quat)));
 }
 
+/**
+ * The center line of a part in its own frame, for the parts a section leaves whole: the axis of its box whose length
+ * stands apart from the other two (the length of a screw or a pin, the thickness of a washer or a nut).
+ */
+const axisCache = new WeakMap<object, V3>();
+function ownAxis(body: any): V3 {
+  let a = axisCache.get(body);
+  if (!a) {
+    const [lo, hi] = (body.quickBox ?? body.boundingBox).bounds as [V3, V3];
+    const e = [0, 1, 2].map((k) => hi[k] - lo[k]);
+    const pairs: [number, number][] = [[Math.abs(e[0] - e[1]), 2], [Math.abs(e[0] - e[2]), 1], [Math.abs(e[1] - e[2]), 0]];
+    const k = pairs.sort((p, q) => p[0] - q[0])[0][1];
+    a = [0, 0, 0];
+    a[k] = 1;
+    axisCache.set(body, a);
+  }
+  return a;
+}
+
+/**
+ * A section of an assembly on the planes of `sv` (drawviews.ts): each part cut on its own, the parts on the side the
+ * section takes away left out. A part marked `whole` (a screw, a pin, a shaft) whose center line lies along the
+ * plane is drawn whole, uncut and unhatched (ASME Y14.3); one cut across its center line is cut as any other. The
+ * cut faces of each part take a hatching style of their own, a different one from each part whose cut faces touch
+ * theirs; the cut faces of one part, wherever they lie, share a style. The lines are found on a mesh, as the views
+ * of an assembly are. Null when the plane cuts no part.
+ */
+export function assemblySection(items: PlacedBody[], sv: SectionView): SectionData | null {
+  if (!items.length) return null;
+  const shapes = items.map((i) => placed(i.body, i.pos, i.quat));
+  const made: any[] = [];
+  const tools: any[] = [];
+  let all: any = null;
+  try {
+    const boxes = shapes.map((s) => (s.quickBox ?? s.boundingBox).bounds as [V3, V3]);
+    const lo = [0, 1, 2].map((k) => Math.min(...boxes.map((b) => b[0][k]))) as V3;
+    const hi = [0, 1, 2].map((k) => Math.max(...boxes.map((b) => b[1][k]))) as V3;
+    const diag = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
+    const pl = sectionPlanes(sv, lo, hi);
+    const k = pl.axis;
+    const r = pl.runAxis;
+    const pad = 10 + diag;
+    const above = KEEP_ABOVE[sv.axis];
+    // One box for each leg takes away the side of its plane that the section does not keep.
+    const bounds = [lo[r] - pad, ...pl.walls, hi[r] + pad];
+    const away: [V3, V3][] = pl.legs.map((at, i) => {
+      const a: V3 = [lo[0] - pad, lo[1] - pad, lo[2] - pad];
+      const b: V3 = [hi[0] + pad, hi[1] + pad, hi[2] + pad];
+      if (above) b[k] = at;
+      else a[k] = at;
+      a[r] = bounds[i];
+      b[r] = bounds[i + 1];
+      return [a, b];
+    });
+    for (const [a, b] of away) tools.push(R.makeBox(a, b));
+    const sign = above ? -1 : 1;
+    const to2 = (q: V3): V2 => (sv.axis === "y" ? [q[0], q[2]] : sv.axis === "x" ? [q[1], q[2]] : [q[0], q[1]]);
+    const vec = (v: any): V3 => {
+      const out: V3 = [v.x, v.y, v.z];
+      v.delete?.();
+      return out;
+    };
+    const kept: any[] = [];
+    const cuts: { body: object; boundary: V2[][]; box: { x0: number; y0: number; x1: number; y1: number } }[] = [];
+    items.forEach((it, j) => {
+      const [blo, bhi] = boxes[j];
+      const meets = away.some(([a, b]) => [0, 1, 2].every((q) => blo[q] < b[q] && a[q] < bhi[q]));
+      if (!meets) return void kept.push(shapes[j]);
+      if (away.some(([a, b]) => [0, 1, 2].every((q) => a[q] <= blo[q] && bhi[q] <= b[q]))) return; // wholly taken away
+      if (it.whole && Math.abs(rotate(it.quat, ownAxis(it.body))[k]) < 0.5) return void kept.push(shapes[j]);
+      let half = shapes[j];
+      for (const t of tools) {
+        half = half.cut(t);
+        made.push(half);
+      }
+      const boundary: V2[][] = [];
+      for (const f of half.faces) {
+        if (f.geomType !== "PLANE") continue;
+        const n = vec(f.normalAt());
+        const c = vec(f.center);
+        if (Math.abs(n[k] - sign) > 1e-6) continue;
+        let leg = 0;
+        while (leg < pl.walls.length && c[r] > pl.walls[leg]) leg++;
+        if (Math.abs(c[k] - pl.legs[leg]) > 1e-6) continue;
+        for (const e of f.edges) {
+          const pts: V2[] = [];
+          const steps = e.geomType === "LINE" ? 1 : 32;
+          for (let i = 0; i <= steps; i++) pts.push(to2(vec(e.pointAt(i / steps))));
+          boundary.push(pts);
+        }
+      }
+      kept.push(half);
+      if (!boundary.length) return;
+      const xs = boundary.flat().map((q) => q[0]);
+      const ys = boundary.flat().map((q) => q[1]);
+      cuts.push({ body: it.body, boundary, box: { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) } });
+    });
+    if (!cuts.length || !kept.length) return null;
+    // A style for each part: the first that no part touching it has, the parts with the largest cut faces first.
+    const touch = 1e-3 * diag + 1e-6;
+    const near = (a: (typeof cuts)[number]["box"], b: (typeof cuts)[number]["box"]) => a.x0 <= b.x1 + touch && b.x0 <= a.x1 + touch && a.y0 <= b.y1 + touch && b.y0 <= a.y1 + touch;
+    const bodies = [...new Set(cuts.map((q) => q.body))];
+    const area = (b: object) => cuts.filter((q) => q.body === b).reduce((t, q) => t + (q.box.x1 - q.box.x0) * (q.box.y1 - q.box.y0), 0);
+    const styleOf = new Map<object, number>();
+    for (const b of bodies.sort((p, q) => area(q) - area(p))) {
+      const taken = new Set<number>();
+      for (const q of cuts) if (q.body !== b && styleOf.has(q.body) && cuts.some((m) => m.body === b && near(m.box, q.box))) taken.add(styleOf.get(q.body)!);
+      let st = 0;
+      while (taken.has(st) && st < HATCH_STYLES.length - 1) st++;
+      styleOf.set(b, st);
+    }
+    all = R.makeCompound(kept);
+    const fast = Math.max(0.005, 5e-5 * diag);
+    // A round edge seen edge-on (the top of the head of a screw drawn whole) comes as a flat polyline, which the sheet
+    // would drop: it is a line.
+    let prims = projectionPrimsFast(all, sv.axis === "y" ? "front" : sv.axis === "x" ? "left" : "bottom", fast).map((p) => {
+      if (p.t !== "poly") return p;
+      const xs = p.pts.map((q) => q[0]);
+      const ys = p.pts.map((q) => q[1]);
+      const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+      if (x1 - x0 >= 1e-6 && y1 - y0 >= 1e-6) return p;
+      return { t: "line" as const, a: [x0, y0] as V2, b: [x1, y1] as V2, ...(p.layer ? { layer: p.layer } : {}) };
+    });
+    const boundary = cuts.flatMap((q) => q.boundary);
+    // Step walls: lines along a wall inside the cut faces on both sides of it.
+    if (pl.walls.length) {
+      const d = 1e-3 * diag;
+      const along = (a: V2, b: V2, w: number) => Math.abs(a[0] - w) < 1e-6 * diag && Math.abs(b[0] - w) < 1e-6 * diag;
+      prims = prims.filter((p) => {
+        if (p.t !== "line") return true;
+        const w = pl.walls.find((x) => along(p.a, p.b, x));
+        if (w === undefined) return true;
+        const m: V2 = [(p.a[0] + p.b[0]) / 2, (p.a[1] + p.b[1]) / 2];
+        return !(insideLoops(boundary, [w - d, m[1]]) && insideLoops(boundary, [w + d, m[1]]));
+      });
+    }
+    return { axis: sv.axis, front: prims, boundary, cut: pl.legs[0], lo: lo[k], hi: hi[k], legs: pl.legs, walls: pl.walls, parts: cuts.map((q) => ({ boundary: q.boundary, style: styleOf.get(q.body)! })) };
+  } finally {
+    try {
+      all?.delete?.();
+      for (const t of tools) t.delete?.();
+      for (const m of made) m.delete?.();
+      for (const s of shapes) s.delete?.();
+    } catch {
+      /* memory is reclaimed with the worker */
+    }
+  }
+}
+
 /** Each solid, numbered, to tell one list of placed solids from another. */
 const solidIds = new WeakMap<object, number>();
 let nextSolidId = 1;
@@ -154,33 +314,78 @@ const solidId = (b: object): number => {
  * The assembly drawn last, kept while the drawing dialog draws it again with other settings: the whole as one shape
  * (its views are kept with it, see viewsOf in drawing.ts) and the balloon points of each numbering of the parts.
  */
-let lastDrawn: { sig: string; whole: any; balloons: Map<string, ReturnType<typeof isoAnchors>> } | null = null;
+let lastDrawn: { sig: string; whole: any; balloons: Map<string, ReturnType<typeof isoAnchors>>; details: Map<string, any>; sections: Map<string, SectionData | null> } | null = null;
+
+/** The placements `items` in their places as one shape, kept in `kept` under their signature (the caller does not delete it). */
+function keptShape(kept: Map<string, any>, items: PlacedBody[]): any {
+  const sig = items.map((i) => `${solidId(i.body)}@${i.pos.join(",")}/${i.quat.join(",")}`).join("|");
+  let shape = kept.get(sig);
+  if (!shape) {
+    // A few at most: the items drawn on sheets of their own.
+    if (kept.size >= 8) {
+      const [first, old] = kept.entries().next().value!;
+      kept.delete(first);
+      old.delete?.();
+    }
+    kept.set(sig, (shape = assemblyShape(items)));
+  }
+  return shape;
+}
+
+/**
+ * The settings of the sheet of an item drawn on its own: the four views of a new drawing at the largest scale that fits
+ * a sheet of the size of the assembly's, with the words of the title block of the assembly's.
+ */
+function itemSettings(st: ReturnType<typeof drawingOf>, size: string): Partial<DrawingSettings> {
+  return {
+    sheet: size as DrawingSettings["sheet"],
+    scale: "auto",
+    sheetCount: 1,
+    views: { front: true, top: true, right: true, left: false, back: false, bottom: false, iso: true },
+    autoViews: false,
+    gdt: false,
+    units: st.units,
+    decimals: st.decimals,
+    zones: st.zones,
+    number: st.number,
+    revision: st.revision,
+    drawnBy: st.drawnBy,
+    generalNotes: "",
+  };
+}
 
 /**
  * The drawing sheet of an assembly: the views of the whole, the parts list from `meta.assembly`, and one balloon
  * for each part that has an item number in `meta.assembly.itemOf`, aimed at the first instance in `items`.
  */
 export function assemblySheet(items: PlacedBody[], meta: PartMeta, settings?: Partial<DrawingSettings>): Sheet {
-  if (items.length > DRAWING_MAX_PARTS) throw new Error(drawingTooLarge(items.length));
+  const parts = items.filter((i) => !i.hardware).length;
+  if (parts > DRAWING_MAX_PARTS) throw new Error(drawingTooLarge(parts));
+  if (items.length > DRAWING_MAX_PLACED) throw new Error(drawingTooLarge(items.length, "assembly", true));
   // The whole hangs on the solids and their places alone; the lines of the parts list (`part`) change only the balloons.
   const sig = items.map((i) => `${solidId(i.body)}@${i.pos.join(",")}/${i.quat.join(",")}`).join("|");
   if (lastDrawn?.sig !== sig) {
     lastDrawn?.whole.delete?.();
+    for (const d of lastDrawn?.details.values() ?? []) d.delete?.();
     lastDrawn = null;
-    lastDrawn = { sig, whole: assemblyShape(items), balloons: new Map() };
+    lastDrawn = { sig, whole: assemblyShape(items), balloons: new Map(), details: new Map(), sections: new Map() };
   }
   const { whole } = lastDrawn;
+  // The exploded view: the isometric view and its balloons show the parts moved, the other views the parts in place.
+  const moved = items.some((i) => i.off) ? items.map((i) => (i.off ? { ...i, pos: [i.pos[0] + i.off[0], i.pos[1] + i.off[1], i.pos[2] + i.off[2]] as V3 } : i)) : null;
+  const iso = moved ? keptShape(lastDrawn.details, moved) : undefined;
   let m = meta;
   const asm = meta.assembly;
   if (asm?.itemOf) {
-    const key = JSON.stringify([asm.itemOf, items.map((i) => i.part ?? "")]);
+    const shown = moved ?? items;
+    const key = JSON.stringify([asm.itemOf, items.map((i) => i.part ?? ""), moved ? items.map((i) => i.off ?? 0) : 0]);
     let balloons = lastDrawn.balloons.get(key);
     if (!balloons) {
       const shapes: any[] = [];
       try {
-        const targets = items.flatMap((i) => (i.part !== undefined && asm.itemOf![i.part] !== undefined ? [{ part: i.part, item: asm.itemOf![i.part], shape: placed(i.body, i.pos, i.quat) }] : []));
+        const targets = shown.flatMap((i) => (i.part !== undefined && asm.itemOf![i.part] !== undefined ? [{ part: i.part, item: asm.itemOf![i.part], shape: placed(i.body, i.pos, i.quat) }] : []));
         for (const t of targets) shapes.push(t.shape); // one at a time: an assembly can have half a million
-        balloons = isoAnchors(whole, targets);
+        balloons = isoAnchors(iso ?? whole, targets);
       } finally {
         for (const sh of shapes) sh.delete?.();
       }
@@ -188,8 +393,46 @@ export function assemblySheet(items: PlacedBody[], meta: PartMeta, settings?: Pa
     }
     m = { ...meta, assembly: { ...asm, balloons } };
   }
-  // The views of an assembly are line drawings, without the shaded picture of a part drawing.
-  return drawingSheet(whole, m, settings, undefined, false);
+  // The views of an assembly are line drawings, without the shaded picture of a part drawing. A section is cut part by
+  // part, and kept while the dialog draws the sheet again.
+  const sections = lastDrawn.sections;
+  const section = (sv: SectionView): SectionData | null => {
+    const key = `${sv.axis}|${sv.offset}|${JSON.stringify(sv.steps ?? [])}|${items.map((i) => (i.whole ? 1 : 0)).join("")}`;
+    if (!sections.has(key)) {
+      if (sections.size >= 6) sections.delete(sections.keys().next().value!);
+      let sd: SectionData | null = null;
+      try {
+        sd = assemblySection(items, sv);
+      } catch {
+        sd = null;
+      }
+      sections.set(key, sd);
+    }
+    return sections.get(key)!;
+  };
+  const sheet = drawingSheet(whole, m, settings, undefined, false, { section, ...(iso ? { iso } : {}) });
+  const details = (asm?.details ?? []).map((d) => ({ d, own: items.filter((i) => d.ids.includes(i.id)) })).filter((x) => x.own.length);
+  if (!details.length) return sheet;
+  // Each item drawn again on a sheet of its own, larger, after the sheets of the assembly (and of its parts list).
+  // Those sheets show what they show: no dimension of theirs is hidden or moved in the dialog.
+  const st = drawingOf(settings);
+  const pages = sheetsOf(sheet);
+  for (const { d, own } of details) {
+    const shape = keptShape(lastDrawn!.details, own);
+    const one = drawingSheet(shape, { name: meta.name, assembly: { rows: [] }, cont: { label: `ITEM ${d.item}`, value: d.name } }, itemSettings(st, sheet.size), undefined, false);
+    for (const pg of sheetsOf(one)) {
+      pages.push({
+        ...pg,
+        prims: pg.prims.map(({ key: _key, grp: _grp, ...p }) => p as typeof pg.prims[number]),
+        dims: [],
+        hiddenDims: [],
+        handles: [],
+        frames: [],
+        images: [],
+      });
+    }
+  }
+  return joinSheets(pages);
 }
 
 /** One IGES file with every placed part as a solid in its place (IGES holds no names or colors of parts here). Native kernel only. */
