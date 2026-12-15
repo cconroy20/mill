@@ -162,7 +162,8 @@ function quatFromTo(a: V3, b: V3): Quat {
 export interface AsmDeps {
   viewer: Viewer;
   kernel: Kernel;
-  toast(msg: string, ms?: number): void;
+  /** A message at the bottom of the view; `working` for a message of work under way, which ends in dots that count up. */
+  toast(msg: string, ms?: number, working?: boolean): void;
   tb(icon: string, label: string, title: string, onClick: () => void, opts?: { active?: boolean; primary?: boolean; disabled?: boolean; iconOnly?: boolean }): HTMLButtonElement;
   /** The part document the part tools are working on. */
   currentPart(): PartDocument;
@@ -689,7 +690,7 @@ export class AssemblyUI {
         if (!part || stale) return;
         const json = keyOf(part);
         // A large assembly takes a while: say how far the build is.
-        if (todo > 3 && !done) this.deps.toast(`Building ${todo} parts`, 600000);
+        if (todo > 3 && !done) this.deps.toast(`Building ${todo} parts`, 600000, true);
         let result: BuildResult;
         try {
           result = await this.deps.kernel.buildPart(part.id, part.doc.features);
@@ -703,7 +704,7 @@ export class AssemblyUI {
           return;
         }
         this.built.set(part.id, { json, stamp: ++this.stamp, result });
-        if (todo > 3) this.deps.toast(`Built ${++done} of ${todo} parts`, 600000);
+        if (todo > 3) this.deps.toast(`Built ${++done} of ${todo} parts`, 600000, true);
       }
     };
     await Promise.all(Array.from({ length: Math.max(1, Math.min(this.deps.kernel.lanes, queue.length)) }, lane));
@@ -2594,7 +2595,7 @@ export class AssemblyUI {
     const began = performance.now();
     const reading = () => {
       const sec = Math.round((performance.now() - began) / 1000);
-      this.deps.toast(`Reading ${name}${size}${sec >= 3 ? `, ${sec} s so far` : ""}${megabytes > 100 ? ". A file of this size takes a few minutes" : ""}`, 600000);
+      this.deps.toast(`Reading ${name}${size}${sec >= 3 ? `, ${sec} s so far` : ""}${megabytes > 100 ? ". A file of this size takes a few minutes" : ""}`, 600000, true);
     };
     reading();
     const ticker = window.setInterval(reading, 1000);

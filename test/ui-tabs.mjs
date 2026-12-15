@@ -225,10 +225,23 @@ await step("a build that takes over a second shows its task under the view, with
   await settle(500);
   assert.equal(await busy(), null, "nothing shows for a short wait");
   await page.waitForFunction(() => document.querySelector("#busy.show"), null, { timeout: 3000 });
-  assert.equal(await busy(), "Building the part");
+  assert.equal(await busy(), "Building");
   assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector("#busy .dots"), "::after").animationName), "dots");
   await shot("tabs-busy");
   await page.waitForFunction(() => !document.querySelector("#busy.show"), null, { timeout: 30000 });
+  // The count of an assembly's build ends in dots that count up, in place of the task under the view: one message.
+  const Q = [0, 0, 0, 1];
+  const block = (name, w) => ({ format: "mill-part", version: 1, name, units: "mm", features: [
+    { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w, h: 10 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 5, op: "add" } ] });
+  const asm = { format: "mill-assembly", version: 1, name: "four", units: "mm",
+    parts: [1, 2, 3, 4].map((k) => ({ id: `p${k}`, name: `B${k}`, doc: block(`B${k}`, 10 * k) })),
+    instances: [1, 2, 3, 4].map((k) => ({ id: `i${k}`, part: `p${k}`, name: `B${k}:1`, pos: [0, 20 * k, 0], quat: Q })) };
+  await page.evaluate((text) => void window.mill.runCommand("open-document", { name: "four.millasm", text, path: null }), JSON.stringify(asm));
+  await page.waitForFunction(() => /^Built 1 of 4 parts$/.test(document.querySelector("#toast.show")?.textContent ?? ""), null, { timeout: 15000 });
+  const note = await page.evaluate(() => { const t = document.querySelector("#toast"); return { dots: t.classList.contains("dots"), anim: getComputedStyle(t, "::after").animationName, busy: document.querySelector("#busy").classList.contains("show") }; });
+  assert.deepEqual(note, { dots: true, anim: "dots", busy: false }, "the count has the dots, and the task under the view stays hidden");
+  await page.waitForFunction(() => window.mill.asm.built.size === 4 && !document.querySelector("#toast.show"), null, { timeout: 30000 });
   await page.evaluate(() => { window.mill.kernel.link = window.realLink; });
   await quiet();
 });

@@ -54,8 +54,8 @@ export const BUSY_AFTER_MS = 1000;
 
 /** The words for the task of a request; the start of the kernel has a word of its own. */
 const BUSY_TASKS: Record<string, string> = {
-  rebuild: "Building the part",
-  buildPart: "Building the parts",
+  rebuild: "Building",
+  buildPart: "Building",
   asmOverlaps: "Checking for overlaps",
   asmClearances: "Measuring the clearances",
   asmSTEP: "Writing the STEP file",

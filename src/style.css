@@ -314,14 +314,14 @@ input.slide::-moz-range-thumb { width: 11px; height: 11px; border-radius: 50%; b
 body:has(#topbar.snug) #viewbtns button, body:has(#topbar.snug) #assistwrap button { font-size: 12.5px; }
 #viewbtns button:hover, #assistwrap button:hover { background: var(--hover); color: var(--text); }
 
-/* Messages stand above the row of view buttons, which stays in reach. */
-#toast { position: absolute; bottom: 76px; left: 50%; transform: translate(-50%, 8px); background: rgba(17, 24, 39, 0.88); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); color: #fff; padding: 9px 16px; border-radius: 999px; opacity: 0; transition: opacity 0.2s, transform 0.2s; pointer-events: none; max-width: 70%; box-shadow: 0 10px 30px -8px rgba(15, 23, 42, 0.5); }
+/* Messages stand above the row of view buttons, which stays in reach: white glass like the panels. */
+#toast { position: absolute; bottom: 76px; left: 50%; transform: translate(-50%, 8px); background: rgba(255, 255, 255, 0.9); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass); color: var(--text); border: 1px solid var(--line); padding: 9px 16px; border-radius: 999px; opacity: 0; transition: opacity 0.2s, transform 0.2s; pointer-events: none; max-width: 70%; box-shadow: var(--shadow); }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 /* A task that takes a while: its name with dots that count up, above the row of view buttons. */
-#busy { position: absolute; bottom: 48px; left: 50%; transform: translate(-50%, 6px); z-index: 7; display: flex; align-items: center; gap: 8px; background: rgba(17, 24, 39, 0.82); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); color: #fff; font-size: 12.5px; padding: 6px 14px 6px 10px; border-radius: 999px; opacity: 0; transition: opacity 0.2s, transform 0.2s; pointer-events: none; white-space: nowrap; }
+#busy { position: absolute; bottom: 48px; left: 50%; transform: translate(-50%, 6px); z-index: 7; display: flex; align-items: center; gap: 8px; background: rgba(255, 255, 255, 0.9); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass); color: var(--text); border: 1px solid var(--line); box-shadow: var(--shadow); font-size: 12.5px; padding: 6px 14px 6px 10px; border-radius: 999px; opacity: 0; transition: opacity 0.2s, transform 0.2s; pointer-events: none; white-space: nowrap; }
 #busy.show { opacity: 1; transform: translate(-50%, 0); }
 body:has(#busy.show) #toast { bottom: 90px; }
-#busy .spinner { width: 11px; height: 11px; border-color: rgba(255, 255, 255, 0.3); border-top-color: #fff; }
+#busy .spinner { width: 11px; height: 11px; }
 /* Dots that count up after the words of a task under way. */
 .dots::after { content: ""; display: inline-block; width: 1.1em; text-align: left; animation: dots 1.2s infinite; }
 @keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }

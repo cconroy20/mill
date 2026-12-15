@@ -57,7 +57,7 @@ import {
   unplacePoint } from "./model.ts";
 import { download, evalLength, evalNumber, exprNames, fmtArea, fmtLen, fmtLenUnit, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow, scrollHint, setLengthUnit } from "./util.ts";
 import type { LengthUnit } from "./util.ts";
-import { busyKernel } from "./busy.ts";
+import { busyCovered, busyKernel } from "./busy.ts";
 import { newShapesState } from "./shapesui.ts";
 import { groundOf } from "./ground.ts";
 import type { RecognizedHole } from "./recognized.ts";
@@ -607,17 +607,23 @@ kernel.onTrouble = (msg) => toast(msg, 9000);
 kernel.onBusy = busyKernel;
 
 let toastTimer = 0;
-/** A short message at the bottom of the view; an empty message takes the message away. */
-function toast(msg: string, ms = 2600): void {
+/**
+ * A short message at the bottom of the view; an empty message takes the message away. A message of work under way
+ * (`working`) ends in dots that count up, and stands in for the task under the view (busy.ts).
+ */
+function toast(msg: string, ms = 2600, working = false): void {
   const el = $("toast");
-  if (!msg) {
-    clearTimeout(toastTimer);
-    return void el.classList.remove("show");
-  }
+  const hide = () => {
+    el.classList.remove("show", "dots");
+    busyCovered(false);
+  };
+  clearTimeout(toastTimer);
+  if (!msg) return hide();
   el.textContent = msg;
   el.classList.add("show");
-  clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => el.classList.remove("show"), ms);
+  el.classList.toggle("dots", working);
+  busyCovered(working);
+  toastTimer = window.setTimeout(hide, ms);
 }
 
 // ---------- tools ----------
