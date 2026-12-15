@@ -48,6 +48,10 @@ if [ "$1" != "--no-dist" ]; then
   node test/electron-geomcache.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-geomcache.log 2>&1; rc=$?
   tail -1 /tmp/mill-electron-geomcache.log
   note desktop-geometry-cache $rc
+  # A scaled model made with helpers in processes of their own: the same file as without them, and a helper that stops.
+  node test/electron-model.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-model.log 2>&1; rc=$?
+  tail -1 /tmp/mill-electron-model.log
+  note desktop-scaled-model $rc
   # The Claude box runs Claude Code with its tools: the steps shown, Stop, and a downloaded STEP file added (a stand-in for claude).
   node test/electron-claude.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-claude.log 2>&1; rc=$?
   tail -1 /tmp/mill-electron-claude.log

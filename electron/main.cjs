@@ -493,6 +493,45 @@ ipcMain.on("mill:kernel-once-stop", (ev, tag) => {
   host.stopped = true;
   host.kill();
 });
+// Helpers of a scaled model's export, each in a process of its own (src/modelhost.ts), so that each has a pool of
+// script memory of its own: the workers of a window share the pool of the window. The window hands the ports on to
+// the model worker. A helper ends when the worker closes its port, or goes away; a helper that stops before is
+// reported to the window by its place among the ports. At most 16, a convention of this program.
+ipcMain.on("mill:model-helpers", (ev, tag, count) => {
+  const script = path.join(__dirname, "host", "model-host.cjs");
+  const n = Math.max(0, Math.min(16, Math.floor(Number(count) || 0)));
+  const ports = [];
+  if (fs.existsSync(script)) {
+    for (let index = 0; index < n; index++) {
+      let child;
+      try {
+        child = utilityProcess.fork(script, [], { serviceName: "Mill model helper", stdio: ["ignore", "pipe", "pipe"] });
+      } catch (err) {
+        applog.line("main", `a helper of the model could not start: ${err?.stack || err}`);
+        break;
+      }
+      let last = "";
+      child.stdout?.on("data", (d) => process.stdout.write(d));
+      child.stderr?.on("data", (d) => {
+        process.stderr.write(d);
+        last = (last + String(d)).slice(-600);
+      });
+      child.on("exit", (code) => {
+        if (!code || quitting) return;
+        applog.line("main", `a helper of the model stopped, exit code ${code}${last.trim() ? `: ${last.trim()}` : ""}`);
+        try {
+          if (!ev.sender.isDestroyed()) ev.sender.send("mill:model-helper-exit", { tag, index, code });
+        } catch {
+          // a window that is closing
+        }
+      });
+      const { port1, port2 } = new MessageChannelMain();
+      child.postMessage({ type: "port" }, [port1]);
+      ports.push(port2);
+    }
+  }
+  ev.sender.postMessage("mill:model-helper-ports", { tag }, ports);
+});
 
 function createWindow() {
   // The window opens wide enough for the tool labels (about 1500 px) where the screen has the room.

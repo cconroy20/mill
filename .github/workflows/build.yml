@@ -88,8 +88,8 @@ jobs:
 
       - name: Build the interface
         run: node scripts/ci-run.mjs "interface build" npx vite build
-      - name: Build the kernel host
-        run: node scripts/ci-run.mjs "kernel host build" npx vite build --config vite.host.config.mjs
+      - name: Build the kernel host and the helpers of the scaled model
+        run: node scripts/ci-run.mjs "host build" npx vite build --config vite.host.config.mjs
 
       - name: Package (Mac)
         if: runner.os == 'macOS'
@@ -105,6 +105,7 @@ jobs:
           node scripts/ci-run.mjs "update check test" node test/electron-updates.mjs release/$dir/Mill.app/Contents/MacOS/Mill
           node scripts/ci-run.mjs "SolidWorks assembly test" node test/electron-sldasm.mjs release/$dir/Mill.app/Contents/MacOS/Mill
           node scripts/ci-run.mjs "geometry cache test" node test/electron-geomcache.mjs release/$dir/Mill.app/Contents/MacOS/Mill
+          node scripts/ci-run.mjs "scaled model test" node test/electron-model.mjs release/$dir/Mill.app/Contents/MacOS/Mill
           mkdir -p out
           ditto -c -k --sequesterRsrc --keepParent release/$dir/Mill.app out/Mill-${{ matrix.name }}.zip
       - name: Package (Linux)
@@ -120,6 +121,7 @@ jobs:
           node scripts/ci-run.mjs "update check test" xvfb-run -a node test/electron-updates.mjs "$(ls release/linux-unpacked/[Mm]ill | head -1)"
           node scripts/ci-run.mjs "SolidWorks assembly test" xvfb-run -a node test/electron-sldasm.mjs "$(ls release/linux-unpacked/[Mm]ill | head -1)"
           node scripts/ci-run.mjs "geometry cache test" xvfb-run -a node test/electron-geomcache.mjs "$(ls release/linux-unpacked/[Mm]ill | head -1)"
+          node scripts/ci-run.mjs "scaled model test" xvfb-run -a node test/electron-model.mjs "$(ls release/linux-unpacked/[Mm]ill | head -1)"
           mkdir -p out
           cp release/*.AppImage release/*.deb out/
       - name: Package (Windows)
@@ -137,6 +139,7 @@ jobs:
           node scripts/ci-run.mjs "desktop launch test" node test/electron-desktop.mjs release/win-unpacked/Mill.exe
           node scripts/ci-run.mjs "SolidWorks assembly test" node test/electron-sldasm.mjs release/win-unpacked/Mill.exe
           node scripts/ci-run.mjs "geometry cache test" node test/electron-geomcache.mjs release/win-unpacked/Mill.exe
+          node scripts/ci-run.mjs "scaled model test" node test/electron-model.mjs release/win-unpacked/Mill.exe
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item release/*.exe out/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -27,6 +27,18 @@ export const PRINTERS: Printer[] = [
   { id: "h2c", name: "Bambu Lab H2C", bed: [330, 320, 325] },
 ];
 
+/** The printer the 3D Print panel starts with: the Bambu Lab H2D, the printer in use here. A convention of this program. */
+export const DEFAULT_PRINTER = "h2d";
+
+/**
+ * The printer of saved print settings (version `v`), or DEFAULT_PRINTER. Settings saved before version 2 hold the P1S
+ * as the default of that time, not as a choice, and start from DEFAULT_PRINTER instead.
+ */
+export function savedPrinter(printer: unknown, v: unknown): string {
+  const chosen = (typeof v === "number" && v >= 2) || printer !== "p1s";
+  return chosen && PRINTERS.some((p) => p.id === printer) ? (printer as string) : DEFAULT_PRINTER;
+}
+
 /**
  * Defaults of the checks.
  *   supportAngle  Bambu Studio adds support under a surface that leans less than this from the horizontal

@@ -72,8 +72,8 @@ await step("the panel opens from Export, suggests the face for the bed, and repo
   assert.equal(ways.length, 6);
   assert.equal(ways[0], "Bottom (as modeled): no support");
   assert.match(ways[ways.length - 1], /^Top: support 15 cm²$/);
-  assert.equal(await page.inputValue('#printpanel select[data-key="print-printer"]'), "p1s");
-  assert.match(await line("size"), /Size on the bed 40 × 40 × 25 mm: inside the 256 × 256 × 250 mm of the Bambu Lab P1S/);
+  assert.equal(await page.inputValue('#printpanel select[data-key="print-printer"]'), "h2d");
+  assert.match(await line("size"), /Size on the bed 40 × 40 × 25 mm: inside the 350 × 320 × 325 mm of the Bambu Lab H2D/);
   assert.match(await line("support"), /No surface needs support/);
   await page.waitForFunction(() => /Thinnest wall/.test(document.querySelector('#printpanel [data-key="print-walls"]')?.textContent ?? ""), null, { timeout: 20000 });
   assert.match(await line("walls"), /Thinnest wall 5 mm$/);
@@ -106,6 +106,7 @@ await step("another face on the bed: the surfaces that need support turn orange,
   // The smaller printer still holds the part.
   await page.selectOption('#printpanel select[data-key="print-printer"]', "a1mini"); await settle(200);
   assert.match(await line("size"), /inside the 180 × 180 × 180 mm of the Bambu Lab A1 mini/);
+  // The steps that follow print on the P1S.
   await page.selectOption('#printpanel select[data-key="print-printer"]', "p1s"); await settle(200);
 });
 

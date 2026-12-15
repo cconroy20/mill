@@ -6,7 +6,7 @@ import { nearRel } from "./near.ts";
 import { Engine } from "../src/engine.ts";
 import { bedChoices, bedFrame, fitsBed, onBed, overhangArea, packPlates, wallCheck, withHoleClearance } from "../src/printcheck.ts";
 import { to3MFPlate } from "../src/meshexport.ts";
-import { PRINTERS, PRINT_DEFAULTS } from "../src/printers.ts";
+import { DEFAULT_PRINTER, PRINTERS, PRINT_DEFAULTS, savedPrinter } from "../src/printers.ts";
 import type { Feature } from "../src/model.ts";
 
 before(async () => {
@@ -159,4 +159,14 @@ test("a plate file holds each distinct part once and places each copy", () => {
   const at = (x: number, y: number) => [x * m[0] + y * m[3] + m[9], x * m[1] + y * m[4] + m[10]];
   assert.deepEqual(at(10, 5), [30, 16]);
   assert.deepEqual(at(0, 0), [35, 6]);
+});
+
+test("the panel starts on the H2D; settings saved before version 2 hold the P1S as the default of that time, not as a choice", () => {
+  assert.equal(DEFAULT_PRINTER, "h2d");
+  assert.deepEqual(PRINTERS.find((p) => p.id === DEFAULT_PRINTER)!.bed, [350, 320, 325]);
+  assert.equal(savedPrinter(undefined, undefined), "h2d");
+  assert.equal(savedPrinter("p1s", undefined), "h2d");
+  assert.equal(savedPrinter("p1s", 2), "p1s");
+  assert.equal(savedPrinter("a1mini", undefined), "a1mini");
+  assert.equal(savedPrinter("nonesuch", 2), "h2d");
 });

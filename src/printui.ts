@@ -11,7 +11,7 @@ import { bedChoices, bedFrame, bedLevel, fitsBed, onBed, overhangArea, wallCheck
 import type { BedChoice, WallCheck } from "./printcheck.ts";
 import type { PrintBuild } from "./printbuild.ts";
 import type { PrintChange, PrintChoices } from "./printmods.ts";
-import { PRINTERS, PRINT_DEFAULTS } from "./printers.ts";
+import { DEFAULT_PRINTER, PRINTERS, PRINT_DEFAULTS, savedPrinter } from "./printers.ts";
 import { fieldRow, fmtLen, fmtNum, getLengthUnit, h, numberInput, scrollHint } from "./util.ts";
 import type { Viewer } from "./viewer.ts";
 
@@ -57,7 +57,7 @@ const KEY = "mill-print";
 /** The print settings last used (printer, limits, changes for printing, file type), or the defaults. */
 export function loadSettings(): Settings {
   const d: Settings = {
-    printer: PRINTERS[0].id,
+    printer: DEFAULT_PRINTER,
     angle: PRINT_DEFAULTS.supportAngle,
     minWall: PRINT_DEFAULTS.minWall,
     minHole: PRINT_DEFAULTS.minHole,
@@ -74,7 +74,7 @@ export function loadSettings(): Settings {
     const s = JSON.parse(localStorage.getItem(KEY) ?? "{}");
     for (const k of ["angle", "minWall", "minHole", "clearance", "chamfer", "gap"] as const) if (typeof s[k] === "number" && isFinite(s[k]) && s[k] >= 0) d[k] = s[k];
     for (const k of ["teardrop", "bedEdges", "inserts", "fits"] as const) if (typeof s[k] === "boolean") d[k] = s[k];
-    if (PRINTERS.some((p) => p.id === s.printer)) d.printer = s.printer;
+    d.printer = savedPrinter(s.printer, s.v);
     if (s.format === "stl") d.format = "stl";
   } catch {
     // settings that cannot be read fall back to the defaults
@@ -82,7 +82,7 @@ export function loadSettings(): Settings {
   return d;
 }
 
-export const saveSettings = (set: Settings): void => localStorage.setItem(KEY, JSON.stringify(set));
+export const saveSettings = (set: Settings): void => localStorage.setItem(KEY, JSON.stringify({ ...set, v: 2 }));
 
 /** The changes the settings ask for. */
 export const printChoices = (set: Settings): PrintChoices => ({ teardrop: set.teardrop, bedEdges: set.bedEdges, inserts: set.inserts, chamfer: set.chamfer, angle: set.angle, clearance: set.clearance });

@@ -13,6 +13,9 @@ ipcRenderer.on("mill:kernel-once-port", (ev, info) => {
   window.postMessage({ millKernelOnce: true, tag: info && info.tag, native: !!(info && info.native) }, "*", ev.ports || []);
 });
 ipcRenderer.on("mill:kernel-once-exit", (ev, info) => window.postMessage({ millKernelOnceExit: true, tag: info && info.tag, code: info && info.code, memory: info && info.memory }, "*"));
+// The ports of the helpers of a scaled model's export, each a process of its own, and the word that a helper stopped.
+ipcRenderer.on("mill:model-helper-ports", (ev, info) => window.postMessage({ millModelHelpers: true, tag: info && info.tag }, "*", ev.ports || []));
+ipcRenderer.on("mill:model-helper-exit", (ev, info) => window.postMessage({ millModelHelperExit: true, tag: info && info.tag, index: info && info.index, code: info && info.code }, "*"));
 
 contextBridge.exposeInMainWorld("millNative", {
   platform: process.platform,
@@ -21,6 +24,7 @@ contextBridge.exposeInMainWorld("millNative", {
   kernelConnect: () => ipcRenderer.send("mill:kernel-connect"),
   kernelOnce: (tag, memoryGB) => ipcRenderer.send("mill:kernel-once", tag, memoryGB),
   kernelOnceStop: (tag) => ipcRenderer.send("mill:kernel-once-stop", tag),
+  modelHelpers: (tag, count) => ipcRenderer.send("mill:model-helpers", tag, count),
   save: (opts) => ipcRenderer.invoke("mill:save", opts),
   setTitle: (opts) => ipcRenderer.invoke("mill:set-title", opts),
   setUnits: (u) => ipcRenderer.send("mill:units", u),

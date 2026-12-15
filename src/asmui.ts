@@ -220,14 +220,84 @@ export function purchaseRules(): PurchaseRules {
  * The helpers of the model worker on cores of their own (modelpool.ts), and the number of triangles from which a piece's
  * tests are shared among them. The helpers number two fewer than the cores, so that the window and the other programs
  * keep cores of their own, and at most 8; meshes of fewer than 200,000 triangles take less time than handing them over.
+ * In the desktop app (`apart`) each helper is a process of its own (modelhost.ts). In a browser the helpers are workers
+ * of the window, and a window and its workers draw their script memory from one pool (4 GB in Chromium): a window that
+ * already holds more than HELPERS_ROOM leaves the helpers too little, and the model worker works by itself.
  * Conventions of this program; tests set others.
  */
-function modelHelpers(): { helpers: number; from: number } {
+function modelHelpers(apart: boolean): { helpers: number; from: number } {
   const n = Number(localStorage.getItem("mill-model-helpers") ?? NaN);
   const from = Number(localStorage.getItem("mill-parallel-from") ?? NaN);
+  const used = (performance as any).memory?.usedJSHeapSize ?? 0;
   return {
-    helpers: Number.isFinite(n) && n >= 0 ? Math.floor(n) : Math.max(0, Math.min(8, (navigator.hardwareConcurrency || 2) - 2)),
+    helpers: Number.isFinite(n) && n >= 0 ? Math.floor(n) : !apart && used > HELPERS_ROOM ? 0 : Math.max(0, Math.min(8, (navigator.hardwareConcurrency || 2) - 2)),
     from: Number.isFinite(from) && from >= 0 ? from : 200000,
+  };
+}
+
+/** The most script memory a window may hold for the model worker to start helpers as workers (bytes). A convention of this program. */
+const HELPERS_ROOM = 1.5e9;
+
+/** How long the desktop app may take to start the helper processes (ms). A convention of this program. */
+const HELPERS_WAIT = 10000;
+
+let helpersTag = 0;
+
+/**
+ * `count` helpers of the model worker, each in a process of the desktop app (modelhost.ts). `ports` settles with the
+ * ports to the helpers, or with none where the app starts none within HELPERS_WAIT. `onStop` hears of a helper that
+ * stopped, by its place among the ports. `close` ends the helpers whose ports stayed with the window, or have yet to
+ * arrive.
+ */
+function helperProcesses(count: number, start: (tag: number, count: number) => void): { ports: Promise<MessagePort[]>; onStop(f: (index: number, code: number) => void): void; handed: () => void; close: () => void } {
+  const tag = ++helpersTag;
+  let held: MessagePort[] = [];
+  let settled = false;
+  let arrived = false;
+  let closed = false;
+  // The helpers that stopped before anyone listened, told to the first to listen.
+  const early: [number, number][] = [];
+  let heard: (index: number, code: number) => void = (index, code) => void early.push([index, code]);
+  let settle!: (ports: MessagePort[]) => void;
+  const ports = new Promise<MessagePort[]>((resolve) => (settle = resolve));
+  const timer = setTimeout(() => {
+    settled = true;
+    settle([]);
+  }, HELPERS_WAIT);
+  const onWindow = (ev: MessageEvent) => {
+    const d = ev.data;
+    if (d?.millModelHelpers && d.tag === tag) {
+      arrived = true;
+      // Ports that arrive too late, or after the export ended, are closed, which ends their processes.
+      if (settled) {
+        for (const p of ev.ports) p.close();
+        if (closed) window.removeEventListener("message", onWindow);
+        return;
+      }
+      clearTimeout(timer);
+      settled = true;
+      held = [...ev.ports];
+      settle(held);
+    } else if (d?.millModelHelperExit && d.tag === tag) heard(d.index, d.code);
+  };
+  window.addEventListener("message", onWindow);
+  start(tag, count);
+  return {
+    ports,
+    onStop(f) {
+      heard = f;
+      for (const [index, code] of early.splice(0)) f(index, code);
+    },
+    handed: () => (held = []),
+    close() {
+      clearTimeout(timer);
+      settled = true;
+      closed = true;
+      // Ports yet to arrive are closed as they arrive.
+      if (arrived) window.removeEventListener("message", onWindow);
+      for (const p of held) p.close();
+      held = [];
+    },
   };
 }
 
@@ -3543,6 +3613,7 @@ export class AssemblyUI {
       if (status) this.deps.toast(`${status} (${elapsed()})`, 600000);
     };
     let tick: ReturnType<typeof setInterval> | undefined;
+    let apart: ReturnType<typeof helperProcesses> | undefined;
     const quiet = () => {
       clearInterval(tick);
       tick = undefined;
@@ -3558,6 +3629,10 @@ export class AssemblyUI {
         this.renderInspector();
       }
       tick = setInterval(() => say(), 1000);
+      // The desktop app starts the helpers of the model worker as processes now, while the parts are meshed.
+      const bridge = (window as any).millNative as { modelHelpers?: (tag: number, count: number) => void } | undefined;
+      const want = modelHelpers(!!bridge?.modelHelpers);
+      if (bridge?.modelHelpers && want.helpers) apart = helperProcesses(want.helpers, bridge.modelHelpers);
       // The meshes of parts for the model: a part much smaller than the model's tolerance asks for is meshed again from
       // its solid, a few at a time, for a lighter mesh; the others, and a part with no solid, keep the mesh shown. The
       // desktop app meshes as many batches at once as it has helper kernels.
@@ -3599,7 +3674,10 @@ export class AssemblyUI {
       const base = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
       const ratio = fmtNum(plan.ratio, 2);
       const file = `${base}-model-1to${ratio}.3mf`;
-      // The pieces and the file are made in a worker, so that the window stays responsive.
+      // The pieces and the file are made in a worker, so that the window stays responsive. Helpers that are not
+      // processes of the desktop app are workers of the model worker.
+      const ports = apart ? await apart.ports : [];
+      const helpers = ports.length ? 0 : modelHelpers(false).helpers;
       const worker = new Worker(new URL("./modelworker.ts", import.meta.url), { type: "module" });
       let out: { pieces: NonNullable<AsmPrintState["pieces"]>; plates: number; data: ArrayBuffer; dropped: number; cut: { pieces: number; sections: number }; joined: number; bars: number };
       try {
@@ -3615,7 +3693,10 @@ export class AssemblyUI {
             else reject(new Error(r.message));
           };
           worker.onerror = (ev) => reject(new Error(ev.message || "The model could not be made"));
-          worker.postMessage({ job, bed: [printer.bed[0], printer.bed[1]], title: `${asm.name || "Assembly"} at 1:${ratio}`, ...modelHelpers() });
+          worker.postMessage({ job, bed: [printer.bed[0], printer.bed[1]], title: `${asm.name || "Assembly"} at 1:${ratio}`, helpers, from: want.from, ports }, ports);
+          apart?.handed();
+          // After the job, so that the worker knows the helpers by then.
+          apart?.onStop((index, code) => worker.postMessage({ kind: "stopped", index, code }));
         });
       } finally {
         worker.terminate();
@@ -3654,6 +3735,7 @@ export class AssemblyUI {
       this.deps.toast(String(err?.message ?? err), 5200);
     } finally {
       quiet();
+      apart?.close();
       if (st) st.busy = false;
       if (this.printing) this.renderInspector();
     }

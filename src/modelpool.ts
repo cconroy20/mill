@@ -33,11 +33,12 @@ export interface ModelHelp {
 const TASKS_EACH = 32;
 
 /**
- * The most triangles of parts being made lighter at one time, across the helpers, unless one part alone has more. The
- * workers of a window share one pool of memory for their scripts (4 GB in Chromium), and making a part lighter takes
- * approximately 450 bytes of that memory for each triangle (measured on a ball of 638,400 triangles), so that eight
- * large parts at once could exhaust the pool of a window that already holds a large assembly. The corners of an
- * outline count as a sixteenth of a triangle each. Conventions of this program.
+ * The most triangles of parts being made lighter at one time, across the helpers, unless one part by itself has more.
+ * Making a part lighter takes approximately 450 bytes of script memory for each triangle (measured on a ball of 638,400
+ * triangles). The workers of a window share one pool of that memory (4 GB in Chromium), so that eight large parts at
+ * once could exhaust the pool of a window that already holds a large assembly. Helpers in processes of their own (the
+ * desktop app) each have a pool of their own; there the budget keeps the memory of the computer free for the window.
+ * The corners of an outline count as a sixteenth of a triangle each. Conventions of this program.
  */
 const LIGHT_BUDGET = 1_000_000;
 const POINTS_PER_TRIANGLE = 16;
@@ -45,9 +46,12 @@ const POINTS_PER_TRIANGLE = 16;
 /** What the pool needs of a worker; the tests give helpers of their own that run in place. */
 export type HelperWorker = Pick<Worker, "postMessage" | "terminate"> & { onmessage: ((ev: MessageEvent) => void) | null; onerror: ((ev: ErrorEvent) => void) | null };
 
-/** A pool of `n` helpers sharing meshes of at least `from` triangles. */
-export function modelPool(n: number, from: number, start: () => HelperWorker = () => new Worker(new URL("./modelhelper.ts", import.meta.url), { type: "module" })): ModelHelp {
-  const helpers = Array.from({ length: n }, start);
+/**
+ * A pool of `n` helpers sharing meshes of at least `from` triangles. `start` gives the k-th helper: by default a worker
+ * (modelhelper.ts); in the desktop app, a process behind a port (modelworker.ts).
+ */
+export function modelPool(n: number, from: number, start: (k: number) => HelperWorker = () => new Worker(new URL("./modelhelper.ts", import.meta.url), { type: "module" })): ModelHelp {
+  const helpers = Array.from({ length: n }, (_, k) => start(k));
   let seq = 0;
   const waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   let broken: Error | null = null;
