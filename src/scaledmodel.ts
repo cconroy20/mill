@@ -17,6 +17,7 @@ import { principal } from "./massprops.ts";
 import type { Tensor6 } from "./massprops.ts";
 import type { V3 } from "./model.ts";
 import { bedFrame, fitsBed, onBed, overhangArea } from "./printcheck.ts";
+import { slabCuts, supportProfile } from "./support.ts";
 import type { Mesh } from "./printcheck.ts";
 
 export interface ModelSettings {
@@ -42,6 +43,8 @@ export interface ModelSettings {
   outlineSize: number;
   /** The parts that cannot be seen from outside their piece are left out, other than those that hold the rest together (skin.ts). */
   skin: boolean;
+  /** A piece that needs much support may be cut across into flat slabs that need less (support.ts). */
+  slabs: boolean;
   /** A scale bar prints with the pieces, its band at most `barFraction` of the width of the bed (scalebar.ts). */
   bar: boolean;
   barFraction: number;
@@ -57,7 +60,7 @@ export interface ModelSettings {
  * that the lines on either side come close to closing as they print.
  * barFraction, one half, is a convention of this program: a bar long enough to read, short enough to share a plate.
  */
-export const MODEL_DEFAULTS: ModelSettings = { fit: true, ratio: 20, minSize: 2, thicken: true, minWall: 0.8, bought: true, joiners: true, fill: true, gap: 0.4, pieces: "groups", outline: true, outlineSize: 5, skin: true, bar: true, barFraction: 0.5 };
+export const MODEL_DEFAULTS: ModelSettings = { fit: true, ratio: 20, minSize: 2, thicken: true, minWall: 0.8, bought: true, joiners: true, fill: true, gap: 0.4, pieces: "groups", outline: true, outlineSize: 5, skin: true, slabs: true, bar: true, barFraction: 0.5 };
 
 /**
  * An outline stands for a sub-assembly only if it is compact: the volume of the hull at most this many times the
@@ -962,9 +965,15 @@ export interface LaidPiece {
   /** The mesh in the frame of the bed, with its corner at the origin, and its size along X, Y and Z. */
   mesh: Mesh;
   size: V3;
-  /** The area that needs support (mm², at the scale of the model), and whether the piece fits the room on the bed. */
+  /**
+   * The area that needs support (mm², at the scale of the model), the volume of the support (mm³, after the cuts), and
+   * whether the piece fits the room on the bed.
+   */
   overhang: number;
+  support: number;
   fits: boolean;
+  /** The heights above the bed of the cuts into flat slabs, from the bottom up; none where the piece prints whole. */
+  cuts: number[];
 }
 
 /** The area of the triangles that lie on the bed when the mesh is laid with `down` toward it (within 0.05 mm of the bed). */
@@ -1071,29 +1080,68 @@ const ON_BED = 0.02;
 const REST = 4;
 
 /**
- * Lay a piece on the bed: on a side of the assembly's box or on one of the largest flat areas of the piece, choosing
- * a way that fits the room on the bed, rests on the bed, and needs the least support (then the lowest print, then the
- * largest contact with the bed). `open` is the share of each triangle on the outer surface (openShare), where found
- * already.
+ * The ways down a piece may be laid: the sides of the assembly's box, then the outward normals of the largest flat areas
+ * of the piece. `open` is the share of each triangle on the outer surface (openShare).
  */
-export function layPiece(mesh: Mesh | ShellMesh, room: V3, angle: number, open = openShare(mesh)): LaidPiece {
+export function layDowns(mesh: Mesh | ShellMesh, open: Float32Array | null): V3[] {
   const downs: V3[] = [];
   const add = (v: V3) => {
     if (!downs.some((o) => o[0] * v[0] + o[1] * v[1] + o[2] * v[2] > 1 - 1e-6)) downs.push(v);
   };
   for (const v of [[0, 0, -1], [0, 0, 1], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]] as V3[]) add(v);
   for (const n of flatNormals(mesh, 12, open)) add(n);
-  const tried = downs.map((d) => {
+  return downs;
+}
+
+/** The support of a piece laid with `down` toward the bed: as laid, or after the cuts into flat slabs (support.ts). */
+export interface SupportPlan {
+  /** The volume of support (mm³), the score of the plan (the support plus the penalty for the bits), and the cuts. */
+  support: number;
+  score: number;
+  cuts: number[];
+}
+
+/** The support plan of one way down: with `slabs`, the cuts into flat slabs, where the piece fits the room that way. */
+export function supportPlan(mesh: Mesh | ShellMesh, down: V3, angle: number, room: V3, slabs: boolean): SupportPlan {
+  const fits = fitsBed(bedFrame(mesh, down, [0, 0]).size, [room[0], room[1], room[2]]);
+  const profile = supportProfile(mesh, down, angle);
+  const plan = slabs && fits ? slabCuts(profile) : null;
+  return plan ? { support: plan.volume, score: plan.score, cuts: plan.at } : { support: profile.volume, score: profile.volume, cuts: [] };
+}
+
+/**
+ * Lay a piece on the bed: on a side of the assembly's box or on one of the largest flat areas of the piece (layDowns),
+ * choosing a way that fits the room on the bed, rests on the bed, and needs the least support (support.ts; then the
+ * least area to support, the lowest print, and the largest contact with the bed). With `slabs`, a piece that fits may be
+ * cut across into flat slabs that need less support, each bit printed apart counted as SLAB_PENALTY of support; the cuts
+ * come back with the piece laid whole. `open` is the share of each triangle on the outer surface (openShare), where
+ * found already; `plans`, the support plan of each way down of layDowns, where found already (by helpers).
+ */
+export function layPiece(mesh: Mesh | ShellMesh, room: V3, angle: number, open = openShare(mesh), slabs = false, plans?: SupportPlan[]): LaidPiece {
+  const downs = layDowns(mesh, open);
+  const tried = downs.map((d, k) => {
     const frame = bedFrame(mesh, d, [0, 0]);
-    return { down: d, size: frame.size, fits: fitsBed(frame.size, [room[0], room[1], room[2]]), overhang: supportArea(mesh, d, angle, open), contact: contactArea(mesh, d, open) };
+    const plan = plans?.[k] ?? supportPlan(mesh, d, angle, room, slabs);
+    return {
+      down: d,
+      size: frame.size,
+      fits: fitsBed(frame.size, [room[0], room[1], room[2]]),
+      support: plan.support,
+      score: plan.score,
+      cuts: plan.cuts,
+      overhang: supportArea(mesh, d, angle, open),
+      contact: contactArea(mesh, d, open),
+    };
   });
-  const most = tried.reduce((a, o) => Math.max(a, o.overhang), 1);
-  // Areas within half a percent of the largest count as equal, so that rounding does not decide the order.
-  const band = (o: { overhang: number }) => Math.round((o.overhang / most) * 200);
+  // Amounts within half a percent of the largest count as equal, so that rounding does not decide the order.
+  const most = tried.reduce((a, o) => Math.max(a, o.score), 1);
+  const widest = tried.reduce((a, o) => Math.max(a, o.overhang), 1);
+  const band = (o: { score: number }) => Math.round((o.score / most) * 200);
+  const areaBand = (o: { overhang: number }) => Math.round((o.overhang / widest) * 200);
   const rests = (o: { contact: number }) => Number(o.contact >= REST);
-  tried.sort((a, b) => Number(b.fits) - Number(a.fits) || rests(b) - rests(a) || band(a) - band(b) || a.size[2] - b.size[2] || b.contact - a.contact);
+  tried.sort((a, b) => Number(b.fits) - Number(a.fits) || rests(b) - rests(a) || band(a) - band(b) || areaBand(a) - areaBand(b) || a.size[2] - b.size[2] || b.contact - a.contact);
   const best = tried[0];
   // The piece with its corner at the origin: a bed of the size of the piece itself.
   const frame = bedFrame(mesh, best.down, [best.size[0], best.size[1]]);
-  return { down: best.down, mesh: onBed(mesh, frame), size: frame.size, overhang: best.overhang, fits: best.fits };
+  return { down: best.down, mesh: onBed(mesh, frame), size: frame.size, overhang: best.overhang, support: best.support, fits: best.fits, cuts: best.cuts };
 }

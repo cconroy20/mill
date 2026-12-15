@@ -1,8 +1,8 @@
 // A helper of the model worker (modelworker.ts), one of several on cores of their own (modelpool.ts). The helper makes
 // the meshes of parts and outlines lighter, and shares the tests of a large piece with the other helpers: which shells
 // touch (touch.ts, joinPairs and touchPairs), how much of each triangle lies buried in another shell (touch.ts,
-// buriedRange), and how much of each shell is seen from outside (skin.ts, seenShells). Each result equals the one the
-// model worker would find by itself. Messages are handled in the order they come, each
+// buriedRange), how much of each shell is seen from outside (skin.ts, seenShells), and the support of each way down
+// (scaledmodel.ts, supportPlan). Each result equals the one the model worker would find by itself. Messages are handled in the order they come, each
 // answered with { id, out } or { id, error }:
 //   { kind: "part", key, mesh, stretch, tol }: the part's mesh welded, thickened and made lighter.
 //   { kind: "outline", key, corners, scale, wall, tol }: the outline's mesh, made lighter; `corners` holds the corners
@@ -14,10 +14,11 @@
 //     be buried.
 //   { kind: "touch", pairs, r }: every pair of shells among `pairs` that touch (touchPairs).
 //   { kind: "seen", from, to }: how much of each shell is seen from the views `from` up to `to` of SKIN_VIEWS.
+//   { kind: "plan", down, angle, room, slabs }: the support plan of the mesh laid with `down` toward the bed.
 //   { kind: "drop" }: the mesh dropped. No answer.
 // The tasks (modelHelper) run apart from a worker too, for the tests.
 import { lighten, lightenReady } from "./lighten.ts";
-import { outlineStretched, thickened, welded } from "./scaledmodel.ts";
+import { outlineStretched, supportPlan, thickened, welded } from "./scaledmodel.ts";
 import type { Stretch } from "./scaledmodel.ts";
 import { convexHull } from "./hull.ts";
 import { buriedRange, joinPairs, shellBox, touchPairs } from "./touch.ts";
@@ -87,6 +88,8 @@ export function modelHelper(): (msg: any) => { reply: object; transfer: ArrayBuf
         const out = seenShells(mesh!, shells, msg.from, msg.to);
         return { out, transfer: [out.buffer as ArrayBuffer] };
       }
+      case "plan":
+        return { out: supportPlan({ positions: mesh!.positions, indices: mesh!.indices, shells: shells.map((s) => ({ ...s, name: "" })) }, msg.down, msg.angle, msg.room, msg.slabs), transfer: [] };
       case "drop":
         mesh = null;
         shells = [];

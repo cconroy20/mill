@@ -3,10 +3,10 @@
 // cores to start as workers (modelpool.ts; 0 for none), `ports` the ports to helpers in processes of their own
 // (modelhost.ts; the desktop app), used in place of workers, and `from` the number of triangles from which a piece's
 // tests are shared. Out: { kind: "progress", piece, of, step } as each piece and each step of a piece begins (a
-// ModelStep, or "file" as the file is written), then { kind: "done", pieces, plates, data, dropped, cut, joined, bars,
-// hidden } (the pieces without their meshes, the number of parts in the small loose pieces left out, the pieces cut
-// into sections, the hardware and small parts kept where they join others, the bars across gaps, and the placements and
-// outlines left out as hidden inside their pieces) or
+// ModelStep, or "file" as the file is written), then { kind: "done", pieces, plates, data, dropped, cut, slabbed,
+// joined, bars, hidden } (the pieces without their meshes, the number of parts in the small loose pieces left out, the
+// pieces cut into sections, the pieces cut across into flat slabs, the hardware and small parts kept where they join
+// others, the bars across gaps, and the placements and outlines left out as hidden inside their pieces) or
 // { kind: "error", message }. Along the way the worker may post { kind: "need", parts } for the meshes of joiners that
 // may join two solids; the window answers { kind: "meshes", meshes }. The window reports a helper process that stopped
 // with { kind: "stopped", index, code }, `index` the helper's place among the ports; the work of the helpers that stop
@@ -63,14 +63,14 @@ self.onmessage = async (ev: MessageEvent) => {
     help = undefined;
   }
   try {
-    const { made, dropped, cut, joined, bars, hidden } = await makePieces(job, (piece, of, step) => self.postMessage({ kind: "progress", piece, of, step }), need, help);
+    const { made, dropped, cut, slabbed, joined, bars, hidden } = await makePieces(job, (piece, of, step) => self.postMessage({ kind: "progress", piece, of, step }), need, help);
     // The helpers stop before the file is written, which they take no part in.
     help?.close();
     if (job.bar) made.push({ ...job.bar, fits: true, loose: false });
     self.postMessage({ kind: "progress", piece: job.pieces.length, of: job.pieces.length, step: "file" });
     const { data, plates } = await modelFile(made, bed, title);
     const pieces = made.map((m) => ({ name: m.name, size: m.size, fits: m.fits, loose: m.loose }));
-    self.postMessage({ kind: "done", pieces, plates, data, dropped, cut, joined, bars, hidden }, { transfer: [data] });
+    self.postMessage({ kind: "done", pieces, plates, data, dropped, cut, slabbed, joined, bars, hidden }, { transfer: [data] });
   } catch (err: any) {
     self.postMessage({ kind: "error", message: String(err?.message ?? err) });
   } finally {

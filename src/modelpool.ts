@@ -4,7 +4,8 @@
 import { groupsOf, nearPairs, shellBox } from "./touch.ts";
 import type { Shell } from "./touch.ts";
 import type { Mesh } from "./printcheck.ts";
-import type { Stretch } from "./scaledmodel.ts";
+import type { Stretch, SupportPlan } from "./scaledmodel.ts";
+import type { V3 } from "./model.ts";
 import { SKIN_VIEWS } from "./skin.ts";
 
 /** The work makePieces hands to helpers, each answer equal to the one makePieces would find by itself. */
@@ -30,6 +31,8 @@ export interface ModelHelp {
   seen(m: Mesh, shells: Shell[]): Promise<Float64Array>;
   /** Of the pairs of shells (i, j in turn), those that touch: touchPairs(m, shells, boxes, r, pairs). */
   touch(m: Mesh, shells: Shell[], pairs: Int32Array, r: number): Promise<Int32Array>;
+  /** The support plan of each way down: supportPlan(m, down, angle, room, slabs), a way down to a task. */
+  plan(m: Mesh, shells: Shell[], downs: V3[], angle: number, room: V3, slabs: boolean): Promise<SupportPlan[]>;
   /** The helpers stopped. */
   close(): void;
 }
@@ -244,6 +247,20 @@ export function modelPool(n: number, from: number, start: (k: number) => HelperW
         drop();
       }
       return Int32Array.from(found);
+    },
+    async plan(m, shells, downs, angle, room, slabs) {
+      const out: SupportPlan[] = [];
+      load(m, shells);
+      try {
+        await share<SupportPlan>(
+          downs.length,
+          (k) => ({ msg: { kind: "plan", down: downs[k], angle, room, slabs } }),
+          (k, got) => (out[k] = got),
+        );
+      } finally {
+        drop();
+      }
+      return out;
     },
     close() {
       for (const w of helpers) w.terminate();

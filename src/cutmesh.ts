@@ -1,5 +1,5 @@
-// A piece of a scaled model too large for the bed, cut into slabs that fit: each closed shell of the piece is cut by a
-// plane, with both halves closed again by a flat cap. The cut edges of a shell form closed loops on the plane; a
+// A piece of a scaled model too large for the bed, cut into slabs that fit, or cut across into flat slabs that need less
+// support (support.ts): each closed shell of the piece is cut by a plane, with both halves closed again by a flat cap. The cut edges of a shell form closed loops on the plane; a
 // loop that runs counterclockwise about the plane's normal bounds a cap, one that runs clockwise bounds a hole in a cap
 // (Earcut, through three.js, fills each cap). Pure module.
 
@@ -271,5 +271,26 @@ export function cutToFit(m: ShellMesh, room: V3, round = 0): ShellMesh[] {
     rest = above;
   }
   if (rest.indices.length) out.push(...cutToFit(rest, room, round + 1));
+  return out;
+}
+
+/**
+ * The piece cut across into flat slabs at `heights` above the bed (from the bottom up), with `down` toward the bed: the
+ * slabs from the bed up, each closed by flat faces at the cuts. A slab the cuts leave empty is left out.
+ */
+export function cutAcross(m: ShellMesh, down: V3, heights: number[]): ShellMesh[] {
+  const l = Math.hypot(...down);
+  const d: V3 = [down[0] / l, down[1] / l, down[2] / l];
+  let bed = -Infinity;
+  for (let i = 0; i < m.positions.length; i += 3) bed = Math.max(bed, m.positions[i] * d[0] + m.positions[i + 1] * d[1] + m.positions[i + 2] * d[2]);
+  const out: ShellMesh[] = [];
+  let rest = m;
+  for (const h of heights) {
+    // The half toward the bed is the slab below the cut.
+    const { below, above } = cutShells(rest, d, bed - h);
+    if (above.indices.length) out.push(above);
+    rest = below;
+  }
+  if (rest.indices.length) out.push(rest);
   return out;
 }
