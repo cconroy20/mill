@@ -3782,11 +3782,27 @@ export class AssemblyUI {
     return { items, unitOf, massG: items.length ? massG : undefined, hasSubs: subs.length > 0 };
   }
 
-  /** The parts list and balloons of the sheet: the items, with the part numbers and descriptions set on the drawing. */
+  /**
+   * The parts list of the sub-assembly `groupId` on the sheet where an assembly drawing shows the sub-assembly on its
+   * own, as the drawing of the sub-assembly lists its parts, and the line of that list of each placement `ids`.
+   */
+  private subassemblyList(groupId: string, ids: string[]): { rows: AsmSheetInfo["rows"]; of: Record<string, number> } {
+    const gs = this.asm?.groups?.find((g) => g.id === groupId)?.drawing;
+    const sub = this.drawingScope(groupId, !!gs?.subassembliesAsParts);
+    const list = this.drawingList(sub.items, gs);
+    const of: Record<string, number> = {};
+    for (const id of ids) {
+      const n = list.itemOf?.[sub.unitOf.get(id) ?? ""];
+      if (n !== undefined) of[id] = n;
+    }
+    return { rows: list.rows, of };
+  }
+
+  /** The parts list and balloons of the sheet: the items, with the part numbers, descriptions and quantities set on the drawing. */
   private drawingList(items: DrawingItem[], s: Partial<DrawingSettings> | undefined): AsmSheetInfo {
     const set = s?.items ?? {};
     return {
-      rows: items.map((it) => ({ item: it.item, number: set[it.part]?.number?.trim() || it.number, name: set[it.part]?.name?.trim() || it.name, qty: it.qty, material: it.material })),
+      rows: items.map((it) => ({ item: it.item, number: set[it.part]?.number?.trim() || it.number, name: set[it.part]?.name?.trim() || it.name, qty: it.qty, ...(set[it.part]?.qty?.trim() ? { qtyText: set[it.part]!.qty!.trim() } : {}), material: it.material })),
       itemOf: Object.fromEntries(items.map((it) => [it.part, it.item])),
     };
   }
@@ -3956,7 +3972,9 @@ export class AssemblyUI {
           if (!it) return [];
           const mine = (i: AsmInstance) => shownIds.has(i.id) && (sc.unitOf.get(i.id) ?? i.part) === key;
           const ids = (key.startsWith("group:") ? groupInstances(asm, key.slice(6)).filter(mine) : asm.instances.filter(mine).slice(0, 1)).map((i) => i.id);
-          return ids.length ? [{ item: it.item, name: list.rows.find((r) => r.item === it.item)?.name ?? it.name, ids }] : [];
+          if (!ids.length) return [];
+          const sub = key.startsWith("group:") ? this.subassemblyList(key.slice(6), ids) : null;
+          return [{ item: it.item, name: list.rows.find((r) => r.item === it.item)?.name ?? it.name, ids, ...(sub?.rows.length ? { list: sub } : {}) }];
         });
         const trails = exploded(s)?.trails ?? [];
         return { name, volumeMm3: volume, assembly: { ...list, ...(details.length ? { details } : {}), ...(trails.length ? { trails } : {}) }, ...(sc.massG !== undefined ? { massG: sc.massG } : {}) };

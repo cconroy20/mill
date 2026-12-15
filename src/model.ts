@@ -1236,9 +1236,15 @@ export interface DrawingSettings {
   material: string;
   /**
    * A drawing of an assembly: the part number and the description of a part in the parts list, by part id, where
-   * they were set on the drawing. A part without an entry takes its own drawing number and its name.
+   * they were set on the drawing. A part without an entry takes its own drawing number and its name. `qty` is written
+   * in the QTY column in place of the count placed, as "AR" (as required) for an adhesive or a shim.
    */
-  items?: Record<string, { number?: string; name?: string }>;
+  items?: Record<string, { number?: string; name?: string; qty?: string }>;
+  /**
+   * A drawing of an assembly: the materials of the items in the general notes of the first sheet ("MATERIAL OF ITEM 2:
+   * STEEL 4140"), in place of a MATERIAL column in the parts list.
+   */
+  materialNotes?: boolean;
   /**
    * A drawing of an assembly with sub-assemblies: each part on its own line of the parts list, in place of one line for
    * each sub-assembly (the parts of a sub-assembly are listed on the drawing of the sub-assembly).
@@ -1261,6 +1267,20 @@ export interface DrawingSettings {
   whole?: Record<string, boolean>;
   /** A drawing of an assembly: the isometric view drawn exploded, each part moved out of its place. */
   explode?: ExplodeSettings;
+  /** A drawing of a sheet metal part: the flat pattern as a view of the drawing (absent: shown, placed by the sheet). */
+  flat?: FlatViewSettings;
+}
+
+/** The flat pattern view of a sheet metal part drawing. */
+export interface FlatViewSettings {
+  /** Left off the drawing. */
+  hidden?: boolean;
+  /** The sheet the view stands on, numbered from 1 (default: the sheet of the front view). */
+  sheet?: number;
+  /** Where the view was put by hand: the center of the view with its dimensions and label (paper mm). */
+  at?: V2;
+  /** The scale set by hand (paper / model); absent, the sheet scale or the next smaller standard scale that finds room. */
+  scale?: number;
 }
 
 /** How an item of an assembly drawing moves in the exploded view: the direction and the distance, where set by hand. */
@@ -1329,6 +1349,7 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   ...(d?.itemSheets ? { itemSheets: [...d.itemSheets] } : {}),
   ...(d?.whole ? { whole: { ...d.whole } } : {}),
   ...(d?.explode ? { explode: JSON.parse(JSON.stringify(d.explode)) as ExplodeSettings } : {}),
+  ...(d?.flat ? { flat: { ...d.flat, ...(d.flat.at ? { at: [...d.flat.at] as V2 } : {}) } } : {}),
 });
 
 /**

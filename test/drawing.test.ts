@@ -1086,6 +1086,15 @@ test("a set of grooves too narrow on the sheet gets a detail view of one groove,
   const title = texts(sh.prims, "TITLE");
   assert.ok(title.includes("DETAIL B") && title.includes("11 PLACES"), title.join(" | "));
   assert.ok(sh.prims.some((p) => p.t === "line" && p.layer === "CENTER" && p.key === "ang:top:h:45"), "the center line of the groove");
+  // The width at the top and the depth to the apex stand in the detail as well, to two figures at least.
+  const sizes = (q: Sheet) => q.dims.filter((x) => /^g[wdr]:/.test(x.key)).map((x) => [x.key, x.text]);
+  assert.deepEqual(sizes(sh), [["gw:top:45", "0.40"], ["gd:top:45", "0.48"]]);
+  for (const p of sh.prims.filter((q) => (q.key === "gw:top:45" || q.key === "gd:top:45") && q.t === "text") as Extract<SheetPrim, { t: "text" }>[]) {
+    assert.ok(p.p[0] > box.x0 - 1 && p.p[0] < box.x1 + 1 && p.p[1] > box.y0 - 1 && p.p[1] < box.y1 + 1, `${p.key} in the detail`);
+  }
+  const noDepth = drawingSheet(eng.body, meta, { ...drawingOf(), overrides: { "gd:top:45": { hidden: true } } }, inv);
+  assert.deepEqual(sizes(noDepth), [["gw:top:45", "0.40"]]);
+  assert.ok(noDepth.hiddenDims.some((x) => x.key === "gd:top:45"));
   assert.deepEqual(gapsOf(inv, sh.cover), []);
   // Moved, the detail stands where it was put; hidden, its angles go back to the view with a count.
   const moved = drawingSheet(eng.body, meta, { ...drawingOf(), overrides: { "gdet:top:45": { at: [120, 150] } } }, inv);
@@ -1098,6 +1107,35 @@ test("a set of grooves too narrow on the sheet gets a detail view of one groove,
   // A detail added by hand keeps its letter; the detail of the grooves takes the next.
   const both = drawingSheet(eng.body, meta, { ...drawingOf(), details: [{ view: "top", c: [2, 2], r: 2, k: 2 }] }, inv);
   assert.ok(texts(both.prims, "TITLE").includes("DETAIL C"));
+  eng.dispose();
+});
+
+test("a groove with a round root: the radius of the root in the detail, and the depth to the bottom of the round", () => {
+  // Eleven 45 degree grooves 0.4 wide at the top, the sides joined by a round of 0.05 tangent to both.
+  const d = 0.2 / Math.tan(Math.PI / 8);
+  const r = 0.05;
+  const [c22, s22] = [Math.cos(Math.PI / 8), Math.sin(Math.PI / 8)];
+  const P: [number, number][] = [[0, 0], [38, 0], [38, 10]];
+  const bulge: number[] = [0, 0, 0];
+  for (let i = 10; i >= 0; i--) {
+    const [xc, yc] = [4 + 3 * i, 10 - d + r / s22];
+    P.push([4.2 + 3 * i, 10], [xc + r * c22, yc - r * s22], [xc - r * c22, yc - r * s22], [3.8 + 3 * i, 10]);
+    bulge.push(0, -Math.tan((3 * Math.PI) / 16), 0, 0);
+  }
+  P.push([0, 10]);
+  bulge.push(0);
+  const pts = P.map(([x, y], k) => ({ id: k + 1, x, y }));
+  const segs = P.map((_, k) => ({ id: 1000 + k, a: k + 1, b: ((k + 1) % P.length) + 1, ...(bulge[k] ? { bulge: bulge[k] } : {}) }));
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "path", pts, segs, next: 5000 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 8, op: "add" },
+  ]);
+  const inv = inventory(eng.body, eng.recognizeHoles());
+  const sh = drawingSheet(eng.body, { name: "g", date: "x" }, undefined, inv);
+  const sizes = sh.dims.filter((x) => /^g[wdr]:/.test(x.key)).map((x) => [x.key, x.text]);
+  // The bottom of the round stands r / sin(22.5°) - r above the apex of the sharp groove.
+  const depth = d - r / s22 + r;
+  assert.deepEqual(sizes, [["gw:top:45", "0.40"], ["gd:top:45", depth.toFixed(2)], ["gr:top:45", "R0.050"]]);
   eng.dispose();
 });
 

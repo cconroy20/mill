@@ -2,7 +2,7 @@
 // inline SVG) and the controls that shape the sheet. Settings are stored in the part document.
 import type { SheetPrim } from "./dxf.ts";
 import type { CheckResult, CheckRow, DimInfo, Handle, Sheet } from "./drawing.ts";
-import type { DimOverride, DrawingSettings, FinishLay, FinishMark, GdtMark, MarkTarget, SheetView, V2 } from "./model.ts";
+import type { DimOverride, DrawingSettings, FinishLay, FinishMark, FlatViewSettings, GdtMark, MarkTarget, SheetView, V2 } from "./model.ts";
 import { DATUM_LETTERS, GDT_CHARS, LAYS, nextDatumLetter, pickEdge, roughnessUnit } from "./drawnotes.ts";
 import { drawingOf, MAX_SHEETS, nextRevision, SCALES, SHEETS, scaleLabel, TOL_CLASSES, TOL_NOTE_DEFAULT } from "./model.ts";
 import { STYLE, textWidth } from "./pdf.ts";
@@ -281,7 +281,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
         fillViewScales();
         showPage(pageNo);
         // The inclined faces and the box of the part, known after a layout, fill the lists of the added views.
-        const moreSig = JSON.stringify([sh.extras?.faces, sh.extras?.box]);
+        const moreSig = JSON.stringify([sh.extras?.faces, sh.extras?.box, !!sh.flat, sh.flat?.error ?? ""]);
         if (moreSig !== moreSeen) {
           moreSeen = moreSig;
           build();
@@ -718,6 +718,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
           else if (q.startsWith("gdet:")) overrideOf(q).at ??= plus(centerOf(hd), [0, 0]);
           else if (q.startsWith("xs:") && st.sections[Number(q.slice(3))]) st.sections[Number(q.slice(3))].at ??= plus(centerOf(hd), [0, 0]);
           else if (q.startsWith("xa:") && st.auxViews[Number(q.slice(3))]) st.auxViews[Number(q.slice(3))].at ??= plus(centerOf(hd), [0, 0]);
+          else if (q === "flat" && !st.flat?.at) st.flat = { ...st.flat, at: plus(centerOf(hd), [0, 0]) };
           else if (q.startsWith("note:") && st.notes[Number(q.slice(5))]) st.notes[Number(q.slice(5))].at ??= plus([hd.box.x0, hd.box.y1], [0, 0]);
           else if (q === "holetable" && st.holeTable) st.holeTable.at ??= plus([hd.box.x0, hd.box.y1], [0, 0]);
         }
@@ -743,6 +744,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
       } else if (g.startsWith("gdet:")) overrideOf(g).at = plus(centerOf(what.hd), d);
       else if (g.startsWith("xs:") && st.sections[Number(g.slice(3))]) st.sections[Number(g.slice(3))].at = plus(centerOf(what.hd), d);
       else if (g.startsWith("xa:") && st.auxViews[Number(g.slice(3))]) st.auxViews[Number(g.slice(3))].at = plus(centerOf(what.hd), d);
+      else if (g === "flat") st.flat = { ...st.flat, at: plus(centerOf(what.hd), d) };
       else if (g.startsWith("note:")) {
         const i = Number(g.slice(5));
         if (st.notes[i]) st.notes[i].at = plus([what.hd.box.x0, what.hd.box.y1], d);
@@ -751,7 +753,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
   }
 
   /** A view or detail view (one added by hand, or one of a set of grooves): moved and resized only while the layout is edited. */
-  const isBlock = (grp: string) => grp.startsWith("view:") || grp.startsWith("detail:") || grp.startsWith("gdet:") || grp.startsWith("xs:") || grp.startsWith("xa:");
+  const isBlock = (grp: string) => grp.startsWith("view:") || grp.startsWith("detail:") || grp.startsWith("gdet:") || grp.startsWith("xs:") || grp.startsWith("xa:") || grp === "flat";
   const orthoOf = (grp: string): Ortho | null => {
     const k = grp.startsWith("view:") ? (grp.slice(5) as Ortho) : null;
     return k && ORTHO.includes(k) ? k : null;
@@ -789,6 +791,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
   const sizeText = (grp: string, v: number): string => {
     if (grp === "view:iso") return `Isometric view ${ratio(v)}`;
     if (grp.startsWith("detail:")) return `Detail ${DETAIL_LETTERS[Number(grp.slice(7))] ?? ""} ${ratio(v)}, ${Math.round(v / (sheet?.scale ?? 1))} times`;
+    if (grp === "flat") return `Flat pattern ${scaleLabel(v)}`;
     const view = orthoOf(grp);
     if (view && ownScale(view)) return v > (sheet?.scale ?? 1) * (1 + 1e-9) ? `${VIEW_NAMES.find(([q]) => q === view)?.[1] ?? ""} view ${scaleLabel(v)}` : "Back in projection, at the sheet scale";
     return `Projected views ${scaleLabel(v)}`;
@@ -808,6 +811,8 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
       } else if (g === "view:iso") {
         st.scales.iso = w.s;
         st.moves.iso ??= plus(w.center, [0, 0]);
+      } else if (g === "flat") {
+        st.flat = { ...st.flat, scale: w.s, at: st.flat?.at ?? plus(w.center, [0, 0]) };
       } else if (g.startsWith("detail:")) {
         const d = st.details[Number(g.slice(7))];
         if (d) {
@@ -1340,8 +1345,8 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     // The preview follows the view to its sheet.
     if (to !== "auto") pageNo = Number(to) - 1;
   };
-  /** The part number or the description of an item set on the drawing; empty takes the item's own. */
-  const setItem = (part: string, k: "number" | "name", v: string) =>
+  /** The part number, the description or the quantity of an item set on the drawing; empty takes the item's own. */
+  const setItem = (part: string, k: "number" | "name" | "qty", v: string) =>
     change(() => {
       const all = (st.items ??= {});
       const e = (all[part] ??= {});
@@ -1356,6 +1361,42 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     return el;
   };
   let asmItems = !!host.items;
+  /** The flat pattern view of a sheet metal part: on or off, its sheet and its scale; or why the part has none. */
+  const flatRows = () => {
+    const f = whole?.flat;
+    if (!f) return [];
+    if (f.error) return [h("div", { class: "note", id: "dd-flatnote" }, `No flat pattern: ${f.error}.`)];
+    const setFlat = (edit: (q: FlatViewSettings) => void) => change(() => {
+      const q: FlatViewSettings = { ...st.flat };
+      edit(q);
+      if (Object.keys(q).length) st.flat = q;
+      else delete st.flat;
+    });
+    return [
+      toggle("dd-flat", "Flat pattern", () => !st.flat?.hidden, (v) => {
+        setFlat((q) => {
+          if (v) delete q.hidden;
+          else q.hidden = true;
+        });
+        build();
+      }),
+      ...(st.flat?.hidden
+        ? []
+        : [
+            row("Flat pattern scale", select("dd-flatscale", [{ v: "", label: "Automatic" }, ...SCALES.map((q) => ({ v: String(q), label: scaleLabel(q) }))], st.flat?.scale ? String(SCALES.find((q) => Math.abs(q - st.flat!.scale!) < 1e-9) ?? st.flat.scale) : "", (v) => setFlat((q) => {
+              if (v) q.scale = Number(v);
+              else delete q.scale;
+            }))),
+            ...(st.sheetCount > 1
+              ? [row("Flat pattern sheet", select("dd-flatsheet", [{ v: "", label: "With the front view" }, ...sheetChoices()], String(st.flat?.sheet ?? ""), (v) => setFlat((q) => {
+                  if (v) q.sheet = Number(v);
+                  else delete q.sheet;
+                  delete q.at;
+                })))]
+              : []),
+          ]),
+    ];
+  };
   /** The exploded isometric view of an assembly drawing: on or off, and the spacing. */
   const explodeRows = () => [
     toggle("dd-explode", "Isometric view exploded along the mates", () => !!st.explode, (v) => {
@@ -1435,11 +1476,18 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
                 build();
               })]
             : []),
+          ...(host.items(st).some((it) => it.material.trim())
+            ? [toggle("dd-matnotes", "Materials in the general notes", () => !!st.materialNotes, (v) => change(() => {
+                if (v) st.materialNotes = true;
+                else delete st.materialNotes;
+              }))]
+            : []),
           ...host.items(st).map((it, i) =>
             h("div", { class: "ddlg-detail", "data-item": String(it.item) },
               row(`Item ${it.item}${it.qty > 1 ? ` (${it.qty}X)` : ""}`, h("span", { class: "note" }, it.name)),
               row("Part number", itemField(`dd-itemnum${i}`, st.items?.[it.part]?.number ?? "", it.number || "None", (v) => setItem(it.part, "number", v))),
               row("Description", itemField(`dd-itemdesc${i}`, st.items?.[it.part]?.name ?? "", it.name, (v) => setItem(it.part, "name", v))),
+              row("Quantity", Object.assign(itemField(`dd-itemqty${i}`, st.items?.[it.part]?.qty ?? "", String(it.qty), (v) => setItem(it.part, "qty", v)), { title: "The count placed, or AR (as required)" })),
               ...(st.sections.length && !it.part.startsWith("group:")
                 ? [toggle(`dd-itemwhole${i}`, "Left whole in sections", () => st.whole?.[it.part] ?? !!it.whole, (v) => change(() => {
                     const w = { ...st.whole };
@@ -1767,7 +1815,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
           viewToggle("dd-bottom", "Bottom", "bottom"),
           viewToggle("dd-iso", "Isometric", "iso"),
         ),
-        ...(asmItems ? explodeRows() : []),
+        ...(asmItems ? explodeRows() : flatRows()),
         ...(asmItems ? [] : [h("div", { class: "ddlg-btns" },
           h("button", { type: "button", class: "btn", id: "dd-chooseviews", title: "Draw the fewest views that show what the drawing must give, with a section through a blind hole whose depth no view shows", onclick: () => change(() => (st.autoViews = true)) }, "Choose views"),
         )]),

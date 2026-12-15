@@ -5,7 +5,6 @@ import type { BuildResult } from "./engine.ts";
 import { buildForPrint } from "./printbuild.ts";
 import type { PrintBuild } from "./printbuild.ts";
 import type { V3 } from "./model.ts";
-import { flatSheet } from "./flatdrawing.ts";
 import { K } from "./kernel/index.ts";
 import { measureRefs } from "./measurekernel.ts";
 import { assemblyIGES, assemblySheet, assemblySTEP, clearances, igesToSTEP, overlaps, splitSTEP } from "./asmkernel.ts";
@@ -51,8 +50,26 @@ function partInventory() {
   return inventoryOf(eng.shownBody, () => eng.recognizeHoles(), eng.texts);
 }
 
-/** The words of a part drawing, with the text shapes of the part, which the drawing calls out by a note. */
-const partMeta = (meta: PartMeta): PartMeta => (engine?.texts.length ? { ...meta, texts: engine.texts } : meta);
+/** The flat pattern of a sheet metal part, for its drawing, kept with the solid it was found for. */
+const flats = new WeakMap<object, Pick<PartMeta, "flat" | "flatError">>();
+function flatOf(eng: Engine): Pick<PartMeta, "flat" | "flatError"> {
+  const body = eng.shownBody;
+  if (!body) return {};
+  let got = flats.get(body);
+  if (!got) {
+    try {
+      got = { flat: eng.flatPattern() };
+    } catch (err: any) {
+      const msg = String(err?.message ?? err);
+      got = /no sheet metal feature/.test(msg) ? {} : { flatError: msg };
+    }
+    flats.set(body, got);
+  }
+  return got;
+}
+
+/** The words of a part drawing, with the text shapes of the part, which the drawing calls out by a note, and the flat pattern of a sheet metal part. */
+const partMeta = (meta: PartMeta): PartMeta => ({ ...meta, ...(engine?.texts.length ? { texts: engine.texts } : {}), ...(engine ? flatOf(engine) : {}) });
 
 /**
  * The placed solids of an assembly, from the parts built last. A part with no solid is left out. A part whose build
@@ -104,8 +121,9 @@ function partToDraw(p: PartSheetRef) {
   const pe = partEngines.get(p.key);
   const shown = pe?.shownBody;
   if (!pe || !shown) throw new Error(`${p.meta.name} has no solid to draw`);
+  const flat = flatOf(pe);
   if (!p.turn) {
-    const meta = pe.texts.length ? { ...p.meta, texts: pe.texts } : p.meta;
+    const meta = { ...p.meta, ...(pe.texts.length ? { texts: pe.texts } : {}), ...flat };
     return { body: shown, meta, inv: inventoryOf(shown, () => pe.recognizeHoles(), pe.texts) };
   }
   // The holes of the turned solid are found on that solid: a copy has faces of its own.
@@ -115,7 +133,7 @@ function partToDraw(p: PartSheetRef) {
     const mesh = tessellate(body, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 100);
     return recognizeHoles(body, (q) => pointInMesh(mesh.positions, mesh.indices, q));
   };
-  return { body, meta: texts.length ? { ...p.meta, texts } : p.meta, inv: inventoryOf(body, holes, texts) };
+  return { body, meta: { ...p.meta, ...(texts.length ? { texts } : {}), ...flat }, inv: inventoryOf(body, holes, texts) };
 }
 
 /** The drawing of a part of an assembly. */
@@ -355,9 +373,6 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         break;
       case "flatPattern":
         result = eng.flatPattern();
-        break;
-      case "flatDrawing":
-        result = flatSheet(eng.flatPattern(), { name: payload.name, material: payload.material });
         break;
       case "sheetCheck":
         result = eng.sheetCheck(payload?.material);

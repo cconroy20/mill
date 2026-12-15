@@ -68,6 +68,31 @@ await step("Save DXF writes the outline and the bend line on layers of their own
   assert.equal(await page.locator("#flatdlg").count(), 0);
 });
 
+await step("Export > Drawing shows the flat pattern as a view of the drawing, with its bend note; the Views group leaves it off or sets its scale", async () => {
+  const waitPreview = async () => { await settle(250); await page.waitForFunction(() => document.querySelector("#drawprev svg") && !/^(Updating|Drawing the views)/.test(document.querySelector("#drawstatus")?.textContent ?? ""), null, { timeout: 60000 }); };
+  const svgText = () => page.evaluate(() => [...document.querySelectorAll("#drawprev svg text")].map((t) => t.textContent));
+  await page.click('[data-tool="Export"]');
+  await page.click("#menu >> text=Drawing");
+  await page.waitForSelector("#drawdlg");
+  await waitPreview();
+  let t = await svgText();
+  for (const want of ["FLAT PATTERN", "DOWN 90° R2.0", "THICKNESS 1.5"]) assert.ok(t.includes(want), `${want}: ${t.join("|")}`);
+  assert.equal(await page.isChecked("#dd-flat"), true);
+  await page.selectOption("#dd-flatscale", "0.5"); await waitPreview();
+  assert.ok((await svgText()).includes("SCALE 1:2"));
+  assert.deepEqual(await page.evaluate(() => window.mill.state.doc.drawing.flat), { scale: 0.5 });
+  await shot("sheet-3-drawing-flat");
+  await page.uncheck("#dd-flat"); await waitPreview();
+  t = await svgText();
+  assert.ok(!t.includes("FLAT PATTERN"), "the flat pattern left off");
+  assert.equal(await page.locator("#dd-flatscale").count(), 0);
+  await page.check("#dd-flat"); await waitPreview();
+  await page.selectOption("#dd-flatscale", ""); await waitPreview();
+  assert.equal(await page.evaluate(() => window.mill.state.doc.drawing.flat ?? null), null);
+  await page.click("#dd-close");
+  assert.equal(await page.locator("#drawdlg").count(), 0);
+});
+
 await step("Export > Flat pattern opens the same dialog; a plate from a closed shape has no bends", async () => {
   await page.click('[data-tool="Export"]');
   await page.click("#menu >> text=Flat pattern");

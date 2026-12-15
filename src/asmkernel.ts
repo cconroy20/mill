@@ -12,7 +12,7 @@ import { DRAWING_MAX_PARTS, DRAWING_MAX_PLACED, drawingTooLarge } from "./model.
 import type { V3, DrawingSettings } from "./model.ts";
 import { drawingOf } from "./model.ts";
 import { drawingSheet, HATCH_STYLES, isoAnchors, joinSheets, sheetsOf } from "./drawing.ts";
-import type { PartMeta, SectionData, Sheet } from "./drawing.ts";
+import type { AsmSheetInfo, PartMeta, SectionData, Sheet } from "./drawing.ts";
 import { fromXcaf } from "./stepnames.ts";
 import type { StepNode, StepSolid } from "./stepnames.ts";
 
@@ -351,6 +351,7 @@ function itemSettings(st: ReturnType<typeof drawingOf>, size: string): Partial<D
     revision: st.revision,
     drawnBy: st.drawnBy,
     generalNotes: "",
+    ...(st.materialNotes ? { materialNotes: true } : {}),
   };
 }
 
@@ -419,7 +420,25 @@ export function assemblySheet(items: PlacedBody[], meta: PartMeta, settings?: Pa
   const pages = sheetsOf(sheet);
   for (const { d, own } of details) {
     const shape = keptShape(lastDrawn!.details, own);
-    const one = drawingSheet(shape, { name: meta.name, assembly: { rows: [] }, cont: { label: `ITEM ${d.item}`, value: d.name } }, itemSettings(st, sheet.size), undefined, false);
+    // A sub-assembly: its own parts list, with a balloon for each line on its isometric view.
+    let list: AsmSheetInfo = { rows: [] };
+    if (d.list?.rows.length) {
+      const key = JSON.stringify([d.ids, d.list.of]);
+      let balloons = lastDrawn!.balloons.get(key);
+      if (!balloons) {
+        const shapes: any[] = [];
+        try {
+          const targets = own.flatMap((i) => (d.list!.of[i.id] !== undefined ? [{ part: `item:${d.list!.of[i.id]}`, item: d.list!.of[i.id], shape: placed(i.body, i.pos, i.quat) }] : []));
+          for (const t of targets) shapes.push(t.shape);
+          balloons = isoAnchors(shape, targets);
+        } finally {
+          for (const sh of shapes) sh.delete?.();
+        }
+        lastDrawn!.balloons.set(key, balloons);
+      }
+      list = { rows: d.list.rows, balloons };
+    }
+    const one = drawingSheet(shape, { name: meta.name, assembly: list, cont: { label: `ITEM ${d.item}`, value: d.name } }, itemSettings(st, sheet.size), undefined, false);
     for (const pg of sheetsOf(one)) {
       pages.push({
         ...pg,

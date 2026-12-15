@@ -360,6 +360,42 @@ await step("a sub-assembly takes one line in the drawing of the assembly, or its
   await page.click("#dd-close"); await settle(200);
 });
 
+await step("a sub-assembly drawn on a sheet of its own carries its own parts list; a quantity written as AR and the materials in the general notes", async () => {
+  const waitPreview = async () => { await settle(250); await page.waitForFunction(() => document.querySelector("#drawprev svg") && !/^(Updating|Drawing the views)/.test(document.querySelector("#drawstatus")?.textContent ?? ""), null, { timeout: 120000 }); };
+  const svgText = () => page.evaluate(() => [...document.querySelectorAll("#drawprev svg text")].map((t) => t.textContent));
+  const before = await st("JSON.stringify(a.asm.drawing)");
+  await page.click('#filebtns [data-tool="Export"]'); await settle(200);
+  await page.locator("#menu button", { hasText: "Drawing" }).click();
+  await page.waitForSelector("#drawdlg", { timeout: 120000 });
+  await waitPreview();
+  const rowOf = (name) => page.locator(".ddlg-detail[data-item]", { hasText: name });
+  if (await page.isChecked("#dd-subparts")) { await page.click("#dd-subparts"); await waitPreview(); }
+  // Bar Pair on a sheet of its own: the parts list of the sub-assembly, with the part number set on its own drawing.
+  await rowOf("Bar Pair").locator('input[id^="dd-itemsheet"]').check(); await waitPreview();
+  await page.click('#dd-pages button[data-v="2"]'); await settle(150);
+  const two = await svgText();
+  assert.ok(two.includes("BAR PAIR") && two.includes("PART NUMBER") && two.includes("MA-0300") && two.includes("2 OF 2"), `the sheet of the sub-assembly: ${two.join("|")}`);
+  assert.equal(await page.evaluate(() => document.querySelectorAll("#drawprev svg circle").length > 0), true, "balloons on the sheet of the sub-assembly");
+  await page.click('#dd-pages button[data-v="1"]'); await settle(150);
+  // The bars on lines of their own, with the material of the bar.
+  await page.click("#dd-subparts"); await waitPreview();
+  // A quantity written by hand stands in the QTY column.
+  const plateId = await st("a.asm.parts.find((p) => p.name === 'Sample Plate').id");
+  await rowOf("Sample Plate").locator('input[id^="dd-itemqty"]').fill("AR"); await waitPreview();
+  assert.ok((await svgText()).includes("AR"), "AR in the parts list");
+  assert.equal(await st(`a.asm.drawing.items[${JSON.stringify(plateId)}].qty`), "AR");
+  // The materials go to the general notes, and the MATERIAL column goes.
+  assert.ok((await svgText()).includes("MATERIAL"));
+  await page.check("#dd-matnotes"); await waitPreview();
+  const t = await svgText();
+  assert.ok(!t.includes("MATERIAL") && t.some((x) => /MATERIAL OF ITEM/.test(x)), `the materials in the notes: ${t.filter((x) => /MATERIAL/.test(x)).join("|")}`);
+  assert.equal(await st("a.asm.drawing.materialNotes"), true);
+  await shot("asmcheck-2d-subsheet");
+  await page.click("#dd-close"); await settle(200);
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.equal(await st("JSON.stringify(a.asm.drawing)"), before);
+});
+
 await step("a drawing of more than 100 placed parts besides the hardware is refused at once, with a message that points to the sub-assemblies", async () => {
   await page.evaluate(async () => {
     const a = window.mill.asm;

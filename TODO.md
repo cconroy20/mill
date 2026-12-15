@@ -5,7 +5,6 @@ Work planned or under way on Mill, by area. An item leaves the list when the cha
 ## Sheet metal
 
 - An option on Corner that extends the two flanges until the corner closes.
-- The flat pattern as a view of the multi-sheet drawing, in place of a separate sheet.
 
 ## SolidWorks part import
 

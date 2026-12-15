@@ -153,6 +153,58 @@ test("an item drawn again on a sheet of its own: a later sheet with ITEM n and i
   assert.ok(sheets[1].prims.every((p) => !(p as { key?: string }).key && !(p as { grp?: string }).grp));
 });
 
+test("a sub-assembly drawn again on a sheet of its own: its own parts list over the title block of that sheet, clear of the views, and a balloon for each of its lines", () => {
+  const { items, meta } = fixture();
+  const iso = { front: false, top: false, right: false, left: false, back: false, bottom: false, iso: true };
+  const rows: AsmRow[] = [
+    { item: 1, number: "91292A126", name: "Socket head cap screw ISO 4762 M5 x 16", qty: 1, material: "Steel 4140" },
+    { item: 2, number: "93475A240", name: "Plain washer ISO 7089 M5", qty: 1, material: "Steel 4140" },
+  ];
+  const details = [{ item: 2, name: "Screw with washer", ids: ["i2", "i4"], list: { rows, of: { i2: 1, i4: 2 } } }];
+  const sheet = assemblySheet(items, { ...meta, assembly: { ...meta.assembly!, details } }, { views: iso });
+  const two = sheet.more![0];
+  const t = texts(two);
+  assert.ok(t.includes("ITEM 2") && t.includes("SCREW WITH WASHER"));
+  for (const want of ["PART NUMBER", "DESCRIPTION", "MATERIAL", "QTY", "91292A126", "93475A240"]) assert.ok(t.includes(want), want);
+  assert.ok(t.includes("2 OF 2"));
+  // The list stands over the title block of a later sheet, and no line of a view runs into it.
+  const head = two.prims.find((p) => p.t === "text" && p.s === "PART NUMBER")!;
+  assert.ok(head.t === "text" && head.p[1] > 10 + 25, `${head.t === "text" && head.p[1]}`);
+  const x0 = two.w - 10 - 150;
+  const y1 = head.t === "text" ? head.p[1] + 5 : 0;
+  for (const p of two.prims) if (p.t === "line" && p.layer === "VISIBLE") for (const q of [p.a, p.b]) assert.ok(!(q[0] > x0 && q[1] < y1), `a line of a view at ${q}`);
+  // A balloon for the screw and one for the washer, numbered as the list of the sub-assembly.
+  const balloons = two.prims.filter((p) => p.t === "circle" && Math.abs(p.r - BALLOON_R) < 1e-9);
+  assert.equal(balloons.length, 2);
+  const nums = two.prims.flatMap((p) => (p.t === "text" && balloons.some((b) => b.t === "circle" && Math.hypot(p.p[0] - b.c[0], p.p[1] + 1.5 - b.c[1]) < BALLOON_R) ? [p.s] : []));
+  assert.deepEqual(nums.sort(), ["1", "2"]);
+});
+
+test("a quantity written by hand, such as AR, stands in the QTY column in place of the count, and the balloon of the item then shows no count", () => {
+  const { items, meta } = fixture();
+  const views = { front: false, top: false, right: false, left: false, back: false, bottom: false, iso: true };
+  const before = texts(assemblySheet(items, meta, { views, autoViews: false }));
+  assert.equal(before.filter((x) => x === "2X").length, 2);
+  const rows = meta.assembly!.rows.map((r) => (r.item === 3 ? { ...r, qtyText: "ar" } : r));
+  const t = texts(assemblySheet(items, { ...meta, assembly: { ...meta.assembly!, rows } }, { views, autoViews: false }));
+  assert.ok(t.includes("AR"));
+  assert.equal(t.filter((x) => x === "2X").length, 1, "the screws keep their count; the washers have none");
+});
+
+test("materials in the general notes: one note for each material after the notes of the drawing, and no MATERIAL column", () => {
+  const { items, meta } = fixture();
+  const t = texts(assemblySheet(items, meta, { materialNotes: true, generalNotes: "Break sharp edges" }));
+  assert.ok(!t.includes("MATERIAL"), "no MATERIAL column");
+  assert.ok(t.includes("1. BREAK SHARP EDGES"), t.filter((x) => /^\d\./.test(x)).join(" | "));
+  assert.ok(t.includes("2. MATERIAL OF ITEM 1: ALUMINUM 6061"));
+  assert.ok(t.includes("3. MATERIAL OF ITEMS 2 AND 3: STEEL 4140"));
+  // The description takes the width of the material column, as on a list with no material named.
+  assert.ok(t.includes("PLAIN WASHER ISO 7089 M5"));
+  // Off: the column, and no such notes.
+  const off = texts(assemblySheet(items, meta, { generalNotes: "Break sharp edges" }));
+  assert.ok(off.includes("MATERIAL") && !off.some((x) => x.includes("MATERIAL OF")));
+});
+
 test("a parts list with no material named leaves the MATERIAL column out and gives its width to the description", () => {
   const { items, meta } = fixture();
   const rows: AsmRow[] = meta.assembly!.rows.map((r) => ({ ...r, material: "" }));

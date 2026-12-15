@@ -3224,7 +3224,7 @@ function openDrawing(): void {
 }
 
 function openFlat(): void {
-  openFlatDialog({ pattern: () => kernel.flatPattern(), dxf: () => kernel.flatDXF(), drawing: () => kernel.flatDrawing(safeName(), state.doc.material?.name), write: saveAs, baseName: safeName, toast: (m) => toast(m) });
+  openFlatDialog({ pattern: () => kernel.flatPattern(), dxf: () => kernel.flatDXF(), write: saveAs, baseName: safeName, toast: (m) => toast(m) });
 }
 
 // ---------- keyboard ----------

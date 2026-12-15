@@ -24,6 +24,7 @@ import { anchorOf, coordText, datumSymbol as userDatum, finishNotes, finishSymbo
 import type { HoleRow } from "./drawnotes.ts";
 export { moveAlone, moveAll, viewOffsets } from "./drawlayout.ts";
 import type { Shade } from "./shade.ts";
+import type { FlatPattern } from "./sheetmetal.ts";
 
 export interface PartMeta {
   name: string;
@@ -47,6 +48,9 @@ export interface PartMeta {
    * block of a later sheet, with `label` and `value` in its first box in place of ASSEMBLY and the name.
    */
   cont?: { label: string; value: string };
+  /** A sheet metal part: the flat pattern, drawn as a view of the drawing; or why the part has none. */
+  flat?: FlatPattern;
+  flatError?: string;
 }
 
 /** One row of the parts list of an assembly drawing. */
@@ -57,6 +61,8 @@ export interface AsmRow {
   /** The description of the item (by default the name of the part). */
   name: string;
   qty: number;
+  /** Written in the QTY column in place of the count, as "AR" (as required); the balloon then shows no count. */
+  qtyText?: string;
   material: string;
 }
 
@@ -69,8 +75,12 @@ export interface AsmSheetInfo {
    * and other such points, for the sheet to aim at the one nearest the edge of the view.
    */
   balloons?: { item: number; p: V2; alt?: V2[] }[];
-  /** The items drawn again on sheets of their own after the assembly: the item number, its description and the placements of one copy. */
-  details?: { item: number; name: string; ids: string[] }[];
+  /**
+   * The items drawn again on sheets of their own after the assembly: the item number, its description and the
+   * placements of one copy. A sub-assembly comes with its own parts list (`list.rows`) and the line of that list of
+   * each of its placements (`list.of`, by placement id), for the parts list and the balloons of its sheet.
+   */
+  details?: { item: number; name: string; ids: string[]; list?: { rows: AsmRow[]; of: Record<string, number> } }[];
   /** The exploded isometric view: a trail from each part that moved back toward its place, in the coordinates of the assembly. */
   trails?: [V3, V3][];
 }
@@ -182,6 +192,11 @@ export interface Sheet {
    * stands on the sheet, the inclined faces to choose an auxiliary view from, and the box of the part for the breaks.
    */
   extras?: { short?: boolean; sections: { offset: number; limit: number; shown: boolean; letter: string; run: [number, number]; mid: number }[]; aux: { shown: boolean; letter: string }[]; faces: InclinedFace[]; box: { lo: V3; hi: V3 } };
+  /**
+   * A sheet metal part, on the first sheet: whether the flat pattern view stands on the drawing, its scale and sheet,
+   * or why the part has no flat pattern.
+   */
+  flat?: { shown: boolean; scale?: number; sheet?: number; error?: string };
   /** Pictures under the lines: the shaded isometric view. */
   images: SheetImage[];
   /** What the sheet dimensions and calls out, in part coordinates, for the check (drawcheck.ts). */
@@ -2473,8 +2488,9 @@ function generalNoteLines(st: DrawingSettings, maxW: number): { lines: { x: numb
  * revision block (upper right) and the general notes (lower left).
  */
 function sheetBlocks(meta: PartMeta, st: DrawingSettings, w: number, h: number): { title: Box; rev: Box | null; notes: Box | null } {
-  if (meta.cont) return contBlocks(w);
   const lstH = listHeight(meta, st, h);
+  // A sheet that goes on a drawing (the sheet of a sub-assembly drawn on its own) has its parts list over its title block.
+  if (meta.cont) return lstH ? { ...contBlocks(w), title: { x0: w - MARGIN - TB_W, y0: MARGIN, x1: w - MARGIN, y1: MARGIN + CONT_TB_H + lstH + LIST_GAP } } : contBlocks(w);
   const reserveH = titleBlockHeight(meta, st) + (lstH ? lstH + LIST_GAP : 0);
   const revH = revBlockHeight(st);
   const gn = generalNoteLines(st, Math.min(160, w - 2 * MARGIN - TB_W - 40));
@@ -2519,7 +2535,7 @@ const LIST_COLS: { w: number; head: string; cell: (r: ListRow) => string }[] = [
   { w: 34, head: "PART NUMBER", cell: (r) => caps(r.number ?? "") },
   { w: 52, head: "DESCRIPTION", cell: (r) => caps(r.name) },
   { w: 36, head: "MATERIAL", cell: (r) => caps(r.material) },
-  { w: 14, head: "QTY", cell: (r) => String(r.qty) },
+  { w: 14, head: "QTY", cell: (r) => caps(r.qtyText?.trim() || String(r.qty)) },
 ];
 /** The columns of a parts list with no material named: the description takes the width of the material column. */
 const LIST_COLS_PLAIN = LIST_COLS.filter((k) => k.head !== "MATERIAL").map((k) => (k.head === "DESCRIPTION" ? { ...k, w: k.w + 36 } : k));
@@ -2595,8 +2611,8 @@ function listOnFirst(meta: PartMeta, st: DrawingSettings, h: number): { lst: Lis
   const lst = listLines(meta);
   if (!lst) return null;
   const inside = h - 2 * MARGIN;
-  const revH = revBlockHeight(st);
-  const room = Math.min(LIST_FIRST_MAX * inside, inside - titleBlockHeight(meta, st) - LIST_GAP - (revH ? revH + 10 : 0) - 4);
+  const revH = meta.cont ? 0 : revBlockHeight(st);
+  const room = Math.min(LIST_FIRST_MAX * inside, inside - (meta.cont ? CONT_TB_H : titleBlockHeight(meta, st)) - LIST_GAP - (revH ? revH + 10 : 0) - 4);
   let used = lst.head.h + lst.rows.reduce((t, r) => t + r.h, 0);
   if (used <= room) return { lst, n: lst.rows.length, h: used };
   // Rows that do not fit leave room for the row that sends the reader on; at least one row stays.
@@ -2604,6 +2620,29 @@ function listOnFirst(meta: PartMeta, st: DrawingSettings, h: number): { lst: Lis
   let n = 0;
   while (n < lst.rows.length - 1 && (n === 0 || used + lst.rows[n].h <= room)) used += lst.rows[n++].h;
   return { lst, n, h: used };
+}
+
+/** The parts lists with the materials taken out, by the list with them, so that the layout of a list is kept (listCache). */
+const plainLists = new WeakMap<AsmSheetInfo, AsmSheetInfo>();
+
+/**
+ * A drawing of an assembly with `materialNotes` set: the materials of the items go to the end of the general notes, one
+ * note for each material with the items made of it, and the parts list loses its MATERIAL column.
+ */
+function withMaterialNotes(meta: PartMeta, opts?: Partial<DrawingSettings>): { meta: PartMeta; opts?: Partial<DrawingSettings> } {
+  const asm = meta.assembly;
+  if (!opts?.materialNotes || !asm?.rows.some((r) => r.material.trim())) return { meta, opts };
+  const byMaterial = new Map<string, number[]>();
+  for (const r of asm.rows) {
+    const mat = caps(r.material.trim());
+    if (mat) byMaterial.set(mat, [...(byMaterial.get(mat) ?? []), r.item]);
+  }
+  const listed = (ns: number[]) => (ns.length === 1 ? `ITEM ${ns[0]}` : ns.length === 2 ? `ITEMS ${ns[0]} AND ${ns[1]}` : `ITEMS ${ns.slice(0, -1).join(", ")}, AND ${ns[ns.length - 1]}`);
+  const lines = [...byMaterial].map(([mat, ns]) => `MATERIAL OF ${listed(ns)}: ${mat}`);
+  let plain = plainLists.get(asm);
+  if (!plain) plainLists.set(asm, (plain = { ...asm, rows: asm.rows.map((r) => ({ ...r, material: "" })) }));
+  const notes = (opts.generalNotes ?? "").trim();
+  return { meta: { ...meta, assembly: plain }, opts: { ...opts, generalNotes: [notes, ...lines].filter(Boolean).join("\n") } };
 }
 
 /** Height of the parts list on the first sheet of height `h`, with its header, or 0 for a part drawing. */
@@ -2902,7 +2941,8 @@ const isFull = (p: Prim): p is Extract<Prim, { t: "circle" }> => p.t === "circle
 const HOSTS: Record<"x" | "y" | "z", ("top" | "front" | "right")[]> = { y: ["top", "right"], x: ["top", "front"], z: ["front", "right"] };
 
 /** Lay out the sheet from the projected views. `opts` are the drawing settings (missing fields take the defaults). */
-export function layoutSheet(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSettings>): Sheet {
+export function layoutSheet(views: ViewPrims, meta0: PartMeta, opts0?: Partial<DrawingSettings>): Sheet {
+  const { meta, opts } = withMaterialNotes(meta0, opts0);
   let sh = layoutOnce(views, meta, opts);
   // A section or auxiliary view (drawviews.ts) that finds no room on the sheet takes the next smaller scale; a scale
   // chosen by hand is kept.
@@ -4079,6 +4119,144 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     };
   }
 
+  // The flat pattern of a sheet metal part: the outline laid flat, the bend lines as phantom lines with a note on each
+  // bend (UP 90° R2), and for reference the overall sizes and the places of the bend lines, under FLAT PATTERN, its
+  // scale and the thickness. The view stands in free space on the sheet of the front view, or on the sheet it was put
+  // on, at the sheet scale or a smaller standard scale down to 1/2.5 of it that finds room; a drawing on a sheet chosen
+  // by the layout takes a larger sheet before a smaller scale than that. A scale set by hand is kept.
+  let flatInfo: Sheet["flat"];
+  if (!asm && (meta.flat || meta.flatError)) flatInfo = { shown: false, ...(meta.flatError ? { error: meta.flatError } : {}) };
+  const fp = !asm && !st.flat?.hidden ? meta.flat : undefined;
+  if (fp && fp.w > 0 && fp.h > 0) {
+    const host = pvOf("front") ?? placed[0];
+    const fk = typeof st.flat?.sheet === "number" && st.flat.sheet >= 1 ? Math.min(N, Math.floor(st.flat.sheet)) - 1 : (host?.pg ?? 0);
+    const outline: Prim[] = fp.prims.flatMap((p) => (p.layer === "OUTLINE" && p.t !== "text" && p.t !== "tri" ? [{ ...p, layer: "VISIBLE" } as Prim] : []));
+    const bendLines = fp.prims.filter((p): p is Extract<SheetPrim, { t: "line" }> => p.layer === "BEND" && p.t === "line");
+    const tol = 1e-6 * (fp.w + fp.h) + 1e-9;
+    const pts = outline.flatMap((p) => segsOf(p).flat());
+    /** The extreme of the outline at the coordinate `at` along axis k: the low end along the other axis, where an extension line starts. */
+    const lowAt = (k: 0 | 1, at: number): number | null => {
+      let best: number | null = null;
+      for (const q of pts) if (Math.abs(q[k] - at) < 1e-3 * (fp.w + fp.h)) best = best === null ? q[1 - k] : Math.min(best, q[1 - k]);
+      return best;
+    };
+    /** The bend lines square to axis k (constant k), at each place once, with the low end of the lowest. */
+    const bendsAcross = (k: 0 | 1) => {
+      const at = new Map<string, { v: number; low: number }>();
+      for (const l of bendLines) {
+        if (Math.abs(l.a[k] - l.b[k]) > tol) continue;
+        const id = l.a[k].toFixed(4);
+        const low = Math.min(l.a[1 - k], l.b[1 - k]);
+        const was = at.get(id);
+        if (!was || low < was.low) at.set(id, { v: l.a[k], low });
+      }
+      return [...at.values()].sort((p, q) => p.v - q.v);
+    };
+    const stacks: Record<Side, Item[]> = { left: [], right: [], top: [], bottom: [] };
+    bendsAcross(0).forEach((b, i) => stacks.bottom.push({ key: `flat:x${i + 1}`, kind: "pos", desc: `Bend line ${i + 1} across the flat pattern, from its left end`, a: 0, b: b.v, value: b.v, ea: lowAt(0, 0), eb: b.low, ref: true }));
+    bendsAcross(1).forEach((b, i) => stacks.left.push({ key: `flat:y${i + 1}`, kind: "pos", desc: `Bend line ${i + 1} along the flat pattern, from its bottom end`, a: 0, b: b.v, value: b.v, ea: lowAt(1, 0), eb: b.low, ref: true }));
+    stacks.bottom.push({ key: "flat:w", kind: "overall", desc: "Width of the flat pattern", a: 0, b: fp.w, value: fp.w, ea: lowAt(0, 0), eb: lowAt(0, fp.w), ref: true });
+    stacks.left.push({ key: "flat:h", kind: "overall", desc: "Height of the flat pattern", a: 0, b: fp.h, value: fp.h, ea: lowAt(1, 0), eb: lowAt(1, fp.h), ref: true });
+    for (const sd of SIDES) {
+      stacks[sd] = stacks[sd].filter((it) => {
+        if (!it.key || !st.overrides[it.key]?.hidden) return true;
+        hiddenDims.push({ key: it.key, desc: it.desc, text: labelPlain(itemLabel({ ...it, key: undefined }, st)) });
+        return false;
+      });
+    }
+    const flatExt: Ext = { x0: 0, x1: fp.w, y0: 0, y1: 0, z0: 0, z1: fp.h };
+    const fmt = (mm: number) => labelOf(mm, undefined, st).main;
+    const label = [{ s: "FLAT PATTERN", h: VIEW_H }, { s: "", h: TEXT_H }, ...(fp.thickness ? [{ s: `THICKNESS ${fmt(fp.thickness)}`, h: TEXT_H }] : [])];
+    const gap = 3;
+    // The note of each bend, along the stretch of the bend line that holds its place, reading from the left or from below.
+    const notes = (fp.labels ?? []).flatMap((lb) => {
+      const bd = fp.bends[lb.n - 1];
+      const l = bendLines.find((q) => {
+        const dx = q.b[0] - q.a[0];
+        const dy = q.b[1] - q.a[1];
+        const len = Math.hypot(dx, dy) || 1;
+        return Math.abs((lb.at[0] - q.a[0]) * dy - (lb.at[1] - q.a[1]) * dx) / len < 1e-6 * (fp.w + fp.h) + 1e-6;
+      });
+      if (!bd || !l) return [];
+      let dir: V2 = [l.b[0] - l.a[0], l.b[1] - l.a[1]];
+      const len = Math.hypot(dir[0], dir[1]) || 1;
+      dir = [dir[0] / len, dir[1] / len];
+      if (dir[0] < -1e-9 || (Math.abs(dir[0]) <= 1e-9 && dir[1] < 0)) dir = [-dir[0], -dir[1]];
+      const s = `${bd.up ? "UP" : "DOWN"} ${trimNum(bd.angle, 1)}° R${fmt(bd.r)}`;
+      const end = (l.b[0] - l.a[0]) * dir[0] + (l.b[1] - l.a[1]) * dir[1] > 0 ? l.b : l.a;
+      return [{ at: lb.at, dir, len, s, tw: textWidth(s, TEXT_H), end }];
+    });
+    /** A note longer than its stretch of the bend line at scale ks goes on past the end of the line, outside the outline. */
+    const past = (q: (typeof notes)[number], ks: number) => q.tw + 2 > q.len * ks;
+    const sizeAt = (ks: number) => {
+      const d = {} as Record<Side, number>;
+      for (const sd of SIDES) d[sd] = sideDepth(stacks[sd], 0, st, ks, sd === "top" || sd === "bottom");
+      for (const q of notes) {
+        if (!past(q, ks)) continue;
+        d.top = Math.max(d.top, q.end[1] * ks + (2 + q.tw) * q.dir[1] - fp.h * ks);
+        d.right = Math.max(d.right, q.end[0] * ks + (2 + q.tw) * q.dir[0] - fp.w * ks);
+      }
+      label[1].s = `SCALE ${scaleLabel(ks)}`;
+      const labH = LABEL_GAP + CAP * VIEW_H + (label.length - 1) * TITLE_LINE + 3;
+      const vw = fp.w * ks;
+      const vh = fp.h * ks;
+      return { d, labH, vw, vh, w: Math.max(vw + d.left + d.right, ...label.map((l) => textWidth(l.s, l.h))) + 2 * gap, hgt: vh + d.top + d.bottom + labH + 2 * gap };
+    };
+    const space = freeSpace(fk);
+    for (const b of detailBoxes[fk]) space.box(b.x0, b.y0, b.x1, b.y1);
+    const iso = isoVis.length && isoK === fk && !isoMainBox ? isoRegion(fk) : null;
+    const hc: V2 = host && host.pg === fk ? [(host.pb.x0 + host.pb.x1) / 2, (host.pb.y0 + host.pb.y1) / 2] : [(sheetArea.x0 + sheetArea.x1) / 2, (sheetArea.y0 + sheetArea.y1) / 2];
+    const larger = st.sheet === "auto" && SHEETS.slice(0, 4).some((q) => q.w * q.h > sheet.w * sheet.h + 1e-6);
+    const down = SCALES.filter((q) => q <= s * (1 + 1e-9));
+    const tries = st.flat?.scale && st.flat.scale > 0 ? [st.flat.scale] : larger ? down.filter((q) => q >= s / 2.5 - 1e-9) : down;
+    let pick: { ks: number; z: ReturnType<typeof sizeAt>; spot: { x: number; y: number; clear: boolean } } | null = null;
+    for (const ks of tries) {
+      const z = sizeAt(ks);
+      const spot = st.flat?.at
+        ? { x: st.flat.at[0] - z.w / 2, y: st.flat.at[1] - z.hgt / 2, clear: true }
+        : space.find(z.w, z.hgt, sheetArea, (x, y) => Math.hypot(x + z.w / 2 - hc[0], y + z.hgt / 2 - hc[1]) / 1000 + (iso && boxesHit({ x0: x, y0: y, x1: x + z.w, y1: y + z.hgt }, iso) ? 1 : 0));
+      if (!spot) continue;
+      pick = { ks, z, spot };
+      if (spot.clear) break;
+    }
+    if (!pick || !pick.spot.clear) detailsFit = false;
+    if (pick) {
+      const { ks, spot } = pick;
+      const { d, labH, vw, vh, w, hgt } = sizeAt(ks);
+      use(fk);
+      c.grp = "flat";
+      const ox = spot.x + gap + d.left + (w - 2 * gap - vw - d.left - d.right) / 2;
+      const oy = spot.y + gap + labH + d.bottom;
+      const tu = (u: number) => u * ks + ox;
+      const tv = (v: number) => v * ks + oy;
+      const prims = outline.map((p) => place(p, { x0: 0, y0: 0 }, ks, ox, oy));
+      prims.forEach((p) => c.add(p));
+      for (const l of bendLines) for (const [a, b] of phantomDashes([[tu(l.a[0]), tv(l.a[1])], [tu(l.b[0]), tv(l.b[1])]])) c.add({ t: "line", a, b, layer: "CENTER" });
+      // Each note beside the middle of its stretch of the bend line; one longer than the stretch past its end, on the line.
+      for (const q of notes) {
+        const up: V2 = [-q.dir[1], q.dir[0]];
+        const rot = (Math.atan2(q.dir[1], q.dir[0]) * 180) / Math.PI;
+        const out = past(q, ks);
+        const at: V2 = out
+          ? [tu(q.end[0]) + 2 * q.dir[0] - up[0] * ((CAP * TEXT_H) / 2), tv(q.end[1]) + 2 * q.dir[1] - up[1] * ((CAP * TEXT_H) / 2)]
+          : [tu(q.at[0]) + up[0] * 1, tv(q.at[1]) + up[1] * 1];
+        c.add({ t: "text", p: at, h: TEXT_H, s: q.s, ...(Math.abs(rot) > 1e-6 ? { rot } : {}), align: out ? "l" : "c", layer: "NOTES" });
+      }
+      const pb: Box = { x0: ox, x1: ox + vw, y0: oy, y1: oy + vh };
+      const pv: Placed = { name: "front", pg: fk, s: ks, tu, tv, pb, prims };
+      for (const sd of SIDES) emitSide(c, pv, sd, stacks[sd], st, ks, flatExt);
+      let y = lowUnder(pv, Math.max(...label.map((q) => textWidth(q.s, q.h))) / 2 + 2) - LABEL_GAP - CAP * VIEW_H;
+      for (const q of label) {
+        c.add({ t: "text", p: [(pb.x0 + pb.x1) / 2, y], h: q.h, s: q.s, align: "c", layer: "TITLE" });
+        y -= TITLE_LINE;
+      }
+      const b: Box = { x0: spot.x, y0: spot.y, x1: spot.x + w, y1: spot.y + hgt };
+      detailBoxes[fk].push(b);
+      P.handles.push({ grp: "flat", box: b, drag: "xy", scale: ks });
+      flatInfo = { shown: true, scale: ks, sheet: fk + 1 };
+    }
+  }
+
   // Isometric view in the free corner of its sheet, visible lines only, beside any detail views there.
   if (isoVis.length) {
     use(isoK);
@@ -4149,7 +4327,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       const capY = balloons.length ? oy - 7 - 2 * BALLOON_R - 2 : oy - 7;
       if (!isoMainBox || Math.abs(si - s) > 1e-9) c.add({ t: "text", p: [ox + iw / 2, capY], h: TEXT_H, s: Math.abs(si - s) > 1e-9 ? "ISOMETRIC, NOT TO SCALE" : "ISOMETRIC", align: "c", layer: "TITLE" });
       // A balloon hidden by hand goes to the list of hidden dimensions, to be shown again.
-      const qty = new Map((meta.assembly?.rows ?? []).map((r) => [r.item, r.qty] as const));
+      const qty = new Map((meta.assembly?.rows ?? []).map((r) => [r.item, r.qtyText?.trim() ? 1 : r.qty] as const));
       const specs = balloons.flatMap((b): BalloonSpec[] => {
         const key = `balloon:${b.item}`;
         const ov = st.overrides[key];
@@ -4515,6 +4693,89 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     const seenOf = (pv: Placed, dirs: V3[]) => dirs.map((d) => `${look(pv)}:${d.map((v) => v.toFixed(5)).join(",")}`);
     const VIEW_TITLE: Record<AnyView, string> = { front: "Front", top: "Top", right: "Right", left: "Left", back: "Back", bottom: "Bottom" };
     const given = new Set<string>(); // angles given, by the axis of the view and what they give
+    /** Enough decimals for a small size of a groove: two figures at least, three decimals at most. */
+    const fineLabel = (mm: number, key: string): Label => {
+      const v = st.units === "inch" ? mm / 25.4 : mm;
+      const dp = Math.max(st.decimals, Math.min(3, Math.ceil(-Math.log10(Math.max(v, 1e-6))) + 1));
+      return labelOf(mm, { dp, ...st.overrides[key] }, st);
+    };
+    const grooveSizes = (pv: Placed, det: GrooveDetail, at: NonNullable<GrooveDetail["placed"]>, q: Vee, b: V2, T: (p: V2) => V2, id: string, title: string) => {
+      const ks = at.ks;
+      // A groove that opens up or down the sheet has its width across the sheet and its depth up it; one that opens
+      // sideways, the other way round. A runs along the top face, C out of the groove (sg the way out).
+      const vert = Math.abs(b[1]) > Math.abs(b[0]);
+      const A = (p: V2) => (vert ? p[0] : p[1]);
+      const C = (p: V2) => (vert ? p[1] : p[0]);
+      const sg = Math.sign(vert ? b[1] : b[0]) || 1;
+      const top = (C(q.fa) + C(q.fb)) / 2;
+      // The bottom: the apex where the sides meet, else the lowest point of the round or the floor that joins them.
+      let root: V2 = q.X;
+      let arc: Extract<Prim, { t: "arc" }> | null = null;
+      const o = det.vee;
+      if (Math.hypot(o.na[0] - o.nb[0], o.na[1] - o.nb[1]) > EPS) {
+        const close = (p: V2, r: V2) => Math.hypot(p[0] - r[0], p[1] - r[1]) < EPS;
+        const ends = (p: Extract<Prim, { t: "arc" }>): [V2, V2] => [0, 1].map((k) => {
+          const a = ((k ? p.a1 : p.a0) * Math.PI) / 180;
+          return [p.c[0] + p.r * Math.cos(a), p.c[1] + p.r * Math.sin(a)] as V2;
+        }) as [V2, V2];
+        const found = pv.prims.find((p): p is Extract<Prim, { t: "arc" }> => p.t === "arc" && p.layer === "VISIBLE" && ((close(ends(p)[0], o.na) && close(ends(p)[1], o.nb)) || (close(ends(p)[0], o.nb) && close(ends(p)[1], o.na))));
+        const m = ks / pv.s;
+        if (found) {
+          arc = { ...found, c: T(found.c), r: found.r * m };
+          root = [arc.c[0] - b[0] * arc.r, arc.c[1] - b[1] * arc.r];
+        } else root = [(q.na[0] + q.nb[0]) / 2, (q.na[1] + q.nb[1]) / 2];
+      }
+      const lo = Math.min(A(q.fa), A(q.fb));
+      const hi = Math.max(A(q.fa), A(q.fb));
+      // A label stays wholly inside the circle of the detail or wholly outside it: the first of the places offered
+      // (paper mm out from `base`, the way `dir` goes along C or A) where it does.
+      const cc: V2 = [at.ox, at.oy];
+      const R = det.d.r * ks;
+      const clearOfCircle = (mid: V2, w: number, h: number) => {
+        const ds = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => Math.hypot(mid[0] + (i * w) / 2 - cc[0], mid[1] + (j * h) / 2 - cc[1]));
+        return ds.every((d) => d < R - 0.8) || ds.every((d) => d > R + 0.8);
+      };
+      const pt = (a: number, cr: number): V2 => (vert ? [a, cr] : [cr, a]);
+      // The labels read across the sheet (unidirectional).
+      const lineFor = (offs: number[], at0: (off: number) => number, mid: (line: number) => V2, label: Label): number => {
+        const bw = labelWidth(label) + 1;
+        const bh = CAP * TEXT_H + 1;
+        for (const off of offs) if (clearOfCircle(mid(at0(off)), bw, bh)) return at0(off);
+        // Past the circle.
+        let off = offs[0];
+        while (off < 4 * R && !clearOfCircle(mid(at0(off)), bw, bh)) off += 1;
+        return at0(off);
+      };
+      const wKey = `gw:${id}`;
+      const wDesc = `${title} view: width of a groove at the top, in its detail`;
+      const width = (hi - lo) / ks;
+      const wl = fineLabel(width, wKey);
+      if (!wantHide(wKey, wDesc, labelPlain(wl))) {
+        const extra = st.overrides[wKey]?.offset ?? 0;
+        const line = lineFor([10, 7, 5].map((k) => k + extra), (off) => top + sg * off, (ln) => pt((lo + hi) / 2, ln), wl);
+        dimLine(c, vert ? "h" : "v", lo, hi, line, top, top, wl, wKey);
+        c.dims.push({ key: wKey, desc: wDesc, text: labelPlain(wl), grp: c.grp, drag: vert ? "y" : "x", out: sg });
+      }
+      const dKey = `gd:${id}`;
+      const dDesc = `${title} view: depth of a groove, in its detail`;
+      const depth = Math.abs(top - C(root)) / ks;
+      const dl = fineLabel(depth, dKey);
+      if (depth > 1e-9 && !wantHide(dKey, dDesc, labelPlain(dl))) {
+        // Beside the groove, past its far end at the top: from the top face down to the bottom.
+        const extra = st.overrides[dKey]?.offset ?? 0;
+        const [a, e] = C(root) < top ? [C(root), top] : [top, C(root)];
+        const line = lineFor([8, 6, 4.5].map((k) => k + extra), (off) => hi + off, (ln) => pt(ln, (a + e) / 2), dl);
+        const atRoot = A(root);
+        dimLine(c, vert ? "v" : "h", a, e, line, a === C(root) ? atRoot : hi, a === C(root) ? hi : atRoot, dl, dKey);
+        c.dims.push({ key: dKey, desc: dDesc, text: labelPlain(dl), grp: c.grp, drag: vert ? "x" : "y", out: 1 });
+      }
+      if (arc) {
+        const rKey = `gr:${id}`;
+        const rDesc = `${title} view: radius of the root of a groove, in its detail`;
+        const rl = fineLabel(arc.r / ks, rKey);
+        if (!wantHide(rKey, rDesc, `R${labelPlain(rl)}`)) callout({ name: pv.name, pg: at.pg, s: ks, tu: (u) => u, tv: (v) => v, pb: at.box, prims: [] }, [arcTarget(arc)], [`R${rl.main}`], rKey, rDesc, loopsOf([]));
+      }
+    };
     const order: AnyView[] = ["front", "top", "right", "left", "back", "bottom"];
     for (const pv of [...placed].sort((p, q) => order.indexOf(p.name) - order.indexOf(q.name))) {
       use(pv.pg);
@@ -4583,11 +4844,13 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
         let host: Placed = pv;
         let vs = ask.vees ?? [];
         let cands = ask.cands;
+        let toDetail: ((p: V2) => V2) | null = null;
         if (det && at) {
           const m = at.ks / pv.s;
           const cx = pv.tu(det.d.c[0]);
           const cy = pv.tv(det.d.c[1]);
           const T = (p: V2): V2 => [at.ox + (p[0] - cx) * m, at.oy + (p[1] - cy) * m];
+          toDetail = T;
           host = { name: pv.name, pg: at.pg, s: at.ks, tu: (u) => at.ox + (u - det.d.c[0]) * at.ks, tv: (v) => at.oy + (v - det.d.c[1]) * at.ks, pb: at.box, prims: [] };
           const q = det.vee;
           vs = [{ ...q, X: T(q.X), na: T(q.na), fa: T(q.fa), nb: T(q.nb), fb: T(q.fb) }];
@@ -4613,6 +4876,10 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
           const top = Math.max(24, Math.hypot(vs[0].fa[0] - X[0], vs[0].fa[1] - X[1]) + 4) + Math.max(0, ov?.offset ?? 0, st.overrides[hkey]?.offset ?? 0) + EXT_OVER;
           for (const [p0, p1] of chainSegs([X[0] - 3 * b[0], X[1] - 3 * b[1]], [X[0] + top * b[0], X[1] + top * b[1]])) c.add({ t: "line", a: p0, b: p1, layer: "CENTER" }, true, hkey, [14, 0.3, 0]);
         }
+        // The detail of a groove square to an edge also gives the width of the groove at the top, its depth to the
+        // apex (or to the bottom of a round or a floor between the sides), and the radius of a round root. These are
+        // drawn before the angles, which keep clear of them.
+        if (at && det && toDetail && halved && vs[0].groove) grooveSizes(pv, det, at, vs[0], bis[0], toDetail, `${pv.name}:${ask.id}`, VIEW_TITLE[pv.name]);
         const taken: number[] = [];
         if (!wantHide(ask.key, ask.desc, label.main)) {
           const best = bestAngle(host, cands, label, ov, [], !!at);
@@ -5223,11 +5490,12 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     }
 
     // The parts list over the title block of the first sheet, and the rest of it on the sheets that follow the views.
-    const first = lead ? listOnFirst(meta, st, sheet.h) : null;
+    const first = pg.k === 0 ? listOnFirst(meta, st, sheet.h) : null;
     if (first) {
-      const ltop = by0 + tbH + LIST_GAP + first.h;
+      const ltop = by0 + (lead ? tbH : CONT_TB_H) + LIST_GAP + first.h;
       const rest = first.lst.rows.length - first.n;
-      drawList(c, first.lst, first.lst.rows.slice(0, first.n), tx0, ltop, rest ? `CONTINUED ON SHEET ${N + 1}` : undefined);
+      // The sheets of an item drawn on its own are numbered when they join the drawing (joinSheets).
+      drawList(c, first.lst, first.lst.rows.slice(0, first.n), tx0, ltop, rest ? (meta.cont ? "CONTINUED ON THE NEXT SHEET" : `CONTINUED ON SHEET ${N + 1}`) : undefined);
     }
     for (const col of listPages[pg.k - N] ?? []) drawList(c, listLines(meta)!, col.rows, col.x0, col.ytop);
   }
@@ -5415,7 +5683,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     sheetNo: pg.k + 1,
     sheetCount: NT,
   }));
-  return { ...out[0], ...(NT > 1 ? { more: out.slice(1) } : {}), ...(extrasInfo ? { extras: extrasInfo } : {}), section: st.section && sec ? { axis: sec.axis, offset: sec.cut - (sec.lo + sec.hi) / 2, limit: Math.max(0, (sec.hi - sec.lo) / 2 - Math.max(0.01, 1e-4 * (sec.hi - sec.lo))) } : undefined };
+  return { ...out[0], ...(NT > 1 ? { more: out.slice(1) } : {}), ...(extrasInfo ? { extras: extrasInfo } : {}), ...(flatInfo ? { flat: flatInfo } : {}), section: st.section && sec ? { axis: sec.axis, offset: sec.cut - (sec.lo + sec.hi) / 2, limit: Math.max(0, (sec.hi - sec.lo) / 2 - Math.max(0.01, 1e-4 * (sec.hi - sec.lo))) } : undefined };
 }
 
 // ---------- engine-facing entry points ----------

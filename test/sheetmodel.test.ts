@@ -292,20 +292,50 @@ test("a closed hem folds the edge back flat; an open hem has a bend radius of ha
   open.eng.dispose();
 });
 
-test("the flat pattern on a drawing sheet: the view, numbered bends, and a table of the bends", async () => {
-  const { flatSheet } = await import("../src/flatdrawing.ts");
+test("the flat pattern as a view of the part drawing: the outline, the bend lines with their notes, the sizes for reference, and FLAT PATTERN with its scale and the thickness", async () => {
+  const { drawingSheet } = await import("../src/drawing.ts");
+  const { inventoryOf } = await import("../src/drawcheck.ts");
   const { eng } = build([...plate(), flange()]);
-  const sheet = flatSheet(eng.flatPattern(), { name: "tray" });
-  assert.equal(sheet.size, "A4");
-  assert.equal(sheet.scaleLabel, "1:1");
-  const texts = sheet.prims.filter((p) => p.t === "text").map((p) => (p as { s: string }).s);
-  for (const word of ["BEND", "DIRECTION", "ANGLE", "RADIUS", "UP", "90°", "R2", "1"]) assert.ok(texts.includes(word), word);
-  assert.ok(texts.some((x) => x.startsWith("FLAT PATTERN  tray")));
-  assert.ok(texts.some((x) => x.startsWith("THICKNESS 2 mm")));
-  // The outline is drawn inside the border.
-  const outline = sheet.prims.filter((p) => p.layer === "OUTLINE" && p.t === "line") as { a: [number, number]; b: [number, number] }[];
-  assert.ok(outline.length >= 4);
-  assert.ok(outline.every((l) => [l.a, l.b].every((q) => q[0] > 10 && q[0] < sheet.w - 10 && q[1] > 10 && q[1] < sheet.h - 10)));
+  const fp = eng.flatPattern();
+  const body = eng.shownBody;
+  const inv = inventoryOf(body, () => eng.recognizeHoles(), eng.texts);
+  const draw = (settings = {}) => drawingSheet(body, { name: "tray", flat: fp }, settings, inv);
+  const sheet = draw();
+  assert.equal(sheet.flat?.shown, true);
+  const ks = sheet.flat!.scale!;
+  const flat = sheet.prims.filter((p) => (p as { grp?: string }).grp === "flat");
+  const texts = flat.flatMap((p) => (p.t === "text" ? [p.s] : []));
+  for (const want of ["FLAT PATTERN", `SCALE ${sheet.flat!.scale! >= 1 ? `${Number(ks.toPrecision(3))}:1` : `1:${Number((1 / ks).toPrecision(3))}`}`, "THICKNESS 2", "UP 90° R2"]) assert.ok(texts.includes(want), `${want} in ${texts.join("|")}`);
+  // The outline at the scale of the view, the bend line dashed across it.
+  const xs = flat.filter((p) => p.layer === "VISIBLE" && p.t === "line").flatMap((p) => (p.t === "line" ? [p.a[0], p.b[0]] : []));
+  near(Math.max(...xs) - Math.min(...xs), fp.w * ks, 1e-9);
+  assert.ok(flat.filter((p) => p.layer === "CENTER").length > 3, "the bend line, dashed");
+  // The overall sizes and the place of the bend line, for reference.
+  const dims = sheet.dims.filter((d) => d.key.startsWith("flat:"));
+  assert.deepEqual(dims.map((d) => d.key).sort(), ["flat:h", "flat:w", "flat:x1"]);
+  assert.ok(dims.every((d) => /^\(.*\)$/.test(d.text)), dims.map((d) => d.text).join(" "));
+  // A size hidden by hand is listed with the hidden dimensions; the view hidden leaves the sheet.
+  const less = draw({ overrides: { "flat:w": { hidden: true } } });
+  assert.ok(!less.dims.some((d) => d.key === "flat:w") && less.hiddenDims.some((d) => d.key === "flat:w"));
+  const none = draw({ flat: { hidden: true } });
+  assert.equal(none.flat?.shown, false);
+  assert.ok(!none.prims.some((p) => (p as { grp?: string }).grp === "flat"));
+  // A scale set by hand, and a sheet of its own.
+  assert.equal(draw({ flat: { scale: 0.5 } }).flat?.scale, 0.5);
+  // A note longer than its bend line at the scale of the view goes on past the end of the line, outside the outline.
+  const noteOf = (sh: ReturnType<typeof draw>) => sh.prims.find((p) => p.t === "text" && p.s === "UP 90° R2")!;
+  const topOf = (sh: ReturnType<typeof draw>) => Math.max(...sh.prims.filter((p) => (p as { grp?: string }).grp === "flat" && p.layer === "VISIBLE" && p.t === "line").flatMap((p) => (p.t === "line" ? [p.a[1], p.b[1]] : [])));
+  const inside = noteOf(sheet);
+  assert.ok(inside.t === "text" && inside.align === "c" && inside.p[1] < topOf(sheet));
+  const small = draw({ flat: { scale: 0.25 } });
+  const out = noteOf(small);
+  assert.ok(out.t === "text" && out.align === "l" && out.p[1] > topOf(small), JSON.stringify(out));
+  const two = draw({ sheetCount: 2, flat: { sheet: 2 } });
+  assert.equal(two.flat?.sheet, 2);
+  assert.ok(two.more?.[0].prims.some((p) => (p as { grp?: string }).grp === "flat") && !two.prims.some((p) => (p as { grp?: string }).grp === "flat"));
+  // A part with no flat pattern says why.
+  const why = drawingSheet(body, { name: "tray", flatError: "The flat pattern cannot follow Cut 1" }, undefined, inv);
+  assert.deepEqual(why.flat, { shown: false, error: "The flat pattern cannot follow Cut 1" });
   eng.dispose();
 });
 
