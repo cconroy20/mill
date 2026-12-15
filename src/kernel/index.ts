@@ -9,8 +9,58 @@ import type { BSpline } from "../spline.ts";
 import type { V3 } from "../model.ts";
 import type { FilletContour } from "../varfillet.ts";
 
+/**
+ * The measures of replicad, with the kernel objects that they make deleted at once. replicad leaves them to the garbage
+ * collector, and the collector does not see the memory of the kernel behind them: over many rebuilds that memory grew.
+ */
+const wasmMeasures = {
+  measureVolume(shape: any): number {
+    const oc: any = replicad.getOC();
+    const p = new oc.GProp_GProps();
+    try {
+      oc.BRepGProp.VolumeProperties(shape.wrapped, p, false, false, false);
+      return p.Mass();
+    } finally {
+      p.delete();
+    }
+  },
+  measureArea(shape: any): number {
+    const oc: any = replicad.getOC();
+    const p = new oc.GProp_GProps();
+    try {
+      oc.BRepGProp.SurfaceProperties(shape.wrapped, p, false, false);
+      return p.Mass();
+    } finally {
+      p.delete();
+    }
+  },
+  measureShapeVolumeProperties(shape: any): { volume: number; centerOfMass: V3; delete(): void } {
+    const oc: any = replicad.getOC();
+    const p = new oc.GProp_GProps();
+    try {
+      oc.BRepGProp.VolumeProperties(shape.wrapped, p, false, false, false);
+      const c = p.CentreOfMass();
+      const out = { volume: p.Mass(), centerOfMass: [c.X(), c.Y(), c.Z()] as V3, delete() {} };
+      c.delete();
+      return out;
+    } finally {
+      p.delete();
+    }
+  },
+};
+
+/**
+ * A wrapper for a raw shape of the kernel, with the raw shape deleted. replicad.cast makes a handle of its own for the
+ * wrapper, and the raw shape that was passed in stays behind and holds kernel memory that no wrapper frees.
+ */
+function castOwned(raw: any): any {
+  const out = replicad.cast(raw);
+  raw.delete?.();
+  return out;
+}
+
 /** The replicad calls of the kernel in use. */
-export let R: any = replicad;
+export let R: any = { ...replicad, ...wasmMeasures };
 
 /** What became of the faces of the inputs of an operation. */
 export interface History {
@@ -24,6 +74,19 @@ export interface History {
 
 export interface KernelOps {
   native: boolean;
+  /**
+   * The solid of a sketch on a plane (R.draw ... sketchOnPlane) swept `distance` along the normal of the plane, or along
+   * `dir`, as a compound of one solid for each separate face.
+   */
+  extrude(sketch: any, distance: number, dir?: V3): any;
+  /** Merges the faces of a solid that lie on one surface, and their edges. */
+  simplify(shape: any): any;
+  /** A wrapper for a raw shape such as R.iterTopo gives, with the raw shape deleted (it is not to be used again). */
+  castOwned(raw: any): any;
+  /** The normal of a face at the middle of its parameter range (not unit length for a degenerate face). Leaves nothing for the garbage collector on WebAssembly. */
+  faceNormal(face: any): V3;
+  /** The area of a face. Leaves nothing for the garbage collector on WebAssembly. */
+  faceArea(face: any): number;
   /** Center line and radius of a cylindrical face, or null. */
   cylinderAxis(face: any): { p: V3; d: V3; r: number } | null;
   /** A drawing pen (R.draw) carried along an exact B-spline in the plane of the drawing, from where the pen stands to the last pole. */
@@ -165,6 +228,72 @@ function groupPartners(raws: any[], partner: (a: any, b: any) => boolean): numbe
 
 const wasmOps: KernelOps = {
   native: false,
+  castOwned,
+  // replicad leaves the raw shapes, the faces and the compound builder of its own extrusion and merge to the garbage
+  // collector. These two leave nothing behind.
+  extrude(sketch, distance, dir) {
+    const oc: any = replicad.getOC();
+    // A drawing of one outline with holes is a sketch of its own; a drawing of several is a list of them.
+    const single = !sketch.sketches || !!sketch.outerSketch;
+    const solids = (single ? [sketch] : sketch.sketches).map((part: any) => {
+      const d =
+        dir ??
+        (() => {
+          const v = (part.outerSketch ?? part).defaultDirection;
+          return [v.x, v.y, v.z] as V3;
+        })();
+      const len = Math.hypot(d[0], d[1], d[2]) || 1;
+      const face = part.face();
+      try {
+        return wasmOps.prism(face, [(d[0] / len) * distance, (d[1] / len) * distance, (d[2] / len) * distance]);
+      } finally {
+        face.delete();
+      }
+    });
+    if (single) return solids[0];
+    const builder = new oc.TopoDS_Builder();
+    const compound = new oc.TopoDS_Compound();
+    try {
+      builder.MakeCompound(compound);
+      for (const s of solids) {
+        builder.Add(compound, s.wrapped);
+        s.delete();
+      }
+      return castOwned(compound);
+    } finally {
+      builder.delete();
+    }
+  },
+  simplify(shape) {
+    const oc: any = replicad.getOC();
+    const upgrader = new oc.ShapeUpgrade_UnifySameDomain(shape.wrapped, true, true, false);
+    try {
+      upgrader.Build();
+      const out = castOwned(upgrader.Shape());
+      if (out.constructor !== shape.constructor) throw new Error("unexpected types mismatch");
+      return out;
+    } finally {
+      upgrader.delete();
+    }
+  },
+  // replicad leaves the point, the vector and the properties of these two measures to the garbage collector, and the
+  // collector does not see the kernel memory behind them.
+  faceNormal(face) {
+    const oc: any = replicad.getOC();
+    const uv = oc.BRepTools.UVBounds(face.wrapped, 0, 0, 0, 0);
+    const pnt = new oc.gp_Pnt();
+    const vec = new oc.gp_Vec();
+    const gf = new oc.BRepGProp_Face(face.wrapped, false);
+    try {
+      gf.Normal(0.5 * (uv.UMin + uv.UMax), 0.5 * (uv.VMin + uv.VMax), pnt, vec);
+      return [vec.X(), vec.Y(), vec.Z()];
+    } finally {
+      gf.delete();
+      vec.delete();
+      pnt.delete();
+    }
+  },
+  faceArea: (face) => wasmMeasures.measureArea(face),
   bsplineEdge(bs, poles) {
     const oc: any = replicad.getOC();
     const [r, gc] = replicad.localGC();
@@ -245,7 +374,7 @@ const wasmOps: KernelOps = {
       if (fuzzy && fuzzy > 0 && typeof builder.SetFuzzyValue === "function") builder.SetFuzzyValue(fuzzy);
       builder.Build();
       builder.SimplifyResult(true, true, 0.001);
-      return { shape: replicad.cast(builder.Shape()), history: wasmHistory(oc, builder) };
+      return { shape: castOwned(builder.Shape()), history: wasmHistory(oc, builder) };
     } catch (err) {
       builder.delete();
       throw err;
@@ -256,7 +385,7 @@ const wasmOps: KernelOps = {
     const dir = new replicad.Vector(step);
     const builder = new oc.BRepPrimAPI_MakePrism(shape.wrapped, dir.wrapped, false, true);
     try {
-      return replicad.cast(builder.Shape());
+      return castOwned(builder.Shape());
     } finally {
       builder.delete();
       dir.delete();
@@ -266,7 +395,7 @@ const wasmOps: KernelOps = {
     const oc: any = replicad.getOC();
     const builder = new oc.BRepOffsetAPI_MakePipe(wire.wrapped, face.wrapped);
     try {
-      return replicad.cast(builder.Shape());
+      return castOwned(builder.Shape());
     } finally {
       builder.delete();
     }
@@ -285,7 +414,7 @@ const wasmOps: KernelOps = {
       mk.Add(section.wrapped, false, false);
       mk.Build();
       if (!mk.IsDone() || !mk.MakeSolid()) throw new Error("The sweep could not be built along the helix");
-      return replicad.cast(mk.Shape());
+      return castOwned(mk.Shape());
     };
     try {
       let out: any = piece(face.clone().outerWire());
@@ -339,7 +468,7 @@ const wasmOps: KernelOps = {
       loft.AddWire(oc.TopoDS.Wire(shifted.Shape()));
       loft.Build();
       if (!loft.IsDone()) throw new Error("The tapered extrusion could not be built");
-      return replicad.cast(loft.Shape());
+      return castOwned(loft.Shape());
     };
     try {
       const outer = face.clone().outerWire();
@@ -363,7 +492,7 @@ const wasmOps: KernelOps = {
       const out: FilletContour[] = [];
       for (let ic = 1; ic <= builder.NbContours(); ic++) {
         const list: any[] = [];
-        for (let j = 1; j <= builder.NbEdges(ic); j++) list.push(replicad.cast(builder.Edge(ic, j)));
+        for (let j = 1; j <= builder.NbEdges(ic); j++) list.push(castOwned(builder.Edge(ic, j)));
         const nodes: FilletContour["nodes"] = [];
         const seen: any[] = [];
         for (const e of list)
@@ -397,7 +526,7 @@ const wasmOps: KernelOps = {
         builder.SetRadius(pairs, k + 1, 1);
         pairs.delete();
       });
-      return { shape: replicad.cast(builder.Shape()), history: wasmHistory(oc, builder) };
+      return { shape: castOwned(builder.Shape()), history: wasmHistory(oc, builder) };
     } catch (err) {
       builder.delete();
       throw err;
@@ -410,7 +539,7 @@ const wasmOps: KernelOps = {
     try {
       for (const o of open) list.Append(o.wrapped);
       builder.MakeThickSolidByJoin(body.wrapped, list, -thickness, 0.001, oc.BRepOffset_Mode.BRepOffset_Skin, false, false, join === "arc" ? oc.GeomAbs_JoinType.GeomAbs_Arc : oc.GeomAbs_JoinType.GeomAbs_Intersection, false);
-      return { shape: replicad.cast(builder.Shape()), history: wasmHistory(oc, builder, [list]) };
+      return { shape: castOwned(builder.Shape()), history: wasmHistory(oc, builder, [list]) };
     } catch (err) {
       builder.delete();
       list.delete();
@@ -432,7 +561,7 @@ const wasmOps: KernelOps = {
       });
       builder.Build();
       if (!builder.IsDone()) throw new Error("The draft could not be built");
-      return { shape: replicad.cast(builder.Shape()), history: wasmHistory(oc, builder) };
+      return { shape: castOwned(builder.Shape()), history: wasmHistory(oc, builder) };
     } catch (err) {
       builder.delete();
       throw err;
@@ -509,7 +638,7 @@ const wasmOps: KernelOps = {
       const fix = new oc.ShapeFix_Face(mk.Face());
       made.push(fix);
       fix.Perform();
-      return replicad.cast(fix.Face().Moved(loc, false));
+      return castOwned(fix.Face().Moved(loc, false));
     } catch {
       return null;
     } finally {
@@ -590,7 +719,7 @@ const wasmOps: KernelOps = {
       const mk = new oc.BRepBuilderAPI_MakeFace(surface, u0, u1, v0, v1, 1e-7);
       made.push(mk);
       if (!mk.IsDone()) return null;
-      return replicad.cast(mk.Face().Moved(loc, false));
+      return castOwned(mk.Face().Moved(loc, false));
     } catch {
       return null;
     } finally {
@@ -612,7 +741,7 @@ const wasmOps: KernelOps = {
       builder.SetArguments(args);
       builder.SetTools(tools);
       builder.Build();
-      return { shape: replicad.cast(builder.Shape()), history: wasmHistory(oc, builder, [args, tools]) };
+      return { shape: castOwned(builder.Shape()), history: wasmHistory(oc, builder, [args, tools]) };
     } catch (err) {
       builder.delete();
       args.delete();
@@ -739,6 +868,16 @@ function nativeOps(k: Addon): KernelOps {
   const withHistory = (r: { shape: object; history: object }) => ({ shape: R.cast(r.shape), history: history(r.history) });
   return {
     native: true,
+    castOwned: (raw) => R.cast(raw),
+    extrude: (sketch, distance, dir) => (dir ? sketch.extrude(distance, { extrusionDirection: dir }) : sketch.extrude(distance)),
+    simplify: (shape) => shape.simplify(),
+    faceNormal: (face) => {
+      const v = face.normalAt();
+      const out: V3 = [v.x, v.y, v.z];
+      v.delete?.();
+      return out;
+    },
+    faceArea: (face) => R.measureArea(face),
     bsplineTo: (pen, bs) => pen.bsplineTo(bs),
     bsplineEdge: (bs, poles) => R.cast(k.bspline(["b", bs.degree, poles, bs.weights ?? null, bs.knots, bs.mults])),
     cylinderAxis(face) {

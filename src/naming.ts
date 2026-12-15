@@ -18,6 +18,7 @@
 // tool is made, from geometry that is exact inside one rebuild: a cap by its height along the sketch
 // normal, a side face by the profile segment that its edge in the sketch plane lies on.
 
+import { K } from "./kernel/index.ts";
 import type { History } from "./kernel/index.ts";
 import type { Frame, Profile, V2, V3 } from "./model.ts";
 import { closestOnSpline } from "./spline.ts";
@@ -296,9 +297,25 @@ const pointOn = (e: any, t: number): V3 => {
   return out;
 };
 
+/**
+ * Runs `use` with one curve for each edge of a face, and then deletes the curves and the edges. Each getter of a
+ * WebAssembly edge makes a curve of its own, and objects left to the garbage collector hold kernel memory that it
+ * does not see.
+ */
+function withEdgeCurves<T>(face: any, use: (edges: { c: any }[]) => T): T {
+  const edges: any[] = face.edges;
+  const list = edges.map((e) => ({ c: K.native ? e : e.curve }));
+  try {
+    return use(list);
+  } finally {
+    if (!K.native) for (const x of list) x.c.delete?.();
+    for (const e of edges) e.delete?.();
+  }
+}
+
 /** Points on the edges of a face: three per edge (a quarter, a half and three quarters along). */
 function edgePoints(face: any): V3[][] {
-  return face.edges.map((e: any) => [0.25, 0.5, 0.75].map((t) => pointOn(e, t)));
+  return withEdgeCurves(face, (edges) => edges.map(({ c }) => [0.25, 0.5, 0.75].map((t) => pointOn(c, t))));
 }
 
 /**
@@ -319,39 +336,41 @@ export function nameSideFaces(
   faces.forEach((face, i) => {
     if (skip(i)) return;
     // One point per edge first; the other two only for edges that could lie in a profile plane.
-    const edges: { e: any; mid: V3 }[] = face.edges.map((e: any) => ({ e, mid: pointOn(e, 0.5) }));
-    for (const sec of sections) {
-      const { o, x, y, n } = sec.frame;
-      let best: string | undefined;
-      for (const { e, mid } of edges) {
-        if (Math.abs(dot(sub(mid, o), n)) >= tolPlane) continue;
-        const pts = [pointOn(e, 0.25), mid, pointOn(e, 0.75)];
-        if (!pts.every((p) => Math.abs(dot(sub(p, o), n)) < tolPlane)) continue;
-        const q = pts.map((p) => [dot(sub(p, o), x), dot(sub(p, o), y)] as V2);
-        let pick: Seg2 | undefined;
-        let pickCost = Infinity;
-        for (const s of sec.segs) {
-          const ds = q.map((pt) => distSeg(pt, s));
-          if (Math.max(...ds) > tolCurve) continue;
-          const cost = ds[0] + ds[1] + ds[2];
-          if (cost < pickCost - 1e-12 || (Math.abs(cost - pickCost) <= 1e-12 && pick && s.name < pick.name)) {
-            pick = s;
-            pickCost = cost;
+    withEdgeCurves(face, (list) => {
+      const edges: { e: any; mid: V3 }[] = list.map(({ c }) => ({ e: c, mid: pointOn(c, 0.5) }));
+      for (const sec of sections) {
+        const { o, x, y, n } = sec.frame;
+        let best: string | undefined;
+        for (const { e, mid } of edges) {
+          if (Math.abs(dot(sub(mid, o), n)) >= tolPlane) continue;
+          const pts = [pointOn(e, 0.25), mid, pointOn(e, 0.75)];
+          if (!pts.every((p) => Math.abs(dot(sub(p, o), n)) < tolPlane)) continue;
+          const q = pts.map((p) => [dot(sub(p, o), x), dot(sub(p, o), y)] as V2);
+          let pick: Seg2 | undefined;
+          let pickCost = Infinity;
+          for (const s of sec.segs) {
+            const ds = q.map((pt) => distSeg(pt, s));
+            if (Math.max(...ds) > tolCurve) continue;
+            const cost = ds[0] + ds[1] + ds[2];
+            if (cost < pickCost - 1e-12 || (Math.abs(cost - pickCost) <= 1e-12 && pick && s.name < pick.name)) {
+              pick = s;
+              pickCost = cost;
+            }
           }
+          // An edge that runs along several segments in a row (the two halves of a drawn circle, merged into one face) lies
+          // on no one segment: each sample point then lies on a segment of its own, and the first name stands.
+          if (!pick) {
+            const each = q.map((pt) => sec.segs.filter((s) => distSeg(pt, s) <= tolCurve));
+            if (each.every((l) => l.length) && new Set(each.flat()).size > 1) pick = each.flat().reduce((a, b) => (b.name < a.name ? b : a));
+          }
+          if (pick && (best === undefined || pick.name < best)) best = pick.name;
         }
-        // An edge that runs along several segments in a row (the two halves of a drawn circle, merged into one face) lies
-        // on no one segment: each sample point then lies on a segment of its own, and the first name stands.
-        if (!pick) {
-          const each = q.map((pt) => sec.segs.filter((s) => distSeg(pt, s) <= tolCurve));
-          if (each.every((l) => l.length) && new Set(each.flat()).size > 1) pick = each.flat().reduce((a, b) => (b.name < a.name ? b : a));
+        if (best !== undefined) {
+          names.set(hashes[i], `${featureId}.${sec.prefix}${best}`);
+          break;
         }
-        if (pick && (best === undefined || pick.name < best)) best = pick.name;
       }
-      if (best !== undefined) {
-        names.set(hashes[i], `${featureId}.${sec.prefix}${best}`);
-        break;
-      }
-    }
+    });
   });
 }
 

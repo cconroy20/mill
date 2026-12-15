@@ -252,6 +252,31 @@ function planar(pts: V3[]): boolean {
 /** How much smaller (mm) a fillet or chamfer is built when, at its full size, it would take a whole face. */
 export const FULL_ROUND = 5e-4;
 
+/**
+ * Delete the plane, the drawing and the sketch on the plane once the solid is made from them. On WebAssembly they
+ * would otherwise wait for the garbage collector, and the collector does not see the kernel memory behind them.
+ */
+function freeSketch(plane: any, drawing: any, sketch: any): void {
+  const parts: any[] = K.native ? [] : sketch?.outerSketch || !sketch?.sketches ? [sketch] : sketch.sketches;
+  for (const x of [...parts, plane, drawing?.innerShape]) {
+    try {
+      x?.delete?.();
+    } catch {
+      /* already freed */
+    }
+  }
+}
+
+/** The two corners of the box around a shape. The box is deleted at once, because on WebAssembly it would otherwise wait for the garbage collector, and the collector does not see the kernel memory behind it. */
+function boundsOf(shape: any): [V3, V3] {
+  const box = shape.boundingBox;
+  try {
+    return box.bounds as [V3, V3];
+  } finally {
+    box.delete?.();
+  }
+}
+
 const vec = (v: any): V3 => {
   const out: V3 = [v.x, v.y, v.z];
   v.delete?.();
@@ -441,12 +466,12 @@ function faceMetaOf(faces: any[], withArea: boolean): FaceMeta[] {
     if (withArea || type === "PLANE") {
       try {
         c = vec(f.center);
-        n = unit(vec(f.normalAt()));
+        n = unit(K.faceNormal(f));
       } catch {
         /* degenerate face: keep defaults */
       }
     }
-    const meta: FaceMeta = { id: f.hashCode, c, n, planar: type === "PLANE", type, area: withArea ? R.measureArea(f) : 0 };
+    const meta: FaceMeta = { id: f.hashCode, c, n, planar: type === "PLANE", type, area: withArea ? K.faceArea(f) : 0 };
     if (withArea && type === "CYLINDRE") {
       // No axis means the face cannot take an axis mate.
       const ax = K.cylinderAxis(f);
@@ -616,6 +641,16 @@ export function topoOf(shape: any): Topo {
   if (!t) {
     t = new Topo(shape);
     topoCache.set(shape, t);
+    // Much of the engine deletes a solid it is done with by a call of its own. On WebAssembly that call now frees the faces and
+    // edges taken from the solid too, which would otherwise wait for the garbage collector.
+    if (!K.native && typeof shape.delete === "function") {
+      const own = t;
+      const del = shape.delete.bind(shape);
+      shape.delete = () => {
+        own.free();
+        del();
+      };
+    }
   }
   return t;
 }
@@ -685,7 +720,7 @@ let externalLog: Record<string, Record<number, Profile>> = {};
 
 function locateFace(shape: any, sig: FaceSig, names: Names, plane = false): Hit & { found?: { face: any; meta: FaceMeta } } {
   const { topo, faces } = namedTopo(shape, names);
-  const [bmin, bmax] = shape.boundingBox.bounds as [V3, V3];
+  const [bmin, bmax] = boundsOf(shape);
   const hit = (plane ? resolvePlane : resolveFaceRef)(faces, sig, dist(bmin, bmax) || 1);
   if (hit.index >= 0 && !sig.name && faces[hit.index].name) nameLog[refKey(sig)] = faces[hit.index].name!;
   return hit.index < 0 ? hit : { ...hit, found: { face: topo.faces[hit.index], meta: topo.fmeta[hit.index] } };
@@ -694,7 +729,7 @@ function locateFace(shape: any, sig: FaceSig, names: Names, plane = false): Hit 
 /** Find the edges of `shape` that match stored references. Throws if one cannot be found or the choice is not clear. */
 export function resolveEdges(shape: any, sigs: EdgeSig[], names: Names = new Map(), adjective = "selected"): any[] {
   const { topo, edges } = namedTopo(shape, names);
-  const [bmin, bmax] = shape.boundingBox.bounds as [V3, V3];
+  const [bmin, bmax] = boundsOf(shape);
   const hits = resolveEdgeRefs(edges, sigs, dist(bmin, bmax) || 1);
   const bad = hits.find((h) => h.index < 0);
   if (bad) {
@@ -799,7 +834,7 @@ export function loosenFits(solid: any, fits: FitCut[], up?: { dir: V3; limit: nu
 /** Merge faces that share a surface (e.g., the two halves of a drawn circle) and their edges. */
 function unify(shape: any): any {
   try {
-    const out = shape.simplify();
+    const out = K.simplify(shape);
     if (out === shape) return out;
     // Merging the two halves of a whole ring (a circle turned a full turn) leaves one face that closes on itself
     // both ways, and the kernel cannot triangulate such a face: the solid would be there but nothing would be
@@ -883,14 +918,21 @@ function finishNames(names: Names, shape: any): Names {
 
 /** True if the boxes around two shapes overlap or come within `tol`. */
 function boxesMeet(a: any, b: any, tol: number): boolean {
-  const [a0, a1] = a.boundingBox.bounds as [V3, V3];
-  const [b0, b1] = b.boundingBox.bounds as [V3, V3];
+  const [a0, a1] = boundsOf(a);
+  const [b0, b1] = boundsOf(b);
   return [0, 1, 2].every((k) => a0[k] <= b1[k] + tol && b0[k] <= a1[k] + tol);
 }
 
 /** The solids of a shape (the shape itself when it is one). */
 function solidsOf(shape: any): any[] {
-  return [...R.iterTopo(shape.wrapped, "solid")].map((c: any) => R.cast(c));
+  return [...R.iterTopo(shape.wrapped, "solid")].map((c: any) => K.castOwned(c));
+}
+
+/** The number of solids in a shape. The solids are deleted at once: on WebAssembly they would wait for the garbage collector. */
+function solidCount(shape: any): number {
+  const list = solidsOf(shape);
+  list.forEach((x) => x.delete?.());
+  return list.length;
 }
 
 /**
@@ -899,8 +941,14 @@ function solidsOf(shape: any): any[] {
  */
 function meets(a: any, b: any, tol: number): boolean {
   if (!boxesMeet(a, b, tol)) return false;
-  for (const sa of solidsOf(a)) for (const sb of solidsOf(b)) if (boxesMeet(sa, sb, tol) && (K.distance(sa, sb)?.distance ?? Infinity) <= tol) return true;
-  return false;
+  const as = solidsOf(a);
+  const bs = solidsOf(b);
+  try {
+    for (const sa of as) for (const sb of bs) if (boxesMeet(sa, sb, tol) && (K.distance(sa, sb)?.distance ?? Infinity) <= tol) return true;
+    return false;
+  } finally {
+    for (const x of [...as, ...bs]) x.delete?.();
+  }
 }
 
 /** The bodies side by side in one shape (a compound), with the names of the faces of all. */
@@ -1124,7 +1172,7 @@ export class Engine {
 
   private bodyDiag(body: any | null): number {
     if (!body) return 100;
-    const [a, b] = body.boundingBox.bounds as [V3, V3];
+    const [a, b] = boundsOf(body);
     return dist(a, b) || 100;
   }
 
@@ -1162,13 +1210,14 @@ export class Engine {
       if (f.upToFace || f.throughAll || f.upToNext) throw new Error("A second depth needs a blind first depth. Set End to Distance");
       if (!(f.distance2 > 0)) throw new Error("The second distance must be positive");
       // Up to next the other way: the prism runs past the far side of the part, and is cut back where it meets the part.
-      const d2 = this.grows2(f) && body ? this.bodyDiag(body) * 2 + dist(frame.o, scale(add(...(body.boundingBox.bounds as [V3, V3])), 0.5)) + 10 : f.distance2;
+      const d2 = this.grows2(f) && body ? this.bodyDiag(body) * 2 + dist(frame.o, scale(add(...boundsOf(body)), 0.5)) + 10 : f.distance2;
       origin = add(frame.o, scale(u, -sign * d2));
       total = d + d2;
     }
     const plane = makePlane({ ...frame, o: origin });
     const thin = f.thin !== undefined ? thinPolys(f, sk) : null;
-    const sketch = thin ? null : sketchDrawing(solvedProfiles(sk)).sketchOnPlane(plane);
+    const drawing = thin ? null : sketchDrawing(solvedProfiles(sk));
+    const sketch = drawing ? drawing.sketchOnPlane(plane) : null;
     let shape: any;
     if (thin && f.taper) throw new Error("A taper does not combine with a thin wall. Turn one off");
     if (thin) shape = fusedPrism(thin, plane, sign * total, f.along ? { extrusionDirection: u } : {});
@@ -1184,7 +1233,8 @@ export class Engine {
         out = out ? out.fuse(piece) : piece;
       }
       shape = unify(out);
-    } else shape = unify(f.along ? sketch.extrude(sign * total, { extrusionDirection: u }) : sketch.extrude(sign * total));
+    } else shape = unify(K.extrude(sketch, sign * total, f.along ? u : undefined));
+    freeSketch(plane, drawing, sketch);
     // The height is measured along the normal: the end cap lies that far from the start.
     return { shape, origin, height: sign * total * dot(u, frame.n), dir: scale(u, sign) };
   }
@@ -1246,7 +1296,7 @@ export class Engine {
     const pieces: { solid: any; lo: number; hi: number }[] = [];
     for (const cell of R.iterTopo(inside.wrapped, "solid")) {
       const solid: any = R.cast(cell);
-      const [p, q] = solid.boundingBox.bounds as [V3, V3];
+      const [p, q] = boundsOf(solid);
       // The reach of the piece along the cut, from the corners of the box around the piece.
       let lo = Infinity;
       let hi = -Infinity;
@@ -1291,7 +1341,7 @@ export class Engine {
     const starts = topo.faces.filter((_: any, i: number) => topo.fmeta[i].type === "PLANE" && dot(topo.fmeta[i].n, dir) < -(1 - 1e-9));
     if (!starts.length) return null;
     const along = (solid: any): number => {
-      const [p, q] = solid.boundingBox.bounds as [V3, V3];
+      const [p, q] = boundsOf(solid);
       let hi = -Infinity;
       for (const x of [p[0], q[0]]) for (const y of [p[1], q[1]]) for (const z of [p[2], q[2]]) hi = Math.max(hi, dot([x, y, z], dir));
       return hi;
@@ -1312,7 +1362,7 @@ export class Engine {
     }
     const reach = 1e-6 * (1 + this.bodyDiag(tool));
     const toolHi = along(tool);
-    const [t0, t1] = tool.boundingBox.bounds as [V3, V3];
+    const [t0, t1] = boundsOf(tool);
     const span = dist(t0, t1);
     const keep: any[] = [];
     let runs = false;
@@ -1341,7 +1391,7 @@ export class Engine {
     const chains = chainsOf(solvedProfiles(sk));
     if (chains.some((c) => c.closed)) throw new Error("A rib is made from an open line or chain. Draw the rib as a line, or make the closed shapes of the profile construction shapes");
     if (!chains.length) throw new Error("A rib needs an open line or chain in its profile");
-    const [bmin, bmax] = body.boundingBox.bounds as [V3, V3];
+    const [bmin, bmax] = boundsOf(body);
     const diag = dist(bmin, bmax) || 1;
     const reach = 4 * (diag + dist(frame.o, scale(add(bmin, bmax), 0.5))) + 10;
     const local = (q: V3): V2 => [dot(sub(q, frame.o), frame.x), dot(sub(q, frame.o), frame.y)];
@@ -1388,7 +1438,7 @@ export class Engine {
       for (const cell of R.iterTopo(outside.wrapped, "solid")) {
         const solid: any = R.cast(cell);
         if ((K.distance(solid, tag)?.distance ?? Infinity) > tol) continue;
-        const [lo, hi] = box(solid.boundingBox.bounds as [V3, V3]);
+        const [lo, hi] = box(boundsOf(solid));
         if (lo[0] < blo[0] - margin || lo[1] < blo[1] - margin || hi[0] > bhi[0] + margin || hi[1] > bhi[1] + margin) runs = true;
         keep.push(solid);
       }
@@ -1807,7 +1857,7 @@ export class Engine {
       const part = all();
       if (!part) return -1;
       const { topo, edges } = namedTopo(part.shape, part.names);
-      const [bmin, bmax] = part.shape.boundingBox.bounds as [V3, V3];
+      const [bmin, bmax] = boundsOf(part.shape);
       const [hit] = resolveEdgeRefs(edges, [ref], dist(bmin, bmax) || 1);
       if (hit.index < 0) return -1;
       logEdgeName(ref, edges[hit.index]);
@@ -1868,11 +1918,17 @@ export class Engine {
       }
       // An add of several separate solids (a revolve of profiles apart) makes a body of each solid that touches no body.
       const parts = solidsOf(tool.shape);
+      if (parts.length < 2) parts.forEach((x) => x.delete?.());
       if (parts.length > 1) {
-        for (const part of parts) {
-          const own = new Set(topoOf(part).hashes);
-          const names: Names = new Map([...tool.names].filter(([h]) => own.has(h)));
-          applyTool({ shape: part, names }, "add", scope, what, check);
+        try {
+          for (const part of parts) {
+            const own = new Set(topoOf(part).hashes);
+            const names: Names = new Map([...tool.names].filter(([h]) => own.has(h)));
+            applyTool({ shape: part, names }, "add", scope, what, check);
+          }
+        } finally {
+          // Each part is joined or copied into a body, so none is kept.
+          parts.forEach((x) => x.delete?.());
         }
         return;
       }
@@ -1887,7 +1943,7 @@ export class Engine {
         // make fewer separate solids than they had apart.
         focus(0);
         const r = boolean(named()!, tool, "add");
-        if (solidsOf(r.shape).length < solidsOf(body).length + solidsOf(tool.shape).length) {
+        if (solidCount(r.shape) < solidCount(body) + solidCount(tool.shape)) {
           take(r);
           if (check) checkSolid(body, what);
           return;
@@ -1952,7 +2008,7 @@ export class Engine {
       if (!body) throw new Error(`${what} no longer exists. Pick the edge again.`);
       const part = all()!;
       const { edges } = namedTopo(part.shape, part.names);
-      const [bmin, bmax] = part.shape.boundingBox.bounds as [V3, V3];
+      const [bmin, bmax] = boundsOf(part.shape);
       const [hit] = resolveEdgeRefs(edges, [ref.sig], dist(bmin, bmax) || 1);
       if (hit.index < 0) throw refError(what, hit, "Pick the edge again.");
       logEdgeName(ref.sig, edges[hit.index]);
@@ -2005,7 +2061,7 @@ export class Engine {
             if (!body) throw new Error("A projected edge no longer exists, because the profile now comes before any body. Edit the profile and delete the projected edges");
             const part = all()!;
             const { edges } = namedTopo(part.shape, part.names);
-            const [bmin, bmax] = part.shape.boundingBox.bounds as [V3, V3];
+            const [bmin, bmax] = boundsOf(part.shape);
             const which = f.profiles.map((p, k) => (p.external ? k : -1)).filter((k) => k >= 0);
             const hits = resolveEdgeRefs(edges, which.map((k) => f.profiles[k].external!), dist(bmin, bmax) || 1);
             const next = f.profiles.slice();
@@ -2037,11 +2093,11 @@ export class Engine {
             const { hit } = faceOn(f.upTo);
             if (!hit.found) throw refError("The face the extrusion ends on", hit, "Pick the face again.");
             target = hit.found.face;
-            const [bmin, bmax] = all()!.shape.boundingBox.bounds as [V3, V3];
+            const [bmin, bmax] = boundsOf(all()!.shape);
             reach = 4 * (dist(bmin, bmax) + dist(frame.o, hit.found.meta.c)) + 10;
           }
           if (f.op === "add" && f.upToNext && !f.upToFace && body) {
-            const [bmin, bmax] = all()!.shape.boundingBox.bounds as [V3, V3];
+            const [bmin, bmax] = boundsOf(all()!.shape);
             reach = 4 * (dist(bmin, bmax) + dist(frame.o, scale(add(bmin, bmax), 0.5))) + 10;
           }
           const made = this.buildSketchSolid(f, sk, frame, all()?.shape ?? null, reach);
@@ -2404,7 +2460,7 @@ export class Engine {
           const lo: V3 = [Infinity, Infinity, Infinity];
           const hi: V3 = [-Infinity, -Infinity, -Infinity];
           for (const shape of turned) {
-            const [a, b] = shape.boundingBox.bounds as [V3, V3];
+            const [a, b] = boundsOf(shape);
             for (let k = 0; k < 3; k++) {
               lo[k] = Math.min(lo[k], a[k]);
               hi[k] = Math.max(hi[k], b[k]);
@@ -2606,7 +2662,7 @@ export class Engine {
           const k = bodies.findIndex((b) => b.id === id);
           if (k < 0) throw new Error(id === undefined ? "Nothing to split" : "The split works on a body that is no longer there. Pick the body again");
           focus(k);
-          const [bmin, bmax] = body.boundingBox.bounds as [V3, V3];
+          const [bmin, bmax] = boundsOf(body);
           let tool: any;
           let o: V3;
           let n: V3;
@@ -2636,7 +2692,7 @@ export class Engine {
             const carried = carryNames(split.history, [{ faces: src.faces, hashes: src.hashes, names }], result);
             const made = new Set<number>([...split.history.modified(tool), ...split.history.generated(tool)]);
             const side = (s: any): number => {
-              const [a, b] = s.boundingBox.bounds as [V3, V3];
+              const [a, b] = boundsOf(s);
               return dot(sub(scale(add(a, b), 0.5), o), n);
             };
             pieces.sort((a, b) => side(b) - side(a));
@@ -2947,8 +3003,8 @@ export class Engine {
       }
     }
     // A size that does not fit can also come back as a broken solid that spills outside the body.
-    const [a0, a1] = body.shape.boundingBox.bounds as [V3, V3];
-    const [b0, b1] = made.shape.boundingBox.bounds as [V3, V3];
+    const [a0, a1] = boundsOf(body.shape);
+    const [b0, b1] = boundsOf(made.shape);
     const slack = 1e-6 * (this.bodyDiag(body.shape) + 1);
     if ([0, 1, 2].some((k) => b0[k] < a0[k] - slack || b1[k] > a1[k] + slack)) throw new Error(`${noun} is too large for the edges or the faces next to the edges`);
     return { made, short, marks };
@@ -3190,8 +3246,8 @@ export class Engine {
     // The same material: the same volume in the same box.
     const v = R.measureVolume(copy);
     const tol = 1e-7 * (1 + this.bodyDiag(body));
-    const [a0, a1] = copy.boundingBox.bounds as [V3, V3];
-    const [b0, b1] = here.boundingBox.bounds as [V3, V3];
+    const [a0, a1] = boundsOf(copy);
+    const [b0, b1] = boundsOf(here);
     const box = [0, 1, 2].every((i) => Math.abs(a0[i] - b0[i]) <= tol && Math.abs(a1[i] - b1[i]) <= tol);
     if (box && Math.abs(R.measureVolume(here) - v) <= 1e-7 * (1 + Math.abs(v))) {
       here.delete();
@@ -3252,7 +3308,7 @@ export class Engine {
     let lo: V3 = [Infinity, Infinity, Infinity];
     let hi: V3 = [-Infinity, -Infinity, -Infinity];
     for (const shape of tools) {
-      const [a, b] = shape.boundingBox.bounds as [V3, V3];
+      const [a, b] = boundsOf(shape);
       lo = [0, 1, 2].map((i) => Math.min(lo[i], a[i])) as V3;
       hi = [0, 1, 2].map((i) => Math.max(hi[i], b[i])) as V3;
     }
@@ -3474,7 +3530,7 @@ export class Engine {
       // kernel: the exact box of free-form faces costs more than everything else in the build.
       // A part from another program's file stays an imported solid with the Orient that lays the solid on the ground.
       const importOnly = features.some((g) => g.type === "import") && features.every((g) => g.type === "import" || g.type === "orient");
-      const [bmin, bmax] = ((importOnly && body.quickBox) || body.boundingBox).bounds as [V3, V3];
+      const [bmin, bmax] = importOnly && body.quickBox ? (body.quickBox.bounds as [V3, V3]) : boundsOf(body);
       result.bbox = { min: [...bmin] as V3, max: [...bmax] as V3 };
       const named = namedTopo(body, names);
       // A surface body (an imported file of surfaces) encloses nothing: the volume is none, whatever the kernel sums up.
@@ -3823,7 +3879,7 @@ export class Engine {
     const solid = this.buildSheetSolid(last.model, "flat", true);
     try {
       const shape = solid.shape;
-      const [bmin, bmax] = shape.boundingBox.bounds as [V3, V3];
+      const [bmin, bmax] = boundsOf(shape);
       const named = namedTopo(shape, solid.names);
       return {
         mesh: tessellate(shape, dist(bmin, bmax)),
@@ -3876,7 +3932,7 @@ export class Engine {
     let t0 = Infinity;
     let t1 = -Infinity;
     try {
-      const [lo, hi] = tool.boundingBox.bounds as [V3, V3];
+      const [lo, hi] = boundsOf(tool);
       for (const x of [lo[0], hi[0]])
         for (const y of [lo[1], hi[1]])
           for (const z of [lo[2], hi[2]]) {
