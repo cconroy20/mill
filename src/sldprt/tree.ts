@@ -175,6 +175,8 @@ export interface SwPlane {
   name: string;
   id: number;
   frame: SwFrame | null;
+  /** The Front Plane, under whatever name: the plane of the model axes, which stores no frame. */
+  front?: boolean;
   /** Offset of the plane from the plane it was made from, mm: the double written before the run 0, 0, 1, 0. */
   offset?: number;
 }
@@ -452,11 +454,16 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null, config: U
     ["Top Plane", { x: [1, 0, 0], y: [0, 0, -1], n: [0, 1, 0], o: [0, 0, 0] }],
     ["Right Plane", { x: [0, 0, -1], y: [0, 1, 0], n: [1, 0, 0], o: [0, 0, 0] }],
   ];
-  const planeCls = records.find((r) => r.name === "Front Plane")?.cls;
+  const planeCls = records.find((r) => r.name === "Front Plane")?.cls ?? "moRefPlane_c";
+  // SolidWorks makes the three default planes first, in the order Front, Top, Right, with ids one after another. A
+  // template may rename them (Front, Top, Right): the first three planes of the tree are then the defaults.
+  const firsts = featIdx.map((k) => records[k]).filter((r) => r.cls === planeCls).slice(0, 3);
+  const renamed = !records.some((r) => r.name === "Front Plane") && firsts.length === 3 && firsts.every((r, i) => r.id === firsts[0].id + i);
   featIdx.forEach((k, fk) => {
     const r = records[k];
-    const d = defaults.find((x) => x[0] === r.name);
-    if (d) planes.set(r.id, { name: r.name, id: r.id, frame: d[1] });
+    const at = renamed ? firsts.indexOf(r) : -1;
+    const d = at >= 0 ? defaults[at] : defaults.find((x) => x[0] === r.name);
+    if (d) planes.set(r.id, { name: r.name, id: r.id, frame: d[1], ...(d[0] === "Front Plane" ? { front: true } : {}) });
     else if (r.cls === planeCls || /^Plane\d+$/.test(r.name)) {
       const [i, j] = span(fk);
       let frame: SwFrame | null = null;

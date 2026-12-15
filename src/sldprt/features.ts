@@ -738,6 +738,8 @@ export class FeatureImporter {
   private swTag = new Map<number, string>();
   /** The Mill bodies that each split made, by node id of the split, in the order of the versions it makes. */
   private splitPieces = new Map<number, string[]>();
+  /** The width of the cap that a chamfer round a groove took whole, by feature (see chamferEdges). */
+  private capLegs = new Map<number, number>();
   /**
    * The SolidWorks feature being read: where its Mill features start in the document, the Mill bodies before it, and
    * the bodies its adds and cuts work on (null for Mill's own rule: an add joins what it touches, a cut cuts all).
@@ -2766,6 +2768,14 @@ export class FeatureImporter {
         versions.push({ label: `${why}blind ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
         // The stored solid can overrule the direction read from the file (see choose).
         versions.push({ label: `${why}blind ${d1} mm, reversed`, feature: { ...base, distance: d1, ...(flip ? {} : { flip: true }) }, other: true });
+        // A tapered cut of one circle whose taper closes the circle short of the depth in the record (the drill point
+        // under a socket, with 10 mm in the record): the cone ends at its apex, and the stored solid decides.
+        const apex = kind === "cut" && f.params.D3 ? this.coneDepth(f, sketch) : 0;
+        if (apex > 0 && apex < d1) {
+          const taper = (Math.abs(f.params.D3) * 180) / Math.PI;
+          versions.push({ label: `${why}cone to its apex, ${apex.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees`, feature: { ...base, distance: apex, taper, ...dir } });
+          versions.push({ label: `${why}cone to its apex, ${apex.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees, reversed`, feature: { ...base, distance: apex, taper, ...(flip ? {} : { flip: true }) }, other: true });
+        }
         // A drafted boss whose cone in the stored solid runs on past the depth of the record (the cone that fills the
         // runout of a thread under a screw head): the boss is tapered as it is made and runs to the end of the stored cone.
         const cone = kind === "extrude" && f.params.D3 ? this.storedConeReach(f, sketch) : null;
@@ -2847,16 +2857,44 @@ export class FeatureImporter {
         // Where the stored faces of the cut lie wholly on one side of the profile plane, the cut runs that way: Mill cuts
         // against its normal unless flipped.
         const hint = this.cornerHint;
-        const want = hint?.side ? hint.side * dot(this.lastSw!.n, this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane).n) : 0;
+        const fr = this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+        const want = hint?.side ? hint.side * dot(this.lastSw!.n, fr.n) : 0;
+        // A cut whose floor later chamfers took away (the narrow grooves of a knurl): a round side of the cut about the
+        // profile normal is stored at its far end, and that end gives the depth.
+        let side = 0;
+        for (const g of this.solid?.faces ?? []) {
+          if (g.type !== "CYLINDER" || !g.p || !g.a || Math.abs(Math.abs(dot(g.a, fr.n)) - 1) > 1e-9 || !g.names.some((nm) => nm[0]?.feature === f.record.id)) continue;
+          const h = dot(sub(g.p, fr.o), fr.n);
+          if (Math.abs(h) > 1e-6 * (1 + Math.abs(h)) && Math.abs(h) > Math.abs(side)) side = h;
+        }
+        const n0 = versions.length;
         if (want) versions.push({ label: `${why}through all (no depth, no floor), toward the stored walls`, feature: { ...base, distance: 1, throughAll: true, ...(want > 0 ? { flip: true } : {}) } });
         else {
           versions.push({ label: `${why}through all (no depth, no floor)`, feature: { ...base, distance: 1, throughAll: true, ...dir } });
           versions.push({ label: `${why}through all (no depth, no floor), reversed`, feature: { ...base, distance: 1, throughAll: true, ...(flip ? {} : { flip: true }) }, other: true });
         }
+        // Last, so that a cut through the part, whose side also ends at the far face, stays through all; alone when the
+        // stored solid holds material just past that end, inside the profile, which a cut through all would take.
+        if (side) {
+          const blind: Version = { label: `${why}blind ${Math.abs(side).toPrecision(6)} mm (end of the stored side)`, feature: { ...base, distance: Math.abs(side), ...(side > 0 ? { flip: true } : {}) } };
+          const sk = this.doc.find((g) => g.id === sketch) as SketchFeature;
+          const step = side + Math.sign(side) * Math.min(0.005, Math.abs(side) / 100);
+          const past = !!this.target && sk.profiles.filter((x) => !x.construction).flatMap(insidePoints).some((q) => {
+            const pt = K.vertex(add(add(fr.o, add(scale(fr.x, q[0]), scale(fr.y, q[1]))), scale(fr.n, step)));
+            try {
+              return (K.distance(pt, this.target)?.distance ?? Infinity) < 1e-9;
+            } finally {
+              pt.delete?.();
+            }
+          });
+          if (past) versions.splice(n0);
+          versions.push(blind);
+        }
       }
-      else if (end.type === 0 || (end.type >= 3 && end.type <= 7 && end.type !== 6)) {
+      else if (end.type === 0 || (end.type === 1 && kind === "extrude") || (end.type >= 3 && end.type <= 7 && end.type !== 6)) {
         // A blind end with no depth in the record (an up-to-body boss stored as blind) is searched like the rest, in
-        // either direction.
+        // either direction. So is a boss through all (a boss of one body of several, as the runout under a screw head):
+        // the stored solid shows where it ends.
         // Up to a vertex, surface or body that left no cap in the stored solid: the depth that meets the stored solid.
         let found = 0;
         let used = dir;
@@ -2933,6 +2971,17 @@ export class FeatureImporter {
           const had = versions.length;
           for (const h of hs.slice(0, 3)) versions.push({ label: `${why}${what}, ${Math.abs(h).toPrecision(6)} mm (stored point)`, feature: { ...base, distance: Math.abs(h), ...(h < 0 ? { flip: true } : {}) } });
           if (!found && versions.length > had) return;
+        }
+        // A boss with no depth whose only face left in the stored solid is a cone about the profile normal (the runout
+        // under a screw head, tapered with no draft angle in the record): tapered as the cone, to its far end.
+        const cone = !found && kind === "extrude" ? this.storedConeReach(f, sketch) : null;
+        const n = this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane).n;
+        const half = cone ? (this.solid?.faces ?? []).find((g) => g.type === "CONE" && g.a && g.half && Math.abs(Math.abs(dot(g.a, n)) - 1) < 1e-9 && g.names.some((nm) => nm[0]?.feature === f.record.id))?.half : undefined;
+        if (cone && half) {
+          const taper = ((cone.narrows ? 1 : -1) * Math.abs(half) * 180) / Math.PI;
+          const depth = Math.abs(cone.reach);
+          versions.push({ label: `${why}${what}, ${depth.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees (end of the stored cone)`, feature: { ...base, distance: depth, taper, ...(cone.reach < 0 ? { flip: true } : {}) } });
+          return;
         }
         if (!found) throw new Fail(`Mill cannot find the depth of an extrude ${what}`);
         versions.push({ label: `${why}${what}, ${found.toPrecision(6)} mm (found)`, feature: { ...base, distance: found, ...used } });
@@ -3362,7 +3411,7 @@ export class FeatureImporter {
   /** The base plane of a mirror: one through the origin. */
   private mirrorPlane(f: SwFeature): "XY" | "XZ" | "YZ" {
     // Front Plane has the model axes and stores no frame.
-    const frames = f.refs.map((r) => this.tree.planes.get(r)).map((p) => p?.frame ?? (p?.name === "Front Plane" ? { ...MODEL, o: [0, 0, 0] as V3 } : null));
+    const frames = f.refs.map((r) => this.tree.planes.get(r)).map((p) => p?.frame ?? (p?.front ? { ...MODEL, o: [0, 0, 0] as V3 } : null));
     const frame = frames.find((x) => x);
     if (!frame) throw new Fail("The plane of the mirror is not read yet");
     const base = basePlaneOf(frame);
@@ -3454,7 +3503,8 @@ export class FeatureImporter {
    * the second piece (cut value 1) has its outward normal along the tool's normal. Only a plane square to an axis, with
    * a normal along the base plane's own, is read; the version order would be wrong otherwise.
    */
-  private splitPlane(f: SwFeature): { kind: "base"; name: "XY" | "XZ" | "YZ"; offset: number } | null {
+  private splitPlane(f: SwFeature): PlaneRef | null {
+    const bases = [["XY", [0, 0, 1]], ["XZ", [0, -1, 0]], ["YZ", [1, 0, 0]]] as const;
     for (const g of this.solid?.faces ?? []) {
       if (g.type !== "PLANE" || !g.p || !g.n) continue;
       const nm = g.names.find((x) => x.some((p) => p.feature === f.record.id));
@@ -3462,10 +3512,30 @@ export class FeatureImporter {
       if (!mine) continue;
       const second = mine.values[1] === 1;
       const n = second ? g.n : scale(g.n, -1);
-      const bases = [["XY", [0, 0, 1]], ["XZ", [0, -1, 0]], ["YZ", [1, 0, 0]]] as const;
       for (const [name, bn] of bases) {
         if (dot(n, bn as unknown as V3) < 1 - 1e-9) continue;
         return { kind: "base", name, offset: dot(g.p, bn as unknown as V3) };
+      }
+    }
+    // No face of the split is left in the stored solid (a thread cut across it): the plane the record names is the
+    // tool, with the normal the plane has. A normal against the base plane's turns the base plane over about an axis in it.
+    for (const r of f.refs) {
+      const pl = this.tree.planes.get(r);
+      const fr = pl?.frame ?? (pl?.front ? { ...MODEL, o: [0, 0, 0] as V3 } : null);
+      if (!pl || !fr) continue;
+      for (const [name, bn] of bases) {
+        const s = dot(fr.n, bn as unknown as V3);
+        if (Math.abs(Math.abs(s) - 1) > 1e-9) continue;
+        if (s > 0) return { kind: "base", name, offset: dot(fr.o, bn as unknown as V3) };
+        const id = `sw${r}`;
+        if (!this.doc.some((g) => g.id === id)) {
+          const about = name === "YZ" ? ("y" as const) : ("x" as const);
+          const offset = dot(fr.o, fr.n);
+          this.doc.push({ id, name: pl.name, type: "plane", from: { kind: "base", name }, about: { kind: "base", name: about }, angle: 180, offset });
+          this.datums[id] = turnedFrame(baseFrame(name), { p: [0, 0, 0], d: about === "x" ? [1, 0, 0] : [0, 1, 0] }, 180, offset);
+          this.notes.push(`${pl.name}: the ${name} plane turned over, moved ${offset.toPrecision(6)} mm`);
+        }
+        return { kind: "datum", id };
       }
     }
     return null;
@@ -4873,6 +4943,11 @@ const feat: SweepFeature = { id, name: f.record.name, type: "sweep", sketch, pat
       if (f.params.D2 !== undefined && Math.abs(f.params.D2 - Math.PI / 4) > 1e-9 && Math.abs(f.params.D2 * 1000 - size) > 1e-9) angle = (f.params.D2 * 180) / Math.PI;
       else if (f.params.D3 !== undefined && Math.abs(f.params.D3 * 1000 - size) > 1e-9 * size) angle = (Math.atan2(f.params.D3 * 1000, size) * 180) / Math.PI;
       if (angle !== undefined && !(angle > 0 && angle < 90)) throw new Fail(`The angle of ${f.record.name} is not one Mill can make`);
+      const leg = this.capLegs.get(f.record.id);
+      if (leg !== undefined && size > leg * (1 + 1e-6) + 1e-9) {
+        this.notes.push(`${f.record.name}: ${size} mm runs past the cap of the groove, so the distance is the depth of the groove, ${leg.toPrecision(6)} mm`);
+        size = leg;
+      }
     }
     const r = this.last ?? this.build();
     const sigs: EdgeSig[] = [];
@@ -5291,6 +5366,25 @@ const feat: SweepFeature = { id, name: f.record.name, type: "sweep", sketch, pat
         const flat = around.filter((h) => h.type === "PLANE" && h.n && Math.abs(Math.abs(dot(h.n, g.a!)) - 1) < 1e-6);
         const wall = around.filter((h) => h.type === "CYLINDER" && h.a && Math.abs(Math.abs(dot(h.a, g.a!)) - 1) < 1e-6);
         if (flat.length === 1 && wall.length === 1) around = [flat[0], wall[0]];
+        // A chamfer as deep as the groove it rims (a knurl) takes the whole flat cap of the groove: the cone then touches
+        // the round floor of the cut about its axis (the wall of the feature whose flat sides the cone also touches) and
+        // the round face the cut opens into. The edge is the circle between the floor and the cap at the end toward which
+        // the cone widens, the end cap if that is toward the far end of the floor (a cylinder is stored at its far end).
+        const sides = new Set(around.filter((h) => h.type === "PLANE" && !flat.includes(h)).map((h) => h.names[0][0].feature));
+        const floor = wall.find((h) => sides.has(h.names[0][0].feature));
+        const outer = wall.find((h) => h !== floor);
+        if (!flat.length && wall.length === 2 && floor?.p && floor.r !== undefined && outer?.r !== undefined && floor.names[0].length === 1 && g.p && g.r !== undefined && g.half) {
+          const t = Math.tan(g.half);
+          const meet = add(g.p, scale(g.a, (floor.r - g.r) / t));
+          const far = dot(sub(floor.p, meet), scale(g.a, Math.sign(t))) > 0;
+          const cap: SwFaceName = { feature: floor.names[0][0].feature, values: [far ? 1 : 0, 0, 0] };
+          out.push({ faces: [cap, named(floor), cap, named(floor)] });
+          // The cap is as wide as the groove is deep; a larger distance in the record ran past the cap (SolidWorks
+          // lets a chamfer spill over), so the depth of the groove is the distance.
+          const leg = Math.abs(outer.r - floor.r);
+          this.capLegs.set(f.record.id, Math.min(this.capLegs.get(f.record.id) ?? Infinity, leg));
+          continue;
+        }
       }
       if (around.length > 2) {
         const apart: SolidFace[][] = [];
@@ -5441,6 +5535,28 @@ function patternStep(list: [number, SolidFace, SolidFace | undefined][]): V3 | n
   const t = [0, 1, 2].map((c) => det(M.map((row, i) => row.map((x, j) => (j === c ? v[i] : x)))) / D) as V3;
   const off = rows.some(([r, b]) => Math.abs(dot(r, t) - b) > 1e-6 * (1 + Math.abs(b)));
   return off ? null : t;
+}
+
+/**
+ * Points inside a profile, in its plane: the center and points about it for a circle; for an outline of straight sides,
+ * the points of a 9 x 9 grid over its box that fall inside it. Empty for other profiles.
+ */
+function insidePoints(q: Profile): V2[] {
+  if (q.type === "circle") return [[q.x, q.y], ...[0, 1, 2, 3].map((k): V2 => [q.x + 0.5 * q.r * Math.cos((k * Math.PI) / 2), q.y + 0.5 * q.r * Math.sin((k * Math.PI) / 2)])];
+  if (q.type !== "path" || !q.segs.length) return [];
+  const at = new Map(q.pts.map((p) => [p.id, p]));
+  const sides = q.segs.map((g) => [at.get(g.a), at.get(g.b)]).filter((e): e is [PathPoint, PathPoint] => !!e[0] && !!e[1]);
+  const xs = q.pts.map((p) => p.x), ys = q.pts.map((p) => p.y);
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const out: V2[] = [];
+  for (let i = 1; i < 10; i++)
+    for (let j = 1; j < 10; j++) {
+      const x = x0 + ((x1 - x0) * i) / 10, y = y0 + ((y1 - y0) * j) / 10;
+      let inside = false;
+      for (const [a, b] of sides) if (a.y > y !== b.y > y && x < a.x + ((y - a.y) * (b.x - a.x)) / (b.y - a.y)) inside = !inside;
+      if (inside) out.push([x, y]);
+    }
+  return out;
 }
 
 /** True if the point lies on the surface of a face of the stored solid (planes and cylinders; others say yes). */
