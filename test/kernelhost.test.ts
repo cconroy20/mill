@@ -3,10 +3,13 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { initKernel } from "./setup.ts";
 import { answer } from "../src/kernelhost.ts";
+import { CHOOSE_LIMIT } from "../src/drawing.ts";
 import type { Feature } from "../src/model.ts";
 
 before(async () => {
   await initKernel();
+  // The views of a new drawing are chosen in full, with no time limit, so a busy machine draws the same sheets.
+  CHOOSE_LIMIT.ms = Infinity;
 });
 
 const block: Feature[] = [
