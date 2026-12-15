@@ -27,3 +27,7 @@ Open:
 - Sheet-metal features. The base flange, the bends and the flat pattern of a SolidWorks sheet-metal part are not read yet. A survey of the records is written and waits for review.
 - Helix and thread parts. A drill-point cone under a 60° draft removes no material. A spring whose pitch changes fails the point check of 0.005 mm at the change of pitch. Where a thread runs out under a screw head, the rebuilt runout lies up to 0.16 mm from the stored one. The chamfer at the head of two socket screws is not built.
 - Features of the test parts that do not read yet: a slanted wall and a cut that follows the contour of a wall.
+
+## Tests
+
+- The interface tests (test/ui-*.mjs) on the desktop app. They now drive the web version in Chromium with the WebAssembly kernel, a setup no one uses. test/ui.mjs would launch Mill under Electron with the native kernel. Tests that wait for a browser download would answer the save dialog. A few expected values would differ by kernel, as in the unit tests.
