@@ -126,7 +126,7 @@ function logImportNotes(name: string, f: { notes: string[] }): void {
  * otherwise as an imported solid, the way a STEP file opens, with the feature that stopped the rebuild named.
  */
 export async function openSldprt(name: string, bytes: Uint8Array): Promise<void> {
-  toast(`Reading ${name}…`, 600000);
+  toast(`Reading ${name}`, 600000, true);
   let why = "";
   try {
     const f = await kernel.sldprtFeatures(bytes);
@@ -157,7 +157,7 @@ export async function openSldprt(name: string, bytes: Uint8Array): Promise<void>
 
 /** A SolidWorks part added to the assembly in view, or put in place of the parts `replace`. */
 export async function sldprtToAssembly(file: File, replace: string[] | null): Promise<void> {
-  toast(`Reading ${file.name}…`, 30000);
+  toast(`Reading ${file.name}`, 600000, true);
   try {
     const r = await sldprtStep(file.name, new Uint8Array(await file.arrayBuffer()));
     if (replace) await asm.replaceFile(replace, file.name, r.step);
@@ -213,7 +213,7 @@ export async function openSldasm(name: string, bytes: Uint8Array, from: { path?:
   const read = new Map<string, () => Promise<Uint8Array | null>>();
   let renamed: [string, string] | undefined;
   if (from.path && native?.findParts && native.readPart) {
-    toast(`Looking for the parts of ${name}…`, 600000);
+    toast(`Looking for the parts of ${name}`, 600000, true);
     const names = [...files, ...copyAffixes(name).flatMap((a) => files.map((f) => withAffix(f, a)))];
     const paths = await native.findParts(from.path, names);
     const byName = new Map(names.map((n, k) => [fileKey(n), paths[k]]));
@@ -253,7 +253,7 @@ export async function openSldasm(name: string, bytes: Uint8Array, from: { path?:
       missing.push(f);
       return;
     }
-    toast(`Reading ${name}: ${done} of ${files.length} part files read, now ${f}…`, 600000);
+    toast(`Reading the parts of ${name}: ${done} of ${files.length}`, 600000, true);
     try {
       // A part bought by name (a catalog number, a screw) comes in as the stored solid, as it is: reading the features
       // of a screw with a modeled thread can take minutes, and a bought part is not edited or drawn.

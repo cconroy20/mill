@@ -228,6 +228,16 @@ await step("a build that takes over a second shows its task under the view, with
   assert.equal(await busy(), "Building");
   assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector("#busy .dots"), "::after").animationName), "dots");
   await shot("tabs-busy");
+  // A note of work in a panel ("Updating the preview") stands in for the task: one message. A note in a hidden
+  // panel does not.
+  const seen = () => page.evaluate(() => getComputedStyle(document.querySelector("#busy")).visibility);
+  await page.evaluate(() => { const n = document.createElement("span"); n.className = "dots"; n.id = "panelnote"; n.textContent = "Updating the preview"; document.querySelector("#inspector").append(n); });
+  assert.equal(await seen(), "hidden");
+  await page.evaluate(() => { document.querySelector("#panelnote").hidden = true; });
+  await page.evaluate(() => { const w = document.createElement("div"); w.hidden = true; w.append(document.querySelector("#panelnote")); document.body.append(w); document.querySelector("#panelnote").hidden = false; });
+  assert.equal(await seen(), "visible", "a note inside a hidden panel leaves the task shown");
+  await page.evaluate(() => document.querySelector("#panelnote").parentElement.remove());
+  assert.equal(await seen(), "visible");
   await page.waitForFunction(() => !document.querySelector("#busy.show"), null, { timeout: 30000 });
   // The count of an assembly's build ends in dots that count up, in place of the task under the view: one message.
   const Q = [0, 0, 0, 1];

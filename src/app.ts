@@ -607,23 +607,30 @@ kernel.onTrouble = (msg) => toast(msg, 9000);
 kernel.onBusy = busyKernel;
 
 let toastTimer = 0;
+let toastSeq = 0;
 /**
  * A short message at the bottom of the view; an empty message takes the message away. A message of work under way
- * (`working`) ends in dots that count up, and stands in for the task under the view (busy.ts).
+ * (`working`) ends in dots that count up, and stands in for the task under the view (busy.ts). The function returned
+ * takes this message away, unless another message has taken its place: the work calls it when the work ends.
  */
-function toast(msg: string, ms = 2600, working = false): void {
+function toast(msg: string, ms = 2600, working = false): () => void {
   const el = $("toast");
+  const mine = ++toastSeq;
   const hide = () => {
+    clearTimeout(toastTimer);
     el.classList.remove("show", "dots");
     busyCovered(false);
   };
-  clearTimeout(toastTimer);
-  if (!msg) return hide();
+  hide();
+  if (!msg) return () => {};
   el.textContent = msg;
   el.classList.add("show");
   el.classList.toggle("dots", working);
   busyCovered(working);
   toastTimer = window.setTimeout(hide, ms);
+  return () => {
+    if (toastSeq === mine) hide();
+  };
 }
 
 // ---------- tools ----------
@@ -2940,7 +2947,7 @@ function newAssembly(): Promise<void> {
   // the untouched start part counts as empty.
   const first = asm.open || untouchedStart() ? emptyDocument() : (JSON.parse(JSON.stringify(state.doc)) as PartDocument);
   // As a new part does, the new assembly counts as unchanged until the first edit.
-  return inNewTab(() => asm.start(assemblyFromPart(first), { saved: true })).then(() => toast(first.features.length ? `New assembly with ${first.name}. Add Part brings in more parts` : "New assembly. Add Part brings in a part file", 4200));
+  return inNewTab(() => asm.start(assemblyFromPart(first), { saved: true })).then(() => void toast(first.features.length ? `New assembly with ${first.name}. Add Part brings in more parts` : "New assembly. Add Part brings in a part file", 4200));
 }
 
 /** A new, empty part in its own tab. */

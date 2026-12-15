@@ -204,16 +204,16 @@ export async function identifyAsHole(f: ExtrudeFeature): Promise<void> {
   const sk = featureById(f.sketch);
   if (sk?.type !== "sketch") return;
   const shapes = sk.profiles.filter((p) => !p.construction);
-  if (!shapes.length || shapes.some((p) => p.type !== "circle")) return toast("Only a cut of circles can become a hole. This profile holds other shapes", 5000);
-  if (f.symmetric) return toast("A hole runs one way from a face. This cut runs both ways from the profile", 5000);
+  if (!shapes.length || shapes.some((p) => p.type !== "circle")) return void toast("Only a cut of circles can become a hole. This profile holds other shapes", 5000);
+  if (f.symmetric) return void toast("A hole runs one way from a face. This cut runs both ways from the profile", 5000);
   const k = indexOf(f.id);
   const users = features().filter((g) => g.id !== f.id && JSON.stringify(g).includes(`"${f.id}"`));
   // The part as built just before the cut, as shown.
   const r = await kernel.rebuild(features(), k);
   void rebuild(); // back to the view as it was
-  if (!r?.mesh) return toast("The part could not be built up to this cut. Try again", 4000);
+  if (!r?.mesh) return void toast("The part could not be built up to this cut. Try again", 4000);
   const frame = r.frames[sk.id];
-  if (!frame) return toast("The profile of this cut has an error", 4000);
+  if (!frame) return void toast("The profile of this cut has an error", 4000);
   const n: V3 = f.flip ? scale(frame.n, -1) : frame.n; // the outward normal of the face the holes start on
   const tol = 1e-5 * Math.max(1, dist(r.bbox!.min, r.bbox!.max));
   const pos = r.mesh.positions;
@@ -236,13 +236,13 @@ export async function identifyAsHole(f: ExtrudeFeature): Promise<void> {
   for (const c of shapes as { x: number; y: number; r: number }[]) {
     const at = toWorld(frame, [c.x, c.y]);
     const face = r.faces.find((q) => q.planar && dot(q.n, n) > 0.9999 && Math.abs(dot(sub(at, q.c), q.n)) < tol && onFace(q.id, at));
-    if (!face) return toast("The cut does not start on a flat face of the part, so the cut cannot become a hole", 5000);
+    if (!face) return void toast("The cut does not start on a flat face of the part, so the cut cannot become a hole", 5000);
     const key = `${face.id}:${c.r.toFixed(6)}`;
     const g = groups.get(key) ?? { face, r: c.r, at: [] };
     g.at.push(at);
     groups.set(key, g);
   }
-  if (groups.size > 1 && users.some((g) => g.type === "pattern")) return toast("A pattern repeats this cut, and the cut holds more than one diameter. Make the circles one size first", 5000);
+  if (groups.size > 1 && users.some((g) => g.type === "pattern")) return void toast("A pattern repeats this cut, and the cut holds more than one diameter. Make the circles one size first", 5000);
   // Faces and points of the part as shown, moved back to where the features before the cut are built.
   const v = r.view ?? [];
   // Snap away the rounding noise of the turn back, and -0.
@@ -291,7 +291,7 @@ export async function identifyAsHole(f: ExtrudeFeature): Promise<void> {
   // A blind hole keeps the flat bottom of the cut, so the part keeps its volume.
   if (errs.length || !after || Math.abs(after.volume - before) > 1e-6 * Math.max(before, 1)) {
     undo();
-    return toast(errs[0] ?? "The holes did not match the cut, so the cut stays a cut", 5000);
+    return void toast(errs[0] ?? "The holes did not match the cut, so the cut stays a cut", 5000);
   }
   selectFeature(holes[0].id);
   toast(holes.length === 1 ? `${f.name} is now ${holes[0].name}` : `${f.name} is now ${holes.map((h) => h.name).join(", ")}`);
@@ -328,7 +328,7 @@ export async function identifyHoles(quiet = false, opening = false): Promise<Hol
   if (!before?.mesh || Object.keys(before.errors).length) return say("Holes are identified in a part that builds without errors"), none;
   const list = features();
   const names = new Map(list.map((g) => [g.id, g.name]));
-  if (!quiet) toast("Identifying holes…", 600000);
+  if (!quiet) toast("Identifying holes", 600000, true);
   const base = state.undo.length;
   let out: Awaited<ReturnType<typeof cutsToHoles>> | null = null;
   let failed = "";

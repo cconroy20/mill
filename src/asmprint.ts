@@ -148,7 +148,7 @@ export function renderAsmPrint(el: HTMLElement, st: AsmPrintState, set: Settings
     if (!st.made.some((m) => m.changes.length || m.skipped.length)) list.append(h("div", { class: "printchange" }, "No part needed a change"));
     el.append(list);
   }
-  el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "aprint-export", disabled: st.busy, onclick: () => host.export() }, st.busy ? h("span", { class: "dots" }, "Preparing") : "Export")));
+  el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "aprint-export", disabled: st.busy, onclick: () => host.export() }, "Export")));
 }
 
 /** The scaled model: the scale, what goes in, the pieces, and the export. */
@@ -258,7 +258,7 @@ function renderModel(el: HTMLElement, st: AsmPrintState, set: Settings, mset: Mo
     }
     el.append(list);
   }
-  el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "aprint-export", disabled: st.busy || !plan?.pieces.length, onclick: () => host.exportModel() }, st.busy ? h("span", { class: "dots" }, "Preparing") : "Export")));
+  el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "aprint-export", disabled: st.busy || !plan?.pieces.length, onclick: () => host.exportModel() }, "Export")));
 }
 
 /** A count with commas between the thousands: 523,826. */

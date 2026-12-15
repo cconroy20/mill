@@ -321,18 +321,22 @@ await step("a scaled model: hardware and parts too small are left out and drawn 
     const text = model3mf(fs.readFileSync(await dl.path()));
     return { names: [...text.matchAll(/<object id="\d+" type="model" name="([^"]+)"/g)].map((m) => m[1]), vols: vol3mf(text), toast: await page.textContent("#toast") };
   };
-  // The notes of progress name each step with the time since the export began.
+  // One note of work while the model is made, with the piece in hand, in dots that count up.
   await page.evaluate(() => {
     window.__notes = [];
-    new MutationObserver(() => window.__notes.push(document.querySelector("#toast").textContent)).observe(document.querySelector("#toast"), { childList: true, characterData: true, subtree: true });
+    const t = document.querySelector("#toast");
+    new MutationObserver((records) => {
+      for (const r of records) for (const n of r.addedNodes) window.__notes.push(n.textContent);
+      if (t.textContent.startsWith("Making the model") && !t.classList.contains("dots")) window.__notes.push("no dots");
+    }).observe(t, { childList: true });
   });
   // The screw, hardware left out of the model by itself, stays where the screw holds the cover to the block. The pin
   // stands in the cover beside the block and joins nothing: the pin goes.
   let out = await exportModel();
   const notes = await page.evaluate(() => window.__notes);
-  for (const step of ["lightening the meshes of the parts", "finding the parts that hold together", "joining parts and filling gaps", "laying the pieces on the bed"])
-    assert.ok(notes.some((t) => t.startsWith(`Making the model, piece 1 of 2: ${step} (`) && /\(\d+ s\)$/.test(t)), `${step} in ${JSON.stringify(notes)}`);
-  assert.ok(notes.includes("Making the model: writing the file (0 s)") || notes.some((t) => /^Making the model: writing the file \(\d+ s\)$/.test(t)), JSON.stringify(notes));
+  for (const t of ["Making the model", "Making the model: piece 1 of 2", "Making the model: piece 2 of 2", "Making the model: writing the file"]) assert.ok(notes.includes(t), `${t} in ${JSON.stringify(notes)}`);
+  const made = notes.slice(0, notes.lastIndexOf("Making the model: writing the file") + 1);
+  assert.ok(made.every((t) => /^Making the model(: (meshing part \d+ of \d+|piece [12] of 2|writing the file))?$/.test(t)), JSON.stringify(notes));
   assert.deepEqual(out.names, ["Base", "Drive"]);
   // The block, the two plates thickened to 0.8 mm, and the screw, thickened to 0.8 mm across, at 1:10.
   const plates = 10 * 8 * 6 + 2 * 20 * 10 * 0.8;

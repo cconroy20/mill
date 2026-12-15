@@ -163,8 +163,11 @@ function quatFromTo(a: V3, b: V3): Quat {
 export interface AsmDeps {
   viewer: Viewer;
   kernel: Kernel;
-  /** A message at the bottom of the view; `working` for a message of work under way, which ends in dots that count up. */
-  toast(msg: string, ms?: number, working?: boolean): void;
+  /**
+   * A message at the bottom of the view; `working` for a message of work under way, which ends in dots that count up.
+   * The function returned takes the message away, unless another message has taken its place.
+   */
+  toast(msg: string, ms?: number, working?: boolean): () => void;
   tb(icon: string, label: string, title: string, onClick: () => void, opts?: { active?: boolean; primary?: boolean; disabled?: boolean; iconOnly?: boolean }): HTMLButtonElement;
   /** The part document the part tools are working on. */
   currentPart(): PartDocument;
@@ -659,7 +662,7 @@ export class AssemblyUI {
     const refs = [...new Set(this.asm.parts.flatMap((p) => p.doc.features.flatMap((f) => (f.type === "import" && f.format === "ref" ? [f.data] : []))))];
     if (!this.deps.writeShared) return void this.deps.toast("A copy for sharing is made in the desktop app. Save the assembly: the file holds the whole assembly", 5000);
     try {
-      this.deps.toast(`Saving a copy of ${name} for sharing`, 600000);
+      this.deps.toast(`Saving a copy of ${name} for sharing`, 600000, true);
       const done = await this.deps.writeShared(`${name} (shared).millasm`, this.text(true), refs);
       if (!done) return void this.deps.toast("Not saved", 1500);
       const mb = done.bytes / 1e6;
@@ -2587,19 +2590,13 @@ export class AssemblyUI {
   }
 
   /**
-   * Reads a STEP file with `split`, with a message that stays up and counts the time while the kernel reads (a
-   * large file takes minutes), and a clock for each stage of the import.
+   * Reads a STEP file with `split`, with a message that stays up while the kernel reads (a large file takes minutes),
+   * and a clock for each stage of the import. The message stays until the next stage of the import takes its place.
    */
   private async readStep(name: string, bytes: number, split: () => Promise<SplitStep>): Promise<{ split: SplitStep; lap: (stage: string) => void } | null> {
     const megabytes = bytes / 1e6;
     const size = megabytes >= 1 ? ` (${megabytes.toFixed(0)} MB)` : "";
-    const began = performance.now();
-    const reading = () => {
-      const sec = Math.round((performance.now() - began) / 1000);
-      this.deps.toast(`Reading ${name}${size}${sec >= 3 ? `, ${sec} s so far` : ""}${megabytes > 100 ? ". A file of this size takes a few minutes" : ""}`, 600000, true);
-    };
-    reading();
-    const ticker = window.setInterval(reading, 1000);
+    const done = this.deps.toast(`Reading ${name}${size}${megabytes > 100 ? ", a few minutes for a file of this size" : ""}`, 600000, true);
     // How long each stage of a large import takes, in seconds (kept for a look afterwards).
     const times: Record<string, number> = {};
     this.importTimes = times;
@@ -2611,8 +2608,9 @@ export class AssemblyUI {
     let got: SplitStep;
     try {
       got = await split();
-    } finally {
-      window.clearInterval(ticker);
+    } catch (err) {
+      done();
+      throw err;
     }
     lap("read");
     return { split: got, lap };
@@ -3007,7 +3005,7 @@ export class AssemblyUI {
     const asm = this.asm;
     if (!asm || this.checking || asm.instances.length < 2) return;
     this.checking = true;
-    this.deps.toast("Checking the parts for overlap", 60000);
+    const done = this.deps.toast("Checking the parts for overlap", 600000, true);
     try {
       const found = await this.deps.kernel.asmOverlaps(await this.placedRefs());
       if (this.asm !== asm) return;
@@ -3021,6 +3019,7 @@ export class AssemblyUI {
       this.deps.toast(String(err?.message ?? err), 4200);
     } finally {
       this.checking = false;
+      done();
     }
   }
 
@@ -3045,7 +3044,7 @@ export class AssemblyUI {
     const asm = this.asm;
     if (!asm || this.checking || asm.instances.length < 2) return;
     this.checking = true;
-    this.deps.toast("Checking the clearance between the parts", 60000);
+    const done = this.deps.toast("Checking the clearance between the parts", 600000, true);
     try {
       const hardware = new Set(this.membersOf(HARDWARE_SET).map((i) => i.id));
       const refs = (await this.placedRefs()).filter((r) => !hardware.has(r.id));
@@ -3061,6 +3060,7 @@ export class AssemblyUI {
       this.deps.toast(String(err?.message ?? err), 4200);
     } finally {
       this.checking = false;
+      done();
     }
   }
 
@@ -3546,8 +3546,8 @@ export class AssemblyUI {
         st.busy = true;
         this.renderInspector();
       }
+      this.deps.toast("Preparing the print", 600000, true);
       // The fits are found again for the assembly as it is now, a slice at a time.
-      if (set.fits) this.deps.toast("Looking for round fits between the placed parts", 600000);
       const fits = set.fits ? ((await this.searchFits(set.gap).result) ?? []) : [];
       const cuts = cutsByPart(fits);
       const objects: { name: string; mesh: TriMesh; size: [number, number] }[] = [];
@@ -3555,7 +3555,7 @@ export class AssemblyUI {
       const owner: number[] = [];
       const made: { part: string; changes: PrintChange[]; skipped: PrintChange[] }[] = [];
       for (const [k, part] of printed.entries()) {
-        if (printed.length > 3) this.deps.toast(`Preparing part ${k + 1} of ${printed.length} for printing`, 600000);
+        if (printed.length > 3) this.deps.toast(`Preparing the print: part ${k + 1} of ${printed.length}`, 600000, true);
         const shown = this.built.get(part.id)!.result;
         const best = bedChoices(shown.mesh!, shown.faces, set.angle)[0];
         const { mesh: fine, plan } = await this.deps.kernel.printPart(part.doc.features, printBuildOf(shown.mesh!, best.down, set), { fits: cuts.get(part.id) ?? [] });
@@ -3603,24 +3603,9 @@ export class AssemblyUI {
     const asm = this.asm;
     const st = this.printing;
     if (!asm) return;
-    // The note of progress names the step and the time since the export began, renewed each second so that a long step
-    // shows the work going on.
-    const began = performance.now();
-    let status = "";
-    const elapsed = () => {
-      const s = Math.round((performance.now() - began) / 1000);
-      return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`;
-    };
-    const say = (text?: string) => {
-      if (text !== undefined) status = text;
-      if (status) this.deps.toast(`${status} (${elapsed()})`, 600000);
-    };
-    let tick: ReturnType<typeof setInterval> | undefined;
+    // One note of work while the model is made, with the part or the piece in hand.
+    const say = (text: string) => void this.deps.toast(text, 600000, true);
     let apart: ReturnType<typeof helperProcesses> | undefined;
-    const quiet = () => {
-      clearInterval(tick);
-      tick = undefined;
-    };
     try {
       const set = loadSettings();
       const mset = loadModelSettings();
@@ -3631,7 +3616,7 @@ export class AssemblyUI {
         st.busy = true;
         this.renderInspector();
       }
-      tick = setInterval(() => say(), 1000);
+      say("Making the model");
       // The desktop app starts the helpers of the model worker as processes now, while the parts are meshed.
       const bridge = (window as any).millNative as { modelHelpers?: (tag: number, count: number) => void } | undefined;
       const want = modelHelpers(!!bridge?.modelHelpers);
@@ -3640,7 +3625,7 @@ export class AssemblyUI {
       // its solid, a few at a time, for a lighter mesh; the others, and a part with no solid, keep the mesh shown. The
       // desktop app meshes as many batches at once as it has helper kernels.
       const parts = new Map(asm.parts.map((p) => [p.id, p]));
-      const meshesOf = async (ids: string[], what: string): Promise<Map<string, TriSurface>> => {
+      const meshesOf = async (ids: string[], counted: boolean): Promise<Map<string, TriSurface>> => {
         const meshes = new Map<string, TriSurface>();
         const again = ids.map((id) => ({ id, tolerance: remeshTolerance(plan.shapes.get(id)!, plan.scale) })).filter((r) => r.tolerance !== null);
         const BATCH = 20;
@@ -3649,7 +3634,7 @@ export class AssemblyUI {
         const lane = async () => {
           while (next < again.length) {
             const batch = again.slice(next, (next += BATCH));
-            say(`Meshing ${what} ${Math.min(again.length, done + 1)} of ${again.length} for the model`);
+            if (counted) say(`Making the model: meshing part ${Math.min(again.length, done + 1)} of ${again.length}`);
             const got = await this.deps.kernel.modelMeshes(batch.map((r) => ({ key: r.id, features: parts.get(r.id)!.doc.features, tolerance: r.tolerance! })), MODEL_ANGLE);
             batch.forEach((r, j) => {
               if (got[j]?.indices.length) meshes.set(r.id, got[j]!);
@@ -3666,7 +3651,7 @@ export class AssemblyUI {
       };
       // The parts printed as they are. The hardware and small parts that may join others wait until the worker finds
       // the few that may join two solids and asks for their meshes.
-      const meshes = await meshesOf([...new Set(plan.pieces.flatMap((p) => p.items.map((i) => i.part)))], "part");
+      const meshes = await meshesOf([...new Set(plan.pieces.flatMap((p) => p.items.map((i) => i.part)))], true);
       const outlined = new Set(plan.pieces.flatMap((p) => p.outlines.flatMap((o) => o.items.map((i) => i.part))));
       const hulls: [string, Float32Array][] = [];
       for (const id of outlined) {
@@ -3687,11 +3672,10 @@ export class AssemblyUI {
         out = await new Promise((resolve, reject) => {
           worker.onmessage = (ev: MessageEvent) => {
             const r = ev.data;
-            if (r.kind === "progress") {
-              const STEP: Record<string, string> = { mesh: "lightening the meshes of the parts", solids: "finding the parts that hold together", join: "joining parts and filling gaps", lay: "laying the pieces on the bed" };
-              say(r.step === "file" ? "Making the model: writing the file" : `Making the model${r.of > 1 ? `, piece ${r.piece + 1} of ${r.of}` : ""}: ${STEP[r.step] ?? r.step}`);
-            } else if (r.kind === "need") {
-              meshesOf(r.parts, "joining part").then((got) => worker.postMessage({ kind: "meshes", meshes: [...got] }), reject);
+            if (r.kind === "progress") say(r.step === "file" ? "Making the model: writing the file" : r.of > 1 ? `Making the model: piece ${r.piece + 1} of ${r.of}` : "Making the model");
+            else if (r.kind === "need") {
+              // The joining parts are meshed under the note of the piece in hand.
+              meshesOf(r.parts, false).then((got) => worker.postMessage({ kind: "meshes", meshes: [...got] }), reject);
             } else if (r.kind === "done") resolve(r);
             else reject(new Error(r.message));
           };
@@ -3703,7 +3687,6 @@ export class AssemblyUI {
         });
       } finally {
         worker.terminate();
-        quiet();
       }
       const { pieces, plates, data, dropped, cut, joined, bars } = out;
       const large = pieces.filter((m) => !m.fits).length;
@@ -3734,10 +3717,8 @@ export class AssemblyUI {
         );
       }
     } catch (err: any) {
-      quiet();
       this.deps.toast(String(err?.message ?? err), 5200);
     } finally {
-      quiet();
       apart?.close();
       if (st) st.busy = false;
       if (this.printing) this.renderInspector();
@@ -3928,14 +3909,16 @@ export class AssemblyUI {
     const asm = this.asm;
     if (!asm) return;
     try {
+      const done = this.deps.toast("Drawing the assembly", 600000, true);
       const src = await this.drawingSource();
       if (!src) return void this.deps.toast("The assembly has no parts to draw");
-      this.deps.toast("Drawing the assembly", 60000);
       const st = asmDrawingOf(asm.drawing);
       const data = await this.deps.kernel.asmDrawing(src.refs(st), src.meta(st), format, st, this.drawingParts(undefined, st).map((p) => p.ref));
+      // Before the save dialog, so that a canceled save leaves no note behind.
+      done();
       const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
       const ok = format === "pdf" ? await this.deps.saveAs(`${name}.pdf`, data, "application/pdf", "PDF", "pdf") : await this.deps.saveAs(`${name}.dxf`, data, "application/dxf", "DXF", "dxf");
-      this.deps.toast(ok ? `Saved the drawing of ${asm.name || "the assembly"}` : "", ok ? 2600 : 1);
+      if (ok) this.deps.toast(`Saved the drawing of ${asm.name || "the assembly"}`);
     } catch (err: any) {
       this.deps.toast(String(err?.message ?? err), 8000);
     }
@@ -3954,9 +3937,9 @@ export class AssemblyUI {
     if (groupId !== undefined && !owner.group) return;
     let src: Awaited<ReturnType<AssemblyUI["drawingSource"]>>;
     try {
-      this.deps.toast("Preparing the drawing", 60000);
+      const done = this.deps.toast("Preparing the drawing", 600000, true);
       src = await this.drawingSource(groupId);
-      this.deps.toast("", 1);
+      done();
     } catch (err: any) {
       return void this.deps.toast(String(err?.message ?? err), 8000);
     }

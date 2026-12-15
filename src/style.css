@@ -320,7 +320,9 @@ body:has(#topbar.snug) #viewbtns button, body:has(#topbar.snug) #assistwrap butt
 /* A task that takes a while: its name with dots that count up, above the row of view buttons. */
 #busy { position: absolute; bottom: 48px; left: 50%; transform: translate(-50%, 6px); z-index: 7; display: flex; align-items: center; gap: 8px; background: rgba(255, 255, 255, 0.9); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass); color: var(--text); border: 1px solid var(--line); box-shadow: var(--shadow); font-size: 12.5px; padding: 6px 14px 6px 10px; border-radius: 999px; opacity: 0; transition: opacity 0.2s, transform 0.2s; pointer-events: none; white-space: nowrap; }
 #busy.show { opacity: 1; transform: translate(-50%, 0); }
-body:has(#busy.show) #toast { bottom: 90px; }
+/* One note of work at a time: a note in dots that count up, in a panel or on a button, stands in for the task. */
+body:has(.dots:not(#busy *, [hidden] *)) #busy { visibility: hidden; }
+body:has(#busy.show):not(:has(.dots:not(#busy *, [hidden] *))) #toast { bottom: 90px; }
 #busy .spinner { width: 11px; height: 11px; }
 /* Dots that count up after the words of a task under way. */
 .dots::after { content: ""; display: inline-block; width: 1.1em; text-align: left; animation: dots 1.2s infinite; }
