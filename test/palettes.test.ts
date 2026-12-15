@@ -2,7 +2,7 @@
 // red/green color blindness, and a change of palette keeps each part at its position in the palette.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_PALETTE, PALETTES, UNNAMED_PALETTE, addPart, emptyAssembly, paletteOf, parseAssembly, setPalette } from "../src/assembly.ts";
+import { DEFAULT_PALETTE, PALETTES, UNNAMED_PALETTE, addPart, emptyAssembly, paletteEveryPart, paletteOf, parseAssembly, setPalette } from "../src/assembly.ts";
 import { emptyDocument } from "../src/model.ts";
 import type { Feature } from "../src/model.ts";
 
@@ -96,4 +96,33 @@ test("One color: a file keeps the mode with a color, and drops a mode with no co
   const clay = parseAssembly(JSON.stringify({ ...asm, colorMode: "clay" }));
   assert.equal(clay.colorMode, "clay");
   assert.equal(clay.oneColor, undefined);
+});
+
+test("all parts in the colors of the palette: colors from outside the palette give way, now and at each change of palette", () => {
+  const asm = emptyAssembly();
+  const doc = (name: string) => ({ ...emptyDocument(name), features: [] });
+  const [a, b, c] = ["A", "B", "C"].map((n) => addPart(asm, doc(n)));
+  // A part placed twice with the default color of its STEP file, a part with no color, and a part in the palette.
+  const twice = { ...a, id: "a2", name: "A:2" };
+  asm.instances.push(twice);
+  a.color = twice.color = "#cad1ee";
+  delete b.color;
+  const kept = c.color;
+  assert.equal(paletteEveryPart(asm), 2);
+  assert.ok(asm.instances.every((i) => PALETTES.Metal.includes(i.color!)), JSON.stringify(asm.instances.map((i) => i.color)));
+  assert.equal(twice.color, a.color, "one color for a part in all its places");
+  assert.equal(c.color, kept, "a color of the palette stays");
+  assert.equal(new Set([a.color, b.color, c.color]).size, 3, "the colors used by the fewest parts first");
+  assert.equal(paletteEveryPart(asm), 0);
+  // Without the setting a change of palette leaves a color from outside the palette alone; with the setting the color gives way.
+  a.color = twice.color = "#cad1ee";
+  setPalette(asm, "Ocean");
+  assert.equal(a.color, "#cad1ee");
+  asm.paletteAll = true;
+  setPalette(asm, "Jungle");
+  assert.ok(asm.instances.every((i) => PALETTES.Jungle.includes(i.color!)), JSON.stringify(asm.instances.map((i) => i.color)));
+  assert.equal(twice.color, a.color);
+  // The setting is kept in the file; any other value is dropped.
+  assert.equal(parseAssembly(JSON.stringify(asm)).paletteAll, true);
+  assert.equal(parseAssembly(JSON.stringify({ ...asm, paletteAll: "yes" })).paletteAll, undefined);
 });

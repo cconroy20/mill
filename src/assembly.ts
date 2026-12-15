@@ -117,6 +117,11 @@ export interface AssemblyDocument {
   oneColor?: string;
   /** The name of the color palette of the parts (PALETTES); Pastel if absent (a file from before Metal became the default). */
   palette?: string;
+  /**
+   * All parts in the colors of the palette: a color from outside the palette (from a STEP file, say) gives way to a
+   * color of the palette, and a STEP file added later brings no colors (paletteEveryPart).
+   */
+  paletteAll?: boolean;
   /** Sub-assemblies (see AsmGroup). */
   groups?: AsmGroup[];
   /** Patterns of placements that follow their source (see AsmPattern). */
@@ -186,6 +191,36 @@ export function setPalette(asm: AssemblyDocument, name: string): void {
     if (k >= 0) i.color = to[k];
   }
   asm.palette = name;
+  if (asm.paletteAll) paletteEveryPart(asm);
+}
+
+/**
+ * Each part whose color is not a color of the palette in use (a color from a STEP file, say, or no color) takes a color
+ * of the palette: the color of the fewest parts first, one color for a part in all its places. A part with a color of
+ * the palette in one place takes that color in its other places. Returns the number of parts given a new color.
+ */
+export function paletteEveryPart(asm: AssemblyDocument): number {
+  const colors = paletteOf(asm);
+  const count = new Map(colors.map((c) => [c, 0]));
+  const colorOf = new Map<string, string>();
+  for (const i of asm.instances)
+    if (i.color && count.has(i.color) && !colorOf.has(i.part)) {
+      colorOf.set(i.part, i.color);
+      count.set(i.color, count.get(i.color)! + 1);
+    }
+  let given = 0;
+  for (const i of asm.instances) {
+    if (i.color && count.has(i.color)) continue;
+    let c = colorOf.get(i.part);
+    if (!c) {
+      c = colors.reduce((best, x) => (count.get(x)! < count.get(best)! ? x : best), colors[0]);
+      count.set(c, count.get(c)! + 1);
+      colorOf.set(i.part, c);
+      given++;
+    }
+    i.color = c;
+  }
+  return given;
 }
 
 export function emptyAssembly(name = "Assembly"): AssemblyDocument {
@@ -225,6 +260,7 @@ export function readMillAssembly(text: string): { doc: AssemblyDocument; notes: 
   }
   if (a.units !== "in") a.units = "mm";
   if (a.palette !== undefined && !PALETTES[a.palette]) delete a.palette;
+  if (a.paletteAll !== true) delete a.paletteAll;
   if (a.colorMode !== "kind" && a.colorMode !== "clay" && a.colorMode !== "one") delete a.colorMode;
   // One color needs a color: "#" and six hex digits.
   if (a.colorMode !== "one" || typeof a.oneColor !== "string" || !/^#[0-9a-f]{6}$/i.test(a.oneColor)) {

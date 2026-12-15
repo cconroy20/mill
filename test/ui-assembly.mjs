@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { page, shot, settle, url, makeStep, makeSt, boot, finish } from "./ui.mjs";
+import { PALETTES } from "../src/assembly.ts";
 
 const step = makeStep("assembly-");
 const st = makeSt("s", "a");
@@ -397,6 +398,27 @@ await step("the Colors list of the toolbar recolors the parts by position, in on
   await page.keyboard.press("Meta+z"); await quiet();
   assert.deepEqual(await st("a.asm.instances.map((i) => i.color)"), before);
   assert.equal(await current(), "Metal");
+  // All parts in the colors of the palette: a part in the default color of its STEP file takes a color of the palette,
+  // in one undo step, and the list stays open. Off, the colors stay as they are.
+  await page.evaluate(() => { window.mill.asm.asm.instances[0].color = "#cad1ee"; });
+  await page.click("#colorsbtn"); await settle(150);
+  const box = '#menu input[data-key="palette-all"]';
+  assert.equal(await page.isChecked(box), false);
+  await page.click(box); await settle(300);
+  assert.equal(await page.isHidden("#menu"), false, "the list stays open");
+  assert.equal(await st("a.asm.paletteAll"), true);
+  const all = await st("a.asm.instances.map((i) => i.color)");
+  assert.ok(all.every((c) => PALETTES.Metal.includes(c)), JSON.stringify(all));
+  assert.deepEqual(all.slice(1), before.slice(1), "the parts in the palette keep their colors");
+  await page.click(box); await settle(300);
+  assert.equal(await st("a.asm.paletteAll"), undefined);
+  assert.deepEqual(await st("a.asm.instances.map((i) => i.color)"), all);
+  await page.keyboard.press("Escape"); await settle(100);
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("Meta+z"); await quiet();
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.equal(await st("a.asm.instances[0].color"), "#cad1ee");
+  await page.evaluate((c) => { window.mill.asm.asm.instances[0].color = c; }, before[0]);
   // Esc closes the list.
   await page.click("#colorsbtn"); await settle(150);
   await page.keyboard.press("Escape"); await settle(100);

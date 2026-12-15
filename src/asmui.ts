@@ -37,6 +37,7 @@ import {
   PART_COLORS,
   paletteOf,
   setPalette,
+  paletteEveryPart,
   quatFromAngles,
   relativePlacement,
   repeatInstance,
@@ -2716,7 +2717,8 @@ export class AssemblyUI {
         placedNow.push(inst);
         inst.pos = pl.pos;
         inst.quat = pl.quat;
-        if (colors[pl.part]) inst.color = colors[pl.part];
+        // An assembly with all parts in the colors of the palette takes no colors from the file.
+        if (colors[pl.part] && !asm.paletteAll) inst.color = colors[pl.part];
         if (g !== null) inst.group = groups[g]!.id;
         else if (whole) inst.group = whole.id;
       });
@@ -5641,6 +5643,18 @@ export class AssemblyUI {
     };
     const entry = (name: string, colors: readonly string[], pick = () => choose(name)) =>
       h("button", { class: name === current ? "on" : "", "data-palette": name, onclick: pick }, h("span", {}, name), h("span", { class: "palchips" }, ...colors.map((c) => h("i", { style: `background:${c}` }))));
+    // All parts in the colors of the palette: the parts colored from outside the palette take colors of the palette
+    // now and at each change of palette. Off, the colors stay as they are.
+    const all = h("input", { type: "checkbox", checked: !!asm.paletteAll, "data-key": "palette-all" }) as HTMLInputElement;
+    all.addEventListener("change", () => {
+      this.edit(() => {
+        if (all.checked) {
+          asm.paletteAll = true;
+          paletteEveryPart(asm);
+        } else delete asm.paletteAll;
+      });
+      this.show();
+    });
     // The list of palettes and looks.
     const list = (): void => {
       menu.innerHTML = "";
@@ -5651,6 +5665,8 @@ export class AssemblyUI {
         entry("Clay", [CLAY_COLOR]),
         // The chips of One color: the color in use, or a spread of colors from the palettes.
         entry("One color", asm.colorMode === "one" && asm.oneColor ? [asm.oneColor] : ["#1f5f8b", "#2aa198", "#f2c14e", "#e4572e", "#b8477f", "#5f4391", "#66686d", "#eef2f8"], grid),
+        h("hr"),
+        h("label", { class: "palall", title: "Parts colored by their STEP file, or in any color from outside the palette, take colors of the palette as well" }, all, h("span", {}, "All parts in the colors of the palette")),
       );
       place();
     };
