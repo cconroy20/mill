@@ -161,7 +161,7 @@ test("the pieces come out the same with helpers: lighter parts and outlines, thi
     item("f", "ball", [300, 300, 0], "g"),
   ];
   for (const k of [0, 1, 2]) items.push({ ...item(`r${k}`, "rod", [30 * k, 0, 0], "A"), group: `u${k}` }, { ...item(`k${k}`, "collar", [30 * k, 0, 0], "A"), group: `u${k}` });
-  const set: ModelSettings = { ...MODEL_DEFAULTS, fit: false, ratio: 10, fill: false };
+  const set: ModelSettings = { ...MODEL_DEFAULTS, pieces: "groups", fit: false, ratio: 10, fill: false };
   const plan = planModel(items, shapes, groups, "Rig", set, BED, (part) => hulls.get(part) ?? null);
   assert.ok(plan.thick.size > 0, "the plates are thickened");
   assert.deepEqual(plan.pieces.find((p) => p.name === "Array")!.outlines.map((o) => o.name), ["Unit 1", "Unit 2", "Unit 3"]);
@@ -197,7 +197,7 @@ test("the pieces come out the same with helpers: many cubes in groups that print
   // 2 mm apart where odd, and each cube stands on the cube below.
   const items: ModelItem[] = [];
   for (let k = 0; k < 4; k++) for (let i = 0; i < 20; i++) for (let j = 0; j < 20; j++) items.push(item(`c${k}-${i}-${j}`, "cube", [j * (i % 2 ? 14 : 12), i * 12.5, 12 * k], "g"));
-  const set: ModelSettings = { ...MODEL_DEFAULTS, fit: false, ratio: 2, fill: false };
+  const set: ModelSettings = { ...MODEL_DEFAULTS, pieces: "groups", fit: false, ratio: 2, fill: false };
   const plan = planModel(items, shapes, [{ id: "g", name: "G" }], "Rig", set, BED);
   const job: ModelJob = { pieces: plan.pieces, scale: plan.scale, wall: plan.wall, thick: [], meshes: [["cube", cube]], hulls: [], room: bedRoom(BED, set), angle: 30, fill: 0 };
   const { kinds, made } = await sameWithHelp(job);
@@ -209,7 +209,7 @@ test("the pieces come out the same with helpers: many cubes in groups that print
   // A bar 400 mm long with a block on its end, at full size: longer than the bed, so cut in two.
   const bar = box([0, 0, 0], [400, 80, 60]);
   const block = box([0, 0, 0], [100, 80, 60]);
-  const one: ModelSettings = { ...MODEL_DEFAULTS, fit: false, ratio: 1 };
+  const one: ModelSettings = { ...MODEL_DEFAULTS, pieces: "groups", fit: false, ratio: 1 };
   const long = planModel([item("r", "bar", [0, 0, 0], "g"), item("b", "block", [300, 0, 60], "g")], new Map([["bar", partShape(bar)!], ["block", partShape(block)!]]), [{ id: "g", name: "G" }], "Rig", one, BED);
   const cut = await sameWithHelp({ pieces: long.pieces, scale: long.scale, wall: long.wall, thick: [...long.thick], meshes: [["bar", bar], ["block", block]], hulls: [], room: bedRoom(BED, one), angle: 30, fill: one.gap });
   assert.deepEqual(cut.made.cut, { pieces: 1, sections: 2 });
@@ -218,7 +218,7 @@ test("the pieces come out the same with helpers: many cubes in groups that print
 test("a helper that fails leaves the work to the model worker, with the same pieces", async () => {
   const cube = box([0, 0, 0], [12, 12, 12]);
   const items = [item("a", "cube", [0, 0, 0], "g"), item("b", "cube", [12, 0, 0], "g"), item("c", "cube", [40, 0, 0], "g")];
-  const set: ModelSettings = { ...MODEL_DEFAULTS, fit: false, ratio: 2, fill: false };
+  const set: ModelSettings = { ...MODEL_DEFAULTS, pieces: "groups", fit: false, ratio: 2, fill: false };
   const plan = planModel(items, new Map([["cube", partShape(cube)!]]), [{ id: "g", name: "G" }], "Rig", set, BED);
   const job: ModelJob = { pieces: plan.pieces, scale: plan.scale, wall: plan.wall, thick: [], meshes: [["cube", cube]], hulls: [], room: bedRoom(BED, set), angle: 30, fill: 0 };
   await lightenReady;

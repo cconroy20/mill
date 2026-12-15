@@ -5,13 +5,14 @@
 // piece stay separate closed shells that overlap where the parts touch; the slicer joins the shells of one object as it
 // slices, so the model needs no boolean operations. Parts held to a piece only by hardware float free once the hardware
 // is gone and print as loose pieces, unless kept by the hardware or the small parts that join them (kept where they
-// join parts that would otherwise print apart) or by small bars across a narrow gap. A piece lies on the side that needs
-// the least support, judged on the outer surface of the joined shells. Pure module: works on the meshes of the parts.
+// join parts that would otherwise print apart), by small bars across a narrow gap, or by rods tied to the nearest part.
+// A piece lies on the side that needs the least support, judged on the outer surface of the joined shells. Pure module:
+// works on the meshes of the parts.
 
 import type { Quat } from "./assembly.ts";
 import { rotate } from "./assembly.ts";
 import { convexHull } from "./hull.ts";
-import { buriedFaces, nearPoints, shellBox, shellGroups, sweep, touchingPairs } from "./touch.ts";
+import { buriedFaces, closestPlaces, nearPoints, shellBox, shellGroups, sweep, touchingPairs } from "./touch.ts";
 import type { Shell } from "./touch.ts";
 import { principal } from "./massprops.ts";
 import type { Tensor6 } from "./massprops.ts";
@@ -36,6 +37,9 @@ export interface ModelSettings {
   /** Parts that would otherwise print apart are joined by small bars across a gap narrower than `gap` at the scale of the model, mm. */
   fill: boolean;
   gap: number;
+  /** A part that would still print apart is tied to the nearest part by rods, where closer than `reach` at the scale of the model, mm. */
+  tie: boolean;
+  reach: number;
   /** One piece, or one piece for each sub-assembly at the top (the parts outside a sub-assembly make one more). */
   pieces: "whole" | "groups";
   /** A sub-assembly narrower than `outlineSize` at the scale of the model prints as a solid outline of its parts. */
@@ -58,9 +62,10 @@ export interface ModelSettings {
  * outlineSize, 5 mm, is a convention of this program: a sub-assembly that narrow holds parts of a millimeter or less.
  * gap, 0.4 mm, is a convention of this program: approximately one printed line (0.42 mm from a 0.4 mm nozzle), a gap
  * that the lines on either side come close to closing as they print.
+ * reach, 30 mm, is a convention of this program: a rod that long at the widest (TIE_WIDTH) holds a small part firmly.
  * barFraction, one half, is a convention of this program: a bar long enough to read, short enough to share a plate.
  */
-export const MODEL_DEFAULTS: ModelSettings = { fit: true, ratio: 20, minSize: 2, thicken: true, minWall: 0.8, bought: true, joiners: true, fill: true, gap: 0.4, pieces: "groups", outline: true, outlineSize: 5, skin: true, slabs: true, bar: true, barFraction: 0.5 };
+export const MODEL_DEFAULTS: ModelSettings = { fit: true, ratio: 20, minSize: 2, thicken: true, minWall: 0.8, bought: true, joiners: true, fill: true, gap: 0.4, tie: true, reach: 30, pieces: "whole", outline: true, outlineSize: 5, skin: true, slabs: false, bar: true, barFraction: 0.5 };
 
 /**
  * An outline stands for a sub-assembly only if it is compact: the volume of the hull at most this many times the
@@ -102,6 +107,9 @@ export const FUSE_GAP = 0.098;
  * convention of this program.
  */
 export const LOOSE_SIZE = 5;
+
+/** The thickness of a layer of the print, mm (0.2 mm on a Bambu printer at the standard setting). */
+export const LAYER = 0.2;
 
 /** The space kept between a piece and the edge of the bed, mm, as packPlates keeps it (printcheck.ts). */
 export const EDGE_GAP = 6;
@@ -826,19 +834,34 @@ export function mayJoin(m: ShellMesh, solids: number[], joiners: ModelJoiner[]):
 }
 
 /**
+ * The ties of a loose part: rods from the closest places, within TIE_SLACK of the closest (mm at the model). A rod is
+ * TIE_SLENDER times as long as it is wide, no narrower than TIE_WIDTH[0] and no wider than TIE_WIDTH[1]. Conventions
+ * of this program: a rod of three printed lines or more, which stands the weight of a small part.
+ */
+const TIE_SLACK = 2;
+const TIE_SLENDER = 8;
+const TIE_WIDTH = [1.2, 3];
+/** The most rods to one loose part, and the least distance between two of them as a share of the part's length. */
+const MOST_TIES = 4;
+const TIE_SPREAD = 1 / 3;
+
+/**
  * A piece split where its shells do not hold together: the largest connected solid (by volume), then each part or set
  * of parts that would float free of it, as loose pieces to print on their own. Shells closer than FUSE_GAP hold
  * together, and so does a shell inside another. A shell marked `joiner` stays, with the joiners that touch it, where
  * the joiners together touch two solids or more; the other joiners go. Solids still apart and closer than `fill` (mm,
  * at the model) are joined by square bars `width` wide across the gap: the closest places first, up to MOST_BARS for
- * each pair of solids, BAR_SPACING apart. Also the number of joiners kept and the number of bars. `solids`, when given,
- * holds the solid of each shell that is not a joiner, in order, as shellGroups finds them with FUSE_GAP.
+ * each pair of solids, BAR_SPACING apart. A solid still apart, LOOSE_SIZE long or longer and within `tie` (mm, at the
+ * model) of another, is then tied to the nearest by rods: the smallest solids first, until no solid can be tied. A
+ * solid thinner than LAYER along `across` (a film that a cut across shaves off a face) is not tied. Also the number of
+ * joiners kept, the number of bars, the number of solids tied and the number of rods. `solids`, when given, holds the
+ * solid of each shell that is not a joiner, in order, as shellGroups finds them with FUSE_GAP.
  */
-export function splitLoose(m: ShellMesh, fill = 0, width = MODEL_DEFAULTS.minWall, solids?: number[]): { main: ShellMesh; loose: ShellMesh[]; joined: number; bars: number } {
+export function splitLoose(m: ShellMesh, fill = 0, width = MODEL_DEFAULTS.minWall, solids?: number[], { tie = 0, across }: { tie?: number; across?: V3 } = {}): { main: ShellMesh; loose: ShellMesh[]; joined: number; bars: number; tied: number; rods: number } {
   const all = m.shells.map((_, i) => i);
   const parts = all.filter((i) => !m.shells[i].joiner);
   const spare = all.filter((i) => m.shells[i].joiner);
-  if (!parts.length) return { main: m, loose: [], joined: 0, bars: 0 };
+  if (!parts.length) return { main: m, loose: [], joined: 0, bars: 0, tied: 0, rods: 0 };
   // The solid of each shell (-1 for a joiner not kept), as a set of solids joined since.
   const solid = new Int32Array(m.shells.length).fill(-1);
   const first = solids ?? shellGroups(m, parts.map((i) => m.shells[i]), FUSE_GAP);
@@ -900,7 +923,72 @@ export function splitLoose(m: ShellMesh, fill = 0, width = MODEL_DEFAULTS.minWal
       up[find(list[0].sb)] = find(list[0].sa);
     }
   }
-  const whole = bars.length ? withShells(m, bars.map((b) => ({ ...b, name: "Bar across a gap" }))) : m;
+  // Rods from each solid still apart to the nearest other solid within `tie`.
+  const filled = bars.length;
+  let tied = 0;
+  if (tie > 0) {
+    const kept = all.filter((i) => solid[i] >= 0);
+    const boxes = new Map(kept.map((i) => [i, shellBox(m, m.shells[i])]));
+    const volumes = new Map(kept.map((i) => [i, Math.abs(meshVolume({ positions: m.positions, indices: m.indices.subarray(m.shells[i].start, m.shells[i].start + m.shells[i].count) }))]));
+    /** The longest side of the box of a list of shells. */
+    const lengthOf = (list: number[]) => {
+      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      for (const i of list)
+        for (let k = 0; k < 3; k++) {
+          lo[k] = Math.min(lo[k], boxes.get(i)!.lo[k]);
+          hi[k] = Math.max(hi[k], boxes.get(i)!.hi[k]);
+        }
+      return Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+    };
+    // Solids that nothing lies near, by the shells they hold: tried again only once joined to another.
+    const alone = new Set<string>();
+    for (;;) {
+      const bySolid = new Map<number, number[]>();
+      for (const i of kept) (bySolid.get(find(solid[i])) ?? bySolid.set(find(solid[i]), []).get(find(solid[i]))!).push(i);
+      if (bySolid.size < 2) break;
+      const volume = (list: number[]) => list.reduce((a, i) => a + volumes.get(i)!, 0);
+      const ranked = [...bySolid.entries()].sort((a, b) => volume(a[1]) - volume(b[1]));
+      // The largest solid stays where it is; of the rest, the smallest that may be tied.
+      const next = ranked.slice(0, -1).find(([, list]) => {
+        if (alone.has(list.join()) || lengthOf(list) < LOOSE_SIZE) return false;
+        if (!across) return true;
+        let a = Infinity, b = -Infinity;
+        for (const i of list)
+          for (let k = m.shells[i].start; k < m.shells[i].start + m.shells[i].count; k++) {
+            const v = 3 * m.indices[k];
+            const t = m.positions[v] * across[0] + m.positions[v + 1] * across[1] + m.positions[v + 2] * across[2];
+            if (t < a) a = t;
+            if (t > b) b = t;
+          }
+        return b - a >= LAYER;
+      });
+      if (!next) break;
+      const [root, list] = next;
+      const own = new Set(list);
+      const others = kept.filter((i) => !own.has(i));
+      const places = closestPlaces(m, list.map((i) => m.shells[i]), others.map((i) => m.shells[i]), tie, TIE_SLACK);
+      if (!places.length) {
+        alone.add(list.join());
+        continue;
+      }
+      // The rods go to the solid nearest of all.
+      const to = find(solid[others[places[0].shell]]);
+      const chosen: V3[] = [];
+      const spread = Math.max(BAR_SPACING, lengthOf(list) * TIE_SPREAD);
+      for (const q of places) {
+        if (chosen.length >= MOST_TIES) break;
+        if (find(solid[others[q.shell]]) !== to || q.d <= 1e-6) continue;
+        const c: V3 = [(q.a[0] + q.b[0]) / 2, (q.a[1] + q.b[1]) / 2, (q.a[2] + q.b[2]) / 2];
+        if (chosen.some((o) => Math.hypot(o[0] - c[0], o[1] - c[1], o[2] - c[2]) < spread)) continue;
+        chosen.push(c);
+        bars.push(squareBar(q.a, q.b, Math.min(TIE_WIDTH[1], Math.max(TIE_WIDTH[0], width, q.d / TIE_SLENDER))));
+        barSolid.push(root);
+      }
+      up[find(root)] = to;
+      tied++;
+    }
+  }
+  const whole = bars.length ? withShells(m, bars.map((b, k) => ({ ...b, name: k < filled ? "Bar across a gap" : "Rod to a loose part" }))) : m;
   const groupOf = (i: number) => (i < m.shells.length ? (solid[i] < 0 ? -1 : find(solid[i])) : find(barSolid[i - m.shells.length]));
   const byGroup = new Map<number, number[]>();
   whole.shells.forEach((_, i) => {
@@ -908,10 +996,10 @@ export function splitLoose(m: ShellMesh, fill = 0, width = MODEL_DEFAULTS.minWal
     if (g >= 0) (byGroup.get(g) ?? byGroup.set(g, []).get(g)!).push(i);
   });
   const members = [...byGroup.values()];
-  if (members.length === 1 && members[0].length === whole.shells.length && !spare.length) return { main: whole, loose: [], joined, bars: bars.length };
+  if (members.length === 1 && members[0].length === whole.shells.length && !spare.length) return { main: whole, loose: [], joined, bars: filled, tied, rods: bars.length - filled };
   const volume = members.map((list) => list.reduce((a, i) => a + Math.abs(meshVolume({ positions: whole.positions, indices: whole.indices.subarray(whole.shells[i].start, whole.shells[i].start + whole.shells[i].count) })), 0));
   const main = volume.indexOf(Math.max(...volume));
-  return { main: shellsOf(whole, members[main]), loose: members.filter((_, g) => g !== main).map((list) => shellsOf(whole, list)), joined, bars: bars.length };
+  return { main: shellsOf(whole, members[main]), loose: members.filter((_, g) => g !== main).map((list) => shellsOf(whole, list)), joined, bars: filled, tied, rods: bars.length - filled };
 }
 
 /** A square bar `width` wide from a to b, reaching width / 2 past each end, into the shell there. */

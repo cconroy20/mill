@@ -276,7 +276,7 @@ await step("an assembly loosens a round fit between printed parts: the hole is c
   await page.keyboard.press("Escape"); await settle(200);
 });
 
-await step("a scaled model: hardware and parts too small are left out and drawn faint, a thin plate is thickened, a piece for each sub-assembly", async () => {
+await step("a scaled model: hardware and parts too small are left out and drawn faint, a thin plate is thickened, one piece or a piece for each sub-assembly, loose parts tied", async () => {
   const Q = [0, 0, 0, 1];
   const solid = (name, profile, distance) => ({ format: "mill-part", version: 1, name, units: "mm", features: [
     { id: "s", type: "sketch", name: "s", plane: XY, profiles: [profile] },
@@ -305,7 +305,10 @@ await step("a scaled model: hardware and parts too small are left out and drawn 
   const faint = () => page.evaluate(() => { let n = 0; window.mill.viewer.asmGroup.traverse((o) => { if (o.userData?.faint) n++; }); return n; });
   await page.click('[data-tool="Export"]'); await page.click("#menu >> text=For 3D Printing"); await settle(400);
   await page.click('#inspector [data-key="aprint-mode-model"]'); await settle(300);
-  // Fit the bed: a model this small prints at full size.
+  // The model prints as one piece by default, small enough for the whole of the assembly to fit the bed.
+  assert.match(await page.textContent('#inspector [data-key="aprint-model"]'), /^At 1:1\.9 the model measures .* mm, in one piece,/);
+  await page.selectOption('#inspector [data-key="aprint-pieces"]', "groups"); await settle(300);
+  // A piece for each sub-assembly, fit to the bed: a model this small prints at full size.
   assert.match(await page.textContent('#inspector [data-key="aprint-model"]'), /^At 1:1 the model measures 450 × 102 × 73 mm, in 2 pieces, with 5 parts\. Left out: 1 piece of hardware\.$/);
   await page.click('#inspector [data-key="aprint-fit"]'); await settle(200);
   const ratio = page.locator('#inspector input[data-key="aprint-ratio"]');
@@ -345,8 +348,14 @@ await step("a scaled model: hardware and parts too small are left out and drawn 
   const plates = 10 * 8 * 6 + 2 * 20 * 10 * 0.8;
   assert.ok(out.vols.Base > plates + 0.5 && out.vols.Base < plates + 2, `base ${out.vols.Base}`);
   assert.match(out.toast, /Saved bench-model-1to10\.3mf for the Bambu Lab P1S: 2 pieces at 1:10 on 1 plate, with 5 parts\. Left out: 1 part\. One small part or piece of hardware stays in the model to join others\. A scale bar of 1 m prints with the pieces\.$/);
-  // Without the joining parts the cover floats free of the rest of its sub-assembly: a piece of its own.
+  // Without the joining parts the cover floats free of the rest of its sub-assembly, 0.45 mm above the block at 1:10:
+  // rods tie the cover to the block.
   await page.click('#inspector [data-key="aprint-joiners"]'); await settle(300);
+  out = await exportModel();
+  assert.deepEqual(out.names, ["Base", "Drive", "Scale bar, 1 m at 1:10"]);
+  assert.match(out.toast, /: 2 pieces at 1:10 on 1 plate, with 4 parts\. Left out: 2 parts\. One part that would print apart is tied to the rest by [1-4] rods?\. A scale bar/);
+  // Without the rods the cover is a piece of its own.
+  await page.click('#inspector [data-key="aprint-tie"]'); await settle(300);
   out = await exportModel();
   assert.deepEqual(out.names, ["Base", "Base, loose: Plate:2", "Drive", "Scale bar, 1 m at 1:10"]);
   // The shells of a piece are summed as they stand: the block, and the plate thickened to 0.8 mm, at 1:10.
@@ -380,7 +389,13 @@ await step("a scaled model: hardware and parts too small are left out and drawn 
   assert.equal(helpers.length, 2, `helpers started: ${JSON.stringify(helpers)}`);
   // The settings go back to the defaults for the steps that follow.
   await page.click('#inspector [data-key="aprint-joiners"]'); await settle(300);
+  await page.click('#inspector [data-key="aprint-tie"]'); await settle(300);
   await gap.fill("0.4"); await gap.press("Enter"); await settle(300);
+  // As one piece at 1:10, the second block stands 10 mm from the end of the plate: rods tie the block to the plate.
+  await page.selectOption('#inspector [data-key="aprint-pieces"]', "whole"); await settle(300);
+  out = await exportModel();
+  assert.deepEqual(out.names, ["bench", "Scale bar, 1 m at 1:10"]);
+  assert.match(out.toast, /: 1 piece at 1:10 on 1 plate, .* One part that would print apart is tied to the rest by [1-4] rods?\. A scale bar/);
   // Back to the printed parts: nothing is faint.
   await page.click('#inspector [data-key="aprint-mode-parts"]'); await settle(300);
   assert.equal(await faint(), 0);

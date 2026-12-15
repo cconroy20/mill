@@ -3683,6 +3683,7 @@ export class AssemblyUI {
         room: bedRoom(printer.bed, mset),
         angle: set.angle,
         fill: mset.fill ? mset.gap : 0,
+        tie: mset.tie ? mset.reach : 0,
         skin: mset.skin,
         slabs: mset.slabs,
         ...(bar ? { bar: { name: `Scale bar, ${bar.label} at 1:${ratio}`, ...scaleBarMesh(bar, `1:${ratio}`) } } : {}),
@@ -3694,7 +3695,7 @@ export class AssemblyUI {
       const ports = apart ? await apart.ports : [];
       const helpers = ports.length ? 0 : modelHelpers(false).helpers;
       const worker = new Worker(new URL("./modelworker.ts", import.meta.url), { type: "module" });
-      let out: { pieces: NonNullable<AsmPrintState["pieces"]>; plates: number; data: ArrayBuffer; dropped: number; cut: { pieces: number; sections: number }; slabbed: { pieces: number; slabs: number }; joined: number; bars: number; hidden: { parts: number; outlines: number } };
+      let out: { pieces: NonNullable<AsmPrintState["pieces"]>; plates: number; data: ArrayBuffer; dropped: number; cut: { pieces: number; sections: number }; slabbed: { pieces: number; slabs: number }; joined: number; bars: number; tied: { parts: number; rods: number }; hidden: { parts: number; outlines: number } };
       try {
         out = await new Promise((resolve, reject) => {
           worker.onmessage = (ev: MessageEvent) => {
@@ -3715,7 +3716,7 @@ export class AssemblyUI {
       } finally {
         worker.terminate();
       }
-      const { pieces, plates, data, dropped, cut, slabbed, joined, bars, hidden } = out;
+      const { pieces, plates, data, dropped, cut, slabbed, joined, bars, tied, hidden } = out;
       const large = pieces.filter((m) => !m.fits).length;
       const loose = pieces.filter((m) => m.loose).length;
       if (st) st.pieces = pieces;
@@ -3737,6 +3738,7 @@ export class AssemblyUI {
           inside ? `${inside} hidden inside the pieces ${hidden.parts + hidden.outlines === 1 ? "is" : "are"} left out.` : "",
           joined ? `${joined === 1 ? "One small part or piece of hardware stays" : `${num(joined)} small parts or pieces of hardware stay`} in the model to join others.` : "",
           bars ? `${bars === 1 ? "One bar bridges a narrow gap" : `${num(bars)} bars bridge narrow gaps`} between parts.` : "",
+          tied.parts ? `${tied.parts === 1 ? "One part that would print apart is" : `${num(tied.parts)} parts that would print apart are`} tied to the rest by ${plural(tied.rods, "rod")}.` : "",
           loose ? `${loose === 1 ? "One loose piece, free of the rest, prints" : `${num(loose)} loose pieces, free of the rest, print`} separately.` : "",
           dropped ? `${dropped === 1 ? "One loose piece shorter than" : `${num(dropped)} loose pieces shorter than`} ${LOOSE_SIZE} mm ${dropped === 1 ? "is" : "are"} left out.` : "",
           slabbed.pieces ? `${slabbed.pieces === 1 ? "One piece is" : `${num(slabbed.pieces)} pieces are`} cut across into ${num(slabbed.slabs)} flat slabs, which need less support.` : "",

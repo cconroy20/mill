@@ -134,6 +134,236 @@ function segmentCrosses(p: P, q: P, a: P, b: P, c: P): boolean {
   return t >= 0 && t <= dd && v >= 0 && w >= 0 && v + w <= dd;
 }
 
+/** A place where one set of shells comes close to another: a point of the first, the closest point of the second, the distance, and the shell of the second (an index into its list) that holds the point. */
+export interface Place {
+  a: P;
+  b: P;
+  d: number;
+  shell: number;
+}
+
+/**
+ * The most cubes of the grid that closestPlaces sets up, the most places of triangles in the cubes, and the most points
+ * of `from` that the search takes: bounds on the memory and the time of the search.
+ */
+const PLACE_CELLS = 2_000_000;
+const PLACE_ITEMS = 20_000_000;
+const PLACE_POINTS = 50_000;
+
+/**
+ * The places where the shells `from` come closest to the shells `to`, within `reach`: from points of `from` (the
+ * corners of its triangles, and points `spacing` apart across a larger triangle), the closest point of `to`. Only the
+ * places within `slack` of the closest are given, closest first; none where nothing of `to` lies within `reach`. The
+ * triangles of `to` near `from` stand in a grid of cubes. Each cube knows how many cubes away the nearest triangle
+ * lies, so that a point far from `to` is passed over at once, and a point near `to` searches the cubes outward from its
+ * own only as far as its closest triangle so far.
+ */
+export function closestPlaces(m: Mesh, from: Shell[], to: Shell[], reach: number, slack: number, spacing = 1): Place[] {
+  const p = m.positions;
+  const ix = m.indices;
+  // The region: the box of `from`, grown by `reach`.
+  const lo: P = [Infinity, Infinity, Infinity];
+  const hi: P = [-Infinity, -Infinity, -Infinity];
+  let area = 0;
+  for (const s of from) {
+    const b = shellBox(m, s);
+    for (let k = 0; k < 3; k++) {
+      lo[k] = Math.min(lo[k], b.lo[k] - reach);
+      hi[k] = Math.max(hi[k], b.hi[k] + reach);
+    }
+    for (let k = s.start; k < s.start + s.count; k += 3) area += triangleArea(p, 3 * ix[k], 3 * ix[k + 1], 3 * ix[k + 2]);
+  }
+  if (!isFinite(lo[0])) return [];
+  // The triangles of `to` that reach into the region, with the shell of each: counted, then listed.
+  const reaches = (k: number) => {
+    const a = 3 * ix[k], b = 3 * ix[k + 1], c = 3 * ix[k + 2];
+    for (let q = 0; q < 3; q++) if (Math.min(p[a + q], p[b + q], p[c + q]) > hi[q] || Math.max(p[a + q], p[b + q], p[c + q]) < lo[q]) return false;
+    return true;
+  };
+  const near = to.map((s) => {
+    const b = shellBox(m, s);
+    return !(b.lo[0] > hi[0] || b.hi[0] < lo[0] || b.lo[1] > hi[1] || b.hi[1] < lo[1] || b.lo[2] > hi[2] || b.hi[2] < lo[2]);
+  });
+  let nt = 0;
+  for (const [j, s] of to.entries()) if (near[j]) for (let k = s.start; k < s.start + s.count; k += 3) if (reaches(k)) nt++;
+  if (!nt) return [];
+  const tris = new Int32Array(nt);
+  const triShell = new Int32Array(nt);
+  nt = 0;
+  for (const [j, s] of to.entries())
+    if (near[j])
+      for (let k = s.start; k < s.start + s.count; k += 3)
+        if (reaches(k)) {
+          tris[nt] = k;
+          triShell[nt++] = j;
+        }
+  // The grid: cubes of side h, at most PLACE_CELLS of them, no smaller than `spacing`, and large enough that the
+  // triangles stand in no more than PLACE_ITEMS cubes in all (each triangle in the cubes its box reaches).
+  const ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+  let h = Math.max(spacing, reach / 16, Math.cbrt((ext[0] * ext[1] * ext[2]) / PLACE_CELLS));
+  let n = [1, 1, 1];
+  const cellOf = (v: number, k: number) => Math.min(n[k] - 1, Math.max(0, Math.floor((v - lo[k]) / h)));
+  const r = new Int32Array(6);
+  const range = (t: number) => {
+    const a = 3 * ix[t], b = 3 * ix[t + 1], c = 3 * ix[t + 2];
+    for (let k = 0; k < 3; k++) {
+      r[2 * k] = cellOf(Math.min(p[a + k], p[b + k], p[c + k]), k);
+      r[2 * k + 1] = cellOf(Math.max(p[a + k], p[b + k], p[c + k]), k);
+    }
+  };
+  let total = 0;
+  for (;;) {
+    n = ext.map((e) => Math.max(1, Math.ceil(e / h)));
+    total = 0;
+    for (let i = 0; i < tris.length && total <= PLACE_ITEMS; i++) {
+      range(tris[i]);
+      total += (r[1] - r[0] + 1) * (r[3] - r[2] + 1) * (r[5] - r[4] + 1);
+    }
+    if (total <= PLACE_ITEMS) break;
+    h *= 1.5;
+  }
+  const cells = n[0] * n[1] * n[2];
+  const head = new Int32Array(cells + 1);
+  for (let i = 0; i < tris.length; i++) {
+    range(tris[i]);
+    for (let z = r[4]; z <= r[5]; z++) for (let y = r[2]; y <= r[3]; y++) for (let x = r[0]; x <= r[1]; x++) head[(z * n[1] + y) * n[0] + x + 1]++;
+  }
+  for (let c = 0; c < cells; c++) head[c + 1] += head[c];
+  const fill = head.slice(0, cells);
+  const items = new Int32Array(total);
+  for (let i = 0; i < tris.length; i++) {
+    range(tris[i]);
+    for (let z = r[4]; z <= r[5]; z++) for (let y = r[2]; y <= r[3]; y++) for (let x = r[0]; x <= r[1]; x++) items[fill[(z * n[1] + y) * n[0] + x]++] = i;
+  }
+  // How many cubes away the nearest cube with a triangle lies (the largest step along an axis), from a search outward.
+  const away = new Int16Array(cells).fill(-1);
+  const queue = new Int32Array(cells);
+  let qn = 0;
+  for (let c = 0; c < cells; c++)
+    if (head[c + 1] > head[c]) {
+      away[c] = 0;
+      queue[qn++] = c;
+    }
+  for (let qi = 0; qi < qn; qi++) {
+    const c = queue[qi];
+    const x = c % n[0], y = Math.floor(c / n[0]) % n[1], z = Math.floor(c / (n[0] * n[1]));
+    for (let dz = -1; dz <= 1; dz++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dx = -1; dx <= 1; dx++) {
+          const X = x + dx, Y = y + dy, Z = z + dz;
+          if (X < 0 || Y < 0 || Z < 0 || X >= n[0] || Y >= n[1] || Z >= n[2]) continue;
+          const o = (Z * n[1] + Y) * n[0] + X;
+          if (away[o] >= 0) continue;
+          away[o] = away[c] + 1;
+          queue[qn++] = o;
+        }
+  }
+  // The points of `from`: corners, and points across the larger triangles, approximately PLACE_POINTS of them at most
+  // (every corner where the corners are fewer, else corners spread evenly).
+  const step = Math.max(spacing, Math.sqrt((2 * area) / PLACE_POINTS));
+  const seen = new Uint8Array(p.length / 3);
+  let corners = 0;
+  for (const s of from)
+    for (let k = s.start; k < s.start + s.count; k++)
+      if (!seen[ix[k]]) {
+        seen[ix[k]] = 1;
+        corners++;
+      }
+  seen.fill(0);
+  const every = Math.max(1, Math.ceil(corners / PLACE_POINTS));
+  let nth = 0;
+  const points: number[] = [];
+  for (const s of from)
+    for (let k = s.start; k < s.start + s.count; k += 3) {
+      const a = 3 * ix[k], b = 3 * ix[k + 1], c = 3 * ix[k + 2];
+      for (const v of [ix[k], ix[k + 1], ix[k + 2]])
+        if (!seen[v]) {
+          seen[v] = 1;
+          if (nth++ % every === 0) points.push(p[3 * v], p[3 * v + 1], p[3 * v + 2]);
+        }
+      // A triangle with an edge longer than `step` is split at the middle of its longest edge, again and again; each
+      // middle is a point, and so is the center of each triangle too small to split.
+      if (Math.max(dist2(p, a, b), dist2(p, b, c), dist2(p, c, a)) <= step * step) continue;
+      const stack: number[][] = [[p[a], p[a + 1], p[a + 2], p[b], p[b + 1], p[b + 2], p[c], p[c + 1], p[c + 2]]];
+      while (stack.length) {
+        const t = stack.pop()!;
+        const e = [0, 1, 2].map((i) => {
+          const j = (i + 1) % 3;
+          return (t[3 * i] - t[3 * j]) ** 2 + (t[3 * i + 1] - t[3 * j + 1]) ** 2 + (t[3 * i + 2] - t[3 * j + 2]) ** 2;
+        });
+        const i = e.indexOf(Math.max(...e));
+        if (e[i] <= step * step) {
+          points.push((t[0] + t[3] + t[6]) / 3, (t[1] + t[4] + t[7]) / 3, (t[2] + t[5] + t[8]) / 3);
+          continue;
+        }
+        const j = (i + 1) % 3, o = (i + 2) % 3;
+        const mid = [0, 1, 2].map((k) => (t[3 * i + k] + t[3 * j + k]) / 2);
+        points.push(mid[0], mid[1], mid[2]);
+        const at = (v: number) => t.slice(3 * v, 3 * v + 3);
+        stack.push([...at(i), ...mid, ...at(o)], [...mid, ...at(j), ...at(o)]);
+      }
+    }
+  // Each point's closest triangle, searched outward cube by cube; the search stops at the closest so far over all the
+  // points, plus `slack`.
+  const stamp = new Int32Array(tris.length).fill(-1);
+  const found: Place[] = [];
+  let least = Infinity;
+  const limit = () => Math.min(reach, least + slack);
+  for (let q = 0; q < points.length; q += 3) {
+    const pt: P = [points[q], points[q + 1], points[q + 2]];
+    const cx = cellOf(pt[0], 0), cy = cellOf(pt[1], 1), cz = cellOf(pt[2], 2);
+    const start = away[(cz * n[1] + cy) * n[0] + cx];
+    if (start < 0 || (start - 1) * h > limit()) continue;
+    let best = limit();
+    let bestAt: P | null = null;
+    let bestShell = -1;
+    for (let r = start; (r - 1) * h <= best; r++) {
+      if (r > Math.max(n[0], n[1], n[2])) break;
+      for (let z = cz - r; z <= cz + r; z++) {
+        if (z < 0 || z >= n[2]) continue;
+        for (let y = cy - r; y <= cy + r; y++) {
+          if (y < 0 || y >= n[1]) continue;
+          const edge = z === cz - r || z === cz + r || y === cy - r || y === cy + r;
+          for (let x = cx - r; x <= cx + r; x += edge ? 1 : 2 * r || 1) {
+            if (x < 0 || x >= n[0]) continue;
+            const c = (z * n[1] + y) * n[0] + x;
+            for (let e = head[c]; e < head[c + 1]; e++) {
+              const i = items[e];
+              if (stamp[i] === q) continue;
+              stamp[i] = q;
+              const t = tris[i];
+              const a = 3 * ix[t], b = 3 * ix[t + 1], cc = 3 * ix[t + 2];
+              const on = closestOnTriangle(pt, [p[a], p[a + 1], p[a + 2]], [p[b], p[b + 1], p[b + 2]], [p[cc], p[cc + 1], p[cc + 2]]);
+              const d = Math.hypot(on[0] - pt[0], on[1] - pt[1], on[2] - pt[2]);
+              if (d <= best) {
+                best = d;
+                bestAt = on;
+                bestShell = triShell[i];
+              }
+            }
+          }
+        }
+      }
+    }
+    if (!bestAt) continue;
+    least = Math.min(least, best);
+    found.push({ a: pt, b: bestAt, d: best, shell: bestShell });
+  }
+  const cut = Math.min(reach, least + slack);
+  return found.filter((f) => f.d <= cut).sort((f, g) => f.d - g.d);
+}
+
+function dist2(p: ArrayLike<number>, a: number, b: number): number {
+  const x = p[a] - p[b], y = p[a + 1] - p[b + 1], z = p[a + 2] - p[b + 2];
+  return x * x + y * y + z * z;
+}
+
+function triangleArea(p: ArrayLike<number>, a: number, b: number, c: number): number {
+  const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+  const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+  return Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
+}
+
 /** True if the triangles abc and def come within `r` of each other (or cross). */
 export function trianglesNear(t1: [P, P, P], t2: [P, P, P], r: number): boolean {
   const r2 = r * r;
@@ -423,6 +653,9 @@ export function buriedFaces(m: Mesh, shells: Shell[], gap: number, spacing = 1):
  * `to` and puts the share in out[t - from], so that the triangles may be shared among several workers.
  * Null where no triangle can be buried (fewer than two shells, or no shell near another).
  */
+/** The most places of triangles in the cells of the grid of buriedRange: a bound on its memory (approximately 200 MB). */
+const BURIED_ITEMS = 50_000_000;
+
 export function buriedRange(m: Mesh, shells: Shell[], gap: number, spacing = 1): ((from: number, to: number, out: Float32Array) => void) | null {
   const nt = m.indices.length / 3;
   if (shells.length < 2) return null;
@@ -463,9 +696,24 @@ export function buriedRange(m: Mesh, shells: Shell[], gap: number, spacing = 1):
     if (pv[i] < vlo) vlo = pv[i];
     if (pv[i] > vhi) vhi = pv[i];
   }
-  // A grid of approximately one cell for each triangle, at most 2048 cells on a side.
-  const side = Math.min(2048, Math.max(1, Math.ceil(Math.sqrt(nt))));
-  const h = Math.max(uhi - ulo, vhi - vlo, 1e-9) / side;
+  // A grid of approximately one cell for each triangle, at most 2048 cells on a side, and coarser where the triangles
+  // would stand in more than BURIED_ITEMS cells in all (each triangle in the cells its box reaches across the rays).
+  let side = Math.min(2048, Math.max(1, Math.ceil(Math.sqrt(nt))));
+  const span = Math.max(uhi - ulo, vhi - vlo, 1e-9);
+  const most = Math.max(BURIED_ITEMS, 4 * nt);
+  for (;;) {
+    const g = span / side;
+    let total = 0;
+    for (let t = 0; t < nt && total <= most; t++) {
+      const a = ix[3 * t], b = ix[3 * t + 1], c = ix[3 * t + 2];
+      const w = Math.floor((Math.max(pu[a], pu[b], pu[c]) - ulo) / g) - Math.floor((Math.min(pu[a], pu[b], pu[c]) - ulo) / g) + 1;
+      const l = Math.floor((Math.max(pv[a], pv[b], pv[c]) - vlo) / g) - Math.floor((Math.min(pv[a], pv[b], pv[c]) - vlo) / g) + 1;
+      total += w * l;
+    }
+    if (total <= most || side === 1) break;
+    side = Math.max(1, Math.floor(side * Math.min(0.9, Math.sqrt(most / total))));
+  }
+  const h = span / side;
   const gu = Math.floor((uhi - ulo) / h) + 1;
   const gv = Math.floor((vhi - vlo) / h) + 1;
   const cellRange = (t: number): [number, number, number, number] => {

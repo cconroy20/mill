@@ -6,7 +6,7 @@ import { bedRoom, fitScale, FUSE_GAP, layPiece, mayJoin, MODEL_DEFAULTS, niceRat
 import { shellGroups } from "../src/touch.ts";
 import { convexHull } from "../src/hull.ts";
 import { makePieces } from "../src/modelpieces.ts";
-import type { ModelItem, ModelSettings, PartShape } from "../src/scaledmodel.ts";
+import type { ModelItem, ModelSettings, PartShape, ShellMesh } from "../src/scaledmodel.ts";
 import type { Mesh } from "../src/printcheck.ts";
 import type { V3 } from "../src/model.ts";
 import type { Quat } from "../src/assembly.ts";
@@ -130,7 +130,7 @@ test("the plan of a model: hardware and parts too small at the scale are left ou
     item("f", "block", [0, 2000, 0]),
   ];
   const names = [{ id: "g1", name: "Base" }, { id: "g2", name: "Drive" }];
-  const set: ModelSettings = { ...MODEL_DEFAULTS, fit: false, ratio: 10 };
+  const set: ModelSettings = { ...MODEL_DEFAULTS, pieces: "groups", fit: false, ratio: 10 };
   const plan = planModel(items, shapes, names, "Rig", set, BED);
   assert.equal(plan.ratio, 10);
   // The pin is 1 mm long at 1:10, below the 2 mm limit; the screw is hardware.
@@ -162,7 +162,7 @@ test("a piece is one mesh of separate closed shells at the scale of the model, l
   const { shapes, meshes } = parts();
   // An upright plate on a block: the plate stands on its long edge, a quarter turn about X.
   const items = [item("b", "block", [0, 0, 0], "g"), item("a", "plate", [0, 40, 60], "g", "made", QX)];
-  const set: ModelSettings = { ...MODEL_DEFAULTS, fit: false, ratio: 10 };
+  const set: ModelSettings = { ...MODEL_DEFAULTS, pieces: "groups", fit: false, ratio: 10 };
   const plan = planModel(items, shapes, [{ id: "g", name: "G" }], "Rig", set, BED);
   const m = pieceMesh(plan.pieces[0], plan, meshes);
   // Two closed boxes of eight corners each: the shells stay apart.
@@ -213,7 +213,7 @@ test("a small sub-assembly prints as the solid outline of its parts; one that wo
   }
   // Two bars at a right angle: their hull is a wide triangle, far larger than the bars.
   items.push({ ...item("b1", "bar", [0, 200, 0], "L"), group: "L" }, { ...item("b2", "bar", [0, 200, 0], "L", "made", [0, 0, Math.SQRT1_2, Math.SQRT1_2]), group: "L" });
-  const set: ModelSettings = { ...MODEL_DEFAULTS, fit: false, ratio: 20, thicken: false };
+  const set: ModelSettings = { ...MODEL_DEFAULTS, pieces: "groups", fit: false, ratio: 20, thicken: false };
   const plan = planModel(items, shapes, groups, "Rig", set, BED, hullOf);
   // At 1:20 a unit is 0.4 mm wide (the array 3.4 mm): the array itself becomes one outline.
   assert.equal(plan.outlined, 1);
@@ -244,7 +244,7 @@ test("a part that floats free of its piece once the hardware is gone becomes a l
   // A block, a plate on it, and a second plate 7 mm above the first, held by screws the model leaves out. Thickened to
   // 8 mm about their middles, the plates stand 2 mm apart: 0.2 mm at the model.
   const items = [item("b", "block", [0, 0, 0], "g"), item("a", "plate", [0, 0, 60], "g"), item("c", "plate", [0, 0, 70], "g"), item("s", "screw", [5, 5, 60], "g", "hardware")];
-  const set: ModelSettings = { ...MODEL_DEFAULTS, fit: false, ratio: 10, joiners: false };
+  const set: ModelSettings = { ...MODEL_DEFAULTS, pieces: "groups", fit: false, ratio: 10, joiners: false };
   const plan = planModel(items, shapes, [{ id: "g", name: "G" }], "Rig", set, BED);
   const m = pieceMesh(plan.pieces[0], plan, meshes);
   assert.deepEqual(m.shells.map((x) => x.name), ["block:b", "plate:a", "plate:c"]);
@@ -266,10 +266,20 @@ test("the pieces of a job, as the worker makes them: each piece laid on the bed,
   raw.set("pin", box([-1, -1, 0], [1, 1, 40]));
   shapes.set("pin", partShape(raw.get("pin")!)!);
   const items = [item("b", "block", [0, 0, 0], "g"), item("a", "plate", [0, 0, 60], "g"), item("c", "plate", [0, 0, 70], "g"), item("d", "block", [400, 0, 0], "h"), item("p", "pin", [0, 200, 0], "g")];
-  const set: ModelSettings = { ...MODEL_DEFAULTS, fit: false, ratio: 10, fill: false };
+  const set: ModelSettings = { ...MODEL_DEFAULTS, pieces: "groups", fit: false, ratio: 10, fill: false };
   const plan = planModel(items, shapes, [{ id: "g", name: "G" }, { id: "h", name: "H" }], "Rig", set, BED);
-  const { made, dropped } = await makePieces({ pieces: plan.pieces, scale: plan.scale, wall: plan.wall, thick: [...plan.thick], meshes: [...raw], hulls: [], room: bedRoom(BED, set), angle: 30, fill: set.fill ? set.gap : 0 });
+  const job = (pl: typeof plan) => ({ pieces: pl.pieces, scale: pl.scale, wall: pl.wall, thick: [...pl.thick], meshes: [...raw], hulls: [], room: bedRoom(BED, set), angle: 30, fill: set.fill ? set.gap : 0 });
+  const { made, dropped } = await makePieces(job(plan));
   assert.deepEqual(made.map((m) => [m.name, m.loose, m.fits]), [["G", false, true], ["G, loose: plate:c", true, true], ["H", false, true]]);
+  // Tied, the upper plate stays with the plate 0.2 mm below. As one piece, the second block, 20 mm from the end of the
+  // lower plate at the model, is tied too: the rig prints whole, but for the pin.
+  const tied = await makePieces({ ...job(plan), tie: 25 });
+  assert.deepEqual(tied.made.map((m) => m.name), ["G", "H"]);
+  assert.equal(tied.tied.parts, 1);
+  const one = await makePieces({ ...job(planModel(items, shapes, [{ id: "g", name: "G" }, { id: "h", name: "H" }], "Rig", { ...set, pieces: "whole" }, BED)), tie: 25 });
+  assert.deepEqual(one.made.map((m) => m.name), ["Rig"]);
+  assert.equal(one.tied.parts, 2);
+  assert.equal(one.dropped, 1);
   assert.equal(dropped, 1);
   // The block with the plate on its top, laid on the side that needs no support; the loose plate flat on the bed.
   for (const m of made) {
@@ -287,7 +297,7 @@ test("a piece larger than the bed comes in sections that fit, each closed, with 
   const raw = new Map<string, Mesh>([["bar", box([0, 0, 0], [400, 80, 60])], ["block", box([0, 0, 0], [100, 80, 60])]]);
   shapes.set("bar", partShape(raw.get("bar")!)!);
   const items = [item("r", "bar", [0, 0, 0], "g"), item("b", "block", [300, 0, 60], "g")];
-  const set: ModelSettings = { ...MODEL_DEFAULTS, fit: false, ratio: 1 };
+  const set: ModelSettings = { ...MODEL_DEFAULTS, pieces: "groups", fit: false, ratio: 1 };
   const plan = planModel(items, shapes, [{ id: "g", name: "G" }], "Rig", set, BED);
   const { made, cut } = await makePieces({ pieces: plan.pieces, scale: plan.scale, wall: plan.wall, thick: [...plan.thick], meshes: [...raw], hulls: [], room: bedRoom(BED, set), angle: 30, fill: set.fill ? set.gap : 0 });
   assert.deepEqual(made.map((m) => [m.name, m.fits]), [["G, section 1 of 2", true], ["G, section 2 of 2", true]]);
@@ -317,7 +327,7 @@ test("a screw that holds a plate to the rest stays in the model; a screw into on
     item("s", "screw", [10, 10, 58], "g", "hardware"),
     item("t", "screw", [50, 50, 40], "g", "hardware"),
   ];
-  const set: ModelSettings = { ...MODEL_DEFAULTS, fit: false, ratio: 10, fill: false };
+  const set: ModelSettings = { ...MODEL_DEFAULTS, pieces: "groups", fit: false, ratio: 10, fill: false };
   const plan = planModel(items, shapes, [{ id: "g", name: "G" }], "Rig", set, BED);
   const m = pieceMesh(plan.pieces[0], plan, meshes);
   assert.deepEqual(m.shells.map((x) => [x.name, !!x.joiner]), [["block:b", false], ["plate:a", false], ["plate:c", false], ["screw:s", true], ["screw:t", true]]);
@@ -337,7 +347,7 @@ test("only the joiners that may join two solids are meshed: the worker asks for 
     item("s", "screw", [10, 10, 58], "g", "hardware"),
     item("t", "screw", [50, 50, 40], "g", "hardware"),
   ];
-  const set: ModelSettings = { ...MODEL_DEFAULTS, fit: false, ratio: 10, fill: false };
+  const set: ModelSettings = { ...MODEL_DEFAULTS, pieces: "groups", fit: false, ratio: 10, fill: false };
   const plan = planModel(items, shapes, [{ id: "g", name: "G" }], "Rig", set, BED);
   const piece = plan.pieces[0];
   // The box of each joiner holds the joiner's mesh as placed, thickened to 0.8 mm across, at the model.
@@ -379,7 +389,7 @@ test("a plate across a narrow gap is joined by bars, the closest places first an
   const { shapes, meshes } = parts();
   // Thickened to 8 mm about their middles, the plates stand 2 mm apart: 0.2 mm at the model, narrower than the gap of 0.4 mm.
   const items = [item("b", "block", [0, 0, 0], "g"), item("a", "plate", [0, 0, 60], "g"), item("c", "plate", [0, 0, 70], "g")];
-  const set: ModelSettings = { ...MODEL_DEFAULTS, fit: false, ratio: 10 };
+  const set: ModelSettings = { ...MODEL_DEFAULTS, pieces: "groups", fit: false, ratio: 10 };
   const plan = planModel(items, shapes, [{ id: "g", name: "G" }], "Rig", set, BED);
   const m = pieceMesh(plan.pieces[0], plan, meshes);
   const { main, loose, bars } = splitLoose(m, set.gap, set.minWall);
@@ -394,4 +404,60 @@ test("a plate across a narrow gap is joined by bars, the closest places first an
   }
   // Bars across gaps narrower than 0.15 mm leave the plate 0.2 mm away loose.
   assert.equal(splitLoose(m, 0.15, set.minWall).loose.length, 1);
+});
+
+/** Boxes as the shells of one mesh, named in order. */
+function shellBoxes(list: [string, V3, V3][]): ShellMesh {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const shells: ShellMesh["shells"] = [];
+  for (const [name, lo, hi] of list) {
+    const b = box(lo, hi);
+    const base = positions.length / 3;
+    shells.push({ start: indices.length, count: b.indices.length, name });
+    positions.push(...b.positions);
+    indices.push(...Array.from(b.indices, (i) => i + base));
+  }
+  return { positions: Float32Array.from(positions), indices: Uint32Array.from(indices), shells };
+}
+
+test("a loose part within reach is tied to the nearest part by rods, the smallest first; one out of reach or too small stays loose", () => {
+  const m = shellBoxes([
+    ["base", [0, 0, 0], [40, 40, 10]],
+    ["above", [10, 10, 20], [20, 20, 25]], // 10 above the base
+    ["beside", [60, 0, 0], [70, 10, 8]], // 20 past the end of the base
+    ["far", [100, 0, 0], [110, 10, 8]], // 30 past "beside", 60 past the base
+    ["speck", [0, 60, 0], [3, 63, 3]], // 20 from the base, shorter than LOOSE_SIZE
+  ]);
+  const near = splitLoose(m, 0, 0.8, undefined, { tie: 25 });
+  assert.equal(near.tied, 2);
+  assert.deepEqual(near.loose.map((l) => l.shells.map((x) => x.name)).sort(), [["far"], ["speck"]]);
+  const rods = near.main.shells.filter((x) => x.name === "Rod to a loose part");
+  assert.equal(rods.length, near.rods);
+  assert.ok(near.rods >= 2 && near.rods <= 8, `${near.rods} rods`);
+  // Each rod spans its gap and half its width more at each end; 1.25 mm wide over 10 mm, 2.5 mm wide over 20 mm.
+  for (const r of rods) {
+    const v = Math.abs(volume({ positions: near.main.positions, indices: near.main.indices.subarray(r.start, r.start + r.count) }));
+    const ok = [10, 20].some((d) => Math.abs(v - (d / 8) ** 2 * (d + d / 8)) < 1e-3);
+    assert.ok(ok, `rod of volume ${v}`);
+  }
+  // With a reach of 35 the far part ties to "beside", which ties to the base: one piece but for the speck.
+  const all = splitLoose(m, 0, 0.8, undefined, { tie: 35 });
+  assert.equal(all.tied, 3);
+  assert.deepEqual(all.loose.map((l) => l.shells.map((x) => x.name)), [["speck"]]);
+  // Without a reach nothing is tied.
+  const none = splitLoose(m, 0, 0.8);
+  assert.equal(none.tied, 0);
+  assert.equal(none.loose.length, 4);
+});
+
+test("a film that a cut across shaves off a face is not tied", () => {
+  const m = shellBoxes([
+    ["base", [0, 0, 0], [40, 40, 10]],
+    ["film", [0, 0, 12], [20, 20, 12.1]], // 0.1 thick, 2 above the base
+  ]);
+  assert.equal(splitLoose(m, 0, 0.8, undefined, { tie: 25 }).tied, 1);
+  const cut = splitLoose(m, 0, 0.8, undefined, { tie: 25, across: [0, 0, -1] });
+  assert.equal(cut.tied, 0);
+  assert.equal(cut.loose.length, 1);
 });

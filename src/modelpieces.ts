@@ -1,12 +1,13 @@
 // The pieces of a scaled model as printed: the mesh of each piece from the meshes of its parts, each part's mesh made
 // lighter once; the parts hidden inside a piece left out, other than those that hold the seen parts together (skin.ts);
-// the hardware and small parts that join others kept (meshed only where they may join two solids), and bars set across
-// narrow gaps; the parts that still float free of a piece split off as loose pieces; a piece that needs much support cut
-// across into flat slabs (support.ts), and a piece larger than the bed cut into sections; each piece laid on the bed on
-// the side that needs the least support; and the pieces placed on plates in a 3MF file. The work runs in a worker
-// (modelworker.ts), away from the window, with helpers on other cores where given (modelpool.ts).
+// the hardware and small parts that join others kept (meshed only where they may join two solids), bars set across
+// narrow gaps, and rods that tie the parts still loose to the nearest part; the parts that still float free of a piece
+// split off as loose pieces; a piece that needs much support cut across into flat slabs (support.ts), and a piece larger
+// than the bed cut into sections; each piece laid on the bed on the side that needs the least support; and the pieces
+// placed on plates in a 3MF file. The work runs in a worker (modelworker.ts), away from the window, with helpers on
+// other cores where given (modelpool.ts).
 
-import { FUSE_GAP, LOOSE_SIZE, MODEL_DEFAULTS, MODEL_TOLERANCE, layDowns, layPiece, mayJoin, openFrom, openShare, pieceMesh, placedCorners, shellsOf, splitLoose, welded } from "./scaledmodel.ts";
+import { FUSE_GAP, LAYER, LOOSE_SIZE, MODEL_DEFAULTS, MODEL_TOLERANCE, layDowns, layPiece, mayJoin, openFrom, openShare, pieceMesh, placedCorners, shellsOf, splitLoose, welded } from "./scaledmodel.ts";
 import type { ModelItem, ModelOutline, ModelPiece, PieceInputs, ShellMesh, Stretch } from "./scaledmodel.ts";
 import { shellBox, shellGroups, sweep, touchPairs } from "./touch.ts";
 import { keepHidden, seenShells, shellVolumes } from "./skin.ts";
@@ -36,6 +37,8 @@ export interface ModelJob {
   angle: number;
   /** Parts closer than this at the model (mm) are joined by bars across the gap; zero for none. */
   fill: number;
+  /** A part still loose and closer than this to the rest at the model (mm) is tied to the rest by rods; zero for none. */
+  tie?: number;
   /** The parts that cannot be seen from outside their piece are left out, other than those that hold the rest together. */
   skin?: boolean;
   /** A piece that needs much support may be cut across into flat slabs that need less (support.ts). */
@@ -76,7 +79,7 @@ export async function makePieces(
   progress?: (piece: number, of: number, step: ModelStep) => void,
   need?: (parts: string[]) => Promise<[string, Mesh][]>,
   help?: ModelHelp,
-): Promise<{ made: MadePiece[]; dropped: number; cut: { pieces: number; sections: number }; slabbed: { pieces: number; slabs: number }; joined: number; bars: number; hidden: { parts: number; outlines: number } }> {
+): Promise<{ made: MadePiece[]; dropped: number; cut: { pieces: number; sections: number }; slabbed: { pieces: number; slabs: number }; joined: number; bars: number; tied: { parts: number; rods: number }; hidden: { parts: number; outlines: number } }> {
   await lightenReady;
   const hulls = new Map(job.hulls);
   const plan: PieceInputs = { scale: job.scale, wall: job.wall, thick: new Map(job.thick), hullOf: (part) => hulls.get(part) ?? null };
@@ -167,6 +170,7 @@ export async function makePieces(
   let dropped = 0;
   let joined = 0;
   let bars = 0;
+  const tied = { parts: 0, rods: 0 };
   const cut = { pieces: 0, sections: 0 };
   const slabbed = { pieces: 0, slabs: 0 };
   // The piece in hand and the step last reported, so that a step is reported once as the step begins.
@@ -211,9 +215,11 @@ export async function makePieces(
    */
   const emit = async (m: ShellMesh, name: string, loose: boolean, cutting = true, solids?: number[], across?: V3): Promise<void> => {
     say("join");
-    const split = splitLoose(m, job.fill, job.wall || MODEL_DEFAULTS.minWall, solids);
+    const split = splitLoose(m, job.fill, job.wall || MODEL_DEFAULTS.minWall, solids, { tie: job.tie ?? 0, across });
     joined += split.joined;
     bars += split.bars;
+    tied.parts += split.tied;
+    tied.rods += split.rods;
     await lay(split.main, name, loose, cutting, !across);
     for (const l of split.loose) {
       if (longest(l) < LOOSE_SIZE || (across && thickness(l, across) < LAYER)) {
@@ -247,7 +253,7 @@ export async function makePieces(
     await prepare(joiners, []);
     await emit(withJoiners(bare, pieceMesh({ ...piece, items: [], outlines: [], joiners }, plan, meshes, lighter)), piece.name, false, true, solids);
   }
-  return { made, dropped, cut, slabbed, joined, bars, hidden };
+  return { made, dropped, cut, slabbed, joined, bars, tied, hidden };
 }
 
 /** The mesh of a piece with the shells of its joiners after its own, as pieceMesh places them. */
@@ -263,9 +269,6 @@ function withJoiners(m: ShellMesh, joiners: ShellMesh): ShellMesh {
   const shells = [...m.shells, ...joiners.shells.map((s) => ({ ...s, start: s.start + m.indices.length }))];
   return { positions, indices, shells };
 }
-
-/** The thickness of a layer of the print, mm (0.2 mm on a Bambu printer at the standard setting). */
-const LAYER = 0.2;
 
 /** The extent of a mesh along a direction of unit length. */
 function thickness(m: Mesh, d: V3): number {

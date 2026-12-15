@@ -36,9 +36,12 @@ const MIN_GAP = 0.4;
  */
 export const SLAB_PENALTY = 50_000;
 
-/** The thinnest slab (mm), and the most slabs of one piece. Conventions of this program. */
+/**
+ * The thinnest slab (mm), and the most slabs of one piece: one cut, so that a model printed as one piece comes in two
+ * at most. Conventions of this program.
+ */
 export const MIN_SLAB = 2;
-export const MOST_SLABS = 6;
+export const MOST_SLABS = 2;
 
 /**
  * A cut goes this far (mm) under a flat overhang, so that the overhang lies within the first layer of the slab above

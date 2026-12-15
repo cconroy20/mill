@@ -1,7 +1,7 @@
 // Shells that touch: within a distance, crossing, or one inside another; and the connected groups of shells.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buriedFaces, insideShell, shellGroups, shellsTouch, trianglesNear } from "../src/touch.ts";
+import { buriedFaces, closestPlaces, insideShell, shellGroups, shellsTouch, trianglesNear } from "../src/touch.ts";
 import type { Shell } from "../src/touch.ts";
 import type { Mesh } from "../src/printcheck.ts";
 
@@ -88,4 +88,32 @@ test("the faces of a shell inside another, or against another across a crack, ar
   assert.deepEqual(buried(3, b), [0, 0, 0, 0, 10, 0]);
   assert.deepEqual(buried(3, buriedFaces(m, shells, 0.01)), [0, 0, 0, 0, 0, 0]);
   assert.deepEqual(buried(4, b), [0, 0, 0, 0, 0, 0]);
+});
+
+test("the closest places of one set of shells to another: corner to face, across the middle of a large face, and none past the reach", () => {
+  const { m, shells } = boxes([
+    [[0, 0, 0], [100, 100, 2]], // a plate of two large triangles a side
+    [[40, 40, 12], [44, 44, 16]], // a cube 10 above the middle of the plate
+    [[0, 0, 40], [4, 4, 44]], // a cube 38 above a corner of the plate
+    [[200, 0, 0], [204, 4, 4]], // a cube far from the rest
+  ]);
+  // The cube above the middle: its lower face, at points 1 mm apart, lies 10 above the plate. Within 0.5 of the closest
+  // come points low on its sides too.
+  assert.ok(closestPlaces(m, [shells[1]], [shells[0], shells[2], shells[3]], 30, 0.5).some((q) => q.d > 10.1));
+  const mid = closestPlaces(m, [shells[1]], [shells[0], shells[2], shells[3]], 30, 0);
+  assert.ok(mid.length >= 4, `${mid.length} places`);
+  for (const q of mid) {
+    assert.ok(Math.abs(q.d - 10) < 1e-6, `distance ${q.d}`);
+    assert.equal(q.shell, 0);
+    assert.ok(Math.abs(q.b[2] - 2) < 1e-6 && Math.abs(q.a[2] - 12) < 1e-6);
+  }
+  // From the plate, the cube above its middle is the nearest of the three, found from points inside the large faces.
+  const plate = closestPlaces(m, [shells[0]], [shells[1], shells[2], shells[3]], 50, 0);
+  assert.ok(plate.length > 0 && Math.abs(plate[0].d - 10) < 1e-6 && plate[0].shell === 0, JSON.stringify(plate[0]));
+  // The cube above the corner is 38 away: none within a reach of 30, found within 40.
+  assert.equal(closestPlaces(m, [shells[2]], [shells[0], shells[3]], 30, 1).length, 0);
+  const corner = closestPlaces(m, [shells[2]], [shells[0], shells[3]], 40, 0);
+  assert.ok(Math.abs(corner[0].d - 38) < 1e-6 && corner[0].shell === 0);
+  // The places come closest first.
+  for (let k = 1; k < mid.length; k++) assert.ok(mid[k].d >= mid[k - 1].d);
 });

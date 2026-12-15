@@ -25,10 +25,12 @@ export function loadModelSettings(): ModelPanel {
   const d: ModelPanel = { ...MODEL_DEFAULTS, mode: "parts" };
   try {
     const s = JSON.parse(localStorage.getItem(MODEL_KEY) ?? "{}");
-    for (const k of ["ratio", "minSize", "minWall", "outlineSize", "gap"] as const) if (typeof s[k] === "number" && isFinite(s[k]) && s[k] > 0) d[k] = s[k];
+    for (const k of ["ratio", "minSize", "minWall", "outlineSize", "gap", "reach"] as const) if (typeof s[k] === "number" && isFinite(s[k]) && s[k] > 0) d[k] = s[k];
     if (typeof s.barFraction === "number" && s.barFraction > 0 && s.barFraction <= 1) d.barFraction = s.barFraction;
-    for (const k of ["fit", "thicken", "bought", "outline", "joiners", "fill", "skin", "slabs", "bar"] as const) if (typeof s[k] === "boolean") d[k] = s[k];
-    if (s.pieces === "whole" || s.pieces === "groups") d.pieces = s.pieces;
+    // Settings saved before the ties existed take the defaults that came with them: one piece, and no slabs.
+    const before = typeof s.tie !== "boolean";
+    for (const k of ["fit", "thicken", "bought", "outline", "joiners", "fill", "tie", "skin", "slabs", "bar"] as const) if (typeof s[k] === "boolean" && !(before && k === "slabs")) d[k] = s[k];
+    if ((s.pieces === "whole" || s.pieces === "groups") && !before) d.pieces = s.pieces;
     if (s.mode === "parts" || s.mode === "model") d.mode = s.mode;
   } catch {
     // settings that cannot be read fall back to the defaults
@@ -177,7 +179,7 @@ function renderModel(el: HTMLElement, st: AsmPrintState, set: Settings, mset: Mo
     host.modelChanged();
   });
   el.append(h("div", { class: "field" }, h("label", {}, "Printer"), pick));
-  const check = (key: "fit" | "thicken" | "bought" | "outline" | "joiners" | "fill" | "skin" | "slabs" | "bar", label: string, title: string): HTMLElement => {
+  const check = (key: "fit" | "thicken" | "bought" | "outline" | "joiners" | "fill" | "tie" | "skin" | "slabs" | "bar", label: string, title: string): HTMLElement => {
     const box = h("input", { type: "checkbox", checked: mset[key], "data-key": `aprint-${key}` }) as HTMLInputElement;
     box.addEventListener("change", () => {
       mset[key] = box.checked;
@@ -185,7 +187,7 @@ function renderModel(el: HTMLElement, st: AsmPrintState, set: Settings, mset: Mo
     });
     return h("label", { class: "check", title }, box, label);
   };
-  const number = (key: "ratio" | "minSize" | "minWall" | "outlineSize" | "gap" | "barFraction", label: string, unit: string, title: string, ok: (v: number) => boolean): HTMLElement =>
+  const number = (key: "ratio" | "minSize" | "minWall" | "outlineSize" | "gap" | "reach" | "barFraction", label: string, unit: string, title: string, ok: (v: number) => boolean): HTMLElement =>
     fieldRow(label, numberInput(mset[key], (v) => {
       mset[key] = v;
       save();
@@ -233,7 +235,7 @@ function renderModel(el: HTMLElement, st: AsmPrintState, set: Settings, mset: Mo
 
   el.append(h("h4", {}, "Pieces"));
   const pieces = h("select", { "data-key": "aprint-pieces", title: "The model as one print, or as a print for each sub-assembly at the top of the tree" }) as HTMLSelectElement;
-  for (const [v, label] of [["groups", "By sub-assembly"], ["whole", "One piece"]] as const) pieces.append(h("option", { value: v, selected: mset.pieces === v }, label));
+  for (const [v, label] of [["whole", "One piece"], ["groups", "By sub-assembly"]] as const) pieces.append(h("option", { value: v, selected: mset.pieces === v }, label));
   pieces.addEventListener("change", () => {
     mset.pieces = pieces.value as ModelPanel["pieces"];
     save();
@@ -242,7 +244,9 @@ function renderModel(el: HTMLElement, st: AsmPrintState, set: Settings, mset: Mo
   el.append(check("joiners", "Keep parts that join others", "Hardware, and parts too small for the model, stay where they join parts that would otherwise print apart"));
   el.append(check("fill", "Fill narrow gaps", "Small bars join parts that would otherwise print apart, where the gap between the parts is narrower than the width below at the scale of the model"));
   if (mset.fill) el.append(number("gap", "Narrower than", "mm", "The widest gap at the scale of the model that the bars cross", (v) => v > 0 && v <= 5));
-  el.append(check("slabs", "Flat slabs", "A piece that needs much support is cut across into flat slabs, to be glued together after printing. The cuts go where they remove the most support, often just under a ceiling, a lid or a ring"));
+  el.append(check("tie", "Tie loose parts", "A part that would still print apart is tied to the nearest part by rods, so that the piece prints whole"));
+  if (mset.tie) el.append(number("reach", "Closer than", "mm", "The longest rod at the scale of the model", (v) => v > 0 && v <= 200));
+  el.append(check("slabs", "Flat slabs", "A piece that needs much support is cut across into two flat slabs, to be glued together after printing. The cut goes where the cut removes the most support, often just under a ceiling, a lid or a ring"));
   if (plan?.pieces.length) {
     const list = h("div", { class: "printchanges", "data-key": "aprint-piecelist" });
     const room = bedRoom(PRINTERS.find((p) => p.id === set.printer)!.bed, mset);
