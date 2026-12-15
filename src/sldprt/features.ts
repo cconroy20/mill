@@ -1833,6 +1833,20 @@ export class FeatureImporter {
     let best: (Version & Trial) | null = null;
     const errors: string[] = [];
     for (let pass = 0; pass < 2 && !(best && best.right > tol); pass++) {
+      // The plain booleans told nothing apart. The faces each version makes can, with no boolean; the booleans of the
+      // part moved by a hair (the second pass) can run away in time and memory where large faces of the part and the
+      // stored solid all but coincide (a lens barrel 345 mm long, turned from one sketch).
+      if (pass === 1 && !this.robustFirst) {
+        const v = this.onStored(versions, true);
+        if (v) {
+          this.robust = false;
+          this.doc.push(v.feature);
+          this.build();
+          this.base = null;
+          this.notes.push(`${f.record.name}: ${v.label} (its faces lie on the stored solid)${this.swSense(v.feature)}`);
+          return;
+        }
+      }
       this.robust = pass === 1 || this.robustFirst;
       if (pass === 1 || this.robustFirst) this.base = null;
       best = null;
@@ -1901,8 +1915,9 @@ export class FeatureImporter {
    * The version whose own faces lie on the stored solid, found with no boolean: the median distance to the stored solid
    * of sample points of the faces a version makes (named for the feature, else new to the part; for a draft, the faces
    * it tilts). The best version stands if the next is at least twice as far off and 5 um farther. Versions on the
-   * stored solid alike (within 2 um of the best, which is within 10 um) differ by faces that the others lack, and the
-   * one that changes the part most stands; where no version changes the part, the first stands. Null if the faces do
+   * stored solid alike (within 2 um of the best, which is within 10 um) differ by faces that the others lack: the one
+   * whose faces lie on the faces of the stored solid stands, else the one that changes the part most; where no version
+   * changes the part, the first stands. Null if the faces do
    * not decide, or with `onIt` if the best version's faces lie more than 0.05 mm off the stored solid (median).
    */
   /** The error shared by every version of the last onStored call when none of them could be built, else empty. */
@@ -1913,19 +1928,13 @@ export class FeatureImporter {
     // A face is known by its name and its center (the copies a mirror makes carry the names of the faces they copy).
     const key = (q: FaceMeta): string => `${q.name ?? ""}@${q.c.map((x) => x.toFixed(3)).join(",")}`;
     const before = new Set(this.build().faces.map(key));
-    const scored: { v: Version; gap: number; change: number }[] = [];
-    let idle = 0, failed = 0;
-    let unbuilt = "";
-    this.noneBuilt = "";
-    for (const v of versions) {
+    // The median distance of sample points of the faces version `v` makes, built on the part, to the stored solid, or
+    // with `skins` to its faces: NaN with the error if the version cannot be built, NaN if it makes no face.
+    const measure = (v: Version, skins?: any[]): { gap: number; change: number; error?: string } => {
       this.doc.push(v.feature);
       try {
         const r = this.build();
-        if (r.errors[v.feature.id] || !this.eng.body) {
-          unbuilt = r.errors[v.feature.id] ?? unbuilt;
-          failed++;
-          continue;
-        }
+        if (r.errors[v.feature.id] || !this.eng.body) return { gap: NaN, change: NaN, error: r.errors[v.feature.id] ?? "" };
         const topo = topoOf(this.eng.body);
         // The faces the version makes: named for the feature, or where none is (a mirror names its faces for the
         // source), the faces new to the part. A drafted face keeps the name it had.
@@ -1935,18 +1944,31 @@ export class FeatureImporter {
         const made = (q: FaceMeta): boolean => (tilted ? !!q.name && tilted.has(q.name) : own ? !!q.name?.startsWith(prefix) : !before.has(key(q)));
         const gaps: number[] = [];
         r.faces.forEach((q, i) => {
-          if (made(q) && topo.faces[i]) this.gapsTo(topo.faces[i], gaps);
+          const face = topo.faces[i];
+          if (!made(q) || !face) return;
+          // Against the faces, a small face is meshed finely enough to put points inside it, not only on its edges.
+          const [lo, hi] = face.boundingBox.bounds as [V3, V3];
+          const tolerance = skins ? Math.min(0.5, Math.max(1e-4, Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 8)) : 0.5;
+          this.gapsTo(face, gaps, tolerance, skins);
         });
         // The median gap: later features reshape parts of the faces (a later blend trims a blend), which the median passes over.
         gaps.sort((x, y) => x - y);
-        const gap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : NaN;
-        const change = Math.abs(R.measureVolume(this.eng.body) - v0);
-        const count = gaps.length;
-        if (count) scored.push({ v, gap, change });
-        else if (change <= 1e-9 * (1 + v0)) idle++;
+        return { gap: gaps.length ? gaps[Math.floor(gaps.length / 2)] : NaN, change: Math.abs(R.measureVolume(this.eng.body) - v0) };
       } finally {
         this.doc.pop();
       }
+    };
+    const scored: { v: Version; gap: number; change: number }[] = [];
+    let idle = 0, failed = 0;
+    let unbuilt = "";
+    this.noneBuilt = "";
+    for (const v of versions) {
+      const m = measure(v);
+      if (m.error !== undefined) {
+        unbuilt = m.error || unbuilt;
+        failed++;
+      } else if (!Number.isNaN(m.gap)) scored.push({ v, gap: m.gap, change: m.change });
+      else if (m.change <= 1e-9 * (1 + v0)) idle++;
     }
     this.build();
     if (failed === versions.length) this.noneBuilt = unbuilt;
@@ -1958,6 +1980,18 @@ export class FeatureImporter {
     if (!b || (b.gap >= 2 * a.gap && b.gap - a.gap >= 0.005)) return a.v;
     if (a.gap > 0.01) return null;
     const alike = scored.filter((s) => s.gap <= a.gap + 0.002);
+    // A version that takes away too much leaves its faces inside the stored solid, at no distance from the solid (two
+    // chamfers of one size at complementary angles, the larger of which cuts past the stored one). Measured to the
+    // faces of the stored solid, the right version's faces lie on them: that version stands if the next lies at least
+    // twice as far off and 2 um farther.
+    if (alike.length > 1 && alike.some((s) => s.change > 1e-9 * (1 + v0))) {
+      const skins = [...R.iterTopo(this.target.wrapped, "shell")].map((c: any) => R.cast(c));
+      const onSkin = alike.map((s) => ({ v: s.v, gap: measure(s.v, skins).gap })).filter((s) => Number.isFinite(s.gap));
+      this.build();
+      onSkin.sort((p, q) => p.gap - q.gap);
+      const [p, q] = onSkin;
+      if (p && q && p.gap <= 0.002 && q.gap >= 2 * p.gap && q.gap - p.gap >= 0.002) return p.v;
+    }
     return alike.sort((p, q) => q.change - p.change)[0].v;
   }
 
@@ -2617,6 +2651,19 @@ export class FeatureImporter {
     return best || null;
   }
 
+  /** True if the extrude `feat`, built on the part as it stands, leaves the volume of the part as it was. */
+  private addsNothing(feat: ExtrudeFeature): boolean {
+    const v0 = this.eng.body ? R.measureVolume(this.eng.body) : 0;
+    this.doc.push(feat);
+    try {
+      const r = this.build();
+      return !r.errors[feat.id] && !!this.eng.body && Math.abs(R.measureVolume(this.eng.body) - v0) <= 1e-6 * this.vt + 1e-9;
+    } finally {
+      this.doc.pop();
+      this.build();
+    }
+  }
+
   /**
    * The far end of a stored cone that the feature owns, about the normal of its profile plane: the signed height above
    * the plane, along its Mill normal, of the point of the stored solid's faces on that cone farthest from the plane (later
@@ -2671,10 +2718,10 @@ export class FeatureImporter {
     const fr = this.frameOf(sk.plane);
     if (Math.abs(Math.abs(fr.n[2]) - 1) > 1e-9) return false;
     const c = circles[0];
-    const centre = add(fr.o, add(scale(fr.x, c.x), scale(fr.y, c.y)));
-    if (Math.hypot(centre[0], centre[1]) > 1e-6) return false;
+    const center = add(fr.o, add(scale(fr.x, c.x), scale(fr.y, c.y)));
+    if (Math.hypot(center[0], center[1]) > 1e-6) return false;
     const dz = (ext.flip ? -1 : 1) * (kind === "cut" ? -1 : 1) * fr.n[2];
-    const z0 = centre[2], z1 = z0 + dz * ext.distance;
+    const z0 = center[2], z1 = z0 + dz * ext.distance;
     const index = this.doc.findIndex((g) => g.id === id);
     const saved = this.doc.splice(index);
     const sid = `${id}r`;
@@ -2997,6 +3044,16 @@ export class FeatureImporter {
       const flip = (kind === "cut" ? -1 : 1) * Math.sign(dot(millN, this.lastSw!.n)) !== swSign;
       versions.push({ label: `${why}blind ${d1} mm and ${d2} mm the other way`, feature: { ...base, distance: d1, distance2: d2, ...(flip ? { flip: true } : {}) } });
       versions.push({ label: `${why}blind ${d1} mm and ${d2} mm the other way, reversed`, feature: { ...base, distance: d1, distance2: d2, ...(flip ? {} : { flip: true }) }, other: true });
+      // A drafted boss whose second direction runs into material the part already holds (into the head, from the cone
+      // that fills the runout of a thread under it): the boss is the first direction, tapered as it is made, on the side
+      // of the stored cone and as far as the record or the stored cone reaches. A draft of its sides after the boss is
+      // made would also take the teeth of the thread that the boss swallowed.
+      const cone = kind === "extrude" && f.params.D3 ? this.storedConeReach(f, sketch) : null;
+      if (cone && this.addsNothing({ ...base, distance: d2, ...(flip ? {} : { flip: true }) } as ExtrudeFeature)) {
+        const taper = ((cone.narrows ? 1 : -1) * Math.abs(f.params.D3) * 180) / Math.PI;
+        const depth = Math.max(d1, Math.abs(cone.reach));
+        versions.push({ label: `${why}blind ${depth.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees (the side of the stored cone; the other way adds nothing)`, feature: { ...base, distance: depth, taper, ...(cone.reach < 0 ? { flip: true } : {}) } });
+      }
     } else if (two) {
       // Equal depths both ways. The shape is the same either way round, but SolidWorks names the start cap on the side
       // its direction 1 points to, so the reversed version is the one whose caps agree when the file says reversed.
@@ -4857,9 +4914,11 @@ export class FeatureImporter {
     } else {
       path = this.sketch(this.tree.sketches.get(this.tree.names.get(pathId)!)!, f.record.id, undefined, "p").id;
     }
-    // SolidWorks leaves a cross-section drawn in a plane through the axis square to the helix (a spring of round wire is a
-// true tube: the stored volume matches the tube to 0.03%, against 0.2% to 0.8% for a profile kept to the axis).
-const feat: SweepFeature = { id, name: f.record.name, type: "sweep", sketch, path, op, ...(kind === "sketch" ? {} : { square: true }) };
+    // Along a composite curve of helices (a spring with closed ends), SolidWorks leaves a cross-section drawn in a plane
+    // through the axis square to the helix: a spring of round wire is a true tube, and the stored volume matches the tube
+    // to 0.03%, against 0.2% to 0.8% for a profile kept to the axis. Along one helix the cross-section keeps its place
+    // relative to the axis (the thread of a screw, whose stored flanks lie within 0.003 mm of that sweep).
+    const feat: SweepFeature = { id, name: f.record.name, type: "sweep", sketch, path, op, ...(kind === "composite" ? { square: true } : {}) };
     this.doc.push(feat);
     const errors = this.build().errors;
     for (const k of [...added, id]) if (errors[k]) throw new Fail(errors[k]);
