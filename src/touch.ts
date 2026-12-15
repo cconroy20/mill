@@ -374,6 +374,20 @@ export function joinPairs(m: Mesh, shells: Shell[], boxes: Box[], r: number, pai
 }
 
 /**
+ * Of the pairs (i, j in turn), every pair whose shells come closer than r or lie one inside the other, as pairs again.
+ * Unlike joinPairs, a pair is tested even where other pairs join its two shells already. The pairs may be shared among
+ * several workers: the pairs found add.
+ */
+export function touchPairs(m: Mesh, shells: Shell[], boxes: Box[], r: number, pairs: ArrayLike<number>): Int32Array {
+  const out: number[] = [];
+  for (let k = 0; k < pairs.length; k += 2) {
+    const i = pairs[k], j = pairs[k + 1];
+    if (shellsTouch(m, shells[i], shells[j], r, boxes[i], boxes[j]) || contains(m, shells, boxes, i, j) || contains(m, shells, boxes, j, i)) out.push(i, j);
+  }
+  return Int32Array.from(out);
+}
+
+/**
  * The group of each shell from the pairs that join shells (i, j in turn), numbered from 0 in the order of the first
  * shell of each group. `up` is a forest of the shells (joinPairs), here joined by the pairs as well.
  */

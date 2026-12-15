@@ -40,6 +40,11 @@ export interface ModelSettings {
   /** A sub-assembly narrower than `outlineSize` at the scale of the model prints as a solid outline of its parts. */
   outline: boolean;
   outlineSize: number;
+  /** The parts that cannot be seen from outside their piece are left out, other than those that hold the rest together (skin.ts). */
+  skin: boolean;
+  /** A scale bar prints with the pieces, its band at most `barFraction` of the width of the bed (scalebar.ts). */
+  bar: boolean;
+  barFraction: number;
 }
 
 /**
@@ -50,8 +55,9 @@ export interface ModelSettings {
  * outlineSize, 5 mm, is a convention of this program: a sub-assembly that narrow holds parts of a millimeter or less.
  * gap, 0.4 mm, is a convention of this program: approximately one printed line (0.42 mm from a 0.4 mm nozzle), a gap
  * that the lines on either side come close to closing as they print.
+ * barFraction, one half, is a convention of this program: a bar long enough to read, short enough to share a plate.
  */
-export const MODEL_DEFAULTS: ModelSettings = { fit: true, ratio: 20, minSize: 2, thicken: true, minWall: 0.8, bought: true, joiners: true, fill: true, gap: 0.4, pieces: "groups", outline: true, outlineSize: 5 };
+export const MODEL_DEFAULTS: ModelSettings = { fit: true, ratio: 20, minSize: 2, thicken: true, minWall: 0.8, bought: true, joiners: true, fill: true, gap: 0.4, pieces: "groups", outline: true, outlineSize: 5, skin: true, bar: true, barFraction: 0.5 };
 
 /**
  * An outline stands for a sub-assembly only if it is compact: the volume of the hull at most this many times the
@@ -641,8 +647,11 @@ export function welded(m: Mesh): Mesh {
 
 /** A mesh of separate closed shells, each named for the placement or the sub-assembly it stands for. */
 export interface ShellMesh extends Mesh {
-  /** Each shell with the name of the placement or sub-assembly; `joiner` marks a part kept only where it joins others. */
-  shells: (Shell & { name: string; joiner?: boolean })[];
+  /**
+   * Each shell with the name of the placement or sub-assembly; `joiner` marks a part kept only where it joins others,
+   * `outline` a sub-assembly printed as its outline.
+   */
+  shells: (Shell & { name: string; joiner?: boolean; outline?: boolean })[];
 }
 
 /** The mesh of a part in its own frame as a piece holds the part: welded, then thickened by the stretches, if any. */
@@ -734,7 +743,7 @@ export function pieceMesh(piece: ModelPiece, plan: PieceInputs, meshes: Pick<Map
     for (let k = 0; k < p.length; k++) positions[v + k] = p[k] * s;
     const base = v / 3;
     for (let k = 0; k < m.indices.length; k++) indices[t + k] = m.indices[k] + base;
-    shells.push({ start: t, count: m.indices.length, name: m.name });
+    shells.push({ start: t, count: m.indices.length, name: m.name, outline: true });
     v += p.length;
     t += m.indices.length;
   }
@@ -742,28 +751,34 @@ export function pieceMesh(piece: ModelPiece, plan: PieceInputs, meshes: Pick<Map
   return { positions, indices, shells };
 }
 
-/** The shells of a mesh as a mesh of their own, with only the vertices they use. */
-export function shellsOf(m: ShellMesh, which: number[]): ShellMesh {
-  const remap = new Map<number, number>();
-  const positions: number[] = [];
-  const indices: number[] = [];
-  const shells: (Shell & { name: string })[] = [];
+/**
+ * The shells of a mesh as a mesh of their own, with only the vertices they use, each shell with its name (and, with
+ * `marks`, its marks as a joiner or an outline). The work is done in typed arrays, for the large mesh of a piece.
+ */
+export function shellsOf(m: ShellMesh, which: number[], marks = false): ShellMesh {
+  const remap = new Int32Array(m.positions.length / 3).fill(-1);
+  let nt = 0;
+  for (const w of which) nt += m.shells[w].count;
+  const indices = new Uint32Array(nt);
+  const used: number[] = [];
+  const shells: ShellMesh["shells"] = [];
+  let t = 0;
   for (const w of which) {
     const sh = m.shells[w];
-    const start = indices.length;
+    const start = t;
     for (let k = sh.start; k < sh.start + sh.count; k++) {
       const i = m.indices[k];
-      let j = remap.get(i);
-      if (j === undefined) {
-        j = remap.size;
-        remap.set(i, j);
-        positions.push(m.positions[3 * i], m.positions[3 * i + 1], m.positions[3 * i + 2]);
+      if (remap[i] < 0) {
+        remap[i] = used.length;
+        used.push(i);
       }
-      indices.push(j);
+      indices[t++] = remap[i];
     }
-    shells.push({ start, count: sh.count, name: sh.name });
+    shells.push({ start, count: sh.count, name: sh.name, ...(marks && sh.joiner ? { joiner: true } : {}), ...(marks && sh.outline ? { outline: true } : {}) });
   }
-  return { positions: Float32Array.from(positions), indices: Uint32Array.from(indices), shells };
+  const positions = new Float32Array(3 * used.length);
+  used.forEach((i, j) => positions.set(m.positions.subarray(3 * i, 3 * i + 3), 3 * j));
+  return { positions, indices, shells };
 }
 
 /**

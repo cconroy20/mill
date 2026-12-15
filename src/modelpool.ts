@@ -5,6 +5,7 @@ import { groupsOf, nearPairs, shellBox } from "./touch.ts";
 import type { Shell } from "./touch.ts";
 import type { Mesh } from "./printcheck.ts";
 import type { Stretch } from "./scaledmodel.ts";
+import { SKIN_VIEWS } from "./skin.ts";
 
 /** The work makePieces hands to helpers, each answer equal to the one makePieces would find by itself. */
 export interface ModelHelp {
@@ -25,6 +26,10 @@ export interface ModelHelp {
   groups(m: Mesh, shells: Shell[], r: number): Promise<number[]>;
   /** The buried share of each triangle: buriedFaces(m, shells, gap), or null where no triangle can be buried. */
   buried(m: Mesh, shells: Shell[], gap: number): Promise<Float32Array | null>;
+  /** How much of each shell is seen from outside: seenShells(m, shells), the views shared among the helpers. */
+  seen(m: Mesh, shells: Shell[]): Promise<Float64Array>;
+  /** Of the pairs of shells (i, j in turn), those that touch: touchPairs(m, shells, boxes, r, pairs). */
+  touch(m: Mesh, shells: Shell[], pairs: Int32Array, r: number): Promise<Int32Array>;
   /** The helpers stopped. */
   close(): void;
 }
@@ -200,6 +205,45 @@ export function modelPool(n: number, from: number, start: (k: number) => HelperW
         drop();
       }
       return none ? null : out;
+    },
+    async seen(m, shells) {
+      // Two views to a task: the views of a piece take approximately the same time.
+      const views = SKIN_VIEWS.length;
+      const out = new Float64Array(shells.length);
+      load(m, shells);
+      try {
+        await share<Float64Array>(
+          Math.ceil(views / 2),
+          (k) => ({ msg: { kind: "seen", from: 2 * k, to: Math.min(views, 2 * k + 2) } }),
+          (_, got) => {
+            for (let i = 0; i < got.length; i++) out[i] += got[i];
+          },
+        );
+      } finally {
+        drop();
+      }
+      return out;
+    },
+    async touch(m, shells, pairs, r) {
+      const count = pairs.length / 2;
+      const size = Math.max(64, Math.ceil(count / (helpers.length * TASKS_EACH)));
+      const found: number[] = [];
+      load(m, shells);
+      try {
+        await share<Int32Array>(
+          Math.ceil(count / size),
+          (k) => {
+            const chunk = pairs.slice(2 * k * size, 2 * Math.min(count, (k + 1) * size));
+            return { msg: { kind: "touch", pairs: chunk, r }, transfer: [chunk.buffer] };
+          },
+          (_, got) => {
+            for (const x of got) found.push(x);
+          },
+        );
+      } finally {
+        drop();
+      }
+      return Int32Array.from(found);
     },
     close() {
       for (const w of helpers) w.terminate();

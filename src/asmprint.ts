@@ -8,7 +8,9 @@ import type { Fit, PrintChange } from "./printmods.ts";
 import { PRINTERS } from "./printers.ts";
 import type { Settings } from "./printui.ts";
 import { saveSettings } from "./printui.ts";
-import { MODEL_DEFAULTS, bedRoom, fitScale } from "./scaledmodel.ts";
+import { EDGE_GAP, MODEL_DEFAULTS, bedRoom, fitScale } from "./scaledmodel.ts";
+import { scaleBar } from "./scalebar.ts";
+import type { ScaleBar } from "./scalebar.ts";
 import type { ModelPlan, ModelSettings } from "./scaledmodel.ts";
 import { fieldRow, fmtLen, fmtNum, getLengthUnit, h, numberInput } from "./util.ts";
 
@@ -24,7 +26,8 @@ export function loadModelSettings(): ModelPanel {
   try {
     const s = JSON.parse(localStorage.getItem(MODEL_KEY) ?? "{}");
     for (const k of ["ratio", "minSize", "minWall", "outlineSize", "gap"] as const) if (typeof s[k] === "number" && isFinite(s[k]) && s[k] > 0) d[k] = s[k];
-    for (const k of ["fit", "thicken", "bought", "outline", "joiners", "fill"] as const) if (typeof s[k] === "boolean") d[k] = s[k];
+    if (typeof s.barFraction === "number" && s.barFraction > 0 && s.barFraction <= 1) d.barFraction = s.barFraction;
+    for (const k of ["fit", "thicken", "bought", "outline", "joiners", "fill", "skin", "bar"] as const) if (typeof s[k] === "boolean") d[k] = s[k];
     if (s.pieces === "whole" || s.pieces === "groups") d.pieces = s.pieces;
     if (s.mode === "parts" || s.mode === "model") d.mode = s.mode;
   } catch {
@@ -63,6 +66,14 @@ export interface AsmPrintHost {
   /** The panel turned to printed parts or to the scaled model, or a setting of the scaled model changed. */
   modelChanged(): void;
   exportModel(): void;
+}
+
+/**
+ * The scale bar of a model at 1:ratio on a bed `bed` wide: its band at most the share of the bed's width the settings
+ * ask for, its plate within the bed less the space kept at its edges. Null where none fits or none is asked for.
+ */
+export function modelBar(ratio: number, bed: number, mset: ModelSettings): ScaleBar | null {
+  return mset.bar ? scaleBar(1 / ratio, mset.barFraction * bed, bed - 2 * EDGE_GAP, getLengthUnit(), `1:${fmtNum(ratio, 2)}`) : null;
 }
 
 /** The most fits listed by name; the rest are counted. */
@@ -166,7 +177,7 @@ function renderModel(el: HTMLElement, st: AsmPrintState, set: Settings, mset: Mo
     host.modelChanged();
   });
   el.append(h("div", { class: "field" }, h("label", {}, "Printer"), pick));
-  const check = (key: "fit" | "thicken" | "bought" | "outline" | "joiners" | "fill", label: string, title: string): HTMLElement => {
+  const check = (key: "fit" | "thicken" | "bought" | "outline" | "joiners" | "fill" | "skin" | "bar", label: string, title: string): HTMLElement => {
     const box = h("input", { type: "checkbox", checked: mset[key], "data-key": `aprint-${key}` }) as HTMLInputElement;
     box.addEventListener("change", () => {
       mset[key] = box.checked;
@@ -174,7 +185,7 @@ function renderModel(el: HTMLElement, st: AsmPrintState, set: Settings, mset: Mo
     });
     return h("label", { class: "check", title }, box, label);
   };
-  const number = (key: "ratio" | "minSize" | "minWall" | "outlineSize" | "gap", label: string, unit: string, title: string, ok: (v: number) => boolean): HTMLElement =>
+  const number = (key: "ratio" | "minSize" | "minWall" | "outlineSize" | "gap" | "barFraction", label: string, unit: string, title: string, ok: (v: number) => boolean): HTMLElement =>
     fieldRow(label, numberInput(mset[key], (v) => {
       mset[key] = v;
       save();
@@ -183,6 +194,13 @@ function renderModel(el: HTMLElement, st: AsmPrintState, set: Settings, mset: Mo
   el.append(h("h4", {}, "Scale"));
   el.append(check("fit", "Fit the bed", "The largest scale at which each piece fits the bed of the printer, rounded to two figures"));
   if (!mset.fit) el.append(number("ratio", "Scale 1 :", "", "The model is this many times smaller than the assembly", (v) => v >= 1 && v <= 100000));
+  el.append(check("bar", "Scale bar", "A flat bar prints with the pieces, marked off in equal parts, with the length the bar stands for and the scale"));
+  if (mset.bar) {
+    el.append(number("barFraction", "Bar length", "of the bed", "The longest the band of the bar may be, as a share of the width of the bed; the bar stands for the longest round length that fits", (v) => v > 0 && v <= 1));
+    const bar = plan?.pieces.length ? modelBar(plan.ratio, PRINTERS.find((p) => p.id === set.printer)!.bed[0], mset) : null;
+    if (bar) el.append(h("div", { class: "note", "data-key": "aprint-barnote" }, `The bar stands for ${bar.label} and is ${fmtNum(bar.length, 0)} mm long at 1:${fmtNum(plan!.ratio, 2)}.`));
+    else if (plan?.pieces.length) el.append(h("div", { class: "note", "data-key": "aprint-barnote" }, "No round length fits in that share of the bed."));
+  }
   if (plan) {
     const n = plan.pieces.reduce((a, p) => a + p.items.length, 0);
     const size = plan.size.map((v) => fmtNum(v, 0)).join(" × ");
@@ -210,6 +228,7 @@ function renderModel(el: HTMLElement, st: AsmPrintState, set: Settings, mset: Mo
   if (mset.thicken) el.append(number("minWall", "Wall", "mm", "The thinnest wall that prints well", (v) => v > 0 && v <= 10));
   el.append(check("bought", "Bought parts", "Bought parts other than hardware, such as a motor or a rail, stay in the model. Screws, nuts and other hardware stay only where they join parts"));
   el.append(check("outline", "Outline small sub-assemblies", "A sub-assembly narrower than this at the scale of the model prints as one solid, the convex hull of its parts, if the hull is compact"));
+  el.append(check("skin", "Skin only", "The parts that cannot be seen from outside their piece are left out, other than those that hold the seen parts together. The pieces look the same and print in less time"));
   if (mset.outline) el.append(number("outlineSize", "Narrower than", "mm", "The width at the scale of the model below which a sub-assembly prints as its outline", (v) => v > 0 && v <= 1000));
 
   el.append(h("h4", {}, "Pieces"));

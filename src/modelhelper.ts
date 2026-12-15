@@ -1,7 +1,8 @@
 // A helper of the model worker (modelworker.ts), one of several on cores of their own (modelpool.ts). The helper makes
-// the meshes of parts and outlines lighter, and shares two tests of a large piece with the other helpers: which shells
-// touch (touch.ts, joinPairs) and how much of each triangle lies buried in another shell (touch.ts, buriedRange). Each
-// result equals the one the model worker would find by itself. Messages are handled in the order they come, each
+// the meshes of parts and outlines lighter, and shares the tests of a large piece with the other helpers: which shells
+// touch (touch.ts, joinPairs and touchPairs), how much of each triangle lies buried in another shell (touch.ts,
+// buriedRange), and how much of each shell is seen from outside (skin.ts, seenShells). Each result equals the one the
+// model worker would find by itself. Messages are handled in the order they come, each
 // answered with { id, out } or { id, error }:
 //   { kind: "part", key, mesh, stretch, tol }: the part's mesh welded, thickened and made lighter.
 //   { kind: "outline", key, corners, scale, wall, tol }: the outline's mesh, made lighter; `corners` holds the corners
@@ -11,13 +12,16 @@
 //     are joined; the helper's own groups (a forest) last until the next load.
 //   { kind: "buried", from, to, gap }: the buried share of the triangles from `from` up to `to`, or null where none can
 //     be buried.
+//   { kind: "touch", pairs, r }: every pair of shells among `pairs` that touch (touchPairs).
+//   { kind: "seen", from, to }: how much of each shell is seen from the views `from` up to `to` of SKIN_VIEWS.
 //   { kind: "drop" }: the mesh dropped. No answer.
 // The tasks (modelHelper) run apart from a worker too, for the tests.
 import { lighten, lightenReady } from "./lighten.ts";
 import { outlineStretched, thickened, welded } from "./scaledmodel.ts";
 import type { Stretch } from "./scaledmodel.ts";
 import { convexHull } from "./hull.ts";
-import { buriedRange, joinPairs, shellBox } from "./touch.ts";
+import { buriedRange, joinPairs, shellBox, touchPairs } from "./touch.ts";
+import { seenShells } from "./skin.ts";
 import type { Box, Shell } from "./touch.ts";
 import type { Mesh } from "./printcheck.ts";
 
@@ -73,6 +77,14 @@ export function modelHelper(): (msg: any) => { reply: object; transfer: ArrayBuf
         if (!range) return { out: null, transfer: [] };
         const out = new Float32Array(msg.to - msg.from);
         range(msg.from, msg.to, out);
+        return { out, transfer: [out.buffer as ArrayBuffer] };
+      }
+      case "touch": {
+        const out = touchPairs(mesh!, shells, boxes, msg.r, msg.pairs);
+        return { out, transfer: [out.buffer as ArrayBuffer] };
+      }
+      case "seen": {
+        const out = seenShells(mesh!, shells, msg.from, msg.to);
         return { out, transfer: [out.buffer as ArrayBuffer] };
       }
       case "drop":

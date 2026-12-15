@@ -312,6 +312,9 @@ await step("a scaled model: hardware and parts too small are left out and drawn 
   await ratio.fill("10"); await ratio.press("Enter"); await settle(300);
   assert.match(await page.textContent('#inspector [data-key="aprint-model"]'), /^At 1:10 the model measures 45 × 10 × 7 mm, in 2 pieces, with 4 parts\. Left out: 1 part shorter than 2 mm and 1 piece of hardware\. 2 thin parts are thickened to 0\.8 mm\.$/);
   assert.deepEqual(await page.$$eval('#inspector [data-key="aprint-piecelist"] .printchange', (els) => els.map((e) => e.textContent)), ["Base: 20 × 10 × 7 mm, 3 parts", "Drive: 10 × 8 × 6 mm, 1 part"]);
+  // A scale bar at most half the width of the bed (128 mm of the P1S): 1 m at 1:10 is 100 mm.
+  assert.equal(await page.textContent('#inspector [data-key="aprint-barnote"]'), "The bar stands for 1 m and is 100 mm long at 1:10.");
+  assert.equal(await page.isChecked('#inspector [data-key="aprint-skin"]'), true);
   // The screw and the pin are drawn faint while the panel shows the model.
   assert.equal(await faint(), 2);
   await shot("print-5-model");
@@ -337,27 +340,27 @@ await step("a scaled model: hardware and parts too small are left out and drawn 
   for (const t of ["Making the model", "Making the model: piece 1 of 2", "Making the model: piece 2 of 2", "Making the model: writing the file"]) assert.ok(notes.includes(t), `${t} in ${JSON.stringify(notes)}`);
   const made = notes.slice(0, notes.lastIndexOf("Making the model: writing the file") + 1);
   assert.ok(made.every((t) => /^Making the model(: (meshing part \d+ of \d+|piece [12] of 2|writing the file))?$/.test(t)), JSON.stringify(notes));
-  assert.deepEqual(out.names, ["Base", "Drive"]);
+  assert.deepEqual(out.names, ["Base", "Drive", "Scale bar, 1 m at 1:10"]);
   // The block, the two plates thickened to 0.8 mm, and the screw, thickened to 0.8 mm across, at 1:10.
   const plates = 10 * 8 * 6 + 2 * 20 * 10 * 0.8;
   assert.ok(out.vols.Base > plates + 0.5 && out.vols.Base < plates + 2, `base ${out.vols.Base}`);
-  assert.match(out.toast, /Saved bench-model-1to10\.3mf for the Bambu Lab P1S: 2 pieces at 1:10 on 1 plate, with 5 parts\. Left out: 1 part\. One small part or piece of hardware stays in the model to join others\.$/);
+  assert.match(out.toast, /Saved bench-model-1to10\.3mf for the Bambu Lab P1S: 2 pieces at 1:10 on 1 plate, with 5 parts\. Left out: 1 part\. One small part or piece of hardware stays in the model to join others\. A scale bar of 1 m prints with the pieces\.$/);
   // Without the joining parts the cover floats free of the rest of its sub-assembly: a piece of its own.
   await page.click('#inspector [data-key="aprint-joiners"]'); await settle(300);
   out = await exportModel();
-  assert.deepEqual(out.names, ["Base", "Base, loose: Plate:2", "Drive"]);
+  assert.deepEqual(out.names, ["Base", "Base, loose: Plate:2", "Drive", "Scale bar, 1 m at 1:10"]);
   // The shells of a piece are summed as they stand: the block, and the plate thickened to 0.8 mm, at 1:10.
   assert.ok(Math.abs(out.vols.Base - (10 * 8 * 6 + 20 * 10 * 0.8)) < 0.01, `base ${out.vols.Base}`);
   assert.ok(Math.abs(out.vols["Base, loose: Plate:2"] - 20 * 10 * 0.8) < 0.01, `cover ${out.vols["Base, loose: Plate:2"]}`);
   assert.ok(Math.abs(out.vols.Drive - 10 * 8 * 6) < 0.01, `drive ${out.vols.Drive}`);
-  assert.match(out.toast, /Saved bench-model-1to10\.3mf for the Bambu Lab P1S: 3 pieces at 1:10 on 1 plate, with 4 parts\. Left out: 2 parts\. One loose piece, free of the rest, prints separately\.$/);
-  assert.deepEqual(await page.$$eval('#inspector [data-key="aprint-madepieces"] .printchange', (els) => els.map((e) => e.textContent)), ["Base: 20 × 10 × 7 mm on the bed", "Base, loose: Plate:2: 20 × 10 × 1 mm on the bed", "Drive: 10 × 8 × 6 mm on the bed"]);
+  assert.match(out.toast, /Saved bench-model-1to10\.3mf for the Bambu Lab P1S: 3 pieces at 1:10 on 1 plate, with 4 parts\. Left out: 2 parts\. One loose piece, free of the rest, prints separately\. A scale bar of 1 m prints with the pieces\.$/);
+  assert.deepEqual(await page.$$eval('#inspector [data-key="aprint-madepieces"] .printchange', (els) => els.map((e) => e.textContent)), ["Base: 20 × 10 × 7 mm on the bed", "Base, loose: Plate:2: 20 × 10 × 1 mm on the bed", "Drive: 10 × 8 × 6 mm on the bed", "Scale bar, 1 m at 1:10: 116 × 19 × 3 mm on the bed"]);
   // The cover sits 0.45 mm above the block at 1:10, wider than the 0.4 mm default: bars cross a gap up to 0.5 mm.
   const gap = page.locator('#inspector input[data-key="aprint-gap"]');
   await gap.fill("0.5"); await gap.press("Enter"); await settle(300);
   out = await exportModel();
-  assert.deepEqual(out.names, ["Base", "Drive"]);
-  assert.match(out.toast, /with 4 parts\. Left out: 2 parts\. [2-8] bars bridge narrow gaps between parts\.$/);
+  assert.deepEqual(out.names, ["Base", "Drive", "Scale bar, 1 m at 1:10"]);
+  assert.match(out.toast, /with 4 parts\. Left out: 2 parts\. [2-8] bars bridge narrow gaps between parts\. A scale bar of 1 m prints with the pieces\.$/);
   // Helpers on other cores (workers started by the model's worker) share the work of each piece, here even of a small
   // piece: the file is the same as the one made without them.
   const modelText = async () => {

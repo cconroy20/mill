@@ -1,12 +1,14 @@
 // The pieces of a scaled model as printed: the mesh of each piece from the meshes of its parts, each part's mesh made
-// lighter once; the hardware and small parts that join others kept (meshed only where they may join two solids), and
-// bars set across narrow gaps; the parts that still float free of a piece split off as loose pieces; a piece larger
-// than the bed cut into sections; each piece laid on the bed; and the pieces placed on plates in a 3MF file. The work
-// runs in a worker (modelworker.ts), away from the window, with helpers on other cores where given (modelpool.ts).
+// lighter once; the parts hidden inside a piece left out, other than those that hold the seen parts together (skin.ts);
+// the hardware and small parts that join others kept (meshed only where they may join two solids), and bars set across
+// narrow gaps; the parts that still float free of a piece split off as loose pieces; a piece larger than the bed cut
+// into sections; each piece laid on the bed; and the pieces placed on plates in a 3MF file. The work runs in a worker
+// (modelworker.ts), away from the window, with helpers on other cores where given (modelpool.ts).
 
-import { FUSE_GAP, LOOSE_SIZE, MODEL_DEFAULTS, MODEL_TOLERANCE, layPiece, mayJoin, openFrom, pieceMesh, placedCorners, splitLoose, welded } from "./scaledmodel.ts";
+import { FUSE_GAP, LOOSE_SIZE, MODEL_DEFAULTS, MODEL_TOLERANCE, layPiece, mayJoin, openFrom, pieceMesh, placedCorners, shellsOf, splitLoose, welded } from "./scaledmodel.ts";
 import type { ModelItem, ModelOutline, ModelPiece, PieceInputs, ShellMesh, Stretch } from "./scaledmodel.ts";
-import { shellGroups } from "./touch.ts";
+import { shellBox, shellGroups, sweep, touchPairs } from "./touch.ts";
+import { keepHidden, seenShells, shellVolumes } from "./skin.ts";
 import type { ModelHelp } from "./modelpool.ts";
 import { cutToFit } from "./cutmesh.ts";
 import { lighten, lightenReady } from "./lighten.ts";
@@ -33,6 +35,10 @@ export interface ModelJob {
   angle: number;
   /** Parts closer than this at the model (mm) are joined by bars across the gap; zero for none. */
   fill: number;
+  /** The parts that cannot be seen from outside their piece are left out, other than those that hold the rest together. */
+  skin?: boolean;
+  /** The scale bar, flat on the bed with its corner at the origin (scalebar.ts), placed on the plates after the pieces. */
+  bar?: { name: string; mesh: Mesh; size: V3 };
 }
 
 /** A piece as made: its mesh on the bed, with its corner at the origin. */
@@ -45,27 +51,28 @@ export interface MadePiece {
 }
 
 /**
- * The steps of making a piece, as makePieces reports them: the meshes of the parts made lighter and placed, the solids
- * found, the parts joined and the gaps filled, and the pieces laid on the bed (cut into sections where too large).
+ * The steps of making a piece, as makePieces reports them: the meshes of the parts made lighter and placed, the parts
+ * hidden inside the piece found, the solids found, the parts joined and the gaps filled, and the pieces laid on the bed
+ * (cut into sections where too large).
  */
-export type ModelStep = "mesh" | "solids" | "join" | "lay";
+export type ModelStep = "mesh" | "skin" | "solids" | "join" | "lay";
 
 /**
  * The pieces of the job, in order, each followed by the loose pieces that split off the piece; a piece larger than the
  * bed comes in sections that fit (cutmesh.ts). Also the number of parts in the loose pieces shorter than LOOSE_SIZE,
  * which are left out, the number of pieces cut with the sections they make, the number of hardware and small parts kept
- * where they join others, and the number of bars across gaps. `need` gives the meshes of parts the job lacks: the
- * joiners that may join two solids of a piece (mayJoin), asked for as the piece is made. `progress` hears of each piece
- * and each step of the piece as the step begins. `help`, where given, shares the work among helpers on other cores:
- * the lighter meshes of the parts and outlines, and the solids and the buried triangles of a large piece. The pieces
- * come out the same with help as without.
+ * where they join others, the number of bars across gaps, and the placements and outlines left out as hidden. `need`
+ * gives the meshes of parts the job lacks: the joiners that may join two solids of a piece (mayJoin), asked for as the
+ * piece is made. `progress` hears of each piece and each step of the piece as the step begins. `help`, where given, shares the work among helpers on other cores:
+ * the lighter meshes of the parts and outlines, and the tests of a large piece (the parts seen, the solids, the parts
+ * that touch, the buried triangles). The pieces come out the same with help as without.
  */
 export async function makePieces(
   job: ModelJob,
   progress?: (piece: number, of: number, step: ModelStep) => void,
   need?: (parts: string[]) => Promise<[string, Mesh][]>,
   help?: ModelHelp,
-): Promise<{ made: MadePiece[]; dropped: number; cut: { pieces: number; sections: number }; joined: number; bars: number }> {
+): Promise<{ made: MadePiece[]; dropped: number; cut: { pieces: number; sections: number }; joined: number; bars: number; hidden: { parts: number; outlines: number } }> {
   await lightenReady;
   const hulls = new Map(job.hulls);
   const plan: PieceInputs = { scale: job.scale, wall: job.wall, thick: new Map(job.thick), hullOf: (part) => hulls.get(part) ?? null };
@@ -120,6 +127,39 @@ export async function makePieces(
     for (const [key, m] of got) light.set(key, m);
   };
   const made: MadePiece[] = [];
+  const hidden = { parts: 0, outlines: 0 };
+  /**
+   * The piece without the shells hidden inside it, other than those that hold the seen shells together, with the solid
+   * of each shell kept; null where the piece keeps every shell.
+   */
+  const skin = async (m: ShellMesh): Promise<{ mesh: ShellMesh; solids: number[] } | null> => {
+    if (!job.skin || m.shells.length < 2) return null;
+    say("skin");
+    const big = large(m);
+    const seen = big ? await helped((h) => h.seen(m, m.shells), () => seenShells(m, m.shells)) : seenShells(m, m.shells);
+    const hide = Uint8Array.from(seen, (x) => Number(!(x > 0)));
+    const shown = m.shells.flatMap((_, i) => (hide[i] ? [] : [i]));
+    if (shown.length === m.shells.length || !shown.length) return null;
+    // The solids of the seen shells alone, then the hidden shells that join them, from the pairs that touch.
+    const subset = shown.map((i) => m.shells[i]);
+    const among = big ? await helped((h) => h.groups(m, subset, FUSE_GAP), () => shellGroups(m, subset, FUSE_GAP)) : shellGroups(m, subset, FUSE_GAP);
+    const group = new Int32Array(m.shells.length).fill(-1);
+    shown.forEach((i, k) => (group[i] = among[k]));
+    let pairs: ArrayLike<number> = new Int32Array(0);
+    if (new Set(among).size > 1) {
+      const boxes = m.shells.map((s) => shellBox(m, s));
+      const near: number[] = [];
+      sweep(boxes, FUSE_GAP, (i, j) => {
+        if (hide[i] || hide[j]) near.push(i, j);
+      });
+      const want = Int32Array.from(near);
+      pairs = big ? await helped((h) => h.touch(m, m.shells, want, FUSE_GAP), () => touchPairs(m, m.shells, boxes, FUSE_GAP, want)) : touchPairs(m, m.shells, boxes, FUSE_GAP, want);
+    }
+    const { keep, solids } = keepHidden(hide, group, pairs, shellVolumes(m, m.shells));
+    const kept = m.shells.flatMap((_, i) => (hide[i] && !keep[i] ? [] : [i]));
+    for (let i = 0; i < m.shells.length; i++) if (hide[i] && !keep[i]) hidden[m.shells[i].outline ? "outlines" : "parts"]++;
+    return { mesh: shellsOf(m, kept, true), solids: kept.map((i) => solids[i]) };
+  };
   let dropped = 0;
   let joined = 0;
   let bars = 0;
@@ -170,9 +210,12 @@ export async function makePieces(
     // The piece without its joiners, then with the joiners that may join two of its solids, meshed only now. The parts
     // that still float free of the piece print as pieces of their own.
     await prepare(piece.items, piece.outlines);
-    const bare = pieceMesh({ ...piece, joiners: [] }, plan, meshes, lighter);
+    const whole = pieceMesh({ ...piece, joiners: [] }, plan, meshes, lighter);
+    // The parts hidden inside the piece go, other than those that hold the rest together.
+    const skinned = await skin(whole);
+    const bare = skinned?.mesh ?? whole;
     say("solids");
-    const solids = large(bare) ? await helped((h) => h.groups(bare, bare.shells, FUSE_GAP), () => shellGroups(bare, bare.shells, FUSE_GAP)) : shellGroups(bare, bare.shells, FUSE_GAP);
+    const solids = skinned?.solids ?? (large(bare) ? await helped((h) => h.groups(bare, bare.shells, FUSE_GAP), () => shellGroups(bare, bare.shells, FUSE_GAP)) : shellGroups(bare, bare.shells, FUSE_GAP));
     const joiners = mayJoin(bare, solids, piece.joiners ?? []);
     if (!joiners.length) {
       await emit(bare, piece.name, false, true, solids);
@@ -181,9 +224,23 @@ export async function makePieces(
     const missing = [...new Set(joiners.map((i) => i.part))].filter((part) => !raw.has(part));
     if (missing.length && need) for (const [part, m] of await need(missing)) raw.set(part, m);
     await prepare(joiners, []);
-    await emit(pieceMesh({ ...piece, joiners }, plan, meshes, lighter), piece.name, false, true, solids);
+    await emit(withJoiners(bare, pieceMesh({ ...piece, items: [], outlines: [], joiners }, plan, meshes, lighter)), piece.name, false, true, solids);
   }
-  return { made, dropped, cut, joined, bars };
+  return { made, dropped, cut, joined, bars, hidden };
+}
+
+/** The mesh of a piece with the shells of its joiners after its own, as pieceMesh places them. */
+function withJoiners(m: ShellMesh, joiners: ShellMesh): ShellMesh {
+  if (!joiners.shells.length) return m;
+  const positions = new Float32Array(m.positions.length + joiners.positions.length);
+  positions.set(m.positions);
+  positions.set(joiners.positions, m.positions.length);
+  const indices = new Uint32Array(m.indices.length + joiners.indices.length);
+  indices.set(m.indices);
+  const base = m.positions.length / 3;
+  for (let k = 0; k < joiners.indices.length; k++) indices[m.indices.length + k] = joiners.indices[k] + base;
+  const shells = [...m.shells, ...joiners.shells.map((s) => ({ ...s, start: s.start + m.indices.length }))];
+  return { positions, indices, shells };
 }
 
 /** The longest side of the box of a mesh along the axes. */

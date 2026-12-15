@@ -69,7 +69,8 @@ import { PRINTERS } from "./printers.ts";
 import { loadSettings, printBuildOf } from "./printui.ts";
 import { cutsByPart, fitSteps, roundFaces } from "./printmods.ts";
 import type { Fit, FitPlacement, PrintChange, RoundFace } from "./printmods.ts";
-import { loadModelSettings, renderAsmPrint } from "./asmprint.ts";
+import { loadModelSettings, modelBar, renderAsmPrint } from "./asmprint.ts";
+import { scaleBarMesh } from "./scalebar.ts";
 import type { AsmPrintState } from "./asmprint.ts";
 import { LOOSE_SIZE, MODEL_ANGLE, bedRoom, partShape, planModel, remeshTolerance } from "./scaledmodel.ts";
 import type { ModelJob } from "./modelpieces.ts";
@@ -3670,16 +3671,29 @@ export class AssemblyUI {
         const h = plan.hullOf(id);
         if (h) hulls.push([id, Float32Array.from(h)]);
       }
-      const job: ModelJob = { pieces: plan.pieces, scale: plan.scale, wall: plan.wall, thick: [...plan.thick], meshes: [...meshes], hulls, room: bedRoom(printer.bed, mset), angle: set.angle, fill: mset.fill ? mset.gap : 0 };
-      const base = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
       const ratio = fmtNum(plan.ratio, 2);
+      const bar = modelBar(plan.ratio, printer.bed[0], mset);
+      const job: ModelJob = {
+        pieces: plan.pieces,
+        scale: plan.scale,
+        wall: plan.wall,
+        thick: [...plan.thick],
+        meshes: [...meshes],
+        hulls,
+        room: bedRoom(printer.bed, mset),
+        angle: set.angle,
+        fill: mset.fill ? mset.gap : 0,
+        skin: mset.skin,
+        ...(bar ? { bar: { name: `Scale bar, ${bar.label} at 1:${ratio}`, ...scaleBarMesh(bar, `1:${ratio}`) } } : {}),
+      };
+      const base = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
       const file = `${base}-model-1to${ratio}.3mf`;
       // The pieces and the file are made in a worker, so that the window stays responsive. Helpers that are not
       // processes of the desktop app are workers of the model worker.
       const ports = apart ? await apart.ports : [];
       const helpers = ports.length ? 0 : modelHelpers(false).helpers;
       const worker = new Worker(new URL("./modelworker.ts", import.meta.url), { type: "module" });
-      let out: { pieces: NonNullable<AsmPrintState["pieces"]>; plates: number; data: ArrayBuffer; dropped: number; cut: { pieces: number; sections: number }; joined: number; bars: number };
+      let out: { pieces: NonNullable<AsmPrintState["pieces"]>; plates: number; data: ArrayBuffer; dropped: number; cut: { pieces: number; sections: number }; joined: number; bars: number; hidden: { parts: number; outlines: number } };
       try {
         out = await new Promise((resolve, reject) => {
           worker.onmessage = (ev: MessageEvent) => {
@@ -3700,11 +3714,13 @@ export class AssemblyUI {
       } finally {
         worker.terminate();
       }
-      const { pieces, plates, data, dropped, cut, joined, bars } = out;
+      const { pieces, plates, data, dropped, cut, joined, bars, hidden } = out;
       const large = pieces.filter((m) => !m.fits).length;
       const loose = pieces.filter((m) => m.loose).length;
       if (st) st.pieces = pieces;
-      const n = plan.pieces.reduce((a, p) => a + p.items.length, 0);
+      // The parts printed: those of the plan less those hidden inside their pieces.
+      const n = plan.pieces.reduce((a, p) => a + p.items.length, 0) - hidden.parts;
+      const outlines = plan.outlined - hidden.outlines;
       // The parts kept to join others are no longer left out.
       const left = plan.left.small + plan.left.hardware + plan.left.bought + plan.left.unbuilt - joined;
       // The note of progress goes before the save dialog, so that a canceled save leaves no note behind.
@@ -3712,16 +3728,19 @@ export class AssemblyUI {
       if (await this.deps.saveAs(file, data, "model/3mf", "3MF", "3mf")) {
         const num = (v: number) => v.toLocaleString("en-US");
         const plural = (v: number, word: string) => `${num(v)} ${word}${v === 1 ? "" : "s"}`;
-        const what = [n + joined ? plural(n + joined, "part") : "", plan.outlined ? plural(plan.outlined, "outline") : ""].filter(Boolean).join(" and ");
+        const what = [n + joined ? plural(n + joined, "part") : "", outlines ? plural(outlines, "outline") : ""].filter(Boolean).join(" and ");
+        const inside = [hidden.parts ? plural(hidden.parts, "part") : "", hidden.outlines ? plural(hidden.outlines, "outline") : ""].filter(Boolean).join(" and ");
         const notes = [
-          `Saved ${file} for the ${printer.name}: ${plural(pieces.length, "piece")} at 1:${ratio} on ${plural(plates, "plate")}, with ${what}.`,
+          `Saved ${file} for the ${printer.name}: ${plural(pieces.length - (bar ? 1 : 0), "piece")} at 1:${ratio} on ${plural(plates, "plate")}, with ${what}.`,
           left ? `Left out: ${plural(left, "part")}.` : "",
+          inside ? `${inside} hidden inside the pieces ${hidden.parts + hidden.outlines === 1 ? "is" : "are"} left out.` : "",
           joined ? `${joined === 1 ? "One small part or piece of hardware stays" : `${num(joined)} small parts or pieces of hardware stay`} in the model to join others.` : "",
           bars ? `${bars === 1 ? "One bar bridges a narrow gap" : `${num(bars)} bars bridge narrow gaps`} between parts.` : "",
           loose ? `${loose === 1 ? "One loose piece, free of the rest, prints" : `${num(loose)} loose pieces, free of the rest, print`} separately.` : "",
           dropped ? `${dropped === 1 ? "One loose piece shorter than" : `${num(dropped)} loose pieces shorter than`} ${LOOSE_SIZE} mm ${dropped === 1 ? "is" : "are"} left out.` : "",
           cut.pieces ? `${cut.pieces === 1 ? "One piece larger than the bed is" : `${num(cut.pieces)} pieces larger than the bed are`} cut into ${num(cut.sections)} sections.` : "",
           large ? `${large === 1 ? "One piece is" : `${num(large)} pieces are`} still larger than the bed.` : "",
+          bar ? `A scale bar of ${bar.label} prints with the pieces.` : "",
         ];
         this.deps.toast(
           notes.filter(Boolean).join(" "),
