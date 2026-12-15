@@ -204,7 +204,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
   let placing: number | null = null;
   let moreSeen = "";
   // An annotation waiting for a click on an edge or a dimension (drawnotes.ts).
-  let marking: "finish" | "datum" | "frame" | null = null;
+  let marking: "finish" | "datum" | "frame" | "flag" | null = null;
   let seq = 0;
   let timer = 0;
   let drawnOnce = false;
@@ -230,11 +230,17 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     zoomBtn("dd-zoomout", "\u2212", "Zoom out", () => zoomBy(1 / 1.5)),
     zoomBtn("dd-zoomfit", "Fit", "Show the whole sheet", () => zoomTo(1)),
   );
-  // Tabs for the sheets of a drawing with more than one, and a menu of the drawings of the parts of an assembly.
+  // Tabs for the sheets of a drawing with more than one, a menu of the drawings of the parts of an assembly, and
+  // arrows that step through the sheets of the window in the order of the PDF.
   const pageBar = h("div", { class: "seg", id: "dd-pages", hidden: true });
   const partMenu = h("select", { id: "dd-partpage", title: "The drawing of the assembly, or the drawing of one of its made parts, which follow the assembly in the PDF", hidden: true }) as HTMLSelectElement;
   partMenu.addEventListener("change", () => switchTo(partMenu.value || null));
-  const prevWrap = h("div", { class: "ddlg-prevwrap" }, preview, h("div", { class: "ddlg-pages" }, pageBar, partMenu), zoomBar);
+  const stepBtn = (id: string, d: 1 | -1, title: string) =>
+    h("button", { type: "button", class: "btn icon", id, title, "aria-label": title, html: ICONS[d < 0 ? "prev" : "next"], onclick: () => stepPage(d) }) as HTMLButtonElement;
+  const prevBtn = stepBtn("dd-pageprev", -1, "Previous sheet (Page Up)");
+  const nextBtn = stepBtn("dd-pagenext", 1, "Next sheet (Page Down)");
+  const stepBar = h("div", { class: "ddlg-step", hidden: true }, prevBtn, nextBtn);
+  const prevWrap = h("div", { class: "ddlg-prevwrap" }, preview, h("div", { class: "ddlg-pages" }, stepBar, partMenu, pageBar), zoomBar);
   const status = h("div", { id: "drawstatus", class: "ddlg-status" });
   const selBox = h("div", { id: "drawsel", class: "ddlg-group" });
   const hiddenBox = h("div", { id: "drawhidden", class: "ddlg-group" });
@@ -279,6 +285,8 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
           build();
         }
         syncMoreNotes();
+        // The flags name the dimensions they stand beside, known once the sheet is laid out.
+        fillFlags();
         const sc = sh.section;
         secNote.textContent = !st.section
           ? ""
@@ -339,12 +347,34 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     partMenu.hidden = !parts.length;
     partMenu.replaceChildren(h("option", { value: "" }, "Assembly"), ...parts.map((p) => h("option", { value: p.id }, p.label)));
     partMenu.value = partId ?? "";
+    const ids = drawingIds();
+    const at = ids.indexOf(partId);
+    stepBar.hidden = ids.length < 2 && list.length < 2;
+    prevBtn.disabled = at <= 0 && pageNo <= 0;
+    nextBtn.disabled = at >= ids.length - 1 && pageNo >= list.length - 1;
+  }
+  /** The drawings of the window in the order of the PDF: the assembly, then each made part (null is the window's own). */
+  function drawingIds(): (string | null)[] {
+    return [null, ...(root.parts?.(rootSt) ?? []).map((p) => p.id)];
+  }
+  /** The next sheet (d = 1) or the one before (d = -1): past the last sheet of a drawing, the next drawing begins. */
+  function stepPage(d: 1 | -1) {
+    const n = sheetList().length;
+    if (n && pageNo + d >= 0 && pageNo + d < n) {
+      showPage(pageNo + d);
+      return;
+    }
+    const ids = drawingIds();
+    const k = ids.indexOf(partId) + d;
+    // Back into a drawing, its last sheet shows once it is laid out.
+    if (k >= 0 && k < ids.length) switchTo(ids[k], d < 0 ? MAX_SHEETS - 1 : 0);
   }
   /**
    * Edit the drawing of the part `id` of an assembly in this window, or with null the drawing of the assembly again.
    * The panel, the preview and the check then belong to that drawing; each keeps its settings as they were left.
+   * `page` is the sheet shown first, kept within the sheets of the drawing once it is laid out.
    */
-  function switchTo(id: string | null) {
+  function switchTo(id: string | null, page = 0) {
     if (id === partId) return;
     const next = id ? root.partHost?.(id) : root;
     if (!next) return;
@@ -358,7 +388,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     st = id ? drawingOf(saved ? JSON.parse(JSON.stringify(saved)) : undefined) : rootSt;
     asmItems = !!host.items;
     sheet = whole = null;
-    pageNo = 0;
+    pageNo = page;
     selected = null;
     noteSel = null;
     moreSeen = "";
@@ -417,13 +447,20 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     if (!sheet || !ctm) return false;
     const pt = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(ctm.inverse());
     const hit = (ev.target as Element).closest?.(".dim") as HTMLElement | null;
-    const onText = !!hit && (ev.target as Element).tagName.toLowerCase() === "polygon" && !!hit.dataset.key;
+    const kind = marking!;
+    // A flag also goes beside a balloon, taken by its circle as well as its number.
+    const onText = !!hit?.dataset.key && ((ev.target as Element).tagName.toLowerCase() === "polygon" || (kind === "flag" && hit.dataset.key.startsWith("balloon:")));
     const target: MarkTarget | null = onText ? { dim: hit!.dataset.key } : pickEdge(sheet, pt.x, sheet.h - pt.y, Math.max(1.5, 6 / ctm.a));
     if (!target) {
-      status.textContent = "Click an edge of a view, an extension line or the text of a dimension";
+      status.textContent = kind === "flag" && asmItems ? "Click a balloon, the text of a dimension or an edge of a view" : "Click an edge of a view, an extension line or the text of a dimension";
       return true;
     }
-    const kind = marking!;
+    if (kind === "flag") {
+      change(() => st.flags.push({ target, note: Math.max(1, noteLines().length) }));
+      startMarking(null);
+      build();
+      return true;
+    }
     change(() => {
       if (kind === "finish") st.finishes.push({ target, ra: "3.2", removal: "required", lay: "", allowance: "" });
       else if (kind === "datum") st.gdtMarks.push({ target, kind: "datum", letter: nextDatumLetter([...allDims().map((d) => d.key.startsWith("datum:") ? d.key.slice(6) : ""), ...st.gdtMarks.filter((m) => m.kind === "datum").map((m) => m.letter)]), char: "flatness", tol: 0, dia: false, mod: "", refs: [] });
@@ -439,7 +476,9 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     if (k !== null) {
       if (placing !== null) startPlacing(null);
       status.classList.remove("warn");
-      status.textContent = `Click an edge, an extension line or a dimension to place the ${k === "finish" ? "surface finish symbol" : k === "datum" ? "datum feature symbol" : "feature control frame"}`;
+      status.textContent = k === "flag"
+        ? `Click ${asmItems ? "a balloon, a dimension or an edge of a view" : "an edge, an extension line or a dimension"} to place the flag of note ${Math.max(1, noteLines().length)}`
+        : `Click an edge, an extension line or a dimension to place the ${k === "finish" ? "surface finish symbol" : k === "datum" ? "datum feature symbol" : "feature control frame"}`;
     } else status.textContent = statusText();
   };
   preview.addEventListener("click", (ev) => {
@@ -462,6 +501,12 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
       const area = side.querySelector(`#dd-note${n}`) as HTMLTextAreaElement | null;
       area?.scrollIntoView({ block: "nearest" });
       area?.focus();
+    }
+    // A click on a flag picks its line in the side panel.
+    const f = !g && hd?.dataset.grp?.startsWith("flag:") ? side.querySelector(`#dd-flag${hd.dataset.grp.slice(5)}`) as HTMLSelectElement | null : null;
+    if (f) {
+      f.scrollIntoView({ block: "nearest" });
+      f.focus();
     }
   });
 
@@ -688,8 +733,8 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
       else if (g.startsWith("detail:")) {
         const i = Number(g.slice(7));
         if (st.details[i]) st.details[i].at = plus(centerOf(what.hd), d);
-      } else if (g.startsWith("finish:") || g.startsWith("gdtm:")) {
-        const m = (g.startsWith("finish:") ? st.finishes : st.gdtMarks)[Number(g.slice(g.indexOf(":") + 1))];
+      } else if (g.startsWith("finish:") || g.startsWith("gdtm:") || g.startsWith("flag:")) {
+        const m = (g.startsWith("finish:") ? st.finishes : g.startsWith("flag:") ? st.flags : st.gdtMarks)[Number(g.slice(g.indexOf(":") + 1))];
         if (m) m.off = plus(m.off, d);
       } else if (g === "holetable") {
         if (st.holeTable) st.holeTable.at = plus([what.hd.box.x0, what.hd.box.y1], d);
@@ -893,7 +938,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     requestAnimationFrame(fit);
     return el;
   };
-  const moved = () => Object.keys(st.moves).length > 0 || Object.keys(st.scales).length > 0 || Object.keys(st.viewScales).length > 0 || st.details.some((d) => d.at) || st.sections.some((q) => q.at) || st.auxViews.some((q) => q.at) || st.notes.some((n) => n.at) || !!st.holeTable?.at || st.finishes.some((m) => m.off) || st.gdtMarks.some((m) => m.off) || Object.values(st.overrides).some((o) => o.offset || o.at);
+  const moved = () => Object.keys(st.moves).length > 0 || Object.keys(st.scales).length > 0 || Object.keys(st.viewScales).length > 0 || st.details.some((d) => d.at) || st.sections.some((q) => q.at) || st.auxViews.some((q) => q.at) || st.notes.some((n) => n.at) || !!st.holeTable?.at || st.finishes.some((m) => m.off) || st.gdtMarks.some((m) => m.off) || st.flags.some((m) => m.off) || Object.values(st.overrides).some((o) => o.offset || o.at);
   const resetPositions = () => {
     change(() => {
       st.moves = {};
@@ -903,7 +948,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
       for (const q of [...st.sections, ...st.auxViews]) delete q.at;
       for (const n of st.notes) delete n.at;
       if (st.holeTable) delete st.holeTable.at;
-      for (const m of [...st.finishes, ...st.gdtMarks]) delete m.off;
+      for (const m of [...st.finishes, ...st.gdtMarks, ...st.flags]) delete m.off;
       for (const key of Object.keys(st.overrides)) {
         delete st.overrides[key].offset;
         delete st.overrides[key].at;
@@ -1202,38 +1247,54 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
   /** A view with a scale of its own: enlarged by the layout, or given a scale by hand. */
   const ownScale = (v: Ortho): boolean => v !== "front" && (bigScale(v) !== null || (st.viewScales[v as BigView] ?? 0) > 0);
   /**
-   * A menu for each projected view but the front and the section, shown once a view is enlarged or given a scale:
-   * Auto, the sheet scale (in projection), or a larger standard scale.
+   * The sheet and the scale of each view, in one table under the view boxes. The Sheet column shows on a drawing of
+   * more than one sheet; the Scale column, once a projected view is enlarged or given a scale, has a menu for each
+   * projected view but the front and the section: Auto, the sheet scale (in projection), or a larger standard scale.
    */
   let vscaleSig = "";
   function fillViewScales() {
     const sec = st.section ? (st.sectionAxis === "y" ? "front" : st.sectionAxis === "x" ? "right" : "top") : null;
-    const list = VIEW_NAMES.filter(([v]) => v !== "front" && v !== "iso" && v !== sec && st.views[v]) as [BigView, string][];
+    const scaled = VIEW_NAMES.filter(([v]) => v !== "front" && v !== "iso" && v !== sec && st.views[v]) as [BigView, string][];
     const s = sheet?.scale ?? 1;
-    const show = list.some(([v]) => bigScale(v) !== null || st.viewScales[v] !== undefined);
+    const showScale = scaled.some(([v]) => bigScale(v) !== null || st.viewScales[v] !== undefined);
+    const showSheet = st.sheetCount > 1;
     const larger = SCALES.filter((q) => q > s * (1 + 1e-9)).reverse();
-    const menus = !show
-      ? []
-      : list.map(([v, name]) => {
-          const big = bigScale(v);
-          const cur = st.viewScales[v];
-          const opts = [{ v: "auto", label: `Auto (${scaleLabel(big ?? s)})` }, { v: "0", label: `Sheet scale (${scaleLabel(s)})` }, ...larger.map((q) => ({ v: String(q), label: scaleLabel(q) }))];
-          if (cur !== undefined && !opts.some((o) => o.v === String(cur))) opts.push({ v: String(cur), label: scaleLabel(cur) });
-          return { v, name, opts, value: cur === undefined ? "auto" : String(cur) };
-        });
-    const sig = JSON.stringify(menus);
+    const scaleMenu = (v: BigView) => {
+      const big = bigScale(v);
+      const cur = st.viewScales[v];
+      const opts = [{ v: "auto", label: `Auto (${scaleLabel(big ?? s)})` }, { v: "0", label: `Sheet (${scaleLabel(s)})` }, ...larger.map((q) => ({ v: String(q), label: scaleLabel(q) }))];
+      if (cur !== undefined && !opts.some((o) => o.v === String(cur))) opts.push({ v: String(cur), label: scaleLabel(cur) });
+      return { opts, value: cur === undefined ? "auto" : String(cur) };
+    };
+    const rows = VIEW_NAMES.filter(([v]) => st.views[v])
+      .map(([v, name]) => ({
+        v,
+        name,
+        sheet: showSheet ? String(st.onSheet[v] ?? "auto") : null,
+        scale: showScale && scaled.some(([q]) => q === v) ? scaleMenu(v as BigView) : null,
+      }))
+      .filter((r) => r.sheet !== null || r.scale !== null);
+    const sig = JSON.stringify([rows, st.sheetCount]);
     if (sig === vscaleSig) return;
     vscaleSig = sig;
+    vscaleBox.classList.toggle("two", showSheet && showScale);
     vscaleBox.replaceChildren(
-      ...(menus.length ? [h("div", { class: "note" }, "Scale of each view")] : []),
-      ...menus.map((m) =>
-        row(m.name, select(`dd-vscale-${m.v}`, m.opts, m.value, (to) => change(() => {
-          if (to === "auto") delete st.viewScales[m.v];
-          else st.viewScales[m.v] = Number(to);
-          // Into or out of projection, a view moved by hand starts again where the layout puts it.
-          delete st.moves[m.v];
-        }))),
-      ),
+      ...(rows.length ? [h("span", {}), ...(showSheet ? [h("span", { class: "ddlg-vhead" }, "Sheet")] : []), ...(showScale ? [h("span", { class: "ddlg-vhead" }, "Scale")] : [])] : []),
+      ...rows.flatMap((r) => [
+        h("label", {}, r.name),
+        ...(showSheet ? [select(`dd-on-${r.v}`, [{ v: "auto", label: autoLabel(r.v) }, ...sheetChoices()], r.sheet!, (to) => putOnSheet(r.v, to))] : []),
+        ...(showScale
+          ? [r.scale
+              ? select(`dd-vscale-${r.v}`, r.scale.opts, r.scale.value, (to) => change(() => {
+                  const b = r.v as BigView;
+                  if (to === "auto") delete st.viewScales[b];
+                  else st.viewScales[b] = Number(to);
+                  // Into or out of projection, a view moved by hand starts again where the layout puts it.
+                  delete st.moves[b];
+                }))
+              : h("span", {})]
+          : []),
+      ]),
     );
   }
   /** "Auto" names the sheet the layout put the view on. */
@@ -1277,16 +1338,6 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     // The preview follows the view to its sheet.
     if (to !== "auto") pageNo = Number(to) - 1;
   };
-  const sheetMenus = () =>
-    st.sheetCount < 2
-      ? []
-      : [
-          h("div", { class: "note" }, "Sheet of each view"),
-          ...VIEW_NAMES.filter(([v]) => st.views[v]).map(([v, name]) =>
-            row(name, select(`dd-on-${v}`, [{ v: "auto", label: autoLabel(v) }, ...sheetChoices()], String(st.onSheet[v] ?? "auto"), (to) => putOnSheet(v, to))),
-          ),
-        ];
-
   /** The part number or the description of an item set on the drawing; empty takes the item's own. */
   const setItem = (part: string, k: "number" | "name", v: string) =>
     change(() => {
@@ -1477,6 +1528,58 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     ];
   };
 
+  // ----- flag notes -----
+  /** The general notes as the sheet numbers them: the lines that hold text. */
+  const noteLines = (t = st.generalNotes) => t.split("\n").map((q) => q.trim()).filter(Boolean);
+  /**
+   * A flag follows its note when the general notes change: to the same text at a new number, or, where the text
+   * itself changed, it keeps its number.
+   */
+  const remapFlags = (was: string, now: string) => {
+    const a = noteLines(was);
+    const b = noteLines(now);
+    for (const f of st.flags) {
+      const t = a[f.note - 1];
+      if (t === undefined || b[f.note - 1] === t) continue;
+      let best = -1;
+      b.forEach((q, j) => {
+        if (q === t && (best < 0 || Math.abs(j - f.note + 1) < Math.abs(best - f.note + 1))) best = j;
+      });
+      if (best >= 0) f.note = best + 1;
+    }
+  };
+  const flagBox = h("div", { id: "drawflags" });
+  /** What a flag stands beside, in a few words; a flag whose dimension or view the sheet no longer shows is not drawn. */
+  const flagPlace = (t: MarkTarget, i: number): string => {
+    if (whole && !sheetList().some((q) => q.handles.some((hd) => hd.grp === `flag:${i}`))) return "Not drawn";
+    if (t.dim?.startsWith("balloon:")) return `Balloon ${t.dim.slice(8)}`;
+    if (t.dim !== undefined) return allDims().find((q) => q.key === t.dim)?.text ?? "Dimension";
+    return `${VIEW_NAMES.find(([v]) => v === t.view)?.[1] ?? "A"} view`;
+  };
+  /** A line for each flag: where it stands, the menu of the general notes, and a delete button. */
+  let flagSig = "";
+  function fillFlags() {
+    const lines = noteLines();
+    const clip = (q: string) => (q.length > 40 ? `${q.slice(0, 39)}\u2026` : q);
+    // Drawn again only when something shown changed, so a menu in use keeps its focus.
+    const places = st.flags.map((f, i) => flagPlace(f.target, i));
+    const sig = JSON.stringify([lines, st.flags.map((f) => f.note), places]);
+    if (sig === flagSig && flagBox.isConnected) return;
+    flagSig = sig;
+    flagBox.replaceChildren(
+      ...st.flags.map((f, i) =>
+        h("div", { class: "ddlg-flagrow", "data-flag": String(i) },
+          h("span", { class: "ddlg-flagat", title: places[i] === "Not drawn" ? "The dimension, balloon or view of the flag is no longer on the sheet" : places[i] }, places[i]),
+          select(`dd-flag${i}`, [
+            ...lines.map((q, j) => ({ v: String(j + 1), label: clip(`${j + 1}. ${q}`) })),
+            ...(f.note > lines.length ? [{ v: String(f.note), label: `${f.note}. (no such note)` }] : []),
+          ], String(f.note), (v) => change(() => (st.flags[i].note = Number(v)))),
+          h("button", { type: "button", class: "btn icon", id: `dd-flagdel${i}`, title: "Delete the flag", "aria-label": `Delete flag ${i + 1}`, html: ICONS.trash, onclick: () => { change(() => st.flags.splice(i, 1)); fillFlags(); } }),
+        ),
+      ),
+    );
+  }
+
   // ----- annotations placed by hand: surface finish, datums, frames and the hole table -----
   const MODS = [{ v: "", label: "None" }, { v: "M", label: "Maximum (M)" }, { v: "L", label: "Least (L)" }];
   const delBtn = (id: string, fn: () => void) => h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id, onclick: () => { change(fn); build(); } }, "Delete"));
@@ -1565,7 +1668,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
         ),
       ),
       fold("views", "Views",
-        h("div", { class: "ddlg-checks" },
+        h("div", { class: "ddlg-checks views" },
           viewToggle("dd-front", "Front", "front"),
           viewToggle("dd-top", "Top", "top"),
           viewToggle("dd-right", "Right", "right"),
@@ -1577,7 +1680,6 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
         ...(asmItems ? [] : [h("div", { class: "ddlg-btns" },
           h("button", { type: "button", class: "btn", id: "dd-chooseviews", title: "Draw the fewest views that show what the drawing must give, with a section through a blind hole whose depth no view shows", onclick: () => change(() => (st.autoViews = true)) }, "Choose views"),
         )]),
-        ...sheetMenus(),
         vscaleBox,
       ),
       ...(asmItems ? [] : [fold("more", "Sections, details and breaks", ...partViews(), ...moreViews())]),
@@ -1596,8 +1698,21 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
         h("div", { class: "ddlg-subhead" }, h("h5", {}, "General notes"), noteMenu()),
         h("div", { class: "note" }, "One per line, numbered on the sheet."),
         h("div", { class: "ddlg-note" },
-          area("dd-gnotes", st.generalNotes, (v) => { change(() => (st.generalNotes = v)); refreshNoteMenu(); }, 3, "General notes"),
+          area("dd-gnotes", st.generalNotes, (v) => {
+            change(() => {
+              remapFlags(st.generalNotes, v);
+              st.generalNotes = v;
+            });
+            refreshNoteMenu();
+            fillFlags();
+          }, 3, "General notes"),
         ),
+        h("div", { class: "ddlg-subhead" },
+          h("h5", {}, "Flag notes"),
+          h("button", { type: "button", class: "btn", id: "dd-flagadd", title: "A triangle with the number of a general note: click a dimension, a balloon or an edge to place it; drag it to move it", onclick: () => startMarking(marking === "flag" ? null : "flag") }, "Add flag"),
+        ),
+        h("div", { class: "note" }, "A numbered triangle beside a feature, keyed to a general note."),
+        flagBox,
         h("div", { class: "ddlg-subhead" },
           h("h5", {}, "Notes placed on the sheet"),
           h("button", { type: "button", class: "btn", id: "dd-noteadd", title: "A note goes in free space near the lower left corner; drag it anywhere", onclick: () => {
@@ -1678,6 +1793,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     renderSelected();
     renderHidden();
     syncMoreNotes();
+    fillFlags();
   };
   build();
 
@@ -1711,6 +1827,14 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
   // The dialog owns the keyboard: tool shortcuts of the application stay out.
   const onKey = (ev: KeyboardEvent) => {
     ev.stopPropagation();
+    // Page Up and Page Down step through the sheets, outside a field that takes the keys.
+    const inField = (ev.target as Element | null)?.closest?.("input, textarea, select");
+    if ((ev.key === "PageUp" || ev.key === "PageDown") && !inField && !stepBar.hidden) {
+      ev.preventDefault();
+      const b = ev.key === "PageUp" ? prevBtn : nextBtn;
+      if (!b.disabled) stepPage(ev.key === "PageUp" ? -1 : 1);
+      return;
+    }
     // Escape steps back one level: a note being placed, then the Check pane, then the dialog.
     if (ev.key === "Escape" && marking !== null) startMarking(null);
     else if (ev.key === "Escape" && placing !== null) startPlacing(null);

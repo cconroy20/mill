@@ -1,9 +1,9 @@
 // Annotations the user places on a drawing: surface finish symbols (ASME Y14.36), datum feature symbols and feature
-// control frames (ASME Y14.5), the general finish note and the hole table. The functions here draw in paper
+// control frames (ASME Y14.5), flag notes (ASME Y14.2), the general finish note and the hole table. The functions here draw in paper
 // millimeters and know nothing of the layout; layoutSheet in drawing.ts finds the anchors and passes them in.
 import type { SheetPrim } from "./dxf.ts";
 import type { Sheet } from "./drawing.ts";
-import type { DrawingSettings, FinishLay, FinishMark, GdtChar, GdtMark, MarkTarget, V2 } from "./model.ts";
+import type { DrawingSettings, FinishLay, FinishMark, FlagMark, GdtChar, GdtMark, MarkTarget, V2 } from "./model.ts";
 import { textWidth } from "./pdf.ts";
 import { FLATNESS, LMC, MMC, PARALLELISM, PERPENDICULAR, POSITION, PROFILE, RUNOUT, TOTAL_RUNOUT } from "./symbols.ts";
 
@@ -259,6 +259,85 @@ export function frameSymbol(a: Anchor, m: GdtMark, units: "mm" | "inch"): Placem
   const len = Math.hypot(bend[0] - a.p[0], bend[1] - a.p[1]) || 1;
   const dir: V2 = [(a.p[0] - bend[0]) / len, (a.p[1] - bend[1]) / len];
   return { prims: [line(bend, a.p), arrowhead(a.p, dir), line(bend, sh), ...fb.prims], box: union(fb.box, boxOf([a.p, bend, sh])) };
+}
+
+// ---------- flag notes ----------
+
+export const FLAG_SIDE = 8.5; // a side of the triangle of a flag note, wide enough for a digit at the dimension height
+const FLAG_H = (FLAG_SIDE * Math.sqrt(3)) / 2;
+const FLAG_BASE = 1; // the base of the triangle to the baseline of its number
+const FLAG_LEADER = 8; // an edge to the nearest point of its flag
+
+/**
+ * The triangle of a flag note, pointing up with the middle of its base at `b`, and the number of the note inside it
+ * on a baseline FLAG_BASE over the base. A number of two digits is set smaller to fit.
+ */
+export function flagTriangle(b: V2, n: number, layer = LAYER): Placement {
+  const s = String(n);
+  const pts: V2[] = [[b[0] - FLAG_SIDE / 2, b[1]], [b[0] + FLAG_SIDE / 2, b[1]], [b[0], b[1] + FLAG_H]];
+  const prims: SheetPrim[] = [0, 1, 2].map((i) => ({ t: "line", a: pts[i], b: pts[(i + 1) % 3], layer }));
+  prims.push({ t: "text", p: [b[0], b[1] + FLAG_BASE], h: s.length > 1 ? TEXT_H * 0.8 : TEXT_H, s, align: "c", layer });
+  return { prims, box: boxOf(pts) };
+}
+
+/** The point where the ray from the centroid of a flag (base middle `b`) toward `q` leaves the triangle. */
+function flagExit(b: V2, q: V2): V2 {
+  const c: V2 = [b[0], b[1] + FLAG_H / 3];
+  const d: V2 = [q[0] - c[0], q[1] - c[1]];
+  const pts: V2[] = [[b[0] - FLAG_SIDE / 2, b[1]], [b[0] + FLAG_SIDE / 2, b[1]], [b[0], b[1] + FLAG_H]];
+  let t = Infinity;
+  for (let i = 0; i < 3; i++) {
+    const a = pts[i];
+    const e: V2 = [pts[(i + 1) % 3][0] - a[0], pts[(i + 1) % 3][1] - a[1]];
+    const den = d[0] * e[1] - d[1] * e[0];
+    if (Math.abs(den) < 1e-12) continue;
+    const s = ((a[0] - c[0]) * e[1] - (a[1] - c[1]) * e[0]) / den;
+    const w = ((a[0] - c[0]) * d[1] - (a[1] - c[1]) * d[0]) / den;
+    if (s > 0 && w >= -1e-9 && w <= 1 + 1e-9) t = Math.min(t, s);
+  }
+  return Number.isFinite(t) ? add(c, d, t) : c;
+}
+
+/**
+ * A place for a flag note. Beside the box of a dimension or a balloon: the side (1 right, -1 left), level with the
+ * middle of the box (lift 0) or over (1) or under (-1) its corner on that side, `k` places out. On an edge: the leader
+ * turned 45 degrees from the normal toward one side, `reach` mm from the edge to the flag.
+ */
+export interface FlagSpot {
+  side: 1 | -1;
+  lift: -1 | 0 | 1;
+  k: number;
+  reach: number;
+}
+const spot = (side: 1 | -1, lift: -1 | 0 | 1, k = 0, reach = FLAG_LEADER): FlagSpot => ({ side, lift, k, reach });
+/** The places tried beside a box, in order of preference. */
+export const FLAG_BOX_SPOTS: FlagSpot[] = [spot(1, 0), spot(-1, 0), spot(1, 1), spot(-1, 1), spot(1, -1), spot(-1, -1), spot(1, 0, 1), spot(-1, 0, 1)];
+/** The places tried on an edge, in order of preference. */
+export const FLAG_EDGE_SPOTS: FlagSpot[] = [spot(1, 0), spot(-1, 0), spot(1, 0, 0, 13), spot(-1, 0, 0, 13)];
+
+/** A flag note on the field of the sheet, at the place `at` beside a dimension or a balloon, or on an edge of a view. */
+export function flagSymbol(a: Anchor, m: FlagMark, at: FlagSpot): Placement {
+  const off = m.off ?? [0, 0];
+  if ("dim" in a) {
+    const edge = at.side > 0 ? a.dim.x1 : a.dim.x0;
+    const b: V2 =
+      at.lift === 0
+        ? [edge + at.side * (1.5 + FLAG_SIDE / 2 + at.k * (FLAG_SIDE + 1)), (a.dim.y0 + a.dim.y1) / 2 - FLAG_H / 2]
+        : [edge + at.side * 0.5, at.lift > 0 ? a.dim.y1 + 1 : a.dim.y0 - 1 - FLAG_H];
+    return flagTriangle(add(b, off), m.note);
+  }
+  const n = unitOf(wayOf(a.n));
+  // The leader turns from the normal toward the right or the left, or up or down on an edge that faces sideways.
+  const t: V2 = n[1] !== 0 ? [at.side, 0] : [0, at.side];
+  const u: V2 = [(n[0] + t[0]) / Math.SQRT2, (n[1] + t[1]) / Math.SQRT2];
+  // The centroid stands `reach` plus the reach of the triangle along u from the edge.
+  const c0 = add(a.p, u, at.reach + FLAG_H / 3);
+  const b: V2 = add([c0[0], c0[1] - FLAG_H / 3], off);
+  const end = flagExit(b, a.p);
+  const len = Math.hypot(end[0] - a.p[0], end[1] - a.p[1]) || 1;
+  const dir: V2 = [(a.p[0] - end[0]) / len, (a.p[1] - end[1]) / len];
+  const tri = flagTriangle(b, m.note);
+  return { prims: [line(end, a.p), arrowhead(a.p, dir), ...tri.prims], box: union(tri.box, boxOf([a.p, end])) };
 }
 
 // ---------- picking, for the preview ----------

@@ -1,5 +1,5 @@
-// Drawing dialog: annotations placed by hand (surface finish, datum feature symbols, feature control frames, the
-// general finish) and the hole table.
+// Drawing dialog: annotations placed by hand (surface finish, datum feature symbols, feature control frames, flag
+// notes, the general finish) and the hole table.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { page, shot, settle, makeStep, boot, finish } from "./ui.mjs";
@@ -106,6 +106,53 @@ await step("a datum feature symbol and a feature control frame attach to edges",
   assert.equal(d.gdtMarks.length, 1);
 });
 
+await step("a flag note goes beside a callout or on an edge, keyed to a general note, and keeps to its note when the notes change", async () => {
+  const gn = (await page.inputValue("#dd-gnotes")).trimEnd();
+  const n = gn.split("\n").filter((q) => q.trim()).length;
+  await page.fill("#dd-gnotes", `${gn}\nBREAK ALL SHARP EDGES.\nPASSIVATE.`); await waitPreview();
+  // A new flag takes the last note; it goes beside the callout of the four holes.
+  await page.click("#dd-flagadd");
+  assert.match(await page.innerText("#drawstatus"), new RegExp(`flag of note ${n + 2}$`));
+  const key = await page.evaluate(() => [...document.querySelectorAll("#drawprev .dim")].find((g) => [...g.querySelectorAll("text")].some((t) => t.textContent === "4X Ø6.0"))?.dataset.key);
+  assert.ok(key, "the callout of the holes");
+  const box = await page.locator(`#drawprev .dim[data-key="${key}"] polygon`).first().boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2); await waitPreview();
+  // A second flag on the top edge of the front view, keyed to the note before.
+  await page.click("#dd-flagadd");
+  await clickAt("front", 30, 12);
+  await page.selectOption("#dd-flag1", String(n + 1)); await waitPreview();
+  let d = await stored();
+  assert.deepEqual(d.flags.map((f) => f.note), [n + 2, n + 1]);
+  assert.equal(d.flags[0].target.dim, key);
+  assert.equal(d.flags[1].target.view, "front");
+  assert.equal(await page.locator('#drawprev .handle[data-grp^="flag:"]').count(), 2);
+  assert.match(await page.innerText('.ddlg-flagrow[data-flag="0"]'), /4X Ø6\.0/);
+  // The number of each note stands in a triangle on the field and in the list, in place of "3."
+  let t = await svgText();
+  for (const k of [n + 1, n + 2]) assert.ok(t.filter((q) => q === String(k)).length >= 2, `flag ${k} on the field and in the list: ${t.join("|")}`);
+  assert.ok(t.includes("BREAK ALL SHARP EDGES.") && !t.includes(`${n + 1}. BREAK ALL SHARP EDGES.`), "the triangle in place of the number");
+  await shot("drawnotes-4-flags");
+  // A note put at the head of the list: the flags keep to their notes.
+  await page.fill("#dd-gnotes", `DEBURR.\n${await page.inputValue("#dd-gnotes")}`); await waitPreview();
+  d = await stored();
+  assert.deepEqual(d.flags.map((f) => f.note), [n + 3, n + 2]);
+  t = await svgText();
+  assert.ok(t.includes("1. DEBURR.") && t.includes("PASSIVATE."), t.join("|"));
+  const pdf = (await grab("#dd-pdfbtn")).data.toString("latin1");
+  assert.ok(pdf.includes("(PASSIVATE.) Tj") && pdf.includes(`(${n + 3}) Tj`) && !pdf.includes(`(${n + 3}. PASSIVATE.) Tj`), "the PDF draws the flags");
+  // Dragged, a flag keeps an offset; Delete takes it away.
+  const hd = await page.locator('#drawprev .handle[data-grp="flag:0"]').boundingBox();
+  await page.mouse.move(hd.x + hd.width / 2, hd.y + hd.height / 2); await page.mouse.down();
+  await page.mouse.move(hd.x + hd.width / 2 + 25, hd.y + hd.height / 2 - 15, { steps: 5 }); await page.mouse.up();
+  await waitPreview();
+  d = await stored();
+  assert.ok(d.flags[0].off && Math.hypot(...d.flags[0].off) > 1, JSON.stringify(d.flags[0]));
+  await page.click("#dd-flagdel1"); await waitPreview();
+  d = await stored();
+  assert.deepEqual(d.flags.map((f) => f.note), [n + 3]);
+  assert.ok((await svgText()).includes(`${n + 2}. BREAK ALL SHARP EDGES.`), "a note without a flag takes its number again");
+});
+
 await step("the hole table lists the holes, tags them and replaces the callouts and positions", async () => {
   assert.ok((await svgText()).includes("4X Ø6.0") || (await svgText()).some((s) => s.includes("Ø6")));
   await page.check("#dd-holetable"); await waitPreview();
@@ -126,7 +173,7 @@ await step("the hole table lists the holes, tags them and replaces the callouts 
 
 await step("the annotations are saved with the drawing and the hole table can be turned off", async () => {
   const d = await stored();
-  assert.ok(d.finishes.length === 1 && d.gdtMarks.length === 1 && d.finishGeneral === "3.2" && d.holeTable);
+  assert.ok(d.finishes.length === 1 && d.gdtMarks.length === 1 && d.flags.length === 1 && d.finishGeneral === "3.2" && d.holeTable);
   await page.uncheck("#dd-holetable"); await waitPreview();
   assert.equal((await stored()).holeTable, undefined);
   assert.ok((await svgText()).some((s) => s.includes("Ø6")), "callouts return");

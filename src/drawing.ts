@@ -20,7 +20,7 @@ import { FLATNESS, MMC, PERPENDICULAR, POSITION, PROFILE, symbolAdvance, symbolS
 import { viewOffsets } from "./drawlayout.ts";
 import type { AuxData, InclinedFace } from "./drawviews.ts";
 import { auxProjection, breakLine, breakMaps, breakPrims, cutArrow, cutLine, inclinedFaces, phantomDashes, PARENT_UV, sectionPlanes, sectionProjection, squeeze, VIEW_OF_AXIS } from "./drawviews.ts";
-import { anchorOf, coordText, datumSymbol as userDatum, finishNotes, finishSymbol, frameSymbol, holeTable, sizeTag } from "./drawnotes.ts";
+import { anchorOf, coordText, datumSymbol as userDatum, finishNotes, finishSymbol, FLAG_BOX_SPOTS, FLAG_EDGE_SPOTS, FLAG_SIDE, flagSymbol, flagTriangle, frameSymbol, holeTable, sizeTag } from "./drawnotes.ts";
 import type { HoleRow } from "./drawnotes.ts";
 export { moveAlone, moveAll, viewOffsets } from "./drawlayout.ts";
 import type { Shade } from "./shade.ts";
@@ -2403,21 +2403,32 @@ const revBlockHeight = (st: DrawingSettings): number => {
 const NOTE_GAP = TEXT_H * 1.3; // baseline to baseline of the lines of a note
 const NOTE_PAD = 5; // the general notes keep this far from the border
 
+/** Room over the first line of a flagged note, so its triangle keeps clear of the line above. */
+const FLAG_ROOM = 2;
+
 /**
  * The general notes as the sheet prints them: NOTES, UNLESS OTHERWISE SPECIFIED: over the notes numbered 1, 2...,
- * each wrapped to `maxW` with its later lines under the text of its first line. Null without notes.
+ * each wrapped to `maxW` with its later lines under the text of its first line. A note with a flag note on the sheet
+ * takes the triangle of the flag in place of its number (`flag` on its first line). `y` runs down from the first
+ * baseline. Null without notes.
  */
-function generalNoteLines(st: DrawingSettings, maxW: number): { lines: { x: number; s: string }[]; w: number; h: number } | null {
+function generalNoteLines(st: DrawingSettings, maxW: number): { lines: { x: number; y: number; s: string; flag?: number }[]; w: number; h: number } | null {
   const notes = caps(st.generalNotes ?? "").split("\n").map((t) => t.trim()).filter(Boolean);
   if (!notes.length) return null;
-  const lines: { x: number; s: string }[] = [{ x: 0, s: "NOTES, UNLESS OTHERWISE SPECIFIED:" }];
+  const flagged = new Set((st.flags ?? []).map((f) => f.note));
+  const anyFlag = notes.some((_, i) => flagged.has(i + 1));
+  const ind = Math.max(textWidth(`${notes.length}. `, TEXT_H), anyFlag ? FLAG_SIDE + 1.5 : 0);
+  const lines: { x: number; y: number; s: string; flag?: number }[] = [{ x: 0, y: 0, s: "NOTES, UNLESS OTHERWISE SPECIFIED:" }];
+  let y = 0;
   notes.forEach((t, i) => {
     const num = `${i + 1}. `;
-    const ind = textWidth(`${notes.length}. `, TEXT_H);
+    const flag = flagged.has(i + 1);
     let line = "";
     let first = true;
     const flush = () => {
-      lines.push({ x: first ? ind - textWidth(num, TEXT_H) : ind, s: first ? num + line : line });
+      y += NOTE_GAP + (first && flag ? FLAG_ROOM : 0);
+      if (first && flag) lines.push({ x: ind, y, s: line, flag: i + 1 });
+      else lines.push({ x: first ? ind - textWidth(num, TEXT_H) : ind, y, s: first ? num + line : line });
       first = false;
       line = "";
     };
@@ -2429,7 +2440,7 @@ function generalNoteLines(st: DrawingSettings, maxW: number): { lines: { x: numb
     if (line) flush();
   });
   const w = Math.max(...lines.map((l) => l.x + textWidth(l.s, TEXT_H)));
-  return { lines, w, h: (lines.length - 1) * NOTE_GAP + CAP * TEXT_H };
+  return { lines, w, h: y + CAP * TEXT_H };
 }
 
 /**
@@ -3627,7 +3638,11 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     c.grp = undefined;
     const x = notesBox.x0 + NOTE_PAD;
     const yTop = notesBox.y1 - NOTE_PAD - CAP * TEXT_H;
-    gn.lines.forEach((l, k) => c.add({ t: "text", p: [x + l.x, yTop - k * NOTE_GAP], h: TEXT_H, s: l.s, layer: "NOTES" }));
+    for (const l of gn.lines) {
+      c.add({ t: "text", p: [x + l.x, yTop - l.y], h: TEXT_H, s: l.s, layer: "NOTES" });
+      // A flagged note: the triangle of its flag, with the number on the baseline of the note.
+      if (l.flag) for (const p of flagTriangle([x + l.x - 1.5 - FLAG_SIDE / 2, yTop - l.y - 1], l.flag, "NOTES").prims) c.add(p);
+    }
     detailBoxes[0].push(notesBox);
   }
   // A set of grooves too narrow on the sheet for their angles gets a detail view of its own, lettered after the details
@@ -5165,6 +5180,55 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       (st.finishes ?? []).forEach((m, i) => place(m.target, m.flip, m.target, `finish:${i}`, (an) => finishSymbol(an, m)));
       (st.gdtMarks ?? []).forEach((m, i) => place(m.target, m.flip, m.target, `gdtm:${i}`, (an) => (m.kind === "datum" ? userDatum(an, m) : frameSymbol(an, m, st.units))));
     }
+    // Flag notes, on part and assembly drawings: beside a dimension or a balloon (the box of its text, or of its circle
+    // and count), or on an edge of a view at the end of a leader. Each takes the first of its places that meets the
+    // fewest lines and texts of the sheet, the flags placed before it among them.
+    const keyedOf = (key: string) => {
+      for (const pg of pages) {
+        const boxes = pg.c.out.filter((p) => (p as { key?: string }).key === key).flatMap((p) => (p.t === "text" ? [textBox(p)] : p.t === "circle" ? [{ x0: p.c[0] - p.r, y0: p.c[1] - p.r, x1: p.c[0] + p.r, y1: p.c[1] + p.r }] : []));
+        if (boxes.length) return { page: pg.k, box: boxes.reduce((a, b) => unionBox(a, b)) };
+      }
+      return undefined;
+    };
+    /** How many lines, circles, texts and pictures of a page meet the box, and 100 for a box past the border. */
+    const crowd = (k: number, b0: Box): number => {
+      const b = inflate(b0, 0.6);
+      let n = b.x0 < MARGIN || b.y0 < MARGIN || b.x1 > sheet.w - MARGIN || b.y1 > sheet.h - MARGIN ? 100 : 0;
+      for (const p of pages[k].c.out) {
+        if (p.t === "line") n += segHitsBox(p.a, p.b, b) ? 1 : 0;
+        else if (p.t === "poly") for (let i = 0; i + 1 < p.pts.length; i++) n += segHitsBox(p.pts[i], p.pts[i + 1], b) ? 1 : 0;
+        else if (p.t === "text") n += boxesHit(textBox(p), b) ? 2 : 0;
+        else if (p.t === "circle" || p.t === "arc") {
+          // The circle crosses the box: its center is within r of the nearest point of the box, and beyond r of the farthest.
+          const dx = Math.max(b.x0 - p.c[0], 0, p.c[0] - b.x1);
+          const dy = Math.max(b.y0 - p.c[1], 0, p.c[1] - b.y1);
+          const fx = Math.max(Math.abs(p.c[0] - b.x0), Math.abs(p.c[0] - b.x1));
+          const fy = Math.max(Math.abs(p.c[1] - b.y0), Math.abs(p.c[1] - b.y1));
+          n += Math.hypot(dx, dy) <= p.r && Math.hypot(fx, fy) >= p.r ? 1 : 0;
+        } else if (p.t === "tri") n += boxesHit(boxOfPts(p.pts), b) ? 1 : 0;
+      }
+      for (const im of pages[k].images) n += boxesHit({ x0: im.x0, y0: im.y0, x1: im.x1, y1: im.y1 }, b) ? 1 : 0;
+      return n;
+    };
+    (st.flags ?? []).forEach((m, i) => {
+      const t = m.target;
+      const kb = t.dim !== undefined ? keyedOf(t.dim) : undefined;
+      const page = kb?.page ?? (t.view ? frameOf(t.view)?.page : undefined);
+      const an = kb ? { dim: kb.box } : anchorOf(t, false, frameOf, (q) => dimBox(q)?.box);
+      if (page === undefined || !an) return;
+      const spots = "dim" in an ? FLAG_BOX_SPOTS : FLAG_EDGE_SPOTS;
+      let best = spots[0];
+      let low = Infinity;
+      for (const sp of spots) {
+        // The triangle is what must stand clear: its three sides, the last lines of the symbol (a leader starts on a
+        // line of the view).
+        const sides = flagSymbol(an, m, sp).prims.filter((p): p is Extract<SheetPrim, { t: "line" }> => p.t === "line").slice(-3);
+        const n = crowd(page, boxOfPts(sides.flatMap((p) => [p.a, p.b])));
+        if (n < low) [low, best] = [n, sp];
+        if (n === 0) break;
+      }
+      emit(`flag:${i}`, an, page, (a) => flagSymbol(a, m, best));
+    });
   }
 
   // The hole table, in free space toward the upper right corner of the sheet of its view, or where it was put.
@@ -5198,7 +5262,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
 
   // Anything moved by hand must stay inside the border.
   let inside = true;
-  if (Object.keys(mv).length || st.holeTable?.at || (st.finishes ?? []).some((m) => m.off) || (st.gdtMarks ?? []).some((m) => m.off) || Object.keys(st.scales ?? {}).length || Object.keys(st.viewScales ?? {}).length || st.details.some((d) => d.at) || (st.notes ?? []).some((n) => n.at) || Object.values(st.overrides).some((o) => o.at || o.offset)) {
+  if (Object.keys(mv).length || st.holeTable?.at || (st.finishes ?? []).some((m) => m.off) || (st.gdtMarks ?? []).some((m) => m.off) || (st.flags ?? []).some((m) => m.off) || Object.keys(st.scales ?? {}).length || Object.keys(st.viewScales ?? {}).length || st.details.some((d) => d.at) || (st.notes ?? []).some((n) => n.at) || Object.values(st.overrides).some((o) => o.at || o.offset)) {
     outside: for (const pg of pages) {
       for (const p of pg.c.out) {
         if (!p.grp) continue;

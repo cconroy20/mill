@@ -361,6 +361,8 @@ export const ICONS: Record<string, string> = {
   turn: P('<path d="M19.5 12a7.5 7.5 0 1 1-2.6-5.7"/><path d="M17.5 2.500v4h-4"/>'),
   assembly: P('<rect x="3.5" y="12" width="8" height="8" rx="1"/><rect x="12.5" y="4" width="8" height="8" rx="1" opacity=".55"/><path d="M7.5 12V8h5"/>'),
   back: P('<path d="M10 6l-6 6 6 6"/><path d="M4 12h16"/>'),
+  prev: P('<path d="M14.5 6l-6 6 6 6"/>'),
+  next: P('<path d="M9.5 6l6 6-6 6"/>'),
   list: P('<path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01" stroke-width="2.4"/>'),
   info: P('<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5"/><path d="M12 7.7v.01" stroke-width="2.4"/>'),
   mate: P('<rect x="3.5" y="8" width="7" height="8" rx="1"/><rect x="13.5" y="8" width="7" height="8" rx="1" opacity=".55"/><path d="M10.5 12h3M9 4.5l3 2.5 3-2.5M9 19.5l3-2.5 3 2.5"/>'),

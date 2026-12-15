@@ -669,6 +669,15 @@ body.sketching #tools { display: none; }
 .ddlg-side input[type="text"].short { width: 80px; text-align: right; font-variant-numeric: tabular-nums; }
 .ddlg-side select:focus, .ddlg-side input[type="text"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .ddlg-checks { display: grid; grid-template-columns: 1fr 1fr; column-gap: 8px; }
+/* The view boxes four to a row, close together; the sheet and scale of each view in a table under them. */
+.ddlg-checks.views { grid-template-columns: repeat(4, auto); justify-content: start; column-gap: 16px; margin: 2px 0 0; }
+.ddlg-checks.views .check { margin: 2px 0; min-height: 22px; gap: 6px; }
+#drawvscales { display: grid; grid-template-columns: 1fr minmax(0, 190px); align-items: center; gap: 4px 8px; margin: 6px 0 2px; }
+#drawvscales.two { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); }
+#drawvscales:empty { display: none; }
+#drawvscales label { color: #475467; }
+#drawvscales select { width: 100%; max-width: none; }
+.ddlg-vhead { font-size: 11.5px; color: var(--muted); padding-left: 2px; }
 .ddlg-sel { display: flex; align-items: baseline; gap: 10px; margin: 4px 0 8px; padding: 7px 10px; border-radius: 9px; background: rgba(240, 140, 0, 0.12); border: 1px solid rgba(240, 140, 0, 0.45); }
 .ddlg-sel b { font-size: 14px; font-variant-numeric: tabular-nums; }
 .ddlg-sel span { color: var(--muted); }
@@ -678,7 +687,10 @@ body.sketching #tools { display: none; }
 .ddlg-prevwrap > .ddlg-prev { min-height: 0; overflow: hidden; touch-action: none; }
 .ddlg-zoom { position: absolute; right: 10px; top: 10px; display: flex; gap: 4px; }
 .ddlg-pages { position: absolute; left: 10px; top: 10px; display: flex; align-items: center; gap: 6px; max-width: calc(100% - 260px); }
-#dd-pages[hidden], #dd-partpage[hidden] { display: none; }
+#dd-pages[hidden], #dd-partpage[hidden], .ddlg-step[hidden] { display: none; }
+.ddlg-step { display: flex; gap: 4px; }
+.ddlg-step .btn { flex: none; width: 30px; height: 30px; padding: 0; display: grid; place-items: center; }
+.ddlg-step .btn svg { width: 16px; height: 16px; }
 #dd-partpage { height: 30px; max-width: 260px; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 0 9px; font: inherit; background: var(--solid); color: var(--text); }
 .ddlg-zoom .btn { flex: none; height: 26px; min-width: 30px; padding: 0 8px; font-variant-numeric: tabular-nums; }
 .ddlg-prev g[data-grp]:not(.dim) { pointer-events: none; }
@@ -710,6 +722,9 @@ body.sketching #tools { display: none; }
 .ddlg-noterow { display: flex; align-items: flex-start; gap: 6px; margin: 4px 0; }
 .ddlg-noterow textarea { flex: 1; min-width: 0; }
 .ddlg-noterow select { flex: none; max-width: 92px; }
+.ddlg-flagrow { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+.ddlg-flagat { flex: none; width: 86px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #475467; font-size: 12px; }
+.ddlg-side .ddlg-flagrow select { flex: 1; min-width: 0; max-width: none; }
 .ddlg-side .btn.icon { width: 30px; height: 30px; padding: 0; display: grid; place-items: center; color: var(--muted); }
 .ddlg-side .btn.icon svg { width: 16px; height: 16px; }
 .ddlg-side .btn.icon:hover { color: var(--danger); }

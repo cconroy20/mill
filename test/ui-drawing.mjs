@@ -212,6 +212,7 @@ await step("sheets: add a sheet, switch between the sheets, put a view on a shee
   const viewsShown = () => page.evaluate(() => [...document.querySelectorAll('#drawprev .handle[data-grp^="view:"]')].map((e) => e.dataset.grp.slice(5)).sort());
   const statusText = () => page.locator("#drawstatus").innerText();
   assert.equal(await page.isVisible("#dd-pages"), false, "one sheet: no tabs");
+  assert.equal(await page.isVisible("#dd-pageprev"), false, "one sheet: no arrows");
   assert.equal(await page.isDisabled("#dd-sheetdel"), true);
   const one = await viewsShown();
   await page.click("#dd-sheetadd"); await waitPreview();
@@ -223,6 +224,13 @@ await step("sheets: add a sheet, switch between the sheets, put a view on a shee
   assert.match(await statusText(), /^Sheet 1 of 2/);
   assert.ok((await svgText()).includes("1 OF 2"));
   assert.deepEqual([...(await viewsShown()), ...second].sort(), one, "each view on one of the sheets");
+  // The arrows and Page Up and Page Down step between the sheets; each stops at the end.
+  assert.equal(await page.isDisabled("#dd-pageprev"), true);
+  await page.click("#dd-pagenext"); await settle(150);
+  assert.match(await statusText(), /^Sheet 2 of 2/);
+  assert.equal(await page.isDisabled("#dd-pagenext"), true);
+  await page.evaluate(() => document.activeElement?.blur()); await page.keyboard.press("PageUp"); await settle(150);
+  assert.match(await statusText(), /^Sheet 1 of 2/);
   assert.equal((await stored()).sheetCount, 2);
   // A view put on the second sheet goes there under its name, and the preview follows it.
   assert.match(await page.locator("#dd-on-top option").first().innerText(), /^Auto \(sheet \d\)$/);

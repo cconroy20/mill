@@ -886,6 +886,33 @@ test("revision block, numbered notes and zones", () => {
   assert.deepEqual(zoneLabels(layoutSheet(box, { name: "t", date: "x" }, { ...st, zones: false })), []);
 });
 
+test("flag notes: a triangle with the number of its note beside a dimension, on an edge and in place of the number in the list", () => {
+  const rect = (wd: number, ht: number): Prim[] => [{ t: "poly", pts: [[0, 0], [wd, 0], [wd, ht], [0, ht]], closed: true, layer: "OUTLINE" }];
+  const box = { top: rect(60, 40), front: rect(60, 20), right: rect(40, 20) };
+  const st = { ...drawingOf(), generalNotes: "Deburr.\nPassivate.\nPack in foam." };
+  const plain = layoutSheet(box, { name: "t", date: "x" }, st);
+  const dim = plain.dims[0].key;
+  const flags = [{ target: { dim }, note: 2 }, { target: { view: "front" as const, u: 30, v: 20, n: [0, 1] as V2 }, note: 1 }];
+  const sh = layoutSheet(box, { name: "t", date: "x" }, { ...st, flags });
+  // The list: a flagged note loses its number to the triangle, drawn with the number after the text of its line.
+  assert.deepEqual(texts(sh.prims, "NOTES"), ["NOTES, UNLESS OTHERWISE SPECIFIED:", "DEBURR.", "1", "PASSIVATE.", "2", "3. PACK IN FOAM."]);
+  // On the field: three sides and the number; on the edge, a leader with an arrowhead as well.
+  const of = (g: string) => sh.prims.filter((p) => (p as { grp?: string }).grp === g);
+  assert.deepEqual(of("flag:0").map((p) => p.t).sort(), ["line", "line", "line", "text"]);
+  assert.deepEqual(of("flag:1").map((p) => p.t).sort(), ["line", "line", "line", "line", "text", "tri"]);
+  assert.deepEqual(of("flag:0").filter((p) => p.t === "text").map((p: any) => p.s), ["2"]);
+  assert.ok(sh.handles.some((hd) => hd.grp === "flag:0") && sh.handles.some((hd) => hd.grp === "flag:1"));
+  // The flag of the dimension stands clear of its text.
+  const dimText = sh.prims.filter((p): p is Extract<SheetPrim, { t: "text" }> => p.t === "text" && (p as { key?: string }).key === dim).map((p) => textBox(p));
+  const flagBox = sh.handles.find((hd) => hd.grp === "flag:0")!.box;
+  for (const b of dimText) assert.ok(b.x1 <= flagBox.x0 || flagBox.x1 <= b.x0 || b.y1 <= flagBox.y0 || flagBox.y1 <= b.y0, `${JSON.stringify(b)} and ${JSON.stringify(flagBox)}`);
+  // A flag keyed to a note that is not there is still drawn; a flag on a dimension that is gone is not, though its
+  // note keeps the triangle (the panel marks the flag as not drawn).
+  const odd = layoutSheet(box, { name: "t", date: "x" }, { ...st, flags: [{ target: { dim }, note: 7 }, { target: { dim: "nothing" }, note: 1 }] });
+  assert.deepEqual(odd.handles.filter((hd) => hd.grp.startsWith("flag:")).map((hd) => hd.grp), ["flag:0"]);
+  assert.deepEqual(texts(odd.prims, "NOTES"), ["NOTES, UNLESS OTHERWISE SPECIFIED:", "DEBURR.", "1", "2. PASSIVATE.", "3. PACK IN FOAM."]);
+});
+
 test("geometric tolerancing: datums, position frames, basic positions and the profile note, on a new drawing only", () => {
   const eng = build(holeFeatures(6));
   const inv = inventory(eng.body, eng.recognizeHoles());

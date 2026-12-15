@@ -180,6 +180,29 @@ await step("the drawing of the assembly opens in the drawing dialog: one isometr
   // same window, with the controls of a part drawing.
   const menu = () => page.evaluate(() => [...document.querySelectorAll("#dd-partpage option")].map((o) => o.textContent));
   assert.deepEqual(await menu(), ["Assembly", "1. Sample Plate", "2. Bar"]);
+  // The arrows beside the menu step through the sheets in the order of the PDF: the assembly, then each part.
+  const shown = () => page.evaluate(() => document.querySelector("#dd-partpage").selectedOptions[0].textContent);
+  assert.equal(await page.isDisabled("#dd-pageprev"), true, "nothing before the assembly");
+  for (const want of ["1. Sample Plate", "2. Bar"]) {
+    await page.click("#dd-pagenext"); await waitPreview();
+    assert.equal(await shown(), want);
+  }
+  assert.equal(await page.isDisabled("#dd-pagenext"), true, "nothing after the last part");
+  for (const want of ["1. Sample Plate", "Assembly"]) {
+    await page.click("#dd-pageprev"); await waitPreview();
+    assert.equal(await shown(), want);
+  }
+  // A flag note beside a balloon: the number of the last general note in a triangle by the balloon and in the list.
+  await page.click("#dd-flagadd");
+  assert.match(await page.innerText("#drawstatus"), /^Click a balloon/);
+  const bb = await page.locator('#drawprev .dim[data-key="balloon:2"] polygon').first().boundingBox();
+  await page.mouse.click(bb.x + bb.width / 2, bb.y + bb.height / 2); await waitPreview();
+  assert.deepEqual(await st("a.asm.drawing.flags.map((f) => [f.target.dim, f.note])"), [["balloon:2", 2]]);
+  assert.equal(await page.locator('#drawprev .handle[data-grp="flag:0"]').count(), 1);
+  assert.match(await page.innerText('.ddlg-flagrow[data-flag="0"]'), /^Balloon 2/);
+  const words0 = await svgText();
+  assert.ok(words0.includes("ALL DIMENSIONS ARE IN MILLIMETERS.") && !words0.includes("2. ALL DIMENSIONS ARE IN MILLIMETERS."), "the flagged note takes the triangle");
+  await shot("asmcheck-2d-flag");
   assert.match(await page.textContent("#dd-partnote"), /^2 made parts, each on sheets of their own after the assembly/);
   assert.equal(await page.isVisible("#dd-check"), false, "no check of an assembly drawing");
   await page.selectOption("#dd-partpage", { label: "2. Bar" });

@@ -1110,6 +1110,17 @@ export interface GdtMark {
   flip?: boolean;
   off?: V2;
 }
+/**
+ * A flag note (ASME Y14.2): a triangle holding the number of a general note, beside the feature, dimension or balloon
+ * the note applies to. The same triangle stands in place of the number in the list of general notes.
+ */
+export interface FlagMark {
+  target: MarkTarget;
+  /** The number of the general note, from 1, as the sheet numbers the lines of the general notes. */
+  note: number;
+  /** Moved by hand: paper mm from where the sheet puts it. */
+  off?: V2;
+}
 /** The holes of a view in a table, with a tag beside each hole, in place of the callouts and position dimensions. */
 export interface HoleTable {
   view: Exclude<SheetView, "iso">;
@@ -1198,6 +1209,8 @@ export interface DrawingSettings {
    */
   finishes: FinishMark[];
   gdtMarks: GdtMark[];
+  /** Flag notes, on part and assembly drawings alike; a saved drawing without them has none. */
+  flags: FlagMark[];
   finishGeneral: string;
   holeTable?: HoleTable;
   /**
@@ -1274,6 +1287,7 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   notes: [...(d?.notes ?? [])],
   finishes: (d?.finishes ?? []).map((m) => JSON.parse(JSON.stringify(m))),
   gdtMarks: (d?.gdtMarks ?? []).map((m) => JSON.parse(JSON.stringify(m))),
+  flags: (d?.flags ?? []).map((m) => JSON.parse(JSON.stringify(m))),
   finishGeneral: d?.finishGeneral ?? "",
   ...(d?.holeTable ? { holeTable: { ...d.holeTable } } : {}),
   moves: { ...d?.moves },
