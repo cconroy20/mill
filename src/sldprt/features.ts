@@ -1450,6 +1450,30 @@ export class FeatureImporter {
   }
 
   /**
+   * The profile of a placed sketch. A sketch that gives no outline, for a feature whose walls in the stored solid name
+   * entities the sketch does not hold (the letters of text, which the reader cannot draw), takes the contour of the
+   * caps in the stored solid (see contour).
+   */
+  private sketchOrCaps(sk: SwSketch, f: SwFeature): { id: string; sides: Map<number, string> } {
+    const n = this.doc.length;
+    try {
+      return this.sketch(sk, f.record.id);
+    } catch (err) {
+      const held = new Set(sk.segments.map((g) => g.id));
+      const unheld = (this.solid?.faces ?? []).some((g) => g.names.some((nm) => nm.length === 1 && nm[0].feature === f.record.id && nm[0].values.length >= 2 && nm[0].values[1] === -1 && !held.has(nm[0].values[0])));
+      if (!(err instanceof Fail) || !unheld) throw err;
+      this.doc.length = n;
+      try {
+        const made = this.contour(sk, f);
+        this.notes.push(`${sk.name}: the walls of ${f.record.name} come from entities the reader does not draw (text, say)`);
+        return made;
+      } catch {
+        throw err;
+      }
+    }
+  }
+
+  /**
    * The profile of a sketch with no placement: the contour that the stored solid gives (see contour), or where it gives
    * none, the sketch placed by the frame that follows its reference to a face (see SwSketch.near).
    */
@@ -1562,9 +1586,23 @@ export class FeatureImporter {
     topo.fmeta.forEach((m, i) => {
       if (i !== fi && m.planar && Math.abs(Math.abs(dot(m.n, fr.n)) - 1) <= 1e-9 && Math.abs(dot(sub(m.c, fr.o), fr.n)) <= tol) level.add(i);
     });
+    // A feature made from text ends in one cap for each letter. The caps are separate faces in one plane, named
+    // (1, letter, 0) in the stored solid. A face in that plane whose straight edges all lie on flat walls of the feature
+    // is one of these caps; the edges of each such cap join the contour.
+    const capFaces = new Set([fi]);
+    const level0 = (g: SolidFace) => g.type === "PLANE" && !!g.p && !!g.n && Math.abs(Math.abs(dot(g.n, fr.n)) - 1) < 1e-9 && Math.abs(dot(sub(g.p, cap!.p!), fr.n)) < tol;
+    const letters = (this.solid?.faces ?? []).filter((g) => level0(g) && g.names.some((nm) => nm.length === 1 && nm[0].feature === f.record.id && nm[0].values.length === 3 && nm[0].values[0] === 1 && nm[0].values[1] >= 0 && nm[0].values[2] === 0));
+    if (letters.length > 1) {
+      const flat = (this.solid?.faces ?? []).filter((g) => g.type === "PLANE" && g.p && g.n && g.names.some((nm) => nm.length === 1 && nm[0].feature === f.record.id && nm[0].values.length >= 2 && nm[0].values[1] === -1));
+      const onWall = (e: EdgeMeta) => flat.some((g) => [e.a, e.b].every((q) => Math.abs(dot(sub(q, g.p!), g.n!)) < tol));
+      for (const i of level) {
+        const lines = topo.emeta.filter((e, ei) => !e.seam && e.type === "LINE" && topo.faceOfEdge[ei].includes(i));
+        if (lines.length && lines.every(onWall)) capFaces.add(i);
+      }
+    }
     topo.emeta.forEach((e, ei) => {
       if (e.seam) return;
-      const onCap = topo.faceOfEdge[ei].includes(fi);
+      const onCap = topo.faceOfEdge[ei].some((i) => capFaces.has(i));
       if (!onCap && !topo.faceOfEdge[ei].some((i) => level.has(i))) return;
       const pr = projectEdge(e, fr);
       if (!pr) {
@@ -2262,7 +2300,7 @@ export class FeatureImporter {
     let sketch = "";
     const sketches: string[] = [];
     // A contour drawn on model edges has no placement of its own: it is read from the end cap in the stored solid.
-    const made = cands.map((cand) => ({ cand, ...(!sk.on && !isThin ? this.contourOrNear(sk, f) : this.sketch(sk, f.record.id, cand.thin, cand.tag)) }));
+    const made = cands.map((cand) => ({ cand, ...(!sk.on && !isThin ? this.contourOrNear(sk, f) : isThin ? this.sketch(sk, f.record.id, cand.thin, cand.tag) : this.sketchOrCaps(sk, f)) }));
     // A stored face named for a line of the profile shows the line is a wall of the band (not the middle) and, by
     // its outward normal, which side the band lies on: outside the material for a cut, inside it for a boss. Each
     // line with such a wall gets its band on that side (separate lines of one sketch can need different sides); the

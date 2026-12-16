@@ -873,10 +873,18 @@ class Mapper {
       if (ev.R > ev.rr) return info(w.add(`TOROIDAL_SURFACE('',#${w.axis2(ev.c, ev.a, ev.x)},${fmm(ev.R)},${fmm(ev.rr)})`), true, ev);
       // An apple: the outer part of a self-intersecting torus, with the same parameters.
       if (ev.R > 0) return info(w.add(`DEGENERATE_TOROIDAL_SURFACE('',#${w.axis2(ev.c, ev.a, ev.x)},${fmm(ev.R)},${fmm(ev.rr)},.T.)`), true, ev);
-      // A lemon (R < 0): the XT point (u, v) is the ISO torus (|R|) point (u + pi, v + pi); the shift keeps the
-      // natural normal, so match stays true.
-      const sid = w.add(`DEGENERATE_TOROIDAL_SURFACE('',#${w.axis2(ev.c, ev.a, mul(ev.x, -1))},${fmm(-ev.R)},${fmm(ev.rr)},.F.)`);
-      this.warn("lemon_torus", "lemon_torus: inner self-intersecting torus mapped to DEGENERATE_TOROIDAL_SURFACE");
+      // A lemon (R < 0): the surface of revolution of the arc of the generating circle from tip to tip, on the near side
+      // of the axis. The circle point at angle v is the XT point (0, v). OpenCASCADE reads a lemon written as a
+      // DEGENERATE_TOROIDAL_SURFACE as the whole self-intersecting torus and closes a dome (a face with a VERTEX_LOOP
+      // at a tip) at one of the two tips only. A dome that ends at the other tip then covered most of the torus. The
+      // stored solid of a lens barrel read with 9000 times the volume of the part. The tips of the arc are the ends of
+      // the parameter range of the surface of revolution, where OpenCASCADE closes such a dome. The natural normal,
+      // (rotation) x (arc), points away from the axis on the lemon, as the XT normal does.
+      const tip = Math.acos(-ev.R / ev.rr);
+      const circle = w.add(`CIRCLE('',#${w.axis2(add(ev.c, mul(ev.x, ev.R)), cross(ev.x, ev.a), ev.x)},${fmm(ev.rr)})`);
+      const arc = w.add(`TRIMMED_CURVE('',#${circle},(PARAMETER_VALUE(${fmt(-tip)})),(PARAMETER_VALUE(${fmt(tip)})),.T.,.PARAMETER.)`);
+      const sid = w.add(`SURFACE_OF_REVOLUTION('',#${arc},#${w.add(`AXIS1_PLACEMENT('',#${w.point(ev.c)},#${w.direction(ev.a)})`)})`);
+      this.warn("lemon_torus", "lemon_torus: inner self-intersecting torus written as the surface turned by its arc");
       return info(sid, true, ev);
     }
     if (t === 124) {
