@@ -925,8 +925,14 @@ export class FeatureImporter {
       if (r.ok) return { features: this.doc, failed: undefined, target: this.vt, volume, difference: r.gap, ok: true, notes: this.notes };
       return { features: this.doc, failed: { name: "", reason: r.reason }, target: this.vt, volume, difference: Math.max(r.gap, allowed * (1 + 1e-9)), ok: false, notes: this.notes };
     }
-    const [pv, pvt] = this.splined && !failed && this.eng.body ? [K.preciseVolume(this.eng.body, 1e-6), K.preciseVolume(this.target, 1e-6)] : [volume, this.vt];
+    // A fillet that the kernel builds between two curved faces (two cylinders, say) is a B-spline surface fitted to the
+    // rolling ball. On one part the fit lay up to 0.012 mm off the exact surface, which the stored blend follows to
+    // 1e-8 mm. The boolean of two solids with fillets this close grew without end in memory. A part with free-form faces
+    // is therefore compared first by points, to 0.02 mm, and by volumes integrated to a millionth.
+    const freeForm = !failed && !!this.eng.body && topoOf(this.eng.body).fmeta.some((m) => /BSPLINE|BEZIER/.test(m.type));
+    const [pv, pvt] = (this.splined || freeForm) && !failed && this.eng.body ? [K.preciseVolume(this.eng.body, 1e-6), K.preciseVolume(this.target, 1e-6)] : [volume, this.vt];
     if (!failed && (this.splined || this.unmeasurable) && this.eng.body && this.alike(pv, pvt, allowed)) difference = Math.abs(pv - pvt);
+    else if (freeForm && this.alike(pv, pvt, allowed, 0.02)) difference = Math.abs(pv - pvt);
     // Where the booleans failed on the way, they are not run here either: the part does not match. Nor are they run on
     // a part with exact B-spline walls, where the boolean with the stored solid can stall for good.
     if (!failed && difference > allowed && (this.unmeasurable || this.splined)) {
@@ -1013,9 +1019,9 @@ export class FeatureImporter {
 
   /**
    * The part and the stored solid are alike, by a test with no boolean: the volumes agree within `allowed`, and sample
-   * points of the faces of each (the vertices of a coarse mesh, up to 800) lie within 0.01 mm of the other solid.
+   * points of the faces of each (the vertices of a coarse mesh, up to 800) lie within `near` mm of the other solid.
    */
-  private alike(volume: number, target: number, allowed: number): boolean {
+  private alike(volume: number, target: number, allowed: number, near = 0.01): boolean {
     if (Math.abs(volume - target) > allowed || !this.eng.body) return false;
     const on = (a: any, b: any): boolean => {
       const vs = a.mesh({ tolerance: 0.5, angularTolerance: 0.3 }).vertices as ArrayLike<number>;
@@ -1024,7 +1030,7 @@ export class FeatureImporter {
       for (let j = 0; j < count; j += step) {
         const pt = K.vertex([vs[3 * j], vs[3 * j + 1], vs[3 * j + 2]]);
         try {
-          if (!((K.distance(pt, b)?.distance ?? Infinity) <= 0.01)) return false;
+          if (!((K.distance(pt, b)?.distance ?? Infinity) <= near)) return false;
         } finally {
           pt.delete?.();
         }

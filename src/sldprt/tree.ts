@@ -843,8 +843,14 @@ function readEndSpecs(b: Uint8Array, s: string, features: SwFeature[]): void {
     q + 26 <= b.length && b[q] === 0 && b[q + 1] === 0 && u32(b, q + 2) <= 1 && u32(b, q + 6) <= 1 && u32(b, q + 10) <= 1 && u16(b, q + 14) === 0 && u32(b, q + 16) <= 10;
   // The data end with the tag of the object that follows them, the same in every extrude of the file. Other data of
   // the loose shape (a run of zeros and small numbers) match it by chance, and some tags are outvoted by them.
+  // Where a new class follows the first data (FF FF), that class takes the index two past moEndSpec_c (the class, then
+  // its first object). Later data then end with a reference to the new class, which is the tag before the data plus two.
   const after = loose(def + 6 + 11) ? u16(b, def + 6 + 11 + 24) : -1;
-  const strict = (q: number) => after >= 0 && loose(q) && u16(b, q + 24) === after && (u16(b, q - 2) & 0x8000) !== 0;
+  const strict = (q: number) => {
+    const tag = u16(b, q - 2);
+    if (after < 0 || !loose(q) || !(tag & 0x8000)) return false;
+    return after === 0xffff ? tag !== 0xffff && u16(b, q + 24) === tag + 2 : u16(b, q + 24) === after;
+  };
   const shaped = loose;
   const ext = features.filter((f) => /Extru|ICE|Cut_c/.test(f.record.cls + f.record.name));
   const spans = ext.map((f) => f.span);
