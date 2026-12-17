@@ -66,6 +66,8 @@ export const GRAVITY: Record<Exclude<Gravity, "">, V3> = { "-z": [0, 0, -1], "+z
 export const G0 = 9806.65;
 export const ARCSEC = (180 / Math.PI) * 3600;
 export const THERMAL: Role[] = ["temp", "heat", "cool"];
+/** The loads and the heat of a new study, as the text of the fields. */
+export const STUDY_START = { force: [0, 0, -100] as V3, tempT: "20", power: "1", filmH: "5", air: "20", ref: "20" };
 
 /** A round number near v: 1, 2 or 5 times a power of ten. */
 export function nice(v: number): number {
@@ -101,15 +103,15 @@ export abstract class StudyTool<K> {
   protected panel: HTMLElement | null = null;
   protected role: Role = "hold";
   protected faces: Record<Role, Set<K>> = { hold: new Set(), load: new Set(), probe: new Set(), temp: new Set(), heat: new Set(), cool: new Set() };
-  protected force: V3 = [0, 0, -100];
+  protected force: V3 = STUDY_START.force.slice() as V3;
   protected gravity: Gravity = "";
-  protected tempT = "20";
-  protected power = "1";
-  protected filmH = "5";
-  protected air = "20";
+  protected tempT = STUDY_START.tempT;
+  protected power = STUDY_START.power;
+  protected filmH = STUDY_START.filmH;
+  protected air = STUDY_START.air;
   protected coolRest = false;
   protected size: number | null = null;
-  protected ref = "20";
+  protected ref = STUDY_START.ref;
   protected running = false;
   protected error = "";
   protected seq = 0;

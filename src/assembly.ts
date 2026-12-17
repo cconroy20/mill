@@ -4,7 +4,7 @@
 import { emptyDocument, FILE_VERSION, newId, partProblem } from "./model.ts";
 import { withConfig } from "./configs.ts";
 import type { DrawingSettings, PartDocument, Place, V3 } from "./model.ts";
-import type { Mate } from "./mates.ts";
+import type { Mate, MateFace } from "./mates.ts";
 import { evalPatterns } from "./asmpattern.ts";
 import type { PurchasedBy } from "./purchased.ts";
 
@@ -128,6 +128,31 @@ export interface AssemblyDocument {
   patterns?: AsmPattern[];
   /** The drawing of the assembly (Export > Drawing): the settings of its sheet, as a part keeps those of its own. */
   drawing?: Partial<DrawingSettings>;
+  /** The setup of the analysis of the assembly (Analyze, feasmui.ts). */
+  study?: AsmStudySettings;
+}
+
+/** The value fields of a part in the analysis of an assembly. */
+export type AsmStudyField = "E" | "nu" | "density" | "k" | "cte" | "mass" | "axial" | "shear";
+
+/**
+ * The setup of the analysis of an assembly as the file keeps it. Values are the text of the fields of the panel. A
+ * part is listed only where its role or values differ from those the part starts with. A face is kept as a mate keeps
+ * a face, by its persistent name and its place on the part.
+ */
+export interface AsmStudySettings {
+  parts?: ({ part: string; role?: "solid" | "rigid" | "spring" | "out" } & Partial<Record<AsmStudyField, string>>)[];
+  faces?: { role: "hold" | "load" | "probe" | "temp" | "heat" | "cool"; inst: string; face: MateFace }[];
+  force?: V3;
+  gravity?: string;
+  temperature?: string;
+  power?: string;
+  film?: string;
+  air?: string;
+  coolRest?: boolean;
+  ref?: string;
+  size?: number | null;
+  gap?: string;
 }
 
 /** Part colors: light, and told apart by lightness as well as hue (safe for red/green color blindness). */
@@ -291,6 +316,14 @@ export function readMillAssembly(text: string): { doc: AssemblyDocument; notes: 
   if (patterns.length) a.patterns = patterns;
   else delete a.patterns;
   a.mates = (Array.isArray(a.mates) ? a.mates : []).filter((m: Mate) => m && m.a && m.b && placed.has(m.a.inst) && placed.has(m.b.inst));
+  // The analysis: the settings of parts the file does not hold and the faces of placements it does not hold are dropped.
+  const st = a.study;
+  if (st !== undefined && (!st || typeof st !== "object" || Array.isArray(st))) delete a.study;
+  else if (st) {
+    st.parts = (Array.isArray(st.parts) ? st.parts : []).filter((p: { part: string }) => p && ids.has(p.part));
+    const face = (f: MateFace) => f && typeof f.type === "string" && Array.isArray(f.c) && f.c.length === 3 && Array.isArray(f.n) && f.n.length === 3;
+    st.faces = (Array.isArray(st.faces) ? st.faces : []).filter((f: { inst: string; face: MateFace }) => f && placed.has(f.inst) && face(f.face));
+  }
   return { doc: a as AssemblyDocument, notes };
 }
 

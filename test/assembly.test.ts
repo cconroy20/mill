@@ -163,6 +163,11 @@ test("files: an assembly round-trips, and bad files are refused", () => {
   const groups = parseAssembly(JSON.stringify(grouped)).groups!;
   assert.deepEqual(groups[0].drawing, { number: "MA-0200", subassembliesAsParts: true });
   assert.equal(groups[1].drawing, undefined, "a drawing that is not an object is dropped");
+  // The setup of the analysis is kept with the assembly, less the parts and placements the file does not hold.
+  const face = { name: "e1.end", type: "PLANE", c: [0, 0, 10] as V3, n: [0, 0, 1] as V3 };
+  const studied = { ...JSON.parse(text), study: { gravity: "-x", force: [0, 0, -100], parts: [{ part: asm.parts[0].id, role: "rigid", mass: "5.7" }, { part: "gone", role: "out" }], faces: [{ role: "hold", inst: asm.instances[0].id, face }, { role: "probe", inst: "gone", face }, { role: "load", inst: asm.instances[0].id, face: { type: "PLANE" } }] } };
+  assert.deepEqual(parseAssembly(JSON.stringify(studied)).study, { gravity: "-x", force: [0, 0, -100], parts: [{ part: asm.parts[0].id, role: "rigid", mass: "5.7" }], faces: [{ role: "hold", inst: asm.instances[0].id, face }] });
+  assert.equal(parseAssembly(JSON.stringify({ ...studied, study: [1] })).study, undefined, "a study that is not an object is dropped");
 });
 
 test("a placement repeated in a row and around a circle", () => {

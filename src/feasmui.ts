@@ -6,11 +6,12 @@
 // the elastic parts. This file holds the interface and has no dependency on the geometry library.
 import type { AsmFace, AsmPartStudy, AsmStudy, AsmStudyResult } from "./fekernel.ts";
 import type { FaceMeta } from "./engine.ts";
-import type { Quat } from "./assembly.ts";
+import type { AsmStudyField, AsmStudySettings, Quat } from "./assembly.ts";
+import { findMateFace } from "./mates.ts";
 import type { V3 } from "./model.ts";
 import { MATERIAL_LIBRARY } from "./materials.ts";
-import { autoSizeOf, fmtSet, num, POISSON, ROLE_COLOR, StudyTool, THERMAL } from "./feui.ts";
-import type { Role, ShownResult, StudyDeps } from "./feui.ts";
+import { autoSizeOf, fmtSet, GRAVITY, num, POISSON, ROLE_COLOR, STUDY_START, StudyTool, THERMAL } from "./feui.ts";
+import type { Gravity, Role, ShownResult, StudyDeps } from "./feui.ts";
 import { fmtNum, h } from "./util.ts";
 
 export type PartRole = "solid" | "rigid" | "spring" | "out";
@@ -46,21 +47,20 @@ export interface AsmAnalyzeDeps extends StudyDeps {
     setMarks(marks: { inst: string; face: FaceMeta | null; color: string }[]): void;
     prepare(partIds: string[]): Promise<void>;
     box(): { min: V3; max: V3 } | null;
+    /** The faces of a placement as built, or none while the part is not built. */
+    facesOf(inst: string): FaceMeta[];
+    /** The setup of the study the assembly keeps, and a new setup to keep. */
+    saved(): AsmStudySettings | undefined;
+    save(s: AsmStudySettings): void;
   };
 }
 
 /** The settings of a part in the study: its role and the values typed for it (text of the fields). */
-interface PartSettings {
-  role: PartRole;
-  E: string;
-  nu: string;
-  density: string;
-  k: string;
-  cte: string;
-  mass: string;
-  axial: string;
-  shear: string;
-}
+type PartSettings = { role: PartRole } & Record<AsmStudyField, string>;
+const FIELDS: AsmStudyField[] = ["E", "nu", "density", "k", "cte", "mass", "axial", "shear"];
+const ROLES: Role[] = ["hold", "load", "probe", "temp", "heat", "cool"];
+/** The distance at which parts touch, mm, as the field starts. */
+const GAP = "0.05";
 
 /** Soft materials by name: rubber, foam, felt and the like. */
 const SOFT = /rubber|elastomer|epdm|silicone|sponge|felt|foam|neoprene|urethane|viton|nitrile|fkm/i;
@@ -94,36 +94,135 @@ export class AsmAnalyzeTool extends StudyTool<string> {
   private partPick: PartRole | null = null;
   /** The part whose fields are open in the list. */
   private openPart: string | null = null;
-  private gap = "0.05";
+  private gap = GAP;
   private hoverMark: { inst: string; face: FaceMeta | null; color: string } | null = null;
   private notice = "";
+  /** The setup as the assembly keeps it: what the panel cannot show (parts hidden or not built) is kept as read. */
+  private kept: Required<Pick<AsmStudySettings, "parts" | "faces">> = { parts: [], faces: [] };
+  /** The setup last kept, as text: a change to the setup is kept with the assembly. */
+  private keptText = "";
 
   constructor(d: AsmAnalyzeDeps) {
     super(d);
   }
 
-  /** The parts shown, each with its settings (made with the default role the first time the part is seen). */
+  /** The settings a part starts with: the default role and the values of the material. */
+  private startOf(p: StudyPart): PartSettings {
+    const cat = MATERIAL_LIBRARY.find((c) => c.materials.some((m) => m.name === p.material?.name));
+    const entry = cat?.materials.find((m) => m.name === p.material?.name);
+    return {
+      role: defaultRole(p),
+      E: entry?.modulus ? String(entry.modulus) : "",
+      nu: String(cat ? (POISSON[cat.category] ?? 0.3) : 0.3),
+      density: p.material ? String(p.material.density) : "",
+      k: entry?.conductivity ? String(entry.conductivity) : "",
+      cte: entry?.cte !== undefined ? String(entry.cte) : "",
+      mass: "",
+      axial: "",
+      shear: "",
+    };
+  }
+
+  /** The parts shown, each with its settings (the settings the part starts with, the first time the part is seen). */
   private parts(): (StudyPart & { s: PartSettings })[] {
     return this.d.asm.parts().map((p) => {
       let s = this.settings.get(p.id);
       if (!s) {
-        const cat = MATERIAL_LIBRARY.find((c) => c.materials.some((m) => m.name === p.material?.name));
-        const entry = cat?.materials.find((m) => m.name === p.material?.name);
-        s = {
-          role: defaultRole(p),
-          E: entry?.modulus ? String(entry.modulus) : "",
-          nu: String(cat ? (POISSON[cat.category] ?? 0.3) : 0.3),
-          density: p.material ? String(p.material.density) : "",
-          k: entry?.conductivity ? String(entry.conductivity) : "",
-          cte: entry?.cte !== undefined ? String(entry.cte) : "",
-          mass: "",
-          axial: "",
-          shear: "",
-        };
+        s = this.startOf(p);
         this.settings.set(p.id, s);
       }
       return { ...p, s };
     });
+  }
+
+  /** The setup the assembly keeps, read when the panel opens. Faces that are gone leave the study, with a note. */
+  protected prepare(): void {
+    const saved = this.d.asm.saved() ?? {};
+    this.settings.clear();
+    this.faceOf.clear();
+    for (const set of Object.values(this.faces)) set.clear();
+    this.result = null;
+    this.error = "";
+    this.notice = "";
+    this.partPick = null;
+    this.openPart = null;
+    this.force = Array.isArray(saved.force) && saved.force.length === 3 ? (saved.force.map(Number) as V3) : (STUDY_START.force.slice() as V3);
+    this.gravity = saved.gravity && saved.gravity in GRAVITY ? (saved.gravity as Gravity) : "";
+    this.tempT = saved.temperature ?? STUDY_START.tempT;
+    this.power = saved.power ?? STUDY_START.power;
+    this.filmH = saved.film ?? STUDY_START.filmH;
+    this.air = saved.air ?? STUDY_START.air;
+    this.coolRest = saved.coolRest === true;
+    this.ref = saved.ref ?? STUDY_START.ref;
+    this.size = typeof saved.size === "number" && saved.size > 0 ? saved.size : null;
+    this.gap = saved.gap ?? GAP;
+    const parts = this.parts();
+    const shown = new Set(parts.map((p) => p.id));
+    for (const e of saved.parts ?? []) {
+      const p = parts.find((q) => q.id === e.part);
+      if (!p) continue;
+      if (e.role && e.role in PART_COLOR) p.s.role = e.role;
+      for (const k of FIELDS) if (typeof e[k] === "string") p.s[k] = e[k]!;
+    }
+    this.kept = { parts: (saved.parts ?? []).filter((e) => !shown.has(e.part)), faces: [] };
+    let lost = 0;
+    for (const f of saved.faces ?? []) {
+      const part = this.partOfInst(f.inst);
+      const faces = part ? this.d.asm.facesOf(f.inst) : [];
+      if (!part || !faces.length) {
+        this.kept.faces.push(f);
+        continue;
+      }
+      const face = ROLES.includes(f.role) ? findMateFace(faces, f.face) : null;
+      if (!face || !this.allowed(part.s.role, f.role)) {
+        lost++;
+        continue;
+      }
+      const key = faceKey(f.inst, face);
+      this.faceOf.set(key, { inst: f.inst, face });
+      this.faces[f.role].add(key);
+    }
+    if (lost) this.notice = `${lost === 1 ? "A face" : `${lost} faces`} of the study saved with the assembly ${lost === 1 ? "is" : "are"} no longer on the parts.`;
+    this.keptText = JSON.stringify(this.setup());
+  }
+
+  /** The setup of the study as the assembly keeps it. */
+  private setup(): AsmStudySettings {
+    const parts: NonNullable<AsmStudySettings["parts"]> = [];
+    for (const p of this.parts()) {
+      const start = this.startOf(p);
+      const e: NonNullable<AsmStudySettings["parts"]>[number] = { part: p.id };
+      if (p.s.role !== start.role) e.role = p.s.role;
+      for (const k of FIELDS) if (p.s[k] !== start[k]) e[k] = p.s[k];
+      if (Object.keys(e).length > 1) parts.push(e);
+    }
+    const faces: NonNullable<AsmStudySettings["faces"]> = [];
+    for (const role of ROLES)
+      for (const key of this.faces[role]) {
+        const f = this.faceOf.get(key);
+        if (f) faces.push({ role, inst: f.inst, face: { name: f.face.name, type: f.face.type, c: f.face.c, n: f.face.n } });
+      }
+    const s: AsmStudySettings = { parts: [...parts, ...this.kept.parts], faces: [...faces, ...this.kept.faces], force: this.force.slice() as V3, gravity: this.gravity };
+    if (this.tempT !== STUDY_START.tempT) s.temperature = this.tempT;
+    if (this.power !== STUDY_START.power) s.power = this.power;
+    if (this.filmH !== STUDY_START.filmH) s.film = this.filmH;
+    if (this.air !== STUDY_START.air) s.air = this.air;
+    if (this.coolRest) s.coolRest = true;
+    if (this.ref !== STUDY_START.ref) s.ref = this.ref;
+    if (this.size !== null) s.size = this.size;
+    if (this.gap !== GAP) s.gap = this.gap;
+    return s;
+  }
+
+  /** The panel drawn again; a change to the setup is kept with the assembly. */
+  render(): void {
+    super.render();
+    if (!this.active) return;
+    const s = this.setup();
+    const text = JSON.stringify(s);
+    if (text === this.keptText) return;
+    this.keptText = text;
+    this.d.asm.save(s);
   }
 
   private partOfInst(inst: string): (StudyPart & { s: PartSettings }) | undefined {

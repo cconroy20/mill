@@ -47,7 +47,7 @@ import {
 } from "./assembly.ts";
 import { inertiaTables, scaledTensor, shiftTensor, turnTensor } from "./massprops.ts";
 import type { Tensor6 } from "./massprops.ts";
-import type { AsmGroup, AsmInstance, AsmPattern, AsmRow, AsmPart, AssemblyDocument, Box, ColorMode, LinkSeen, Quat, Repeat } from "./assembly.ts";
+import type { AsmGroup, AsmInstance, AsmPattern, AsmRow, AsmPart, AsmStudySettings, AssemblyDocument, Box, ColorMode, LinkSeen, Quat, Repeat } from "./assembly.ts";
 import type { BuildResult, FaceMeta } from "./engine.ts";
 import { addPattern, dissolveCopy, evalPatterns, featuresStamp, meshSymmetry, patternsOf, removePattern, syncOppositeParts, updatePattern } from "./asmpattern.ts";
 import type { PatternSpec } from "./asmpattern.ts";
@@ -3081,6 +3081,15 @@ export class AssemblyUI {
       prepare: async (partIds: string[]) => {
         const asm = this.asm!;
         for (const id of partIds) await this.deps.kernel.buildPartMain(id, asm.parts.find((p) => p.id === id)!.doc.features);
+      },
+      facesOf: (inst: string): FaceMeta[] => this.facesOf(inst),
+      saved: () => this.asm?.study,
+      /** A new setup of the study is kept with the assembly, as the settings of its drawing are. */
+      save: (st: AsmStudySettings) => {
+        if (!this.asm) return;
+        this.asm.study = st;
+        this.dirty = true;
+        this.deps.changed();
       },
       /** The box around the parts shown. */
       box: () => {
