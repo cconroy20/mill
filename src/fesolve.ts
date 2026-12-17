@@ -188,12 +188,19 @@ const COARSEST = 900;
 const MAX_LEVELS = 12;
 /** The strength of connection between two nodes: a block counts if its norm exceeds this share of the geometric mean of the two diagonal blocks (PyAMG's symmetric strength). */
 const THETA = 0.06;
+/**
+ * A node with more neighbors than this many times the mean, and than DENSE_MIN, is dense: a rigid body of an assembly
+ * (felinks.ts), joined to the nodes of the parts the body carries. A convention of this program.
+ */
+const DENSE_FACTOR = 10;
+const DENSE_MIN = 300;
 
 /**
  * Group nodes into aggregates (PyAMG's standard aggregation). `start[i]` to `start[i + 1]` are the unknowns of node i.
- * Returns the aggregate of each node and the number of aggregates.
+ * Returns the aggregate of each node, the number of aggregates and the dense nodes. A dense node forms an aggregate of
+ * its own: grouped with its neighbors, the node would join thousands of nodes into one aggregate.
  */
-function aggregate(A: CSR, start: Int32Array, theta: number): { agg: Int32Array; count: number } {
+function aggregate(A: CSR, start: Int32Array, theta: number): { agg: Int32Array; count: number; dense: Uint8Array } {
   const nn = start.length - 1;
   const nodeOf = new Int32Array(A.n);
   for (let i = 0; i < nn; i++) for (let d = start[i]; d < start[i + 1]; d++) nodeOf[d] = i;
@@ -227,13 +234,19 @@ function aggregate(A: CSR, start: Int32Array, theta: number): { agg: Int32Array;
     }
     nbPtr[i + 1] = nbList.length;
   }
-  // Strong neighbors.
+  // Dense nodes.
+  const dense = new Uint8Array(nn);
+  const limit = Math.max(DENSE_MIN, (DENSE_FACTOR * nbPtr[nn]) / Math.max(nn, 1));
+  for (let i = 0; i < nn; i++) if (nbPtr[i + 1] - nbPtr[i] > limit) dense[i] = 1;
+  // Strong neighbors, none of them dense.
   const strong: number[][] = [];
   for (let i = 0; i < nn; i++) {
     const s: number[] = [];
-    for (let k = nbPtr[i]; k < nbPtr[i + 1]; k++) {
-      const j = nbList[k];
-      if (nbW[k] > theta * theta * Math.sqrt(norm2[i] * norm2[j]) && nbW[k] > 0) s.push(j);
+    if (!dense[i]) {
+      for (let k = nbPtr[i]; k < nbPtr[i + 1]; k++) {
+        const j = nbList[k];
+        if (!dense[j] && nbW[k] > theta * theta * Math.sqrt(norm2[i] * norm2[j]) && nbW[k] > 0) s.push(j);
+      }
     }
     strong.push(s);
   }
@@ -265,7 +278,7 @@ function aggregate(A: CSR, start: Int32Array, theta: number): { agg: Int32Array;
     for (const j of strong[i]) if (agg[j] < 0) agg[j] = count;
     count++;
   }
-  return { agg, count };
+  return { agg, count, dense };
 }
 
 /**
@@ -466,6 +479,28 @@ function smooth(A: CSR, start: Int32Array, inv: { off: Int32Array; val: Float64A
   return AP;
 }
 
+/**
+ * The smoothed prolongator with the rows of the dense nodes taken from the tentative one. A smoothed row of a dense
+ * node reaches the aggregates of all of the node's neighbors; with the node's column of A, that row would make A P,
+ * and the coarse matrix, nearly full near the node.
+ */
+function keepRows(Ps: CSR, Pt: CSR, start: Int32Array, dense: Uint8Array): CSR {
+  if (!dense.some((x) => x)) return Ps;
+  const nn = start.length - 1;
+  const fromT = new Uint8Array(Ps.n);
+  for (let i = 0; i < nn; i++) if (dense[i]) fromT.fill(1, start[i], start[i + 1]);
+  const ptr = new Int32Array(Ps.n + 1);
+  for (let r = 0; r < Ps.n; r++) ptr[r + 1] = ptr[r] + (fromT[r] ? Pt.ptr[r + 1] - Pt.ptr[r] : Ps.ptr[r + 1] - Ps.ptr[r]);
+  const col = new Int32Array(ptr[Ps.n]);
+  const val = new Float64Array(ptr[Ps.n]);
+  for (let r = 0; r < Ps.n; r++) {
+    const Q = fromT[r] ? Pt : Ps;
+    col.set(Q.col.subarray(Q.ptr[r], Q.ptr[r + 1]), ptr[r]);
+    val.set(Q.val.subarray(Q.ptr[r], Q.ptr[r + 1]), ptr[r]);
+  }
+  return { n: Ps.n, m: Ps.m, ptr, col, val };
+}
+
 /** Dense Cholesky factor of A (n by n), lower triangle by rows. */
 function denseCholesky(A: CSR): Float64Array {
   const n = A.n;
@@ -546,10 +581,10 @@ export function multigrid(A: CSR, start: Int32Array, B: Float64Array, k: number,
     levels.push(level);
     entries += Al.ptr[Al.n];
     if (Al.n <= COARSEST || levels.length >= MAX_LEVELS) break;
-    const { agg, count } = aggregate(Al, st, theta);
+    const { agg, count, dense } = aggregate(Al, st, theta);
     const t = tentative(st, agg, count, Bl, k);
     if (t.P.m >= Al.n * 0.85) break; // the aggregation no longer coarsens
-    const P = smooth(Al, st, inv, t.P);
+    const P = keepRows(smooth(Al, st, inv, t.P), t.P, st, dense);
     const R = transpose(P);
     level.P = P;
     level.R = R;

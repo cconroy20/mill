@@ -1,0 +1,466 @@
+// The Analyze tool in an assembly: a study of placed parts by finite elements (fekernel.ts feAsmSolve). Each part has
+// a role: elastic (meshed; elastic parts that touch are bonded where they touch), rigid (a body that moves as a whole,
+// such as a lens or a camera), a spring (a joint between the parts on its two sides, such as a rubber mount) or left
+// out. A click on a part with a role chosen in the panel gives the part that role; a click on a face gives the face
+// the role chosen, as for a part (feui.ts). Faces of rigid parts can be held, loaded and probed; the heat study runs in
+// the elastic parts. This file holds the interface and has no dependency on the geometry library.
+import type { AsmFace, AsmPartStudy, AsmStudy, AsmStudyResult } from "./fekernel.ts";
+import type { FaceMeta } from "./engine.ts";
+import type { Quat } from "./assembly.ts";
+import type { V3 } from "./model.ts";
+import { MATERIAL_LIBRARY } from "./materials.ts";
+import { autoSizeOf, fmtSet, num, POISSON, ROLE_COLOR, StudyTool, THERMAL } from "./feui.ts";
+import type { Role, ShownResult, StudyDeps } from "./feui.ts";
+import { fmtNum, h } from "./util.ts";
+
+export type PartRole = "solid" | "rigid" | "spring" | "out";
+
+/**
+ * The colors of the part roles over the parts: rigid dark green, spring sienna, left out pale gray. Under protan and
+ * deutan simulation each differs from the face colors (ROLE_COLOR) and from the other by ΔE ≥ 17.
+ */
+export const PART_COLOR: Record<PartRole, string> = { solid: "", rigid: "#2f6b4f", spring: "#a0522d", out: "#d4d7dc" };
+const PART_WORD: Record<PartRole, string> = { solid: "elastic", rigid: "rigid", spring: "spring", out: "left out" };
+
+/** A part of the assembly as the study sees it. */
+export interface StudyPart {
+  id: string;
+  name: string;
+  kind: "made" | "purchased" | "hardware";
+  material: { name: string; density: number } | null;
+  volume: number;
+  area: number;
+  bbox: { min: V3; max: V3 } | null;
+  placements: { id: string; name: string; pos: V3; quat: Quat }[];
+}
+
+export interface AsmAnalyzeDeps extends StudyDeps {
+  kernel: {
+    feAsmInput(parts: { key: string; name: string; faces: Pick<FaceMeta, "type" | "c" | "n" | "area" | "axis">[] }[]): Promise<{ key: string; brep: string; places: number[] }[]>;
+    feAsmSolve(study: AsmStudy): Promise<AsmStudyResult>;
+  };
+  asm: {
+    parts(): StudyPart[];
+    faceAt(cx: number, cy: number): { inst: string; face: FaceMeta } | null;
+    instanceAt(cx: number, cy: number): string | null;
+    setMarks(marks: { inst: string; face: FaceMeta | null; color: string }[]): void;
+    prepare(partIds: string[]): Promise<void>;
+    box(): { min: V3; max: V3 } | null;
+  };
+}
+
+/** The settings of a part in the study: its role and the values typed for it (text of the fields). */
+interface PartSettings {
+  role: PartRole;
+  E: string;
+  nu: string;
+  density: string;
+  k: string;
+  cte: string;
+  mass: string;
+  axial: string;
+  shear: string;
+}
+
+/** Soft materials by name: rubber, foam, felt and the like. */
+const SOFT = /rubber|elastomer|epdm|silicone|sponge|felt|foam|neoprene|urethane|viton|nitrile|fkm/i;
+/** Bought parts that carry no load: cables, glands, connectors. */
+const LIMP = /cable|harness|lead|wire|placeholder|gland|connector|plug/i;
+
+/**
+ * The role a part starts with: hardware is left out (the bond where parts touch stands for the screws); a bought soft
+ * part (a rubber mount) is a spring and a made soft part (a seal) is left out; cables and the like are left out; other
+ * bought parts are rigid; a part whose material has a modulus is elastic; the rest is left out.
+ */
+export function defaultRole(p: Pick<StudyPart, "name" | "kind" | "material">): PartRole {
+  if (p.kind === "hardware") return "out";
+  const mat = p.material?.name ?? "";
+  const entry = MATERIAL_LIBRARY.flatMap((c) => c.materials.map((m) => ({ ...m, category: c.category }))).find((m) => m.name === mat);
+  const soft = SOFT.test(mat) || entry?.category === "Elastomers";
+  if (soft) return p.kind === "purchased" ? "spring" : "out";
+  if (p.kind === "purchased") return LIMP.test(p.name) ? "out" : "rigid";
+  return entry?.modulus ? "solid" : "out";
+}
+
+const faceKey = (inst: string, face: FaceMeta) => `${inst}\u0001${face.id}`;
+
+export class AsmAnalyzeTool extends StudyTool<string> {
+  protected declare d: AsmAnalyzeDeps;
+  protected words = { gravity: "The direction in which gravity pulls, in the axes of the assembly (with held faces)", load: "the parts", held: "each part has" };
+  /** The face of each key. */
+  private faceOf = new Map<string, { inst: string; face: FaceMeta }>();
+  private settings = new Map<string, PartSettings>();
+  /** The part role a click gives, or null while clicks pick faces. */
+  private partPick: PartRole | null = null;
+  /** The part whose fields are open in the list. */
+  private openPart: string | null = null;
+  private gap = "0.05";
+  private hoverMark: { inst: string; face: FaceMeta | null; color: string } | null = null;
+  private notice = "";
+
+  constructor(d: AsmAnalyzeDeps) {
+    super(d);
+  }
+
+  /** The parts shown, each with its settings (made with the default role the first time the part is seen). */
+  private parts(): (StudyPart & { s: PartSettings })[] {
+    return this.d.asm.parts().map((p) => {
+      let s = this.settings.get(p.id);
+      if (!s) {
+        const cat = MATERIAL_LIBRARY.find((c) => c.materials.some((m) => m.name === p.material?.name));
+        const entry = cat?.materials.find((m) => m.name === p.material?.name);
+        s = {
+          role: defaultRole(p),
+          E: entry?.modulus ? String(entry.modulus) : "",
+          nu: String(cat ? (POISSON[cat.category] ?? 0.3) : 0.3),
+          density: p.material ? String(p.material.density) : "",
+          k: entry?.conductivity ? String(entry.conductivity) : "",
+          cte: entry?.cte !== undefined ? String(entry.cte) : "",
+          mass: "",
+          axial: "",
+          shear: "",
+        };
+        this.settings.set(p.id, s);
+      }
+      return { ...p, s };
+    });
+  }
+
+  private partOfInst(inst: string): (StudyPart & { s: PartSettings }) | undefined {
+    return this.parts().find((p) => p.placements.some((q) => q.id === inst));
+  }
+
+  /** Whether a face of a part with this role can take the face role. */
+  private allowed(part: PartRole, role: Role): boolean {
+    if (part === "solid") return true;
+    if (part === "rigid") return !THERMAL.includes(role);
+    return false;
+  }
+
+  protected leave(): void {
+    this.hoverMark = null;
+    this.d.viewer.dom.style.cursor = "";
+  }
+
+  protected chooseRole(r: Role): void {
+    this.partPick = null;
+    super.chooseRole(r);
+  }
+  protected roleOn(r: Role): boolean {
+    return this.partPick === null && super.roleOn(r);
+  }
+
+  /** The assembly changed: placements may be gone, so the faces of the study and the results are dropped. */
+  onAssemblyChange(): void {
+    if (!this.active) return;
+    this.dropStudy();
+    this.faceOf.clear();
+    this.paintFaces();
+    this.render();
+  }
+
+  hover(cx: number, cy: number): void {
+    if (this.result) return;
+    let mark: typeof this.hoverMark = null;
+    if (this.partPick) {
+      const inst = this.d.asm.instanceAt(cx, cy);
+      if (inst) mark = { inst, face: null, color: PART_COLOR[this.partPick] || "#8fa3bf" };
+    } else {
+      const hit = this.d.asm.faceAt(cx, cy);
+      const part = hit && this.partOfInst(hit.inst);
+      if (hit && part && this.allowed(part.s.role, this.role)) mark = { inst: hit.inst, face: hit.face, color: ROLE_COLOR[this.role] };
+    }
+    const same = mark?.inst === this.hoverMark?.inst && mark?.face?.id === this.hoverMark?.face?.id && mark?.color === this.hoverMark?.color;
+    this.hoverMark = mark;
+    this.d.viewer.dom.style.cursor = mark ? "pointer" : "";
+    if (!same) this.paintFaces();
+  }
+
+  async clickAt(cx: number, cy: number): Promise<void> {
+    if (this.result || this.running) return;
+    if (this.partPick) {
+      const inst = this.d.asm.instanceAt(cx, cy);
+      const part = inst ? this.partOfInst(inst) : undefined;
+      if (part) this.setRole(part.id, this.partPick);
+      return;
+    }
+    const hit = this.d.asm.faceAt(cx, cy);
+    if (!hit) return;
+    const part = this.partOfInst(hit.inst);
+    if (!part) return;
+    if (!this.allowed(part.s.role, this.role)) {
+      this.notice =
+        part.s.role === "out" ? `${part.name} is left out of the study.` : part.s.role === "spring" ? `${part.name} is a spring: its faces take no role.` : `${part.name} is rigid: the heat study runs in the elastic parts.`;
+      this.render();
+      return;
+    }
+    this.notice = "";
+    const key = faceKey(hit.inst, hit.face);
+    this.faceOf.set(key, hit);
+    this.toggleFace(key);
+  }
+
+  /** Give a part a role; faces of its placements that the role does not allow leave the study. */
+  setRole(partId: string, role: PartRole): void {
+    const part = this.parts().find((p) => p.id === partId);
+    if (!part) return;
+    part.s.role = role;
+    const mine = new Set(part.placements.map((q) => q.id));
+    for (const [r, set] of Object.entries(this.faces) as [Role, Set<string>][])
+      for (const key of [...set]) if (mine.has(this.faceOf.get(key)!.inst) && !this.allowed(role, r)) set.delete(key);
+    this.notice = "";
+    this.error = "";
+    this.paintFaces();
+    this.render();
+  }
+
+  protected paintFaces(): void {
+    if (!this.active || this.result) {
+      this.d.asm.setMarks([]);
+      return;
+    }
+    const marks: { inst: string; face: FaceMeta | null; color: string }[] = [];
+    for (const p of this.parts()) if (p.s.role !== "solid") for (const q of p.placements) marks.push({ inst: q.id, face: null, color: PART_COLOR[p.s.role] });
+    for (const r of ["probe", "cool", "heat", "temp", "load", "hold"] as Role[])
+      for (const key of this.faces[r]) {
+        const f = this.faceOf.get(key);
+        if (f) marks.push({ inst: f.inst, face: f.face, color: ROLE_COLOR[r] });
+      }
+    if (this.hoverMark) marks.push(this.hoverMark);
+    // An empty list ends the marks of the study: the assembly's own marks come back. A study with nothing marked keeps one invisible mark.
+    this.d.asm.setMarks(marks.length ? marks : [{ inst: "", face: null, color: "#000000" }]);
+  }
+
+  protected box(): { min: V3; max: V3 } | null {
+    return this.d.asm.box();
+  }
+
+  protected autoSizeText(): string {
+    return "from the thickness of each part";
+  }
+
+  /** The parts in the study (not left out). */
+  private studied() {
+    return this.parts().filter((p) => p.s.role !== "out");
+  }
+
+  protected materialMissing(): string {
+    const parts = this.studied();
+    if (!parts.some((p) => p.s.role === "solid" || p.s.role === "rigid")) return "Make parts elastic or rigid: click a part role above, then the parts.";
+    const { mech, thermal } = this;
+    if (!(num(this.gap) >= 0)) return "Enter the distance at which parts touch.";
+    for (const p of parts) {
+      const s = p.s;
+      if (s.role === "solid") {
+        if (mech && !(num(s.E) > 0)) return `Enter Young's modulus of ${p.name}.`;
+        const nu = num(s.nu);
+        if (mech && !(nu >= 0 && nu < 0.5)) return `Poisson's ratio of ${p.name} lies between 0 and 0.5.`;
+        if (mech && this.gravity && !(num(s.density) > 0)) return `Gravity needs the density of ${p.name}.`;
+        if (thermal && !(num(s.k) > 0)) return `Enter the thermal conductivity of ${p.name}.`;
+        if (thermal && mech && !(num(s.cte) >= 0)) return `Enter the thermal expansion of ${p.name}.`;
+      }
+      if (s.role === "rigid" && mech && this.gravity && !(num(s.mass) >= 0) && !(num(s.density) > 0)) return `Gravity needs the mass of ${p.name}.`;
+      if (s.role === "spring" && mech && !(num(s.axial) > 0 && num(s.shear) > 0) && !(num(s.E) > 0)) return `Enter the stiffness of the spring ${p.name}.`;
+    }
+    return "";
+  }
+
+  /** The buttons of the part roles under those of the faces. */
+  protected roleButtons(): HTMLElement[] {
+    const rows = super.roleButtons();
+    const btn = (r: PartRole, label: string, title: string) =>
+      h(
+        "button",
+        { class: `ferole${this.partPick === r ? " on" : ""}`, title, onclick: () => { this.partPick = r; this.notice = ""; this.render(); } },
+        h("span", { class: "feswatch", style: r === "solid" ? "border: 1px solid var(--line)" : `background: ${PART_COLOR[r]}` }),
+        label,
+      );
+    rows.push(
+      h("div", { class: "mnote" }, "Click parts to make them"),
+      h(
+        "div",
+        { class: "feroles" },
+        btn("solid", "Elastic", "Clicked parts are meshed and bend; elastic parts that touch are bonded where they touch"),
+        btn("rigid", "Rigid", "Clicked parts move as a whole, carrying the parts they touch (a lens, a camera); rigid parts that touch move as one"),
+      ),
+      h(
+        "div",
+        { class: "feroles" },
+        btn("spring", "Spring", "Clicked parts join the parts on their two sides with a stiffness along the line between the sides and across it (a rubber mount)"),
+        btn("out", "Leave out", "Clicked parts take no part in the study"),
+      ),
+    );
+    if (this.notice) rows.push(h("div", { class: "mnote" }, this.notice));
+    return rows;
+  }
+
+  /** The parts, each with its role; the fields of the open part. */
+  protected materialRows(): HTMLElement[] {
+    const order: PartRole[] = ["solid", "rigid", "spring", "out"];
+    const parts = this.parts().sort((a, b) => order.indexOf(a.s.role) - order.indexOf(b.s.role) || a.name.localeCompare(b.name));
+    const list = h("div", { class: "feparts" });
+    const { mech, thermal } = this;
+    for (const p of parts) {
+      const s = p.s;
+      const sel = h("select", { class: "fefield", title: "The role of the part in the study" }, ...order.map((r) => h("option", { value: r, selected: r === s.role }, PART_WORD[r])));
+      sel.addEventListener("change", () => this.setRole(p.id, sel.value as PartRole));
+      const open = this.openPart === p.id;
+      const name = h(
+        "button",
+        { class: "fepart", title: open ? "Close the values of the part" : "The values of the part in the study", onclick: () => { this.openPart = open ? null : p.id; this.render(); } },
+        h("span", { class: "feswatch", style: s.role === "solid" ? "border: 1px solid var(--line)" : `background: ${PART_COLOR[s.role]}` }),
+        h("span", { class: "fepname" }, p.placements.length > 1 ? `${p.name} ×${p.placements.length}` : p.name),
+      );
+      list.append(h("div", { class: "mrow" }, name, sel));
+      if (!open || s.role === "out") continue;
+      const f = (label: string, key: Exclude<keyof PartSettings, "role">, title: string, placeholder = "") => {
+        const el = this.field(s[key], (v) => (s[key] = v), title);
+        if (placeholder) el.placeholder = placeholder;
+        return this.line(label, el);
+      };
+      if (p.material) list.append(h("div", { class: "mnote" }, p.material.name));
+      if (s.role === "solid") {
+        if (mech || !thermal) {
+          list.append(f("Young's modulus, GPa", "E", "Young's modulus, GPa"), f("Poisson's ratio", "nu", "Poisson's ratio"), f("density, g/cm³", "density", "Density, g/cm³: the mass for gravity"));
+        }
+        if (thermal) list.append(f("conductivity, W/(m·K)", "k", "Thermal conductivity, W/(m·K)"));
+        if (thermal && mech) list.append(f("expansion, 10⁻⁶/K", "cte", "Linear thermal expansion, 10⁻⁶ per kelvin"));
+      } else if (s.role === "rigid") {
+        const fromDensity = num(s.density) > 0 && p.volume > 0 ? (num(s.density) * p.volume) / 1e6 : NaN;
+        list.append(f("mass, kg", "mass", "The mass of one placement of the part, kg. Empty: from the density and the volume", Number.isFinite(fromDensity) ? fmtSet([fromDensity])[0] : ""));
+      } else if (s.role === "spring") {
+        list.append(
+          f("along, N/mm", "axial", "The stiffness along the line between the two sides of the spring, N/mm. Empty: Young's modulus times the volume over the length squared", num(s.E) > 0 ? "from E" : ""),
+          f("across, N/mm", "shear", "The stiffness across the line between the two sides, N/mm. Empty: a third of the stiffness along the line", num(s.E) > 0 ? "from E" : ""),
+        );
+        if (!(num(s.axial) > 0)) list.append(f("Young's modulus, GPa", "E", "Young's modulus of the spring's material, GPa, for the stiffness when none is given"));
+      }
+    }
+    return [h("div", { class: "mnote" }, "Parts"), list, this.line("parts touch within, mm", this.field(this.gap, (v) => (this.gap = v), "Parts this close or closer touch: they are bonded, carried or joined there"))];
+  }
+
+  protected async run(): Promise<ShownResult> {
+    const parts = this.studied();
+    const t0 = performance.now();
+    await this.d.asm.prepare(parts.map((p) => p.id));
+    // The faces of the study, part by part.
+    const instPart = new Map<string, number>();
+    const placements: AsmStudy["placements"] = [];
+    const placeIndex = new Map<string, number>();
+    parts.forEach((p, k) => {
+      for (const q of p.placements) {
+        instPart.set(q.id, k);
+        placeIndex.set(q.id, placements.length);
+        placements.push({ name: q.name, part: k, pos: q.pos, quat: q.quat });
+      }
+    });
+    const wanted: { inst: string; face: FaceMeta }[][] = parts.map(() => []);
+    const slot = new Map<string, number>(); // face key to its place in wanted[part]
+    for (const set of Object.values(this.faces))
+      for (const key of set) {
+        const f = this.faceOf.get(key);
+        const k = f ? instPart.get(f.inst) : undefined;
+        if (!f || k === undefined) throw new Error("A face of the study is on a part no longer in the study: clear the faces and pick them again");
+        const pk = `${k}\u0001${f.face.id}`;
+        if (!slot.has(pk)) {
+          slot.set(pk, wanted[k].length);
+          wanted[k].push(f);
+        }
+      }
+    const got = await this.d.kernel.feAsmInput(parts.map((p, k) => ({ key: p.id, name: p.name, faces: wanted[k].map((w) => ({ type: w.face.type, c: w.face.c, n: w.face.n, area: w.face.area, axis: w.face.axis })) })));
+    const at = (key: string): AsmFace => {
+      const f = this.faceOf.get(key)!;
+      const k = instPart.get(f.inst)!;
+      return { at: placeIndex.get(f.inst)!, face: got[k].places[slot.get(`${k}\u0001${f.face.id}`)!] };
+    };
+    const list = (s: Set<string>) => [...s].map(at);
+    const f = this.faces;
+    const mech = this.mech;
+    const thermal = this.thermal;
+    const value = (x: string) => (num(x) > 0 ? num(x) : undefined);
+    const study: AsmStudy = {
+      parts: parts.map((p, k): AsmPartStudy => {
+        const s = p.s;
+        const base = { key: p.id, name: p.name, brep: got[k].brep, role: s.role as AsmPartStudy["role"], density: value(s.density) };
+        if (s.role === "solid") {
+          const auto = autoSizeOf(p);
+          return { ...base, E: num(s.E) * 1000, nu: num(s.nu), size: this.size ?? auto, conductivity: value(s.k), expansion: num(s.cte) || 0 };
+        }
+        if (s.role === "rigid") return { ...base, mass: num(s.mass) >= 0 ? num(s.mass) : undefined };
+        return { ...base, E: value(s.E) ? num(s.E) * 1000 : undefined, axial: value(s.axial), shear: value(s.shear) };
+      }),
+      placements,
+      gap: num(this.gap),
+      gravity: this.gravityVector(),
+      fixed: mech ? list(f.hold) : [],
+      loads: mech && f.load.size && this.force.some((x) => x !== 0) ? [{ faces: list(f.load), force: this.force.slice() as V3 }] : [],
+      probes: [...f.probe].map((key) => [at(key)]),
+      heat: thermal
+        ? {
+            ref: num(this.ref) || 0,
+            temps: f.temp.size ? [{ faces: list(f.temp), T: num(this.tempT) }] : [],
+            heats: f.heat.size ? [{ faces: list(f.heat), power: num(this.power) }] : [],
+            cools: f.cool.size ? [{ faces: list(f.cool), h: num(this.filmH), T: num(this.air) }] : [],
+            coolRest: this.coolRest ? { h: num(this.filmH), T: num(this.air) } : null,
+          }
+        : null,
+    };
+    const r = await this.d.kernel.feAsmSolve(study);
+    return { ...r, wall: performance.now() - t0 };
+  }
+
+  protected extraResultRows(): HTMLElement[] {
+    const r = this.result!;
+    const row = (label: string, text: string, title?: string) => h("div", { class: "mrow", title }, h("span", { class: "mlab" }, label), h("span", { class: "mval" }, text));
+    const rows: HTMLElement[] = [];
+    if (r.model) {
+      const m = r.model;
+      const words = [`${m.solids} elastic`, m.bodies ? `${m.bodies} rigid bod${m.bodies === 1 ? "y" : "ies"}` : "", m.springs ? `${m.springs} spring${m.springs === 1 ? "" : "s"}` : ""].filter(Boolean);
+      rows.push(row("model", words.join(", "), `${m.bonded.toLocaleString("en-US")} nodes bonded where elastic parts touch. Rigid parts that touch count as one body, with the joints at the sides of the springs.`));
+    }
+    if (r.springs?.length) {
+      const ks = r.springs.map((s) => s.axial);
+      const lo = Math.min(...ks), hi = Math.max(...ks);
+      const text = lo === hi ? `${fmtNum(lo, 3)} N/mm` : `${fmtNum(lo, 3)} to ${fmtNum(hi, 3)} N/mm`;
+      const ground = r.springs.filter((s) => s.ground).length;
+      rows.push(row("springs, along", text, ground ? `${ground} of the springs touch parts on one side only: their other side is held` : "The stiffness of the springs along the line between their two sides"));
+    }
+    return rows;
+  }
+
+  /** Settings for the tests and for Claude: also the role and the values of a part, and the distance at which parts touch. */
+  set(o: Parameters<StudyTool<string>["set"]>[0] & { gap?: number; part?: { id: string; role?: PartRole; E?: number; nu?: number; density?: number; conductivity?: number; expansion?: number; mass?: number; axial?: number; shear?: number } }): void {
+    if (o.gap !== undefined) this.gap = String(o.gap);
+    if (o.part) {
+      this.parts();
+      const s = this.settings.get(o.part.id);
+      if (s) {
+        const text: [keyof NonNullable<typeof o.part>, Exclude<keyof PartSettings, "role">][] = [
+          ["E", "E"],
+          ["nu", "nu"],
+          ["density", "density"],
+          ["conductivity", "k"],
+          ["expansion", "cte"],
+          ["mass", "mass"],
+          ["axial", "axial"],
+          ["shear", "shear"],
+        ];
+        for (const [from, to] of text) if (o.part[from] !== undefined) s[to] = String(o.part[from]);
+        if (o.part.role) this.setRole(o.part.id, o.part.role);
+      }
+    }
+    super.set(o);
+  }
+
+  /** A face of a placement, by the face's metadata, for the tests and for Claude. */
+  faceOn(inst: string, face: FaceMeta, role: Role = this.role): void {
+    const key = faceKey(inst, face);
+    this.faceOf.set(key, { inst, face });
+    this.toggleFace(key, role);
+  }
+
+  /** The parts with their roles, for the tests. */
+  partRoles(): { id: string; name: string; role: PartRole }[] {
+    return this.parts().map((p) => ({ id: p.id, name: p.name, role: p.s.role }));
+  }
+}

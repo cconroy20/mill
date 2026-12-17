@@ -589,6 +589,10 @@ body.sketching #tools { display: none; }
 #fepanel .febar { height: 10px; border-radius: 3px; }
 #fepanel .feends { display: flex; justify-content: space-between; color: var(--muted); font-variant-numeric: tabular-nums; margin-top: 2px; }
 #fepanel .fefoot { display: flex; margin-top: 6px; }
+#fepanel .feparts { max-height: 240px; overflow-y: auto; margin: 0 -2px 4px; padding: 0 2px; }
+#fepanel .fepart { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1; border: 0; background: transparent; padding: 0 4px; height: 24px; border-radius: 5px; cursor: pointer; font: inherit; color: var(--text); text-align: left; }
+#fepanel .fepart:hover { background: var(--hover); }
+#fepanel .fepname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Hole tool */
 .hole-ring { fill: rgba(245, 159, 0, 0.12); stroke: #f08c00; stroke-width: 1.8; }
 .hole-ring.thin { fill: none; stroke-width: 1.2; }

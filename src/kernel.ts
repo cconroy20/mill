@@ -1,5 +1,6 @@
 // Main-thread client for the engine worker.
-import type { FEStudy, StudyResult } from "./fekernel.ts";
+import type { AsmStudy, AsmStudyResult, FEStudy, StudyResult } from "./fekernel.ts";
+import type { FaceMeta } from "./engine.ts";
 import type { RecognizedHole } from "./recognized.ts";
 import type { Clearance, Overlap, SplitStep } from "./asmkernel.ts";
 import type { Quat } from "./assembly.ts";
@@ -494,6 +495,18 @@ export class Kernel {
   async feSolve(study: FEStudy): Promise<StudyResult> {
     await this.link;
     return this.once("feSolve", study, this.onceLimit ?? 30 * 60000, this.onceMemory);
+  }
+  /**
+   * The solids of the parts of an assembly study as BREP files, and the place of each picked face in its solid's
+   * list of faces (fekernel.ts). The parts must have been built with their solids (buildPartMain).
+   */
+  feAsmInput(parts: { key: string; name: string; faces: Pick<FaceMeta, "type" | "c" | "n" | "area" | "axis">[] }[]): Promise<{ key: string; brep: string; places: number[] }[]> {
+    return this.call("feAsmInput", { parts });
+  }
+  /** A finite-element study of an assembly (fekernel.ts), on a kernel of its own as feSolve. */
+  async feAsmSolve(study: AsmStudy): Promise<AsmStudyResult> {
+    await this.link;
+    return this.once("feAsmSolve", study, this.onceLimit ?? 60 * 60000, this.onceMemory);
   }
   exportSTEP(): Promise<ArrayBuffer> {
     return this.call("exportSTEP");

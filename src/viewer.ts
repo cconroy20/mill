@@ -944,6 +944,7 @@ export class Viewer {
     this.lastResult = result;
     this.capMesh = null;
     this.partGroup.clear();
+    this.studyMesh?.parent?.remove(this.studyMesh);
     this.studyMesh?.geometry.dispose();
     this.studyMesh = null;
     this.mesh?.geometry.dispose();
@@ -1075,21 +1076,24 @@ export class Viewer {
 
   private drawStudyMesh(): void {
     if (this.studyMesh) {
-      this.partGroup.remove(this.studyMesh);
+      this.studyMesh.parent?.remove(this.studyMesh);
       this.studyMesh.geometry.dispose();
       (this.studyMesh.material as THREE.Material).dispose();
       this.studyMesh = null;
     }
     const d = this.studyData;
-    for (const c of this.partGroup.children) {
-      if (d && c.visible) {
-        c.visible = false;
-        c.userData.studyHid = true;
-      } else if (!d && c.userData.studyHid) {
-        c.visible = true;
-        delete c.userData.studyHid;
+    // The results show in place of the part, or of the placed parts of an assembly.
+    const host = this.asmGroup.visible ? this.asmGroup : this.partGroup;
+    for (const g of [this.partGroup, this.asmGroup])
+      for (const c of g.children) {
+        if (d && g === host && c.visible) {
+          c.visible = false;
+          c.userData.studyHid = true;
+        } else if ((!d || g !== host) && c.userData.studyHid) {
+          c.visible = true;
+          delete c.userData.studyHid;
+        }
       }
-    }
     this.needsRender = true;
     this.dirty = true;
     if (!d) return;
@@ -1111,7 +1115,7 @@ export class Viewer {
     mat.clippingPlanes = this.activeClip();
     this.studyMesh = new THREE.Mesh(geom, mat);
     this.studyMesh.raycast = () => {};
-    this.partGroup.add(this.studyMesh);
+    host.add(this.studyMesh);
   }
 
   /** The clipping planes in force: none while the part is shown as a ghost behind a sketch. */
@@ -2854,6 +2858,8 @@ export class Viewer {
     this.applyLighting();
     this.fillPlaced(this.asmGroup, items ?? [], false, this.placed);
     this.dropUnusedGeometry();
+    // Results of an analysis showing: the placed parts made again stay hidden under them.
+    if (this.studyData) this.drawStudyMesh();
     const box = items ? this.placedBox() : null;
     if (box) {
       const d = box.getSize(new THREE.Vector3()).length();

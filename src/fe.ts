@@ -11,6 +11,8 @@
 import type { V3 } from "./model.ts";
 import { conjugateGradient, multigrid } from "./fesolve.ts";
 import type { CSR } from "./fesolve.ts";
+import { TW, addBlock, addElement, addNodeForce, blockPattern, blocksOf, expand, nearNull, reduce, slotOf, springBlocks, supportForces } from "./felinks.ts";
+import type { Links } from "./felinks.ts";
 
 /** A mesh of quadratic tetrahedra with its boundary triangles. */
 export interface FEMesh {
@@ -22,6 +24,8 @@ export interface FEMesh {
   tris: Int32Array;
   /** The surface (gmsh's tag of the face) of each boundary triangle. */
   triSurface: Int32Array;
+  /** A model of several parts: the part of each tetrahedron (FESetup.parts and HeatSetup.parts give their materials). */
+  part?: Int32Array;
 }
 
 /** Read a mesh in gmsh's MSH 2.2 text format: the 10-node tetrahedra and the 6-node triangles of the boundary. */
@@ -265,6 +269,17 @@ export interface FESetup {
   tol?: number;
   /** Settings of the multigrid (fesolve.ts), for tests. */
   multigrid?: { theta?: number; sweeps?: number; gamma?: number };
+  /**
+   * A model of several parts (mesh.part): the material of each part, which takes the place of E, nu, density and the
+   * expansion of `thermal`. Expansion α per kelvin.
+   */
+  parts?: { E: number; nu: number; density: number; alpha?: number }[];
+  /** How the parts are joined: ties of bonded faces, rigid bodies, springs (felinks.ts). */
+  links?: Links;
+  /** Forces on rigid bodies (links.rigid), N, each at a point. */
+  rigidLoads?: { body: number; force: V3; at: V3 }[];
+  /** The names of the parts and of the rigid bodies, for the messages. */
+  names?: { parts: string[]; rigid: string[] };
 }
 
 /** The motion of a group of faces, fitted as a rigid body by least squares. */
@@ -302,6 +317,8 @@ export interface FEResult {
   load: V3;
   reaction: V3;
   probes: ProbeResult[];
+  /** The motion of each rigid body: of its reference point (mm) and its turn (radians). */
+  rigid: { displacement: V3; rotation: V3; center: V3 }[];
   /** The boundary for display: linear triangles over the surface nodes, with each node's displacement (mm) and von Mises stress (MPa). */
   surface: DisplaySurface;
 }
@@ -320,81 +337,92 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
   const { nodes, tets } = mesh;
   const nn = nodes.length / 3;
   const ne = tets.length / 10;
-  const { E, nu } = setup;
-  const lambda = (E * nu) / ((1 + nu) * (1 - 2 * nu));
-  const mu = E / (2 * (1 + nu));
-  const rho = setup.density * 1e-9; // g/cm³ to t/mm³
+  const links = setup.links ?? {};
+  const rigid = links.rigid ?? [];
+  const springs = links.springs ?? [];
+  const th = setup.thermal;
+  // The material of each part (one part unless the mesh names the part of each element).
+  const mats = setup.parts ?? [{ E: setup.E, nu: setup.nu, density: setup.density, alpha: th?.alpha }];
+  const partOf = mesh.part;
+  const lam = mats.map((m) => (m.E * m.nu) / ((1 + m.nu) * (1 - 2 * m.nu)));
+  const muOf = mats.map((m) => m.E / (2 * (1 + m.nu)));
+  const rhoOf = mats.map((m) => m.density * 1e-9); // g/cm³ to t/mm³
+  // The thermal strain α ΔT in all three directions gives the stress −(3λ + 2μ) α ΔT on each axis.
+  const betaOf = mats.map((m, p) => (th ? (3 * lam[p] + 2 * muOf[p]) * (m.alpha ?? th.alpha) : 0));
   for (const s of setup.fixed) if (!mesh.triSurface.includes(s)) throw new Error(`surface ${s} is not in the mesh`);
-  if (!setup.fixed.length) throw new Error("no face is held fixed");
+  if (!setup.fixed.length && !rigid.some((r) => r.held) && !springs.some((s) => s.b < 0)) throw new Error("no face is held fixed");
 
-  // The unknowns: three for each node that is not held.
-  const fixedNodes = surfaceNodes(mesh, new Set(setup.fixed));
-  const free = new Int32Array(nn).fill(-1);
-  let nf = 0;
-  for (let i = 0; i < nn; i++) if (!fixedNodes.has(i)) free[i] = nf++;
-  const n = nf * 3;
+  // The unknowns: three for each node that is neither held, tied nor carried by a rigid body; six for each rigid body.
+  const held = new Uint8Array(nn);
+  for (const i of surfaceNodes(mesh, new Set(setup.fixed))) held[i] = 1;
+  checkConnected(mesh, held, links, setup.names);
+  const red = reduce(nodes, 3, held, links);
+  const n = red.start[red.blocks];
   if (!n) throw new Error("all nodes are held fixed");
 
-  // The neighbors of each free node among the free nodes, from the tetrahedra around it.
+  // The blocks that couple: those of the nodes of each element, and the two bodies of each spring.
   onStep?.("assemble");
-  const { nbPtr, nb } = nodePattern(tets, nn, free, nf);
-  // Row 3f + i holds three entries for each neighbor of node f.
-  const ptr = new Int32Array(n + 1);
-  for (let f = 0; f < nf; f++) {
-    const len = 3 * (nbPtr[f + 1] - nbPtr[f]);
-    for (let i = 0; i < 3; i++) ptr[3 * f + i + 1] = ptr[3 * f + i] + len;
+  const cliquePtr = new Int32Array(ne + springs.length + 1);
+  const cl: number[] = [];
+  const buf: number[] = [];
+  for (let e = 0; e < ne; e++) {
+    buf.length = 0;
+    for (let a = 0; a < 10; a++) blocksOf(red, tets[e * 10 + a], buf);
+    for (let k = 0; k < buf.length; k++) if (buf.indexOf(buf[k]) === k) cl.push(buf[k]);
+    cliquePtr[e + 1] = cl.length;
   }
-  const col = new Int32Array(ptr[n]);
-  for (let f = 0; f < nf; f++) {
-    for (let i = 0; i < 3; i++) {
-      let p = ptr[3 * f + i];
-      for (let k = nbPtr[f]; k < nbPtr[f + 1]; k++) for (let j = 0; j < 3; j++) col[p++] = 3 * nb[k] + j;
-    }
-  }
-  const val = new Float64Array(ptr[n]);
+  springs.forEach((s, k) => {
+    for (const b of [s.a, s.b]) if (b >= 0 && red.rigidBlock[b] >= 0) cl.push(red.rigidBlock[b]);
+    cliquePtr[ne + k + 1] = cl.length;
+  });
+  const bm = blockPattern(red, cliquePtr, Int32Array.from(cl));
+  const { ptr, val } = bm.A;
   const rhs = new Float64Array(n);
-  const find = (fa: number, fb: number): number => findNeighbor(nbPtr, nb, fa, fb);
+  // The forces at each node: fNode all of them (gravity, faces, thermal), fExt those applied from outside (for the reactions).
+  const fNode = new Float64Array(nn * 3);
+  const fExt = new Float64Array(nn * 3);
 
   const gq = QUAD.map(() => new Float64Array(30));
   const wq = new Float64Array(4);
   const Ke = new Float64Array(30 * 30);
   const slot = new Int32Array(100);
+  const own = red.own;
   let volume = 0;
+  let meshMass = 0; // t
   const grav = setup.gravity;
-  const th = setup.thermal;
-  // The thermal strain α ΔT in all three directions gives the stress −(3λ + 2μ) α ΔT on each axis.
-  const beta = th ? (3 * lambda + 2 * mu) * th.alpha : 0;
   const dT = (e: number, N: Float64Array): number => {
     let t = 0;
     for (let a = 0; a < 10; a++) t += N[a] * th!.T[tets[e * 10 + a]];
     return t - th!.ref;
   };
   for (let e = 0; e < ne; e++) {
+    const p = partOf ? partOf[e] : 0;
+    const lambda = lam[p], mu = muOf[p], rho = rhoOf[p], beta = betaOf[p];
     for (let q = 0; q < 4; q++) {
       const det = gradients(nodes, tets, e, QUAD[q].dN, gq[q]);
       if (!(det > 0)) throw new Error("the mesh has an inverted element: try a finer mesh");
       wq[q] = det * TET_W;
       volume += wq[q];
-      if (th) {
+      meshMass += rho * wq[q];
+      if (th && beta) {
         // The force of the thermal strain on each node: ∫ (3λ + 2μ) α ΔT ∇N_a.
         const s = beta * dT(e, QUAD[q].N) * wq[q];
         const G = gq[q];
         for (let a = 0; a < 10; a++) {
-          const fa = free[tets[e * 10 + a]];
-          if (fa < 0) continue;
-          rhs[3 * fa] += s * G[a * 3];
-          rhs[3 * fa + 1] += s * G[a * 3 + 1];
-          rhs[3 * fa + 2] += s * G[a * 3 + 2];
+          const v = tets[e * 10 + a] * 3;
+          fNode[v] += s * G[a * 3];
+          fNode[v + 1] += s * G[a * 3 + 1];
+          fNode[v + 2] += s * G[a * 3 + 2];
         }
       }
       if (grav) {
         for (let a = 0; a < 10; a++) {
-          const fa = free[tets[e * 10 + a]];
-          if (fa < 0) continue;
+          const v = tets[e * 10 + a] * 3;
           const s = QUAD[q].N[a] * wq[q] * rho;
-          rhs[3 * fa] += s * grav[0];
-          rhs[3 * fa + 1] += s * grav[1];
-          rhs[3 * fa + 2] += s * grav[2];
+          for (let c = 0; c < 3; c++) {
+            fNode[v + c] += s * grav[c];
+            fExt[v + c] += s * grav[c];
+          }
         }
       }
     }
@@ -422,21 +450,32 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
         }
       }
     }
+    // Most elements have only free and held nodes; the others go through the terms of their nodes.
+    let plain = true;
+    for (let a = 0; a < 10 && plain; a++) {
+      const v = tets[e * 10 + a];
+      if (own[v] < 0 && red.kind[v] !== 1) plain = false;
+    }
+    if (!plain) {
+      addElement(bm, red, tets.subarray(e * 10, e * 10 + 10), 10, Ke, rhs);
+      continue;
+    }
     for (let a = 0; a < 10; a++) {
-      const fa = free[tets[e * 10 + a]];
+      const fa = own[tets[e * 10 + a]];
       for (let b = 0; b < 10; b++) {
-        const fb = free[tets[e * 10 + b]];
-        slot[a * 10 + b] = fa >= 0 && fb >= 0 ? find(fa, fb) : -1;
+        const fb = own[tets[e * 10 + b]];
+        slot[a * 10 + b] = fa >= 0 && fb >= 0 ? slotOf(bm, fa, fb) : -1;
       }
     }
     for (let a = 0; a < 10; a++) {
-      const fa = free[tets[e * 10 + a]];
+      const fa = own[tets[e * 10 + a]];
       if (fa < 0) continue;
       for (let b = 0; b < 10; b++) {
         const k = slot[a * 10 + b];
         if (k < 0) continue;
+        const off = bm.colOff[k];
         for (let i = 0; i < 3; i++) {
-          const base = ptr[3 * fa + i] + 3 * k;
+          const base = ptr[red.start[fa] + i] + off;
           const row = (a * 3 + i) * 30 + b * 3;
           val[base] += Ke[row];
           val[base + 1] += Ke[row + 1];
@@ -445,24 +484,11 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
       }
     }
   }
-  const mass = rho * volume * 1000; // t to kg
+  const rigidMass = rigid.reduce((s, r) => s + r.mass, 0);
+  const mass = (meshMass + rigidMass) * 1000; // t to kg
 
   // Forces on faces, spread evenly over their area.
-  const applied: V3 = grav ? [rho * volume * grav[0], rho * volume * grav[1], rho * volume * grav[2]] : [0, 0, 0];
-  const nodeLoad = new Float64Array(nn * 3); // the applied nodal forces, for the reactions
-  if (grav) {
-    for (let e = 0; e < ne; e++) {
-      for (let q = 0; q < 4; q++) {
-        const det = gradients(nodes, tets, e, QUAD[q].dN, gq[0]);
-        for (let a = 0; a < 10; a++) {
-          const v = tets[e * 10 + a];
-          if (free[v] >= 0) continue;
-          const s = QUAD[q].N[a] * det * TET_W * rho;
-          for (let c = 0; c < 3; c++) nodeLoad[v * 3 + c] += s * grav[c];
-        }
-      }
-    }
-  }
+  const applied: V3 = grav ? [(meshMass + rigidMass) * grav[0], (meshMass + rigidMass) * grav[1], (meshMass + rigidMass) * grav[2]] : [0, 0, 0];
   for (const load of setup.loads) {
     const set = new Set(load.surfaces);
     let area = 0;
@@ -476,96 +502,124 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
       for (let q = 0; q < 3; q++) {
         const { area: dA, N } = triPoint(nodes, mesh.tris, t, q);
         for (let a = 0; a < 6; a++) {
-          const v = mesh.tris[t * 6 + a];
-          const fa = free[v];
+          const v = mesh.tris[t * 6 + a] * 3;
           for (let c = 0; c < 3; c++) {
-            const f = N[a] * dA * tr[c];
-            if (fa >= 0) rhs[3 * fa + c] += f;
-            else nodeLoad[v * 3 + c] += f;
+            fNode[v + c] += N[a] * dA * tr[c];
+            fExt[v + c] += N[a] * dA * tr[c];
           }
         }
       }
     }
   }
-  const A: CSR = { n, m: n, ptr, col, val };
+  const f3 = new Float64Array(3);
+  for (let i = 0; i < nn; i++) {
+    f3[0] = fNode[i * 3];
+    f3[1] = fNode[i * 3 + 1];
+    f3[2] = fNode[i * 3 + 2];
+    if (f3[0] || f3[1] || f3[2]) addNodeForce(red, i, f3, rhs);
+  }
+  // The rigid bodies: their weight at the reference point, and forces at points of the bodies.
+  rigid.forEach((r, k) => {
+    const b = red.rigidBlock[k];
+    if (b < 0 || !grav) return;
+    for (let c = 0; c < 3; c++) rhs[red.start[b] + c] += r.mass * grav[c];
+  });
+  for (const l of setup.rigidLoads ?? []) {
+    for (let c = 0; c < 3; c++) applied[c] += l.force[c];
+    const b = red.rigidBlock[l.body];
+    if (b < 0) continue;
+    const r = rigid[l.body];
+    const d: V3 = [l.at[0] - r.ref[0], l.at[1] - r.ref[1], l.at[2] - r.ref[2]];
+    const m = cross3(d, l.force);
+    for (let c = 0; c < 3; c++) {
+      rhs[red.start[b] + c] += l.force[c];
+      rhs[red.start[b] + 3 + c] += m[c];
+    }
+  }
+  // The springs.
+  const springK = springs.map((s) => {
+    const A = red.rigidBlock[s.a];
+    const B = s.b >= 0 ? red.rigidBlock[s.b] : -1;
+    const sb = springBlocks(s, A >= 0 ? rigid[s.a].ref : null, B >= 0 ? rigid[s.b].ref : null);
+    if (sb.aa) addBlock(bm, red, A, A, sb.aa, 6, 6);
+    if (sb.bb) addBlock(bm, red, B, B, sb.bb, 6, 6);
+    if (sb.ab) {
+      addBlock(bm, red, A, B, sb.ab, 6, 6);
+      const ba = new Float64Array(TW * TW);
+      for (let i = 0; i < 6; i++) for (let j = 0; j < 6; j++) ba[i * TW + j] = sb.ab[j * TW + i];
+      addBlock(bm, red, B, A, ba, 6, 6);
+    }
+    return sb.K;
+  });
+  const A: CSR = bm.A;
   const t1 = performance.now();
 
   // The solution: conjugate gradients with the multigrid, the rigid-body motions as the near-null vectors.
   onStep?.("prepare");
-  let cx = 0, cy = 0, cz = 0;
-  for (let i = 0; i < nn; i++) {
-    cx += nodes[i * 3];
-    cy += nodes[i * 3 + 1];
-    cz += nodes[i * 3 + 2];
-  }
-  cx /= nn;
-  cy /= nn;
-  cz /= nn;
-  const B = new Float64Array(n * 6);
-  for (let i = 0; i < nn; i++) {
-    const f = free[i];
-    if (f < 0) continue;
-    const x = nodes[i * 3] - cx, y = nodes[i * 3 + 1] - cy, z = nodes[i * 3 + 2] - cz;
-    const rows = [
-      [1, 0, 0, 0, z, -y],
-      [0, 1, 0, -z, 0, x],
-      [0, 0, 1, y, -x, 0],
-    ];
-    for (let c = 0; c < 3; c++) B.set(rows[c], (3 * f + c) * 6);
-  }
-  const start = new Int32Array(nf + 1);
-  for (let f = 0; f <= nf; f++) start[f] = 3 * f;
-  const mg = multigrid(A, start, B, 6, setup.multigrid);
+  const nul = nearNull(red, nodes, rigid);
+  const mg = multigrid(A, red.start, nul.B, nul.k, setup.multigrid);
   const tSetup = performance.now();
   onStep?.("solve");
   const sol = conjugateGradient(A, rhs, (r, z) => mg.apply(r, z), setup.tol ?? 1e-8, 2000, (k, rel) => onStep?.("solve", k, rel));
   const t2 = performance.now();
 
-  // Results: displacements, reactions, stresses at the nodes, and the motion of the probed faces.
-  const u = new Float64Array(nn * 3);
-  for (let i = 0; i < nn; i++) {
-    const f = free[i];
-    if (f >= 0) for (let c = 0; c < 3; c++) u[i * 3 + c] = sol.x[3 * f + c];
-  }
-  const reaction: V3 = [0, 0, 0];
+  // Results: displacements, the motion of the rigid bodies, stresses at the nodes, the reactions and the probed faces.
+  const u = expand(red, nn, sol.x);
+  const bodies = rigid.map((r, k) => {
+    const b = red.rigidBlock[k];
+    const q = b >= 0 ? sol.x.subarray(red.start[b], red.start[b] + 6) : new Float64Array(6);
+    return { displacement: [q[0], q[1], q[2]] as V3, rotation: [q[3], q[4], q[5]] as V3, center: r.ref.slice() as V3 };
+  });
   const stressSum = new Float64Array(nn);
   const stressCount = new Int32Array(nn);
+  const fInt = new Float64Array(nn * 3); // ∫ σ ∇N_a: the force each node takes from the elements
   const ue = new Float64Array(30);
   for (let e = 0; e < ne; e++) {
+    const p = partOf ? partOf[e] : 0;
+    const lambda = lam[p], mu = muOf[p], beta = betaOf[p];
     for (let a = 0; a < 10; a++) for (let c = 0; c < 3; c++) ue[a * 3 + c] = u[tets[e * 10 + a] * 3 + c];
-    // The reaction at a held node is the force the element puts on it: K_e u_e at that node's rows.
-    let holds = false;
-    for (let a = 0; a < 10; a++) if (free[tets[e * 10 + a]] < 0) holds = true;
-    if (holds) {
-      for (let q = 0; q < 4; q++) {
-        const det = gradients(nodes, tets, e, QUAD[q].dN, gq[0]);
-        const G = gq[0];
-        const w = det * TET_W;
-        // The stress at the point, then the force on each held node: ∫ σ ∇N_a.
-        const s = stressAt(G, ue, lambda, mu, th ? beta * dT(e, QUAD[q].N) : 0);
-        for (let a = 0; a < 10; a++) {
-          if (free[tets[e * 10 + a]] >= 0) continue;
-          const ax = G[a * 3], ay = G[a * 3 + 1], az = G[a * 3 + 2];
-          reaction[0] += w * (s[0] * ax + s[3] * ay + s[5] * az);
-          reaction[1] += w * (s[3] * ax + s[1] * ay + s[4] * az);
-          reaction[2] += w * (s[5] * ax + s[4] * ay + s[2] * az);
-        }
+    for (let q = 0; q < 4; q++) {
+      const det = gradients(nodes, tets, e, QUAD[q].dN, gq[0]);
+      const G = gq[0];
+      const w = det * TET_W;
+      const s = stressAt(G, ue, lambda, mu, th && beta ? beta * dT(e, QUAD[q].N) : 0);
+      for (let a = 0; a < 10; a++) {
+        const v = tets[e * 10 + a] * 3;
+        const ax = G[a * 3], ay = G[a * 3 + 1], az = G[a * 3 + 2];
+        fInt[v] += w * (s[0] * ax + s[3] * ay + s[5] * az);
+        fInt[v + 1] += w * (s[3] * ax + s[1] * ay + s[4] * az);
+        fInt[v + 2] += w * (s[5] * ax + s[4] * ay + s[2] * az);
       }
     }
     for (let a = 0; a < 10; a++) {
       gradients(nodes, tets, e, AT_NODES[a].dN, gq[0]);
-      const s = stressAt(gq[0], ue, lambda, mu, th ? beta * (th.T[tets[e * 10 + a]] - th.ref) : 0);
+      const s = stressAt(gq[0], ue, lambda, mu, th && beta ? beta * (th.T[tets[e * 10 + a]] - th.ref) : 0);
       const vm = Math.sqrt(0.5 * ((s[0] - s[1]) ** 2 + (s[1] - s[2]) ** 2 + (s[2] - s[0]) ** 2) + 3 * (s[3] ** 2 + s[4] ** 2 + s[5] ** 2));
       const v = tets[e * 10 + a];
       stressSum[v] += vm;
       stressCount[v]++;
     }
   }
-  // The reaction balances the applied load less the share applied directly on held nodes.
-  let heldLoad: V3 = [0, 0, 0];
-  for (let i = 0; i < nn; i++) if (free[i] < 0) for (let c = 0; c < 3; c++) heldLoad[c] += nodeLoad[i * 3 + c];
-  heldLoad = heldLoad.map((x) => -x) as V3;
-  const reactionTotal: V3 = [reaction[0] + heldLoad[0], reaction[1] + heldLoad[1], reaction[2] + heldLoad[2]];
+  // The supports take the residual of the nodes they hold (internal less applied force), passed through ties and
+  // rigid bodies; a held rigid body also takes its own weight, and a spring to the ground its own force.
+  for (let k = 0; k < nn * 3; k++) fInt[k] -= fExt[k];
+  const reaction: V3 = [0, 0, 0];
+  for (const [s, f] of supportForces(red, nn, fInt)) {
+    for (let c = 0; c < 3; c++) reaction[c] += f[c];
+    if (s < nn) continue;
+    // A held rigid body: the support also carries the body's weight and the forces put on the body.
+    if (grav) for (let c = 0; c < 3; c++) reaction[c] -= rigid[s - nn].mass * grav[c];
+    for (const l of setup.rigidLoads ?? []) if (l.body === s - nn) for (let c = 0; c < 3; c++) reaction[c] -= l.force[c];
+  }
+  springs.forEach((s, k) => {
+    if (s.b >= 0) return;
+    const m = bodies[s.a];
+    const d: V3 = [s.at[0] - m.center[0], s.at[1] - m.center[1], s.at[2] - m.center[2]];
+    const tc = cross3(m.rotation, d);
+    const ua: V3 = [m.displacement[0] + tc[0], m.displacement[1] + tc[1], m.displacement[2] + tc[2]];
+    const K = springK[k];
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) reaction[i] -= K[i * 3 + j] * ua[j];
+  });
 
   let maxU = -1, maxUAt = 0, maxS = -1, maxSAt = 0;
   const stress = new Float64Array(nn);
@@ -602,10 +656,47 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
     maxDisplacement: { value: maxU, at: at(maxUAt) },
     maxStress: { value: maxS, at: at(maxSAt) },
     load: applied,
-    reaction: reactionTotal,
+    reaction,
     probes,
+    rigid: bodies,
     surface,
   };
+}
+
+const cross3 = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
+/**
+ * Each part of the model must reach a support (a held face, a held rigid body, a spring to the ground) through the
+ * parts and bodies it is joined to; a part that does not would be free to move. The names, where given, go in the message.
+ */
+function checkConnected(mesh: FEMesh, held: Uint8Array, links: Links, names?: { parts: string[]; rigid: string[] }): void {
+  let np = 1;
+  if (mesh.part) for (let e = 0; e < mesh.part.length; e++) np = Math.max(np, mesh.part[e] + 1);
+  const rigid = links.rigid ?? [];
+  const nr = rigid.length;
+  const up = Array.from({ length: np + nr + 1 }, (_, i) => i); // the last is the ground
+  const find = (i: number): number => (up[i] === i ? i : (up[i] = find(up[i])));
+  const join = (a: number, b: number) => {
+    up[find(a)] = find(b);
+  };
+  const G = np + nr;
+  const nodePart = new Int32Array(mesh.nodes.length / 3).fill(-1);
+  const ne = mesh.tets.length / 10;
+  for (let e = 0; e < ne; e++) for (let a = 0; a < 10; a++) nodePart[mesh.tets[e * 10 + a]] = mesh.part ? mesh.part[e] : 0;
+  for (let i = 0; i < held.length; i++) if (held[i] && nodePart[i] >= 0) join(nodePart[i], G);
+  for (const t of links.ties ?? []) for (const m of t.masters) if (nodePart[t.node] >= 0 && nodePart[m] >= 0) join(nodePart[t.node], nodePart[m]);
+  rigid.forEach((r, k) => {
+    if (r.held) join(np + k, G);
+    for (const i of r.nodes) if (nodePart[i] >= 0) join(np + k, nodePart[i]);
+  });
+  for (const s of links.springs ?? []) join(np + s.a, s.b >= 0 ? np + s.b : G);
+  const loose: string[] = [];
+  for (let p = 0; p < np; p++) if (find(p) !== find(G)) loose.push(names?.parts[p] ?? `part ${p + 1}`);
+  for (let k = 0; k < nr; k++) if (find(np + k) !== find(G)) loose.push(names?.rigid[k] ?? `rigid body ${k + 1}`);
+  if (loose.length) {
+    const list = loose.length > 4 ? `${loose.slice(0, 4).join(", ")} and ${loose.length - 4} more` : loose.join(", ");
+    throw new Error(np + nr > 1 ? `nothing holds ${list}: hold a face of it, or of a part it touches` : "no face is held fixed");
+  }
 }
 
 /** The boundary for display, with the fields at its nodes: the displacement (mm), the von Mises stress (MPa) and the temperature (°C). */
@@ -618,6 +709,8 @@ export interface DisplaySurface {
   displacement?: Float32Array;
   stress?: Float32Array;
   temperature?: Float32Array;
+  /** 1 at the vertices of rigid parts and springs, which have no stress or temperature (an assembly, fekernel.ts). */
+  plain?: Uint8Array;
 }
 
 /** Each 6-node boundary triangle as four linear ones over the boundary nodes, with the fields given (per mesh node). */
@@ -648,59 +741,6 @@ export function boundaryForDisplay(mesh: FEMesh, u: Float64Array | null, stress:
     out.triSurface.fill(mesh.triSurface[t], t * 4, t * 4 + 4);
   }
   return out;
-}
-
-/**
- * The neighbors of each free node among the free nodes, from the tetrahedra around the node: for free node f, the
- * sorted free indices nb[nbPtr[f]] to nb[nbPtr[f + 1] - 1]. `free` maps a node to its free index, or −1 for a held node.
- */
-export function nodePattern(tets: Int32Array, nn: number, free: Int32Array, nf: number): { nbPtr: Int32Array; nb: Int32Array } {
-  const ne = tets.length / 10;
-  const tetCount = new Int32Array(nn + 1);
-  for (let k = 0; k < tets.length; k++) tetCount[tets[k] + 1]++;
-  for (let i = 0; i < nn; i++) tetCount[i + 1] += tetCount[i];
-  const tetOf = new Int32Array(tets.length);
-  const fill = tetCount.slice(0, nn);
-  for (let e = 0; e < ne; e++) for (let k = 0; k < 10; k++) tetOf[fill[tets[e * 10 + k]]++] = e;
-  const nbPtr = new Int32Array(nf + 1);
-  const nbChunks: Int32Array[] = [];
-  const stamp = new Int32Array(nn).fill(-1);
-  const buf: number[] = [];
-  for (let i = 0; i < nn; i++) {
-    const fi = free[i];
-    if (fi < 0) continue;
-    buf.length = 0;
-    for (let p = tetCount[i]; p < tetCount[i + 1]; p++) {
-      const e = tetOf[p];
-      for (let k = 0; k < 10; k++) {
-        const j = tets[e * 10 + k];
-        if (free[j] >= 0 && stamp[j] !== i) {
-          stamp[j] = i;
-          buf.push(free[j]);
-        }
-      }
-    }
-    buf.sort((a, b) => a - b);
-    nbChunks.push(Int32Array.from(buf));
-    nbPtr[fi + 1] = nbPtr[fi] + buf.length;
-  }
-  const nb = new Int32Array(nbPtr[nf]);
-  nbChunks.forEach((c, fi) => nb.set(c, nbPtr[fi]));
-  return { nbPtr, nb };
-}
-
-/** The place of free node fb among the neighbors of free node fa (nodePattern). */
-export function findNeighbor(nbPtr: Int32Array, nb: Int32Array, fa: number, fb: number): number {
-  let lo = nbPtr[fa];
-  let hi = nbPtr[fa + 1] - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const v = nb[mid];
-    if (v === fb) return mid - nbPtr[fa];
-    if (v < fb) lo = mid + 1;
-    else hi = mid - 1;
-  }
-  throw new Error("the matrix lacks an entry");
 }
 
 /**

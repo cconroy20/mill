@@ -66,6 +66,7 @@ import { applyParams, evalParams, hasExprs, nameProblem, paramUses, renameParam 
 import { addConfig, removeConfig, syncConfig, useConfig } from "./configs.ts";
 import { MeasureTool } from "./measure.ts";
 import { AnalyzeTool } from "./feui.ts";
+import { AsmAnalyzeTool } from "./feasmui.ts";
 import { openDrawingDialog } from "./drawingui.ts";
 import { openFlatDialog } from "./flatui.ts";
 import { canMove, featureBlocks, moveBlock, moveFeature } from "./order.ts";
@@ -1093,6 +1094,7 @@ function setupViewportEvents(): void {
   let pressed = false;
   const runHover = (e: PointerEvent): void => {
     if (sketcher.active) return;
+    if (asmAnalyze.active) return asmAnalyze.hover(e.clientX, e.clientY);
     if (asm.active) return asm.hover(e);
     if (measure.active) return measure.hover(e.clientX, e.clientY);
     if (analyze.active) return analyze.hover(e.clientX, e.clientY);
@@ -1164,7 +1166,7 @@ function setupViewportEvents(): void {
     // A right-click or a Control-click that did not drag (a drag pans the view) opens the menu of the placed part
     // under the pointer, and selects nothing.
     const menuClick = ev.button === 2 || (ev.button === 0 && ev.ctrlKey);
-    if (menuClick && down && asm.active) {
+    if (menuClick && down && asm.active && !asmAnalyze.active) {
       const still = Math.hypot(ev.clientX - down.x, ev.clientY - down.y) <= 4;
       down = null;
       const id = still ? asm.instanceAt(ev.clientX, ev.clientY) : null;
@@ -1187,6 +1189,7 @@ function setupViewportEvents(): void {
   // A button let go outside the view (with no capture of the pointer) is let go too.
   window.addEventListener("pointerup", () => (pressed = false));
   dom.addEventListener("dblclick", (ev) => {
+    if (asmAnalyze.active) return;
     if (asm.active) return asm.doubleClick(ev);
     if (sketcher.active || state.mode.kind !== "idle" || measure.active || analyze.active) return;
     const p = viewer.pick(ev.clientX, ev.clientY, { faces: true });
@@ -1199,6 +1202,7 @@ function setupViewportEvents(): void {
 
 function handleClick(ev: PointerEvent): void {
   if (printPanel) return; // the part is shown as laid on the print bed: the tools of the part wait
+  if (asmAnalyze.active) return void asmAnalyze.clickAt(ev.clientX, ev.clientY);
   if (asm.active) return asm.click(ev);
   if (measure.active) {
     void measure.clickAt(ev.clientX, ev.clientY);
@@ -2410,7 +2414,18 @@ const analyze = new AnalyzeTool({
   },
 });
 
-function toggleAnalyze(on = !analyze.active): void {
+/** Whether the Analyze tool studies the assembly (not a part shown alone or edited inside the assembly). */
+const studyingAssembly = (): boolean => asm.active && !asm.editing;
+
+function toggleAnalyze(on = !(studyingAssembly() ? asmAnalyze : analyze).active): void {
+  if (studyingAssembly() || asmAnalyze.active) {
+    if (on && studyingAssembly() && asm.asm?.instances.length) {
+      asm.setTool("move");
+      asm.select(null);
+      asmAnalyze.start();
+    } else asmAnalyze.stop();
+    return;
+  }
   if (on && (state.mode.kind !== "idle" || !state.result?.mesh || state.result.surface)) return;
   if (on && measure.active) measure.stop();
   if (on) {
@@ -2720,6 +2735,7 @@ async function settleInView(): Promise<void> {
   else if (state.mode.kind !== "idle") cancelMode();
   if (measure.active) toggleMeasure(false);
   if (analyze.active) toggleAnalyze(false);
+  if (asmAnalyze.active) asmAnalyze.stop();
   shapesOpen = false;
   if (asm.editing) await asm.finishEdit();
 }
@@ -3341,12 +3357,13 @@ function setupKeyboard(): void {
     if (ev.key === "?") return void toggleHelp();
     if (ev.key === "Escape" && document.getElementById("help")) return void toggleHelp(false);
     if (asm.active) {
+      if (ev.key === "Escape" && asmAnalyze.active) return void toggleAnalyze(false);
       if (ev.key === "Escape" && tour && asm.escapeFree) return void tour.close();
       if (key === "0") viewer.view("iso");
       else if (key === "1") viewer.view("front");
       else if (key === "2") viewer.view("top");
       else if (key === "3") viewer.view("right");
-      else asm.key(ev);
+      else if (!asmAnalyze.active) asm.key(ev);
       return;
     }
     const m = state.mode;
@@ -3443,8 +3460,8 @@ function renderAll(): void {
   const open = featureById(state.selFeature);
   viewer.setDatumLit(open && (open.type === "plane" || open.type === "axis") ? open.id : null);
   document.getElementById("measurebtn")?.classList.toggle("on", measure.active);
-  document.getElementById("analyzebtn")?.classList.toggle("on", analyze.active);
-  document.getElementById("analyzebtn")?.toggleAttribute("hidden", asm.active);
+  if (!studyingAssembly() && asmAnalyze.active) asmAnalyze.stop();
+  document.getElementById("analyzebtn")?.classList.toggle("on", (studyingAssembly() ? asmAnalyze : analyze).active);
   if (asm.active) return asm.render();
   document.querySelector("#left .panel-title")!.textContent = twodInView() ? "Layers" : "Features";
   renderHistoryButtons();
@@ -3744,6 +3761,17 @@ const asm = new AssemblyUI({
   },
 });
 
+// The analysis of an assembly by finite elements (feasmui.ts).
+const asmAnalyze = new AsmAnalyzeTool({
+  viewer,
+  host: $("viewport"),
+  kernel,
+  asm: asm.studyHooks(),
+  onChange: () => {
+    document.getElementById("analyzebtn")?.classList.toggle("on", asmAnalyze.active);
+  },
+});
+
 // Hooks for automated tests and debugging from the console.
 (window as any).mill = {
   asm,
@@ -3794,6 +3822,19 @@ const asm = new AssemblyUI({
     set: (o: Parameters<AnalyzeTool["set"]>[0]) => analyze.set(o),
     solve: () => analyze.solve(),
     state: () => analyze.state(),
+    // The analysis of the assembly in view.
+    asm: {
+      active: () => asmAnalyze.active,
+      parts: () => asmAnalyze.partRoles(),
+      face: (inst: string, faceId: number, role: Parameters<AsmAnalyzeTool["toggleFace"]>[1]) => {
+        const face = asm.studyHooks().face(inst, faceId);
+        if (!face) throw new Error(`no face ${faceId} on ${inst}`);
+        asmAnalyze.faceOn(inst, face, role);
+      },
+      set: (o: Parameters<AsmAnalyzeTool["set"]>[0]) => asmAnalyze.set(o),
+      solve: () => asmAnalyze.solve(),
+      state: () => asmAnalyze.state(),
+    },
   },
   order: { move: moveRow, rollback: () => rollbackUpTo() ?? null, setRollback: setRollback },
   actions: { toolSketch, startSketch, finishSketch, toolExtrude, toolEdgeFeature, toolShell, toolDraft, toolMove, runCommand, toolHole, enterHolePlace, toolPattern, toolMirror, toolCombine, toolDeleteBodies, toolSplitBody, toolRevolve, toolRib, editSketch, selectFeature, deleteFeature, undo, redo, enterPickRefs, exitPickRefs },

@@ -311,7 +311,7 @@ export function setupGizmo(): void {
     h("span", { class: "vsep" }),
     // Measure, Analyze, Section and Render look at the model and change nothing.
     h("button", { id: "measurebtn", title: "Measure distances, sizes and angles (M)", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); if (asm.active) asm.toggleMeasure(); else toggleMeasure(); } }, "Measure"),
-    h("button", { id: "analyzebtn", hidden: asm.active, title: "Analyze the part by finite elements: hold faces, load faces or set gravity, then see the bending and the stress of the part (desktop app)", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); if (!asm.active) toggleAnalyze(); } }, "Analyze"),
+    h("button", { id: "analyzebtn", title: "Analyze the part or the assembly by finite elements: hold faces, load faces or set gravity, then see the bending and the stress (desktop app)", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleAnalyze(); } }, "Analyze"),
     h("button", { id: "sectionbtn", title: "Cut the view with a plane to see inside (the part is unchanged)", onclick: () => toggleSection() }, "Section"),
     h("button", { id: "renderbtn", title: "Quick render: the finished model with no edge lines, each part in the look of the chosen material, over a soft shadow", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleQuickRender(); } }, "Render"),
     // Shown with the Render view only: the shadow on the ground, on or off. A picture of the view follows the choice.

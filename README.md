@@ -70,6 +70,15 @@ Analyze, beside Measure below the view, finds how far a part bends under a load 
 
 Solve meshes the part with second-order tetrahedra and solves for the temperature, then for the displacement. The view colors the part by the displacement, the von Mises stress or the temperature, on the shape deformed by the factor shown in the panel. The panel gives the largest displacement and stress, the range of temperature, the motion and temperature of each probed face, the force on the held faces and the heat through the faces at a fixed temperature and to the air. The largest element defaults to twice the mean thickness of the part. A small part solves in a few seconds. A plate of 1.2 kg and 3 mm thick took 35 s at 465,000 unknowns.
 
+In an assembly, Analyze studies the parts together. The list of parts in the panel sets the role of each part, as does a click on a part with one of the part buttons:
+
+- Elastic parts are meshed and bend. Elastic parts bond where they touch, within the distance set in the panel (0.05 mm by default). Parts made of a material from the library start as elastic.
+- A rigid part moves as one body. The mass comes from the material and the volume, or from the panel. Rigid parts that touch move as one. Bought parts such as a lens or a camera start as rigid.
+- A spring joins the parts on the two sides of the spring. The panel sets the stiffness along the line between the two sides and across that line; the default follows from the modulus and the shape of the part. A spring that touches parts on one side only holds that side to the ground. Bought parts of a soft material, such as rubber mounts, start as springs.
+- Parts left out play no role. Screws, nuts, washers, cables and connectors start out, as do parts with no material.
+
+The faces of elastic parts take any role. The faces of a rigid part can be held, loaded or probed. A probe on a rigid part gives the motion and the turn of the part. Only the elastic parts conduct heat. The mesh of an assembly is coarser at small holes and fillets than the mesh of one part: the smallest element is a fifth of the largest. A camera hub with 14 elastic parts and four rigid lens sets took 2.5 min at 600,000 unknowns and used 5 GB of memory.
+
 The analysis runs in the desktop app. The app carries its own copy of gmsh, a free mesh generator (version 4.15.2). The variable `MILL_GMSH` names another copy of gmsh for Mill to use. Run from source without packaging, Mill finds gmsh where `brew install gmsh` or the Linux `gmsh` package puts the program.
 
 ## 2D designs
@@ -94,7 +103,8 @@ The Claude button at the bottom right of the view takes typed requests, such as 
 
 - An imported solid has no feature list. Round holes can be made editable; other features cannot.
 - The material values come from datasheets. Check an entry before relying on a mass for critical work.
-- The analysis covers one part of one material under static loads with small strains. A held face is fixed in all three directions. The stress at a sharp inside corner grows as the mesh gets finer; a fillet gives the corner a finite stress. The heat study is steady, with no radiation, and takes the conductivity as the same in all directions.
+- The analysis covers static loads with small strains. A held face is fixed in all three directions. The stress at a sharp inside corner grows as the mesh gets finer; a fillet gives the corner a finite stress. The heat study is steady, with no radiation, and takes the conductivity as the same in all directions.
+- Parts that touch in an assembly are bonded and neither slide nor separate. A bond ties the nodes of one part to the faces of the other. In a heat study a bond acts as a thin contact resistance (≈ 2×10⁻⁷ m²·K/W). Parts that meet along an edge or at a point are not joined. The mass of a rigid part sits at the center of the part's volume. Rigid parts that touch merge into one body with the mass center of the group, so a camera behind a lens can be a separate rigid part.
 - The geometry cache of large STEP files stays on disk until deleted (on a Mac, `~/Library/Application Support/Mill/geometry`).
 
 Planned work is listed in [TODO.md](TODO.md). Building from source and the tests are described in [DEVELOPING.md](DEVELOPING.md).

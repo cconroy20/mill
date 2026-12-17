@@ -67,10 +67,10 @@ export function gmshMissing(): string {
 }
 
 /**
- * Mesh the solid of a BREP file with second-order tetrahedra of at most `size` mm, finer where the faces curve. Returns
- * the mesh in the MSH 2.2 text format.
+ * Mesh the solid of a BREP file with second-order tetrahedra of at most `size` mm, finer where the faces curve, down to
+ * `min` mm (a fiftieth of `size` by default). Returns the mesh in the MSH 2.2 text format.
  */
-export async function meshWithGmsh(brep: string, size: number, opts: { timeout?: number } = {}): Promise<string> {
+export async function meshWithGmsh(brep: string, size: number, opts: { timeout?: number; min?: number } = {}): Promise<string> {
   const exe = await findGmsh();
   if (!exe) throw new Error(gmshMissing());
   const dir = await mkdtemp(join(tmpdir(), "mill-fe-"));
@@ -80,7 +80,7 @@ export async function meshWithGmsh(brep: string, size: number, opts: { timeout?:
       'SetFactory("OpenCASCADE");',
       'Merge "part.brep";',
       `Mesh.MeshSizeMax = ${size};`,
-      `Mesh.MeshSizeMin = ${size / 50};`,
+      `Mesh.MeshSizeMin = ${opts.min ?? size / 50};`,
       // Twelve elements around a full circle of a curved face.
       "Mesh.MeshSizeFromCurvature = 12;",
       "Mesh.ElementOrder = 2;",

@@ -56,6 +56,10 @@ if [ "$1" != "--no-dist" ]; then
   node test/electron-analyze.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-analyze.log 2>&1; rc=$?
   tail -1 /tmp/mill-electron-analyze.log
   note desktop-analysis $rc
+  # The analysis of an assembly: a steel bar held at one end, a rigid block on the other end and a rubber pad under that end.
+  node test/electron-analyze-asm.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-analyze-asm.log 2>&1; rc=$?
+  tail -1 /tmp/mill-electron-analyze-asm.log
+  note desktop-analysis-asm $rc
   # The Claude box runs Claude Code with its tools: the steps shown, Stop, and a downloaded STEP file added (a stand-in for claude).
   node test/electron-claude.mjs release/mac-arm64/Mill.app/Contents/MacOS/Mill > /tmp/mill-electron-claude.log 2>&1; rc=$?
   tail -1 /tmp/mill-electron-claude.log

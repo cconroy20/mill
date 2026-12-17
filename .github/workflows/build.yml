@@ -110,6 +110,7 @@ jobs:
           node scripts/ci-run.mjs "geometry cache test" node test/electron-geomcache.mjs release/$dir/Mill.app/Contents/MacOS/Mill
           node scripts/ci-run.mjs "scaled model test" node test/electron-model.mjs release/$dir/Mill.app/Contents/MacOS/Mill
           node scripts/ci-run.mjs "analysis test" node test/electron-analyze.mjs release/$dir/Mill.app/Contents/MacOS/Mill
+          node scripts/ci-run.mjs "assembly analysis test" node test/electron-analyze-asm.mjs release/$dir/Mill.app/Contents/MacOS/Mill
           mkdir -p out
           ditto -c -k --sequesterRsrc --keepParent release/$dir/Mill.app out/Mill-${{ matrix.name }}.zip
       - name: Package (Linux)
@@ -127,6 +128,7 @@ jobs:
           node scripts/ci-run.mjs "geometry cache test" xvfb-run -a node test/electron-geomcache.mjs "$(ls release/linux-unpacked/[Mm]ill | head -1)"
           node scripts/ci-run.mjs "scaled model test" xvfb-run -a node test/electron-model.mjs "$(ls release/linux-unpacked/[Mm]ill | head -1)"
           node scripts/ci-run.mjs "analysis test" xvfb-run -a node test/electron-analyze.mjs "$(ls release/linux-unpacked/[Mm]ill | head -1)"
+          node scripts/ci-run.mjs "assembly analysis test" xvfb-run -a node test/electron-analyze-asm.mjs "$(ls release/linux-unpacked/[Mm]ill | head -1)"
           mkdir -p out
           cp release/*.AppImage release/*.deb out/
       - name: Package (Windows)
@@ -146,6 +148,7 @@ jobs:
           node scripts/ci-run.mjs "geometry cache test" node test/electron-geomcache.mjs release/win-unpacked/Mill.exe
           node scripts/ci-run.mjs "scaled model test" node test/electron-model.mjs release/win-unpacked/Mill.exe
           node scripts/ci-run.mjs "analysis test" node test/electron-analyze.mjs release/win-unpacked/Mill.exe
+          node scripts/ci-run.mjs "assembly analysis test" node test/electron-analyze-asm.mjs release/win-unpacked/Mill.exe
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item release/*.exe out/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

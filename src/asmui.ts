@@ -1039,6 +1039,21 @@ export class AssemblyUI {
   }
 
   private paintFaces(): void {
+    if (this.studyMarks.length) {
+      // An analysis is open: its marks only, whole parts first so the faces show over them.
+      const marks: { id: string; start: number; count: number; color: number }[] = [];
+      for (const m of this.studyMarks) {
+        const color = parseInt(m.color.slice(1), 16);
+        if (m.face) marks.push(...this.mark(m.inst, m.face, color));
+        else {
+          const inst = this.asm?.instances.find((i) => i.id === m.inst);
+          const n = inst ? this.built.get(inst.part)?.result.mesh?.indices.length : 0;
+          if (n) marks.unshift({ id: m.inst, start: 0, count: n, color });
+        }
+      }
+      this.deps.viewer.setPlacedFaces(marks);
+      return;
+    }
     const marks: { id: string; start: number; count: number; color: number }[] = this.printMarks();
     const m = this.asm?.mates?.find((q) => q.id === this.selectedMate);
     if (m) for (const end of [m.a, m.b]) marks.push(...this.mark(end.inst, findMateFace(this.facesOf(end.inst), end.face), COLORS.select));
@@ -3027,6 +3042,61 @@ export class AssemblyUI {
     const shown = asm.instances.filter((i) => !i.hidden && (!only || only.has(i.id)) && this.built.get(i.part)?.result.mesh);
     for (const id of new Set(shown.map((i) => i.part))) await this.deps.kernel.buildPartMain(id, asm.parts.find((p) => p.id === id)!.doc.features);
     return shown.map((i) => ({ id: i.id, name: i.name, key: i.part, pos: i.pos, quat: i.quat, color: i.color }));
+  }
+
+  // ---------- the analysis of the assembly (feasmui.ts) ----------
+
+  /** The marks of an analysis on the placed parts: whole parts (face null) and faces, as CSS colors. */
+  private studyMarks: { inst: string; face: FaceMeta | null; color: string }[] = [];
+
+  /** What the analysis of the assembly needs of the assembly. */
+  studyHooks() {
+    return {
+      /** The parts shown, each with its placements, its kind, its material and its solid as built. */
+      parts: () => {
+        const asm = this.asm;
+        if (!asm) return [];
+        const shown = asm.instances.filter((i) => !i.hidden && this.built.get(i.part)?.result.mesh);
+        return asm.parts
+          .map((p) => {
+            const r = this.built.get(p.id)?.result;
+            const kind: PartKind = this.isPurchased(p) ? (this.isHardware(p) ? "hardware" : "purchased") : "made";
+            const placements = shown.filter((i) => i.part === p.id).map((i) => ({ id: i.id, name: i.name, pos: i.pos, quat: i.quat }));
+            return { id: p.id, name: p.name, kind, material: p.doc.material ?? null, volume: r?.volume ?? 0, area: r?.area ?? 0, bbox: r?.bbox ?? null, placements };
+          })
+          .filter((p) => p.placements.length);
+      },
+      faceAt: (cx: number, cy: number) => this.faceAt({ clientX: cx, clientY: cy }),
+      /** A face of a placement by its id in the part's build, for the tests. */
+      face: (inst: string, faceId: number): FaceMeta | null => {
+        const i = this.asm?.instances.find((q) => q.id === inst);
+        return (i && this.built.get(i.part)?.result.faces.find((f) => f.id === faceId)) || null;
+      },
+      instanceAt: (cx: number, cy: number) => this.instanceAt(cx, cy),
+      setMarks: (marks: { inst: string; face: FaceMeta | null; color: string }[]) => {
+        this.studyMarks = marks;
+        this.paintFaces();
+      },
+      /** Build the solids of the parts on the main kernel, where the study reads them. */
+      prepare: async (partIds: string[]) => {
+        const asm = this.asm!;
+        for (const id of partIds) await this.deps.kernel.buildPartMain(id, asm.parts.find((p) => p.id === id)!.doc.features);
+      },
+      /** The box around the parts shown. */
+      box: () => {
+        const min: V3 = [Infinity, Infinity, Infinity];
+        const max: V3 = [-Infinity, -Infinity, -Infinity];
+        for (const i of this.asm?.instances ?? []) {
+          const b = i.hidden ? null : this.placedBoxOf(i);
+          if (!b) continue;
+          for (let k = 0; k < 3; k++) {
+            min[k] = Math.min(min[k], b.min[k]);
+            max[k] = Math.max(max[k], b.max[k]);
+          }
+        }
+        return min[0] <= max[0] ? { min, max } : null;
+      },
+    };
   }
 
   /** Look for placed parts that share volume, and list the pairs. */

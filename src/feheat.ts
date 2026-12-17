@@ -9,8 +9,10 @@
 import type { V3 } from "./model.ts";
 import { conjugateGradient, multigrid } from "./fesolve.ts";
 import type { CSR } from "./fesolve.ts";
-import { QUAD, TET_W, findNeighbor, gradients, nodePattern, surfaceNodes, triPoint, triShape } from "./fe.ts";
+import { QUAD, TET_W, gradients, surfaceNodes, triPoint, triShape } from "./fe.ts";
 import type { FEMesh } from "./fe.ts";
+import { addElement, addNodeForce, blockPattern, blocksOf, expand, nearNull, reduce, slotOf, supportForces } from "./felinks.ts";
+import type { Tie } from "./felinks.ts";
 
 export interface HeatSetup {
   /** Thermal conductivity, W/(m·K). */
@@ -25,6 +27,10 @@ export interface HeatSetup {
   probes: number[][];
   /** The relative residual at which the solution stops. */
   tol?: number;
+  /** A model of several parts (mesh.part): the conductivity of each part, W/(m·K), in place of `conductivity`. */
+  parts?: { conductivity: number }[];
+  /** Nodes of one part bonded to the faces of another (felinks.ts). */
+  links?: { ties?: Tie[] };
 }
 
 export interface HeatResult {
@@ -84,43 +90,61 @@ export function solveHeat(mesh: FEMesh, setup: HeatSetup, onStep?: (what: string
   const nn = nodes.length / 3;
   const ne = tets.length / 10;
   const nt = triSurface.length;
-  const k = setup.conductivity / 1000; // W/(mm·K)
-  if (!(k > 0)) throw new Error("the thermal conductivity must be positive");
+  const kOf = (setup.parts ?? [{ conductivity: setup.conductivity }]).map((p) => p.conductivity / 1000); // W/(mm·K)
+  if (!kOf.every((k) => k > 0)) throw new Error("the thermal conductivity must be positive");
   if (!setup.fixed.length && !setup.cooled.length) throw new Error("the heat has no way out: hold a face at a temperature or cool a face");
+  const partOf = mesh.part;
 
   // The nodes held at a temperature: each takes the temperature of the first group that names it.
   const T = new Float64Array(nn);
   const group = new Int32Array(nn).fill(-1);
+  const held = new Uint8Array(nn);
   setup.fixed.forEach((f, g) => {
     for (const i of surfaceNodes(mesh, new Set(f.surfaces))) {
       if (group[i] >= 0) continue;
       group[i] = g;
+      held[i] = 1;
       T[i] = f.T;
     }
   });
-  const free = new Int32Array(nn).fill(-1);
-  let n = 0;
-  for (let i = 0; i < nn; i++) if (group[i] < 0) free[i] = n++;
+  const red = reduce(nodes, 1, held, { ties: setup.links?.ties });
+  const n = red.start[red.blocks];
   if (!n) throw new Error("all nodes are held at a temperature");
+  const heldT = (sup: number) => T[sup];
 
   onStep?.("assemble");
-  // The matrix over the free nodes, and the share of each held node's temperature moved to the right side. The rows
-  // of the held nodes are kept apart (fixedRow) to give the heat through the faces at a temperature.
-  const { nbPtr, nb } = nodePattern(tets, nn, free, n);
-  const val = new Float64Array(nb.length);
+  // The matrix over the unknowns; the share of each held node's temperature moves to the right side.
+  const cliquePtr = new Int32Array(ne + 1);
+  const cl: number[] = [];
+  const buf: number[] = [];
+  for (let e = 0; e < ne; e++) {
+    buf.length = 0;
+    for (let a = 0; a < 10; a++) blocksOf(red, tets[e * 10 + a], buf);
+    for (let k = 0; k < buf.length; k++) if (buf.indexOf(buf[k]) === k) cl.push(buf[k]);
+    cliquePtr[e + 1] = cl.length;
+  }
+  const bm = blockPattern(red, cliquePtr, Int32Array.from(cl));
+  const { ptr, val } = bm.A;
   const rhs = new Float64Array(n);
-  const fixedRow = new Float64Array(nn); // (K T − f) at the held nodes, built as the terms come in
-  const add = (a: number, b: number, kab: number) => {
-    const fa = free[a];
-    const fb = free[b];
-    if (fa >= 0) {
-      if (fb >= 0) val[nbPtr[fa] + findNeighbor(nbPtr, nb, fa, fb)] += kab;
-      else rhs[fa] -= kab * T[b];
+  const own = red.own;
+  // An element matrix over m nodes: directly where each node is free or held, else through the terms of its nodes.
+  const add = (en: ArrayLike<number>, m: number, Ke: Float64Array) => {
+    for (let a = 0; a < m; a++) if (own[en[a]] < 0 && red.kind[en[a]] !== 1) return addElement(bm, red, en, m, Ke, rhs, heldT);
+    for (let a = 0; a < m; a++) {
+      const fa = own[en[a]];
+      if (fa < 0) continue;
+      for (let b = 0; b < m; b++) {
+        const kab = Ke[a * m + b];
+        const fb = own[en[b]];
+        if (fb >= 0) val[ptr[red.start[fa]] + bm.colOff[slotOf(bm, fa, fb)]] += kab;
+        else rhs[red.start[fa]] -= kab * T[en[b]];
+      }
     }
   };
   const Ke = new Float64Array(100);
   const G = new Float64Array(30);
   for (let e = 0; e < ne; e++) {
+    const k = kOf[partOf ? partOf[e] : 0];
     Ke.fill(0);
     for (let q = 0; q < 4; q++) {
       const det = gradients(nodes, tets, e, QUAD[q].dN, G);
@@ -128,12 +152,12 @@ export function solveHeat(mesh: FEMesh, setup: HeatSetup, onStep?: (what: string
       const w = det * TET_W * k;
       for (let a = 0; a < 10; a++) for (let b = 0; b < 10; b++) Ke[a * 10 + b] += w * (G[a * 3] * G[b * 3] + G[a * 3 + 1] * G[b * 3 + 1] + G[a * 3 + 2] * G[b * 3 + 2]);
     }
-    for (let a = 0; a < 10; a++) for (let b = 0; b < 10; b++) add(tets[e * 10 + a], tets[e * 10 + b], Ke[a * 10 + b]);
+    add(tets.subarray(e * 10, e * 10 + 10), 10, Ke);
   }
 
   // Heat put into faces.
   let heatIn = 0;
-  const source = new Float64Array(nn); // the heat at each node from the faces and the air, for the balance at held nodes
+  const source = new Float64Array(nn); // the heat at each node from the faces and the air
   const areaOf = (set: Set<number>) => {
     let area = 0;
     for (let t = 0; t < nt; t++) if (set.has(triSurface[t])) for (let q = 0; q < 3; q++) area += triPoint(nodes, tris, t, q).area;
@@ -171,28 +195,31 @@ export function solveHeat(mesh: FEMesh, setup: HeatSetup, onStep?: (what: string
         for (let b = 0; b < 6; b++) He[a * 6 + b] += N[a] * N[b] * dA;
       }
     }
-    for (let a = 0; a < 6; a++) for (let b = 0; b < 6; b++) add(tris[t * 6 + a], tris[t * 6 + b], He[a * 6 + b]);
+    add(tris.subarray(t * 6, t * 6 + 6), 6, He);
   }
-  for (let i = 0; i < nn; i++) if (free[i] >= 0) rhs[free[i]] += source[i];
-  const A: CSR = { n, m: n, ptr: nbPtr, col: nb, val };
+  const f1 = new Float64Array(1);
+  for (let i = 0; i < nn; i++) {
+    if (!source[i]) continue;
+    f1[0] = source[i];
+    addNodeForce(red, i, f1, rhs);
+  }
+  const A: CSR = bm.A;
   const t1 = performance.now();
 
   onStep?.("prepare");
-  const start = new Int32Array(n + 1);
-  for (let i = 0; i <= n; i++) start[i] = i;
-  const mg = multigrid(A, start, new Float64Array(n).fill(1), 1);
+  const nul = nearNull(red, nodes, []);
+  const mg = multigrid(A, red.start, nul.B, 1);
   const tSetup = performance.now();
   onStep?.("solve");
   const sol = conjugateGradient(A, rhs, (r, z) => mg.apply(r, z), setup.tol ?? 1e-10, 2000, (it, rel) => onStep?.("solve", it, rel));
-  for (let i = 0; i < nn; i++) if (free[i] >= 0) T[i] = sol.x[free[i]];
+  T.set(expand(red, nn, sol.x, heldT));
   const t2 = performance.now();
 
-  // The heat through the held faces: at each held node, the heat put in there less the conduction and film terms
-  // (K T), which is the heat the face must take away. Positive means the face takes heat out of the part.
+  // The heat through the held faces: the conduction and film terms at each node (K T) less the heat put in there is
+  // the heat the node must lose; through the ties it reaches the held nodes, whose faces take it away.
+  const KT = new Float64Array(nn);
   for (let e = 0; e < ne; e++) {
-    let held = false;
-    for (let a = 0; a < 10; a++) if (group[tets[e * 10 + a]] >= 0) held = true;
-    if (!held) continue;
+    const k = kOf[partOf ? partOf[e] : 0];
     for (let q = 0; q < 4; q++) {
       const det = gradients(nodes, tets, e, QUAD[q].dN, G);
       const w = det * TET_W * k;
@@ -203,10 +230,7 @@ export function solveHeat(mesh: FEMesh, setup: HeatSetup, onStep?: (what: string
         gy += G[b * 3 + 1] * tb;
         gz += G[b * 3 + 2] * tb;
       }
-      for (let a = 0; a < 10; a++) {
-        const v = tets[e * 10 + a];
-        if (group[v] >= 0) fixedRow[v] += w * (G[a * 3] * gx + G[a * 3 + 1] * gy + G[a * 3 + 2] * gz);
-      }
+      for (let a = 0; a < 10; a++) KT[tets[e * 10 + a]] += w * (G[a * 3] * gx + G[a * 3 + 1] * gy + G[a * 3 + 2] * gz);
     }
   }
   const heatOutCooled = setup.cooled.map(() => 0);
@@ -222,15 +246,13 @@ export function solveHeat(mesh: FEMesh, setup: HeatSetup, onStep?: (what: string
         let tq = 0;
         for (let a = 0; a < 6; a++) tq += N[a] * T[tris[t * 6 + a]];
         heatOutCooled[g] += (tq - air) * dA;
-        for (let a = 0; a < 6; a++) {
-          const v = tris[t * 6 + a];
-          if (group[v] >= 0) fixedRow[v] += N[a] * dA * tq;
-        }
+        for (let a = 0; a < 6; a++) KT[tris[t * 6 + a]] += N[a] * dA * tq;
       }
     }
   });
+  for (let i = 0; i < nn; i++) KT[i] -= source[i];
   const heatOutFixed = setup.fixed.map(() => 0);
-  for (let i = 0; i < nn; i++) if (group[i] >= 0) heatOutFixed[group[i]] += source[i] - fixedRow[i];
+  for (const [s, q] of supportForces(red, nn, KT)) heatOutFixed[group[s]] -= q[0];
 
   let lo = 0, hi = 0;
   for (let i = 1; i < nn; i++) {

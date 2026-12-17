@@ -19,7 +19,7 @@ import { quatTurn, turnText } from "./drawturn.ts";
 import type { Quat } from "./assembly.ts";
 import { pointInMesh, recognizeHoles } from "./recognize.ts";
 import { importFeatures } from "./sldprt/features.ts";
-import { feInput, feSolve } from "./fekernel.ts";
+import { feAsmInput, feAsmSolve, feInput, feSolve } from "./fekernel.ts";
 import type { Mesher } from "./fekernel.ts";
 
 let engine: Engine | null = null;
@@ -378,6 +378,17 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         result = await feSolve(payload, mesher);
         const s = result.surface;
         for (const a of [s.positions, s.indices, s.triSurface, s.displacement, s.stress, s.temperature]) if (a) transfer.push(a.buffer);
+        break;
+      }
+      case "feAsmInput":
+        // The solids of the parts of an assembly study, as built for the assembly (buildPart with `body`).
+        result = feAsmInput(payload.parts, (key) => partEngines.get(key)?.body ?? null);
+        break;
+      case "feAsmSolve": {
+        if (!mesher) throw new Error("The analysis runs in the desktop app, which meshes the parts with gmsh");
+        result = await feAsmSolve(payload, mesher);
+        const s = result.surface;
+        for (const a of [s.positions, s.indices, s.triSurface, s.displacement, s.stress, s.temperature, s.plain]) if (a) transfer.push(a.buffer);
         break;
       }
       case "dxfFace":
