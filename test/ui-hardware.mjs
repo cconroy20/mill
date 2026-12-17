@@ -81,6 +81,23 @@ await step("the parts list counts the hardware and gives a mass; undo takes the 
   await shot("hardware-2-placed");
 });
 
+await step("a screw under a name of its own keeps its size in the parts list and in Part Info", async () => {
+  if (await st("a.showHardware")) await page.click('#tools [data-tool="Hardware"]');
+  const id = await st("a.asm.instances.find((i) => i.part === a.asm.parts[1].id).id");
+  await page.evaluate((id) => window.mill.asm.select(id), id); await settle(300);
+  const name = page.locator('#inspector input[data-key="name"]');
+  await name.fill("Arm screw"); await name.press("Enter"); await settle(300);
+  assert.equal(await st(`a.asm.instances.find((i) => i.id === ${JSON.stringify(id)}).name`), "Arm screw");
+  const row = page.locator(`#tree .row[data-id="${id}"]`).first(); // also listed under Hardware at the top
+  assert.equal(await row.locator(".name").textContent(), "Arm screw");
+  assert.equal(await row.locator(".tag").first().textContent(), "M4 x 12");
+  assert.equal(await page.textContent('#inspector [data-key="info-part"] b'), "Cap screw M4 x 12");
+  assert.equal(await page.getAttribute('#inspector [data-key="info-part"]', "title"), "Socket head cap screw ISO 4762 M4 x 12");
+  assert.equal(await page.locator('#inspector [data-key="info-file"]').count(), 0, "the standard is not a file");
+  await page.keyboard.press("Escape"); await page.keyboard.press("Meta+z"); await quiet();
+  assert.match(await st(`a.asm.instances.find((i) => i.id === ${JSON.stringify(id)}).name`), /^Socket head cap screw ISO 4762 M4 x 12/);
+});
+
 await step("inch, button head and countersunk screws: grouped Type list, inch length, sources", async () => {
   await page.click('#tools [data-tool="Hardware"]'); await settle(200);
   assert.deepEqual(await page.$$eval('#inspector select[data-key="hw-kind"] optgroup', (g) => g.map((x) => x.label)), ["Metric screws", "Inch screws", "Nuts, washers and pins"]);

@@ -58,7 +58,7 @@ import type { Clearance, Overlap, SplitStep } from "./asmkernel.ts";
 import { billOfMaterials, bomCSV } from "./bom.ts";
 import { planMaterials, readPartsList } from "./partslist.ts";
 import type { MaterialPlan, PartsList } from "./partslist.ts";
-import { HARDWARE, hardwareDims, hardwareDoc, hardwareFamily, hardwareSeat, hardwareShortName, sizeForBore } from "./hardware.ts";
+import { HARDWARE, hardwareDims, hardwareDoc, hardwareFamily, hardwareSeat, hardwareShortName, hardwareSize, sizeForBore } from "./hardware.ts";
 import { holesLike, seatInHole } from "./insert.ts";
 import { newShapesState, renderShapesPanel } from "./shapesui.ts";
 import { to3MFPlate, toAssembly3MF, toAssemblyGLB, toAssemblyOBJ, toAssemblySTL } from "./meshexport.ts";
@@ -4670,6 +4670,12 @@ export class AssemblyUI {
       const short = shortPart(part);
       return short && part && inst.name.startsWith(part.name) ? short + inst.name.slice(part.name.length) : inst.name;
     };
+    // A placement of hardware under a name of its own ("Arm screw") carries the size of the hardware beside the name.
+    const sizeTag = (inst: AsmInstance): HTMLElement | null => {
+      const part = partOf(asm, inst);
+      const size = part && !inst.name.startsWith(part.name) ? hardwareSize(part.name, part.source) : null;
+      return size ? h("span", { class: "tag", title: part!.name }, size) : null;
+    };
     // While a text is typed in the find field, the list holds the parts whose names hold the text (and the selected part).
     const hit = (inst: AsmInstance): boolean =>
       !q || inst.id === this.selected || inst.name.toLowerCase().includes(q) || shown(inst).toLowerCase().includes(q) || !!partOf(asm, inst)?.name.toLowerCase().includes(q);
@@ -4703,6 +4709,7 @@ export class AssemblyUI {
         },
         h("span", { class: "swatch", style: `background:${inst.color ?? PART_COLORS[0]}` }),
         h("span", { class: "name" }, shown(inst)),
+        sizeTag(inst),
         inst.fixed ? h("span", { class: "tag", title: "Fixed in place: mates move the other parts" }, "fixed") : null,
         patternTag(inst),
         err ? h("span", { class: "badge", html: "!" }) : null,
@@ -5907,9 +5914,11 @@ export class AssemblyUI {
     const num = (key: string, label: string, value: number, unit: string, opts: { length?: boolean; digits?: number }, set: (v: number) => void) =>
       fieldRow(label, numberInput(value, set, { key, ...opts }), unit);
     el.append(text("name", "Name", inst.name, (v) => v && v !== inst.name && (this.edit(() => (inst.name = v)), this.render())));
+    const fact = (key: string, label: string, value: string, title = "") => h("div", { class: "field fact", "data-key": key, title }, h("label", {}, label), h("b", {}, value));
+    // A placement under a name of its own also names its part: for hardware, the screw and its size.
+    if (!inst.name.startsWith(part.name)) el.append(fact("info-part", "Part", hardwareShortName(part.name, part.source) ?? part.name, part.name));
     // The facts of the part: size, volume, surface, how many times the part is placed, the sub-assembly and the file.
     const built = this.built.get(part.id)?.result;
-    const fact = (key: string, label: string, value: string, title = "") => h("div", { class: "field fact", "data-key": key, title }, h("label", {}, label), h("b", {}, value));
     if (built?.bbox) {
       const d = built.bbox.max.map((v, k) => v - built.bbox!.min[k]);
       el.append(fact("info-size", "Size", `${fmtLen(d[0], 2)} × ${fmtLen(d[1], 2)} × ${fmtLen(d[2], 2)} ${getLengthUnit()}`, "The box around the part, along X, Y and Z of the part"));
@@ -5921,7 +5930,7 @@ export class AssemblyUI {
     if ((part.bodies ?? 1) > 1) el.append(fact("info-bodies", "Bodies", String(part.bodies), "The part is one of the solids of a product made of several bodies"));
     const holder = inst.group !== undefined ? asm.groups?.find((g) => g.id === inst.group) : undefined;
     if (holder) el.append(fact("info-group", "Sub-assembly", holder.name));
-    if (part.source && !part.path) el.append(fact("info-file", "File", part.source.split(/[\\/]/).pop()!, part.source));
+    if (part.source && !part.path && !this.fromLibrary(part)) el.append(fact("info-file", "File", part.source.split(/[\\/]/).pop()!, part.source));
     {
       // The material and the finish belong to the part, so every placement of the part takes them.
       const mat = part.doc.material;

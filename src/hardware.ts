@@ -529,6 +529,17 @@ const SHORT: Record<HardwareKind, string> = { shcs: "Cap screw", shcs_in: "Cap s
  * renamed). `source` is the standard the part was added with.
  */
 export function hardwareShortName(name: string, source: string | undefined): string | null {
-  const family = HARDWARE.find((f) => f.standard === source && name.startsWith(`${f.label} ${f.standard} `));
+  const family = libraryFamily(name, source);
   return family ? `${SHORT[family.kind]} ${name.slice(family.label.length + family.standard.length + 2)}` : null;
+}
+
+/** The size of a hardware part from the library ("M4 x 10", "1/4-20 x 0.75"), or null as for hardwareShortName. */
+export function hardwareSize(name: string, source: string | undefined): string | null {
+  const family = libraryFamily(name, source);
+  return family ? name.slice(family.label.length + family.standard.length + 2) : null;
+}
+
+/** The family of a hardware part added from the library under its own name, or undefined. */
+function libraryFamily(name: string, source: string | undefined): HardwareFamily | undefined {
+  return HARDWARE.find((f) => f.standard === source && name.startsWith(`${f.label} ${f.standard} `));
 }
