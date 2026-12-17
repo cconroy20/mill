@@ -1,5 +1,5 @@
 // Faint parts and sub-assemblies: drawn as ghosts, passed over by a click in the view, still in the assembly; Faint,
-// Faint Others, Show All, Option-click on the eye, undo, and the file.
+// Faint Others, Show All, Option-click on the eye, undo, and the file; Hide Others on a sub-assembly and on several rows.
 import assert from "node:assert/strict";
 import { page, shot, settle, makeSt, boot, finish, results } from "./ui.mjs";
 
@@ -109,6 +109,26 @@ await step("Faint applies to the whole selection, and the file keeps it", async 
   await settle(1500);
   assert.equal(await faints(), "ce");
   assert.equal(await ghost("c"), true);
+});
+
+await step("Hide Others on a sub-assembly or on several rows hides every other part; Show All in the same menu, or I, brings them back", async () => {
+  const hidden = () => st("a.asm.instances.filter((i) => i.hidden).map((i) => i.id).join('')");
+  await page.click('#tree .row[data-group="g1"] .name', { button: "right" }); await settle(150);
+  await page.click('#menu button:has-text("Hide Others")'); await settle(300);
+  assert.equal(await hidden(), "cde");
+  await page.click('#tree .row[data-group="g1"] .name', { button: "right" }); await settle(150);
+  assert.ok((await page.locator("#menu button").allTextContents()).includes("Show All"));
+  await page.click('#menu button:has-text("Show All")'); await settle(300);
+  assert.equal(await hidden(), "");
+  // Two rows selected: the menu of either row acts on both.
+  await page.click('#tree .row[data-id="c"] .name');
+  await page.click('#tree .row[data-id="e"] .name', { modifiers: [process.platform === "darwin" ? "Meta" : "Control"] }); await settle(150);
+  await page.click('#tree .row[data-id="e"] .name', { button: "right" }); await settle(150);
+  await page.click('#menu button:has-text("Hide Others")'); await settle(300);
+  assert.equal(await hidden(), "abd");
+  assert.equal(await faints(), "ce", "the faint parts stay faint");
+  await page.keyboard.press("i"); await settle(300);
+  assert.equal(await hidden(), "");
 });
 
 await finish({ style: "colon" });

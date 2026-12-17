@@ -2576,7 +2576,7 @@ function openPartMenu(instId: string, x: number, y: number): void {
   menu.innerHTML = "";
   const entry = (label: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
   if (together) {
-    menu.append(entry("Make Sub-assembly", () => asm.makeSubassembly()), ...faintEntries(entry));
+    menu.append(entry("Make Sub-assembly", () => asm.makeSubassembly()), ...faintEntries(entry), othersEntry(entry));
     placeMenu(menu, x, y);
     return;
   }
@@ -2589,7 +2589,7 @@ function openPartMenu(instId: string, x: number, y: number): void {
     h("hr"),
     inst.hidden ? entry("Show", () => asm.setHidden(instId, false)) : entry("Hide", () => asm.setHidden(instId, true)),
     ...(inst.hidden ? [] : faintEntries(entry)),
-    asm.shownAlone(instId) ? entry("Show All", () => asm.showAll()) : entry("Isolate", () => { asm.select(instId); asm.isolateSelected(); }),
+    asm.shownAlone([instId]) ? entry("Show All", () => asm.showAll()) : entry("Hide Others", () => { asm.select(instId); asm.isolateSelected(); }),
     h("hr"),
     entry("Make Sub-assembly", () => asm.makeSubassembly([{ part: instId }])),
     h("hr"),
@@ -2600,6 +2600,10 @@ function openPartMenu(instId: string, x: number, y: number): void {
 /** Faint (or Show, when the selection is faint already) and Faint Others, for the rows selected. */
 function faintEntries(entry: (label: string, run: () => void) => HTMLElement): HTMLElement[] {
   return [entry(asm.selectionFaint ? "Show" : "Faint", () => asm.toggleFaintSelection()), entry("Faint Others", () => asm.faintOthers())];
+}
+/** Hide Others for the rows selected, or Show All once they are the only parts in view. */
+function othersEntry(entry: (label: string, run: () => void) => HTMLElement): HTMLElement {
+  return asm.selectionShownAlone ? entry("Show All", () => asm.showAll()) : entry("Hide Others", () => asm.isolateSelected());
 }
 /** The menu of the parts list itself: Show All brings every faint part back. */
 function openListMenu(x: number, y: number): void {
@@ -2626,17 +2630,37 @@ function openGroupMenu(groupId: string, x: number, y: number): void {
   // A hidden sub-assembly has no Faint entries, as for a hidden part: its one Show unhides it.
   const hidden = !together && asm.membersOf(groupId).every((i) => i.hidden);
   menu.append(entry("Make Sub-assembly", () => asm.makeSubassembly()), ...(hidden ? [] : faintEntries(entry)));
-  if (!together) {
+  if (together) menu.append(othersEntry(entry));
+  else {
     menu.append(
       entry("Dissolve", () => asm.dissolveSubassembly(groupId)),
       h("hr"),
       entry(hidden ? "Show" : "Hide", () => asm.setGroupHidden(groupId, !hidden)),
+      othersEntry(entry),
       h("hr"),
       entry("Drawing…", () => void asm.openDrawing(groupId)),
       h("hr"),
       entry("Delete", () => asm.deleteGroup(groupId)),
     );
   }
+  placeMenu(menu, x, y);
+}
+/** The menu of a line that stands for many placements of one part ("Insert × 49"): each entry acts on all of them. */
+function openPlacementsMenu(ids: string[], x: number, y: number): void {
+  const want = new Set(ids);
+  const members = asm.asm?.instances.filter((i) => want.has(i.id)) ?? [];
+  if (!asm.active || !members.length) return;
+  const menu = $("menu");
+  menu.innerHTML = "";
+  const entry = (label: string, run: () => void) => h("button", { onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
+  const hidden = members.every((i) => i.hidden);
+  const faint = members.every((i) => i.faint);
+  menu.append(
+    entry(hidden ? "Show" : "Hide", () => asm.setPlacedHidden(members, !hidden)),
+    // As for a hidden part, hidden placements have no Faint entries: Show unhides them.
+    ...(hidden ? [] : [entry(faint ? "Show" : "Faint", () => asm.setPlacedFaint(members, !faint)), entry("Faint Others", () => asm.faintOthers(members))]),
+    asm.shownAlone(ids) ? entry("Show All", () => asm.showAll()) : entry("Hide Others", () => asm.isolate(members)),
+  );
   placeMenu(menu, x, y);
 }
 /** Replace… in the menu of a part: the next file chosen takes the place of the part of these placements. */
@@ -3634,6 +3658,7 @@ const asm = new AssemblyUI({
   openPartTab: (partId) => void openPartTab(partId),
   partMenu: openPartMenu,
   groupMenu: openGroupMenu,
+  placementsMenu: openPlacementsMenu,
   listMenu: openListMenu,
   settlePart: () => {
     if (state.mode.kind === "sketch") finishSketch(true);

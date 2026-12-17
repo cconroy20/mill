@@ -182,6 +182,8 @@ export interface AsmDeps {
   partMenu(instId: string, x: number, y: number): void;
   /** Show the menu of a sub-assembly at a point of the window (right-click on its line). */
   groupMenu(groupId: string, x: number, y: number): void;
+  /** Show the menu of a line that stands for many placements of one part ("Insert × 49"), for all of them at once. */
+  placementsMenu(ids: string[], x: number, y: number): void;
   /** Show the menu of the parts list itself (right-click on empty space or on the assembly name). */
   listMenu(x: number, y: number): void;
   /** Leave any part tool that is still open (a profile being drawn), keeping its work. */
@@ -2782,18 +2784,32 @@ export class AssemblyUI {
     void this.place(made);
   }
 
-  /** True when the placed part is in view and every other placed part is hidden. */
-  shownAlone(instId: string): boolean {
+  /** True when the placed parts given are in view and every other placed part is hidden. */
+  shownAlone(ids: Iterable<string>): boolean {
     const list = this.asm?.instances ?? [];
-    return list.length > 1 && list.every((q) => (q.id === instId ? !q.hidden : !!q.hidden));
+    const mine = new Set(ids);
+    return mine.size > 0 && list.length > mine.size && list.every((q) => (mine.has(q.id) ? !q.hidden : !!q.hidden));
   }
 
-  /** Hide every placed part but the selected one, to work on that part by itself. */
+  /** True when the rows selected (a part, a sub-assembly or several rows) are in view by themselves. */
+  get selectionShownAlone(): boolean {
+    return this.shownAlone(this.selectionMembers().map((i) => i.id));
+  }
+
+  /** Hide every placed part outside the rows selected, and show the parts inside them, as one undo step. */
   isolateSelected(): void {
+    const members = this.selectionMembers();
+    if (!members.length) return void this.deps.toast("Select a part or a sub-assembly to show by itself");
+    this.isolate(members);
+  }
+
+  /** Hide every placed part but the ones given, and show those, as one undo step. */
+  isolate(members: AsmInstance[]): void {
     const asm = this.asm;
-    const inst = this.selectedInstance();
-    if (!asm || !inst) return void this.deps.toast("Select a part to show by itself");
-    this.edit(() => asm.instances.forEach((i) => (i.hidden = i.id === inst.id ? undefined : true)));
+    const mine = new Set(members.map((i) => i.id));
+    if (!asm || !mine.size) return;
+    this.edit(() => asm.instances.forEach((i) => (mine.has(i.id) ? delete i.hidden : (i.hidden = true))));
+    if (this.selected && !mine.has(this.selected)) this.selected = null;
     this.show();
     this.deps.viewer.fit();
   }
@@ -2847,9 +2863,9 @@ export class AssemblyUI {
   }
 
   /** Every part outside the selection goes faint, as one undo step; the parts of the selection come back to full strength. */
-  faintOthers(): void {
+  faintOthers(members = this.selectionMembers()): void {
     const asm = this.asm;
-    const mine = new Set(this.selectionMembers().map((i) => i.id));
+    const mine = new Set(members.map((i) => i.id));
     if (!asm || !mine.size) return;
     const others = asm.instances.filter((i) => !mine.has(i.id));
     const keep = asm.instances.filter((i) => mine.has(i.id) && i.faint);
@@ -4494,7 +4510,7 @@ export class AssemblyUI {
     else if (k === "r") this.setTool("turn");
     else if (k === "d") this.copySelected();
     else if (k === "k") void this.checkOverlaps();
-    else if (k === "i") this.selected && this.shownAlone(this.selected) ? this.showAll() : this.isolateSelected();
+    else if (k === "i") this.selectionShownAlone ? this.showAll() : this.isolateSelected();
     else if (ev.key === "Enter" && this.selected) this.editPart(this.selected);
     else if (ev.key === " ") this.deps.viewer.fit();
     else return false;
@@ -4763,6 +4779,10 @@ export class AssemblyUI {
                 class: `row group${open ? " open" : ""}${same.every((i) => i.faint) && !hidden ? " faint" : ""}${hidden ? " suppressed" : ""}`,
                 "data-part": inst.part,
                 title: open ? "Click to fold the list of placements" : "Click to list the placements",
+                oncontextmenu: (ev: MouseEvent) => {
+                  ev.preventDefault();
+                  this.deps.placementsMenu(same.map((i) => i.id), ev.clientX, ev.clientY);
+                },
                 onclick: () => {
                   if (open) {
                     this.openGroups.delete(key);
@@ -6052,9 +6072,9 @@ export class AssemblyUI {
         h("button", { class: "btn danger", onclick: () => this.deleteSelected() }, "Delete")),
       h("div", { class: "btnrow" },
         // Once the part is shown by itself, the same button brings the other parts back.
-        this.shownAlone(inst.id)
+        this.shownAlone([inst.id])
           ? h("button", { class: "btn", "data-key": "isolate", title: "Show the hidden parts again (I)", onclick: () => this.showAll() }, "Show All")
-          : h("button", { class: "btn", "data-key": "isolate", title: "Hide the other parts (I). The same button then brings the parts back", onclick: () => this.isolateSelected() }, "Isolate"),
+          : h("button", { class: "btn", "data-key": "isolate", title: "Hide the other parts (I). The same button then brings the parts back", onclick: () => this.isolateSelected() }, "Hide Others"),
         // The eye of the parts list, as a button: hide the part, or show a hidden part that was picked from the list.
         h("button", { class: "btn", "data-key": "hide", title: inst.hidden ? "Show the part again" : "Hide the part. The eye beside the part in the parts list, or Show all at the top of the list, brings the part back", onclick: () => this.setHidden(inst.id, !inst.hidden) }, inst.hidden ? "Show" : "Hide"),
         h("button", { class: "btn", "data-key": "savepart", title: "Write this part to a separate Mill part file. In the desktop app the part then stays linked to the file", onclick: () => void this.savePartFile(inst.id) }, "Save")),
