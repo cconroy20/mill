@@ -16,6 +16,8 @@ npm run app            # build Mill and open the desktop app
 npm run dist           # package release/mac-arm64/Mill.app
 ```
 
+`npm run dist` also fetches gmsh, the mesh generator of the analysis, into `native/gmsh` (`scripts/fetch-gmsh.mjs`: one fixed version from gmsh.info, each archive checked against a fixed SHA-256). The packaging step puts that folder in the app as `resources/gmsh`. The build on GitHub fetches gmsh in the same way for each platform.
+
 Without the native kernel, Mill uses a WebAssembly build of OpenCASCADE, which is slower and limited to STEP files below 30 MB. That build has no XCAF reader and no IGES classes: STEP names and structure are then read from the text of the file (`src/stepnames.ts`), and IGES import and export are off.
 
 ## Tests
@@ -31,7 +33,7 @@ The browser tests are the `test/ui-*.mjs` files. `npm run test:ui` runs them two
 
 A push to GitHub runs the type check, the engine tests on both kernels, the packaging and a test of the packaged app on the four platforms (`.github/workflows/build.yml`). A version tag such as `v0.25` also publishes the downloads as a release.
 
-The tests of the analysis (`test/fe.test.ts`) compare the bending of a cantilever with beam theory and the temperature of a bar with Fourier's law and the fin equation; the test through gmsh is skipped where gmsh is not installed. The engine tests compare volumes, areas and centers of mass with closed-form values, check that each solid is valid and each mesh closed, and read exported files back. Several tests can also run on a STEP file from another CAD program. The paths of such files are set in `scripts/local.env`, which is not part of the repository:
+The tests of the analysis (`test/fe.test.ts`) compare the bending of a cantilever with beam theory and the temperature of a bar with Fourier's law and the fin equation; the test through gmsh is skipped where gmsh is not installed. The build on GitHub runs that test with the copy of gmsh that goes into the app, and `test/electron-analyze.mjs` runs an analysis in each packaged app with the app's own copy. The engine tests compare volumes, areas and centers of mass with closed-form values, check that each solid is valid and each mesh closed, and read exported files back. Several tests can also run on a STEP file from another CAD program. The paths of such files are set in `scripts/local.env`, which is not part of the repository:
 
 ```
 export MILL_TEST_STEP_ASSEMBLY=/path/to/an/assembly.step

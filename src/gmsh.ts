@@ -4,8 +4,10 @@
 //
 // The solid goes to gmsh as an OpenCASCADE BREP file, which gmsh reads with its own OpenCASCADE. Gmsh makes
 // second-order tetrahedra (the nodes on curved faces placed on the surface) and writes them in its MSH 2.2 text format.
-// The program is looked for in MILL_GMSH, beside the app, on the PATH, then where Homebrew and Linux packages put it.
+// The program is looked for in MILL_GMSH, in the app (resources/gmsh, from scripts/fetch-gmsh.mjs), on the PATH, then
+// where Homebrew and Linux packages put it.
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,13 +24,19 @@ function run(exe: string, args: string[], opts: { cwd?: string; timeout: number 
   });
 }
 
-function candidates(): string[] {
-  const exe = process.platform === "win32" ? "gmsh.exe" : "gmsh";
+/** The copy of gmsh in the desktop app (bin/ beside lib/, the layout the program expects), or null outside the app. */
+function bundled(): string | null {
   const res = (process as any).resourcesPath as string | undefined;
-  return [process.env.MILL_GMSH, res && join(res, "gmsh", exe), "gmsh", "/opt/homebrew/bin/gmsh", "/usr/local/bin/gmsh", "/usr/bin/gmsh", process.platform === "win32" ? "C:\\Program Files\\gmsh\\gmsh.exe" : ""].filter((c): c is string => !!c);
+  return res ? join(res, "gmsh", "bin", process.platform === "win32" ? "gmsh.exe" : "gmsh") : null;
+}
+
+function candidates(): string[] {
+  return [process.env.MILL_GMSH, bundled(), "gmsh", "/opt/homebrew/bin/gmsh", "/usr/local/bin/gmsh", "/usr/bin/gmsh", process.platform === "win32" ? "C:\\Program Files\\gmsh\\gmsh.exe" : ""].filter((c): c is string => !!c);
 }
 
 let found: Promise<string | null> | null = null;
+/** Why the app's own copy did not start, for the message when no gmsh runs. */
+let bundledFailure = "";
 
 /** The first gmsh that runs and reports a version 4 or later, or null. A gmsh that fails to start is passed over. */
 export function findGmsh(): Promise<string | null> {
@@ -38,8 +46,9 @@ export function findGmsh(): Promise<string | null> {
         const out = await run(exe, ["-version"], { timeout: 20000 });
         const v = /(\d+)\.(\d+)\.(\d+)/.exec(out);
         if (v && +v[1] >= 4) return exe;
-      } catch {
+      } catch (err: any) {
         // not there, or not runnable
+        if (exe === bundled() && existsSync(exe)) bundledFailure = err.tail || err.code || (err.signal ? `stopped by ${err.signal}` : err.message);
       }
     }
     return null;
@@ -50,13 +59,20 @@ export function findGmsh(): Promise<string | null> {
 /** Where to get gmsh, for the message when none is found. */
 export const GMSH_MISSING = "The analysis needs gmsh, which was not found. On a Mac: brew install gmsh. Other systems: a package named gmsh, or the program from gmsh.info, with MILL_GMSH set to its path.";
 
+/** The message when no gmsh runs: in the app, the copy that comes with the app failed to start. */
+export function gmshMissing(): string {
+  if (!bundledFailure) return GMSH_MISSING;
+  const mac = process.platform === "darwin" ? " If macOS blocked the program, the Terminal command xattr -dr com.apple.quarantine /Applications/Mill.app releases the app." : "";
+  return `The copy of gmsh in Mill did not start (${bundledFailure}).${mac} MILL_GMSH can name another copy of gmsh.`;
+}
+
 /**
  * Mesh the solid of a BREP file with second-order tetrahedra of at most `size` mm, finer where the faces curve. Returns
  * the mesh in the MSH 2.2 text format.
  */
 export async function meshWithGmsh(brep: string, size: number, opts: { timeout?: number } = {}): Promise<string> {
   const exe = await findGmsh();
-  if (!exe) throw new Error(GMSH_MISSING);
+  if (!exe) throw new Error(gmshMissing());
   const dir = await mkdtemp(join(tmpdir(), "mill-fe-"));
   try {
     await writeFile(join(dir, "part.brep"), brep);

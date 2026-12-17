@@ -11,7 +11,7 @@
     "app": "vite build && npm run build:host && electron .",
     "app:dev": "MILL_DEV_URL=http://localhost:5199 electron .",
     "test:ui": "node test/ui-all.mjs",
-    "dist": "vite build && npm run build:host && electron-builder --mac --dir && sh scripts/bundle-kernel.sh release/mac-arm64/Mill.app",
+    "dist": "vite build && npm run build:host && node scripts/fetch-gmsh.mjs && electron-builder --mac --dir && sh scripts/bundle-kernel.sh release/mac-arm64/Mill.app",
     "build:kernel": "cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/opencascade && cmake --build native/build -j 8",
     "build:host": "vite build --config vite.host.config.mjs",
     "test:native": "MILL_KERNEL=native node --test test/*.test.ts"
@@ -75,6 +75,10 @@
       {
         "from": "native/build/millkernel.node",
         "to": "millkernel.node"
+      },
+      {
+        "from": "native/gmsh",
+        "to": "gmsh"
       }
     ],
     "linux": {

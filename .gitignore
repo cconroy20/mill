@@ -5,6 +5,8 @@ release/
 test/shots/
 *.log
 native/build/
+native/gmsh/
+native/gmsh.part/
 electron/host/
 scripts/local.env
 

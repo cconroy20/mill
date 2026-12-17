@@ -43,6 +43,9 @@ jobs:
           init-shell: none
       - name: Paths of OpenCASCADE
         run: node scripts/ci-env.mjs
+      # Gmsh for the app and for the tests of the analysis through gmsh, which find the program in MILL_GMSH.
+      - name: Gmsh
+        run: node scripts/ci-run.mjs "gmsh" node scripts/fetch-gmsh.mjs ${{ matrix.name }} --ci
       - name: Compiler of Visual Studio
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
@@ -106,6 +109,7 @@ jobs:
           node scripts/ci-run.mjs "SolidWorks assembly test" node test/electron-sldasm.mjs release/$dir/Mill.app/Contents/MacOS/Mill
           node scripts/ci-run.mjs "geometry cache test" node test/electron-geomcache.mjs release/$dir/Mill.app/Contents/MacOS/Mill
           node scripts/ci-run.mjs "scaled model test" node test/electron-model.mjs release/$dir/Mill.app/Contents/MacOS/Mill
+          node scripts/ci-run.mjs "analysis test" node test/electron-analyze.mjs release/$dir/Mill.app/Contents/MacOS/Mill
           mkdir -p out
           ditto -c -k --sequesterRsrc --keepParent release/$dir/Mill.app out/Mill-${{ matrix.name }}.zip
       - name: Package (Linux)
@@ -122,6 +126,7 @@ jobs:
           node scripts/ci-run.mjs "SolidWorks assembly test" xvfb-run -a node test/electron-sldasm.mjs "$(ls release/linux-unpacked/[Mm]ill | head -1)"
           node scripts/ci-run.mjs "geometry cache test" xvfb-run -a node test/electron-geomcache.mjs "$(ls release/linux-unpacked/[Mm]ill | head -1)"
           node scripts/ci-run.mjs "scaled model test" xvfb-run -a node test/electron-model.mjs "$(ls release/linux-unpacked/[Mm]ill | head -1)"
+          node scripts/ci-run.mjs "analysis test" xvfb-run -a node test/electron-analyze.mjs "$(ls release/linux-unpacked/[Mm]ill | head -1)"
           mkdir -p out
           cp release/*.AppImage release/*.deb out/
       - name: Package (Windows)
@@ -140,6 +145,7 @@ jobs:
           node scripts/ci-run.mjs "SolidWorks assembly test" node test/electron-sldasm.mjs release/win-unpacked/Mill.exe
           node scripts/ci-run.mjs "geometry cache test" node test/electron-geomcache.mjs release/win-unpacked/Mill.exe
           node scripts/ci-run.mjs "scaled model test" node test/electron-model.mjs release/win-unpacked/Mill.exe
+          node scripts/ci-run.mjs "analysis test" node test/electron-analyze.mjs release/win-unpacked/Mill.exe
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item release/*.exe out/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
