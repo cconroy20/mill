@@ -59,6 +59,14 @@ File > New Assembly starts an assembly with the part that is open.
 
 The material menu sets the mass of a part. The panel below the menu gives the density, Young's modulus, thermal expansion and magnetism. View > Material List narrows the menu to the magnetic or the nonmagnetic materials. The finish menu sets the look in the Render view.
 
+## Analysis
+
+Analyze, beside Measure below the view, finds how far a part bends under a load. A click on a face gives the face the role chosen in the panel. Held faces stay fixed. Loaded faces share a force, set in newtons along x, y and z and spread in proportion to area. Gravity can pull along any axis. Probed faces report a motion and a tilt in arcseconds, from the rigid motion that best fits the motion of the face. Young's modulus and the density come from the material of the part. Poisson's ratio starts at a typical value for the family of the material. The fields can be changed.
+
+Solve meshes the part with second-order tetrahedra and solves the equations of linear elasticity. The view colors the part by the displacement or by the von Mises stress, on the shape deformed by the factor shown in the panel. The panel gives the largest displacement and stress, the motion of each probed face, and the force on the held faces, which balances the load. The largest element defaults to twice the mean thickness of the part. A small part solves in a few seconds. A plate of 1.2 kg and 3 mm thick took 35 s at 465,000 unknowns.
+
+The analysis runs in the desktop app and needs gmsh, a free mesh generator: `brew install gmsh` on a Mac, the `gmsh` package on Linux, or the program from gmsh.info. The variable `MILL_GMSH` names a copy elsewhere.
+
 ## 2D designs
 
 File > New 2D Design opens a board for flat work, such as laser-cut plates, with layers, hatching and export to DXF, SVG and PDF. Make Part extrudes the closed shapes into a part.
@@ -81,6 +89,7 @@ The Claude button at the bottom right of the view takes typed requests, such as 
 
 - An imported solid has no feature list. Round holes can be made editable; other features cannot.
 - The material values come from datasheets. Check an entry before relying on a mass for critical work.
+- The analysis covers one part of one material under static loads with small strains. A held face is fixed in all three directions. The stress at a sharp inside corner grows as the mesh gets finer; a fillet gives the corner a finite stress.
 - The geometry cache of large STEP files stays on disk until deleted (on a Mac, `~/Library/Application Support/Mill/geometry`).
 
 Planned work is listed in [TODO.md](TODO.md). Building from source and the tests are described in [DEVELOPING.md](DEVELOPING.md).

@@ -65,6 +65,7 @@ import { refKey } from "./refkey.ts";
 import { applyParams, evalParams, hasExprs, nameProblem, paramUses, renameParam } from "./params.ts";
 import { addConfig, removeConfig, syncConfig, useConfig } from "./configs.ts";
 import { MeasureTool } from "./measure.ts";
+import { AnalyzeTool } from "./feui.ts";
 import { openDrawingDialog } from "./drawingui.ts";
 import { openFlatDialog } from "./flatui.ts";
 import { canMove, featureBlocks, moveBlock, moveFeature } from "./order.ts";
@@ -509,7 +510,10 @@ function showBuilt(res: BuildResult, kept = false): void {
     state.sel = state.sel.filter((s) => (s.kind === "face" ? viewer.faceMeta(s.id) : viewer.edgeMeta(s.id)));
   }
   viewer.setSelection(state.sel);
-  if (!kept) measure.onRebuild();
+  if (!kept) {
+    measure.onRebuild();
+    analyze.onRebuild();
+  }
   // An empty part shows its three planes to start a profile on; an assembly never does.
   viewer.showBasePlanes(planesWanted());
   renderTree();
@@ -1091,6 +1095,7 @@ function setupViewportEvents(): void {
     if (sketcher.active) return;
     if (asm.active) return asm.hover(e);
     if (measure.active) return measure.hover(e.clientX, e.clientY);
+    if (analyze.active) return analyze.hover(e.clientX, e.clientY);
     const p = viewer.pick(e.clientX, e.clientY, wantPick());
     const m = state.mode;
     viewer.setDatumHover(p?.kind === "datum" ? p.id : null);
@@ -1183,7 +1188,7 @@ function setupViewportEvents(): void {
   window.addEventListener("pointerup", () => (pressed = false));
   dom.addEventListener("dblclick", (ev) => {
     if (asm.active) return asm.doubleClick(ev);
-    if (sketcher.active || state.mode.kind !== "idle" || measure.active) return;
+    if (sketcher.active || state.mode.kind !== "idle" || measure.active || analyze.active) return;
     const p = viewer.pick(ev.clientX, ev.clientY, { faces: true });
     if (p && p.kind === "face" && viewer.faceMeta(p.id)?.planar) {
       state.sel = [{ kind: "face", id: p.id }];
@@ -1197,6 +1202,10 @@ function handleClick(ev: PointerEvent): void {
   if (asm.active) return asm.click(ev);
   if (measure.active) {
     void measure.clickAt(ev.clientX, ev.clientY);
+    return;
+  }
+  if (analyze.active) {
+    void analyze.clickAt(ev.clientX, ev.clientY);
     return;
   }
   const m = state.mode;
@@ -2030,6 +2039,8 @@ function renderStatus(): void {
     viewer.setSelection(state.sel);
   }
   if (measure.active) hints.idle = "Click a face, an edge or a corner · click a second to measure between the two · click again to start over · Esc to leave";
+  if (analyze.active && m.kind !== "idle") toggleAnalyze(false);
+  if (analyze.active) hints.idle = "Click faces for the role chosen in the panel · Esc to leave";
   $("hint").replaceChildren(...hints[m.kind].split(" · ").filter(Boolean).map((t) => h("span", {}, t)));
   $("selinfo").textContent = selectionInfo();
   const r = state.result;
@@ -2378,9 +2389,34 @@ const measure = new MeasureTool({
 
 function toggleMeasure(on = !measure.active): void {
   if (on && (state.mode.kind !== "idle" || !state.result?.mesh)) return;
+  if (on && analyze.active) analyze.stop();
   if (on) measure.start();
   else measure.stop();
   viewer.setSelection(state.sel);
+}
+
+// ---------- analysis by finite elements ----------
+
+const analyze = new AnalyzeTool({
+  viewer,
+  host: $("viewport"),
+  kernel,
+  material: () => state.doc.material ?? null,
+  solid: () => (state.result ? { volume: state.result.volume, area: state.result.area, bbox: state.result.bbox } : null),
+  onChange: () => {
+    document.getElementById("analyzebtn")?.classList.toggle("on", analyze.active);
+    renderStatus();
+  },
+});
+
+function toggleAnalyze(on = !analyze.active): void {
+  if (on && (state.mode.kind !== "idle" || !state.result?.mesh || state.result.surface)) return;
+  if (on && measure.active) measure.stop();
+  if (on) {
+    state.sel = [];
+    viewer.setSelection([]);
+    analyze.start();
+  } else analyze.stop();
 }
 
 // ---------- section view ----------
@@ -2682,6 +2718,7 @@ async function settleInView(): Promise<void> {
   if (state.mode.kind === "sketch") finishSketch(true);
   else if (state.mode.kind !== "idle") cancelMode();
   if (measure.active) toggleMeasure(false);
+  if (analyze.active) toggleAnalyze(false);
   shapesOpen = false;
   if (asm.editing) await asm.finishEdit();
 }
@@ -3316,6 +3353,10 @@ function setupKeyboard(): void {
       toggleMeasure(false);
       return;
     }
+    if (ev.key === "Escape" && analyze.active) {
+      toggleAnalyze(false);
+      return;
+    }
     if (ev.key === "Escape") {
       closeMenu();
       if (printPanel && m.kind === "idle") return void printPanel.close();
@@ -3380,6 +3421,7 @@ function setupKeyboard(): void {
     else if (key === "3") viewer.view("right");
     else if (m.kind === "idle") {
       if (measure.active && "secf".includes(key)) toggleMeasure(false);
+      if (analyze.active && "secfhp".includes(key)) toggleAnalyze(false);
       if (key === "s") toolSketch();
       else if (key === "e") toolExtrude("add");
       else if (key === "c") toolExtrude("cut");
@@ -3400,6 +3442,8 @@ function renderAll(): void {
   const open = featureById(state.selFeature);
   viewer.setDatumLit(open && (open.type === "plane" || open.type === "axis") ? open.id : null);
   document.getElementById("measurebtn")?.classList.toggle("on", measure.active);
+  document.getElementById("analyzebtn")?.classList.toggle("on", analyze.active);
+  document.getElementById("analyzebtn")?.toggleAttribute("hidden", asm.active);
   if (asm.active) return asm.render();
   document.querySelector("#left .panel-title")!.textContent = twodInView() ? "Layers" : "Features";
   renderHistoryButtons();
@@ -3742,6 +3786,14 @@ const asm = new AssemblyUI({
     clear: () => measure.clear(),
     result: () => measure.result(),
   },
+  analyze: {
+    toggle: toggleAnalyze,
+    active: () => analyze.active,
+    face: (id: number, role: "hold" | "load" | "probe") => analyze.toggleFace(id, role),
+    set: (o: Parameters<AnalyzeTool["set"]>[0]) => analyze.set(o),
+    solve: () => analyze.solve(),
+    state: () => analyze.state(),
+  },
   order: { move: moveRow, rollback: () => rollbackUpTo() ?? null, setRollback: setRollback },
   actions: { toolSketch, startSketch, finishSketch, toolExtrude, toolEdgeFeature, toolShell, toolDraft, toolMove, runCommand, toolHole, enterHolePlace, toolPattern, toolMirror, toolCombine, toolDeleteBodies, toolSplitBody, toolRevolve, toolRib, editSketch, selectFeature, deleteFeature, undo, redo, enterPickRefs, exitPickRefs },
 };
@@ -3805,6 +3857,7 @@ export {
   layOnGround,
   loadDefaultPart,
   measure,
+  analyze,
   native,
   newAssembly,
   newDocument,
@@ -3860,6 +3913,7 @@ export {
   toggleFlatView,
   toggleHelp,
   toggleMeasure,
+  toggleAnalyze,
   toggleParams,
   toggleQuickRender,
   toggleSection,

@@ -19,6 +19,8 @@ import { quatTurn, turnText } from "./drawturn.ts";
 import type { Quat } from "./assembly.ts";
 import { pointInMesh, recognizeHoles } from "./recognize.ts";
 import { importFeatures } from "./sldprt/features.ts";
+import { feInput, feSolve } from "./fekernel.ts";
+import type { Mesher } from "./fekernel.ts";
 
 let engine: Engine | null = null;
 /** The engine that builds a part again for a 3D print, with the changes for the print (printbuild.ts). */
@@ -163,6 +165,12 @@ export interface DiskCache {
 let disk: DiskCache | null = null;
 export function useDiskCache(d: DiskCache): void {
   disk = d;
+}
+
+/** What the desktop app adds for the finite-element analysis: gmsh, which meshes a solid (gmsh.ts). Absent in the browser. */
+let mesher: Mesher | null = null;
+export function useMesher(m: Mesher): void {
+  mesher = m;
 }
 
 /** Builds of parts for display, as an assembly asks for them (a part with very fine detail gets a lighter mesh). */
@@ -362,6 +370,16 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
       case "measure":
         result = measureRefs(eng.shownBody, payload.refs);
         break;
+      case "feInput":
+        result = feInput(eng.shownBody, payload.faceIds);
+        break;
+      case "feSolve": {
+        if (!mesher) throw new Error("The analysis runs in the desktop app, which meshes the part with gmsh");
+        result = await feSolve(payload, mesher);
+        const s = result.surface;
+        transfer.push(s.positions.buffer, s.indices.buffer, s.displacement.buffer, s.stress.buffer, s.triSurface.buffer);
+        break;
+      }
       case "dxfFace":
         result = faceToDXF(eng.shownBody, payload.faceId);
         break;

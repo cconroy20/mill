@@ -1,4 +1,6 @@
 // Main-thread client for the engine worker.
+import type { FEStudy } from "./fekernel.ts";
+import type { FEResult } from "./fe.ts";
 import type { RecognizedHole } from "./recognized.ts";
 import type { Clearance, Overlap, SplitStep } from "./asmkernel.ts";
 import type { Quat } from "./assembly.ts";
@@ -481,6 +483,18 @@ export class Kernel {
   }
   measure(refs: Ref[]): Promise<MeasureReply> {
     return this.call("measure", { refs });
+  }
+  /** The solid as last built, as a BREP file, and the place of each face id in its list of faces (fekernel.ts). */
+  feInput(faceIds: number[]): Promise<{ brep: string; places: number[] }> {
+    return this.call("feInput", { faceIds });
+  }
+  /**
+   * A finite-element study (fekernel.ts) on a kernel of its own: gmsh meshes the solid and the solution follows. The
+   * kernel of the part in view stays free while the study runs, and the memory of the study goes back to the system.
+   */
+  async feSolve(study: FEStudy): Promise<FEResult & { size: number }> {
+    await this.link;
+    return this.once("feSolve", study, this.onceLimit ?? 30 * 60000, this.onceMemory);
   }
   exportSTEP(): Promise<ArrayBuffer> {
     return this.call("exportSTEP");

@@ -526,6 +526,11 @@ export class Viewer {
   private faceVertexRange = new Map<number, [number, number]>();
   private hover: Sel | null = null;
   private selection: Sel[] = [];
+  /** Faces painted in colors of their own, e.g. the held, loaded and probed faces of an analysis. */
+  private faceTints: { id: number; color: THREE.Color }[] = [];
+  /** The results of an analysis drawn in place of the part: the boundary of the mesh, colored and perhaps deformed. */
+  private studyMesh: THREE.Mesh | null = null;
+  private studyData: { positions: Float32Array; indices: Uint32Array; colors: Float32Array } | null = null;
   /** The faces of a body picked out from the list of bodies. */
   private bodyFaces: number[] = [];
   /** The faces of that body drawn again a little nearer the camera, so they win over the faces of a body that overlaps. */
@@ -939,6 +944,8 @@ export class Viewer {
     this.lastResult = result;
     this.capMesh = null;
     this.partGroup.clear();
+    this.studyMesh?.geometry.dispose();
+    this.studyMesh = null;
     this.mesh?.geometry.dispose();
     this.edgeLines?.geometry.dispose();
     this.hoverLines?.geometry.dispose();
@@ -1048,6 +1055,63 @@ export class Viewer {
       this.setDepthSphere(new THREE.Box3(new THREE.Vector3(...result.bbox.min), new THREE.Vector3(...result.bbox.max)));
     }
     this.applyHighlights();
+    if (this.studyData) this.drawStudyMesh();
+  }
+
+  /** Paint faces in colors of their own (CSS colors), under the selection and the hover. An empty list clears them. */
+  setFaceMarks(marks: { id: number; color: string }[]): void {
+    this.faceTints = marks.map((m) => ({ id: m.id, color: new THREE.Color(m.color) }));
+    this.applyHighlights();
+  }
+
+  /**
+   * Show the results of an analysis in place of the part: triangles with a color at each vertex (sRGB, 0 to 1). The
+   * part, its edges and any section cap are hidden while the results show; null brings the part back.
+   */
+  setStudyMesh(data: { positions: Float32Array; indices: Uint32Array; colors: Float32Array } | null): void {
+    this.studyData = data;
+    this.drawStudyMesh();
+  }
+
+  private drawStudyMesh(): void {
+    if (this.studyMesh) {
+      this.partGroup.remove(this.studyMesh);
+      this.studyMesh.geometry.dispose();
+      (this.studyMesh.material as THREE.Material).dispose();
+      this.studyMesh = null;
+    }
+    const d = this.studyData;
+    for (const c of this.partGroup.children) {
+      if (d && c.visible) {
+        c.visible = false;
+        c.userData.studyHid = true;
+      } else if (!d && c.userData.studyHid) {
+        c.visible = true;
+        delete c.userData.studyHid;
+      }
+    }
+    this.needsRender = true;
+    this.dirty = true;
+    if (!d) return;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.BufferAttribute(d.positions, 3));
+    const lin = new Float32Array(d.colors.length);
+    const c = new THREE.Color();
+    for (let i = 0; i < lin.length; i += 3) {
+      c.setRGB(d.colors[i], d.colors[i + 1], d.colors[i + 2], THREE.SRGBColorSpace);
+      lin[i] = c.r;
+      lin[i + 1] = c.g;
+      lin[i + 2] = c.b;
+    }
+    geom.setAttribute("color", new THREE.BufferAttribute(lin, 3));
+    geom.setIndex(new THREE.BufferAttribute(d.indices, 1));
+    geom.computeVertexNormals();
+    geom.computeBoundingSphere();
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+    mat.clippingPlanes = this.activeClip();
+    this.studyMesh = new THREE.Mesh(geom, mat);
+    this.studyMesh.raycast = () => {};
+    this.partGroup.add(this.studyMesh);
   }
 
   /** The clipping planes in force: none while the part is shown as a ghost behind a sketch. */
@@ -1245,6 +1309,7 @@ export class Viewer {
         arr[i + 2] = OVERHANG_COLOR.b;
       }
     }
+    for (const m of this.faceTints) paint(m.id, m.color);
     for (const s of this.selection) if (s.kind === "face") paint(s.id, SELECT_COLOR);
     if (this.hover?.kind === "face") {
       const selected = this.selection.some((s) => s.kind === "face" && s.id === this.hover!.id);

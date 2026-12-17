@@ -560,6 +560,33 @@ body.sketching #tools { display: none; }
 #measurepanel .mval:hover { background: var(--hover); }
 #measurepanel .mval.copied { background: var(--accent-soft); color: var(--accent); }
 #measurepanel .mnote { color: var(--muted); padding: 3px 2px; line-height: 1.35; }
+/* Analyze tool: the measure panel's look, a little wider for the fields */
+#fepanel { position: absolute; left: 12px; top: 12px; width: 296px; max-height: calc(100% - 24px); overflow-x: hidden; overflow-y: auto; border-radius: 12px; padding: 6px 8px 8px; font-size: 12px; background: var(--panel); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass); border: 1px solid rgba(255, 255, 255, 0.85); box-shadow: var(--shadow); animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+#fepanel .mhead { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
+#fepanel .mtitle { font-weight: 650; font-size: 12.5px; }
+#fepanel .mhead button { border: 0; background: transparent; height: 22px; padding: 0 7px; border-radius: 5px; cursor: pointer; color: #3e4c59; }
+#fepanel .mhead button:hover { background: var(--hover); }
+#fepanel .mrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; }
+#fepanel .mlab { color: var(--muted); white-space: nowrap; }
+#fepanel .mval { font-variant-numeric: tabular-nums; padding: 0 6px; text-align: right; color: var(--text); white-space: nowrap; }
+#fepanel .mnote { color: var(--muted); padding: 3px 2px; line-height: 1.35; }
+#fepanel .feerror { color: var(--danger); }
+#fepanel .feroles { display: flex; gap: 4px; margin: 2px 0 4px; }
+#fepanel .ferole { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 26px; border: 1px solid var(--line); background: var(--solid); border-radius: 7px; cursor: pointer; font: inherit; color: var(--text); }
+#fepanel .ferole:hover { background: var(--hover); }
+#fepanel .ferole.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+#fepanel .feswatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+#fepanel .fecount { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+#fepanel .felink { border: 0; background: transparent; padding: 0 4px; height: 20px; border-radius: 4px; cursor: pointer; font: inherit; color: var(--accent); }
+#fepanel .felink:hover { background: var(--hover); }
+#fepanel .fefield { height: 22px; border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; font: inherit; font-variant-numeric: tabular-nums; background: var(--solid); color: var(--text); text-align: right; }
+#fepanel select.fefield { text-align: left; padding: 0 2px; }
+#fepanel .fexyz { display: inline-flex; gap: 3px; }
+#fepanel .fesep { height: 1px; background: var(--line); margin: 5px 0; }
+#fepanel .felegend { margin: 4px 2px 6px; }
+#fepanel .febar { height: 10px; border-radius: 3px; }
+#fepanel .feends { display: flex; justify-content: space-between; color: var(--muted); font-variant-numeric: tabular-nums; margin-top: 2px; }
+#fepanel .fefoot { display: flex; margin-top: 6px; }
 /* Hole tool */
 .hole-ring { fill: rgba(245, 159, 0, 0.12); stroke: #f08c00; stroke-width: 1.8; }
 .hole-ring.thin { fill: none; stroke-width: 1.2; }

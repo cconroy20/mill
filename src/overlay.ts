@@ -9,7 +9,7 @@ import { toggleAssist } from "./assistbox.ts";
 import { planesWanted } from "./refgeom.ts";
 import { holeCursor, holeMarks } from "./holetools.ts";
 import { renderInspector } from "./inspector.ts";
-import { $, asm, dropExpr, edit, endLiveEdit, featureById, features, renderAll, shownMove, state, syncInspector, toggleHelp, toggleMeasure, toggleQuickRender, toggleSection, toggleShadow, viewer } from "./app.ts";
+import { $, asm, dropExpr, edit, endLiveEdit, featureById, features, renderAll, shownMove, state, syncInspector, toggleAnalyze, toggleHelp, toggleMeasure, toggleQuickRender, toggleSection, toggleShadow, viewer } from "./app.ts";
 
 function sketchCenter(sk: SketchFeature): V2 {
   const profs: Profile[] = builtShapes(solvedProfiles(sk)).shapes.map((b) => b.profile); // paths as their loops
@@ -309,8 +309,9 @@ export function setupGizmo(): void {
     mk("Top", "Top view (2)", () => viewer.view("top")),
     mk("Right", "Right view (3)", () => viewer.view("right")),
     h("span", { class: "vsep" }),
-    // Measure, Section and Render look at the model and change nothing.
+    // Measure, Analyze, Section and Render look at the model and change nothing.
     h("button", { id: "measurebtn", title: "Measure distances, sizes and angles (M)", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); if (asm.active) asm.toggleMeasure(); else toggleMeasure(); } }, "Measure"),
+    h("button", { id: "analyzebtn", hidden: asm.active, title: "Analyze the part by finite elements: hold faces, load faces or set gravity, then see the bending and the stress of the part (desktop app)", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); if (!asm.active) toggleAnalyze(); } }, "Analyze"),
     h("button", { id: "sectionbtn", title: "Cut the view with a plane to see inside (the part is unchanged)", onclick: () => toggleSection() }, "Section"),
     h("button", { id: "renderbtn", title: "Quick render: the finished model with no edge lines, each part in the look of the chosen material, over a soft shadow", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleQuickRender(); } }, "Render"),
     // Shown with the Render view only: the shadow on the ground, on or off. A picture of the view follows the choice.

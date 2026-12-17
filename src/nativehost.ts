@@ -4,7 +4,8 @@
 import { createRequire } from "node:module";
 import { useNativeKernel } from "./kernel/index.ts";
 import { setMeshInParallel } from "./kernel/native.ts";
-import { answer, useDiskCache } from "./kernelhost.ts";
+import { answer, useDiskCache, useMesher } from "./kernelhost.ts";
+import { meshWithGmsh } from "./gmsh.ts";
 import { setRefLoader } from "./engine.ts";
 import { hasRefs, loadRef, meshGet, meshPut, splitSTEPFile } from "./geomcache.ts";
 
@@ -13,6 +14,8 @@ const ready = (async () => {
   if (!addon) throw new Error("The native kernel was not found");
   useNativeKernel(createRequire(__filename)(addon));
   if (process.env.MILL_KERNEL_HELPER) setMeshInParallel(false);
+  // The finite-element analysis meshes the part with gmsh, a program of its own (gmsh.ts).
+  useMesher(meshWithGmsh);
   // The geometry cache on disk: parts of large STEP files, and the builds of parts for display.
   if (process.env.MILL_CACHE_DIR) {
     setRefLoader(loadRef);
