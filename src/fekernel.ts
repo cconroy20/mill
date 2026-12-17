@@ -1,13 +1,16 @@
 // The finite-element analysis on the kernel side (kernelhost.ts): the solid as a BREP file for gmsh, the faces picked
-// in the window found among the surfaces of gmsh's mesh, and the solution (fe.ts).
+// in the window found among the surfaces of gmsh's mesh, and the solution: the temperature (feheat.ts), then the
+// displacement and the stress (fe.ts).
 //
 // The window knows a face by the id of the face in the solid it shows; the study runs on a kernel of its own, which
 // reads the solid back from the BREP file. Writing and reading a BREP keeps the order of the faces, so a face travels
 // as its place in the solid's list of faces. Gmsh numbers the faces in its own way: a surface of the mesh belongs to a
 // face when points inside its triangles lie on the face.
 import { K, R } from "./kernel/index.ts";
-import { readMsh, solveFE } from "./fe.ts";
-import type { FEMesh, FEResult } from "./fe.ts";
+import { boundaryForDisplay, readMsh, solveFE } from "./fe.ts";
+import type { DisplaySurface, FEMesh, FEResult } from "./fe.ts";
+import { solveHeat } from "./feheat.ts";
+import type { HeatResult } from "./feheat.ts";
 import type { V3 } from "./model.ts";
 
 /** A study as the window gives it, the faces by their place in the solid's list of faces. */
@@ -25,6 +28,35 @@ export interface FEStudy {
   fixed: number[];
   loads: { faces: number[]; force: V3 }[];
   probes: number[][];
+  /** The heat study, or null for none. With held faces, the temperature also strains the part. */
+  heat?: HeatStudy | null;
+}
+
+export interface HeatStudy {
+  /** W/(m·K). */
+  conductivity: number;
+  /** Linear thermal expansion, 1e-6 per kelvin. */
+  expansion: number;
+  /** The temperature at which the part has its drawn shape, °C. */
+  ref: number;
+  temps: { faces: number[]; T: number }[];
+  /** Heat into faces, W. */
+  heats: { faces: number[]; power: number }[];
+  /** Faces cooled by air at T (°C) with the film coefficient h, W/(m²·K). */
+  cools: { faces: number[]; h: number; T: number }[];
+  /** The film on the faces that the heat study names nowhere, or null for none (those faces then pass no heat). */
+  coolRest?: { h: number; T: number } | null;
+}
+
+/** The results of a study: the elastic part, the heat part (either can be absent) and the boundary for display. */
+export interface StudyResult {
+  /** The largest element, mm. */
+  size: number;
+  nodes: number;
+  elements: number;
+  mech: Omit<FEResult, "surface"> | null;
+  heat: HeatResult | null;
+  surface: DisplaySurface;
 }
 
 /** A program that meshes the solid of a BREP file: gmsh in the desktop app (gmsh.ts). */
@@ -98,24 +130,61 @@ export function surfacesOfFaces(body: any, places: number[], mesh: FEMesh, tol: 
 }
 
 /** Mesh the solid of the study and solve. */
-export async function feSolve(study: FEStudy, mesher: Mesher, onStep?: (what: string) => void): Promise<FEResult & { size: number }> {
+export async function feSolve(study: FEStudy, mesher: Mesher, onStep?: (what: string) => void): Promise<StudyResult> {
   onStep?.("mesh");
   const body = R.deserializeShape(study.brep);
   try {
     const mesh = readMsh(await mesher(study.brep, study.size));
-    const places = [...study.fixed, ...study.loads.flatMap((l) => l.faces), ...study.probes.flat()];
+    const hs = study.heat;
+    const thermalFaces = hs ? [...hs.temps.flatMap((t) => t.faces), ...hs.heats.flatMap((h) => h.faces), ...hs.cools.flatMap((c) => c.faces)] : [];
+    const places = [...study.fixed, ...study.loads.flatMap((l) => l.faces), ...study.probes.flat(), ...thermalFaces];
     const map = surfacesOfFaces(body, places, mesh, Math.max(1e-4, 0.02 * study.size));
     const of = (faces: number[]) => [...new Set(faces.flatMap((f) => map.get(f)!))];
-    const result = solveFE(mesh, {
-      E: study.E,
-      nu: study.nu,
-      density: study.density,
-      gravity: study.gravity,
-      fixed: of(study.fixed),
-      loads: study.loads.map((l) => ({ surfaces: of(l.faces), force: l.force })),
-      probes: study.probes.map(of),
-    }, (what) => onStep?.(what));
-    return { ...result, size: study.size };
+    const probes = study.probes.map(of);
+    let heat: (HeatResult & { T: Float64Array }) | null = null;
+    if (hs && (thermalFaces.length || hs.coolRest)) {
+      const cooled = hs.cools.map((c) => ({ surfaces: of(c.faces), h: c.h, T: c.T }));
+      if (hs.coolRest) {
+        const named = new Set(of(thermalFaces));
+        const rest = [...new Set(mesh.triSurface)].filter((s) => !named.has(s));
+        if (rest.length) cooled.push({ surfaces: rest, h: hs.coolRest.h, T: hs.coolRest.T });
+      }
+      heat = solveHeat(
+        mesh,
+        { conductivity: hs.conductivity, fixed: hs.temps.map((t) => ({ surfaces: of(t.faces), T: t.T })), heat: hs.heats.map((h) => ({ surfaces: of(h.faces), power: h.power })), cooled, probes },
+        (what) => onStep?.(what),
+      );
+    }
+    let mech: FEResult | null = null;
+    if (study.fixed.length) {
+      mech = solveFE(
+        mesh,
+        {
+          E: study.E,
+          nu: study.nu,
+          density: study.density,
+          gravity: study.gravity,
+          fixed: of(study.fixed),
+          loads: study.loads.map((l) => ({ surfaces: of(l.faces), force: l.force })),
+          probes,
+          thermal: heat && hs ? { T: heat.T, alpha: hs.expansion * 1e-6, ref: hs.ref } : undefined,
+        },
+        (what) => onStep?.(what),
+      );
+    }
+    if (!mech && !heat) throw new Error("Nothing to solve: hold a face, or give faces a temperature, heat or cooling");
+    const surface = mech ? mech.surface : boundaryForDisplay(mesh, null, null, heat!.T);
+    let mechOut: Omit<FEResult, "surface"> | null = null;
+    if (mech) {
+      const { surface: _s, ...rest } = mech;
+      mechOut = rest;
+    }
+    let heatOut: HeatResult | null = null;
+    if (heat) {
+      const { T: _T, ...rest } = heat;
+      heatOut = rest;
+    }
+    return { size: study.size, nodes: mesh.nodes.length / 3, elements: mesh.tets.length / 10, mech: mechOut, heat: heatOut, surface };
   } finally {
     body.delete?.();
   }

@@ -2006,6 +2006,7 @@ function materialRow(volumeMm3: number): HTMLElement {
     props.append(prop("ρ", fmtNum(mat.density, 3), "g/cm³", "Density"));
     if (known?.modulus) props.append(prop("E", fmtNum(known.modulus, 3), "GPa", "Young's modulus"));
     if (known?.cte !== undefined) props.append(prop("α", fmtNum(known.cte, 2), "× 10⁻⁶ K⁻¹", "Linear thermal expansion near room temperature"));
+    if (known?.conductivity !== undefined) props.append(prop("k", fmtNum(known.conductivity, known.conductivity < 10 ? 2 : known.conductivity < 100 ? 1 : 0), "W m⁻¹ K⁻¹", "Thermal conductivity near room temperature"));
     // Magnetism in words, with the condition that changes the answer (cold work, temperature).
     if (known) props.append(h("div", { class: "matprop matmag", "data-key": "magnetic", title: "Pull of a hand magnet at room temperature" }, h("b", {}, MAGNETISM_LABEL[known.magnetic]), ...(known.magneticNote ? [" ", h("span", { class: "u" }, known.magneticNote)] : [])));
   }
@@ -3789,7 +3790,7 @@ const asm = new AssemblyUI({
   analyze: {
     toggle: toggleAnalyze,
     active: () => analyze.active,
-    face: (id: number, role: "hold" | "load" | "probe") => analyze.toggleFace(id, role),
+    face: (id: number, role: Parameters<AnalyzeTool["toggleFace"]>[1]) => analyze.toggleFace(id, role),
     set: (o: Parameters<AnalyzeTool["set"]>[0]) => analyze.set(o),
     solve: () => analyze.solve(),
     state: () => analyze.state(),

@@ -7,6 +7,7 @@ import { R } from "../src/kernel/index.ts";
 import { Engine } from "../src/engine.ts";
 import type { Feature } from "../src/model.ts";
 import { readMsh, rigidFit, solveFE } from "../src/fe.ts";
+import { solveHeat } from "../src/feheat.ts";
 import type { FEMesh } from "../src/fe.ts";
 import { feInput, feSolve } from "../src/fekernel.ts";
 import { findGmsh, meshWithGmsh } from "../src/gmsh.ts";
@@ -160,6 +161,56 @@ test("the color map of the results rises in lightness from end to end", () => {
   }
 });
 
+// An aluminum bar 200 × 10 × 10 mm for the heat tests.
+const AL = { k: 167, E: 68.9e3, nu: 0.33, alpha: 23.6e-6 };
+const bar = () => boxMesh(L, 10, 10, 40, 2, 2);
+
+test("heat put into one end of a bar crosses the bar as Fourier's law gives", () => {
+  const P = 5;
+  const r = solveHeat(bar(), { conductivity: AL.k, fixed: [{ surfaces: [1], T: 20 }], heat: [{ surfaces: [2], power: P }], cooled: [], probes: [[2]] });
+  const end = 20 + (P * (L / 1000)) / (AL.k * 1e-4);
+  assert.ok(Math.abs(r.probes[0] - end) < 1e-6 * end, `end ${r.probes[0]} vs ${end}`);
+  assert.ok(Math.abs(r.max.value - end) < 1e-6 * end);
+  assert.ok(Math.abs(r.heatOutFixed[0] - P) < 1e-6 * P, `heat out ${r.heatOutFixed[0]}`);
+});
+
+test("a bar cooled along its sides falls off in temperature as the fin equation gives", () => {
+  const [T0, air, h] = [100, 20, 10];
+  const r = solveHeat(bar(), { conductivity: AL.k, fixed: [{ surfaces: [1], T: T0 }], heat: [], cooled: [{ surfaces: [3, 4, 5, 6], h, T: air }], probes: [[2]] });
+  // The fin with an insulated tip: θ(L)/θ(0) = 1/cosh(mL), heat through the base √(hPkA) θ(0) tanh(mL), in SI units.
+  const [P, A] = [0.04, 1e-4];
+  const m = Math.sqrt((h * P) / (AL.k * A));
+  const tip = air + (T0 - air) / Math.cosh(m * (L / 1000));
+  const q = Math.sqrt(h * P * AL.k * A) * (T0 - air) * Math.tanh(m * (L / 1000));
+  assert.ok(Math.abs(r.probes[0] - tip) < 0.002 * (T0 - air), `tip ${r.probes[0]} vs ${tip}`);
+  assert.ok(Math.abs(-r.heatOutFixed[0] - q) < 0.003 * q, `base ${-r.heatOutFixed[0]} vs ${q}`);
+  // The heat that enters at the base leaves through the sides.
+  assert.ok(Math.abs(r.heatOutFixed[0] + r.heatOutCooled[0]) < 1e-6 * q, `balance ${r.heatOutFixed[0]} ${r.heatOutCooled[0]}`);
+});
+
+test("a bar held at one end and warmed evenly grows by α ΔT L", () => {
+  const mesh = bar();
+  const heat = solveHeat(mesh, { conductivity: AL.k, fixed: [{ surfaces: [1], T: 30 }], heat: [], cooled: [], probes: [] });
+  const r = solveFE(mesh, { E: AL.E, nu: AL.nu, density: 2.7, gravity: null, fixed: [1], loads: [], probes: [[2]], thermal: { T: heat.T, alpha: AL.alpha, ref: 20 } });
+  const grow = AL.alpha * 10 * L;
+  assert.ok(Math.abs(r.probes[0].displacement[0] / grow - 1) < 0.01, `growth ${r.probes[0].displacement[0]} vs ${grow}`);
+  // A free expansion is not resisted: the supports carry no net force (the thermal stress across the bar is ~5 kN).
+  for (let c = 0; c < 3; c++) assert.ok(Math.abs(r.reaction[c]) < 1e-4, `reaction ${r.reaction}`);
+});
+
+test("a bar warmer on top than below bends as a free beam with curvature α ΔT / H", () => {
+  const H10 = 10;
+  const mesh = bar();
+  const heat = solveHeat(mesh, { conductivity: AL.k, fixed: [{ surfaces: [5], T: 15 }, { surfaces: [6], T: 25 }], heat: [], cooled: [], probes: [] });
+  const r = solveFE(mesh, { E: AL.E, nu: AL.nu, density: 2.7, gravity: null, fixed: [1], loads: [], probes: [[2]], thermal: { T: heat.T, alpha: AL.alpha, ref: 20 } });
+  // The warmer top grows, so the tip turns down.
+  const tip = -(AL.alpha * 10 * L * L) / (2 * H10);
+  assert.ok(Math.abs(r.probes[0].displacement[2] / tip - 1) < 0.02, `tip ${r.probes[0].displacement[2]} vs ${tip}`);
+  // The end turns by κ L about y.
+  const turn = (AL.alpha * 10 * L) / H10;
+  assert.ok(Math.abs(r.probes[0].rotation[1] / turn - 1) < 0.02, `turn ${r.probes[0].rotation[1]} vs ${turn}`);
+});
+
 test("a bar through gmsh: the faces are found in the mesh and the tip moves as beam theory gives", async (t) => {
   if (!(await findGmsh())) return t.skip("gmsh is not installed");
   // A bar drawn and extruded as in the app: x from 0 to L, y from 0 to W, z from 0 to H.
@@ -181,11 +232,28 @@ test("a bar through gmsh: the faces are found in the mesh and the tip moves as b
   const { brep, places } = feInput(body, [end(0), end(L)]);
   const F = 100;
   const r = await feSolve({ brep, size: 4, E, nu, density: 7.85, gravity: null, fixed: [places[0]], loads: [{ faces: [places[1]], force: [0, 0, -F] }], probes: [[places[1]]] }, meshWithGmsh);
+  const m = r.mech!;
   const beam = (F * L ** 3) / (3 * E * I) + (F * L) / (KAPPA * G * W * H);
-  const tip = -r.probes[0].displacement[2];
+  const tip = -m.probes[0].displacement[2];
   assert.ok(Math.abs(tip / beam - 1) < 0.015, `tip ${tip} vs ${beam}`);
-  assert.ok(Math.abs(r.reaction[2] - F) < 1e-6 * F);
+  assert.ok(Math.abs(m.reaction[2] - F) < 1e-6 * F);
   assert.equal(r.size, 4);
+  assert.equal(r.heat, null);
   assert.equal(r.surface.indices.length % 3, 0);
-  assert.equal(r.surface.displacement.length, r.surface.positions.length);
+  assert.equal(r.surface.displacement!.length, r.surface.positions.length);
+
+  // The same bar as a fin: one end at 100 °C, the other faces cooled by air at 20 °C (the tip too).
+  const k = 51.9;
+  const h = 10;
+  const fin = await feSolve(
+    { brep, size: 4, E, nu, density: 7.85, gravity: null, fixed: [], loads: [], probes: [[places[1]]], heat: { conductivity: k, expansion: 12, ref: 20, temps: [{ faces: [places[0]], T: 100 }], heats: [], cools: [], coolRest: { h, T: 20 } } },
+    meshWithGmsh,
+  );
+  assert.equal(fin.mech, null);
+  const mL = Math.sqrt((h * 2 * (W + H) * 1e-3) / (k * W * H * 1e-6)) * (L / 1000);
+  const hmk = (h * (L / 1000)) / (k * mL); // h / (m k)
+  const finTip = 20 + 80 / (Math.cosh(mL) + hmk * Math.sinh(mL));
+  assert.ok(Math.abs(fin.heat!.probes[0] - finTip) < 0.005 * 80, `fin tip ${fin.heat!.probes[0]} vs ${finTip}`);
+  assert.ok(Math.abs(fin.heat!.heatOutFixed[0] + fin.heat!.heatOutCooled[0]) < 1e-6, "the heat balances");
+  assert.equal(fin.surface.temperature!.length, fin.surface.positions.length / 3);
 });

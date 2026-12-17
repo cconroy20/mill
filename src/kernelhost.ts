@@ -377,7 +377,7 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         if (!mesher) throw new Error("The analysis runs in the desktop app, which meshes the part with gmsh");
         result = await feSolve(payload, mesher);
         const s = result.surface;
-        transfer.push(s.positions.buffer, s.indices.buffer, s.displacement.buffer, s.stress.buffer, s.triSurface.buffer);
+        for (const a of [s.positions, s.indices, s.triSurface, s.displacement, s.stress, s.temperature]) if (a) transfer.push(a.buffer);
         break;
       }
       case "dxfFace":

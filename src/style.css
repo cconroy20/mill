@@ -576,6 +576,8 @@ body.sketching #tools { display: none; }
 #fepanel .ferole:hover { background: var(--hover); }
 #fepanel .ferole.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 #fepanel .feswatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+#fepanel .felab { display: inline-flex; align-items: center; gap: 6px; }
+#fepanel .fecheck { cursor: pointer; }
 #fepanel .fecount { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 #fepanel .felink { border: 0; background: transparent; padding: 0 4px; height: 20px; border-radius: 4px; cursor: pointer; font: inherit; color: var(--accent); }
 #fepanel .felink:hover { background: var(--hover); }

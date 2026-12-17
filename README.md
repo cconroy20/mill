@@ -57,13 +57,18 @@ File > New Assembly starts an assembly with the part that is open.
 
 ## Materials
 
-The material menu sets the mass of a part. The panel below the menu gives the density, Young's modulus, thermal expansion and magnetism. View > Material List narrows the menu to the magnetic or the nonmagnetic materials. The finish menu sets the look in the Render view.
+The material menu sets the mass of a part. The panel below the menu gives the density, Young's modulus, thermal expansion, thermal conductivity and magnetism. View > Material List narrows the menu to the magnetic or the nonmagnetic materials. The finish menu sets the look in the Render view.
 
 ## Analysis
 
-Analyze, beside Measure below the view, finds how far a part bends under a load. A click on a face gives the face the role chosen in the panel. Held faces stay fixed. Loaded faces share a force, set in newtons along x, y and z and spread in proportion to area. Gravity can pull along any axis. Probed faces report a motion and a tilt in arcseconds, from the rigid motion that best fits the motion of the face. Young's modulus and the density come from the material of the part. Poisson's ratio starts at a typical value for the family of the material. The fields can be changed.
+Analyze, beside Measure below the view, finds how far a part bends under a load and how heat spreads through the part. A click on a face gives the face the role chosen in the panel.
 
-Solve meshes the part with second-order tetrahedra and solves the equations of linear elasticity. The view colors the part by the displacement or by the von Mises stress, on the shape deformed by the factor shown in the panel. The panel gives the largest displacement and stress, the motion of each probed face, and the force on the held faces, which balances the load. The largest element defaults to twice the mean thickness of the part. A small part solves in a few seconds. A plate of 1.2 kg and 3 mm thick took 35 s at 465,000 unknowns.
+- Hold, Load and Probe set up the stress study. Held faces stay fixed. Loaded faces share a force, set in newtons along x, y and z and spread in proportion to area. Gravity can pull along any axis. Probed faces report a motion and a tilt in arcseconds, from the rigid motion that best fits the motion of the face, with the mean temperature of the face in a heat study.
+- Fix °C, Heat and Cool set up the heat study. Faces held at a temperature stay at that temperature. Heated faces share a heat input in watts, spread in proportion to area. Cooled faces lose heat to air at a set temperature through a film coefficient, ≈ 5 W/(m²·K) for still air. A check box cools the faces with no role in the heat study as well.
+- With held faces, the temperature of a heat study also strains the part. The strain is the thermal expansion times the rise above the temperature at which the part has the shape of the model.
+- Young's modulus, the density, the thermal expansion and the thermal conductivity come from the material of the part. Poisson's ratio starts at a typical value for the family of the material. The fields can be changed.
+
+Solve meshes the part with second-order tetrahedra and solves for the temperature, then for the displacement. The view colors the part by the displacement, the von Mises stress or the temperature, on the shape deformed by the factor shown in the panel. The panel gives the largest displacement and stress, the range of temperature, the motion and temperature of each probed face, the force on the held faces and the heat through the faces at a fixed temperature and to the air. The largest element defaults to twice the mean thickness of the part. A small part solves in a few seconds. A plate of 1.2 kg and 3 mm thick took 35 s at 465,000 unknowns.
 
 The analysis runs in the desktop app and needs gmsh, a free mesh generator: `brew install gmsh` on a Mac, the `gmsh` package on Linux, or the program from gmsh.info. The variable `MILL_GMSH` names a copy elsewhere.
 
@@ -89,7 +94,7 @@ The Claude button at the bottom right of the view takes typed requests, such as 
 
 - An imported solid has no feature list. Round holes can be made editable; other features cannot.
 - The material values come from datasheets. Check an entry before relying on a mass for critical work.
-- The analysis covers one part of one material under static loads with small strains. A held face is fixed in all three directions. The stress at a sharp inside corner grows as the mesh gets finer; a fillet gives the corner a finite stress.
+- The analysis covers one part of one material under static loads with small strains. A held face is fixed in all three directions. The stress at a sharp inside corner grows as the mesh gets finer; a fillet gives the corner a finite stress. The heat study is steady, with no radiation, and takes the conductivity as the same in all directions.
 - The geometry cache of large STEP files stays on disk until deleted (on a Mac, `~/Library/Application Support/Mill/geometry`).
 
 Planned work is listed in [TODO.md](TODO.md). Building from source and the tests are described in [DEVELOPING.md](DEVELOPING.md).

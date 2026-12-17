@@ -6,7 +6,8 @@
 // moves a mass of 1 t by 1 mm/s². The elements are the 10-node tetrahedra of gmsh (element type 11), with the nodes on
 // the curved faces placed on the surface; the boundary is made of 6-node triangles (type 9). Stiffness and loads use
 // the 4-point rule for tetrahedra and the 3-point rule for triangles, both exact to degree 2. A supported face holds
-// all three displacements of its nodes at zero. A force on faces is spread evenly over their area.
+// all three displacements of its nodes at zero. A force on faces is spread evenly over their area. A temperature field
+// (feheat.ts) adds the thermal strain α (T − T_ref) in all three directions.
 import type { V3 } from "./model.ts";
 import { conjugateGradient, multigrid } from "./fesolve.ts";
 import type { CSR } from "./fesolve.ts";
@@ -114,7 +115,7 @@ const TET_RULE: V3[] = [
   [QB, QA, QB],
   [QB, QB, QA],
 ];
-const TET_W = 1 / 24;
+export const TET_W = 1 / 24;
 /** The 3-point rule on the reference triangle (area 1/2), exact to degree 2. */
 const TRI_RULE: [number, number][] = [
   [1 / 6, 1 / 6],
@@ -149,7 +150,7 @@ function tetShape(p: V3, N: Float64Array, dN: Float64Array): void {
 }
 
 /** Values and reference gradients of the 6-node triangle at (u, v). */
-function triShape(u: number, v: number, N: Float64Array, dN: Float64Array): void {
+export function triShape(u: number, v: number, N: Float64Array, dN: Float64Array): void {
   const L = [1 - u - v, u, v];
   const dl = [
     [-1, -1],
@@ -174,13 +175,13 @@ function triShape(u: number, v: number, N: Float64Array, dN: Float64Array): void
 }
 
 /** Reference data of the tetrahedron at the quadrature points and at the nodes, computed once. */
-const QUAD = TET_RULE.map((p) => {
+export const QUAD = TET_RULE.map((p) => {
   const N = new Float64Array(10);
   const dN = new Float64Array(30);
   tetShape(p, N, dN);
   return { N, dN };
 });
-const AT_NODES = TET_NODES.map((p) => {
+export const AT_NODES = TET_NODES.map((p) => {
   const N = new Float64Array(10);
   const dN = new Float64Array(30);
   tetShape(p, N, dN);
@@ -197,7 +198,7 @@ const TRI_QUAD = TRI_RULE.map(([u, v]) => {
  * The gradients of the 10 shape functions in space (g, 30) for element `e` from the reference gradients dN; returns
  * the determinant of the Jacobian.
  */
-function gradients(nodes: Float64Array, tets: Int32Array, e: number, dN: Float64Array, g: Float64Array): number {
+export function gradients(nodes: Float64Array, tets: Int32Array, e: number, dN: Float64Array, g: Float64Array): number {
   let j00 = 0, j01 = 0, j02 = 0, j10 = 0, j11 = 0, j12 = 0, j20 = 0, j21 = 0, j22 = 0;
   for (let n = 0; n < 10; n++) {
     const v = tets[e * 10 + n] * 3;
@@ -226,7 +227,7 @@ function gradients(nodes: Float64Array, tets: Int32Array, e: number, dN: Float64
 }
 
 /** The point, the area element and the shape values of a boundary triangle at a point of the 3-point rule. */
-function triPoint(nodes: Float64Array, tris: Int32Array, t: number, q: number): { area: number; N: Float64Array } {
+export function triPoint(nodes: Float64Array, tris: Int32Array, t: number, q: number): { area: number; N: Float64Array } {
   const { N, dN } = TRI_QUAD[q];
   let xu = 0, yu = 0, zu = 0, xv = 0, yv = 0, zv = 0;
   for (let n = 0; n < 6; n++) {
@@ -255,6 +256,11 @@ export interface FESetup {
   loads: { surfaces: number[]; force: V3 }[];
   /** Groups of surfaces whose motion as a rigid body is reported (the mean motion and the turn). */
   probes: number[][];
+  /**
+   * A temperature at each node (°C, feheat.ts), the linear expansion α (per kelvin) and the temperature at which the
+   * part has its drawn shape (°C).
+   */
+  thermal?: { T: Float64Array; alpha: number; ref: number };
   /** The relative residual at which the solution stops. */
   tol?: number;
   /** Settings of the multigrid (fesolve.ts), for tests. */
@@ -297,11 +303,11 @@ export interface FEResult {
   reaction: V3;
   probes: ProbeResult[];
   /** The boundary for display: linear triangles over the surface nodes, with each node's displacement (mm) and von Mises stress (MPa). */
-  surface: { positions: Float32Array; indices: Uint32Array; displacement: Float32Array; stress: Float32Array; triSurface: Int32Array };
+  surface: DisplaySurface;
 }
 
 /** The nodes of the boundary triangles on the given surfaces. */
-function surfaceNodes(mesh: FEMesh, surfaces: Set<number>): Set<number> {
+export function surfaceNodes(mesh: FEMesh, surfaces: Set<number>): Set<number> {
   const out = new Set<number>();
   const nt = mesh.triSurface.length;
   for (let t = 0; t < nt; t++) if (surfaces.has(mesh.triSurface[t])) for (let k = 0; k < 6; k++) out.add(mesh.tris[t * 6 + k]);
@@ -331,37 +337,7 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
 
   // The neighbors of each free node among the free nodes, from the tetrahedra around it.
   onStep?.("assemble");
-  const tetCount = new Int32Array(nn + 1);
-  for (let k = 0; k < tets.length; k++) tetCount[tets[k] + 1]++;
-  for (let i = 0; i < nn; i++) tetCount[i + 1] += tetCount[i];
-  const tetOf = new Int32Array(tets.length);
-  const fill = tetCount.slice(0, nn);
-  for (let e = 0; e < ne; e++) for (let k = 0; k < 10; k++) tetOf[fill[tets[e * 10 + k]]++] = e;
-  const nbPtr = new Int32Array(nf + 1);
-  const nbChunks: Int32Array[] = [];
-  const stamp = new Int32Array(nn).fill(-1);
-  const buf: number[] = [];
-  for (let i = 0; i < nn; i++) {
-    const fi = free[i];
-    if (fi < 0) continue;
-    buf.length = 0;
-    for (let p = tetCount[i]; p < tetCount[i + 1]; p++) {
-      const e = tetOf[p];
-      for (let k = 0; k < 10; k++) {
-        const j = tets[e * 10 + k];
-        if (free[j] >= 0 && stamp[j] !== i) {
-          stamp[j] = i;
-          buf.push(free[j]);
-        }
-      }
-    }
-    buf.sort((a, b) => a - b);
-    nbChunks.push(Int32Array.from(buf));
-    nbPtr[fi + 1] = nbPtr[fi] + buf.length;
-  }
-  const nb = new Int32Array(nbPtr[nf]);
-  nbChunks.forEach((c, fi) => nb.set(c, nbPtr[fi]));
-  nbChunks.length = 0;
+  const { nbPtr, nb } = nodePattern(tets, nn, free, nf);
   // Row 3f + i holds three entries for each neighbor of node f.
   const ptr = new Int32Array(n + 1);
   for (let f = 0; f < nf; f++) {
@@ -377,18 +353,7 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
   }
   const val = new Float64Array(ptr[n]);
   const rhs = new Float64Array(n);
-  const find = (fa: number, fb: number): number => {
-    let lo = nbPtr[fa];
-    let hi = nbPtr[fa + 1] - 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      const v = nb[mid];
-      if (v === fb) return mid - nbPtr[fa];
-      if (v < fb) lo = mid + 1;
-      else hi = mid - 1;
-    }
-    throw new Error("the stiffness matrix lacks an entry");
-  };
+  const find = (fa: number, fb: number): number => findNeighbor(nbPtr, nb, fa, fb);
 
   const gq = QUAD.map(() => new Float64Array(30));
   const wq = new Float64Array(4);
@@ -396,12 +361,32 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
   const slot = new Int32Array(100);
   let volume = 0;
   const grav = setup.gravity;
+  const th = setup.thermal;
+  // The thermal strain α ΔT in all three directions gives the stress −(3λ + 2μ) α ΔT on each axis.
+  const beta = th ? (3 * lambda + 2 * mu) * th.alpha : 0;
+  const dT = (e: number, N: Float64Array): number => {
+    let t = 0;
+    for (let a = 0; a < 10; a++) t += N[a] * th!.T[tets[e * 10 + a]];
+    return t - th!.ref;
+  };
   for (let e = 0; e < ne; e++) {
     for (let q = 0; q < 4; q++) {
       const det = gradients(nodes, tets, e, QUAD[q].dN, gq[q]);
       if (!(det > 0)) throw new Error("the mesh has an inverted element: try a finer mesh");
       wq[q] = det * TET_W;
       volume += wq[q];
+      if (th) {
+        // The force of the thermal strain on each node: ∫ (3λ + 2μ) α ΔT ∇N_a.
+        const s = beta * dT(e, QUAD[q].N) * wq[q];
+        const G = gq[q];
+        for (let a = 0; a < 10; a++) {
+          const fa = free[tets[e * 10 + a]];
+          if (fa < 0) continue;
+          rhs[3 * fa] += s * G[a * 3];
+          rhs[3 * fa + 1] += s * G[a * 3 + 1];
+          rhs[3 * fa + 2] += s * G[a * 3 + 2];
+        }
+      }
       if (grav) {
         for (let a = 0; a < 10; a++) {
           const fa = free[tets[e * 10 + a]];
@@ -557,7 +542,7 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
         const G = gq[0];
         const w = det * TET_W;
         // The stress at the point, then the force on each held node: ∫ σ ∇N_a.
-        const s = stressAt(G, ue, lambda, mu);
+        const s = stressAt(G, ue, lambda, mu, th ? beta * dT(e, QUAD[q].N) : 0);
         for (let a = 0; a < 10; a++) {
           if (free[tets[e * 10 + a]] >= 0) continue;
           const ax = G[a * 3], ay = G[a * 3 + 1], az = G[a * 3 + 2];
@@ -569,7 +554,7 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
     }
     for (let a = 0; a < 10; a++) {
       gradients(nodes, tets, e, AT_NODES[a].dN, gq[0]);
-      const s = stressAt(gq[0], ue, lambda, mu);
+      const s = stressAt(gq[0], ue, lambda, mu, th ? beta * (th.T[tets[e * 10 + a]] - th.ref) : 0);
       const vm = Math.sqrt(0.5 * ((s[0] - s[1]) ** 2 + (s[1] - s[2]) ** 2 + (s[2] - s[0]) ** 2) + 3 * (s[3] ** 2 + s[4] ** 2 + s[5] ** 2));
       const v = tets[e * 10 + a];
       stressSum[v] += vm;
@@ -600,30 +585,7 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
 
   const probes = setup.probes.map((surfaces) => probeMotion(mesh, new Set(surfaces), u));
 
-  // The boundary for display: each 6-node triangle as four linear ones, over the nodes of the boundary.
-  const nt = mesh.triSurface.length;
-  const sIndex = new Int32Array(nn).fill(-1);
-  let ns = 0;
-  for (let k = 0; k < nt * 6; k++) if (sIndex[mesh.tris[k]] < 0) sIndex[mesh.tris[k]] = ns++;
-  const positions = new Float32Array(ns * 3);
-  const displacement = new Float32Array(ns * 3);
-  const sStress = new Float32Array(ns);
-  for (let i = 0; i < nn; i++) {
-    const s = sIndex[i];
-    if (s < 0) continue;
-    for (let c = 0; c < 3; c++) {
-      positions[s * 3 + c] = nodes[i * 3 + c];
-      displacement[s * 3 + c] = u[i * 3 + c];
-    }
-    sStress[s] = stress[i];
-  }
-  const indices = new Uint32Array(nt * 12);
-  const triSurface = new Int32Array(nt * 4);
-  const SUB = [0, 3, 5, 3, 1, 4, 5, 4, 2, 3, 4, 5];
-  for (let t = 0; t < nt; t++) {
-    for (let k = 0; k < 12; k++) indices[t * 12 + k] = sIndex[mesh.tris[t * 6 + SUB[k]]];
-    triSurface.fill(mesh.triSurface[t], t * 4, t * 4 + 4);
-  }
+  const surface = boundaryForDisplay(mesh, u, stress, th?.T ?? null);
   const t3 = performance.now();
   return {
     nodes: nn,
@@ -642,12 +604,110 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
     load: applied,
     reaction: reactionTotal,
     probes,
-    surface: { positions, indices, displacement, stress: sStress, triSurface },
+    surface,
   };
 }
 
-/** The stress (xx, yy, zz, xy, yz, zx) from the gradients G of an element and its nodal displacements. */
-function stressAt(G: Float64Array, ue: Float64Array, lambda: number, mu: number): number[] {
+/** The boundary for display, with the fields at its nodes: the displacement (mm), the von Mises stress (MPa) and the temperature (°C). */
+export interface DisplaySurface {
+  positions: Float32Array;
+  /** Each 6-node triangle as four linear ones. */
+  indices: Uint32Array;
+  /** The surface of each linear triangle. */
+  triSurface: Int32Array;
+  displacement?: Float32Array;
+  stress?: Float32Array;
+  temperature?: Float32Array;
+}
+
+/** Each 6-node boundary triangle as four linear ones over the boundary nodes, with the fields given (per mesh node). */
+export function boundaryForDisplay(mesh: FEMesh, u: Float64Array | null, stress: Float64Array | null, T: Float64Array | null): DisplaySurface {
+  const nn = mesh.nodes.length / 3;
+  const nt = mesh.triSurface.length;
+  const sIndex = new Int32Array(nn).fill(-1);
+  let ns = 0;
+  for (let k = 0; k < nt * 6; k++) if (sIndex[mesh.tris[k]] < 0) sIndex[mesh.tris[k]] = ns++;
+  const positions = new Float32Array(ns * 3);
+  const out: DisplaySurface = { positions, indices: new Uint32Array(nt * 12), triSurface: new Int32Array(nt * 4) };
+  if (u) out.displacement = new Float32Array(ns * 3);
+  if (stress) out.stress = new Float32Array(ns);
+  if (T) out.temperature = new Float32Array(ns);
+  for (let i = 0; i < nn; i++) {
+    const s = sIndex[i];
+    if (s < 0) continue;
+    for (let c = 0; c < 3; c++) {
+      positions[s * 3 + c] = mesh.nodes[i * 3 + c];
+      if (u) out.displacement![s * 3 + c] = u[i * 3 + c];
+    }
+    if (stress) out.stress![s] = stress[i];
+    if (T) out.temperature![s] = T[i];
+  }
+  const SUB = [0, 3, 5, 3, 1, 4, 5, 4, 2, 3, 4, 5];
+  for (let t = 0; t < nt; t++) {
+    for (let k = 0; k < 12; k++) out.indices[t * 12 + k] = sIndex[mesh.tris[t * 6 + SUB[k]]];
+    out.triSurface.fill(mesh.triSurface[t], t * 4, t * 4 + 4);
+  }
+  return out;
+}
+
+/**
+ * The neighbors of each free node among the free nodes, from the tetrahedra around the node: for free node f, the
+ * sorted free indices nb[nbPtr[f]] to nb[nbPtr[f + 1] - 1]. `free` maps a node to its free index, or −1 for a held node.
+ */
+export function nodePattern(tets: Int32Array, nn: number, free: Int32Array, nf: number): { nbPtr: Int32Array; nb: Int32Array } {
+  const ne = tets.length / 10;
+  const tetCount = new Int32Array(nn + 1);
+  for (let k = 0; k < tets.length; k++) tetCount[tets[k] + 1]++;
+  for (let i = 0; i < nn; i++) tetCount[i + 1] += tetCount[i];
+  const tetOf = new Int32Array(tets.length);
+  const fill = tetCount.slice(0, nn);
+  for (let e = 0; e < ne; e++) for (let k = 0; k < 10; k++) tetOf[fill[tets[e * 10 + k]]++] = e;
+  const nbPtr = new Int32Array(nf + 1);
+  const nbChunks: Int32Array[] = [];
+  const stamp = new Int32Array(nn).fill(-1);
+  const buf: number[] = [];
+  for (let i = 0; i < nn; i++) {
+    const fi = free[i];
+    if (fi < 0) continue;
+    buf.length = 0;
+    for (let p = tetCount[i]; p < tetCount[i + 1]; p++) {
+      const e = tetOf[p];
+      for (let k = 0; k < 10; k++) {
+        const j = tets[e * 10 + k];
+        if (free[j] >= 0 && stamp[j] !== i) {
+          stamp[j] = i;
+          buf.push(free[j]);
+        }
+      }
+    }
+    buf.sort((a, b) => a - b);
+    nbChunks.push(Int32Array.from(buf));
+    nbPtr[fi + 1] = nbPtr[fi] + buf.length;
+  }
+  const nb = new Int32Array(nbPtr[nf]);
+  nbChunks.forEach((c, fi) => nb.set(c, nbPtr[fi]));
+  return { nbPtr, nb };
+}
+
+/** The place of free node fb among the neighbors of free node fa (nodePattern). */
+export function findNeighbor(nbPtr: Int32Array, nb: Int32Array, fa: number, fb: number): number {
+  let lo = nbPtr[fa];
+  let hi = nbPtr[fa + 1] - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const v = nb[mid];
+    if (v === fb) return mid - nbPtr[fa];
+    if (v < fb) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  throw new Error("the matrix lacks an entry");
+}
+
+/**
+ * The stress (xx, yy, zz, xy, yz, zx) from the gradients G of an element and its nodal displacements, less the stress
+ * `thermal` = (3λ + 2μ) α ΔT of a free thermal expansion on each axis.
+ */
+function stressAt(G: Float64Array, ue: Float64Array, lambda: number, mu: number, thermal = 0): number[] {
   let exx = 0, eyy = 0, ezz = 0, gxy = 0, gyz = 0, gzx = 0;
   for (let a = 0; a < 10; a++) {
     const gx = G[a * 3], gy = G[a * 3 + 1], gz = G[a * 3 + 2];
@@ -659,7 +719,7 @@ function stressAt(G: Float64Array, ue: Float64Array, lambda: number, mu: number)
     gyz += gz * uy + gy * uz;
     gzx += gx * uz + gz * ux;
   }
-  const tr = lambda * (exx + eyy + ezz);
+  const tr = lambda * (exx + eyy + ezz) - thermal;
   return [tr + 2 * mu * exx, tr + 2 * mu * eyy, tr + 2 * mu * ezz, mu * gxy, mu * gyz, mu * gzx];
 }
 

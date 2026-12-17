@@ -1,6 +1,5 @@
 // Main-thread client for the engine worker.
-import type { FEStudy } from "./fekernel.ts";
-import type { FEResult } from "./fe.ts";
+import type { FEStudy, StudyResult } from "./fekernel.ts";
 import type { RecognizedHole } from "./recognized.ts";
 import type { Clearance, Overlap, SplitStep } from "./asmkernel.ts";
 import type { Quat } from "./assembly.ts";
@@ -492,7 +491,7 @@ export class Kernel {
    * A finite-element study (fekernel.ts) on a kernel of its own: gmsh meshes the solid and the solution follows. The
    * kernel of the part in view stays free while the study runs, and the memory of the study goes back to the system.
    */
-  async feSolve(study: FEStudy): Promise<FEResult & { size: number }> {
+  async feSolve(study: FEStudy): Promise<StudyResult> {
     await this.link;
     return this.once("feSolve", study, this.onceLimit ?? 30 * 60000, this.onceMemory);
   }

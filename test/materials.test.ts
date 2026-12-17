@@ -27,3 +27,18 @@ test("the magnet filter of the material menus: magnetic takes the slightly magne
   assert.ok(passesMagnetFilter(by("Stainless 304"), "nonmagnetic"));
   assert.ok(!passesMagnetFilter(by("Stainless 304"), "magnetic"));
 });
+
+test("each thermal conductivity in the library is positive and names its source", () => {
+  let count = 0;
+  for (const m of ALL_MATERIALS) {
+    if (m.conductivity === undefined) continue;
+    count++;
+    assert.ok(m.conductivity > 0, m.name);
+    assert.ok((m.thermalSource ?? "").length > 10, `${m.name}: no source for the conductivity`);
+  }
+  assert.ok(count > 80, `${count} conductivities`);
+  const k = (name: string) => ALL_MATERIALS.find((m) => m.name === name)!.conductivity;
+  // Copper conducts best of the metals listed; titanium alloy and the stainless steels poorly; glass and plastics barely.
+  assert.ok(k("Copper C110")! > k("Aluminum 6061-T6")! && k("Aluminum 6061-T6")! > k("Stainless 304")! && k("Stainless 304")! > k("Ti-6Al-4V (Grade 5)")!);
+  assert.ok(k("Fused silica (Corning 7980)")! < 2 && k("G10/FR4")! < 1);
+});
