@@ -20,6 +20,7 @@ import type { Quat } from "./assembly.ts";
 import { pointInMesh, recognizeHoles } from "./recognize.ts";
 import { importFeatures } from "./sldprt/features.ts";
 import { feAsmInput, feAsmSolve, feInput, feSolve } from "./fekernel.ts";
+import type { StudyProgress } from "./fekernel.ts";
 import type { Mesher } from "./fekernel.ts";
 
 let engine: Engine | null = null;
@@ -182,8 +183,22 @@ export interface HostReply {
   transfer: ArrayBuffer[];
 }
 
-/** Answer one request. `ready` resolves when the kernel is loaded. */
-export async function answer(ready: Promise<void>, msg: { id: number; type: string; payload?: any }): Promise<HostReply> {
+/** The steps of a study for the window: a new stage at once, the steps of a stage at most twice a second. */
+function reporter(progress?: (p: StudyProgress) => void): ((what: string, k?: number, rel?: number) => void) | undefined {
+  if (!progress) return undefined;
+  let stage = "";
+  let last = 0;
+  return (what, k, rel) => {
+    const now = Date.now();
+    if (what === stage && now - last < 500) return;
+    stage = what;
+    last = now;
+    progress({ stage: what, step: k, residual: rel });
+  };
+}
+
+/** Answer one request. `ready` resolves when the kernel is loaded. A study reports its stages through `progress`. */
+export async function answer(ready: Promise<void>, msg: { id: number; type: string; payload?: any }, progress?: (p: StudyProgress) => void): Promise<HostReply> {
   const { id, type, payload } = msg;
   try {
     await ready;
@@ -375,9 +390,9 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         break;
       case "feSolve": {
         if (!mesher) throw new Error("The analysis runs in the desktop app, which meshes the part with gmsh");
-        result = await feSolve(payload, mesher);
+        result = await feSolve(payload, mesher, reporter(progress));
         const s = result.surface;
-        for (const a of [s.positions, s.indices, s.triSurface, s.displacement, s.stress, s.temperature]) if (a) transfer.push(a.buffer);
+        for (const a of new Set([s.positions, s.indices, s.triSurface, s.displacement, s.stress, s.temperature, ...(s.modes ?? [])].map((x) => x?.buffer))) if (a) transfer.push(a);
         break;
       }
       case "feAsmInput":
@@ -386,9 +401,9 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
         break;
       case "feAsmSolve": {
         if (!mesher) throw new Error("The analysis runs in the desktop app, which meshes the parts with gmsh");
-        result = await feAsmSolve(payload, mesher);
+        result = await feAsmSolve(payload, mesher, reporter(progress));
         const s = result.surface;
-        for (const a of [s.positions, s.indices, s.triSurface, s.displacement, s.stress, s.temperature, s.plain]) if (a) transfer.push(a.buffer);
+        for (const a of new Set([s.positions, s.indices, s.triSurface, s.displacement, s.stress, s.temperature, s.plain, ...(s.modes ?? [])].map((x) => x?.buffer))) if (a) transfer.push(a);
         break;
       }
       case "dxfFace":

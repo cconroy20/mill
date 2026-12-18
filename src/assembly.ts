@@ -153,6 +153,10 @@ export interface AsmStudySettings {
   ref?: string;
   size?: number | null;
   gap?: string;
+  /** A study of the natural frequencies (else of loads and heat), the number of modes to find and the fineness of the mesh. */
+  kind?: "loads" | "modes";
+  modes?: string;
+  mesh?: "coarse" | "standard" | "fine";
 }
 
 /** Part colors: light, and told apart by lightness as well as hue (safe for red/green color blindness). */

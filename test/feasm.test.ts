@@ -9,7 +9,7 @@ import type { Feature } from "../src/model.ts";
 import { feAsmInput, feAsmSolve } from "../src/fekernel.ts";
 import type { AsmPartStudy, AsmStudy } from "../src/fekernel.ts";
 import { findGmsh, meshWithGmsh } from "../src/gmsh.ts";
-import { solveFE, surfaceNodes, triShape } from "../src/fe.ts";
+import { solveFE, solveModes, surfaceNodes, triShape } from "../src/fe.ts";
 import type { FEMesh, FESetup } from "../src/fe.ts";
 import { solveHeat } from "../src/feheat.ts";
 import { bondParts, boundaryOf, nodeParts, projectOnTri6 } from "../src/fecontact.ts";
@@ -39,6 +39,23 @@ function bond(mesh: FEMesh) {
 /** A rigid body that carries the nodes of the given surfaces, with its reference point at `ref`. */
 function body(mesh: FEMesh, surfaces: number[], ref: V3, mass = 0, held = false): RigidBody {
   return { ref, nodes: [...surfaceNodes(mesh, new Set(surfaces))], mass, held };
+}
+
+/**
+ * The lower frequency (Hz) of a mass m with inertia J (about its center, a past the end) on the end of a weightless
+ * cantilever bending in z: the end moves w and turns θ, the center moves w + a θ.
+ */
+function tipFrequency(m: number, J: number, a: number): number {
+  // The flexibility of the end: [w θ] = C [F M], with the shear in the motion; K = C⁻¹.
+  const c11 = L ** 3 / (3 * E * I) + L / (KAPPA * G * W * H), c12 = (L * L) / (2 * E * I), c22 = L / (E * I);
+  const det = c11 * c22 - c12 * c12;
+  const [k11, k12, k22] = [c22 / det, -c12 / det, c11 / det];
+  const [m11, m12, m22] = [m, m * a, m * a * a + J];
+  // det(K − λ M) = 0: a λ² + b λ + c = 0.
+  const qa = m11 * m22 - m12 * m12, qb = -(k11 * m22 + k22 * m11 - 2 * k12 * m12), qc = k11 * k22 - k12 * k12;
+  // A point mass (J = 0) has one finite root.
+  const lambda = Math.abs(qa) < 1e-12 * m11 * m22 + 1e-300 ? -qc / qb : (-qb - Math.sqrt(qb * qb - 4 * qa * qc)) / (2 * qa);
+  return Math.sqrt(lambda) / (2 * Math.PI);
 }
 
 const balanced = (r: { reaction: V3; load: V3 }, scale: number) => {
@@ -89,6 +106,26 @@ test("a rigid mass at the end of a cantilever bends the beam as its weight and m
   assert.ok(Math.abs(fall - (-r.probes[0].displacement[2] + r.rigid[0].rotation[1] * a)) < 1e-3 * fall, `center ${fall}`);
   assert.ok(Math.abs(r.mass - 10) < 1e-9);
   balanced(r, F);
+});
+
+test("a rigid mass with inertia on the end of a light cantilever swings as a mass on the end of a weightless beam", () => {
+  const mesh = boxMesh(L, W, H, 40, 4, 2);
+  // 1 kg with its center 25 mm past the end, and the inertia of a 100 mm cube; the beam weighs 3 g.
+  const [m, a] = [0.001, 25];
+  const J = (m * (100 * 100 + 100 * 100)) / 12;
+  const tip = { ...body(mesh, [2], [L + a, W / 2, H / 2], m), inertia: [J, 0, 0, 0, J, 0, 0, 0, J] };
+  const r = solveModes(mesh, { E, nu, density: 0.0785, gravity: null, fixed: [1], loads: [], probes: [[2]], links: { rigid: [tip] } }, 2);
+  const f = tipFrequency(m, J, a);
+  assert.ok(Math.abs(r.modes[0].frequency / f - 1) < 0.01, `${r.modes[0].frequency} vs ${f}`);
+  // The inertia counts: without it the mass swings faster.
+  const point = solveModes(mesh, { E, nu, density: 0.0785, gravity: null, fixed: [1], loads: [], probes: [[2]], links: { rigid: [{ ...tip, inertia: undefined }] } }, 1);
+  assert.ok(Math.abs(point.modes[0].frequency / tipFrequency(m, 0, a) - 1) < 0.01, `${point.modes[0].frequency} vs ${tipFrequency(m, 0, a)}`);
+  const ratio = tipFrequency(m, 0, a) / f;
+  assert.ok(ratio > 1.01 && Math.abs(point.modes[0].frequency / r.modes[0].frequency / ratio - 1) < 0.002, `ratio ${point.modes[0].frequency / r.modes[0].frequency} vs ${ratio}`);
+  // The mass moves in the first mode; the body's motion is reported with the mode.
+  assert.ok(r.modes[0].share[2] > 0.9, `share ${r.modes[0].share}`);
+  assert.ok(Math.abs(r.modes[0].rigid[0].rotation[1]) > 0);
+  assert.ok(Math.abs(r.mass - 1.00314) < 1e-6, `mass ${r.mass}`);
 });
 
 test("a rigid body held fixed holds the beam as the held face does, and carries its own weight", () => {
@@ -289,6 +326,50 @@ test("an assembly: a rigid block on the end of a bar carries the load put on its
   // The rigid block shows in the results, moved as the body moves, with no stress.
   const s = r.surface;
   assert.ok(s.plain!.some((x) => x === 1) && s.plain!.some((x) => x === 0));
+});
+
+test("an assembly: a rigid block on the end of a bar swings with the inertia of its shape", async (t) => {
+  if (!(await findGmsh())) return t.skip("gmsh is not installed");
+  const bar = block(L, W, H);
+  const tipBlock = block(20, W, H);
+  const far = faceAt(tipBlock.faces, 0, 20, 1);
+  const { parts, places } = asmParts([
+    { name: "Bar", b: bar, faces: [faceAt(bar.faces, 0, 0, -1)], part: STEEL_PART },
+    { name: "Weight", b: tipBlock, faces: [far], part: { role: "rigid", mass: 10 } },
+  ]);
+  const r = await feAsmSolve(
+    {
+      parts,
+      placements: [
+        { name: "Bar", part: 0, pos: [0, 0, 0], quat: ID },
+        { name: "Weight", part: 1, pos: [L, 0, 0], quat: ID },
+      ],
+      gap: 0.02,
+      gravity: null,
+      fixed: [{ at: 0, face: places[0][0] }],
+      loads: [],
+      probes: [[{ at: 1, face: places[1][0] }]],
+      modes: 3,
+    },
+    meshWithGmsh,
+  );
+  assert.equal(r.mech, null);
+  const modes = r.modes!.modes;
+  // 10 kg, 20 mm long and 10 mm high, its center 10 mm past the end of the bar; the bar's own 0.3 kg lowers the
+  // frequency by ≈ 0.4%.
+  const m = 0.01;
+  const J = (m * (20 * 20 + 10 * 10)) / 12;
+  const f = tipFrequency(m, J, 10);
+  assert.ok(Math.abs(modes[0].frequency / f - 1) < 0.015, `${modes[0].frequency} vs ${f}`);
+  // The probe on the block's far face moves with the block; the largest motion is 1 µm, at the block.
+  const p = modes[0].probes[0];
+  assert.ok(Math.abs(p.displacement[2]) > 0.9e-3 && Math.hypot(...p.displacement) <= 1e-3 + 1e-12, `probe ${p.displacement}`);
+  // The display holds each mode, the block's facets moved with the body.
+  assert.equal(r.surface.modes!.length, 3);
+  const u = r.surface.modes![0];
+  let top = 0;
+  for (let v = 0; v < u.length; v += 3) top = Math.max(top, Math.hypot(u[v], u[v + 1], u[v + 2]));
+  assert.ok(Math.abs(top - 1e-3) < 1e-9, `largest motion ${top}`);
 });
 
 test("an assembly: a rubber block under the end of a bar, with nothing below it, joins the bar to the ground", async (t) => {

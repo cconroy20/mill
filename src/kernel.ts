@@ -1,5 +1,5 @@
 // Main-thread client for the engine worker.
-import type { AsmStudy, AsmStudyResult, FEStudy, StudyResult } from "./fekernel.ts";
+import type { AsmStudy, AsmStudyResult, FEStudy, StudyProgress, StudyResult } from "./fekernel.ts";
 import type { FaceMeta } from "./engine.ts";
 import type { RecognizedHole } from "./recognized.ts";
 import type { Clearance, Overlap, SplitStep } from "./asmkernel.ts";
@@ -418,7 +418,7 @@ export class Kernel {
    * gigabytes) then leaves the kernel of the part in view free while it runs, and the memory of the job goes back
    * to the system when it ends. A kernel never hands memory back on its own.
    */
-  private once<T>(type: string, payload: any, limit: number, memoryGB?: number): Promise<T> {
+  private once<T>(type: string, payload: any, limit: number, memoryGB?: number, onProgress?: (p: StudyProgress) => void): Promise<T> {
     const bridge = (window as any).millNative as { kernelOnce?: (tag: number, memoryGB?: number) => void; kernelOnceStop?: (tag: number) => void } | undefined;
     const msg = { id: 1, type, payload };
     const late = () => new Error(`the kernel took longer than ${Math.round(limit / 60000) || 1} minute${limit > 90000 ? "s" : ""} and was stopped`);
@@ -430,6 +430,7 @@ export class Kernel {
           reject(late());
         }, limit);
         worker.onmessage = (ev) => {
+          if (ev.data?.progress) return onProgress?.(ev.data.progress);
           clearTimeout(timer);
           worker.terminate();
           if (ev.data?.ok) resolve(ev.data.result);
@@ -470,6 +471,7 @@ export class Kernel {
             return reject(new Error("no kernel process could be started"));
           }
           port.onmessage = (m) => {
+            if (m.data?.progress) return onProgress?.(m.data.progress);
             end();
             if (m.data?.ok) resolve(m.data.result);
             else reject(new Error(m.data?.error ?? "the kernel gave no answer"));
@@ -492,9 +494,9 @@ export class Kernel {
    * A finite-element study (fekernel.ts) on a kernel of its own: gmsh meshes the solid and the solution follows. The
    * kernel of the part in view stays free while the study runs, and the memory of the study goes back to the system.
    */
-  async feSolve(study: FEStudy): Promise<StudyResult> {
+  async feSolve(study: FEStudy, onProgress?: (p: StudyProgress) => void): Promise<StudyResult> {
     await this.link;
-    return this.once("feSolve", study, this.onceLimit ?? 30 * 60000, this.onceMemory);
+    return this.once("feSolve", study, this.onceLimit ?? 30 * 60000, this.onceMemory, onProgress);
   }
   /**
    * The solids of the parts of an assembly study as BREP files, and the place of each picked face in its solid's
@@ -504,9 +506,9 @@ export class Kernel {
     return this.call("feAsmInput", { parts });
   }
   /** A finite-element study of an assembly (fekernel.ts), on a kernel of its own as feSolve. */
-  async feAsmSolve(study: AsmStudy): Promise<AsmStudyResult> {
+  async feAsmSolve(study: AsmStudy, onProgress?: (p: StudyProgress) => void): Promise<AsmStudyResult> {
     await this.link;
-    return this.once("feAsmSolve", study, this.onceLimit ?? 60 * 60000, this.onceMemory);
+    return this.once("feAsmSolve", study, this.onceLimit ?? 60 * 60000, this.onceMemory, onProgress);
   }
   exportSTEP(): Promise<ArrayBuffer> {
     return this.call("exportSTEP");

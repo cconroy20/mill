@@ -1074,6 +1074,15 @@ export class Viewer {
     this.drawStudyMesh();
   }
 
+  /** New positions of the vertices of the study mesh (a mode shape moving), in the order given to setStudyMesh. */
+  moveStudyMesh(positions: Float32Array): void {
+    const attr = this.studyMesh?.geometry.getAttribute("position") as THREE.BufferAttribute | undefined;
+    if (!attr || attr.array.length !== positions.length) return;
+    (attr.array as Float32Array).set(positions);
+    attr.needsUpdate = true;
+    this.dirty = true;
+  }
+
   private drawStudyMesh(): void {
     if (this.studyMesh) {
       this.studyMesh.parent?.remove(this.studyMesh);
@@ -1115,6 +1124,8 @@ export class Viewer {
     mat.clippingPlanes = this.activeClip();
     this.studyMesh = new THREE.Mesh(geom, mat);
     this.studyMesh.raycast = () => {};
+    // A moving mode shape leaves the bounds computed for the shape as first drawn.
+    this.studyMesh.frustumCulled = false;
     host.add(this.studyMesh);
   }
 

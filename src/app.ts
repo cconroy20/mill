@@ -3821,6 +3821,7 @@ const asmAnalyze = new AsmAnalyzeTool({
     face: (id: number, role: Parameters<AnalyzeTool["toggleFace"]>[1]) => analyze.toggleFace(id, role),
     set: (o: Parameters<AnalyzeTool["set"]>[0]) => analyze.set(o),
     solve: () => analyze.solve(),
+    edit: () => analyze.edit(),
     state: () => analyze.state(),
     // The analysis of the assembly in view.
     asm: {
@@ -3833,6 +3834,7 @@ const asmAnalyze = new AsmAnalyzeTool({
       },
       set: (o: Parameters<AsmAnalyzeTool["set"]>[0]) => asmAnalyze.set(o),
       solve: () => asmAnalyze.solve(),
+      edit: () => asmAnalyze.edit(),
       state: () => asmAnalyze.state(),
     },
   },

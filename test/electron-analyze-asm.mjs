@@ -1,7 +1,8 @@
 // The analysis of an assembly in the desktop app: a steel bar held at one end, a bought block on the other end (a
 // rigid body), and a rubber pad under the end (a spring with nothing below it, so a joint to the ground). The parts
 // take their roles by default; a load on the block's far face bends the bar, and the pad takes part of the load. The
-// setup of the study is kept with the assembly.
+// setup of the study is kept with the assembly. The natural frequencies of the same model come last: the block then
+// needs a mass, and the kind of the study is kept too.
 // Usage: node test/electron-analyze-asm.mjs [path to a packaged executable]
 import { _electron as electron } from "playwright";
 import assert from "node:assert/strict";
@@ -103,6 +104,35 @@ const again = await page.evaluate(() => {
 assert.deepEqual(again.faces, { hold: 1, load: 1, probe: 1, temp: 0, heat: 0, cool: 0 }, "the faces found again");
 assert.equal(again.missing, "", "the study is complete");
 assert.ok(again.same, `the setup is not written again: unsaved before and after ${again.dirty}`);
+
+// The modes of the bar with the block on its end and the pad below.
+await page.evaluate(() => window.mill.analyze.asm.set({ kind: "modes", modes: 4, mesh: "coarse" }));
+assert.equal(await page.evaluate(() => window.mill.analyze.asm.state().missing), "The modes need the mass of Block.");
+await page.evaluate(() => window.mill.analyze.asm.set({ part: { id: "pBlock", mass: 0.5 } }));
+assert.equal(await page.evaluate(() => window.mill.analyze.asm.state().missing), "", "the study of the modes is complete");
+// The panel fades in when it opens.
+if (process.env.MILL_SHOT) await page.waitForTimeout(400).then(() => page.screenshot({ path: process.env.MILL_SHOT.replace(/\.png$/, "-modes-setup.png") }));
+const t1 = Date.now();
+await page.evaluate(() => window.mill.analyze.asm.solve());
+const md = await page.evaluate(() => {
+  const s = window.mill.analyze.asm.state();
+  const m = s.result?.modes;
+  const u = s.result?.surface.modes ?? [];
+  let top = 0;
+  for (let v = 0; v < (u[0]?.length ?? 0); v += 3) top = Math.max(top, Math.hypot(u[0][v], u[0][v + 1], u[0][v + 2]));
+  return { error: s.error, f: m?.modes.map((x) => x.frequency), mass: m?.mass, probes: m?.modes.map((x) => x.probes.length), shapes: u.length, top, moving: s.moving };
+});
+assert.equal(md.error, "", `the study of the modes failed: ${md.error}`);
+assert.deepEqual([md.f.length, md.shapes, md.probes], [4, 4, [1, 1, 1, 1]], "four modes, each with its shape and its probe");
+for (let i = 1; i < 4; i++) assert.ok(md.f[i] >= md.f[i - 1] && md.f[0] > 0, `the frequencies rise: ${md.f}`);
+// The bar, 200 × 20 × 10 mm of steel at 7.87 g/cm³ (0.3148 kg), and the block of 0.5 kg; the pad is a spring.
+assert.ok(Math.abs(md.mass - 0.8148) < 0.002, `the mass that moves: ${md.mass} kg`);
+assert.ok(Math.abs(md.top - 1e-3) < 1e-9, `the largest motion of the shape shown, the block included: ${md.top}`);
+assert.ok(md.moving, "the shape of the mode moves");
+const keptModes = await page.evaluate(() => window.mill.asm.asm.study);
+assert.deepEqual([keptModes.kind, keptModes.modes, keptModes.mesh], ["modes", "4", "coarse"], "the kind of the study, the number of modes and the mesh kept");
+if (process.env.MILL_SHOT) await page.screenshot({ path: process.env.MILL_SHOT.replace(/\.png$/, "-modes.png") });
+console.log(`the assembly's lowest modes: ${md.f.map((x) => x.toFixed(1)).join(", ")} Hz, ${((Date.now() - t1) / 1000).toFixed(1)} s`);
 await page.evaluate(() => window.mill.analyze.toggle(false));
 assert.deepEqual(errors, [], "console errors");
 await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1; });

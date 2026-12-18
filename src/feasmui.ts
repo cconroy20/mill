@@ -4,14 +4,14 @@
 // out. A click on a part with a role chosen in the panel gives the part that role; a click on a face gives the face
 // the role chosen, as for a part (feui.ts). Faces of rigid parts can be held, loaded and probed; the heat study runs in
 // the elastic parts. This file holds the interface and has no dependency on the geometry library.
-import type { AsmFace, AsmPartStudy, AsmStudy, AsmStudyResult } from "./fekernel.ts";
+import type { AsmFace, AsmPartStudy, AsmStudy, AsmStudyResult, StudyProgress } from "./fekernel.ts";
 import type { FaceMeta } from "./engine.ts";
 import type { AsmStudyField, AsmStudySettings, Quat } from "./assembly.ts";
 import { findMateFace } from "./mates.ts";
 import type { V3 } from "./model.ts";
 import { MATERIAL_LIBRARY } from "./materials.ts";
-import { autoSizeOf, fmtSet, GRAVITY, num, POISSON, ROLE_COLOR, STUDY_START, StudyTool, THERMAL } from "./feui.ts";
-import type { Gravity, Role, ShownResult, StudyDeps } from "./feui.ts";
+import { autoSizeOf, fmtSet, GRAVITY, MESH_FACTOR, num, POISSON, ROLE_COLOR, STUDY_START, StudyTool, THERMAL } from "./feui.ts";
+import type { Gravity, MeshLevel, Role, ShownResult, StudyDeps } from "./feui.ts";
 import { fmtNum, h } from "./util.ts";
 
 export type PartRole = "solid" | "rigid" | "spring" | "out";
@@ -38,7 +38,7 @@ export interface StudyPart {
 export interface AsmAnalyzeDeps extends StudyDeps {
   kernel: {
     feAsmInput(parts: { key: string; name: string; faces: Pick<FaceMeta, "type" | "c" | "n" | "area" | "axis">[] }[]): Promise<{ key: string; brep: string; places: number[] }[]>;
-    feAsmSolve(study: AsmStudy): Promise<AsmStudyResult>;
+    feAsmSolve(study: AsmStudy, onProgress?: (p: StudyProgress) => void): Promise<AsmStudyResult>;
   };
   asm: {
     parts(): StudyPart[];
@@ -156,6 +156,10 @@ export class AsmAnalyzeTool extends StudyTool<string> {
     this.ref = saved.ref ?? STUDY_START.ref;
     this.size = typeof saved.size === "number" && saved.size > 0 ? saved.size : null;
     this.gap = saved.gap ?? GAP;
+    this.kind = saved.kind === "modes" ? "modes" : "loads";
+    this.role = "hold";
+    this.modeCount = typeof saved.modes === "string" ? saved.modes : STUDY_START.modes;
+    this.meshLevel = saved.mesh && saved.mesh in MESH_FACTOR ? (saved.mesh as MeshLevel) : "standard";
     const parts = this.parts();
     const shown = new Set(parts.map((p) => p.id));
     for (const e of saved.parts ?? []) {
@@ -211,6 +215,9 @@ export class AsmAnalyzeTool extends StudyTool<string> {
     if (this.ref !== STUDY_START.ref) s.ref = this.ref;
     if (this.size !== null) s.size = this.size;
     if (this.gap !== GAP) s.gap = this.gap;
+    if (this.kind === "modes") s.kind = "modes";
+    if (this.modeCount !== STUDY_START.modes) s.modes = this.modeCount;
+    if (this.meshLevel !== "standard") s.mesh = this.meshLevel;
     return s;
   }
 
@@ -320,7 +327,7 @@ export class AsmAnalyzeTool extends StudyTool<string> {
     }
     const marks: { inst: string; face: FaceMeta | null; color: string }[] = [];
     for (const p of this.parts()) if (p.s.role !== "solid") for (const q of p.placements) marks.push({ inst: q.id, face: null, color: PART_COLOR[p.s.role] });
-    for (const r of ["probe", "cool", "heat", "temp", "load", "hold"] as Role[])
+    for (const r of this.paintOrder())
       for (const key of this.faces[r]) {
         const f = this.faceOf.get(key);
         if (f) marks.push({ inst: f.inst, face: f.face, color: ROLE_COLOR[r] });
@@ -335,7 +342,8 @@ export class AsmAnalyzeTool extends StudyTool<string> {
   }
 
   protected autoSizeText(): string {
-    return "from the thickness of each part";
+    const f = this.meshFactor();
+    return f === 1 ? "from the thickness of each part" : `from the thickness of each part, times ${f === 0.5 ? "½" : f}`;
   }
 
   /** The parts in the study (not left out). */
@@ -347,6 +355,9 @@ export class AsmAnalyzeTool extends StudyTool<string> {
     const parts = this.studied();
     if (!parts.some((p) => p.s.role === "solid" || p.s.role === "rigid")) return "Make parts elastic or rigid: click a part role above, then the parts.";
     const { mech, thermal } = this;
+    const modes = this.kind === "modes";
+    // The mass is needed for gravity and for the modes.
+    const needs = modes ? "The modes need" : mech && this.gravity ? "Gravity needs" : "";
     if (!(num(this.gap) >= 0)) return "Enter the distance at which parts touch.";
     for (const p of parts) {
       const s = p.s;
@@ -354,11 +365,11 @@ export class AsmAnalyzeTool extends StudyTool<string> {
         if (mech && !(num(s.E) > 0)) return `Enter Young's modulus of ${p.name}.`;
         const nu = num(s.nu);
         if (mech && !(nu >= 0 && nu < 0.5)) return `Poisson's ratio of ${p.name} lies between 0 and 0.5.`;
-        if (mech && this.gravity && !(num(s.density) > 0)) return `Gravity needs the density of ${p.name}.`;
+        if (needs && !(num(s.density) > 0)) return `${needs} the density of ${p.name}.`;
         if (thermal && !(num(s.k) > 0)) return `Enter the thermal conductivity of ${p.name}.`;
         if (thermal && mech && !(num(s.cte) >= 0)) return `Enter the thermal expansion of ${p.name}.`;
       }
-      if (s.role === "rigid" && mech && this.gravity && !(num(s.mass) >= 0) && !(num(s.density) > 0)) return `Gravity needs the mass of ${p.name}.`;
+      if (s.role === "rigid" && needs && !(num(s.mass) >= 0) && !(num(s.density) > 0)) return `${needs} the mass of ${p.name}.`;
       if (s.role === "spring" && mech && !(num(s.axial) > 0 && num(s.shear) > 0) && !(num(s.E) > 0)) return `Enter the stiffness of the spring ${p.name}.`;
     }
     return "";
@@ -420,7 +431,7 @@ export class AsmAnalyzeTool extends StudyTool<string> {
       if (p.material) list.append(h("div", { class: "mnote" }, p.material.name));
       if (s.role === "solid") {
         if (mech || !thermal) {
-          list.append(f("Young's modulus, GPa", "E", "Young's modulus, GPa"), f("Poisson's ratio", "nu", "Poisson's ratio"), f("density, g/cm³", "density", "Density, g/cm³: the mass for gravity"));
+          list.append(f("Young's modulus, GPa", "E", "Young's modulus, GPa"), f("Poisson's ratio", "nu", "Poisson's ratio"), f("density, g/cm³", "density", "Density, g/cm³: the mass for gravity and for the modes"));
         }
         if (thermal) list.append(f("conductivity, W/(m·K)", "k", "Thermal conductivity, W/(m·K)"));
         if (thermal && mech) list.append(f("expansion, 10⁻⁶/K", "cte", "Linear thermal expansion, 10⁻⁶ per kelvin"));
@@ -455,8 +466,8 @@ export class AsmAnalyzeTool extends StudyTool<string> {
     });
     const wanted: { inst: string; face: FaceMeta }[][] = parts.map(() => []);
     const slot = new Map<string, number>(); // face key to its place in wanted[part]
-    for (const set of Object.values(this.faces))
-      for (const key of set) {
+    for (const role of this.usedRoles())
+      for (const key of this.faces[role]) {
         const f = this.faceOf.get(key);
         const k = f ? instPart.get(f.inst) : undefined;
         if (!f || k === undefined) throw new Error("A face of the study is on a part no longer in the study: clear the faces and pick them again");
@@ -476,6 +487,7 @@ export class AsmAnalyzeTool extends StudyTool<string> {
     const f = this.faces;
     const mech = this.mech;
     const thermal = this.thermal;
+    const modes = this.kind === "modes";
     const value = (x: string) => (num(x) > 0 ? num(x) : undefined);
     const study: AsmStudy = {
       parts: parts.map((p, k): AsmPartStudy => {
@@ -483,7 +495,7 @@ export class AsmAnalyzeTool extends StudyTool<string> {
         const base = { key: p.id, name: p.name, brep: got[k].brep, role: s.role as AsmPartStudy["role"], density: value(s.density) };
         if (s.role === "solid") {
           const auto = autoSizeOf(p);
-          return { ...base, E: num(s.E) * 1000, nu: num(s.nu), size: this.size ?? auto, conductivity: value(s.k), expansion: num(s.cte) || 0 };
+          return { ...base, E: num(s.E) * 1000, nu: num(s.nu), size: this.size ?? auto * this.meshFactor(), conductivity: value(s.k), expansion: num(s.cte) || 0 };
         }
         if (s.role === "rigid") return { ...base, mass: num(s.mass) >= 0 ? num(s.mass) : undefined };
         return { ...base, E: value(s.E) ? num(s.E) * 1000 : undefined, axial: value(s.axial), shear: value(s.shear) };
@@ -492,8 +504,9 @@ export class AsmAnalyzeTool extends StudyTool<string> {
       gap: num(this.gap),
       gravity: this.gravityVector(),
       fixed: mech ? list(f.hold) : [],
-      loads: mech && f.load.size && this.force.some((x) => x !== 0) ? [{ faces: list(f.load), force: this.force.slice() as V3 }] : [],
+      loads: !modes && mech && f.load.size && this.force.some((x) => x !== 0) ? [{ faces: list(f.load), force: this.force.slice() as V3 }] : [],
       probes: [...f.probe].map((key) => [at(key)]),
+      modes: modes ? num(this.modeCount) : undefined,
       heat: thermal
         ? {
             ref: num(this.ref) || 0,
@@ -504,7 +517,7 @@ export class AsmAnalyzeTool extends StudyTool<string> {
           }
         : null,
     };
-    const r = await this.d.kernel.feAsmSolve(study);
+    const r = await this.d.kernel.feAsmSolve(study, this.progress);
     return { ...r, wall: performance.now() - t0 };
   }
 

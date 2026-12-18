@@ -30,7 +30,7 @@ parent.on("message", (ev: any) => {
   const [port] = ev.ports;
   if (!port) return;
   port.on("message", async (m: any) => {
-    const { reply } = await answer(ready, m.data);
+    const { reply } = await answer(ready, m.data, (progress) => port.postMessage({ id: m.data?.id, progress }));
     port.postMessage(reply);
   });
   // A kernel of one job ends when the window closes its end of the channel (or the window goes away).

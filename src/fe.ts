@@ -9,10 +9,11 @@
 // all three displacements of its nodes at zero. A force on faces is spread evenly over their area. A temperature field
 // (feheat.ts) adds the thermal strain α (T − T_ref) in all three directions.
 import type { V3 } from "./model.ts";
-import { conjugateGradient, multigrid } from "./fesolve.ts";
+import { conjugateGradient, matVec, multigrid } from "./fesolve.ts";
+import { lowestModes } from "./feeigen.ts";
 import type { CSR } from "./fesolve.ts";
 import { TW, addBlock, addElement, addNodeForce, blockPattern, blocksOf, expand, nearNull, reduce, slotOf, springBlocks, supportForces } from "./felinks.ts";
-import type { Links } from "./felinks.ts";
+import type { Links, Reduction } from "./felinks.ts";
 
 /** A mesh of quadratic tetrahedra with its boundary triangles. */
 export interface FEMesh {
@@ -127,6 +128,24 @@ const TRI_RULE: [number, number][] = [
   [1 / 6, 2 / 3],
 ];
 const TRI_W = 1 / 6;
+/**
+ * A 14-point rule on the reference tetrahedron, exact to degree 5, for the mass (a product of two quadratic shape
+ * functions is of degree 4). The weights sum to the volume, 1/6.
+ */
+export const TET_RULE5: { p: V3; w: number }[] = (() => {
+  const out: { p: V3; w: number }[] = [];
+  for (const [a, w] of [
+    [0.0927352503108912, 0.0734930431163619],
+    [0.3108859192633006, 0.1126879257180159],
+  ]) {
+    const b = 1 - 3 * a;
+    for (const p of [[a, a, a], [b, a, a], [a, b, a], [a, a, b]]) out.push({ p: p as V3, w: w / 6 });
+  }
+  const c = 0.0455037041256496;
+  const d = 0.5 - c;
+  for (const p of [[d, c, c], [c, d, c], [c, c, d], [d, d, c], [d, c, d], [c, d, d]]) out.push({ p: p as V3, w: 0.0425460207770815 / 6 });
+  return out;
+})();
 
 const DL: V3[] = [
   [-1, -1, -1],
@@ -190,6 +209,12 @@ export const AT_NODES = TET_NODES.map((p) => {
   const dN = new Float64Array(30);
   tetShape(p, N, dN);
   return { N, dN };
+});
+const QUAD5 = TET_RULE5.map(({ p, w }) => {
+  const N = new Float64Array(10);
+  const dN = new Float64Array(30);
+  tetShape(p, N, dN);
+  return { N, dN, w };
 });
 const TRI_QUAD = TRI_RULE.map(([u, v]) => {
   const N = new Float64Array(6);
@@ -331,9 +356,27 @@ export function surfaceNodes(mesh: FEMesh, surfaces: Set<number>): Set<number> {
   return out;
 }
 
-/** Solve the study on the mesh. `onStep` hears of each step of the solution. */
-export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?: number, rel?: number) => void): FEResult {
-  const t0 = performance.now();
+/** A study assembled: the unknowns, the stiffness, the right side, and the mass where asked. */
+interface Model {
+  red: Reduction;
+  A: CSR;
+  M: CSR | null;
+  rhs: Float64Array;
+  fExt: Float64Array;
+  applied: V3;
+  volume: number;
+  /** The mass of the mesh and of the rigid bodies, t. */
+  meshMass: number;
+  rigidMass: number;
+  springK: Float64Array[];
+  lam: number[];
+  muOf: number[];
+  betaOf: number[];
+  dT: (e: number, N: Float64Array) => number;
+}
+
+/** The unknowns of the study, the stiffness Tᵀ K T and the forces; with `withMass`, also the mass Tᵀ M T. */
+function assembleModel(mesh: FEMesh, setup: FESetup, withMass: boolean, onStep?: (what: string, k?: number, rel?: number) => void): Model {
   const { nodes, tets } = mesh;
   const nn = nodes.length / 3;
   const ne = tets.length / 10;
@@ -376,7 +419,13 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
     cliquePtr[ne + k + 1] = cl.length;
   });
   const bm = blockPattern(red, cliquePtr, Int32Array.from(cl));
-  const { ptr, val } = bm.A;
+  const { ptr } = bm.A;
+  // The mass has the pattern of the stiffness.
+  const bmM = withMass ? { ...bm, A: { ...bm.A, val: new Float64Array(bm.A.val.length) } } : null;
+  const me = new Float64Array(100);
+  const Me = new Float64Array(30 * 30);
+  const g5 = new Float64Array(30);
+  const unused = new Float64Array(n);
   const rhs = new Float64Array(n);
   // The forces at each node: fNode all of them (gravity, faces, thermal), fExt those applied from outside (for the reactions).
   const fNode = new Float64Array(nn * 3);
@@ -387,6 +436,25 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
   const Ke = new Float64Array(30 * 30);
   const slot = new Int32Array(100);
   const own = red.own;
+  /** Add an element matrix E of an element whose nodes are free or held, through the slots of its node pairs. */
+  const addPlain = (e: number, vals: Float64Array, E: Float64Array) => {
+    for (let a = 0; a < 10; a++) {
+      const fa = own[tets[e * 10 + a]];
+      if (fa < 0) continue;
+      for (let b = 0; b < 10; b++) {
+        const k = slot[a * 10 + b];
+        if (k < 0) continue;
+        const off = bm.colOff[k];
+        for (let i = 0; i < 3; i++) {
+          const base = ptr[red.start[fa] + i] + off;
+          const row = (a * 3 + i) * 30 + b * 3;
+          vals[base] += E[row];
+          vals[base + 1] += E[row + 1];
+          vals[base + 2] += E[row + 2];
+        }
+      }
+    }
+  };
   let volume = 0;
   let meshMass = 0; // t
   const grav = setup.gravity;
@@ -450,6 +518,19 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
         }
       }
     }
+    // The element mass, ρ ∫ N_a N_b on each axis, by the rule of degree 5.
+    if (bmM) {
+      me.fill(0);
+      for (const q of QUAD5) {
+        const w = gradients(nodes, tets, e, q.dN, g5) * q.w * rho;
+        for (let a = 0; a < 10; a++) {
+          const na = q.N[a] * w;
+          for (let b = 0; b < 10; b++) me[a * 10 + b] += na * q.N[b];
+        }
+      }
+      for (let a = 0; a < 10; a++)
+        for (let b = 0; b < 10; b++) for (let i = 0; i < 3; i++) Me[(a * 3 + i) * 30 + b * 3 + i] = me[a * 10 + b];
+    }
     // Most elements have only free and held nodes; the others go through the terms of their nodes.
     let plain = true;
     for (let a = 0; a < 10 && plain; a++) {
@@ -457,7 +538,9 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
       if (own[v] < 0 && red.kind[v] !== 1) plain = false;
     }
     if (!plain) {
-      addElement(bm, red, tets.subarray(e * 10, e * 10 + 10), 10, Ke, rhs);
+      const en = tets.subarray(e * 10, e * 10 + 10);
+      addElement(bm, red, en, 10, Ke, rhs);
+      if (bmM) addElement(bmM, red, en, 10, Me, unused);
       continue;
     }
     for (let a = 0; a < 10; a++) {
@@ -467,25 +550,10 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
         slot[a * 10 + b] = fa >= 0 && fb >= 0 ? slotOf(bm, fa, fb) : -1;
       }
     }
-    for (let a = 0; a < 10; a++) {
-      const fa = own[tets[e * 10 + a]];
-      if (fa < 0) continue;
-      for (let b = 0; b < 10; b++) {
-        const k = slot[a * 10 + b];
-        if (k < 0) continue;
-        const off = bm.colOff[k];
-        for (let i = 0; i < 3; i++) {
-          const base = ptr[red.start[fa] + i] + off;
-          const row = (a * 3 + i) * 30 + b * 3;
-          val[base] += Ke[row];
-          val[base + 1] += Ke[row + 1];
-          val[base + 2] += Ke[row + 2];
-        }
-      }
-    }
+    addPlain(e, bm.A.val, Ke);
+    if (bmM) addPlain(e, bmM.A.val, Me);
   }
   const rigidMass = rigid.reduce((s, r) => s + r.mass, 0);
-  const mass = (meshMass + rigidMass) * 1000; // t to kg
 
   // Forces on faces, spread evenly over their area.
   const applied: V3 = grav ? [(meshMass + rigidMass) * grav[0], (meshMass + rigidMass) * grav[1], (meshMass + rigidMass) * grav[2]] : [0, 0, 0];
@@ -551,7 +619,34 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
     }
     return sb.K;
   });
-  const A: CSR = bm.A;
+  // The rigid bodies in the mass: m on the motion of the center of mass, the inertia on the turn.
+  if (bmM)
+    rigid.forEach((r, k) => {
+      const b = red.rigidBlock[k];
+      if (b < 0) return;
+      const Y = new Float64Array(TW * TW);
+      for (let c = 0; c < 3; c++) Y[c * TW + c] = r.mass;
+      if (r.inertia) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) Y[(3 + i) * TW + 3 + j] = r.inertia[i * 3 + j];
+      addBlock(bmM, red, b, b, Y, 6, 6);
+    });
+  return { red, A: bm.A, M: bmM ? bmM.A : null, rhs, fExt, applied, volume, meshMass, rigidMass, springK, lam, muOf, betaOf, dT };
+}
+
+/** Solve the study on the mesh. `onStep` hears of each step of the solution. */
+export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?: number, rel?: number) => void): FEResult {
+  const t0 = performance.now();
+  const { nodes, tets } = mesh;
+  const nn = nodes.length / 3;
+  const ne = tets.length / 10;
+  const rigid = setup.links?.rigid ?? [];
+  const springs = setup.links?.springs ?? [];
+  const th = setup.thermal;
+  const partOf = mesh.part;
+  const grav = setup.gravity;
+  const { red, A, rhs, fExt, applied, volume, meshMass, rigidMass, springK, lam, muOf, betaOf, dT } = assembleModel(mesh, setup, false, onStep);
+  const n = red.start[red.blocks];
+  const mass = (meshMass + rigidMass) * 1000; // t to kg
+  const gq = [new Float64Array(30)];
   const t1 = performance.now();
 
   // The solution: conjugate gradients with the multigrid, the rigid-body motions as the near-null vectors.
@@ -663,6 +758,129 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
   };
 }
 
+/** A mode of the held model, with the shape scaled so that the largest motion of a node is MODE_SCALE. */
+export interface ModeShape {
+  /** Hz. */
+  frequency: number;
+  /** The effective mass of the mode along x, y and z, as a share of the mass of the model. */
+  share: V3;
+  probes: ProbeResult[];
+  /** The motion of each rigid body in the mode. */
+  rigid: { displacement: V3; rotation: V3; center: V3 }[];
+}
+
+export interface ModesResult {
+  nodes: number;
+  elements: number;
+  unknowns: number;
+  /** The steps of the eigen-solver. */
+  iterations: number;
+  levels: number;
+  complexity: number;
+  times: { assemble: number; setup: number; solve: number; results: number };
+  volume: number;
+  /** kg. */
+  mass: number;
+  /** Whether each mode met the tolerance of the eigen-solver. */
+  converged: boolean;
+  modes: ModeShape[];
+  /** The boundary for display, with the shape of each mode. */
+  surface: DisplaySurface;
+}
+
+/** The largest motion of a node in a mode shape as reported, mm: shapes are scaled to 1 µm. */
+export const MODE_SCALE = 1e-3;
+
+/**
+ * The relative residual at which a mode counts as found. On a camera hub of 600,000 unknowns, modes found to 1e-3
+ * and to 1e-4 differ by 1e-5 in frequency and by less than 1% in the tilts of probed faces; 1e-3 takes 97 steps of
+ * the eigen-solver, 1e-4 takes 128 and 1e-6 takes ≈ 175.
+ */
+export const MODES_TOL = 1e-3;
+
+/**
+ * The lowest `count` modes of the held model: K x = ω² M x, with the mass of the elements (consistent, by the rule of
+ * degree 5) and of the rigid bodies (mass and inertia). Loads, gravity and heat play no part.
+ */
+export function solveModes(mesh: FEMesh, setup: FESetup, count: number, onStep?: (what: string, k?: number, rel?: number) => void): ModesResult {
+  const t0 = performance.now();
+  const nn = mesh.nodes.length / 3;
+  const rigid = setup.links?.rigid ?? [];
+  const { red, A, M, volume, meshMass, rigidMass } = assembleModel(mesh, { ...setup, gravity: null, loads: [], thermal: undefined, rigidLoads: [] }, true, onStep);
+  const n = red.start[red.blocks];
+  const total = meshMass + rigidMass;
+  if (!(total > 0) || !M) throw new Error("the model has no mass: give the parts a density");
+  const t1 = performance.now();
+  onStep?.("prepare");
+  const nul = nearNull(red, mesh.nodes, rigid);
+  const mg = multigrid(A, red.start, nul.B, nul.k, setup.multigrid);
+  const tSetup = performance.now();
+  onStep?.("modes");
+  // The start: the static shapes under the mass pushed along each rigid motion (gravity along x, y, z and its turns).
+  const column = (k: number) => {
+    const v = new Float64Array(n);
+    for (let i = 0; i < n; i++) v[i] = nul.B[i * nul.k + k];
+    return v;
+  };
+  const massOf = (v: Float64Array) => {
+    const f = new Float64Array(n);
+    matVec(M, v, f);
+    return f;
+  };
+  const start = Array.from({ length: nul.k }, (_, k) => {
+    const z = new Float64Array(n);
+    mg.apply(massOf(column(k)), z);
+    return z;
+  });
+  const eig = lowestModes(A, M, Math.min(count, Math.floor(n / 4)), (r, z) => mg.apply(r, z), { start, tol: MODES_TOL, onStep: (k, worst) => onStep?.("modes", k, worst) });
+  const t2 = performance.now();
+
+  // The effective mass along each axis: (xᵀ M r)² for the rigid translation r, with xᵀ M x = 1.
+  const pushes = [0, 1, 2].map((k) => massOf(column(k)));
+  const dot = (a: Float64Array, b: Float64Array) => {
+    let s = 0;
+    for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+    return s;
+  };
+  const shapes: Float64Array[] = [];
+  const modes: ModeShape[] = eig.vectors.map((x, k) => {
+    const u = expand(red, nn, x);
+    let top = 0;
+    for (let i = 0; i < nn; i++) top = Math.max(top, Math.hypot(u[i * 3], u[i * 3 + 1], u[i * 3 + 2]));
+    rigid.forEach((_, j) => {
+      const b = red.rigidBlock[j];
+      if (b >= 0) top = Math.max(top, Math.hypot(x[red.start[b]], x[red.start[b] + 1], x[red.start[b] + 2]));
+    });
+    const s = top > 0 ? MODE_SCALE / top : 1;
+    for (let i = 0; i < u.length; i++) u[i] *= s;
+    shapes.push(u);
+    const share = pushes.map((p) => dot(x, p) ** 2 / total) as V3;
+    const bodies = rigid.map((r, j) => {
+      const b = red.rigidBlock[j];
+      const q = b >= 0 ? x.subarray(red.start[b], red.start[b] + 6) : new Float64Array(6);
+      return { displacement: [q[0] * s, q[1] * s, q[2] * s] as V3, rotation: [q[3] * s, q[4] * s, q[5] * s] as V3, center: r.ref.slice() as V3 };
+    });
+    return { frequency: Math.sqrt(Math.max(eig.values[k], 0)) / (2 * Math.PI), share, probes: setup.probes.map((sf) => probeMotion(mesh, new Set(sf), u)), rigid: bodies };
+  });
+  const surface = boundaryForDisplay(mesh, shapes[0] ?? null, null, null);
+  surface.modes = shapes.map((u, k) => (k === 0 ? surface.displacement! : displayField(mesh, u)));
+  const t3 = performance.now();
+  return {
+    nodes: nn,
+    elements: mesh.tets.length / 10,
+    unknowns: n,
+    iterations: eig.iterations,
+    levels: mg.levels.length,
+    complexity: mg.complexity,
+    times: { assemble: t1 - t0, setup: tSetup - t1, solve: t2 - tSetup, results: t3 - t2 },
+    volume,
+    mass: total * 1000,
+    converged: eig.converged,
+    modes,
+    surface,
+  };
+}
+
 const cross3 = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
 /**
@@ -711,15 +929,34 @@ export interface DisplaySurface {
   temperature?: Float32Array;
   /** 1 at the vertices of rigid parts and springs, which have no stress or temperature (an assembly, fekernel.ts). */
   plain?: Uint8Array;
+  /** A study of the modes: the shape of each mode at the vertices (`displacement` is the first). */
+  modes?: Float32Array[];
+}
+
+/** The vertex for display of each node on the boundary (−1 for a node inside), and the number of vertices. */
+function displayIndex(mesh: FEMesh): { sIndex: Int32Array; ns: number } {
+  const sIndex = new Int32Array(mesh.nodes.length / 3).fill(-1);
+  let ns = 0;
+  for (let k = 0; k < mesh.tris.length; k++) if (sIndex[mesh.tris[k]] < 0) sIndex[mesh.tris[k]] = ns++;
+  return { sIndex, ns };
+}
+
+/** A field of three values per node (a mode shape) at the vertices of boundaryForDisplay. */
+export function displayField(mesh: FEMesh, u: Float64Array): Float32Array {
+  const { sIndex, ns } = displayIndex(mesh);
+  const out = new Float32Array(ns * 3);
+  for (let i = 0; i < sIndex.length; i++) {
+    const v = sIndex[i];
+    if (v >= 0) for (let c = 0; c < 3; c++) out[v * 3 + c] = u[i * 3 + c];
+  }
+  return out;
 }
 
 /** Each 6-node boundary triangle as four linear ones over the boundary nodes, with the fields given (per mesh node). */
 export function boundaryForDisplay(mesh: FEMesh, u: Float64Array | null, stress: Float64Array | null, T: Float64Array | null): DisplaySurface {
   const nn = mesh.nodes.length / 3;
   const nt = mesh.triSurface.length;
-  const sIndex = new Int32Array(nn).fill(-1);
-  let ns = 0;
-  for (let k = 0; k < nt * 6; k++) if (sIndex[mesh.tris[k]] < 0) sIndex[mesh.tris[k]] = ns++;
+  const { sIndex, ns } = displayIndex(mesh);
   const positions = new Float32Array(ns * 3);
   const out: DisplaySurface = { positions, indices: new Uint32Array(nt * 12), triSurface: new Int32Array(nt * 4) };
   if (u) out.displacement = new Float32Array(ns * 3);

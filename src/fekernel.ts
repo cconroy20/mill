@@ -7,8 +7,9 @@
 // as its place in the solid's list of faces. Gmsh numbers the faces in its own way: a surface of the mesh belongs to a
 // face when points inside its triangles lie on the face.
 import { K, R } from "./kernel/index.ts";
-import { boundaryForDisplay, readMsh, solveFE } from "./fe.ts";
-import type { DisplaySurface, FEMesh, FEResult, ProbeResult } from "./fe.ts";
+import { boundaryForDisplay, MODE_SCALE, readMsh, solveFE, solveModes } from "./fe.ts";
+import type { DisplaySurface, FEMesh, FEResult, ModesResult, ProbeResult } from "./fe.ts";
+import { meshInertia } from "./massprops.ts";
 import { solveHeat } from "./feheat.ts";
 import type { HeatResult } from "./feheat.ts";
 import { bondParts, boundaryOf, boxesMeet, boxOfPoints, nearSurface, nodeParts, patchOf } from "./fecontact.ts";
@@ -38,6 +39,8 @@ export interface FEStudy {
   probes: number[][];
   /** The heat study, or null for none. With held faces, the temperature also strains the part. */
   heat?: HeatStudy | null;
+  /** A study of the modes: the number of the lowest modes to find. Loads, gravity and heat then play no part. */
+  modes?: number;
 }
 
 export interface HeatStudy {
@@ -56,7 +59,7 @@ export interface HeatStudy {
   coolRest?: { h: number; T: number } | null;
 }
 
-/** The results of a study: the elastic part, the heat part (either can be absent) and the boundary for display. */
+/** The results of a study: the elastic part, the heat part or the modes (any can be absent) and the boundary for display. */
 export interface StudyResult {
   /** The largest element, mm. */
   size: number;
@@ -64,6 +67,7 @@ export interface StudyResult {
   elements: number;
   mech: Omit<FEResult, "surface"> | null;
   heat: HeatResult | null;
+  modes?: Omit<ModesResult, "surface"> | null;
   surface: DisplaySurface;
 }
 
@@ -144,8 +148,15 @@ export function surfacesOfFaces(body: any, places: number[], mesh: FEMesh, tol: 
   return out;
 }
 
+/** The stage of a study as the window hears of it: mesh, join, assemble, prepare, heat, solve or modes, with the step of the solver and its residual. */
+export interface StudyProgress {
+  stage: string;
+  step?: number;
+  residual?: number;
+}
+
 /** Mesh the solid of the study and solve. */
-export async function feSolve(study: FEStudy, mesher: Mesher, onStep?: (what: string) => void): Promise<StudyResult> {
+export async function feSolve(study: FEStudy, mesher: Mesher, onStep?: (what: string, k?: number, rel?: number) => void): Promise<StudyResult> {
   onStep?.("mesh");
   const body = R.deserializeShape(study.brep);
   try {
@@ -156,6 +167,12 @@ export async function feSolve(study: FEStudy, mesher: Mesher, onStep?: (what: st
     const map = surfacesOfFaces(body, places, mesh, Math.max(1e-4, 0.02 * study.size));
     const of = (faces: number[]) => [...new Set(faces.flatMap((f) => map.get(f)!))];
     const probes = study.probes.map(of);
+    if (study.modes) {
+      if (!study.fixed.length) throw new Error("Hold a face: the modes are those of the held part");
+      const r = solveModes(mesh, { E: study.E, nu: study.nu, density: study.density, gravity: null, fixed: of(study.fixed), loads: [], probes }, study.modes, (what, k, rel) => onStep?.(what, k, rel));
+      const { surface, ...rest } = r;
+      return { size: study.size, nodes: r.nodes, elements: r.elements, mech: null, heat: null, modes: rest, surface };
+    }
     let heat: (HeatResult & { T: Float64Array }) | null = null;
     if (hs && (thermalFaces.length || hs.coolRest)) {
       const cooled = hs.cools.map((c) => ({ surfaces: of(c.faces), h: c.h, T: c.T }));
@@ -167,7 +184,7 @@ export async function feSolve(study: FEStudy, mesher: Mesher, onStep?: (what: st
       heat = solveHeat(
         mesh,
         { conductivity: hs.conductivity, fixed: hs.temps.map((t) => ({ surfaces: of(t.faces), T: t.T })), heat: hs.heats.map((h) => ({ surfaces: of(h.faces), power: h.power })), cooled, probes },
-        (what) => onStep?.(what),
+        (what, k, rel) => onStep?.(what, k, rel),
       );
     }
     let mech: FEResult | null = null;
@@ -184,7 +201,7 @@ export async function feSolve(study: FEStudy, mesher: Mesher, onStep?: (what: st
           probes,
           thermal: heat && hs ? { T: heat.T, alpha: hs.expansion * 1e-6, ref: hs.ref } : undefined,
         },
-        (what) => onStep?.(what),
+        (what, k, rel) => onStep?.(what, k, rel),
       );
     }
     if (!mech && !heat) throw new Error("Nothing to solve: hold a face, or give faces a temperature, heat or cooling");
@@ -250,6 +267,8 @@ export interface AsmStudy {
   fixed: AsmFace[];
   loads: { faces: AsmFace[]; force: V3 }[];
   probes: AsmFace[][];
+  /** A study of the modes: the number of the lowest modes to find. Loads, gravity and heat then play no part. */
+  modes?: number;
   heat?: {
     ref: number;
     temps: { faces: AsmFace[]; T: number }[];
@@ -341,8 +360,8 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
       }
     });
 
-    // The faces of the study on each elastic part, as surfaces of the part's mesh.
-    const hs = study.heat ?? null;
+    // The faces of the study on each elastic part, as surfaces of the part's mesh. A study of the modes has no heat.
+    const hs = study.modes ? null : (study.heat ?? null);
     const allFaces: AsmFace[] = [...study.fixed, ...study.loads.flatMap((l) => l.faces), ...study.probes.flat(), ...(hs ? [...hs.temps, ...hs.heats, ...hs.cools].flatMap((x) => x.faces) : [])];
     const surfMaps = new Map<number, Map<number, number[]>>();
     for (const pi of solidParts) {
@@ -467,6 +486,8 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
       nodes: number[];
       name: string;
       held: boolean;
+      /** The inertia about the center (3 × 3 by rows, t·mm², axes of the assembly), for a study of the modes. */
+      inertia?: number[];
     }
     const members: Member[] = [];
     const memberOf = new Int32Array(P.length).fill(-1);
@@ -495,7 +516,15 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
         // An elastic part that meets the rigid part only along an edge or at a point is not carried there.
         if (on.length && (patchOf(mesh, on, bd.tris[k]).area > 0 || facetPatch(tess.get(i)!, shapeOf(s)))) for (const n of on) nodes.push(n);
       });
-      memberOf[i] = addMember({ mass, center, nodes, name: P[i].name, held: false });
+      // The inertia of the shape for the mass of the part, from the facets of the placed solid.
+      let inertia: number[] | undefined;
+      const t = tess.get(i)!;
+      const mi = study.modes ? meshInertia(t.positions, t.indices) : null;
+      if (mi && mi.volume > 0) {
+        const [xx, yy, zz, xy, xz, yz] = mi.tensor.map((v) => (v * mass) / mi.volume);
+        inertia = [xx, xy, xz, xy, yy, yz, xz, yz, zz];
+      }
+      memberOf[i] = addMember({ mass, center, nodes, name: P[i].name, held: false, inertia });
     }
     for (let i = 0; i < P.length; i++)
       for (let j = i + 1; j < P.length; j++)
@@ -581,7 +610,14 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
       const mass = ms.reduce((x, m) => x + m.mass, 0);
       const ref: V3 = [0, 0, 0];
       for (const m of ms) for (let c = 0; c < 3; c++) ref[c] += (mass > 0 ? m.mass / mass : 1 / ms.length) * m.center[c];
-      return { ref, nodes: [...new Set(ms.flatMap((m) => m.nodes))], mass, held: ms.some((m) => m.held) };
+      // The inertia of the group about its center of mass: each member's own, moved by the parallel axis theorem.
+      const inertia = new Array(9).fill(0);
+      for (const m of ms) {
+        const d = subV(m.center, ref);
+        const dd = dotV(d, d);
+        for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) inertia[a * 3 + b] += (m.inertia?.[a * 3 + b] ?? 0) + m.mass * ((a === b ? dd : 0) - d[a] * d[b]);
+      }
+      return { ref, nodes: [...new Set(ms.flatMap((m) => m.nodes))], mass, held: ms.some((m) => m.held), inertia };
     });
     const rigidNames = groups.map((g) => members[g.find((m) => !members[m].name.startsWith("the joint")) ?? g[0]].name);
     const springList: Spring[] = [];
@@ -677,9 +713,40 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
       );
     }
 
+    // The modes: the mass of the elastic parts and of the rigid bodies; loads and gravity play no part.
+    let modesRes: ModesResult | null = null;
+    if (study.modes) {
+      if (!study.fixed.length && !springList.some((s) => s.b < 0)) throw new Error("Hold a face: the modes are those of the held assembly");
+      for (const i of solidAt) {
+        const p = parts[P[i].part];
+        if (!(p.E! > 0)) throw new Error(`Enter Young's modulus of ${p.name}`);
+        if (!(p.density! > 0)) throw new Error(`The modes need the density of ${p.name}`);
+      }
+      modesRes = solveModes(
+        mesh,
+        {
+          E: 1,
+          nu: 0.3,
+          density: 0,
+          parts: solidAt.map((i) => {
+            const p = parts[P[i].part];
+            return { E: p.E!, nu: p.nu ?? 0.3, density: p.density! };
+          }),
+          gravity: null,
+          fixed,
+          loads: [],
+          probes: solidProbes,
+          links: { ties, rigid, springs: springList },
+          names,
+        },
+        study.modes,
+        (what, k, rel) => onStep?.(what, k, rel),
+      );
+    }
+
     // The displacement and the stress.
     let mech: FEResult | null = null;
-    if (study.fixed.length || springList.some((s) => s.b < 0)) {
+    if (!study.modes && (study.fixed.length || springList.some((s) => s.b < 0))) {
       onStep?.("solve");
       for (const i of solidAt) {
         const p = parts[P[i].part];
@@ -708,34 +775,37 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
         (what, k, rel) => onStep?.(what, k, rel),
       );
     }
-    if (!mech && !heat) throw new Error("Nothing to solve: hold a face, or give faces a temperature, heat or cooling");
+    if (!mech && !heat && !modesRes) throw new Error("Nothing to solve: hold a face, or give faces a temperature, heat or cooling");
 
-    // The probes in the order of the study.
-    let k = 0;
-    const probes: ProbeResult[] = mech
-      ? probeOn.map((r) => {
-          if (!r) return mech!.probes[k++];
-          const m = mech!.rigid[r.body];
-          const d = addV(m.displacement, crossV(m.rotation, subV(r.center, m.center)));
-          return { displacement: d, rotation: m.rotation, normal: r.normal, center: r.center, residual: 0 };
-        })
-      : [];
+    // The probes in the order of the study: on a rigid part, the motion of the body at the face.
+    type Motion = { displacement: V3; rotation: V3; center: V3 };
+    const inOrder = (own: ProbeResult[], bodies: Motion[]): ProbeResult[] => {
+      let k = 0;
+      return probeOn.map((r) => {
+        if (!r) return own[k++];
+        const m = bodies[r.body];
+        const d = addV(m.displacement, crossV(m.rotation, subV(r.center, m.center)));
+        return { displacement: d, rotation: m.rotation, normal: r.normal, center: r.center, residual: 0 };
+      });
+    };
+    const probes: ProbeResult[] = mech ? inOrder(mech.probes, mech.rigid) : [];
     let kh = 0;
     const heatProbes = heat ? probeOn.map((r) => (r ? NaN : heat!.probes[kh++])) : [];
 
     // The boundary for display: the elastic parts, then the rigid parts and the springs as their facets, moved as
     // the bodies move (a spring from the motion of one side to the motion of the other).
-    const base = mech ? mech.surface : boundaryForDisplay(mesh, null, null, heat!.T);
-    const motionAt = (b: number, p: V3): V3 => {
-      if (!mech || b < 0) return [0, 0, 0];
-      const m = mech.rigid[b];
+    const base = mech ? mech.surface : modesRes ? modesRes.surface : boundaryForDisplay(mesh, null, null, heat!.T);
+    const motionAt = (bodies: Motion[] | null, b: number, p: V3): V3 => {
+      if (!bodies || b < 0) return [0, 0, 0];
+      const m = bodies[b];
       return addV(m.displacement, crossV(m.rotation, subV(p, m.center)));
     };
-    const extra: { i: number; motion: (p: V3) => V3 }[] = [];
+    const bodySets: (Motion[] | null)[] = [mech ? mech.rigid : null, ...(modesRes ? modesRes.modes.map((m) => m.rigid) : [])];
+    const extra: { i: number; motions: ((p: V3) => V3)[] }[] = [];
     for (let i = 0; i < P.length; i++) {
       if (role(i) === "rigid") {
         const b = bodyOf(memberOf[i]);
-        extra.push({ i, motion: (p) => motionAt(b, p) });
+        extra.push({ i, motions: bodySets.map((set) => (p: V3) => motionAt(set, b, p)) });
       } else if (role(i) === "spring") {
         const sp = springSides.find((x) => x.at === i)!;
         const a = bodyOf(sp.a);
@@ -744,16 +814,34 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
         const l2 = dotV(line, line) || 1;
         extra.push({
           i,
-          motion: (p) => {
+          motions: bodySets.map((set) => (p: V3) => {
             const t = Math.min(1, Math.max(0, dotV(subV(p, sp.ca), line) / l2));
-            const ua = motionAt(a, p);
-            const ub = motionAt(b, p);
+            const ua = motionAt(set, a, p);
+            const ub = motionAt(set, b, p);
             return [0, 1, 2].map((c) => (1 - t) * ua[c] + t * ub[c]) as V3;
-          },
+          }),
         });
       }
     }
-    const surface = withRigidParts(base, extra.map(({ i, motion }) => ({ ...tess.get(i)!, motion })), !!mech, !!heat);
+    const surface = withRigidParts(base, extra.map(({ i, motions }) => ({ ...tess.get(i)!, motion: motions[0], modes: motions.slice(1) })), !!mech, !!heat);
+
+    // The modes: the shapes scaled again so that the largest motion, the rigid parts and springs included, is MODE_SCALE.
+    let modesOut: Omit<ModesResult, "surface"> | null = null;
+    if (modesRes) {
+      const { surface: _s, ...rest } = modesRes;
+      const modes = rest.modes.map((m, k) => {
+        const u = surface.modes![k];
+        let top = 0;
+        for (let v = 0; v < u.length; v += 3) top = Math.max(top, Math.hypot(u[v], u[v + 1], u[v + 2]));
+        const f = top > MODE_SCALE ? MODE_SCALE / top : 1;
+        if (f !== 1) for (let v = 0; v < u.length; v++) u[v] *= f;
+        const sc = (x: V3): V3 => [x[0] * f, x[1] * f, x[2] * f];
+        const bodies = m.rigid.map((b) => ({ ...b, displacement: sc(b.displacement), rotation: sc(b.rotation) }));
+        const own = m.probes.map((p) => ({ ...p, displacement: sc(p.displacement), rotation: sc(p.rotation), residual: p.residual * f }));
+        return { ...m, rigid: bodies, probes: inOrder(own, bodies) };
+      });
+      modesOut = { ...rest, modes };
+    }
 
     let mechOut: Omit<FEResult, "surface"> | null = null;
     if (mech) {
@@ -781,6 +869,7 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
       elements: ne,
       mech: mechOut,
       heat: heatOut,
+      modes: modesOut,
       surface,
       model: { solids: solidAt.length, bodies: bodiesShown, springs: springList.length, bonded: ties.length },
       springs: springInfo,
@@ -795,7 +884,7 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
  * The display surface with the facets of the rigid parts and springs added, each facet group a surface of its own (so
  * the edges between faces stay sharp), with the motion given and no stress or temperature (`plain`).
  */
-function withRigidParts(base: DisplaySurface, extra: { positions: Float32Array; indices: Uint32Array; groups: { start: number; count: number }[]; motion: (p: V3) => V3 }[], mech: boolean, heat: boolean): DisplaySurface {
+function withRigidParts(base: DisplaySurface, extra: { positions: Float32Array; indices: Uint32Array; groups: { start: number; count: number }[]; motion: (p: V3) => V3; modes: ((p: V3) => V3)[] }[], mech: boolean, heat: boolean): DisplaySurface {
   const nb = base.positions.length / 3;
   const nAdd = extra.reduce((x, e) => x + e.positions.length / 3, 0);
   const iAdd = extra.reduce((x, e) => x + e.indices.length, 0);
@@ -816,6 +905,14 @@ function withRigidParts(base: DisplaySurface, extra: { positions: Float32Array; 
     out.temperature = new Float32Array(nb + nAdd);
     out.temperature.set(base.temperature ?? new Float32Array(nb));
   }
+  if (base.modes) {
+    out.modes = base.modes.map((m) => {
+      const a = new Float32Array((nb + nAdd) * 3);
+      a.set(m);
+      return a;
+    });
+    out.displacement = out.modes[0];
+  }
   let v0 = nb;
   let i0 = base.indices.length;
   let s0 = 1;
@@ -828,6 +925,9 @@ function withRigidParts(base: DisplaySurface, extra: { positions: Float32Array; 
       for (let v = 0; v < nv; v++) out.displacement!.set(e.motion([e.positions[v * 3], e.positions[v * 3 + 1], e.positions[v * 3 + 2]]), (v0 + v) * 3);
     }
     if (heat) out.temperature!.fill(NaN, v0, v0 + nv);
+    out.modes?.forEach((a, k) => {
+      for (let v = 0; v < nv; v++) a.set(e.modes[k]([e.positions[v * 3], e.positions[v * 3 + 1], e.positions[v * 3 + 2]]), (v0 + v) * 3);
+    });
     for (let k = 0; k < e.indices.length; k++) indices[i0 + k] = e.indices[k] + v0;
     for (const g of e.groups) triSurface.fill(s0++, (i0 + g.start) / 3, (i0 + g.start + g.count) / 3);
     v0 += nv;

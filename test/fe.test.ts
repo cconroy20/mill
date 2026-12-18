@@ -6,7 +6,8 @@ import { initKernel } from "./setup.ts";
 import { R } from "../src/kernel/index.ts";
 import { Engine } from "../src/engine.ts";
 import type { Feature } from "../src/model.ts";
-import { readMsh, rigidFit, solveFE } from "../src/fe.ts";
+import { MODE_SCALE, readMsh, rigidFit, solveFE, solveModes, TET_RULE5 } from "../src/fe.ts";
+import { symmetricEigen } from "../src/feeigen.ts";
 import { solveHeat } from "../src/feheat.ts";
 import { boxMesh } from "./femesh.ts";
 import { feInput, feSolve } from "../src/fekernel.ts";
@@ -52,6 +53,54 @@ test("a cantilever sags under its own weight as beam theory gives, and the suppo
   assert.ok(Math.abs(tip / beam - 1) < 0.02, `tip ${tip} vs ${beam}`);
   assert.ok(Math.abs(r.mass - rho * L * W * H * 1e-6) < 1e-9, `mass ${r.mass}`);
   assert.ok(Math.abs(r.reaction[2] - q * L) < 1e-6 * q * L, `reaction ${r.reaction[2]} vs ${q * L}`);
+});
+
+test("the rule of the mass integrates polynomials of degree 5 exactly over the tetrahedron", () => {
+  const fact = (n: number): number => (n <= 1 ? 1 : n * fact(n - 1));
+  assert.equal(TET_RULE5.length, 14);
+  for (let deg = 0; deg <= 5; deg++)
+    for (let a = 0; a <= deg; a++)
+      for (let b = 0; a + b <= deg; b++) {
+        const c = deg - a - b;
+        const exact = (fact(a) * fact(b) * fact(c)) / fact(deg + 3);
+        const q = TET_RULE5.reduce((sum, { p, w }) => sum + w * p[0] ** a * p[1] ** b * p[2] ** c, 0);
+        assert.ok(Math.abs(q / exact - 1) < 1e-12, `x^${a} y^${b} z^${c}: ${q} vs ${exact}`);
+      }
+});
+
+test("the eigenvalues of a small symmetric matrix by Jacobi rotations", () => {
+  const A = Float64Array.from([4, 1, 2, 1, 3, 0, 2, 0, 5]);
+  const { values, vectors } = symmetricEigen(A, 3);
+  for (let k = 0; k < 3; k++) {
+    const v = [0, 1, 2].map((i) => vectors[i * 3 + k]);
+    for (let i = 0; i < 3; i++) assert.ok(Math.abs(A[i * 3] * v[0] + A[i * 3 + 1] * v[1] + A[i * 3 + 2] * v[2] - values[k] * v[i]) < 1e-12);
+  }
+  assert.ok(values[0] <= values[1] && values[1] <= values[2]);
+  assert.ok(Math.abs(values[0] + values[1] + values[2] - 12) < 1e-12, "the trace");
+});
+
+test("a cantilever vibrates at the frequencies of beam theory, and its first mode moves 61% of its mass", () => {
+  const rho = 7.85;
+  const r = solveModes(boxMesh(L, W, H, 40, 4, 2), { E, nu, density: rho, gravity: null, fixed: [1], loads: [], probes: [[2]] }, 4);
+  // Euler–Bernoulli: f = (β L)² / 2π √(E I / ρ A L⁴), β L = 1.8751 and 4.6941; across the width the stiffness is 4 times.
+  const f1 = (1.8751 ** 2 / (2 * Math.PI)) * Math.sqrt((E * I) / (rho * 1e-9 * W * H * L ** 4));
+  const f = r.modes.map((m) => m.frequency);
+  assert.ok(r.converged, "the modes converged");
+  assert.ok(Math.abs(f[0] / f1 - 1) < 0.01, `first ${f[0]} vs ${f1}`);
+  assert.ok(Math.abs(f[1] / (2 * f1) - 1) < 0.015, `across ${f[1]} vs ${2 * f1}`);
+  // The second bending mode, less a little for the shear and the turning of the sections (Timoshenko).
+  const f3 = f1 * (4.6941 / 1.8751) ** 2;
+  assert.ok(f[2] < f3 && f[2] > 0.97 * f3, `second bending ${f[2]} vs ${f3}`);
+  // The effective mass: 61.3% of a cantilever in its first mode, along the motion only.
+  assert.ok(Math.abs(r.modes[0].share[2] - 0.613) < 0.01, `share ${r.modes[0].share}`);
+  assert.ok(r.modes[0].share[0] < 1e-6 && r.modes[0].share[1] < 1e-6);
+  assert.ok(Math.abs(r.modes[1].share[1] - 0.613) < 0.01, `share ${r.modes[1].share}`);
+  const sum = [0, 1, 2].map((c) => r.modes.reduce((x, m) => x + m.share[c], 0));
+  assert.ok(sum.every((x) => x <= 1 + 1e-9), `sum of the shares ${sum}`);
+  // The shapes are scaled to the largest motion: the free end moves that much in the first mode.
+  assert.ok(Math.abs(Math.hypot(...r.modes[0].probes[0].displacement) - MODE_SCALE) < 0.02 * MODE_SCALE);
+  assert.equal(r.surface.modes!.length, 4);
+  assert.ok(Math.abs(r.mass - rho * L * W * H * 1e-6) < 1e-9);
 });
 
 test("a rigid motion is recovered exactly from the motion of points", () => {

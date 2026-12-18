@@ -19,13 +19,15 @@ export interface Tie {
 
 /**
  * A rigid body: the motion of its reference point (the center of mass) and its turn. The nodes it carries move with
- * the body. A held body does not move. The mass is in tonnes (the unit of mass of the model).
+ * the body. A held body does not move. The mass is in tonnes (the unit of mass of the model); the inertia about the
+ * reference point (3 × 3 by rows, t·mm², in the axes of the model) counts in a study of the modes.
  */
 export interface RigidBody {
   ref: V3;
   nodes: number[];
   mass: number;
   held: boolean;
+  inertia?: number[];
 }
 
 /** A spring between two rigid bodies (b = −1: the ground) at the point `at`: `axial` N/mm along `axis` (unit), `shear` N/mm across. */

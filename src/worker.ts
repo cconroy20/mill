@@ -10,6 +10,6 @@ const ready = (async () => {
 })();
 
 self.onmessage = async (ev: MessageEvent) => {
-  const { reply, transfer } = await answer(ready, ev.data);
+  const { reply, transfer } = await answer(ready, ev.data, (progress) => (self as any).postMessage({ id: ev.data?.id, progress }));
   (self as any).postMessage(reply, transfer);
 };

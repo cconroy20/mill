@@ -1,10 +1,13 @@
 // The Analyze tool: a study of the part by finite elements. A click on a face gives the face the role chosen in the
 // panel: held fixed, loaded or probed for the stress study (fe.ts); held at a temperature, heated or cooled by the air
 // for the heat study (feheat.ts). Gravity can act along an axis. With held faces and a heat study, the temperature also
-// strains the part. The study runs on a kernel process of its own (fekernel.ts; gmsh meshes the part in the desktop
-// app). The panel then shows the displacement, the stress or the temperature in color, with the motion, the tilt and
-// the temperature of each probed face. This file holds the interface and has no dependency on the geometry library.
-import type { FEStudy, StudyResult } from "./fekernel.ts";
+// strains the part. A study of the natural frequencies finds the lowest modes of the held part (fe.ts solveModes). The
+// study runs on a kernel process of its own (fekernel.ts; gmsh meshes the part in the desktop app). The panel then
+// shows the displacement, the stress or the temperature in color, with the motion, the tilt and the temperature of each
+// probed face; for the modes, the frequencies and the shape of each mode, moving. This file holds the interface and has
+// no dependency on the geometry library.
+import type { ProbeResult } from "./fe.ts";
+import type { FEStudy, StudyProgress, StudyResult } from "./fekernel.ts";
 import type { V3 } from "./model.ts";
 import { MATERIAL_LIBRARY } from "./materials.ts";
 import { fmtNum, h } from "./util.ts";
@@ -13,6 +16,17 @@ import type { Viewer } from "./viewer.ts";
 export type Role = "hold" | "load" | "probe" | "temp" | "heat" | "cool";
 export type Gravity = "" | "-z" | "+z" | "-x" | "+x" | "-y" | "+y";
 export type Show = "displacement" | "stress" | "temperature";
+/** A study of the response to loads and heat, or of the natural frequencies. */
+export type StudyKind = "loads" | "modes";
+/** The fineness of the mesh: the automatic size of the elements times MESH_FACTOR. */
+export type MeshLevel = "coarse" | "standard" | "fine";
+export const MESH_FACTOR: Record<MeshLevel, number> = { coarse: 2, standard: 1, fine: 0.5 };
+/** How a mode shape shows: moving back and forth, held at its peak, or the shape as made. */
+export type ModeMotion = "moving" | "still" | "made";
+/** The most modes a study finds. */
+export const MAX_MODES = 30;
+/** The period of the motion of a mode shape on the screen, ms. */
+const MODE_PERIOD = 1200;
 
 /** What a study needs of the app, for a part and for an assembly alike. */
 export interface StudyDeps {
@@ -24,7 +38,7 @@ export interface StudyDeps {
 export interface AnalyzeDeps extends StudyDeps {
   kernel: {
     feInput(faceIds: number[]): Promise<{ brep: string; places: number[] }>;
-    feSolve(study: FEStudy): Promise<StudyResult>;
+    feSolve(study: FEStudy, onProgress?: (p: StudyProgress) => void): Promise<StudyResult>;
   };
   /** The part's material, if the part has one. */
   material: () => { name: string; density: number } | null;
@@ -67,7 +81,7 @@ export const G0 = 9806.65;
 export const ARCSEC = (180 / Math.PI) * 3600;
 export const THERMAL: Role[] = ["temp", "heat", "cool"];
 /** The loads and the heat of a new study, as the text of the fields. */
-export const STUDY_START = { force: [0, 0, -100] as V3, tempT: "20", power: "1", filmH: "5", air: "20", ref: "20" };
+export const STUDY_START = { force: [0, 0, -100] as V3, tempT: "20", power: "1", filmH: "5", air: "20", ref: "20", modes: "6" };
 
 /** A round number near v: 1, 2 or 5 times a power of ten. */
 export function nice(v: number): number {
@@ -85,6 +99,11 @@ export function fmtSet(xs: number[], scale = Math.max(...xs.map(Math.abs))): str
 /** A length in micrometers below a millimeter, else in millimeters. */
 export function fmtSmall(mm: number): string {
   return Math.abs(mm) < 1 ? `${fmtSet([mm * 1000])[0]} µm` : `${fmtSet([mm])[0]} mm`;
+}
+
+/** The time of a study: seconds below two minutes, else minutes. */
+export function fmtWall(ms: number): string {
+  return ms < 120000 ? `${fmtNum(ms / 1000, 1)} s` : `${fmtNum(ms / 60000, 1)} min`;
 }
 
 /** A number typed in a field, or NaN. */
@@ -118,6 +137,18 @@ export abstract class StudyTool<K> {
   protected result: ShownResult | null = null;
   protected show: Show = "displacement";
   protected deformed = true;
+  protected kind: StudyKind = "loads";
+  /** The number of modes to find, as the text of the field. */
+  protected modeCount = STUDY_START.modes;
+  protected meshLevel: MeshLevel = "standard";
+  /** The mode shown in the results. */
+  protected mode = 0;
+  protected motion: ModeMotion = "moving";
+  /** The frame request of the moving mode shape, or 0. */
+  private anim = 0;
+  /** The stage of the running study, and the label of the Solve button that shows the stage. */
+  private stage = "";
+  private stageLabel: HTMLElement | null = null;
 
   constructor(d: StudyDeps) {
     this.d = d;
@@ -157,6 +188,7 @@ export abstract class StudyTool<K> {
     this.seq++;
     this.running = false;
     this.result = null;
+    this.stopMotion();
     this.d.viewer.setStudyMesh(null);
     this.paintFaces();
     this.leave();
@@ -170,6 +202,7 @@ export abstract class StudyTool<K> {
     this.result = null;
     this.seq++;
     this.running = false;
+    this.stopMotion();
     this.d.viewer.setStudyMesh(null);
   }
 
@@ -194,14 +227,33 @@ export abstract class StudyTool<K> {
   protected get mech(): boolean {
     return this.faces.hold.size > 0;
   }
+  /** A heat study: faces with a role in the heat, in a study of loads and heat. */
   protected get thermal(): boolean {
-    return this.faces.temp.size > 0 || this.faces.heat.size > 0 || this.faces.cool.size > 0 || this.coolRest;
+    return this.kind === "loads" && (this.faces.temp.size > 0 || this.faces.heat.size > 0 || this.faces.cool.size > 0 || this.coolRest);
+  }
+  /** The roles of the faces in a study of this kind, in the order of painting (a face in two roles shows the later one). */
+  protected paintOrder(): Role[] {
+    return this.kind === "modes" ? ["probe", "hold"] : ["probe", "cool", "heat", "temp", "load", "hold"];
+  }
+  /** The roles of the faces that the study uses. */
+  protected usedRoles(): Role[] {
+    return this.kind === "modes" ? ["hold", "probe"] : ["hold", "load", "probe", "temp", "heat", "cool"];
+  }
+  /** The automatic size of the elements is multiplied by this. */
+  protected meshFactor(): number {
+    return MESH_FACTOR[this.meshLevel];
   }
 
   /** Why the study cannot run yet, or "". */
   protected missing(): string {
     const { mech, thermal } = this;
     const f = this.faces;
+    if (this.kind === "modes") {
+      if (!mech) return `Hold faces: the modes are those of ${this.words.load} as held.`;
+      const n = num(this.modeCount);
+      if (!(Number.isInteger(n) && n >= 1 && n <= MAX_MODES)) return `Ask for 1 to ${MAX_MODES} modes.`;
+      return this.materialMissing();
+    }
     if (!mech && !thermal) return "Hold faces to find the stress, or give faces a temperature, heat or cooling to find the temperature.";
     if (mech && !f.load.size && !this.gravity && !thermal) return "Load a face, turn gravity on, or add a heat study.";
     if (thermal && !f.temp.size && !f.cool.size && !this.coolRest) return "The heat needs a way out: hold a face at a temperature or cool faces.";
@@ -216,21 +268,24 @@ export abstract class StudyTool<K> {
 
   /** The gravity of the study, mm/s², or null. */
   protected gravityVector(): V3 | null {
-    return this.mech && this.gravity ? (GRAVITY[this.gravity].map((x) => x * G0) as V3) : null;
+    return this.kind === "loads" && this.mech && this.gravity ? (GRAVITY[this.gravity].map((x) => x * G0) as V3) : null;
   }
 
   async solve(): Promise<void> {
     if (this.running || this.missing()) return;
     this.running = true;
     this.error = "";
+    this.stage = "";
     const my = ++this.seq;
     this.render();
     try {
       const r = await this.run();
       if (my !== this.seq) return;
       this.result = r;
-      this.show = r.mech ? "displacement" : "temperature";
+      this.show = r.mech || r.modes ? "displacement" : "temperature";
       this.deformed = true;
+      this.mode = 0;
+      this.motion = "moving";
       this.paintFaces();
       this.drawResult();
     } catch (err: any) {
@@ -245,26 +300,49 @@ export abstract class StudyTool<K> {
     }
   }
 
+  /**
+   * The stage of the running study in the label of the Solve button. Only the label changes, so a field being typed in
+   * keeps its text and its focus.
+   */
+  protected progress = (p: StudyProgress): void => {
+    if (!this.running) return;
+    const words: Record<string, string> = { mesh: "Meshing", join: "Joining the parts", assemble: "Assembling", prepare: "Preparing the solver", heat: "Solving for the temperature", solve: "Solving", modes: "Finding the modes" };
+    const word = words[p.stage] ?? "Solving";
+    this.stage = p.step !== undefined && p.step > 0 ? `${word}, step ${p.step}` : word;
+    if (this.stageLabel) this.stageLabel.textContent = this.stage;
+  };
+
   /** Back from the results to the faces and loads of the study. */
   edit(): void {
     this.result = null;
+    this.stopMotion();
     this.d.viewer.setStudyMesh(null);
     this.paintFaces();
     this.render();
   }
 
-  /** The scale at which the largest displacement shows as 5% of the size of what is studied. */
-  protected exaggeration(): number {
-    const m = this.result?.mech;
-    const b = this.box();
-    if (!m || !b || !(m.maxDisplacement.value > 0)) return 1;
-    const diag = Math.hypot(...[0, 1, 2].map((k) => b.max[k] - b.min[k]));
-    return nice((0.05 * diag) / m.maxDisplacement.value);
+  /** The largest motion of a vertex of the display in the mode shown, mm. */
+  private modeMax(): number {
+    const u = this.result?.surface.modes?.[this.mode];
+    let m = 0;
+    if (u) for (let v = 0; v < u.length; v += 3) m = Math.max(m, Math.hypot(u[v], u[v + 1], u[v + 2]));
+    return m;
   }
 
-  /** The range of the field shown: [low, high]. */
+  /** The scale at which the largest displacement (or the largest motion of the mode shown) shows as 5% of the size of what is studied. */
+  protected exaggeration(): number {
+    const r = this.result;
+    const largest = r?.modes ? this.modeMax() : (r?.mech?.maxDisplacement.value ?? 0);
+    const b = this.box();
+    if (!b || !(largest > 0)) return 1;
+    const diag = Math.hypot(...[0, 1, 2].map((k) => b.max[k] - b.min[k]));
+    return nice((0.05 * diag) / largest);
+  }
+
+  /** The range of the field shown: [low, high]. A mode shape is shown as a share of its largest motion. */
   protected range(): [number, number] {
     const r = this.result!;
+    if (r.modes) return [0, 1];
     if (this.show === "temperature" && r.heat) return [r.heat.min.value, r.heat.max.value];
     if (this.show === "stress" && r.mech) return [0, r.mech.maxStress.value];
     return [0, r.mech?.maxDisplacement.value ?? 0];
@@ -273,18 +351,25 @@ export abstract class StudyTool<K> {
   /**
    * The boundary of the mesh in color, deformed at the exaggeration; each face gets vertices of its own, so the edges
    * between faces stay sharp. Rigid parts and springs (`plain`) have no stress or temperature and show in gray then.
+   * A mode shape is colored by the motion and moves back and forth.
    */
   protected drawResult(): void {
+    this.stopMotion();
     const r = this.result;
     if (!r) return;
-    const { positions, indices, displacement: u, stress, temperature, triSurface, plain } = r.surface;
-    const k = this.deformed && u ? this.exaggeration() : 0;
+    const { positions, indices, displacement, stress, temperature, triSurface, plain, modes } = r.surface;
+    const u = r.modes ? (modes?.[this.mode] ?? null) : displacement;
+    const shaped = r.modes ? this.motion !== "made" : this.deformed;
+    const k = shaped && u ? this.exaggeration() : 0;
+    const top = r.modes ? this.modeMax() : 1;
     const [lo, hi] = this.range();
     const span = hi - lo;
-    const value = (v: number) => (this.show === "temperature" ? temperature![v] : this.show === "stress" ? stress![v] : Math.hypot(u![v * 3], u![v * 3 + 1], u![v * 3 + 2]));
+    const value = (v: number) =>
+      this.show === "temperature" ? temperature![v] : this.show === "stress" ? stress![v] : u ? Math.hypot(u[v * 3], u[v * 3 + 1], u[v * 3 + 2]) / top : 0;
     const gray: [number, number, number] = [0.72, 0.73, 0.75];
     const key = new Map<number, number>();
-    const pos: number[] = [];
+    const base: number[] = [];
+    const move: number[] = [];
     const col: number[] = [];
     const idx = new Uint32Array(indices.length);
     const nn = positions.length / 3;
@@ -293,24 +378,67 @@ export abstract class StudyTool<K> {
       const kk = triSurface[(t / 3) | 0] * nn + v;
       let at = key.get(kk);
       if (at === undefined) {
-        at = pos.length / 3;
+        at = base.length / 3;
         key.set(kk, at);
-        for (let c = 0; c < 3; c++) pos.push(positions[v * 3 + c] + (k ? k * u![v * 3 + c] : 0));
+        for (let c = 0; c < 3; c++) {
+          base.push(positions[v * 3 + c]);
+          move.push(k ? k * u![v * 3 + c] : 0);
+        }
         col.push(...(plain?.[v] && this.show !== "displacement" ? gray : rampColor(span > 0 ? (value(v) - lo) / span : 0)));
       }
       idx[t] = at;
     }
-    this.d.viewer.setStudyMesh({ positions: Float32Array.from(pos), indices: idx, colors: Float32Array.from(col) });
+    const pos = Float32Array.from(base, (x, i) => x + move[i]);
+    this.d.viewer.setStudyMesh({ positions: pos, indices: idx, colors: Float32Array.from(col) });
+    if (r.modes && k && this.motion === "moving") this.startMotion(Float32Array.from(base), Float32Array.from(move));
+  }
+
+  /** The mode shape moving back and forth: the positions as made plus the motion times a sine. */
+  private startMotion(base: Float32Array, move: Float32Array): void {
+    const frame = new Float32Array(base.length);
+    const t0 = performance.now();
+    const step = (now: number) => {
+      const s = Math.sin((2 * Math.PI * (now - t0)) / MODE_PERIOD);
+      for (let i = 0; i < frame.length; i++) frame[i] = base[i] + s * move[i];
+      this.d.viewer.moveStudyMesh(frame);
+      this.anim = requestAnimationFrame(step);
+    };
+    this.anim = requestAnimationFrame(step);
+  }
+
+  protected stopMotion(): void {
+    if (this.anim) cancelAnimationFrame(this.anim);
+    this.anim = 0;
   }
 
   /** What the tests read. */
-  state(): { faces: Record<Role, K[]>; running: boolean; error: string; result: ShownResult | null; missing: string } {
+  state(): { faces: Record<Role, K[]>; running: boolean; error: string; result: ShownResult | null; missing: string; kind: StudyKind; mode: number; moving: boolean; stage: string } {
     const faces = Object.fromEntries(Object.entries(this.faces).map(([r, s]) => [r, [...(s as Set<K>)]])) as Record<Role, K[]>;
-    return { faces, running: this.running, error: this.error, result: this.result, missing: this.missing() };
+    return { faces, running: this.running, error: this.error, result: this.result, missing: this.missing(), kind: this.kind, mode: this.mode, moving: this.anim !== 0, stage: this.stage };
   }
 
   /** Settings for the tests and for Claude: the loads, the heat and the element size. */
-  set(o: { gravity?: Gravity; force?: V3; size?: number | null; ref?: number; temperature?: number; power?: number; film?: number; air?: number; coolRest?: boolean; role?: Role; show?: Show }): void {
+  set(o: {
+    gravity?: Gravity;
+    force?: V3;
+    size?: number | null;
+    ref?: number;
+    temperature?: number;
+    power?: number;
+    film?: number;
+    air?: number;
+    coolRest?: boolean;
+    role?: Role;
+    show?: Show;
+    kind?: StudyKind;
+    modes?: number;
+    mesh?: MeshLevel;
+    mode?: number;
+    motion?: ModeMotion;
+  }): void {
+    if (o.kind) this.setKind(o.kind);
+    if (o.modes !== undefined) this.modeCount = String(o.modes);
+    if (o.mesh) this.meshLevel = o.mesh;
     if (o.gravity !== undefined) this.gravity = o.gravity;
     if (o.force) this.force = o.force.slice() as V3;
     if (o.size !== undefined) this.size = o.size;
@@ -325,7 +453,20 @@ export abstract class StudyTool<K> {
       this.show = o.show;
       this.drawResult();
     }
+    if ((o.mode !== undefined || o.motion) && this.result?.modes) {
+      if (o.mode !== undefined) this.mode = Math.max(0, Math.min(this.result.modes.modes.length - 1, o.mode));
+      if (o.motion) this.motion = o.motion;
+      this.drawResult();
+    }
     this.render();
+  }
+
+  /** The kind of the study; the faces keep their roles, and a role the kind does not use gives way to holding. */
+  protected setKind(kind: StudyKind): void {
+    this.kind = kind;
+    if (!this.usedRoles().includes(this.role)) this.role = "hold";
+    this.error = "";
+    this.paintFaces();
   }
 
   // ---------- panel ----------
@@ -371,6 +512,16 @@ export abstract class StudyTool<K> {
   protected roleButtons(): HTMLElement[] {
     const roleBtn = (r: Role, label: string, title: string) =>
       h("button", { class: `ferole${this.roleOn(r) ? " on" : ""}`, title, onclick: () => this.chooseRole(r) }, h("span", { class: "feswatch", style: `background: ${ROLE_COLOR[r]}` }), label);
+    if (this.kind === "modes")
+      return [
+        h("div", { class: "mnote" }, "Click faces to"),
+        h(
+          "div",
+          { class: "feroles" },
+          roleBtn("hold", "Hold", "Clicked faces are held fixed"),
+          roleBtn("probe", "Probe", "The results give the motion and the tilt of each clicked face in each mode"),
+        ),
+      ];
     return [
       h("div", { class: "mnote" }, "Click faces to"),
       h(
@@ -391,50 +542,80 @@ export abstract class StudyTool<K> {
   }
 
   private setupRows(): HTMLElement[] {
-    const rows: HTMLElement[] = this.roleButtons();
+    const kindSel = h(
+      "select",
+      { class: "fefield", title: "Loads and heat: the displacement, the stress and the temperature. Natural frequencies: the lowest modes of the held model, with the shape of each" },
+      h("option", { value: "loads", selected: this.kind === "loads" }, "loads and heat"),
+      h("option", { value: "modes", selected: this.kind === "modes" }, "natural frequencies"),
+    );
+    kindSel.addEventListener("change", () => {
+      this.setKind(kindSel.value as StudyKind);
+      this.render();
+    });
+    const rows: HTMLElement[] = [this.line("study", kindSel), ...this.roleButtons()];
     const f = this.faces;
     const count = (n: number, set: Set<K>) =>
       h("span", { class: "fecount" }, n === 1 ? "1 face" : `${n} faces`, n ? h("button", { class: "felink", title: "Clear the faces", onclick: () => { set.clear(); this.paintFaces(); this.render(); } }, "clear") : null);
     const swatch = (r: Role) => h("span", { class: "feswatch", style: `background: ${ROLE_COLOR[r]}` });
     const roleLine = (r: Role, label: string) => h("div", { class: "mrow" }, h("span", { class: "mlab felab" }, swatch(r), label), count(f[r].size, f[r]));
 
-    rows.push(roleLine("hold", "held"), roleLine("load", "loaded"));
-    if (f.load.size) rows.push(this.line("force, N", h("span", { class: "fexyz" }, ...[0, 1, 2].map((c) => this.field(String(this.force[c]), (v) => { this.force[c] = Number(v) || 0; }, `${"xyz"[c]} component of the force, N`, 44)))));
-    const grav = h("select", { class: "fefield", title: this.words.gravity }, ...(["", "-z", "+z", "-x", "+x", "-y", "+y"] as Gravity[]).map((g) => h("option", { value: g, selected: g === this.gravity }, g ? `toward ${g.replace("-", "−")}` : "off")));
-    grav.addEventListener("change", () => {
-      this.gravity = grav.value as Gravity;
-      this.render();
-    });
-    rows.push(this.line("gravity", grav));
-    rows.push(roleLine("probe", "probed"));
-    rows.push(h("div", { class: "fesep" }));
-    rows.push(roleLine("temp", "at a temperature"));
-    if (f.temp.size) rows.push(this.line("temperature, °C", this.field(this.tempT, (v) => (this.tempT = v), "The temperature of the held faces, °C")));
-    rows.push(roleLine("heat", "heated"));
-    if (f.heat.size) rows.push(this.line("heat, W", this.field(this.power, (v) => (this.power = v), "The heat into the heated faces, W, spread evenly over their area")));
-    rows.push(roleLine("cool", "cooled"));
-    const rest = h("input", { type: "checkbox", checked: this.coolRest, title: "Cool also the faces with no role in the heat study" });
-    rest.addEventListener("change", () => {
-      this.coolRest = rest.checked;
-      this.render();
-    });
-    rows.push(h("label", { class: "mrow fecheck" }, h("span", { class: "mlab" }, "cool all other faces too"), rest));
-    if (f.cool.size || this.coolRest) {
-      rows.push(this.line("film, W/(m²·K)", this.field(this.filmH, (v) => (this.filmH = v), "The film coefficient: ≈ 5 for still air, 10 to 50 for moving air")));
-      rows.push(this.line("air, °C", this.field(this.air, (v) => (this.air = v), "The temperature of the air, °C")));
+    if (this.kind === "modes") {
+      rows.push(roleLine("hold", "held"), roleLine("probe", "probed"));
+      rows.push(this.line("modes", this.field(this.modeCount, (v) => (this.modeCount = v), `The number of the lowest modes to find, 1 to ${MAX_MODES}`)));
+    } else {
+      rows.push(roleLine("hold", "held"), roleLine("load", "loaded"));
+      if (f.load.size) rows.push(this.line("force, N", h("span", { class: "fexyz" }, ...[0, 1, 2].map((c) => this.field(String(this.force[c]), (v) => { this.force[c] = Number(v) || 0; }, `${"xyz"[c]} component of the force, N`, 44)))));
+      const grav = h("select", { class: "fefield", title: this.words.gravity }, ...(["", "-z", "+z", "-x", "+x", "-y", "+y"] as Gravity[]).map((g) => h("option", { value: g, selected: g === this.gravity }, g ? `toward ${g.replace("-", "−")}` : "off")));
+      grav.addEventListener("change", () => {
+        this.gravity = grav.value as Gravity;
+        this.render();
+      });
+      rows.push(this.line("gravity", grav));
+      rows.push(roleLine("probe", "probed"));
+      rows.push(h("div", { class: "fesep" }));
+      rows.push(roleLine("temp", "at a temperature"));
+      if (f.temp.size) rows.push(this.line("temperature, °C", this.field(this.tempT, (v) => (this.tempT = v), "The temperature of the held faces, °C")));
+      rows.push(roleLine("heat", "heated"));
+      if (f.heat.size) rows.push(this.line("heat, W", this.field(this.power, (v) => (this.power = v), "The heat into the heated faces, W, spread evenly over their area")));
+      rows.push(roleLine("cool", "cooled"));
+      const rest = h("input", { type: "checkbox", checked: this.coolRest, title: "Cool also the faces with no role in the heat study" });
+      rest.addEventListener("change", () => {
+        this.coolRest = rest.checked;
+        this.render();
+      });
+      rows.push(h("label", { class: "mrow fecheck" }, h("span", { class: "mlab" }, "cool all other faces too"), rest));
+      if (f.cool.size || this.coolRest) {
+        rows.push(this.line("film, W/(m²·K)", this.field(this.filmH, (v) => (this.filmH = v), "The film coefficient: ≈ 5 for still air, 10 to 50 for moving air")));
+        rows.push(this.line("air, °C", this.field(this.air, (v) => (this.air = v), "The temperature of the air, °C")));
+      }
+      if (this.mech && this.thermal) rows.push(this.line("shape as drawn at, °C", this.field(this.ref, (v) => (this.ref = v), `The temperature at which ${this.words.held} the shape of the model; a part grows by its expansion times the rise above this temperature`)));
     }
-    if (this.mech && this.thermal) rows.push(this.line("shape as drawn at, °C", this.field(this.ref, (v) => (this.ref = v), `The temperature at which ${this.words.held} the shape of the model; a part grows by its expansion times the rise above this temperature`)));
 
     rows.push(h("div", { class: "fesep" }));
     rows.push(...this.materialRows());
+    const level = h(
+      "select",
+      {
+        class: "fefield",
+        disabled: this.size !== null,
+        title: this.size !== null ? "The largest element below sets the mesh: clear that field to use this menu" : "The size of the elements: twice the automatic size (coarse), the automatic size, or half (fine). A finer mesh gives more accurate stresses and frequencies and takes longer",
+      },
+      ...(["coarse", "standard", "fine"] as MeshLevel[]).map((m) => h("option", { value: m, selected: m === this.meshLevel }, m)),
+    );
+    level.addEventListener("change", () => {
+      this.meshLevel = level.value as MeshLevel;
+      this.render();
+    });
+    rows.push(this.line("mesh", level));
     const auto = this.autoSizeText();
-    const sizeField = this.field(this.size === null ? "" : String(this.size), (v) => (this.size = Number(v) > 0 ? Number(v) : null), `The largest element of the mesh, mm. Empty: ${auto}`);
+    const sizeField = this.field(this.size === null ? "" : String(this.size), (v) => (this.size = Number(v) > 0 ? Number(v) : null), `The largest element of the mesh, mm, in place of the choice above. Empty: ${auto}`);
     if (this.size === null) sizeField.placeholder = auto;
     rows.push(this.line("largest element, mm", sizeField));
     const why = this.missing();
     if (this.error && !this.running) rows.push(h("div", { class: "mnote feerror" }, this.error));
     else if (why) rows.push(h("div", { class: "mnote" }, why));
-    rows.push(h("div", { class: "fefoot" }, h("button", { class: "btn primary", disabled: !!why || this.running, onclick: () => void this.solve() }, this.running ? h("span", { class: "dots" }, "Meshing and solving") : "Solve")));
+    this.stageLabel = this.running ? h("span", { class: "dots" }, this.stage || "Meshing and solving") : null;
+    rows.push(h("div", { class: "fefoot" }, h("button", { class: "btn primary", disabled: !!why || this.running, onclick: () => void this.solve() }, this.stageLabel ?? "Solve")));
     return rows;
   }
 
@@ -443,8 +624,69 @@ export abstract class StudyTool<K> {
     return [];
   }
 
+  /** The rows of a probed face: its motion, its tilt and its turn. */
+  private probeRows(name: string, p: ProbeResult): HTMLElement[] {
+    const row = (label: string, text: string, title?: string) => h("div", { class: "mrow", title }, h("span", { class: "mlab" }, label), h("span", { class: "mval" }, text));
+    const n = p.normal;
+    const th = p.rotation;
+    const along = th[0] * n[0] + th[1] * n[1] + th[2] * n[2];
+    const tilt = Math.hypot(th[0] - along * n[0], th[1] - along * n[1], th[2] - along * n[2]);
+    return [
+      row(`${name} motion`, `(${fmtSet(p.displacement.map((x) => x * 1000)).join(", ")}) µm`, "The motion of the center of the face, x, y and z"),
+      row(`${name} tilt`, `${fmtSet([tilt * ARCSEC])[0]}″`, "The turn of the face about axes in the plane of the face, from the rigid motion that best fits the face; for a curved face, the turn about axes across the mean normal"),
+      row(`${name} turn`, `(${fmtSet(th.map((x) => x * ARCSEC)).join(", ")})″`, "The turn about x, y and z"),
+    ];
+  }
+
+  /** The results of a study of the modes: the list of modes, the shape of the mode chosen and its probes. */
+  private modeRows(): HTMLElement[] {
+    const r = this.result!;
+    const m = r.modes!;
+    const rows: HTMLElement[] = [];
+    const row = (label: string, text: string, title?: string) => h("div", { class: "mrow", title }, h("span", { class: "mlab" }, label), h("span", { class: "mval" }, text));
+    const pct = (x: number) => `${Math.round(x * 100)}%`;
+    const freqs = fmtSet(m.modes.map((x) => x.frequency), Math.min(...m.modes.map((x) => x.frequency)));
+    const head = h("tr", {}, h("th", {}, "mode"), h("th", {}, "Hz"), h("th", { title: "The effective mass of the mode along x, as a share of the mass of the model" }, "x"), h("th", {}, "y"), h("th", {}, "z"));
+    const body = m.modes.map((x, i) =>
+      h(
+        "tr",
+        { class: i === this.mode ? "on" : "", title: "Show the shape of this mode", onclick: () => this.set({ mode: i }) },
+        h("td", {}, String(i + 1)),
+        h("td", {}, freqs[i]),
+        ...x.share.map((v) => h("td", {}, pct(v))),
+      ),
+    );
+    const sum = [0, 1, 2].map((c) => m.modes.reduce((a, x) => a + x.share[c], 0));
+    const foot = h("tr", { class: "fesum", title: "The share of the mass along each axis in the modes found: more modes raise the sum toward 100%" }, h("td", {}, "sum"), h("td", {}), ...sum.map((v) => h("td", {}, pct(v))));
+    rows.push(h("table", { class: "femodes" }, head, ...body, foot));
+    if (!m.converged) rows.push(h("div", { class: "mnote feerror" }, "The eigen-solver stopped before the highest modes met its tolerance: their frequencies may be off."));
+    const k = this.exaggeration();
+    const motionSel = h(
+      "select",
+      { class: "fefield" },
+      h("option", { value: "moving", selected: this.motion === "moving" }, `moving ×${k.toLocaleString("en-US")}`),
+      h("option", { value: "still", selected: this.motion === "still" }, `at the peak ×${k.toLocaleString("en-US")}`),
+      h("option", { value: "made", selected: this.motion === "made" }, "as made"),
+    );
+    motionSel.addEventListener("change", () => this.set({ motion: motionSel.value as ModeMotion }));
+    rows.push(h("div", { class: "mrow" }, h("span", { class: "mlab" }, `shape of mode ${this.mode + 1}`), motionSel));
+    rows.push(h("div", { class: "felegend" }, h("div", { class: "febar", style: `background: ${RAMP_CSS}` }), h("div", { class: "feends" }, h("span", {}, "0"), h("span", {}, "largest motion"))));
+    const probes = m.modes[this.mode].probes;
+    if (probes.length) {
+      rows.push(h("div", { class: "mnote" }, "A mode shape has no fixed amplitude, so the motions below are those at a largest motion of 1 µm."));
+      probes.forEach((p, i) => rows.push(...this.probeRows(probes.length > 1 ? `probe ${i + 1}` : "probe", p)));
+    }
+    rows.push(row("mass", `${fmtNum(m.mass, Math.max(0, 3 - Math.floor(Math.log10(m.mass))))} kg`, "The mass that moves: the elastic parts and the rigid parts"));
+    rows.push(...this.extraResultRows());
+    rows.push(row("mesh", `${r.elements.toLocaleString("en-US")} elements`, `Second-order tetrahedra of at most ${fmtNum(r.size, 3)} mm; ${m.unknowns.toLocaleString("en-US")} unknowns`));
+    rows.push(row("time", fmtWall(r.wall), `Meshing and solving; ${m.iterations} steps of the eigen-solver (LOBPCG)`));
+    rows.push(h("div", { class: "fefoot" }, h("button", { class: "btn", onclick: () => this.edit() }, "Change the study")));
+    return rows;
+  }
+
   private resultRows(): HTMLElement[] {
     const r = this.result!;
+    if (r.modes) return this.modeRows();
     const { mech, heat } = r;
     const rows: HTMLElement[] = [];
     const opts: [Show, string][] = [];
@@ -483,15 +725,7 @@ export abstract class StudyTool<K> {
     for (let i = 0; i < nprobe; i++) {
       const name = nprobe > 1 ? `probe ${i + 1}` : "probe";
       const p = mech?.probes[i];
-      if (p) {
-        const n = p.normal;
-        const th = p.rotation;
-        const along = th[0] * n[0] + th[1] * n[1] + th[2] * n[2];
-        const tilt = Math.hypot(th[0] - along * n[0], th[1] - along * n[1], th[2] - along * n[2]);
-        rows.push(row(`${name} motion`, `(${fmtSet(p.displacement.map((x) => x * 1000)).join(", ")}) µm`, "The motion of the center of the face, x, y and z"));
-        rows.push(row(`${name} tilt`, `${fmtSet([tilt * ARCSEC])[0]}″`, "The turn of the face about axes in the plane of the face, from the rigid motion that best fits the face; for a curved face, the turn about axes across the mean normal"));
-        rows.push(row(`${name} turn`, `(${fmtSet(th.map((x) => x * ARCSEC)).join(", ")})″`, "The turn about x, y and z"));
-      }
+      if (p) rows.push(...this.probeRows(name, p));
       if (heat && Number.isFinite(heat.probes[i])) rows.push(row(`${name} temperature`, `${fmtSet([heat.probes[i]], Math.max(heat.max.value - heat.min.value, 1e-9))[0]} °C`, "The mean temperature over the face"));
     }
     if (mech) {
@@ -508,7 +742,7 @@ export abstract class StudyTool<K> {
     const unknowns = (mech?.unknowns ?? 0) + (heat?.unknowns ?? 0);
     const steps = [mech ? `${mech.iterations} steps for the displacement` : "", heat ? `${heat.iterations} for the temperature` : ""].filter(Boolean).join(", ");
     rows.push(row("mesh", `${r.elements.toLocaleString("en-US")} elements`, `Second-order tetrahedra of at most ${fmtNum(r.size, 3)} mm; ${unknowns.toLocaleString("en-US")} unknowns`));
-    rows.push(row("time", `${fmtNum(r.wall / 1000, 1)} s`, `Meshing and solving; ${steps} of the conjugate gradient method`));
+    rows.push(row("time", fmtWall(r.wall), `Meshing and solving; ${steps} of the conjugate gradient method`));
     rows.push(h("div", { class: "fefoot" }, h("button", { class: "btn", onclick: () => this.edit() }, "Change the study")));
     return rows;
   }
@@ -579,8 +813,7 @@ export class AnalyzeTool extends StudyTool<number> {
 
   protected paintFaces(): void {
     const marks: { id: number; color: string }[] = [];
-    // Painted in this order, so a face in two roles shows the later one.
-    for (const r of ["probe", "cool", "heat", "temp", "load", "hold"] as Role[]) for (const id of this.faces[r]) marks.push({ id, color: ROLE_COLOR[r] });
+    for (const r of this.paintOrder()) for (const id of this.faces[r]) marks.push({ id, color: ROLE_COLOR[r] });
     this.d.viewer.setFaceMarks(this.active && !this.result ? marks : []);
   }
 
@@ -589,11 +822,16 @@ export class AnalyzeTool extends StudyTool<number> {
     return autoSizeOf(this.d.solid());
   }
   protected autoSizeText(): string {
-    return `${fmtNum(this.autoSize(), 3)} mm, from the thickness of the part`;
+    return `${fmtNum(this.autoSize() * this.meshFactor(), 3)} mm, from the thickness of the part`;
   }
 
   protected box(): { min: V3; max: V3 } | null {
     return this.d.solid()?.bbox ?? null;
+  }
+
+  /** Whether the study needs the density: for gravity, and for the modes. */
+  private get needsDensity(): boolean {
+    return this.kind === "modes" || (this.mech && !!this.gravity);
   }
 
   protected materialMissing(): string {
@@ -602,7 +840,7 @@ export class AnalyzeTool extends StudyTool<number> {
       if (!(num(this.E) > 0)) return "Enter Young's modulus, or give the part a material that has one.";
       const nu = num(this.nu);
       if (!(nu >= 0 && nu < 0.5)) return "Poisson's ratio lies between 0 and 0.5.";
-      if (this.gravity && !(num(this.density) > 0)) return "Gravity needs the density of the material.";
+      if (this.needsDensity && !(num(this.density) > 0)) return `${this.kind === "modes" ? "The modes need" : "Gravity needs"} the density of the material.`;
     }
     if (thermal) {
       if (!(num(this.k) > 0)) return "Enter the thermal conductivity of the material.";
@@ -618,7 +856,7 @@ export class AnalyzeTool extends StudyTool<number> {
     if (mech) {
       rows.push(this.line("Young's modulus, GPa", this.field(this.E, (v) => (this.E = v), "Young's modulus, GPa")));
       rows.push(this.line("Poisson's ratio", this.field(this.nu, (v) => (this.nu = v), "Poisson's ratio")));
-      if (this.gravity) rows.push(this.line("density, g/cm³", this.field(this.density, (v) => (this.density = v), "Density, g/cm³: the mass for gravity")));
+      if (this.needsDensity) rows.push(this.line("density, g/cm³", this.field(this.density, (v) => (this.density = v), `Density, g/cm³: the mass for ${this.kind === "modes" ? "the modes" : "gravity"}`)));
     }
     if (thermal) {
       rows.push(this.line("conductivity, W/(m·K)", this.field(this.k, (v) => (this.k = v), "Thermal conductivity, W/(m·K)")));
@@ -629,22 +867,24 @@ export class AnalyzeTool extends StudyTool<number> {
 
   protected async run(): Promise<ShownResult> {
     const f = this.faces;
-    const ids = [...new Set(Object.values(f).flatMap((s) => [...s]))];
+    const ids = [...new Set(this.usedRoles().flatMap((r) => [...f[r]]))];
     const { brep, places } = await this.d.kernel.feInput(ids);
     const place = new Map(ids.map((id, i) => [id, places[i]]));
     const at = (s: Set<number>) => [...s].map((id) => place.get(id)!);
     const mech = this.mech;
     const thermal = this.thermal;
+    const modes = this.kind === "modes";
     const study: FEStudy = {
       brep,
-      size: this.size ?? this.autoSize(),
+      size: this.size ?? this.autoSize() * this.meshFactor(),
       E: mech ? num(this.E) * 1000 : 0,
       nu: mech ? num(this.nu) : 0,
       density: num(this.density) || 0,
       gravity: this.gravityVector(),
       fixed: mech ? at(f.hold) : [],
-      loads: mech && f.load.size && this.force.some((x) => x !== 0) ? [{ faces: at(f.load), force: this.force.slice() as V3 }] : [],
+      loads: !modes && mech && f.load.size && this.force.some((x) => x !== 0) ? [{ faces: at(f.load), force: this.force.slice() as V3 }] : [],
       probes: [...f.probe].map((id) => [place.get(id)!]),
+      modes: modes ? num(this.modeCount) : undefined,
       heat: thermal
         ? {
             conductivity: num(this.k),
@@ -658,7 +898,7 @@ export class AnalyzeTool extends StudyTool<number> {
         : null,
     };
     const t0 = performance.now();
-    const r = await this.d.kernel.feSolve(study);
+    const r = await this.d.kernel.feSolve(study, this.progress);
     return { ...r, wall: performance.now() - t0 };
   }
 

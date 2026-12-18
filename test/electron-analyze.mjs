@@ -1,5 +1,7 @@
 // The analysis in the packaged app, with the gmsh that comes with the app. The copy is in the resources. A steel bar
-// held at one end and loaded at the other bends as beam theory gives.
+// held at one end and loaded at the other bends as beam theory gives; the lowest natural frequencies of the bar are
+// those of a cantilever, and the shape of the mode chosen moves on the screen. With no executable named, the test runs
+// the app as built in this folder, with the gmsh that MILL_GMSH names.
 // Usage: node test/electron-analyze.mjs [path to a packaged executable]
 import { _electron as electron } from "playwright";
 import assert from "node:assert/strict";
@@ -9,22 +11,22 @@ import path from "node:path";
 if (!process.env.MILL_SHOW) process.env.MILL_HIDDEN = "1";
 
 const appPath = process.argv[2];
-assert.ok(appPath, "the path of a packaged executable");
-// The resources folder: Mill.app/Contents/Resources on a Mac, resources beside the executable elsewhere.
-const res = process.platform === "darwin" ? path.join(path.dirname(appPath), "..", "Resources") : path.join(path.dirname(appPath), "resources");
-const own = path.join(res, "gmsh", "bin", process.platform === "win32" ? "gmsh.exe" : "gmsh");
-assert.ok(fs.existsSync(own), `gmsh in the app at ${own}`);
-assert.ok(fs.existsSync(path.join(res, "gmsh", "LICENSE.txt")), "the license of gmsh in the app");
-if (process.platform === "win32") assert.ok(fs.readdirSync(path.dirname(own)).some((f) => /^gmsh-.*\.dll$/i.test(f)), "the gmsh library beside the program");
-else fs.accessSync(own, fs.constants.X_OK);
-
-// The copy in the app, not one named by MILL_GMSH (set for the engine tests of the build).
 const env = { ...process.env };
-delete env.MILL_GMSH;
+if (appPath) {
+  // The resources folder: Mill.app/Contents/Resources on a Mac, resources beside the executable elsewhere.
+  const res = process.platform === "darwin" ? path.join(path.dirname(appPath), "..", "Resources") : path.join(path.dirname(appPath), "resources");
+  const own = path.join(res, "gmsh", "bin", process.platform === "win32" ? "gmsh.exe" : "gmsh");
+  assert.ok(fs.existsSync(own), `gmsh in the app at ${own}`);
+  assert.ok(fs.existsSync(path.join(res, "gmsh", "LICENSE.txt")), "the license of gmsh in the app");
+  if (process.platform === "win32") assert.ok(fs.readdirSync(path.dirname(own)).some((f) => /^gmsh-.*\.dll$/i.test(f)), "the gmsh library beside the program");
+  else fs.accessSync(own, fs.constants.X_OK);
+  // The copy in the app, not one named by MILL_GMSH (set for the engine tests of the build).
+  delete env.MILL_GMSH;
+}
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "mill-analyze-profile-"));
 const extra = process.platform === "linux" ? ["--no-sandbox"] : [];
 if (process.env.MILL_SOFT_GL) extra.push("--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist");
-const app = await electron.launch({ executablePath: appPath, args: [`--user-data-dir=${profile}`, ...extra], env });
+const app = await electron.launch(appPath ? { executablePath: appPath, args: [`--user-data-dir=${profile}`, ...extra], env } : { args: [".", `--user-data-dir=${profile}`, ...extra], env });
 const page = await app.firstWindow();
 const errors = [];
 page.on("console", (m) => { if (m.type() === "error" && !/WebGL context/.test(m.text())) errors.push(m.text()); });
@@ -61,6 +63,33 @@ assert.equal(st.heat, null, "no heat study");
 const tip = Math.hypot(...st.tip);
 assert.ok(Math.abs(tip / 0.80156 - 1) < 0.015, `the tip moves ${tip.toFixed(4)} mm, beam theory 0.8016 mm`);
 console.log(`gmsh in the app meshed the bar in ${st.elements} elements; the tip moves ${tip.toFixed(4)} mm (beam theory 0.8016 mm), ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+
+// The natural frequencies of the bar as held: the density is asked for, then the lowest three modes are found.
+await page.evaluate(() => { window.mill.analyze.edit(); window.mill.analyze.set({ kind: "modes", modes: 3, density: "" }); });
+assert.equal(await page.evaluate(() => window.mill.analyze.state().missing), "The modes need the density of the material.");
+await page.evaluate(() => window.mill.analyze.set({ density: 7.87 }));
+assert.equal(await page.evaluate(() => window.mill.analyze.state().missing), "", "the study of the modes is complete");
+const t1 = Date.now();
+await page.evaluate(() => window.mill.analyze.solve());
+const md = await page.evaluate(() => {
+  const s = window.mill.analyze.state();
+  const m = s.result?.modes;
+  return { error: s.error, mech: s.result?.mech ?? null, f: m?.modes.map((x) => x.frequency), share: m?.modes[0].share, probes: m?.modes.map((x) => x.probes.length), shapes: s.result?.surface.modes?.length, moving: s.moving, rows: document.querySelectorAll("#fepanel .femodes tr").length, stage: s.stage };
+});
+assert.equal(md.error, "", `the study of the modes failed: ${md.error}`);
+assert.equal(md.mech, null, "no displacement under load");
+assert.deepEqual([md.f.length, md.shapes, md.probes], [3, 3, [1, 1, 1]], "three modes, each with its shape and its probe");
+// Euler–Bernoulli for the bar, 10 mm deep: 1.8751²/(2π) √(EI/ρAL⁴) = 203.6 Hz; across the 20 mm width, twice that.
+assert.ok(Math.abs(md.f[0] / 203.6 - 1) < 0.02, `the lowest mode at ${md.f[0].toFixed(1)} Hz, beam theory 203.6 Hz`);
+assert.ok(Math.abs(md.f[1] / md.f[0] / 2 - 1) < 0.03, `the second mode at ${md.f[1].toFixed(1)} Hz, twice the first`);
+assert.ok(Math.abs(md.share[2] - 0.613) < 0.02 && md.share[0] < 0.01 && md.share[1] < 0.01, `the first mode moves 61% of the mass in z: ${md.share}`);
+assert.equal(md.rows, 5, "the table: a head, three modes and the sum");
+assert.ok(md.moving, "the shape of the mode moves");
+assert.match(md.stage, /^Finding the modes/, "the Solve button named the stage of the study");
+await page.evaluate(() => window.mill.analyze.set({ mode: 1, motion: "still" }));
+assert.deepEqual(await page.evaluate(() => [window.mill.analyze.state().mode, window.mill.analyze.state().moving]), [1, false], "the second mode, held at its peak");
+console.log(`the bar's lowest modes: ${md.f.map((x) => x.toFixed(1)).join(", ")} Hz (beam theory 203.6 and 407.2 Hz), ${((Date.now() - t1) / 1000).toFixed(1)} s`);
+await page.evaluate(() => window.mill.analyze.toggle(false));
 
 assert.deepEqual(errors, [], "console errors");
 await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1; });
