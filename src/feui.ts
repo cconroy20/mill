@@ -149,6 +149,8 @@ export abstract class StudyTool<K> {
   /** The stage of the running study, and the label of the Solve button that shows the stage. */
   private stage = "";
   private stageLabel: HTMLElement | null = null;
+  /** The heat study shown with no face in a role of the heat yet. */
+  private heatOpen = false;
 
   constructor(d: StudyDeps) {
     this.d = d;
@@ -169,7 +171,7 @@ export abstract class StudyTool<K> {
   /** The largest element when the field is empty, for the placeholder of the field. */
   protected abstract autoSizeText(): string;
   /** The words of the panel that differ between a part and an assembly. */
-  protected abstract words: { gravity: string; load: string; held: string };
+  protected abstract words: { gravity: string; load: string; held: string; material: string };
   /** Settings before the panel opens. */
   protected prepare(): void {}
 
@@ -498,72 +500,63 @@ export abstract class StudyTool<K> {
     return h("div", { class: "mrow" }, h("span", { class: "mlab" }, label), ...rest);
   }
 
-  /** A click on the button of a role of the faces. */
+  /** A click on the row of a role of the faces: clicks in the view then pick faces for that role. */
   protected chooseRole(r: Role): void {
     this.role = r;
     this.render();
   }
-  /** Whether the button of a role of the faces shows as chosen. */
+  /** Whether the row of a role of the faces shows as chosen. */
   protected roleOn(r: Role): boolean {
     return this.role === r;
   }
 
-  /** The buttons of the roles of the faces, and any buttons of a subclass after them. */
-  protected roleButtons(): HTMLElement[] {
-    const roleBtn = (r: Role, label: string, title: string) =>
-      h("button", { class: `ferole${this.roleOn(r) ? " on" : ""}`, title, onclick: () => this.chooseRole(r) }, h("span", { class: "feswatch", style: `background: ${ROLE_COLOR[r]}` }), label);
-    if (this.kind === "modes")
-      return [
-        h("div", { class: "mnote" }, "Click faces to"),
-        h(
-          "div",
-          { class: "feroles" },
-          roleBtn("hold", "Hold", "Clicked faces are held fixed"),
-          roleBtn("probe", "Probe", "The results give the motion and the tilt of each clicked face in each mode"),
-        ),
-      ];
-    return [
-      h("div", { class: "mnote" }, "Click faces to"),
-      h(
-        "div",
-        { class: "feroles" },
-        roleBtn("hold", "Hold", "Clicked faces are held fixed"),
-        roleBtn("load", "Load", "Clicked faces carry the force below, spread evenly over their area"),
-        roleBtn("probe", "Probe", "The results give the motion, the tilt and the temperature of each clicked face"),
-      ),
-      h(
-        "div",
-        { class: "feroles" },
-        roleBtn("temp", "Fix °C", "Clicked faces are held at the temperature below"),
-        roleBtn("heat", "Heat", "Clicked faces take in the heat below, spread evenly over their area"),
-        roleBtn("cool", "Cool", "Clicked faces lose heat to the air below"),
-      ),
-    ];
+  /** The heading of a section of the panel, with a link at the right. */
+  protected section(title: string, link: HTMLElement | null = null): HTMLElement {
+    return h("div", { class: "fesec" }, h("span", {}, title), link);
+  }
+
+  /**
+   * The row of a role of the faces: the color, the name and the count of the faces. A click on the row makes clicks in
+   * the view pick faces for the role; the chosen row says so.
+   */
+  protected roleRow(r: Role, label: string, title: string): HTMLElement[] {
+    const set = this.faces[r];
+    const n = set.size;
+    const on = this.roleOn(r);
+    const clear = n
+      ? h("button", { class: "felink", title: "Take these faces out of the study", onclick: (ev: Event) => { ev.stopPropagation(); set.clear(); this.error = ""; this.paintFaces(); this.render(); } }, "clear")
+      : null;
+    const row = h(
+      "div",
+      { class: `ferolerow${on ? " on" : ""}`, title, onclick: () => this.chooseRole(r) },
+      h("span", { class: "felab" }, h("span", { class: "feswatch", style: `background: ${ROLE_COLOR[r]}` }), label),
+      h("span", { class: "fecount" }, n === 1 ? "1 face" : `${n} faces`, clear),
+    );
+    return on ? [row, h("div", { class: "fehint" }, "Click faces in the view to add or remove.")] : [row];
+  }
+
+  /** Notes of a subclass under the choice of the study. */
+  protected noticeRows(): HTMLElement[] {
+    return [];
   }
 
   private setupRows(): HTMLElement[] {
-    const kindSel = h(
-      "select",
-      { class: "fefield", title: "Loads and heat: the displacement, the stress and the temperature. Natural frequencies: the lowest modes of the held model, with the shape of each" },
-      h("option", { value: "loads", selected: this.kind === "loads" }, "loads and heat"),
-      h("option", { value: "modes", selected: this.kind === "modes" }, "natural frequencies"),
+    const kinds: [StudyKind, string, string][] = [
+      ["loads", "Loads and heat", "The displacement and the stress under loads and gravity, and the temperature under heat"],
+      ["modes", "Natural frequencies", "The lowest modes of vibration of the held model, with the shape of each"],
+    ];
+    const seg = h(
+      "div",
+      { class: "feseg" },
+      ...kinds.map(([k, label, title]) => h("button", { class: this.kind === k ? "on" : "", title, onclick: () => { this.setKind(k); this.render(); } }, label)),
     );
-    kindSel.addEventListener("change", () => {
-      this.setKind(kindSel.value as StudyKind);
-      this.render();
-    });
-    const rows: HTMLElement[] = [this.line("study", kindSel), ...this.roleButtons()];
+    const rows: HTMLElement[] = [seg, ...this.noticeRows()];
     const f = this.faces;
-    const count = (n: number, set: Set<K>) =>
-      h("span", { class: "fecount" }, n === 1 ? "1 face" : `${n} faces`, n ? h("button", { class: "felink", title: "Clear the faces", onclick: () => { set.clear(); this.paintFaces(); this.render(); } }, "clear") : null);
-    const swatch = (r: Role) => h("span", { class: "feswatch", style: `background: ${ROLE_COLOR[r]}` });
-    const roleLine = (r: Role, label: string) => h("div", { class: "mrow" }, h("span", { class: "mlab felab" }, swatch(r), label), count(f[r].size, f[r]));
+    const modes = this.kind === "modes";
 
-    if (this.kind === "modes") {
-      rows.push(roleLine("hold", "held"), roleLine("probe", "probed"));
-      rows.push(this.line("modes", this.field(this.modeCount, (v) => (this.modeCount = v), `The number of the lowest modes to find, 1 to ${MAX_MODES}`)));
-    } else {
-      rows.push(roleLine("hold", "held"), roleLine("load", "loaded"));
+    rows.push(this.section("Supports"), ...this.roleRow("hold", "Held faces", "Held faces stay fixed"));
+    if (!modes) {
+      rows.push(this.section("Loads"), ...this.roleRow("load", "Loaded faces", "Loaded faces share the force below, in proportion to their area"));
       if (f.load.size) rows.push(this.line("force, N", h("span", { class: "fexyz" }, ...[0, 1, 2].map((c) => this.field(String(this.force[c]), (v) => { this.force[c] = Number(v) || 0; }, `${"xyz"[c]} component of the force, N`, 44)))));
       const grav = h("select", { class: "fefield", title: this.words.gravity }, ...(["", "-z", "+z", "-x", "+x", "-y", "+y"] as Gravity[]).map((g) => h("option", { value: g, selected: g === this.gravity }, g ? `toward ${g.replace("-", "−")}` : "off")));
       grav.addEventListener("change", () => {
@@ -571,34 +564,47 @@ export abstract class StudyTool<K> {
         this.render();
       });
       rows.push(this.line("gravity", grav));
-      rows.push(roleLine("probe", "probed"));
-      rows.push(h("div", { class: "fesep" }));
-      rows.push(roleLine("temp", "at a temperature"));
-      if (f.temp.size) rows.push(this.line("temperature, °C", this.field(this.tempT, (v) => (this.tempT = v), "The temperature of the held faces, °C")));
-      rows.push(roleLine("heat", "heated"));
-      if (f.heat.size) rows.push(this.line("heat, W", this.field(this.power, (v) => (this.power = v), "The heat into the heated faces, W, spread evenly over their area")));
-      rows.push(roleLine("cool", "cooled"));
-      const rest = h("input", { type: "checkbox", checked: this.coolRest, title: "Cool also the faces with no role in the heat study" });
-      rest.addEventListener("change", () => {
-        this.coolRest = rest.checked;
-        this.render();
-      });
-      rows.push(h("label", { class: "mrow fecheck" }, h("span", { class: "mlab" }, "cool all other faces too"), rest));
-      if (f.cool.size || this.coolRest) {
-        rows.push(this.line("film, W/(m²·K)", this.field(this.filmH, (v) => (this.filmH = v), "The film coefficient: ≈ 5 for still air, 10 to 50 for moving air")));
-        rows.push(this.line("air, °C", this.field(this.air, (v) => (this.air = v), "The temperature of the air, °C")));
+    }
+    rows.push(
+      this.section("Probes"),
+      ...this.roleRow("probe", "Probed faces", modes ? "The results give the motion and the tilt of each probed face in each mode" : "The results give the motion, the tilt and the temperature of each probed face"),
+    );
+    if (modes) {
+      rows.push(this.section("Modes"), this.line("number of modes", this.field(this.modeCount, (v) => (this.modeCount = v), `The number of the lowest modes to find, 1 to ${MAX_MODES}`)));
+    } else {
+      // The heat study shows when a face has a role in the heat, or on request.
+      const shown = this.thermal || this.heatOpen;
+      const toggle = this.thermal
+        ? null
+        : h("button", { class: "felink", title: this.heatOpen ? "Hide the heat study" : "Add the flow of heat to the study", onclick: () => { this.heatOpen = !this.heatOpen; if (!this.heatOpen && THERMAL.includes(this.role)) this.role = "hold"; this.render(); } }, this.heatOpen ? "hide" : "add");
+      rows.push(this.section("Heat", toggle));
+      if (shown) {
+        rows.push(...this.roleRow("temp", "Faces at a temperature", "These faces are held at the temperature below"));
+        if (f.temp.size) rows.push(this.line("temperature, °C", this.field(this.tempT, (v) => (this.tempT = v), "The temperature of the held faces, °C")));
+        rows.push(...this.roleRow("heat", "Heated faces", "These faces take in the heat below, in proportion to their area"));
+        if (f.heat.size) rows.push(this.line("heat, W", this.field(this.power, (v) => (this.power = v), "The heat into the heated faces, W, in proportion to their area")));
+        rows.push(...this.roleRow("cool", "Cooled faces", "These faces lose heat to the air below"));
+        const rest = h("input", { type: "checkbox", checked: this.coolRest, title: "Cool the faces with no role in the heat study as well" });
+        rest.addEventListener("change", () => {
+          this.coolRest = rest.checked;
+          this.render();
+        });
+        rows.push(h("label", { class: "mrow fecheck" }, h("span", { class: "mlab" }, "cool all other faces too"), rest));
+        if (f.cool.size || this.coolRest) {
+          rows.push(this.line("film, W/(m²·K)", this.field(this.filmH, (v) => (this.filmH = v), "The film coefficient: ≈ 5 for still air, 10 to 50 for moving air")));
+          rows.push(this.line("air, °C", this.field(this.air, (v) => (this.air = v), "The temperature of the air, °C")));
+        }
+        if (this.mech && this.thermal) rows.push(this.line("shape as drawn at, °C", this.field(this.ref, (v) => (this.ref = v), `The temperature at which ${this.words.held} the shape of the model; a part grows by the thermal expansion times the rise above this temperature`)));
       }
-      if (this.mech && this.thermal) rows.push(this.line("shape as drawn at, °C", this.field(this.ref, (v) => (this.ref = v), `The temperature at which ${this.words.held} the shape of the model; a part grows by its expansion times the rise above this temperature`)));
     }
 
-    rows.push(h("div", { class: "fesep" }));
-    rows.push(...this.materialRows());
+    rows.push(this.section(this.words.material), ...this.materialRows());
     const level = h(
       "select",
       {
         class: "fefield",
         disabled: this.size !== null,
-        title: this.size !== null ? "The largest element below sets the mesh: clear that field to use this menu" : "The size of the elements: twice the automatic size (coarse), the automatic size, or half (fine). A finer mesh gives more accurate stresses and frequencies and takes longer",
+        title: this.size !== null ? "The largest element below sets the mesh: clear that field to use this menu" : "Twice the automatic size of the elements (coarse), the automatic size, or half (fine). A finer mesh gives more accurate stresses and frequencies and takes longer",
       },
       ...(["coarse", "standard", "fine"] as MeshLevel[]).map((m) => h("option", { value: m, selected: m === this.meshLevel }, m)),
     );
@@ -606,14 +612,14 @@ export abstract class StudyTool<K> {
       this.meshLevel = level.value as MeshLevel;
       this.render();
     });
-    rows.push(this.line("mesh", level));
+    rows.push(this.section("Mesh"), this.line("element size", level));
     const auto = this.autoSizeText();
-    const sizeField = this.field(this.size === null ? "" : String(this.size), (v) => (this.size = Number(v) > 0 ? Number(v) : null), `The largest element of the mesh, mm, in place of the choice above. Empty: ${auto}`);
-    if (this.size === null) sizeField.placeholder = auto;
+    const sizeField = this.field(this.size === null ? "" : String(this.size), (v) => (this.size = Number(v) > 0 ? Number(v) : null), `The largest element of the mesh, mm, in place of the menu above. Empty: ${auto}`);
+    if (this.size === null) sizeField.placeholder = "auto";
     rows.push(this.line("largest element, mm", sizeField));
     const why = this.missing();
     if (this.error && !this.running) rows.push(h("div", { class: "mnote feerror" }, this.error));
-    else if (why) rows.push(h("div", { class: "mnote" }, why));
+    else if (why) rows.push(h("div", { class: "fenext" }, why));
     this.stageLabel = this.running ? h("span", { class: "dots" }, this.stage || "Meshing and solving") : null;
     rows.push(h("div", { class: "fefoot" }, h("button", { class: "btn primary", disabled: !!why || this.running, onclick: () => void this.solve() }, this.stageLabel ?? "Solve")));
     return rows;
@@ -659,6 +665,7 @@ export abstract class StudyTool<K> {
     const sum = [0, 1, 2].map((c) => m.modes.reduce((a, x) => a + x.share[c], 0));
     const foot = h("tr", { class: "fesum", title: "The share of the mass along each axis in the modes found: more modes raise the sum toward 100%" }, h("td", {}, "sum"), h("td", {}), ...sum.map((v) => h("td", {}, pct(v))));
     rows.push(h("table", { class: "femodes" }, head, ...body, foot));
+    rows.push(h("div", { class: "mnote" }, "Click a mode to see the shape of the mode."));
     if (!m.converged) rows.push(h("div", { class: "mnote feerror" }, "The eigen-solver stopped before the highest modes met its tolerance: their frequencies may be off."));
     const k = this.exaggeration();
     const motionSel = h(
@@ -680,7 +687,7 @@ export abstract class StudyTool<K> {
     rows.push(...this.extraResultRows());
     rows.push(row("mesh", `${r.elements.toLocaleString("en-US")} elements`, `Second-order tetrahedra of at most ${fmtNum(r.size, 3)} mm; ${m.unknowns.toLocaleString("en-US")} unknowns`));
     rows.push(row("time", fmtWall(r.wall), `Meshing and solving; ${m.iterations} steps of the eigen-solver (LOBPCG)`));
-    rows.push(h("div", { class: "fefoot" }, h("button", { class: "btn", onclick: () => this.edit() }, "Change the study")));
+    rows.push(h("div", { class: "fefoot" }, h("button", { class: "btn", onclick: () => this.edit() }, "Back to the setup")));
     return rows;
   }
 
@@ -743,7 +750,7 @@ export abstract class StudyTool<K> {
     const steps = [mech ? `${mech.iterations} steps for the displacement` : "", heat ? `${heat.iterations} for the temperature` : ""].filter(Boolean).join(", ");
     rows.push(row("mesh", `${r.elements.toLocaleString("en-US")} elements`, `Second-order tetrahedra of at most ${fmtNum(r.size, 3)} mm; ${unknowns.toLocaleString("en-US")} unknowns`));
     rows.push(row("time", fmtWall(r.wall), `Meshing and solving; ${steps} of the conjugate gradient method`));
-    rows.push(h("div", { class: "fefoot" }, h("button", { class: "btn", onclick: () => this.edit() }, "Change the study")));
+    rows.push(h("div", { class: "fefoot" }, h("button", { class: "btn", onclick: () => this.edit() }, "Back to the setup")));
     return rows;
   }
 }
@@ -751,7 +758,7 @@ export abstract class StudyTool<K> {
 /** The study of the part in view. */
 export class AnalyzeTool extends StudyTool<number> {
   protected declare d: AnalyzeDeps;
-  protected words = { gravity: "The direction in which gravity pulls, in the axes of the part (with held faces)", load: "the part", held: "the part has" };
+  protected words = { gravity: "The direction in which gravity pulls, in the axes of the part (with held faces)", load: "the part", held: "the part has", material: "Material" };
   private E = "";
   private nu = "";
   private density = "";

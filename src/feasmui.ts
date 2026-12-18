@@ -12,7 +12,7 @@ import type { V3 } from "./model.ts";
 import { MATERIAL_LIBRARY } from "./materials.ts";
 import { autoSizeOf, fmtSet, GRAVITY, MESH_FACTOR, num, POISSON, ROLE_COLOR, STUDY_START, StudyTool, THERMAL } from "./feui.ts";
 import type { Gravity, MeshLevel, Role, ShownResult, StudyDeps } from "./feui.ts";
-import { fmtNum, h } from "./util.ts";
+import { fmtNum, h, ICONS } from "./util.ts";
 
 export type PartRole = "solid" | "rigid" | "spring" | "out";
 
@@ -86,7 +86,7 @@ const faceKey = (inst: string, face: FaceMeta) => `${inst}\u0001${face.id}`;
 
 export class AsmAnalyzeTool extends StudyTool<string> {
   protected declare d: AsmAnalyzeDeps;
-  protected words = { gravity: "The direction in which gravity pulls, in the axes of the assembly (with held faces)", load: "the parts", held: "each part has" };
+  protected words = { gravity: "The direction in which gravity pulls, in the axes of the assembly (with held faces)", load: "the parts", held: "each part has", material: "Parts" };
   /** The face of each key. */
   private faceOf = new Map<string, { inst: string; face: FaceMeta }>();
   private settings = new Map<string, PartSettings>();
@@ -375,32 +375,31 @@ export class AsmAnalyzeTool extends StudyTool<string> {
     return "";
   }
 
-  /** The buttons of the part roles under those of the faces. */
-  protected roleButtons(): HTMLElement[] {
-    const rows = super.roleButtons();
+  /** A note on the last click in the view, such as a face of a part left out. */
+  protected noticeRows(): HTMLElement[] {
+    return this.notice ? [h("div", { class: "fenext" }, this.notice)] : [];
+  }
+
+  /** The buttons of the part roles: a click on one makes clicks in the view give parts that role. */
+  private partRoleRows(): HTMLElement[] {
     const btn = (r: PartRole, label: string, title: string) =>
       h(
         "button",
-        { class: `ferole${this.partPick === r ? " on" : ""}`, title, onclick: () => { this.partPick = r; this.notice = ""; this.render(); } },
+        { class: `ferole${this.partPick === r ? " on" : ""}`, title, onclick: () => { this.partPick = this.partPick === r ? null : r; this.notice = ""; this.render(); } },
         h("span", { class: "feswatch", style: r === "solid" ? "border: 1px solid var(--line)" : `background: ${PART_COLOR[r]}` }),
         label,
       );
-    rows.push(
-      h("div", { class: "mnote" }, "Click parts to make them"),
+    const rows = [
       h(
         "div",
         { class: "feroles" },
-        btn("solid", "Elastic", "Clicked parts are meshed and bend; elastic parts that touch are bonded where they touch"),
-        btn("rigid", "Rigid", "Clicked parts move as a whole, carrying the parts they touch (a lens, a camera); rigid parts that touch move as one"),
+        btn("solid", "Elastic", "Meshed parts that bend; elastic parts that touch are bonded where they touch"),
+        btn("rigid", "Rigid", "Parts that move as a whole, carrying the parts they touch (a lens, a camera); rigid parts that touch move as one"),
+        btn("spring", "Spring", "Parts that join the parts on their two sides with a stiffness along the line between the sides and across that line (a rubber mount)"),
+        btn("out", "Out", "Parts left out of the study"),
       ),
-      h(
-        "div",
-        { class: "feroles" },
-        btn("spring", "Spring", "Clicked parts join the parts on their two sides with a stiffness along the line between the sides and across it (a rubber mount)"),
-        btn("out", "Leave out", "Clicked parts take no part in the study"),
-      ),
-    );
-    if (this.notice) rows.push(h("div", { class: "mnote" }, this.notice));
+    ];
+    if (this.partPick) rows.push(h("div", { class: "fehint" }, this.partPick === "out" ? "Parts clicked in the view are left out." : `Parts clicked in the view become ${PART_WORD[this.partPick]}.`));
     return rows;
   }
 
@@ -418,35 +417,38 @@ export class AsmAnalyzeTool extends StudyTool<string> {
       const name = h(
         "button",
         { class: "fepart", title: open ? "Close the values of the part" : "The values of the part in the study", onclick: () => { this.openPart = open ? null : p.id; this.render(); } },
+        h("span", { class: `fechev${open ? " open" : ""}`, html: s.role === "out" ? "" : ICONS.caret }),
         h("span", { class: "feswatch", style: s.role === "solid" ? "border: 1px solid var(--line)" : `background: ${PART_COLOR[s.role]}` }),
         h("span", { class: "fepname" }, p.placements.length > 1 ? `${p.name} ×${p.placements.length}` : p.name),
       );
       list.append(h("div", { class: "mrow" }, name, sel));
       if (!open || s.role === "out") continue;
+      const sub = h("div", { class: "fesub" });
+      list.append(sub);
       const f = (label: string, key: Exclude<keyof PartSettings, "role">, title: string, placeholder = "") => {
         const el = this.field(s[key], (v) => (s[key] = v), title);
         if (placeholder) el.placeholder = placeholder;
         return this.line(label, el);
       };
-      if (p.material) list.append(h("div", { class: "mnote" }, p.material.name));
+      if (p.material) sub.append(h("div", { class: "mnote" }, p.material.name));
       if (s.role === "solid") {
         if (mech || !thermal) {
-          list.append(f("Young's modulus, GPa", "E", "Young's modulus, GPa"), f("Poisson's ratio", "nu", "Poisson's ratio"), f("density, g/cm³", "density", "Density, g/cm³: the mass for gravity and for the modes"));
+          sub.append(f("Young's modulus, GPa", "E", "Young's modulus, GPa"), f("Poisson's ratio", "nu", "Poisson's ratio"), f("density, g/cm³", "density", "Density, g/cm³: the mass for gravity and for the modes"));
         }
-        if (thermal) list.append(f("conductivity, W/(m·K)", "k", "Thermal conductivity, W/(m·K)"));
-        if (thermal && mech) list.append(f("expansion, 10⁻⁶/K", "cte", "Linear thermal expansion, 10⁻⁶ per kelvin"));
+        if (thermal) sub.append(f("conductivity, W/(m·K)", "k", "Thermal conductivity, W/(m·K)"));
+        if (thermal && mech) sub.append(f("expansion, 10⁻⁶/K", "cte", "Linear thermal expansion, 10⁻⁶ per kelvin"));
       } else if (s.role === "rigid") {
         const fromDensity = num(s.density) > 0 && p.volume > 0 ? (num(s.density) * p.volume) / 1e6 : NaN;
-        list.append(f("mass, kg", "mass", "The mass of one placement of the part, kg. Empty: from the density and the volume", Number.isFinite(fromDensity) ? fmtSet([fromDensity])[0] : ""));
+        sub.append(f("mass, kg", "mass", "The mass of one placement of the part, kg. Empty: from the density and the volume", Number.isFinite(fromDensity) ? fmtSet([fromDensity])[0] : ""));
       } else if (s.role === "spring") {
-        list.append(
+        sub.append(
           f("along, N/mm", "axial", "The stiffness along the line between the two sides of the spring, N/mm. Empty: Young's modulus times the volume over the length squared", num(s.E) > 0 ? "from E" : ""),
           f("across, N/mm", "shear", "The stiffness across the line between the two sides, N/mm. Empty: a third of the stiffness along the line", num(s.E) > 0 ? "from E" : ""),
         );
-        if (!(num(s.axial) > 0)) list.append(f("Young's modulus, GPa", "E", "Young's modulus of the spring's material, GPa, for the stiffness when none is given"));
+        if (!(num(s.axial) > 0)) sub.append(f("Young's modulus, GPa", "E", "Young's modulus of the spring's material, GPa, for the stiffness when none is given"));
       }
     }
-    return [h("div", { class: "mnote" }, "Parts"), list, this.line("parts touch within, mm", this.field(this.gap, (v) => (this.gap = v), "Parts this close or closer touch: they are bonded, carried or joined there"))];
+    return [...this.partRoleRows(), list, this.line("parts touch within, mm", this.field(this.gap, (v) => (this.gap = v), "Parts this close or closer touch: they are bonded, carried or joined there"))];
   }
 
   protected async run(): Promise<ShownResult> {

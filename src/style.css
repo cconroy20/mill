@@ -583,6 +583,7 @@ body.sketching #tools { display: none; }
 #fepanel .felink:hover { background: var(--hover); }
 #fepanel .fefield { height: 22px; border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; font: inherit; font-variant-numeric: tabular-nums; background: var(--solid); color: var(--text); text-align: right; }
 #fepanel select.fefield { text-align: left; padding: 0 2px; }
+#fepanel .fefield:disabled { opacity: 0.45; }
 #fepanel .fexyz { display: inline-flex; gap: 3px; }
 #fepanel .fesep { height: 1px; background: var(--line); margin: 5px 0; }
 #fepanel .felegend { margin: 4px 2px 6px; }
@@ -593,6 +594,23 @@ body.sketching #tools { display: none; }
 #fepanel .fepart { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1; border: 0; background: transparent; padding: 0 4px; height: 24px; border-radius: 5px; cursor: pointer; font: inherit; color: var(--text); text-align: left; }
 #fepanel .fepart:hover { background: var(--hover); }
 #fepanel .fepname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#fepanel .feseg { display: flex; gap: 2px; padding: 2px; margin: 2px 0 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--solid); }
+#fepanel .feseg button { flex: 1; height: 24px; border: 0; border-radius: 6px; background: transparent; font: inherit; color: var(--muted); cursor: pointer; }
+#fepanel .feseg button:hover:not(.on) { background: var(--hover); color: var(--text); }
+#fepanel .feseg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+#fepanel .fesec { display: flex; align-items: center; justify-content: space-between; margin: 10px 2px 2px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+#fepanel .fesec .felink { font-size: 12px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+#fepanel .ferolerow { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; margin: 0 -4px; padding: 0 4px; border: 1px solid transparent; border-radius: 7px; cursor: pointer; }
+#fepanel .ferolerow:hover { background: var(--hover); }
+#fepanel .ferolerow.on { border-color: var(--accent); background: var(--accent-soft); }
+#fepanel .ferolerow.on .felab { color: var(--accent); font-weight: 600; }
+#fepanel .fehint { color: var(--accent); padding: 2px 2px 4px; line-height: 1.35; }
+#fepanel .fenext { margin: 8px 0 2px; padding: 5px 8px; border-left: 3px solid var(--accent); border-radius: 3px; background: var(--accent-soft); color: var(--text); line-height: 1.35; }
+#fepanel .feroles .ferole { padding: 0 4px; gap: 4px; }
+#fepanel .fechev { width: 14px; height: 14px; flex: none; display: inline-flex; color: var(--muted); transition: transform 0.12s; }
+#fepanel .fechev svg { width: 14px; height: 14px; }
+#fepanel .fechev.open { transform: rotate(90deg); }
+#fepanel .fesub { margin: 0 0 4px 15px; }
 #fepanel .femodes { width: 100%; border-collapse: collapse; margin: 2px 0 6px; font-variant-numeric: tabular-nums; }
 #fepanel .femodes th { color: var(--muted); font-weight: 500; text-align: right; padding: 2px 6px; }
 #fepanel .femodes td { text-align: right; padding: 3px 6px; cursor: pointer; }
