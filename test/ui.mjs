@@ -6,7 +6,9 @@ import { createServer } from "vite";
 const server = await createServer({ server: { port: 5198, strictPort: false }, logLevel: "error" });
 await server.listen();
 const url = server.resolvedUrls.local[0] + "?empty"; // an empty start: the default part is covered by its own suite
-const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
+// 2D canvases are drawn on the CPU. With SwiftShader, a movie frame taken from a GPU canvas reaches the video encoder
+// only when the next frame is drawn, so the encoder held the last frames and the movie never finished (ui-movie).
+const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--disable-accelerated-2d-canvas"] });
 const page = await browser.newPage({ viewport: { width: 1400, height: 880 }, deviceScaleFactor: 2 });
 page.setDefaultNavigationTimeout(120000); // the first load compiles the app, which is slow on a busy machine
 const errors = [];
