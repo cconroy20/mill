@@ -186,7 +186,7 @@ const TWOD_NAME = "2D Design";
 let menuUnits = "mm";
 // File > Identify Holes on Import, kept for a menu built again; the window reports the saved setting at start.
 let menuIdentifyHoles = true;
-// View > Middle Button Rolls the View, kept for a menu built again; the window reports the saved setting at start.
+// View > Middle Button Rolls, kept for a menu built again; the window reports the saved setting at start.
 let menuMiddleRolls = false;
 // The filter of the material menus (View > Material List). A page that loads starts with all materials listed.
 let menuMagnet = "all";
@@ -275,7 +275,7 @@ function buildMenu() {
         cmd("Show or Hide Hardware", "view", "CmdOrCtrl+Shift+H", "hardware"),
         cmd("Parameters", "view", undefined, "params"),
         { type: "separator" },
-        { id: "middle-rolls", label: "Middle Button Rolls the View", type: "checkbox", checked: menuMiddleRolls, click: (item) => { menuMiddleRolls = item.checked; send("middle-rolls", item.checked); } },
+        { id: "middle-rolls", label: "Middle Button Rolls", type: "checkbox", checked: menuMiddleRolls, click: (item) => { menuMiddleRolls = item.checked; send("middle-rolls", item.checked); } },
         { type: "separator" },
         { label: "Units", submenu: [
           { id: "units-mm", label: "Millimeters", type: "radio", checked: menuUnits !== "in", click: () => send("units", "mm") },
