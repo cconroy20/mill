@@ -3490,6 +3490,45 @@ function foldLeft(on: boolean): void {
   localStorage.setItem(LEFT_FOLD_KEY, on ? "1" : "0");
 }
 
+const LEFT_WIDTH_KEY = "mill-left-width";
+/** The width of the left panel, in pixels, kept within reach of the view; null for the width it starts at. */
+function setLeftWidth(px: number | null): void {
+  const app = $("app");
+  if (px === null) app.style.removeProperty("--leftw");
+  else app.style.setProperty("--leftw", `${Math.round(Math.min(Math.max(px, 180), Math.max(180, window.innerWidth * 0.6)))}px`);
+}
+
+/** A drag on the right edge of the left panel makes it wider or narrower; the width is kept for the next session. */
+function setupLeftGrip(): void {
+  const g = $("leftgrip");
+  const saved = Number(localStorage.getItem(LEFT_WIDTH_KEY));
+  if (saved > 0) setLeftWidth(saved);
+  g.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    g.setPointerCapture(ev.pointerId);
+    // The panel sits 10 px in from the left of its column (#left's margin): the column ends at the pointer.
+    const x0 = ev.clientX - $("left").getBoundingClientRect().right;
+    $("app").classList.add("leftsizing");
+    const move = (e: PointerEvent) => setLeftWidth(e.clientX - x0);
+    const up = () => {
+      g.removeEventListener("pointermove", move);
+      g.removeEventListener("pointerup", up);
+      g.removeEventListener("pointercancel", up);
+      $("app").classList.remove("leftsizing");
+      const w = parseFloat($("app").style.getPropertyValue("--leftw"));
+      if (w) localStorage.setItem(LEFT_WIDTH_KEY, String(w));
+    };
+    g.addEventListener("pointermove", move);
+    g.addEventListener("pointerup", up);
+    g.addEventListener("pointercancel", up);
+  });
+  g.addEventListener("dblclick", () => {
+    localStorage.removeItem(LEFT_WIDTH_KEY);
+    setLeftWidth(null);
+  });
+}
+
 async function main(): Promise<void> {
   startAssist();
   scrollHint($("inspector"));
@@ -3507,6 +3546,7 @@ async function main(): Promise<void> {
   };
   $("leftfold").addEventListener("click", () => foldLeft(!$("app").classList.contains("leftfolded")));
   if (localStorage.getItem(LEFT_FOLD_KEY) === "1") foldLeft(true);
+  setupLeftGrip();
   $<HTMLInputElement>("docname").addEventListener("change", (ev) => {
     const v = (ev.target as HTMLInputElement).value.trim() || "Untitled";
     if (asm.active) return asm.rename(v);

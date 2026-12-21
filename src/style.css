@@ -39,7 +39,7 @@ button, .row, .prow, input, select { transition: background-color var(--ease), c
 button { font: inherit; color: inherit; }
 #app {
   display: grid;
-  grid-template-columns: 252px minmax(0, 1fr);
+  grid-template-columns: var(--leftw, 252px) minmax(0, 1fr);
   grid-template-rows: 34px 58px 1fr 28px;
   grid-template-areas: "tabs tabs" "left top" "left view" "status status";
   height: 100vh;
@@ -124,6 +124,10 @@ body.native.mac #helpbtn { top: 8px; }
 #left { grid-area: left; margin: 6px 0 0 10px; border-radius: var(--radius); display: flex; flex-direction: column; min-height: 0; overflow: hidden; position: relative; }
 /* The button at the top right of the left panel folds the panel to a small square at the left end of the toolbar row,
    and the view takes the whole width below the row. */
+/* The right edge of the left panel: a drag makes the panel wider or narrower (sizeLeft in app.ts). */
+#leftgrip { position: absolute; top: 0; bottom: 0; right: 0; width: 6px; z-index: 2; cursor: ew-resize; touch-action: none; }
+#leftgrip:hover, #app.leftsizing #leftgrip { background: var(--accent-soft); }
+#app.leftsizing { cursor: ew-resize; user-select: none; }
 #leftfold { position: absolute; top: 12px; right: 8px; z-index: 1; width: 26px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
 #leftfold:hover { background: var(--hover); color: var(--text); }
 #leftfold svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
