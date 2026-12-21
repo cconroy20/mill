@@ -186,6 +186,8 @@ const TWOD_NAME = "2D Design";
 let menuUnits = "mm";
 // File > Identify Holes on Import, kept for a menu built again; the window reports the saved setting at start.
 let menuIdentifyHoles = true;
+// View > Middle Button Rolls the View, kept for a menu built again; the window reports the saved setting at start.
+let menuMiddleRolls = false;
 // The filter of the material menus (View > Material List). A page that loads starts with all materials listed.
 let menuMagnet = "all";
 const PART_EXPORTS = [
@@ -272,6 +274,8 @@ function buildMenu() {
         // The view buttons and keys turn the view, and switch the render and its shadow.
         cmd("Show or Hide Hardware", "view", "CmdOrCtrl+Shift+H", "hardware"),
         cmd("Parameters", "view", undefined, "params"),
+        { type: "separator" },
+        { id: "middle-rolls", label: "Middle Button Rolls the View", type: "checkbox", checked: menuMiddleRolls, click: (item) => { menuMiddleRolls = item.checked; send("middle-rolls", item.checked); } },
         { type: "separator" },
         { label: "Units", submenu: [
           { id: "units-mm", label: "Millimeters", type: "radio", checked: menuUnits !== "in", click: () => send("units", "mm") },
@@ -739,6 +743,12 @@ ipcMain.on("mill:identify-holes", (_ev, on) => {
   menuIdentifyHoles = !!on;
   const item = Menu.getApplicationMenu()?.getMenuItemById("identify-holes-import");
   if (item) item.checked = menuIdentifyHoles;
+});
+
+ipcMain.on("mill:middle-rolls", (_ev, on) => {
+  menuMiddleRolls = !!on;
+  const item = Menu.getApplicationMenu()?.getMenuItemById("middle-rolls");
+  if (item) item.checked = menuMiddleRolls;
 });
 
 ipcMain.on("mill:export-state", (_ev, st) => {

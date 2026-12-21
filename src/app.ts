@@ -10,7 +10,7 @@ import { FINISHES, lookOf } from "./looks.ts";
 import { magnetNote, materialGroups } from "./materialmenu.ts";
 import { importOutlines, outlineKind } from "./outlines.ts";
 import { Kernel } from "./kernel.ts";
-import { Viewer, COLORS } from "./viewer.ts";
+import { Viewer, COLORS, MIDDLE_ROLLS_KEY } from "./viewer.ts";
 import type { Sel, Section } from "./viewer.ts";
 import { chooseDxfToInsert } from "./dxfinsert.ts";
 import { askBox } from "./askbox.ts";
@@ -146,6 +146,7 @@ interface NativeBridge {
   pathOf?(file: File): string;
   setUnits?(u: string): void;
   setIdentifyHoles?(on: boolean): void;
+  setMiddleRolls?(on: boolean): void;
   /** Tells the Export menu of the menu bar which list applies (part or assembly) and which exports can be made now. */
   setExportState?(st: { assembly: boolean; on: string[]; check: boolean; com: boolean; match: boolean; part: boolean; twod?: boolean }): void;
   /** A line for the log of the launch (kind "note"), or "ready" once the window has finished starting. */
@@ -190,6 +191,8 @@ const kernel = new Kernel();
 const viewer = new Viewer($("canvas"));
 // The shadow on the ground of the Render view, as left in the last session.
 if (localStorage.getItem("mill-shadow") === "0") viewer.setGroundShadow(false);
+// The middle button rolls the view or zooms, as chosen in the View menu.
+viewer.middleRolls = localStorage.getItem(MIDDLE_ROLLS_KEY) === "1";
 const sketcher = new Sketcher(viewer, document.getElementById("ov-sketch") as unknown as SVGElement, {
   onChange: (committed) => {
     const m = state.mode;
@@ -3590,6 +3593,7 @@ async function main(): Promise<void> {
   setLengthUnit(state.doc.units);
   native?.setUnits?.(state.doc.units);
   native?.setIdentifyHoles?.(identifyHolesOnImport());
+  native?.setMiddleRolls?.(viewer.middleRolls);
   renderFileButtons();
   renderTabs();
   viewer.view("iso", false);

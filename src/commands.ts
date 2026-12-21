@@ -5,6 +5,7 @@ import { startTour } from "./tours/index.ts";
 import { openSldasm, openSldprt, openStepPath } from "./opening.ts";
 import { exportFile } from "./exports.ts";
 import { IDENTIFY_HOLES_KEY, identifyHoles } from "./holetools.ts";
+import { MIDDLE_ROLLS_KEY } from "./viewer.ts";
 import { toolDraft, toolMove } from "./featuretools.ts";
 import { newTwoD, openMakePartMenu, twodInView } from "./twodpanel.ts";
 import { toolCombine, toolDeleteBodies, toolSplitBody } from "./bodiespanel.ts";
@@ -130,6 +131,10 @@ export function runCommand(command: string, arg: any): void {
       break;
     case "identify-holes-import":
       localStorage.setItem(IDENTIFY_HOLES_KEY, arg ? "1" : "0");
+      break;
+    case "middle-rolls":
+      viewer.middleRolls = !!arg;
+      localStorage.setItem(MIDDLE_ROLLS_KEY, arg ? "1" : "0");
       break;
     case "identify-holes":
       if (!asm.active) void identifyHoles();

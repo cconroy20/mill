@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld("millNative", {
   setTitle: (opts) => ipcRenderer.invoke("mill:set-title", opts),
   setUnits: (u) => ipcRenderer.send("mill:units", u),
   setIdentifyHoles: (on) => ipcRenderer.send("mill:identify-holes", !!on),
+  setMiddleRolls: (on) => ipcRenderer.send("mill:middle-rolls", !!on),
   setExportState: (st) => ipcRenderer.send("mill:export-state", st),
   claude: (opts) => ipcRenderer.invoke("mill:claude", opts),
   claudeStop: () => ipcRenderer.invoke("mill:claude-stop"),

@@ -25,6 +25,9 @@ export interface Sel {
 }
 
 // Palette chosen to stay distinguishable with red/green color blindness.
+/** Where the choice of the View menu for the middle button is kept: "1" when it rolls the view. */
+export const MIDDLE_ROLLS_KEY = "mill-middle-rolls";
+
 export const COLORS = {
   part: 0xd3dae2,
   edge: 0x26303a,
@@ -639,6 +642,7 @@ export class Viewer {
     // A drag that starts on the part turns the view about the point under the pointer, which stays put on the screen.
     // A drag that starts off the part turns the view about the middle of the view.
     dom.addEventListener("pointerdown", (ev) => (this.downAt = [ev.clientX, ev.clientY]), { capture: true });
+    this.listenForRoll(dom);
     this.controls.addEventListener("start", () => this.startPivot());
     this.controls.addEventListener("end", () => (this.pivot = null));
     this.controls.addEventListener("change", () => {
@@ -1375,6 +1379,66 @@ export class Viewer {
   /** Where the last press of the pointer was, and the point the view turns about while the pointer drags. */
   private downAt: [number, number] | null = null;
   private pivot: { p: THREE.Vector3; ndc: THREE.Vector3 } | null = null;
+
+  /** The middle button rolls the view about the line of sight (true) or zooms (false, the three.js default). */
+  get middleRolls(): boolean {
+    return this.controls.mouseButtons.MIDDLE !== THREE.MOUSE.DOLLY;
+  }
+
+  set middleRolls(on: boolean) {
+    // null is no action: OrbitControls leaves the middle button to listenForRoll.
+    this.controls.mouseButtons.MIDDLE = on ? null : THREE.MOUSE.DOLLY;
+  }
+
+  /**
+   * A drag with the middle button, when it rolls: the view turns about the line of sight through the middle of the
+   * view, by the angle the pointer sweeps about that middle, so the model follows the pointer like a dial. The roll
+   * sets the direction that is up on screen, and later turns of the view are about that direction; a standard view
+   * or a view normal to a sketch puts Z up again.
+   */
+  private listenForRoll(dom: HTMLElement): void {
+    let last: number | null = null;
+    const angle = (ev: PointerEvent): number => {
+      const r = dom.getBoundingClientRect();
+      return Math.atan2(r.top + r.height / 2 - ev.clientY, ev.clientX - r.left - r.width / 2);
+    };
+    dom.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 1 || !this.middleRolls || !this.controls.enabled) return;
+      ev.preventDefault();
+      last = angle(ev);
+      dom.setPointerCapture(ev.pointerId);
+    });
+    dom.addEventListener("pointermove", (ev) => {
+      if (last === null) return;
+      const a = angle(ev);
+      // The sweep since the last step, counterclockwise on screen, kept within a half turn.
+      const da = Math.atan2(Math.sin(a - last), Math.cos(a - last));
+      last = a;
+      if (da) this.roll(da);
+    });
+    const end = (ev: PointerEvent) => {
+      if (last === null) return;
+      last = null;
+      if (dom.hasPointerCapture(ev.pointerId)) dom.releasePointerCapture(ev.pointerId);
+    };
+    dom.addEventListener("pointerup", end);
+    dom.addEventListener("pointercancel", end);
+    // A click of the middle button would otherwise paste on Linux, or start the browser's autoscroll.
+    dom.addEventListener("auxclick", (ev) => this.middleRolls && ev.button === 1 && ev.preventDefault());
+  }
+
+  /** Turn the model on screen by `da` radians, counterclockwise for positive `da`, about the line of sight. */
+  roll(da: number): void {
+    this.camera.updateMatrixWorld();
+    const toViewer = this.camera.position.clone().sub(this.controls.target).normalize();
+    // The up of the screen as it is now, not camera.up, which lies along the line of sight in a view from the top.
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
+    // The camera turns the other way to the model.
+    up.applyAxisAngle(toViewer, -da);
+    this.setUp(up.toArray() as V3);
+    this.dirty = true;
+    this.onCameraChange?.();
+  }
 
   /** At the start of a turn of the view: the point under the pointer becomes the center of the turn. */
   private startPivot(): void {
