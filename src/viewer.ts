@@ -1631,6 +1631,11 @@ export class Viewer {
   /** Zoom that fits a set of world points into the viewport when seen along `dir`. */
   /** Pixels on the right of the viewport covered by a panel; fitted views stay clear of it. */
   rightInset = 0;
+  /** Pixels the user has added to the width of the inspector (negative if narrower); added to a rightInset that is set. */
+  rightExtra = 0;
+  private get inset(): number {
+    return this.rightInset ? Math.max(0, this.rightInset + this.rightExtra) : 0;
+  }
 
   private fitZoom(dir: THREE.Vector3, target: THREE.Vector3, points: THREE.Vector3[], margin = 1.35): number {
     const z = dir.clone().normalize();
@@ -1645,19 +1650,19 @@ export class Viewer {
       my = Math.max(my, Math.abs(d.dot(y)));
     }
     const halfH = this.camera.top;
-    const usable = Math.max(0.4, 1 - this.rightInset / Math.max(1, this.dom.clientWidth));
+    const usable = Math.max(0.4, 1 - this.inset / Math.max(1, this.dom.clientWidth));
     const halfW = this.camera.right * usable;
     return Math.min(halfW / (mx * margin), halfH / (my * margin));
   }
 
   /** Shift a view target so the content is centered in the part of the viewport not covered by a panel. */
   private insetTarget(dir: THREE.Vector3, target: THREE.Vector3, zoom: number): THREE.Vector3 {
-    if (!this.rightInset) return target;
+    if (!this.inset) return target;
     const z = dir.clone().normalize();
     const up = Math.abs(z.z) > 0.999 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
     const x = new THREE.Vector3().crossVectors(up, z).normalize();
     const worldPerPx = (this.camera.top - this.camera.bottom) / zoom / Math.max(1, this.dom.clientHeight);
-    return target.clone().addScaledVector(x, (this.rightInset / 2) * worldPerPx);
+    return target.clone().addScaledVector(x, (this.inset / 2) * worldPerPx);
   }
 
   private boundsPoints(): { center: THREE.Vector3; points: THREE.Vector3[] } {

@@ -224,9 +224,14 @@ body.native.mac #helpbtn { top: 8px; }
 #banner .title { padding: 0 10px 0 10px; font-weight: 650; color: var(--accent); }
 
 #inspector {
-  position: absolute; top: 12px; right: 12px; width: 248px; max-height: calc(100% - 64px); overflow-y: auto;
+  position: absolute; top: 12px; right: 12px; width: var(--inspw, 248px); max-height: calc(100% - 64px); overflow-y: auto;
   border-radius: var(--radius); padding: 14px; display: none;
 }
+/* The left edge of the inspector: a drag makes the panel wider or narrower (setupInspectorGrip in app.ts). The grip
+   lies over the edge, outside the panel, so the content the panel draws again leaves it in place. */
+#inspgrip { position: absolute; z-index: 3; width: 6px; cursor: ew-resize; touch-action: none; border-radius: 3px; }
+#inspgrip:hover, #app.inspsizing #inspgrip { background: var(--accent-soft); }
+#app.inspsizing { cursor: ew-resize; user-select: none; }
 #inspector.show { animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 /* The 3D Print panel stands where the feature panel does. */
 #printpanel { position: absolute; top: 12px; right: 12px; width: 286px; max-height: calc(100% - 24px); overflow-y: auto; border-radius: var(--radius); padding: 14px; animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
@@ -454,7 +459,7 @@ body.sketching #tools { display: none; }
 .sk-pop .tb span { display: none; }
 
 /* ===== Dimension panel (sketch inspector) ===== */
-#inspector:has(> .dp-status) { width: 288px; padding: 12px; }
+#inspector:has(> .dp-status) { width: calc(var(--inspw, 248px) + 40px); padding: 12px; }
 #banner { max-width: calc(100% - 330px); flex-wrap: wrap; }
 .dp-status { margin: -4px 0 8px; display: flex; align-items: center; gap: 8px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .dp-status .ok { color: var(--accent); font-weight: 600; }

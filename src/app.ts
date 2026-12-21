@@ -3529,6 +3529,67 @@ function setupLeftGrip(): void {
   });
 }
 
+const INSPECTOR_WIDTH_KEY = "mill-inspector-width";
+const INSPECTOR_WIDTH = 248;
+/** The width of the inspector, in pixels, between 200 px and half the view; null for the width it starts at. */
+function setInspectorWidth(px: number | null): void {
+  const app = $("app");
+  const w = px === null ? INSPECTOR_WIDTH : Math.round(Math.min(Math.max(px, 200), Math.max(200, $("viewport").clientWidth * 0.5)));
+  if (px === null) app.style.removeProperty("--inspw");
+  else app.style.setProperty("--inspw", `${w}px`);
+  viewer.rightExtra = w - INSPECTOR_WIDTH;
+}
+
+/**
+ * A drag on the left edge of the inspector makes it wider or narrower; the width is kept for the next session. The
+ * grip is a sibling of the panel, laid over its left edge whenever the panel is shown or changes size.
+ */
+function setupInspectorGrip(): void {
+  const g = $("inspgrip");
+  const insp = $("inspector");
+  const saved = Number(localStorage.getItem(INSPECTOR_WIDTH_KEY));
+  if (saved > 0) setInspectorWidth(saved);
+  const place = () => {
+    const shown = insp.offsetParent !== null && insp.offsetWidth > 0;
+    g.hidden = !shown;
+    if (!shown) return;
+    g.style.left = `${insp.offsetLeft - 3}px`;
+    g.style.top = `${insp.offsetTop + 14}px`;
+    g.style.height = `${Math.max(0, insp.offsetHeight - 28)}px`;
+  };
+  new ResizeObserver(place).observe(insp);
+  new MutationObserver(place).observe(insp, { attributes: true, attributeFilter: ["class", "style"] });
+  g.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    g.setPointerCapture(ev.pointerId);
+    const right = insp.getBoundingClientRect().right;
+    // The sketch inspector is drawn 40 px wider than the width kept (style.css); the drag moves the edge it shows.
+    const extra = insp.offsetWidth - parseFloat(getComputedStyle($("app")).getPropertyValue("--inspw") || String(INSPECTOR_WIDTH));
+    $("app").classList.add("inspsizing");
+    const move = (e: PointerEvent) => {
+      setInspectorWidth(right - e.clientX - extra);
+      place();
+    };
+    const up = () => {
+      g.removeEventListener("pointermove", move);
+      g.removeEventListener("pointerup", up);
+      g.removeEventListener("pointercancel", up);
+      $("app").classList.remove("inspsizing");
+      const w = parseFloat($("app").style.getPropertyValue("--inspw"));
+      if (w) localStorage.setItem(INSPECTOR_WIDTH_KEY, String(w));
+    };
+    g.addEventListener("pointermove", move);
+    g.addEventListener("pointerup", up);
+    g.addEventListener("pointercancel", up);
+  });
+  g.addEventListener("dblclick", () => {
+    localStorage.removeItem(INSPECTOR_WIDTH_KEY);
+    setInspectorWidth(null);
+    place();
+  });
+}
+
 async function main(): Promise<void> {
   startAssist();
   scrollHint($("inspector"));
@@ -3547,6 +3608,7 @@ async function main(): Promise<void> {
   $("leftfold").addEventListener("click", () => foldLeft(!$("app").classList.contains("leftfolded")));
   if (localStorage.getItem(LEFT_FOLD_KEY) === "1") foldLeft(true);
   setupLeftGrip();
+  setupInspectorGrip();
   $<HTMLInputElement>("docname").addEventListener("change", (ev) => {
     const v = (ev.target as HTMLInputElement).value.trim() || "Untitled";
     if (asm.active) return asm.rename(v);
