@@ -108,7 +108,7 @@ import type { DrawingSettings, Finish, HoleFeature, ImportFeature, PartDocument,
 import { matchHoles } from "./holematch.ts";
 import type { HoleSpec, KnownThread } from "./holematch.ts";
 import { defaultHole, standardOf } from "./holes.ts";
-import { fieldRow, fmtArea, fmtLen, fmtNum, fmtVolume, getLengthUnit, h, ICONS, numberInput, revealRow } from "./util.ts";
+import { fieldRow, fmtArea, fmtLen, fmtNum, fmtVolume, getLengthUnit, h, ICONS, numberInput, revealRow, setHint } from "./util.ts";
 import { COLORS } from "./viewer.ts";
 import { CLAY_COLOR, CLAY_LOOK, FINISHES, KIND_COLORS, guessedLook, lookOf } from "./looks.ts";
 import type { PartKind } from "./looks.ts";
@@ -1150,7 +1150,7 @@ export class AssemblyUI {
       slot: "The pin may slide along the slot. Hold in the panel changes the mate to Axis, one center line",
     };
     const text = `${KIND[m.kind]} mate: ${nameOf(m.a.inst)} to ${nameOf(m.b.inst)}`;
-    this.madeNote = `${text}. ${how[m.kind] ?? "Pick two more faces for another mate. Esc ends"}`;
+    this.madeNote = `${text}. ${how[m.kind] ?? "Pick two more faces for another mate · Esc to end"}`;
     this.deps.toast(how[m.kind] ? `${text}. ${how[m.kind]}` : text, 4200);
   }
 
@@ -4413,7 +4413,7 @@ export class AssemblyUI {
 
   /** Esc has nothing to close or drop here: no menu, no tool but Move, nothing selected, no Shapes panel. */
   get escapeFree(): boolean {
-    return $("menu").hidden && this.tool === "move" && !this.selected && !this.selectedMate && !this.showShapes;
+    return $("menu").hidden && this.tool === "move" && !this.selected && !this.selectedMate && !this.showShapes && !this.printing && !this.showHardware;
   }
 
   /** Place the chosen piece of hardware. The panel stays open, so that more pieces can follow. */
@@ -4745,22 +4745,23 @@ export class AssemblyUI {
 
   renderStatus(): void {
     if (!this.active) return;
-    $("hint").textContent =
+    setHint(
       this.deps.measuring()
         ? this.deps.measureHint()
         : this.tool === "axis"
-        ? "Circular pattern: click a round face. The copies turn about its center line. Esc ends"
+        ? "Circular pattern: click a round face. The copies turn about its center line · Esc to end"
         : this.tool === "mirror"
-        ? "Mirror: click the flat face to mirror the part about. Esc ends"
+        ? "Mirror: click the flat face to mirror the part about · Esc to end"
         : this.tool === "orient"
-        ? "Orient: click the flat face that should be the bottom. Esc ends"
+        ? "Orient: click the flat face that should be the bottom · Esc to end"
         : this.tool === "insert"
-        ? `Insert: click a hole to put ${this.hw.everyHole ? "the hardware into every hole of that kind" : "the hardware into the hole"}. Esc ends`
+        ? `Insert: click a hole to put ${this.hw.everyHole ? "the hardware into every hole of that kind" : "the hardware into the hole"} · Esc to end`
         : this.tool === "mate" && !this.firstPick && !this.slidePicks.length && this.madeNote
         ? this.madeNote
         : this.tool === "mate"
         ? this.mateHint()
-        : "";
+        : "",
+    );
     $("selinfo").textContent = "";
   }
 
@@ -4768,15 +4769,15 @@ export class AssemblyUI {
   private mateHint(): string {
     const mode = this.mateMode;
     const first = !!this.firstPick;
-    if (mode === "gears") return first ? "Now click a round face of the gear on the other part. Esc clears the first face" : "Gear mate: click a round face of one gear, then a round face of the other gear";
-    if (mode === "hinge") return first ? "Now click the round face of the other part. Esc clears the first face" : "Hinge mate: click a round face (a pin or a hole) on each part. The parts turn about one center line";
-    if (mode === "screw") return first ? "Now click the round face of the nut. Esc clears the first face" : "Screw mate: click the round face of the screw, then the round face of the nut";
-    if (mode === "rack") return first ? "Now click the other face: the flat face of the rack, or the round face of the pinion. Esc clears the first face" : "Rack and pinion mate: click the round face of the pinion, then the flat face of the rack";
+    if (mode === "gears") return first ? "Now click a round face of the gear on the other part · Esc clears the first face" : "Gear mate: click a round face of one gear, then a round face of the other gear";
+    if (mode === "hinge") return first ? "Now click the round face of the other part · Esc clears the first face" : "Hinge mate: click a round face (a pin or a hole) on each part. The parts turn about one center line";
+    if (mode === "screw") return first ? "Now click the round face of the nut · Esc clears the first face" : "Screw mate: click the round face of the screw, then the round face of the nut";
+    if (mode === "rack") return first ? "Now click the other face: the flat face of the rack, or the round face of the pinion · Esc clears the first face" : "Rack and pinion mate: click the round face of the pinion, then the flat face of the rack";
     if (mode === "slider") {
       const n = this.slidePicks.length;
-      return ["Slider mate: click a flat face on the first part", "Now click a flat face on the second part", "Now click a second flat face on the first part, at an angle to the first face", "Now click a second flat face on the second part. Esc clears the faces"][n];
+      return ["Slider mate: click a flat face on the first part", "Now click a flat face on the second part", "Now click a second flat face on the first part, at an angle to the first face", "Now click a second flat face on the second part · Esc clears the faces"][n];
     }
-    return first ? "Now click the face on the other part that the first face should meet. Esc clears the first face" : "Mate: click a face on the part that should move. Two flat faces make a flat mate, two round faces an axis mate";
+    return first ? "Now click the face on the other part that the first face should meet · Esc clears the first face" : "Mate: click a face on the part that should move. Two flat faces make a flat mate, two round faces an axis mate";
   }
 
   rename(name: string): void {

@@ -234,7 +234,7 @@ body.native.mac #helpbtn { top: 8px; }
 #app.inspsizing { cursor: ew-resize; user-select: none; }
 #inspector.show { animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 /* The 3D Print panel stands where the feature panel does. */
-#printpanel { position: absolute; top: 12px; right: 12px; width: 286px; max-height: calc(100% - 24px); overflow-y: auto; border-radius: var(--radius); padding: 14px; animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+#printpanel { position: absolute; top: 12px; right: 12px; width: 286px; max-height: calc(100% - 64px); overflow-y: auto; border-radius: var(--radius); padding: 14px; animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 #printpanel h3 { margin: 0 0 10px; font-size: 14px; font-weight: 680; }
 #printpanel h4 { margin: 12px 0 6px; font-size: 11px; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
 #printpanel .field select { max-width: 178px; }
@@ -401,7 +401,7 @@ body.sketching #tools { display: none; }
 .matprop.matmag { display: block; white-space: normal; flex-basis: 100%; }
 .matrho { width: 5.5em; height: 22px; border: 1px solid var(--line); border-radius: 6px; background: var(--solid); font: inherit; color: var(--text); padding: 0 5px; }
 .matrho.bad { border-color: #b45309; }
-#hint span + span { margin-left: 22px; }
+#hint span + span::before { content: "·"; margin: 0 9px; color: var(--muted); }
 #viewbtns .vsep { width: 1px; background: var(--line); margin: 3px 3px; }
 #viewbtns button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 /* The controls of the section view: a row of their own above the view buttons, from the Section button (renderSectionPanel sets left and bottom). */
@@ -574,7 +574,12 @@ body.sketching #tools { display: none; }
 #measure-overlay .mgrid .gaxis { stroke-width: 1.6; opacity: 0.9; }
 #measure-overlay .glabel { font-size: 10.5px; fill: var(--accent); font-variant-numeric: tabular-nums; paint-order: stroke; stroke: rgba(255, 255, 255, 0.85); stroke-width: 3px; }
 #measure-overlay .gstep { font-weight: 600; }
-#measurepanel { position: absolute; left: 12px; top: 12px; width: 262px; border-radius: 12px; padding: 6px 8px 8px; font-size: 12px; background: var(--panel); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass); border: 1px solid rgba(255, 255, 255, 0.85); box-shadow: var(--shadow); animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+/* The panels of Measure and Analyze stand where the inspector does, which they hide while open: tool options have
+   one place, at the right, and the top left of the view is left to the model. */
+#viewport:has(> #measurepanel) > #inspector, #viewport:has(> #fepanel) > #inspector { display: none !important; }
+/* The handles of the open feature (the arrow of an extrude) wait while the model is measured or analyzed. */
+#viewport:has(> #measurepanel) #ov-handle, #viewport:has(> #fepanel) #ov-handle { display: none; }
+#measurepanel { position: absolute; right: 12px; top: 12px; width: max(var(--inspw, 248px), 262px); max-height: calc(100% - 64px); overflow-y: auto; border-radius: 12px; padding: 6px 8px 8px; font-size: 12px; background: var(--panel); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass); border: 1px solid rgba(255, 255, 255, 0.85); box-shadow: var(--shadow); animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 #measurepanel .mhead { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
 #measurepanel .mtitle { font-weight: 650; font-size: 12.5px; }
 #measurepanel .mhead button { border: 0; background: transparent; height: 22px; padding: 0 7px; border-radius: 5px; cursor: pointer; color: #3e4c59; }
@@ -588,9 +593,14 @@ body.sketching #tools { display: none; }
 #measurepanel .mstep { width: 64px; height: 22px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; font: inherit; text-align: right; font-variant-numeric: tabular-nums; }
 #measurepanel .mclear { margin-top: 6px; width: 100%; height: 26px; border: 1px solid var(--line); border-radius: 6px; background: var(--solid); cursor: pointer; font: inherit; }
 #measurepanel .mclear:hover { background: var(--hover); }
+#measurepanel .maids { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 4px; }
+#measurepanel .maidv { display: inline-flex; align-items: center; gap: 4px; }
+#measurepanel .maidx { border: 0; background: transparent; width: 22px; height: 22px; border-radius: 5px; cursor: pointer; color: var(--muted); }
+#measurepanel .maidx:hover { background: var(--hover); color: var(--text); }
+#measurepanel .msub { color: var(--muted); padding: 0 2px 4px; }
 #measurepanel .mnote { color: var(--muted); padding: 3px 2px; line-height: 1.35; }
 /* Analyze tool: the measure panel's look, a little wider for the fields */
-#fepanel { position: absolute; left: 12px; top: 12px; width: 296px; max-height: calc(100% - 24px); overflow-x: hidden; overflow-y: auto; border-radius: 12px; padding: 6px 8px 8px; font-size: 12px; background: var(--panel); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass); border: 1px solid rgba(255, 255, 255, 0.85); box-shadow: var(--shadow); animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+#fepanel { position: absolute; right: 12px; top: 12px; width: max(var(--inspw, 248px), 296px); max-height: calc(100% - 64px); overflow-x: hidden; overflow-y: auto; border-radius: 12px; padding: 6px 8px 8px; font-size: 12px; background: var(--panel); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass); border: 1px solid rgba(255, 255, 255, 0.85); box-shadow: var(--shadow); animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 #fepanel .mhead { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
 #fepanel .mtitle { font-weight: 650; font-size: 12.5px; }
 #fepanel .mhead button { border: 0; background: transparent; height: 22px; padding: 0 7px; border-radius: 5px; cursor: pointer; color: #3e4c59; }
@@ -1050,3 +1060,17 @@ body.twod #gizmo, body.twod #assistwrap, body.twod #viewbtns .vsep, body.twod #v
 #tree.layers .row small.count { color: var(--muted); font-variant-numeric: tabular-nums; }
 #tree.layers .layerbtns { display: flex; gap: 6px; padding: 8px 2px 0; }
 #tree.layers .layerbtns .btn { flex: 1; justify-content: center; height: 28px; font-size: 12.5px; }
+
+/* The command palette (palette.ts): a box at the top middle of the window, a field and the commands that match. */
+#palette { position: fixed; left: 50%; top: 72px; transform: translateX(-50%); z-index: 40; width: min(560px, calc(100vw - 40px)); border-radius: var(--radius); padding: 8px; box-shadow: var(--shadow); animation: pop 120ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+#palette .palin { width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 14px; background: var(--solid); outline: none; }
+#palette .palin:focus { border-color: var(--accent); }
+#palette .pallist { max-height: min(420px, 60vh); overflow-y: auto; margin-top: 6px; }
+#palette .palrow { display: grid; grid-template-columns: 16px 1fr auto auto; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+#palette .palrow.sel { background: var(--accent-soft); }
+#palette .palrow.off { color: var(--muted); }
+#palette .palcheck { color: var(--accent); font-weight: 600; }
+#palette .pallabel { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#palette .palgroup { color: var(--muted); font-size: 11.5px; }
+#palette kbd { font: inherit; font-size: 11px; background: var(--hover); border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; min-width: 18px; text-align: center; }
+#palette .palnone, #palette .palnote { color: var(--muted); padding: 8px; font-size: 12.5px; }

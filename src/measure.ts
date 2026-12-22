@@ -368,6 +368,7 @@ export class MeasureTool {
   private seq = 0;
 
   private d: MeasureDeps;
+  private insetBefore = 0;
 
   constructor(deps: MeasureDeps) {
     this.d = deps;
@@ -379,6 +380,9 @@ export class MeasureTool {
   start(): void {
     if (this.active) return;
     this.active = true;
+    // The panel docks on the right: views fitted while it is open keep the model clear of the panel.
+    this.insetBefore = this.d.viewer.rightInset;
+    if (!this.insetBefore) this.d.viewer.rightInset = 286;
     this.render();
     this.d.onChange();
   }
@@ -386,6 +390,7 @@ export class MeasureTool {
   stop(): void {
     if (!this.active) return;
     this.active = false;
+    if (!this.insetBefore) this.d.viewer.rightInset = 0;
     this.rulerStart = this.rulerTip = null;
     this.clear();
     this.render();
@@ -467,6 +472,12 @@ export class MeasureTool {
     this.render();
   }
 
+  /** Take away one ruler or grid. */
+  removeAid(index: number): void {
+    this.aids.splice(index, 1);
+    this.render();
+  }
+
   /** Lay a ruler from a to b. */
   addRuler(a: V3, b: V3): void {
     if (dist(a, b) < LEN_TOL) return;
@@ -484,9 +495,9 @@ export class MeasureTool {
     this.setGridStep(step ?? niceStep(size / 12));
   }
 
-  /** The step of the last grid laid, in millimeters (made coarser if the grid would have too many lines). */
-  setGridStep(step: number): void {
-    const g = [...this.aids].reverse().find((x) => x.kind === "grid");
+  /** The step of a grid (the last one laid, if no index is given), in millimeters; made coarser if the grid would have too many lines. */
+  setGridStep(step: number, index?: number): void {
+    const g = index === undefined ? [...this.aids].reverse().find((x) => x.kind === "grid") : this.aids[index];
     if (!g || g.kind !== "grid" || !(step > 0)) return;
     let s = step;
     for (let k = 0; k < 40; k++) {
@@ -620,8 +631,7 @@ export class MeasureTool {
       this.panel = h("div", { id: "measurepanel" });
       this.d.host.append(this.panel);
     }
-    const title = this.mode === "ruler" ? "Ruler" : this.mode === "grid" ? "Grid" : (this.computed?.title ?? "Measure");
-    const head = h("div", { class: "mhead" }, h("span", { class: "mtitle" }, title), h("button", { title: "Leave measure mode (Esc)", onclick: () => this.stop() }, "✕"));
+    const head = h("div", { class: "mhead" }, h("span", { class: "mtitle" }, "Measure"), h("button", { title: "Leave measure mode (Esc)", onclick: () => this.stop() }, "✕"));
     const LABEL: Record<MeasureMode, [string, string]> = {
       measure: ["Measure", "Measure between two faces, edges or corners"],
       ruler: ["Ruler", "Lay a ruler between two points, kept until cleared"],
@@ -636,8 +646,13 @@ export class MeasureTool {
       else if (!this.picks.length) body.push(h("div", { class: "mnote" }, "Click a face, an edge or a corner."));
       else if (!this.computed) body.push(h("div", { class: "mnote" }, "Measuring"));
       else {
-        for (const r of this.computed.rows) {
-          const val = h("button", { class: "mval", title: "Copy the value", "data-label": r.label }, rowText(r));
+        // What was picked, then the rows that carry a number: a zero ΔX, ΔY or ΔZ is left out, and the relation
+        // (parallel, perpendicular) joins the angle on one line.
+        body.push(h("div", { class: "msub" }, this.computed.title));
+        const relation = this.computed.rows.find((r) => r.label === "relation");
+        const shown = this.computed.rows.filter((r) => r !== relation && !(r.label.startsWith("Δ") && Math.abs(r.value ?? 0) < LEN_TOL));
+        for (const r of shown) {
+          const val = h("button", { class: "mval", title: "Copy the value", "data-label": r.label }, rowText(r) + (r.label === "angle" && relation ? `, ${relation.text}` : ""));
           val.addEventListener("click", () => {
             void navigator.clipboard?.writeText(rowCopy(r)).catch(() => {});
             val.classList.add("copied");
@@ -649,35 +664,36 @@ export class MeasureTool {
       }
     } else if (this.mode === "ruler") {
       body.push(h("div", { class: "mnote" }, this.rulerStart ? "Click where the ruler ends." : "Click where a ruler starts. A corner near the pointer is taken exactly."));
-      const rulers = this.aids.filter((a): a is Extract<Aid, { kind: "ruler" }> => a.kind === "ruler");
-      if (rulers.length) {
-        const r = rulers[rulers.length - 1];
-        const len = dist(r.a, r.b);
-        const val = h("button", { class: "mval", title: "Copy the value", "data-label": "length" }, fmtLenUnit(len, 3));
-        val.addEventListener("click", () => void navigator.clipboard?.writeText(String(+(getLengthUnit() === "in" ? len / 25.4 : len).toFixed(4))).catch(() => {}));
-        body.push(h("div", { class: "mrow" }, h("span", { class: "mlab" }, rulers.length > 1 ? `last of ${rulers.length} rulers =` : "length ="), val));
-      }
     } else {
-      const grids = this.aids.filter((a): a is Extract<Aid, { kind: "grid" }> => a.kind === "grid");
-      const g = grids[grids.length - 1];
-      if (!g) body.push(h("div", { class: "mnote" }, "Click a flat face. The grid's lines run through the point clicked."));
-      else {
-        const inch = getLengthUnit() === "in";
-        const input = h("input", { class: "mstep", type: "text", "data-key": "grid-step", value: fmtNum(inch ? g.step / 25.4 : g.step, 4), title: "The spacing of the lines of the last grid" }) as HTMLInputElement;
-        const apply = () => {
-          const x = parseFloat(input.value);
-          if (x > 0) this.setGridStep(inch ? x * 25.4 : x);
-        };
-        input.addEventListener("change", apply);
-        input.addEventListener("keydown", (ev) => {
-          ev.stopPropagation();
-          if (ev.key === "Enter") input.blur();
-        });
-        body.push(h("div", { class: "mrow" }, h("span", { class: "mlab" }, "spacing ="), h("span", {}, input, ` ${inch ? "in" : "mm"}`)));
-        body.push(h("div", { class: "mnote" }, "Click another flat face for another grid. The spacing applies to the last grid."));
-      }
+      body.push(h("div", { class: "mnote" }, "Click a flat face. The lines of the grid run through the point clicked, or through a corner near the pointer."));
     }
-    if (this.aids.length) body.push(h("button", { class: "mclear", "data-key": "clear-aids", onclick: () => this.clearAids() }, `Clear ${this.aids.length === 1 ? (this.aids[0].kind === "ruler" ? "the ruler" : "the grid") : "rulers and grids"}`));
+    // The rulers and grids in the view, each with its length or spacing and a button that takes it away.
+    if (this.aids.length) {
+      const inch = getLengthUnit() === "in";
+      const list = h("div", { class: "maids" });
+      this.aids.forEach((aid, i) => {
+        const remove = h("button", { class: "maidx", title: `Remove this ${aid.kind}`, "aria-label": `Remove this ${aid.kind}`, onclick: () => this.removeAid(i) }, "✕");
+        if (aid.kind === "ruler") {
+          const len = dist(aid.a, aid.b);
+          const val = h("button", { class: "mval", title: "Copy the value", "data-label": "length" }, fmtLenUnit(len, 3));
+          val.addEventListener("click", () => void navigator.clipboard?.writeText(String(+(inch ? len / 25.4 : len).toFixed(4))).catch(() => {}));
+          list.append(h("div", { class: "mrow", "data-aid": i }, h("span", { class: "mlab" }, "Ruler"), h("span", { class: "maidv" }, val, remove)));
+        } else {
+          const input = h("input", { class: "mstep", type: "text", "data-key": "grid-step", value: fmtNum(inch ? aid.step / 25.4 : aid.step, 4), title: "The spacing of the lines of the grid" }) as HTMLInputElement;
+          input.addEventListener("change", () => {
+            const x = parseFloat(input.value);
+            if (x > 0) this.setGridStep(inch ? x * 25.4 : x, i);
+          });
+          input.addEventListener("keydown", (ev) => {
+            ev.stopPropagation();
+            if (ev.key === "Enter") input.blur();
+          });
+          list.append(h("div", { class: "mrow", "data-aid": i }, h("span", { class: "mlab" }, "Grid"), h("span", { class: "maidv" }, input, ` ${inch ? "in" : "mm"}`, remove)));
+        }
+      });
+      body.push(list);
+      if (this.aids.length > 1) body.push(h("button", { class: "mclear", "data-key": "clear-aids", onclick: () => this.clearAids() }, "Clear all"));
+    }
     this.panel.replaceChildren(head, ...body);
   }
 

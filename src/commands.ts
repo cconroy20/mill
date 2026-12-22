@@ -10,7 +10,8 @@ import { toolDraft, toolMove } from "./featuretools.ts";
 import { newTwoD, openMakePartMenu, twodInView } from "./twodpanel.ts";
 import { toolCombine, toolDeleteBodies, toolSplitBody } from "./bodiespanel.ts";
 import { setMagnetFilter } from "./materialmenu.ts";
-import { activeTab, asm, closeTab, features, finishSketch, loadDefaultPart, newAssembly, newDocument, openDxfAsTwoD, openText, redo, renderPartInfo, reopenLastSession, saveAllAndClose, saveDocument, setUnits, state, switchTab, tabs, toast, toggleHelp, toggleParams, toggleQuickRender, toggleShadow, undo, viewer } from "./app.ts";
+import { openPalette } from "./palette.ts";
+import { activeTab, asm, closeTab, native, features, finishSketch, loadDefaultPart, newAssembly, newDocument, openDxfAsTwoD, openText, redo, renderPartInfo, reopenLastSession, saveAllAndClose, saveDocument, setUnits, state, switchTab, tabs, toast, toggleHelp, toggleParams, toggleQuickRender, toggleShadow, undo, viewer } from "./app.ts";
 
 /** Commands sent by the menus of the desktop app. */
 export function runCommand(command: string, arg: any): void {
@@ -97,6 +98,9 @@ export function runCommand(command: string, arg: any): void {
     case "com":
       if (asm.active) asm.toggleCom();
       break;
+    case "palette":
+      openPalette(true);
+      break;
     case "help":
       toggleHelp(true);
       break;
@@ -131,10 +135,12 @@ export function runCommand(command: string, arg: any): void {
       break;
     case "identify-holes-import":
       localStorage.setItem(IDENTIFY_HOLES_KEY, arg ? "1" : "0");
+      native?.setIdentifyHoles?.(!!arg); // the check mark of the menu, for a change made in the window
       break;
     case "middle-rolls":
       viewer.middleRolls = !!arg;
       localStorage.setItem(MIDDLE_ROLLS_KEY, arg ? "1" : "0");
+      native?.setMiddleRolls?.(!!arg);
       break;
     case "identify-holes":
       if (!asm.active) void identifyHoles();

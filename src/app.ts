@@ -55,7 +55,7 @@ import {
   placePoint,
   unplaceDir,
   unplacePoint } from "./model.ts";
-import { download, evalLength, evalNumber, exprNames, fmtArea, fmtLen, fmtLenUnit, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow, scrollHint, setLengthUnit } from "./util.ts";
+import { download, setHint, evalLength, evalNumber, exprNames, fmtArea, fmtLen, fmtLenUnit, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow, scrollHint, setLengthUnit } from "./util.ts";
 import type { LengthUnit } from "./util.ts";
 import { busyCovered, busyKernel } from "./busy.ts";
 import { newShapesState } from "./shapesui.ts";
@@ -65,6 +65,7 @@ import { refKey } from "./refkey.ts";
 import { applyParams, evalParams, hasExprs, nameProblem, paramUses, renameParam } from "./params.ts";
 import { addConfig, removeConfig, syncConfig, useConfig } from "./configs.ts";
 import { MeasureTool, partSource } from "./measure.ts";
+import { keyRows, openPalette, paletteEntries, matchScore } from "./palette.ts";
 import { AnalyzeTool } from "./feui.ts";
 import { AsmAnalyzeTool } from "./feasmui.ts";
 import { openDrawingDialog } from "./drawingui.ts";
@@ -2051,7 +2052,7 @@ function renderStatus(): void {
   if (measure.active) hints.idle = measure.hint();
   if (analyze.active && m.kind !== "idle") toggleAnalyze(false);
   if (analyze.active) hints.idle = "Click faces for the role chosen in the panel · Esc to leave";
-  $("hint").replaceChildren(...hints[m.kind].split(" · ").filter(Boolean).map((t) => h("span", {}, t)));
+  setHint(hints[m.kind]);
   $("selinfo").textContent = selectionInfo();
   const r = state.result;
   // The desktop app runs the native kernel; the status line says so, since the two kernels differ in speed and in the size of file they take.
@@ -2341,11 +2342,17 @@ function renderConfigRow(): void {
 function shortcutList(): { title: string; rows: [string, string][]; note?: string }[] {
   const view: [string, string][] = [["Space", "Fit the view"], ["0 1 2 3", "Isometric, front, top, right view"], ["Drag", "Orbit"], ["Shift + drag", "Pan"], ["Scroll", "Zoom"]];
   const file: [string, string][] = [["⌘Z  ⇧⌘Z", "Undo, redo"], ["⌘S  ⇧⌘S", "Save, save as"], ["⌘O", "Open"], ["?", "This sheet"]];
+  // The keys of the tools come from the table of the command palette (palette.ts); the rows of the mouse are added here.
+  const keyed = keyRows();
+  const rowsOf = (g: string) => keyed.find((k) => k.group === g)?.rows ?? [];
+  const inspect: [string, string][] = rowsOf("Inspect");
+  const palette: [string, string] = ["⌘K", "Find any command, view or setting by name"];
   if (asm.active) {
     return [
-      { title: "Assembly", rows: [["Click", "Select a placed part"], ["Double-click  Enter", "Edit the part"], ["G", "Move handle"], ["R", "Turn handle"], ["A", "Mate two faces"], ["M", "Measure between two faces"], ["K", "Check for overlaps"], ["D", "One more of the selected part"], ["I", "Show the selected part by itself, or all parts again"], ["Delete", "Delete the selected part or mate"], ["Esc", "Drop the selection, or leave the tool"]] },
+      { title: "Assembly", rows: [["Click", "Select a placed part"], ["Double-click  Enter", "Edit the part"], ...rowsOf("Assembly"), ["Delete", "Delete the selected part or mate"], ["Esc", "Drop the selection, or leave the tool"]] },
+      { title: "Inspect", rows: inspect },
       { title: "View", rows: view },
-      { title: "File", rows: file },
+      { title: "File", rows: [palette, ...file] },
     ];
   }
   if (state.mode.kind === "sketch") {
@@ -2356,10 +2363,25 @@ function shortcutList(): { title: string; rows: [string, string][]; note?: strin
     ];
   }
   return [
-    { title: "Part", rows: [["S", "Profile"], ["E", "Extrude"], ["C", "Extrude as a cut"], ["F", "Fillet the selected edges"], ["H", "Hole"], ["P", "Push/Pull the selected face"], ["M", "Measure"], ["Click a face", "Edit the feature that made the face"], ["Double-click a face", "Draw a profile on the face"], ["Shift + click", "Add to the selection"], ["Delete", "Delete the feature selected in the list"], ["Esc", "Drop the selection"]], note: "The other tools, Revolve, Chamfer, Shell, Pattern and Mirror among them, start from the toolbar. While a profile is drawn, ? lists the keys for drawing." },
+    { title: "Part", rows: [...rowsOf("Part"), ["Click a face", "Edit the feature that made the face"], ["Double-click a face", "Draw a profile on the face"], ["Shift + click", "Add to the selection"], ["Delete", "Delete the feature selected in the list"], ["Esc", "Drop the selection"]], note: "The other tools start from the toolbar, or from ⌘K by name. While a profile is drawn, ? lists the keys for drawing." },
+    { title: "Inspect", rows: inspect },
     { title: "View", rows: view },
-    { title: "File", rows: file },
+    { title: "File", rows: [palette, ...file] },
   ];
+}
+
+/**
+ * The keys of the tools that look at the model, the same in a part and an assembly: M Measure, X Section, N Analyze,
+ * Shift+R Render. Returns true if the key was one of them.
+ */
+function inspectKey(ev: KeyboardEvent): boolean {
+  const key = ev.key.toLowerCase();
+  if (key === "x" && !ev.shiftKey) toggleSection();
+  else if (key === "n" && !ev.shiftKey) toggleAnalyze();
+  else if (key === "r" && ev.shiftKey) toggleQuickRender();
+  else return false;
+  ev.preventDefault();
+  return true;
 }
 
 function toggleHelp(on?: boolean): void {
@@ -3356,6 +3378,12 @@ function setupKeyboard(): void {
       $("fileinput").click();
       return;
     }
+    // ⌘K: the command palette, from anywhere, even a field.
+    if (mod && key === "k" && !ev.shiftKey && !ev.altKey) {
+      ev.preventDefault();
+      openPalette(true);
+      return;
+    }
     // Ctrl+Tab and Ctrl+Shift+Tab go through the tabs.
     if (ev.ctrlKey && ev.key === "Tab") {
       ev.preventDefault();
@@ -3368,7 +3396,9 @@ function setupKeyboard(): void {
     if (asm.active) {
       if (ev.key === "Escape" && asmAnalyze.active) return void toggleAnalyze(false);
       if (ev.key === "Escape" && measure.active) return void (measure.escape() || toggleMeasure(false));
+      if (ev.key === "Escape" && section && asm.escapeFree) return void toggleSection(false);
       if (ev.key === "Escape" && tour && asm.escapeFree) return void tour.close();
+      if (inspectKey(ev)) return;
       if (key === "0") viewer.view("iso");
       else if (key === "1") viewer.view("front");
       else if (key === "2") viewer.view("top");
@@ -3403,7 +3433,9 @@ function setupKeyboard(): void {
         state.sel = [];
         viewer.setSelection([]);
         renderStatus();
-      } else if (state.selFeature || !tour) selectFeature(null);
+      } else if (state.selFeature) selectFeature(null);
+      else if (section) toggleSection(false);
+      else if (!tour) selectFeature(null);
       else tour.close();
       return;
     }
@@ -3439,6 +3471,9 @@ function setupKeyboard(): void {
       exitHolePlace();
       return;
     }
+    // The keys of the tools wait while a step is open (a pick, a hole being placed): the status line says so.
+    if (m.kind !== "idle" && (/^[secfhpmxn]$/.test(key) || (key === "r" && ev.shiftKey))) return void toast("Finish or cancel the current step first (Enter or Esc)");
+    if (inspectKey(ev)) return;
     if (key === "m" && m.kind === "idle") toggleMeasure();
     else if (ev.key === " ") {
       ev.preventDefault();
@@ -3922,6 +3957,7 @@ const asmAnalyze = new AsmAnalyzeTool({
   quickRender: { toggle: toggleQuickRender, on: () => viewer.quickRender, shadow: toggleShadow },
   print: { toggle: togglePrint, open: () => !!printPanel },
   params: { toggle: toggleParams, shown: () => paramsShown },
+  palette: { open: openPalette, entries: paletteEntries, score: matchScore },
   measure: {
     toggle: toggleMeasure,
     active: () => measure.active,

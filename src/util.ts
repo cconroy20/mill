@@ -432,3 +432,8 @@ export function revealRow(list: HTMLElement, row: HTMLElement): void {
   if (top < list.scrollTop) list.scrollTop = top - 4;
   else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight + 4;
 }
+
+/** The status line at the foot of the window: each part of a hint, split at " · ", in a segment of its own. */
+export function setHint(text: string): void {
+  document.getElementById("hint")?.replaceChildren(...text.split(" · ").filter(Boolean).map((t) => h("span", {}, t)));
+}

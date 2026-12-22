@@ -311,9 +311,9 @@ export function setupGizmo(): void {
     h("span", { class: "vsep" }),
     // Measure, Analyze, Section and Render look at the model and change nothing.
     h("button", { id: "measurebtn", title: "Measure distances, sizes and angles (M)", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleMeasure(); } }, "Measure"),
-    h("button", { id: "analyzebtn", title: "Analyze the part or the assembly by finite elements: hold faces, load faces or set gravity, then see the bending and the stress (desktop app)", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleAnalyze(); } }, "Analyze"),
-    h("button", { id: "sectionbtn", title: "Cut the view with a plane to see inside (the part is unchanged)", onclick: () => toggleSection() }, "Section"),
-    h("button", { id: "renderbtn", title: "Quick render: the finished model with no edge lines, each part in the look of the chosen material, over a soft shadow", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleQuickRender(); } }, "Render"),
+    h("button", { id: "analyzebtn", title: "Analyze the part or the assembly by finite elements: hold faces, load faces or set gravity, then see the bending and the stress (N; desktop app)", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleAnalyze(); } }, "Analyze"),
+    h("button", { id: "sectionbtn", title: "Cut the view with a plane to see inside; the model is unchanged (X)", onclick: () => toggleSection() }, "Section"),
+    h("button", { id: "renderbtn", title: "Quick render: the finished model with no edge lines, each part in the look of the chosen material, over a soft shadow (Shift+R)", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleQuickRender(); } }, "Render"),
     // Shown with the Render view only: the shadow on the ground, on or off. A picture of the view follows the choice.
     h("button", { id: "shadowbtn", class: viewer.groundShadowOn ? "on" : "", hidden: !viewer.quickRender, title: "The shadow on the ground in the Render view, on or off. A picture of the view follows the choice", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleShadow(); } }, "Shadow"),
   );

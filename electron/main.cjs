@@ -272,6 +272,8 @@ function buildMenu() {
       label: "View",
       submenu: [
         // The view buttons and keys turn the view, and switch the render and its shadow.
+        cmd("Command Palette…", "palette", "CmdOrCtrl+K"),
+        { type: "separator" },
         cmd("Show or Hide Hardware", "view", "CmdOrCtrl+Shift+H", "hardware"),
         cmd("Parameters", "view", undefined, "params"),
         { type: "separator" },
