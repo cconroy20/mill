@@ -173,6 +173,9 @@ function quatFromTo(a: V3, b: V3): Quat {
   return normQuat([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0], 1 + c]);
 }
 
+/** A change of the look of parts: undefined leaves a property as it is; null takes the material or the color away. */
+export type PartLookChange = { material?: { name: string; density: number } | null; finish?: Finish; color?: string | null };
+
 export interface AsmDeps {
   viewer: Viewer;
   kernel: Kernel;
@@ -207,6 +210,8 @@ export interface AsmDeps {
   refresh(): void;
   /** The assembly changed: keep the autosave and the window title in step. */
   changed(): void;
+  /** The selection or the inspector was drawn again (the Render panel follows). */
+  inspected?(): void;
   /** Ask the user for part files to add. */
   chooseFiles(): void;
   /** Desktop app only: read a file by its full path (null if the file cannot be read), and write one. */
@@ -932,14 +937,14 @@ export class AssemblyUI {
 
   /** The material name and the finish of each part, for the quick render. Read again whenever the assembly is shown. */
   private materials: Map<string, { material?: string; finish?: Finish; kind: PartKind; shade: number }> | null = null;
-  private materialOf(): Map<string, { material?: string; finish?: Finish; kind: PartKind; shade: number }> {
+  private materialOf(): Map<string, { material?: string; finish?: Finish; color?: string; kind: PartKind; shade: number }> {
     this.materials ??= new Map(
       (this.asm?.parts ?? []).map((p) => {
         // A number of the part for the shade among the colors of its kind, the same each time.
         let shade = 0;
         for (let i = 0; i < p.id.length; i++) shade = (shade * 31 + p.id.charCodeAt(i)) >>> 0;
         const kind: PartKind = this.isPurchased(p) ? (this.isHardware(p) ? "hardware" : "purchased") : "made";
-        return [p.id, { material: p.doc.material?.name, finish: p.doc.finish, kind, shade }];
+        return [p.id, { material: p.doc.material?.name, finish: p.doc.finish, color: p.doc.color, kind, shade }];
       }),
     );
     return this.materials;
@@ -952,7 +957,7 @@ export class AssemblyUI {
     const mode = this.asm?.colorMode;
     // The quick render draws a part in the look of its material and finish; a part with neither takes a metal by
     // its kind (an instrument: aluminum, stainless hardware, black bought parts). Clay draws every part in clay.
-    const look = mode === "clay" ? CLAY_LOOK : m.material || m.finish ? lookOf(m.material, m.finish) : guessedLook(m.kind);
+    const look = mode === "clay" ? CLAY_LOOK : m.material || m.finish || m.color ? lookOf(m.material, m.finish, m.color) : guessedLook(m.kind);
     // The working view: the color of the part, or the color of its kind, or clay, or the one color of all the parts.
     const color = mode === "clay" ? CLAY_COLOR : mode === "kind" ? KIND_COLORS[m.kind][m.shade % KIND_COLORS[m.kind].length] : mode === "one" ? this.asm!.oneColor ?? PART_COLORS[0] : (inst.color ?? PART_COLORS[0]);
     // While the 3D Print panel shows a scaled model, the parts the model leaves out are drawn faint.
@@ -1878,10 +1883,18 @@ export class AssemblyUI {
    * Give every part of a sub-assembly one material or one finish, as one undo step. Both belong to the part, so a
    * placement of the same part outside the sub-assembly changes too.
    */
-  setGroupLook(groupId: string, change: { material?: { name: string; density: number } | null; finish?: Finish }): void {
+  setGroupLook(groupId: string, change: PartLookChange): void {
+    this.setPartsLook(this.membersOf(groupId).map((i) => i.part), change);
+  }
+
+  /**
+   * Give parts one material, finish or Render color, as one undo step (null takes the material or the color away).
+   * Each belongs to the part, so every placement of the part changes, and a linked part file is written on save.
+   */
+  setPartsLook(partIds: Iterable<string>, change: PartLookChange): void {
     const asm = this.asm;
     if (!asm) return;
-    const parts = new Set(this.membersOf(groupId).map((i) => i.part));
+    const parts = new Set(partIds);
     if (!parts.size) return;
     this.edit(() => {
       for (const part of asm.parts) {
@@ -1890,11 +1903,23 @@ export class AssemblyUI {
         const doc = { ...part.doc };
         if (change.material !== undefined) doc.material = change.material ?? undefined;
         if (change.finish !== undefined) doc.finish = change.finish === "machined" ? undefined : change.finish;
+        if (change.color !== undefined) doc.color = change.color ?? undefined;
         part.doc = doc;
       }
     });
     this.show();
     this.render();
+  }
+
+  /** The parts whose look the Render panel sets: those of the selection, each once, and a name for them. */
+  lookTarget(): { label: string; parts: AsmPart[] } | null {
+    const asm = this.asm;
+    if (!asm) return null;
+    const ids = new Set(this.selectedIds().map((id) => asm.instances.find((i) => i.id === id)?.part).filter((p): p is string => !!p));
+    const parts = asm.parts.filter((p) => ids.has(p.id));
+    if (!parts.length) return null;
+    const group = !this.selected && this.selectedGroup ? asm.groups?.find((g) => g.id === this.selectedGroup)?.name : undefined;
+    return { label: parts.length === 1 ? parts[0].name : group ? `${group} (${parts.length} parts)` : `${parts.length} parts`, parts };
   }
 
   select(id: string | null): void {
@@ -6049,6 +6074,8 @@ export class AssemblyUI {
   }
 
   private renderInspector(): void {
+    // The Render panel shows the look of the selection: it follows each change of the selection.
+    queueMicrotask(() => this.deps.inspected?.());
     if (this.tool === "insert" && !this.showHardware) {
       // The hardware panel was closed by a selection: the insert tool ends with the panel.
       this.tool = "move";

@@ -3211,13 +3211,15 @@ export class Viewer {
   private paintPlaced(): void {
     // Parts in batches: only the copies whose tint changes are painted again (a batch can hold many thousands).
     const tint = new Set<string>([...this.asmSelected, ...(this.asmHover ? [this.asmHover] : [])]);
+    // In the Render view a selected part is tinted lightly, so that its own color (set in the Render panel) still reads.
+    const [ks, kh] = this.quick ? [0.12, 0.12] : [0.45, 0.3];
     const touched = new Set<Batch>();
     for (const id of new Set([...this.tinted, ...tint])) {
       const o = this.placed.get(id);
       if (!o?.batch) continue;
       const sel = this.asmSelected.has(id);
       const hov = this.asmHover === id;
-      const shade = sel ? o.color.clone().lerp(new THREE.Color(COLORS.select), 0.45) : hov ? o.color.clone().lerp(new THREE.Color(COLORS.hover), 0.3) : o.color;
+      const shade = sel ? o.color.clone().lerp(new THREE.Color(COLORS.select), ks) : hov ? o.color.clone().lerp(new THREE.Color(COLORS.hover), kh) : o.color;
       o.batch.mesh.setColorAt(o.index, shade);
       if (o.batch.groups.length) {
         const g = o.batch.groups[o.batch.where[2 * o.index]].mesh;
@@ -3233,7 +3235,7 @@ export class Viewer {
       const mat = o.mesh.material as THREE.MeshStandardMaterial;
       const sel = this.asmSelected.has(id);
       const hov = this.asmHover === id;
-      mat.color.copy(sel ? o.color.clone().lerp(new THREE.Color(COLORS.select), 0.45) : hov ? o.color.clone().lerp(new THREE.Color(COLORS.hover), 0.3) : o.color);
+      mat.color.copy(sel ? o.color.clone().lerp(new THREE.Color(COLORS.select), ks) : hov ? o.color.clone().lerp(new THREE.Color(COLORS.hover), kh) : o.color);
       if (o.lines) {
         o.lines.material.color.set(sel ? COLORS.select : hov ? COLORS.hover : COLORS.edge);
         o.lines.material.linewidth = sel ? 2.4 : hov ? 2 : 1.35;

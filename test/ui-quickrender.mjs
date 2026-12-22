@@ -322,6 +322,30 @@ await step("a profile drawn while Render is on shows the working part, and the r
   assert.deepEqual(await st("[v.edgeLines === null, v.keyLight.visible, v.ghost]"), [true, true, false]);
 });
 
+await step("the Render panel sets the material, the finish and a color of the part, which the part keeps", async () => {
+  await load();
+  await page.evaluate(() => window.mill.quickRender.toggle(true)); await settle(400);
+  assert.equal(await page.textContent("#renderpanel .rp-target"), "block");
+  await page.selectOption('#renderpanel [data-key="render-material"]', "Aluminum 6061-T6"); await quiet();
+  assert.deepEqual(await st("s.doc.material"), { name: "Aluminum 6061-T6", density: 2.7 });
+  await page.selectOption('#renderpanel [data-key="render-finish"]', "painted"); await quiet();
+  assert.equal(await st("s.doc.finish"), "painted");
+  assert.equal(await st("v.mesh.material.metalness"), 0, "paint hides the metal");
+  assert.equal(await page.textContent("#renderpanel .rp-muted"), "from material");
+  await page.locator('#renderpanel [data-key="render-color"]').fill("#3366cc"); await quiet();
+  assert.equal(await st("s.doc.color"), "#3366cc");
+  assert.equal(await st("'#' + v.baseColor.getHexString()"), "#3366cc");
+  assert.equal(await page.isVisible('#renderpanel [data-key="render-color-reset"]'), true);
+  // The left panel shows the same material and finish.
+  assert.equal(await page.inputValue('select[data-key="finish"]'), "painted");
+  await page.click('#renderpanel [data-key="render-color-reset"]'); await quiet();
+  assert.equal(await st("s.doc.color"), undefined);
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.equal(await st("s.doc.color"), "#3366cc", "one undo step each");
+  assert.equal(await page.inputValue('#renderpanel [data-key="render-color"]'), "#3366cc", "the panel follows an undo");
+  await load({ material: { name: "Aluminum 6061-T6", density: 2.7 } });
+});
+
 await step("in an assembly the colors of the render come from the materials, which can be set from the Part Info panel", async () => {
   await page.evaluate(() => window.mill.runCommand("new-assembly"));
   await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.instances.length === 1, null, { timeout: 30000 });
@@ -351,7 +375,19 @@ await step("in an assembly the colors of the render come from the materials, whi
   await page.keyboard.press("Meta+z"); await settle(500);
   assert.equal(await st("a.asm.parts[1].doc.material"), undefined);
   assert.equal(await st("'#' + [...v.placed.values()][1].color.getHexString()"), "#969a9d");
+  // The Render panel, beside the inspector, sets the look of the part selected; the part keeps it.
+  assert.equal(await page.isVisible("#renderpanel"), true);
+  assert.equal(await page.textContent("#renderpanel .rp-target"), "plain");
+  await page.selectOption('#renderpanel [data-key="render-material"]', "Brass 360"); await settle(500);
+  assert.equal(await st("a.asm.parts[1].doc.material.name"), "Brass 360");
+  await page.locator('#renderpanel [data-key="render-color"]').fill("#aa3322"); await settle(500);
+  assert.equal(await st("a.asm.parts[1].doc.color"), "#aa3322");
+  assert.equal(await st("'#' + [...v.placed.values()][1].color.getHexString()"), "#aa3322");
+  await page.keyboard.press("Meta+z"); await settle(500);
+  await page.keyboard.press("Meta+z"); await settle(500);
+  assert.equal(await st("a.asm.parts[1].doc.material"), undefined);
   await page.evaluate(() => window.mill.asm.select(null)); await settle(200);
+  assert.match(await page.textContent("#renderpanel"), /Select a part/);
   await page.click("#renderbtn"); await settle(400);
   const back = await st("[...v.placed.values()].map((o) => ({ lines: !!o.lines, color: '#' + o.color.getHexString() }))");
   assert.equal(back.every((p) => p.lines), true);

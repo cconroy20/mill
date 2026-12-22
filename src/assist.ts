@@ -138,7 +138,7 @@ When the work is done, your final message is one JSON object in a \`\`\`json fen
  "name": "optional part name",
  "params": [{"name": "t", "expr": "6"}],
  "material": "optional: a name from the material list below, or {\"name\": \"...\", \"density\": g/cm^3} for any other material, or null for no material",
- "finish": "optional: \"machined\", \"polished\", \"matte\" or \"black\" (black anodized)",
+ "finish": "optional: \"machined\", \"polished\", \"matte\", \"black\" (anodized) or \"painted\"",
  "units": "optional: \"mm\" or \"in\", the unit the program shows lengths in",
  "features": [ ...the complete ordered feature list of the part after the change... ]}
 
@@ -149,7 +149,7 @@ ${DATA_RULE}
 Always return the complete feature list. To change a part, return its features with only the needed edits and keep every other feature, id and field exactly as given. If the request cannot be done with the features below, return the features unchanged and say why in "note".
 
 ${FEATURES_HELP}
-Material: the part has one material, which sets its mass (the density) and nothing about its shape. Leave "material" out unless the user asks for a material or a density. Use the exact name from this list when the wanted material is on the list; the program then fills in the density: ${ALL_MATERIALS.map((m) => m.name).join("; ")}. For a material that is not on the list give {"name", "density"} with the density in g/cm^3. The finish (machined, polished, matte, or black for black anodized) is how the Render view draws the surface and changes nothing else; leave "finish" out unless the user asks for a finish. A request that only changes the material, the finish or the units returns the features unchanged.
+Material: the part has one material, which sets its mass (the density) and nothing about its shape. Leave "material" out unless the user asks for a material or a density. Use the exact name from this list when the wanted material is on the list; the program then fills in the density: ${ALL_MATERIALS.map((m) => m.name).join("; ")}. For a material that is not on the list give {"name", "density"} with the density in g/cm^3. The finish (machined, polished, matte, black for anodized, or painted) is how the Render view draws the surface and changes nothing else; leave "finish" out unless the user asks for a finish. A request that only changes the material, the finish or the units returns the features unchanged.
 Units: all numbers in the features stay in millimeters whatever "units" says; "units" only sets what the program shows.
 
 ${SHAPE_RULES}`;
@@ -332,7 +332,7 @@ export function parseReply(text: string): AssistReply | string {
   }
   const reply: AssistReply = { note: typeof obj.note === "string" ? obj.note : "", name: typeof obj.name === "string" ? obj.name : undefined, params: Array.isArray(obj.params) ? obj.params : undefined, features: obj.features };
   if (obj.material === null || typeof obj.material === "string" || (obj.material && typeof obj.material === "object")) reply.material = obj.material;
-  if (obj.finish === "machined" || obj.finish === "polished" || obj.finish === "matte" || obj.finish === "black") reply.finish = obj.finish;
+  if (obj.finish === "machined" || obj.finish === "polished" || obj.finish === "matte" || obj.finish === "black" || obj.finish === "painted") reply.finish = obj.finish;
   if (obj.units === "mm" || obj.units === "in") reply.units = obj.units;
   return reply;
 }

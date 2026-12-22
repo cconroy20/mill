@@ -18,7 +18,8 @@ export const FINISHES: { id: Finish; label: string; note: string }[] = [
   { id: "machined", label: "Machined", note: "as cut: the plain look of the material" },
   { id: "polished", label: "Polished", note: "smooth and bright, with clear reflections" },
   { id: "matte", label: "Matte", note: "bead blasted: a metal stays a metal, with soft, broad highlights" },
-  { id: "black", label: "Black anodized", note: "a black coating, slightly satin" },
+  { id: "black", label: "Anodized", note: "an anodized coating, slightly satin: black unless a color is given" },
+  { id: "painted", label: "Painted", note: "a coat of paint or powder: no metal shows, white unless a color is given" },
 ];
 
 /** A part with no material: a neutral machined gray. */
@@ -115,6 +116,8 @@ export function finished(look: Look, finish: Finish | undefined): Look {
       return isMetal ? { ...look, color: shade(look.color, 0.76), metalness: 1, roughness: Math.max(look.roughness, 0.6) } : { ...look, roughness: Math.max(look.roughness, 0.85) };
     case "black":
       return { color: 0x1d1e21, metalness: isMetal ? 0.3 : 0, roughness: 0.55 };
+    case "painted":
+      return { color: 0xeeeeea, metalness: 0, roughness: 0.45 };
     default:
       // As machined: a metal shows the marks of the cutter.
       return isMetal ? { ...look, marks: true } : look;
@@ -148,9 +151,14 @@ export function guessedLook(kind: PartKind): Look {
   return lookOf("Aluminum 6061-T6", "matte");
 }
 
-/** The look of a material, by name, with an optional finish. A part with no material, or with one that matches nothing, is drawn plain. */
-export function lookOf(material: string | undefined | null, finish?: Finish): Look {
-  return finished(baseLook(material), finish);
+/**
+ * The look of a material, by name, with an optional finish and an optional color ("#rrggbb") that takes the place of
+ * the color of the material or the finish. A part with no material, or with one that matches nothing, is drawn plain.
+ */
+export function lookOf(material: string | undefined | null, finish?: Finish, color?: string): Look {
+  const look = finished(baseLook(material), finish);
+  const c = color && /^#[0-9a-f]{6}$/i.test(color) ? parseInt(color.slice(1), 16) : null;
+  return c === null ? look : { ...look, color: c };
 }
 
 function baseLook(material: string | undefined | null): Look {

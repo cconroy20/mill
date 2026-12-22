@@ -1,7 +1,8 @@
 // Mill application: state, toolbar, feature tree, inspector, and the modes of the viewport.
 import { forget, keep, keysWith, recall, settled } from "./store.ts";
 import { AssemblyUI, assemblyFromPart } from "./asmui.ts";
-import type { AsmSession } from "./asmui.ts";
+import type { AsmSession, PartLookChange } from "./asmui.ts";
+import type { Finish } from "./model.ts";
 import { emptyAssembly, isAssemblyText, parseAssembly, readMillAssembly } from "./assembly.ts";
 import { ALL_MATERIALS, MAGNETISM_LABEL } from "./materials.ts";
 import { catalogNumber } from "./purchased.ts";
@@ -514,7 +515,8 @@ function showBuilt(res: BuildResult, kept = false): void {
   const hadBody = !!state.result?.mesh;
   state.result = res;
   if (hadBody !== !!res.mesh) renderToolbar(); // tools that need a solid switch on or off
-  viewer.setPartLook(state.doc.material || state.doc.finish ? lookOf(state.doc.material?.name, state.doc.finish) : null);
+  viewer.setPartLook(state.doc.material || state.doc.finish || state.doc.color ? lookOf(state.doc.material?.name, state.doc.finish, state.doc.color) : null);
+  if (viewer.quickRender && !asm.active) renderPanel(); // an undo may have changed the look
   viewer.setResult(res, { ghost: state.mode.kind === "sketch" });
   if (flatView && state.mode.kind !== "sketch" && !kept) void showFlatView();
   viewer.placeBasePlanes(res.view ?? []);
@@ -2513,6 +2515,78 @@ function setLighting(preset: LightPreset, turn?: number, kelvin?: number, ev?: n
   localStorage.setItem(LIGHT_KEY, JSON.stringify(viewer.lighting));
 }
 
+/**
+ * The look of the part, or of the parts selected in an assembly, in the Render panel: the material, the finish and a
+ * color. Each is saved with the part (the part file, or the part inside the assembly), like the menus of the part.
+ */
+function appearanceRows(): HTMLElement[] {
+  type Target = { label: string; docs: PartDocument[]; apply: (c: PartLookChange) => void };
+  let target: Target | null = null;
+  if (asm.active) {
+    const t = asm.lookTarget();
+    if (t) target = { label: t.label, docs: t.parts.map((p) => p.doc), apply: (c) => asm.setPartsLook(t.parts.map((p) => p.id), c) };
+  } else if (!twodInView()) {
+    target = {
+      label: state.doc.name,
+      docs: [state.doc],
+      apply: (c) => {
+        edit(() => {
+          if (c.material !== undefined) state.doc.material = c.material ?? undefined;
+          if (c.finish !== undefined) state.doc.finish = c.finish === "machined" ? undefined : c.finish;
+          if (c.color !== undefined) state.doc.color = c.color ?? undefined;
+        });
+        renderPartInfo();
+        renderPanel();
+      },
+    };
+  }
+  const head = h("h4", {}, "Appearance");
+  if (!target) return [head, h("div", { class: "rp-note" }, asm.active ? "Select a part or a sub-assembly to set its material, finish and color." : "")];
+  const { docs, apply } = target;
+  // A value the parts share, or "mixed" when they differ.
+  const shared = <T,>(f: (d: PartDocument) => T): T | "mixed" => (docs.every((d) => f(d) === f(docs[0])) ? f(docs[0]) : "mixed");
+  const matName = shared((d) => d.material?.name ?? "");
+  const finish = shared((d) => d.finish ?? "machined");
+  const color = shared((d) => d.color ?? "");
+
+  const mat = h("select", { class: "matsel", "data-key": "render-material", title: "The material of the part: its look here, and its density for the mass" }) as HTMLSelectElement;
+  if (matName === "mixed") mat.append(h("option", { value: "mixed", selected: true, disabled: true }, "Mixed materials"));
+  mat.append(h("option", { value: "", selected: matName === "" }, "No material"), ...materialGroups((n) => matName === n));
+  if (matName && matName !== "mixed" && !ALL_MATERIALS.some((m) => m.name === matName)) mat.append(h("option", { value: matName, selected: true }, matName));
+  mat.addEventListener("change", () => {
+    const v = mat.value;
+    const known = ALL_MATERIALS.find((m) => m.name === v);
+    if (v === "") apply({ material: null });
+    else if (known) apply({ material: { name: v, density: known.density } });
+  });
+
+  const fin = h("select", { class: "matsel", "data-key": "render-finish", title: "The surface finish: how the part is drawn here (the mass and the shape are unchanged)" }) as HTMLSelectElement;
+  if (finish === "mixed") fin.append(h("option", { value: "mixed", selected: true, disabled: true }, "Mixed finishes"));
+  for (const f of FINISHES) fin.append(h("option", { value: f.id, selected: finish === f.id, title: f.note }, `${f.label} finish`));
+  fin.addEventListener("change", () => apply({ finish: fin.value as Finish }));
+
+  // The color: the color of the material and finish until one is chosen.
+  const d0 = docs[0];
+  const own = color !== "" && color !== "mixed";
+  const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
+  const shown = own ? color : hex(lookOf(d0.material?.name, d0.finish).color);
+  const pick = h("input", { type: "color", value: shown, "data-key": "render-color", title: "The color of the part here: an anodized or painted color" }) as HTMLInputElement;
+  // While the color is chosen, a single part shows it at once; the change is saved when the chooser closes.
+  pick.addEventListener("input", () => { if (!asm.active) viewer.setPartLook(lookOf(d0.material?.name, d0.finish, pick.value)); });
+  pick.addEventListener("change", () => apply({ color: pick.value }));
+  const reset = h("button", { class: "rp-link", type: "button", "data-key": "render-color-reset", title: "Go back to the color of the material and finish", onclick: () => apply({ color: null }) }, "Material color");
+  reset.hidden = color === "";
+  const colorNote = h("span", { class: "rp-muted" }, color === "mixed" ? "mixed" : own ? "" : "from material");
+
+  return [
+    head,
+    h("div", { class: "rp-target", title: target.label }, target.label),
+    mat,
+    fin,
+    h("div", { class: "rp-row" }, h("span", {}, "Color"), pick, colorNote, reset),
+  ];
+}
+
 /** The Render panel at the right of the view while Render is on: the lighting, its turn and color temperature, the
  *  exposure, the shadow on the ground and a picture of the view. */
 function renderPanel(): void {
@@ -2550,6 +2624,7 @@ function renderPanel(): void {
   shadow.addEventListener("change", () => toggleShadow(shadow.checked));
   el.replaceChildren();
   panelHead(el, { title: "Render", close: () => toggleQuickRender(false), closeTitle: "Leave the Render view (Shift+R)" });
+  el.append(...appearanceRows());
   el.append(
     h("h4", {}, "Lighting"),
     segControl(LIGHT_PRESETS.map((p) => [p.id, p.label, p.note] as const), preset, (p) => { setLighting(p); renderPanel(); }, { class: "rows", key: "light-preset" }),
@@ -3992,6 +4067,7 @@ const asm = new AssemblyUI({
   },
   refresh: () => renderAll(),
   changed: () => autosave(),
+  inspected: () => renderPanel(),
   saveAs,
   readFile: native?.read ? (path) => native.read!(path) : undefined,
   writeFile: native?.read ? async (path, text) => (await native.save({ defaultName: path, data: text, filters: [], filePath: path })) !== null : undefined,

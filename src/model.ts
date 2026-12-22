@@ -820,7 +820,7 @@ export type Feature =
   | PushPullFeature
   | ThreadFeature;
 
-export type Finish = "machined" | "polished" | "matte" | "black";
+export type Finish = "machined" | "polished" | "matte" | "black" | "painted";
 
 export interface Material {
   name: string;
@@ -854,6 +854,8 @@ export interface PartDocument {
   bodyNames?: Record<string, string>;
   /** The surface finish, for the quick render only: nothing about the shape or the mass. Machined if absent. */
   finish?: Finish;
+  /** The color of the part in the Render view, "#rrggbb" (an anodized or painted color): the color of the material if absent. */
+  color?: string;
   /**
    * What a parts list shows of the part besides its name and its part number (the part number is `drawing.number`,
    * which the title block shows too): a description, and the vendor of a bought part.

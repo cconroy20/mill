@@ -46,7 +46,7 @@ export type AsmAction =
   /** Select the parts as one set: the panel then sets one material and one finish for the set. */
   | { do: "select"; where: Where }
   | { do: "material"; where: Where; material: string | null }
-  | { do: "finish"; where: Where; finish: "machined" | "polished" | "matte" | "black" }
+  | { do: "finish"; where: Where; finish: "machined" | "polished" | "matte" | "black" | "painted" }
   | { do: "color"; where: Where; color: string }
   | { do: "delete"; where: Where }
   /** Put the parts under a new sub-assembly (named `name`, else "Sub-assembly N"), inside the sub-assembly they share, else at the top. */
@@ -301,7 +301,7 @@ export function assemblySystemPrompt(materials: string[]): string {
     '{"do":"hide","where":W}  {"do":"show","where":W}  {"do":"only","where":W} (show these, hide all others)  {"do":"showAll"}',
     '{"do":"select","where":W} (select the parts as one set, for the user to work on)',
     '{"do":"material","where":W,"material":"<a name from the material list, or null for none>"}',
-    '{"do":"finish","where":W,"finish":"machined|polished|matte|black"} (black means black anodized)',
+    '{"do":"finish","where":W,"finish":"machined|polished|matte|black|painted"} (black means anodized)',
     '{"do":"color","where":W,"color":"#rrggbb"}',
     '{"do":"delete","where":W}',
     '{"do":"group","where":W,"name":"optional name"}  (put the parts of W under a new sub-assembly, inside the sub-assembly they all share, else at the top; to put whole sub-assemblies under one, ask for the parts inside them)  {"do":"dissolve","group":"name of a sub-assembly"}  (its parts and sub-assemblies move up one level and the sub-assembly goes)',
