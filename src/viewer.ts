@@ -446,7 +446,6 @@ float markLines( float q, float pitch, float width ) {
         "#include <roughnessmap_fragment>",
         `#include <roughnessmap_fragment>
 	float markQ = vMarkS;
-	float markRow = 0.0;
 	// Across the marks, in the directions of the tangent and the bitangent: there the highlight stretches.
 	vec2 markDir = vec2( 1.0, 0.0 );
 	if ( vMarkOn > 1.5 ) {
@@ -455,30 +454,28 @@ float markLines( float q, float pitch, float width ) {
 		float across = vMarkS - ( row + 0.5 ) * 38.0;
 		float along = sqrt( max( 676.0 - across * across, 0.0 ) );
 		markQ = vMarkU - along;
-		markRow = markHash( row + 3.1 ) - 0.5;
-		markDir = normalize( vec2( across, max( along, 1.0 ) ) );
 	}
 	markQ += 0.04 * ( markNoise3( vMarkP * 0.11 ) - 0.5 );
 	float markWidth = fwidth( markQ );
 	float markDepth = 0.8 + 0.4 * markNoise3( vMarkP * 0.06 + 11.0 );
-	float marks = min( vMarkOn, 1.0 ) * markDepth * ( 0.55 * markLines( markQ, 0.25, markWidth ) + 0.45 * markLines( markQ + 31.7, 0.8, markWidth ) );
-	roughnessFactor = clamp( roughnessFactor * ( 1.0 + 0.25 * marks + 0.05 * markRow ), 0.04, 1.0 );
-	diffuseColor.rgb *= 1.0 + 0.025 * marks + 0.012 * markRow;`,
+	float marks = min( vMarkOn, 1.0 ) * markDepth * markLines( markQ, 0.2, markWidth );
+	roughnessFactor = clamp( roughnessFactor * ( 1.0 + 0.25 * marks ), 0.04, 1.0 );
+	diffuseColor.rgb *= 1.0 + 0.025 * marks;`,
       )
       .replace(
         "#include <lights_physical_fragment>",
         `#include <lights_physical_fragment>
 #ifdef USE_ANISOTROPY
-	// Faces with no tool marks (fillets, cones) shade evenly. On a face-milled flat the sheen turns with the arcs, and
-	// it turns at the edge between two rows of the cutter: kept faint, so that the edge does not read as a fold.
-	material.anisotropy *= min( vMarkOn, 1.0 ) * ( vMarkOn > 1.5 ? 0.3 : 1.0 );
+	// Faces with no tool marks (fillets, cones) and face-milled flats shade evenly: on a flat, a sheen that turned
+	// with the arcs of the cutter jumped at the edge between two rows and read as a broad stripe across the part.
+	material.anisotropy *= vMarkOn > 0.5 && vMarkOn < 1.5 ? 1.0 : 0.0;
 	material.alphaT = mix( pow2( material.roughness ), 1.0, pow2( material.anisotropy ) );
 	material.anisotropyT = tbn[ 0 ] * markDir.x + tbn[ 1 ] * markDir.y;
 	material.anisotropyB = tbn[ 1 ] * markDir.x - tbn[ 0 ] * markDir.y;
 #endif`,
       );
   };
-  mat.customProgramCacheKey = () => "mill-machined-6";
+  mat.customProgramCacheKey = () => "mill-machined-7";
   return mat;
 }
 
