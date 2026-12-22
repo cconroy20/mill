@@ -1137,4 +1137,7 @@ select:not([multiple]):disabled { opacity: 0.45; cursor: default; }
 #menu .light-menu { width: 236px; }
 #menu .light-menu .seg { display: grid; }
 #menu .light-menu .picture-row input[type="range"] { flex: 1; min-width: 0; width: auto; height: auto; padding: 0; border: 0; accent-color: var(--accent); }
-#menu .light-menu .light-turn { flex: none; width: 40px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+#menu .light-menu .light-turn { flex: none; width: 52px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+/* The color temperature slider shows its own scale: warm at the left, neutral in the middle, cool at the right. */
+#menu .light-menu .light-color input[type="range"] { -webkit-appearance: none; appearance: none; height: 6px; border-radius: 3px; background: linear-gradient(to right, #ffa154, #ffe3c4 36%, #fff 53%, #d6e3ff 78%, #b4cbff); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12); }
+#menu .light-menu .light-color input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%; background: #fff; border: 1px solid rgba(0, 0, 0, 0.25); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }

@@ -58,7 +58,7 @@ import {
 import { download, setHint, evalLength, evalNumber, exprNames, fmtArea, fmtLen, fmtLenUnit, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow, scrollHint, setLengthUnit } from "./util.ts";
 import type { LengthUnit } from "./util.ts";
 import { segControl } from "./panel.ts";
-import { LIGHT_PRESETS, type LightPreset } from "./lighting.ts";
+import { LIGHT_PRESETS, MAX_K, MIN_K, NEUTRAL_K, type LightPreset } from "./lighting.ts";
 import { busyCovered, busyKernel } from "./busy.ts";
 import { newShapesState } from "./shapesui.ts";
 import { groundOf } from "./ground.ts";
@@ -200,7 +200,7 @@ const viewer = new Viewer($("canvas"));
 if (localStorage.getItem("mill-shadow") === "0") viewer.setGroundShadow(false);
 try {
   const light = JSON.parse(localStorage.getItem("mill-light") ?? "null");
-  if (light) viewer.setLighting(light.preset, Number(light.turn) || 0);
+  if (light) viewer.setLighting(light.preset, Number(light.turn) || 0, Number(light.kelvin) || NEUTRAL_K);
 } catch {
   // A lighting that cannot be read leaves the studio.
 }
@@ -2510,18 +2510,18 @@ function toggleQuickRender(on = !viewer.quickRender): void {
 
 /** The lighting of the Render view, kept for the next session. */
 const LIGHT_KEY = "mill-light";
-function setLighting(preset: LightPreset, turn?: number): void {
-  viewer.setLighting(preset, turn);
+function setLighting(preset: LightPreset, turn?: number, kelvin?: number): void {
+  viewer.setLighting(preset, turn, kelvin);
   localStorage.setItem(LIGHT_KEY, JSON.stringify(viewer.lighting));
 }
 
-/** The Lighting menu over the Lighting button: four set-ups and a turn of the light about the part. */
+/** The Lighting menu over the Lighting button: four set-ups, a turn of the light about the part and its color temperature. */
 export function lightMenu(): void {
   const menu = $("menu");
   if (!menu.hidden && menu.dataset.owner === "light") return closeMenu();
   menu.dataset.owner = "light";
   const draw = (): void => {
-    const { preset, turn } = viewer.lighting;
+    const { preset, turn, kelvin } = viewer.lighting;
     const slider = h("input", { type: "range", min: "-180", max: "180", step: "5", value: String(turn), "data-key": "light-turn", title: "Turn the light about the part, to move a highlight or the shadow" }) as HTMLInputElement;
     const shown = h("span", { class: "light-turn" }, `${turn}°`);
     slider.addEventListener("input", () => {
@@ -2529,6 +2529,13 @@ export function lightMenu(): void {
       shown.textContent = `${viewer.lighting.turn}°`;
     });
     slider.addEventListener("dblclick", () => { setLighting(viewer.lighting.preset, 0); draw(); });
+    const warm = h("input", { type: "range", min: String(MIN_K), max: String(MAX_K), step: "100", value: String(kelvin), "data-key": "light-kelvin", title: "The color temperature of the light: warm to the left, cool to the right. Double-click for neutral." }) as HTMLInputElement;
+    const kshown = h("span", { class: "light-turn" }, `${kelvin} K`);
+    warm.addEventListener("input", () => {
+      setLighting(viewer.lighting.preset, undefined, Number(warm.value));
+      kshown.textContent = `${viewer.lighting.kelvin} K`;
+    });
+    warm.addEventListener("dblclick", () => { setLighting(viewer.lighting.preset, undefined, NEUTRAL_K); draw(); });
     menu.replaceChildren(
       h(
         "div",
@@ -2536,6 +2543,7 @@ export function lightMenu(): void {
         h("div", { class: "picture-title" }, "Lighting"),
         segControl(LIGHT_PRESETS.map((p) => [p.id, p.label, p.note] as const), preset, (p) => { setLighting(p); draw(); }, { class: "rows", key: "light-preset" }),
         h("label", { class: "picture-row" }, h("span", {}, "Turn"), slider, shown),
+        h("label", { class: "picture-row light-color" }, h("span", {}, "Color"), warm, kshown),
       ),
     );
   };

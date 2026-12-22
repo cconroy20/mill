@@ -1,6 +1,6 @@
 // 3D viewport: renders the part, handles the camera, and picks faces, edges and planes.
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import { keyFrom, RIGS, rigScene, type LightPreset } from "./lighting.ts";
+import { kelvinTint, keyFrom, MAX_K, MIN_K, NEUTRAL_K, RIGS, rigScene, type LightPreset } from "./lighting.ts";
 import * as THREE from "three";
 import { MeshBVH, acceleratedRaycast } from "three-mesh-bvh";
 import { MeshoptSimplifier } from "meshoptimizer";
@@ -601,10 +601,11 @@ export class Viewer {
   private hemi!: THREE.HemisphereLight;
   /** The surroundings that faces reflect: a light room for working, and the room of each lighting of the Render view. */
   private roomEnv: THREE.Texture | null = null;
-  private rigEnvs = new Map<LightPreset, THREE.Texture>();
+  private rigEnvs = new Map<string, THREE.Texture>();
   /** The lighting of the Render view, and its turn about the vertical in degrees. */
   private lightPreset: LightPreset = "studio";
   private lightTurn = 0;
+  private lightK = NEUTRAL_K;
   private lamps: THREE.DirectionalLight[] = [];
   private keyLight = new THREE.DirectionalLight(0xffffff, 1.5);
   /**
@@ -2263,10 +2264,12 @@ export class Viewer {
     const rig = RIGS[this.lightPreset];
     // The lamps beside the eye dim to a fill, so that the lamp fixed in the scene shapes the part and the shadow reads.
     this.lamps.forEach((l, k) => (l.intensity = LAMPS[k] * (showy ? rig.fill : 1)));
-    this.hemi.color.set(showy ? rig.sky[0] : 0xffffff);
-    this.hemi.groundColor.set(showy ? rig.sky[1] : 0xb4bcc7);
+    const tint = kelvinTint(this.lightK);
+    this.lamps.forEach((l) => l.color.set(0xffffff).multiply(showy ? tint : WHITE));
+    this.hemi.color.set(showy ? rig.sky[0] : 0xffffff).multiply(showy ? tint : WHITE);
+    this.hemi.groundColor.set(showy ? rig.sky[1] : 0xb4bcc7).multiply(showy ? tint : WHITE);
     this.hemi.intensity = showy ? rig.sky[2] : SKY;
-    this.keyLight.color.set(rig.key.color);
+    this.keyLight.color.set(rig.key.color).multiply(tint);
     this.keyLight.intensity = rig.key.intensity;
     this.keyLight.shadow.radius = this.glassLight.shadow.radius = rig.key.blur;
     (this.ground.material as THREE.ShadowMaterial).opacity = rig.shadow;
@@ -2277,32 +2280,41 @@ export class Viewer {
     this.renderer.toneMappingExposure = showy ? rig.exposure : 1;
   }
 
-  /** The room of a lighting as an environment map, made once. */
+  /** The room of a lighting at the color temperature in force as an environment map. The last few are kept. */
   private rigEnv(preset: LightPreset): THREE.Texture {
-    let t = this.rigEnvs.get(preset);
-    if (!t) {
+    const key = `${preset}:${this.lightK}`;
+    let t = this.rigEnvs.get(key);
+    if (t) {
+      this.rigEnvs.delete(key); // most recent last
+    } else {
       const pmrem = new THREE.PMREMGenerator(this.renderer);
-      t = pmrem.fromScene(rigScene(RIGS[preset]), 0.02).texture;
+      t = pmrem.fromScene(rigScene(RIGS[preset], kelvinTint(this.lightK)), 0.02).texture;
       pmrem.dispose();
-      this.rigEnvs.set(preset, t);
+      for (const [k, old] of this.rigEnvs) {
+        if (this.rigEnvs.size < 6) break;
+        if (old !== this.scene.environment) { old.dispose(); this.rigEnvs.delete(k); }
+      }
     }
+    this.rigEnvs.set(key, t);
     return t;
   }
 
-  /** Choose the lighting of the Render view and its turn about the vertical, in degrees. */
-  setLighting(preset: LightPreset, turn = this.lightTurn): void {
+  /** Choose the lighting of the Render view, its turn about the vertical in degrees and its color temperature in kelvin. */
+  setLighting(preset: LightPreset, turn = this.lightTurn, kelvin = this.lightK): void {
     if (!RIGS[preset]) preset = "studio";
     turn = ((((turn + 180) % 360) + 360) % 360) - 180;
-    if (preset === this.lightPreset && turn === this.lightTurn) return;
+    kelvin = Number.isFinite(kelvin) ? Math.round(Math.min(MAX_K, Math.max(MIN_K, kelvin)) / 100) * 100 : NEUTRAL_K;
+    if (preset === this.lightPreset && turn === this.lightTurn && kelvin === this.lightK) return;
     this.lightPreset = preset;
     this.lightTurn = turn;
+    this.lightK = kelvin;
     this.applyLighting();
     this.shadowStale = true;
     this.needsRender = true;
   }
 
-  get lighting(): { preset: LightPreset; turn: number } {
-    return { preset: this.lightPreset, turn: this.lightTurn };
+  get lighting(): { preset: LightPreset; turn: number; kelvin: number } {
+    return { preset: this.lightPreset, turn: this.lightTurn, kelvin: this.lightK };
   }
 
   /** Aim the shadow lamp at the model and lay the floor under the lowest point. */

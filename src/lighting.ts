@@ -9,7 +9,7 @@ export const LIGHT_PRESETS: { id: LightPreset; label: string; note: string }[] =
   { id: "studio", label: "Studio", note: "A gray room with a soft box overhead and strips at the sides: clear contrast on metals" },
   { id: "soft", label: "Soft", note: "A bright room with large lights: low contrast and a light shadow, for documents" },
   { id: "dramatic", label: "Dramatic", note: "A dark room with one strong light from the side: deep shadows and bright edges" },
-  { id: "daylight", label: "Daylight", note: "Blue sky, pale ground and a low sun: a crisp shadow and warm light" },
+  { id: "daylight", label: "Daylight", note: "A clear sky, pale ground and a low sun: a crisp shadow and warm light" },
 ];
 
 /** A panel of light in the room: width, height, brightness, where it stands and the point it faces. */
@@ -73,22 +73,47 @@ export const RIGS: Record<LightPreset, LightRig> = {
     exposure: 1,
   },
   daylight: {
-    room: { zenith: 0xa9c1dd, horizon: 0xeceff1, ground: 0x8d8678 },
+    room: { zenith: 0xdadcdf, horizon: 0xeff0f1, ground: 0x96928b },
     panels: [[2.2, 2.2, 9, [-11, -9, 10], [0, 0, 0], 0xfff3df]], // the sun, low and warm, where the key lamp is
     key: { from: [-0.8, -0.65, 0.75], color: 0xfff1dc, intensity: 2.6, blur: 1.5 },
-    sky: [0xd3e4ff, 0xa79e8f, 0.6],
+    sky: [0xf2f3f5, 0xa29c92, 0.6],
     fill: 0.15,
     shadow: 0.36,
     exposure: 1,
   },
 };
 
-/** The room of a set-up as a scene, for the environment map. */
-export function rigScene(rig: LightRig): THREE.Scene {
+/** The color temperature at which the lights keep the colors of their set-up, in kelvin. */
+export const NEUTRAL_K = 6500;
+export const MIN_K = 2500;
+export const MAX_K = 10000;
+
+/** The color of a black body at `k` kelvin, in linear sRGB (after Tanner Helland's fit to the Planck colors). */
+function blackBody(k: number): THREE.Color {
+  const t = k / 100;
+  const r = t <= 66 ? 255 : 329.698727446 * Math.pow(t - 60, -0.1332047592);
+  const g = t <= 66 ? 99.4708025861 * Math.log(t) - 161.1195681661 : 288.1221695283 * Math.pow(t - 60, -0.0755148492);
+  const b = t >= 66 ? 255 : t <= 19 ? 0 : 138.5177312231 * Math.log(t - 10) - 305.0447927307;
+  const c = (v: number) => Math.min(255, Math.max(0, v)) / 255;
+  return new THREE.Color().setRGB(c(r), c(g), c(b), THREE.SRGBColorSpace);
+}
+
+/** The tint that turns the lights from NEUTRAL_K to `k` kelvin: white at NEUTRAL_K, the brightness held. The tint is
+ *  half that of a black body, as a camera that partly corrects its white balance would see it, so that a metal at the
+ *  ends of the range still looks like the same metal. */
+export function kelvinTint(k: number): THREE.Color {
+  const w = blackBody(NEUTRAL_K), c = blackBody(k);
+  const t = new THREE.Color(c.r / w.r, c.g / w.g, c.b / w.b).lerp(new THREE.Color(1, 1, 1), 0.5);
+  const lum = 0.2126 * t.r + 0.7152 * t.g + 0.0722 * t.b;
+  return t.multiplyScalar(1 / lum);
+}
+
+/** The room of a set-up as a scene, for the environment map, with every color multiplied by `tint`. */
+export function rigScene(rig: LightRig, tint = new THREE.Color(1, 1, 1)): THREE.Scene {
   const scene = new THREE.Scene();
   const geom = new THREE.SphereGeometry(20, 48, 24);
   if ("color" in rig.room) {
-    scene.add(new THREE.Mesh(geom, new THREE.MeshBasicMaterial({ color: rig.room.color, side: THREE.BackSide })));
+    scene.add(new THREE.Mesh(geom, new THREE.MeshBasicMaterial({ color: new THREE.Color(rig.room.color).multiply(tint), side: THREE.BackSide })));
   } else {
     // A sky: the zenith color overhead, the horizon color low down, the ground below the horizon.
     const { zenith, horizon, ground } = rig.room;
@@ -101,6 +126,7 @@ export function rigScene(rig: LightRig): THREE.Scene {
       const up = pos.getY(i) / 20;
       if (up >= 0) c.copy(hz).lerp(z, Math.pow(up, 0.6));
       else c.copy(hz).lerp(g, Math.min(1, -up * 6));
+      c.multiply(tint);
       colors.set([c.r, c.g, c.b], 3 * i);
     }
     geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
@@ -109,8 +135,8 @@ export function rigScene(rig: LightRig): THREE.Scene {
     scene.add(sky);
   }
   for (const [w, h, power, at, look, color] of rig.panels) {
-    const tint = new THREE.Color(color ?? 0xffffff).multiplyScalar(power);
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: tint, side: THREE.DoubleSide }));
+    const lamp = new THREE.Color(color ?? 0xffffff).multiply(tint).multiplyScalar(power);
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: lamp, side: THREE.DoubleSide }));
     m.position.set(...at);
     m.lookAt(...look);
     scene.add(m);
