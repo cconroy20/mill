@@ -2505,6 +2505,7 @@ function sectionRange(axis: Section["axis"]): [number, number] {
 function toggleQuickRender(on = !viewer.quickRender): void {
   viewer.setQuickRender(on);
   $("renderbtn").classList.toggle("on", on);
+  if (asm.active) asm.renderViewChanged();
   renderPanel();
 }
 

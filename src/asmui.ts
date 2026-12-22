@@ -443,6 +443,8 @@ export class AssemblyUI {
   private listReport: { file: string; plan: MaterialPlan; columns: PartsList["columns"]; changed: number } | null = null;
   /** The Part Info panel of the selected part: open until closed with the button or the panel's ✕, then shut until opened again. */
   infoOpen = true;
+  /** Part Info in the Render view: shut until the Part Info button opens it, so the panels leave the picture in view. */
+  infoInRender = false;
   /** The hardware panel, and the choice the panel shows. */
   showHardware = false;
   /** Seconds the last drawing of the whole assembly took. */
@@ -4415,6 +4417,11 @@ export class AssemblyUI {
     this.render();
   }
 
+  /** The Part Info panel is open: in the Render view only once the button has opened it there. */
+  private infoShown(): boolean {
+    return this.deps.viewer.quickRender ? this.infoInRender : this.infoOpen;
+  }
+
   /** The Part Info button: show or hide the panel of the selected part. The part stays selected. */
   toggleInfo(): void {
     if (this.deps.measuring()) {
@@ -4422,7 +4429,14 @@ export class AssemblyUI {
       this.deps.toggleMeasure();
       return;
     }
-    this.infoOpen = !this.infoOpen;
+    if (this.deps.viewer.quickRender) this.infoInRender = !this.infoInRender;
+    else this.infoOpen = !this.infoOpen;
+    this.render();
+  }
+
+  /** The Render view turned on or off: Part Info follows (shut in Render until opened), and the next Render starts shut. */
+  renderViewChanged(): void {
+    this.infoInRender = false;
     this.render();
   }
 
@@ -4884,7 +4898,7 @@ export class AssemblyUI {
       tb("list", "Parts List", "The parts list: each distinct part with count, material and mass, and a CSV file of the list", () => this.toggleBom(), { active: this.showBom, disabled: !this.asm!.instances.length }),
       Object.assign(tb("palette", "Colors", "The colors of the parts. Each palette keeps the parts distinguishable with red-green color blindness. By kind: aluminum, stainless hardware and black bought parts. Clay: one gray, to show form. One color: all the parts in one color of the palette", () => this.toggleColors()), { id: "colorsbtn" }),
       sep(),
-      tb("info", "Part Info", "The panel of the selected part: size, volume, material, mass and place. Edit at the foot of the panel opens the part with the part tools (double-click, or Enter)", () => this.toggleInfo(), { active: has && this.infoOpen && !this.deps.measuring(), disabled: !has }),
+      tb("info", "Part Info", "The panel of the selected part: size, volume, material, mass and place. Edit at the foot of the panel opens the part with the part tools (double-click, or Enter)", () => this.toggleInfo(), { active: has && this.infoShown() && !this.deps.measuring(), disabled: !has }),
     );
   }
 
@@ -6170,10 +6184,16 @@ export class AssemblyUI {
       if (focus) el.querySelector<HTMLInputElement>(`input[data-key="${focus}"]`)?.focus();
       return;
     }
+    // In the Render view a click selects for the Render panel; Part Info opens only from its button.
+    if ((this.multi || this.selectedGroup || inst) && this.deps.viewer.quickRender && !this.infoInRender) {
+      el.classList.remove("show");
+      this.deps.viewer.rightInset = 0;
+      return;
+    }
     if (this.multi) return this.renderMultiInspector(el);
     const group = this.selectedGroup === HARDWARE_SET ? { id: HARDWARE_SET, name: "Hardware" } : this.selectedGroup === PURCHASED ? { id: PURCHASED, name: "Purchased parts" } : this.selectedGroup === FOUND_SET ? { id: FOUND_SET, name: this.found?.label ?? "" } : asm.groups?.find((g) => g.id === this.selectedGroup);
     if (group && !inst) return this.renderGroupInspector(el, group);
-    if (!inst || !part || !this.infoOpen) {
+    if (!inst || !part || !this.infoShown()) {
       el.classList.remove("show");
       this.deps.viewer.rightInset = 0;
       return;

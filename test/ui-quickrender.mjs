@@ -363,8 +363,13 @@ await step("in an assembly the colors of the render come from the materials, whi
   assert.equal(placed[1].color, "#969a9d");
   assert.notEqual(placed[1].color, colors[1]);
   await shot("quickrender-assembly");
-  // The material of a part is set from the Part Info panel, with no need to open the part.
+  // In the Render view a click selects the part for the Render panel, and Part Info stays shut; the Part Info
+  // button opens the panel. The material of a part is set there, with no need to open the part.
   await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances[1].id); }); await settle(300);
+  assert.equal(await page.isVisible("#inspector"), false);
+  assert.equal(await page.textContent("#renderpanel .rp-target"), "plain");
+  await page.click('button[data-tool="Part Info"]'); await settle(300);
+  assert.equal(await page.isVisible("#inspector"), true);
   await page.selectOption('#inspector select[data-key="material"]', "Brass 360"); await settle(500);
   assert.equal(await st("a.asm.parts[1].doc.material.name"), "Brass 360");
   assert.equal(await st("'#' + [...v.placed.values()][1].color.getHexString()"), "#c9a64f");
@@ -388,7 +393,14 @@ await step("in an assembly the colors of the render come from the materials, whi
   assert.equal(await st("a.asm.parts[1].doc.material"), undefined);
   await page.evaluate(() => window.mill.asm.select(null)); await settle(200);
   assert.match(await page.textContent("#renderpanel"), /Select a part/);
+  // Part Info, opened in this Render, is shut again in the next one; the working view shows it as before.
   await page.click("#renderbtn"); await settle(400);
+  await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances[1].id); }); await settle(300);
+  assert.equal(await page.isVisible("#inspector"), true);
+  await page.click("#renderbtn"); await settle(400);
+  assert.equal(await page.isVisible("#inspector"), false);
+  await page.click("#renderbtn"); await settle(400);
+  await page.evaluate(() => window.mill.asm.select(null)); await settle(200);
   const back = await st("[...v.placed.values()].map((o) => ({ lines: !!o.lines, color: '#' + o.color.getHexString() }))");
   assert.equal(back.every((p) => p.lines), true);
   assert.deepEqual(back.map((p) => p.color), colors);
