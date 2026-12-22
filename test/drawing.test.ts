@@ -776,8 +776,9 @@ test("a new drawing draws the fewest views that call out the part; a drawing wit
     ...more,
   ];
   const parts: [string, any[], string][] = [
-    // The top view places the holes and the front view gives the height, for a plate and for a block.
-    ["plate", holeFeatures(6), "front,top,iso"],
+    // The top view places the holes and the front view gives the height, for a plate and for a block. The plate, 6 mm
+    // thick on 50 mm, is flat: its two views show all there is, with no isometric view.
+    ["plate", holeFeatures(6), "front,top"],
     ["block", holeFeatures(30), "front,top,iso"],
     // A hole along x: the right view shows the hole round and the width of the plate.
     ["side hole", plate([
@@ -1209,8 +1210,9 @@ test("sheets: the views spread over two sheets at a larger scale, each view on o
   for (const v of viewsOn(second).filter((n) => n !== "iso")) assert.ok(texts(second.prims, "TITLE").includes(`${v.toUpperCase()} VIEW`), `${v} view labeled`);
   assert.deepEqual(gapsOf(inv, two.cover).map((g) => g.id), gapsOf(inv, one.cover).map((g) => g.id), "the check sees all the sheets");
   // A view put on a sheet by hand stays there; at one scale the sheets carry the dimensions of one sheet, each once.
-  const fixed = drawingSheet(eng.body, meta, { ...fresh, scale: 1 }, inv);
-  const pinned = drawingSheet(eng.body, meta, { ...fresh, scale: 1, sheetCount: 2, onSheet: { right: 2, iso: 1 } }, inv);
+  // (On a B sheet, where the front and top views fit together beside their datum symbols.)
+  const fixed = drawingSheet(eng.body, meta, { ...fresh, scale: 1, sheet: "B" }, inv);
+  const pinned = drawingSheet(eng.body, meta, { ...fresh, scale: 1, sheet: "B", sheetCount: 2, onSheet: { right: 2, iso: 1 } }, inv);
   assert.deepEqual(viewsOn(pinned.more![0]), ["right"]);
   assert.ok(texts(pinned.more![0].prims, "TITLE").includes("RIGHT VIEW"));
   assert.ok(!texts(pinned.prims, "TITLE").some((t) => t.endsWith(" VIEW")), "views in projection with the front view have no label");

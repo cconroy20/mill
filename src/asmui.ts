@@ -108,7 +108,7 @@ import type { DrawingItem } from "./drawingui.ts";
 import type { AsmSheetInfo, PartMeta } from "./drawing.ts";
 import type { PurchaseRules } from "./purchased.ts";
 import { partDrawingMeta } from "./partmeta.ts";
-import { asmDrawingOf, drawingOf, DRAWING_MAX_PARTS, DRAWING_MAX_PLACED, drawingTooLarge, emptyDocument, legacyKey, MISSING_GEOMETRY, newId, nextName, partProblem } from "./model.ts";
+import { asmDrawingOf, drawingOf, resetDrawingOf, DRAWING_MAX_PARTS, DRAWING_MAX_PLACED, drawingTooLarge, emptyDocument, legacyKey, MISSING_GEOMETRY, newId, nextName, partProblem } from "./model.ts";
 import type { DrawingSettings, Finish, HoleFeature, ImportFeature, PartDocument, V3 } from "./model.ts";
 import { matchHoles } from "./holematch.ts";
 import type { HoleSpec, KnownThread } from "./holematch.ts";
@@ -4222,7 +4222,20 @@ export class AssemblyUI {
   private drawTurn(built: BuildResult, quat: Quat): Quat | undefined {
     const was = this.drawTurns.get(built);
     if (was && was.quat.every((x, k) => x === quat[k])) return was.turn;
-    const turn = drawingTurn(quat, built.faces) ?? undefined;
+    const pos = built.mesh?.positions;
+    // The width of the part along a direction of its own frame, from the vertices of its mesh.
+    const extent = pos && pos.length >= 3
+      ? (d: V3) => {
+          let lo = Infinity, hi = -Infinity;
+          for (let i = 0; i < pos.length; i += 3) {
+            const x = pos[i] * d[0] + pos[i + 1] * d[1] + pos[i + 2] * d[2];
+            if (x < lo) lo = x;
+            if (x > hi) hi = x;
+          }
+          return hi - lo;
+        }
+      : undefined;
+    const turn = drawingTurn(quat, built.faces, extent) ?? undefined;
     this.drawTurns.set(built, { quat: [...quat], turn });
     return turn;
   }
@@ -4377,6 +4390,10 @@ export class AssemblyUI {
     const name = owner.name.replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
     const saved = () => (owner.group ? owner.group.drawing : asm.drawing);
     const parts = (s: DrawingSettings) => this.drawingParts(groupId, s).map((p) => p.ref);
+    const drawnParts = () => {
+      const ids = new Set((groupId === undefined ? asm.instances : groupInstances(asm, groupId)).map((i) => i.part));
+      return asm.parts.filter((p) => ids.has(p.id) && p.doc.drawing);
+    };
     let stepped = false;
     openDrawingDialog({
       settings: () => asmDrawingOf(saved()),
@@ -4394,6 +4411,23 @@ export class AssemblyUI {
       pdf: async (s) => (await this.deps.kernel.asmDrawing(refs(s), meta(s), "pdf", s, parts(s))) as ArrayBuffer,
       dxf: async (s) => (await this.deps.kernel.asmDrawing(refs(s), meta(s), "dxf", s, parts(s))) as string,
       parts: (s) => this.drawingPages(groupId, s).map((pg) => ({ id: pg.part.id, label: pg.label })),
+      // The drawings saved with the parts placed in the drawing, hidden or not: Reset all sets them back to new ones.
+      partDrawings: {
+        count: () => drawnParts().length,
+        reset: () => {
+          const list = drawnParts();
+          if (!list.length || this.asm !== asm) return 0;
+          if (!stepped) this.checkpoint();
+          stepped = true;
+          const fresh = this.newPartDrawing(asmDrawingOf(saved()));
+          // New documents, as a save from the dialog makes: the steps of undo keep the old ones.
+          for (const part of list) part.doc = { ...part.doc, drawing: resetDrawingOf(fresh, part.doc.drawing!) };
+          this.dirty = true;
+          forget();
+          this.deps.changed();
+          return list.length;
+        },
+      },
       // The drawing of a part, edited in the same window: kept with the part, so the part's own drawing window, a
       // linked part file and the next drawing of the assembly all have the change.
       partHost: (id) => {

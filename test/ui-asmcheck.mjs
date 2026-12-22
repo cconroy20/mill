@@ -341,6 +341,33 @@ await step("the drawing of the assembly opens in the drawing dialog: one isometr
   assert.equal(await st("a.asm.drawing.items !== undefined"), true);
 });
 
+await step("Reset drawing, from the drawing of a part: Reset this part, or Reset all with the drawing of the assembly; one step of undo", async () => {
+  const waitPreview = async () => { await settle(250); await page.waitForFunction(() => document.querySelector("#drawprev svg") && !/^(Updating|Drawing the views)/.test(document.querySelector("#drawstatus")?.textContent ?? ""), null, { timeout: 120000 }); };
+  const before = await st("JSON.stringify([a.asm.drawing, a.asm.parts.map((p) => p.doc.drawing ?? null)])");
+  assert.ok(await st("a.asm.drawing.flags.length") > 0);
+  await page.click('#filebtns [data-tool="Export"]'); await settle(200);
+  await page.locator("#menu button", { hasText: "Drawing" }).click();
+  await page.waitForSelector("#drawdlg", { timeout: 120000 });
+  await waitPreview();
+  await page.selectOption("#dd-partpage", { label: "2. Bar" }); await waitPreview();
+  await page.check("#dd-bottom"); await waitPreview();
+  assert.equal(await st("a.asm.parts.find((p) => p.name === 'Bar').doc.drawing.views.bottom"), true);
+  await page.click("#dd-resetall");
+  assert.match(await page.textContent("#dd-resetask"), /Reset all does the same to the assembly drawing and to the one part drawing/);
+  assert.equal(await page.textContent("#dd-resetyes"), "Reset this part");
+  await shot("asmcheck-2e-resetask");
+  await page.click("#dd-resetallyes"); await waitPreview();
+  const bar = await st("a.asm.parts.find((p) => p.name === 'Bar').doc.drawing");
+  assert.equal(bar.number, "MA-0200", "the part number stays");
+  assert.equal(bar.views.bottom, false);
+  assert.equal(await page.isChecked("#dd-bottom"), false, "the panel shows the drawing of the bar as reset");
+  assert.equal(await st("a.asm.drawing.flags.length"), 0, "the drawing of the assembly is reset too");
+  assert.equal(await st("a.asm.drawing.items"), undefined);
+  await page.click("#dd-close"); await settle(200);
+  await page.keyboard.press("Meta+z"); await quiet();
+  assert.equal(await st("JSON.stringify([a.asm.drawing, a.asm.parts.map((p) => p.doc.drawing ?? null)])"), before, "one undo takes back the reset and the change before it");
+});
+
 await step("an item drawn again on a sheet of its own, a section that cuts each part on its own, and the isometric view exploded, each set in the parts list of the drawing dialog", async () => {
   const waitPreview = async () => { await settle(250); await page.waitForFunction(() => document.querySelector("#drawprev svg") && !/^(Updating|Drawing the views)/.test(document.querySelector("#drawstatus")?.textContent ?? ""), null, { timeout: 120000 }); };
   const svgText = () => page.evaluate(() => [...document.querySelectorAll("#drawprev svg text")].map((t) => t.textContent));
@@ -519,7 +546,7 @@ await step("File > Open on a STEP file with several solids opens an assembly in 
   assert.equal(await st("m.tabs.list().find((t) => t.active).kind"), "assembly");
 });
 
-await step("the drawing of a part from a STEP assembly shows the part as it sits, turned the least to square it with the views", async () => {
+await step("the drawing of a part from a STEP assembly squares the part with the views, its long side across the sheet and its broad face toward the front view", async () => {
   // A plate standing on edge in its own frame (drawn on YZ: 80 along y, 50 along z, 12 thick), placed 10 degrees off flat.
   const edge = { format: "mill-part", version: 1, name: "Edge", units: "mm", features: [
     { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "YZ" }, profiles: [{ type: "rect", x: 0, y: 0, w: 80, h: 50 }] },
@@ -558,8 +585,11 @@ await step("the drawing of a part from a STEP assembly shows the part as it sits
       drawn: sheet.prims.length > 0,
     };
   });
-  // The part keeps the frame of the file. The drawing lays the broad face flat and keeps the long side along y.
-  assert.deepEqual(got, { types: ["import"], broad: [0, 0, 1], side: [1, 0, 0], angle: 10, drawn: true });
+  // The part keeps the frame of the file. The drawing turns the broad face toward the front view (into the sheet, y)
+  // and the 80 mm side across the sheet, leaving the 50 mm side up (z).
+  assert.ok(got.angle > 10, `turned from the placement: ${got.angle}`);
+  delete got.angle;
+  assert.deepEqual(got, { types: ["import"], broad: [0, 1, 0], side: [0, 0, 1], drawn: true });
 });
 
 await finish();

@@ -783,6 +783,8 @@ function calloutLines(lines: string[], ov: DimOverride | undefined, st: DrawingS
 // ---------- geometric tolerancing (ASME Y14.5) ----------
 
 const FH = 2 * CAP * TEXT_H; // a feature control frame and the box of a datum feature symbol: twice the capitals
+/** Paper room beside a view for a datum feature symbol by itself: the shortest leader, the box and a gap. */
+const DATUM_ROOM = 4 + FH + 2;
 const DT_B = 3; // the triangle of a datum feature symbol: base
 const DT_H = 2.6; // and height
 const DT_STEM = 1.5; // from the triangle of a symbol hung on a frame or a shoulder to the box
@@ -3099,6 +3101,14 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       out[v] = {} as Record<Side, number>;
       const rg = rangeOf(v, ext);
       for (const sd of SIDES) out[v][sd] = sideDepth(stacks[v][sd], (sd === "top" || sd === "bottom" ? rg.u : rg.v)[0], st, s, sd === "top" || sd === "bottom");
+      // Room beside a view for the datum feature symbol of a face the view shows edge-on, which would otherwise run off
+      // the sheet when the view stands at its edge.
+      for (const d of gd?.datums ?? []) {
+        if (d.at === undefined) continue;
+        const m = AXMAP[v];
+        const sd: Side | null = m.u[0] === d.axis ? (m.u[1] > 0 ? "left" : "right") : m.v[0] === d.axis ? (m.v[1] > 0 ? "bottom" : "top") : null;
+        if (sd) out[v][sd] = Math.max(out[v][sd], DATUM_ROOM);
+      }
     }
     return out;
   };
@@ -3201,8 +3211,10 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
         }
         return;
       }
-      // The first sheet carries a projected view, unless each was put on another sheet by hand.
+      // The first sheet carries a projected view, unless each was put on another sheet by hand; the front view, unless
+      // it was.
       if (anyOrtho && !a.includes(0) && drawn.some((v) => pinOf(v) === undefined)) return;
+      if (fi >= 0 && a[fi] !== 0 && pinOf("front") === undefined) return;
       const plans: Plan[] = [];
       let bad = 0;
       for (let k = 0; k < N; k++) {
@@ -4491,7 +4503,8 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
             if (best && cost >= best.cost) continue;
             for (const o of c.texts) {
               if (textHits.some((b) => boxesHit(b, o.box))) cost += o.title ? 30 : 10;
-              else if (segHitsBox(cand.p0, p1, inflate(o.box, 0.4)) || (!opt.term && segHitsBox(p1, p2, inflate(o.box, 0.4)))) cost += o.title ? 20 : 6;
+              // A leader through text makes the text unreadable: worse than crossing a dimension line (LAYER_COST).
+              else if (segHitsBox(cand.p0, p1, inflate(o.box, 0.4)) || (!opt.term && segHitsBox(p1, p2, inflate(o.box, 0.4)))) cost += o.title ? 20 : 12;
             }
             // Text inside a hole, slot or pocket is worse than text over the plain part, which is worse than text outside.
             const pts: V2[] = [[(tbx.x0 + tbx.x1) / 2, (tbx.y0 + tbx.y1) / 2], [tbx.x0, tbx.y0], [tbx.x1, tbx.y0], [tbx.x0, tbx.y1], [tbx.x1, tbx.y1]];
@@ -6203,6 +6216,20 @@ export interface AsmViews {
   iso?: any;
 }
 
+/** A part is flat, nearly a plate, when its thinnest side is at most this share of its next side. */
+const FLAT = 0.135;
+
+/** True for a flat part (see FLAT), from the box of the solid. */
+function isFlat(body: any): boolean {
+  try {
+    const [lo, hi] = body.boundingBox.bounds as [V3, V3];
+    const e = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]].sort((a, b) => a - b);
+    return e[1] > 0 && e[0] <= FLAT * e[1];
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The time the choice of views may take, in milliseconds: past it, a new drawing takes the views of the settings. The
  * tests lift the limit, so that a slow machine chooses as a fast one does.
@@ -6214,7 +6241,9 @@ export const CHOOSE_LIMIT = { ms: 8000 };
  * found by laying the sheet out with each choice. The front view is always drawn. The view that leaves the fewest
  * items missing joins next (top, right, left, bottom, back on a tie), until no view leaves fewer; a view the others
  * make needless then goes. A blind hole whose depth no view gives gets a section through its axis. A part with faces
- * the check cannot judge (curved or sloped many ways) keeps the top and right views. The isometric view stays as set.
+ * the check cannot judge (curved or sloped many ways) keeps the top and right views. The isometric view stays as set,
+ * but a flat part (its thinnest side at most FLAT of the next) is drawn without one, and with the front view alone to
+ * start from: its views show all there is.
  * A part whose layouts take so long that the search would pass CHOOSE_LIMIT keeps the views of the settings. `sheet` is
  * the sheet of the views chosen, when the search laid it out.
  */
@@ -6222,7 +6251,8 @@ function chooseViews(body: any, meta: PartMeta, st: DrawingSettings, inv: Invent
   const t0 = performance.now();
   const late = () => performance.now() - t0 > CHOOSE_LIMIT.ms;
   const ORDER = ["top", "right", "left", "bottom", "back"] as const;
-  const keep = inv.other > 0 ? new Set<string>(["front", "top", "right"]) : new Set<string>(["front"]);
+  const flat = isFlat(body);
+  const keep = inv.other > 0 && !flat ? new Set<string>(["front", "top", "right"]) : new Set<string>(["front"]);
   const sheets = new Map<string, Sheet>();
   const gapsWith = (views: DrawingSettings["views"], sections: SectionView[]): Gap[] | null => {
     try {
@@ -6234,7 +6264,7 @@ function chooseViews(body: any, meta: PartMeta, st: DrawingSettings, inv: Invent
     }
   };
   const done = (views: DrawingSettings["views"], sections: SectionView[]) => ({ views, sections, sheet: sheets.get(JSON.stringify([views, sections])) });
-  let views: DrawingSettings["views"] = { front: true, top: keep.has("top"), right: keep.has("right"), left: false, back: false, bottom: false, iso: st.views.iso };
+  let views: DrawingSettings["views"] = { front: true, top: keep.has("top"), right: keep.has("right"), left: false, back: false, bottom: false, iso: st.views.iso && !flat };
   let sections = st.sections;
   const start = gapsWith(views, sections);
   if (!start) return done(st.views, st.sections);

@@ -110,6 +110,9 @@ function turnBetween(a: V3, b: V3): Quat {
   return normQuat([x[0], x[1], x[2], 1 + c]);
 }
 
+/** Sides of a part whose lengths differ by less than this share count as one length for the turn of its drawing. */
+const LEVEL = 0.02;
+
 /** The angle between two rotations, in radians. */
 function angleBetween(a: Quat, b: Quat): number {
   const c = Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]);
@@ -120,12 +123,16 @@ function angleBetween(a: Quat, b: Quat): number {
  * How the drawing of a part turns the part from its own frame, given `quat`, the turn of a placement of the part in
  * the assembly, and the faces of the part. A main line of the faces (one of the MOST largest, with a share of at least
  * MAIN of the area of the largest) and the largest line square to that line make a frame of three directions. The part
- * is drawn with such a frame along the axes of the sheet, in the one of the 24 positions nearest to the placement. A
+ * is drawn with such a frame along the axes of the sheet, in the one of the 24 positions nearest to the placement. Given
+ * `extent`, the width of the part along a direction of its own frame, only the positions that lay the part's longest
+ * side across the sheet (X) and its shortest side into the sheet (Y, the depth of the front view) are taken: the front
+ * view then shows the broad face of the part with its long side level. Sides within LEVEL of each other count as one
+ * length. A
  * main line with no line square to it is turned onto the nearest axis by the least angle. Of the main lines, the one
  * that turns the part least sets the drawing. A part with no flat or round face is drawn as placed. Null when the part
  * is drawn in its own frame.
  */
-export function drawingTurn(quat: Quat, faces: readonly FaceMeta[]): Quat | null {
+export function drawingTurn(quat: Quat, faces: readonly FaceMeta[], extent?: (d: V3) => number): Quat | null {
   const at = normQuat(quat);
   const lines = faceLines(faces);
   let best: Quat = at;
@@ -139,10 +146,18 @@ export function drawingTurn(quat: Quat, faces: readonly FaceMeta[]): Quat | null
       const n2 = unit([square.d[0] - dot(square.d, n1) * n1[0], square.d[1] - dot(square.d, n1) * n1[1], square.d[2] - dot(square.d, n1) * n1[2]]);
       const frame = [n1, n2, cross(n1, n2)];
       const placed = frame.map((n) => rotate(at, n));
+      // The sheet axis each direction of the frame may take: X for the longest, Y for the shortest.
+      const len = extent ? frame.map((d) => extent(d)) : null;
+      const fits = (s: { perm: number[] }) => {
+        if (!len) return true;
+        const hi = Math.max(...len), lo = Math.min(...len);
+        return s.perm.every((axis, j) => (axis === 0 ? len[j] >= hi * (1 - LEVEL) : axis === 1 ? len[j] <= lo * (1 + LEVEL) : true));
+      };
       // The position whose matrix comes closest to that of the placement: the largest trace of the two together.
       let top = -Infinity;
       let pick = SQUARE[0];
       for (const s of SQUARE) {
+        if (!fits(s)) continue;
         const score = s.sign[0] * placed[0][s.perm[0]] + s.sign[1] * placed[1][s.perm[1]] + s.sign[2] * placed[2][s.perm[2]];
         if (score > top + 1e-12) [top, pick] = [score, s];
       }

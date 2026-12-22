@@ -1355,6 +1355,15 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
 });
 
 /**
+ * The settings `fresh` of a new drawing with the title block of the drawing `old` kept: the drafter, the part number,
+ * the revisions and the units (with the tolerance note of those units). What Reset drawing sets a drawing to.
+ */
+export const resetDrawingOf = (fresh: DrawingSettings, old: Partial<DrawingSettings>): DrawingSettings => {
+  const units = old.units ?? fresh.units;
+  return { ...fresh, drawnBy: old.drawnBy ?? fresh.drawnBy, number: old.number ?? fresh.number, revision: old.revision ?? fresh.revision, revisions: (old.revisions ?? []).map((r) => ({ ...r })), units, tolerance: TOL_NOTE_DEFAULT[units] };
+};
+
+/**
  * The settings of a drawing of an assembly: those saved, or for a new drawing the defaults of a new part drawing with
  * the isometric view as the only view (the main view of the sheet) and no geometric tolerancing.
  */

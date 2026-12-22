@@ -31,6 +31,18 @@ test("a part placed square is drawn as placed: a plate standing on its edge stay
   assert.equal(drawingTurn([0, 0, 0, 1], plate), null, "a part placed in its own frame is drawn in that frame");
 });
 
+test("given its extents, a part is drawn with its long side across the sheet and its thin side into it", () => {
+  // The plate's extents along a direction of its own frame: 80 along x, 50 along y, 12 along z.
+  const extent = (d: V3) => 80 * Math.abs(d[0]) + 50 * Math.abs(d[1]) + 12 * Math.abs(d[2]);
+  // Stood on its short end in the assembly, long side up: drawn lying along x, broad face toward the front view.
+  const upright = mulQuat(axisQuat([0, 1, 0], 90), axisQuat([1, 0, 0], 90));
+  for (const at of [upright, axisQuat([1, 0, 0], 90), [0, 0, 0, 1] as Quat]) {
+    const t = drawingTurn(at, plate, extent) ?? ([0, 0, 0, 1] as Quat);
+    assert.match(along(t, [1, 0, 0])!, /x$/, "the long side across the sheet");
+    assert.match(along(t, [0, 0, 1])!, /y$/, "the thin side into the sheet");
+  }
+});
+
 test("a part placed at a slant turns by the least angle onto the views", () => {
   // Tipped 10 degrees and spun 60: the drawing lays the plate flat and spins the long side onto Y.
   const slant = mulQuat(axisQuat([1, 0, 0], 10), axisQuat([0, 0, 1], 60));

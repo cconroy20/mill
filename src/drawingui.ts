@@ -4,7 +4,7 @@ import type { SheetPrim } from "./dxf.ts";
 import type { CheckResult, CheckRow, DimInfo, Handle, Sheet } from "./drawing.ts";
 import type { DimOverride, DrawingSettings, FinishLay, FinishMark, FlatViewSettings, GdtMark, MarkTarget, SheetView, V2 } from "./model.ts";
 import { DATUM_LETTERS, GDT_CHARS, LAYS, nextDatumLetter, pickEdge, roughnessUnit } from "./drawnotes.ts";
-import { drawingOf, MAX_SHEETS, nextRevision, SCALES, SHEETS, scaleLabel, TOL_CLASSES, TOL_NOTE_DEFAULT } from "./model.ts";
+import { drawingOf, resetDrawingOf, MAX_SHEETS, nextRevision, SCALES, SHEETS, scaleLabel, TOL_CLASSES, TOL_NOTE_DEFAULT } from "./model.ts";
 import { STYLE, textWidth } from "./pdf.ts";
 import { h, ICONS, scrollHint } from "./util.ts";
 import { FIT_CLASSES } from "./fits.ts";
@@ -162,6 +162,11 @@ export interface DrawingHost {
   subassemblies?: boolean;
   /** The status shown while the first preview is drawn, when that takes long (the views of a large assembly). */
   firstWait?: string;
+  /**
+   * A drawing of an assembly: the drawings saved with its parts, which Reset drawing can set back with the drawing of
+   * the assembly. `count` is the number saved; `reset` sets each back (see resetDrawingOf) and gives the number.
+   */
+  partDrawings?: { count(): number; reset(): number };
   /** A drawing of an assembly: the made parts drawn on sheets of their own after the assembly, in order. */
   parts?(s: DrawingSettings): { id: string; label: string }[];
   /** The drawing of one of those parts, edited in the same window: its settings, its sheets and its check. */
@@ -993,16 +998,29 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     });
     build();
   };
+  /** Put the settings `next` in place of those of `into`, keeping the object (the dialog holds it). */
+  const replaceSettings = (into: DrawingSettings, next: DrawingSettings) => {
+    for (const k of Object.keys(into)) delete (into as any)[k];
+    Object.assign(into, next);
+  };
   /**
    * Reset drawing: every setting goes back to that of a new drawing, after a warning that asks to confirm. The title
-   * block keeps the name of the drafter, the part number, the revisions and the units.
+   * block keeps the name of the drafter, the part number, the revisions and the units. With `all`, the drawing of the
+   * assembly and the drawings saved with its parts, whichever of them is shown.
    */
-  const resetDrawing = () => {
+  const resetDrawing = (all = false) => {
     change(() => {
-      const keep = { drawnBy: st.drawnBy, number: st.number, revision: st.revision, revisions: st.revisions, units: st.units };
-      const fresh = host.fresh?.() ?? drawingOf();
-      for (const k of Object.keys(st)) delete (st as any)[k];
-      Object.assign(st, fresh, keep, { tolerance: TOL_NOTE_DEFAULT[keep.units] });
+      if (all && root.partDrawings) {
+        root.partDrawings.reset();
+        if (host !== root) {
+          replaceSettings(rootSt, resetDrawingOf(root.fresh?.() ?? drawingOf(), rootSt));
+          root.save(JSON.parse(JSON.stringify(rootSt)));
+          const saved = host.settings();
+          replaceSettings(st, drawingOf(saved ? JSON.parse(JSON.stringify(saved)) : undefined));
+          return;
+        }
+      }
+      replaceSettings(st, resetDrawingOf(host.fresh?.() ?? drawingOf(), st));
     });
     selected = null;
     noteSel = null;
@@ -1010,14 +1028,20 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
   };
   /** The warning shown in place of the Reset drawing button until the reset is confirmed or canceled. */
   const askReset = (btn: HTMLElement) => {
+    const nParts = root.partDrawings?.count() ?? 0;
     const ask = h("div", { class: "ddlg-confirm", id: "dd-resetask", role: "alertdialog", "aria-label": "Reset the drawing" },
       h("div", { class: "ddlg-confirm-msg" },
         h("span", { class: "ddlg-confirm-icon", html: ICONS.warn }),
-        h("span", {}, h("b", {}, "Are you sure? "), "Every setting of this drawing goes back to that of a new drawing. The drafter, part number, revisions and units are kept."),
+        h("span", {},
+          h("b", {}, "Are you sure? "),
+          "Every setting of this drawing goes back to that of a new drawing. The drafter, part number, revisions and units are kept.",
+          nParts ? ` Reset all does the same to the assembly drawing and to ${nParts === 1 ? "the one part drawing" : `all ${nParts} part drawings`}, which are also what each part shows in its own drawing window.` : "",
+        ),
       ),
       h("div", { class: "ddlg-btns" },
         h("button", { type: "button", class: "btn", id: "dd-resetno", onclick: () => { ask.remove(); btn.hidden = false; btn.focus(); } }, "Cancel"),
-        h("button", { type: "button", class: "btn danger", id: "dd-resetyes", onclick: resetDrawing }, "Reset drawing"),
+        h("button", { type: "button", class: "btn danger", id: "dd-resetyes", onclick: () => resetDrawing() }, host === root ? "Reset drawing" : "Reset this part"),
+        nParts ? h("button", { type: "button", class: "btn danger", id: "dd-resetallyes", title: "Reset the drawing of the assembly and every drawing saved with its parts", onclick: () => resetDrawing(true) }, "Reset all") : null,
       ),
     );
     btn.hidden = true;
