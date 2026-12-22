@@ -4342,9 +4342,16 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
   }
 
   // Isometric view in the upper right of the free corner of its sheet, visible lines only, beside any detail views there.
+  // A flat part (see FLAT) shows all there is in its projected views: its isometric view is a small picture, ISO_SMALL
+  // across.
   if (isoVis.length) {
     use(isoK);
     const bI = boxOf(isoVis);
+    const flatPart = (() => {
+      const e = [geo.W, geo.D, geo.H].sort((a, b) => a - b);
+      return e[1] > 0 && e[0] <= FLAT * e[1];
+    })();
+    const isoCap = flatPart ? ISO_SMALL / Math.max(bI.x1 - bI.x0, bI.y1 - bI.y0) : Infinity;
     let reg = isoMainBox ?? isoRegion(isoK);
     for (const b0 of isoMainBox ? [] : detailBoxes[isoK]) {
       const b = inflate(b0, 4);
@@ -4357,24 +4364,33 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       const upper = roomOf(rightOf) >= roomOf(above) ? rightOf : above;
       reg = roomOf(upper) >= 40 ? upper : [left, rightOf, below, above].reduce((m, q) => (roomOf(q) > roomOf(m) ? q : m));
     }
-    // A corner too small for the view, as where an enlarged view stands in it, gives way to the clear space nearest
-    // the corner, at the largest size that finds one. The callouts placed later keep room beside the views.
+    // A corner too small for the view, as where an enlarged view stands in it, gives way to clear space in the upper
+    // right of the sheet, at the largest size that finds one down to 40 mm across; else to the clear space nearest the
+    // corner at the largest size that finds one. The callouts placed later keep room beside the views.
     if (!isoMainBox && !(reg.x1 - reg.x0 >= 40 && reg.y1 - reg.y0 - 8 >= 40) && !mv.iso && !scaleOf("iso") && !(meta.assembly?.balloons ?? []).length) {
       const space = freeSpace(isoK);
       for (const pv of placed) if (pv.pg === isoK) space.box(pv.pb.x0 - 12, pv.pb.y0 - 12, pv.pb.x1 + 12, pv.pb.y1 + 12);
       for (const b of detailBoxes[isoK]) space.box(b.x0 - 4, b.y0 - 4, b.x1 + 4, b.y1 + 4);
       const bw = bI.x1 - bI.x0;
       const bh = bI.y1 - bI.y0;
-      for (let si = s; Math.min(bw, bh) * si >= 0.9 * 40 || si === s; si *= 0.85) {
+      const midX = (sheetArea.x0 + sheetArea.x1) / 2;
+      const midY = (sheetArea.y0 + sheetArea.y1) / 2;
+      let first: Box | null = null;
+      for (let si = Math.min(s, isoCap); ; si *= 0.85) {
         const W = Math.max(40, (bw * si) / 0.9);
         const H = Math.max(40, (bh * si) / 0.9) + 8;
         const spot = space.find(W, H, sheetArea, (x, y) => Math.hypot(x + W - sheetArea.x1, y + H - sheetArea.y1) / 1000);
         if (spot?.clear) {
-          reg = { x0: spot.x, y0: spot.y, x1: spot.x + W, y1: spot.y + H };
-          break;
+          const box: Box = { x0: spot.x, y0: spot.y, x1: spot.x + W, y1: spot.y + H };
+          first ??= box;
+          if (box.x1 > midX && box.y1 > midY) {
+            first = box;
+            break;
+          }
         }
-        if (Math.min(bw, bh) * si * 0.85 < 0.9 * 40) break;
+        if (Math.max(bw, bh) * si * 0.85 < 0.9 * 40) break;
       }
+      if (first) reg = first;
     }
     const rx0 = reg.x0;
     const ry0 = reg.y0;
@@ -4391,7 +4407,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       const fill = balloons.length ? 0.62 : 0.9;
       // Moved by hand into a corner too small for the view at the sheet scale: drawn about 60 mm across.
       const room = rw >= 40 && rh >= 40 ? [rw, rh] : [60 / fill, 60 / fill];
-      const si = isoScale ?? (isoMainBox ? s : Math.min(s, (fill * room[0]) / (bI.x1 - bI.x0), (fill * room[1]) / (bI.y1 - bI.y0)));
+      const si = isoScale ?? (isoMainBox ? s : Math.min(s, isoCap, (fill * room[0]) / (bI.x1 - bI.x0), (fill * room[1]) / (bI.y1 - bI.y0)));
       const iw = (bI.x1 - bI.x0) * si;
       const ih = (bI.y1 - bI.y0) * si;
       // In the upper right of its corner, with room for the ring of balloons.
@@ -6216,6 +6232,9 @@ export interface AsmViews {
   iso?: any;
 }
 
+/** The longer side of the isometric view of a flat part beside its projected views, paper mm. */
+const ISO_SMALL = 55;
+
 /** A part is flat, nearly a plate, when its thinnest side is at most this share of its next side. */
 const FLAT = 0.135;
 
@@ -6241,9 +6260,8 @@ export const CHOOSE_LIMIT = { ms: 8000 };
  * found by laying the sheet out with each choice. The front view is always drawn. The view that leaves the fewest
  * items missing joins next (top, right, left, bottom, back on a tie), until no view leaves fewer; a view the others
  * make needless then goes. A blind hole whose depth no view gives gets a section through its axis. A part with faces
- * the check cannot judge (curved or sloped many ways) keeps the top and right views. The isometric view stays as set,
- * but a flat part (its thinnest side at most FLAT of the next) is drawn without one, and with the front view alone to
- * start from: its views show all there is.
+ * the check cannot judge (curved or sloped many ways) keeps the top and right views, but a flat part (its thinnest side
+ * at most FLAT of the next) starts from the front view alone. The isometric view stays as set.
  * A part whose layouts take so long that the search would pass CHOOSE_LIMIT keeps the views of the settings. `sheet` is
  * the sheet of the views chosen, when the search laid it out.
  */
@@ -6264,7 +6282,7 @@ function chooseViews(body: any, meta: PartMeta, st: DrawingSettings, inv: Invent
     }
   };
   const done = (views: DrawingSettings["views"], sections: SectionView[]) => ({ views, sections, sheet: sheets.get(JSON.stringify([views, sections])) });
-  let views: DrawingSettings["views"] = { front: true, top: keep.has("top"), right: keep.has("right"), left: false, back: false, bottom: false, iso: st.views.iso && !flat };
+  let views: DrawingSettings["views"] = { front: true, top: keep.has("top"), right: keep.has("right"), left: false, back: false, bottom: false, iso: st.views.iso };
   let sections = st.sections;
   const start = gapsWith(views, sections);
   if (!start) return done(st.views, st.sections);

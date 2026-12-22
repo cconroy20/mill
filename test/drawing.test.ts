@@ -776,9 +776,8 @@ test("a new drawing draws the fewest views that call out the part; a drawing wit
     ...more,
   ];
   const parts: [string, any[], string][] = [
-    // The top view places the holes and the front view gives the height, for a plate and for a block. The plate, 6 mm
-    // thick on 50 mm, is flat: its two views show all there is, with no isometric view.
-    ["plate", holeFeatures(6), "front,top"],
+    // The top view places the holes and the front view gives the height, for a plate and for a block.
+    ["plate", holeFeatures(6), "front,top,iso"],
     ["block", holeFeatures(30), "front,top,iso"],
     // A hole along x: the right view shows the hole round and the width of the plate.
     ["side hole", plate([
