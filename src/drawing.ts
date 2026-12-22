@@ -3874,12 +3874,15 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       tagDetails.push({ key, d: { view: tabView!, c: c0, r, k: ks / s, at: st.overrides[key]?.at } });
     }
   }
+  // The letters of details, sections and auxiliary views, which the tags of the hole table leave to them.
+  const usedLetters = new Set<string>(sec ? ["A"] : []);
   const asked: { d: DetailView; i: number; letter: string; grp: string; g?: GrooveDetail; t?: TagDetail }[] = st.details.map((d, i) => ({ d, i, letter: DETAIL_LETTERS[i] ?? "?", grp: `detail:${i}` })).filter(({ d }) => d.r > 0 && d.k > 0 && pvOf(d.view));
   {
     let i = st.details.length;
     for (const g of grooveDetails.values()) asked.push({ d: g.d, i: -1, letter: DETAIL_LETTERS[i++] ?? "?", grp: g.key, g });
     for (const t of tagDetails) asked.push({ d: t.d, i: -1, letter: DETAIL_LETTERS[i++] ?? "?", grp: t.key, t });
   }
+  for (const a of asked) usedLetters.add(a.letter);
   const letterSpots = new Map<DetailView, V2>();
   if (asked.length) {
     for (const { d, letter, g } of asked) {
@@ -4065,6 +4068,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       const sd = more.sections[i];
       const letter = letters[nextLetter++] ?? "?";
       letterOf.set(`s${i}`, letter);
+      usedLetters.add(letter);
       if (!sd) return;
       const hostName = hostOf(sd);
       const host = hostName ? pvOf(hostName) : undefined;
@@ -4088,6 +4092,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       const ad = more.aux[i];
       const letter = letters[nextLetter++] ?? "?";
       letterOf.set(`a${i}`, letter);
+      usedLetters.add(letter);
       const host = ad ? pvOf(ad.parent) : undefined;
       if (!ad || !host) return;
       // The view arrow on the parent, aimed at the trace of the face and square to it.
@@ -5189,11 +5194,13 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     // The tags of the table: A, B, ... for the sizes from the largest, and 1, 2, ... for the holes of a size, in reading order.
     if (tabView === v.name && tabled.length) {
       const sizes = [...new Map(tabled.map((q) => [q.size, q.dia] as const))].sort((p, q) => q[1] - p[1] || (p[0] < q[0] ? -1 : 1)).map(([t]) => t);
+      // A letter of a size skips the letters of the detail and section views on the sheet (DETAIL B, not tag B1).
+      const tagLetters = [..."ABCDEFGHJKLMNPRSTUVWXYZ"].filter((l) => !usedLetters.has(l));
       for (const [i, size] of sizes.entries()) {
         tabled
           .filter((q) => q.size === size)
           .sort((p, q) => q.w - p.w || p.u - q.u)
-          .forEach((q, j) => (q.tag = `${sizeTag(i)}${j + 1}`));
+          .forEach((q, j) => (q.tag = `${tagLetters[i] ?? sizeTag(i)}${j + 1}`));
       }
       // Each tag stands beside its hole, at the upper right unless lines or other labels are there, in the detail view
       // of its group if the holes crowd.

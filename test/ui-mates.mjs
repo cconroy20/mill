@@ -46,7 +46,7 @@ await step("the first part is fixed in place; the Mate tool asks for two faces",
   assert.ok(await page.locator('#inspector #matemode [data-mode="hinge"]').count());
   // The types are explained behind the "i" button, and the types beyond Faces sit in a fold.
   assert.equal(await page.locator('#inspector [data-key="matetypes"]').isVisible(), false);
-  assert.equal(await page.locator('#inspector [data-key="mate-more"]').evaluate((d) => d.open), false);
+  assert.equal(await page.locator('#inspector [data-key="mate-more"]').evaluate((d) => d.hidden), true);
   await page.click('#inspector [data-key="explain-mate"]'); await settle(100);
   assert.equal(await page.locator('#inspector [data-key="matetypes"]').isVisible(), true);
   await shot("mates-0-types");
@@ -248,7 +248,7 @@ await step("a gear mate from the Mate tool: turning the wheel turns the pinion t
   await page.waitForFunction(() => window.mill.asm.asm.instances.length === 3, null, { timeout: 30000 }); await quiet();
   await page.evaluate(() => window.mill.viewer.fit(false)); await quiet();
   await page.click('#tools [data-tool="Mate"]'); await settle(200);
-  if (!(await page.locator('#inspector [data-key="mate-more"]').evaluate((d) => d.open))) await page.click('#inspector [data-key="mate-more"] summary');
+  if (await page.locator('#inspector [data-key="mate-more"]').evaluate((d) => d.hidden)) await page.click('#inspector [data-key="mate-more-toggle"]');
   await page.click('#inspector #matemode [data-mode="gears"]'); await settle(200);
   assert.match(await page.textContent("#hint"), /Gear mate: click a round face of one gear/);
   const before = await st("a.asm.instances.map((i) => [...i.pos, ...i.quat])");
@@ -289,7 +289,7 @@ await step("a gear mate from the Mate tool: turning the wheel turns the pinion t
 await step("a hinge from the Mate tool: the pinion comes onto the center line of the wheel and may turn", async () => {
   await page.keyboard.press("Escape"); await settle(200);
   await page.click('#tools [data-tool="Mate"]'); await settle(200);
-  if (!(await page.locator('#inspector [data-key="mate-more"]').evaluate((d) => d.open))) await page.click('#inspector [data-key="mate-more"] summary');
+  if (await page.locator('#inspector [data-key="mate-more"]').evaluate((d) => d.hidden)) await page.click('#inspector [data-key="mate-more-toggle"]');
   await page.click('#inspector #matemode [data-mode="hinge"]'); await settle(200);
   assert.match(await page.textContent("#hint"), /Hinge mate: click a round face/);
   const p = await rim("Pinion:1", 10);

@@ -6048,23 +6048,30 @@ export class AssemblyUI {
       el.append(explainButton("mate", el));
       const modes = h("div", { id: "matemode" });
       const LABEL: Record<MateMode, string> = { faces: "Faces", gears: "Gears", hinge: "Hinge", slider: "Slider", screw: "Screw", rack: "Rack" };
-      // Faces is shown; the other types sit in a fold that stays open once the user has opened it.
+      // Faces stands first on the row, with a toggle for the other types beside it; the other types open in rows under
+      // it, and stay open once the user has opened them.
       const MORE_KEY = "mill-fold-mate-more";
-      const more = h("details", { class: "matemore", "data-key": "mate-more" }, h("summary", {}, "More types")) as HTMLDetailsElement;
       let kept = false;
       try {
         kept = localStorage.getItem(MORE_KEY) === "1";
       } catch {
-        // No storage: the fold starts closed.
+        // No storage: the other types start hidden.
       }
-      more.open = kept || this.mateMode !== "faces";
-      more.addEventListener("toggle", () => {
+      let open = kept || this.mateMode !== "faces";
+      const more = h("div", { class: "matemore", "data-key": "mate-more" });
+      more.hidden = !open;
+      const toggle = h("button", { class: `matemorebtn${open ? " open" : ""}`, "data-key": "mate-more-toggle", "aria-expanded": String(open), title: "Gears, hinge, slider, screw, rack and pinion", onclick: () => {
+        open = !open;
+        more.hidden = !open;
+        toggle.classList.toggle("open", open);
+        toggle.setAttribute("aria-expanded", String(open));
         try {
-          localStorage.setItem(MORE_KEY, more.open ? "1" : "0");
+          localStorage.setItem(MORE_KEY, open ? "1" : "0");
         } catch {
           // The choice lasts until the window closes.
         }
-      });
+      } }, "More types");
+      const first = h("div", { class: "materow" });
       for (const row of [["faces"], ["gears", "hinge", "slider"], ["screw", "rack"]] as MateMode[][]) {
         const seg = h("div", { class: "seg" });
         for (const mode of row) {
@@ -6078,10 +6085,11 @@ export class AssemblyUI {
             this.renderInspector();
           } }, LABEL[mode]));
         }
-        (row[0] === "faces" ? modes : more).append(seg);
+        if (row[0] === "faces") first.append(seg, toggle);
+        else more.append(seg);
       }
-      modes.append(more);
-      el.append(h("div", { class: "field" }, h("label", {}, "Make"), modes));
+      modes.append(first, more);
+      el.append(modes);
       // The mate types and what each takes, before any face is picked; the type in use is marked.
       const types = h("div", { class: "matetypes explain", "data-key": "matetypes" });
       for (const [mode, text] of MATE_TYPES) types.append(h("div", { class: `note${this.mateMode === mode ? " on" : ""}`, "data-type": mode, style: this.mateMode === mode ? "color: var(--text)" : "" }, text));

@@ -730,8 +730,15 @@ body.sketching #tools { display: none; }
 .ddlg header .explain-btn { margin-left: auto; align-self: center; }
 .hide-explain .explain { display: none; }
 #inspector .explain-btn { position: absolute; top: 13px; right: 42px; }
-.matemore > summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 6px 0 4px; user-select: none; }
-.matemore > summary:hover { color: var(--text); }
+#matemode { margin: 4px 0 10px; }
+#matemode .materow { display: flex; gap: 8px; align-items: center; }
+#matemode .materow .seg { flex: 1; }
+.matemorebtn { flex: none; height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--solid); color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.matemorebtn::after { content: "▾"; margin-left: 5px; }
+.matemorebtn.open::after { content: "▴"; }
+.matemorebtn:hover, .matemorebtn.open { color: var(--text); }
+#matemode .seg { display: flex; }
+#matemode .seg button { flex: 1; }
 .matemore .seg { margin-top: 6px; }
 .ddlg-adv { border-top: none; }
 .ddlg-status.warn { color: #b45309; font-weight: 600; }
