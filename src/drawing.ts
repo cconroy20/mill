@@ -13,7 +13,7 @@ import type { ThreadNote } from "./threads.ts";
 import { fitDeviations } from "./fits.ts";
 import { clipToCircle, convexHull, DETAIL_LETTERS, FreeSpace, growConvex, offsetConvex, placeConvex } from "./detail.ts";
 import { textWidth, writePDFPages } from "./pdf.ts";
-import { AXIS_NAME, gapsOf, Joiner, MAX_SLOPE_DIRS } from "./drawcheck.ts";
+import { AXIS_NAME, gapsOf, Joiner, MAX_SLOPE_DIRS, MAX_SLOPE_FACES } from "./drawcheck.ts";
 import type { Axis, Cover, Gap, Inventory, Slope, TextMark } from "./drawcheck.ts";
 import { isoX, isoY, shadeIso } from "./shade.ts";
 import { FLATNESS, MMC, PERPENDICULAR, POSITION, PROFILE, symbolAdvance, symbolStrokes } from "./symbols.ts";
@@ -222,6 +222,8 @@ export { SHEETS, SCALES, scaleLabel };
 
 // Sizes on paper, millimeters. They do not change with the drawing scale. Text sizes are em heights; the capitals
 // stand CAP times as tall. The values follow ASME Y14.2 and the SolidWorks drawing defaults.
+/** The most position dimensions on one side of a view; past it the holes of the view are listed in a hole table. A convention of this program. */
+const MAX_POSITIONS = 12;
 const MARGIN = 10; // sheet edge to border
 const PAD = 8; // border to content
 const CAP = 0.718; // cap height of Helvetica, per em
@@ -1484,7 +1486,7 @@ function veesOf(vis: Prim[], eps: number, minLen: number): { vees: Vee[]; rest: 
   const lines = slopedLines(vis, eps, minLen);
   // A profile sloped many ways, such as a star or a gear, is not given face by face (MAX_SLOPE_DIRS).
   const off45 = lines.filter((l) => Math.abs(Math.min(l.th, 180 - l.th, Math.abs(l.th - 90)) - 45) >= 0.01);
-  if (new Set(off45.map((l) => Math.round(l.th * 100))).size > MAX_SLOPE_DIRS) return { vees: [], rest: [] };
+  if (off45.length > MAX_SLOPE_FACES || new Set(off45.map((l) => Math.round(l.th * 100))).size > MAX_SLOPE_DIRS) return { vees: [], rest: [] };
   if (lines.length < 2) return { vees: [], rest: lines };
   const meet = (p: V2, q: V2) => Math.hypot(p[0] - q[0], p[1] - q[1]) < eps;
   const ends = (p: Prim): [V2, V2] | null => {
@@ -3012,7 +3014,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
   }
   const gd = st0.gdt && views.inv ? gdtOf(views.inv, st0, edgeOn, faceOn, turned) : null;
   const addNotes = [gd?.note, ...finishNotes(st0)].filter((t): t is string => !!t);
-  const st = addNotes.length ? { ...st0, generalNotes: [st0.generalNotes.trim(), ...addNotes].filter(Boolean).join("\n") } : st0;
+  let st = addNotes.length ? { ...st0, generalNotes: [st0.generalNotes.trim(), ...addNotes].filter(Boolean).join("\n") } : st0;
 
   // A section normal to y replaces the front view; one normal to x replaces the right view.
   // A section added in the list (drawviews.ts) that replaces a view takes the place of the section of the settings.
@@ -3055,6 +3057,17 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
   }
   // The hole table: the holes of one view are listed and tagged, and the positions and bolt circles of the view are
   // left out when the table gives every circle of it (a boss or a slot keeps them).
+  // Holes whose positions repeat little (holes on pads turned to odd angles) would take a position dimension each: past
+  // MAX_POSITIONS on one side of a view, the holes of that view go to a hole table, as if the table had been asked for.
+  if (!asm && !st.holeTable && views.inv) {
+    let most: { view: AnyView; n: number } | null = null;
+    for (const v of ALL_VIEWS) {
+      if (!shown[v]) continue;
+      const n = Math.max(...SIDES.map((sd) => stacks[v][sd].filter((it) => (it.key ?? "").startsWith(`pos:${v}:`)).length));
+      if (n > MAX_POSITIONS && (!most || n > most.n)) most = { view: v, n };
+    }
+    if (most) st = { ...st, holeTable: { view: most.view as NonNullable<DrawingSettings["holeTable"]>["view"], origin: "corner" } };
+  }
   const tabView: AnyView | null = !asm && st.holeTable && views.inv && shown[st.holeTable.view as AnyView] ? (st.holeTable.view as AnyView) : null;
   if (tabView && !views.inv!.rounds.some((q) => q.kind === "boss" && q.axis === AXMAP[tabView].look)) {
     for (const sd of SIDES) stacks[tabView][sd] = stacks[tabView][sd].filter((it) => !(it.key ?? "").startsWith(`pos:${tabView}:`));
@@ -5631,7 +5644,9 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     const w = probe.x1 - probe.x0;
     const hgt = -probe.y0;
     const at = st.holeTable!.at;
-    const spot = at ? { x: at[0], y: at[1] - hgt } : sp.find(w, hgt, sheetArea, (x, y) => Math.hypot(x + w - sheetArea.x1, y + hgt - sheetArea.y1) / 1000);
+    const spot = at ? { x: at[0], y: at[1] - hgt, clear: true } : sp.find(w, hgt, sheetArea, (x, y) => Math.hypot(x + w - sheetArea.x1, y + hgt - sheetArea.y1) / 1000);
+    // A table with no clear room asks for the next larger sheet, as a detail view does.
+    if (!spot || !spot.clear) detailsFit = false;
     if (spot) {
       const q = holeTable(rows, [spot.x, spot.y + hgt], st.units, maxH);
       use(pg);
@@ -5657,7 +5672,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     }
   }
 
-  // Detail views that found no free space on the smallest sheet go to a larger sheet at the same scale.
+  // Detail views and a hole table that found no free space on the smallest sheet go to a larger sheet at the same scale.
   if (!detailsFit && st.sheet === "auto") {
     const larger = SHEETS.slice(0, 4).filter((q) => q.w * q.h > sheet.w * sheet.h);
     for (const q of larger) {

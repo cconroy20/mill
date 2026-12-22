@@ -21,6 +21,9 @@ export const AXIS_NAME = ["x", "y", "z"] as const;
  * does not give face by face; the check counts such faces as not checked.
  */
 export const MAX_SLOPE_DIRS = 8;
+/** The most sloped faces along one axis that are placed face by face; past it (pads turned to odd angles) the angles and
+ * the other dimensions describe them. A convention of this program. */
+export const MAX_SLOPE_FACES = 24;
 
 /** A flat face square to an axis: its coordinate along that axis. `hole` marks the floor of a hole or counterbore. */
 export interface Level {
@@ -294,7 +297,7 @@ export function inventory(body: any, holes: RecognizedHole[], texts: readonly Te
   }
   for (const k of [0, 1, 2] as Axis[]) {
     const on = inv.slopes.filter((q) => q.axis === k && q.leg === undefined);
-    if (new Set(on.map((q) => q.t.map((v) => v.toFixed(4)).join(","))).size <= MAX_SLOPE_DIRS) continue;
+    if (on.length <= MAX_SLOPE_FACES && new Set(on.map((q) => q.t.map((v) => v.toFixed(4)).join(","))).size <= MAX_SLOPE_DIRS) continue;
     inv.slopes = inv.slopes.filter((q) => !on.includes(q));
     inv.other += on.length;
   }
