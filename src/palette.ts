@@ -6,6 +6,7 @@ import { asm, measure, state, toggleHelp, toggleMeasure, viewer } from "./app.ts
 import { toolExtrude } from "./featuretools.ts";
 import { runCommand } from "./commands.ts";
 import { getLengthUnit, h } from "./util.ts";
+import { keyFor } from "./keymap.ts";
 import { startTour } from "./tours/index.ts";
 import { identifyHolesOnImport } from "./holetools.ts";
 
@@ -25,24 +26,12 @@ export interface PaletteEntry {
   run: () => void;
 }
 
-/** The keys of the part and of the assembly, by the label of the command. One table, read by the palette and the sheet of keys. */
-const PART_KEYS: Record<string, string> = {
-  Profile: "S", Extrude: "E", "Extrude as a cut": "C", Fillet: "F", Hole: "H", "Push/Pull": "P",
-};
-const ASM_KEYS: Record<string, string> = {
-  Move: "G", Turn: "R", Mate: "A", "One more of the selected part": "D", "Check for overlaps": "K", "Show the selected part by itself, or all parts": "I",
-};
-const COMMON_KEYS: Record<string, string> = {
-  Measure: "M", Section: "X", Analyze: "N", Render: "⇧R", Fit: "Space", "Isometric view": "0", "Front view": "1", "Top view": "2", "Right view": "3",
-  Undo: "⌘Z", Redo: "⇧⌘Z", Save: "⌘S", "Save as": "⇧⌘S", Open: "⌘O", "Keyboard shortcuts": "?", "Command palette": "⌘K",
-};
-
 /** Longer names for the sheet of keys, where the short name of a button says too little without the button beside it. */
 const SHEET_NAMES: Record<string, string> = {
   Mate: "Mate two faces", Move: "Move handle", Turn: "Turn handle", Fillet: "Fillet the selected edges", "Push/Pull": "Push/Pull the selected face",
 };
 
-const keyOf = (label: string): string | undefined => (asm.active ? ASM_KEYS[label] : PART_KEYS[label]) ?? COMMON_KEYS[label];
+const keyOf = (label: string): string | undefined => keyFor(label, asm.active);
 
 /** The name of a toolbar button: its label, or for a button with an icon only, its tip up to the first parenthesis or colon. */
 function buttonLabel(b: HTMLElement): string {
@@ -126,7 +115,7 @@ export function paletteEntries(): PaletteEntry[] {
     : [["For 3D printing", "print"], ["Picture PNG", "png"], ["Movie", "movie"], ["STEP", "step"], ["IGES", "iges"], ["STL", "stl"], ["3MF", "3mf"], ["OBJ", "obj"], ["GLB", "glb"], ["PLY", "ply"], ["DXF of the selected face", "dxf-face"], ["DXF top view", "dxf-top"], ["DXF front view", "dxf-front"], ["DXF right view", "dxf-right"], ["Drawing", "drawing"], ["Flat pattern", "flat"]];
   for (const [label, arg] of exports) file(`Export ${label}`, "export", arg);
   // Settings.
-  add({ label: "Settings…", group: "Settings", keys: "⌘,", tip: "Every setting kept on this computer, with its default", run: () => runCommand("settings", undefined) });
+  add({ label: "Settings…", group: "Settings", tip: "Every setting kept on this computer, with its default", run: () => runCommand("settings", undefined) });
   const inch = getLengthUnit() === "in";
   add({ label: "Units: millimeters", group: "Settings", on: !inch, run: () => runCommand("units", "mm") });
   add({ label: "Units: inches", group: "Settings", on: inch, run: () => runCommand("units", "in") });

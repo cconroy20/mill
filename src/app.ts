@@ -66,6 +66,7 @@ import { applyParams, evalParams, hasExprs, nameProblem, paramUses, renameParam 
 import { addConfig, removeConfig, syncConfig, useConfig } from "./configs.ts";
 import { MeasureTool, partSource } from "./measure.ts";
 import { toggleSettings, settingsOpen } from "./settings.ts";
+import { bindingOf, elsewhere } from "./keymap.ts";
 import { escape, escLayer, escOrder, escSync, watchEsc } from "./escstack.ts";
 import { keyRows, openPalette, paletteEntries, matchScore } from "./palette.ts";
 import { AnalyzeTool } from "./feui.ts";
@@ -2377,13 +2378,23 @@ function shortcutList(): { title: string; rows: [string, string][]; note?: strin
  * The keys of the tools that look at the model, the same in a part and an assembly: M Measure, X Section, N Analyze,
  * Shift+R Render. Returns true if the key was one of them.
  */
+/** The keys of the Inspect tools, the same in a part and an assembly (keymap.ts). */
 function inspectKey(ev: KeyboardEvent): boolean {
-  const key = ev.key.toLowerCase();
-  if (key === "x" && !ev.shiftKey) toggleSection();
-  else if (key === "n" && !ev.shiftKey) toggleAnalyze();
-  else if (key === "r" && ev.shiftKey) toggleQuickRender();
-  else return false;
+  const b = bindingOf(ev);
+  const run: Record<string, () => void> = { Section: () => toggleSection(), Analyze: () => toggleAnalyze(), Render: () => toggleQuickRender() };
+  const f = b && run[(asm.active ? b.asm : b.part) ?? ""];
+  if (!f) return false;
   ev.preventDefault();
+  f();
+  return true;
+}
+
+/** A key bound only in the other mode (a part or an assembly) says what it does there. */
+function keyElsewhere(ev: KeyboardEvent): boolean {
+  const b = bindingOf(ev);
+  const line = b && elsewhere(b, asm.active);
+  if (!line) return false;
+  toast(line);
   return true;
 }
 
@@ -3448,7 +3459,7 @@ function setupKeyboard(): void {
     // Esc closes the panel, tool or mode opened last (escstack.ts), in a part and in an assembly alike.
     if (ev.key === "Escape") return void escape();
     if (asm.active) {
-      if (inspectKey(ev)) return;
+      if (keyElsewhere(ev) || inspectKey(ev)) return;
       if (key === "0") viewer.view("iso");
       else if (key === "1") viewer.view("front");
       else if (key === "2") viewer.view("top");
@@ -3490,9 +3501,19 @@ function setupKeyboard(): void {
       return;
     }
     // The keys of the tools wait while a step is open (a pick, a hole being placed): the status line says so.
-    if (m.kind !== "idle" && (/^[secfhpmxn]$/.test(key) || (key === "r" && ev.shiftKey))) return void toast("Finish or cancel the current step first (Enter or Esc)");
-    if (inspectKey(ev)) return;
-    if (key === "m" && m.kind === "idle") toggleMeasure();
+    const bound = bindingOf(ev);
+    if (m.kind !== "idle" && bound?.part) return void toast("Finish or cancel the current step first (Enter or Esc)");
+    if (keyElsewhere(ev) || inspectKey(ev)) return;
+    const partTools: Record<string, () => void> = {
+      Profile: () => toolSketch(),
+      Extrude: () => toolExtrude("add"),
+      "Extrude as a cut": () => toolExtrude("cut"),
+      Fillet: () => toolEdgeFeature("fillet"),
+      Hole: () => toolHole(),
+      "Push/Pull": () => toolPushPull(),
+      "Move/Copy bodies": () => toolMove(),
+    };
+    if (bound?.part === "Measure" && m.kind === "idle") toggleMeasure();
     else if (ev.key === " ") {
       ev.preventDefault();
       viewer.fit();
@@ -3501,14 +3522,12 @@ function setupKeyboard(): void {
     else if (key === "2") viewer.view("top");
     else if (key === "3") viewer.view("right");
     else if (m.kind === "idle") {
-      if (measure.active && "secf".includes(key)) toggleMeasure(false);
-      if (analyze.active && "secfhp".includes(key)) toggleAnalyze(false);
-      if (key === "s") toolSketch();
-      else if (key === "e") toolExtrude("add");
-      else if (key === "c") toolExtrude("cut");
-      else if (key === "f") toolEdgeFeature("fillet");
-      else if (key === "h") toolHole();
-      else if (key === "p") toolPushPull();
+      const tool = bound?.part ? partTools[bound.part] : undefined;
+      if (tool) {
+        if (measure.active) toggleMeasure(false);
+        if (analyze.active) toggleAnalyze(false);
+        tool();
+      }
       else if ((ev.key === "Delete" || ev.key === "Backspace") && state.selFeature && !featureFromFace) deleteFeature(state.selFeature); // a feature opened by a click on a face is deleted from its panel
     }
   });
