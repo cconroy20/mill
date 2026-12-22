@@ -5195,22 +5195,46 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
           .sort((p, q) => q.w - p.w || p.u - q.u)
           .forEach((q, j) => (q.tag = `${sizeTag(i)}${j + 1}`));
       }
-      // Each tag stands at the upper right of its hole, in the detail view of its group if the holes crowd.
+      // Each tag stands beside its hole, at the upper right unless lines or other labels are there, in the detail view
+      // of its group if the holes crowd.
+      const tagAt = (o: V2, rr: number, tag: string): void => {
+        const w = textWidth(tag, TEXT_H);
+        const ht = 1.1 * TEXT_H; // the box of textBox: 0.25 h below the baseline to 0.85 h above
+        let best: { p: V2; lead: Seg | null; cost: number } | null = null;
+        // Beside the hole first; where every side is on lines, farther out on a short leader.
+        for (const gap of [0.8, 3, 6, 10]) {
+          for (const deg of [45, 135, -45, -135, 0, 180, 90, -90]) {
+            const u: V2 = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
+            const half = Math.min(Math.abs(u[0]) > 1e-6 ? w / 2 / Math.abs(u[0]) : Infinity, Math.abs(u[1]) > 1e-6 ? ht / 2 / Math.abs(u[1]) : Infinity);
+            const m: V2 = [o[0] + u[0] * (rr + gap + half), o[1] + u[1] * (rr + gap + half)];
+            const b: Box = { x0: m[0] - w / 2, y0: m[1] - ht / 2, x1: m[0] + w / 2, y1: m[1] + ht / 2 };
+            const lead: Seg | null = gap > 1 ? [[o[0] + u[0] * (rr + 0.3), o[1] + u[1] * (rr + 0.3)], [o[0] + u[0] * (rr + gap + 0.2), o[1] + u[1] * (rr + gap + 0.2)]] : null;
+            const hit = inflate(b, 0.3);
+            let cost = gap > 1 ? 1 + gap / 4 : 0;
+            for (const ob of c.obstacles) {
+              if (segHitsBox(ob.seg[0], ob.seg[1], hit)) cost += Math.max(1, ob.text);
+              if (lead && segsCross(ob.seg, lead)) cost += 2;
+            }
+            for (const tx of c.texts) if (boxesHit(hit, tx.box)) cost += 10;
+            if (!best || cost < best.cost - 1e-9) best = { p: [b.x0, b.y0 + 0.25 * TEXT_H], lead, cost };
+          }
+          if (best && best.cost <= (gap > 1 ? 1 + gap / 4 : 0)) break;
+        }
+        if (best!.lead) c.add({ t: "line", a: best!.lead[0], b: best!.lead[1], layer: dimLayer }, false);
+        c.add({ t: "text", p: best!.p, h: TEXT_H, s: tag, align: "l", layer: dimLayer });
+      };
       for (const q of tabled) {
         const t = tagDetails.find((x) => x.placed && Math.hypot(q.u - x.d.c[0], q.w - x.d.c[1]) < x.d.r);
         if (t?.placed) {
           const at = t.placed;
-          const k = at.ks / v.s;
-          const d = q.qr * k * Math.SQRT1_2 + 0.8;
-          const p: V2 = [at.ox + (q.u - t.d.c[0]) * at.ks + d, at.oy + (q.w - t.d.c[1]) * at.ks + d];
           const was = P;
           use(at.pg);
-          c.add({ t: "text", p, h: TEXT_H, s: q.tag!, align: "l", layer: dimLayer });
+          const o: V2 = [at.ox + (q.u - t.d.c[0]) * at.ks, at.oy + (q.w - t.d.c[1]) * at.ks];
+          tagAt(o, q.qr * (at.ks / v.s), q.tag!);
           use(was.k);
           continue;
         }
-        const d = q.qr * Math.SQRT1_2 + 0.8;
-        c.add({ t: "text", p: [q.qc[0] + d, q.qc[1] + d], h: TEXT_H, s: q.tag!, align: "l", layer: dimLayer });
+        tagAt(q.qc, q.qr, q.tag!);
       }
     }
   }
