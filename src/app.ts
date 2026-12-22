@@ -67,6 +67,7 @@ import { addConfig, removeConfig, syncConfig, useConfig } from "./configs.ts";
 import { MeasureTool, partSource } from "./measure.ts";
 import { toggleSettings, settingsOpen } from "./settings.ts";
 import { bindingOf, elsewhere } from "./keymap.ts";
+import { docParse, docText, pruneBlobs } from "./doctext.ts";
 import { escape, escLayer, escOrder, escSync, watchEsc } from "./escstack.ts";
 import { keyRows, openPalette, paletteEntries, matchScore } from "./palette.ts";
 import { AnalyzeTool } from "./feui.ts";
@@ -245,7 +246,7 @@ function indexOf(id: string): number {
 
 function pushUndo(): void {
   if (twodInView()) return; // the history of a 2D design holds states of the profile editor (enterTwoD)
-  state.undo.push(JSON.stringify(state.doc));
+  state.undo.push(docText(state.doc));
   if (state.undo.length > 200) state.undo.shift();
   state.redo = [];
 }
@@ -311,7 +312,7 @@ function undo(): void {
   if (twodInView()) return;
   const prev = state.undo.pop();
   if (prev === undefined) return;
-  state.redo.push(JSON.stringify(state.doc));
+  state.redo.push(docText(state.doc));
   restore(prev);
 }
 
@@ -334,12 +335,12 @@ function redo(): void {
   if (twodInView()) return;
   const next = state.redo.pop();
   if (next === undefined) return;
-  state.undo.push(JSON.stringify(state.doc));
+  state.undo.push(docText(state.doc));
   restore(next);
 }
 
 function restore(json: string): void {
-  state.doc = JSON.parse(json);
+  state.doc = docParse(json);
   state.editing = false;
   if (state.mode.kind === "pickRefs") state.mode = { kind: "idle" };
   else if (holeModeActive()) leaveHoleMode();
@@ -2621,10 +2622,10 @@ const linkInView = (): Tab["link"] => tabs.find((q) => q.id === activeTab)?.link
  */
 const partEdited = (): boolean => (twodInView() ? twodEdited() : !linkInView() && features().length > 0 && partChanged());
 /** True if the part in view differs from the part as opened, made or last saved. */
-const partChanged = (): boolean => JSON.stringify(state.doc) !== state.savedJson;
+const partChanged = (): boolean => docText(state.doc) !== state.savedJson;
 /** A part opened from a file that is not a part file (STEP, SolidWorks) becomes the measure of later changes once the holes are found and the part is laid on the ground. */
 function importSettled(): void {
-  state.savedJson = JSON.stringify(state.doc);
+  state.savedJson = docText(state.doc);
   updateTitle();
 }
 
@@ -2633,7 +2634,7 @@ function sendLinked(t: Tab): void {
   if (!t.link) return;
   const owner = tabs.find((q) => q.id === t.link!.tab);
   if (!owner?.asm?.asm.parts.some((p) => p.id === t.link!.part)) return void delete t.link; // the assembly is closed, or the part is gone from the assembly
-  (owner.pending ??= new Map()).set(t.link.part, JSON.parse(JSON.stringify(state.doc)) as PartDocument);
+  (owner.pending ??= new Map()).set(t.link.part, docParse<PartDocument>(docText(state.doc)));
 }
 
 /** Open a part of the assembly in view in a tab of its own. Changes made there come back to the assembly. */
@@ -2653,7 +2654,7 @@ function openPartTab(partId: string): Promise<void> {
     tabs.splice(tabs.findIndex((q) => q.id === owner) + 1, 0, t);
     activeTab = t.id;
     Object.assign(state, { doc: emptyDocument(), undo: [], redo: [], filePath: null, savedJson: "", sel: [], selFeature: null, mode: { kind: "idle" } });
-    setDocument(doc, { session: { undo: [], redo: [], savedJson: JSON.stringify(doc), view: null } });
+    setDocument(doc, { session: { undo: [], redo: [], savedJson: docText(doc), view: null } });
     renderTabs();
     toast(`${part.name} is open in a new tab. Changes made here go back to ${home}`, 4200);
   });
@@ -2851,7 +2852,7 @@ async function showTab(t: Tab): Promise<void> {
         p.doc = JSON.parse(JSON.stringify(theirs.doc)) as PartDocument;
         p.undo = [];
         p.redo = [];
-        p.savedJson = JSON.stringify(p.doc);
+        p.savedJson = docText(p.doc);
         p.result = null;
         toast(`${theirs.name} was changed in the assembly. This tab shows the part as the assembly has the part now`, 4200);
       }
@@ -2938,6 +2939,8 @@ function closeTab(id: string = activeTab): Promise<void> {
     forget(TAB_AUTOSAVE + id);
     tabs.splice(k, 1);
     keep(TAB_ORDER_KEY, JSON.stringify(tabs.map((q) => q.id)));
+    // The large strings that only the closed tab's undo steps held are let go.
+    pruneBlobs([state.undo, state.redo, [state.savedJson], ...tabs.map((q) => (q.part ? [...q.part.undo, ...q.part.redo, q.part.savedJson] : []))].flat());
     if (!inView) return renderTabs();
     asm.close();
     if (!tabs.length) tabs.push({ id: newId("tab"), kind: "part", name: "Untitled", edited: false });
@@ -3027,7 +3030,7 @@ function setDocument(doc: PartDocument, opts: { fit?: boolean; filePath?: string
   renderFileButtons();
   $<HTMLInputElement>("docname").value = doc.name;
   // The document as it comes in is the measure of later changes. A tab brought back into view keeps its own.
-  const opened = (): void => void (state.savedJson = opts.session ? opts.session.savedJson : JSON.stringify(state.doc));
+  const opened = (): void => void (state.savedJson = opts.session ? opts.session.savedJson : docText(state.doc));
   if (doc.twod) {
     // A 2D design has no solid to build: the profile editor opens at once, on the shapes of the design.
     state.result = null;
@@ -3068,7 +3071,7 @@ let docBuilt: Promise<void> = Promise.resolve();
 function newAssembly(): Promise<void> {
   // The assembly opens in its own tab. A part in view, if the part has features, becomes the first part (a copy);
   // the untouched start part counts as empty.
-  const first = asm.open || untouchedStart() ? emptyDocument() : (JSON.parse(JSON.stringify(state.doc)) as PartDocument);
+  const first = asm.open || untouchedStart() ? emptyDocument() : (docParse<PartDocument>(docText(state.doc)));
   // As a new part does, the new assembly counts as unchanged until the first edit.
   return inNewTab(() => asm.start(assemblyFromPart(first), { saved: true })).then(() => void toast(first.features.length ? `New assembly with ${first.name}. Add Part brings in more parts` : "New assembly. Add Part brings in a part file", 4200));
 }
@@ -3099,13 +3102,13 @@ async function saveDocument(forceDialog = false): Promise<boolean> {
     });
     if (!path) return false;
     state.filePath = path;
-    state.savedJson = JSON.stringify(state.doc);
+    state.savedJson = docText(state.doc);
     updateTitle();
     toast(`Saved ${path.split(/[\\/]/).pop()}`);
     return true;
   }
   download(`${safeName()}.mill`, text, "application/json");
-  state.savedJson = JSON.stringify(state.doc);
+  state.savedJson = docText(state.doc);
   updateTitle();
   toast(`Saved ${safeName()}.mill`);
   return true;
@@ -3777,7 +3780,7 @@ async function main(): Promise<void> {
   }
   $<HTMLInputElement>("docname").value = state.doc.name;
   if ((state.doc.units as string) !== "in") state.doc.units = "mm";
-  state.savedJson = JSON.stringify(state.doc);
+  state.savedJson = docText(state.doc);
   setLengthUnit(state.doc.units);
   native?.setUnits?.(state.doc.units);
   native?.setIdentifyHoles?.(identifyHolesOnImport());

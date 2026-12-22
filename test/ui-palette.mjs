@@ -40,7 +40,8 @@ await step("typing part of a name finds the command; Enter runs it as its button
   // Words out of order and initials: "bot vi" finds Bottom view; arrows move the choice.
   await open(); await type("bot vi");
   assert.equal(await first(), "Bottom view");
-  await page.keyboard.press("Enter"); await settle(500);
+  await page.keyboard.press("Enter"); await settle(300);
+  await page.waitForFunction(() => !window.mill.viewer.animating, null, { timeout: 10000 }); await settle(100);
   const dir = await page.evaluate(() => window.mill.viewer.getView().dir);
   assert.ok(dir[2] < -0.99, `looking up from below: ${dir}`);
   await shot("palette-1-after");
