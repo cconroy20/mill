@@ -5204,7 +5204,8 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       }
       // Each tag stands beside its hole, at the upper right unless lines or other labels are there, in the detail view
       // of its group if the holes crowd.
-      const tagAt = (o: V2, rr: number, tag: string): void => {
+      // rim is the circle of a detail view: a tag there stays wholly inside it, clear of the circle.
+      const tagAt = (o: V2, rr: number, tag: string, rim?: { c: V2; r: number }): void => {
         const w = textWidth(tag, TEXT_H);
         const ht = 1.1 * TEXT_H; // the box of textBox: 0.25 h below the baseline to 0.85 h above
         let best: { p: V2; lead: Seg | null; cost: number } | null = null;
@@ -5223,6 +5224,10 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
               if (lead && segsCross(ob.seg, lead)) cost += 2;
             }
             for (const tx of c.texts) if (boxesHit(hit, tx.box)) cost += 10;
+            if (rim) {
+              const far = Math.max(...[[hit.x0, hit.y0], [hit.x1, hit.y0], [hit.x0, hit.y1], [hit.x1, hit.y1]].map(([x, y]) => Math.hypot(x - rim.c[0], y - rim.c[1])));
+              if (far > rim.r - 0.5) cost += 20;
+            }
             if (!best || cost < best.cost - 1e-9) best = { p: [b.x0, b.y0 + 0.25 * TEXT_H], lead, cost };
           }
           if (best && best.cost <= (gap > 1 ? 1 + gap / 4 : 0)) break;
@@ -5237,7 +5242,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
           const was = P;
           use(at.pg);
           const o: V2 = [at.ox + (q.u - t.d.c[0]) * at.ks, at.oy + (q.w - t.d.c[1]) * at.ks];
-          tagAt(o, q.qr * (at.ks / v.s), q.tag!);
+          tagAt(o, q.qr * (at.ks / v.s), q.tag!, { c: [at.ox, at.oy], r: t.d.r * at.ks });
           use(was.k);
           continue;
         }
