@@ -74,6 +74,34 @@ await step("the Delete key does not delete a feature opened from a face; tools s
   assert.equal(await st("s.doc.features.at(-1).type"), "pushpull");
 });
 
+await step("a double click off the part fits the view, as Space does; a double click on the part does not", async () => {
+  await page.evaluate(() => window.mill.actions.selectFeature(null));
+  const view = () => page.evaluate(() => { const m = window.mill; const q = m.viewer.project([0, 0, 0]); const e = m.viewer.project([30, 0, 0]); return [q[0], q[1], Math.hypot(e[0] - q[0], e[1] - q[1])]; });
+  const near = (a, b) => a.every((v, k) => Math.abs(v - b[k]) < 2);
+  await page.keyboard.press(" "); await settle(900);
+  const fitted = await view();
+  // Zoom in toward a corner of the view, which moves the part off center.
+  const box = await page.evaluate(() => { const b = window.mill.viewer.dom.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; });
+  const spot = [box[0] + box[2] * 0.62, box[1] + 40];
+  assert.equal(await page.evaluate(([x, y]) => window.mill.viewer.pick(x, y, { faces: true, edges: true }), spot), null, "nothing of the part at the spot");
+  await page.mouse.move(box[0] + box[2] * 0.75, box[1] + box[3] * 0.75);
+  for (let k = 0; k < 4; k++) { await page.mouse.wheel(0, -200); await settle(60); }
+  await settle(400);
+  const moved = await view();
+  assert.ok(!near(moved, fitted), `the zoom moved the view (${moved} vs ${fitted})`);
+  // A double click on the part leaves the view as the zoom left it.
+  const onPart = await find("ex2.s0", ring(9, 14));
+  if (onPart) {
+    await page.mouse.dblclick(onPart[0], onPart[1]); await settle(900);
+    assert.ok(near(await view(), moved), "a double click on the part keeps the view");
+    await page.keyboard.press("Escape"); await settle(200);
+  }
+  assert.equal(await page.evaluate(([x, y]) => window.mill.viewer.pick(x, y, { faces: true, edges: true }), spot), null, "still nothing at the spot");
+  await page.mouse.dblclick(spot[0], spot[1]); await settle(900);
+  const back = await view();
+  assert.ok(near(back, fitted), `a double click off the part fits the view (${back} vs ${fitted})`);
+});
+
 await step("the ? key shows the shortcuts of the part tools, and Esc closes the sheet", async () => {
   await page.evaluate(() => window.mill.actions.selectFeature(null));
   await page.keyboard.press("?"); await settle(200);

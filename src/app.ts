@@ -1208,6 +1208,11 @@ function setupViewportEvents(): void {
   // A button let go outside the view (with no capture of the pointer) is let go too.
   window.addEventListener("pointerup", () => (pressed = false));
   dom.addEventListener("dblclick", (ev) => {
+    // A double click off the part (or off the parts of an assembly) fits the view, as Space does.
+    if (!sketcher.active && !viewer.handleBusy) {
+      const onPart = asm.active ? viewer.pickPlaced(ev.clientX, ev.clientY) : viewer.pick(ev.clientX, ev.clientY, { faces: true, edges: true });
+      if (!onPart) return void viewer.fit();
+    }
     if (asmAnalyze.active) return;
     if (measure.active) return;
     if (asm.active) return asm.doubleClick(ev);
@@ -2354,7 +2359,7 @@ function renderConfigRow(): void {
 
 /** The keys that work in the workspace on screen: the part tools, a profile being drawn, or an assembly. */
 function shortcutList(): { title: string; rows: [string, string][]; note?: string }[] {
-  const view: [string, string][] = [["Space", "Fit the view"], ["0 1 2 3", "Isometric, front, top, right view"], ["Drag", "Orbit"], ["Shift + drag", "Pan"], ["Scroll", "Zoom"]];
+  const view: [string, string][] = [["Space", "Fit the view"], ["Double-click off the part", "Fit the view"], ["0 1 2 3", "Isometric, front, top, right view"], ["Drag", "Orbit"], ["Shift + drag", "Pan"], ["Scroll", "Zoom"]];
   const file: [string, string][] = [["⌘Z  ⇧⌘Z", "Undo, redo"], ["⌘S  ⇧⌘S", "Save, save as"], ["⌘O", "Open"], ["?", "This sheet"]];
   // The keys of the tools come from the table of the command palette (palette.ts); the rows of the mouse are added here.
   const keyed = keyRows();
