@@ -224,7 +224,12 @@ await step("Picture PNG saves the rendered view with a transparent background, t
   assert.equal(await page.evaluate(() => window.mill.viewer.lighting.kelvin), 3500);
   assert.ok(await page.evaluate(() => { const c = window.mill.viewer.keyLight.color; return c.r > c.b; }), "a warm key light");
   await page.locator('#renderpanel [data-key="light-kelvin"]').dblclick(); await page.click('#renderpanel [data-v="studio"]'); await settle(300);
-  assert.deepEqual(await page.evaluate(() => window.mill.viewer.lighting), { preset: "studio", turn: 0, kelvin: 6500 });
+  const ex0 = await page.evaluate(() => window.mill.viewer.renderer.toneMappingExposure);
+  await page.locator('#renderpanel [data-key="light-ev"]').fill("1"); await settle(300);
+  assert.ok(Math.abs((await page.evaluate(() => window.mill.viewer.renderer.toneMappingExposure)) - 2 * ex0) < 1e-6, "one stop doubles the exposure");
+  assert.equal(await page.textContent('#renderpanel [data-key="light-ev"] + .rp-value'), "+1.0");
+  await page.locator('#renderpanel [data-key="light-ev"]').dblclick(); await settle(200);
+  assert.deepEqual(await page.evaluate(() => window.mill.viewer.lighting), { preset: "studio", turn: 0, kelvin: 6500, ev: 0 });
   // The shadow box of the panel takes the shadow out of the view; the picture follows, and one Picture entry is left.
   assert.equal(await page.locator("#shadowbtn:checked:visible").count(), 1);
   await page.click("#shadowbtn"); await settle(300);

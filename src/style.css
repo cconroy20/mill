@@ -1141,7 +1141,7 @@ body:has(#measurepanel, #fepanel, #inspector.show) #renderpanel { display: none;
 #renderpanel h4 { margin: 14px 0 6px; font-size: 11px; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
 #renderpanel .rp-note { margin: 6px 2px 4px; font-size: 12px; line-height: 1.35; color: var(--muted); }
 #renderpanel .rp-row { display: flex; align-items: center; gap: 8px; min-height: 30px; }
-#renderpanel .rp-row > span:first-child { width: 40px; }
+#renderpanel .rp-row > span:first-child { width: 62px; }
 #renderpanel .rp-row input[type="range"] { flex: 1; min-width: 0; margin: 0; accent-color: var(--accent); }
 #renderpanel .rp-value { flex: none; width: 52px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
 #renderpanel > .btn { width: 100%; }

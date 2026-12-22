@@ -200,7 +200,7 @@ const viewer = new Viewer($("canvas"));
 if (localStorage.getItem("mill-shadow") === "0") viewer.setGroundShadow(false);
 try {
   const light = JSON.parse(localStorage.getItem("mill-light") ?? "null");
-  if (light) viewer.setLighting(light.preset, Number(light.turn) || 0, Number(light.kelvin) || NEUTRAL_K);
+  if (light) viewer.setLighting(light.preset, Number(light.turn) || 0, Number(light.kelvin) || NEUTRAL_K, Number(light.ev) || 0);
 } catch {
   // A lighting that cannot be read leaves the studio.
 }
@@ -2508,13 +2508,13 @@ function toggleQuickRender(on = !viewer.quickRender): void {
 
 /** The lighting of the Render view, kept for the next session. */
 const LIGHT_KEY = "mill-light";
-function setLighting(preset: LightPreset, turn?: number, kelvin?: number): void {
-  viewer.setLighting(preset, turn, kelvin);
+function setLighting(preset: LightPreset, turn?: number, kelvin?: number, ev?: number): void {
+  viewer.setLighting(preset, turn, kelvin, ev);
   localStorage.setItem(LIGHT_KEY, JSON.stringify(viewer.lighting));
 }
 
 /** The Render panel at the right of the view while Render is on: the lighting, its turn and color temperature, the
- *  shadow on the ground and a picture of the view. */
+ *  exposure, the shadow on the ground and a picture of the view. */
 function renderPanel(): void {
   let panel = document.getElementById("renderpanel");
   if (!viewer.quickRender) return void panel?.remove();
@@ -2523,7 +2523,15 @@ function renderPanel(): void {
     $("viewport").append(panel);
   }
   const el = panel;
-  const { preset, turn, kelvin } = viewer.lighting;
+  const { preset, turn, kelvin, ev } = viewer.lighting;
+  const stops = (v: number): string => (v === 0 ? "0" : `${v > 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(1)}`);
+  const evIn = h("input", { type: "range", min: "-2", max: "2", step: "0.1", value: String(ev), "data-key": "light-ev", title: "The exposure in stops: each stop doubles or halves the light. Double-click for 0." }) as HTMLInputElement;
+  const evOut = h("span", { class: "rp-value" }, stops(ev));
+  evIn.addEventListener("input", () => {
+    setLighting(viewer.lighting.preset, undefined, undefined, Number(evIn.value));
+    evOut.textContent = stops(viewer.lighting.ev);
+  });
+  evIn.addEventListener("dblclick", () => { setLighting(viewer.lighting.preset, undefined, undefined, 0); renderPanel(); });
   const turnIn = h("input", { type: "range", min: "-180", max: "180", step: "5", value: String(turn), "data-key": "light-turn", title: "Turn the light about the part, to move a highlight or the shadow. Double-click for 0°." }) as HTMLInputElement;
   const turnOut = h("span", { class: "rp-value" }, `${turn}°`);
   turnIn.addEventListener("input", () => {
@@ -2548,6 +2556,7 @@ function renderPanel(): void {
     h("div", { class: "rp-note" }, LIGHT_PRESETS.find((p) => p.id === preset)?.note ?? ""),
     h("label", { class: "rp-row" }, h("span", {}, "Turn"), turnIn, turnOut),
     h("label", { class: "rp-row rp-color" }, h("span", {}, "Color"), warmIn, warmOut),
+    h("label", { class: "rp-row" }, h("span", {}, "Exposure"), evIn, evOut),
     h("h4", {}, "Ground"),
     h("label", { class: "check" }, shadow, "Shadow on the ground"),
     h("h4", {}, "Picture"),

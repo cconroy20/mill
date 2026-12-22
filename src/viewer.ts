@@ -606,6 +606,7 @@ export class Viewer {
   private lightPreset: LightPreset = "studio";
   private lightTurn = 0;
   private lightK = NEUTRAL_K;
+  private lightEV = 0;
   private lamps: THREE.DirectionalLight[] = [];
   private keyLight = new THREE.DirectionalLight(0xffffff, 1.5);
   /**
@@ -2277,7 +2278,7 @@ export class Viewer {
     if (this.roomEnv) this.scene.environment = showy ? this.rigEnv(this.lightPreset) : this.roomEnv;
     this.scene.environmentRotation.set(0, 0, showy ? (this.lightTurn * Math.PI) / 180 : 0);
     this.renderer.toneMapping = showy ? THREE.NeutralToneMapping : THREE.NoToneMapping;
-    this.renderer.toneMappingExposure = showy ? rig.exposure : 1;
+    this.renderer.toneMappingExposure = showy ? rig.exposure * Math.pow(2, this.lightEV) : 1;
   }
 
   /** The room of a lighting at the color temperature in force as an environment map. The last few are kept. */
@@ -2299,22 +2300,25 @@ export class Viewer {
     return t;
   }
 
-  /** Choose the lighting of the Render view, its turn about the vertical in degrees and its color temperature in kelvin. */
-  setLighting(preset: LightPreset, turn = this.lightTurn, kelvin = this.lightK): void {
+  /** Choose the lighting of the Render view, its turn about the vertical in degrees, its color temperature in kelvin and
+   *  its exposure in stops (-2 to 2; each stop doubles or halves the light). */
+  setLighting(preset: LightPreset, turn = this.lightTurn, kelvin = this.lightK, ev = this.lightEV): void {
     if (!RIGS[preset]) preset = "studio";
     turn = ((((turn + 180) % 360) + 360) % 360) - 180;
     kelvin = Number.isFinite(kelvin) ? Math.round(Math.min(MAX_K, Math.max(MIN_K, kelvin)) / 100) * 100 : NEUTRAL_K;
-    if (preset === this.lightPreset && turn === this.lightTurn && kelvin === this.lightK) return;
+    ev = Number.isFinite(ev) ? Math.round(Math.min(2, Math.max(-2, ev)) * 10) / 10 : 0;
+    if (preset === this.lightPreset && turn === this.lightTurn && kelvin === this.lightK && ev === this.lightEV) return;
     this.lightPreset = preset;
     this.lightTurn = turn;
     this.lightK = kelvin;
+    this.lightEV = ev;
     this.applyLighting();
     this.shadowStale = true;
     this.needsRender = true;
   }
 
-  get lighting(): { preset: LightPreset; turn: number; kelvin: number } {
-    return { preset: this.lightPreset, turn: this.lightTurn, kelvin: this.lightK };
+  get lighting(): { preset: LightPreset; turn: number; kelvin: number; ev: number } {
+    return { preset: this.lightPreset, turn: this.lightTurn, kelvin: this.lightK, ev: this.lightEV };
   }
 
   /** Aim the shadow lamp at the model and lay the floor under the lowest point. */
