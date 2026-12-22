@@ -57,7 +57,7 @@ import {
   unplacePoint } from "./model.ts";
 import { download, setHint, evalLength, evalNumber, exprNames, fmtArea, fmtLen, fmtLenUnit, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow, scrollHint, setLengthUnit } from "./util.ts";
 import type { LengthUnit } from "./util.ts";
-import { segControl } from "./panel.ts";
+import { panelHead, segControl } from "./panel.ts";
 import { LIGHT_PRESETS, MAX_K, MIN_K, NEUTRAL_K, type LightPreset } from "./lighting.ts";
 import { busyCovered, busyKernel } from "./busy.ts";
 import { newShapesState } from "./shapesui.ts";
@@ -85,7 +85,7 @@ import { setTourPace, startTour, tour, tourAsm, tourPart } from "./tours/index.t
 import { refreshAssist, setAssistAsk, startAssist, toggleAssist } from "./assistbox.ts";
 import { isIges, stepNameOfIges } from "./iges.ts";
 import { holesNote, importHoles, isSldprt, largeStepPath, openFile, sldprtToAssembly } from "./opening.ts";
-import { closeMenu, exportFile, openExportMenu, printPanel, syncExportMenu, togglePrint } from "./exports.ts";
+import { closeMenu, exportFile, openExportMenu, openPictureMenu, printPanel, syncExportMenu, togglePrint } from "./exports.ts";
 import { datumMenu, lineEdge, pickDatumAt, planesWanted, sheetMenu, showDatumsOf, toolOrient, toolPushPull, toolThread } from "./refgeom.ts";
 import { deleteFeature, enterHolePlace, enterPickRefs, exitHolePlace, exitPickRefs, findHoles, foundHoles, holeClick, holeModeActive, holePoint, identifyHolesOnImport, leaveHoleMode, makeHolesEditable, setHoleCursor, startHoles, toolHole } from "./holetools.ts";
 import type { HolesMade } from "./holetools.ts";
@@ -2503,9 +2503,7 @@ function sectionRange(axis: Section["axis"]): [number, number] {
 function toggleQuickRender(on = !viewer.quickRender): void {
   viewer.setQuickRender(on);
   $("renderbtn").classList.toggle("on", on);
-  $("shadowbtn").hidden = !on;
-  $("lightbtn").hidden = !on;
-  if (!on && $("menu").dataset.owner === "light") closeMenu();
+  renderPanel();
 }
 
 /** The lighting of the Render view, kept for the next session. */
@@ -2515,50 +2513,54 @@ function setLighting(preset: LightPreset, turn?: number, kelvin?: number): void 
   localStorage.setItem(LIGHT_KEY, JSON.stringify(viewer.lighting));
 }
 
-/** The Lighting menu over the Lighting button: four set-ups, a turn of the light about the part and its color temperature. */
-export function lightMenu(): void {
-  const menu = $("menu");
-  if (!menu.hidden && menu.dataset.owner === "light") return closeMenu();
-  menu.dataset.owner = "light";
-  const draw = (): void => {
-    const { preset, turn, kelvin } = viewer.lighting;
-    const slider = h("input", { type: "range", min: "-180", max: "180", step: "5", value: String(turn), "data-key": "light-turn", title: "Turn the light about the part, to move a highlight or the shadow" }) as HTMLInputElement;
-    const shown = h("span", { class: "light-turn" }, `${turn}°`);
-    slider.addEventListener("input", () => {
-      setLighting(viewer.lighting.preset, Number(slider.value));
-      shown.textContent = `${viewer.lighting.turn}°`;
-    });
-    slider.addEventListener("dblclick", () => { setLighting(viewer.lighting.preset, 0); draw(); });
-    const warm = h("input", { type: "range", min: String(MIN_K), max: String(MAX_K), step: "100", value: String(kelvin), "data-key": "light-kelvin", title: "The color temperature of the light: warm to the left, cool to the right. Double-click for neutral." }) as HTMLInputElement;
-    const kshown = h("span", { class: "light-turn" }, `${kelvin} K`);
-    warm.addEventListener("input", () => {
-      setLighting(viewer.lighting.preset, undefined, Number(warm.value));
-      kshown.textContent = `${viewer.lighting.kelvin} K`;
-    });
-    warm.addEventListener("dblclick", () => { setLighting(viewer.lighting.preset, undefined, NEUTRAL_K); draw(); });
-    menu.replaceChildren(
-      h(
-        "div",
-        { class: "picture-menu light-menu" },
-        h("div", { class: "picture-title" }, "Lighting"),
-        segControl(LIGHT_PRESETS.map((p) => [p.id, p.label, p.note] as const), preset, (p) => { setLighting(p); draw(); }, { class: "rows", key: "light-preset" }),
-        h("label", { class: "picture-row" }, h("span", {}, "Turn"), slider, shown),
-        h("label", { class: "picture-row light-color" }, h("span", {}, "Color"), warm, kshown),
-      ),
-    );
-  };
-  draw();
-  const r = $("lightbtn").getBoundingClientRect();
-  menu.hidden = false;
-  menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8))}px`;
-  menu.style.top = `${Math.max(8, r.top - menu.offsetHeight - 8)}px`;
+/** The Render panel at the right of the view while Render is on: the lighting, its turn and color temperature, the
+ *  shadow on the ground and a picture of the view. */
+function renderPanel(): void {
+  let panel = document.getElementById("renderpanel");
+  if (!viewer.quickRender) return void panel?.remove();
+  if (!panel) {
+    panel = h("div", { id: "renderpanel", class: "glass" });
+    $("viewport").append(panel);
+  }
+  const el = panel;
+  const { preset, turn, kelvin } = viewer.lighting;
+  const turnIn = h("input", { type: "range", min: "-180", max: "180", step: "5", value: String(turn), "data-key": "light-turn", title: "Turn the light about the part, to move a highlight or the shadow. Double-click for 0°." }) as HTMLInputElement;
+  const turnOut = h("span", { class: "rp-value" }, `${turn}°`);
+  turnIn.addEventListener("input", () => {
+    setLighting(viewer.lighting.preset, Number(turnIn.value));
+    turnOut.textContent = `${viewer.lighting.turn}°`;
+  });
+  turnIn.addEventListener("dblclick", () => { setLighting(viewer.lighting.preset, 0); renderPanel(); });
+  const warmIn = h("input", { type: "range", min: String(MIN_K), max: String(MAX_K), step: "100", value: String(kelvin), "data-key": "light-kelvin", title: "The color temperature of the light: warm to the left, cool to the right. Double-click for neutral." }) as HTMLInputElement;
+  const warmOut = h("span", { class: "rp-value" }, `${kelvin} K`);
+  warmIn.addEventListener("input", () => {
+    setLighting(viewer.lighting.preset, undefined, Number(warmIn.value));
+    warmOut.textContent = `${viewer.lighting.kelvin} K`;
+  });
+  warmIn.addEventListener("dblclick", () => { setLighting(viewer.lighting.preset, undefined, NEUTRAL_K); renderPanel(); });
+  const shadow = h("input", { type: "checkbox", id: "shadowbtn", checked: viewer.groundShadowOn, title: "The shadow on the ground. A picture of the view follows the choice" }) as HTMLInputElement;
+  shadow.addEventListener("change", () => toggleShadow(shadow.checked));
+  el.replaceChildren();
+  panelHead(el, { title: "Render", close: () => toggleQuickRender(false), closeTitle: "Leave the Render view (Shift+R)" });
+  el.append(
+    h("h4", {}, "Lighting"),
+    segControl(LIGHT_PRESETS.map((p) => [p.id, p.label, p.note] as const), preset, (p) => { setLighting(p); renderPanel(); }, { class: "rows", key: "light-preset" }),
+    h("div", { class: "rp-note" }, LIGHT_PRESETS.find((p) => p.id === preset)?.note ?? ""),
+    h("label", { class: "rp-row" }, h("span", {}, "Turn"), turnIn, turnOut),
+    h("label", { class: "rp-row rp-color" }, h("span", {}, "Color"), warmIn, warmOut),
+    h("h4", {}, "Ground"),
+    h("label", { class: "check" }, shadow, "Shadow on the ground"),
+    h("h4", {}, "Picture"),
+    h("button", { class: "btn", type: "button", "data-key": "render-picture", title: "Save the view as a PNG picture", onclick: () => openPictureMenu() }, "Save Picture…"),
+  );
 }
 
 /** The shadow on the ground in the Render view, on or off. The choice is kept for the next session. */
 function toggleShadow(on = !viewer.groundShadowOn): void {
   viewer.setGroundShadow(on);
   localStorage.setItem("mill-shadow", on ? "1" : "0");
-  $("shadowbtn").classList.toggle("on", on);
+  const box = document.getElementById("shadowbtn") as HTMLInputElement | null;
+  if (box) box.checked = on;
 }
 
 function toggleSection(on = !section): void {
@@ -3795,7 +3797,7 @@ async function main(): Promise<void> {
   window.addEventListener("pointerdown", (ev) => {
     const el = ev.target as HTMLElement;
     // The buttons that open a list close the list themselves, on a second press.
-    if (!el.closest("#menu") && !el.closest('[data-tool="Export"], [data-tool="Datum"], #colorsbtn, #lightbtn')) closeMenu();
+    if (!el.closest("#menu") && !el.closest('[data-tool="Export"], [data-tool="Datum"], #colorsbtn')) closeMenu();
   });
   // Drop a .mill file anywhere to open it.
   window.addEventListener("dragover", (ev) => ev.preventDefault());

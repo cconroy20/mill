@@ -615,7 +615,7 @@ export class Viewer {
    */
   private glassLight = new THREE.DirectionalLight(0xffffff, 0);
   private ground: THREE.Mesh;
-  /** The Render view draws the shadow on the ground unless switched off (the Shadow button). */
+  /** The Render view draws the shadow on the ground unless switched off (the shadow box of the Render panel). */
   private groundShadow = true;
   // Print preview: surfaces that need support and faces with thin walls are tinted, and the print bed is drawn under the part.
   private printView: { down: THREE.Vector3; limit: number; thin: Set<number> } | null = null;

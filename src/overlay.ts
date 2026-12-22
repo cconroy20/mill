@@ -9,7 +9,7 @@ import { toggleAssist } from "./assistbox.ts";
 import { planesWanted } from "./refgeom.ts";
 import { holeCursor, holeMarks } from "./holetools.ts";
 import { renderInspector } from "./inspector.ts";
-import { $, asm, dropExpr, edit, endLiveEdit, featureById, features, renderAll, shownMove, state, syncInspector, toggleAnalyze, toggleHelp, toggleMeasure, toggleQuickRender, toggleSection, toggleShadow, lightMenu, viewer } from "./app.ts";
+import { $, asm, dropExpr, edit, endLiveEdit, featureById, features, renderAll, shownMove, state, syncInspector, toggleAnalyze, toggleHelp, toggleMeasure, toggleQuickRender, toggleSection, viewer } from "./app.ts";
 
 function sketchCenter(sk: SketchFeature): V2 {
   const profs: Profile[] = builtShapes(solvedProfiles(sk)).shapes.map((b) => b.profile); // paths as their loops
@@ -328,9 +328,7 @@ export function setupGizmo(): void {
     h("button", { id: "sectionbtn", title: "Cut the view with a plane to see inside; the model is unchanged (X)", onclick: () => toggleSection() }, "Section"),
     h("button", { id: "renderbtn", title: "Quick render: the finished model with no edge lines, each part in the look of the chosen material, over a soft shadow (Shift+R)", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleQuickRender(); } }, "Render"),
     // Shown with the Render view only: the shadow on the ground, on or off. A picture of the view follows the choice.
-    h("button", { id: "shadowbtn", class: viewer.groundShadowOn ? "on" : "", hidden: !viewer.quickRender, title: "The shadow on the ground in the Render view, on or off. A picture of the view follows the choice", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleShadow(); } }, "Shadow"),
     // Shown with the Render view only: the lighting, and its turn about the vertical.
-    h("button", { id: "lightbtn", hidden: !viewer.quickRender, title: "The lighting of the Render view: Studio, Soft, Dramatic or Daylight, and a turn of the light about the part", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); lightMenu(); } }, "Lighting"),
   );
   // Claude stands apart, at the bottom right of the view, where the box of Claude opens.
   $("assistwrap").replaceChildren(h("button", { id: "assistbtn", title: "Ask Claude to make or change the part from a description", onclick: () => toggleAssist() }, "Claude"));

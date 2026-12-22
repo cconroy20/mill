@@ -216,12 +216,21 @@ await step("Picture PNG saves the rendered view with a transparent background, t
   assert.deepEqual([px.w, bare.w], [1600, 1600]);
   assert.ok(bare.solid / (bare.w * bare.h) > px.solid / (px.w * px.h), "trimmed to the part");
   assert.equal(await st("v.ground.visible"), true);
-  // The Shadow button of the view row takes the shadow out of the view; the picture follows, and one Picture entry is left.
-  assert.equal(await page.locator("#shadowbtn.on:visible").count(), 1);
+  // The Render panel at the right holds the lighting: a set-up, its turn and its color temperature.
+  assert.equal(await page.locator("#renderpanel:visible").count(), 1, "the Render panel shows with Render");
+  await page.click('#renderpanel [data-v="daylight"]'); await settle(300);
+  assert.equal(await page.evaluate(() => window.mill.viewer.lighting.preset), "daylight");
+  await page.locator('#renderpanel [data-key="light-kelvin"]').fill("3500"); await settle(300);
+  assert.equal(await page.evaluate(() => window.mill.viewer.lighting.kelvin), 3500);
+  assert.ok(await page.evaluate(() => { const c = window.mill.viewer.keyLight.color; return c.r > c.b; }), "a warm key light");
+  await page.locator('#renderpanel [data-key="light-kelvin"]').dblclick(); await page.click('#renderpanel [data-v="studio"]'); await settle(300);
+  assert.deepEqual(await page.evaluate(() => window.mill.viewer.lighting), { preset: "studio", turn: 0, kelvin: 6500 });
+  // The shadow box of the panel takes the shadow out of the view; the picture follows, and one Picture entry is left.
+  assert.equal(await page.locator("#shadowbtn:checked:visible").count(), 1);
   await page.click("#shadowbtn"); await settle(300);
   assert.equal(await st("v.ground.visible"), false);
   assert.equal(await st("v.mesh.castShadow"), true, "the part still shades itself");
-  assert.equal(await page.locator("#shadowbtn.on").count(), 0);
+  assert.equal(await page.locator("#shadowbtn:checked").count(), 0);
   const off = await page.evaluate(async () => {
     const img = await createImageBitmap(await window.mill.viewer.picture(1600));
     const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
@@ -247,7 +256,7 @@ await step("Picture PNG saves the rendered view with a transparent background, t
   assert.equal(await st("v.renderer.getPixelRatio()"), 2);
   assert.equal(await st("m.quickRender.on() && !v.furniture.visible"), true);
   await page.evaluate(() => window.mill.quickRender.toggle(false)); await settle(300);
-  assert.equal(await page.locator("#shadowbtn:visible").count(), 0, "the Shadow button shows with Render only");
+  assert.equal(await page.locator("#renderpanel").count(), 0, "the Render panel shows with Render only");
   assert.equal(await st("v.furniture.visible"), true);
   // In the working view the picture has the part with its edge lines and no grid.
   const lineWidths = () => st("v.lineMaterials.map((m) => m.linewidth)");

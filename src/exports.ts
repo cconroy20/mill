@@ -52,9 +52,9 @@ function pictureBackground(): { transparent: boolean; color: string } {
 /**
  * The panel of a picture, in the middle of the window: the width in pixels, the background (transparent, or a color)
  * and, in the Render view, the shadow on
- * the ground. The width is kept for the next picture; the shadow starts as the Shadow button of the view.
+ * the ground. The width is kept for the next picture; the shadow starts as the shadow box of the Render panel.
  */
-function openPictureMenu(shadow = viewer.groundShadowOn): void {
+export function openPictureMenu(shadow = viewer.groundShadowOn): void {
   const menu = $("menu");
   menu.innerHTML = "";
   const field = h("input", { type: "number", min: "100", step: "100", value: String(pictureWidth()), "data-key": "picture-width" }) as HTMLInputElement;
