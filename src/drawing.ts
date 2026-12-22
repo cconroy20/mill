@@ -3223,12 +3223,12 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     return best;
   };
   // The main isometric view takes the sheet and scale at which it finds clear space on the sheet, with room around it for
-  // the balloons of an assembly.
+  // the balloons of an assembly. It stands in the upper right of the sheet, as it does beside projected views.
   const balloonCount = (meta.assembly?.balloons ?? []).length;
   const isoMx = ISO_PAD + (balloonCount ? BALLOON_ROOM + BALLOON_COUNT_W : 0);
   const isoMy = ISO_PAD + (balloonCount ? BALLOON_ROOM : 0);
   /**
-   * The box of the main isometric view at scale q on the first sheet, nearest the middle of the sheet, with the outline
+   * The box of the main isometric view at scale q on the first sheet, nearest the upper right corner, with the outline
    * of the view (grown by the room for the balloons) clear of the blocks of the sheet; the outline, on the sheet. An
    * outline keeps the empty corners of the view's box free, so the view can reach over the parts list.
    */
@@ -3238,7 +3238,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     const foot = growConvex(isoHull.map((p): V2 => [p[0] * q, p[1] * q]), isoMx, isoMy);
     const area: Box = { x0: MARGIN + PAD, y0: MARGIN + PAD, x1: sh.w - MARGIN - PAD, y1: sh.h - MARGIN - PAD };
     const fb = { x0: Math.min(...foot.map((p) => p[0])), x1: Math.max(...foot.map((p) => p[0])), y0: Math.min(...foot.map((p) => p[1])), y1: Math.max(...foot.map((p) => p[1])) };
-    const want: V2 = [(area.x0 + area.x1 - fb.x0 - fb.x1) / 2, (area.y0 + area.y1 - fb.y0 - fb.y1) / 2];
+    const want: V2 = [area.x1 - fb.x1, area.y1 - fb.y1];
     const t = placeConvex(foot, area, blockList(notes ? bl : { ...bl, notes: null }), want);
     if (!t) return null;
     return { box: { x0: t[0], y0: t[1], x1: t[0] + (bI.x1 - bI.x0) * q, y1: t[1] + (bI.y1 - bI.y0) * q }, foot: foot.map((p): V2 => [p[0] + t[0], p[1] + t[1]]) };
@@ -4329,7 +4329,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     }
   }
 
-  // Isometric view in the free corner of its sheet, visible lines only, beside any detail views there.
+  // Isometric view in the upper right of the free corner of its sheet, visible lines only, beside any detail views there.
   if (isoVis.length) {
     use(isoK);
     const bI = boxOf(isoVis);
@@ -4341,7 +4341,9 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       const rightOf = { ...reg, x0: Math.max(reg.x0, b.x1) };
       const below = { ...reg, y1: Math.min(reg.y1, b.y0) };
       const above = { ...reg, y0: Math.max(reg.y0, b.y1) };
-      reg = [left, rightOf, below, above].reduce((m, q) => (roomOf(q) > roomOf(m) ? q : m));
+      // The part of the corner that keeps its upper right, if the view fits there; else the largest part.
+      const upper = roomOf(rightOf) >= roomOf(above) ? rightOf : above;
+      reg = roomOf(upper) >= 40 ? upper : [left, rightOf, below, above].reduce((m, q) => (roomOf(q) > roomOf(m) ? q : m));
     }
     // A corner too small for the view, as where an enlarged view stands in it, gives way to the clear space nearest
     // the corner, at the largest size that finds one. The callouts placed later keep room beside the views.
@@ -4380,8 +4382,11 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       const si = isoScale ?? (isoMainBox ? s : Math.min(s, (fill * room[0]) / (bI.x1 - bI.x0), (fill * room[1]) / (bI.y1 - bI.y0)));
       const iw = (bI.x1 - bI.x0) * si;
       const ih = (bI.y1 - bI.y0) * si;
-      const ox = isoAt ? isoAt[0] - iw / 2 : isoMainBox ? (rx0 + rx1 - iw) / 2 : rx0 + (rw - iw) / 2;
-      const oy = isoAt ? isoAt[1] - ih / 2 : isoMainBox ? (ry0 + ry1 - ih) / 2 : ry0 + 8 + (rh - ih) / 2;
+      // In the upper right of its corner, with room for the ring of balloons.
+      const mx = balloons.length ? BALLOON_ROOM + BALLOON_COUNT_W : ISO_PAD;
+      const my = balloons.length ? BALLOON_ROOM : ISO_PAD;
+      const ox = isoAt ? isoAt[0] - iw / 2 : isoMainBox ? (rx0 + rx1 - iw) / 2 : Math.max(rx0, rx1 - iw - mx);
+      const oy = isoAt ? isoAt[1] - ih / 2 : isoMainBox ? (ry0 + ry1 - ih) / 2 : Math.max(ry0 + 8, ry1 - ih - my);
       P.handles.push({ grp: c.grp, box: { x0: ox, y0: oy, x1: ox + iw, y1: oy + ih }, drag: "xy", scale: si });
       // The faces in the colors of the working 3D view, under the lines: about 300 pixels to the inch on paper.
       const px = Math.min(2400, Math.max(800, Math.ceil((Math.max(iw, ih) * 300) / 25.4 / 400) * 400));
