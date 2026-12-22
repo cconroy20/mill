@@ -66,6 +66,7 @@ import { applyParams, evalParams, hasExprs, nameProblem, paramUses, renameParam 
 import { addConfig, removeConfig, syncConfig, useConfig } from "./configs.ts";
 import { MeasureTool, partSource } from "./measure.ts";
 import { toggleSettings, settingsOpen } from "./settings.ts";
+import { escape, escLayer, escOrder, escSync, watchEsc } from "./escstack.ts";
 import { keyRows, openPalette, paletteEntries, matchScore } from "./palette.ts";
 import { AnalyzeTool } from "./feui.ts";
 import { AsmAnalyzeTool } from "./feasmui.ts";
@@ -3354,7 +3355,50 @@ function cancelMode(): void {
   }
 }
 
+/** What Esc can close, as layers of the one Esc stack; Esc closes the one opened last. Listed from the lowest: of
+ * layers that open together, the one listed later closes first. */
+function setupEscape(): void {
+  const part = (f: () => boolean) => () => !asm.active && f();
+  for (const l of asm.escLayers()) escLayer(l);
+  escLayer({
+    id: "part-selection",
+    open: part(() => state.mode.kind === "idle" && (state.sel.length > 0 || !!state.selFeature)),
+    close: () => {
+      if (dropFresh()) return;
+      if (state.sel.length) {
+        state.sel = [];
+        viewer.setSelection([]);
+        renderStatus();
+      } else selectFeature(null);
+    },
+  });
+  escLayer({
+    id: "part-mode",
+    open: part(() => state.mode.kind !== "idle"),
+    close: () => {
+      if (state.mode.kind === "sketch") {
+        constrainOpen = false;
+        if (!sketcher.cancel()) finishSketch(true, true);
+        renderBanner();
+      } else cancelMode();
+    },
+  });
+  escLayer({ id: "guide", open: part(() => !!guide), close: () => { guide = null; renderInspector(); } });
+  escLayer({ id: "shapes", open: part(() => shapesOpen), close: () => toggleShapes(false) });
+  escLayer({ id: "print", open: part(() => !!printPanel), close: () => printPanel?.close() });
+  escLayer({ id: "section", open: () => !!section, close: () => toggleSection(false) });
+  escLayer({ id: "render", open: () => viewer.quickRender, close: () => toggleQuickRender(false) });
+  escLayer({ id: "analyze", open: () => (asm.active ? asmAnalyze.active : analyze.active), close: () => toggleAnalyze(false) });
+  escLayer({ id: "measure", open: () => measure.active, close: () => void (measure.escape() || toggleMeasure(false)) });
+  escLayer({ id: "tour", open: () => !!tour, close: () => tour?.close() });
+  escLayer({ id: "menu", open: () => !$("menu").hidden, close: () => closeMenu() });
+  escLayer({ id: "help", open: () => !!document.getElementById("help"), close: () => toggleHelp(false) });
+  escLayer({ id: "settings", open: settingsOpen, close: () => toggleSettings(false) });
+  watchEsc();
+}
+
 function setupKeyboard(): void {
+  setupEscape();
   window.addEventListener("keydown", (ev) => {
     const t = ev.target as HTMLElement;
     // A check box holds no text: keys pressed after a click on one are shortcuts, not typing. A text field keeps its own
@@ -3401,12 +3445,9 @@ function setupKeyboard(): void {
     }
     if (typing || mod) return;
     if (ev.key === "?") return void toggleHelp();
-    if (ev.key === "Escape" && document.getElementById("help")) return void toggleHelp(false);
+    // Esc closes the panel, tool or mode opened last (escstack.ts), in a part and in an assembly alike.
+    if (ev.key === "Escape") return void escape();
     if (asm.active) {
-      if (ev.key === "Escape" && asmAnalyze.active) return void toggleAnalyze(false);
-      if (ev.key === "Escape" && measure.active) return void (measure.escape() || toggleMeasure(false));
-      if (ev.key === "Escape" && section && asm.escapeFree) return void toggleSection(false);
-      if (ev.key === "Escape" && tour && asm.escapeFree) return void tour.close();
       if (inspectKey(ev)) return;
       if (key === "0") viewer.view("iso");
       else if (key === "1") viewer.view("front");
@@ -3416,38 +3457,6 @@ function setupKeyboard(): void {
       return;
     }
     const m = state.mode;
-    if (ev.key === "Escape" && measure.active) {
-      if (!measure.escape()) toggleMeasure(false);
-      return;
-    }
-    if (ev.key === "Escape" && analyze.active) {
-      toggleAnalyze(false);
-      return;
-    }
-    if (ev.key === "Escape") {
-      closeMenu();
-      if (printPanel && m.kind === "idle") return void printPanel.close();
-      if (m.kind === "sketch") {
-        constrainOpen = false;
-        if (!sketcher.cancel()) finishSketch(true, true);
-        renderBanner();
-      } else if (m.kind !== "idle") cancelMode();
-      else if (shapesOpen) toggleShapes(false);
-      else if (guide) {
-        guide = null;
-        renderInspector();
-      }
-      else if (dropFresh()) return;
-      else if (state.sel.length) {
-        state.sel = [];
-        viewer.setSelection([]);
-        renderStatus();
-      } else if (state.selFeature) selectFeature(null);
-      else if (section) toggleSection(false);
-      else if (!tour) selectFeature(null);
-      else tour.close();
-      return;
-    }
     if (m.kind === "sketch") {
       const tools: Record<string, SketchTool> = { v: "select", r: "rect", t: "crect", c: "circle", q: "ellipse", o: "slot", w: "text", l: "poly", s: "spline", k: "trim", u: "extend", b: "split", y: "project", d: "dim" };
       for (const c of CONSTRAINT_KEYS) if (c.key) tools[c.key.toLowerCase()] = c.tool;
@@ -3975,6 +3984,7 @@ const asmAnalyze = new AsmAnalyzeTool({
   params: { toggle: toggleParams, shown: () => paramsShown },
   palette: { open: openPalette, entries: paletteEntries, score: matchScore },
   settings: { open: toggleSettings },
+  esc: { order: escOrder, sync: escSync },
   measure: {
     toggle: toggleMeasure,
     active: () => measure.active,

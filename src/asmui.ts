@@ -1,6 +1,7 @@
 // The assembly workspace: several parts placed in one scene. Shows the parts list, the tools to add, copy, move,
 // turn and delete placed parts, and the placement of the selected part. A double-click opens a part for editing
 // with the ordinary part tools, and the rest of the assembly is shown faintly around the part.
+import type { EscLayer } from "./escstack.ts";
 import {
   addInstance,
   bulkPlacer,
@@ -4412,8 +4413,30 @@ export class AssemblyUI {
   }
 
   /** Esc has nothing to close or drop here: no menu, no tool but Move, nothing selected, no Shapes panel. */
-  get escapeFree(): boolean {
-    return $("menu").hidden && this.tool === "move" && !this.selected && !this.selectedMate && !this.showShapes && !this.printing && !this.showHardware;
+  /**
+   * What Esc closes in the assembly, as layers of the one Esc stack (escstack.ts): the selection, the tools, the
+   * panels. Each is open only while the assembly is.
+   */
+  escLayers(): EscLayer[] {
+    const on = (f: () => boolean) => () => this.active && f();
+    return [
+      { id: "asm-selection", open: on(() => !!this.selected || !!this.selectedMate), close: () => (this.selectedMate ? this.selectMate(null) : this.select(null)) },
+      { id: "asm-hardware", open: on(() => this.showHardware), close: () => this.toggleHardware() },
+      { id: "asm-shapes", open: on(() => this.showShapes), close: () => this.toggleShapes() },
+      { id: "asm-print", open: on(() => !!this.printing), close: () => this.closePrint() },
+      { id: "asm-tool", open: on(() => this.tool === "insert" || this.tool === "orient" || this.tool === "mirror" || this.tool === "axis"), close: () => this.setTool("move") },
+      {
+        id: "asm-mate",
+        open: on(() => this.tool === "mate"),
+        close: () => {
+          if (!this.firstPick && !this.slidePicks.length) return this.setTool("move");
+          this.firstPick = null;
+          this.slidePicks = [];
+          this.paintFaces();
+          this.renderStatus();
+        },
+      },
+    ];
   }
 
   /** Place the chosen piece of hardware. The panel stays open, so that more pieces can follow. */
@@ -4701,14 +4724,7 @@ export class AssemblyUI {
   /** Returns true if the key was used. */
   key(ev: KeyboardEvent): boolean {
     const k = ev.key.toLowerCase();
-    if (ev.key === "Escape" && !$("menu").hidden) $("menu").hidden = true;
-    else if (ev.key === "Escape" && this.printing) this.closePrint();
-    else if (ev.key === "Escape" && (this.tool === "insert" || this.tool === "orient" || this.tool === "mirror" || this.tool === "axis")) this.setTool("move");
-    else if (k === "m") this.deps.toggleMeasure();
-    else if (ev.key === "Escape" && this.tool === "mate") this.firstPick || this.slidePicks.length ? ((this.firstPick = null), (this.slidePicks = []), this.paintFaces(), this.renderStatus()) : this.setTool("move");
-    else if (ev.key === "Escape" && this.showShapes) this.toggleShapes();
-    else if (ev.key === "Escape" && this.showHardware) this.toggleHardware();
-    else if (ev.key === "Escape") this.selectedMate ? this.selectMate(null) : this.select(null);
+    if (k === "m") this.deps.toggleMeasure();
     else if (k === "a") this.setTool(this.tool === "mate" ? "move" : "mate");
     else if (ev.key === "Delete" || ev.key === "Backspace") this.deleteSelected();
     else if (k === "g") this.setTool("move");
