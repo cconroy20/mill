@@ -1133,3 +1133,8 @@ select:not([multiple]) {
 select:not([multiple]):hover:not(:disabled) { border-color: #b8c0cc; }
 select:not([multiple]):focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 select:not([multiple]):disabled { opacity: 0.45; cursor: default; }
+/* The Lighting menu over the Lighting button: the four set-ups two to a row, and the turn of the light. */
+#menu .light-menu { width: 236px; }
+#menu .light-menu .seg { display: grid; }
+#menu .light-menu .picture-row input[type="range"] { flex: 1; min-width: 0; width: auto; height: auto; padding: 0; border: 0; accent-color: var(--accent); }
+#menu .light-menu .light-turn { flex: none; width: 40px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }

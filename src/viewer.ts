@@ -1,5 +1,6 @@
 // 3D viewport: renders the part, handles the camera, and picks faces, edges and planes.
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { keyFrom, RIGS, rigScene, type LightPreset } from "./lighting.ts";
 import * as THREE from "three";
 import { MeshBVH, acceleratedRaycast } from "three-mesh-bvh";
 import { MeshoptSimplifier } from "meshoptimizer";
@@ -484,28 +485,6 @@ float markLines( float q, float pitch, float width ) {
 }
 
 /**
- * The surroundings that a metal reflects in the Render view, as in a photo studio: a dim gray room with a large soft
- * box overhead, two tall strips at the sides and a pale floor. The bright and dark parts of the room give a metal its
- * contrast; a room lit all round makes a metal look flat and white. Z is up.
- */
-function studioScene(): THREE.Scene {
-  const scene = new THREE.Scene();
-  const room = new THREE.Mesh(new THREE.SphereGeometry(20, 32, 16), new THREE.MeshBasicMaterial({ color: 0x808285, side: THREE.BackSide }));
-  scene.add(room);
-  const panel = (w: number, h: number, power: number, at: [number, number, number], look: [number, number, number]) => {
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(power, power, power), side: THREE.DoubleSide }));
-    m.position.set(...at);
-    m.lookAt(...look);
-    scene.add(m);
-  };
-  panel(14, 10, 1.9, [0, 1, 12], [0, 0, 0]); // the soft box overhead
-  panel(2.5, 12, 2.2, [-13, -6, 3], [0, 0, 2]); // a strip at the left
-  panel(2.5, 12, 1.4, [13, -4, 3], [0, 0, 2]); // a weaker strip at the right
-  panel(30, 30, 0.6, [0, 0, -9], [0, 0, 0]); // the floor, which lights the undersides a little
-  return scene;
-}
-
-/**
  * The material of a clear part in the Render view: glass or a clear plastic that lets light through and bends it,
  * reflects the studio at its faces (strongly at a grazing angle), and takes on the tint of the material with depth
  * (amber Zerodur, yellow zinc selenide; a faint tint for optical glass). The thickness that bends the view behind is
@@ -620,9 +599,12 @@ export class Viewer {
   private baseColor = BASE_COLOR.clone();
   private furniture = new THREE.Group();
   private hemi!: THREE.HemisphereLight;
-  /** The surroundings that faces reflect: a light room for working, a photo studio for the Render view. */
+  /** The surroundings that faces reflect: a light room for working, and the room of each lighting of the Render view. */
   private roomEnv: THREE.Texture | null = null;
-  private studioEnv: THREE.Texture | null = null;
+  private rigEnvs = new Map<LightPreset, THREE.Texture>();
+  /** The lighting of the Render view, and its turn about the vertical in degrees. */
+  private lightPreset: LightPreset = "studio";
+  private lightTurn = 0;
   private lamps: THREE.DirectionalLight[] = [];
   private keyLight = new THREE.DirectionalLight(0xffffff, 1.5);
   /**
@@ -728,7 +710,6 @@ export class Viewer {
     if (!this.blind) {
       const pmrem = new THREE.PMREMGenerator(this.renderer);
       this.roomEnv = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-      this.studioEnv = pmrem.fromScene(studioScene(), 0.02).texture;
       this.scene.environment = this.roomEnv;
       this.scene.environmentIntensity = 0.3;
       pmrem.dispose();
@@ -2279,12 +2260,49 @@ export class Viewer {
     this.keyLight.visible = showy;
     if (!showy) this.glassLight.visible = false;
     this.ground.visible = showy && this.groundShadow;
+    const rig = RIGS[this.lightPreset];
     // The lamps beside the eye dim to a fill, so that the lamp fixed in the scene shapes the part and the shadow reads.
-    this.lamps.forEach((l, k) => (l.intensity = LAMPS[k] * (showy ? 0.3 : 1)));
-    this.hemi.intensity = showy ? 0.55 : SKY;
+    this.lamps.forEach((l, k) => (l.intensity = LAMPS[k] * (showy ? rig.fill : 1)));
+    this.hemi.color.set(showy ? rig.sky[0] : 0xffffff);
+    this.hemi.groundColor.set(showy ? rig.sky[1] : 0xb4bcc7);
+    this.hemi.intensity = showy ? rig.sky[2] : SKY;
+    this.keyLight.color.set(rig.key.color);
+    this.keyLight.intensity = rig.key.intensity;
+    this.keyLight.shadow.radius = this.glassLight.shadow.radius = rig.key.blur;
+    (this.ground.material as THREE.ShadowMaterial).opacity = rig.shadow;
     this.scene.environmentIntensity = showy ? 1 : STUDIO;
-    if (this.roomEnv) this.scene.environment = showy ? this.studioEnv : this.roomEnv;
+    if (this.roomEnv) this.scene.environment = showy ? this.rigEnv(this.lightPreset) : this.roomEnv;
+    this.scene.environmentRotation.set(0, 0, showy ? (this.lightTurn * Math.PI) / 180 : 0);
     this.renderer.toneMapping = showy ? THREE.NeutralToneMapping : THREE.NoToneMapping;
+    this.renderer.toneMappingExposure = showy ? rig.exposure : 1;
+  }
+
+  /** The room of a lighting as an environment map, made once. */
+  private rigEnv(preset: LightPreset): THREE.Texture {
+    let t = this.rigEnvs.get(preset);
+    if (!t) {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      t = pmrem.fromScene(rigScene(RIGS[preset]), 0.02).texture;
+      pmrem.dispose();
+      this.rigEnvs.set(preset, t);
+    }
+    return t;
+  }
+
+  /** Choose the lighting of the Render view and its turn about the vertical, in degrees. */
+  setLighting(preset: LightPreset, turn = this.lightTurn): void {
+    if (!RIGS[preset]) preset = "studio";
+    turn = ((((turn + 180) % 360) + 360) % 360) - 180;
+    if (preset === this.lightPreset && turn === this.lightTurn) return;
+    this.lightPreset = preset;
+    this.lightTurn = turn;
+    this.applyLighting();
+    this.shadowStale = true;
+    this.needsRender = true;
+  }
+
+  get lighting(): { preset: LightPreset; turn: number } {
+    return { preset: this.lightPreset, turn: this.lightTurn };
   }
 
   /** Aim the shadow lamp at the model and lay the floor under the lowest point. */
@@ -2293,7 +2311,7 @@ export class Viewer {
     const c = box.getCenter(new THREE.Vector3());
     const r = Math.max(1, box.getSize(new THREE.Vector3()).length() / 2);
     this.keyLight.target.position.copy(c);
-    this.keyLight.position.copy(c).addScaledVector(new THREE.Vector3(-0.7, -0.25, 1).normalize(), 3 * r);
+    this.keyLight.position.copy(c).addScaledVector(keyFrom(RIGS[this.lightPreset], this.lightTurn), 3 * r);
     const cam = this.keyLight.shadow.camera;
     // The floor shadow reaches past the model on the side away from the lamp, so the shadow frame is wider than the model.
     cam.left = cam.bottom = -2.4 * r;

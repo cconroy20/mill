@@ -58,6 +58,7 @@ import {
 import { download, setHint, evalLength, evalNumber, exprNames, fmtArea, fmtLen, fmtLenUnit, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow, scrollHint, setLengthUnit } from "./util.ts";
 import type { LengthUnit } from "./util.ts";
 import { segControl } from "./panel.ts";
+import { LIGHT_PRESETS, type LightPreset } from "./lighting.ts";
 import { busyCovered, busyKernel } from "./busy.ts";
 import { newShapesState } from "./shapesui.ts";
 import { groundOf } from "./ground.ts";
@@ -197,6 +198,12 @@ const kernel = new Kernel();
 const viewer = new Viewer($("canvas"));
 // The shadow on the ground of the Render view, as left in the last session.
 if (localStorage.getItem("mill-shadow") === "0") viewer.setGroundShadow(false);
+try {
+  const light = JSON.parse(localStorage.getItem("mill-light") ?? "null");
+  if (light) viewer.setLighting(light.preset, Number(light.turn) || 0);
+} catch {
+  // A lighting that cannot be read leaves the studio.
+}
 // The middle button rolls the view or zooms, as chosen in the View menu.
 viewer.middleRolls = localStorage.getItem(MIDDLE_ROLLS_KEY) === "1";
 const sketcher = new Sketcher(viewer, document.getElementById("ov-sketch") as unknown as SVGElement, {
@@ -2497,6 +2504,46 @@ function toggleQuickRender(on = !viewer.quickRender): void {
   viewer.setQuickRender(on);
   $("renderbtn").classList.toggle("on", on);
   $("shadowbtn").hidden = !on;
+  $("lightbtn").hidden = !on;
+  if (!on && $("menu").dataset.owner === "light") closeMenu();
+}
+
+/** The lighting of the Render view, kept for the next session. */
+const LIGHT_KEY = "mill-light";
+function setLighting(preset: LightPreset, turn?: number): void {
+  viewer.setLighting(preset, turn);
+  localStorage.setItem(LIGHT_KEY, JSON.stringify(viewer.lighting));
+}
+
+/** The Lighting menu over the Lighting button: four set-ups and a turn of the light about the part. */
+export function lightMenu(): void {
+  const menu = $("menu");
+  if (!menu.hidden && menu.dataset.owner === "light") return closeMenu();
+  menu.dataset.owner = "light";
+  const draw = (): void => {
+    const { preset, turn } = viewer.lighting;
+    const slider = h("input", { type: "range", min: "-180", max: "180", step: "5", value: String(turn), "data-key": "light-turn", title: "Turn the light about the part, to move a highlight or the shadow" }) as HTMLInputElement;
+    const shown = h("span", { class: "light-turn" }, `${turn}°`);
+    slider.addEventListener("input", () => {
+      setLighting(viewer.lighting.preset, Number(slider.value));
+      shown.textContent = `${viewer.lighting.turn}°`;
+    });
+    slider.addEventListener("dblclick", () => { setLighting(viewer.lighting.preset, 0); draw(); });
+    menu.replaceChildren(
+      h(
+        "div",
+        { class: "picture-menu light-menu" },
+        h("div", { class: "picture-title" }, "Lighting"),
+        segControl(LIGHT_PRESETS.map((p) => [p.id, p.label, p.note] as const), preset, (p) => { setLighting(p); draw(); }, { class: "rows", key: "light-preset" }),
+        h("label", { class: "picture-row" }, h("span", {}, "Turn"), slider, shown),
+      ),
+    );
+  };
+  draw();
+  const r = $("lightbtn").getBoundingClientRect();
+  menu.hidden = false;
+  menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${Math.max(8, r.top - menu.offsetHeight - 8)}px`;
 }
 
 /** The shadow on the ground in the Render view, on or off. The choice is kept for the next session. */
@@ -3740,7 +3787,7 @@ async function main(): Promise<void> {
   window.addEventListener("pointerdown", (ev) => {
     const el = ev.target as HTMLElement;
     // The buttons that open a list close the list themselves, on a second press.
-    if (!el.closest("#menu") && !el.closest('[data-tool="Export"], [data-tool="Datum"], #colorsbtn')) closeMenu();
+    if (!el.closest("#menu") && !el.closest('[data-tool="Export"], [data-tool="Datum"], #colorsbtn, #lightbtn')) closeMenu();
   });
   // Drop a .mill file anywhere to open it.
   window.addEventListener("dragover", (ev) => ev.preventDefault());
