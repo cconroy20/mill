@@ -313,9 +313,9 @@ export interface Section {
 /**
  * Tool marks of a machined part, as two values for each vertex. `tangent` is the direction in the surface across
  * the marks, along which a highlight stretches; `markOn` is 0 for a face with no marks, 1 for straight lines and
- * 2 for the arcs of a face mill. The cutter is taken to stand along Z, as on a mill.
- *   A flat face square to Z (a top or a bottom) is face milled: arcs of the cutter, in passes along the direction in
- *   the face nearest to X.
+ * 2 for a brushed flat. The cutter is taken to stand along Z, as on a mill.
+ *   A flat face square to Z (a top or a bottom) is brushed: fine straight streaks along the direction in the face
+ *   nearest to X.
  *   Any other flat face (a wall, a chamfer) is cut by the side of the cutter: straight lines that run level, along
  *   the face.
  *   A round face with its center line along Z (a hole, a boss, the corner of a pocket) has rings, level like the
@@ -367,7 +367,7 @@ function markAttributes(md: MeshData, faces: FaceMeta[]): { tangent: Float32Arra
     if (f.planar) {
       const n = f.n;
       if (Math.abs(n[2]) > 0.999) {
-        // Face milled: passes along the direction in the face nearest to X, arcs across them.
+        // Brushed: streaks along the direction in the face nearest to X; the tangent runs across them.
         const base: V3 = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
         const d = base[0] * n[0] + base[1] * n[1] + base[2] * n[2];
         const pass: V3 = [base[0] - d * n[0], base[1] - d * n[1], base[2] - d * n[2]];
@@ -401,11 +401,9 @@ function addMarks(geom: THREE.BufferGeometry, md: MeshData, faces: FaceMeta[]): 
 /**
  * The material of a machined metal: the physically based material of three.js with stretched highlights, and a
  * few lines of shader that draw the marks of the cutter.
- *   Feed lines at two spacings (0.25 and 0.8 mm): a regular ridge for each pass, each pass close to the depth of
- *   the last, with a deeper scratch now and then.
- *   On a face-milled flat the lines are arcs of a face mill 52 mm across, in rows 38 mm wide, each row a shade
- *   apart, and the highlight stretches along the radius of the cutter, so that the sheen follows the arcs.
- *   On a wall the lines run level; on a round face they are rings.
+ *   On a wall the feed lines (0.2 mm apart, a ridge for each pass) run level; on a round face they are rings.
+ *   A flat top or bottom is brushed: fine streaks along one direction at spacings of 0.05, 0.15 and 0.45 mm, each
+ *   of its own depth and coming and going along its length, and the highlight stretches across the brush.
  *   The depth of the lines changes a little from patch to patch, as on a real part.
  * Each spacing fades out before its lines get as small as a pixel, so that no moire shows.
  */
@@ -445,37 +443,41 @@ float markLines( float q, float pitch, float width ) {
       .replace(
         "#include <roughnessmap_fragment>",
         `#include <roughnessmap_fragment>
-	float markQ = vMarkS;
 	// Across the marks, in the directions of the tangent and the bitangent: there the highlight stretches.
 	vec2 markDir = vec2( 1.0, 0.0 );
-	if ( vMarkOn > 1.5 ) {
-		// A face-milled flat: each row of the cutter leaves arcs; across an arc is the radius of the cutter.
-		float row = floor( vMarkS / 38.0 );
-		float across = vMarkS - ( row + 0.5 ) * 38.0;
-		float along = sqrt( max( 676.0 - across * across, 0.0 ) );
-		markQ = vMarkU - along;
-	}
-	markQ += 0.04 * ( markNoise3( vMarkP * 0.11 ) - 0.5 );
+	float markQ = vMarkS + 0.04 * ( markNoise3( vMarkP * 0.11 ) - 0.5 );
 	float markWidth = fwidth( markQ );
 	float markDepth = 0.8 + 0.4 * markNoise3( vMarkP * 0.06 + 11.0 );
-	float marks = min( vMarkOn, 1.0 ) * markDepth * markLines( markQ, 0.2, markWidth );
-	roughnessFactor = clamp( roughnessFactor * ( 1.0 + 0.25 * marks ), 0.04, 1.0 );
-	diffuseColor.rgb *= 1.0 + 0.025 * marks;`,
+	float marks = 0.0;
+	if ( vMarkOn > 1.5 ) {
+		// A brushed flat: fine streaks along the brush at three spacings, each streak of its own depth, and each
+		// coming and going along its length.
+		for ( int k = 0; k < 3; k++ ) {
+			float pitch = 0.05 * pow( 3.0, float( k ) );
+			float x = markQ / pitch;
+			float i = floor( x );
+			float streak = ( markHash( i * 1.37 + float( k ) * 17.0 ) - 0.5 ) * ( 0.5 + markNoise( vMarkU / ( 40.0 * pitch ) + i * 7.31 ) );
+			marks += ( 0.5 - 0.15 * float( k ) ) * streak * clamp( 1.0 - 3.0 * markWidth / pitch, 0.0, 1.0 );
+		}
+		marks *= 3.0 * markDepth;
+	} else marks = min( vMarkOn, 1.0 ) * markDepth * markLines( markQ, 0.2, markWidth );
+	roughnessFactor = clamp( roughnessFactor * ( 1.0 + 0.3 * marks ), 0.04, 1.0 );
+	diffuseColor.rgb *= 1.0 + 0.04 * marks;`,
       )
       .replace(
         "#include <lights_physical_fragment>",
         `#include <lights_physical_fragment>
 #ifdef USE_ANISOTROPY
-	// Faces with no tool marks (fillets, cones) and face-milled flats shade evenly: on a flat, a sheen that turned
-	// with the arcs of the cutter jumped at the edge between two rows and read as a broad stripe across the part.
-	material.anisotropy *= vMarkOn > 0.5 && vMarkOn < 1.5 ? 1.0 : 0.0;
+	// Faces with no tool marks (fillets, cones) shade evenly. On a brushed flat the highlight stretches across the
+	// brush half as much as on a wall: a full stretch on a flat seen at an angle broke into speckles.
+	material.anisotropy *= vMarkOn > 1.5 ? 0.5 : min( vMarkOn, 1.0 );
 	material.alphaT = mix( pow2( material.roughness ), 1.0, pow2( material.anisotropy ) );
 	material.anisotropyT = tbn[ 0 ] * markDir.x + tbn[ 1 ] * markDir.y;
 	material.anisotropyB = tbn[ 1 ] * markDir.x - tbn[ 0 ] * markDir.y;
 #endif`,
       );
   };
-  mat.customProgramCacheKey = () => "mill-machined-7";
+  mat.customProgramCacheKey = () => "mill-machined-9";
   return mat;
 }
 
