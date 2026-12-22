@@ -97,7 +97,7 @@ await step("a machined metal shows tool marks: arcs on a top or bottom, level li
   await page.evaluate((d) => window.mill.setDocument(d), { ...plate, material: { name: "Aluminum 6061-T6", density: 2.7 } }); await quiet();
   await page.evaluate(() => window.mill.quickRender.toggle(true)); await settle(400);
   assert.equal(await st("v.mesh.material.type"), "MeshPhysicalMaterial");
-  assert.ok(await st("v.mesh.material.anisotropy") > 0.5);
+  assert.ok(await st("v.mesh.material.anisotropy") > 0.3);
   // Which faces carry marks, and which way a highlight stretches on each.
   const marks = await page.evaluate(() => {
     const m = window.mill; const g = m.viewer.mesh.geometry; const on = g.getAttribute("markOn").array; const t = g.getAttribute("tangent").array;

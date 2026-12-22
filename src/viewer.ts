@@ -410,7 +410,7 @@ function addMarks(geom: THREE.BufferGeometry, md: MeshData, faces: FaceMeta[]): 
  * Each spacing fades out before its lines get as small as a pixel, so that no moire shows.
  */
 function machinedMaterial(params: THREE.MeshStandardMaterialParameters): THREE.MeshPhysicalMaterial {
-  const mat = new THREE.MeshPhysicalMaterial({ ...params, anisotropy: 0.72 });
+  const mat = new THREE.MeshPhysicalMaterial({ ...params, anisotropy: 0.45 });
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\nattribute float markOn;\nvarying float vMarkS;\nvarying float vMarkU;\nvarying float vMarkOn;\nvarying vec3 vMarkP;")
@@ -439,8 +439,7 @@ float markLines( float q, float pitch, float width ) {
 	float x = q / pitch;
 	float pass = floor( x );
 	float ridge = abs( fract( x ) - 0.5 ) - 0.25;
-	float scratch = step( 0.985, markHash( pass + 7.3 ) ) * ( 0.5 - abs( fract( x ) - 0.5 ) );
-	return ( ridge * ( 0.8 + 0.4 * markHash( pass ) ) + 0.2 * markNoise( x * 0.37 ) - 1.2 * scratch ) * clamp( 1.0 - 1.8 * width / pitch, 0.0, 1.0 );
+	return ( ridge * ( 0.85 + 0.3 * markHash( pass ) ) + 0.1 * markNoise( x * 0.37 ) ) * clamp( 1.0 - 4.0 * width / pitch, 0.0, 1.0 );
 }`,
       )
       .replace(
@@ -463,23 +462,46 @@ float markLines( float q, float pitch, float width ) {
 	float markWidth = fwidth( markQ );
 	float markDepth = 0.8 + 0.4 * markNoise3( vMarkP * 0.06 + 11.0 );
 	float marks = min( vMarkOn, 1.0 ) * markDepth * ( 0.55 * markLines( markQ, 0.25, markWidth ) + 0.45 * markLines( markQ + 31.7, 0.8, markWidth ) );
-	roughnessFactor = clamp( roughnessFactor * ( 1.0 + 0.6 * marks + 0.12 * markRow ), 0.04, 1.0 );
-	diffuseColor.rgb *= 1.0 + 0.07 * marks + 0.035 * markRow;`,
+	roughnessFactor = clamp( roughnessFactor * ( 1.0 + 0.25 * marks + 0.05 * markRow ), 0.04, 1.0 );
+	diffuseColor.rgb *= 1.0 + 0.025 * marks + 0.012 * markRow;`,
       )
       .replace(
         "#include <lights_physical_fragment>",
         `#include <lights_physical_fragment>
 #ifdef USE_ANISOTROPY
-	// Faces with no tool marks (fillets, cones) shade evenly.
-	material.anisotropy *= min( vMarkOn, 1.0 );
+	// Faces with no tool marks (fillets, cones) shade evenly. On a face-milled flat the sheen turns with the arcs, and
+	// it turns at the edge between two rows of the cutter: kept faint, so that the edge does not read as a fold.
+	material.anisotropy *= min( vMarkOn, 1.0 ) * ( vMarkOn > 1.5 ? 0.3 : 1.0 );
 	material.alphaT = mix( pow2( material.roughness ), 1.0, pow2( material.anisotropy ) );
 	material.anisotropyT = tbn[ 0 ] * markDir.x + tbn[ 1 ] * markDir.y;
 	material.anisotropyB = tbn[ 1 ] * markDir.x - tbn[ 0 ] * markDir.y;
 #endif`,
       );
   };
-  mat.customProgramCacheKey = () => "mill-machined-4";
+  mat.customProgramCacheKey = () => "mill-machined-6";
   return mat;
+}
+
+/**
+ * The surroundings that a metal reflects in the Render view, as in a photo studio: a dim gray room with a large soft
+ * box overhead, two tall strips at the sides and a pale floor. The bright and dark parts of the room give a metal its
+ * contrast; a room lit all round makes a metal look flat and white. Z is up.
+ */
+function studioScene(): THREE.Scene {
+  const scene = new THREE.Scene();
+  const room = new THREE.Mesh(new THREE.SphereGeometry(20, 32, 16), new THREE.MeshBasicMaterial({ color: 0x808285, side: THREE.BackSide }));
+  scene.add(room);
+  const panel = (w: number, h: number, power: number, at: [number, number, number], look: [number, number, number]) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(power, power, power), side: THREE.DoubleSide }));
+    m.position.set(...at);
+    m.lookAt(...look);
+    scene.add(m);
+  };
+  panel(14, 10, 1.9, [0, 1, 12], [0, 0, 0]); // the soft box overhead
+  panel(2.5, 12, 2.2, [-13, -6, 3], [0, 0, 2]); // a strip at the left
+  panel(2.5, 12, 1.4, [13, -4, 3], [0, 0, 2]); // a weaker strip at the right
+  panel(30, 30, 0.6, [0, 0, -9], [0, 0, 0]); // the floor, which lights the undersides a little
+  return scene;
 }
 
 /** A stand-in for the renderer on a computer with no 3D graphics: the same calls, and nothing drawn. */
@@ -564,6 +586,9 @@ export class Viewer {
   private baseColor = BASE_COLOR.clone();
   private furniture = new THREE.Group();
   private hemi!: THREE.HemisphereLight;
+  /** The surroundings that faces reflect: a light room for working, a photo studio for the Render view. */
+  private roomEnv: THREE.Texture | null = null;
+  private studioEnv: THREE.Texture | null = null;
   private lamps: THREE.DirectionalLight[] = [];
   private keyLight = new THREE.DirectionalLight(0xffffff, 1.5);
   /**
@@ -660,7 +685,9 @@ export class Viewer {
     // A soft studio environment gives the part faint reflections, so curved faces read as machined metal.
     if (!this.blind) {
       const pmrem = new THREE.PMREMGenerator(this.renderer);
-      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      this.roomEnv = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      this.studioEnv = pmrem.fromScene(studioScene(), 0.02).texture;
+      this.scene.environment = this.roomEnv;
       this.scene.environmentIntensity = 0.3;
       pmrem.dispose();
     }
@@ -2213,6 +2240,7 @@ export class Viewer {
     this.lamps.forEach((l, k) => (l.intensity = LAMPS[k] * (showy ? 0.3 : 1)));
     this.hemi.intensity = showy ? 0.55 : SKY;
     this.scene.environmentIntensity = showy ? 1 : STUDIO;
+    if (this.roomEnv) this.scene.environment = showy ? this.studioEnv : this.roomEnv;
     this.renderer.toneMapping = showy ? THREE.NeutralToneMapping : THREE.NoToneMapping;
   }
 
