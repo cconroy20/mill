@@ -356,4 +356,34 @@ await step("Bottom starts unchecked; checked, the bottom view stands under the f
   await page.click("#dd-close");
 });
 
+await step("Reset drawing asks first, then sets the drawing back to a new one and keeps the title block's drafter, number and revisions", async () => {
+  await openDialog();
+  await page.fill("#dd-by", "CC"); await waitPreview();
+  await page.check("#dd-bottom"); await waitPreview();
+  const before = await stored();
+  assert.ok(before.notes.length > 0 && before.moves.right && before.views.bottom, JSON.stringify(before).slice(0, 300));
+  // A click shows the warning in place of the button; Cancel takes it away and changes nothing.
+  await page.click("#dd-resetall");
+  await page.waitForSelector("#dd-resetask .ddlg-confirm-icon svg");
+  assert.match(await page.textContent("#dd-resetask"), /Are you sure\?/);
+  assert.equal(await page.locator("#dd-resetall").isVisible(), false);
+  await shot("drawmove-9-resetask");
+  await page.click("#dd-resetno");
+  assert.equal(await page.locator("#dd-resetask").count(), 0);
+  assert.equal(await page.locator("#dd-resetall").isVisible(), true);
+  assert.deepEqual(await stored(), before);
+  // Confirmed: the settings of a new drawing, with the drafter kept.
+  await page.click("#dd-resetall");
+  await page.click("#dd-resetyes"); await waitPreview();
+  const s = await stored();
+  assert.equal(s.drawnBy, "CC");
+  assert.deepEqual(s.moves, {});
+  assert.deepEqual(s.notes, []);
+  assert.equal(s.views.bottom, false);
+  assert.equal(s.autoViews, true);
+  assert.equal(await page.locator("#dd-resetask").count(), 0);
+  assert.equal(await page.inputValue("#dd-by"), "CC");
+  await page.click("#dd-close");
+});
+
 await finish();

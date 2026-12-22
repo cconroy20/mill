@@ -844,6 +844,10 @@ body.sketching #tools { display: none; }
 .ddlg-note textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .ddlg-detail { margin: 8px 0; padding-top: 6px; border-top: 1px solid var(--line); }
 .ddlg-btns { display: flex; gap: 6px; justify-content: flex-end; margin: 4px 0; }
+.ddlg-confirm { margin: 6px 0; padding: 8px; border: 1px solid #f0c27b; border-radius: 6px; background: #fff8eb; }
+.ddlg-confirm-msg { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; line-height: 1.4; color: #7a3d05; }
+.ddlg-confirm-icon { flex: none; width: 20px; height: 20px; color: #b45309; }
+.ddlg-confirm-icon svg { width: 20px; height: 20px; }
 .ddlg-hid { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0; }
 .ddlg-hid span { color: #475467; font-size: 12px; line-height: 1.3; }
 .ddlg-hid .check-hint { display: block; color: #667085; font-size: 11px; margin-top: 2px; }

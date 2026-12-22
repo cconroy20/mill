@@ -4198,7 +4198,7 @@ export class AssemblyUI {
   }
 
   /** The settings of a new drawing of a part of an assembly: those of a new part drawing, with the drafter and the units of the assembly drawing. */
-  private newPartDrawing(s: Partial<DrawingSettings> | undefined): Partial<DrawingSettings> {
+  private newPartDrawing(s: Partial<DrawingSettings> | undefined): DrawingSettings {
     return { ...drawingOf(), drawnBy: s?.drawnBy ?? "", units: s?.units ?? "mm" };
   }
 
@@ -4380,6 +4380,7 @@ export class AssemblyUI {
     let stepped = false;
     openDrawingDialog({
       settings: () => asmDrawingOf(saved()),
+      fresh: () => asmDrawingOf(),
       save: (s) => {
         if (this.asm !== asm || JSON.stringify(s) === JSON.stringify(saved())) return;
         if (!stepped) this.checkpoint();
@@ -4405,6 +4406,7 @@ export class AssemblyUI {
         const partName = part.name.replace(/[^\w\-. ]+/g, "_").trim() || "part";
         return {
           settings: () => part.doc.drawing ?? this.newPartDrawing(asmDrawingOf(saved())),
+          fresh: () => this.newPartDrawing(asmDrawingOf(saved())),
           save: (s) => {
             if (this.asm !== asm || JSON.stringify(s) === JSON.stringify(part.doc.drawing)) return;
             if (!stepped) this.checkpoint();

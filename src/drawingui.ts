@@ -135,6 +135,8 @@ export interface DrawingItem {
 /** What the dialog needs from the application. */
 export interface DrawingHost {
   settings(): Partial<DrawingSettings> | undefined;
+  /** The settings of a new drawing, which Reset drawing goes back to; without it, those of a new part drawing. */
+  fresh?(): DrawingSettings;
   save(s: DrawingSettings): void;
   sheet(s: DrawingSettings): Promise<Sheet>;
   pdf(s: DrawingSettings): Promise<ArrayBuffer>;
@@ -991,6 +993,37 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     });
     build();
   };
+  /**
+   * Reset drawing: every setting goes back to that of a new drawing, after a warning that asks to confirm. The title
+   * block keeps the name of the drafter, the part number, the revisions and the units.
+   */
+  const resetDrawing = () => {
+    change(() => {
+      const keep = { drawnBy: st.drawnBy, number: st.number, revision: st.revision, revisions: st.revisions, units: st.units };
+      const fresh = host.fresh?.() ?? drawingOf();
+      for (const k of Object.keys(st)) delete (st as any)[k];
+      Object.assign(st, fresh, keep, { tolerance: TOL_NOTE_DEFAULT[keep.units] });
+    });
+    selected = null;
+    noteSel = null;
+    build();
+  };
+  /** The warning shown in place of the Reset drawing button until the reset is confirmed or canceled. */
+  const askReset = (btn: HTMLElement) => {
+    const ask = h("div", { class: "ddlg-confirm", id: "dd-resetask", role: "alertdialog", "aria-label": "Reset the drawing" },
+      h("div", { class: "ddlg-confirm-msg" },
+        h("span", { class: "ddlg-confirm-icon", html: ICONS.warn }),
+        h("span", {}, h("b", {}, "Are you sure? "), "Every setting of this drawing goes back to that of a new drawing. The drafter, part number, revisions and units are kept."),
+      ),
+      h("div", { class: "ddlg-btns" },
+        h("button", { type: "button", class: "btn", id: "dd-resetno", onclick: () => { ask.remove(); btn.hidden = false; btn.focus(); } }, "Cancel"),
+        h("button", { type: "button", class: "btn danger", id: "dd-resetyes", onclick: resetDrawing }, "Reset drawing"),
+      ),
+    );
+    btn.hidden = true;
+    btn.parentElement!.after(ask);
+    (ask.querySelector("#dd-resetno") as HTMLButtonElement).focus();
+  };
   const toggle = (id: string, label: string, get: () => boolean, set: (v: boolean) => void) => {
     const el = h("label", { class: "check" }, h("input", { id, type: "checkbox", checked: get(), onchange: (e: Event) => set((e.target as HTMLInputElement).checked) }), label);
     return el;
@@ -1832,6 +1865,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
           h("button", { type: "button", class: "btn", id: "dd-sheetadd", title: "Add a sheet: the views spread over the sheets at the largest scale they allow", disabled: st.sheetCount >= MAX_SHEETS, onclick: addSheet }, "Add sheet"),
           h("button", { type: "button", class: "btn", id: "dd-sheetdel", title: "Remove the last sheet and put its views back on the other sheets", disabled: st.sheetCount <= 1, onclick: removeSheet }, "Remove sheet"),
           h("button", { type: "button", class: "btn", id: "dd-resetpos", title: "Put every view, dimension and note moved or resized by hand back where the sheet places it, at the sheet scale", disabled: !moved(), onclick: resetPositions }, "Reset layout"),
+          h("button", { type: "button", class: "btn", id: "dd-resetall", title: "Set the whole drawing back to a new drawing: views, sheet, scale, notes and all changes made by hand", onclick: (e: Event) => askReset(e.currentTarget as HTMLElement) }, "Reset drawing"),
         ),
       ),
       fold("views", "Views",
