@@ -50,7 +50,7 @@ import {
 import { inertiaTables, scaledTensor, shiftTensor, turnTensor } from "./massprops.ts";
 import type { Tensor6 } from "./massprops.ts";
 import type { AsmGroup, AsmInstance, AsmPattern, AsmRow, AsmPart, AsmStudySettings, AssemblyDocument, Box, ColorMode, LinkSeen, Quat, Repeat } from "./assembly.ts";
-import type { BuildResult, FaceMeta } from "./engine.ts";
+import type { BuildResult, FaceMeta, MeshData } from "./engine.ts";
 import { rotate as rotateByQuat } from "./assembly.ts";
 
 /** A point of a part, in the coordinates of the part, where the part is placed. */
@@ -66,6 +66,9 @@ import type { MeasureReply, MeasureSource, Ref as MeasureRef } from "./measure.t
 import type { Kernel, PartSheetRef, PlacedRef } from "./kernel.ts";
 import type { Clearance, Overlap, SplitStep } from "./asmkernel.ts";
 import { billOfMaterials, bomCSV, bomHost, bomInstances, bomTree, bomTreeCSV } from "./bom.ts";
+import type { BomRow } from "./bom.ts";
+import { alikeParts, mirroredName, shapeSig } from "./alike.ts";
+import type { ShapeSig } from "./alike.ts";
 import { planMaterials, readPartsList } from "./partslist.ts";
 import type { MaterialPlan, PartsList } from "./partslist.ts";
 import { HARDWARE, hardwareDims, hardwareDoc, hardwareFamily, hardwareSeat, hardwareShortName, hardwareSize, sizeForBore } from "./hardware.ts";
@@ -4022,10 +4025,35 @@ export class AssemblyUI {
   }
 
   /**
+   * The part that stands for each part of the assembly among the parts of its shape (alike.ts), by id. Only parts of one
+   * material, both bought or both made, with no part numbers that differ, share a shape; a part listed with another
+   * (`bomWith`), or with others listed with it, stands alone. A part not built yet stands alone.
+   */
+  private alikeOf(): Map<string, string> {
+    const asm = this.asm;
+    if (!asm) return new Map();
+    const hosts = new Set(asm.parts.map((p) => p.bomWith).filter((id): id is string => !!id));
+    return alikeParts(
+      asm.parts.map((p) => {
+        const mesh = p.bomWith || hosts.has(p.id) ? null : this.built.get(p.id)?.result.mesh;
+        const bought = this.isPurchased(p) ? (this.isHardware(p) ? "hardware" : "yes") : "";
+        return { id: p.id, sig: mesh ? this.sigOf(mesh) : null, key: [p.doc.material?.name ?? "", bought, p.doc.drawing?.number?.trim() ?? ""].join("\u0000"), rank: mirroredName(p.name) ? 1 : 0 };
+      }),
+    );
+  }
+
+  /** The shape signature of a built mesh, kept with the mesh. */
+  private sigOf(mesh: MeshData): ShapeSig | null {
+    if (!this.sigs.has(mesh)) this.sigs.set(mesh, shapeSig(mesh));
+    return this.sigs.get(mesh)!;
+  }
+  private sigs = new WeakMap<MeshData, ShapeSig | null>();
+
+  /**
    * The lines of the parts list of a drawing of the assembly, or of the sub-assembly `groupId`, numbered from 1. Each
    * sub-assembly directly inside takes one line (unless `asParts`): sub-assemblies of one name made of the same parts
    * share a line, with their count. The parts placed outside them follow, in the order of the parts list of the
-   * assembly. A part takes the part number set on it, else the catalog number in its name, and its description, else
+   * assembly. Parts of one shape share a line (alikeOf), though the file holds them as separate parts. A part takes the part number set on it, else the catalog number in its name, and its description, else
    * its name; a sub-assembly takes the number set on its drawing. `unitOf` gives the line of each placement, by placement id; `massG` is the
    * mass of the whole when each part has a mass.
    */
@@ -4037,10 +4065,12 @@ export class AssemblyUI {
     const subs = (asm.groups ?? []).filter((g) => g.parent === groupId && bomInstances(asm, groupInstances(asm, g.id)).length > 0);
     const unitOf = new Map<string, string>();
     const lines = new Map<string, { key: string; group: AsmGroup; count: number; members: AsmInstance[] }>();
+    const alike = this.alikeOf();
+    const shapeOf = (id: string) => alike.get(id) ?? id;
     if (!asParts) {
       for (const g of subs) {
         const members = groupInstances(asm, g.id);
-        const sig = `${g.name}\u0000${members.map((i) => i.part).sort().join(",")}`;
+        const sig = `${g.name}\u0000${members.map((i) => shapeOf(i.part)).sort().join(",")}`;
         const line = lines.get(sig);
         const key = line?.key ?? `group:${g.id}`;
         for (const i of members) unitOf.set(i.id, key);
@@ -4060,16 +4090,30 @@ export class AssemblyUI {
     }
     const partOf = new Map(asm.parts.map((p) => [p.id, p]));
     const looseRows = this.bomRows(loose);
+    // Parts of one shape take one line, at the place of the first of them, named by the part that stands for the shape.
+    const shapes = new Map<string, { head: BomRow; count: number; total: number | null }>();
     for (const r of looseRows) {
-      massG = r.total === null || massG === undefined ? undefined : massG + r.total;
+      const k = shapeOf(r.part);
+      const sh = shapes.get(k);
+      if (!sh) shapes.set(k, { head: r, count: r.count, total: r.total });
+      else {
+        if (r.part === k) sh.head = r;
+        sh.count += r.count;
+        sh.total = sh.total === null || r.total === null ? null : sh.total + r.total;
+      }
+    }
+    for (const { head: r, count, total } of shapes.values()) {
+      massG = total === null || massG === undefined ? undefined : massG + total;
       const part = partOf.get(r.part);
-      items.push({ part: r.part, item: items.length + 1, number: r.number, name: r.description || r.name, qty: r.count, material: r.material, ...(part && this.leftWhole(part) ? { whole: true } : {}) });
+      items.push({ part: r.part, item: items.length + 1, number: r.number, name: r.description || r.name, qty: count, material: r.material, ...(part && this.leftWhole(part) ? { whole: true } : {}) });
     }
     // A piece listed with another part takes the line of that part.
     const listed = new Set(looseRows.map((r) => r.part));
     for (const i of loose) {
       const host = bomHost(partOf, i.part);
       if (host !== i.part && listed.has(host)) unitOf.set(i.id, host);
+      const head = shapes.get(shapeOf(unitOf.get(i.id)!))?.head.part;
+      if (head) unitOf.set(i.id, head);
     }
     return { items, unitOf, massG: items.length ? massG : undefined, hasSubs: subs.length > 0 };
   }
@@ -4125,10 +4169,22 @@ export class AssemblyUI {
     // The first placement shown of each part, which a part from another program's file is drawn as it sits in.
     const firstOf = new Map<string, AsmInstance>();
     for (const i of shown) if (!firstOf.has(i.part)) firstOf.set(i.part, i);
-    return asm.parts
-      .filter((p) => rows.has(p.id) && !this.isPurchased(p))
-      .sort((a, b) => rank(a.id) - rank(b.id))
-      .map((part) => {
+    // Parts of one shape take one drawing, of the part named on their line of the parts list, with the count of all.
+    const alike = this.alikeOf();
+    const made = asm.parts.filter((p) => rows.has(p.id) && !this.isPurchased(p));
+    const shapes = new Map<string, { part: AsmPart; count: number }>();
+    for (const p of made) {
+      const k = alike.get(p.id) ?? p.id;
+      const sh = shapes.get(k);
+      if (!sh) shapes.set(k, { part: p, count: rows.get(p.id)!.count });
+      else {
+        sh.count += rows.get(p.id)!.count;
+        if (itemOf.has(p.id) && !itemOf.has(sh.part.id)) sh.part = p;
+      }
+    }
+    return [...shapes.values()]
+      .sort((a, b) => rank(a.part.id) - rank(b.part.id))
+      .map(({ part, count }) => {
         const row = rows.get(part.id)!;
         const item = itemOf.get(part.id);
         const name = set[part.id]?.name?.trim() || item?.name || row.description || part.name;
@@ -4137,7 +4193,7 @@ export class AssemblyUI {
         const at = firstOf.get(part.id);
         const built = this.built.get(part.id)?.result;
         const turn = at && built && drawnAsPlaced(part) ? this.drawTurn(built, at.quat) : undefined;
-        return { part, label, name, number: set[part.id]?.number?.trim() || row.number, count: row.count, turn };
+        return { part, label, name, number: set[part.id]?.number?.trim() || row.number, count, turn };
       });
   }
 
