@@ -3376,6 +3376,7 @@ function setupEscape(): void {
   for (const l of asm.escLayers()) escLayer(l);
   escLayer({
     id: "part-selection",
+    under: ["guide", "shapes", "print"],
     open: part(() => state.mode.kind === "idle" && (state.sel.length > 0 || !!state.selFeature)),
     close: () => {
       if (dropFresh()) return;

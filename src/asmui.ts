@@ -4421,7 +4421,7 @@ export class AssemblyUI {
   escLayers(): EscLayer[] {
     const on = (f: () => boolean) => () => this.active && f();
     return [
-      { id: "asm-selection", open: on(() => !!this.selected || !!this.selectedMate || !!this.selectedGroup), close: () => (this.selectedMate ? this.selectMate(null) : this.select(null)) },
+      { id: "asm-selection", under: ["asm-shapes", "asm-hardware", "asm-print"], open: on(() => !!this.selected || !!this.selectedMate || !!this.selectedGroup), close: () => (this.selectedMate ? this.selectMate(null) : this.select(null)) },
       { id: "asm-hardware", open: on(() => this.showHardware), close: () => this.toggleHardware() },
       { id: "asm-shapes", open: on(() => this.showShapes), close: () => this.toggleShapes() },
       { id: "asm-print", open: on(() => !!this.printing), close: () => this.closePrint() },

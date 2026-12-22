@@ -8,6 +8,11 @@ export interface EscLayer {
   id: string;
   open: () => boolean;
   close: () => void;
+  /**
+   * Layers this one opens beneath: a selection made while one of them is open (a shape just placed by the Shapes
+   * panel) is dropped after the panel closes, not before.
+   */
+  under?: string[];
 }
 
 const layers: EscLayer[] = [];
@@ -31,7 +36,10 @@ export function escSync(): void {
       on = false;
     }
     if (!on) stamps.delete(l.id);
-    else if (!stamps.has(l.id)) stamps.set(l.id, ++seq);
+    else if (!stamps.has(l.id)) {
+      const above = (l.under ?? []).map((id) => stamps.get(id)).filter((n): n is number => n !== undefined);
+      stamps.set(l.id, above.length ? Math.min(...above) - 1 / (2 + seq++) : ++seq);
+    }
   }
 }
 
