@@ -26,6 +26,10 @@ const openDialog = async () => {
   await page.waitForSelector("#drawdlg");
   await waitPreview();
 };
+// The advanced groups start folded; opening one keeps it open.
+const openAdv = async (key) => {
+  if (!(await page.locator(`#drawdlg details[data-fold="${key}"]`).evaluate((d) => d.open))) await page.click(`#drawdlg details[data-fold="${key}"] > summary`);
+};
 const grab = async (button) => {
   const [dl] = await Promise.all([page.waitForEvent("download"), page.click(button)]);
   return { name: dl.suggestedFilename(), data: fs.readFileSync(await dl.path()) };
@@ -140,6 +144,7 @@ await step("title block fields", async () => {
 
 await step("tolerance block, general note, general notes and revisions", async () => {
   // A new drawing: a tolerance for each class of decimals; values keep their trailing zeros.
+  await openAdv("tolblock");
   assert.equal(await page.locator('#dd-tolstyle .on').getAttribute("data-v"), "block");
   assert.deepEqual(await Promise.all([0, 1, 2, 3].map((i) => page.inputValue(`#dd-tolc${i}`))), ["1", "0.2", "0.13", "0.05"]);
   assert.equal(await page.inputValue("#dd-tolang"), "0.5");
@@ -190,6 +195,7 @@ await step("tolerance block, general note, general notes and revisions", async (
 
 await step("geometric tolerancing: datums, frames and the profile note, with a setting and three fields", async () => {
   const profile = async () => (await svgText()).some((s) => s.includes("PROFILE OF ALL SURFACES"));
+  await openAdv("gdt");
   assert.equal(await page.isChecked("#dd-gdt"), true, "a new drawing starts with geometric tolerancing");
   assert.equal(await dim("datum:A").count(), 1, "datum A in the preview");
   assert.ok(await profile(), "the profile note follows the general notes");
@@ -381,7 +387,7 @@ await step("the menu of common notes adds a note to the general notes and the sh
 
 await step("the groups of the panel fold under their headings, and a folded group stays folded in the next drawing", async () => {
   await openDialog();
-  const heads = await page.evaluate(() => [...document.querySelectorAll("#drawdlg .ddlg-fold > summary")].map((q) => q.textContent));
+  const heads = await page.evaluate(() => [...document.querySelectorAll("#drawdlg .ddlg-fold:not(.ddlg-adv) > summary")].map((q) => q.textContent));
   assert.deepEqual(heads, ["Sheet", "Views", "Sections, details and breaks", "Dimensions", "Notes", "Annotations", "Title block", "Revisions"]);
   assert.equal(await page.locator("#dd-qty").isVisible(), true);
   await page.click('#drawdlg [data-fold="title"] > summary');

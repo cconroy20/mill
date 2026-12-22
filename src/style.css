@@ -725,6 +725,15 @@ body.sketching #tools { display: none; }
 .ddlg header { display: flex; align-items: baseline; gap: 14px; padding: 14px 20px 10px; }
 .ddlg header h3 { margin: 0; font-size: 16px; font-weight: 680; letter-spacing: -0.01em; }
 .ddlg-status { color: var(--muted); }
+.explain-btn { width: 20px; height: 20px; min-width: 20px; padding: 0; border-radius: 50%; font: italic 600 12px/1 Charter, Georgia, serif; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.explain-btn.on { background: var(--accent, #2563eb); border-color: transparent; color: #fff; }
+.ddlg header .explain-btn { margin-left: auto; align-self: center; }
+.hide-explain .explain { display: none; }
+#inspector .explain-btn { position: absolute; top: 13px; right: 42px; }
+.matemore > summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 6px 0 4px; user-select: none; }
+.matemore > summary:hover { color: var(--text); }
+.matemore .seg { margin-top: 6px; }
+.ddlg-adv { border-top: none; }
 .ddlg-status.warn { color: #b45309; font-weight: 600; }
 .ddlg-body { display: grid; grid-template-columns: 1fr 340px; gap: 14px; min-height: 0; padding: 0 14px; }
 .ddlg-body.one { grid-template-columns: 1fr; }
@@ -1092,3 +1101,7 @@ body.twod #gizmo, body.twod #assistwrap, body.twod #viewbtns .vsep, body.twod #v
 #settings .setrow .btn, #settings .setfoot .btn { flex: 0 0 auto; width: auto; padding: 0 14px; }
 #settings .setval input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 #settings .setval input.setwide { width: 214px; }
+
+.printlimits > summary { cursor: pointer; margin: 10px 0 6px; font-size: 11px; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); user-select: none; }
+.printlimits > summary:hover { color: var(--text); }
+.ddlg-fold.ddlg-adv > summary { text-transform: none; letter-spacing: 0; font-size: 12px; padding-left: 0; }

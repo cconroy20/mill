@@ -8,6 +8,7 @@ import { drawingOf, MAX_SHEETS, nextRevision, SCALES, SHEETS, scaleLabel, TOL_CL
 import { STYLE, textWidth } from "./pdf.ts";
 import { h, ICONS, scrollHint } from "./util.ts";
 import { FIT_CLASSES } from "./fits.ts";
+import { explainButton } from "./explain.ts";
 import { THREAD_NAMES } from "./holes.ts";
 import { DETAIL_LETTERS } from "./detail.ts";
 import { moveAlone, moveAll, ORTHO } from "./drawlayout.ts";
@@ -178,6 +179,17 @@ const FOLD_KEY = "mill-drawing-folded";
 const foldedGroups = new Set<string>(((): string[] => {
   try {
     const v = JSON.parse(localStorage.getItem(FOLD_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((k) => typeof k === "string") : [];
+  } catch {
+    return [];
+  }
+})());
+
+/** The advanced groups the user opened (they start folded); read once, written at each fold. */
+const OPEN_KEY = "mill-drawing-opened";
+const openedGroups = new Set<string>(((): string[] => {
+  try {
+    const v = JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]");
     return Array.isArray(v) ? v.filter((k) => typeof k === "string") : [];
   } catch {
     return [];
@@ -914,8 +926,23 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     });
     return el;
   };
+  /** An advanced group inside a group: folded until the user opens it, and then kept open. */
+  const advanced = (key: string, title: string, ...kids: (Node | string | null | undefined)[]) => {
+    const el = h("details", { class: "ddlg-fold ddlg-adv", "data-fold": key }, h("summary", {}, title), ...kids.filter((k): k is Node | string => k != null)) as HTMLDetailsElement;
+    el.open = openedGroups.has(key);
+    el.addEventListener("toggle", () => {
+      if (el.open) openedGroups.add(key);
+      else openedGroups.delete(key);
+      try {
+        localStorage.setItem(OPEN_KEY, JSON.stringify([...openedGroups]));
+      } catch {
+        // A browser that keeps no storage forgets the folds when the window closes.
+      }
+    });
+    return el;
+  };
   /** A heading within a group. */
-  const sub = (title: string, note?: string) => [h("h5", {}, title), ...(note ? [h("div", { class: "note" }, note)] : [])];
+  const sub = (title: string, note?: string) => [h("h5", {}, title), ...(note ? [h("div", { class: "note explain" }, note)] : [])];
   const seg = <T extends string | number | boolean>(options: { v: T; label: string }[], get: () => T, set: (v: T) => void, id?: string) => {
     const box = h("div", { class: "seg", id });
     const paint = () => [...box.children].forEach((b, i) => b.classList.toggle("on", options[i].v === get()));
@@ -1158,6 +1185,8 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
 
   // ----- controls -----
   const side = h("aside", { class: "ddlg-side" });
+  // The explanations in the panel show only while the "i" button in the header is on.
+  const explainBtn = explainButton("drawing", side);
   scrollHint(side);
   /** The part's own material first (or None), then None when the part has one, then the library. */
   const materialOptions = () => {
@@ -1588,7 +1617,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
    * the top view; the two views are turned on for it.
    */
   const sectionRows = (asm = false) => [
-    ...(asm ? [h("div", { class: "note" }, "Each part is cut on its own and hatched in its own style. Hardware, pins and shafts along the plane are left whole.")] : sub("Other sections", "On a plane normal to X, Y or Z, each with its own cutting line")),
+    ...(asm ? [h("div", { class: "note explain" }, "Each part is cut on its own and hatched in its own style. Hardware, pins and shafts along the plane are left whole.")] : sub("Other sections", "On a plane normal to X, Y or Z, each with its own cutting line")),
     ...st.sections.map((q, i) =>
       h("div", { class: "ddlg-detail", "data-section": String(i) },
         row(`Section ${i + 1}: plane normal to`, seg(AXES3, () => q.axis as string, (v) => { change(() => { q.axis = v as "x" | "y" | "z"; delete q.at; }); }, `dd-sx-axis${i}`)),
@@ -1624,7 +1653,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     const same = (a: number[], b: number[]) => a.every((v, k) => Math.abs(v - b[k]) < 1e-6);
     return [
       ...sectionRows(),
-      ...sub("Auxiliary views", "Square to an inclined flat face"),
+      ...(faces.length || st.auxViews.length ? sub("Auxiliary views", "Square to an inclined flat face") : []),
       ...st.auxViews.map((a, i) =>
         h("div", { class: "ddlg-detail", "data-aux": String(i) },
           row(`View ${i + 1}`, select(`dd-aux-face${i}`, [...(faces.some((f) => same(f.n, a.n) && same(f.c, a.c)) ? [] : [{ v: "-1", label: "Face picked earlier" }]), ...faces.map((f, k) => ({ v: String(k), label: faceText(k, f) }))], String(faces.findIndex((f) => same(f.n, a.n) && same(f.c, a.c))), (v) => {
@@ -1643,7 +1672,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
             change(() => st.auxViews.push({ c: [...f.c] as [number, number, number], n: [...f.n] as [number, number, number] }));
             build();
           }))
-        : h("div", { class: "note", id: "dd-aux-none" }, "The part has no inclined flat face."),
+        : null,
       ...sub("Breaks", "A break shortens a long part. Dimensions across a break keep the true length."),
       ...st.breaks.map((b, i) =>
         h("div", { class: "ddlg-detail", "data-break": String(i) },
@@ -1829,13 +1858,13 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
         row("Tolerances", seg([{ v: "block", label: "By decimals" }, { v: "note", label: "One note" }], () => st.tolStyle, (v) => { change(() => (st.tolStyle = v as DrawingSettings["tolStyle"])); build(); }, "dd-tolstyle")),
         row("Decimal places", select("dd-decimals", decimalOptions(), String(st.decimals), (v) => change(() => (st.decimals = Number(v))))),
         row("Units", seg([{ v: "mm", label: "mm" }, { v: "inch", label: "inch [mm]" }], () => st.units, (v) => { setUnits(v as DrawingSettings["units"]); build(); }, "dd-units")),
-        ...(asmItems ? [] : [toggle("dd-gdt", "Geometric tolerancing: datums, frames, basic positions", () => st.gdt, (v) => { change(() => (st.gdt = v)); build(); }), ...(st.gdt ? gdtRows() : [])]),
+        ...(asmItems ? [] : [advanced("gdt", "Geometric tolerancing", toggle("dd-gdt", "Datums, frames, basic positions", () => st.gdt, (v) => { change(() => (st.gdt = v)); build(); }), ...(st.gdt ? gdtRows() : []))]),
         selBox,
         hiddenBox,
       ),
       fold("notes", "Notes",
         h("div", { class: "ddlg-subhead" }, h("h5", {}, "General notes"), noteMenu()),
-        h("div", { class: "note" }, "One per line, numbered on the sheet."),
+        h("div", { class: "note explain" }, "One per line, numbered on the sheet."),
         h("div", { class: "ddlg-note" },
           area("dd-gnotes", st.generalNotes, (v) => {
             change(() => {
@@ -1850,7 +1879,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
           h("h5", {}, "Flag notes"),
           h("button", { type: "button", class: "btn", id: "dd-flagadd", title: "A triangle with the number of a general note: click a dimension, a balloon or an edge to place it; drag it to move it", onclick: () => startMarking(marking === "flag" ? null : "flag") }, "Add flag"),
         ),
-        h("div", { class: "note" }, "A numbered triangle beside a feature, keyed to a general note."),
+        h("div", { class: "note explain" }, "A numbered triangle beside a feature, keyed to a general note."),
         flagBox,
         h("div", { class: "ddlg-subhead" },
           h("h5", {}, "Notes placed on the sheet"),
@@ -1861,7 +1890,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
             (side.querySelector(`#dd-note${st.notes.length - 1}`) as HTMLTextAreaElement | null)?.focus();
           } }, "Add note"),
         ),
-        h("div", { class: "note" }, "Text apart from the numbered list. Drag a note on the sheet to move it."),
+        h("div", { class: "note explain" }, "Text apart from the numbered list. Drag a note on the sheet to move it."),
         ...st.notes.map((n, i) =>
           h("div", { class: "ddlg-note ddlg-noterow", "data-note": String(i) },
             area(`dd-note${i}`, n.text, (v) => change(() => (st.notes[i].text = v)), 1, `Note ${i + 1}`, "Text of the note"),
@@ -1883,7 +1912,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
         row("Drawn by", text("dd-by", st.drawnBy, (v) => change(() => (st.drawnBy = v)), "wide")),
         row("Drawing number", text("dd-num", st.number, (v) => change(() => (st.number = v)), "wide")),
         row("Revision", text("dd-rev", st.revision, (v) => change(() => (st.revision = v)), "short")),
-        ...(st.tolStyle === "block"
+        advanced("tolblock", "General tolerances", ...(st.tolStyle === "block"
           ? [
               ...sub(`Tolerance block (${st.units === "inch" ? "in" : "mm"})`),
               h("div", { class: "ddlg-tolgrid" },
@@ -1899,7 +1928,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
                 }, "short")),
               ),
             ]
-          : [row("General tolerance", text("dd-tol", st.tolerance, (v) => change(() => (st.tolerance = v)), "wide"))]),
+          : [row("General tolerance", text("dd-tol", st.tolerance, (v) => change(() => (st.tolerance = v)), "wide"))])),
       ),
       fold("revisions", "Revisions",
         ...st.revisions.map((r, i) =>
@@ -1952,7 +1981,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
   };
   const overlay = h("div", { id: "drawdlg", class: "ddlg-dim" },
     h("div", { class: "ddlg", role: "dialog", "aria-label": "Drawing" },
-      h("header", {}, h("h3", {}, "Drawing"), status),
+      h("header", {}, h("h3", {}, "Drawing"), status, explainBtn),
       h("div", { class: "ddlg-body" }, prevWrap, side),
       h("footer", {},
         checkBtn,

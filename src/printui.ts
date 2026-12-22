@@ -349,12 +349,27 @@ export function openPrintPanel(host: PrintHost): PrintPanel {
     add(number("clearance", "Hole clearance", "mm", "Added to the diameter of each hole made with the Hole tool. Printed holes come out smaller than drawn", 5), set.clearance ? changeList("clearance", "No hole of the Hole tool") : null);
 
     // Limits and export.
-    el.append(h("h4", {}, "Limits"));
-    el.append(
+    // The limits are folded until the user opens them; an open fold stays open.
+    const LIMITS_KEY = "mill-fold-print-limits";
+    const limits = h("details", { class: "printlimits", "data-key": "print-limits" }, h("summary", {}, "Limits")) as HTMLDetailsElement;
+    try {
+      limits.open = localStorage.getItem(LIMITS_KEY) === "1";
+    } catch {
+      // No storage: the fold starts closed.
+    }
+    limits.addEventListener("toggle", () => {
+      try {
+        localStorage.setItem(LIMITS_KEY, limits.open ? "1" : "0");
+      } catch {
+        // The choice lasts until the window closes.
+      }
+    });
+    limits.append(
       number("angle", "Support below", "°", "Bambu Studio adds support under a surface that leans less than this from the horizontal (30° unless changed there)", 89),
       number("minWall", "Thinnest wall", "mm", "Walls thinner than this are marked. 0.8 mm is two printed lines of the 0.4 mm nozzle", 100),
       number("minHole", "Smallest hole", "mm", "Round holes below this diameter are counted. Small holes tend to close up in the print", 100),
     );
+    el.append(limits);
     const seg = h("div", { class: "seg", id: "printformat" });
     for (const [v, label] of [["3mf", "3MF"], ["stl", "STL"]] as ["3mf" | "stl", string][]) seg.append(h("button", { class: set.format === v ? "on" : "", "data-v": v, onclick: () => { set.format = v; save(); render(); } }, label));
     el.append(h("div", { class: "field", title: "3MF records that the lengths are millimeters; STL holds bare numbers" }, h("label", {}, "File"), seg));

@@ -2,6 +2,7 @@
 // turn and delete placed parts, and the placement of the selected part. A double-click opens a part for editing
 // with the ordinary part tools, and the rest of the assembly is shown faintly around the part.
 import type { EscLayer } from "./escstack.ts";
+import { explainButton } from "./explain.ts";
 import {
   addInstance,
   bulkPlacer,
@@ -5521,6 +5522,7 @@ export class AssemblyUI {
     this.deps.viewer.rightInset = 272;
     el.append(h("h3", { html: ICONS.hardware }, h("span", {}, "Hardware")));
     el.append(h("button", { class: "insp-close", title: "Close", "aria-label": "Close", onclick: () => this.toggleHardware() }, "✕"));
+    el.append(explainButton("hardware", el));
     const family = hardwareFamily(this.hw.kind);
     if (!family.sizes.includes(this.hw.size)) {
       // A change of type keeps the diameter where the new type has that diameter: an M4 screw, then a 4 mm pin.
@@ -5569,7 +5571,7 @@ export class AssemblyUI {
     el.append(table);
     // Where the numbers come from, then what the model leaves out; both in small type under the table.
     el.append(h("div", { class: "note source", "data-key": "hw-source" }, `Dimensions from ${family.source}.`));
-    el.append(h("div", { class: "note source" }, family.note));
+    el.append(h("div", { class: "note source explain", "data-key": "hw-note" }, family.note));
     const check = (key: string, label: string, on: boolean, set: (v: boolean) => void) => {
       const box = h("input", { type: "checkbox", checked: on, "data-key": key });
       box.addEventListener("change", () => {
@@ -6043,9 +6045,27 @@ export class AssemblyUI {
       this.deps.viewer.rightInset = 272;
       el.append(h("h3", { html: ICONS.mate }, h("span", {}, "Mate")));
       el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.setTool("move") }, "✕"));
+      el.append(explainButton("mate", el));
       const modes = h("div", { id: "matemode" });
       const LABEL: Record<MateMode, string> = { faces: "Faces", gears: "Gears", hinge: "Hinge", slider: "Slider", screw: "Screw", rack: "Rack" };
-      for (const row of [["faces", "gears", "hinge"], ["slider", "screw", "rack"]] as MateMode[][]) {
+      // Faces is shown; the other types sit in a fold that stays open once the user has opened it.
+      const MORE_KEY = "mill-fold-mate-more";
+      const more = h("details", { class: "matemore", "data-key": "mate-more" }, h("summary", {}, "More types")) as HTMLDetailsElement;
+      let kept = false;
+      try {
+        kept = localStorage.getItem(MORE_KEY) === "1";
+      } catch {
+        // No storage: the fold starts closed.
+      }
+      more.open = kept || this.mateMode !== "faces";
+      more.addEventListener("toggle", () => {
+        try {
+          localStorage.setItem(MORE_KEY, more.open ? "1" : "0");
+        } catch {
+          // The choice lasts until the window closes.
+        }
+      });
+      for (const row of [["faces"], ["gears", "hinge", "slider"], ["screw", "rack"]] as MateMode[][]) {
         const seg = h("div", { class: "seg" });
         for (const mode of row) {
           seg.append(h("button", { class: this.mateMode === mode ? "on" : "", "data-mode": mode, onclick: () => {
@@ -6058,11 +6078,12 @@ export class AssemblyUI {
             this.renderInspector();
           } }, LABEL[mode]));
         }
-        modes.append(seg);
+        (row[0] === "faces" ? modes : more).append(seg);
       }
+      modes.append(more);
       el.append(h("div", { class: "field" }, h("label", {}, "Make"), modes));
       // The mate types and what each takes, before any face is picked; the type in use is marked.
-      const types = h("div", { class: "matetypes", "data-key": "matetypes" });
+      const types = h("div", { class: "matetypes explain", "data-key": "matetypes" });
       for (const [mode, text] of MATE_TYPES) types.append(h("div", { class: `note${this.mateMode === mode ? " on" : ""}`, "data-type": mode, style: this.mateMode === mode ? "color: var(--text)" : "" }, text));
       el.append(types);
       return;

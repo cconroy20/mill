@@ -98,6 +98,7 @@ await step("another face on the bed: the surfaces that need support turn orange,
   assert.match(await page.textContent("#printpanel"), /The bottom on the bed needs the least support/);
   await shot("print-2-overhang");
   // A wall limit above the plate thickness marks the plate.
+  if (!(await page.locator('#printpanel [data-key="print-limits"]').evaluate((d) => d.open))) await page.click('#printpanel [data-key="print-limits"] summary');
   const wall = page.locator('#printpanel input[data-key="print-minWall"]');
   await wall.fill("6"); await wall.press("Enter");
   await page.waitForFunction(() => /below the limit/.test(document.querySelector('#printpanel [data-key="print-walls"]')?.textContent ?? ""), null, { timeout: 20000 });
