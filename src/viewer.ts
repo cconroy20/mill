@@ -64,6 +64,8 @@ const STUDIO = 0.3;
 const OPAQUE = 3;
 /** How dark the shadow of glass is, as a fraction of the shadow of an opaque part. */
 const GLASS_SHADOW = 0.3;
+/** The color of the page behind the view, near its middle (body in style.css). */
+const PAGE_COLOR = 0xf1f4f9;
 // The finish of a part in the working view.
 const WORK_FINISH = { metalness: 0.32, roughness: 0.46 };
 
@@ -457,9 +459,9 @@ float markLines( float q, float pitch, float width ) {
 			float x = markQ / pitch;
 			float i = floor( x );
 			float streak = ( markHash( i * 1.37 + float( k ) * 17.0 ) - 0.5 ) * ( 0.5 + markNoise( vMarkU / ( 40.0 * pitch ) + i * 7.31 ) );
-			marks += ( 0.5 - 0.15 * float( k ) ) * streak * clamp( 1.0 - 3.0 * markWidth / pitch, 0.0, 1.0 );
+			marks += ( 0.5 - 0.15 * float( k ) ) * streak * clamp( 1.0 - 2.0 * markWidth / pitch, 0.0, 1.0 );
 		}
-		marks *= 3.0 * markDepth;
+		marks *= 5.0 * markDepth;
 	} else marks = min( vMarkOn, 1.0 ) * markDepth * markLines( markQ, 0.2, markWidth );
 	roughnessFactor = clamp( roughnessFactor * ( 1.0 + 0.3 * marks ), 0.04, 1.0 );
 	diffuseColor.rgb *= 1.0 + 0.04 * marks;`,
@@ -477,7 +479,7 @@ float markLines( float q, float pitch, float width ) {
 #endif`,
       );
   };
-  mat.customProgramCacheKey = () => "mill-machined-9";
+  mat.customProgramCacheKey = () => "mill-machined-10";
   return mat;
 }
 
@@ -501,6 +503,39 @@ function studioScene(): THREE.Scene {
   panel(2.5, 12, 1.4, [13, -4, 3], [0, 0, 2]); // a weaker strip at the right
   panel(30, 30, 0.6, [0, 0, -9], [0, 0, 0]); // the floor, which lights the undersides a little
   return scene;
+}
+
+/**
+ * The material of a clear part in the Render view: glass or a clear plastic that lets light through and bends it,
+ * reflects the studio at its faces (strongly at a grazing angle), and takes on the tint of the material with depth
+ * (amber Zerodur, yellow zinc selenide; a faint tint for optical glass). The thickness that bends the view behind is
+ * taken from the size of the part.
+ */
+function glassMaterial(look: Look, geom: THREE.BufferGeometry): (params: THREE.MeshStandardMaterialParameters) => THREE.MeshPhysicalMaterial {
+  geom.computeBoundingBox();
+  const size = geom.boundingBox ? geom.boundingBox.getSize(new THREE.Vector3()) : new THREE.Vector3(10, 10, 10);
+  const small = Math.max(1e-3, Math.min(size.x, size.y, size.z));
+  // A strong color (Kapton, Zerodur) shows within the part; a pale one (glass, acrylic) shows only through its length.
+  const tint = new THREE.Color(look.color);
+  const hsl = tint.getHSL({ h: 0, s: 0, l: 0 });
+  const far = hsl.s > 0.3 ? 1.5 * small : 8 * small;
+  return (params) =>
+    new THREE.MeshPhysicalMaterial({
+      ...params,
+      vertexColors: false,
+      color: 0xffffff,
+      metalness: 0,
+      roughness: Math.min(look.roughness, 0.02),
+      transmission: 1,
+      ior: 1.5,
+      thickness: 0.5 * small,
+      attenuationColor: tint,
+      attenuationDistance: far,
+      specularIntensity: 1,
+      transparent: false,
+      opacity: 1,
+      depthWrite: true,
+    });
 }
 
 /** A stand-in for the renderer on a computer with no 3D graphics: the same calls, and nothing drawn. */
@@ -649,6 +684,14 @@ export class Viewer {
     this.renderer.localClippingEnabled = true;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setClearColor(0x000000, 0);
+    // Glass sees the opaque scene through a picture drawn first. On a see-through canvas three.js fills that picture
+    // with half-clear white, and glass came out as a white blob; the picture takes the color behind the canvas instead.
+    {
+      const r = this.renderer;
+      const set = r.setClearColor.bind(r);
+      const white = new THREE.Color(0xffffff);
+      r.setClearColor = (color: THREE.ColorRepresentation, alpha?: number) => (alpha === 0.5 && new THREE.Color(color).equals(white) ? set(PAGE_COLOR, 1) : set(color, alpha));
+    }
     dom.appendChild(this.renderer.domElement);
 
     this.camera = new THREE.OrthographicCamera(-100, 100, 100, -100, -5000, 5000);
@@ -1025,7 +1068,8 @@ export class Viewer {
     }
     const seeThrough = this.ghost || (look?.opacity ?? 1) < 1;
     if (look?.marks) addMarks(geom, md, result.faces);
-    const mat = (look?.marks ? machinedMaterial : (p: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial(p))({
+    const clear = !this.ghost && look && (look.opacity ?? 1) < 1;
+    const mat = (clear ? glassMaterial(look, geom) : look?.marks ? machinedMaterial : (p: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial(p))({
       vertexColors: true,
       metalness: look?.metalness ?? WORK_FINISH.metalness,
       roughness: look?.roughness ?? WORK_FINISH.roughness,
@@ -2279,7 +2323,7 @@ export class Viewer {
     const clear = (o: THREE.Object3D): boolean => {
       const m = o as THREE.Mesh;
       const mat = Array.isArray(m.material) ? m.material[0] : m.material;
-      return !!mat?.transparent;
+      return !!mat?.transparent || ((mat as THREE.MeshPhysicalMaterial)?.transmission ?? 0) > 0;
     };
     this.scene.traverse((o) => {
       if (!(o as THREE.Mesh).isMesh || !o.castShadow) return;
@@ -2669,7 +2713,8 @@ export class Viewer {
     const seeThrough = ghost || (look?.opacity ?? 1) < 1;
     const marked = !!look?.marks && !!item.faces;
     if (marked) addMarks(geom, item.mesh, item.faces!);
-    const mat = (marked ? machinedMaterial : (p: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial(p))({
+    const clear = !ghost && look && (look.opacity ?? 1) < 1;
+    const mat = (clear ? glassMaterial(look, geom) : marked ? machinedMaterial : (p: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial(p))({
       color,
       metalness: look?.metalness ?? WORK_FINISH.metalness,
       roughness: look?.roughness ?? WORK_FINISH.roughness,
