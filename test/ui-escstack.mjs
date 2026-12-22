@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { page, settle, url, makeStep, finish } from "./ui.mjs";
 
-const step = makeStep("escstack-", 4);
+const step = makeStep("escstack-", 12);
 await page.goto(url);
 await page.waitForFunction(() => window.mill?.state.ready, null, { timeout: 60000 });
 await page.evaluate(() => { window.__r = window.mill.state.result; window.mill.setDocument({ format: "mill-part", version: 1, name: "esc", units: "mm", features: [
@@ -14,17 +14,18 @@ const order = () => page.evaluate(() => window.mill.esc.order().filter((x) => x 
 const esc = async () => { await page.keyboard.press("Escape"); await settle(200); };
 const key = async (k) => { await page.keyboard.press(k); await settle(250); };
 
-await step("in a part, panels close newest first, whatever the kind", async () => {
+await step("in a part, panels close newest first, whatever the kind; Render stays on", async () => {
   await key("x"); await key("Shift+R"); await key("m");
-  assert.deepEqual((await order()).slice(0, 3), ["measure", "render", "section"]);
+  assert.deepEqual((await order()).slice(0, 2), ["measure", "section"]);
   await esc();
   assert.equal(await page.evaluate(() => window.mill.measure.active()), false);
-  assert.equal(await page.evaluate(() => window.mill.viewer.quickRender), true, "Render is still on");
-  await esc();
-  assert.equal(await page.evaluate(() => window.mill.viewer.quickRender), false);
   assert.deepEqual(await order(), ["section"]);
   await esc();
   assert.deepEqual(await order(), []);
+  await esc();
+  assert.equal(await page.evaluate(() => window.mill.viewer.quickRender), true, "Esc leaves Render on");
+  await key("Shift+R");
+  assert.equal(await page.evaluate(() => window.mill.viewer.quickRender), false);
 });
 
 await step("the opposite order closes in the opposite order", async () => {
@@ -54,7 +55,10 @@ await step("in an assembly: a part selected after Section is dropped first, then
   await page.evaluate(() => window.mill.runCommand("new-assembly"));
   await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.instances.length === 1, null, { timeout: 30000 }); await settle(500);
   await page.evaluate(() => window.mill.asm.select(null)); await settle(100);
-  await key("n"); await key("x");
+  // Analyze opens once its panel is built; Section waits for it, so that the two are stamped in the order pressed.
+  await key("n");
+  await page.waitForFunction(() => window.mill.esc.order().includes("analyze"), null, { timeout: 10000 });
+  await key("x");
   await page.evaluate(() => window.mill.asm.select(window.mill.asm.asm.instances[0].id)); await settle(200);
   assert.deepEqual((await order()).slice(0, 3), ["asm-selection", "section", "analyze"]);
   await esc(); assert.equal(await page.evaluate(() => window.mill.asm.selected), null);

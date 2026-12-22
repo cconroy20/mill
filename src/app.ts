@@ -3401,7 +3401,7 @@ function setupEscape(): void {
   escLayer({ id: "shapes", open: part(() => shapesOpen), close: () => toggleShapes(false) });
   escLayer({ id: "print", open: part(() => !!printPanel), close: () => printPanel?.close() });
   escLayer({ id: "section", open: () => !!section, close: () => toggleSection(false) });
-  escLayer({ id: "render", open: () => viewer.quickRender, close: () => toggleQuickRender(false) });
+  // Render is a way of drawing the model, not a panel: Esc leaves it on, and the Render button or Shift+R turns it off.
   escLayer({ id: "analyze", open: () => (asm.active ? asmAnalyze.active : analyze.active), close: () => toggleAnalyze(false) });
   escLayer({ id: "measure", open: () => measure.active, close: () => void (measure.escape() || toggleMeasure(false)) });
   escLayer({ id: "tour", open: () => !!tour, close: () => tour?.close() });
