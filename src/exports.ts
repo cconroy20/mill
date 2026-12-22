@@ -9,6 +9,7 @@ import type { Section } from "./viewer.ts";
 import { solvedProfiles } from "./sketchdims.ts";
 import type { Feature, SketchFeature } from "./model.ts";
 import { download, h } from "./util.ts";
+import { segControl } from "./panel.ts";
 import { to3MF, toGLB, toOBJ, toPLY } from "./meshexport.ts";
 import { NO_IGES } from "./iges.ts";
 import { shapesOf } from "./twod.ts";
@@ -164,7 +165,7 @@ function openMovieMenu(): void {
   const apart = h("input", { type: "range", min: "10", max: "100", step: "5", value: String(Math.round(set.explode * 100)), "data-key": "movie-explode", title: "How far apart the parts are drawn halfway round, as on the Explode slider" }) as HTMLInputElement;
   apart.addEventListener("input", () => (set.explode = Number(apart.value) / 100));
   const seg = <T extends string>(key: string, choices: [T, string][], value: () => T, choose: (v: T) => void): HTMLElement =>
-    h("div", { class: "seg movie-seg", "data-key": key }, ...choices.map(([v, label]) => h("button", { class: value() === v ? "on" : "", "data-v": v, onclick: () => (choose(v), draw()) }, label)));
+    segControl(choices, value(), (v) => (choose(v), draw()), { class: "movie-seg", key });
   const seconds = h("input", { type: "number", min: "1", max: "120", step: "1", value: String(set.seconds), "data-key": "movie-seconds" }) as HTMLInputElement;
   const ground = h("input", { type: "checkbox", checked: set.shadow, "data-key": "movie-shadow" }) as HTMLInputElement;
   const background = h("input", { type: "color", value: set.background, "data-key": "movie-background", title: "The color behind the model" }) as HTMLInputElement;

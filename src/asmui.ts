@@ -2,7 +2,7 @@
 // turn and delete placed parts, and the placement of the selected part. A double-click opens a part for editing
 // with the ordinary part tools, and the rest of the assembly is shown faintly around the part.
 import type { EscLayer } from "./escstack.ts";
-import { explainButton } from "./explain.ts";
+import { panelHead, segControl } from "./panel.ts";
 import {
   addInstance,
   bulkPlacer,
@@ -2721,7 +2721,7 @@ export class AssemblyUI {
     const c = this.choosing!;
     el.classList.add("show");
     this.deps.viewer.rightInset = 272;
-    el.append(h("h3", { html: ICONS.pattern }, h("span", {}, "Large Assembly")));
+    panelHead(el, { icon: "pattern", title: "Large Assembly", closeTitle: "Cancel the import", close: () => c.done(null) });
     el.append(h("div", { class: "note" }, `${c.file} places ${c.total.toLocaleString("en-US")} solids.`));
     const left = () => c.rows.filter((r) => c.chosen.has(r.name)).reduce((a, r) => a + r.solids, 0);
     const sum = h("div", { class: "note", "data-key": "leave-sum" });
@@ -5350,9 +5350,8 @@ export class AssemblyUI {
     this.deps.viewer.rightInset = 272;
     const bought = isBoughtSet(group.id);
     const virtual = isVirtualSet(group.id);
-    el.append(h("h3", { html: ICONS.pattern }, h("span", {}, group.id === HARDWARE_SET ? "Hardware" : group.id === FOUND_SET ? "Parts Found" : bought ? "Purchased Parts" : "Sub-assembly")));
+    panelHead(el, { icon: "pattern", title: group.id === HARDWARE_SET ? "Hardware" : group.id === FOUND_SET ? "Parts Found" : bought ? "Purchased Parts" : "Sub-assembly", close: () => this.selectGroup(null) });
     if (group.id === FOUND_SET) el.append(h("div", { class: "note", "data-key": "found-why" }, `Found by Claude: ${group.name}`));
-    el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.selectGroup(null) }, "✕"));
     if (bought) this.renderPurchaseRules(el);
     const name = h("input", { type: "text", class: "wide", value: group.name, spellcheck: false, "data-key": "group-name" });
     name.addEventListener("keydown", (ev) => {
@@ -5428,14 +5427,13 @@ export class AssemblyUI {
     el.classList.add("show");
     this.deps.viewer.rightInset = 272;
     const members = this.multiMembers();
-    el.append(h("h3", { html: ICONS.pattern }, h("span", {}, "Selection")));
-    el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.select(null) }, "✕"));
+    panelHead(el, { icon: "pattern", title: "Selection", close: () => this.select(null) });
     const rows = this.selectedRows().length;
     el.append(h("div", { class: "note", "data-key": "multi-count" }, `${rows} rows, ${members.length} placed part${members.length === 1 ? "" : "s"}`));
     const hidden = members.every((i) => i.hidden);
     el.append(
       h("div", { class: "btnrow" },
-        h("button", { class: "btn", "data-key": "multi-make", title: "Put the selected parts and sub-assemblies under a new sub-assembly", onclick: () => this.makeSubassembly() }, "Make Sub-assembly"),
+        h("button", { class: "btn primary", "data-key": "multi-make", title: "Put the selected parts and sub-assemblies under a new sub-assembly", onclick: () => this.makeSubassembly() }, "Make Sub-assembly"),
         h("button", { class: "btn", "data-key": "multi-hide", onclick: () => this.setPlacedHidden(members, !hidden) }, hidden ? "Show" : "Hide")),
     );
   }
@@ -5492,8 +5490,7 @@ export class AssemblyUI {
     const asm = this.asm!;
     el.classList.add("show");
     this.deps.viewer.rightInset = 272;
-    el.append(h("h3", { html: ICONS.list }, h("span", {}, "Materials from Parts List")));
-    el.append(h("button", { class: "insp-close", title: "Close", "aria-label": "Close", onclick: () => { this.listReport = null; this.renderInspector(); } }, "✕"));
+    panelHead(el, { icon: "list", title: "Materials from Parts List", closeTitle: "Close", close: () => { this.listReport = null; this.renderInspector(); } });
     const plural = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
     const { set, unknown, unmatched, missing, blank } = r.plan;
     const same = set.length - r.changed;
@@ -5529,8 +5526,7 @@ export class AssemblyUI {
   private renderBom(el: HTMLElement): void {
     el.classList.add("show");
     this.deps.viewer.rightInset = 272;
-    el.append(h("h3", { html: ICONS.list }, h("span", {}, "Parts List")));
-    el.append(h("button", { class: "insp-close", title: "Close", "aria-label": "Close", onclick: () => this.toggleBom() }, "✕"));
+    panelHead(el, { icon: "list", title: "Parts List", closeTitle: "Close", close: () => this.toggleBom() });
     const rows = this.bomRows();
     const table = h("table", { class: "bom" });
     table.append(h("tr", {}, h("th", {}, "Part"), h("th", { class: "num" }, "Qty"), h("th", { class: "num" }, "Mass")));
@@ -5552,9 +5548,7 @@ export class AssemblyUI {
   private renderHardware(el: HTMLElement): void {
     el.classList.add("show");
     this.deps.viewer.rightInset = 272;
-    el.append(h("h3", { html: ICONS.hardware }, h("span", {}, "Hardware")));
-    el.append(h("button", { class: "insp-close", title: "Close", "aria-label": "Close", onclick: () => this.toggleHardware() }, "✕"));
-    el.append(explainButton("hardware", el));
+    panelHead(el, { icon: "hardware", title: "Hardware", closeTitle: "Close", close: () => this.toggleHardware(), explain: "hardware" });
     const family = hardwareFamily(this.hw.kind);
     if (!family.sizes.includes(this.hw.size)) {
       // A change of type keeps the diameter where the new type has that diameter: an M4 screw, then a 4 mm pin.
@@ -5635,11 +5629,7 @@ export class AssemblyUI {
   private patternControls(el: HTMLElement, inst: AsmInstance, num: (key: string, label: string, value: number, unit: string, opts: { length?: boolean; digits?: number }, set: (v: number) => void) => HTMLElement): void {
     const asm = this.asm!;
     const AXIS: Record<"x" | "y" | "z", V3> = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
-    const seg = (id: string, opts: [string, string][], get: () => string, set: (v: string) => void) => {
-      const box = h("div", { class: "seg", id });
-      for (const [v, label] of opts) box.append(h("button", { class: get() === v ? "on" : "", "data-v": v, onclick: () => set(v) }, label));
-      return box;
-    };
+    const seg = (id: string, opts: [string, string][], get: () => string, set: (v: string) => void) => segControl(opts, get(), set, { id });
     const axes: [string, string][] = [["x", "X"], ["y", "Y"], ["z", "Z"]];
     const changed = (): void => {
       this.solve(false, inst.id);
@@ -5735,8 +5725,7 @@ export class AssemblyUI {
     el.classList.add("show");
     this.deps.viewer.rightInset = 272;
     const TITLE: Record<Mate["kind"], string> = { flat: "Flat Mate", parallel: "Parallel Mate", angle: "Angle Mate", axis: "Axis Mate", tangent: "Tangent Mate", gear: "Gear Mate", slot: "Slot Mate", hinge: "Hinge Mate", slider: "Slider Mate", screw: "Screw Mate", rack: "Rack and Pinion Mate" };
-    el.append(h("h3", { html: ICONS.mate }, h("span", {}, TITLE[m.kind])));
-    el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.selectMate(null) }, "✕"));
+    panelHead(el, { icon: "mate", title: TITLE[m.kind], close: () => this.selectMate(null) });
     const err = this.mateErrors[m.id];
     if (err) el.append(h("div", { class: "error-box" }, err));
     const A = nameOf(m.a.inst);
@@ -5787,25 +5776,19 @@ export class AssemblyUI {
     const flatFamily = m.kind === "flat" || m.kind === "parallel" || m.kind === "angle";
     if (flatFamily) {
       // The same two flat faces can be held three ways.
-      const seg = h("div", { class: "seg", id: "matekind" });
-      for (const [kind, label] of [["flat", "Together"], ["parallel", "Parallel"], ["angle", "Angle"]] as [Mate["kind"], string][]) {
-        seg.append(h("button", { class: m.kind === kind ? "on" : "", "data-kind": kind, onclick: () => m.kind !== kind && change(() => { m.kind = kind; if (kind === "angle" && m.angle === undefined) m.angle = 90; }) }, label));
-      }
+      const seg = segControl<Mate["kind"]>([["flat", "Together"], ["parallel", "Parallel"], ["angle", "Angle"]], m.kind, (kind) => change(() => { m.kind = kind; if (kind === "angle" && m.angle === undefined) m.angle = 90; }), { id: "matekind", attr: "kind" });
       el.append(h("div", { class: "field" }, h("label", {}, "Hold"), seg));
     }
     // A round face and the round end of a slot: on the center line of the end, or anywhere along the slot.
     const slot = m.kind === "slot" ? m.slot : m.kind === "axis" ? this.slotOfMate(m) : null;
     if (slot) {
-      const seg = h("div", { class: "seg", id: "matekind" });
-      for (const [kind, label] of [["axis", "Axis"], ["slot", "Slot"]] as [Mate["kind"], string][]) {
-        seg.append(h("button", { class: m.kind === kind ? "on" : "", "data-kind": kind, onclick: () => m.kind !== kind && change(() => {
-          m.kind = kind;
-          if (kind === "slot") {
-            m.slot = slot;
-            delete m.offset;
-          } else delete m.slot;
-        }) }, label));
-      }
+      const seg = segControl<Mate["kind"]>([["axis", "Axis"], ["slot", "Slot"]], m.kind, (kind) => change(() => {
+        m.kind = kind;
+        if (kind === "slot") {
+          m.slot = slot;
+          delete m.offset;
+        } else delete m.slot;
+      }), { id: "matekind", attr: "kind" });
       el.append(h("div", { class: "field" }, h("label", {}, "Hold"), seg));
     }
     const range = rangeOf(m);
@@ -6075,9 +6058,7 @@ export class AssemblyUI {
     if (this.tool === "mate" && !asm.mates?.some((m) => m.id === this.selectedMate)) {
       el.classList.add("show");
       this.deps.viewer.rightInset = 272;
-      el.append(h("h3", { html: ICONS.mate }, h("span", {}, "Mate")));
-      el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.setTool("move") }, "✕"));
-      el.append(explainButton("mate", el));
+      panelHead(el, { icon: "mate", title: "Mate", close: () => this.setTool("move"), explain: "mate" });
       const modes = h("div", { id: "matemode" });
       const LABEL: Record<MateMode, string> = { faces: "Faces", gears: "Gears", hinge: "Hinge", slider: "Slider", screw: "Screw", rack: "Rack" };
       // Faces stands first on the row, with a toggle for the other types beside it; the other types open in rows under
@@ -6105,18 +6086,15 @@ export class AssemblyUI {
       } }, "More types");
       const first = h("div", { class: "materow" });
       for (const row of [["faces"], ["gears", "hinge", "slider"], ["screw", "rack"]] as MateMode[][]) {
-        const seg = h("div", { class: "seg" });
-        for (const mode of row) {
-          seg.append(h("button", { class: this.mateMode === mode ? "on" : "", "data-mode": mode, onclick: () => {
-            this.mateMode = mode;
-            this.firstPick = null;
-            this.slidePicks = [];
-            this.madeNote = null;
-            this.paintFaces();
-            this.renderStatus();
-            this.renderInspector();
-          } }, LABEL[mode]));
-        }
+        const seg = segControl(row.map((mode) => [mode, LABEL[mode]] as const), this.mateMode, (mode) => {
+          this.mateMode = mode;
+          this.firstPick = null;
+          this.slidePicks = [];
+          this.madeNote = null;
+          this.paintFaces();
+          this.renderStatus();
+          this.renderInspector();
+        }, { attr: "mode", again: true });
         if (row[0] === "faces") first.append(seg, toggle);
         else more.append(seg);
       }
@@ -6165,9 +6143,8 @@ export class AssemblyUI {
     }
     el.classList.add("show");
     this.deps.viewer.rightInset = 272;
-    el.append(h("h3", { html: ICONS.info }, h("span", {}, "Part Info")));
     // ✕ closes the panel and keeps the part selected, as the Part Info button does. Esc clears the selection.
-    el.append(h("button", { class: "insp-close", title: "Close (Part Info opens the panel again)", "aria-label": "Close", onclick: () => this.toggleInfo() }, "✕"));
+    panelHead(el, { icon: "info", title: "Part Info", closeTitle: "Close (Part Info opens the panel again)", close: () => this.toggleInfo() });
     const text = (key: string, label: string, value: string, set: (v: string) => void) => {
       const input = h("input", { type: "text", class: "wide", value, spellcheck: false, "data-key": key });
       input.addEventListener("keydown", (ev) => {
@@ -6350,11 +6327,8 @@ export class AssemblyUI {
     const head = h("button", { class: "btn fold", "data-key": "repeat", onclick: () => { this.repeatOpen = !this.repeatOpen; this.renderInspector(); } }, this.repeatOpen ? "Repeat ▾" : "Repeat ▸");
     el.append(h("div", { class: "btnrow" }, head));
     if (this.repeatOpen) {
-      const seg = (id: string, opts: [string, string][], get: () => string, set: (v: string) => void) => {
-        const box = h("div", { class: "seg", id });
-        for (const [v, label] of opts) box.append(h("button", { class: get() === v ? "on" : "", "data-v": v, onclick: () => { set(v); this.renderInspector(); } }, label));
-        return box;
-      };
+      const seg = (id: string, opts: [string, string][], get: () => string, set: (v: string) => void) =>
+        segControl(opts, get(), (v) => { set(v); this.renderInspector(); }, { id });
       el.append(h("div", { class: "field" }, h("label", {}, "Shape"), seg("rep-kind", [["line", "Row"], ["circle", "Circle"]], () => rp.kind, (v) => (this.repeat = v === "line" ? { kind: "line", axis: rp.axis, count: rp.count, spacing: 20 } : { kind: "circle", axis: "z", count: rp.count, angle: 360 }))));
       el.append(h("div", { class: "field" }, h("label", {}, rp.kind === "line" ? "Along" : "Around"), seg("rep-axis", [["x", "X"], ["y", "Y"], ["z", "Z"]], () => rp.axis, (v) => (rp.axis = v as Repeat["axis"]))));
       el.append(num("rcount", "Count", rp.count, "", { digits: 0 }, (v) => { rp.count = Math.max(2, Math.min(500, Math.round(v))); this.renderInspector(); }));

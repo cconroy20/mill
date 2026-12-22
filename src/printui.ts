@@ -13,6 +13,7 @@ import type { PrintBuild } from "./printbuild.ts";
 import type { PrintChange, PrintChoices } from "./printmods.ts";
 import { DEFAULT_PRINTER, PRINTERS, PRINT_DEFAULTS, savedPrinter } from "./printers.ts";
 import { fieldRow, fmtLen, fmtNum, getLengthUnit, h, numberInput, scrollHint } from "./util.ts";
+import { panelHead, segControl } from "./panel.ts";
 import type { Viewer } from "./viewer.ts";
 
 type FineMesh = { positions: Float32Array; normals: Float32Array; indices: Uint32Array };
@@ -282,7 +283,7 @@ export function openPrintPanel(host: PrintHost): PrintPanel {
   function render(): void {
     if (!open) return;
     el.innerHTML = "";
-    el.append(h("h3", {}, h("span", {}, "3D Print")), h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => close() }, "✕"));
+    panelHead(el, { title: "3D Print", close: () => close() });
     const r = host.result();
     if (!r?.mesh) {
       el.append(h("div", { class: "note" }, "There is no solid to print yet."));
@@ -370,8 +371,7 @@ export function openPrintPanel(host: PrintHost): PrintPanel {
       number("minHole", "Smallest hole", "mm", "Round holes below this diameter are counted. Small holes tend to close up in the print", 100),
     );
     el.append(limits);
-    const seg = h("div", { class: "seg", id: "printformat" });
-    for (const [v, label] of [["3mf", "3MF"], ["stl", "STL"]] as ["3mf" | "stl", string][]) seg.append(h("button", { class: set.format === v ? "on" : "", "data-v": v, onclick: () => { set.format = v; save(); render(); } }, label));
+    const seg = segControl<"3mf" | "stl">([["3mf", "3MF"], ["stl", "STL"]], set.format, (v) => { set.format = v; save(); render(); }, { id: "printformat" });
     el.append(h("div", { class: "field", title: "3MF records that the lengths are millimeters; STL holds bare numbers" }, h("label", {}, "File"), seg));
     el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "print-export", disabled: busy, onclick: () => void exportNow() }, busy ? h("span", { class: "dots" }, "Preparing") : "Export")));
     preview();

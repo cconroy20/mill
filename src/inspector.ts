@@ -2,7 +2,8 @@
 import { solvedProfiles } from "./sketchdims.ts";
 import type { Feature, FilletPoint, HelixFeature, PlaneRef, SketchFeature } from "./model.ts";
 import { patternSources, sweepSpine } from "./model.ts";
-import { fmtLen, fmtNum, h, ICONS } from "./util.ts";
+import { fmtLen, fmtNum, h } from "./util.ts";
+import { panelHead } from "./panel.ts";
 import { renderShapesPanel } from "./shapesui.ts";
 import { datumsBefore, pickButton, planeInspector, refName } from "./refgeom.ts";
 import { deleteFeature, enterPickRefs, exitPickRefs, foundHolesSection, holeInspector, identifyAsHole } from "./holetools.ts";
@@ -57,8 +58,7 @@ function renderInspectorBody(): void {
   if (guide) {
     const g = guide;
     el.classList.add("show");
-    el.append(h("h3", { html: ICONS[g.icon] ?? "" }, h("span", {}, g.title)));
-    el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => { clearGuide(); renderInspector(); } }, "✕"));
+    panelHead(el, { icon: g.icon, title: g.title, close: () => { clearGuide(); renderInspector(); } });
     g.lines.forEach((line, i) => el.append(h("div", { class: i === 1 ? "note guide-now" : "note", "data-key": i === 1 ? "guide-now" : undefined }, line)));
     el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "guide-profile", onclick: () => { clearGuide(); toolSketch(PROFILE_FOR[g.title]); } }, "Profile")));
     return;
@@ -93,8 +93,7 @@ function renderInspectorBody(): void {
     const v = nameInput.value.trim();
     if (v && v !== f.name) edit(() => (f.name = v));
   });
-  el.append(h("h3", { html: ICONS[icon] }, h("span", {}, typeLabel(f))));
-  el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => selectFeature(null) }, "✕"));
+  panelHead(el, { icon, title: typeLabel(f), close: () => selectFeature(null) });
   el.append(h("div", { class: "field" }, h("label", {}, "Name"), nameInput));
   el.append(h("div", { class: "error-box", id: "insp-error", style: "display:none" }));
 

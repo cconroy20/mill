@@ -57,6 +57,7 @@ import {
   unplacePoint } from "./model.ts";
 import { download, setHint, evalLength, evalNumber, exprNames, fmtArea, fmtLen, fmtLenUnit, fmtNum, fmtVolume, getLengthUnit, h, ICONS, revealRow, scrollHint, setLengthUnit } from "./util.ts";
 import type { LengthUnit } from "./util.ts";
+import { segControl } from "./panel.ts";
 import { busyCovered, busyKernel } from "./busy.ts";
 import { newShapesState } from "./shapesui.ts";
 import { groundOf } from "./ground.ts";
@@ -1526,8 +1527,8 @@ function renderFileButtons(): void {
     tb("save", "", "Save (⌘S)", () => void saveDocument(), { iconOnly: true }),
     tb("export", "Export", asm.active ? "Export the assembly: one STEP file, a drawing, or the parts list" : "Export STEP, STL, 3MF, OBJ, GLB, PLY, DXF or a drawing", () => openExportMenu(), {}),
   );
-  const seg = h("div", { class: "seg unitseg", id: "unitseg", title: "Units for the lengths shown and typed. The part does not change" });
-  for (const u of ["mm", "in"] as LengthUnit[]) seg.append(h("button", { class: getLengthUnit() === u ? "on" : "", "data-unit": u, onclick: () => setUnits(u) }, u));
+  const seg = segControl<LengthUnit>([["mm", "mm"], ["in", "in"]], getLengthUnit(), (u) => setUnits(u), { class: "unitseg", id: "unitseg", attr: "unit" });
+  seg.title = "Units for the lengths shown and typed. The part does not change";
   el.prepend(seg, h("div", { class: "sep" }));
 }
 
@@ -2565,11 +2566,9 @@ function renderSectionPanel(): void {
     ev.stopPropagation();
     if (ev.key === "Enter") value.blur();
   });
-  const axes = (["x", "y", "z"] as const).map((a) =>
-    h("button", { class: a === sec.axis ? "on" : "", title: `Cut normal to ${a.toUpperCase()}`, onclick: () => setSection({ axis: a }) }, a.toUpperCase()),
-  );
+  const axes = segControl((["x", "y", "z"] as const).map((a) => [a, a.toUpperCase(), `Cut normal to ${a.toUpperCase()}`] as const), sec.axis, (a) => setSection({ axis: a }));
   panel.replaceChildren(
-    h("div", { class: "seg" }, ...axes),
+    axes,
     slider,
     value,
     h("span", { class: "unit" }, getLengthUnit()),

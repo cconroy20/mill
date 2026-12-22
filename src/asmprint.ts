@@ -13,6 +13,7 @@ import { scaleBar } from "./scalebar.ts";
 import type { ScaleBar } from "./scalebar.ts";
 import type { ModelPlan, ModelSettings } from "./scaledmodel.ts";
 import { fieldRow, fmtLen, fmtNum, getLengthUnit, h, numberInput } from "./util.ts";
+import { panelHead, segControl } from "./panel.ts";
 
 /** The settings of the scaled model, with the way the panel prints the assembly. */
 export interface ModelPanel extends ModelSettings {
@@ -83,19 +84,20 @@ const LISTED = 24;
 
 export function renderAsmPrint(el: HTMLElement, st: AsmPrintState, set: Settings, mset: ModelPanel, host: AsmPrintHost): void {
   el.classList.add("show");
-  el.append(h("h3", {}, h("span", {}, "3D Print")), h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => host.close() }, "✕"));
-  const modes = h("div", { class: "seg", "data-key": "aprint-mode" });
-  for (const [m, label, title] of [
-    ["parts", "Printed parts", "The parts that are made, each at full size on the plates, changed for printing"],
-    ["model", "Scaled model", "The whole assembly made small, as a model to look at"],
-  ] as const) {
-    modes.append(h("button", { class: mset.mode === m ? "on" : "", "data-key": `aprint-mode-${m}`, title, onclick: () => {
-      if (mset.mode === m) return;
+  panelHead(el, { title: "3D Print", close: () => host.close() });
+  const modes = segControl(
+    [
+      ["parts", "Printed parts", "The parts that are made, each at full size on the plates, changed for printing"],
+      ["model", "Scaled model", "The whole assembly made small, as a model to look at"],
+    ],
+    mset.mode,
+    (m) => {
       mset.mode = m;
       saveModelSettings(mset);
       host.modelChanged();
-    } }, label));
-  }
+    },
+    { key: "aprint-mode", keyOf: (m) => `aprint-mode-${m}` },
+  );
   el.append(h("div", { class: "field" }, modes));
   if (mset.mode === "model") return renderModel(el, st, set, mset, host);
   const { printed, distinct, hardware, bought } = st.counts;

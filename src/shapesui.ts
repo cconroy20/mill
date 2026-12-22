@@ -2,7 +2,8 @@
 // makes the part. Used by the part tools (the shape becomes a new part) and by an assembly (the shape is added).
 import { SHAPES, shapeDefaults, shapeDoc, shapeKind, shapeProblem } from "./shapes.ts";
 import type { PartDocument } from "./model.ts";
-import { fieldRow, getLengthUnit, h, ICONS, numberInput } from "./util.ts";
+import { fieldRow, getLengthUnit, h, numberInput } from "./util.ts";
+import { panelHead } from "./panel.ts";
 
 export interface ShapesState {
   /** The chosen shape. */
@@ -20,8 +21,7 @@ export const newShapesState = (): ShapesState => ({ id: "block", sizes: {} });
 export function renderShapesPanel(el: HTMLElement, st: ShapesState, opts: { button: string; note: string; make: (doc: PartDocument) => void; close: () => void; render: () => void }): void {
   const kind = shapeKind(st.id) ?? SHAPES[0];
   const sizes = (st.sizes[kind.id] ??= shapeDefaults(kind));
-  el.append(h("h3", { html: ICONS.shapes }, h("span", {}, "Shapes")));
-  el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: opts.close }, "✕"));
+  panelHead(el, { icon: "shapes", title: "Shapes", close: opts.close });
   const select = h("select", { "data-key": "shape-kind" }) as HTMLSelectElement;
   for (const group of ["Solids", "Bar sections"] as const) {
     const og = h("optgroup", { label: group });

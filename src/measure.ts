@@ -6,6 +6,7 @@ import type { EdgeMeta } from "./engine.ts";
 import type { V3 } from "./model.ts";
 import { dist, dot, sub, cross } from "./model.ts";
 import { fmtLen, fmtLenUnit, fmtNum, getLengthUnit, h } from "./util.ts";
+import { segControl } from "./panel.ts";
 import type { Viewer } from "./viewer.ts";
 
 /** A picked entity. In an assembly, `inst` names the placed part; a corner's point is in the coordinates of the assembly. */
@@ -666,9 +667,7 @@ export class MeasureTool {
       ruler: ["Ruler", "Lay a ruler between two points, kept until cleared"],
       grid: ["Grid", "Lay a grid on a flat face, kept until cleared"],
     };
-    const seg = h("div", { class: "seg mmode" });
-    for (const m of ["measure", "ruler", "grid"] as MeasureMode[])
-      seg.append(h("button", { class: this.mode === m ? "on" : "", "data-mode": m, title: LABEL[m][1], onclick: () => this.setMode(m) }, LABEL[m][0]));
+    const seg = segControl((["measure", "ruler", "grid"] as MeasureMode[]).map((m) => [m, ...LABEL[m]] as const), this.mode, (m) => this.setMode(m), { class: "mmode", attr: "mode" });
     const body: HTMLElement[] = [seg];
     if (this.mode === "measure") {
       if (this.error) body.push(h("div", { class: "mnote" }, this.error));
