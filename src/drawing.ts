@@ -241,6 +241,14 @@ export const EXT_OVER = 3.2; // an extension line runs this far past its dimensi
 const GROOVE_DETAIL_OPEN = 5; // paper mm: grooves narrower than this on the sheet get a detail view
 const GROOVE_DETAIL_R = 36; // paper mm: the largest radius of the circle of a groove detail, at the largest round scale
 const GROOVE_DETAIL_PAD = 12; // paper mm: room beside and above the circle of a groove detail for its angles
+/** A detail view of holes of the hole table whose tags crowd at the sheet scale: the tags stand in the detail. */
+interface TagDetail {
+  key: string;
+  d: DetailView;
+  placed?: { pg: number; ox: number; oy: number; ks: number; box: Box };
+}
+const TAG_ROOM = 7; // paper mm: tagged holes closer than this crowd their tags
+const TAG_DETAIL_DESC = "Detail view of holes of the hole table, with their tags";
 const GROOVE_DETAIL_DESC = "Detail view of one groove, with the angles of the grooves";
 
 /** A detail view made for a set of grooves, and where it stands once placed (paper mm). */
@@ -3825,10 +3833,52 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       }
     }
   }
-  const asked: { d: DetailView; i: number; letter: string; grp: string; g?: GrooveDetail }[] = st.details.map((d, i) => ({ d, i, letter: DETAIL_LETTERS[i] ?? "?", grp: `detail:${i}` })).filter(({ d }) => d.r > 0 && d.k > 0 && pvOf(d.view));
+  // Holes of the hole table whose tags would crowd at the sheet scale (closer than TAG_ROOM on paper) get a detail
+  // view of each group, at a round scale that spreads them, in a circle up to 72 mm across; their tags stand there.
+  const tagDetails: TagDetail[] = [];
+  const tabPv = tabView ? pvOf(tabView) : null;
+  if (tabPv) {
+    const toView = (p: V2): V2 => [(p[0] - tabPv.tu(0)) / tabPv.s, (p[1] - tabPv.tv(0)) / tabPv.s];
+    const holes: { c: V2; r: number }[] = [];
+    for (const f of circleFeatures(tabPv.prims.filter((p) => p.layer === "VISIBLE"), Infinity, Infinity, false)) {
+      if (f.slot || f.r > 10) continue;
+      const c = toView(f.c);
+      const r = f.r / tabPv.s;
+      const same = holes.find((h) => Math.hypot(h.c[0] - c[0], h.c[1] - c[1]) < 0.02);
+      if (same) same.r = Math.max(same.r, r);
+      else holes.push({ c, r });
+    }
+    const link = TAG_ROOM / s;
+    const group = holes.map((_, i) => i);
+    const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i])));
+    for (let i = 0; i < holes.length; i++) for (let j = i + 1; j < holes.length; j++) if (Math.hypot(holes[i].c[0] - holes[j].c[0], holes[i].c[1] - holes[j].c[1]) < link) group[root(i)] = root(j);
+    const sets = new Map<number, typeof holes>();
+    holes.forEach((h, i) => sets.set(root(i), [...(sets.get(root(i)) ?? []), h]));
+    let n = 0;
+    for (const hs of sets.values()) {
+      if (hs.length < 2) continue;
+      const key = `tdet:${tabView}:${n++}`;
+      if (st.overrides[key]?.hidden) {
+        hiddenDims.push({ key, desc: TAG_DETAIL_DESC, text: "DETAIL" });
+        continue;
+      }
+      const c0: V2 = [(Math.min(...hs.map((h) => h.c[0])) + Math.max(...hs.map((h) => h.c[0]))) / 2, (Math.min(...hs.map((h) => h.c[1])) + Math.max(...hs.map((h) => h.c[1]))) / 2];
+      let gapMin = Infinity;
+      for (let i = 0; i < hs.length; i++) for (let j = i + 1; j < hs.length; j++) gapMin = Math.min(gapMin, Math.hypot(hs[i].c[0] - hs[j].c[0], hs[i].c[1] - hs[j].c[1]));
+      const reach = Math.max(...hs.map((h) => Math.hypot(h.c[0] - c0[0], h.c[1] - c0[1]) + h.r));
+      const r = reach + Math.max(2, 0.25 * reach);
+      // The smallest sheet scale that spreads the holes, at least twice the sheet scale, and small enough for the circle.
+      const want = Math.max(TAG_ROOM / Math.max(gapMin, 1e-6), 2 * s);
+      const ks = [...SCALES].sort((a, b) => a - b).find((q) => q >= want * (1 - 1e-9));
+      if (!ks || ks * r > GROOVE_DETAIL_R * (1 + 1e-9)) continue;
+      tagDetails.push({ key, d: { view: tabView!, c: c0, r, k: ks / s, at: st.overrides[key]?.at } });
+    }
+  }
+  const asked: { d: DetailView; i: number; letter: string; grp: string; g?: GrooveDetail; t?: TagDetail }[] = st.details.map((d, i) => ({ d, i, letter: DETAIL_LETTERS[i] ?? "?", grp: `detail:${i}` })).filter(({ d }) => d.r > 0 && d.k > 0 && pvOf(d.view));
   {
     let i = st.details.length;
     for (const g of grooveDetails.values()) asked.push({ d: g.d, i: -1, letter: DETAIL_LETTERS[i++] ?? "?", grp: g.key, g });
+    for (const t of tagDetails) asked.push({ d: t.d, i: -1, letter: DETAIL_LETTERS[i++] ?? "?", grp: t.key, t });
   }
   const letterSpots = new Map<DetailView, V2>();
   if (asked.length) {
@@ -3885,7 +3935,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     /** The center of the letter by the circle of a detail. */
     const letterAt = (d: (typeof st.details)[number]): V2 => letterSpots.get(d)!;
     const spaces = new Map<number, FreeSpace>();
-    for (const { d, letter, grp, g } of asked) {
+    for (const { d, letter, grp, g, t } of asked) {
       const pv = pvOf(d.view)!;
       const dk = typeof d.sheet === "number" && d.sheet >= 1 ? Math.min(N, Math.floor(d.sheet)) - 1 : pv.pg;
       if (!spaces.has(dk)) spaces.set(dk, freeSpace(dk));
@@ -3951,6 +4001,10 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
         g.placed = { pg: dk, ox, oy, ks, box: b };
         c.dims.push({ key: g.key, desc: GROOVE_DETAIL_DESC, text: label, grp: c.grp });
       }
+      if (t) {
+        t.placed = { pg: dk, ox, oy, ks, box: b };
+        c.dims.push({ key: t.key, desc: TAG_DETAIL_DESC, text: label, grp: c.grp });
+      }
       if (from) crossRefs.push({ k: pv.pg, grp: `view:${pv.name}`, near: [letterAt(d)], s: `SEE ${whereIs(dk, [ox, oy])}` });
     }
   }
@@ -3960,7 +4014,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
   // A view is placed in the free space nearest the way its arrows point, on the sheet of its host unless put on another.
   if (views.more) {
     const more = views.more;
-    const letters = [...(sec ? [] : ["A"]), ...DETAIL_LETTERS.slice(st.details.length + grooveDetails.size)];
+    const letters = [...(sec ? [] : ["A"]), ...DETAIL_LETTERS.slice(st.details.length + grooveDetails.size + tagDetails.length)];
     let nextLetter = 0;
     const letterOf = new Map<string, string>();
     interface Made {
@@ -5141,8 +5195,20 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
           .sort((p, q) => q.w - p.w || p.u - q.u)
           .forEach((q, j) => (q.tag = `${sizeTag(i)}${j + 1}`));
       }
-      // Each tag stands at the upper right of its hole.
+      // Each tag stands at the upper right of its hole, in the detail view of its group if the holes crowd.
       for (const q of tabled) {
+        const t = tagDetails.find((x) => x.placed && Math.hypot(q.u - x.d.c[0], q.w - x.d.c[1]) < x.d.r);
+        if (t?.placed) {
+          const at = t.placed;
+          const k = at.ks / v.s;
+          const d = q.qr * k * Math.SQRT1_2 + 0.8;
+          const p: V2 = [at.ox + (q.u - t.d.c[0]) * at.ks + d, at.oy + (q.w - t.d.c[1]) * at.ks + d];
+          const was = P;
+          use(at.pg);
+          c.add({ t: "text", p, h: TEXT_H, s: q.tag!, align: "l", layer: dimLayer });
+          use(was.k);
+          continue;
+        }
         const d = q.qr * Math.SQRT1_2 + 0.8;
         c.add({ t: "text", p: [q.qc[0] + d, q.qc[1] + d], h: TEXT_H, s: q.tag!, align: "l", layer: dimLayer });
       }
