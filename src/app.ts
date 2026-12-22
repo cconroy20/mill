@@ -65,6 +65,7 @@ import { refKey } from "./refkey.ts";
 import { applyParams, evalParams, hasExprs, nameProblem, paramUses, renameParam } from "./params.ts";
 import { addConfig, removeConfig, syncConfig, useConfig } from "./configs.ts";
 import { MeasureTool, partSource } from "./measure.ts";
+import { toggleSettings, settingsOpen } from "./settings.ts";
 import { keyRows, openPalette, paletteEntries, matchScore } from "./palette.ts";
 import { AnalyzeTool } from "./feui.ts";
 import { AsmAnalyzeTool } from "./feasmui.ts";
@@ -2347,12 +2348,13 @@ function shortcutList(): { title: string; rows: [string, string][]; note?: strin
   const rowsOf = (g: string) => keyed.find((k) => k.group === g)?.rows ?? [];
   const inspect: [string, string][] = rowsOf("Inspect");
   const palette: [string, string] = ["⌘K", "Find any command, view or setting by name"];
+  const settingsRow: [string, string] = ["⌘,", "Settings"];
   if (asm.active) {
     return [
       { title: "Assembly", rows: [["Click", "Select a placed part"], ["Double-click  Enter", "Edit the part"], ...rowsOf("Assembly"), ["Delete", "Delete the selected part or mate"], ["Esc", "Drop the selection, or leave the tool"]] },
       { title: "Inspect", rows: inspect },
       { title: "View", rows: view },
-      { title: "File", rows: [palette, ...file] },
+      { title: "File", rows: [palette, settingsRow, ...file] },
     ];
   }
   if (state.mode.kind === "sketch") {
@@ -2366,7 +2368,7 @@ function shortcutList(): { title: string; rows: [string, string][]; note?: strin
     { title: "Part", rows: [...rowsOf("Part"), ["Click a face", "Edit the feature that made the face"], ["Double-click a face", "Draw a profile on the face"], ["Shift + click", "Add to the selection"], ["Delete", "Delete the feature selected in the list"], ["Esc", "Drop the selection"]], note: "The other tools start from the toolbar, or from ⌘K by name. While a profile is drawn, ? lists the keys for drawing." },
     { title: "Inspect", rows: inspect },
     { title: "View", rows: view },
-    { title: "File", rows: [palette, ...file] },
+    { title: "File", rows: [palette, settingsRow, ...file] },
   ];
 }
 
@@ -3384,6 +3386,13 @@ function setupKeyboard(): void {
       openPalette(true);
       return;
     }
+    // ⌘, : the Settings sheet; Esc closes the sheet even from one of its fields.
+    if (mod && key === "," && !ev.shiftKey && !ev.altKey) {
+      ev.preventDefault();
+      toggleSettings();
+      return;
+    }
+    if (ev.key === "Escape" && settingsOpen()) return void toggleSettings(false);
     // Ctrl+Tab and Ctrl+Shift+Tab go through the tabs.
     if (ev.ctrlKey && ev.key === "Tab") {
       ev.preventDefault();
@@ -3586,6 +3595,13 @@ function setInspectorWidth(px: number | null): void {
  * A drag on the left edge of the inspector makes it wider or narrower; the width is kept for the next session. The
  * grip is a sibling of the panel, laid over its left edge whenever the panel is shown or changes size.
  */
+/** The parts list and the inspector back to their widths, and the parts list unfolded (Settings > Reset panel sizes). */
+export function resetLayout(): void {
+  foldLeft(false);
+  setLeftWidth(null);
+  setInspectorWidth(null);
+}
+
 function setupInspectorGrip(): void {
   const g = $("inspgrip");
   const insp = $("inspector");
@@ -3958,6 +3974,7 @@ const asmAnalyze = new AsmAnalyzeTool({
   print: { toggle: togglePrint, open: () => !!printPanel },
   params: { toggle: toggleParams, shown: () => paramsShown },
   palette: { open: openPalette, entries: paletteEntries, score: matchScore },
+  settings: { open: toggleSettings },
   measure: {
     toggle: toggleMeasure,
     active: () => measure.active,

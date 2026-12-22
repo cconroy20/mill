@@ -126,6 +126,7 @@ export function paletteEntries(): PaletteEntry[] {
     : [["For 3D printing", "print"], ["Picture PNG", "png"], ["Movie", "movie"], ["STEP", "step"], ["IGES", "iges"], ["STL", "stl"], ["3MF", "3mf"], ["OBJ", "obj"], ["GLB", "glb"], ["PLY", "ply"], ["DXF of the selected face", "dxf-face"], ["DXF top view", "dxf-top"], ["DXF front view", "dxf-front"], ["DXF right view", "dxf-right"], ["Drawing", "drawing"], ["Flat pattern", "flat"]];
   for (const [label, arg] of exports) file(`Export ${label}`, "export", arg);
   // Settings.
+  add({ label: "Settings…", group: "Settings", keys: "⌘,", tip: "Every setting kept on this computer, with its default", run: () => runCommand("settings", undefined) });
   const inch = getLengthUnit() === "in";
   add({ label: "Units: millimeters", group: "Settings", on: !inch, run: () => runCommand("units", "mm") });
   add({ label: "Units: inches", group: "Settings", on: inch, run: () => runCommand("units", "in") });

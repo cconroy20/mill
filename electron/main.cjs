@@ -231,7 +231,7 @@ function buildMenu() {
   const template = [
     // The stock application menu, with Check for Updates under About as on other Mac programs.
     ...(isMac
-      ? [{ role: "appMenu", submenu: [{ role: "about" }, updateItem, { type: "separator" }, { role: "services" }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { role: "quit" }] }]
+      ? [{ role: "appMenu", submenu: [{ role: "about" }, updateItem, { type: "separator" }, cmd("Settings…", "settings", "CmdOrCtrl+,"), { type: "separator" }, { role: "services" }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { role: "quit" }] }]
       : []),
     {
       label: "File",

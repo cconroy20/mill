@@ -1074,3 +1074,21 @@ body.twod #gizmo, body.twod #assistwrap, body.twod #viewbtns .vsep, body.twod #v
 #palette .palgroup { color: var(--muted); font-size: 11.5px; }
 #palette kbd { font: inherit; font-size: 11px; background: var(--hover); border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; min-width: 18px; text-align: center; }
 #palette .palnone, #palette .palnote { color: var(--muted); padding: 8px; font-size: 12.5px; }
+
+/* The Settings sheet (⌘,): one column of kept choices, the limits for large models folded under More settings. */
+#settings { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 30; width: min(440px, calc(100% - 40px)); max-height: calc(100% - 40px); overflow: auto; padding: 18px 22px 16px; border-radius: var(--radius); background: rgba(255, 255, 255, 0.96); box-shadow: var(--shadow); }
+#settings .insp-title { font-size: 15px; font-weight: 650; margin-bottom: 4px; }
+#settings h4 { margin: 14px 0 6px; font-size: 11px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+#settings .setrow { display: flex; align-items: center; gap: 10px; min-height: 30px; font-size: 13px; }
+#settings .setrow.number, #settings .setrow.text { justify-content: space-between; }
+#settings .setval { display: flex; align-items: center; gap: 6px; }
+#settings .setval input { width: 96px; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; background: var(--solid); text-align: right; }
+#settings .setval input.setwide { text-align: left; }
+#settings .setunit { min-width: 52px; color: var(--muted); font-size: 12px; }
+#settings .setmore { margin-top: 14px; }
+#settings .setmore summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+#settings .setmore .helpnote { margin: 6px 0 0; }
+#settings .setfoot { display: flex; justify-content: flex-end; margin-top: 16px; }
+#settings .setrow .btn, #settings .setfoot .btn { flex: 0 0 auto; width: auto; padding: 0 14px; }
+#settings .setval input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+#settings .setval input.setwide { width: 214px; }

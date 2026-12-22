@@ -11,6 +11,7 @@ import { newTwoD, openMakePartMenu, twodInView } from "./twodpanel.ts";
 import { toolCombine, toolDeleteBodies, toolSplitBody } from "./bodiespanel.ts";
 import { setMagnetFilter } from "./materialmenu.ts";
 import { openPalette } from "./palette.ts";
+import { toggleSettings } from "./settings.ts";
 import { activeTab, asm, closeTab, native, features, finishSketch, loadDefaultPart, newAssembly, newDocument, openDxfAsTwoD, openText, redo, renderPartInfo, reopenLastSession, saveAllAndClose, saveDocument, setUnits, state, switchTab, tabs, toast, toggleHelp, toggleParams, toggleQuickRender, toggleShadow, undo, viewer } from "./app.ts";
 
 /** Commands sent by the menus of the desktop app. */
@@ -100,6 +101,9 @@ export function runCommand(command: string, arg: any): void {
       break;
     case "palette":
       openPalette(true);
+      break;
+    case "settings":
+      toggleSettings(true);
       break;
     case "help":
       toggleHelp(true);
