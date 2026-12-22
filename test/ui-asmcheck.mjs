@@ -65,6 +65,27 @@ await step("the parts list counts each distinct part and adds up the mass", asyn
   await page.click('#tools [data-tool="Parts List"]'); await settle(200);
 });
 
+await step("a part kept out of the parts list, and a part listed with another, from the part panel", async () => {
+  const sel = async () => { await page.evaluate(() => { const a = window.mill.asm; a.select(a.asm.instances.find((i) => i.name === "Bar:1").id); }); await settle(200); };
+  const listRows = async () => { await page.click('#tools [data-tool="Parts List"]'); await settle(300); const r = await page.locator("#inspector table.bom tr").allTextContents(); const note = await page.locator('#inspector [data-key="bom-out"]').allTextContents(); await page.click('#tools [data-tool="Parts List"]'); await settle(200); return { r, note }; };
+  await sel();
+  await page.locator('#inspector input[data-key="in-bom"]').uncheck(); await settle(200);
+  let { r, note } = await listRows();
+  assert.equal(r.length, 3);
+  assert.match(r[2], /Total\s*1\b/);
+  assert.match(note[0], /2 placed parts are kept out/);
+  await sel();
+  await page.locator('#inspector input[data-key="in-bom"]').check(); await settle(200);
+  await page.locator('#inspector select[data-key="bom-with"]').selectOption({ label: "Sample Plate" }); await settle(200);
+  ({ r } = await listRows());
+  assert.equal(r.length, 3);
+  assert.match(r[1], /Sample Plate\s*1\s*13 g/); // the plate has no material: the mass is that of the two bars
+  assert.equal(await st("a.asm.parts.find((p) => p.name === 'Bar').bomWith"), await st("a.asm.parts.find((p) => p.name === 'Sample Plate').id"));
+  await sel();
+  await page.locator('#inspector select[data-key="bom-with"]').selectOption(""); await settle(200);
+  assert.equal(await st("a.asm.parts.find((p) => p.name === 'Bar').bomWith"), undefined);
+});
+
 await step("Section cuts the assembly view, and a click passes through the part that is cut away", async () => {
   await page.click("#sectionbtn"); await settle(500);
   assert.ok(await st("!!m.section.get()"));
@@ -169,7 +190,7 @@ await step("Measure gives exact distances between faces, edges and corners of tw
 let stepText = "";
 await step("Export writes the whole assembly as one STEP file", async () => {
   await page.click('#filebtns [data-tool="Export"]'); await settle(200);
-  assert.deepEqual(await page.locator("#menu button span").allTextContents(), ["For 3D Printing", "Picture PNG", "Movie", "STEP", "STL", "3MF", "OBJ", "GLB", "Drawing", "Parts list CSV"]);
+  assert.deepEqual(await page.locator("#menu button span").allTextContents(), ["For 3D Printing", "Picture PNG", "Movie", "STEP", "STL", "3MF", "OBJ", "GLB", "Drawing", "Parts list CSV", "Parts list CSV by sub-assembly"]);
   const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.locator("#menu button", { hasText: "STEP" }).click()]);
   assert.equal(dl.suggestedFilename(), "Assembly.step");
   stepText = fs.readFileSync(await dl.path(), "utf8");

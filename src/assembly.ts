@@ -38,6 +38,10 @@ export interface AsmPart {
   variantOf?: string;
   /** For the opposite hand of a part (a part made by Mirror): the id of the part it mirrors. The part is made again when the source part changes. */
   mirrorOf?: string;
+  /** False: the part is left out of the parts list (a reference part, such as the structure the assembly mounts in). Absent: listed. */
+  bom?: false;
+  /** The id of the part that this part is listed with in the parts list: a piece of one item that the model splits into several solids. */
+  bomWith?: string;
 }
 
 export interface AsmInstance {
@@ -100,6 +104,8 @@ export interface AsmGroup {
   parent?: string;
   /** The drawing of the sub-assembly: the settings of its sheet, as the assembly keeps those of its own. */
   drawing?: Partial<DrawingSettings>;
+  /** False: the parts inside are left out of the parts list (reference parts, or a second position of a moving set). Absent: listed. */
+  bom?: false;
 }
 
 export interface AssemblyDocument {
@@ -308,6 +314,11 @@ export function readMillAssembly(text: string): { doc: AssemblyDocument; notes: 
   const groupIds = new Set(groups.map((g) => g.id));
   for (const g of groups) if (g.parent !== undefined && (!groupIds.has(g.parent) || g.parent === g.id)) delete g.parent;
   for (const g of groups) if (g.drawing !== undefined && (typeof g.drawing !== "object" || g.drawing === null || Array.isArray(g.drawing))) delete g.drawing;
+  for (const g of groups) if (g.bom !== undefined && g.bom !== false) delete g.bom;
+  for (const p of a.parts as AsmPart[]) {
+    if (p.bom !== undefined && p.bom !== false) delete p.bom;
+    if (p.bomWith !== undefined && (typeof p.bomWith !== "string" || p.bomWith === p.id || !ids.has(p.bomWith))) delete p.bomWith;
+  }
   for (const i of a.instances as AsmInstance[]) if (i.group !== undefined && !groupIds.has(i.group)) delete i.group;
   if (groups.length) a.groups = groups;
   else delete a.groups;

@@ -20,7 +20,7 @@ export function closeMenu(): void {
   $("menu").dataset.owner = "";
 }
 
-export type ExportKind = "print" | "png" | "png-noshadow" | "movie" | "bom" | "step" | "iges" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf" | "flat" | "twod-dxf" | "twod-svg" | "twod-pdf" | "twod-sheet-dxf";
+export type ExportKind = "print" | "png" | "png-noshadow" | "movie" | "bom" | "bom-tree" | "step" | "iges" | "stl" | "3mf" | "obj" | "glb" | "ply" | "dxf-face" | "dxf-sketch" | "dxf-top" | "dxf-front" | "dxf-right" | "drawing" | "drawing-dxf" | "drawing-pdf" | "flat" | "twod-dxf" | "twod-svg" | "twod-pdf" | "twod-sheet-dxf";
 
 function exportAvailable(kind: ExportKind): boolean {
   if (kind.startsWith("twod-")) return twodInView() && shapesOf(state.doc).profiles.length > 0;
@@ -296,12 +296,13 @@ export async function exportFile(kind: ExportKind): Promise<void> {
     if (kind === "iges") return kernel.native ? asm.exportIGES() : void toast(NO_IGES, 6000);
     if (kind === "glb" || kind === "stl" || kind === "3mf" || kind === "obj") return asm.exportMesh(kind);
     if (kind === "bom") return asm.exportBom();
+    if (kind === "bom-tree") return asm.exportBomTree();
     if (kind === "drawing") return asm.openDrawing();
     if (kind === "drawing-pdf") return asm.exportDrawing("pdf");
     if (kind === "drawing-dxf") return asm.exportDrawing("dxf");
     return void toast("A whole assembly exports as STEP, IGES, STL, 3MF, OBJ, GLB or a drawing. For other formats, open a part of the assembly and export the part", 4200);
   }
-  if (kind === "bom") return void toast("A parts list belongs to an assembly. Start one with File > New Assembly", 4200);
+  if (kind === "bom" || kind === "bom-tree") return void toast("A parts list belongs to an assembly. Start one with File > New Assembly", 4200);
   try {
     if (!exportAvailable(kind)) {
       const why: Record<string, string> = {
@@ -388,6 +389,7 @@ export function openExportMenu(): void {
       entry("Drawing", "Views, parts list and balloons, as PDF or DXF", () => void asm.openDrawing()),
       h("hr"),
       entry("Parts list CSV", "Count, material and mass of each part", () => void asm.exportBom()),
+      entry("Parts list CSV by sub-assembly", "The list indented by sub-assembly, with the total of each part", () => void asm.exportBomTree()),
     );
     placeExportMenu();
     return;
@@ -443,7 +445,7 @@ export function openExportMenu(): void {
 
 // The exports of a part and of an assembly, as the Export menu of the desktop app lists them (electron/main.cjs).
 const PART_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "iges", "stl", "3mf", "obj", "glb", "ply", "dxf-face", "dxf-sketch", "dxf-top", "dxf-front", "dxf-right", "drawing", "flat"];
-const ASSEMBLY_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "iges", "stl", "3mf", "obj", "glb", "drawing", "bom"];
+const ASSEMBLY_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "iges", "stl", "3mf", "obj", "glb", "drawing", "bom", "bom-tree"];
 const TWOD_EXPORTS: ExportKind[] = ["twod-dxf", "twod-svg", "twod-pdf", "twod-sheet-dxf"];
 let sentExportState = "";
 /**

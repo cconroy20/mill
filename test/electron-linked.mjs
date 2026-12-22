@@ -49,7 +49,7 @@ for (let k = 0; k < 40 && !exportLabels.includes("Parts List CSV…"); k++) {
 }
 // IGES comes with the native kernel (the WebAssembly build has no IGES classes).
 const iges = (await page.evaluate(() => window.mill.kernel.native)) ? ["IGES…"] : [];
-assert.deepEqual(exportLabels, ["For 3D Printing…", "Picture PNG…", "Movie…", "STEP…", ...iges, "STL…", "3MF…", "OBJ…", "GLB…", "Drawing…", "Parts List CSV…"], "the Export menu of an assembly");
+assert.deepEqual(exportLabels, ["For 3D Printing…", "Picture PNG…", "Movie…", "STEP…", ...iges, "STL…", "3MF…", "OBJ…", "GLB…", "Drawing…", "Parts List CSV…", "Parts List CSV by Sub-assembly…"], "the Export menu of an assembly");
 assert.equal(await st(`${barPart}.path`), partPath);
 
 // Save the assembly to a known path (no dialog), then change the part file on disk and open the assembly again.

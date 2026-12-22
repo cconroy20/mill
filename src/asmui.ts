@@ -65,7 +65,7 @@ import type { Mate, MateEnd, MateGeom } from "./mates.ts";
 import type { MeasureReply, MeasureSource, Ref as MeasureRef } from "./measure.ts";
 import type { Kernel, PartSheetRef, PlacedRef } from "./kernel.ts";
 import type { Clearance, Overlap, SplitStep } from "./asmkernel.ts";
-import { billOfMaterials, bomCSV } from "./bom.ts";
+import { billOfMaterials, bomCSV, bomHost, bomInstances, bomTree, bomTreeCSV } from "./bom.ts";
 import { planMaterials, readPartsList } from "./partslist.ts";
 import type { MaterialPlan, PartsList } from "./partslist.ts";
 import { HARDWARE, hardwareDims, hardwareDoc, hardwareFamily, hardwareSeat, hardwareShortName, hardwareSize, sizeForBore } from "./hardware.ts";
@@ -3996,7 +3996,8 @@ export class AssemblyUI {
     const asm = this.asm;
     if (!asm) return { items: [], unitOf: new Map(), hasSubs: false };
     const inScope = groupId === undefined ? asm.instances : groupInstances(asm, groupId);
-    const subs = (asm.groups ?? []).filter((g) => g.parent === groupId && groupInstances(asm, g.id).length > 0);
+    // A sub-assembly takes a line if the parts list counts a part inside.
+    const subs = (asm.groups ?? []).filter((g) => g.parent === groupId && bomInstances(asm, groupInstances(asm, g.id)).length > 0);
     const unitOf = new Map<string, string>();
     const lines = new Map<string, { key: string; group: AsmGroup; count: number; members: AsmInstance[] }>();
     if (!asParts) {
@@ -4021,10 +4022,17 @@ export class AssemblyUI {
       items.push({ part: l.key, item: items.length + 1, number: l.group.drawing?.number?.trim() || "", name: l.group.name, qty: l.count, material: "" });
     }
     const partOf = new Map(asm.parts.map((p) => [p.id, p]));
-    for (const r of this.bomRows(loose)) {
+    const looseRows = this.bomRows(loose);
+    for (const r of looseRows) {
       massG = r.total === null || massG === undefined ? undefined : massG + r.total;
       const part = partOf.get(r.part);
       items.push({ part: r.part, item: items.length + 1, number: r.number, name: r.description || r.name, qty: r.count, material: r.material, ...(part && this.leftWhole(part) ? { whole: true } : {}) });
+    }
+    // A piece listed with another part takes the line of that part.
+    const listed = new Set(looseRows.map((r) => r.part));
+    for (const i of loose) {
+      const host = bomHost(partOf, i.part);
+      if (host !== i.part && listed.has(host)) unitOf.set(i.id, host);
     }
     return { items, unitOf, massG: items.length ? massG : undefined, hasSubs: subs.length > 0 };
   }
@@ -4348,6 +4356,15 @@ export class AssemblyUI {
     if (!asm) return;
     const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
     if (await this.deps.saveAs(`${name} parts.csv`, bomCSV(this.bomRows()), "text/csv", "CSV", "csv")) this.deps.toast(`Saved ${name} parts.csv`);
+  }
+
+  /** The parts list by sub-assembly, indented, as a CSV file. */
+  async exportBomTree(): Promise<void> {
+    const asm = this.asm;
+    if (!asm) return;
+    const name = (asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
+    const tree = bomTree(asm, (id) => this.built.get(id)?.result.volume, (p) => (!this.isPurchased(p) ? "" : this.isHardware(p) ? "hardware" : "yes"));
+    if (await this.deps.saveAs(`${name} parts by sub-assembly.csv`, bomTreeCSV(tree), "text/csv", "CSV", "csv")) this.deps.toast(`Saved ${name} parts by sub-assembly.csv`);
   }
 
   toggleBom(): void {
@@ -5374,7 +5391,7 @@ export class AssemblyUI {
     // The two menus span the panel, as in the part panel, so long names show in full.
     el.append(h("div", { class: "matrow" }, magnetNote(), material, finish));
     // The mass of the parts inside, from the materials set so far.
-    const rows = billOfMaterials({ ...asm, instances: members }, (id) => this.built.get(id)?.result.volume);
+    const rows = billOfMaterials({ ...asm, instances: members }, (id) => this.built.get(id)?.result.volume, undefined, { all: true });
     const known = rows.filter((r) => r.total !== null);
     if (known.length) {
       const bare = rows.filter((r) => r.total === null).reduce((n, r) => n + r.count, 0);
@@ -5385,6 +5402,18 @@ export class AssemblyUI {
     const inside = new Set(members.map((i) => i.id));
     const outside = asm.instances.filter((i) => ids.has(i.part) && !inside.has(i.id)).length;
     if (outside) el.append(h("div", { class: "note", "data-key": "group-outside" }, `${outside} placement${outside === 1 ? "" : "s"} of the same parts outside the sub-assembly take${outside === 1 ? "s" : ""} the same material and finish.`));
+    if (!virtual) {
+      // Kept out of the parts list: reference parts, or a second position of a moving set drawn for the record.
+      const inBom = h("input", { type: "checkbox", checked: group.bom !== false, "data-key": "group-in-bom" }) as HTMLInputElement;
+      inBom.addEventListener("change", () => {
+        this.edit(() => {
+          if (inBom.checked) delete group.bom;
+          else group.bom = false;
+        });
+        this.render();
+      });
+      el.append(h("label", { class: "check", title: "Clear for reference parts, such as the structure the assembly mounts in, or for a second position of a moving set: the parts list, its CSV files and the parts list of a drawing leave the parts inside out" }, inBom, "In the parts list"));
+    }
     const hidden = members.every((i) => i.hidden);
     el.append(
       h("div", { class: "btnrow" },
@@ -5508,13 +5537,16 @@ export class AssemblyUI {
     for (const r of rows) {
       const mag = r.magnetic ? `, ${MAGNETISM_LABEL[r.magnetic].toLowerCase()}` : "";
       const ident = [r.number && `Part number ${r.number}`, r.vendor && `from ${r.vendor}`].filter(Boolean).join(", ");
-      table.append(h("tr", { title: `${ident ? ident + ". " : ""}${r.description ? r.description + ". " : ""}${r.purchased === "hardware" ? "Hardware. " : r.purchased ? "Purchased. " : ""}${r.material ? r.material + mag : "No material set: open the part and choose a material to get the mass"}` }, h("td", {}, r.name), h("td", { class: "num" }, String(r.count)), h("td", { class: "num" }, r.total === null ? "" : fmtMass(r.total))));
+      table.append(h("tr", { title: `${ident ? ident + ". " : ""}${r.description ? r.description + ". " : ""}${r.pieces ? `With ${r.pieces.join(", ")}. ` : ""}${r.purchased === "hardware" ? "Hardware. " : r.purchased ? "Purchased. " : ""}${r.material ? r.material + mag : "No material set: open the part and choose a material to get the mass"}` }, h("td", {}, r.name), h("td", { class: "num" }, String(r.count)), h("td", { class: "num" }, r.total === null ? "" : fmtMass(r.total))));
     }
     const known = rows.filter((r) => r.total !== null);
     table.append(h("tr", { class: "total" }, h("td", {}, "Total"), h("td", { class: "num" }, String(rows.reduce((s, r) => s + r.count, 0))), h("td", { class: "num" }, known.length ? fmtMass(known.reduce((s, r) => s + r.total!, 0)) : "")));
     el.append(table);
     if (known.length < rows.length) el.append(h("div", { class: "note" }, "Parts with no material are left out of the mass."));
-    el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void this.exportBom() }, "Save CSV"), h("button", { class: "btn", "data-key": "read-materials", title: "Give the parts the materials named in a parts list: a CSV with a column of part numbers and a column headed Material, as SolidWorks saves from a bill of materials", onclick: () => this.pickPartsList() }, "Read Materials"), h("button", { class: "btn", "data-key": "find-purchased", title: "Mark the screws, inserts and other bought parts by name, and else by count and size. They are then listed together at the top of the parts list", onclick: () => this.findPurchasedAgain(purchaseRules().prefixes.join(", ")) }, "Find Purchased")));
+    const asm = this.asm!;
+    const out = asm.instances.length - bomInstances(asm).length;
+    if (out) el.append(h("div", { class: "note", "data-key": "bom-out" }, `${out} placed part${out === 1 ? " is" : "s are"} kept out of the list: parts and sub-assemblies with In the Parts List cleared.`));
+    el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void this.exportBom() }, "Save CSV"), h("button", { class: "btn", "data-key": "bom-tree", title: "Save the list indented by sub-assembly, with the quantity in each sub-assembly and the total in the assembly", onclick: () => void this.exportBomTree() }, "Save by Sub-assembly"), h("button", { class: "btn", "data-key": "read-materials", title: "Give the parts the materials named in a parts list: a CSV with a column of part numbers and a column headed Material, as SolidWorks saves from a bill of materials", onclick: () => this.pickPartsList() }, "Read Materials"), h("button", { class: "btn", "data-key": "find-purchased", title: "Mark the screws, inserts and other bought parts by name, and else by count and size. They are then listed together at the top of the parts list", onclick: () => this.findPurchasedAgain(purchaseRules().prefixes.join(", ")) }, "Find Purchased")));
   }
 
   private renderHardware(el: HTMLElement): void {
@@ -6232,6 +6264,32 @@ export class AssemblyUI {
         h("label", { class: "check", title: "A bought part. Purchased parts are listed together in the parts list and left out of the export for 3D printing" }, bought, `Purchased part${bought.checked ? why : ""}`),
         h("label", { class: "check", title: "One of the many small bought pieces: a screw, a nut, an insert. Hardware has a line of its own in the parts list, to hide all of the pieces at once" }, small, "Hardware"),
       );
+    }
+    {
+      // The parts list: a reference part is kept out; a piece of an item that the model splits into several solids is listed with the item.
+      const inBom = h("input", { type: "checkbox", checked: part.bom !== false, "data-key": "in-bom" }) as HTMLInputElement;
+      inBom.addEventListener("change", () => {
+        this.edit(() => {
+          if (inBom.checked) delete part.bom;
+          else part.bom = false;
+        });
+        this.render();
+      });
+      el.append(h("label", { class: "check", title: "Clear for a reference part, such as the structure the assembly mounts in: the parts list, its CSV files and the parts list of a drawing leave the part out" }, inBom, "In the parts list"));
+      if (inBom.checked) {
+        const byId = new Map(asm.parts.map((q) => [q.id, q]));
+        const others = asm.parts.filter((q) => q.id !== part.id && bomHost(byId, q.id) !== part.id).sort((x, y) => x.name.localeCompare(y.name));
+        const withSel = h("select", { class: "wide", "data-key": "bom-with", title: "A piece of one item that the model splits into several solids, such as the turning ring of a rotary stage or the jacks of a circuit board: the parts list counts the piece in the line of the item and adds its mass there" }, h("option", { value: "" }, "A line of its own"), ...others.map((q) => h("option", { value: q.id }, q.name))) as HTMLSelectElement;
+        withSel.value = part.bomWith && byId.has(part.bomWith) ? part.bomWith : "";
+        withSel.addEventListener("change", () => {
+          this.edit(() => {
+            if (withSel.value) part.bomWith = withSel.value;
+            else delete part.bomWith;
+          });
+          this.render();
+        });
+        el.append(h("div", { class: "field" }, h("label", {}, "Listed with"), withSel));
+      }
     }
     if (part.path) {
       const linked = h("input", { type: "checkbox", checked: true, "data-key": "linked" });

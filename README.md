@@ -51,7 +51,7 @@ File > New Assembly starts an assembly with the part that is open.
 
 - Add Part brings in a part, a STEP file, standard hardware (screws, nuts, washers, dowel pins) or a McMaster-Carr or Thorlabs part by catalog number.
 - G moves and R turns the selected part. Mate (A) joins faces of two parts, including slot, gear and limited mates.
-- The Parts List gives counts, materials and masses, saves a CSV and gathers parts into sub-assemblies.
+- The Parts List gives counts, materials and masses, saves a CSV and gathers parts into sub-assemblies. A second CSV lists the parts by sub-assembly, indented, with the total of each part; copies of a sub-assembly (Rotator 1, Rotator 2) share a line. A part or a sub-assembly can be kept out of the list (a reference part, such as the structure the assembly mounts in, or a second position of a moving set). A piece of an item that the model splits into several solids can be listed with the item, which then carries its mass.
 - The Tools menu checks overlaps, clearance and hole alignment. Match Holes drills a part to fit the holes and screws of a neighbor.
 - Colors sets a palette, or one color for all the parts. Faint draws parts as ghosts. The Explode slider moves the parts outward from the middle of the assembly.
 

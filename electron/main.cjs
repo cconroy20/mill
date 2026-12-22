@@ -202,7 +202,7 @@ const ASSEMBLY_EXPORTS = [
   ["For 3D Printing…", "print"], ["Picture PNG…", "png"], ["Movie…", "movie"], null,
   ["STEP…", "step"], ["IGES…", "iges"], ["STL…", "stl"], ["3MF…", "3mf"], ["OBJ…", "obj"], ["GLB…", "glb"], null,
   ["Drawing…", "drawing"], null,
-  ["Parts List CSV…", "bom"],
+  ["Parts List CSV…", "bom"], ["Parts List CSV by Sub-assembly…", "bom-tree"],
 ];
 
 /** Check for Updates: asks GitHub for the newest release and says whether this copy is behind it. */
