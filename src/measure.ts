@@ -348,6 +348,20 @@ export function partSource(viewer: Viewer, kernel: { measure(refs: Ref[]): Promi
 }
 
 const SVGNS = "http://www.w3.org/2000/svg";
+
+/** A ruler or grid drawn in the view: its elements stand, and update sets their coordinates for the view. */
+type AidItem = { live?: boolean; ruler?: { a: V3; b: V3; live?: boolean }; update: (v: Viewer) => void };
+
+function mkEl(tag: string, attrs: Record<string, string | number>, parent: Element): SVGElement {
+  const el = document.createElementNS(SVGNS, tag);
+  for (const [k, val] of Object.entries(attrs)) el.setAttribute(k, String(val));
+  parent.append(el);
+  return el;
+}
+
+function setA(el: Element, attrs: Record<string, number>): void {
+  for (const k in attrs) el.setAttribute(k, String(attrs[k]));
+}
 const VERTEX_PX = 7;
 
 export class MeasureTool {
@@ -364,6 +378,11 @@ export class MeasureTool {
   /** The face the last grid was laid on. */
   private gridFace: Ref | null = null;
   private svg: SVGSVGElement;
+  private aidsG?: SVGGElement;
+  private dynG?: SVGGElement;
+  private aidItems: AidItem[] = [];
+  private aidsKey = "";
+  private stamp = "";
   private panel: HTMLElement | null = null;
   private seq = 0;
 
@@ -429,7 +448,7 @@ export class MeasureTool {
       this.rulerTip = this.d.source().pointAt(cx, cy);
       this.setHover(ref?.kind === "vertex" ? ref : null);
       this.d.viewer.dom.style.cursor = this.rulerTip ? "crosshair" : "";
-      this.drawOverlay();
+      this.drawOverlay(false);
       return;
     }
     if (this.mode === "grid") {
@@ -438,7 +457,7 @@ export class MeasureTool {
       // The face just given a grid is not tinted, so the grid on it reads clearly.
       this.setHover(flat && !sameRef(ref, this.gridFace) ? ref : null);
       this.d.viewer.dom.style.cursor = flat ? "pointer" : "";
-      this.drawOverlay();
+      this.drawOverlay(false);
       return;
     }
     const ref = this.refAt(cx, cy);
@@ -447,7 +466,7 @@ export class MeasureTool {
       this.d.source().hover(ref);
     }
     this.d.viewer.dom.style.cursor = ref ? "pointer" : "";
-    this.drawOverlay();
+    this.drawOverlay(false);
   }
 
   private setHover(ref: Ref | null): void {
@@ -617,8 +636,18 @@ export class MeasureTool {
     this.drawOverlay();
   }
 
+  /** The camera moved: draw again, unless the view is the one last drawn. */
   redraw(): void {
-    if (this.active || this.aids.length) this.drawOverlay();
+    if (!this.active && !this.aids.length) return;
+    if (this.camStamp() === this.stamp) return;
+    this.drawOverlay();
+  }
+
+  /** What fixes where a point lands on the screen. */
+  private camStamp(): string {
+    const v = this.d.viewer;
+    const c = v.camera;
+    return `${c.position.toArray()}|${c.quaternion.toArray()}|${c.zoom}|${c.left},${c.right},${c.top},${c.bottom}|${v.dom.clientWidth}x${v.dom.clientHeight}`;
   }
 
   private renderPanel(): void {
@@ -697,97 +726,192 @@ export class MeasureTool {
     this.panel.replaceChildren(head, ...body);
   }
 
-  private drawOverlay(): void {
-    const svg = this.svg;
-    svg.replaceChildren();
-    if (!this.active && !this.aids.length) return;
+  /** The key of what the aids are, apart from where they fall on the screen: when it changes, their elements are made again. */
+  private aidKey(): string {
+    const parts: string[] = [getLengthUnit()];
+    for (const x of this.aids) parts.push(x.kind === "grid" ? `g${x.o}|${x.u}|${x.v}|${x.step}|${x.lo}|${x.hi}` : `r${x.a}|${x.b}`);
+    if (this.liveRuler()) parts.push("live");
+    return parts.join(";");
+  }
+
+  /** The ruler being laid, from its start to the point under the pointer. */
+  private liveRuler(): { a: V3; b: V3 } | null {
+    if (this.active && this.mode === "ruler" && this.rulerStart && this.rulerTip && dist(this.rulerStart, this.rulerTip) >= LEN_TOL) return { a: this.rulerStart, b: this.rulerTip };
+    return null;
+  }
+
+  /** Rulers and grids: their elements are made once, and on a change of view only their coordinates are set. all = false moves only the ruler being laid. */
+  private syncAids(all: boolean): void {
     const v = this.d.viewer;
-    const mk = (tag: string, attrs: Record<string, string | number>, parent: Element = svg): SVGElement => {
-      const el = document.createElementNS(SVGNS, tag);
-      for (const [k, val] of Object.entries(attrs)) el.setAttribute(k, String(val));
-      parent.append(el);
-      return el;
+    const inch = getLengthUnit() === "in";
+    const numText = (mm: number) => fmtNum(inch ? mm / 25.4 : mm, 4);
+    const key = this.aidKey();
+    const rebuilt = key !== this.aidsKey;
+    if (rebuilt) {
+      this.aidsKey = key;
+      this.aidsG!.replaceChildren();
+      this.aidItems = [];
+      const live = this.liveRuler();
+      // Grids under rulers.
+      for (const g of this.aids) if (g.kind === "grid") this.aidItems.push(this.buildGrid(g, numText));
+      const rulers: { a: V3; b: V3; live?: boolean }[] = this.aids.filter((x): x is Extract<Aid, { kind: "ruler" }> => x.kind === "ruler");
+      for (const r of rulers) if (dist(r.a, r.b) >= LEN_TOL) this.aidItems.push(this.buildRuler(r, numText));
+      if (live) this.aidItems.push(this.buildRuler({ ...live, live: true }, numText));
+    }
+    const live = this.liveRuler();
+    for (const it of this.aidItems) {
+      if (it.live && live) {
+        it.ruler!.a = live.a;
+        it.ruler!.b = live.b;
+      }
+      if (rebuilt || all || it.live) it.update(v);
+    }
+  }
+
+  private buildGrid(g: Extract<Aid, { kind: "grid" }>, numText: (mm: number) => string): AidItem {
+    const grp = mkEl("g", { class: "mgrid" }, this.aidsG!);
+    const nu = Math.round((g.hi[0] - g.lo[0]) / g.step);
+    const nv = Math.round((g.hi[1] - g.lo[1]) / g.step);
+    type Mark = { el: SVGElement; label?: SVGElement; dir: 0 | 1; at: number; lab: boolean };
+    const marks: Mark[] = [];
+    const cls = (k: number) => (k === 0 ? "gaxis" : k % 5 === 0 ? "gmajor" : "gminor");
+    const text = (label: string, c: string, anchor: string): SVGElement => {
+      const t = mkEl("text", { class: c, "text-anchor": anchor }, grp);
+      t.textContent = label.replace(/-/g, MINUS);
+      return t;
     };
+    for (let i = 0; i <= nu; i++) {
+      const a = g.lo[0] + i * g.step;
+      const k = Math.round(a / g.step);
+      const el = mkEl("line", { class: cls(k) }, grp);
+      const lab = k % 5 === 0 && i > 0 && i < nu;
+      marks.push({ el, label: lab ? text(numText(a), "glabel", "middle") : undefined, dir: 0, at: a, lab });
+    }
+    for (let j = 0; j <= nv; j++) {
+      const b = g.lo[1] + j * g.step;
+      const k = Math.round(b / g.step);
+      const el = mkEl("line", { class: cls(k) }, grp);
+      const lab = k % 5 === 0 && j > 0 && j < nv;
+      marks.push({ el, label: lab ? text(numText(b), "glabel", "end") : undefined, dir: 1, at: b, lab });
+    }
+    const stepLabel = text(`${fmtLenUnit(g.step, 4)} grid`, "glabel gstep", "start");
+    return {
+      update: (v) => {
+        const at = (a: number, b: number) => v.project(add3(g.o, add3(mul3(g.u, a), mul3(g.v, b))));
+        for (const m of marks) {
+          const p = m.dir === 0 ? at(m.at, g.lo[1]) : at(g.lo[0], m.at);
+          const q = m.dir === 0 ? at(m.at, g.hi[1]) : at(g.hi[0], m.at);
+          setA(m.el, { x1: p[0], y1: p[1], x2: q[0], y2: q[1] });
+          if (m.label) setA(m.label, m.dir === 0 ? { x: p[0], y: p[1] + 13 } : { x: p[0] - 5, y: p[1] + 4 });
+        }
+        const c = at(g.hi[0], g.hi[1]);
+        setA(stepLabel, { x: c[0] + 4, y: c[1] - 6 });
+      },
+    };
+  }
+
+  /** A ruler: the line, marks across it at a round step at least 6 pixels apart, and the length at the middle. */
+  private buildRuler(r: { a: V3; b: V3; live?: boolean }, numText: (mm: number) => string): AidItem {
+    const grp = mkEl("g", { class: r.live ? "mruler live" : "mruler" }, this.aidsG!);
+    const rline = mkEl("line", { class: "rline" }, grp);
+    const ticks: SVGElement[] = [];
+    const labels: SVGElement[] = [];
+    const tickG = mkEl("g", {}, grp);
+    const ends = [0, 1].map(() => mkEl("circle", { r: 3.5, class: "rend" }, grp));
+    const rect = mkEl("rect", { height: 20, rx: 6, class: "rchip" }, grp);
+    const mtext = mkEl("text", { class: "mtext", "text-anchor": "middle" }, grp);
+    let shown = "";
+    // The marks and their labels are kept in pools that grow and shrink as the number needed changes with the view.
+    const fit = (pool: SVGElement[], n: number, tag: string, c: string): void => {
+      while (pool.length < n) pool.push(mkEl(tag, { class: c, ...(tag === "text" ? { "text-anchor": "middle" } : {}) }, tickG));
+      while (pool.length > n) pool.pop()!.remove();
+    };
+    const item: AidItem = {
+      live: r.live,
+      ruler: r,
+      update: (v) => {
+        const L = dist(r.a, r.b);
+        const a = v.project(r.a);
+        const b = v.project(r.b);
+        const sx = b[0] - a[0];
+        const sy = b[1] - a[1];
+        const px = Math.hypot(sx, sy);
+        setA(rline, { x1: a[0], y1: a[1], x2: b[0], y2: b[1] });
+        let nt = 0;
+        const lab: { x: number; y: number; t: string }[] = [];
+        const tk: number[][] = [];
+        if (px > 1) {
+          // The marks stand on the side of the line away from the top of the screen, so the labels read upright.
+          let nx = -sy / px;
+          let ny = sx / px;
+          if (ny < 0) {
+            nx = -nx;
+            ny = -ny;
+          }
+          const step = niceStep((6 * L) / px);
+          const n = Math.floor(L / step + 1e-9);
+          const labelEvery = (10 * step * px) / L >= 46 ? 10 : (50 * step * px) / L >= 46 ? 50 : 0;
+          for (let k = 0; k <= n; k++) {
+            const t = (k * step) / L;
+            const x = a[0] + sx * t;
+            const y = a[1] + sy * t;
+            const len = k % 10 === 0 ? 10 : k % 5 === 0 ? 7 : 4;
+            tk.push([x, y, x + nx * len, y + ny * len]);
+            if (labelEvery && k % labelEvery === 0 && k > 0 && (L - k * step) * (px / L) > 30) lab.push({ x: x + nx * 19, y: y + ny * 19 + 4, t: numText(k * step) });
+          }
+          nt = tk.length;
+        }
+        fit(ticks, nt, "line", "rtick");
+        fit(labels, lab.length, "text", "rlabel");
+        tk.forEach((c, i) => setA(ticks[i], { x1: c[0], y1: c[1], x2: c[2], y2: c[3] }));
+        lab.forEach((l, i) => {
+          setA(labels[i], { x: l.x, y: l.y });
+          const t = l.t.replace(/-/g, MINUS);
+          if (labels[i].textContent !== t) labels[i].textContent = t;
+        });
+        setA(ends[0], { cx: a[0], cy: a[1] });
+        setA(ends[1], { cx: b[0], cy: b[1] });
+        const label = fmtLenUnit(L, 3);
+        const mx = (a[0] + b[0]) / 2;
+        const my = (a[1] + b[1]) / 2 - 16;
+        const w = label.length * 6.6 + 12;
+        setA(rect, { x: mx - w / 2, y: my - 10, width: w });
+        setA(mtext, { x: mx, y: my + 4 });
+        if (label !== shown) {
+          shown = label;
+          mtext.textContent = label.replace(/-/g, MINUS);
+        }
+      },
+    };
+    return item;
+  }
+
+  /** all = false: the pointer moved, not the view, so the rulers and grids that stand still are left alone. */
+  private drawOverlay(all = true): void {
+    const svg = this.svg;
+    if (!this.active && !this.aids.length) {
+      svg.replaceChildren();
+      this.aidsG = this.dynG = undefined;
+      this.aidsKey = "";
+      this.aidItems = [];
+      return;
+    }
+    if (!this.aidsG || !this.dynG) {
+      svg.replaceChildren();
+      this.aidsG = mkEl("g", { class: "maids" }, svg) as SVGGElement;
+      this.dynG = mkEl("g", { class: "mdyn" }, svg) as SVGGElement;
+      this.aidsKey = "";
+    }
+    this.dynG.replaceChildren();
+    if (all) this.stamp = this.camStamp();
+    const v = this.d.viewer;
+    const dynG = this.dynG;
+    const mk = (tag: string, attrs: Record<string, string | number>, parent: Element = dynG): SVGElement => mkEl(tag, attrs, parent);
     const dot = (p: V3, cls: string) => {
       const s = v.project(p);
       mk("circle", { cx: s[0], cy: s[1], r: 5, class: cls });
     };
-    const text = (x: number, y: number, label: string, cls: string, anchor = "middle") => {
-      const t = mk("text", { x, y, class: cls, "text-anchor": anchor });
-      t.textContent = label.replace(/-/g, MINUS);
-    };
-    const inch = getLengthUnit() === "in";
-    const numText = (mm: number) => fmtNum(inch ? mm / 25.4 : mm, 4);
-
-    // Grids under everything else.
-    for (const g of this.aids) {
-      if (g.kind !== "grid") continue;
-      const at = (a: number, b: number) => v.project(add3(g.o, add3(mul3(g.u, a), mul3(g.v, b))));
-      const grp = mk("g", { class: "mgrid" });
-      const nu = Math.round((g.hi[0] - g.lo[0]) / g.step);
-      const nv = Math.round((g.hi[1] - g.lo[1]) / g.step);
-      for (let i = 0; i <= nu; i++) {
-        const a = g.lo[0] + i * g.step;
-        const k = Math.round(a / g.step);
-        const p = at(a, g.lo[1]);
-        const q = at(a, g.hi[1]);
-        mk("line", { x1: p[0], y1: p[1], x2: q[0], y2: q[1], class: k === 0 ? "gaxis" : k % 5 === 0 ? "gmajor" : "gminor" }, grp);
-        if (k % 5 === 0 && i > 0 && i < nu) text(p[0], p[1] + 13, numText(a), "glabel");
-      }
-      for (let j = 0; j <= nv; j++) {
-        const b = g.lo[1] + j * g.step;
-        const k = Math.round(b / g.step);
-        const p = at(g.lo[0], b);
-        const q = at(g.hi[0], b);
-        mk("line", { x1: p[0], y1: p[1], x2: q[0], y2: q[1], class: k === 0 ? "gaxis" : k % 5 === 0 ? "gmajor" : "gminor" }, grp);
-        if (k % 5 === 0 && j > 0 && j < nv) text(p[0] - 5, p[1] + 4, numText(b), "glabel", "end");
-      }
-      const c = at(g.hi[0], g.hi[1]);
-      text(c[0] + 4, c[1] - 6, `${fmtLenUnit(g.step, 4)} grid`, "glabel gstep", "start");
-    }
-
-    // Rulers: the line, marks across it at a round step at least 6 pixels apart, and the length at the middle.
-    const rulers: { a: V3; b: V3; live?: boolean }[] = this.aids.filter((x): x is Extract<Aid, { kind: "ruler" }> => x.kind === "ruler");
-    if (this.active && this.mode === "ruler" && this.rulerStart && this.rulerTip) rulers.push({ a: this.rulerStart, b: this.rulerTip, live: true });
-    for (const r of rulers) {
-      const L = dist(r.a, r.b);
-      if (L < LEN_TOL) continue;
-      const a = v.project(r.a);
-      const b = v.project(r.b);
-      const sx = b[0] - a[0];
-      const sy = b[1] - a[1];
-      const px = Math.hypot(sx, sy);
-      const grp = mk("g", { class: r.live ? "mruler live" : "mruler" });
-      mk("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], class: "rline" }, grp);
-      if (px > 1) {
-        // The marks stand on the side of the line away from the top of the screen, so the labels read upright.
-        let nx = -sy / px;
-        let ny = sx / px;
-        if (ny < 0) {
-          nx = -nx;
-          ny = -ny;
-        }
-        const step = niceStep((6 * L) / px);
-        const n = Math.floor(L / step + 1e-9);
-        const major = (k: number) => k % 10 === 0;
-        const labelEvery = (10 * step * px) / L >= 46 ? 10 : (50 * step * px) / L >= 46 ? 50 : 0;
-        for (let k = 0; k <= n; k++) {
-          const t = (k * step) / L;
-          const x = a[0] + sx * t;
-          const y = a[1] + sy * t;
-          const len = major(k) ? 10 : k % 5 === 0 ? 7 : 4;
-          mk("line", { x1: x, y1: y, x2: x + nx * len, y2: y + ny * len, class: "rtick" }, grp);
-          if (labelEvery && k % labelEvery === 0 && k > 0 && (L - k * step) * (px / L) > 30) text(x + nx * 19, y + ny * 19 + 4, numText(k * step), "rlabel");
-        }
-      }
-      for (const s of [a, b]) mk("circle", { cx: s[0], cy: s[1], r: 3.5, class: "rend" }, grp);
-      const label = fmtLenUnit(L, 3);
-      const mx = (a[0] + b[0]) / 2;
-      const my = (a[1] + b[1]) / 2 - 16;
-      const w = label.length * 6.6 + 12;
-      mk("rect", { x: mx - w / 2, y: my - 10, width: w, height: 20, rx: 6, class: "rchip" }, grp);
-      text(mx, my + 4, label, "mtext");
-    }
+    this.syncAids(all);
 
     if (!this.active) return;
     if (this.mode === "ruler" && this.rulerStart) dot(this.rulerStart, "mdot pick");

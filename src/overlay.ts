@@ -37,10 +37,23 @@ export function clearMarkSel(): void {
 }
 const markOf = (mk: FilletMark): V3 => unplacePoint(mk.at, shownMove());
 
+// The last markup written to each overlay layer (with the child count then), so an unchanged layer is not parsed again.
+const lastMarkup = new Map<Element, [string, number]>();
+let layers: { stat: HTMLElement; hand: HTMLElement } | null = null;
+function setMarkup(el: HTMLElement, html: string): void {
+  const last = lastMarkup.get(el);
+  if (last && last[0] === html && last[1] === el.childNodes.length) return;
+  el.innerHTML = html;
+  lastMarkup.set(el, [html, el.childNodes.length]);
+}
+
 export function renderOverlay(): void {
-  if (asm.active) return asm.drawOverlay();
-  const stat = document.getElementById("ov-static")!;
-  const hand = document.getElementById("ov-handle")!;
+  if (asm.active) {
+    lastMarkup.clear();
+    return asm.drawOverlay();
+  }
+  layers ??= { stat: document.getElementById("ov-static")!, hand: document.getElementById("ov-handle")! };
+  const { stat, hand } = layers;
   const planesShown = planesWanted();
   if (planesShown) {
     // Name the three base planes at their upper corners.
@@ -55,18 +68,18 @@ export function renderOverlay(): void {
         return `<text class="plane-label" x="${q[0].toFixed(1)}" y="${q[1].toFixed(1)}" text-anchor="middle">${t}</text>`;
       })
       .join("");
-    hand.innerHTML = "";
+    setMarkup(hand, "");
     return;
   }
   if (state.mode.kind === "holePlace" && state.result) {
     const hf = featureById(state.mode.id);
-    stat.innerHTML = hf?.type === "hole" ? holeMarks(hf, holeCursor) : "";
-    hand.innerHTML = "";
+    setMarkup(stat, hf?.type === "hole" ? holeMarks(hf, holeCursor) : "");
+    setMarkup(hand, "");
     return;
   }
   if (state.mode.kind !== "idle" || !state.result) {
-    stat.innerHTML = "";
-    hand.innerHTML = "";
+    setMarkup(stat, "");
+    setMarkup(hand, "");
     return;
   }
   const f = featureById(state.selFeature);
@@ -93,7 +106,7 @@ export function renderOverlay(): void {
     }
   }
   if (f?.type === "hole" && !res.errors[f.id]) out += holeMarks(f, null);
-  stat.innerHTML = out;
+  setMarkup(stat, out);
 
   // Drag handle for the extrusion distance.
   let hs = "";
@@ -169,7 +182,7 @@ export function renderOverlay(): void {
       hand.dataset.ppm = String(pxPerMm);
     }
   }
-  hand.innerHTML = hs;
+  setMarkup(hand, hs);
 }
 
 export function setupHandle(): void {
