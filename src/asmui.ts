@@ -1400,7 +1400,17 @@ export class AssemblyUI {
     const items = refs.map((ref) => {
       const pp = ref.inst ? this.placedPart(ref.inst) : null;
       if (!pp) throw new Error("The part is no longer shown");
-      return { key: pp.key, pos: pp.pos, quat: pp.quat, ref };
+      // The view's mesh may come from a helper kernel, whose ids differ from those of the main kernel's build: the
+      // face or edge goes with a description by which the main kernel finds it.
+      let like: MeasureRef["like"];
+      if (ref.kind === "face") {
+        const f = pp.res.faces.find((x) => x.id === ref.id);
+        if (f) like = { type: f.type, c: f.c, size: f.area, n: f.n, r: f.axis?.r };
+      } else if (ref.kind === "edge") {
+        const e = pp.res.edges.find((x) => x.id === ref.id);
+        if (e) like = { type: e.type, c: e.m, size: e.len };
+      }
+      return { key: pp.key, pos: pp.pos, quat: pp.quat, ref: like ? { ...ref, like } : ref };
     });
     for (const key of new Set(items.map((i) => i.key))) await this.deps.kernel.buildPartMain(key, asm.parts.find((p) => p.id === key)!.doc.features);
     return this.deps.kernel.asmMeasure(items);

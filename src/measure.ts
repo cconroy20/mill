@@ -10,7 +10,20 @@ import { segControl } from "./panel.ts";
 import type { Viewer } from "./viewer.ts";
 
 /** A picked entity. In an assembly, `inst` names the placed part; a corner's point is in the coordinates of the assembly. */
-export type Ref = ({ kind: "face"; id: number } | { kind: "edge"; id: number } | { kind: "vertex"; p: V3 }) & { inst?: string };
+/**
+ * A face, edge or corner to measure. `like` describes a face or edge in the part's own coordinates, so that a build
+ * on another kernel, where the ids differ, finds it again by its shape and place.
+ */
+export type Ref = ({ kind: "face"; id: number } | { kind: "edge"; id: number } | { kind: "vertex"; p: V3 }) & { inst?: string; like?: RefLike };
+export interface RefLike {
+  type: string;
+  /** The center of a face or the middle of an edge. */
+  c: V3;
+  /** The area of a face or the length of an edge. */
+  size: number;
+  n?: V3;
+  r?: number;
+}
 
 const sameRef = (a: Ref | null, b: Ref | null): boolean =>
   !!a && !!b && a.kind === b.kind && a.inst === b.inst && (a.kind === "vertex" ? b.kind === "vertex" && dist(a.p, b.p) < 1e-9 : a.id === (b as { id: number }).id);
@@ -342,7 +355,21 @@ export function partSource(viewer: Viewer, kernel: { measure(refs: Ref[]): Promi
       if (!p || p.kind !== "face" || !f?.planar) return null;
       return { o: p.point, n: f.n, pts: viewer.facePoints(p.id) };
     },
-    measure: (refs) => kernel.measure(refs),
+    // Each face or edge also goes with its description, by which the kernel finds it if its build has other ids.
+    measure: (refs) =>
+      kernel.measure(
+        refs.map((r) => {
+          if (r.kind === "face") {
+            const f = viewer.faceMeta(r.id);
+            return f ? { ...r, like: { type: f.type, c: f.c, size: f.area, n: f.n, r: f.axis?.r } } : r;
+          }
+          if (r.kind === "edge") {
+            const e = viewer.edgeMeta(r.id);
+            return e ? { ...r, like: { type: e.type, c: e.m, size: e.len } } : r;
+          }
+          return r;
+        }),
+      ),
     select: (picks) => viewer.setSelection(picks.flatMap((r) => (r.kind === "vertex" ? [] : [{ kind: r.kind, id: r.id }]))),
     hover: (ref) => viewer.setHover(ref && ref.kind !== "vertex" ? { kind: ref.kind, id: ref.id } : null),
   };
