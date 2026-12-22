@@ -65,7 +65,7 @@ await step("sheet size, scale, units, style and decimals change the preview", as
   await page.selectOption("#dd-scale", "2"); await waitPreview();
   assert.equal(await page.getAttribute("#drawprev svg", "data-scale"), "2:1");
   await page.click('#dd-units [data-v="inch"]'); await waitPreview();
-  assert.ok((await dimText("overall:x")).includes("[80]"), await dimText("overall:x"));
+  assert.ok(!(await dimText("overall:x")).includes("["), await dimText("overall:x"));
   await page.selectOption("#dd-decimals", "4"); await waitPreview();
   assert.ok((await dimText("overall:x")).startsWith("3.1496"), await dimText("overall:x"));
   await page.click('#dd-units [data-v="mm"]'); await waitPreview();
@@ -380,7 +380,7 @@ await step("the menu of common notes adds a note to the general notes and the sh
   assert.equal(await page.locator('#dd-notemenu option:checked').innerText(), "Add a common note...");
   assert.equal(await page.locator('#dd-notemenu option[data-note-id="break-edges"]').isDisabled(), true, "a note in the list is disabled");
   await page.click('#dd-units [data-v="inch"]'); await waitPreview();
-  assert.ok((await page.inputValue("#dd-gnotes")).includes("BREAK ALL SHARP EDGES .010-.020 IN [0.25-0.5]."), "the size follows the units");
+  assert.ok((await page.inputValue("#dd-gnotes")).includes("BREAK ALL SHARP EDGES .010-.020 IN."), "the size follows the units");
   await page.click('#dd-units [data-v="mm"]'); await waitPreview();
   await page.click("#dd-close");
 });

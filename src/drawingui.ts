@@ -1260,7 +1260,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
           return { v: String(d), label: t > 0 ? `${classLabel(d)} \u00b1${t.toFixed(Math.max(d, (String(t).split(".")[1] ?? "").length))}` : classLabel(d) };
         })
       : [0, 1, 2, 3, 4].map((n) => ({ v: String(n), label: String(n) }));
-  const UNIT_NOTES = { mm: "ALL DIMENSIONS ARE IN MILLIMETERS.", inch: "ALL DIMENSIONS ARE IN INCHES; VALUES IN [ ] ARE IN MILLIMETERS." };
+  const UNIT_NOTES = { mm: "ALL DIMENSIONS ARE IN MILLIMETERS.", inch: "ALL DIMENSIONS ARE IN INCHES." };
   const setUnits = (u: DrawingSettings["units"]) =>
     change(() => {
       const was = st.units;
@@ -1915,7 +1915,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
         ...(asmItems ? [] : [row("Positions", seg([{ v: "baseline", label: "Baseline" }, { v: "ordinate", label: "Ordinate" }], () => st.dimStyle, (v) => change(() => (st.dimStyle = v as DrawingSettings["dimStyle"])), "dd-style"))]),
         row("Tolerances", seg([{ v: "block", label: "By decimals" }, { v: "note", label: "One note" }], () => st.tolStyle, (v) => { change(() => (st.tolStyle = v as DrawingSettings["tolStyle"])); build(); }, "dd-tolstyle")),
         row("Decimal places", select("dd-decimals", decimalOptions(), String(st.decimals), (v) => change(() => (st.decimals = Number(v))))),
-        row("Units", seg([{ v: "mm", label: "mm" }, { v: "inch", label: "inch [mm]" }], () => st.units, (v) => { setUnits(v as DrawingSettings["units"]); build(); }, "dd-units")),
+        row("Units", seg([{ v: "mm", label: "mm" }, { v: "inch", label: "inch" }], () => st.units, (v) => { setUnits(v as DrawingSettings["units"]); build(); }, "dd-units")),
         ...(asmItems ? [] : [advanced("gdt", "Geometric tolerancing", toggle("dd-gdt", "Datums, frames, basic positions", () => st.gdt, (v) => { change(() => (st.gdt = v)); build(); }), ...(st.gdt ? gdtRows() : []))]),
         selBox,
         hiddenBox,

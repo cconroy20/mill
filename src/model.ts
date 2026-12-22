@@ -1301,6 +1301,9 @@ export interface ExplodeSettings {
   items?: Record<string, ExplodeItem>;
 }
 
+/** The units note of an inch drawing when Mill gave the millimeters in brackets. */
+const OLD_INCH_NOTE = "ALL DIMENSIONS ARE IN INCHES; VALUES IN [ ] ARE IN MILLIMETERS.";
+
 export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   sheet: "auto",
   scale: "auto",
@@ -1330,6 +1333,8 @@ export const drawingOf = (d?: Partial<DrawingSettings>): DrawingSettings => ({
   // An inch drawing saved with the note of a millimeter drawing (a default that did not follow the units) reads
   // ±0.1 in, which no one meant: it takes the inch note.
   ...(d?.units === "inch" && d.tolerance?.trim() === TOL_NOTE_DEFAULT.mm ? { tolerance: TOL_NOTE_DEFAULT.inch } : {}),
+  // An inch drawing once gave the millimeters in brackets, and its note said so: the note now names inches alone.
+  ...(d?.generalNotes?.includes(OLD_INCH_NOTE) ? { generalNotes: d.generalNotes.split(OLD_INCH_NOTE).join("ALL DIMENSIONS ARE IN INCHES.") } : {}),
   tolBlock: { mm: [...(d?.tolBlock?.mm ?? TOL_DEFAULT.mm)], inch: [...(d?.tolBlock?.inch ?? TOL_DEFAULT.inch)] },
   revisions: (d?.revisions ?? []).map((r) => ({ ...r })),
   views: { front: true, top: true, right: true, left: false, back: false, bottom: false, iso: true, ...d?.views },

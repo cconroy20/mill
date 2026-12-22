@@ -393,16 +393,17 @@ test("section view: hatched cut through the middle of a block with a through hol
   eng.dispose();
 });
 
-test("inch units show the millimeter value in brackets", () => {
+test("inch units give inches alone, with no millimeters in brackets", () => {
   const eng = build(holeFeatures());
   const sheet = drawingSheet(eng.body, { name: "i", date: "x", holes: [{ dia: 6, aux: [], lines: ["\u00d86 THRU"] }] }, { units: "inch", decimals: 3 });
   const byKey = new Map(sheet.dims.map((d) => [d.key, d.text]));
-  assert.equal(byKey.get("overall:x"), "3.15 [80]");
-  assert.equal(byKey.get("overall:z"), "0.472 [12]");
-  assert.equal(byKey.get("pos:top:x:10"), "2X 0.394 [10]");
-  assert.equal(byKey.get("dia:top:6"), "4X \u00d80.236 [6] THRU");
-  assert.equal(byKey.get("dia:top:12"), "\u00d80.472 [12]");
-  assert.ok(texts(sheet.prims, "TITLE").includes("IN [MM]"));
+  assert.equal(byKey.get("overall:x"), "3.15");
+  assert.equal(byKey.get("overall:z"), "0.472");
+  assert.equal(byKey.get("pos:top:x:10"), "2X 0.394");
+  assert.equal(byKey.get("dia:top:6"), "4X \u00d80.236 THRU");
+  assert.equal(byKey.get("dia:top:12"), "\u00d80.472");
+  assert.ok(texts(sheet.prims, "TITLE").includes("IN"));
+  assert.ok(sheet.dims.every((d) => !d.text.includes("[")), "nothing in brackets");
   const d0 = drawingSheet(eng.body, { name: "i", date: "x" }, { decimals: 0 });
   assert.equal(d0.dims.find((d) => d.key === "overall:x")?.text, "80");
   eng.dispose();
@@ -564,7 +565,7 @@ test("chamfer callout: one per size with a count, stable key, overrides", () => 
   const pdf = Buffer.from(sheetToPDF(sheet)).toString("latin1");
   assert.ok(pdf.includes("(4X 1.5 X 45\\260)"), "degree sign in the PDF");
   const inch = drawingSheet(eng.body, { name: "c", date: "x", chamfers }, { units: "inch", decimals: 3 });
-  assert.equal(inch.dims.find((d) => d.key === "chamfer:1.5")?.text, "4X 0.059 [1.5] X 45°");
+  assert.equal(inch.dims.find((d) => d.key === "chamfer:1.5")?.text, "4X 0.059 X 45°");
   const ov = drawingSheet(eng.body, { name: "c", date: "x", chamfers }, { overrides: { "chamfer:1.5": { tol: { sym: 0.1 }, suffix: " TYP" } } });
   assert.equal(ov.dims.find((d) => d.key === "chamfer:1.5")?.text, "4X 1.5 ±0.1 X 45° TYP");
   const hid = drawingSheet(eng.body, { name: "c", date: "x", chamfers }, { overrides: { "chamfer:1.5": { hidden: true } } });
@@ -839,11 +840,11 @@ test("tolerance block: values are rounded to the decimals of their class; a save
   // One class for one dimension.
   const dpSt = { ...drawingOf(), overrides: { "overall:x": { dp: 3 } } };
   assert.equal(layoutSheet(box, meta, dpSt).dims.find((d) => d.key === "overall:x")?.text, "80.000");
-  // Inches: the inch classes, no leading zero, the millimeters in brackets; a zero limit keeps its decimals.
+  // Inches: the inch classes, no leading zero; a zero limit keeps its decimals.
   const inchSt = { ...drawingOf(), units: "inch" as const, decimals: 3, overrides: { "overall:z": { tol: { upper: 0.127, lower: 0 } } } };
   const inch = layoutSheet(box, meta, inchSt);
-  for (const v of ["3.150 [80]", ".250 [6.35]"]) assert.ok(dims(inch).includes(v), `${v} in ${dims(inch).join("|")}`);
-  assert.equal(inch.dims.find((d) => d.key === "overall:z")?.text, ".492 [12.5] +.005/-.000");
+  for (const v of ["3.150", ".250"]) assert.ok(dims(inch).includes(v), `${v} in ${dims(inch).join("|")}`);
+  assert.equal(inch.dims.find((d) => d.key === "overall:z")?.text, ".492 +.005/-.000");
   for (const t of [".X", "±.1", ".XXXX", "±.0005"]) assert.ok(texts(inch.prims, "TITLE").includes(t), `inch block has ${t}`);
   // Saved settings without the new fields: one general note, trailing zeros dropped, no general notes.
   const saved = layoutSheet(box, meta, {});
@@ -856,6 +857,8 @@ test("tolerance block: values are rounded to the decimals of their class; a save
     assert.ok(title.includes("±.005 UNLESS NOTED") && !title.includes("±0.1 UNLESS NOTED"), title.join("|"));
   }
   assert.equal(drawingOf({ units: "inch", tolerance: "±.010 unless noted" }).tolerance, "±.010 unless noted");
+  // An older inch drawing whose note gave the millimeters in brackets: the note names inches alone.
+  assert.equal(drawingOf({ units: "inch", generalNotes: "1. ALL DIMENSIONS ARE IN INCHES; VALUES IN [ ] ARE IN MILLIMETERS." }).generalNotes, "1. ALL DIMENSIONS ARE IN INCHES.");
 });
 
 test("revision block, numbered notes and zones", () => {
@@ -1302,7 +1305,8 @@ test("common notes: units, filled-in values, and adding", async () => {
   const inch = flat({ ...ctx, units: "inch" });
   assert.deepEqual(commonNotes(ctx).map((g) => g.group), ["Edges", "Finish", "Material and treatment", "Machining defaults", "Marking and inspection", "Threads and hardware"]);
   assert.equal(mm["break-edges"], "BREAK ALL SHARP EDGES 0.25-0.5 MM.");
-  assert.equal(inch["break-edges"], "BREAK ALL SHARP EDGES .010-.020 IN [0.25-0.5].");
+  assert.equal(inch["break-edges"], "BREAK ALL SHARP EDGES .010-.020 IN.");
+  assert.equal(convertNotes("BREAK ALL SHARP EDGES .010-.020 IN [0.25-0.5].", { ...ctx, units: "inch" }, ctx), mm["break-edges"], "an older inch note with brackets");
   assert.match(mm["thread-class"], /6H/);
   assert.match(inch["thread-class"], /2B/);
   assert.match(mm.roughness, /RA 3\.2 µm/);

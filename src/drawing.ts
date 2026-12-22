@@ -729,7 +729,6 @@ function labelOf(mm: number, ov: DimOverride | undefined, st: DrawingSettings): 
   const label: Label = { main };
   if (fit && typeof fit === "object") main += ` ${ov!.fit!.trim()}`;
   if (lim?.sym) main += ` ${lim.sym}`;
-  if (inch) main += ` [${trimNum(mm, st.decimals)}]`;
   main += ov?.suffix ?? "";
   label.main = main;
   if (lim?.upper !== undefined) {
@@ -746,7 +745,7 @@ const labelPlain = (l: Label): string => (l.upper !== undefined ? `${l.main} ${l
 
 /**
  * The numbers of a hole callout (after Ø, R, ↧ and "X ") in the chosen units and decimals, with the override
- * applied. Inches keep the millimeter value in brackets.
+ * applied.
  */
 function calloutLines(lines: string[], ov: DimOverride | undefined, st: DrawingSettings): string[] {
   const inch = st.units === "inch";
@@ -766,7 +765,7 @@ function calloutLines(lines: string[], ov: DimOverride | undefined, st: DrawingS
           if (isSize) first = false;
           if (isSize && basic) return `${p}${v}`;
           const d = isSize && lim ? lim.dp : dp;
-          return inch ? `${p}${numText(Number(v) / 25.4, d, st)} [${v}]` : `${p}${numText(Number(v), d, st)}`;
+          return `${p}${numText(inch ? Number(v) / 25.4 : Number(v), d, st)}`;
         })
       : t,
   );
@@ -1157,7 +1156,6 @@ function chamferLines(distance: number, count: number, ov: DimOverride | undefin
   const tol = ov?.tol;
   const lim = tol ? limitsOf(tol, st, dpOf(ov, st)) : null;
   let t = `${count > 1 ? `${count}X ` : ""}${numText(conv(distance), lim?.dp ?? dpOf(ov, st), st)}`;
-  if (inch) t += ` [${trimNum(distance, st.decimals)}]`;
   if (lim) t += lim.sym ? ` ${lim.sym}` : ` ${lim.upper}/${lim.lower}`;
   return [(ov?.prefix ?? "") + t + " X 45°" + (ov?.suffix ?? "")];
 }
@@ -1168,7 +1166,7 @@ function chamferLines(distance: number, count: number, ov: DimOverride | undefin
  */
 function textLines(t: TextMark, ov: DimOverride | undefined, st: DrawingSettings): string[] {
   const dp = dpOf(ov, st);
-  const num = (mm: number) => (st.units === "inch" ? `${numText(mm / 25.4, dp, st)} [${trimNum(mm, st.decimals)}]` : numText(mm, dp, st));
+  const num = (mm: number) => numText(st.units === "inch" ? mm / 25.4 : mm, dp, st);
   const lines =
     t.op === "cut"
       ? [`ENGRAVE "${t.text}"`, `${num(t.size)} HIGH CHARACTERS ${t.depth === null ? "THRU" : `${num(t.depth)} DEEP`}`]
@@ -5559,7 +5557,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
         h: 11,
         cells: [
           { w: 24, label: "SCALE", value: scaleLabel(s) },
-          { w: 24, label: "UNITS", value: st.units === "inch" ? "IN [MM]" : "MM" },
+          { w: 24, label: "UNITS", value: st.units === "inch" ? "IN" : "MM" },
           { w: 30, label: "DATE", value: date },
           { w: 16, label: "SIZE", value: sheet.size },
           { w: 26, label: "SHEET", value: `1 OF ${NT}` },
@@ -6495,7 +6493,7 @@ export function sheetFrame(w: number, h: number, info: FrameInfo): { prims: Shee
       h: 11,
       cells: [
         { w: 28, label: "SCALE", value: scaleLabel(info.scale) },
-        { w: 28, label: "UNITS", value: info.units === "in" ? "IN [MM]" : "MM" },
+        { w: 28, label: "UNITS", value: info.units === "in" ? "IN" : "MM" },
         { w: 38, label: "DATE", value: info.date ?? isoDate() },
         { w: 24, label: "SIZE", value: info.size },
         { w: 32, label: "SHEET", value: "1 OF 1" },

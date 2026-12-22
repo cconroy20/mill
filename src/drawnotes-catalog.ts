@@ -39,10 +39,10 @@ export function commonNotes(c: NoteContext): NoteGroup[] {
   const mat = up(c.material);
   const marking = [pn ? `PART NUMBER ${pn}` : "PART NUMBER", rev ? `REVISION ${rev}` : "REVISION"].join(" AND ");
   const inch = c.units === "inch";
-  const breakSize = inch ? `.010-.020 ${unit(c)} [0.25-0.5]` : `0.25-0.5 ${unit(c)}`;
-  const radius = inch ? `R.020 [R0.5]` : `R0.5`;
-  const rough = inch ? "RA 125 µIN [3.2 µm]" : "RA 3.2 µm";
-  const flat = inch ? `.004 ${unit(c)} [0.1]` : `0.1 ${unit(c)}`;
+  const breakSize = inch ? `.010-.020 ${unit(c)}` : `0.25-0.5 ${unit(c)}`;
+  const radius = inch ? `R.020` : `R0.5`;
+  const rough = inch ? "RA 125 µIN" : "RA 3.2 µm";
+  const flat = inch ? `.004 ${unit(c)}` : `0.1 ${unit(c)}`;
   const threads = inch ? "UNIFIED THREADS: CLASS 2B INTERNAL, CLASS 2A EXTERNAL, UNLESS OTHERWISE SPECIFIED." : "METRIC THREADS: TOLERANCE CLASS 6H INTERNAL, 6g EXTERNAL, UNLESS OTHERWISE SPECIFIED.";
   return [
     {
@@ -117,7 +117,10 @@ export function addNote(existing: string, text: string): string {
   return body ? `${body}\n${text}` : text;
 }
 
-/** The general notes with each catalog note written in the units `was` rewritten in the units `now`. */
+/**
+ * The general notes with each catalog note written in the units `was` rewritten in the units `now`. An inch note saved
+ * with its millimeters in brackets, as Mill once wrote them, is found as well.
+ */
 export function convertNotes(existing: string, was: NoteContext, now: NoteContext): string {
   const map = new Map<string, string>();
   const a = commonNotes(was).flatMap((g) => g.notes);
@@ -125,6 +128,6 @@ export function convertNotes(existing: string, was: NoteContext, now: NoteContex
   a.forEach((n, i) => map.set(up(n.text), b[i].text));
   return existing
     .split("\n")
-    .map((l) => map.get(up(l)) ?? l)
+    .map((l) => map.get(up(l)) ?? map.get(up(l.replace(/ \[[^\]]*\]/g, ""))) ?? l)
     .join("\n");
 }
