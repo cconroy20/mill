@@ -6,7 +6,7 @@ import { buildForPrint } from "./printbuild.ts";
 import type { PrintBuild } from "./printbuild.ts";
 import type { V3 } from "./model.ts";
 import { K } from "./kernel/index.ts";
-import { measureRefs } from "./measurekernel.ts";
+import { measurePlacedRefs, measureRefs } from "./measurekernel.ts";
 import { assemblyIGES, assemblySheet, assemblySTEP, clearances, igesToSTEP, overlaps, splitSTEP } from "./asmkernel.ts";
 import type { PlacedBody } from "./asmkernel.ts";
 import { faceToDXF, sketchToDXF, projectionToDXF, writeDXF } from "./dxf.ts";
@@ -385,6 +385,17 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
       case "measure":
         result = measureRefs(eng.shownBody, payload.refs);
         break;
+      case "asmMeasure": {
+        const items = payload.items as { key: string; pos: any; quat: any; ref: any }[];
+        result = measurePlacedRefs(
+          items.map((i) => {
+            const body = partEngines.get(i.key)?.body;
+            if (!body) throw new Error("The part is no longer built; measure again");
+            return { body, pos: i.pos, quat: i.quat, ref: i.ref };
+          }),
+        );
+        break;
+      }
       case "feInput":
         result = feInput(eng.shownBody, payload.faceIds);
         break;

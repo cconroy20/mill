@@ -8,7 +8,11 @@ import { dist, dot, sub, cross } from "./model.ts";
 import { fmtLen, fmtLenUnit, fmtNum, getLengthUnit, h } from "./util.ts";
 import type { Viewer } from "./viewer.ts";
 
-export type Ref = { kind: "face"; id: number } | { kind: "edge"; id: number } | { kind: "vertex"; p: V3 };
+/** A picked entity. In an assembly, `inst` names the placed part; a corner's point is in the coordinates of the assembly. */
+export type Ref = ({ kind: "face"; id: number } | { kind: "edge"; id: number } | { kind: "vertex"; p: V3 }) & { inst?: string };
+
+const sameRef = (a: Ref | null, b: Ref | null): boolean =>
+  !!a && !!b && a.kind === b.kind && a.inst === b.inst && (a.kind === "vertex" ? b.kind === "vertex" && dist(a.p, b.p) < 1e-9 : a.id === (b as { id: number }).id);
 
 /** What the kernel reports about one entity. */
 export interface Geo {
@@ -222,12 +226,125 @@ export function compute(reply: MeasureReply): Computed {
 
 // ---------- interface ----------
 
+/**
+ * What is measured: the part being edited, or the placed parts of an assembly. The source finds the entity under the
+ * pointer, has the kernel measure the picks, and shows which entities are picked and which one is under the pointer.
+ */
+export interface MeasureSource {
+  refAt(cx: number, cy: number): Ref | null;
+  measure(refs: Ref[]): Promise<MeasureReply>;
+  select(picks: Ref[]): void;
+  hover(ref: Ref | null): void;
+  /** An edge as a line through space, for a source that draws picked and hovered edges in the overlay. */
+  edgePath?(ref: Ref): V3[] | null;
+  /** The point under the pointer for an end of a ruler: a corner within a few pixels, or the point of the surface. */
+  pointAt(cx: number, cy: number): V3 | null;
+  /** The flat face under the pointer for a grid: the point under the pointer, the normal, and the corners of its triangles. */
+  planeAt(cx: number, cy: number): { o: V3; n: V3; pts: V3[] } | null;
+}
+
+/**
+ * Aids laid in the view that stay until cleared: a ruler between two points, marked off in the length unit, and a
+ * grid on the plane of a flat face, its lines `step` apart through the point clicked. The grid spans the face (in the
+ * axes u and v of the plane, from lo to hi) with a step to spare on each side.
+ */
+export type Aid =
+  | { kind: "ruler"; a: V3; b: V3 }
+  | { kind: "grid"; o: V3; u: V3; v: V3; step: number; lo: [number, number]; hi: [number, number]; pts: V3[] };
+
+export type MeasureMode = "measure" | "ruler" | "grid";
+
+/** A round step for marks at least `least` millimeters apart: 1, 2 or 5 times a power of ten of the length unit. */
+export function niceStep(least: number): number {
+  const u = getLengthUnit() === "in" ? 25.4 : 1;
+  const x = Math.max(least / u, 1e-9);
+  const p = 10 ** Math.floor(Math.log10(x));
+  const m = [1, 2, 5, 10].find((k) => k * p >= x * (1 - 1e-9))!;
+  return m * p * u;
+}
+
+/** In-plane axes of a grid: u along X where the plane allows (else along the line of the plane and XY), v = n x u. */
+export function planeAxes(n: V3): { u: V3; v: V3 } {
+  const pref: V3 = Math.abs(n[2]) > 0.9 ? [0, 1, 0] : [0, 0, 1];
+  let u = cross(pref, n);
+  const l = norm3(u);
+  u = mul3(u, 1 / l);
+  return { u, v: cross(n, u) };
+}
+
+/** The extent of a grid on a face: the corners of the face in the axes of the plane, out to whole steps and one more. */
+export function gridSpan(o: V3, u: V3, v: V3, pts: V3[], step: number): { lo: [number, number]; hi: [number, number] } {
+  let lu = 0, hu = 0, lv = 0, hv = 0;
+  for (const p of pts) {
+    const d = sub(p, o);
+    const a = dot(d, u);
+    const b = dot(d, v);
+    lu = Math.min(lu, a); hu = Math.max(hu, a); lv = Math.min(lv, b); hv = Math.max(hv, b);
+  }
+  const lo: [number, number] = [(Math.floor(lu / step - 1e-9) - 1) * step, (Math.floor(lv / step - 1e-9) - 1) * step];
+  const hi: [number, number] = [(Math.ceil(hu / step + 1e-9) + 1) * step, (Math.ceil(hv / step + 1e-9) + 1) * step];
+  return { lo, hi };
+}
+
+/** The most lines a grid draws in each direction: a finer step is coarsened to keep within it. */
+const GRID_LINES = 120;
+
 export interface MeasureDeps {
   viewer: Viewer;
   host: HTMLElement; // the viewport: panel and overlay are children
-  kernel: { measure(refs: Ref[]): Promise<MeasureReply> };
-  edges: () => EdgeMeta[];
+  /** The source in use now: the part, or the assembly while one is open. */
+  source: () => MeasureSource;
   onChange: () => void; // mode switched on or off, for the toolbar and status line
+}
+
+/** The part being edited as a measure source: faces and edges of its solid, and the corners where edges end. */
+export function partSource(viewer: Viewer, kernel: { measure(refs: Ref[]): Promise<MeasureReply> }, edges: () => EdgeMeta[]): MeasureSource {
+  /** The vertex (edge endpoint) within a few pixels of the pointer, if it is not hidden behind the part. */
+  const vertexAt = (cx: number, cy: number): V3 | null => {
+    const v = viewer;
+    const r = v.dom.getBoundingClientRect();
+    const cands: { p: V3; d: number }[] = [];
+    for (const e of edges()) {
+      if (e.seam) continue;
+      for (const p of [e.a, e.b]) {
+        const s = v.project(p);
+        const d = Math.hypot(r.left + s[0] - cx, r.top + s[1] - cy);
+        if (d <= VERTEX_PX) cands.push({ p, d });
+      }
+    }
+    cands.sort((a, b) => a.d - b.d);
+    const toCam = v.viewDirection();
+    const tol = 4 / v.pixelsPerUnit();
+    for (const c of cands) {
+      if (v.isClipped(c.p)) continue;
+      const s = v.project(c.p);
+      const hit = v.pick(r.left + s[0], r.top + s[1], { faces: true });
+      if (hit && hit.kind === "face" && dot(sub(c.p, hit.point), toCam) < -tol) continue;
+      return c.p;
+    }
+    return null;
+  };
+  return {
+    refAt(cx, cy) {
+      const vp = vertexAt(cx, cy);
+      if (vp) return { kind: "vertex", p: vp };
+      const p = viewer.pick(cx, cy, { faces: true, edges: true });
+      if (p && (p.kind === "face" || p.kind === "edge")) return { kind: p.kind, id: p.id };
+      return null;
+    },
+    pointAt(cx, cy) {
+      return vertexAt(cx, cy) ?? viewer.surfaceAt(cx, cy);
+    },
+    planeAt(cx, cy) {
+      const p = viewer.pick(cx, cy, { faces: true });
+      const f = p?.kind === "face" ? viewer.faceMeta(p.id) : undefined;
+      if (!p || p.kind !== "face" || !f?.planar) return null;
+      return { o: p.point, n: f.n, pts: viewer.facePoints(p.id) };
+    },
+    measure: (refs) => kernel.measure(refs),
+    select: (picks) => viewer.setSelection(picks.flatMap((r) => (r.kind === "vertex" ? [] : [{ kind: r.kind, id: r.id }]))),
+    hover: (ref) => viewer.setHover(ref && ref.kind !== "vertex" ? { kind: ref.kind, id: ref.id } : null),
+  };
 }
 
 const SVGNS = "http://www.w3.org/2000/svg";
@@ -238,7 +355,14 @@ export class MeasureTool {
   picks: Ref[] = [];
   computed: Computed | null = null;
   error = "";
-  private hoverVertex: V3 | null = null;
+  private hoverRef: Ref | null = null;
+  mode: MeasureMode = "measure";
+  aids: Aid[] = [];
+  /** The first end of the ruler being laid, and the point under the pointer that the second end would take. */
+  private rulerStart: V3 | null = null;
+  private rulerTip: V3 | null = null;
+  /** The face the last grid was laid on. */
+  private gridFace: Ref | null = null;
   private svg: SVGSVGElement;
   private panel: HTMLElement | null = null;
   private seq = 0;
@@ -262,8 +386,8 @@ export class MeasureTool {
   stop(): void {
     if (!this.active) return;
     this.active = false;
+    this.rulerStart = this.rulerTip = null;
     this.clear();
-    this.d.viewer.setHover(null);
     this.render();
     this.d.onChange();
   }
@@ -278,8 +402,10 @@ export class MeasureTool {
     this.computed = null;
     this.error = "";
     this.seq++;
-    this.hoverVertex = null;
-    this.d.viewer.setSelection([]);
+    this.hoverRef = null;
+    const src = this.d.source();
+    src.select([]);
+    src.hover(null);
     this.render();
   }
 
@@ -288,50 +414,146 @@ export class MeasureTool {
     if (this.active && this.picks.length) this.clear();
   }
 
-  /** The vertex (edge endpoint) within a few pixels of the pointer, if it is not hidden behind the part. */
-  vertexAt(cx: number, cy: number): V3 | null {
-    const v = this.d.viewer;
-    const r = v.dom.getBoundingClientRect();
-    const cands: { p: V3; d: number }[] = [];
-    for (const e of this.d.edges()) {
-      if (e.seam) continue;
-      for (const p of [e.a, e.b]) {
-        const s = v.project(p);
-        const d = Math.hypot(r.left + s[0] - cx, r.top + s[1] - cy);
-        if (d <= VERTEX_PX) cands.push({ p, d });
-      }
-    }
-    cands.sort((a, b) => a.d - b.d);
-    const toCam = v.viewDirection();
-    const tol = 4 / v.pixelsPerUnit();
-    for (const c of cands) {
-      if (v.isClipped(c.p)) continue;
-      const s = v.project(c.p);
-      const hit = v.pick(r.left + s[0], r.top + s[1], { faces: true });
-      if (hit && hit.kind === "face" && dot(sub(c.p, hit.point), toCam) < -tol) continue;
-      return c.p;
-    }
-    return null;
-  }
-
   refAt(cx: number, cy: number): Ref | null {
-    const vp = this.vertexAt(cx, cy);
-    if (vp) return { kind: "vertex", p: vp };
-    const p = this.d.viewer.pick(cx, cy, { faces: true, edges: true });
-    if (p && (p.kind === "face" || p.kind === "edge")) return { kind: p.kind, id: p.id };
-    return null;
+    return this.d.source().refAt(cx, cy);
   }
 
   hover(cx: number, cy: number): void {
+    if (this.mode === "ruler") {
+      const ref = this.refAt(cx, cy);
+      this.rulerTip = this.d.source().pointAt(cx, cy);
+      this.setHover(ref?.kind === "vertex" ? ref : null);
+      this.d.viewer.dom.style.cursor = this.rulerTip ? "crosshair" : "";
+      this.drawOverlay();
+      return;
+    }
+    if (this.mode === "grid") {
+      const ref = this.refAt(cx, cy);
+      const flat = ref?.kind === "face" && !!this.d.source().planeAt(cx, cy);
+      // The face just given a grid is not tinted, so the grid on it reads clearly.
+      this.setHover(flat && !sameRef(ref, this.gridFace) ? ref : null);
+      this.d.viewer.dom.style.cursor = flat ? "pointer" : "";
+      this.drawOverlay();
+      return;
+    }
     const ref = this.refAt(cx, cy);
-    const v = this.d.viewer;
-    this.hoverVertex = ref?.kind === "vertex" ? ref.p : null;
-    v.setHover(ref && ref.kind !== "vertex" ? { kind: ref.kind, id: ref.id } : null);
-    v.dom.style.cursor = ref ? "pointer" : "";
+    if (!sameRef(ref, this.hoverRef) || !ref) {
+      this.hoverRef = ref;
+      this.d.source().hover(ref);
+    }
+    this.d.viewer.dom.style.cursor = ref ? "pointer" : "";
+    this.drawOverlay();
+  }
+
+  private setHover(ref: Ref | null): void {
+    if (sameRef(ref, this.hoverRef) || (!ref && !this.hoverRef)) return;
+    this.hoverRef = ref;
+    this.d.source().hover(ref);
+  }
+
+  /** Measure between picks, lay rulers, or lay grids on flat faces. Rulers and grids stay when the mode changes. */
+  setMode(mode: MeasureMode): void {
+    if (this.mode === mode) return;
+    this.mode = mode;
+    this.rulerStart = this.rulerTip = null;
+    this.clear();
+    this.d.onChange();
+  }
+
+  /** Take away every ruler and grid. */
+  clearAids(): void {
+    this.aids = [];
+    this.rulerStart = null;
+    this.render();
+  }
+
+  /** Lay a ruler from a to b. */
+  addRuler(a: V3, b: V3): void {
+    if (dist(a, b) < LEN_TOL) return;
+    this.aids.push({ kind: "ruler", a, b });
+    this.render();
+  }
+
+  /** Lay a grid on a flat face: through the point o, normal n, spanning the points pts; step in millimeters, or chosen. */
+  addGrid(o: V3, n: V3, pts: V3[], step?: number): void {
+    const { u, v } = planeAxes(n);
+    // The size of the face across its larger direction sets a spacing of about a twelfth of it.
+    const along = (w: V3) => (pts.length ? pts : [o]).map((p) => dot(p, w));
+    const size = Math.max(...[u, v].map((w) => Math.max(...along(w)) - Math.min(...along(w))));
+    this.aids.push({ kind: "grid", o, u, v, step: 1, lo: [0, 0], hi: [0, 0], pts: pts.length ? pts : [o] });
+    this.setGridStep(step ?? niceStep(size / 12));
+  }
+
+  /** The step of the last grid laid, in millimeters (made coarser if the grid would have too many lines). */
+  setGridStep(step: number): void {
+    const g = [...this.aids].reverse().find((x) => x.kind === "grid");
+    if (!g || g.kind !== "grid" || !(step > 0)) return;
+    let s = step;
+    for (let k = 0; k < 40; k++) {
+      const span = gridSpan(g.o, g.u, g.v, g.pts, s);
+      if ((span.hi[0] - span.lo[0]) / s <= GRID_LINES && (span.hi[1] - span.lo[1]) / s <= GRID_LINES) {
+        Object.assign(g, { step: s }, span);
+        break;
+      }
+      s *= 2;
+    }
+    this.render();
+  }
+
+  /** The words of the status line for the mode. */
+  hint(): string {
+    if (this.mode === "ruler")
+      return this.rulerStart ? "Ruler: click where it ends · Esc to drop this ruler" : "Ruler: click where a ruler starts, on a corner or a surface · Esc to leave";
+    if (this.mode === "grid") return "Grid: click a flat face to lay a grid on it · Esc to leave";
+    return this.picks.length === 1
+      ? "Click a second face, edge or corner to measure between the two · Esc to leave"
+      : "Click a face, an edge or a corner · click a second to measure between the two · click again to start over · Esc to leave";
+  }
+
+  /** Esc: drop the ruler being laid, if there is one. Returns true if that used the key. */
+  escape(): boolean {
+    if (this.mode !== "ruler" || !this.rulerStart) return false;
+    this.rulerStart = null;
+    this.render();
+    this.d.onChange();
+    return true;
+  }
+
+  /** The pointer left the view: nothing is under it. */
+  leave(): void {
+    this.rulerTip = null;
+    if (this.hoverRef) {
+      this.hoverRef = null;
+      this.d.source().hover(null);
+    }
     this.drawOverlay();
   }
 
   async clickAt(cx: number, cy: number): Promise<void> {
+    if (this.mode === "ruler") {
+      const p = this.d.source().pointAt(cx, cy);
+      if (!p) return;
+      if (!this.rulerStart) this.rulerStart = p;
+      else {
+        this.addRuler(this.rulerStart, p);
+        this.rulerStart = null;
+      }
+      this.render();
+      this.d.onChange();
+      return;
+    }
+    if (this.mode === "grid") {
+      const src = this.d.source();
+      const f = src.planeAt(cx, cy);
+      if (!f) return;
+      // A corner of the face near the pointer is the origin of the grid, so lines run through it.
+      const ref = src.refAt(cx, cy);
+      const o = ref?.kind === "vertex" && Math.abs(dot(sub(ref.p, f.o), f.n)) < 1e-6 ? ref.p : f.o;
+      this.gridFace = src.refAt(cx, cy);
+      this.setHover(null);
+      this.addGrid(o, f.n, f.pts);
+      return;
+    }
     const ref = this.refAt(cx, cy);
     if (!ref) {
       if (this.picks.length) this.clear();
@@ -351,7 +573,7 @@ export class MeasureTool {
     this.highlight();
     this.render();
     try {
-      const reply = await this.d.kernel.measure(this.picks);
+      const reply = await this.d.source().measure(this.picks);
       if (my !== this.seq) return;
       this.computed = compute(reply);
     } catch (err: any) {
@@ -362,7 +584,7 @@ export class MeasureTool {
   }
 
   private highlight(): void {
-    this.d.viewer.setSelection(this.picks.flatMap((r) => (r.kind === "vertex" ? [] : [{ kind: r.kind, id: r.id }])));
+    this.d.source().select(this.picks);
   }
 
   /** What the tests read: the picks, the rows as displayed, and the annotation. */
@@ -385,7 +607,7 @@ export class MeasureTool {
   }
 
   redraw(): void {
-    if (this.active) this.drawOverlay();
+    if (this.active || this.aids.length) this.drawOverlay();
   }
 
   private renderPanel(): void {
@@ -398,47 +620,177 @@ export class MeasureTool {
       this.panel = h("div", { id: "measurepanel" });
       this.d.host.append(this.panel);
     }
-    const head = h(
-      "div",
-      { class: "mhead" },
-      h("span", { class: "mtitle" }, this.computed?.title ?? "Measure"),
-      h("button", { title: "Leave measure mode (Esc)", onclick: () => this.stop() }, "✕"),
-    );
-    const body: HTMLElement[] = [];
-    if (this.error) body.push(h("div", { class: "mnote" }, this.error));
-    else if (!this.picks.length) body.push(h("div", { class: "mnote" }, "Click a face, an edge or a corner."));
-    else if (!this.computed) body.push(h("div", { class: "mnote" }, "Measuring"));
-    else {
-      for (const r of this.computed.rows) {
-        const val = h("button", { class: "mval", title: "Copy the value", "data-label": r.label }, rowText(r));
-        val.addEventListener("click", () => {
-          void navigator.clipboard?.writeText(rowCopy(r)).catch(() => {});
-          val.classList.add("copied");
-          window.setTimeout(() => val.classList.remove("copied"), 700);
-        });
-        body.push(h("div", { class: "mrow" }, h("span", { class: "mlab" }, `${r.label} =`), val));
+    const title = this.mode === "ruler" ? "Ruler" : this.mode === "grid" ? "Grid" : (this.computed?.title ?? "Measure");
+    const head = h("div", { class: "mhead" }, h("span", { class: "mtitle" }, title), h("button", { title: "Leave measure mode (Esc)", onclick: () => this.stop() }, "✕"));
+    const LABEL: Record<MeasureMode, [string, string]> = {
+      measure: ["Measure", "Measure between two faces, edges or corners"],
+      ruler: ["Ruler", "Lay a ruler between two points, kept until cleared"],
+      grid: ["Grid", "Lay a grid on a flat face, kept until cleared"],
+    };
+    const seg = h("div", { class: "seg mmode" });
+    for (const m of ["measure", "ruler", "grid"] as MeasureMode[])
+      seg.append(h("button", { class: this.mode === m ? "on" : "", "data-mode": m, title: LABEL[m][1], onclick: () => this.setMode(m) }, LABEL[m][0]));
+    const body: HTMLElement[] = [seg];
+    if (this.mode === "measure") {
+      if (this.error) body.push(h("div", { class: "mnote" }, this.error));
+      else if (!this.picks.length) body.push(h("div", { class: "mnote" }, "Click a face, an edge or a corner."));
+      else if (!this.computed) body.push(h("div", { class: "mnote" }, "Measuring"));
+      else {
+        for (const r of this.computed.rows) {
+          const val = h("button", { class: "mval", title: "Copy the value", "data-label": r.label }, rowText(r));
+          val.addEventListener("click", () => {
+            void navigator.clipboard?.writeText(rowCopy(r)).catch(() => {});
+            val.classList.add("copied");
+            window.setTimeout(() => val.classList.remove("copied"), 700);
+          });
+          body.push(h("div", { class: "mrow" }, h("span", { class: "mlab" }, `${r.label} =`), val));
+        }
+        if (this.picks.length === 1) body.push(h("div", { class: "mnote" }, "Click a second face, edge or corner to measure between the two."));
       }
-      if (this.picks.length === 1) body.push(h("div", { class: "mnote" }, "Click a second face, edge or corner to measure between the two."));
+    } else if (this.mode === "ruler") {
+      body.push(h("div", { class: "mnote" }, this.rulerStart ? "Click where the ruler ends." : "Click where a ruler starts. A corner near the pointer is taken exactly."));
+      const rulers = this.aids.filter((a): a is Extract<Aid, { kind: "ruler" }> => a.kind === "ruler");
+      if (rulers.length) {
+        const r = rulers[rulers.length - 1];
+        const len = dist(r.a, r.b);
+        const val = h("button", { class: "mval", title: "Copy the value", "data-label": "length" }, fmtLenUnit(len, 3));
+        val.addEventListener("click", () => void navigator.clipboard?.writeText(String(+(getLengthUnit() === "in" ? len / 25.4 : len).toFixed(4))).catch(() => {}));
+        body.push(h("div", { class: "mrow" }, h("span", { class: "mlab" }, rulers.length > 1 ? `last of ${rulers.length} rulers =` : "length ="), val));
+      }
+    } else {
+      const grids = this.aids.filter((a): a is Extract<Aid, { kind: "grid" }> => a.kind === "grid");
+      const g = grids[grids.length - 1];
+      if (!g) body.push(h("div", { class: "mnote" }, "Click a flat face. The grid's lines run through the point clicked."));
+      else {
+        const inch = getLengthUnit() === "in";
+        const input = h("input", { class: "mstep", type: "text", "data-key": "grid-step", value: fmtNum(inch ? g.step / 25.4 : g.step, 4), title: "The spacing of the lines of the last grid" }) as HTMLInputElement;
+        const apply = () => {
+          const x = parseFloat(input.value);
+          if (x > 0) this.setGridStep(inch ? x * 25.4 : x);
+        };
+        input.addEventListener("change", apply);
+        input.addEventListener("keydown", (ev) => {
+          ev.stopPropagation();
+          if (ev.key === "Enter") input.blur();
+        });
+        body.push(h("div", { class: "mrow" }, h("span", { class: "mlab" }, "spacing ="), h("span", {}, input, ` ${inch ? "in" : "mm"}`)));
+        body.push(h("div", { class: "mnote" }, "Click another flat face for another grid. The spacing applies to the last grid."));
+      }
     }
+    if (this.aids.length) body.push(h("button", { class: "mclear", "data-key": "clear-aids", onclick: () => this.clearAids() }, `Clear ${this.aids.length === 1 ? (this.aids[0].kind === "ruler" ? "the ruler" : "the grid") : "rulers and grids"}`));
     this.panel.replaceChildren(head, ...body);
   }
 
   private drawOverlay(): void {
     const svg = this.svg;
     svg.replaceChildren();
-    if (!this.active) return;
+    if (!this.active && !this.aids.length) return;
     const v = this.d.viewer;
-    const mk = (tag: string, attrs: Record<string, string | number>): SVGElement => {
+    const mk = (tag: string, attrs: Record<string, string | number>, parent: Element = svg): SVGElement => {
       const el = document.createElementNS(SVGNS, tag);
       for (const [k, val] of Object.entries(attrs)) el.setAttribute(k, String(val));
-      svg.append(el);
+      parent.append(el);
       return el;
     };
     const dot = (p: V3, cls: string) => {
       const s = v.project(p);
       mk("circle", { cx: s[0], cy: s[1], r: 5, class: cls });
     };
-    if (this.hoverVertex) dot(this.hoverVertex, "mdot hover");
+    const text = (x: number, y: number, label: string, cls: string, anchor = "middle") => {
+      const t = mk("text", { x, y, class: cls, "text-anchor": anchor });
+      t.textContent = label.replace(/-/g, MINUS);
+    };
+    const inch = getLengthUnit() === "in";
+    const numText = (mm: number) => fmtNum(inch ? mm / 25.4 : mm, 4);
+
+    // Grids under everything else.
+    for (const g of this.aids) {
+      if (g.kind !== "grid") continue;
+      const at = (a: number, b: number) => v.project(add3(g.o, add3(mul3(g.u, a), mul3(g.v, b))));
+      const grp = mk("g", { class: "mgrid" });
+      const nu = Math.round((g.hi[0] - g.lo[0]) / g.step);
+      const nv = Math.round((g.hi[1] - g.lo[1]) / g.step);
+      for (let i = 0; i <= nu; i++) {
+        const a = g.lo[0] + i * g.step;
+        const k = Math.round(a / g.step);
+        const p = at(a, g.lo[1]);
+        const q = at(a, g.hi[1]);
+        mk("line", { x1: p[0], y1: p[1], x2: q[0], y2: q[1], class: k === 0 ? "gaxis" : k % 5 === 0 ? "gmajor" : "gminor" }, grp);
+        if (k % 5 === 0 && i > 0 && i < nu) text(p[0], p[1] + 13, numText(a), "glabel");
+      }
+      for (let j = 0; j <= nv; j++) {
+        const b = g.lo[1] + j * g.step;
+        const k = Math.round(b / g.step);
+        const p = at(g.lo[0], b);
+        const q = at(g.hi[0], b);
+        mk("line", { x1: p[0], y1: p[1], x2: q[0], y2: q[1], class: k === 0 ? "gaxis" : k % 5 === 0 ? "gmajor" : "gminor" }, grp);
+        if (k % 5 === 0 && j > 0 && j < nv) text(p[0] - 5, p[1] + 4, numText(b), "glabel", "end");
+      }
+      const c = at(g.hi[0], g.hi[1]);
+      text(c[0] + 4, c[1] - 6, `${fmtLenUnit(g.step, 4)} grid`, "glabel gstep", "start");
+    }
+
+    // Rulers: the line, marks across it at a round step at least 6 pixels apart, and the length at the middle.
+    const rulers: { a: V3; b: V3; live?: boolean }[] = this.aids.filter((x): x is Extract<Aid, { kind: "ruler" }> => x.kind === "ruler");
+    if (this.active && this.mode === "ruler" && this.rulerStart && this.rulerTip) rulers.push({ a: this.rulerStart, b: this.rulerTip, live: true });
+    for (const r of rulers) {
+      const L = dist(r.a, r.b);
+      if (L < LEN_TOL) continue;
+      const a = v.project(r.a);
+      const b = v.project(r.b);
+      const sx = b[0] - a[0];
+      const sy = b[1] - a[1];
+      const px = Math.hypot(sx, sy);
+      const grp = mk("g", { class: r.live ? "mruler live" : "mruler" });
+      mk("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], class: "rline" }, grp);
+      if (px > 1) {
+        // The marks stand on the side of the line away from the top of the screen, so the labels read upright.
+        let nx = -sy / px;
+        let ny = sx / px;
+        if (ny < 0) {
+          nx = -nx;
+          ny = -ny;
+        }
+        const step = niceStep((6 * L) / px);
+        const n = Math.floor(L / step + 1e-9);
+        const major = (k: number) => k % 10 === 0;
+        const labelEvery = (10 * step * px) / L >= 46 ? 10 : (50 * step * px) / L >= 46 ? 50 : 0;
+        for (let k = 0; k <= n; k++) {
+          const t = (k * step) / L;
+          const x = a[0] + sx * t;
+          const y = a[1] + sy * t;
+          const len = major(k) ? 10 : k % 5 === 0 ? 7 : 4;
+          mk("line", { x1: x, y1: y, x2: x + nx * len, y2: y + ny * len, class: "rtick" }, grp);
+          if (labelEvery && k % labelEvery === 0 && k > 0 && (L - k * step) * (px / L) > 30) text(x + nx * 19, y + ny * 19 + 4, numText(k * step), "rlabel");
+        }
+      }
+      for (const s of [a, b]) mk("circle", { cx: s[0], cy: s[1], r: 3.5, class: "rend" }, grp);
+      const label = fmtLenUnit(L, 3);
+      const mx = (a[0] + b[0]) / 2;
+      const my = (a[1] + b[1]) / 2 - 16;
+      const w = label.length * 6.6 + 12;
+      mk("rect", { x: mx - w / 2, y: my - 10, width: w, height: 20, rx: 6, class: "rchip" }, grp);
+      text(mx, my + 4, label, "mtext");
+    }
+
+    if (!this.active) return;
+    if (this.mode === "ruler" && this.rulerStart) dot(this.rulerStart, "mdot pick");
+    if (this.mode === "ruler" && this.rulerTip && !this.rulerStart) dot(this.rulerTip, "mdot hover");
+    if (this.mode !== "measure") {
+      if (this.hoverRef?.kind === "vertex") dot(this.hoverRef.p, "mdot hover");
+      return;
+    }
+    // Edges are drawn here by a source that cannot show them in the view itself (the assembly).
+    const src = this.d.source();
+    if (src.edgePath) {
+      const path = (r: Ref, cls: string) => {
+        const pts = r.kind === "edge" ? src.edgePath!(r) : null;
+        if (pts?.length) mk("polyline", { points: pts.map((p) => v.project(p).join(",")).join(" "), class: cls });
+      };
+      for (const r of this.picks) path(r, "medge pick");
+      if (this.hoverRef && !this.picks.some((r) => sameRef(r, this.hoverRef))) path(this.hoverRef, "medge hover");
+    }
+    if (this.hoverRef?.kind === "vertex") dot(this.hoverRef.p, "mdot hover");
     for (const r of this.picks) if (r.kind === "vertex") dot(r.p, "mdot pick");
     // Every line first, then the labels, so no line crosses a label.
     for (const l of this.computed?.lines ?? []) {

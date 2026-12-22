@@ -64,7 +64,7 @@ import type { RecognizedHole } from "./recognized.ts";
 import { refKey } from "./refkey.ts";
 import { applyParams, evalParams, hasExprs, nameProblem, paramUses, renameParam } from "./params.ts";
 import { addConfig, removeConfig, syncConfig, useConfig } from "./configs.ts";
-import { MeasureTool } from "./measure.ts";
+import { MeasureTool, partSource } from "./measure.ts";
 import { AnalyzeTool } from "./feui.ts";
 import { AsmAnalyzeTool } from "./feasmui.ts";
 import { openDrawingDialog } from "./drawingui.ts";
@@ -1098,8 +1098,8 @@ function setupViewportEvents(): void {
   const runHover = (e: PointerEvent): void => {
     if (sketcher.active) return;
     if (asmAnalyze.active) return asmAnalyze.hover(e.clientX, e.clientY);
-    if (asm.active) return asm.hover(e);
     if (measure.active) return measure.hover(e.clientX, e.clientY);
+    if (asm.active) return asm.hover(e);
     if (analyze.active) return analyze.hover(e.clientX, e.clientY);
     const p = viewer.pick(e.clientX, e.clientY, wantPick());
     const m = state.mode;
@@ -1157,7 +1157,8 @@ function setupViewportEvents(): void {
   dom.addEventListener("pointerleave", () => {
     lastPointer = null;
     hoverQueued = null;
-    if (asm.active) asm.clearHover();
+    if (measure.active) measure.leave();
+    else if (asm.active) asm.clearHover();
     else viewer.setHover(null);
   });
   // The menu of the system for a right-click (or Control-click on a Mac) is not shown in the view: the menu of
@@ -1193,6 +1194,7 @@ function setupViewportEvents(): void {
   window.addEventListener("pointerup", () => (pressed = false));
   dom.addEventListener("dblclick", (ev) => {
     if (asmAnalyze.active) return;
+    if (measure.active) return;
     if (asm.active) return asm.doubleClick(ev);
     if (sketcher.active || state.mode.kind !== "idle" || measure.active || analyze.active) return;
     const p = viewer.pick(ev.clientX, ev.clientY, { faces: true });
@@ -1206,11 +1208,11 @@ function setupViewportEvents(): void {
 function handleClick(ev: PointerEvent): void {
   if (printPanel) return; // the part is shown as laid on the print bed: the tools of the part wait
   if (asmAnalyze.active) return void asmAnalyze.clickAt(ev.clientX, ev.clientY);
-  if (asm.active) return asm.click(ev);
   if (measure.active) {
     void measure.clickAt(ev.clientX, ev.clientY);
     return;
   }
+  if (asm.active) return asm.click(ev);
   if (analyze.active) {
     void analyze.clickAt(ev.clientX, ev.clientY);
     return;
@@ -2030,7 +2032,7 @@ function materialRow(volumeMm3: number): HTMLElement {
 
 
 function renderStatus(): void {
-  if (asm.active) return;
+  if (asm.active) return asm.renderStatus();
   const m = state.mode;
   const hints: Record<Mode["kind"], string> = {
     idle: "",
@@ -2046,7 +2048,7 @@ function renderStatus(): void {
     measure.stop();
     viewer.setSelection(state.sel);
   }
-  if (measure.active) hints.idle = "Click a face, an edge or a corner · click a second to measure between the two · click again to start over · Esc to leave";
+  if (measure.active) hints.idle = measure.hint();
   if (analyze.active && m.kind !== "idle") toggleAnalyze(false);
   if (analyze.active) hints.idle = "Click faces for the role chosen in the panel · Esc to leave";
   $("hint").replaceChildren(...hints[m.kind].split(" · ").filter(Boolean).map((t) => h("span", {}, t)));
@@ -2384,11 +2386,11 @@ function toggleHelp(on?: boolean): void {
 
 // ---------- measure tool ----------
 
+const partMeasure = partSource(viewer, kernel, () => state.result?.edges ?? []);
 const measure = new MeasureTool({
   viewer,
   host: $("viewport"),
-  kernel,
-  edges: () => state.result?.edges ?? [],
+  source: () => (asm.active ? asm.measureSource : partMeasure),
   onChange: () => {
     document.getElementById("measurebtn")?.classList.toggle("on", measure.active);
     renderStatus();
@@ -2396,11 +2398,14 @@ const measure = new MeasureTool({
 });
 
 function toggleMeasure(on = !measure.active): void {
-  if (on && (state.mode.kind !== "idle" || !state.result?.mesh)) return;
+  if (on && (asm.active ? !asm.asm?.instances.length : state.mode.kind !== "idle" || !state.result?.mesh)) return;
   if (on && analyze.active) analyze.stop();
   if (on) measure.start();
   else measure.stop();
-  viewer.setSelection(state.sel);
+  // In an assembly, no part stays selected (and the handle goes) while the tool measures.
+  if (on && asm.active) asm.clearForMeasure();
+  else if (asm.active) asm.render();
+  else viewer.setSelection(state.sel);
 }
 
 // ---------- analysis by finite elements ----------
@@ -2737,6 +2742,7 @@ async function settleInView(): Promise<void> {
   if (state.mode.kind === "sketch") finishSketch(true);
   else if (state.mode.kind !== "idle") cancelMode();
   if (measure.active) toggleMeasure(false);
+  measure.clearAids(); // rulers and grids belong to the view of one tab
   if (analyze.active) toggleAnalyze(false);
   if (asmAnalyze.active) asmAnalyze.stop();
   shapesOpen = false;
@@ -3361,6 +3367,7 @@ function setupKeyboard(): void {
     if (ev.key === "Escape" && document.getElementById("help")) return void toggleHelp(false);
     if (asm.active) {
       if (ev.key === "Escape" && asmAnalyze.active) return void toggleAnalyze(false);
+      if (ev.key === "Escape" && measure.active) return void (measure.escape() || toggleMeasure(false));
       if (ev.key === "Escape" && tour && asm.escapeFree) return void tour.close();
       if (key === "0") viewer.view("iso");
       else if (key === "1") viewer.view("front");
@@ -3371,7 +3378,7 @@ function setupKeyboard(): void {
     }
     const m = state.mode;
     if (ev.key === "Escape" && measure.active) {
-      toggleMeasure(false);
+      if (!measure.escape()) toggleMeasure(false);
       return;
     }
     if (ev.key === "Escape" && analyze.active) {
@@ -3819,6 +3826,9 @@ async function loadDefaultPart(announce = true, before?: (text: string) => void)
 const asm = new AssemblyUI({
   viewer,
   kernel,
+  measuring: () => measure.active,
+  toggleMeasure: () => toggleMeasure(),
+  measureHint: () => measure.hint(),
   toast,
   tb,
   currentPart: () => state.doc,
@@ -3920,6 +3930,8 @@ const asmAnalyze = new AsmAnalyzeTool({
     refAt: (x: number, y: number) => measure.refAt(x, y),
     clear: () => measure.clear(),
     result: () => measure.result(),
+    aids: () => measure.aids,
+    mode: () => measure.mode,
   },
   analyze: {
     toggle: toggleAnalyze,

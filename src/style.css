@@ -558,6 +558,22 @@ body.sketching #tools { display: none; }
 #measure-overlay .mdot { stroke: #fff; stroke-width: 1.5; }
 #measure-overlay .mdot.hover { fill: var(--accent); }
 #measure-overlay .mdot.pick { fill: var(--select); }
+#measure-overlay .medge { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+#measure-overlay .medge.hover { stroke: var(--accent); }
+#measure-overlay .medge.pick { stroke: var(--select); }
+/* Rulers and grids laid in the view (measure.ts): blue, so they read apart from the orange of a measurement. */
+#measure-overlay .rline { stroke: var(--accent); stroke-width: 2; }
+#measure-overlay .rtick { stroke: var(--accent); stroke-width: 1.2; }
+#measure-overlay .rend { fill: var(--accent); stroke: #fff; stroke-width: 1.5; }
+#measure-overlay .rchip { fill: #fff; stroke: var(--accent); stroke-width: 1.5; }
+#measure-overlay .rlabel { font-size: 10.5px; fill: var(--accent); font-variant-numeric: tabular-nums; paint-order: stroke; stroke: rgba(255, 255, 255, 0.85); stroke-width: 3px; }
+#measure-overlay .mruler.live { opacity: 0.75; }
+#measure-overlay .mgrid line { stroke: var(--accent); }
+#measure-overlay .mgrid .gminor { stroke-width: 0.6; opacity: 0.35; }
+#measure-overlay .mgrid .gmajor { stroke-width: 1; opacity: 0.6; }
+#measure-overlay .mgrid .gaxis { stroke-width: 1.6; opacity: 0.9; }
+#measure-overlay .glabel { font-size: 10.5px; fill: var(--accent); font-variant-numeric: tabular-nums; paint-order: stroke; stroke: rgba(255, 255, 255, 0.85); stroke-width: 3px; }
+#measure-overlay .gstep { font-weight: 600; }
 #measurepanel { position: absolute; left: 12px; top: 12px; width: 262px; border-radius: 12px; padding: 6px 8px 8px; font-size: 12px; background: var(--panel); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass); border: 1px solid rgba(255, 255, 255, 0.85); box-shadow: var(--shadow); animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 #measurepanel .mhead { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
 #measurepanel .mtitle { font-weight: 650; font-size: 12.5px; }
@@ -568,6 +584,10 @@ body.sketching #tools { display: none; }
 #measurepanel .mval { border: 0; background: transparent; font: inherit; font-variant-numeric: tabular-nums; height: 22px; padding: 0 6px; border-radius: 5px; cursor: copy; text-align: right; color: var(--text); }
 #measurepanel .mval:hover { background: var(--hover); }
 #measurepanel .mval.copied { background: var(--accent-soft); color: var(--accent); }
+#measurepanel .mmode { display: grid; grid-template-columns: repeat(3, 1fr); margin: 2px 0 6px; }
+#measurepanel .mstep { width: 64px; height: 22px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; font: inherit; text-align: right; font-variant-numeric: tabular-nums; }
+#measurepanel .mclear { margin-top: 6px; width: 100%; height: 26px; border: 1px solid var(--line); border-radius: 6px; background: var(--solid); cursor: pointer; font: inherit; }
+#measurepanel .mclear:hover { background: var(--hover); }
 #measurepanel .mnote { color: var(--muted); padding: 3px 2px; line-height: 1.35; }
 /* Analyze tool: the measure panel's look, a little wider for the fields */
 #fepanel { position: absolute; left: 12px; top: 12px; width: 296px; max-height: calc(100% - 24px); overflow-x: hidden; overflow-y: auto; border-radius: 12px; padding: 6px 8px 8px; font-size: 12px; background: var(--panel); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass); border: 1px solid rgba(255, 255, 255, 0.85); box-shadow: var(--shadow); animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }

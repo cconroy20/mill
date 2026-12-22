@@ -310,7 +310,7 @@ export function setupGizmo(): void {
     mk("Right", "Right view (3)", () => viewer.view("right")),
     h("span", { class: "vsep" }),
     // Measure, Analyze, Section and Render look at the model and change nothing.
-    h("button", { id: "measurebtn", title: "Measure distances, sizes and angles (M)", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); if (asm.active) asm.toggleMeasure(); else toggleMeasure(); } }, "Measure"),
+    h("button", { id: "measurebtn", title: "Measure distances, sizes and angles (M)", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleMeasure(); } }, "Measure"),
     h("button", { id: "analyzebtn", title: "Analyze the part or the assembly by finite elements: hold faces, load faces or set gravity, then see the bending and the stress (desktop app)", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleAnalyze(); } }, "Analyze"),
     h("button", { id: "sectionbtn", title: "Cut the view with a plane to see inside (the part is unchanged)", onclick: () => toggleSection() }, "Section"),
     h("button", { id: "renderbtn", title: "Quick render: the finished model with no edge lines, each part in the look of the chosen material, over a soft shadow", onclick: (ev: Event) => { (ev.currentTarget as HTMLElement).blur(); toggleQuickRender(); } }, "Render"),

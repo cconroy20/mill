@@ -49,10 +49,18 @@ import { inertiaTables, scaledTensor, shiftTensor, turnTensor } from "./massprop
 import type { Tensor6 } from "./massprops.ts";
 import type { AsmGroup, AsmInstance, AsmPattern, AsmRow, AsmPart, AsmStudySettings, AssemblyDocument, Box, ColorMode, LinkSeen, Quat, Repeat } from "./assembly.ts";
 import type { BuildResult, FaceMeta } from "./engine.ts";
+import { rotate as rotateByQuat } from "./assembly.ts";
+
+/** A point of a part, in the coordinates of the part, where the part is placed. */
+const placePoint = (p: V3, pos: V3, quat: Quat): V3 => {
+  const q = rotateByQuat(quat, p);
+  return [q[0] + pos[0], q[1] + pos[1], q[2] + pos[2]];
+};
 import { addPattern, dissolveCopy, evalPatterns, featuresStamp, meshSymmetry, patternsOf, removePattern, syncOppositeParts, updatePattern } from "./asmpattern.ts";
 import type { PatternSpec } from "./asmpattern.ts";
-import { findMateFace, mateValue, measureFaces, rangeOf, slotEnd, solveMates } from "./mates.ts";
-import type { FaceMeasure, Mate, MateEnd, MateGeom } from "./mates.ts";
+import { findMateFace, mateValue, rangeOf, slotEnd, solveMates } from "./mates.ts";
+import type { Mate, MateEnd, MateGeom } from "./mates.ts";
+import type { MeasureReply, MeasureSource, Ref as MeasureRef } from "./measure.ts";
 import type { Kernel, PartSheetRef, PlacedRef } from "./kernel.ts";
 import type { Clearance, Overlap, SplitStep } from "./asmkernel.ts";
 import { billOfMaterials, bomCSV } from "./bom.ts";
@@ -126,7 +134,7 @@ const MATE_TYPES: [MateMode, string][] = [
   ["screw", "Screw: two round faces, the screw and the nut. A turn slides the nut by the pitch"],
   ["rack", "Rack and pinion: a round face (pinion) and a flat face (rack). A turn slides the rack"],
 ];
-type Tool = "move" | "turn" | "mate" | "measure" | "insert" | "orient" | "mirror" | "axis";
+type Tool = "move" | "turn" | "mate" | "insert" | "orient" | "mirror" | "axis";
 
 /** An assembly put aside while another tab is in view: the document, its file, and its undo history. */
 export interface AsmSession {
@@ -166,6 +174,11 @@ function quatFromTo(a: V3, b: V3): Quat {
 export interface AsmDeps {
   viewer: Viewer;
   kernel: Kernel;
+  /** The Measure tool (measure.ts): whether it is on, and a switch for it. */
+  measuring(): boolean;
+  toggleMeasure(): void;
+  /** The words of the status line while the Measure tool is on. */
+  measureHint(): string;
   /**
    * A message at the bottom of the view; `working` for a message of work under way, which ends in dots that count up.
    * The function returned takes the message away, unless another message has taken its place.
@@ -375,8 +388,9 @@ export class AssemblyUI {
   /** While a group of parts is moved with the handle: the places the parts had when the drag began. */
   private moveBase: Map<string, { pos: V3; quat: Quat }> | null = null;
   tool: Tool = "move";
-  /** The last measurement between two faces (Measure tool). */
-  measured: { a: { inst: string; face: FaceMeta }; b: { inst: string; face: FaceMeta }; result: FaceMeasure } | null = null;
+  /** The picks of the Measure tool (measure.ts) and the entity under the pointer, while the tool measures the assembly. */
+  private measurePicks: MeasureRef[] = [];
+  private measureHover: MeasureRef | null = null;
   /** The mate shown in the panel, if any (then no part is selected). */
   selectedMate: string | null = null;
   /** Mates that are not met, with the reason. */
@@ -976,7 +990,7 @@ export class AssemblyUI {
     // A fixed part has no handle: its place is set by the typed numbers. A sub-assembly (or several rows selected)
     // has one handle, on its first shown part, which moves and turns every part inside as one unit.
     const unit = this.moveUnit();
-    const idle = this.tool !== "mate" && this.tool !== "measure" && !(this.explode > 0);
+    const idle = this.tool !== "mate" && !this.deps.measuring() && !(this.explode > 0);
     const handle = unit ? idle : inst && !inst.hidden && !inst.fixed && idle;
     v.setPlacedHandle(handle ? (unit ? unit.anchor.id : inst!.id) : null, this.tool === "turn" ? "rotate" : "translate", step, 15);
     this.paintFaces();
@@ -1063,8 +1077,12 @@ export class AssemblyUI {
       for (const f of this.hw.everyHole ? holesLike(faces, this.hoverFace.face) : [this.hoverFace.face]) marks.push(...this.mark(this.hoverFace.inst, f, COLORS.hover));
     }
     if ((this.tool === "orient" || this.tool === "mirror" || this.tool === "axis") && this.hoverFace) marks.push(...this.mark(this.hoverFace.inst, this.hoverFace.face, COLORS.hover));
-    if (this.tool === "mate" || this.tool === "measure") {
-      if (this.tool === "measure" && this.measured && !this.firstPick) for (const end of [this.measured.a, this.measured.b]) marks.push(...this.mark(end.inst, end.face, COLORS.select));
+    if (this.deps.measuring()) {
+      for (const r of this.measurePicks) if (r.kind === "face" && r.inst) marks.push(...this.mark(r.inst, this.facesOf(r.inst).find((f) => f.id === r.id), COLORS.select));
+      const hv = this.measureHover;
+      if (hv?.kind === "face" && hv.inst && !this.measurePicks.some((r) => r.kind === "face" && r.inst === hv.inst && r.id === hv.id)) marks.push(...this.mark(hv.inst, this.facesOf(hv.inst).find((f) => f.id === hv.id), COLORS.hover));
+    }
+    if (this.tool === "mate") {
       if (this.firstPick) marks.push(...this.mark(this.firstPick.inst, this.firstPick.face, COLORS.select));
       for (const pick of this.slidePicks) marks.push(...this.mark(pick.inst, pick.face, COLORS.select));
       // A mate needs its second face on another part; a measurement may stay on one part.
@@ -1248,33 +1266,142 @@ export class AssemblyUI {
     this.render();
   }
 
-  /** Measure tool: the first click takes a face, the second gives the distance and angle between the two. */
-  private measureClick(ev: PointerEvent | MouseEvent): void {
-    const hit = this.faceAt(ev);
-    if (!hit) return;
-    if (!hit.face.planar && !hit.face.axis) return void this.deps.toast("Pick a flat face, or a round face such as a hole or a pin");
-    if (!this.firstPick) {
-      this.firstPick = hit;
-      this.measured = null;
-    } else {
-      const first = this.firstPick;
-      this.firstPick = null;
-      const result = this.measureBetween(first.inst, first.face, hit.inst, hit.face);
-      if (result) this.measured = { a: first, b: hit, result };
-    }
-    this.paintFaces();
-    this.renderStatus();
-    this.renderInspector();
+  /**
+   * The assembly as a source for the Measure tool (measure.ts): faces, edges and corners of the placed parts, found
+   * on the full mesh of the part even where the view draws a box or a simpler mesh, and measured exactly by the
+   * kernel with each part in its place.
+   */
+  readonly measureSource: MeasureSource = {
+    refAt: (cx, cy) => this.measureRefAt(cx, cy),
+    measure: (refs) => this.measureRefs(refs),
+    select: (picks) => {
+      this.measurePicks = picks.slice();
+      this.paintFaces();
+      this.renderStatus();
+    },
+    hover: (ref) => {
+      this.measureHover = ref;
+      this.deps.viewer.setPlacedHighlight(null, []);
+      this.paintFaces();
+    },
+    edgePath: (ref) => (ref.kind === "edge" && ref.inst ? this.edgeWorld(ref.inst, ref.id) : null),
+    pointAt: (cx, cy) => {
+      const ref = this.measureRefAt(cx, cy);
+      if (ref?.kind === "vertex") return ref.p;
+      const v = this.deps.viewer;
+      const p = v.pickPlaced(cx, cy);
+      const pp = p && this.placedPart(p.id);
+      return (p && pp && v.pickPlacedMesh(cx, cy, p.id, pp.res.mesh!)?.point) || null;
+    },
+    planeAt: (cx, cy) => {
+      const v = this.deps.viewer;
+      const p = v.pickPlaced(cx, cy);
+      const pp = p && this.placedPart(p.id);
+      const hit = p && pp && v.pickPlacedMesh(cx, cy, p.id, pp.res.mesh!);
+      if (!p || !pp || !hit || hit.tri < 0) return null;
+      const mesh = pp.res.mesh!;
+      const g = mesh.faceGroups.find((q) => hit.tri * 3 >= q.start && hit.tri * 3 < q.start + q.count);
+      const f = g && pp.res.faces.find((q) => q.id === g.faceId);
+      if (!g || !f?.planar) return null;
+      const pts: V3[] = [];
+      for (let k = g.start; k < g.start + g.count; k++) {
+        const i = mesh.indices[k];
+        pts.push(placePoint([mesh.positions[3 * i], mesh.positions[3 * i + 1], mesh.positions[3 * i + 2]], pp.pos, pp.quat));
+      }
+      return { o: hit.point, n: rotateByQuat(pp.quat, f.n), pts };
+    },
+  };
+
+  /** The part of a placement, as built, and where the view draws the placement. */
+  private placedPart(inst: string): { res: BuildResult; pos: V3; quat: Quat; key: string } | null {
+    const i = this.asm?.instances.find((q) => q.id === inst);
+    const res = i && this.built.get(i.part)?.result;
+    const pose = i && this.deps.viewer.placedPose(inst);
+    return i && res?.mesh && pose ? { res, pos: pose.pos, quat: pose.quat as Quat, key: i.part } : null;
   }
 
-  /** Distance and angle between two faces of placed parts (flat faces, or the center lines of round faces). */
-  measureBetween(aInst: string, aFace: FaceMeta, bInst: string, bFace: FaceMeta): FaceMeasure | null {
-    const ia = this.asm?.instances.find((i) => i.id === aInst);
-    const ib = this.asm?.instances.find((i) => i.id === bInst);
-    const geom = (f: FaceMeta): MateGeom | null => (f.planar ? { kind: "plane", p: f.c, n: f.n } : f.axis ? { kind: "axis", p: f.axis.p, d: f.axis.d, r: f.axis.r } : null);
-    const ga = geom(aFace);
-    const gb = geom(bFace);
-    return ia && ib && ga && gb ? measureFaces(ga, gb, ia, ib) : null;
+  /** The points of an edge of a placed part, along the edge, in the coordinates of the assembly. */
+  private edgeWorld(inst: string, edgeId: number): V3[] | null {
+    const pp = this.placedPart(inst);
+    const g = pp?.res.mesh!.edgeGroups.find((q) => q.edgeId === edgeId);
+    if (!pp || !g) return null;
+    const L = pp.res.mesh!.lines;
+    const out: V3[] = [];
+    for (let k = g.start; k < g.start + g.count; k++) {
+      const p = placePoint([L[3 * k], L[3 * k + 1], L[3 * k + 2]], pp.pos, pp.quat);
+      const last = out[out.length - 1];
+      if (!last || Math.hypot(p[0] - last[0], p[1] - last[1], p[2] - last[2]) > 1e-9) out.push(p);
+    }
+    return out;
+  }
+
+  /**
+   * The corner, edge or face of a placed part under the pointer, nearest first in that order: a corner within 7
+   * pixels, then an edge within 7 pixels, of the part under the pointer, if no face of the part lies in front.
+   */
+  private measureRefAt(cx: number, cy: number): MeasureRef | null {
+    const v = this.deps.viewer;
+    const p = v.pickPlaced(cx, cy);
+    const pp = p && this.placedPart(p.id);
+    if (!p || !pp) return null;
+    const mesh = pp.res.mesh!;
+    const hit = v.pickPlacedMesh(cx, cy, p.id, mesh);
+    const r = v.dom.getBoundingClientRect();
+    const toCam = v.viewDirection();
+    const tol = 4 / v.pixelsPerUnit();
+    // A point behind the face under the pointer is hidden.
+    const seen = (q: V3) => !v.isClipped(q) && (!hit || (q[0] - hit.point[0]) * toCam[0] + (q[1] - hit.point[1]) * toCam[1] + (q[2] - hit.point[2]) * toCam[2] >= -tol);
+    const screen = (q: V3): [number, number] => {
+      const s = v.project(q);
+      return [r.left + s[0], r.top + s[1]];
+    };
+    const corners: { q: V3; d: number }[] = [];
+    for (const e of pp.res.edges) {
+      if (e.seam) continue;
+      for (const a of [e.a, e.b]) {
+        const q = placePoint(a, pp.pos, pp.quat);
+        const [sx, sy] = screen(q);
+        const d = Math.hypot(sx - cx, sy - cy);
+        if (d <= 7) corners.push({ q, d });
+      }
+    }
+    corners.sort((a, b) => a.d - b.d);
+    const corner = corners.find((c) => seen(c.q));
+    if (corner) return { kind: "vertex", p: corner.q, inst: p.id };
+    const seams = new Set(pp.res.edges.filter((e) => e.seam).map((e) => e.id));
+    const L = mesh.lines;
+    let best: { id: number; d: number } | null = null;
+    for (const g of mesh.edgeGroups) {
+      if (seams.has(g.edgeId)) continue;
+      for (let k = g.start; k < g.start + g.count; k += 2) {
+        const a = placePoint([L[3 * k], L[3 * k + 1], L[3 * k + 2]], pp.pos, pp.quat);
+        const b = placePoint([L[3 * k + 3], L[3 * k + 4], L[3 * k + 5]], pp.pos, pp.quat);
+        const [ax, ay] = screen(a);
+        const [bx, by] = screen(b);
+        const dx = bx - ax;
+        const dy = by - ay;
+        const l2 = dx * dx + dy * dy;
+        const t = Math.max(0, Math.min(1, l2 > 0 ? ((cx - ax) * dx + (cy - ay) * dy) / l2 : 0));
+        const d = Math.hypot(cx - (ax + t * dx), cy - (ay + t * dy));
+        if (d < 7 && (!best || d < best.d) && seen([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])])) best = { id: g.edgeId, d };
+      }
+    }
+    if (best) return { kind: "edge", id: best.id, inst: p.id };
+    if (!hit || hit.tri < 0) return null;
+    const g = mesh.faceGroups.find((q) => hit.tri * 3 >= q.start && hit.tri * 3 < q.start + q.count);
+    return g ? { kind: "face", id: g.faceId, inst: p.id } : null;
+  }
+
+  /** The exact measure of picks on placed parts, from the kernel; the parts are built first if their caches were dropped. */
+  private async measureRefs(refs: MeasureRef[]): Promise<MeasureReply> {
+    const asm = this.asm!;
+    const items = refs.map((ref) => {
+      const pp = ref.inst ? this.placedPart(ref.inst) : null;
+      if (!pp) throw new Error("The part is no longer shown");
+      return { key: pp.key, pos: pp.pos, quat: pp.quat, ref };
+    });
+    for (const key of new Set(items.map((i) => i.key))) await this.deps.kernel.buildPartMain(key, asm.parts.find((p) => p.id === key)!.doc.features);
+    return this.deps.kernel.asmMeasure(items);
   }
 
   /** Mirror: a click on a flat face mirrors the selected placement about the plane of the face. */
@@ -2955,10 +3082,17 @@ export class AssemblyUI {
     void this.rebuild();
   }
 
-  /** Measure, from the button under the view: between two faces of the parts. */
-  toggleMeasure(): void {
-    if (!this.asm?.instances.length) return;
-    this.setTool(this.tool === "measure" ? "move" : "measure");
+  /** Measure (measure.ts) starts on the assembly: no part is selected, and the panels of the parts list and the hardware close. */
+  clearForMeasure(): void {
+    this.setTool("move");
+    this.selectedMate = null;
+    this.showBom = false;
+    this.listReport = null;
+    this.showHardware = false;
+    this.showShapes = false;
+    this.measurePicks = [];
+    this.measureHover = null;
+    this.select(null);
   }
 
   setTool(tool: Tool): void {
@@ -2967,15 +3101,8 @@ export class AssemblyUI {
     this.firstPick = this.hoverFace = null;
     this.slidePicks = [];
     this.madeNote = null;
-    this.measured = null;
-    if (tool === "measure") {
-      this.selected = null;
-      this.selectedMate = null;
-      this.showBom = false;
-      this.listReport = null;
-      this.showHardware = false;
-      this.showShapes = false;
-    }
+    // Another tool of the assembly ends the Measure tool.
+    if (tool !== "move" && this.deps.measuring()) this.deps.toggleMeasure();
     if (tool === "insert") {
       this.selected = null;
       this.selectedMate = null;
@@ -4236,9 +4363,9 @@ export class AssemblyUI {
 
   /** The Part Info button: show or hide the panel of the selected part. The part stays selected. */
   toggleInfo(): void {
-    if (this.tool === "measure") {
+    if (this.deps.measuring()) {
       this.infoOpen = true;
-      this.setTool("move");
+      this.deps.toggleMeasure();
       return;
     }
     this.infoOpen = !this.infoOpen;
@@ -4530,7 +4657,6 @@ export class AssemblyUI {
   click(ev: PointerEvent | MouseEvent): void {
     if (this.tool === "mate") return this.mateClick(ev);
     if (this.tool === "insert") return this.insertClick(ev);
-    if (this.tool === "measure") return this.measureClick(ev);
     if (this.tool === "orient") return this.orientClick(ev);
     if (this.tool === "mirror") return this.mirrorClick(ev);
     if (this.tool === "axis") return this.axisClick(ev);
@@ -4540,7 +4666,7 @@ export class AssemblyUI {
   }
 
   doubleClick(ev: MouseEvent): void {
-    if (this.deps.viewer.handleBusy || this.tool === "mate" || this.tool === "measure" || this.tool === "insert" || this.tool === "orient" || this.tool === "mirror" || this.tool === "axis") return;
+    if (this.deps.viewer.handleBusy || this.deps.measuring() || this.tool === "mate" || this.tool === "insert" || this.tool === "orient" || this.tool === "mirror" || this.tool === "axis") return;
     const p = this.deps.viewer.pickPlaced(ev.clientX, ev.clientY);
     if (p) this.editPart(p.id);
   }
@@ -4558,7 +4684,7 @@ export class AssemblyUI {
 
   hover(ev: PointerEvent): void {
     const v = this.deps.viewer;
-    if (this.tool === "mate" || this.tool === "measure" || this.tool === "insert" || this.tool === "orient" || this.tool === "mirror" || this.tool === "axis") {
+    if (this.tool === "mate" || this.tool === "insert" || this.tool === "orient" || this.tool === "mirror" || this.tool === "axis") {
       const hit = this.faceAt(ev);
       // Orient takes flat faces only; Insert takes round faces only; Mate and Measure take both.
       this.hoverFace = hit && (this.tool === "axis" ? hit.face.axis : this.tool === "orient" || this.tool === "mirror" ? hit.face.planar : hit.face.axis || (hit.face.planar && this.tool !== "insert")) ? hit : null;
@@ -4577,8 +4703,8 @@ export class AssemblyUI {
     const k = ev.key.toLowerCase();
     if (ev.key === "Escape" && !$("menu").hidden) $("menu").hidden = true;
     else if (ev.key === "Escape" && this.printing) this.closePrint();
-    else if (ev.key === "Escape" && (this.tool === "measure" || this.tool === "insert" || this.tool === "orient" || this.tool === "mirror" || this.tool === "axis")) this.setTool("move");
-    else if (k === "m") this.setTool(this.tool === "measure" ? "move" : "measure");
+    else if (ev.key === "Escape" && (this.tool === "insert" || this.tool === "orient" || this.tool === "mirror" || this.tool === "axis")) this.setTool("move");
+    else if (k === "m") this.deps.toggleMeasure();
     else if (ev.key === "Escape" && this.tool === "mate") this.firstPick || this.slidePicks.length ? ((this.firstPick = null), (this.slidePicks = []), this.paintFaces(), this.renderStatus()) : this.setTool("move");
     else if (ev.key === "Escape" && this.showShapes) this.toggleShapes();
     else if (ev.key === "Escape" && this.showHardware) this.toggleHardware();
@@ -4601,7 +4727,7 @@ export class AssemblyUI {
 
   render(): void {
     if (!this.active) return;
-    document.getElementById("measurebtn")?.classList.toggle("on", this.tool === "measure");
+    document.getElementById("measurebtn")?.classList.toggle("on", this.deps.measuring());
     this.renderToolbar();
     this.renderHistory();
     this.renderTree();
@@ -4617,13 +4743,11 @@ export class AssemblyUI {
     this.renderStatus();
   }
 
-  private renderStatus(): void {
+  renderStatus(): void {
     if (!this.active) return;
     $("hint").textContent =
-      this.tool === "measure"
-        ? this.firstPick
-          ? "Now click the second face"
-          : "Measure: click two faces"
+      this.deps.measuring()
+        ? this.deps.measureHint()
         : this.tool === "axis"
         ? "Circular pattern: click a round face. The copies turn about its center line. Esc ends"
         : this.tool === "mirror"
@@ -4690,7 +4814,7 @@ export class AssemblyUI {
       tb("list", "Parts List", "The parts list: each distinct part with count, material and mass, and a CSV file of the list", () => this.toggleBom(), { active: this.showBom, disabled: !this.asm!.instances.length }),
       Object.assign(tb("palette", "Colors", "The colors of the parts. Each palette keeps the parts distinguishable with red-green color blindness. By kind: aluminum, stainless hardware and black bought parts. Clay: one gray, to show form. One color: all the parts in one color of the palette", () => this.toggleColors()), { id: "colorsbtn" }),
       sep(),
-      tb("info", "Part Info", "The panel of the selected part: size, volume, material, mass and place. Edit at the foot of the panel opens the part with the part tools (double-click, or Enter)", () => this.toggleInfo(), { active: has && this.infoOpen && this.tool !== "measure", disabled: !has }),
+      tb("info", "Part Info", "The panel of the selected part: size, volume, material, mass and place. Edit at the foot of the panel opens the part with the part tools (double-click, or Enter)", () => this.toggleInfo(), { active: has && this.infoOpen && !this.deps.measuring(), disabled: !has }),
     );
   }
 
@@ -5897,21 +6021,6 @@ export class AssemblyUI {
     el.classList.toggle("pinning", !!this.choosing);
     if (this.choosing) return this.renderLeaveOut(el);
     if (this.printing) return this.renderPrint(el);
-    if (this.tool === "measure") {
-      el.classList.add("show");
-      this.deps.viewer.rightInset = 272;
-      el.append(h("h3", { html: ICONS.measure }, h("span", {}, "Measure")));
-      el.append(h("button", { class: "insp-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => this.setTool("move") }, "✕"));
-      const m = this.measured;
-      if (m) {
-        const nameOf = (id: string) => asm.instances.find((i) => i.id === id)?.name ?? "";
-        el.append(h("div", { class: "note" }, m.a.inst === m.b.inst ? `Two faces of ${nameOf(m.a.inst)}` : `${nameOf(m.a.inst)} to ${nameOf(m.b.inst)}`));
-        el.append(h("div", { class: "field" }, h("label", {}, m.result.relation)));
-        if (m.result.distance !== undefined) el.append(h("div", { class: "field", "data-key": "m-distance" }, h("label", {}, "Distance"), h("b", {}, `${fmtLen(m.result.distance, 4)} ${getLengthUnit()}`)));
-        if (m.result.angle > 1e-9 || m.result.distance === undefined) el.append(h("div", { class: "field", "data-key": "m-angle" }, h("label", {}, "Angle"), h("b", {}, `${fmtNum(m.result.angle, 3)}°`)));
-      }
-      return;
-    }
     if (this.tool === "mate" && !asm.mates?.some((m) => m.id === this.selectedMate)) {
       el.classList.add("show");
       this.deps.viewer.rightInset = 272;

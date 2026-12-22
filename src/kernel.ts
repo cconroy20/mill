@@ -85,6 +85,7 @@ const BUSY_TASKS: Record<string, string> = {
   drawingCheck: "Checking the drawing",
   recognizeHoles: "Finding the holes",
   measure: "Measuring",
+  asmMeasure: "Measuring",
   flatPattern: "Unfolding the part",
   flatResult: "Unfolding the part",
   flatDXF: "Writing the flat pattern",
@@ -485,6 +486,10 @@ export class Kernel {
   }
   measure(refs: Ref[]): Promise<MeasureReply> {
     return this.call("measure", { refs });
+  }
+  /** Measure faces, edges and corners of placed parts of an assembly: each with the key of its part and its place. */
+  asmMeasure(items: { key: string; pos: [number, number, number]; quat: [number, number, number, number]; ref: Ref }[]): Promise<MeasureReply> {
+    return this.call("asmMeasure", { items });
   }
   /** The solid as last built, as a BREP file, and the place of each face id in its list of faces (fekernel.ts). */
   feInput(faceIds: number[]): Promise<{ brep: string; places: number[] }> {

@@ -1557,6 +1557,19 @@ export class Viewer {
   faceMeta(id: number): FaceMeta | undefined {
     return this.faces.get(id);
   }
+
+  /** The corners of the triangles of a face of the part, for the extent of a grid laid on the face. */
+  facePoints(id: number): V3[] {
+    const md = this.meshData;
+    const g = md?.faceGroups.find((q) => q.faceId === id);
+    if (!md || !g) return [];
+    const out: V3[] = [];
+    for (let k = g.start; k < g.start + g.count; k++) {
+      const i = md.indices[k];
+      out.push([md.positions[3 * i], md.positions[3 * i + 1], md.positions[3 * i + 2]]);
+    }
+    return out;
+  }
   edgeMeta(id: number): EdgeMeta | undefined {
     return this.edges.get(id);
   }
@@ -3163,6 +3176,44 @@ export class Viewer {
     this.movingUntil = moving;
     if (performance.now() < moving) this.applyDetail();
     return got;
+  }
+
+  /** Where a placed part is drawn (its place, moved apart in an exploded view), or null if it is not shown. */
+  placedPose(id: string): { pos: V3; quat: [number, number, number, number] } | null {
+    const o = this.placed.get(id);
+    if (!o) return null;
+    if (o.batch) return { pos: [...o.pos] as V3, quat: [...o.quat] as [number, number, number, number] };
+    o.group.updateMatrixWorld();
+    const p = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    o.group.matrixWorld.decompose(p, q, new THREE.Vector3());
+    return { pos: p.toArray() as V3, quat: [q.x, q.y, q.z, q.w] };
+  }
+
+  /**
+   * The triangle of the full mesh of a placed part under the pointer, and the point hit, in the coordinates of the
+   * assembly: for a part drawn as a box or with its simplified mesh, whose faces the drawing does not know.
+   */
+  private placedMeshes = new WeakMap<MeshData, THREE.Mesh>();
+  pickPlacedMesh(clientX: number, clientY: number, id: string, md: MeshData): { tri: number; point: V3 } | null {
+    const pose = this.placedPose(id);
+    if (!pose) return null;
+    let m = this.placedMeshes.get(md);
+    if (!m) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(md.positions, 3));
+      g.setIndex(new THREE.BufferAttribute(md.indices, 1));
+      g.computeBoundingSphere();
+      m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+      this.placedMeshes.set(md, m);
+    }
+    m.position.set(...pose.pos);
+    m.quaternion.set(...pose.quat);
+    m.updateMatrixWorld(true);
+    this.camera.updateMatrixWorld();
+    this.raycaster.setFromCamera(this.ndc(clientX, clientY), this.camera);
+    const hit = this.raycaster.intersectObject(m, false).find((q) => !this.clipped(q.point));
+    return hit ? { tri: hit.faceIndex ?? -1, point: hit.point.toArray() as V3 } : null;
   }
 
   /**

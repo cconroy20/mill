@@ -80,32 +80,90 @@ await step("Section cuts the assembly view, and a click passes through the part 
   assert.equal(await page.evaluate((f) => window.mill.viewer.pickPlaced(f.x, f.y)?.id ?? null, far), far.id);
 });
 
-await step("Measure gives the distance between faces of two parts", async () => {
+await step("Measure gives exact distances between faces, edges and corners of two parts", async () => {
   await place("Bar:1", [0, -16.5, 20]); // 12 above the plate top
   await page.click("#measurebtn"); await settle(200);
-  assert.equal(await st("a.tool"), "measure");
-  assert.match(await page.textContent("#hint"), /Measure: click two faces/);
-  // Bottom of the bar to top of the plate, through the tool's own entry point.
-  const res = await st(`(() => {
-    const bar = a.asm.instances[1], plate = a.asm.instances[0];
-    const fb = a.built.get(bar.part).result.faces.find((f) => f.planar && f.n[2] < -0.99);
-    const fp = a.built.get(plate.part).result.faces.find((f) => f.planar && f.n[2] > 0.99 && Math.abs(f.c[2] - 8) < 1e-6);
-    return a.measureBetween(bar.id, fb, plate.id, fp);
-  })()`);
-  assert.equal(res.relation, "Parallel faces");
-  assert.ok(Math.abs(res.distance - 12) < 1e-9);
-  // By clicks: the top of the bar, then the top of the plate (8 + 12 + 8 = 28 down to 8: 20 apart).
+  assert.ok(await st("m.measure.active()"));
+  assert.equal(await st("a.selected"), null, "no part stays selected");
+  assert.equal(await st("m.viewer.gizmoHelper?.visible ?? false"), false, "the move handle goes");
+  assert.match(await page.textContent("#hint"), /Click a face, an edge or a corner/);
+  const rows = () => page.evaluate(() => Object.fromEntries(window.mill.measure.result().rows.map((r) => [r.label, r.text])));
+  const done = () => page.waitForFunction(() => { const r = window.mill.measure.result(); return r.picks.length === 2 && (r.rows.length || r.error); }, null, { timeout: 30000 });
   const pt = (name, p) => page.evaluate(([name, p]) => { const m = window.mill; const i = m.asm.asm.instances.find((q) => q.name === name); const s = m.viewer.project([i.pos[0] + p[0], i.pos[1] + p[1], i.pos[2] + p[2]]); const r = m.viewer.dom.getBoundingClientRect(); return [r.left + s[0], r.top + s[1]]; }, [name, p]);
+  // The top of the bar, then the top of the plate (8 + 12 + 8 = 28 down to 8: 20 apart).
   const a1 = await pt("Bar:1", [-8, 0, 8]);
+  await page.mouse.move(a1[0], a1[1]); await settle(100);
   await page.mouse.click(a1[0], a1[1]); await settle(250);
-  assert.match(await page.textContent("#hint"), /second face/);
+  assert.equal((await st("m.measure.result().picks[0]")).kind, "face");
+  assert.match(await page.textContent("#hint"), /Click a second face, edge or corner/);
   const a2 = await pt("Sample Plate:1", [24, 2, 8]);
-  await page.mouse.click(a2[0], a2[1]); await settle(300);
-  assert.match(await page.textContent("#inspector"), /Bar:1 to Sample Plate:1/);
-  assert.match(await page.textContent('#inspector [data-key="m-distance"]'), /Distance\s*20 mm/);
+  await page.mouse.click(a2[0], a2[1]); await done();
+  const r = await page.evaluate(() => window.mill.measure.result());
+  assert.equal(r.error, "");
+  assert.notEqual(r.picks[0].inst, r.picks[1].inst, "the picks are on two parts");
+  assert.match((await rows()).distance, /^20(\.0+)? mm$/);
+  assert.match(await page.textContent("#measurepanel"), /20/);
+  assert.ok(await page.locator("#measure-overlay line.mline").count() >= 1, "a dimension line is drawn");
   await shot("asmcheck-2c-measure");
+  // A corner of the bar to a corner of the plate, through the refs the pointer finds, as exact numbers.
+  await page.evaluate(() => window.mill.measure.clear());
+  const corner = await page.evaluate(() => {
+    const m = window.mill; const i = m.asm.asm.instances.find((q) => q.name === "Bar:1");
+    const e = m.asm.built.get(i.part).result.edges.find((x) => !x.seam);
+    const pose = m.viewer.placedPose(i.id);
+    return { local: e.a, pose };
+  });
+  const cw = await page.evaluate(({ local, pose }) => { const [x, y, z, w] = pose.quat; const v = local; const cx = y * v[2] - z * v[1], cy = z * v[0] - x * v[2], cz = x * v[1] - y * v[0]; return [v[0] + 2 * (w * cx + y * cz - z * cy) + pose.pos[0], v[1] + 2 * (w * cy + z * cx - x * cz) + pose.pos[1], v[2] + 2 * (w * cz + x * cy - y * cx) + pose.pos[2]]; }, corner);
+  const barInst = await st('a.asm.instances.find((q) => q.name === "Bar:1").id');
+  const plateInst = await st('a.asm.instances.find((q) => q.name === "Sample Plate:1").id');
+  const pf = await st(`a.built.get(a.asm.instances.find((q) => q.name === "Sample Plate:1").part).result.faces.find((f) => f.planar && f.n[2] > 0.99 && Math.abs(f.c[2] - 8) < 1e-6).id`);
+  await page.evaluate(([p, inst]) => window.mill.measure.pick({ kind: "vertex", p, inst }), [cw, barInst]);
+  await page.evaluate(([id, inst]) => window.mill.measure.pick({ kind: "face", id, inst }), [pf, plateInst]);
+  await done();
+  const r2 = await page.evaluate(() => window.mill.measure.result());
+  assert.equal(r2.error, "");
+  // The corner is on the top or the bottom of the bar, 20 or 12 above the plate top (z = 8). The plate's face may end
+  // short of the corner across the plate, so the line runs to the nearest point of the face, which is not straight down.
+  const dz = cw[2] - 8;
+  assert.ok(Math.abs(dz) === 12 || Math.abs(dz) === 20, `corner at z ${cw[2]}`);
+  const line = r2.lines[0];
+  const len = Math.hypot(line.a[0] - line.b[0], line.a[1] - line.b[1], line.a[2] - line.b[2]);
+  assert.ok(Math.abs(line.a[2] - line.b[2] - dz) < 1e-6, "the line drops to the plate top");
+  assert.ok(Math.abs(Number(r2.rows.find((q) => q.label === "minimum distance").copy) - len) < 1e-3, `the distance is the length of the line: ${JSON.stringify(r2.rows)}`);
+  // The pointer on an edge of the bar finds the edge, which the overlay draws.
+  const edgeAt = await page.evaluate(() => {
+    const m = window.mill; const i = m.asm.asm.instances.find((q) => q.name === "Bar:1");
+    const res = m.asm.built.get(i.part).result; const pose = m.viewer.placedPose(i.id);
+    const rot = (v) => { const [x, y, z, w] = pose.quat; const cx = y * v[2] - z * v[1], cy = z * v[0] - x * v[2], cz = x * v[1] - y * v[0]; return [v[0] + 2 * (w * cx + y * cz - z * cy) + pose.pos[0], v[1] + 2 * (w * cy + z * cx - x * cz) + pose.pos[1], v[2] + 2 * (w * cz + x * cy - y * cx) + pose.pos[2]]; };
+    const r = m.viewer.dom.getBoundingClientRect();
+    for (const e of res.edges) {
+      if (e.seam || e.type !== "LINE") continue;
+      const s = m.viewer.project(rot(e.m));
+      const ref = m.measure.refAt(r.left + s[0], r.top + s[1]);
+      if (ref?.kind === "edge") return { x: r.left + s[0], y: r.top + s[1], ref };
+    }
+    return null;
+  });
+  assert.ok(edgeAt, "an edge of the bar is found under the pointer");
+  await page.evaluate(() => window.mill.measure.clear());
+  await page.mouse.move(edgeAt.x, edgeAt.y); await settle(150);
+  assert.equal(await page.locator("#measure-overlay polyline.medge.hover").count(), 1, "the edge under the pointer is drawn");
+  // A grid on the top of the bar and a ruler from the bar to the plate, in the assembly.
+  await page.click('#measurepanel .mmode [data-mode="grid"]'); await settle(100);
+  const top = await pt("Bar:1", [-8, 0, 8]);
+  await page.mouse.move(top[0], top[1]); await page.mouse.click(top[0], top[1]); await settle(200);
+  const grid = await page.evaluate(() => window.mill.measure.aids().find((x) => x.kind === "grid"));
+  assert.ok(grid && Math.abs(grid.o[2] - 28) < 1e-6, `a grid lies on the top of the bar (z 28): ${JSON.stringify(grid?.o)}`);
+  await page.click('#measurepanel .mmode [data-mode="ruler"]'); await settle(100);
+  await page.mouse.click(top[0], top[1]); await settle(150);
+  await page.mouse.click(a2[0], a2[1]); await settle(200);
+  const ruler = await page.evaluate(() => window.mill.measure.aids().find((x) => x.kind === "ruler"));
+  assert.ok(ruler && Math.abs(ruler.a[2] - 28) < 1e-6 && Math.abs(ruler.b[2] - 8) < 1e-6, `a ruler runs from the bar top to the plate top: ${JSON.stringify(ruler)}`);
+  await shot("asmcheck-2d-ruler");
+  await page.click('#measurepanel [data-key="clear-aids"]'); await settle(100);
   await page.keyboard.press("Escape"); await settle(200);
-  assert.equal(await st("a.tool"), "move");
+  assert.equal(await st("m.measure.active()"), false);
+  assert.equal(await page.locator("#measurepanel").count(), 0);
 });
 
 let stepText = "";
