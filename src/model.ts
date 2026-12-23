@@ -1186,7 +1186,7 @@ export interface DrawingSettings {
   revision: string;
   /** The revision block in the upper right corner of the sheet; empty leaves the block out. */
   revisions: DrawingRevision[];
-  /** The general notes in the lower left corner, one per line, numbered under NOTES, UNLESS OTHERWISE SPECIFIED. */
+  /** The general notes in the upper left (or upper right) corner, one per line, numbered under NOTES, UNLESS OTHERWISE SPECIFIED. */
   generalNotes: string;
   /** Text height of the general notes in mm; absent prints the notes at the height of the dimensions (TEXT_H). */
   noteTextH?: number;

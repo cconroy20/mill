@@ -2506,11 +2506,21 @@ function generalNoteLines(st: DrawingSettings, maxW: number): { lines: { x: numb
   return { lines, w, h: y + CAP * th };
 }
 
+/** The general notes stand in the upper left or the upper right corner of the first sheet, never elsewhere. */
+type NotesCorner = "ul" | "ur";
+
+/** The box of the general notes, w by h, in a top corner of the sheet: upper right goes under the revision block (top at `revY0`). */
+function notesBoxAt(corner: NotesCorner, w: number, h: number, sw: number, sh: number, revY0: number | null): Box {
+  const top = corner === "ur" && revY0 != null ? revY0 - 5 : sh - MARGIN;
+  const x0 = corner === "ul" ? MARGIN : sw - MARGIN - w;
+  return { x0, y0: top - h, x1: x0 + w, y1: top };
+}
+
 /**
  * The blocks of the sheet the views keep clear of: the title block with the parts list over it (lower right), the
- * revision block (upper right) and the general notes (lower left).
+ * revision block (upper right) and the general notes (upper left, or upper right under the revision block).
  */
-function sheetBlocks(meta: PartMeta, st: DrawingSettings, w: number, h: number): { title: Box; rev: Box | null; notes: Box | null } {
+function sheetBlocks(meta: PartMeta, st: DrawingSettings, w: number, h: number, corner: NotesCorner = "ul"): { title: Box; rev: Box | null; notes: Box | null } {
   const lstH = listHeight(meta, st, h);
   // A sheet that goes on a drawing (the sheet of a sub-assembly drawn on its own) has its parts list over its title block.
   if (meta.cont) return lstH ? { ...contBlocks(w), title: { x0: w - MARGIN - TB_W, y0: MARGIN, x1: w - MARGIN, y1: MARGIN + CONT_TB_H + lstH + LIST_GAP } } : contBlocks(w);
@@ -2520,7 +2530,7 @@ function sheetBlocks(meta: PartMeta, st: DrawingSettings, w: number, h: number):
   return {
     title: { x0: w - MARGIN - TB_W, y0: MARGIN, x1: w - MARGIN, y1: MARGIN + reserveH },
     rev: revH ? { x0: w - MARGIN - TB_W, y0: h - MARGIN - revH, x1: w - MARGIN, y1: h - MARGIN } : null,
-    notes: gn ? { x0: MARGIN, y0: MARGIN, x1: MARGIN + 2 * NOTE_PAD + gn.w, y1: MARGIN + 2 * NOTE_PAD + gn.h } : null,
+    notes: gn ? notesBoxAt(corner, gn.w + 2 * NOTE_PAD, gn.h + 2 * NOTE_PAD, w, h, revH ? h - MARGIN - revH : null) : null,
   };
 }
 const blockList = (b: ReturnType<typeof sheetBlocks>): Box[] => [b.title, ...(b.rev ? [b.rev] : []), ...(b.notes ? [b.notes] : [])];
@@ -3165,9 +3175,10 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     return (sd.walls?.length ? list.filter((h) => h === HOSTS[sd.axis][0]) : list)[0];
   };
   const cutHost: AnyView | undefined = !secName ? undefined : hostOf(sec!);
+  let notesCorner: NotesCorner = "ul";
   const blocksOf = (k: number, w: number, h: number, notes: boolean) => {
     if (k) return contBlocks(w);
-    const b = sheetBlocks(meta, st, w, h);
+    const b = sheetBlocks(meta, st, w, h, notesCorner);
     return notes ? b : { ...b, notes: null };
   };
   const depthCache = new Map<number, Depths>();
@@ -3257,7 +3268,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
    */
   const isoSpotAt = (sh: { w: number; h: number }, q: number, notes: boolean): { box: Box; foot: V2[] } | null => {
     const bI = boxOf(isoVis);
-    const bl = sheetBlocks(meta, st, sh.w, sh.h);
+    const bl = sheetBlocks(meta, st, sh.w, sh.h, notesCorner);
     const foot = growConvex(isoHull.map((p): V2 => [p[0] * q, p[1] * q]), isoMx, isoMy);
     const area: Box = { x0: MARGIN + PAD, y0: MARGIN + PAD, x1: sh.w - MARGIN - PAD, y1: sh.h - MARGIN - PAD };
     const fb = { x0: Math.min(...foot.map((p) => p[0])), x1: Math.max(...foot.map((p) => p[0])), y0: Math.min(...foot.map((p) => p[1])), y1: Math.max(...foot.map((p) => p[1])) };
@@ -3295,15 +3306,25 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
   if (!spread) throw new Error("The part is too large for a drawing sheet");
   const { sheetOf, plans } = spread;
   const membersOf = (k: number) => drawn.filter((v) => sheetOf[v] === k);
-  // The general notes take the lower left corner of the first sheet when the views at this scale leave the corner
-  // free; otherwise they go into the free space nearest the corner once the views are drawn. Notes never cost the
-  // views a scale.
+  // The general notes take the upper left corner of the first sheet when the views at this scale leave the corner
+  // free, else the upper right corner under the revision block; otherwise they go into the free space nearest a top
+  // corner once the views are drawn. Notes never cost the views a scale.
   const { scale: s, sheet } = plans[0];
-  const blocks = sheetBlocks(meta, st, sheet.w, sheet.h);
+  let blocks = sheetBlocks(meta, st, sheet.w, sheet.h);
   if (blocks.notes) {
-    const withNotes = plans[0].fits && (!isoMain || isoSpotAt(sheet, s, true)) ? arrangeSheet(0, sheet, s, membersOf(0), false, true) : null;
-    if (withNotes) plans[0] = withNotes;
-    else blocks.notes = null;
+    let withNotes: Plan | null = null;
+    for (const corner of ["ul", "ur"] as const) {
+      notesCorner = corner;
+      withNotes = plans[0].fits && (!isoMain || isoSpotAt(sheet, s, true)) ? arrangeSheet(0, sheet, s, membersOf(0), false, true) : null;
+      if (withNotes) break;
+    }
+    if (withNotes) {
+      plans[0] = withNotes;
+      blocks = sheetBlocks(meta, st, sheet.w, sheet.h, notesCorner);
+    } else {
+      notesCorner = "ul";
+      blocks.notes = null;
+    }
   }
   const dp = depthsAt(s);
 
@@ -3792,9 +3813,10 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       const g = generalNoteLines(st, Math.min(maxW, gnMaxW))!;
       const w = g.w + 2 * NOTE_PAD;
       const h = g.h + 2 * NOTE_PAD;
-      // Nearest the lower left corner, or right above the title block (and the parts list), flush with the border.
-      const above: V2 = [blocks.title.x1 + M - (w + 2 * M), blocks.title.y1 + 5 - M];
-      const spot = space.find(w + 2 * M, h + 2 * M, { x0: border.x0 - M, y0: border.y0 - M, x1: border.x1 + M, y1: border.y1 + M }, (x, y) => Math.min(Math.hypot(x - (MARGIN - M), y - (MARGIN - M)), Math.hypot(x - above[0], y - above[1])) / 1000);
+      // Nearest the upper left corner, or the upper right corner under the revision block, flush with the border.
+      const ul = notesBoxAt("ul", w, h, sheet.w, sheet.h, blocks.rev?.y0 ?? null);
+      const ur = notesBoxAt("ur", w, h, sheet.w, sheet.h, blocks.rev?.y0 ?? null);
+      const spot = space.find(w + 2 * M, h + 2 * M, { x0: border.x0 - M, y0: border.y0 - M, x1: border.x1 + M, y1: border.y1 + M }, (x, y) => Math.min(Math.hypot(x - (ul.x0 - M), y - (ul.y0 - M)), Math.hypot(x - (ur.x0 - M), y - (ur.y0 - M))) / 1000);
       if (!spot) continue;
       const box = { x0: spot.x + M, y0: spot.y + M, x1: spot.x + M + w, y1: spot.y + M + h };
       if (!best || (spot.clear && !best.clear)) best = { box, g, clear: spot.clear };
