@@ -159,6 +159,8 @@ export interface AsmStudySettings {
   ref?: string;
   size?: number | null;
   gap?: string;
+  /** Rigid parts this close (mm) or closer move as one body; empty or absent: the gap. */
+  rigidGap?: string;
   /** A study of the natural frequencies (else of loads and heat), the number of modes to find and the fineness of the mesh. */
   kind?: "loads" | "modes";
   modes?: string;

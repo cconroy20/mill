@@ -49,6 +49,8 @@ export interface AsmAnalyzeDeps extends StudyDeps {
     box(): { min: V3; max: V3 } | null;
     /** The faces of a placement as built, or none while the part is not built. */
     facesOf(inst: string): FaceMeta[];
+    /** The groups of placements that touch, directly or through others, within the gap: a group for each, -1 for one not built. */
+    touchGroups(insts: string[], gap: number): number[];
     /** The setup of the study the assembly keeps, and a new setup to keep. */
     saved(): AsmStudySettings | undefined;
     save(s: AsmStudySettings): void;
@@ -66,18 +68,21 @@ const GAP = "0.05";
 const SOFT = /rubber|elastomer|epdm|silicone|sponge|felt|foam|neoprene|urethane|viton|nitrile|fkm/i;
 /** Bought parts that carry no load: cables, glands, connectors. */
 const LIMP = /cable|harness|lead|wire|placeholder|gland|connector|plug/i;
+/** Soft parts that fill a gap rather than carry a load, by name or material: thermal pads, gaskets, seals, tape. */
+const FILLER = /thermal|gap pad|gap filler|gasket|seal|tape|o-?ring|wiper/i;
 
 /**
  * The role a part starts with: hardware is left out (the bond where parts touch stands for the screws); a bought soft
- * part (a rubber mount) is a spring and a made soft part (a seal) is left out; cables and the like are left out; other
- * bought parts are rigid; a part whose material has a modulus is elastic; the rest is left out.
+ * part (a rubber mount) is a spring, but a soft part that fills a gap (a thermal pad, a gasket) and a made soft part
+ * (a seal) are left out; cables and the like are left out; other bought parts are rigid; a part whose material has a
+ * modulus is elastic; the rest is left out.
  */
 export function defaultRole(p: Pick<StudyPart, "name" | "kind" | "material">): PartRole {
   if (p.kind === "hardware") return "out";
   const mat = p.material?.name ?? "";
   const entry = MATERIAL_LIBRARY.flatMap((c) => c.materials.map((m) => ({ ...m, category: c.category }))).find((m) => m.name === mat);
   const soft = SOFT.test(mat) || entry?.category === "Elastomers";
-  if (soft) return p.kind === "purchased" ? "spring" : "out";
+  if (soft) return p.kind === "purchased" && !FILLER.test(`${p.name} ${mat}`) ? "spring" : "out";
   if (p.kind === "purchased") return LIMP.test(p.name) ? "out" : "rigid";
   return entry?.modulus ? "solid" : "out";
 }
@@ -95,8 +100,14 @@ export class AsmAnalyzeTool extends StudyTool<string> {
   /** The part whose fields are open in the list. */
   private openPart: string | null = null;
   private gap = GAP;
+  /** The distance within which rigid parts move as one, mm, as typed: empty for the gap. */
+  private rigidGap = "";
   private hoverMark: { inst: string; face: FaceMeta | null; color: string } | null = null;
   private notice = "";
+  /** The parts that the last solve found held by nothing, before it meshed them. */
+  private loose: string[] = [];
+  /** The spring whose stiffness the setup still needs, as the last look at the setup found it. */
+  private springToFix: string | null = null;
   /** The setup as the assembly keeps it: what the panel cannot show (parts hidden or not built) is kept as read. */
   private kept: Required<Pick<AsmStudySettings, "parts" | "faces">> = { parts: [], faces: [] };
   /** The setup last kept, as text: a change to the setup is kept with the assembly. */
@@ -156,6 +167,7 @@ export class AsmAnalyzeTool extends StudyTool<string> {
     this.ref = saved.ref ?? STUDY_START.ref;
     this.size = typeof saved.size === "number" && saved.size > 0 ? saved.size : null;
     this.gap = saved.gap ?? GAP;
+    this.rigidGap = saved.rigidGap ?? "";
     this.kind = saved.kind === "modes" ? "modes" : "loads";
     this.role = "hold";
     this.modeCount = typeof saved.modes === "string" ? saved.modes : STUDY_START.modes;
@@ -215,6 +227,7 @@ export class AsmAnalyzeTool extends StudyTool<string> {
     if (this.ref !== STUDY_START.ref) s.ref = this.ref;
     if (this.size !== null) s.size = this.size;
     if (this.gap !== GAP) s.gap = this.gap;
+    if (this.rigidGap.trim()) s.rigidGap = this.rigidGap;
     if (this.kind === "modes") s.kind = "modes";
     if (this.modeCount !== STUDY_START.modes) s.modes = this.modeCount;
     if (this.meshLevel !== "standard") s.mesh = this.meshLevel;
@@ -308,12 +321,22 @@ export class AsmAnalyzeTool extends StudyTool<string> {
 
   /** Give a part a role; faces of its placements that the role does not allow leave the study. */
   setRole(partId: string, role: PartRole): void {
-    const part = this.parts().find((p) => p.id === partId);
-    if (!part) return;
-    part.s.role = role;
-    const mine = new Set(part.placements.map((q) => q.id));
+    this.setRoles([partId], role);
+  }
+
+  /** Give parts one role, as setRole does. */
+  private setRoles(partIds: string[], role: PartRole): void {
+    const ids = new Set(partIds);
+    const mine = new Set<string>();
+    for (const part of this.parts()) {
+      if (!ids.has(part.id)) continue;
+      part.s.role = role;
+      for (const q of part.placements) mine.add(q.id);
+    }
+    if (!mine.size) return;
     for (const [r, set] of Object.entries(this.faces) as [Role, Set<string>][])
       for (const key of [...set]) if (mine.has(this.faceOf.get(key)!.inst) && !this.allowed(role, r)) set.delete(key);
+    this.loose = [];
     this.notice = "";
     this.error = "";
     this.paintFaces();
@@ -358,7 +381,9 @@ export class AsmAnalyzeTool extends StudyTool<string> {
     const modes = this.kind === "modes";
     // The mass is needed for gravity and for the modes.
     const needs = modes ? "The modes need" : mech && this.gravity ? "Gravity needs" : "";
+    this.springToFix = null;
     if (!(num(this.gap) >= 0)) return "Enter the distance at which parts touch.";
+    if (this.rigidGap.trim() && !(num(this.rigidGap) >= 0)) return "Enter the distance within which rigid parts join, or clear the field.";
     for (const p of parts) {
       const s = p.s;
       if (s.role === "solid") {
@@ -370,9 +395,69 @@ export class AsmAnalyzeTool extends StudyTool<string> {
         if (thermal && mech && !(num(s.cte) >= 0)) return `Enter the thermal expansion of ${p.name}.`;
       }
       if (s.role === "rigid" && needs && !(num(s.mass) >= 0) && !(num(s.density) > 0)) return `${needs} the mass of ${p.name}.`;
-      if (s.role === "spring" && mech && !(num(s.axial) > 0 && num(s.shear) > 0) && !(num(s.E) > 0)) return `Enter the stiffness of the spring ${p.name}.`;
+      if (s.role === "spring" && mech && !(num(s.axial) > 0 && num(s.shear) > 0) && !(num(s.E) > 0)) {
+        this.springToFix = p.id;
+        return `Enter the stiffness of the spring ${p.name} (open the part's row in the list), or leave the part out.`;
+      }
     }
     return "";
+  }
+
+  /** The distance within which rigid parts move as one, mm: at least the gap. */
+  private rigidGapValue(): number {
+    const g = num(this.gap);
+    return this.rigidGap.trim() && num(this.rigidGap) > g ? num(this.rigidGap) : g;
+  }
+
+  protected fixOf(note: "missing" | "error"): { label: string; title: string; run: () => void } | null {
+    if (note === "error") {
+      const loose = this.loose;
+      return loose.length ? { label: "leave out", title: loose.length === 1 ? "Leave this part out of the study" : "Leave these parts out of the study", run: () => this.setRoles(loose, "out") } : null;
+    }
+    this.springToFix = null;
+    this.missing();
+    const id = this.springToFix;
+    return id ? { label: "leave out", title: "Leave this part out of the study", run: () => this.setRoles([id], "out") } : null;
+  }
+
+  /**
+   * Each part must reach a held face through the parts it touches, or nothing holds it. The solve finds that too, but
+   * only after the parts are meshed, which can take minutes; this looks at the meshes shown and takes a second. A
+   * spring counts as held, since one that touches parts on one side only is held on the other.
+   */
+  private checkHeld(parts: (StudyPart & { s: PartSettings })[]): void {
+    const places = parts.flatMap((p) => p.placements.map((q) => ({ inst: q.id, part: p })));
+    const groups = this.d.asm.touchGroups(places.map((q) => q.inst), num(this.gap));
+    // Rigid parts within the larger distance for rigid parts join too: their groups merge.
+    const rigidGap = this.rigidGapValue();
+    if (rigidGap > num(this.gap)) {
+      const rigid = places.flatMap((q, k) => (q.part.s.role === "rigid" ? [k] : []));
+      const sub = this.d.asm.touchGroups(rigid.map((k) => places[k].inst), rigidGap);
+      const up = new Map<number, number>();
+      const find = (g: number): number => (up.has(g) ? find(up.get(g)!) : g);
+      const first = new Map<number, number>();
+      rigid.forEach((k, n) => {
+        if (sub[n] < 0 || groups[k] < 0) return;
+        const other = first.get(sub[n]);
+        if (other === undefined) first.set(sub[n], groups[k]);
+        else if (find(other) !== find(groups[k])) up.set(find(groups[k]), find(other));
+      });
+      for (let k = 0; k < groups.length; k++) if (groups[k] >= 0) groups[k] = find(groups[k]);
+    }
+    const heldInsts = new Set([...this.faces.hold].map((key) => this.faceOf.get(key)?.inst));
+    const held = new Set<number>();
+    places.forEach((q, k) => {
+      if (heldInsts.has(q.inst) || q.part.s.role === "spring") held.add(groups[k]);
+    });
+    const loose = [...new Set(places.filter((_, k) => groups[k] >= 0 && !held.has(groups[k])).map((q) => q.part))];
+    this.loose = loose.map((p) => p.id);
+    if (!loose.length) return;
+    const names = loose.map((p) => p.name);
+    // Names with commas in them are kept apart by semicolons.
+    const sep = names.some((n) => n.includes(",")) ? "; " : ", ";
+    const list = names.length > 3 ? `${names.slice(0, 3).join(sep)} and ${names.length - 3} more` : names.join(sep);
+    const one = loose.length === 1;
+    throw new Error(`Nothing holds ${list}. ${one ? "The part touches" : "These parts touch"} no part that reaches a held face. Hold a face of ${one ? "the part" : "one of the parts"}, or leave ${one ? "the part" : "the parts"} out.`);
   }
 
   /** A note on the last click in the view, such as a face of a part left out. */
@@ -448,12 +533,21 @@ export class AsmAnalyzeTool extends StudyTool<string> {
         if (!(num(s.axial) > 0)) sub.append(f("Young's modulus, GPa", "E", "Young's modulus of the spring's material, GPa, for the stiffness when none is given"));
       }
     }
-    return [...this.partRoleRows(), list, this.line("parts touch within, mm", this.field(this.gap, (v) => (this.gap = v), "Parts this close or closer touch: they are bonded, carried or joined there"))];
+    const rigidField = this.field(this.rigidGap, (v) => (this.rigidGap = v), "Rigid parts this close or closer move as one body, as a camera on a rotator does where the envelopes keep a clearance. Elastic parts still bond within the distance above. Empty: the distance above");
+    rigidField.placeholder = "same";
+    return [
+      ...this.partRoleRows(),
+      list,
+      this.line("parts touch within, mm", this.field(this.gap, (v) => (this.gap = v), "Parts this close or closer touch: they are bonded, carried or joined there")),
+      this.line("rigid parts join within, mm", rigidField),
+    ];
   }
 
   protected async run(): Promise<ShownResult> {
     const parts = this.studied();
     const t0 = performance.now();
+    this.loose = [];
+    if (this.mech) this.checkHeld(parts);
     await this.d.asm.prepare(parts.map((p) => p.id));
     // The faces of the study, part by part.
     const instPart = new Map<string, number>();
@@ -504,6 +598,7 @@ export class AsmAnalyzeTool extends StudyTool<string> {
       }),
       placements,
       gap: num(this.gap),
+      rigidGap: this.rigidGapValue(),
       gravity: this.gravityVector(),
       fixed: mech ? list(f.hold) : [],
       loads: !modes && mech && f.load.size && this.force.some((x) => x !== 0) ? [{ faces: list(f.load), force: this.force.slice() as V3 }] : [],
@@ -543,8 +638,9 @@ export class AsmAnalyzeTool extends StudyTool<string> {
   }
 
   /** Settings for the tests and for Claude: also the role and the values of a part, and the distance at which parts touch. */
-  set(o: Parameters<StudyTool<string>["set"]>[0] & { gap?: number; part?: { id: string; role?: PartRole; E?: number; nu?: number; density?: number; conductivity?: number; expansion?: number; mass?: number; axial?: number; shear?: number } }): void {
+  set(o: Parameters<StudyTool<string>["set"]>[0] & { gap?: number; rigidGap?: number | null; part?: { id: string; role?: PartRole; E?: number; nu?: number; density?: number; conductivity?: number; expansion?: number; mass?: number; axial?: number; shear?: number } }): void {
     if (o.gap !== undefined) this.gap = String(o.gap);
+    if (o.rigidGap !== undefined) this.rigidGap = o.rigidGap === null ? "" : String(o.rigidGap);
     if (o.part) {
       this.parts();
       const s = this.settings.get(o.part.id);

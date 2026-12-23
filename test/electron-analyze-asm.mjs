@@ -134,6 +134,45 @@ assert.deepEqual([keptModes.kind, keptModes.modes, keptModes.mesh], ["modes", "4
 if (process.env.MILL_SHOT) await page.screenshot({ path: process.env.MILL_SHOT.replace(/\.png$/, "-modes.png") });
 console.log(`the assembly's lowest modes: ${md.f.map((x) => x.toFixed(1)).join(", ")} Hz, ${((Date.now() - t1) / 1000).toFixed(1)} s`);
 await page.evaluate(() => window.mill.analyze.toggle(false));
+
+// A part that touches nothing held is found before the parts are meshed, and one click leaves it out. A thermal pad
+// starts out of the study: it fills a gap and carries no load. A rigid cap 0.3 mm above the rigid block joins the block
+// only when rigid parts join within more than 0.3 mm.
+const stray = { ...model, name: "stray", study: keptModes,
+  parts: [...model.parts,
+    { id: "pStray", name: "Stray", doc: solid("Stray", 20, 20, 10, { name: "Steel 1018", density: 7.87 }) },
+    { id: "pTherm", name: "Thermal pad", purchased: true, doc: solid("Thermal pad", 20, 20, 1, { name: "Silicone gap pad", density: 3 }) },
+    { id: "pCap", name: "Cap", purchased: true, doc: solid("Cap", 20, 20, 5, { name: "Steel 1018", density: 7.87 }) }],
+  instances: [...model.instances,
+    { id: "stray", part: "pStray", name: "Stray", pos: [0, 100, 0], quat: Q },
+    { id: "therm", part: "pTherm", name: "Thermal pad", pos: [-50, 0, 10], quat: Q },
+    { id: "cap", part: "pCap", name: "Cap", pos: [110, 0, 10.3], quat: Q }] };
+await page.evaluate((text) => window.mill.runCommand("open-document", { name: "stray.millasm", text, path: null }), JSON.stringify(stray));
+await page.waitForFunction(() => window.mill.asm.active && window.mill.asm.asm.name === "stray" && window.mill.asm.built.size === 6, null, { timeout: 60000 });
+await page.evaluate(() => window.mill.analyze.toggle(true));
+await page.waitForSelector("#fepanel");
+const roles2 = await page.evaluate(() => Object.fromEntries(window.mill.analyze.asm.parts().map((p) => [p.name, p.role])));
+assert.deepEqual([roles2.Stray, roles2["Thermal pad"], roles2.Cap], ["solid", "out", "rigid"], "the stray part is elastic, the thermal pad out, the cap rigid");
+await page.evaluate(() => window.mill.analyze.asm.set({ rigidGap: 0.5 }));
+const t2 = Date.now();
+await page.evaluate(() => window.mill.analyze.asm.solve());
+const loose = await page.evaluate(() => ({ error: window.mill.analyze.asm.state().error, fix: document.querySelector("#fepanel .feerror .felink")?.textContent }));
+assert.match(loose.error, /^Nothing holds Stray\. The part touches no part/, "the stray part is found");
+assert.equal(loose.fix, "leave out");
+assert.ok(Date.now() - t2 < 5000, "found before the meshing");
+await page.click("#fepanel .feerror .felink");
+const after = await page.evaluate(() => ({ role: window.mill.analyze.asm.parts().find((p) => p.name === "Stray").role, s: window.mill.analyze.asm.state() }));
+assert.deepEqual([after.role, after.s.error, after.s.missing], ["out", "", ""], "the stray part left out, the study complete");
+console.log(`a part held by nothing found in ${((Date.now() - t2) / 1000).toFixed(1)} s`);
+const joined = async () => {
+  await page.evaluate(() => window.mill.analyze.asm.solve());
+  return page.evaluate(() => { const s = window.mill.analyze.asm.state(); return { error: s.error, bodies: s.result?.model?.bodies }; });
+};
+assert.deepEqual(await joined(), { error: "", bodies: 1 }, "within 0.5 mm the cap and the block move as one body");
+assert.equal((await page.evaluate(() => window.mill.asm.asm.study)).rigidGap, "0.5", "the distance for rigid parts kept");
+await page.evaluate(() => window.mill.analyze.asm.set({ rigidGap: null }));
+assert.match((await joined()).error, /^Nothing holds Cap/, "within 0.05 mm the cap is held by nothing");
+await page.evaluate(() => window.mill.analyze.toggle(false));
 assert.deepEqual(errors, [], "console errors");
 await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1; });
 await Promise.race([app.close(), new Promise((r) => setTimeout(r, 10000))]).catch(() => {});

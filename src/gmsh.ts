@@ -17,7 +17,10 @@ function run(exe: string, args: string[], opts: { cwd?: string; timeout: number 
   return new Promise((resolve, reject) => {
     execFile(exe, args, { cwd: opts.cwd, timeout: opts.timeout, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
       if (err) {
-        const tail = `${stdout}\n${stderr}`.trim().split("\n").filter((l) => /error|Error/.test(l)).slice(-3).join("; ");
+        // gmsh ends with a summary ("2 errors", "Check the full log", a rule): the errors themselves come before it.
+        const lines = `${stdout}\n${stderr}`.trim().split("\n").filter((l) => /error|Error/.test(l));
+        const real = lines.filter((l) => !/\d+ errors?$|full log|-{6}/.test(l));
+        const tail = (real.length ? real.slice(0, 3) : lines.slice(-3)).map((l) => l.replace(/^Error\s*:\s*/, "")).join("; ");
         reject(Object.assign(err, { tail }));
       } else resolve(`${stdout}\n${stderr}`);
     });
@@ -76,27 +79,37 @@ export async function meshWithGmsh(brep: string, size: number, opts: { timeout?:
   const dir = await mkdtemp(join(tmpdir(), "mill-fe-"));
   try {
     await writeFile(join(dir, "part.brep"), brep);
-    const geo = [
-      'SetFactory("OpenCASCADE");',
-      'Merge "part.brep";',
-      `Mesh.MeshSizeMax = ${size};`,
-      `Mesh.MeshSizeMin = ${opts.min ?? size / 50};`,
-      // Twelve elements around a full circle of a curved face.
-      "Mesh.MeshSizeFromCurvature = 12;",
-      "Mesh.ElementOrder = 2;",
-      // Curved second-order elements can fold where the mesh is coarse on a tight curve; gmsh straightens those.
-      "Mesh.HighOrderOptimize = 2;",
-      "Mesh.Optimize = 1;",
-      "Mesh.SaveAll = 1;",
-      "Mesh.MshFileVersion = 2.2;",
-      "Mesh.Binary = 0;",
-      "General.Verbosity = 2;",
-      "Mesh 3;",
-      'Save "part.msh";',
-    ].join("\n");
-    await writeFile(join(dir, "part.geo"), geo);
-    try {
+    // straight: second-order elements with their middle nodes on the straight edges, for a part whose curved elements
+    // gmsh cannot unfold.
+    const geo = (straight: boolean) =>
+      [
+        'SetFactory("OpenCASCADE");',
+        'Merge "part.brep";',
+        `Mesh.MeshSizeMax = ${size};`,
+        `Mesh.MeshSizeMin = ${opts.min ?? size / 50};`,
+        // Twelve elements around a full circle of a curved face.
+        "Mesh.MeshSizeFromCurvature = 12;",
+        "Mesh.ElementOrder = 2;",
+        // Curved second-order elements can fold where the mesh is coarse on a tight curve; gmsh straightens those.
+        straight ? "Mesh.SecondOrderLinear = 1;" : "Mesh.HighOrderOptimize = 2;",
+        "Mesh.Optimize = 1;",
+        "Mesh.SaveAll = 1;",
+        "Mesh.MshFileVersion = 2.2;",
+        "Mesh.Binary = 0;",
+        "General.Verbosity = 2;",
+        "Mesh 3;",
+        'Save "part.msh";',
+      ].join("\n");
+    const mesh = async (straight: boolean) => {
+      await writeFile(join(dir, "part.geo"), geo(straight));
       await run(exe, ["part.geo", "-nopopup", "-"], { cwd: dir, timeout: opts.timeout ?? 10 * 60000 });
+    };
+    try {
+      await mesh(false).catch(async (err: any) => {
+        // Where gmsh cannot unfold the curved elements, the part is meshed again with straight ones.
+        if (err.killed || !/ScaledJac|Optimization failed|negative|invalid/i.test(err.tail ?? "")) throw err;
+        await mesh(true);
+      });
     } catch (err: any) {
       if (err.killed) throw new Error("gmsh took too long to mesh the part: try a larger element size");
       throw new Error(`gmsh could not mesh the part${err.tail ? `: ${err.tail}` : ""}`);

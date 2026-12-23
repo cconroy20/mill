@@ -78,6 +78,7 @@ import { to3MFPlate, toAssembly3MF, toAssemblyGLB, toAssemblyOBJ, toAssemblySTL 
 import type { TriMesh } from "./meshexport.ts";
 import { bedChoices, bedFrame, onBed, packPlates } from "./printcheck.ts";
 import type { Mesh as TriSurface } from "./printcheck.ts";
+import { shellGroups } from "./touch.ts";
 import { PRINTERS } from "./printers.ts";
 import { loadSettings, printBuildOf } from "./printui.ts";
 import { cutsByPart, fitSteps, roundFaces } from "./printmods.ts";
@@ -3252,6 +3253,41 @@ export class AssemblyUI {
         for (const id of partIds) await this.deps.kernel.buildPartMain(id, asm.parts.find((p) => p.id === id)!.doc.features);
       },
       facesOf: (inst: string): FaceMeta[] => this.facesOf(inst),
+      /**
+       * The groups of placements that touch, directly or through others, on the meshes shown: the group of each
+       * placement, or -1 for one not built. The meshes stand off the solids by up to their tolerance (2e-4 of the
+       * part's size, five times that for a part drawn coarse), so placements within twice the largest of that, plus
+       * the gap, count as touching.
+       */
+      touchGroups: (insts: string[], gap: number): number[] => {
+        const placed = insts.map((id) => {
+          const i = this.asm?.instances.find((q) => q.id === id);
+          const r = i && this.built.get(i.part)?.result;
+          return i && r?.mesh ? { mesh: r.mesh, pos: i.pos, quat: i.quat as Quat, diag: r.bbox ? Math.hypot(r.bbox.max[0] - r.bbox.min[0], r.bbox.max[1] - r.bbox.min[1], r.bbox.max[2] - r.bbox.min[2]) : 0 } : null;
+        });
+        const built = placed.flatMap((p, k) => (p ? [k] : []));
+        const nv = built.reduce((n, k) => n + placed[k]!.mesh.positions.length, 0);
+        const nt = built.reduce((n, k) => n + placed[k]!.mesh.indices.length, 0);
+        const positions = new Float32Array(nv);
+        const indices = new Uint32Array(nt);
+        const shells: { start: number; count: number }[] = [];
+        let pv = 0, pt = 0, diag = 0;
+        for (const k of built) {
+          const { mesh, pos, quat } = placed[k]!;
+          diag = Math.max(diag, placed[k]!.diag);
+          const P = mesh.positions;
+          for (let v = 0; v < P.length; v += 3) positions.set(placePoint([P[v], P[v + 1], P[v + 2]], pos, quat), pv + v);
+          const base = pv / 3;
+          for (let t = 0; t < mesh.indices.length; t++) indices[pt + t] = mesh.indices[t] + base;
+          shells.push({ start: pt, count: mesh.indices.length });
+          pv += P.length;
+          pt += mesh.indices.length;
+        }
+        const groups = shellGroups({ positions, indices }, shells, gap + 2 * 1e-3 * diag);
+        const out = insts.map(() => -1);
+        built.forEach((k, n) => (out[k] = groups[n]));
+        return out;
+      },
       saved: () => this.asm?.study,
       /** A new setup of the study is kept with the assembly, as the settings of its drawing are. */
       save: (st: AsmStudySettings) => {

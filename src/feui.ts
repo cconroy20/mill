@@ -618,11 +618,18 @@ export abstract class StudyTool<K> {
     if (this.size === null) sizeField.placeholder = "auto";
     rows.push(this.line("largest element, mm", sizeField));
     const why = this.missing();
-    if (this.error && !this.running) rows.push(h("div", { class: "mnote feerror" }, this.error));
-    else if (why) rows.push(h("div", { class: "fenext" }, why));
+    const fix = this.running ? null : this.fixOf(this.error ? "error" : "missing");
+    const fixButton = fix ? h("button", { class: "felink", title: fix.title, onclick: () => { fix.run(); this.error = ""; this.render(); } }, fix.label) : null;
+    if (this.error && !this.running) rows.push(h("div", { class: "mnote feerror" }, this.error, fixButton && " ", fixButton));
+    else if (why) rows.push(h("div", { class: "fenext" }, why, fixButton && " ", fixButton));
     this.stageLabel = this.running ? h("span", { class: "dots" }, this.stage || "Meshing and solving") : null;
     rows.push(h("div", { class: "fefoot" }, h("button", { class: "btn primary", disabled: !!why || this.running, onclick: () => void this.solve() }, this.stageLabel ?? "Solve")));
     return rows;
+  }
+
+  /** A one-click remedy for the note under the setup (what is missing, or the error of the last solve), or null. */
+  protected fixOf(_note: "missing" | "error"): { label: string; title: string; run: () => void } | null {
+    return null;
   }
 
   /** Rows of the results that only a subclass has, before the mesh and the time. */

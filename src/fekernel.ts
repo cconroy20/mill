@@ -263,6 +263,8 @@ export interface AsmStudy {
   placements: { name: string; part: number; pos: V3; quat: Quat }[];
   /** Parts this close (mm) or closer touch: they are bonded, carried or joined there. */
   gap: number;
+  /** Rigid parts this close (mm) or closer move as one body, where the envelopes of bought parts keep a clearance. The gap when not given. */
+  rigidGap?: number;
   gravity: V3 | null;
   fixed: AsmFace[];
   loads: { faces: AsmFace[]; force: V3 }[];
@@ -449,11 +451,11 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
     };
 
     /** Where the facets of `t` lie on `shape`: the center of those facets and their area, or null for none. */
-    const facetPatch = (t: { positions: Float32Array; indices: Uint32Array; tol: number }, shape: any): { c: V3; area: number } | null => {
+    const facetPatch = (t: { positions: Float32Array; indices: Uint32Array; tol: number }, shape: any, reach = gap): { c: V3; area: number } | null => {
       const nv = t.positions.length / 3;
       const onIt = new Int8Array(nv).fill(-1);
       const at = (v: number): V3 => [t.positions[v * 3], t.positions[v * 3 + 1], t.positions[v * 3 + 2]];
-      const isOn = (v: number) => (onIt[v] >= 0 ? onIt[v] === 1 : (onIt[v] = near(at(v), shape) <= gap + t.tol ? 1 : 0) === 1);
+      const isOn = (v: number) => (onIt[v] >= 0 ? onIt[v] === 1 : (onIt[v] = near(at(v), shape) <= reach + t.tol ? 1 : 0) === 1);
       const c: V3 = [0, 0, 0];
       let area = 0;
       for (let q = 0; q < t.indices.length; q += 3) {
@@ -526,9 +528,10 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
       }
       memberOf[i] = addMember({ mass, center, nodes, name: P[i].name, held: false, inertia });
     }
+    const rigidGap = Math.max(gap, study.rigidGap ?? gap);
     for (let i = 0; i < P.length; i++)
       for (let j = i + 1; j < P.length; j++)
-        if (memberOf[i] >= 0 && memberOf[j] >= 0 && boxesMeet(boxes[i], boxes[j], gap) && K.distance(shapes[i], shapes[j])!.distance <= gap && (facetPatch(tess.get(i)!, shapes[j]) || facetPatch(tess.get(j)!, shapes[i])))
+        if (memberOf[i] >= 0 && memberOf[j] >= 0 && boxesMeet(boxes[i], boxes[j], rigidGap) && K.distance(shapes[i], shapes[j])!.distance <= rigidGap && (facetPatch(tess.get(i)!, shapes[j], rigidGap) || facetPatch(tess.get(j)!, shapes[i], rigidGap)))
           join(memberOf[i], memberOf[j]);
 
     // The sides of each spring: the parts it touches, split in two groups along the line of greatest spread.
