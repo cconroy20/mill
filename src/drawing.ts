@@ -5155,6 +5155,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       let bestScore = -Infinity;
       holeNotes.forEach((n, i) => {
         if (noteKey(n.dia) !== k) return;
+        if (n.look !== undefined && n.look !== AXMAP[v.name].look) return;
         const met = n.aux.filter((a) => rings.has(noteKey(a))).length;
         const score = met === n.aux.length ? 10 + met : met - n.aux.length;
         if (score > bestScore) (best = i), (bestScore = score);

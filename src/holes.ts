@@ -365,6 +365,10 @@ export interface HoleNote {
   lines: string[];
   /** The thread of a tapped hole, as named in the callout. */
   thread?: string;
+  /** The axis of the holes (0 x, 1 y, 2 z): set when holes of one drill size along different axes take different
+   * callouts, as a tapped hole of one depth across a part and of another down into it. Then only a view that looks
+   * along this axis gives a circle of that size this callout. */
+  look?: 0 | 1 | 2;
 }
 
 const num = (v: number): string => {
