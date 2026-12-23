@@ -632,6 +632,35 @@ function assembleModel(mesh: FEMesh, setup: FESetup, withMass: boolean, onStep?:
   return { red, A: bm.A, M: bmM ? bmM.A : null, rhs, fExt, applied, volume, meshMass, rigidMass, springK, lam, muOf, betaOf, dT };
 }
 
+/**
+ * Where a solution that did not converge is stuck: the part (or rigid body) that holds the largest share of the last
+ * residual. A part joined to the rest by a sliver of contact, almost free to move, shows there.
+ */
+function whereStuck(mesh: FEMesh, red: Reduction, r: Float64Array, names: { parts: string[]; rigid: string[] }): string {
+  const np = names.parts.length;
+  const share = new Float64Array(np + names.rigid.length);
+  const nodePart = new Int32Array(mesh.nodes.length / 3).fill(-1);
+  const ne = mesh.tets.length / 10;
+  for (let e = 0; e < ne; e++) for (let a = 0; a < 10; a++) nodePart[mesh.tets[e * 10 + a]] = mesh.part ? mesh.part[e] : 0;
+  const sq = (b: number) => {
+    let s = 0;
+    for (let k = red.start[b]; k < red.start[b + 1]; k++) s += r[k] * r[k];
+    return s;
+  };
+  for (let i = 0; i < nodePart.length; i++) if (red.own[i] >= 0 && nodePart[i] >= 0 && red.kind[i] === 0) share[nodePart[i]] += sq(red.own[i]);
+  red.rigidBlock.forEach((b, k) => {
+    if (b >= 0) share[np + k] += sq(b);
+  });
+  let total = 0, top = -1;
+  share.forEach((s, k) => {
+    total += s;
+    if (top < 0 || s > share[top]) top = k;
+  });
+  if (!(total > 0) || top < 0) return "";
+  const name = top < np ? names.parts[top] : names.rigid[top - np];
+  return `; ${Math.round((100 * share[top]) / total)}% of the residual lies in ${name}, which may be held by a sliver of contact`;
+}
+
 /** Solve the study on the mesh. `onStep` hears of each step of the solution. */
 export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?: number, rel?: number) => void): FEResult {
   const t0 = performance.now();
@@ -655,7 +684,13 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
   const mg = multigrid(A, red.start, nul.B, nul.k, setup.multigrid);
   const tSetup = performance.now();
   onStep?.("solve");
-  const sol = conjugateGradient(A, rhs, (r, z) => mg.apply(r, z), setup.tol ?? 1e-8, 2000, (k, rel) => onStep?.("solve", k, rel));
+  let sol: ReturnType<typeof conjugateGradient>;
+  try {
+    sol = conjugateGradient(A, rhs, (r, z) => mg.apply(r, z), setup.tol ?? 1e-8, 2000, (k, rel) => onStep?.("solve", k, rel));
+  } catch (err: any) {
+    if (err?.r && setup.names) err.message += whereStuck(mesh, red, err.r, setup.names);
+    throw err;
+  }
   const t2 = performance.now();
 
   // Results: displacements, the motion of the rigid bodies, stresses at the nodes, the reactions and the probed faces.

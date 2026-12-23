@@ -153,7 +153,8 @@ export function conjugateGradient(A: CSR, b: Float64Array, precond: (r: Float64A
     rz = rz2;
     for (let i = 0; i < n; i++) p[i] = z[i] + beta * p[i];
   }
-  throw new Error(`the solution did not converge in ${maxSteps} steps (residual ${rel.toExponential(1)})`);
+  // The last iterate and its residual go with the error, to say where the solution is stuck.
+  throw Object.assign(new Error(`the solution did not converge in ${maxSteps} steps (residual ${rel.toExponential(1)})`), { x, r });
 }
 
 // ---------- smoothed aggregation ----------
