@@ -1421,7 +1421,7 @@ interface Extracted {
   stacks: Record<AnyView, Record<Side, Item[]>>;
   patterns: Pattern[];
   /** One radius callout per radius; `full` when every arc of it is the end of a slot or pad, whose width sets it. */
-  radii: Map<string, { view: AnyView; count: number; r: number; full: boolean }>;
+  radii: Map<string, { view: AnyView; count: number; r: number; full: boolean; hidden?: boolean }>;
 }
 
 // ---------- sloped faces seen edge-on ----------
@@ -1786,6 +1786,17 @@ function extract(vw: Partial<Record<AnyView, { vis: Prim[]; hid: Prim[] }>>, ext
     for (const [k, e] of counts) {
       const cur = radii.get(k);
       if (!cur || (!extra && e.n > cur.count)) radii.set(k, { view, count: e.n, r: e.r, full: e.full });
+    }
+  }
+  // A radius that no view shows as a visible arc, dimensioned on a hidden arc where its override asks (hiddenArc).
+  for (const view of ["top", "front", "right", "left", "back", "bottom"] as const) {
+    const data = vw[view];
+    if (!data) continue;
+    for (const p of data.hid) {
+      if (p.t !== "arc") continue;
+      const k = kn(p.r);
+      if (radii.has(k) || !st.overrides[`rad:${k}`]?.hiddenArc) continue;
+      radii.set(k, { view, count: 1, r: p.r, full: false, hidden: true });
     }
   }
   if (inv) fillGaps(vw, ext, stacks, holeDias, inv, st.dimStyle);
@@ -5307,7 +5318,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
   for (const [k, e] of all.radii) {
     const v = pvOf(e.view);
     if (!v) continue;
-    const arcs = v.prims.filter((p): p is Extract<Prim, { t: "arc" }> => p.t === "arc" && p.layer === "VISIBLE" && kn(p.r / v.s) === k);
+    const arcs = v.prims.filter((p): p is Extract<Prim, { t: "arc" }> => p.t === "arc" && p.layer === (e.hidden ? "HIDDEN" : "VISIBLE") && kn(p.r / v.s) === k);
     if (!arcs.length) continue;
     // The ends of slots and pads are full radii: "R" alone, the width giving the size (ASME Y14.5).
     const base = [`${e.count > 1 ? `${e.count}X ` : ""}R${e.full ? "" : k}`];

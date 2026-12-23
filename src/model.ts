@@ -963,6 +963,8 @@ export interface DimOverride {
   at?: V2;
   /** With a tolerance block: the decimals of this dimension, which choose its tolerance class (default: the sheet's). */
   dp?: number;
+  /** A radius that no view shows as a visible arc: dimension it on a hidden arc. */
+  hiddenArc?: boolean;
 }
 /** A line of the revision block. */
 export interface DrawingRevision {
