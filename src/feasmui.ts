@@ -124,7 +124,7 @@ export class AsmAnalyzeTool extends StudyTool<string> {
     return {
       role: defaultRole(p),
       E: entry?.modulus ? String(entry.modulus) : "",
-      nu: String(cat ? (POISSON[cat.category] ?? 0.3) : 0.3),
+      nu: String(entry?.poisson ?? (cat ? (POISSON[cat.category] ?? 0.3) : 0.3)),
       density: p.material ? String(p.material.density) : "",
       k: entry?.conductivity ? String(entry.conductivity) : "",
       cte: entry?.cte !== undefined ? String(entry.cte) : "",

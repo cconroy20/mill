@@ -2033,7 +2033,7 @@ function materialRow(volumeMm3: number): HTMLElement {
     props.append(h("label", { class: "matprop", title: "Density" }, h("i", {}, "ρ"), h("span", { class: "eq" }, "="), rho, h("span", { class: "u" }, "g/cm³")));
   } else if (mat && props) {
     props.append(prop("ρ", fmtNum(mat.density, 3), "g/cm³", "Density"));
-    if (known?.modulus) props.append(prop("E", fmtNum(known.modulus, 3), "GPa", "Young's modulus"));
+    if (known?.modulus) props.append(prop("E", fmtNum(known.modulus, 3), "GPa", known.modulusNote ? `Young's modulus ${known.modulusNote}` : "Young's modulus"));
     if (known?.cte !== undefined) props.append(prop("α", fmtNum(known.cte, 2), "× 10⁻⁶ K⁻¹", "Linear thermal expansion near room temperature"));
     if (known?.conductivity !== undefined) props.append(prop("k", fmtNum(known.conductivity, known.conductivity < 10 ? 2 : known.conductivity < 100 ? 1 : 0), "W m⁻¹ K⁻¹", "Thermal conductivity near room temperature"));
     // Magnetism in words, with the condition that changes the answer (cold work, temperature).

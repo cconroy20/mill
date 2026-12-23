@@ -1,8 +1,8 @@
 // Material library: nominal room-temperature properties, grouped by category.
 // Every entry names the source of its numbers. Only the density enters the mass;
 // the modulus, the expansion coefficient and the magnetism are shown for reference.
-// The modulus, the expansion coefficient and the thermal conductivity are the first
-// values of the fields of an analysis (feui.ts). The conductivity is left out where the
+// The modulus, Poisson's ratio, the expansion coefficient and the thermal conductivity are the
+// first values of the fields of an analysis (feui.ts). The conductivity is left out where the
 // sources found disagree widely or give no single value (a range, a value along fibers).
 // Elastomer densities marked unfilled are for the base polymer; compounded sheet is heavier.
 // The magnetism of carbon steel, cast iron, aluminum, titanium, copper alloys without iron, the
@@ -28,6 +28,8 @@ export interface MaterialEntry {
   name: string;
   density: number; // g/cm^3
   modulus?: number; // Young's modulus, GPa
+  modulusNote?: string; // the direction the modulus holds for, where the material is not isotropic
+  poisson?: number; // Poisson's ratio, where the source gives one; otherwise the analysis takes a value for the category
   cte?: number; // linear thermal expansion near 20 C, 1e-6 per K
   conductivity?: number; // thermal conductivity near 20 C, W/(m K)
   thermalSource?: string; // where the conductivity, and an expansion coefficient added with it, come from
@@ -183,7 +185,7 @@ export const MATERIAL_LIBRARY: MaterialCategory[] = [
       { name: "PVC (rigid)", density: 1.4, magnetic: "no", source: "Professional Plastics, Physical Properties of Plastics; typical; distributor" },
       { name: "PET", density: 1.35, magnetic: "no", source: "Professional Plastics, Physical Properties of Plastics; midpoint of 1.3-1.4; distributor" },
       { name: "Kapton HN", density: 1.42, modulus: 2.5, cte: 20, conductivity: 0.12, magnetic: "no", source: "DuPont, Kapton HN polyimide film data sheet (copy at epectec.com); CTE -14 to 38 C", thermalSource: "DuPont Kapton HN data sheet (copy), https://www.epectec.com/downloads/DuPont-Kapton-HN-Polyimide-Film.pdf; 0.12 W/m-K at 296 K, ASTM F-433" },
-      { name: "G10/FR4", density: 1.85, cte: 10, conductivity: 0.32, magnetic: "no", source: "Accurate Plastics, Acculam Epoxyglas G10/FR4 data sheet; distributor", thermalSource: "Conductivity: Wikipedia FR-4 table (Azar & Graebner 1996: 0.29; Sarvar et al. 1990: 0.343), https://en.wikipedia.org/wiki/FR-4. CTE: Accurate Plastics Sheet Comparative Data Chart, 1.0e-5 cm/cm-C for G10/FR4 (copy in McMaster 8667K43 sheet), https://indico.cern.ch/event/568427/contributions/2336556/attachments/1366767/2070787/8667K43_Properties_4.pdf; Conductivity is midpoint of two through-plane values that differ by 17 percent" },
+      { name: "G10/FR4", density: 1.85, modulus: 14, modulusNote: "through the thickness; about 28 GPa in the plane", poisson: 0.333, cte: 10, conductivity: 0.32, magnetic: "no", source: "Density: Accurate Plastics, Acculam Epoxyglas G10/FR4 data sheet; distributor. Modulus: Ledbetter, Directional variation of Young's modulus and internal friction in two fiberglass-cloth-epoxy composites, NBSIR 80-1627 (1980) p. 379, Table 2, https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir80-1627.pdf; G-10CR at 295 K by dynamic resonance, normal to the cloth (through the thickness), for pads and spacers loaded through the thickness; the same table gives 29.4 GPa along the warp and 26.3 GPa along the fill, so a plate bent or stretched in its plane is about twice as stiff. Poisson's ratio: the through-thickness value the same paper assumes for the epoxy matrix, not a measurement", thermalSource: "Conductivity: Wikipedia FR-4 table (Azar & Graebner 1996: 0.29; Sarvar et al. 1990: 0.343), https://en.wikipedia.org/wiki/FR-4. CTE: Accurate Plastics Sheet Comparative Data Chart, 1.0e-5 cm/cm-C for G10/FR4 (copy in McMaster 8667K43 sheet), https://indico.cern.ch/event/568427/contributions/2336556/attachments/1366767/2070787/8667K43_Properties_4.pdf; Conductivity is midpoint of two through-plane values that differ by 17 percent" },
     ],
   },
   {

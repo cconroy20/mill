@@ -42,3 +42,12 @@ test("each thermal conductivity in the library is positive and names its source"
   assert.ok(k("Copper C110")! > k("Aluminum 6061-T6")! && k("Aluminum 6061-T6")! > k("Stainless 304")! && k("Stainless 304")! > k("Ti-6Al-4V (Grade 5)")!);
   assert.ok(k("Fused silica (Corning 7980)")! < 2 && k("G10/FR4")! < 1);
 });
+
+test("a Poisson's ratio in the library lies between 0 and 0.5; G10/FR4 has the through-thickness values for a pad", () => {
+  for (const m of ALL_MATERIALS) if (m.poisson !== undefined) assert.ok(m.poisson > 0 && m.poisson < 0.5, m.name);
+  const g10 = ALL_MATERIALS.find((m) => m.name === "G10/FR4")!;
+  assert.equal(g10.modulus, 14);
+  assert.equal(g10.poisson, 0.333);
+  assert.match(g10.modulusNote ?? "", /through the thickness/);
+  assert.match(g10.source, /NBSIR 80-1627/);
+});

@@ -795,7 +795,7 @@ export class AnalyzeTool extends StudyTool<number> {
     const cat = MATERIAL_LIBRARY.find((c) => c.materials.some((m) => m.name === name));
     const entry = cat?.materials.find((m) => m.name === name);
     this.E = entry?.modulus ? String(entry.modulus) : "";
-    this.nu = String(cat ? (POISSON[cat.category] ?? 0.3) : 0.3);
+    this.nu = String(entry?.poisson ?? (cat ? (POISSON[cat.category] ?? 0.3) : 0.3));
     this.density = mat ? String(mat.density) : "";
     this.k = entry?.conductivity ? String(entry.conductivity) : "";
     this.cte = entry?.cte !== undefined ? String(entry.cte) : "";
