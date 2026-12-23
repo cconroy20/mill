@@ -4428,7 +4428,13 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       }
       // The main view at the scale of the sheet needs no name.
       const capY = balloons.length ? oy - 7 - 2 * BALLOON_R - 2 : oy - 7;
-      if (!isoMainBox || Math.abs(si - s) > 1e-9) c.add({ t: "text", p: [ox + iw / 2, capY], h: TEXT_H, s: Math.abs(si - s) > 1e-9 ? "ISOMETRIC, NOT TO SCALE" : "ISOMETRIC", align: "c", layer: "TITLE" });
+      if (!isoMainBox || Math.abs(si - s) > 1e-9) {
+        // Under the middle of the view, moved sideways as far as needed to stay inside the border.
+        const cap = Math.abs(si - s) > 1e-9 ? "ISOMETRIC, NOT TO SCALE" : "ISOMETRIC";
+        const half = textWidth(cap, TEXT_H) / 2;
+        const cx = Math.min(Math.max(ox + iw / 2, sheetArea.x0 + half), sheetArea.x1 - half);
+        c.add({ t: "text", p: [cx, capY], h: TEXT_H, s: cap, align: "c", layer: "TITLE" });
+      }
       // A balloon hidden by hand goes to the list of hidden dimensions, to be shown again.
       const qty = new Map((meta.assembly?.rows ?? []).map((r) => [r.item, r.qtyText?.trim() ? 1 : r.qty] as const));
       const specs = balloons.flatMap((b): BalloonSpec[] => {
