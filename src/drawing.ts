@@ -4558,7 +4558,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
             }
             if (best && cost >= best.cost) continue;
             for (const o of c.texts) {
-              if (textHits.some((b) => boxesHit(b, o.box))) cost += o.title ? 30 : 10;
+              if (textHits.some((b) => boxesHit(b, o.box))) cost += o.title ? 30 : 60;
               // A leader through text makes the text unreadable: worse than crossing a dimension line (LAYER_COST).
               else if (segHitsBox(cand.p0, p1, inflate(o.box, 0.4)) || (!opt.term && segHitsBox(p1, p2, inflate(o.box, 0.4)))) cost += o.title ? 20 : 12;
             }
@@ -4631,6 +4631,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
   // round outline about it), with the radial center lines of the two holes carried out as its extension lines. The
   // diameter comes after the hole callouts, by a leader to the center line circle.
   const polarAt = new Map<Pattern, boolean>();
+  const bcaTaken: { pg: number; C: V2; Rd: number }[] = [];
   for (const pt of all.patterns) {
     const v = pvOf(pt.view);
     if (!v) continue;
@@ -4656,20 +4657,73 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     const reach = pt.r * v.s + CM_OVER;
     let rim = R + reach;
     for (const p of v.prims) if (p.t === "circle" && p.layer === "VISIBLE" && Math.hypot(p.c[0] - C[0], p.c[1] - C[1]) < 1e-3 && p.r > R) rim = Math.max(rim, p.r);
-    const Rd = rim + 6 + (ov?.offset ?? 0);
     const at = (r: number, a: number): V2 => [C[0] + r * Math.cos((a * Math.PI) / 180), C[1] + r * Math.sin((a * Math.PI) / 180)];
-    for (const a of [t1, t2]) eline(c, at(R + reach, a), at(Rd + EXT_OVER, a), key);
     const { w, h } = labelSize(label);
-    const half = (((Math.hypot(w, h) / 2 + TEXT_CLR) / Rd) * 180) / Math.PI;
     const m = (t1 + t2) / 2;
-    const room = step - 2 * half > (((2 * (ARROW_L + 1)) / Rd) * 180) / Math.PI;
-    const arcs: [number, number][] = room ? [[t1, m - half], [m + half, t2]] : [[t1, t2]];
+    const arrowDeg = (r: number) => (((ARROW_L + 1) / r) * 180) / Math.PI;
+    interface BcaWay {
+      Rd: number;
+      arcs: [number, number][];
+      lc: V2;
+      cost: number;
+    }
+    /** One way to draw the angle at radius Rd: the label in a break of the arc at angle `a`, or beyond the arc where there is no room. */
+    const bcaWay = (Rd: number, a: number | null, k: number): BcaWay | null => {
+      const half = (((Math.hypot(w, h) / 2 + TEXT_CLR) / Rd) * 180) / Math.PI;
+      let arcs: [number, number][];
+      let lc: V2;
+      if (a === null) {
+        const room = step - 2 * half > 2 * arrowDeg(Rd);
+        arcs = room ? [[t1, m - half], [m + half, t2]] : [[t1, t2]];
+        lc = at(room ? Rd : Rd + Math.hypot(w, h) / 2 + 1.5, m);
+      } else {
+        if (a - half < t1 + arrowDeg(Rd) || a + half > t2 - arrowDeg(Rd)) return null;
+        arcs = [[t1, a - half], [a + half, t2]];
+        lc = at(Rd, a);
+      }
+      // The cost of the label over lines and texts, and of the arc and its extension lines across them.
+      let cost = (Rd - rim) * 0.02 + k * 0.5 + (a === null ? 0 : 3);
+      const box: Box = { x0: lc[0] - w / 2, y0: lc[1] - h / 2, x1: lc[0] + w / 2, y1: lc[1] + h / 2 };
+      if (box.x0 < CALL_AREA.x0 || box.x1 > CALL_AREA.x1 || box.y0 < CALL_AREA.y0 || box.y1 > CALL_AREA.y1) cost += 100;
+      if (BLOCK_BOXES[P.k].some((q) => boxesHit(box, q))) cost += 100;
+      const segs: Seg[] = [];
+      for (const [a0, a1] of arcs) {
+        const ps = Array.from({ length: 9 }, (_, i) => at(Rd, a0 + ((a1 - a0) * i) / 8));
+        for (let i = 0; i + 1 < ps.length; i++) segs.push([ps[i], ps[i + 1]]);
+      }
+      for (const t of [t1, t2]) segs.push([at(R + reach, t), at(Rd + EXT_OVER, t)]);
+      const hit = inflate(box, 0.8);
+      for (const o of c.obstacles) {
+        if (segHitsBox(o.seg[0], o.seg[1], hit)) cost += o.text;
+        for (const s of segs) if (segsCross(o.seg, s)) cost += 0.6;
+      }
+      for (const t of c.texts) {
+        if (boxesHit(inflate(box, 0.5), t.box)) cost += 60;
+        const tb = inflate(t.box, 0.3);
+        if (segs.some((sg) => segHitsBox(sg[0], sg[1], tb))) cost += 60;
+      }
+      if (bcaTaken.some((q) => q.pg === P.k && Math.hypot(q.C[0] - C[0], q.C[1] - C[1]) < 1e-3 && Math.abs(q.Rd - Rd) < 4)) cost += 20;
+      return { Rd, arcs, lc, cost };
+    };
+    // The first radius clear of the rim, then further out; off the middle of the arc where the middle is taken.
+    let way: BcaWay | null = null;
+    if (ov?.offset !== undefined) way = bcaWay(rim + 6 + ov.offset, null, 0);
+    else {
+      for (let k = 0; k < 4; k++) {
+        for (const a of [null, m - step / 4, m + step / 4]) {
+          const q = bcaWay(rim + 6 + 5 * k, a, k);
+          if (q && (!way || q.cost < way.cost)) way = q;
+        }
+      }
+    }
+    const { Rd, arcs, lc } = way!;
+    bcaTaken.push({ pg: P.k, C, Rd });
+    for (const a of [t1, t2]) eline(c, at(R + reach, a), at(Rd + EXT_OVER, a), key);
     for (const [a0, a1] of arcs) c.add({ t: "arc", c: C, r: Rd, a0, a1, layer: dimLayer }, true, key);
     const rad = (a: number) => (a * Math.PI) / 180;
     arrow(c, at(Rd, t1), [Math.sin(rad(t1)), -Math.cos(rad(t1))], key);
     arrow(c, at(Rd, t2), [-Math.sin(rad(t2)), Math.cos(rad(t2))], key);
-    // In a break of the arc, or beyond its middle where the break would leave no room for the arrows.
-    putLabel(c, label, ...at(room ? Rd : Rd + Math.hypot(w, h) / 2 + 1.5, m), key);
+    putLabel(c, label, lc[0], lc[1], key);
     c.dims.push({ key, desc, text: label.main, grp: c.grp });
     polarAt.set(pt, true);
   }

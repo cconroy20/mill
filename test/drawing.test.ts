@@ -768,6 +768,20 @@ test("bolt circle: a diameter and an angle place the holes; a round part takes i
   eng.dispose();
 });
 
+test("bolt circles sharing a rim: each angle dimension stands on an arc of its own, clear of the other's label", () => {
+  const ring = (R: number, n: number, r: number) => Array.from({ length: n }, (_, i) => ({ type: "circle", x: R * Math.cos((2 * Math.PI * i) / n), y: R * Math.sin((2 * Math.PI * i) / n), r }));
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "circle", x: 0, y: 0, r: 50 }, { type: "circle", x: 0, y: 0, r: 15 }, ...ring(40, 5, 2.5), ...ring(28, 6, 1.5)] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 8, op: "add" },
+  ]);
+  const inv = inventory(eng.body, eng.recognizeHoles());
+  const sheet = drawingSheet(eng.body, { name: "f", date: "x" }, {}, inv);
+  const radii = ["bca:top:80", "bca:top:56"].map((k) => sheet.prims.filter((p) => p.t === "arc" && p.key === k).map((p: any) => p.r)[0]);
+  assert.ok(radii.every((r) => r !== undefined), "both angles drawn");
+  assert.ok(Math.abs(radii[0] - radii[1]) >= 4, `arcs apart: ${radii.join(" ")}`);
+  eng.dispose();
+});
+
 test("a new drawing draws the fewest views that call out the part; a drawing with its own views keeps them", () => {
   const meta = { name: "t", date: "x" };
   const on = (q: Sheet) => Object.entries(q.views!).filter(([, b]) => b).map(([k]) => k).join(",");
