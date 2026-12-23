@@ -1051,6 +1051,15 @@ function arcTarget(p: ArcP): Target {
     out.push({ p0, d });
     out.push({ p0, d: [-d[0], -d[1]], inward: true });
   }
+  // Leaders slanted off the radius, the last resort where the radial ones run into lines or text.
+  for (const f of [0.5, 0.35, 0.65]) {
+    const d = dirAt(p.a0 + sweep * f);
+    const p0: V2 = [p.c[0] + p.r * d[0], p.c[1] + p.r * d[1]];
+    for (const turn of [40, -40, 70, -70]) {
+      const t = (turn * Math.PI) / 180;
+      out.push({ p0, d: [d[0] * Math.cos(t) - d[1] * Math.sin(t), d[0] * Math.sin(t) + d[1] * Math.cos(t)] });
+    }
+  }
   // On the line from the center to the bend where the arc runs there; otherwise from the nearer end of the arc.
   const snap = (q: V2): Cand => {
     const a = (((Math.atan2(q[1] - p.c[1], q[0] - p.c[0]) * 180) / Math.PI - p.a0) % 360 + 360) % 360;
