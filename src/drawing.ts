@@ -2478,7 +2478,9 @@ function generalNoteLines(st: DrawingSettings, maxW: number): { lines: { x: numb
   if (!notes.length) return null;
   const flagged = new Set((st.flags ?? []).map((f) => f.note));
   const anyFlag = notes.some((_, i) => flagged.has(i + 1));
-  const ind = Math.max(textWidth(`${notes.length}. `, TEXT_H), anyFlag ? FLAG_SIDE + 1.5 : 0);
+  const th = st.noteTextH ?? TEXT_H;
+  const gap = NOTE_GAP * (th / TEXT_H);
+  const ind = Math.max(textWidth(`${notes.length}. `, th), anyFlag ? FLAG_SIDE + 1.5 : 0);
   const lines: { x: number; y: number; s: string; flag?: number }[] = [{ x: 0, y: 0, s: "NOTES, UNLESS OTHERWISE SPECIFIED:" }];
   let y = 0;
   notes.forEach((t, i) => {
@@ -2487,21 +2489,21 @@ function generalNoteLines(st: DrawingSettings, maxW: number): { lines: { x: numb
     let line = "";
     let first = true;
     const flush = () => {
-      y += NOTE_GAP + (first && flag ? FLAG_ROOM : 0);
+      y += gap + (first && flag ? FLAG_ROOM : 0);
       if (first && flag) lines.push({ x: ind, y, s: line, flag: i + 1 });
-      else lines.push({ x: first ? ind - textWidth(num, TEXT_H) : ind, y, s: first ? num + line : line });
+      else lines.push({ x: first ? ind - textWidth(num, th) : ind, y, s: first ? num + line : line });
       first = false;
       line = "";
     };
     for (const word of t.split(/\s+/)) {
       const next = line ? `${line} ${word}` : word;
-      if (line && ind + textWidth(next, TEXT_H) > maxW) flush();
+      if (line && ind + textWidth(next, th) > maxW) flush();
       line = line ? `${line} ${word}` : word;
     }
     if (line) flush();
   });
-  const w = Math.max(...lines.map((l) => l.x + textWidth(l.s, TEXT_H)));
-  return { lines, w, h: y + CAP * TEXT_H };
+  const w = Math.max(...lines.map((l) => l.x + textWidth(l.s, th)));
+  return { lines, w, h: y + CAP * th };
 }
 
 /**
@@ -3808,9 +3810,10 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     use(0);
     c.grp = undefined;
     const x = notesBox.x0 + NOTE_PAD;
-    const yTop = notesBox.y1 - NOTE_PAD - CAP * TEXT_H;
+    const nth = st.noteTextH ?? TEXT_H;
+    const yTop = notesBox.y1 - NOTE_PAD - CAP * nth;
     for (const l of gn.lines) {
-      c.add({ t: "text", p: [x + l.x, yTop - l.y], h: TEXT_H, s: l.s, layer: "NOTES" });
+      c.add({ t: "text", p: [x + l.x, yTop - l.y], h: nth, s: l.s, layer: "NOTES" });
       // A flagged note: the triangle of its flag, with the number on the baseline of the note.
       if (l.flag) for (const p of flagTriangle([x + l.x - 1.5 - FLAG_SIDE / 2, yTop - l.y - 1], l.flag, "NOTES").prims) c.add(p);
     }
