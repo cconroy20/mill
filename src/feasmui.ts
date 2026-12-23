@@ -614,8 +614,14 @@ export class AsmAnalyzeTool extends StudyTool<string> {
           }
         : null,
     };
-    const r = await this.d.kernel.feAsmSolve(study, this.progress);
-    return { ...r, wall: performance.now() - t0 };
+    try {
+      const r = await this.d.kernel.feAsmSolve(study, this.progress);
+      return { ...r, wall: performance.now() - t0 };
+    } catch (err: any) {
+      // Parts that nothing holds, found after meshing: the note offers to leave them out.
+      if (Array.isArray(err?.loose)) this.loose = [...new Set((err.loose as number[]).map((i) => parts[placements[i]?.part]?.id).filter((id): id is string => !!id))];
+      throw err;
+    }
   }
 
   protected extraResultRows(): HTMLElement[] {

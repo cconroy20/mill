@@ -3256,8 +3256,8 @@ export class AssemblyUI {
       /**
        * The groups of placements that touch, directly or through others, on the meshes shown: the group of each
        * placement, or -1 for one not built. The meshes stand off the solids by up to their tolerance (2e-4 of the
-       * part's size, five times that for a part drawn coarse), so placements within twice the largest of that, plus
-       * the gap, count as touching.
+       * part's size, five times that for a part drawn coarse), so two placements within the gap plus the tolerance of
+       * each count as touching. A small part next to a large one is not joined across the large one's tolerance twice.
        */
       touchGroups: (insts: string[], gap: number): number[] => {
         const placed = insts.map((id) => {
@@ -3271,10 +3271,9 @@ export class AssemblyUI {
         const positions = new Float32Array(nv);
         const indices = new Uint32Array(nt);
         const shells: { start: number; count: number }[] = [];
-        let pv = 0, pt = 0, diag = 0;
+        let pv = 0, pt = 0;
         for (const k of built) {
           const { mesh, pos, quat } = placed[k]!;
-          diag = Math.max(diag, placed[k]!.diag);
           const P = mesh.positions;
           for (let v = 0; v < P.length; v += 3) positions.set(placePoint([P[v], P[v + 1], P[v + 2]], pos, quat), pv + v);
           const base = pv / 3;
@@ -3283,7 +3282,9 @@ export class AssemblyUI {
           pv += P.length;
           pt += mesh.indices.length;
         }
-        const groups = shellGroups({ positions, indices }, shells, gap + 2 * 1e-3 * diag);
+        // Each mesh stands off its solid by up to its own tolerance: a pair is joined within the gap plus the two.
+        const slack = built.map((k) => Math.max(1e-3 * placed[k]!.diag, 5e-4));
+        const groups = shellGroups({ positions, indices }, shells, gap, slack);
         const out = insts.map(() => -1);
         built.forEach((k, n) => (out[k] = groups[n]));
         return out;

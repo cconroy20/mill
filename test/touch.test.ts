@@ -49,6 +49,12 @@ test("boxes touch face to face, across a small gap, edge over edge, or one insid
   assert.ok(!insideShell(m, shells[0], [12, 5, 5]));
   assert.deepEqual(shellGroups(m, shells, 0.1), [0, 0, 0, 1, 1, 0, 2]);
   assert.deepEqual(shellGroups(m, shells, 0.01), [0, 0, 1, 2, 3, 0, 4]);
+  // The slack of each shell adds to the reach of a pair: 0.02 + 0.01 falls short of the 0.05 between the second and third
+  // boxes and 0.02 + 0.03 bridges it; a large slack on one far shell joins no others.
+  const slack = (s2: number) => [0, 0.02, s2, 0, 0, 0, 0];
+  assert.deepEqual(shellGroups(m, shells, 0.01, slack(0.01)), [0, 0, 1, 2, 3, 0, 4]);
+  assert.deepEqual(shellGroups(m, shells, 0.01, slack(0.03)), [0, 0, 0, 1, 2, 0, 3]);
+  assert.deepEqual(shellGroups(m, shells, 0.01, [0, 0, 0, 0, 0, 0, 0.04]), [0, 0, 1, 2, 3, 0, 4]);
 });
 
 test("the faces of a shell inside another, or against another across a crack, are buried", () => {

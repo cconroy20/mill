@@ -679,7 +679,11 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
     const solidProbes = study.probes.filter((_, k) => !probeOn[k]).map((faces) => [...new Set(faces.flatMap(surfOf))]);
 
     // Heat: in the elastic parts only.
-    const names = { parts: solidAt.map((i) => P[i].name), rigid: rigidNames };
+    const bodyPlaces: number[][] = groups.map(() => []);
+    P.forEach((_, i) => {
+      if (memberOf[i] >= 0) bodyPlaces[bodyOf(memberOf[i])].push(i);
+    });
+    const names = { parts: solidAt.map((i) => P[i].name), rigid: rigidNames, places: { parts: solidAt, rigid: bodyPlaces } };
     let heat: (HeatResult & { T: Float64Array }) | null = null;
     if (hs && (hs.temps.length || hs.heats.length || hs.cools.length || hs.coolRest)) {
       onStep?.("heat");

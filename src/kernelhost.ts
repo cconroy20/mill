@@ -456,6 +456,6 @@ export async function answer(ready: Promise<void>, msg: { id: number; type: stri
     }
     return { reply: { id, ok: true, result }, transfer };
   } catch (err: any) {
-    return { reply: { id, ok: false, error: String(err?.message ?? err) }, transfer: [] };
+    return { reply: { id, ok: false, error: String(err?.message ?? err), ...(err?.loose ? { loose: err.loose } : {}) }, transfer: [] };
   }
 }

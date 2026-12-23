@@ -138,14 +138,14 @@ export class Kernel {
   }
 
   private settle = (data: any): void => {
-    const { id, ok, result, error } = data;
+    const { id, ok, result, error, loose } = data;
     const p = this.pending.get(id);
     if (!p) return;
     this.pending.delete(id);
     this.running.delete(id);
     this.checkBusy();
     if (ok) p.resolve(result);
-    else p.reject(new Error(error));
+    else p.reject(Object.assign(new Error(error), loose ? { loose } : {}));
   };
 
   private useWorker(): Link {
@@ -435,7 +435,7 @@ export class Kernel {
           clearTimeout(timer);
           worker.terminate();
           if (ev.data?.ok) resolve(ev.data.result);
-          else reject(new Error(ev.data?.error ?? "the kernel gave no answer"));
+          else reject(Object.assign(new Error(ev.data?.error ?? "the kernel gave no answer"), ev.data?.loose ? { loose: ev.data.loose } : {}));
         };
         worker.onerror = (ev) => {
           clearTimeout(timer);

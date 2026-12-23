@@ -565,12 +565,14 @@ function contains(m: Mesh, shells: Shell[], boxes: Box[], o: number, q: number):
 /**
  * The connected groups of shells: shells closer than `r` are joined, directly or through others, and so is a shell
  * that lies inside another. The answer gives the group of each shell, numbered from 0 in the order of the first shell
- * of each group.
+ * of each group. `slack`, where given, adds to r for each shell of a pair: the tolerance of a mesh that stands off its solid.
  */
-export function shellGroups(m: Mesh, shells: Shell[], r: number): number[] {
+export function shellGroups(m: Mesh, shells: Shell[], r: number, slack?: ArrayLike<number>): number[] {
   const boxes = shells.map((s) => shellBox(m, s));
   const up = shells.map((_, i) => i);
-  return groupsOf(up, joinPairs(m, shells, boxes, r, nearPairs(boxes, r), up));
+  let most = 0;
+  if (slack) for (let i = 0; i < slack.length; i++) most = Math.max(most, slack[i]);
+  return groupsOf(up, joinPairs(m, shells, boxes, r, nearPairs(boxes, r + 2 * most), up, slack));
 }
 
 /** The pairs of shells whose boxes, grown by r, overlap (i, j in turn), in the order of the sweep: the pairs shellGroups tests. */
@@ -584,9 +586,10 @@ export function nearPairs(boxes: Box[], r: number): Int32Array {
  * Of the pairs (i, j in turn), those whose shells come closer than r or lie one inside the other, as pairs again. `up`
  * holds the groups joined so far (a forest: each shell points to another of its group, a root to itself) and takes
  * each pair found; a pair already in one group is not tested. The pairs may be shared among several workers, each with
- * a forest of its own: the groups the pairs make come out the same (groupsOf).
+ * a forest of its own: the groups the pairs make come out the same (groupsOf). `slack`, where given, adds to r for
+ * each shell of a pair (shellGroups).
  */
-export function joinPairs(m: Mesh, shells: Shell[], boxes: Box[], r: number, pairs: ArrayLike<number>, up: number[]): Int32Array {
+export function joinPairs(m: Mesh, shells: Shell[], boxes: Box[], r: number, pairs: ArrayLike<number>, up: number[], slack?: ArrayLike<number>): Int32Array {
   const find = (i: number): number => {
     while (up[i] !== i) i = up[i] = up[up[i]];
     return i;
@@ -595,7 +598,8 @@ export function joinPairs(m: Mesh, shells: Shell[], boxes: Box[], r: number, pai
   for (let k = 0; k < pairs.length; k += 2) {
     const i = pairs[k], j = pairs[k + 1];
     if (find(i) === find(j)) continue;
-    if (shellsTouch(m, shells[i], shells[j], r, boxes[i], boxes[j]) || contains(m, shells, boxes, i, j) || contains(m, shells, boxes, j, i)) {
+    const rij = slack ? r + slack[i] + slack[j] : r;
+    if (shellsTouch(m, shells[i], shells[j], rij, boxes[i], boxes[j]) || contains(m, shells, boxes, i, j) || contains(m, shells, boxes, j, i)) {
       up[find(i)] = find(j);
       out.push(i, j);
     }

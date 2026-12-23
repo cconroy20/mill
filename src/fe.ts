@@ -304,7 +304,8 @@ export interface FESetup {
   /** Forces on rigid bodies (links.rigid), N, each at a point. */
   rigidLoads?: { body: number; force: V3; at: V3 }[];
   /** The names of the parts and of the rigid bodies, for the messages. */
-  names?: { parts: string[]; rigid: string[] };
+  /** The name of each part and rigid body for messages; `places`, where given, the placements of the study each one is. */
+  names?: { parts: string[]; rigid: string[]; places?: { parts: number[]; rigid: number[][] } };
 }
 
 /** The motion of a group of faces, fitted as a rigid body by least squares. */
@@ -922,7 +923,7 @@ const cross3 = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a
  * Each part of the model must reach a support (a held face, a held rigid body, a spring to the ground) through the
  * parts and bodies it is joined to; a part that does not would be free to move. The names, where given, go in the message.
  */
-function checkConnected(mesh: FEMesh, held: Uint8Array, links: Links, names?: { parts: string[]; rigid: string[] }): void {
+function checkConnected(mesh: FEMesh, held: Uint8Array, links: Links, names?: FESetup["names"]): void {
   let np = 1;
   if (mesh.part) for (let e = 0; e < mesh.part.length; e++) np = Math.max(np, mesh.part[e] + 1);
   const rigid = links.rigid ?? [];
@@ -944,11 +945,24 @@ function checkConnected(mesh: FEMesh, held: Uint8Array, links: Links, names?: { 
   });
   for (const s of links.springs ?? []) join(np + s.a, s.b >= 0 ? np + s.b : G);
   const loose: string[] = [];
-  for (let p = 0; p < np; p++) if (find(p) !== find(G)) loose.push(names?.parts[p] ?? `part ${p + 1}`);
-  for (let k = 0; k < nr; k++) if (find(np + k) !== find(G)) loose.push(names?.rigid[k] ?? `rigid body ${k + 1}`);
+  const places: number[] = []; // the placements of the study that nothing holds, for a remedy offered with the message
+  for (let p = 0; p < np; p++)
+    if (find(p) !== find(G)) {
+      loose.push(names?.parts[p] ?? `part ${p + 1}`);
+      if (names?.places) places.push(names.places.parts[p]);
+    }
+  for (let k = 0; k < nr; k++)
+    if (find(np + k) !== find(G)) {
+      loose.push(names?.rigid[k] ?? `rigid body ${k + 1}`);
+      if (names?.places) places.push(...names.places.rigid[k]);
+    }
   if (loose.length) {
-    const list = loose.length > 4 ? `${loose.slice(0, 4).join(", ")} and ${loose.length - 4} more` : loose.join(", ");
-    throw new Error(np + nr > 1 ? `nothing holds ${list}: hold a face of it, or of a part it touches` : "no face is held fixed");
+    // Names with commas in them are kept apart by semicolons.
+    const sep = loose.some((n) => n.includes(",")) ? "; " : ", ";
+    const list = loose.length > 4 ? `${loose.slice(0, 4).join(sep)} and ${loose.length - 4} more` : loose.join(sep);
+    const one = loose.length === 1;
+    const msg = np + nr > 1 ? `nothing holds ${list}. Hold a face of ${one ? "the part" : "one of the parts"} or of a part ${one ? "it touches" : "they touch"}, or leave ${one ? "the part" : "the parts"} out` : "no face is held fixed";
+    throw Object.assign(new Error(msg), places.length ? { loose: places } : {});
   }
 }
 

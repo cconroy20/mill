@@ -225,7 +225,9 @@ test("heat crosses two bars of different metals bonded end to end as Fourier's l
 test("a part that nothing holds is named in the refusal", () => {
   const mesh = twoParts(boxMesh(100, W, H, 4, 1, 1), boxMesh(100, W, H, 4, 1, 1), [150, 0, 0]);
   const setup: FESetup = { ...STEEL, gravity: null, fixed: [1], loads: [{ surfaces: [12], force: [0, 0, -1] }], probes: [], parts: [STEEL, STEEL], names: { parts: ["Base", "Arm"], rigid: [] } };
-  assert.throws(() => solveFE(mesh, setup), /nothing holds Arm: hold a face of it, or of a part it touches/);
+  assert.throws(() => solveFE(mesh, setup), /nothing holds Arm\. Hold a face of the part or of a part it touches, or leave the part out/);
+  // With the placements given, the error names the placement of the loose part, for the remedy offered with it.
+  assert.throws(() => solveFE(mesh, { ...setup, names: { ...setup.names!, places: { parts: [3, 7], rigid: [] } } }), (err: any) => err.loose?.join() === "7");
   // A rigid body that carries both ends joins the two.
   const rigid = [{ ref: [125, W / 2, H / 2] as V3, nodes: [...surfaceNodes(mesh, new Set([2, 11]))], mass: 0, held: false }];
   const r = solveFE(mesh, { ...setup, links: { rigid } });
@@ -285,7 +287,7 @@ test("an assembly: one bar placed twice end to end, bonded where the two touch, 
   assert.ok(Math.abs(tip / timoshenko(F) - 1) < 0.02, `tip ${tip} vs ${timoshenko(F)}`);
   balanced(r.mech!, F);
   // Without the bond the second bar would float free.
-  await assert.rejects(feAsmSolve({ ...study, placements: [study.placements[0], { ...study.placements[1], pos: [101, 0, 0] }] }, meshWithGmsh), /nothing holds Bar 2/);
+  await assert.rejects(feAsmSolve({ ...study, placements: [study.placements[0], { ...study.placements[1], pos: [101, 0, 0] }] }, meshWithGmsh), (err: any) => /nothing holds Bar 2/.test(err.message) && err.loose?.join() === "1");
 });
 
 test("an assembly: a rigid block on the end of a bar carries the load put on its far face", async (t) => {
