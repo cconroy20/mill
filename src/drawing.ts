@@ -487,6 +487,40 @@ export function textBox(t: TextPrim): Box {
 const inflate = (b: Box, d: number): Box => ({ x0: b.x0 - d, y0: b.y0 - d, x1: b.x1 + d, y1: b.y1 + d });
 const boxesHit = (a: Box, b: Box) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
 
+/** The pieces of a segment that lie outside the boxes (Liang-Barsky clip of each box, the clipped stretches left out). */
+function segOutside(a: V2, b: V2, boxes: Box[]): Seg[] {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const cuts: [number, number][] = [];
+  for (const r of boxes) {
+    let t0 = 0;
+    let t1 = 1;
+    const clip = (p: number, q: number): boolean => {
+      if (Math.abs(p) < 1e-12) return q >= 0;
+      const t = q / p;
+      if (p < 0) {
+        if (t > t1) return false;
+        if (t > t0) t0 = t;
+      } else {
+        if (t < t0) return false;
+        if (t < t1) t1 = t;
+      }
+      return true;
+    };
+    if (clip(-dx, a[0] - r.x0) && clip(dx, r.x1 - a[0]) && clip(-dy, a[1] - r.y0) && clip(dy, r.y1 - a[1]) && t1 > t0) cuts.push([t0, t1]);
+  }
+  cuts.sort((p, q) => p[0] - q[0]);
+  const out: Seg[] = [];
+  let from = 0;
+  const at = (t: number): V2 => [a[0] + dx * t, a[1] + dy * t];
+  for (const [t0, t1] of cuts) {
+    if (t0 > from + 1e-6) out.push([at(from), at(t0)]);
+    from = Math.max(from, t1);
+  }
+  if (from < 1 - 1e-6) out.push([at(from), at(1)]);
+  return out;
+}
+
 /** Does the segment touch the box (Liang-Barsky clip)? */
 function segHitsBox(a: V2, b: V2, r: Box): boolean {
   let t0 = 0;
@@ -4691,6 +4725,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     const reach = pt.r * v.s + CM_OVER;
     let rim = R + reach;
     for (const p of v.prims) if (p.t === "circle" && p.layer === "VISIBLE" && Math.hypot(p.c[0] - C[0], p.c[1] - C[1]) < 1e-3 && p.r > R) rim = Math.max(rim, p.r);
+    const outlined = rim > R + reach + 1e-6;
     const at = (r: number, a: number): V2 => [C[0] + r * Math.cos((a * Math.PI) / 180), C[1] + r * Math.sin((a * Math.PI) / 180)];
     const { w, h } = labelSize(label);
     const m = (t1 + t2) / 2;
@@ -4723,15 +4758,19 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       // Only the label counts, not the arc: an arc crosses the lines and ordinate texts of the part as a matter of course,
       // and the label stands where it did unless something is there.
       const exts: Seg[] = [t1, t2].map((t): Seg => [at(R + reach, t), at(Rd + EXT_OVER, t)]);
+      const tips = [at(Rd, t1), at(Rd, t2)];
       for (const t of c.texts) {
         if (boxesHit(inflate(box, 0.5), t.box)) cost += 60;
-        // The extension lines stand off text as well.
+        // The arrows stand off text; an extension line is broken round it (below), at a small cost.
         const tb = inflate(t.box, 0.3);
-        if (exts.some((sg) => segHitsBox(sg[0], sg[1], tb))) cost += 60;
+        if (tips.some((q) => boxesHit(tb, { x0: q[0] - ARROW_L, y0: q[1] - ARROW_L, x1: q[0] + ARROW_L, y1: q[1] + ARROW_L}))) cost += 60;
+        if (exts.some((sg) => segHitsBox(sg[0], sg[1], tb))) cost += 3;
       }
       // Text, and dimension and extension lines through the label count; the lines of the part do not.
       const hit = inflate(box, 0.8);
-      for (const o of c.obstacles) if (o.text >= 14 && segHitsBox(o.seg[0], o.seg[1], hit)) cost += o.text;
+      // Where the arc stands outside a round outline, the lines of the part keep off the label too; inside the part they
+      // are all about it, and only the lines of dimensions count.
+      for (const o of c.obstacles) if ((o.text >= 14 || (outlined && a === null)) && segHitsBox(o.seg[0], o.seg[1], hit)) cost += o.text;
       if (bcaTaken.some((q) => q.pg === P.k && Math.hypot(q.C[0] - C[0], q.C[1] - C[1]) < 1e-3 && Math.abs(q.Rd - Rd) < 4)) cost += 20;
       return { Rd, arcs, lc, cost };
     };
@@ -4748,7 +4787,8 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     }
     const { Rd, arcs, lc } = way!;
     bcaTaken.push({ pg: P.k, C, Rd });
-    for (const a of [t1, t2]) eline(c, at(R + reach, a), at(Rd + EXT_OVER, a), key);
+    const stand = c.texts.map((t) => inflate(t.box, 0.5));
+    for (const a of [t1, t2]) for (const [p, q] of segOutside(at(R + reach, a), at(Rd + EXT_OVER, a), stand)) eline(c, p, q, key);
     for (const [a0, a1] of arcs) c.add({ t: "arc", c: C, r: Rd, a0, a1, layer: dimLayer }, true, key);
     const rad = (a: number) => (a * Math.PI) / 180;
     arrow(c, at(Rd, t1), [Math.sin(rad(t1)), -Math.cos(rad(t1))], key);
@@ -4853,6 +4893,8 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       if (b.x0 < CALL_AREA.x0 || b.x1 > CALL_AREA.x1 || b.y0 < CALL_AREA.y0 || b.y1 > CALL_AREA.y1) cost += 100;
       if (BLOCK_BOXES[P.k].some((q) => boxesHit(b, q))) cost += 100;
       const segs: Seg[] = [...L.exts];
+      // Its own extension lines stand off the label.
+      for (const [p, q] of L.exts) if (segHitsBox(p, q, inflate(b, 1))) cost += 9;
       for (const [a0, a1] of L.arcs) {
         const ps = Array.from({ length: 9 }, (_, i) => L.at(Rd, a0 + ((a1 - a0) * i) / 8));
         for (let i = 0; i + 1 < ps.length; i++) segs.push([ps[i], ps[i + 1]]);
@@ -4864,10 +4906,10 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
         for (const s of segs) if (segsCross(o.seg, s)) cost += 0.6;
       }
       for (const t of c.texts) {
-        if (boxesHit(inflate(b, 0.5), t.box)) cost += 10;
+        if (boxesHit(inflate(b, 0.5), t.box)) cost += 40;
         // The arcs and extension lines keep off text as well.
         const tb = inflate(t.box, 0.3);
-        if (segs.some((sg) => segHitsBox(sg[0], sg[1], tb))) cost += 10;
+        if (segs.some((sg) => segHitsBox(sg[0], sg[1], tb))) cost += 40;
       }
       if (placed.some((q) => q.pg === P.k && q !== pv && boxesHit(b, inflate(q.pb, -0.5)))) cost += 25;
       if (boxesHit(b, inflate(pv.pb, -0.5))) cost += 3;
@@ -5383,7 +5425,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
               if (segHitsBox(ob.seg[0], ob.seg[1], hit)) cost += Math.max(1, ob.text);
               if (lead && segsCross(ob.seg, lead)) cost += 2;
             }
-            for (const tx of c.texts) if (boxesHit(hit, tx.box)) cost += 10;
+            for (const tx of c.texts) if (boxesHit(hit, tx.box)) cost += 40;
             if (rim) {
               const far = Math.max(...[[hit.x0, hit.y0], [hit.x1, hit.y0], [hit.x0, hit.y1], [hit.x1, hit.y1]].map(([x, y]) => Math.hypot(x - rim.c[0], y - rim.c[1])));
               if (far > rim.r - 0.5) cost += 20;
