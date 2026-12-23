@@ -108,9 +108,10 @@ export interface SwFeature {
   refs: number[];
   /**
    * For an extrude or cut: the end condition (0 blind, 1 through all, 2 up to next, 3 up to vertex, 4 up to surface,
-   * 5 offset from surface, 6 mid-plane, 7 up to body, as in the SolidWorks API) and whether the direction is reversed.
+   * 5 offset from surface, 6 mid-plane, 7 up to body, as in the SolidWorks API), whether the direction is reversed,
+   * and for a cut whether the cut takes the material outside the profile (SolidWorks: Flip side to cut).
    */
-  end?: { type: number; reverse: boolean };
+  end?: { type: number; reverse: boolean; outside?: boolean };
   /** The end condition of a second direction other than blind (a blind one has its depth in D2), in the same terms. */
   end2?: number;
   /** For a fillet or chamfer: the names of the faces it makes, and the edges in the same order. */
@@ -832,7 +833,8 @@ function readEdges(feat: SwFeature, groups: { name: SwFaceName; at: number; end:
 
 /**
  * The end condition of each extrude and cut, from its moEndSpec_c object. The data of the object start with 00 00,
- * then u32 values: at offset 10 the reverse flag, at offset 16 the end condition. The class is written out in the
+ * then u32 values: at offset 6 the flag of a cut outside the profile, at offset 10 the reverse flag, at offset 16 the
+ * end condition. The class is written out in the
  * first extrude of the part; later extrudes name it by class index, which is found here as the tag in front of data
  * of that shape that most extrudes share.
  */
@@ -873,7 +875,7 @@ function readEndSpecs(b: Uint8Array, s: string, features: SwFeature[]): void {
     if (data0 > i && data0 < j && shaped(data0)) at = data0;
     else for (let q = i + 2; q + 26 <= j && at < 0; q++) if (strict(q)) at = q;
     if (at < 0 && tag !== undefined) for (let q = i; q + 22 <= j && at < 0; q++) if (u16(b, q) === tag && shaped(q + 2)) at = q + 2;
-    if (at >= 0) f.end = { type: u32(b, at + 16), reverse: u32(b, at + 10) === 1 };
+    if (at >= 0) f.end = { type: u32(b, at + 16), reverse: u32(b, at + 10) === 1, ...(u32(b, at + 6) === 1 ? { outside: true } : {}) };
     // The word before the reverse flag is 0 for an extrude that runs both ways (1 for one way); the word after the end
     // condition is then the end condition of the second direction.
     if (at >= 0 && u32(b, at + 2) === 0 && u32(b, at + 20) >= 1 && u32(b, at + 20) <= 7) f.end2 = u32(b, at + 20);
