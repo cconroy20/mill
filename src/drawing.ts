@@ -2217,18 +2217,40 @@ const labelAlong = (o: "h" | "v", l: Label): number => (o === "h" ? labelSize(l)
 /** A dimension too short for its label between the arrows: the arrows stand outside, the label beyond the upper end. */
 const isNarrow = (o: "h" | "v", a: number, b: number, l: Label): boolean => b - a < labelAlong(o, l) + 2 * TEXT_CLR + 2 * ARROW_L + 2;
 
+/** The room of the text of an ordinate: along the side within `half` of `at`, across it from `lo` to `hi` (paper mm). */
+interface OrdGap {
+  at: number;
+  half: number;
+  lo: number;
+  hi: number;
+}
+
 /**
  * One linear dimension. `o` is the axis it measures; a < b are paper coordinates along it, `line` is where the
  * dimension line sits across it, and ea and eb are where the extension lines at a and b start. The label stands
  * horizontal in a break of the dimension line, or, when the dimension is too short, in line beyond its upper end.
  */
-function dimLine(c: Ctx, o: "h" | "v", a: number, b: number, line: number, ea: number, eb: number, label: Label, key?: string): void {
+function dimLine(c: Ctx, o: "h" | "v", a: number, b: number, line: number, ea: number, eb: number, label: Label, key?: string, gaps: OrdGap[] = []): void {
   const P = (al: number, cr: number): V2 => (o === "h" ? [al, cr] : [cr, al]);
   const U: V2 = o === "h" ? [1, 0] : [0, 1];
   const sa = line >= ea ? 1 : -1;
   const sb = line >= eb ? 1 : -1;
-  eline(c, P(a, ea + sa * EXT_GAP), P(a, line + sa * EXT_OVER), key);
-  eline(c, P(b, eb + sb * EXT_GAP), P(b, line + sb * EXT_OVER), key);
+  // An extension line stops short of the text of an ordinate that stands on its line.
+  const ext = (al: number, c0: number, c1: number) => {
+    const lo = Math.min(c0, c1);
+    const hi = Math.max(c0, c1);
+    const cuts = gaps.filter((g) => Math.abs(g.at - al) < g.half && g.hi > lo && g.lo < hi).sort((x, y) => x.lo - y.lo);
+    let from = lo;
+    const pieces: [number, number][] = [];
+    for (const g of cuts) {
+      if (g.lo > from) pieces.push([from, g.lo]);
+      from = Math.max(from, g.hi);
+    }
+    if (from < hi) pieces.push([from, hi]);
+    for (const [x0, x1] of pieces) eline(c, c0 <= c1 ? P(al, x0) : P(al, x1), c0 <= c1 ? P(al, x1) : P(al, x0), key);
+  };
+  ext(a, ea + sa * EXT_GAP, line + sa * EXT_OVER);
+  ext(b, eb + sb * EXT_GAP, line + sb * EXT_OVER);
   const along = labelAlong(o, label);
   if (isNarrow(o, a, b, label)) {
     dline(c, P(a - ARROW_L - 1, line), P(b + ARROW_L + 1, line), key);
@@ -2336,6 +2358,7 @@ function emitSide(c: Ctx, pv: Placed, side: Side, items: Item[], st: DrawingSett
     }
     return best === null || sg * (edge - best) < 1 ? edge : best;
   };
+  const gaps: OrdGap[] = [];
   if (pos.length) {
     const set = withDatum(pos, datum);
     const plan = ordinatePlan(set, st, s);
@@ -2358,6 +2381,8 @@ function emitSide(c: Ctx, pv: Placed, side: Side, items: Item[], st: DrawingSett
         for (const [a, b] of [[P(q, e0), P(q, j0)], [P(q, j0), P(p, j1)], [P(p, j1), P(p, lineAt)]] as Seg[]) c.add({ t: "line", a, b, layer: dimLayer }, true, key, EXT_COST);
       } else c.add({ t: "line", a: P(q, e0), b: P(q, lineAt), layer: dimLayer }, true, key, EXT_COST);
       ordinateLabel(c, label, horizontal, p, lineAt, sg, key);
+      const lw = labelWidth(label);
+      gaps.push({ at: p, half: (CAP * TEXT_H) / 2 + 1, lo: (sg > 0 ? lineAt : lineAt - lw - 2) , hi: sg > 0 ? lineAt + lw + 2 : lineAt });
       if (key) c.dims.push({ key, desc: it.desc, text: labelPlain(label), grp: c.grp, drag: horizontal ? "y" : "x", out: sg });
     }
   }
@@ -2371,7 +2396,7 @@ function emitSide(c: Ctx, pv: Placed, side: Side, items: Item[], st: DrawingSett
     const ea = it.ea === null ? edge : across(it.ea);
     const eb = it.eb === null ? edge : across(it.eb) + sg * (it.pad ?? 0);
     const label = itemLabel(it, st);
-    dimLine(c, o, Math.min(a, b), Math.max(a, b), line, a <= b ? ea : eb, a <= b ? eb : ea, label, it.key);
+    dimLine(c, o, Math.min(a, b), Math.max(a, b), line, a <= b ? ea : eb, a <= b ? eb : ea, label, it.key, gaps);
     if (it.key) c.dims.push({ key: it.key, desc: it.desc, text: labelPlain(label), grp: c.grp, drag: horizontal ? "y" : "x", out: sg });
   });
 }
@@ -4690,27 +4715,23 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
         arcs = [[t1, a - half], [a + half, t2]];
         lc = at(Rd, a);
       }
-      // The cost of the label over lines and texts, and of the arc and its extension lines across them.
-      let cost = (Rd - rim) * 0.02 + k * 0.5 + (a === null ? 0 : 3);
+      // The cost of the label: farther out, off the middle, over text, off the sheet.
+      let cost = (Rd - rim) * 0.02 + k * 3 + (a === null ? 0 : 3);
       const box: Box = { x0: lc[0] - w / 2, y0: lc[1] - h / 2, x1: lc[0] + w / 2, y1: lc[1] + h / 2 };
       if (box.x0 < CALL_AREA.x0 || box.x1 > CALL_AREA.x1 || box.y0 < CALL_AREA.y0 || box.y1 > CALL_AREA.y1) cost += 100;
       if (BLOCK_BOXES[P.k].some((q) => boxesHit(box, q))) cost += 100;
-      const segs: Seg[] = [];
-      for (const [a0, a1] of arcs) {
-        const ps = Array.from({ length: 9 }, (_, i) => at(Rd, a0 + ((a1 - a0) * i) / 8));
-        for (let i = 0; i + 1 < ps.length; i++) segs.push([ps[i], ps[i + 1]]);
-      }
-      for (const t of [t1, t2]) segs.push([at(R + reach, t), at(Rd + EXT_OVER, t)]);
-      const hit = inflate(box, 0.8);
-      for (const o of c.obstacles) {
-        if (segHitsBox(o.seg[0], o.seg[1], hit)) cost += o.text;
-        for (const s of segs) if (segsCross(o.seg, s)) cost += 0.6;
-      }
+      // Only the label counts, not the arc: an arc crosses the lines and ordinate texts of the part as a matter of course,
+      // and the label stands where it did unless something is there.
+      const exts: Seg[] = [t1, t2].map((t): Seg => [at(R + reach, t), at(Rd + EXT_OVER, t)]);
       for (const t of c.texts) {
         if (boxesHit(inflate(box, 0.5), t.box)) cost += 60;
+        // The extension lines stand off text as well.
         const tb = inflate(t.box, 0.3);
-        if (segs.some((sg) => segHitsBox(sg[0], sg[1], tb))) cost += 60;
+        if (exts.some((sg) => segHitsBox(sg[0], sg[1], tb))) cost += 60;
       }
+      // Text, and dimension and extension lines through the label count; the lines of the part do not.
+      const hit = inflate(box, 0.8);
+      for (const o of c.obstacles) if (o.text >= 14 && segHitsBox(o.seg[0], o.seg[1], hit)) cost += o.text;
       if (bcaTaken.some((q) => q.pg === P.k && Math.hypot(q.C[0] - C[0], q.C[1] - C[1]) < 1e-3 && Math.abs(q.Rd - Rd) < 4)) cost += 20;
       return { Rd, arcs, lc, cost };
     };
@@ -4719,7 +4740,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     if (ov?.offset !== undefined) way = bcaWay(rim + 6 + ov.offset, null, 0);
     else {
       for (let k = 0; k < 4; k++) {
-        for (const a of [null, m - step / 4, m + step / 4]) {
+        for (const a of [null, m + step / 4, m - step / 4]) {
           const q = bcaWay(rim + 6 + 5 * k, a, k);
           if (q && (!way || q.cost < way.cost)) way = q;
         }
@@ -4838,7 +4859,8 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       }
       const hit = inflate(b, 0.8);
       for (const o of c.obstacles) {
-        if (segHitsBox(o.seg[0], o.seg[1], hit)) cost += o.text;
+        // A label struck by a line of the part is as hard to read as one struck by a dimension line.
+        if (segHitsBox(o.seg[0], o.seg[1], hit)) cost += Math.max(o.text, 8);
         for (const s of segs) if (segsCross(o.seg, s)) cost += 0.6;
       }
       for (const t of c.texts) {
