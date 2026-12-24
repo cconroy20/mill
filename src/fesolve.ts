@@ -5,9 +5,15 @@
 // fourth order elliptic problems", Computing 56, 179-196, as implemented in PyAMG (smoothed_aggregation_solver): nodes
 // are grouped into aggregates, the rigid-body motions restricted to each aggregate give the coarse unknowns (a QR
 // factorization per aggregate), one step of damped Jacobi smooths that prolongator, and the coarse matrix is
-// Pᵀ A P. A V-cycle with one forward and one backward Gauss-Seidel sweep is symmetric, as the conjugate gradient
-// method requires. The plain conjugate gradient method needs thousands of steps for a thin plate; the multigrid
-// needs a few tens.
+// Pᵀ A P. The smoother on each level is a Chebyshev polynomial in D⁻¹ A, D the block diagonal (Adams, Brezina, Hu and
+// Tuminaro 2003, "Parallel multigrid smoothing: polynomial versus Gauss-Seidel", J. Comput. Phys. 188, 593-610): the
+// same polynomial before and after the coarse correction keeps the V-cycle symmetric, as the conjugate gradient method
+// requires, and being made of products with A it runs on all the threads (fepool.ts), where Gauss-Seidel runs on one.
+// The plain conjugate gradient method needs thousands of steps for a thin plate; the multigrid needs a few tens.
+
+import { collect, getPool, f64, i32, u8, isShared, sharedCopy, OP } from "./fepool.ts";
+import type { Pool } from "./fepool.ts";
+import { chebRange, mulCount, mulFill, mulGroups, mvAddRows, mvRows, resRows } from "./fepar.ts";
 
 /** A sparse matrix in compressed rows: the columns of row i are col[ptr[i]] to col[ptr[i + 1] - 1], in increasing order. */
 export interface CSR {
@@ -18,14 +24,67 @@ export interface CSR {
   val: Float64Array;
 }
 
+/** Below this many entries a matrix is worked on by the main thread alone. A convention of this program. */
+const PAR_MIN = 200_000;
+/** Chunks of an operation per thread: more chunks even out cores of different speeds. */
+const CHUNKS_PER_THREAD = 8;
+/** The chunks of nodes of a multigrid level for the vector steps of the smoother. */
+const SPLIT_CHUNKS = 128;
+
+/** The rows of A cut into `count` chunks of about equal entries, at the first rows of the groups of `start` if given. */
+function rowSplit(ptr: Int32Array, n: number, count: number, start?: Int32Array): Int32Array {
+  const groups = start ? start.length - 1 : n;
+  const first = (g: number) => (start ? start[g] : g);
+  const split = new Int32Array(count + 1);
+  const total = ptr[n];
+  let g = 0;
+  for (let c = 1; c < count; c++) {
+    const want = (total * c) / count;
+    while (g < groups && ptr[first(g)] < want) g++;
+    split[c] = g;
+  }
+  split[count] = groups;
+  for (let c = 1; c <= count; c++) split[c] = Math.max(split[c], split[c - 1]);
+  return split;
+}
+
+/** The chunks of rows of each matrix for the threads, kept with the matrix. */
+const splits = new WeakMap<Int32Array, Int32Array>();
+function splitOf(A: CSR, pool: Pool): Int32Array {
+  let s = splits.get(A.ptr);
+  if (!s) splits.set(A.ptr, (s = rowSplit(A.ptr, A.n, pool.threads * CHUNKS_PER_THREAD)));
+  return s;
+}
+
+/** The pool of threads when A is worth sharing out and the arrays live in shared memory. */
+function poolFor(A: CSR, ...arrays: Float64Array[]): Pool | null {
+  if (A.ptr[A.n] < PAR_MIN) return null;
+  const pool = getPool();
+  return pool && isShared(A.ptr) && isShared(A.col) && isShared(A.val) && arrays.every(isShared) ? pool : null;
+}
+
 /** y = A x. */
 export function matVec(A: CSR, x: Float64Array, y: Float64Array): void {
-  const { n, ptr, col, val } = A;
-  for (let i = 0; i < n; i++) {
-    let s = 0;
-    for (let k = ptr[i]; k < ptr[i + 1]; k++) s += val[k] * x[col[k]];
-    y[i] = s;
-  }
+  const pool = poolFor(A, x, y);
+  if (!pool) return mvRows(A.ptr, A.col, A.val, x, y, 0, A.n);
+  const split = splitOf(A, pool);
+  pool.run(OP.mv, split.length - 1, [], [A.ptr, A.col, A.val, x, y, split]);
+}
+
+/** r = b − A x. */
+function residual(A: CSR, x: Float64Array, b: Float64Array, r: Float64Array): void {
+  const pool = poolFor(A, x, b, r);
+  if (!pool) return resRows(A.ptr, A.col, A.val, x, b, r, 0, A.n);
+  const split = splitOf(A, pool);
+  pool.run(OP.res, split.length - 1, [], [A.ptr, A.col, A.val, x, b, r, split]);
+}
+
+/** y += A x. */
+function matVecAdd(A: CSR, x: Float64Array, y: Float64Array): void {
+  const pool = poolFor(A, x, y);
+  if (!pool) return mvAddRows(A.ptr, A.col, A.val, x, y, 0, A.n);
+  const split = splitOf(A, pool);
+  pool.run(OP.mvAdd, split.length - 1, [], [A.ptr, A.col, A.val, x, y, split]);
 }
 
 /**
@@ -34,14 +93,14 @@ export function matVec(A: CSR, x: Float64Array, y: Float64Array): void {
  */
 export function dropZeros(A: CSR): CSR {
   const { n, ptr, col, val } = A;
-  const nptr = new Int32Array(n + 1);
+  const nptr = i32(n + 1);
   for (let i = 0; i < n; i++) {
     let c = 0;
     for (let k = ptr[i]; k < ptr[i + 1]; k++) if (val[k] !== 0) c++;
     nptr[i + 1] = nptr[i] + c;
   }
-  const ncol = new Int32Array(nptr[n]);
-  const nval = new Float64Array(nptr[n]);
+  const ncol = i32(nptr[n]);
+  const nval = f64(nptr[n]);
   for (let i = 0, p = 0; i < n; i++)
     for (let k = ptr[i]; k < ptr[i + 1]; k++)
       if (val[k] !== 0) {
@@ -54,12 +113,12 @@ export function dropZeros(A: CSR): CSR {
 /** The transpose of A. */
 export function transpose(A: CSR): CSR {
   const { n, m, ptr, col, val } = A;
-  const tptr = new Int32Array(m + 1);
+  const tptr = i32(m + 1);
   for (let k = 0; k < ptr[n]; k++) tptr[col[k] + 1]++;
   for (let j = 0; j < m; j++) tptr[j + 1] += tptr[j];
   const next = tptr.slice(0, m);
-  const tcol = new Int32Array(ptr[n]);
-  const tval = new Float64Array(ptr[n]);
+  const tcol = i32(ptr[n]);
+  const tval = f64(ptr[n]);
   for (let i = 0; i < n; i++) {
     for (let k = ptr[i]; k < ptr[i + 1]; k++) {
       const p = next[col[k]]++;
@@ -75,121 +134,36 @@ export function transpose(A: CSR): CSR {
  * rows of B may come in groups (`start` and `inner`: the unknowns of a node). The rows of a group of A that share their
  * columns share them in A B, so their columns are found once and their sums made together. The rows of a group of B
  * that share their columns are taken together where a row of A holds all of them, so each column of A B is found
- * once for the group.
+ * once for the group. The loops are in fepar.ts; the threads take chunks of the groups of A.
  */
 export function multiply(A: CSR, B: CSR, start?: Int32Array, inner?: Int32Array): CSR {
   const n = A.n;
   const m = B.m;
   const ng = start ? start.length - 1 : n;
-  const first = (g: number) => (start ? start[g] : g);
-  /** Whether the d rows of M from r0 share their columns. */
-  const share = (M: CSR, r0: number, d: number): boolean => {
-    const len = M.ptr[r0 + 1] - M.ptr[r0];
-    for (let r = 1; r < d; r++) {
-      const a = M.ptr[r0 + r];
-      if (M.ptr[r0 + r + 1] - a !== len) return false;
-      for (let k = 0; k < len; k++) if (M.col[a + k] !== M.col[M.ptr[r0] + k]) return false;
-    }
-    return true;
-  };
   let dmax = 1;
-  const shared = new Uint8Array(ng);
-  for (let g = 0; g < ng; g++) {
-    const d = first(g + 1) - first(g);
-    if (d > 1 && share(A, first(g), d)) {
-      shared[g] = 1;
-      dmax = Math.max(dmax, d);
-    }
-  }
-  // The groups of rows of B that share their columns: the length of the group at its first row, 1 elsewhere.
-  const glen = new Uint8Array(B.n).fill(1);
+  if (start) for (let g = 0; g < ng; g++) dmax = Math.max(dmax, start[g + 1] - start[g]);
+  const big = A.ptr[n] + B.ptr[B.n] >= PAR_MIN;
+  const pool = big ? getPool() : null;
+  const par = pool && [A.ptr, A.col, A.val, B.ptr, B.col, B.val, start ?? null, inner ?? null].every((a) => isShared(a)) ? pool : null;
+  const glen = (par ? u8 : (k: number) => new Uint8Array(k))(B.n).fill(1);
+  const shared = (par ? u8 : (k: number) => new Uint8Array(k))(ng);
+  const ptr = (par ? i32 : (k: number) => new Int32Array(k))(n + 1);
   if (inner) {
-    for (let g = 0; g + 1 < inner.length; g++) {
-      const e = inner[g + 1] - inner[g];
-      if (e > 1 && share(B, inner[g], e)) glen[inner[g]] = e;
-    }
+    const gi = inner.length - 1;
+    if (par) {
+      const split = rowSplit(B.ptr, B.n, par.threads * CHUNKS_PER_THREAD, inner);
+      par.run(OP.mulGroups, split.length - 1, [], [B.ptr, B.col, inner, glen, split]);
+    } else mulGroups(B.ptr, B.col, inner, 0, gi, glen);
   }
-  const mark = new Int32Array(m).fill(-1);
-  const acc = new Float64Array(m * dmax);
-  const ptr = new Int32Array(n + 1);
-  /** The rows of B taken together at place q of a row of A of length len from a0. */
-  const span = (a0: number, q: number, len: number): number => {
-    const j = A.col[a0 + q];
-    const e = glen[j];
-    return e > 1 && q + e <= len && A.col[a0 + q + e - 1] === j + e - 1 ? e : 1;
-  };
+  const split = par ? rowSplit(A.ptr, n, par.threads * CHUNKS_PER_THREAD, start) : null;
   // A first pass counts the entries of each row, so the arrays are made once.
-  const countRow = (i: number): number => {
-    let c = 0;
-    const a0 = A.ptr[i];
-    const len = A.ptr[i + 1] - a0;
-    for (let q = 0; q < len; ) {
-      const j = A.col[a0 + q];
-      for (let kb = B.ptr[j]; kb < B.ptr[j + 1]; kb++) {
-        const l = B.col[kb];
-        if (mark[l] !== i) {
-          mark[l] = i;
-          c++;
-        }
-      }
-      q += span(a0, q, len);
-    }
-    return c;
-  };
-  for (let g = 0; g < ng; g++) {
-    const r0 = first(g);
-    const r1 = first(g + 1);
-    if (shared[g]) {
-      const c = countRow(r0);
-      for (let r = r0; r < r1; r++) ptr[r + 1] = ptr[r] + c;
-    } else for (let r = r0; r < r1; r++) ptr[r + 1] = ptr[r] + countRow(r);
-  }
-  mark.fill(-1);
-  const col = new Int32Array(ptr[n]);
-  const val = new Float64Array(ptr[n]);
-  const bo = new Int32Array(64);
-  /** The d rows from r0, which share their columns in A: row r0 + r sums into acc[r * m + l]. */
-  const rows = (r0: number, d: number): void => {
-    const a0 = A.ptr[r0];
-    const len = A.ptr[r0 + 1] - a0;
-    let p = ptr[r0];
-    for (let q = 0; q < len; ) {
-      const j = A.col[a0 + q];
-      const e = span(a0, q, len);
-      for (let u = 0; u < e; u++) bo[u] = B.ptr[j + u];
-      const nb = B.ptr[j + 1] - B.ptr[j];
-      for (let t = 0; t < nb; t++) {
-        const l = B.col[bo[0] + t];
-        const fresh = mark[l] !== r0;
-        if (fresh) {
-          mark[l] = r0;
-          col[p++] = l;
-        }
-        for (let r = 0; r < d; r++) {
-          const ar = A.ptr[r0 + r] + q;
-          let s = 0;
-          for (let u = 0; u < e; u++) s += A.val[ar + u] * B.val[bo[u] + t];
-          if (fresh) acc[r * m + l] = s;
-          else acc[r * m + l] += s;
-        }
-      }
-      q += e;
-    }
-    // Typed arrays sort numerically.
-    const c = p - ptr[r0];
-    col.subarray(ptr[r0], p).sort();
-    for (let r = 0; r < d; r++) {
-      const o = ptr[r0 + r];
-      if (r) col.copyWithin(o, ptr[r0], ptr[r0] + c);
-      for (let k = 0; k < c; k++) val[o + k] = acc[r * m + col[o + k]];
-    }
-  };
-  for (let g = 0; g < ng; g++) {
-    const r0 = first(g);
-    const r1 = first(g + 1);
-    if (shared[g]) rows(r0, r1 - r0);
-    else for (let r = r0; r < r1; r++) rows(r, 1);
-  }
+  if (par) par.run(OP.mulCount, split!.length - 1, [m, 1], [A.ptr, A.col, B.ptr, B.col, start ?? null, glen, ptr, shared, split]);
+  else mulCount(A.ptr, A.col, B.ptr, B.col, start ?? null, glen, 0, ng, ptr, shared, new Int32Array(m).fill(-1));
+  for (let i = 0; i < n; i++) ptr[i + 1] += ptr[i];
+  const col = (par ? i32 : (k: number) => new Int32Array(k))(ptr[n]);
+  const val = (par ? f64 : (k: number) => new Float64Array(k))(ptr[n]);
+  if (par) par.run(OP.mulFill, split!.length - 1, [m, dmax], [A.ptr, A.col, A.val, B.ptr, B.col, B.val, start ?? null, glen, shared, ptr, col, val, null, split]);
+  else mulFill(A.ptr, A.col, A.val, B.ptr, B.col, B.val, m, start ?? null, glen, shared, 0, ng, ptr, col, val, new Int32Array(m).fill(-1), new Float64Array(m * dmax));
   return { n, m, ptr, col, val };
 }
 
@@ -219,11 +193,11 @@ export interface SolveReport {
  */
 export function conjugateGradient(A: CSR, b: Float64Array, precond: (r: Float64Array, z: Float64Array) => void, tol: number, maxSteps: number, onStep?: (k: number, rel: number) => void): { x: Float64Array } & SolveReport {
   const n = A.n;
-  const x = new Float64Array(n);
+  const x = f64(n);
   const r = Float64Array.from(b);
-  const z = new Float64Array(n);
-  const p = new Float64Array(n);
-  const q = new Float64Array(n);
+  const z = f64(n);
+  const p = f64(n);
+  const q = f64(n);
   const dotv = (u: Float64Array, v: Float64Array) => {
     let s = 0;
     for (let i = 0; i < n; i++) s += u[i] * v[i];
@@ -265,6 +239,10 @@ interface Level {
   /** The unknowns of each node, and the inverse of each node's diagonal block (blockInverses). */
   start: Int32Array;
   inv: { off: Int32Array; val: Float64Array };
+  /** The largest eigenvalue of D⁻¹ A (spectralRadius), the chunks of nodes for the threads, and a work array, for the Chebyshev smoother. */
+  rho: number;
+  split: Int32Array;
+  d: Float64Array;
   P: CSR | null;
   R: CSR | null;
   /** Work arrays for the V-cycle at this level. */
@@ -396,7 +374,7 @@ function tentative(start: Int32Array, agg: Int32Array, count: number, B: Float64
   const rowsOf = (a: number) => members[a].flatMap((i) => Array.from({ length: start[i + 1] - start[i] }, (_, d) => start[i] + d));
   const qCols: Float64Array[][] = [];
   const rFac: Float64Array[] = [];
-  const startc = new Int32Array(count + 1);
+  const startc = i32(count + 1);
   const rowsAll: number[][] = [];
   for (let a = 0; a < count; a++) {
     const rows = rowsOf(a);
@@ -432,7 +410,7 @@ function tentative(start: Int32Array, agg: Int32Array, count: number, B: Float64
     rFac.push(Rf);
   }
   // P has one row per fine unknown; each row holds the entries of its aggregate's columns.
-  const ptr = new Int32Array(n + 1);
+  const ptr = i32(n + 1);
   const rowAgg = new Int32Array(n);
   const rowPos = new Int32Array(n);
   for (let a = 0; a < count; a++) {
@@ -442,8 +420,8 @@ function tentative(start: Int32Array, agg: Int32Array, count: number, B: Float64
     });
   }
   for (let r = 0; r < n; r++) ptr[r + 1] = ptr[r] + qCols[rowAgg[r]].length;
-  const col = new Int32Array(ptr[n]);
-  const val = new Float64Array(ptr[n]);
+  const col = i32(ptr[n]);
+  const val = f64(ptr[n]);
   for (let r = 0; r < n; r++) {
     const a = rowAgg[r];
     const qs = qCols[a];
@@ -469,9 +447,9 @@ function norm(v: Float64Array): number {
  */
 function blockInverses(A: CSR, start: Int32Array): { off: Int32Array; val: Float64Array } {
   const nn = start.length - 1;
-  const off = new Int32Array(nn + 1);
+  const off = i32(nn + 1);
   for (let i = 0; i < nn; i++) off[i + 1] = off[i] + (start[i + 1] - start[i]) ** 2;
-  const val = new Float64Array(off[nn]);
+  const val = f64(off[nn]);
   for (let i = 0; i < nn; i++) {
     const d0 = start[i];
     const d = start[i + 1] - d0;
@@ -519,23 +497,118 @@ function blockSolve(start: Int32Array, inv: { off: Int32Array; val: Float64Array
   }
 }
 
-/** An estimate of the largest eigenvalue of D⁻¹ A by the power method. */
+/** The diagonal blocks of A, laid out as blockInverses lays out their inverses. */
+function diagBlocks(A: CSR, start: Int32Array, off: Int32Array): Float64Array {
+  const nn = start.length - 1;
+  const val = new Float64Array(off[nn]);
+  for (let i = 0; i < nn; i++) {
+    const d0 = start[i];
+    const d = start[i + 1] - d0;
+    for (let r = 0; r < d; r++)
+      for (let k = A.ptr[d0 + r]; k < A.ptr[d0 + r + 1]; k++) {
+        const c = A.col[k] - d0;
+        if (c >= 0 && c < d) val[off[i] + r * d + c] = A.val[k];
+      }
+  }
+  return val;
+}
+
+/** The largest eigenvalue of the symmetric tridiagonal matrix with diagonal a and off-diagonal b (b[k] joins k and k + 1), by bisection on Sturm counts. */
+function tridiagonalMax(a: number[], b: number[]): number {
+  const m = a.length;
+  let lo = Infinity, hi = -Infinity;
+  for (let k = 0; k < m; k++) {
+    const r = (k > 0 ? Math.abs(b[k - 1]) : 0) + (k < m - 1 ? Math.abs(b[k]) : 0);
+    lo = Math.min(lo, a[k] - r);
+    hi = Math.max(hi, a[k] + r);
+  }
+  // The number of eigenvalues below t.
+  const below = (t: number) => {
+    let count = 0, q = 1;
+    for (let k = 0; k < m; k++) {
+      q = a[k] - t - (k > 0 ? (b[k - 1] * b[k - 1]) / q : 0);
+      if (q === 0) q = 1e-300;
+      if (q < 0) count++;
+    }
+    return count;
+  };
+  for (let it = 0; it < 100 && hi - lo > 1e-12 * Math.max(1, Math.abs(hi)); it++) {
+    const t = (lo + hi) / 2;
+    if (below(t) < m) lo = t;
+    else hi = t;
+  }
+  return hi;
+}
+
+/** Steps of the Lanczos method for the largest eigenvalue of D⁻¹ A. A convention of this program. */
+const LANCZOS_STEPS = 30;
+
+/**
+ * An estimate of the largest eigenvalue of D⁻¹ A, D the block diagonal of A: the largest Ritz value of the Lanczos
+ * method in the inner product of D (no reorthogonalization: lost orthogonality repeats eigenvalues, it does not move
+ * the largest). The top eigenvectors of an assembly can sit in a small part of it, where the power method finds them
+ * only after many steps.
+ */
 function spectralRadius(A: CSR, start: Int32Array, inv: { off: Int32Array; val: Float64Array }): number {
   const n = A.n;
-  let x = new Float64Array(n);
-  let y = new Float64Array(n);
-  // A fixed start that is not orthogonal to the top eigenvector in practice.
-  for (let i = 0; i < n; i++) x[i] = 1 + ((i * 7919) % 13) / 13;
-  let rho = 0;
-  for (let it = 0; it < 15; it++) {
-    matVec(A, x, y);
-    blockSolve(start, inv, y);
-    const nrm = norm(y);
-    rho = nrm / norm(x);
-    for (let i = 0; i < n; i++) y[i] /= nrm;
-    [x, y] = [y, x];
+  const nn = start.length - 1;
+  const D = diagBlocks(A, start, inv.off);
+  const mulD = (x: Float64Array, out: Float64Array) => {
+    for (let b = 0; b < nn; b++) {
+      const d0 = start[b];
+      const d = start[b + 1] - d0;
+      const o = inv.off[b];
+      for (let r = 0; r < d; r++) {
+        let s = 0;
+        for (let c = 0; c < d; c++) s += D[o + r * d + c] * x[d0 + c];
+        out[d0 + r] = s;
+      }
+    }
+  };
+  const dotv = (u: Float64Array, v: Float64Array) => {
+    let s = 0;
+    for (let i = 0; i < n; i++) s += u[i] * v[i];
+    return s;
+  };
+  // A fixed pseudo-random start.
+  let v = f64(n);
+  let seed = 12345;
+  for (let i = 0; i < n; i++) v[i] = (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff - 0.5;
+  let Dv = new Float64Array(n);
+  mulD(v, Dv);
+  const b0 = Math.sqrt(dotv(v, Dv));
+  for (let i = 0; i < n; i++) {
+    v[i] /= b0;
+    Dv[i] /= b0;
   }
-  return rho;
+  let Dprev = new Float64Array(n);
+  let beta = 0;
+  const alphas: number[] = [];
+  const betas: number[] = [];
+  const u = f64(n);
+  const steps = Math.min(LANCZOS_STEPS, n);
+  for (let j = 0; j < steps; j++) {
+    matVec(A, v, u);
+    const alpha = dotv(v, u);
+    alphas.push(alpha);
+    for (let i = 0; i < n; i++) u[i] -= alpha * Dv[i] + beta * Dprev[i];
+    const z = f64(n);
+    z.set(u);
+    blockSolve(start, inv, z);
+    const bn = Math.sqrt(Math.max(dotv(z, u), 0));
+    if (!(bn > 1e-14 * Math.abs(alpha))) break;
+    betas.push(bn);
+    beta = bn;
+    const nextD = Dprev;
+    for (let i = 0; i < n; i++) {
+      z[i] /= bn;
+      nextD[i] = u[i] / bn;
+    }
+    Dprev = Dv;
+    Dv = nextD;
+    v = z;
+  }
+  return tridiagonalMax(alphas, betas.slice(0, alphas.length - 1));
 }
 
 /**
@@ -543,8 +616,8 @@ function spectralRadius(A: CSR, start: Int32Array, inv: { off: Int32Array; val: 
  * node share their columns in A P (the rows of a node in A share their columns, and so do the rows of a node in P),
  * so D⁻¹ mixes rows entry by entry.
  */
-function smooth(A: CSR, start: Int32Array, inv: { off: Int32Array; val: Float64Array }, P: CSR): CSR {
-  const omega = 4 / 3 / spectralRadius(A, start, inv);
+function smooth(A: CSR, start: Int32Array, inv: { off: Int32Array; val: Float64Array }, P: CSR, rho: number): CSR {
+  const omega = 4 / 3 / rho;
   const AP = multiply(A, P, start, start);
   const nn = start.length - 1;
   const tmp = new Float64Array(6);
@@ -590,10 +663,10 @@ function keepRows(Ps: CSR, Pt: CSR, start: Int32Array, dense: Uint8Array): CSR {
   const nn = start.length - 1;
   const fromT = new Uint8Array(Ps.n);
   for (let i = 0; i < nn; i++) if (dense[i]) fromT.fill(1, start[i], start[i + 1]);
-  const ptr = new Int32Array(Ps.n + 1);
+  const ptr = i32(Ps.n + 1);
   for (let r = 0; r < Ps.n; r++) ptr[r + 1] = ptr[r] + (fromT[r] ? Pt.ptr[r + 1] - Pt.ptr[r] : Ps.ptr[r + 1] - Ps.ptr[r]);
-  const col = new Int32Array(ptr[Ps.n]);
-  const val = new Float64Array(ptr[Ps.n]);
+  const col = i32(ptr[Ps.n]);
+  const val = f64(ptr[Ps.n]);
   for (let r = 0; r < Ps.n; r++) {
     const Q = fromT[r] ? Pt : Ps;
     col.set(Q.col.subarray(Q.ptr[r], Q.ptr[r + 1]), ptr[r]);
@@ -637,43 +710,60 @@ function choleskySolve(L: Float64Array, n: number, b: Float64Array, x: Float64Ar
 }
 
 /**
- * One sweep of block Gauss-Seidel (a node's unknowns together), forward or backward. `zero` says that x is zero at the
- * start of a forward sweep: the unknowns of a node and of the nodes after it are still zero when the node is reached,
- * so only the columns before the node count.
+ * The Chebyshev smoother has degree CHEB_DEGREE and aims at the eigenvalues of D⁻¹ A from ρ' / CHEB_RATIO to ρ', with
+ * ρ' = CHEB_SAFETY ρ above the estimate ρ of the largest (spectralRadius). On the camera hub degrees 1, 2 and 3 took
+ * 156, 101 and 86 steps of the conjugate gradient method, and degree 2 the least time; ratios of 10 to 30 and safety
+ * factors of 1.1 and 1.2 made no difference. Conventions of this program, after Adams, Brezina, Hu and Tuminaro (2003).
  */
-function gaussSeidel(L: Level, b: Float64Array, x: Float64Array, forward: boolean, zero = false): void {
-  const { ptr, col, val } = L.A;
-  const { start, inv } = L;
-  const nn = start.length - 1;
-  const res = new Float64Array(6);
-  for (let t = 0; t < nn; t++) {
-    const i = forward ? t : nn - 1 - t;
-    const d0 = start[i];
-    const d = start[i + 1] - d0;
-    if (zero) {
-      for (let r = 0; r < d; r++) {
-        let s = b[d0 + r];
-        for (let k = ptr[d0 + r]; k < ptr[d0 + r + 1]; k++) {
-          const c = col[k];
-          if (c >= d0) break;
-          s -= val[k] * x[c];
-        }
-        res[r] = s;
-      }
-    } else {
-      for (let r = 0; r < d; r++) {
-        let s = b[d0 + r];
-        for (let k = ptr[d0 + r]; k < ptr[d0 + r + 1]; k++) s -= val[k] * x[col[k]];
-        res[r] = s;
-      }
-    }
-    const o = inv.off[i];
-    for (let r = 0; r < d; r++) {
-      let s = 0;
-      for (let c = 0; c < d; c++) s += inv.val[o + r * d + c] * res[c];
-      x[d0 + r] += s;
-    }
+const CHEB_DEGREE = 2;
+const CHEB_RATIO = 30;
+const CHEB_SAFETY = 1.2;
+
+/** d = a d + c D⁻¹ r, x += d over the nodes of the level (L.d, L.r, L.x). */
+function chebStep(L: Level, a: number, c: number): void {
+  const pool = poolFor(L.A, L.r, L.d, L.x, L.inv.val);
+  if (pool && isShared(L.start) && isShared(L.inv.off)) {
+    pool.run(OP.cheb, L.split.length - 1, [], [L.start, L.inv.off, L.inv.val, L.r, L.d, L.x, L.split, new Float64Array([a, c])]);
+    return;
   }
+  chebRange(L.start, L.inv.off, L.inv.val, L.r, L.d, L.x, a, c, 0, L.start.length - 1);
+}
+
+/**
+ * The Chebyshev polynomial smoother of degree CHEB_DEGREE in D⁻¹ A on L.A x = L.b, x being L.x. It uses only products
+ * with A, so the threads share all of it. `zero`: x is zero at the start.
+ */
+function chebyshev(L: Level, zero: boolean): void {
+  const { x, b } = L;
+  const lmax = CHEB_SAFETY * L.rho;
+  const lmin = lmax / CHEB_RATIO;
+  const theta = (lmax + lmin) / 2;
+  const delta = (lmax - lmin) / 2;
+  if (zero) L.r.set(b);
+  else residual(L.A, x, b, L.r);
+  chebStep(L, 0, 1 / theta);
+  const sigma = theta / delta;
+  let rhoOld = 1 / sigma;
+  for (let k = 1; k < CHEB_DEGREE; k++) {
+    residual(L.A, x, b, L.r);
+    const rho = 1 / (2 * sigma - rhoOld);
+    chebStep(L, rho * rhoOld, (2 * rho) / delta);
+    rhoOld = rho;
+  }
+}
+
+// The two steps of a coarser level are functions of their own so that their large temporaries (the prolongator before
+// keepRows, the product A P) die with the call: a local of the level loop stays reachable until the loop overwrites it.
+
+/** The smoothed prolongator, with the tentative rows kept where `dense` says (keepRows). */
+function prolongator(A: CSR, start: Int32Array, inv: { off: Int32Array; val: Float64Array }, T: CSR, rho: number, dense: Uint8Array): CSR {
+  return keepRows(smooth(A, start, inv, T, rho), T, start, dense);
+}
+
+/** The Galerkin product R A P. */
+function galerkin(A: CSR, P: CSR, R: CSR, start: Int32Array, startc: Int32Array): CSR {
+  const AP = multiply(A, P, start, start);
+  return multiply(R, AP, startc, start);
 }
 
 /**
@@ -686,30 +776,35 @@ export function multigrid(A: CSR, start: Int32Array, B: Float64Array, k: number,
   const gamma = opts.gamma ?? 1;
   const levels: Level[] = [];
   let Al = A;
-  let st = start;
+  let st = sharedCopy(start);
   let Bl = B;
   const fineEntries = A.ptr[A.n];
   let entries = 0;
   for (;;) {
+    // The products of the level above (A P above all, the largest array of the setup) are garbage by now, as are, at
+    // the first level, the arrays the caller assembled this matrix from.
+    collect(true);
     const diag = diagonalAt(Al);
     for (let i = 0; i < Al.n; i++) if (diag[i] < 0 || !(Al.val[diag[i]] > 0)) throw new Error("a row of the stiffness matrix has no positive diagonal: some part of the model is free to move");
     const inv = blockInverses(Al, st);
-    const level: Level = { A: Al, diag, start: st, inv, P: null, R: null, x: new Float64Array(Al.n), b: new Float64Array(Al.n), r: new Float64Array(Al.n), y: new Float64Array(Al.n) };
+    const rho = Al.n > COARSEST ? spectralRadius(Al, st, inv) : 1;
+    const level: Level = { A: Al, diag, start: st, inv, P: null, R: null, x: f64(Al.n), b: f64(Al.n), r: f64(Al.n), y: f64(Al.n), rho, split: rowSplit(Al.ptr, Al.n, SPLIT_CHUNKS, st), d: f64(Al.n) };
     levels.push(level);
     entries += Al.ptr[Al.n];
     if (Al.n <= COARSEST || levels.length >= MAX_LEVELS) break;
     const { agg, count, dense } = aggregate(Al, st, theta);
     const t = tentative(st, agg, count, Bl, k);
     if (t.P.m >= Al.n * 0.85) break; // the aggregation no longer coarsens
-    const P = keepRows(smooth(Al, st, inv, t.P), t.P, st, dense);
+    const P = prolongator(Al, st, inv, t.P, rho, dense);
+    collect(true);
     const R = transpose(P);
     level.P = P;
     level.R = R;
-    const AP = multiply(Al, P, st, st);
-    Al = multiply(R, AP, t.startc, st);
+    Al = galerkin(Al, P, R, st, t.startc);
     st = t.startc;
     Bl = t.Bc;
   }
+  collect(true);
   const last = levels[levels.length - 1];
   if (last.A.n > 4000) throw new Error(`the multigrid stopped coarsening at ${last.A.n} unknowns`);
   const chol = denseCholesky(last.A);
@@ -720,9 +815,8 @@ export function multigrid(A: CSR, start: Int32Array, B: Float64Array, k: number,
       return;
     }
     L.x.fill(0);
-    for (let s = 0; s < sweeps; s++) gaussSeidel(L, L.b, L.x, true, s === 0);
-    matVec(L.A, L.x, L.r);
-    for (let i = 0; i < L.A.n; i++) L.r[i] = L.b[i] - L.r[i];
+    for (let s = 0; s < sweeps; s++) chebyshev(L, s === 0);
+    residual(L.A, L.x, L.b, L.r);
     const C = levels[l + 1];
     matVec(L.R!, L.r, C.b);
     vcycle(l + 1);
@@ -735,13 +829,8 @@ export function multigrid(A: CSR, start: Int32Array, B: Float64Array, k: number,
       for (let i = 0; i < C.A.n; i++) C.x[i] += C.y[i];
     }
     // x += P x_c
-    const P = L.P!;
-    for (let i = 0; i < P.n; i++) {
-      let s = 0;
-      for (let q = P.ptr[i]; q < P.ptr[i + 1]; q++) s += P.val[q] * C.x[P.col[q]];
-      L.x[i] += s;
-    }
-    for (let s = 0; s < sweeps; s++) gaussSeidel(L, L.b, L.x, false);
+    matVecAdd(L.P!, C.x, L.x);
+    for (let s = 0; s < sweeps; s++) chebyshev(L, false);
   };
   return {
     levels,

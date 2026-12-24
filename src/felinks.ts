@@ -7,6 +7,7 @@
 //
 // The same terms serve the heat study (dim 1): a tie then gives the temperature of the bonded node, and a held node
 // stands for its fixed temperature. Rigid bodies and springs take no part in the heat study.
+import { f64, i32 } from "./fepool.ts";
 import type { V3 } from "./model.ts";
 import type { CSR } from "./fesolve.ts";
 
@@ -251,7 +252,7 @@ export function blockPattern(red: Reduction, cliquePtr: Int32Array, cliques: Int
   const colOff = new Int32Array(nbPtr[nb0]);
   const { start } = red;
   const n = start[nb0];
-  const ptr = new Int32Array(n + 1);
+  const ptr = i32(n + 1);
   for (let b = 0; b < nb0; b++) {
     nb.set(chunks[b], nbPtr[b]);
     let w = 0;
@@ -262,7 +263,7 @@ export function blockPattern(red: Reduction, cliquePtr: Int32Array, cliques: Int
     }
     for (let r = start[b]; r < start[b + 1]; r++) ptr[r + 1] = ptr[r] + w;
   }
-  const col = new Int32Array(ptr[n]);
+  const col = i32(ptr[n]);
   for (let b = 0; b < nb0; b++) {
     for (let r = start[b]; r < start[b + 1]; r++) {
       let p = ptr[r];
@@ -272,7 +273,8 @@ export function blockPattern(red: Reduction, cliquePtr: Int32Array, cliques: Int
       }
     }
   }
-  return { A: { n, m: n, ptr, col, val: new Float64Array(ptr[n]) }, nbPtr, nb, colOff };
+  // In shared memory, for the threads of the solvers (fepool.ts).
+  return { A: { n, m: n, ptr, col, val: f64(ptr[n]) }, nbPtr, nb, colOff };
 }
 
 /** The neighbor entry of block C among the neighbors of block B. */

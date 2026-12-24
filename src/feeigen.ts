@@ -5,6 +5,9 @@
 // (Rayleigh–Ritz), so a handful of modes converge in tens of steps. The small eigenproblem of each step is solved
 // densely: a Cholesky factor of the mass Gram matrix, then Jacobi rotations.
 import { matVec } from "./fesolve.ts";
+import { collect, f64, getPool, isShared, OP } from "./fepool.ts";
+import type { Pool } from "./fepool.ts";
+import { combineRange, dotsRange, gramRange, subtractRange } from "./fepar.ts";
 import type { CSR } from "./fesolve.ts";
 
 /** The eigenvalues (ascending) and eigenvectors (columns of the n × n row-major result) of a small symmetric matrix. */
@@ -126,52 +129,85 @@ const dot = (a: Float64Array, b: Float64Array): number => {
  */
 const CHUNK = 4096;
 
+/** The pool of threads and the rows of each chunk, for vectors of length n in shared memory; null to stay on one thread. */
+function parFor(n: number, ...vs: Float64Array[]): { pool: Pool; rows: number; chunks: number } | null {
+  if (n < 100_000) return null;
+  const pool = getPool();
+  if (!pool || !vs.every(isShared)) return null;
+  const rows = Math.max(CHUNK, Math.ceil(n / (pool.threads * 4) / CHUNK) * CHUNK);
+  return { pool, rows, chunks: Math.ceil(n / rows) };
+}
+
 /** The dot product of b with each vector of `as`, into out. */
 function dots(as: Float64Array[], b: Float64Array, out: Float64Array): void {
   out.fill(0, 0, as.length);
   const n = b.length;
+  const par = parFor(n, b, ...as);
+  if (par) {
+    const part = f64(par.chunks * as.length);
+    par.pool.run(OP.dots, par.chunks, [par.rows], [as, b, part]);
+    for (let c = 0; c < par.chunks; c++) for (let j = 0; j < as.length; j++) out[j] += part[c * as.length + j];
+    return;
+  }
+  const tmp = new Float64Array(as.length);
   for (let i0 = 0; i0 < n; i0 += CHUNK) {
-    const i1 = Math.min(n, i0 + CHUNK);
-    for (let j = 0; j < as.length; j++) {
-      const a = as[j];
-      let s = 0;
-      for (let i = i0; i < i1; i++) s += a[i] * b[i];
-      out[j] += s;
-    }
+    dotsRange(as, b, tmp, 0, i0, Math.min(n, i0 + CHUNK));
+    for (let j = 0; j < as.length; j++) out[j] += tmp[j];
   }
 }
 
 /** v −= Σ_j h[j] qs[j]. */
 function subtract(qs: Float64Array[], h: Float64Array, v: Float64Array): void {
   const n = v.length;
-  for (let i0 = 0; i0 < n; i0 += CHUNK) {
-    const i1 = Math.min(n, i0 + CHUNK);
-    for (let j = 0; j < qs.length; j++) {
-      const q = qs[j];
-      const w = h[j];
-      for (let i = i0; i < i1; i++) v[i] -= w * q[i];
-    }
-  }
+  const par = parFor(n, v, ...qs);
+  if (par) return par.pool.run(OP.subtract, par.chunks, [par.rows], [qs, h.slice(0, qs.length), v]);
+  for (let i0 = 0; i0 < n; i0 += CHUNK) subtractRange(qs, h, v, i0, Math.min(n, i0 + CHUNK));
 }
 
 /** The columns 0 to cols − 1 of a combination: Σ_k vs[k] c[k * stride + col] for k from `from`. */
 function combine(vs: Float64Array[], c: Float64Array, stride: number, cols: number, from = 0): Float64Array[] {
   const n = vs[0].length;
   const out: Float64Array[] = [];
-  for (let col = 0; col < cols; col++) out.push(new Float64Array(n));
-  for (let i0 = 0; i0 < n; i0 += CHUNK) {
-    const i1 = Math.min(n, i0 + CHUNK);
-    for (let col = 0; col < cols; col++) {
-      const o = out[col];
-      for (let k = from; k < vs.length; k++) {
-        const w = c[k * stride + col];
-        if (w === 0) continue;
-        const v = vs[k];
-        for (let i = i0; i < i1; i++) o[i] += w * v[i];
-      }
+  for (let col = 0; col < cols; col++) out.push(f64(n));
+  const par = parFor(n, ...vs);
+  if (par) {
+    par.pool.run(OP.combine, par.chunks, [par.rows, stride, from], [vs, c, out]);
+    return out;
+  }
+  for (let i0 = 0; i0 < n; i0 += CHUNK) combineRange(vs, c, stride, from, out, i0, Math.min(n, i0 + CHUNK));
+  return out;
+}
+
+/** The symmetric matrices Sᵀ AS and Sᵀ BS (s by s), one product of each pair, mirrored. */
+function gram(S: Float64Array[], AS: Float64Array[], BS: Float64Array[]): { GA: Float64Array; GB: Float64Array } {
+  const s = S.length;
+  const n = S[0].length;
+  const GA = new Float64Array(s * s);
+  const GB = new Float64Array(s * s);
+  const add = (part: Float64Array, o: number) => {
+    for (let q = 0; q < s * s; q++) {
+      GA[q] += part[o + q];
+      GB[q] += part[o + s * s + q];
+    }
+  };
+  const par = parFor(n, ...S, ...AS, ...BS);
+  if (par) {
+    const part = f64(par.chunks * 2 * s * s);
+    par.pool.run(OP.gram, par.chunks, [par.rows], [S, AS, BS, part]);
+    for (let c = 0; c < par.chunks; c++) add(part, c * 2 * s * s);
+  } else {
+    const part = new Float64Array(2 * s * s);
+    for (let i0 = 0; i0 < n; i0 += CHUNK) {
+      gramRange(S, AS, BS, part, 0, i0, Math.min(n, i0 + CHUNK));
+      add(part, 0);
     }
   }
-  return out;
+  for (let i = 0; i < s; i++)
+    for (let j = i + 1; j < s; j++) {
+      GA[j * s + i] = GA[i * s + j];
+      GB[j * s + i] = GB[i * s + j];
+    }
+  return { GA, GB };
 }
 
 /**
@@ -183,7 +219,8 @@ function orthonormalize(V: Float64Array[], Q: Float64Array[], BQ: Float64Array[]
   const outB: Float64Array[] = [];
   const h = new Float64Array(Q.length + V.length);
   for (const v0 of V) {
-    const v = Float64Array.from(v0);
+    const v = f64(v0.length);
+    v.set(v0);
     const n0 = Math.sqrt(dot(v, v));
     if (!(n0 > 0)) continue;
     const qs = [...Q, ...outV];
@@ -193,7 +230,7 @@ function orthonormalize(V: Float64Array[], Q: Float64Array[], BQ: Float64Array[]
       subtract(qs, h, v);
     }
     if (!(Math.sqrt(dot(v, v)) > 1e-8 * n0)) continue;
-    const bv = new Float64Array(v.length);
+    const bv = f64(v.length);
     matVec(B, v, bv);
     const nv = Math.sqrt(Math.max(dot(v, bv), 0));
     if (!(nv > 0)) continue;
@@ -249,7 +286,7 @@ export function lowestModes(
     X0.push(z);
   }
   const prod = (A: CSR, v: Float64Array) => {
-    const y = new Float64Array(n);
+    const y = f64(n);
     matVec(A, v, y);
     return y;
   };
@@ -269,31 +306,7 @@ export function lowestModes(
   let AX: Float64Array[] = X.map((x) => prod(K, x));
   const ritz = (S: Float64Array[], AS: Float64Array[], BS: Float64Array[]) => {
     const s = S.length;
-    const GA = new Float64Array(s * s);
-    const GB = new Float64Array(s * s);
-    // A and B are symmetric: one product of each pair, mirrored.
-    const len = S[0].length;
-    for (let i0 = 0; i0 < len; i0 += CHUNK) {
-      const i1 = Math.min(len, i0 + CHUNK);
-      for (let i = 0; i < s; i++) {
-        const x = S[i];
-        for (let j = i; j < s; j++) {
-          const a = AS[j], b = BS[j];
-          let sa = 0, sb = 0;
-          for (let q = i0; q < i1; q++) {
-            sa += x[q] * a[q];
-            sb += x[q] * b[q];
-          }
-          GA[i * s + j] += sa;
-          GB[i * s + j] += sb;
-        }
-      }
-    }
-    for (let i = 0; i < s; i++)
-      for (let j = i + 1; j < s; j++) {
-        GA[j * s + i] = GA[i * s + j];
-        GB[j * s + i] = GB[i * s + j];
-      }
+    const { GA, GB } = gram(S, AS, BS);
     return generalEigen(GA, GB, s);
   };
   {
@@ -330,6 +343,7 @@ export function lowestModes(
     }
     const worst = Math.max(...residuals.slice(0, count));
     opts.onStep?.(step, worst);
+    collect();
     if (worst <= tol) break;
 
     // The preconditioned residuals, B-orthonormal to X.

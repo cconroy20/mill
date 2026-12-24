@@ -58,8 +58,10 @@ function tipFrequency(m: number, J: number, a: number): number {
   return Math.sqrt(lambda) / (2 * Math.PI);
 }
 
+// The solver stops at a relative residual of 1e-6 (fe.ts); the residual summed over the free unknowns, the imbalance,
+// can be a few times that.
 const balanced = (r: { reaction: V3; load: V3 }, scale: number) => {
-  for (let c = 0; c < 3; c++) assert.ok(Math.abs(r.reaction[c] + r.load[c]) < 1e-6 * scale, `balance ${r.reaction} ${r.load}`);
+  for (let c = 0; c < 3; c++) assert.ok(Math.abs(r.reaction[c] + r.load[c]) < 1e-5 * scale, `balance ${r.reaction} ${r.load}`);
 };
 
 test("the point of a curved 6-node triangle closest to a point on it is found exactly", () => {
@@ -204,7 +206,9 @@ test("a strip of steel bonded to a strip of aluminum and warmed bends as Timoshe
   const tip = -(kappa * L * L) / 2;
   assert.ok(Math.abs(r.probes[0].displacement[2] / tip - 1) < 0.03, `tip ${r.probes[0].displacement[2]} vs ${tip}`);
   assert.ok(Math.abs(r.probes[0].rotation[1] / (kappa * L) - 1) < 0.03, `turn ${r.probes[0].rotation[1]} vs ${kappa * L}`);
-  for (let c = 0; c < 3; c++) assert.ok(Math.abs(r.reaction[c]) < 1e-4, `reaction ${r.reaction}`);
+  // A free bending is not resisted: no net reaction, down to the solver's relative residual of 1e-6 of the ~1 kN
+  // thermal force in each layer.
+  for (let c = 0; c < 3; c++) assert.ok(Math.abs(r.reaction[c]) < 1e-3, `reaction ${r.reaction}`);
 });
 
 test("heat crosses two bars of different metals bonded end to end as Fourier's law gives", () => {

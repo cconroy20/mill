@@ -385,7 +385,9 @@ function startKernelHost(helper = false, once = false) {
   try {
     // The output of the kernel comes through pipes. A Windows app opened from the Start menu has no output of its own,
     // and Chromium stops the whole app when asked to pass that missing output on to a child process.
-    const child = utilityProcess.fork(script, [], { serviceName: "Mill geometry kernel", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, MILL_KERNEL_ADDON: addon, MILL_CACHE_DIR: geometryCache(), ...(helper ? { MILL_KERNEL_HELPER: "1" } : {}), ...(once ? { MILL_KERNEL_ONCE: "1" } : {}) } });
+    // A one-job process (an analysis) gives freed large blocks back to the system at once (MallocLargeCache, macOS):
+    // the multigrid setup frees gigabytes, which the memory limit below would otherwise go on counting.
+    const child = utilityProcess.fork(script, [], { serviceName: "Mill geometry kernel", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, MILL_KERNEL_ADDON: addon, MILL_CACHE_DIR: geometryCache(), ...(helper ? { MILL_KERNEL_HELPER: "1" } : {}), ...(once ? { MILL_KERNEL_ONCE: "1", MallocLargeCache: "0" } : {}) } });
     // The last lines the process wrote before a stop, for the message below.
     let last = "";
     child.stdout?.on("data", (d) => process.stdout.write(d));
