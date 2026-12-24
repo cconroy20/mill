@@ -10,8 +10,8 @@ import type { AsmStudyField, AsmStudySettings, Quat } from "./assembly.ts";
 import { findMateFace } from "./mates.ts";
 import type { V3 } from "./model.ts";
 import { MATERIAL_LIBRARY } from "./materials.ts";
-import { autoSizeOf, fmtSet, GRAVITY, MESH_FACTOR, num, POISSON, ROLE_COLOR, STUDY_START, StudyTool, THERMAL } from "./feui.ts";
-import type { Gravity, MeshLevel, Role, ShownResult, StudyDeps } from "./feui.ts";
+import { autoSizeOf, fmtSet, GRAVITY, MESH_FACTOR, num, POISSON, ROLE_COLOR, SOLVER_FIELDS, STUDY_START, StudyTool, THERMAL } from "./feui.ts";
+import type { Gravity, MeshLevel, Role, ShownResult, SolverField, StudyDeps } from "./feui.ts";
 import { fmtNum, h, ICONS } from "./util.ts";
 
 export type PartRole = "solid" | "rigid" | "spring" | "out";
@@ -172,6 +172,7 @@ export class AsmAnalyzeTool extends StudyTool<string> {
     this.role = "hold";
     this.modeCount = typeof saved.modes === "string" ? saved.modes : STUDY_START.modes;
     this.meshLevel = saved.mesh && saved.mesh in MESH_FACTOR ? (saved.mesh as MeshLevel) : "standard";
+    this.solverText = Object.fromEntries(SOLVER_FIELDS.map((k) => [k, typeof saved.solver?.[k] === "string" ? saved.solver[k]! : ""])) as Record<SolverField, string>;
     const parts = this.parts();
     const shown = new Set(parts.map((p) => p.id));
     for (const e of saved.parts ?? []) {
@@ -231,6 +232,8 @@ export class AsmAnalyzeTool extends StudyTool<string> {
     if (this.kind === "modes") s.kind = "modes";
     if (this.modeCount !== STUDY_START.modes) s.modes = this.modeCount;
     if (this.meshLevel !== "standard") s.mesh = this.meshLevel;
+    const solver = Object.fromEntries(SOLVER_FIELDS.filter((k) => this.solverText[k].trim()).map((k) => [k, this.solverText[k].trim()]));
+    if (Object.keys(solver).length) s.solver = solver;
     return s;
   }
 
@@ -544,6 +547,7 @@ export class AsmAnalyzeTool extends StudyTool<string> {
   }
 
   protected async run(): Promise<ShownResult> {
+    const solver = this.solverOptions();
     const parts = this.studied();
     const t0 = performance.now();
     this.loose = [];
@@ -604,6 +608,7 @@ export class AsmAnalyzeTool extends StudyTool<string> {
       loads: !modes && mech && f.load.size && this.force.some((x) => x !== 0) ? [{ faces: list(f.load), force: this.force.slice() as V3 }] : [],
       probes: [...f.probe].map((key) => [at(key)]),
       modes: modes ? num(this.modeCount) : undefined,
+      solver,
       heat: thermal
         ? {
             ref: num(this.ref) || 0,

@@ -290,8 +290,14 @@ export interface FESetup {
    * part has its drawn shape (°C).
    */
   thermal?: { T: Float64Array; alpha: number; ref: number };
-  /** The relative residual at which the solution stops. */
+  /** The relative residual at which the solution stops (default 1e-6). */
   tol?: number;
+  /** The most steps of the solution (default 2000). */
+  maxSteps?: number;
+  /** The residual at which the modes stop (default MODES_TOL). */
+  modesTol?: number;
+  /** The most steps of the eigen-solver (default 400, feeigen.ts). */
+  modesSteps?: number;
   /** Settings of the multigrid (fesolve.ts), for tests. */
   multigrid?: { theta?: number; sweeps?: number; gamma?: number };
   /**
@@ -687,7 +693,7 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
   onStep?.("solve");
   let sol: ReturnType<typeof conjugateGradient>;
   try {
-    sol = conjugateGradient(A, rhs, (r, z) => mg.apply(r, z), setup.tol ?? 1e-6, 2000, (k, rel) => onStep?.("solve", k, rel));
+    sol = conjugateGradient(A, rhs, (r, z) => mg.apply(r, z), setup.tol ?? 1e-6, setup.maxSteps ?? 2000, (k, rel) => onStep?.("solve", k, rel));
   } catch (err: any) {
     if (err?.r && setup.names) err.message += whereStuck(mesh, red, err.r, setup.names);
     throw err;
@@ -869,7 +875,7 @@ export function solveModes(mesh: FEMesh, setup: FESetup, count: number, onStep?:
     mg.apply(massOf(column(k)), z);
     return z;
   });
-  const eig = lowestModes(A, M, Math.min(count, Math.floor(n / 4)), (r, z) => mg.apply(r, z), { start, tol: MODES_TOL, onStep: (k, worst) => onStep?.("modes", k, worst) });
+  const eig = lowestModes(A, M, Math.min(count, Math.floor(n / 4)), (r, z) => mg.apply(r, z), { start, tol: setup.modesTol ?? MODES_TOL, maxSteps: setup.modesSteps, onStep: (k, worst) => onStep?.("modes", k, worst) });
   const t2 = performance.now();
 
   // The effective mass along each axis: (xᵀ M r)² for the rigid translation r, with xᵀ M x = 1.

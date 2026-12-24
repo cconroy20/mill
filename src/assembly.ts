@@ -165,6 +165,8 @@ export interface AsmStudySettings {
   kind?: "loads" | "modes";
   modes?: string;
   mesh?: "coarse" | "standard" | "fine";
+  /** The fields of the advanced section that hold a value: the settings of the solvers (feui.ts SolverField). */
+  solver?: Partial<Record<"tol" | "steps" | "modesTol" | "modesSteps" | "threads" | "memory", string>>;
 }
 
 /** Part colors: light, and told apart by lightness as well as hue (safe for red/green color blindness). */

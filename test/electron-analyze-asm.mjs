@@ -132,6 +132,25 @@ assert.ok(md.moving, "the shape of the mode moves");
 const keptModes = await page.evaluate(() => window.mill.asm.asm.study);
 assert.deepEqual([keptModes.kind, keptModes.modes, keptModes.mesh], ["modes", "4", "coarse"], "the kind of the study, the number of modes and the mesh kept");
 if (process.env.MILL_SHOT) await page.screenshot({ path: process.env.MILL_SHOT.replace(/\.png$/, "-modes.png") });
+// The advanced section: a value that does not fit is an error; fit values reach the solvers and the file.
+await page.evaluate(() => window.mill.analyze.asm.edit());
+await page.evaluate(() => window.mill.analyze.asm.set({ solver: { threads: 0 } }));
+await page.evaluate(() => window.mill.analyze.asm.solve());
+assert.match(await page.evaluate(() => window.mill.analyze.asm.state().error), /number of threads under Advanced/, "a thread count of 0 is refused");
+await page.evaluate(() => window.mill.analyze.asm.set({ solver: { threads: 2, modesTol: 1e-4, modesSteps: 300, memory: 6 } }));
+assert.match(await page.evaluate(() => document.querySelector("#fepanel").textContent), /frequency tolerance.*most solver steps.*threads.*memory limit/, "the advanced section shows its fields");
+if (process.env.MILL_SHOT) await page.screenshot({ path: process.env.MILL_SHOT.replace(/\.png$/, "-advanced.png") });
+await page.evaluate(() => window.mill.analyze.asm.solve());
+const adv = await page.evaluate(() => {
+  const s = window.mill.analyze.asm.state();
+  return { error: s.error, f: s.result?.modes?.modes.map((x) => x.frequency), kept: window.mill.asm.asm.study.solver };
+});
+assert.equal(adv.error, "", `the study with advanced settings failed: ${adv.error}`);
+for (let i = 0; i < 4; i++) assert.ok(Math.abs(adv.f[i] / md.f[i] - 1) < 1e-3, `the frequencies at a tolerance of 1e-4: ${adv.f} vs. ${md.f}`);
+assert.deepEqual(adv.kept, { modesTol: "0.0001", modesSteps: "300", threads: "2", memory: "6" }, "the advanced settings kept");
+await page.evaluate(() => window.mill.analyze.asm.edit());
+await page.evaluate(() => window.mill.analyze.asm.set({ solver: { threads: null, modesTol: null, modesSteps: null, memory: null } }));
+assert.equal(await page.evaluate(() => window.mill.asm.asm.study.solver), undefined, "the defaults leave nothing in the file");
 console.log(`the assembly's lowest modes: ${md.f.map((x) => x.toFixed(1)).join(", ")} Hz, ${((Date.now() - t1) / 1000).toFixed(1)} s`);
 await page.evaluate(() => window.mill.analyze.toggle(false));
 

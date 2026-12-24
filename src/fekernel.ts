@@ -11,6 +11,7 @@ import { boundaryForDisplay, MODE_SCALE, readMsh, solveFE, solveModes } from "./
 import type { DisplaySurface, FEMesh, FEResult, ModesResult, ProbeResult } from "./fe.ts";
 import { meshInertia } from "./massprops.ts";
 import { solveHeat } from "./feheat.ts";
+import { setThreads } from "./fepool.ts";
 import type { HeatResult } from "./feheat.ts";
 import { bondParts, boundaryOf, boxesMeet, boxOfPoints, nearSurface, nodeParts, patchOf } from "./fecontact.ts";
 import type { Box } from "./fecontact.ts";
@@ -21,6 +22,22 @@ import { placed } from "./asmkernel.ts";
 import { rotate } from "./assembly.ts";
 import type { Quat } from "./assembly.ts";
 import type { V3 } from "./model.ts";
+
+/** Settings of the solvers from the advanced section of the panel; each one absent takes its default. */
+export interface SolverOptions {
+  /** The relative residual at which the solve of loads stops (default 1e-6, fe.ts). */
+  tol?: number;
+  /** The most steps of the solve of loads or heat (default 2000). */
+  maxSteps?: number;
+  /** The residual at which the modes stop (default MODES_TOL, fe.ts). */
+  modesTol?: number;
+  /** The most steps of the eigen-solver (default 400, feeigen.ts). */
+  modesSteps?: number;
+  /** The threads of the solvers, the main thread included (default: one per core, fepool.ts). */
+  threads?: number;
+  /** The memory limit of the study's process, GB (default: a third of the memory, 4 to 12 GB; electron/main.cjs). */
+  memoryGB?: number;
+}
 
 /** A study as the window gives it, the faces by their place in the solid's list of faces. */
 export interface FEStudy {
@@ -41,6 +58,7 @@ export interface FEStudy {
   heat?: HeatStudy | null;
   /** A study of the modes: the number of the lowest modes to find. Loads, gravity and heat then play no part. */
   modes?: number;
+  solver?: SolverOptions;
 }
 
 export interface HeatStudy {
@@ -155,8 +173,20 @@ export interface StudyProgress {
   residual?: number;
 }
 
+/** The settings of the solvers in the form of the setups of fe.ts, the absent ones left out. */
+function solverSetup(o: SolverOptions | undefined): { tol?: number; maxSteps?: number; modesTol?: number; modesSteps?: number } {
+  const out: { tol?: number; maxSteps?: number; modesTol?: number; modesSteps?: number } = {};
+  if (o?.tol! > 0) out.tol = o!.tol;
+  if (o?.maxSteps! >= 1) out.maxSteps = Math.round(o!.maxSteps!);
+  if (o?.modesTol! > 0) out.modesTol = o!.modesTol;
+  if (o?.modesSteps! >= 1) out.modesSteps = Math.round(o!.modesSteps!);
+  return out;
+}
+
 /** Mesh the solid of the study and solve. */
 export async function feSolve(study: FEStudy, mesher: Mesher, onStep?: (what: string, k?: number, rel?: number) => void): Promise<StudyResult> {
+  setThreads(study.solver?.threads);
+  const solver = solverSetup(study.solver);
   onStep?.("mesh");
   const body = R.deserializeShape(study.brep);
   try {
@@ -169,7 +199,7 @@ export async function feSolve(study: FEStudy, mesher: Mesher, onStep?: (what: st
     const probes = study.probes.map(of);
     if (study.modes) {
       if (!study.fixed.length) throw new Error("Hold a face: the modes are those of the held part");
-      const r = solveModes(mesh, { E: study.E, nu: study.nu, density: study.density, gravity: null, fixed: of(study.fixed), loads: [], probes }, study.modes, (what, k, rel) => onStep?.(what, k, rel));
+      const r = solveModes(mesh, { E: study.E, nu: study.nu, density: study.density, gravity: null, fixed: of(study.fixed), loads: [], probes, ...solver }, study.modes, (what, k, rel) => onStep?.(what, k, rel));
       const { surface, ...rest } = r;
       return { size: study.size, nodes: r.nodes, elements: r.elements, mech: null, heat: null, modes: rest, surface };
     }
@@ -183,7 +213,7 @@ export async function feSolve(study: FEStudy, mesher: Mesher, onStep?: (what: st
       }
       heat = solveHeat(
         mesh,
-        { conductivity: hs.conductivity, fixed: hs.temps.map((t) => ({ surfaces: of(t.faces), T: t.T })), heat: hs.heats.map((h) => ({ surfaces: of(h.faces), power: h.power })), cooled, probes },
+        { conductivity: hs.conductivity, fixed: hs.temps.map((t) => ({ surfaces: of(t.faces), T: t.T })), heat: hs.heats.map((h) => ({ surfaces: of(h.faces), power: h.power })), cooled, probes, maxSteps: solver.maxSteps },
         (what, k, rel) => onStep?.(what, k, rel),
       );
     }
@@ -200,6 +230,7 @@ export async function feSolve(study: FEStudy, mesher: Mesher, onStep?: (what: st
           loads: study.loads.map((l) => ({ surfaces: of(l.faces), force: l.force })),
           probes,
           thermal: heat && hs ? { T: heat.T, alpha: hs.expansion * 1e-6, ref: hs.ref } : undefined,
+          ...solver,
         },
         (what, k, rel) => onStep?.(what, k, rel),
       );
@@ -278,6 +309,7 @@ export interface AsmStudy {
     cools: { faces: AsmFace[]; h: number; T: number }[];
     coolRest?: { h: number; T: number } | null;
   } | null;
+  solver?: SolverOptions;
 }
 
 export interface AsmStudyResult extends StudyResult {
@@ -332,6 +364,8 @@ const dotV = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 /** Mesh the parts of the study, join them and solve. */
 export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what: string, k?: number, rel?: number) => void): Promise<AsmStudyResult> {
+  setThreads(study.solver?.threads);
+  const solver = solverSetup(study.solver);
   const P = study.placements;
   const parts = study.parts;
   const gap = study.gap;
@@ -735,6 +769,7 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
           heat: hs.heats.map((h) => ({ surfaces: of(h.faces), power: h.power })),
           cooled,
           probes: solidProbes,
+          maxSteps: solver.maxSteps,
         },
         (what, k, rel) => onStep?.(what, k, rel),
       );
@@ -765,6 +800,7 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
           probes: solidProbes,
           links: { ties, rigid, springs: springList },
           names,
+          ...solver,
         },
         study.modes,
         (what, k, rel) => onStep?.(what, k, rel),
@@ -795,6 +831,7 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
           loads,
           probes: solidProbes,
           thermal: heat && hs ? { T: heat.T, alpha: 0, ref: hs.ref } : undefined,
+          ...solver,
           links: { ties, rigid, springs: springList },
           rigidLoads,
           names,

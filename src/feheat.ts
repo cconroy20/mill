@@ -27,6 +27,8 @@ export interface HeatSetup {
   probes: number[][];
   /** The relative residual at which the solution stops. */
   tol?: number;
+  /** The most steps of the solution (default 2000). */
+  maxSteps?: number;
   /** A model of several parts (mesh.part): the conductivity of each part, W/(m·K), in place of `conductivity`. */
   parts?: { conductivity: number }[];
   /** Nodes of one part bonded to the faces of another (felinks.ts). */
@@ -211,7 +213,7 @@ export function solveHeat(mesh: FEMesh, setup: HeatSetup, onStep?: (what: string
   const mg = multigrid(A, red.start, nul.B, 1);
   const tSetup = performance.now();
   onStep?.("solve");
-  const sol = conjugateGradient(A, rhs, (r, z) => mg.apply(r, z), setup.tol ?? 1e-10, 2000, (it, rel) => onStep?.("solve", it, rel));
+  const sol = conjugateGradient(A, rhs, (r, z) => mg.apply(r, z), setup.tol ?? 1e-10, setup.maxSteps ?? 2000, (it, rel) => onStep?.("solve", it, rel));
   T.set(expand(red, nn, sol.x, heldT));
   const t2 = performance.now();
 

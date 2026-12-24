@@ -96,6 +96,16 @@ export function collect(main = false): void {
   if (main) fullGc();
 }
 
+let asked: number | undefined;
+/**
+ * The number of threads a study asks for (the advanced section of the panel), the main thread included; undefined for
+ * the default. It takes effect only before the threads start: an analysis has a process of its own, which starts them
+ * at its first solve.
+ */
+export function setThreads(n: number | undefined): void {
+  if (pool === undefined) asked = n !== undefined && n >= 1 ? Math.floor(n) : undefined;
+}
+
 /** The threads, started at the first call; null where there are none. */
 export function getPool(): Pool | null {
   if (pool !== undefined) return pool;
@@ -104,7 +114,7 @@ export function getPool(): Pool | null {
   const builtin = proc?.getBuiltinModule;
   if (!builtin || typeof SharedArrayBuffer === "undefined") return pool;
   const os = builtin("node:os");
-  const wanted = Number(proc.env?.MILL_FE_THREADS ?? os.availableParallelism?.() ?? os.cpus().length);
+  const wanted = Number(asked ?? proc.env?.MILL_FE_THREADS ?? os.availableParallelism?.() ?? os.cpus().length);
   const threads = Math.max(1, Math.min(32, Math.floor(wanted) || 1));
   if (threads < 2) return pool;
   try {

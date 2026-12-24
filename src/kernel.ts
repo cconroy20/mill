@@ -410,7 +410,10 @@ export class Kernel {
 
   /** The time limit of a job on a kernel of its own, in milliseconds, in place of the job's own (for the tests). */
   onceLimit: number | undefined;
-  /** A lower memory limit (GB) for the process of one job, for the desktop test. The app sets its own limit, from the memory of the machine. */
+  /**
+   * A lower memory limit (GB) for the process of one job, for the desktop test. The app sets its own limit, from the
+   * memory of the machine; an analysis may ask for its own (SolverOptions.memoryGB).
+   */
   onceMemory: number | undefined;
 
   /**
@@ -501,7 +504,7 @@ export class Kernel {
    */
   async feSolve(study: FEStudy, onProgress?: (p: StudyProgress) => void): Promise<StudyResult> {
     await this.link;
-    return this.once("feSolve", study, this.onceLimit ?? 30 * 60000, this.onceMemory, onProgress);
+    return this.once("feSolve", study, this.onceLimit ?? 30 * 60000, this.onceMemory ?? study.solver?.memoryGB, onProgress);
   }
   /**
    * The solids of the parts of an assembly study as BREP files, and the place of each picked face in its solid's
@@ -513,7 +516,7 @@ export class Kernel {
   /** A finite-element study of an assembly (fekernel.ts), on a kernel of its own as feSolve. */
   async feAsmSolve(study: AsmStudy, onProgress?: (p: StudyProgress) => void): Promise<AsmStudyResult> {
     await this.link;
-    return this.once("feAsmSolve", study, this.onceLimit ?? 60 * 60000, this.onceMemory, onProgress);
+    return this.once("feAsmSolve", study, this.onceLimit ?? 60 * 60000, this.onceMemory ?? study.solver?.memoryGB, onProgress);
   }
   exportSTEP(): Promise<ArrayBuffer> {
     return this.call("exportSTEP");

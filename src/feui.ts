@@ -7,7 +7,7 @@
 // probed face; for the modes, the frequencies and the shape of each mode, moving. This file holds the interface and has
 // no dependency on the geometry library.
 import type { ProbeResult } from "./fe.ts";
-import type { FEStudy, StudyProgress, StudyResult } from "./fekernel.ts";
+import type { FEStudy, SolverOptions, StudyProgress, StudyResult } from "./fekernel.ts";
 import type { V3 } from "./model.ts";
 import { MATERIAL_LIBRARY } from "./materials.ts";
 import { fmtNum, h } from "./util.ts";
@@ -25,6 +25,10 @@ export const MESH_FACTOR: Record<MeshLevel, number> = { coarse: 2, standard: 1, 
 export type ModeMotion = "moving" | "still" | "made";
 /** The most modes a study finds. */
 export const MAX_MODES = 30;
+/** The fields of the advanced section, the settings of the solvers (SolverOptions). */
+export type SolverField = "tol" | "steps" | "modesTol" | "modesSteps" | "threads" | "memory";
+export const SOLVER_FIELDS: SolverField[] = ["tol", "steps", "modesTol", "modesSteps", "threads", "memory"];
+const noSolverText = (): Record<SolverField, string> => ({ tol: "", steps: "", modesTol: "", modesSteps: "", threads: "", memory: "" });
 /** The period of the motion of a mode shape on the screen, ms. */
 const MODE_PERIOD = 1200;
 
@@ -151,6 +155,10 @@ export abstract class StudyTool<K> {
   private stageLabel: HTMLElement | null = null;
   /** The heat study shown with no face in a role of the heat yet. */
   private heatOpen = false;
+  /** The text of the fields of the advanced section; empty for the default. */
+  protected solverText = noSolverText();
+  /** The advanced section shown with all its fields empty. */
+  private advancedOpen = false;
 
   constructor(d: StudyDeps) {
     this.d = d;
@@ -292,7 +300,8 @@ export abstract class StudyTool<K> {
       this.drawResult();
     } catch (err: any) {
       if (my !== this.seq) return;
-      const msg = String(err?.message ?? err);
+      let msg = String(err?.message ?? err);
+      if (/GB of memory and was stopped/.test(msg)) msg += ". A higher memory limit under Advanced lets a large study finish, where the computer has the memory";
       this.error = msg.charAt(0).toUpperCase() + msg.slice(1);
     } finally {
       if (my === this.seq) {
@@ -437,8 +446,10 @@ export abstract class StudyTool<K> {
     mesh?: MeshLevel;
     mode?: number;
     motion?: ModeMotion;
+    solver?: Partial<Record<SolverField, string | number | null>>;
   }): void {
     if (o.kind) this.setKind(o.kind);
+    if (o.solver) for (const [k, v] of Object.entries(o.solver)) this.solverText[k as SolverField] = v === null || v === undefined ? "" : String(v);
     if (o.modes !== undefined) this.modeCount = String(o.modes);
     if (o.mesh) this.meshLevel = o.mesh;
     if (o.gravity !== undefined) this.gravity = o.gravity;
@@ -617,6 +628,7 @@ export abstract class StudyTool<K> {
     const sizeField = this.field(this.size === null ? "" : String(this.size), (v) => (this.size = Number(v) > 0 ? Number(v) : null), `The largest element of the mesh, mm, in place of the menu above. Empty: ${auto}`);
     if (this.size === null) sizeField.placeholder = "auto";
     rows.push(this.line("largest element, mm", sizeField));
+    rows.push(...this.advancedRows());
     const why = this.missing();
     const fix = this.running ? null : this.fixOf(this.error ? "error" : "missing");
     const fixButton = fix ? h("button", { class: "felink", title: fix.title, onclick: () => { fix.run(); this.error = ""; this.render(); } }, fix.label) : null;
@@ -625,6 +637,59 @@ export abstract class StudyTool<K> {
     this.stageLabel = this.running ? h("span", { class: "dots" }, this.stage || "Meshing and solving") : null;
     rows.push(h("div", { class: "fefoot" }, h("button", { class: "btn primary", disabled: !!why || this.running, onclick: () => void this.solve() }, this.stageLabel ?? "Solve")));
     return rows;
+  }
+
+  /**
+   * The advanced section: the tolerances and the most steps of the solvers, the threads and the memory limit. An
+   * empty field takes the default, which shows in gray. The section stays open while a field holds a value.
+   */
+  private advancedRows(): HTMLElement[] {
+    const t = this.solverText;
+    const changed = SOLVER_FIELDS.some((k) => t[k].trim());
+    const link = changed
+      ? h("button", { class: "felink", title: "Clear these fields: the solvers take their defaults", onclick: () => { this.solverText = noSolverText(); this.render(); } }, "defaults")
+      : h("button", { class: "felink", title: this.advancedOpen ? "Hide the settings of the solvers" : "Show the settings of the solvers", onclick: () => { this.advancedOpen = !this.advancedOpen; this.render(); } }, this.advancedOpen ? "hide" : "show");
+    const rows: HTMLElement[] = [this.section("Advanced", link)];
+    if (!changed && !this.advancedOpen) return rows;
+    const input = (k: SolverField, placeholder: string, title: string) => {
+      const el = this.field(t[k], (v) => { t[k] = v; if (/under Advanced/.test(this.error)) this.error = ""; }, title);
+      el.placeholder = placeholder;
+      return el;
+    };
+    if (this.kind === "modes") {
+      rows.push(this.line("frequency tolerance", input("modesTol", "1e-3", "The eigen-solver stops when the residual of each mode falls to this fraction. Empty: 1e-3, which agrees with 1e-4 to within 1e-5 in frequency and 1% in the tilts of probed faces")));
+      rows.push(this.line("most solver steps", input("modesSteps", "400", "The eigen-solver gives up after this many steps. Empty: 400")));
+    } else {
+      rows.push(this.line("solver tolerance", input("tol", "1e-6", "The solve of loads stops when the residual falls to this fraction of the loads. Smaller is more exact and takes more steps. Empty: 1e-6")));
+      rows.push(this.line("most solver steps", input("steps", "2000", "The solve of loads or heat gives up after this many steps. Empty: 2000")));
+    }
+    rows.push(this.line("threads", input("threads", "all", "The threads of the solvers, 1 to 32. Empty: one for each core of this computer")));
+    rows.push(this.line("memory limit, GB", input("memory", "auto", "The study stops if its process takes more memory than this. Empty: a third of the memory of this computer, from 4 to 12 GB. At most 80% of the memory")));
+    return rows;
+  }
+
+  /** The settings of the solvers from the advanced section; a field that does not hold a fit value is an error. */
+  protected solverOptions(): SolverOptions {
+    const t = this.solverText;
+    const read = (k: SolverField, name: string, ok: (x: number) => boolean, rule: string): number | undefined => {
+      const text = t[k].trim();
+      if (!text) return undefined;
+      const x = Number(text);
+      if (!Number.isFinite(x) || !ok(x)) throw new Error(`The ${name} under Advanced must be ${rule}`);
+      return x;
+    };
+    const whole = (lo: number, hi = Infinity) => (x: number) => Number.isInteger(x) && x >= lo && x <= hi;
+    const fraction = (x: number) => x > 0 && x < 1;
+    const o: SolverOptions = {
+      tol: read("tol", "solver tolerance", fraction, "a number between 0 and 1, such as 1e-6"),
+      maxSteps: read("steps", "most solver steps", whole(1), "a whole number, 1 or more"),
+      modesTol: read("modesTol", "frequency tolerance", fraction, "a number between 0 and 1, such as 1e-3"),
+      modesSteps: read("modesSteps", "most solver steps", whole(1), "a whole number, 1 or more"),
+      threads: read("threads", "number of threads", whole(1, 32), "a whole number from 1 to 32"),
+      memoryGB: read("memory", "memory limit", (x) => x >= 1, "1 GB or more"),
+    };
+    for (const k of Object.keys(o) as (keyof SolverOptions)[]) if (o[k] === undefined) delete o[k];
+    return o;
   }
 
   /** A one-click remedy for the note under the setup (what is missing, or the error of the last solve), or null. */
@@ -880,6 +945,7 @@ export class AnalyzeTool extends StudyTool<number> {
   }
 
   protected async run(): Promise<ShownResult> {
+    const solver = this.solverOptions();
     const f = this.faces;
     const ids = [...new Set(this.usedRoles().flatMap((r) => [...f[r]]))];
     const { brep, places } = await this.d.kernel.feInput(ids);
@@ -899,6 +965,7 @@ export class AnalyzeTool extends StudyTool<number> {
       loads: !modes && mech && f.load.size && this.force.some((x) => x !== 0) ? [{ faces: at(f.load), force: this.force.slice() as V3 }] : [],
       probes: [...f.probe].map((id) => [place.get(id)!]),
       modes: modes ? num(this.modeCount) : undefined,
+      solver,
       heat: thermal
         ? {
             conductivity: num(this.k),

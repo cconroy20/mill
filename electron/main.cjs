@@ -450,8 +450,10 @@ ipcMain.on("mill:kernel-connect", (ev) => {
 const onceHosts = new Map();
 // A job that runs away with memory is ended before it fills the memory of the machine: a third of the memory, from 4
 // to 12 GB. The process is checked every second, from outside, since a process inside one long kernel call cannot
-// check itself. A window may ask for a lower limit (the desktop test does), never a higher one.
+// check itself. A window may ask for a lower limit (the desktop test does), or for a higher one up to 80% of the memory
+// (the advanced section of the analysis panel, for a large study).
 const ONCE_MEMORY_GB = Math.min(12, Math.max(4, require("node:os").totalmem() / 2 ** 30 / 3));
+const ONCE_MEMORY_MAX_GB = Math.max(ONCE_MEMORY_GB, 0.8 * require("node:os").totalmem() / 2 ** 30);
 let onceWatch = null;
 function watchOnceMemory() {
   if (onceWatch) return;
@@ -475,7 +477,7 @@ ipcMain.on("mill:kernel-once", (ev, tag, memoryGB) => {
   const host = startKernelHost(false, true);
   if (!host) return void ev.sender.postMessage("mill:kernel-once-port", { tag, native: false });
   const key = `${ev.sender.id}:${tag}`;
-  host.memoryLimit = typeof memoryGB === "number" && memoryGB > 0 ? Math.min(memoryGB, ONCE_MEMORY_GB) : ONCE_MEMORY_GB;
+  host.memoryLimit = typeof memoryGB === "number" && memoryGB > 0 ? Math.min(memoryGB, ONCE_MEMORY_MAX_GB) : ONCE_MEMORY_GB;
   onceHosts.set(key, host);
   watchOnceMemory();
   host.on("exit", () => onceHosts.delete(key));
