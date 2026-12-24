@@ -475,7 +475,7 @@ export class Kernel {
             if (m.data?.progress) return onProgress?.(m.data.progress);
             end();
             if (m.data?.ok) resolve(m.data.result);
-            else reject(new Error(m.data?.error ?? "the kernel gave no answer"));
+            else reject(Object.assign(new Error(m.data?.error ?? "the kernel gave no answer"), m.data?.loose ? { loose: m.data.loose } : {}));
           };
           port.postMessage(msg);
         }
