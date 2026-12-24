@@ -4,7 +4,7 @@ import { openPrintPanel } from "./printui.ts";
 import type { PrintHost, PrintPanel } from "./printui.ts";
 import type { PrintBuild } from "./printbuild.ts";
 import { MOVIE_DEFAULTS, MOVIE_FPS, SWEEP_ENDS, makeMovie } from "./movie.ts";
-import type { MovieKind, MovieSettings, SweepFrom, SweepMode } from "./movie.ts";
+import type { MovieFile, MovieKind, MovieSettings, SweepFrom, SweepMode } from "./movie.ts";
 import type { Section } from "./viewer.ts";
 import { solvedProfiles } from "./sketchdims.ts";
 import type { Feature, SketchFeature } from "./model.ts";
@@ -215,40 +215,53 @@ function openMovieMenu(): void {
   seconds.select();
 }
 
-/**
- * Make the movie and save the file. While the frames are drawn a box covers the window (the view must not move)
- * with the progress and a Stop button.
- */
+/** Make the movie and save the file (saveMovie). */
 async function exportMovie(set: MovieSettings): Promise<void> {
-  if (viewer.blind) return void toast("A movie needs 3D graphics, which this computer could not start");
+  const base = asm.open ? (asm.asm!.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly" : safeName();
+  const name = `${base}-${set.kind === "orbit" ? "orbit" : set.kind === "explode" ? "orbit-explode" : `section-${set.axis}`}`;
+  await saveMovie(name, Math.max(2, Math.round(set.seconds * MOVIE_FPS)), (hooks, width) =>
+    makeMovie(viewer, set, {
+      ...hooks,
+      ...(set.kind === "explode" && asm.active && { explode: { set: (v: number) => asm.setExplode(v), was: asm.explode } }),
+      ...(asm.active && { pivot: asm.middle() }),
+    }, width),
+  );
+}
+
+/**
+ * Make a movie and save the file as `name` with the extension of the file made. While the frames are drawn a box
+ * covers the window (the view must not move) with the progress and a Stop button. `make` draws the frames, at the
+ * width given (the tests make small movies: mill-movie-width in localStorage; else 4K). Resolves to the path saved
+ * ("" in the browser), or null if no file was saved.
+ */
+export async function saveMovie(name: string, frames: number, make: (hooks: { progress(done: number, total: number): void; stopped(): boolean }, width?: number) => Promise<MovieFile | null>): Promise<string | null> {
+  if (viewer.blind) return void toast("A movie needs 3D graphics, which this computer could not start"), null;
   let stop = false;
   const bar = h("i", {});
-  const note = h("span", { "data-key": "movie-progress" }, `Frame 0 of ${Math.max(2, Math.round(set.seconds * MOVIE_FPS))}`);
+  const note = h("span", { "data-key": "movie-progress" }, `Frame 0 of ${frames}`);
   const block = h("div", { id: "movieblock" }, h("div", { class: "movie-box glass" }, note, h("div", { class: "movie-bar" }, bar), h("button", { class: "btn", "data-key": "movie-stop", onclick: () => (stop = true) }, "Stop")));
   document.body.append(block);
   try {
-    // The tests make small movies: mill-movie-width in localStorage.
     const testWidth = Number(localStorage.getItem("mill-movie-width")) || undefined;
-    const file = await makeMovie(viewer, set, {
+    const file = await make({
       progress: (done, total) => {
         note.textContent = `Frame ${done} of ${total}`;
         bar.style.width = `${(100 * done) / total}%`;
       },
       stopped: () => stop,
-      ...(set.kind === "explode" && asm.active && { explode: { set: (v: number) => asm.setExplode(v), was: asm.explode } }),
-      ...(asm.active && { pivot: asm.middle() }),
     }, testWidth);
     block.remove();
-    if (!file) return void toast("The movie was stopped", 2400);
-    const base = asm.open ? (asm.asm!.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly" : safeName();
-    const name = `${base}-${set.kind === "orbit" ? "orbit" : set.kind === "explode" ? "orbit-explode" : `section-${set.axis}`}.${file.ext}`;
-    const path = await savePath(name, file.data, file.mime, file.ext.toUpperCase(), file.ext);
-    if (path === null) return;
-    const saved = path ? path.split(/[\\/]/).pop()! : name;
+    if (!file) return toast("The movie was stopped", 2400), null;
+    const full = `${name}.${file.ext}`;
+    const path = await savePath(full, file.data, file.mime, file.ext.toUpperCase(), file.ext);
+    if (path === null) return null;
+    const saved = path ? path.split(/[\\/]/).pop()! : full;
     toast(`${saved} saved at ${path ? shortFolder(path.slice(0, path.length - saved.length - 1)) : "Downloads"}`, 4200);
+    return path;
   } catch (err: any) {
     block.remove();
     toast(String(err?.message ?? err), 5000);
+    return null;
   }
 }
 

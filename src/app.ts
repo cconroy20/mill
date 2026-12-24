@@ -86,7 +86,7 @@ import { setTourPace, startTour, tour, tourAsm, tourPart } from "./tours/index.t
 import { refreshAssist, setAssistAsk, startAssist, toggleAssist } from "./assistbox.ts";
 import { isIges, stepNameOfIges } from "./iges.ts";
 import { holesNote, importHoles, isSldprt, largeStepPath, openFile, sldprtToAssembly } from "./opening.ts";
-import { closeMenu, exportFile, openExportMenu, openPictureMenu, printPanel, syncExportMenu, togglePrint } from "./exports.ts";
+import { closeMenu, exportFile, openExportMenu, openPictureMenu, printPanel, saveMovie, syncExportMenu, togglePrint } from "./exports.ts";
 import { datumMenu, lineEdge, pickDatumAt, planesWanted, sheetMenu, showDatumsOf, toolOrient, toolPushPull, toolThread } from "./refgeom.ts";
 import { deleteFeature, enterHolePlace, enterPickRefs, exitHolePlace, exitPickRefs, findHoles, foundHoles, holeClick, holeModeActive, holePoint, identifyHolesOnImport, leaveHoleMode, makeHolesEditable, setHoleCursor, startHoles, toolHole } from "./holetools.ts";
 import type { HolesMade } from "./holetools.ts";
@@ -2466,6 +2466,8 @@ const analyze = new AnalyzeTool({
   viewer,
   host: $("viewport"),
   kernel,
+  saveMovie,
+  baseName: safeName,
   material: () => state.doc.material ?? null,
   solid: () => (state.result ? { volume: state.result.volume, area: state.result.area, bbox: state.result.bbox } : null),
   onChange: () => {
@@ -4113,6 +4115,8 @@ const asmAnalyze = new AsmAnalyzeTool({
   host: $("viewport"),
   kernel,
   asm: asm.studyHooks(),
+  saveMovie,
+  baseName: () => (asm.asm?.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly",
   onChange: () => {
     document.getElementById("analyzebtn")?.classList.toggle("on", asmAnalyze.active);
   },
@@ -4174,6 +4178,7 @@ const asmAnalyze = new AsmAnalyzeTool({
     solve: () => analyze.solve(),
     edit: () => analyze.edit(),
     state: () => analyze.state(),
+    movie: (o?: { modes?: number; seconds?: number }) => analyze.movie(o),
     // The analysis of the assembly in view.
     asm: {
       active: () => asmAnalyze.active,
@@ -4187,6 +4192,7 @@ const asmAnalyze = new AsmAnalyzeTool({
       solve: () => asmAnalyze.solve(),
       edit: () => asmAnalyze.edit(),
       state: () => asmAnalyze.state(),
+      movie: (o?: { modes?: number; seconds?: number }) => asmAnalyze.movie(o),
     },
   },
   order: { move: moveRow, rollback: () => rollbackUpTo() ?? null, setRollback: setRollback },

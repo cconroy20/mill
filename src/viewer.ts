@@ -1140,6 +1140,15 @@ export class Viewer {
     this.dirty = true;
   }
 
+  /** New colors of the vertices of the study mesh, in linear light (0 to 1), in the order given to setStudyMesh. */
+  paintStudyMesh(linear: Float32Array): void {
+    const attr = this.studyMesh?.geometry.getAttribute("color") as THREE.BufferAttribute | undefined;
+    if (!attr || attr.array.length !== linear.length) return;
+    (attr.array as Float32Array).set(linear);
+    attr.needsUpdate = true;
+    this.dirty = true;
+  }
+
   private drawStudyMesh(): void {
     if (this.studyMesh) {
       this.studyMesh.parent?.remove(this.studyMesh);
@@ -2015,8 +2024,10 @@ export class Viewer {
    * shadow as asked) and the camera takes the shape of the movie. Each `draw` draws what the camera sees into
    * `canvas`, `width` by `height` pixels on the `background` color (a movie has no transparency), in tiles as a picture is drawn.
    * `end` puts the view back as it was. Between frames the caller moves the camera (`aim`) or the section.
+   * `frame`: points that stand for the model in the framing, in place of the parts (a movie of the modes of an
+   * analysis frames the shapes of the modes over their swing).
    */
-  beginMovie(width: number, height: number, shadow: boolean, background = "#ffffff"): MovieFrames {
+  beginMovie(width: number, height: number, shadow: boolean, background = "#ffffff", frame?: V3[]): MovieFrames {
     const cssH = Math.max(1, this.dom.clientHeight);
     const was = { ratio: this.renderer.getPixelRatio(), furniture: this.furniture.visible, planes: this.planeGroup.visible, handle: this.gizmoHelper?.visible ?? false, ground: this.ground.visible, view: this.getView() };
     const hover = this.hover;
@@ -2047,7 +2058,9 @@ export class Viewer {
     const ctx = canvas.getContext("2d")!;
     // The model, for the framing of the movie: the box, without stray pieces far out from the rest, and points on the
     // outside of the parts within the box.
-    const { box, outline: points } = this.framing();
+    const { box, outline: points } = frame?.length
+      ? { box: new THREE.Box3().setFromPoints(frame.map((q) => new THREE.Vector3(q[0], q[1], q[2]))), outline: frame.map((q) => new THREE.Vector3(q[0], q[1], q[2])) }
+      : this.framing();
     this.movieBounds = this.boundsPoints();
     const center = box.getCenter(new THREE.Vector3());
     let firstFrame = true;

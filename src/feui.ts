@@ -12,6 +12,8 @@ import type { V3 } from "./model.ts";
 import { MATERIAL_LIBRARY } from "./materials.ts";
 import { fmtNum, h } from "./util.ts";
 import type { Viewer } from "./viewer.ts";
+import { MOVIE_FPS, makeModeMovie } from "./movie.ts";
+import type { MovieFile, MovieHooks } from "./movie.ts";
 
 export type Role = "hold" | "load" | "probe" | "temp" | "heat" | "cool";
 export type Gravity = "" | "-z" | "+z" | "-x" | "+x" | "-y" | "+y";
@@ -31,12 +33,18 @@ export const SOLVER_FIELDS: SolverField[] = ["tol", "steps", "modesTol", "modesS
 const noSolverText = (): Record<SolverField, string> => ({ tol: "", steps: "", modesTol: "", modesSteps: "", threads: "", memory: "" });
 /** The period of the motion of a mode shape on the screen, ms. */
 const MODE_PERIOD = 1200;
+/** The most modes in a movie of the modes, one panel each. */
+export const MAX_MOVIE_MODES = 12;
 
 /** What a study needs of the app, for a part and for an assembly alike. */
 export interface StudyDeps {
   viewer: Viewer;
   host: HTMLElement;
   onChange: () => void;
+  /** Make a movie and save it as `name` plus the extension (exports.ts saveMovie): the path saved, or null. */
+  saveMovie?: (name: string, frames: number, make: (hooks: Pick<MovieHooks, "progress" | "stopped">, width?: number) => Promise<MovieFile | null>) => Promise<string | null>;
+  /** The name of the part or the assembly, for the names of files. */
+  baseName?: () => string;
 }
 
 export interface AnalyzeDeps extends StudyDeps {
@@ -150,6 +158,13 @@ export abstract class StudyTool<K> {
   protected motion: ModeMotion = "moving";
   /** The frame request of the moving mode shape, or 0. */
   private anim = 0;
+  /** The movie of the modes: the number of modes (panels) and the length in seconds, as the text of the fields. */
+  protected movieModes = "";
+  protected movieSeconds = "8";
+  /** True while a movie of the modes is made. */
+  private filming = false;
+  /** Why the movie of the modes could not be made, or "". */
+  private movieError = "";
   /** The stage of the running study, and the label of the Solve button that shows the stage. */
   private stage = "";
   private stageLabel: HTMLElement | null = null;
@@ -332,18 +347,18 @@ export abstract class StudyTool<K> {
     this.render();
   }
 
-  /** The largest motion of a vertex of the display in the mode shown, mm. */
-  private modeMax(): number {
-    const u = this.result?.surface.modes?.[this.mode];
+  /** The largest motion of a vertex of the display in a mode (the mode shown unless given), mm. */
+  private modeMax(mode = this.mode): number {
+    const u = this.result?.surface.modes?.[mode];
     let m = 0;
     if (u) for (let v = 0; v < u.length; v += 3) m = Math.max(m, Math.hypot(u[v], u[v + 1], u[v + 2]));
     return m;
   }
 
   /** The scale at which the largest displacement (or the largest motion of the mode shown) shows as 5% of the size of what is studied. */
-  protected exaggeration(): number {
+  protected exaggeration(mode = this.mode): number {
     const r = this.result;
-    const largest = r?.modes ? this.modeMax() : (r?.mech?.maxDisplacement.value ?? 0);
+    const largest = r?.modes ? this.modeMax(mode) : (r?.mech?.maxDisplacement.value ?? 0);
     const b = this.box();
     if (!b || !(largest > 0)) return 1;
     const diag = Math.hypot(...[0, 1, 2].map((k) => b.max[k] - b.min[k]));
@@ -368,11 +383,22 @@ export abstract class StudyTool<K> {
     this.stopMotion();
     const r = this.result;
     if (!r) return;
+    const { base, move, colors, indices, k } = this.surfaceOf(this.mode, r.modes ? this.motion !== "made" : this.deformed);
+    const pos = Float32Array.from(base, (x, i) => x + move[i]);
+    this.d.viewer.setStudyMesh({ positions: pos, indices, colors });
+    if (r.modes && k && this.motion === "moving" && !this.filming) this.startMotion(base, move);
+  }
+
+  /**
+   * The surface of the results as drawn: the positions as made, the motion (the displacement or the mode shape at the
+   * exaggeration, zero when not `shaped`), the colors (sRGB) and the triangles. `mode`: the mode of a study of the modes.
+   */
+  private surfaceOf(mode: number, shaped: boolean): { base: Float32Array; move: Float32Array; colors: Float32Array; indices: Uint32Array; k: number } {
+    const r = this.result!;
     const { positions, indices, displacement, stress, temperature, triSurface, plain, modes } = r.surface;
-    const u = r.modes ? (modes?.[this.mode] ?? null) : displacement;
-    const shaped = r.modes ? this.motion !== "made" : this.deformed;
-    const k = shaped && u ? this.exaggeration() : 0;
-    const top = r.modes ? this.modeMax() : 1;
+    const u = r.modes ? (modes?.[mode] ?? null) : displacement;
+    const k = shaped && u ? this.exaggeration(mode) : 0;
+    const top = r.modes ? this.modeMax(mode) : 1;
     const [lo, hi] = this.range();
     const span = hi - lo;
     const value = (v: number) =>
@@ -399,9 +425,50 @@ export abstract class StudyTool<K> {
       }
       idx[t] = at;
     }
-    const pos = Float32Array.from(base, (x, i) => x + move[i]);
-    this.d.viewer.setStudyMesh({ positions: pos, indices: idx, colors: Float32Array.from(col) });
-    if (r.modes && k && this.motion === "moving") this.startMotion(Float32Array.from(base), Float32Array.from(move));
+    return { base: Float32Array.from(base), move: Float32Array.from(move), colors: Float32Array.from(col), indices: idx, k };
+  }
+
+  /**
+   * Make a movie of the modes and save it: the lowest `modes` modes, one panel each, swinging at speeds in the ratio of
+   * their frequencies, for `seconds` (movie.ts makeModeMovie). The fields of the panel give the values not given.
+   * Resolves to the path saved ("" in the browser), or null if no file was saved.
+   */
+  async movie(o: { modes?: number; seconds?: number } = {}): Promise<string | null> {
+    const r = this.result;
+    const found = r?.modes?.modes ?? [];
+    if (!r || !found.length || !this.d.saveMovie) return null;
+    if (this.filming) return null;
+    const n = o.modes ?? num(this.movieModes || String(Math.min(found.length, 4)));
+    const seconds = o.seconds ?? num(this.movieSeconds);
+    const most = Math.min(found.length, MAX_MOVIE_MODES);
+    const why = !(Number.isInteger(n) && n >= 1 && n <= most) ? `Give 1 to ${most} modes for the movie.` : !(seconds >= 1 && seconds <= 120) ? "Give a movie length of 1 to 120 seconds." : "";
+    this.movieError = why;
+    if (why) return this.render(), null;
+    const freqs = fmtSet(found.slice(0, n).map((x) => x.frequency), Math.min(...found.map((x) => x.frequency)));
+    const surfaces = Array.from({ length: n }, (_, j) => this.surfaceOf(j, true));
+    const name = `${this.d.baseName?.() ?? "analysis"}-modes`;
+    this.filming = true;
+    this.stopMotion();
+    try {
+      return await this.d.saveMovie(name, Math.max(2, Math.round(seconds * MOVIE_FPS)), (hooks, width) =>
+        makeModeMovie(
+          this.d.viewer,
+          {
+            base: surfaces[0].base,
+            indices: surfaces[0].indices,
+            panels: surfaces.map((sf, j) => ({ move: sf.move, colors: sf.colors, frequency: found[j].frequency, label: `Mode ${j + 1}   ${freqs[j]} Hz` })),
+            seconds,
+            background: "#ffffff",
+            period: MODE_PERIOD / 1000,
+          },
+          hooks,
+          width,
+        ),
+      );
+    } finally {
+      this.filming = false;
+      if (this.result === r) this.drawResult();
+    }
   }
 
   /** The mode shape moving back and forth: the positions as made plus the motion times a sine. */
@@ -716,6 +783,26 @@ export abstract class StudyTool<K> {
     ];
   }
 
+  /**
+   * The movie of the modes: how many of the lowest modes it shows, one panel each, and how long it runs; the button
+   * makes the movie and saves it (movie()).
+   */
+  private movieRows(found: number): HTMLElement[] {
+    const most = Math.min(found, MAX_MOVIE_MODES);
+    const count = this.field(this.movieModes || String(Math.min(found, 4)), (v) => (this.movieModes = v), `The number of the lowest modes in the movie, one panel each, 1 to ${most}`, 40);
+    count.dataset.key = "fe-movie-modes";
+    const secs = this.field(this.movieSeconds, (v) => (this.movieSeconds = v), "The length of the movie in seconds, 1 to 120", 40);
+    secs.dataset.key = "fe-movie-seconds";
+    const save = h("button", { class: "btn", "data-key": "fe-movie-save", title: "Make a 4K movie of the shapes of the modes, each moving at a speed in proportion to its frequency, and save it", disabled: this.filming, onclick: () => { this.movieModes = count.value.trim(); this.movieSeconds = secs.value.trim(); void this.movie(); } }, "Save movie…");
+    return [
+      this.section("Movie"),
+      this.line("modes, one panel each", count),
+      this.line("length, s", secs),
+      ...(this.movieError ? [h("div", { class: "mnote feerror" }, this.movieError)] : []),
+      h("div", { class: "fefoot" }, save),
+    ];
+  }
+
   /** The results of a study of the modes: the list of modes, the shape of the mode chosen and its probes. */
   private modeRows(): HTMLElement[] {
     const r = this.result!;
@@ -759,6 +846,7 @@ export abstract class StudyTool<K> {
     rows.push(...this.extraResultRows());
     rows.push(row("mesh", `${r.elements.toLocaleString("en-US")} elements`, `Second-order tetrahedra of at most ${fmtNum(r.size, 3)} mm; ${m.unknowns.toLocaleString("en-US")} unknowns`));
     rows.push(row("time", fmtWall(r.wall), `Meshing and solving; ${m.iterations} steps of the eigen-solver (LOBPCG)`));
+    if (this.d.saveMovie) rows.push(...this.movieRows(m.modes.length));
     rows.push(h("div", { class: "fefoot" }, h("button", { class: "btn", onclick: () => this.edit() }, "Back to the setup")));
     return rows;
   }

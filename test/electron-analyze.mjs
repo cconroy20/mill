@@ -89,6 +89,20 @@ assert.match(md.stage, /^Finding the modes/, "the Solve button named the stage o
 await page.evaluate(() => window.mill.analyze.set({ mode: 1, motion: "still" }));
 assert.deepEqual(await page.evaluate(() => [window.mill.analyze.state().mode, window.mill.analyze.state().moving]), [1, false], "the second mode, held at its peak");
 console.log(`the bar's lowest modes: ${md.f.map((x) => x.toFixed(1)).join(", ")} Hz (beam theory 203.6 and 407.2 Hz), ${((Date.now() - t1) / 1000).toFixed(1)} s`);
+
+// A movie of the three modes, one panel each: a short, small MP4 (mill-movie-width), saved where the dialog says.
+const moviePath = path.join(profile, "bar-modes.mp4");
+await app.evaluate(({ dialog }, out) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: out }); }, moviePath);
+await page.evaluate(() => localStorage.setItem("mill-movie-width", "640"));
+assert.equal(await page.locator('#fepanel [data-key="fe-movie-save"]').count(), 1, "the panel offers a movie of the modes");
+const saved = await page.evaluate(() => window.mill.analyze.movie({ modes: 3, seconds: 1 }));
+assert.equal(saved, moviePath, "the movie was saved");
+const mp4 = fs.readFileSync(moviePath);
+assert.equal(mp4.subarray(4, 8).toString("latin1"), "ftyp", "an MP4 file");
+assert.ok(mp4.length > 2000, `the movie has frames (${mp4.length} bytes)`);
+assert.deepEqual(await page.evaluate(() => [window.mill.analyze.state().mode, window.mill.analyze.state().moving]), [1, false], "the view of the results is back as it was");
+if (process.env.MILL_KEEP_MOVIE) fs.copyFileSync(moviePath, process.env.MILL_KEEP_MOVIE);
+await page.evaluate(() => localStorage.removeItem("mill-movie-width"));
 await page.evaluate(() => window.mill.analyze.toggle(false));
 
 assert.deepEqual(errors, [], "console errors");
