@@ -120,46 +120,90 @@ const dot = (a: Float64Array, b: Float64Array): number => {
   return s;
 };
 
-/** Σ_k vs[k] c[k * stride + col], for the columns of a combination. */
-function combine(vs: Float64Array[], c: Float64Array, stride: number, col: number, from = 0): Float64Array {
-  const out = new Float64Array(vs[0].length);
-  for (let k = from; k < vs.length; k++) {
-    const w = c[k * stride + col];
-    if (w === 0) continue;
-    const v = vs[k];
-    for (let i = 0; i < out.length; i++) out[i] += w * v[i];
+/**
+ * The vectors here are long (three numbers per node), so the operations on many of them go through the rows a chunk at
+ * a time: a chunk of each vector stays in the cache while it is used, and each vector is read once from memory.
+ */
+const CHUNK = 4096;
+
+/** The dot product of b with each vector of `as`, into out. */
+function dots(as: Float64Array[], b: Float64Array, out: Float64Array): void {
+  out.fill(0, 0, as.length);
+  const n = b.length;
+  for (let i0 = 0; i0 < n; i0 += CHUNK) {
+    const i1 = Math.min(n, i0 + CHUNK);
+    for (let j = 0; j < as.length; j++) {
+      const a = as[j];
+      let s = 0;
+      for (let i = i0; i < i1; i++) s += a[i] * b[i];
+      out[j] += s;
+    }
+  }
+}
+
+/** v −= Σ_j h[j] qs[j]. */
+function subtract(qs: Float64Array[], h: Float64Array, v: Float64Array): void {
+  const n = v.length;
+  for (let i0 = 0; i0 < n; i0 += CHUNK) {
+    const i1 = Math.min(n, i0 + CHUNK);
+    for (let j = 0; j < qs.length; j++) {
+      const q = qs[j];
+      const w = h[j];
+      for (let i = i0; i < i1; i++) v[i] -= w * q[i];
+    }
+  }
+}
+
+/** The columns 0 to cols − 1 of a combination: Σ_k vs[k] c[k * stride + col] for k from `from`. */
+function combine(vs: Float64Array[], c: Float64Array, stride: number, cols: number, from = 0): Float64Array[] {
+  const n = vs[0].length;
+  const out: Float64Array[] = [];
+  for (let col = 0; col < cols; col++) out.push(new Float64Array(n));
+  for (let i0 = 0; i0 < n; i0 += CHUNK) {
+    const i1 = Math.min(n, i0 + CHUNK);
+    for (let col = 0; col < cols; col++) {
+      const o = out[col];
+      for (let k = from; k < vs.length; k++) {
+        const w = c[k * stride + col];
+        if (w === 0) continue;
+        const v = vs[k];
+        for (let i = i0; i < i1; i++) o[i] += w * v[i];
+      }
+    }
   }
   return out;
 }
 
 /**
- * B-orthonormalize the vectors V (with B V given as BV) against the B-orthonormal vectors Q (with BQ) and among
- * themselves, by Gram–Schmidt twice. Vectors that are nearly dependent are dropped.
+ * B-orthonormalize the vectors V against the B-orthonormal vectors Q (with B Q given as BQ) and among themselves, by
+ * classical Gram–Schmidt twice. A vector that the projections shrink below 1e-8 of its length is dependent and dropped.
  */
-function orthonormalize(V: Float64Array[], BV: Float64Array[], Q: Float64Array[], BQ: Float64Array[], B: CSR): { V: Float64Array[]; BV: Float64Array[] } {
+function orthonormalize(V: Float64Array[], Q: Float64Array[], BQ: Float64Array[], B: CSR): { V: Float64Array[]; BV: Float64Array[] } {
   const outV: Float64Array[] = [];
   const outB: Float64Array[] = [];
-  V.forEach((v0, k) => {
+  const h = new Float64Array(Q.length + V.length);
+  for (const v0 of V) {
     const v = Float64Array.from(v0);
-    const bv = Float64Array.from(BV[k]);
-    const n0 = Math.sqrt(Math.max(dot(v, bv), 0));
-    if (!(n0 > 0)) return;
-    for (let pass = 0; pass < 2; pass++)
-      for (const [q, bq] of [...Q.map((q, i) => [q, BQ[i]] as const), ...outV.map((q, i) => [q, outB[i]] as const)]) {
-        const h = dot(v, bq);
-        for (let i = 0; i < v.length; i++) v[i] -= h * q[i];
-      }
-    // B v again after the projections (the projections of B v cost as much as one product, and drift less).
+    const n0 = Math.sqrt(dot(v, v));
+    if (!(n0 > 0)) continue;
+    const qs = [...Q, ...outV];
+    const bqs = [...BQ, ...outB];
+    for (let pass = 0; pass < 2; pass++) {
+      dots(bqs, v, h);
+      subtract(qs, h, v);
+    }
+    if (!(Math.sqrt(dot(v, v)) > 1e-8 * n0)) continue;
+    const bv = new Float64Array(v.length);
     matVec(B, v, bv);
     const nv = Math.sqrt(Math.max(dot(v, bv), 0));
-    if (!(nv > 1e-8 * n0)) return;
+    if (!(nv > 0)) continue;
     for (let i = 0; i < v.length; i++) {
       v[i] /= nv;
       bv[i] /= nv;
     }
     outV.push(v);
     outB.push(bv);
-  });
+  }
   return { V: outV, BV: outB };
 }
 
@@ -209,14 +253,14 @@ export function lowestModes(
     matVec(A, v, y);
     return y;
   };
-  let o = orthonormalize(X0, X0.map((x) => prod(M, x)), [], [], M);
+  let o = orthonormalize(X0, [], [], M);
   // Fill again where starting vectors were dependent.
   while (o.V.length < m) {
     const r = new Float64Array(n);
     for (let i = 0; i < n; i++) r[i] = rand();
     const z = new Float64Array(n);
     precond(r, z);
-    const more = orthonormalize([z], [prod(M, z)], o.V, o.BV, M);
+    const more = orthonormalize([z], o.V, o.BV, M);
     o = { V: [...o.V, ...more.V], BV: [...o.BV, ...more.BV] };
   }
   // Rayleigh–Ritz on the starting space.
@@ -228,10 +272,27 @@ export function lowestModes(
     const GA = new Float64Array(s * s);
     const GB = new Float64Array(s * s);
     // A and B are symmetric: one product of each pair, mirrored.
+    const len = S[0].length;
+    for (let i0 = 0; i0 < len; i0 += CHUNK) {
+      const i1 = Math.min(len, i0 + CHUNK);
+      for (let i = 0; i < s; i++) {
+        const x = S[i];
+        for (let j = i; j < s; j++) {
+          const a = AS[j], b = BS[j];
+          let sa = 0, sb = 0;
+          for (let q = i0; q < i1; q++) {
+            sa += x[q] * a[q];
+            sb += x[q] * b[q];
+          }
+          GA[i * s + j] += sa;
+          GB[i * s + j] += sb;
+        }
+      }
+    }
     for (let i = 0; i < s; i++)
-      for (let j = i; j < s; j++) {
-        GA[i * s + j] = GA[j * s + i] = dot(S[i], AS[j]);
-        GB[i * s + j] = GB[j * s + i] = dot(S[i], BS[j]);
+      for (let j = i + 1; j < s; j++) {
+        GA[j * s + i] = GA[i * s + j];
+        GB[j * s + i] = GB[i * s + j];
       }
     return generalEigen(GA, GB, s);
   };
@@ -240,19 +301,16 @@ export function lowestModes(
     if (!e) throw new Error("the modes cannot be found: the mass of the model is not positive");
     const c = e.vectors;
     const nx = X.length;
-    const Xn: Float64Array[] = [], AXn: Float64Array[] = [], BXn: Float64Array[] = [];
-    for (let j = 0; j < m; j++) {
-      Xn.push(combine(X, c, nx, j));
-      AXn.push(combine(AX, c, nx, j));
-      BXn.push(combine(BX, c, nx, j));
-    }
+    const Xn = combine(X, c, nx, m);
+    const AXn = combine(AX, c, nx, m);
+    const BXn = combine(BX, c, nx, m);
     X = Xn;
     AX = AXn;
     BX = BXn;
   }
   let lambda = X.map((x, j) => dot(x, AX[j]));
 
-  let P: Float64Array[] = [], BP: Float64Array[] = [];
+  let P: Float64Array[] = [];
   let residuals: number[] = new Array(m).fill(Infinity);
   let step = 0;
   for (; step < maxSteps; step++) {
@@ -280,14 +338,14 @@ export function lowestModes(
       precond(r, z);
       return z;
     });
-    const w = orthonormalize(W0, W0.map((z) => prod(M, z)), X, BX, M);
+    const w = orthonormalize(W0, X, BX, M);
     const W = w.V, BW = w.BV;
     const AW = W.map((z) => prod(K, z));
     // The last steps of the active vectors, B-orthonormal among themselves and to X and W.
     let Pk: Float64Array[] = [], APk: Float64Array[] = [], BPk: Float64Array[] = [];
     if (P.length) {
       const keep = active.filter((j) => j < P.length);
-      const p = orthonormalize(keep.map((j) => P[j]), keep.map((j) => BP[j]), [...X, ...W], [...BX, ...BW], M);
+      const p = orthonormalize(keep.map((j) => P[j]), [...X, ...W], [...BX, ...BW], M);
       // The projections changed P, so A P is taken again (one product for each active vector).
       Pk = p.V;
       BPk = p.BV;
@@ -300,26 +358,19 @@ export function lowestModes(
     if (!e) {
       // The search space lost its independence: start the last steps afresh.
       P = [];
-      BP = [];
       continue;
     }
     const s = S.length;
     const c = e.vectors;
-    const Xn: Float64Array[] = [], AXn: Float64Array[] = [], BXn: Float64Array[] = [];
-    const Pn: Float64Array[] = [], BPn: Float64Array[] = [];
-    for (let j = 0; j < m; j++) {
-      Xn.push(combine(S, c, s, j));
-      AXn.push(combine(AS, c, s, j));
-      BXn.push(combine(BS, c, s, j));
-      // The step: the part of the new vector outside the old X.
-      Pn.push(combine(S, c, s, j, m));
-      BPn.push(combine(BS, c, s, j, m));
-    }
+    const Xn = combine(S, c, s, m);
+    const AXn = combine(AS, c, s, m);
+    const BXn = combine(BS, c, s, m);
+    // The step: the part of the new vector outside the old X.
+    const Pn = combine(S, c, s, m, m);
     X = Xn;
     AX = AXn;
     BX = BXn;
     P = Pn;
-    BP = BPn;
     lambda = Array.from(e.values.subarray(0, m));
   }
   // Normalize each mode to xᵀ M x = 1 (it is, up to rounding).

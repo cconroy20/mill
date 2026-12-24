@@ -182,8 +182,9 @@ test("a bar held at one end and warmed evenly grows by α ΔT L", () => {
   const r = solveFE(mesh, { E: AL.E, nu: AL.nu, density: 2.7, gravity: null, fixed: [1], loads: [], probes: [[2]], thermal: { T: heat.T, alpha: AL.alpha, ref: 20 } });
   const grow = AL.alpha * 10 * L;
   assert.ok(Math.abs(r.probes[0].displacement[0] / grow - 1) < 0.01, `growth ${r.probes[0].displacement[0]} vs ${grow}`);
-  // A free expansion is not resisted: the supports carry no net force (the thermal stress across the bar is ~5 kN).
-  for (let c = 0; c < 3; c++) assert.ok(Math.abs(r.reaction[c]) < 1e-4, `reaction ${r.reaction}`);
+  // A free expansion is not resisted: the supports carry no net force (the thermal stress across the bar is ~5 kN),
+  // down to the solver's relative residual of 1e-6 of that force.
+  for (let c = 0; c < 3; c++) assert.ok(Math.abs(r.reaction[c]) < 5e-3, `reaction ${r.reaction}`);
 });
 
 test("a bar warmer on top than below bends as a free beam with curvature α ΔT / H", () => {

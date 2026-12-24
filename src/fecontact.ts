@@ -223,17 +223,17 @@ export function bondParts(mesh: FEMesh, a: { nodes: number[]; tris: number[] }, 
 
 /**
  * The nodes of `nodeList` within `reach` of a surface given as flat triangles (positions and indices, as a solid's
- * tessellation gives them), with the triangle each is nearest. A first pass: the caller checks the candidates against
- * the exact surface.
+ * tessellation gives them), with the triangle each is nearest and the distance to that triangle. A first pass: the
+ * caller checks the candidates against the exact surface.
  */
-export function nearSurface(nodes: Float64Array, nodeList: number[], positions: ArrayLike<number>, indices: ArrayLike<number>, reach: number, cell: number): { node: number; tri: number }[] {
+export function nearSurface(nodes: Float64Array, nodeList: number[], positions: ArrayLike<number>, indices: ArrayLike<number>, reach: number, cell: number): { node: number; tri: number; d: number }[] {
   const nt = indices.length / 3;
   if (!nt || !nodeList.length) return [];
   const P = (k: number): V3 => [positions[k * 3], positions[k * 3 + 1], positions[k * 3 + 2]];
   const boxes: Box[] = [];
   for (let t = 0; t < nt; t++) boxes.push(boxOfPoints(positions, [indices[t * 3], indices[t * 3 + 1], indices[t * 3 + 2]]));
   const grid = new TriangleGrid(cell, boxes, reach);
-  const out: { node: number; tri: number }[] = [];
+  const out: { node: number; tri: number; d: number }[] = [];
   for (const i of nodeList) {
     const p: V3 = [nodes[i * 3], nodes[i * 3 + 1], nodes[i * 3 + 2]];
     let best = reach, bestT = -1;
@@ -247,7 +247,7 @@ export function nearSurface(nodes: Float64Array, nodeList: number[], positions: 
         bestT = t;
       }
     }
-    if (bestT >= 0) out.push({ node: i, tri: bestT });
+    if (bestT >= 0) out.push({ node: i, tri: bestT, d: best });
   }
   return out;
 }

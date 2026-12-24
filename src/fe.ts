@@ -9,7 +9,7 @@
 // all three displacements of its nodes at zero. A force on faces is spread evenly over their area. A temperature field
 // (feheat.ts) adds the thermal strain α (T − T_ref) in all three directions.
 import type { V3 } from "./model.ts";
-import { conjugateGradient, matVec, multigrid } from "./fesolve.ts";
+import { conjugateGradient, dropZeros, matVec, multigrid } from "./fesolve.ts";
 import { lowestModes } from "./feeigen.ts";
 import type { CSR } from "./fesolve.ts";
 import { TW, addBlock, addElement, addNodeForce, blockPattern, blocksOf, expand, nearNull, reduce, slotOf, springBlocks, supportForces } from "./felinks.ts";
@@ -687,7 +687,7 @@ export function solveFE(mesh: FEMesh, setup: FESetup, onStep?: (what: string, k?
   onStep?.("solve");
   let sol: ReturnType<typeof conjugateGradient>;
   try {
-    sol = conjugateGradient(A, rhs, (r, z) => mg.apply(r, z), setup.tol ?? 1e-8, 2000, (k, rel) => onStep?.("solve", k, rel));
+    sol = conjugateGradient(A, rhs, (r, z) => mg.apply(r, z), setup.tol ?? 1e-6, 2000, (k, rel) => onStep?.("solve", k, rel));
   } catch (err: any) {
     if (err?.r && setup.names) err.message += whereStuck(mesh, red, err.r, setup.names);
     throw err;
@@ -842,10 +842,11 @@ export function solveModes(mesh: FEMesh, setup: FESetup, count: number, onStep?:
   const t0 = performance.now();
   const nn = mesh.nodes.length / 3;
   const rigid = setup.links?.rigid ?? [];
-  const { red, A, M, volume, meshMass, rigidMass } = assembleModel(mesh, { ...setup, gravity: null, loads: [], thermal: undefined, rigidLoads: [] }, true, onStep);
+  const { red, A, M: Mfull, volume, meshMass, rigidMass } = assembleModel(mesh, { ...setup, gravity: null, loads: [], thermal: undefined, rigidLoads: [] }, true, onStep);
   const n = red.start[red.blocks];
   const total = meshMass + rigidMass;
-  if (!(total > 0) || !M) throw new Error("the model has no mass: give the parts a density");
+  if (!(total > 0) || !Mfull) throw new Error("the model has no mass: give the parts a density");
+  const M = dropZeros(Mfull);
   const t1 = performance.now();
   onStep?.("prepare");
   const nul = nearNull(red, mesh.nodes, rigid);

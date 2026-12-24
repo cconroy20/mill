@@ -426,13 +426,17 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
       return [[...lo], [...hi]] as Box;
     });
     const shapeOf = (i: number): any => (shapes[i] ??= placed(bodies[P[i].part], P[i].pos, P[i].quat));
-    const tess = new Map<number, { positions: Float32Array; indices: Uint32Array; groups: { start: number; count: number }[]; tol: number }>();
+    const tess = new Map<number, { positions: Float32Array; indices: Uint32Array; groups: { start: number; count: number }[]; tol: number; flat: Uint8Array }>();
     for (let i = 0; i < P.length; i++) {
       if (role(i) === "solid") continue;
       const [lo, hi] = boxes[i];
       const tol = Math.max(1e-3, 2e-4 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]));
       const m = shapes[i].mesh({ tolerance: tol, angularTolerance: 0.2 });
-      tess.set(i, { positions: new Float32Array(m.vertices), indices: new Uint32Array(m.triangles), groups: m.faceGroups, tol });
+      // The facets of flat faces lie on the faces.
+      const flatFaces = new Set<number>((shapes[i].faces as any[]).filter((f) => f.geomType === "PLANE").map((f) => f.hashCode));
+      const flat = new Uint8Array(m.triangles.length / 3);
+      for (const g of m.faceGroups as { start: number; count: number; faceId: number }[]) if (flatFaces.has(g.faceId)) flat.fill(1, g.start / 3, (g.start + g.count) / 3);
+      tess.set(i, { positions: new Float32Array(m.vertices), indices: new Uint32Array(m.triangles), groups: m.faceGroups, tol, flat });
     }
     const near = (a: V3, shape: any): number => {
       const v = K.vertex(a);
@@ -447,15 +451,31 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
     const nodesOn = (i: number, k: number): number[] => {
       const t = tess.get(i)!;
       const cand = nearSurface(mesh.nodes, bd.nodes[k], t.positions, t.indices, gap + t.tol, Math.max(1, sizeOf(solidAt[k])));
-      return cand.filter(({ node }) => near([mesh.nodes[node * 3], mesh.nodes[node * 3 + 1], mesh.nodes[node * 3 + 2]], shapes[i]) <= gap).map((c) => c.node);
+      // A facet of a flat face lies on the face, and other facets lie within t.tol of the exact surface: a node near
+      // enough to its nearest facet is on the solid without the exact distance (1 µm for the facets' single precision).
+      return cand.filter(({ node, tri, d }) => d <= (t.flat[tri] ? gap - 1e-3 : gap - 2 * t.tol) || near([mesh.nodes[node * 3], mesh.nodes[node * 3 + 1], mesh.nodes[node * 3 + 2]], shapes[i]) <= gap).map((c) => c.node);
     };
 
-    /** Where the facets of `t` lie on `shape`: the center of those facets and their area, or null for none. */
-    const facetPatch = (t: { positions: Float32Array; indices: Uint32Array; tol: number }, shape: any, reach = gap): { c: V3; area: number } | null => {
+    /**
+     * Where the facets of `t` lie on the solid of placement `j`: the center of those facets and their area, or null for
+     * none. A corner outside the box of placement j, grown by the reach (and for an elastic part by its element size,
+     * since the box holds only its nodes), is off the solid without the exact distance.
+     */
+    const facetPatch = (t: { positions: Float32Array; indices: Uint32Array; tol: number }, j: number, reach = gap): { c: V3; area: number } | null => {
+      const shape = shapeOf(j);
+      const pad = reach + t.tol + (role(j) === "solid" ? sizeOf(j) : 0);
+      const [lo, hi] = boxes[j];
       const nv = t.positions.length / 3;
       const onIt = new Int8Array(nv).fill(-1);
       const at = (v: number): V3 => [t.positions[v * 3], t.positions[v * 3 + 1], t.positions[v * 3 + 2]];
-      const isOn = (v: number) => (onIt[v] >= 0 ? onIt[v] === 1 : (onIt[v] = near(at(v), shape) <= reach + t.tol ? 1 : 0) === 1);
+      const inBox = (p: V3) => p[0] >= lo[0] - pad && p[0] <= hi[0] + pad && p[1] >= lo[1] - pad && p[1] <= hi[1] + pad && p[2] >= lo[2] - pad && p[2] <= hi[2] + pad;
+      const isOn = (v: number) => {
+        if (onIt[v] < 0) {
+          const p = at(v);
+          onIt[v] = inBox(p) && near(p, shape) <= reach + t.tol ? 1 : 0;
+        }
+        return onIt[v] === 1;
+      };
       const c: V3 = [0, 0, 0];
       let area = 0;
       for (let q = 0; q < t.indices.length; q += 3) {
@@ -516,7 +536,7 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
         if (!boxesMeet(boxes[i], boxes[s], gap)) return;
         const on = nodesOn(i, k);
         // An elastic part that meets the rigid part only along an edge or at a point is not carried there.
-        if (on.length && (patchOf(mesh, on, bd.tris[k]).area > 0 || facetPatch(tess.get(i)!, shapeOf(s)))) for (const n of on) nodes.push(n);
+        if (on.length && (patchOf(mesh, on, bd.tris[k]).area > 0 || facetPatch(tess.get(i)!, s))) for (const n of on) nodes.push(n);
       });
       // The inertia of the shape for the mass of the part, from the facets of the placed solid.
       let inertia: number[] | undefined;
@@ -531,7 +551,7 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
     const rigidGap = Math.max(gap, study.rigidGap ?? gap);
     for (let i = 0; i < P.length; i++)
       for (let j = i + 1; j < P.length; j++)
-        if (memberOf[i] >= 0 && memberOf[j] >= 0 && boxesMeet(boxes[i], boxes[j], rigidGap) && K.distance(shapes[i], shapes[j])!.distance <= rigidGap && (facetPatch(tess.get(i)!, shapes[j], rigidGap) || facetPatch(tess.get(j)!, shapes[i], rigidGap)))
+        if (memberOf[i] >= 0 && memberOf[j] >= 0 && boxesMeet(boxes[i], boxes[j], rigidGap) && K.distance(shapes[i], shapes[j])!.distance <= rigidGap && (facetPatch(tess.get(i)!, j, rigidGap) || facetPatch(tess.get(j)!, i, rigidGap)))
           join(memberOf[i], memberOf[j]);
 
     // The sides of each spring: the parts it touches, split in two groups along the line of greatest spread.
@@ -546,14 +566,14 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
         const nodes = nodesOn(s, k);
         if (!nodes.length) return;
         const own = patchOf(mesh, nodes, bd.tris[k]);
-        const pc = facetPatch(t, shapeOf(i)) ?? (own.area > 0 ? own : null);
+        const pc = facetPatch(t, i) ?? (own.area > 0 ? own : null);
         if (pc) contacts.push({ c: pc.c, w: pc.area, nodes, member: -1 });
       });
       for (let j = 0; j < P.length; j++) {
         if (memberOf[j] < 0 || !boxesMeet(boxes[s], boxes[j], gap)) continue;
         const d = K.distance(shapes[s], shapes[j]);
         if (!d || d.distance > gap) continue;
-        const pc = facetPatch(t, shapes[j]) ?? facetPatch(tess.get(j)!, shapes[s]);
+        const pc = facetPatch(t, j) ?? facetPatch(tess.get(j)!, s);
         if (pc) contacts.push({ c: pc.c, w: pc.area, nodes: [], member: memberOf[j] });
       }
       if (!contacts.length) throw new Error(`The spring ${P[s].name} touches no part of the study`);

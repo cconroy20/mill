@@ -28,6 +28,29 @@ export function matVec(A: CSR, x: Float64Array, y: Float64Array): void {
   }
 }
 
+/**
+ * A without its zero entries. The mass matrix is assembled in the pattern of the stiffness matrix, whose blocks of 3 by
+ * 3 couple the directions; the mass couples each direction only with itself, so two thirds of its entries are zero.
+ */
+export function dropZeros(A: CSR): CSR {
+  const { n, ptr, col, val } = A;
+  const nptr = new Int32Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    let c = 0;
+    for (let k = ptr[i]; k < ptr[i + 1]; k++) if (val[k] !== 0) c++;
+    nptr[i + 1] = nptr[i] + c;
+  }
+  const ncol = new Int32Array(nptr[n]);
+  const nval = new Float64Array(nptr[n]);
+  for (let i = 0, p = 0; i < n; i++)
+    for (let k = ptr[i]; k < ptr[i + 1]; k++)
+      if (val[k] !== 0) {
+        ncol[p] = col[k];
+        nval[p++] = val[k];
+      }
+  return { n, m: A.m, ptr: nptr, col: ncol, val: nval };
+}
+
 /** The transpose of A. */
 export function transpose(A: CSR): CSR {
   const { n, m, ptr, col, val } = A;
@@ -47,18 +70,61 @@ export function transpose(A: CSR): CSR {
   return { n: m, m: n, ptr: tptr, col: tcol, val: tval };
 }
 
-/** The product A B (Gustavson's method, one row at a time), with the columns of each row sorted. */
-export function multiply(A: CSR, B: CSR): CSR {
+/**
+ * The product A B (Gustavson's method, one row at a time), with the columns of each row sorted. The rows of A and the
+ * rows of B may come in groups (`start` and `inner`: the unknowns of a node). The rows of a group of A that share their
+ * columns share them in A B, so their columns are found once and their sums made together. The rows of a group of B
+ * that share their columns are taken together where a row of A holds all of them, so each column of A B is found
+ * once for the group.
+ */
+export function multiply(A: CSR, B: CSR, start?: Int32Array, inner?: Int32Array): CSR {
   const n = A.n;
   const m = B.m;
+  const ng = start ? start.length - 1 : n;
+  const first = (g: number) => (start ? start[g] : g);
+  /** Whether the d rows of M from r0 share their columns. */
+  const share = (M: CSR, r0: number, d: number): boolean => {
+    const len = M.ptr[r0 + 1] - M.ptr[r0];
+    for (let r = 1; r < d; r++) {
+      const a = M.ptr[r0 + r];
+      if (M.ptr[r0 + r + 1] - a !== len) return false;
+      for (let k = 0; k < len; k++) if (M.col[a + k] !== M.col[M.ptr[r0] + k]) return false;
+    }
+    return true;
+  };
+  let dmax = 1;
+  const shared = new Uint8Array(ng);
+  for (let g = 0; g < ng; g++) {
+    const d = first(g + 1) - first(g);
+    if (d > 1 && share(A, first(g), d)) {
+      shared[g] = 1;
+      dmax = Math.max(dmax, d);
+    }
+  }
+  // The groups of rows of B that share their columns: the length of the group at its first row, 1 elsewhere.
+  const glen = new Uint8Array(B.n).fill(1);
+  if (inner) {
+    for (let g = 0; g + 1 < inner.length; g++) {
+      const e = inner[g + 1] - inner[g];
+      if (e > 1 && share(B, inner[g], e)) glen[inner[g]] = e;
+    }
+  }
   const mark = new Int32Array(m).fill(-1);
-  const acc = new Float64Array(m);
+  const acc = new Float64Array(m * dmax);
   const ptr = new Int32Array(n + 1);
+  /** The rows of B taken together at place q of a row of A of length len from a0. */
+  const span = (a0: number, q: number, len: number): number => {
+    const j = A.col[a0 + q];
+    const e = glen[j];
+    return e > 1 && q + e <= len && A.col[a0 + q + e - 1] === j + e - 1 ? e : 1;
+  };
   // A first pass counts the entries of each row, so the arrays are made once.
-  for (let i = 0; i < n; i++) {
+  const countRow = (i: number): number => {
     let c = 0;
-    for (let ka = A.ptr[i]; ka < A.ptr[i + 1]; ka++) {
-      const j = A.col[ka];
+    const a0 = A.ptr[i];
+    const len = A.ptr[i + 1] - a0;
+    for (let q = 0; q < len; ) {
+      const j = A.col[a0 + q];
       for (let kb = B.ptr[j]; kb < B.ptr[j + 1]; kb++) {
         const l = B.col[kb];
         if (mark[l] !== i) {
@@ -66,29 +132,63 @@ export function multiply(A: CSR, B: CSR): CSR {
           c++;
         }
       }
+      q += span(a0, q, len);
     }
-    ptr[i + 1] = ptr[i] + c;
+    return c;
+  };
+  for (let g = 0; g < ng; g++) {
+    const r0 = first(g);
+    const r1 = first(g + 1);
+    if (shared[g]) {
+      const c = countRow(r0);
+      for (let r = r0; r < r1; r++) ptr[r + 1] = ptr[r] + c;
+    } else for (let r = r0; r < r1; r++) ptr[r + 1] = ptr[r] + countRow(r);
   }
   mark.fill(-1);
   const col = new Int32Array(ptr[n]);
   const val = new Float64Array(ptr[n]);
-  for (let i = 0; i < n; i++) {
-    let p = ptr[i];
-    for (let ka = A.ptr[i]; ka < A.ptr[i + 1]; ka++) {
-      const j = A.col[ka];
-      const a = A.val[ka];
-      for (let kb = B.ptr[j]; kb < B.ptr[j + 1]; kb++) {
-        const l = B.col[kb];
-        if (mark[l] !== i) {
-          mark[l] = i;
-          acc[l] = a * B.val[kb];
+  const bo = new Int32Array(64);
+  /** The d rows from r0, which share their columns in A: row r0 + r sums into acc[r * m + l]. */
+  const rows = (r0: number, d: number): void => {
+    const a0 = A.ptr[r0];
+    const len = A.ptr[r0 + 1] - a0;
+    let p = ptr[r0];
+    for (let q = 0; q < len; ) {
+      const j = A.col[a0 + q];
+      const e = span(a0, q, len);
+      for (let u = 0; u < e; u++) bo[u] = B.ptr[j + u];
+      const nb = B.ptr[j + 1] - B.ptr[j];
+      for (let t = 0; t < nb; t++) {
+        const l = B.col[bo[0] + t];
+        const fresh = mark[l] !== r0;
+        if (fresh) {
+          mark[l] = r0;
           col[p++] = l;
-        } else acc[l] += a * B.val[kb];
+        }
+        for (let r = 0; r < d; r++) {
+          const ar = A.ptr[r0 + r] + q;
+          let s = 0;
+          for (let u = 0; u < e; u++) s += A.val[ar + u] * B.val[bo[u] + t];
+          if (fresh) acc[r * m + l] = s;
+          else acc[r * m + l] += s;
+        }
       }
+      q += e;
     }
     // Typed arrays sort numerically.
-    col.subarray(ptr[i], p).sort();
-    for (let k = ptr[i]; k < p; k++) val[k] = acc[col[k]];
+    const c = p - ptr[r0];
+    col.subarray(ptr[r0], p).sort();
+    for (let r = 0; r < d; r++) {
+      const o = ptr[r0 + r];
+      if (r) col.copyWithin(o, ptr[r0], ptr[r0] + c);
+      for (let k = 0; k < c; k++) val[o + k] = acc[r * m + col[o + k]];
+    }
+  };
+  for (let g = 0; g < ng; g++) {
+    const r0 = first(g);
+    const r1 = first(g + 1);
+    if (shared[g]) rows(r0, r1 - r0);
+    else for (let r = r0; r < r1; r++) rows(r, 1);
   }
   return { n, m, ptr, col, val };
 }
@@ -445,7 +545,7 @@ function spectralRadius(A: CSR, start: Int32Array, inv: { off: Int32Array; val: 
  */
 function smooth(A: CSR, start: Int32Array, inv: { off: Int32Array; val: Float64Array }, P: CSR): CSR {
   const omega = 4 / 3 / spectralRadius(A, start, inv);
-  const AP = multiply(A, P);
+  const AP = multiply(A, P, start, start);
   const nn = start.length - 1;
   const tmp = new Float64Array(6);
   for (let i = 0; i < nn; i++) {
@@ -536,8 +636,12 @@ function choleskySolve(L: Float64Array, n: number, b: Float64Array, x: Float64Ar
   }
 }
 
-/** One sweep of block Gauss-Seidel (a node's unknowns together), forward or backward. */
-function gaussSeidel(L: Level, b: Float64Array, x: Float64Array, forward: boolean): void {
+/**
+ * One sweep of block Gauss-Seidel (a node's unknowns together), forward or backward. `zero` says that x is zero at the
+ * start of a forward sweep: the unknowns of a node and of the nodes after it are still zero when the node is reached,
+ * so only the columns before the node count.
+ */
+function gaussSeidel(L: Level, b: Float64Array, x: Float64Array, forward: boolean, zero = false): void {
   const { ptr, col, val } = L.A;
   const { start, inv } = L;
   const nn = start.length - 1;
@@ -546,10 +650,22 @@ function gaussSeidel(L: Level, b: Float64Array, x: Float64Array, forward: boolea
     const i = forward ? t : nn - 1 - t;
     const d0 = start[i];
     const d = start[i + 1] - d0;
-    for (let r = 0; r < d; r++) {
-      let s = b[d0 + r];
-      for (let k = ptr[d0 + r]; k < ptr[d0 + r + 1]; k++) s -= val[k] * x[col[k]];
-      res[r] = s;
+    if (zero) {
+      for (let r = 0; r < d; r++) {
+        let s = b[d0 + r];
+        for (let k = ptr[d0 + r]; k < ptr[d0 + r + 1]; k++) {
+          const c = col[k];
+          if (c >= d0) break;
+          s -= val[k] * x[c];
+        }
+        res[r] = s;
+      }
+    } else {
+      for (let r = 0; r < d; r++) {
+        let s = b[d0 + r];
+        for (let k = ptr[d0 + r]; k < ptr[d0 + r + 1]; k++) s -= val[k] * x[col[k]];
+        res[r] = s;
+      }
     }
     const o = inv.off[i];
     for (let r = 0; r < d; r++) {
@@ -589,8 +705,8 @@ export function multigrid(A: CSR, start: Int32Array, B: Float64Array, k: number,
     const R = transpose(P);
     level.P = P;
     level.R = R;
-    const AP = multiply(Al, P);
-    Al = multiply(R, AP);
+    const AP = multiply(Al, P, st, st);
+    Al = multiply(R, AP, t.startc, st);
     st = t.startc;
     Bl = t.Bc;
   }
@@ -604,7 +720,7 @@ export function multigrid(A: CSR, start: Int32Array, B: Float64Array, k: number,
       return;
     }
     L.x.fill(0);
-    for (let s = 0; s < sweeps; s++) gaussSeidel(L, L.b, L.x, true);
+    for (let s = 0; s < sweeps; s++) gaussSeidel(L, L.b, L.x, true, s === 0);
     matVec(L.A, L.x, L.r);
     for (let i = 0; i < L.A.n; i++) L.r[i] = L.b[i] - L.r[i];
     const C = levels[l + 1];
