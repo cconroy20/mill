@@ -9,6 +9,7 @@ import { getLengthUnit, h } from "./util.ts";
 import { keyFor } from "./keymap.ts";
 import { startTour } from "./tours/index.ts";
 import { identifyHolesOnImport } from "./holetools.ts";
+import { EXAMPLES } from "./examples.ts";
 
 export interface PaletteEntry {
   /** The name typed to find the entry. */
@@ -110,6 +111,7 @@ export function paletteEntries(): PaletteEntry[] {
   file("Save as", "save-as");
   if (asm.open) file("Save a copy for sharing", "save-shared");
   file("Reopen last session", "last-session");
+  for (const e of EXAMPLES) file(`Open example: ${e.name}`, "open-example", e.file, e.tip);
   const exports: [string, string][] = inAsm
     ? [["For 3D printing", "print"], ["Picture PNG", "png"], ["Movie", "movie"], ["STEP", "step"], ["IGES", "iges"], ["STL", "stl"], ["3MF", "3mf"], ["OBJ", "obj"], ["GLB", "glb"], ["Drawing", "drawing"], ["Parts list CSV", "bom"], ["Parts list CSV by sub-assembly", "bom-tree"]]
     : [["For 3D printing", "print"], ["Picture PNG", "png"], ["Movie", "movie"], ["STEP", "step"], ["IGES", "iges"], ["STL", "stl"], ["3MF", "3mf"], ["OBJ", "obj"], ["GLB", "glb"], ["PLY", "ply"], ["DXF of the selected face", "dxf-face"], ["DXF top view", "dxf-top"], ["DXF front view", "dxf-front"], ["DXF right view", "dxf-right"], ["Drawing", "drawing"], ["Flat pattern", "flat"]];

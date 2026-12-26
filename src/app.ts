@@ -98,6 +98,7 @@ import { panelRefresh } from "./profilepanel.ts";
 import { renderBodies, toolCombine, toolDeleteBodies, toolSplitBody } from "./bodiespanel.ts";
 import { renderGizmo, renderOverlay, setupGizmo, setupHandle } from "./overlay.ts";
 import { runCommand } from "./commands.ts";
+import { EXAMPLES } from "./examples.ts";
 
 /**
  * What a new sketch becomes when finished: an extrude or a cut, a revolve, or (for a profile started from the guide of
@@ -1708,6 +1709,7 @@ function startCard(): HTMLElement {
     h("button", { class: "btn primary", "data-key": "start-profile", title: "Pick a plane, then draw the outline (S)", onclick: () => toolSketch() }, "Draw a Profile"),
     h("button", { class: "btn", "data-key": "start-tour", title: "A short tutorial that makes a small part step by step", onclick: () => startTour("part") }, "Tutorial: Make a Part"),
     h("button", { class: "btn", "data-key": "start-open", title: "Open a Mill, STEP, SolidWorks, DXF or SVG file", onclick: () => $("fileinput").click() }, "Open a File…"),
+    ...EXAMPLES.map((e) => h("button", { class: "btn", "data-key": `start-example-${e.file}`, title: e.tip, onclick: () => void openExample(e.file) }, `Example: ${e.name}`)),
     h("p", { class: "note" }, "Press ? for the list of keys."),
   );
 }
@@ -2427,11 +2429,12 @@ function toggleHelp(on?: boolean): void {
     if (group.note) col.append(h("div", { class: "helpnote", "data-key": "help-note" }, group.note));
     panel.append(col);
   }
-  // The last column ends with the ways into the tutorials (in the desktop app, also Window > Quick Tutorial and
-  // Window > Make a Part).
+  // The last column ends with the ways into the tutorials and the examples (in the desktop app, also Window > Quick
+  // Tutorial, Window > Make a Part and File > Open Example).
   panel.lastElementChild!.append(
     h("button", { class: "btn help-tour", "data-key": "help-tour", onclick: () => startTour() }, "Quick Tutorial"),
     h("button", { class: "btn help-tour", "data-key": "help-parttour", onclick: () => startTour("part") }, "Make a Part"),
+    ...EXAMPLES.map((e) => h("button", { class: "btn help-tour", "data-key": `help-example-${e.file}`, title: e.tip, onclick: () => (toggleHelp(false), void openExample(e.file)) }, `Example: ${e.name}`)),
   );
   $("viewport").append(panel);
 }
@@ -4040,6 +4043,26 @@ async function reopenLastSession(): Promise<void> {
   if (failed) toast(failed, 4000);
 }
 
+/**
+ * Open an example that ships with the app (public/examples, src/examples.ts) in a tab of its own. The example has no
+ * file, so Save asks where to put the copy and the example itself is never written over.
+ */
+async function openExample(file: string): Promise<void> {
+  const ex = EXAMPLES.find((e) => e.file === file);
+  if (!ex) return;
+  if (state.mode.kind === "sketch") finishSketch(false);
+  try {
+    const r = await fetch(`examples/${ex.file}`);
+    if (!r.ok) throw new Error(`The example ${ex.label} is missing from the app`);
+    const text = await r.text();
+    // An example assembly opens as unchanged, as the example part does: closing it untouched asks nothing.
+    if (isAssemblyText(text)) await inNewTab(() => asm.start(readMillAssembly(text).doc, { filePath: null, saved: true }));
+    else openText(ex.file, text, null);
+  } catch (err: any) {
+    toast(String(err?.message ?? err), 4000);
+  }
+}
+
 /** Open the part that ships with the app (public/default-part.mill). */
 async function loadDefaultPart(announce = true, before?: (text: string) => void): Promise<void> {
   try {
@@ -4257,6 +4280,7 @@ export {
   kernel,
   layOnGround,
   loadDefaultPart,
+  openExample,
   measure,
   analyze,
   native,

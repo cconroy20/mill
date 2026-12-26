@@ -12,9 +12,9 @@ await step("a start opens an empty part", async () => {
   assert.equal(await st("s.doc.features.length"), 0);
   assert.equal(await page.inputValue("#docname"), "Untitled");
   await shot("default-1-start");
-  // The feature list of the empty part says how a part begins, with buttons for a profile, the tutorial and a file.
+  // The feature list of the empty part says how a part begins, with buttons for a profile, the tutorial, a file and the examples.
   assert.match(await page.textContent("#tree"), /A part begins with a profile/);
-  assert.deepEqual(await page.locator("#tree .startcard button").allTextContents(), ["Draw a Profile", "Tutorial: Make a Part", "Open a File…"]);
+  assert.deepEqual(await page.locator("#tree .startcard button").allTextContents(), ["Draw a Profile", "Tutorial: Make a Part", "Open a File…", "Example: Motor Bracket", "Example: Crank Engine"]);
   await page.click('#tree [data-key="start-profile"]'); await settle(300);
   assert.equal(await st("s.mode.kind"), "pickPlane");
   assert.equal(await page.locator("#tree .startcard").count(), 0, "the card stands aside while a plane is picked");

@@ -36,7 +36,7 @@ The Mac build is the one in daily use. The Windows and Linux builds pass the sam
 
 ## Parts
 
-Mill opens with an empty part. Window > Quick Tutorial goes through the main tools one step at a time. Window > Make a Part builds a small rocket thruster with most of the tools of a part.
+Mill opens with an empty part. Window > Quick Tutorial goes through the main tools one step at a time. Window > Make a Part builds a small rocket thruster with most of the tools of a part. File > Open Example opens a machined motor bracket or a single-cylinder engine. In the engine, a turn of the crankshaft drives the connecting rod and the piston through hinge mates.
 
 - Profile (S) draws on a plane or a flat face: rectangles, circles, slots, lines, arcs, splines and text, sized with dimensions and constraints. Number fields accept units and arithmetic, such as `3in` or `25.4*2`.
 - Extrude (E), Revolve, Loft and Sweep make solids from profiles. Extrude with Thin wall turns a line, an arc, an open chain or a closed shape into a wall or a tube. Rib fills the space between a line and the part. Hole (H), Fillet (F), Chamfer, Draft, Shell, Push/Pull (P), Pattern and Mirror shape the solid further. Thread puts a cosmetic thread on a shaft or in a bore, which the drawing calls out, or cuts the helical groove of the thread.
