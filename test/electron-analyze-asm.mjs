@@ -74,7 +74,10 @@ const st = await page.evaluate(() => {
 assert.equal(st.error, "", `the analysis failed: ${st.error}`);
 assert.deepEqual(st.model && { solids: st.model.solids, bodies: st.model.bodies, springs: st.model.springs }, { solids: 1, bodies: 1, springs: 1 }, "the bar, the block, the pad");
 assert.ok(st.springs[0].ground, "the pad joins the bar to the ground");
-for (let c = 0; c < 3; c++) assert.ok(Math.abs(st.reaction[c] + st.load[c]) < 1e-4, `the supports carry the load: ${st.reaction} ${st.load}`);
+// The static solve stops at a residual of 1e-6 of the load, so the balance holds to a few times that: on Linux the
+// sideways reaction comes to 1.0e-4 N of a 100 N load.
+const balance = 1e-5 * Math.hypot(...st.load);
+for (let c = 0; c < 3; c++) assert.ok(Math.abs(st.reaction[c] + st.load[c]) < balance, `the supports carry the load: ${st.reaction} ${st.load}`);
 // The block's far face turns with the end of the bar; without the pad it would drop 1.17 mm.
 const drop = -st.probe.displacement[2];
 assert.ok(st.maxDisplacement >= drop - 1e-9, "the block counts for the largest displacement");
