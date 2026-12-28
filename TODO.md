@@ -5,7 +5,7 @@ Work planned or under way on Mill, by area. An item leaves the list when the cha
 ## SolidWorks part import
 
 - Sheet-metal features. The base flange, the bends and the flat pattern of a SolidWorks sheet-metal part are not read yet. A survey of the records is written and waits for review.
-- Catalog parts that still fall back to the stored solid. A thumb screw now builds feature for feature, knurl included, but its thread runout (a cone) lies 0.26 mm from the stored solid. A valve chamfers the corners of a hex with an outside cut and draft, which Mill does not have.
+- Catalog parts that still fall back to the stored solid. A thumb screw now builds feature for feature, knurl included, but the thread runout of the screw (a cone) lies 0.26 mm from the stored solid. A valve chamfers the corners of a hex with an outside cut and draft, which Mill does not have.
 
 ## Tests
 
