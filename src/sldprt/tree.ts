@@ -89,6 +89,12 @@ export interface SwSketch {
    * frame may place the sketch, or belong to a dimension of the sketch.
    */
   near?: SwFrame;
+  /**
+   * For a sketch with no placement: the face the reference names, read from the bytes after the reference where the
+   * names of the record do not hold it. Only the first name is read, with one value; the faces of the part as rebuilt
+   * say whether it is the face the sketch is on.
+   */
+  faceRef?: SwFaceName;
 }
 
 export interface SwEdge {
@@ -486,7 +492,7 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null, config: U
     const rec = records[k];
     const [i, j] = span(fk);
     if (rec.cls === "moProfileFeature_c" || /^(3D)?Sketch/.test(rec.name)) {
-      const sk = readSketch(b, s, rec, i, j, names, groupAt);
+      const sk = readSketch(b, s, rec, i, j, names, groupAt, times);
       // A sketch whose dimensions an equation or a global variable names is written out in the base stream, where the
       // equation first reaches it, and the record of the feature holds no entities.
       if (config && !sk.points.length && !sk.segments.length) {
@@ -762,7 +768,7 @@ export function configSketches(base: Uint8Array, empty: Set<string>): Map<string
   return out;
 }
 
-function readSketch(b: Uint8Array, s: string, rec: SwRecord, i: number, j: number, names: Map<number, string>, groupAt: Map<number, { name: SwFaceName; at: number; end: number }[]>): SwSketch {
+function readSketch(b: Uint8Array, s: string, rec: SwRecord, i: number, j: number, names: Map<number, string>, groupAt: Map<number, { name: SwFaceName; at: number; end: number }[]>, times: Map<number, number>): SwSketch {
   const sk: SwSketch = { name: rec.name, id: rec.id, points: [], segments: [], on: null };
   readEntities(b, s, i, j, sk);
   // Placement: the last node reference to a plane, or to -1 for a face.
@@ -778,8 +784,15 @@ function readSketch(b: Uint8Array, s: string, rec: SwRecord, i: number, j: numbe
   } else if (hold) {
     FREF.lastIndex = hold.end;
     for (let m; (m = FREF.exec(s)) && m.index < j; ) {
-      const g = groupAt.get(m.index + m[0].length);
-      if (!g) continue;
+      const e = m.index + m[0].length;
+      const g = groupAt.get(e);
+      if (!g) {
+        // A file whose name objects have holders of several kinds: the name still starts with its class tag, the holder
+        // and the feature with its time, then the value.
+        const feature = u32(b, e + 8);
+        if (!sk.faceRef && b[e + 1] & 0x80 && names.has(feature) && times.get(feature) === u32(b, e + 12) && e + 20 <= j) sk.faceRef = { feature, values: [i32(b, e + 16)] };
+        continue;
+      }
       let frame: SwFrame | null = null;
       for (let q = g[g.length - 1].end; q + 96 <= j && !frame; q++) frame = frameAt(b, q);
       sk.on = { kind: "face", face: g[0].name, frame };
