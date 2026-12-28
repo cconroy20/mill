@@ -27,7 +27,7 @@ export function openInsertDxfMenu(name: string, text: string): void {
   menu.innerHTML = "";
   const unit = h("select", { "data-key": "dxf-unit", title: "The unit of the lengths in the file" }, ...DXF_LENGTH_UNITS.map(([v, label]) => h("option", { value: v }, label))) as HTMLSelectElement;
   const field = (key: string, value: string, title: string) => h("input", { type: "text", value, "data-key": key, title, spellcheck: false }) as HTMLInputElement;
-  const scale = field("dxf-scale", "1", "A factor on every length after the unit");
+  const scale = field("dxf-scale", "1", "A factor on the lengths after the unit");
   const px = field("dxf-x", "0", "Where the origin of the file goes: the x coordinate in the sketch");
   const py = field("dxf-y", "0", "Where the origin of the file goes: the y coordinate in the sketch");
   const note = h("div", { class: "picture-row", "data-key": "dxf-note" });

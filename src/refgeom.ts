@@ -69,8 +69,8 @@ export function sheetMenu(): void {
     entry("Sketched Bend", "Bend the sheet along a line of a profile drawn on a flat face", toolSketchBend),
     entry("Hem", "Fold the edge of the sheet back flat against the panel. Click the tool, then the edge", toolHem),
     entry("Jog", "Two opposite bends along a line of a profile on a flat face, which move the sheet beyond the line up or down", toolJog),
-    entry("Corner", "Where two edge flanges meet at a corner: shorten them so that their bends do not overlap, and cut a relief in the panel", toolCorner),
-    entry("Sheet Cut", "Cut or drill the sheet square to its face with the shapes of a profile; the cut shows in the flat pattern", toolSheetCut),
+    entry("Corner", "Two edge flanges meeting at a corner: shorten the flanges so that the bends do not overlap. Cut a relief in the panel", toolCorner),
+    entry("Sheet Cut", "Cut or drill the sheet square to the face with the shapes of a profile; the cut shows in the flat pattern", toolSheetCut),
     entry(flatView ? "Show Folded" : "Show Flat", "Show the sheet metal part laid flat in the 3D view, or folded again", toggleFlatView),
   );
   const btn = document.querySelector('[data-tool="Sheet"]') as HTMLElement | null;
@@ -90,7 +90,7 @@ export function datumMenu(): void {
   menu.append(
     entry("Plane", "A plane offset from a plane or a flat face, or turned about an edge of the face", toolPlane),
     entry("Axis", "A line along a straight edge, through the center of a round edge, or where two flat faces cross", toolAxis),
-    entry("Helix", "A spring or thread path that turns about the center of a circle. Sweep a cross-section along it", toolHelix),
+    entry("Helix", "A spring or thread path that turns about the center of a circle. Sweep a cross-section along the path", toolHelix),
   );
   const btn = document.querySelector('[data-tool="Datum"]') as HTMLElement | null;
   const r = btn?.getBoundingClientRect();
@@ -280,7 +280,7 @@ export function toolThread(): void {
   // The coarse metric thread that suits the diameter of the face, or the nearest inch size.
   const thread = nearestThread(2 * meta.axis!.r);
   addFeature({ id: newId("th"), type: "thread", name: nextName(features(), "Thread"), face: { ...faceSig(meta), t: meta.type }, thread, length: 0 });
-  toast("A cosmetic thread: the drawing names it and draws its minor diameter. Tick Model the thread to cut the groove", 5200);
+  toast("A cosmetic thread: the drawing names the thread and draws the minor diameter. Tick Model the thread to cut the groove", 5200);
 }
 
 /** Push or pull the selected flat face. The feature starts at zero distance; the arrow or the field sets the distance. */

@@ -37,7 +37,7 @@ const ISO_SOURCE = {
     "Diameters: DIN 974-1 counterbores for ISO 4762 screws as tabulated in the Noramark counterbore chart (noramark.com/resources/charts/counterbore-dimensions), which attributes the diameters to DIN 974-1; the standard was not available. Depths: maximum head height k of ISO 4762:2004 Table 1 (iteh.ai sample copy), flush with the head, no extra clearance",
   countersink:
     "ISO 10642 socket countersunk head screws, theoretically sharp head diameter dk max and 90 degree angle, as reproduced by fasten.it (DIN EN ISO 10642, 02/2020 edition table)",
-  tap: "Metric coarse thread tap drills as DIN 336 and ISO 2306 give them (M12: 10.2 mm). M3 to M10 agree with the LittleMachineShop.com Metric Tap and Clearance Drill Sizes chart, which gives 10.30 mm for M12, a 75 percent thread",
+  tap: "Metric coarse thread tap drills as DIN 336 and ISO 2306 list (M12: 10.2 mm). M3 to M10 agree with the LittleMachineShop.com Metric Tap and Clearance Drill Sizes chart, which gives 10.30 mm for M12, a 75 percent thread",
 };
 
 const INCH_SOURCE = {

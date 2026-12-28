@@ -425,7 +425,7 @@ export function sketchDrawing(all: Profile[]): any {
   const profiles: Profile[] = built.shapes.map((b) => b.profile);
   if (profiles.length === 0) throw new Error(all.length ? "The profile holds construction shapes only, so there is no outline to build" : "The profile is empty");
   // An outline that crosses itself builds a face with the wrong area, or none at all.
-  if (profiles.some((p) => p.type === "poly" && selfCrossing(p))) throw new Error("An outline of the profile crosses itself. Move its points so the edges no longer cross");
+  if (profiles.some((p) => p.type === "poly" && selfCrossing(p))) throw new Error("An outline of the profile has edges that cross. Move the points so the edges no longer cross");
   const { depths, touches } = profileNesting(profiles);
   const order = profiles.map((_, i) => i).sort((i, j) => depths[i] - depths[j]);
   let result: any = null;
@@ -440,7 +440,7 @@ export function sketchDrawing(all: Profile[]): any {
       const before = drawingArea(result);
       result = result.cut(d);
       if (Math.abs(before - drawingArea(result)) < 1e-6 * profileArea(profiles[i])) {
-        throw new Error("A shape touches the outline around it at a single point, and the cut failed. Move the shape away from the outline, or across it");
+        throw new Error("The cut failed because a shape touches the surrounding outline at a single point. Move the shape away from the outline, or across the outline");
       }
     }
   }
@@ -1390,7 +1390,7 @@ export class Engine {
     if (!(t > 0) || !Number.isFinite(t)) throw new Error("The thickness must be positive");
     const chains = chainsOf(solvedProfiles(sk));
     if (chains.some((c) => c.closed)) throw new Error("A rib is made from an open line or chain. Draw the rib as a line, or make the closed shapes of the profile construction shapes");
-    if (!chains.length) throw new Error("A rib needs an open line or chain in its profile");
+    if (!chains.length) throw new Error("A rib needs an open line or chain in the profile");
     const [bmin, bmax] = boundsOf(body);
     const diag = dist(bmin, bmax) || 1;
     const reach = 4 * (diag + dist(frame.o, scale(add(bmin, bmax), 0.5))) + 10;
@@ -1466,7 +1466,7 @@ export class Engine {
         throw new Error(
           f.direction
             ? "The rib does not meet the part on the side picked. Flip the direction, or extend the line toward the part"
-            : "The rib does not meet the part: from neither side of the line does the part close in the region between the line and the part. Draw the line across a corner of the part, or between two faces of it",
+            : "The rib does not meet the part: from neither side of the line does the part close in the region between the line and the part. Draw the line across a corner of the part, or between two faces of the part",
         );
       }
       out.push(...best);
@@ -1610,12 +1610,12 @@ export class Engine {
     const closedStart = fromLo ? closedLo : closedHi;
     const length = f.length > 0 ? Math.min(f.length, span) : span;
     const diameter = 2 * ax.r;
-    if (Math.abs(spec.major - diameter) > 0.25 * spec.major) throw new Error(`The thread ${f.thread} is ${Number(spec.major.toFixed(2))} mm across, and the face is ${Number(diameter.toFixed(2))} mm across. Pick a thread of the size of the face`);
+    if (Math.abs(spec.major - diameter) > 0.25 * spec.major) throw new Error(`The thread ${f.thread} is ${Number(spec.major.toFixed(2))} mm across. The face is ${Number(diameter.toFixed(2))} mm across. Pick a thread of the size of the face`);
     const geom: ThreadGeom = { p0: from, p1: add(from, scale(into, length)), r: ax.r, external, span };
     if (!f.modeled) return { geom, shape: null };
 
     const P = spec.pitch;
-    if (!(length >= P)) throw new Error(`The thread is shorter than its pitch of ${Number(P.toFixed(3))} mm. Make the thread longer`);
+    if (!(length >= P)) throw new Error(`The thread is shorter than the pitch of ${Number(P.toFixed(3))} mm. Make the thread longer`);
     const poly = threadGroove(spec.major, spec.minor, P, ax.r, external, Math.max(0.2 * P, 0.05));
     // The helix turns about the axis from a start one pitch outside the face, so that the cut leaves no stub. Where the
     // start end is closed (a shoulder, the bottom of a blind bore) it starts inside the face instead, the whole groove
@@ -2267,7 +2267,7 @@ export class Engine {
             if (!body) throw new Error("There is no part for the second direction to grow to");
             const grows = scale(made.dir, -1);
             const grown = this.growTo(made.shape, material(f.bodies) ?? body, grows);
-            if (!grown) throw new Error("The second direction does not reach the part. Move the profile toward the part, or set its End to Distance");
+            if (!grown) throw new Error("The second direction does not reach the part. Move the profile toward the part, or set the End to Distance");
             // A copy made by a pattern or a mirror grows the same way at its own place.
             entry.full = { shape: made.shape, names: nameIt(made.shape), dir: grows };
             made.shape = grown;
@@ -2774,7 +2774,7 @@ export class Engine {
         case "combine": {
           exists([f.target, ...f.tools], "The combine");
           if (!f.tools.length) throw new Error("Pick the bodies to combine");
-          if (f.tools.includes(f.target)) throw new Error("A body cannot be combined with itself");
+          if (f.tools.includes(f.target)) throw new Error("The target of a combine cannot also be one of the tools");
           const t = bodies.findIndex((b) => b.id === f.target);
           let acc: Named = bodies[t];
           for (const id of f.tools) {
@@ -3522,7 +3522,7 @@ export class Engine {
       if (this.cache[j]?.error) throw new Error(`The pattern repeats ${g.name}, which has an error`);
       if (g.type === "fillet" || g.type === "chamfer") {
         if (g.type === "fillet" && g.variable) throw new Error(`${g.name} has a variable radius, which a pattern cannot repeat. Use one radius, or pattern the geometry and round the copies by hand`);
-        if (g.type === "chamfer" && g.angle !== undefined && Math.abs(g.angle - 45) > 1e-9 && f.kind === "circular") throw new Error(`${g.name} is a chamfer at an angle, which a circular pattern cannot repeat: the face its distance runs along differs from copy to copy`);
+        if (g.type === "chamfer" && g.angle !== undefined && Math.abs(g.angle - 45) > 1e-9 && f.kind === "circular") throw new Error(`${g.name} is a chamfer at an angle, which a circular pattern cannot repeat: the face along which the distance runs differs from copy to copy`);
         return { j, blend: true };
       }
       if (!this.cache[j]?.tool) throw new Error(`The pattern cannot repeat ${g.name}. Choose extrudes, revolves, holes, fillets or chamfers`);

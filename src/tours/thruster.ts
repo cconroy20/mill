@@ -952,7 +952,7 @@ export function partSteps(): TourStep[] {
       title: "Add a reference plane",
       chapter: C[4],
       tab: "part",
-      about: "A reference plane gives a place to draw where the part has no face. The top of the mount is drawn on a plane 30 mm above the flange.",
+      about: "A reference plane gives a place to draw if the part has no face there. The top of the mount is drawn on a plane 30 mm above the flange.",
       done: () => state.mode.kind === "idle" && ptAll("plane").some((f) => ptNear(f.offset, 30, 1e-6) && !f.about),
       text() {
         const m = state.mode;

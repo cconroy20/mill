@@ -70,7 +70,7 @@ export function paletteEntries(): PaletteEntry[] {
   insp("Measure", "Distances, sizes and angles between faces, edges and corners", () => toggleMeasure(), measure.active && measure.mode === "measure");
   insp("Ruler", "Lay a ruler between two points, kept until cleared", () => openMeasureMode("ruler"), measure.active && measure.mode === "ruler");
   insp("Grid", "Lay a grid on a flat face, kept until cleared", () => openMeasureMode("grid"), measure.active && measure.mode === "grid");
-  if (measure.aids.length) insp("Clear rulers and grids", "Take away every ruler and grid in the view", () => measure.clearAids());
+  if (measure.aids.length) insp("Clear rulers and grids", "Take away the rulers and grids in the view", () => measure.clearAids());
   insp("Section", "Cut the view with a plane to see inside; the model is unchanged", () => document.getElementById("sectionbtn")?.click(), !!document.getElementById("sectionbtn")?.classList.contains("on"));
   insp("Analyze", "Finite elements: hold faces, load faces or set gravity, then see the bending and the stress (desktop app)", () => document.getElementById("analyzebtn")?.click(), !!document.getElementById("analyzebtn")?.classList.contains("on"));
   insp("Render", "The finished model with no edge lines, in the look of the chosen material", () => runCommand("view", "render"), viewer.quickRender);
@@ -93,14 +93,14 @@ export function paletteEntries(): PaletteEntry[] {
     tool("Check for overlaps", "check", "Pairs of parts that share volume");
     tool("Check clearance", "clearance", "Pairs of parts closer than a limit that do not touch");
     tool("Check hole alignment", "holes", "Holes of mated parts that do not line up");
-    tool("Match holes", "match-holes", "Holes in one part where the holes of another part meet the part");
+    tool("Match holes", "match-holes", "Drill a part to fit the holes and screws of a neighboring part");
   } else if (state.mode.kind === "idle") {
     tool("Draft", "draft", "Tilt faces away from a pull direction");
     tool("Move/Copy bodies", "move");
     tool("Combine bodies", "combine");
     tool("Delete bodies", "deletebodies");
     tool("Split body", "splitbody");
-    tool("Identify holes", "identify-holes", "Find the round holes of an imported part and make them holes of the Hole tool");
+    tool("Identify holes", "identify-holes", "Find the round holes of an imported part and turn the round holes into holes of the Hole tool");
   }
   // Files.
   const file = (label: string, command: string, arg?: unknown, tip?: string) => add({ label, group: "File", tip, run: () => runCommand(command, arg) });
@@ -117,7 +117,7 @@ export function paletteEntries(): PaletteEntry[] {
     : [["Drawing", "drawing"], ["For 3D printing", "print"], ["Picture", "png"], ["Movie", "movie"], ["STEP", "step"], ["IGES", "iges"], ["STL", "stl"], ["3MF", "3mf"], ["OBJ", "obj"], ["GLB", "glb"], ["PLY", "ply"], ["DXF of the selected face", "dxf-face"], ["DXF top view", "dxf-top"], ["DXF front view", "dxf-front"], ["DXF right view", "dxf-right"], ["DXF flat pattern", "flat"]];
   for (const [label, arg] of exports) file(`Export ${label}`, "export", arg);
   // Settings.
-  add({ label: "Settings…", group: "Settings", tip: "Every setting kept on this computer, with its default", run: () => runCommand("settings", undefined) });
+  add({ label: "Settings…", group: "Settings", tip: "The settings kept on this computer, with the default for each", run: () => runCommand("settings", undefined) });
   const inch = getLengthUnit() === "in";
   add({ label: "Units: millimeters", group: "Settings", on: !inch, run: () => runCommand("units", "mm") });
   add({ label: "Units: inches", group: "Settings", on: inch, run: () => runCommand("units", "in") });

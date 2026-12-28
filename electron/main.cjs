@@ -143,7 +143,7 @@ function openPath(file) {
       return void dialog.showMessageBox(win, {
         type: "info",
         message: `${path.basename(file)} is too large to open`,
-        detail: `The file is ${gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(size / 1e6)} MB`}. Mill opens parts and assemblies up to about 500 MB. STEP files have no such limit.`,
+        detail: `The file is ${gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(size / 1e6)} MB`}. Mill opens parts and assemblies up to approximately 500 MB. STEP files have no such limit.`,
       });
     }
     const text = fs.readFileSync(file, "utf8");

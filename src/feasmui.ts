@@ -481,8 +481,8 @@ export class AsmAnalyzeTool extends StudyTool<string> {
       h(
         "div",
         { class: "feroles" },
-        btn("solid", "Elastic", "Meshed parts that bend; elastic parts that touch are bonded where they touch"),
-        btn("rigid", "Rigid", "Parts that move as a whole, carrying the parts they touch (a lens, a camera); rigid parts that touch move as one"),
+        btn("solid", "Elastic", "Meshed parts that bend; elastic parts that touch are bonded"),
+        btn("rigid", "Rigid", "Parts that move as a whole and take along the parts that touch (a lens, a camera); rigid parts that touch move as one"),
         btn("spring", "Spring", "Parts that join the parts on their two sides with a stiffness along the line between the sides and across that line (a rubber mount)"),
         btn("out", "Out", "Parts left out of the study"),
       ),
@@ -536,7 +536,7 @@ export class AsmAnalyzeTool extends StudyTool<string> {
         if (!(num(s.axial) > 0)) sub.append(f("Young's modulus, GPa", "E", "Young's modulus of the spring's material, GPa, for the stiffness when none is given"));
       }
     }
-    const rigidField = this.field(this.rigidGap, (v) => (this.rigidGap = v), "Rigid parts this close or closer move as one body, as a camera on a rotator does where the envelopes keep a clearance. Elastic parts still bond within the distance above. Empty: the distance above");
+    const rigidField = this.field(this.rigidGap, (v) => (this.rigidGap = v), "Rigid parts this close or closer move as one body, as a camera on a rotator does if the envelopes keep a clearance. Elastic parts still bond within the distance above. Empty: the distance above");
     rigidField.placeholder = "same";
     return [
       ...this.partRoleRows(),
@@ -636,7 +636,7 @@ export class AsmAnalyzeTool extends StudyTool<string> {
     if (r.model) {
       const m = r.model;
       const words = [`${m.solids} elastic`, m.bodies ? `${m.bodies} rigid bod${m.bodies === 1 ? "y" : "ies"}` : "", m.springs ? `${m.springs} spring${m.springs === 1 ? "" : "s"}` : ""].filter(Boolean);
-      rows.push(row("model", words.join(", "), `${m.bonded.toLocaleString("en-US")} nodes bonded where elastic parts touch. Rigid parts that touch count as one body, with the joints at the sides of the springs.`));
+      rows.push(row("model", words.join(", "), `${m.bonded.toLocaleString("en-US")} nodes bonded between elastic parts that touch. Rigid parts that touch count as one body, with the joints at the sides of the springs.`));
     }
     if (r.springs?.length) {
       const ks = r.springs.map((s) => s.axial);

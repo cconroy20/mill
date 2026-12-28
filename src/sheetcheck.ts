@@ -97,7 +97,7 @@ export function checkModel(m: SheetModel, limits: SheetLimits, names: (id: strin
     const need = limits.minFlange ?? protolabsReach(t, radius(b), material);
     if (b.flange.wall < need - 1e-9) {
       const f = owner(b.id);
-      issues.push({ kind: "flange", feature: f, text: `${names(f)} is ${round(b.flange.wall)} mm long past its bend, less than the shortest flange of ${round(need)} mm` });
+      issues.push({ kind: "flange", feature: f, text: `${names(f)} is ${round(b.flange.wall)} mm long past the bend, less than the shortest flange of ${round(need)} mm` });
     }
   }
   const all = holes(m);

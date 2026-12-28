@@ -271,7 +271,7 @@ export function lowestModes(
   const tol = opts.tol ?? 1e-6;
   const maxSteps = opts.maxSteps ?? 400;
   const m = Math.min(count + (opts.guard ?? Math.max(3, Math.ceil(count / 2))), Math.floor(n / 3));
-  if (count < 1 || m < count) throw new Error("the model has too few unknowns for its modes");
+  if (count < 1 || m < count) throw new Error("the model has too few unknowns for the modes");
 
   // Starting vectors: those given, then smooth random vectors (a cycle of the multigrid on random values).
   let seed = 12345;

@@ -1705,7 +1705,7 @@ export class Sketcher {
       case "collinear":
         return n ? "Pick the line that moves" : "Pick the first line";
       case "midpoint":
-        return n ? (this.picks[0].t === "pt" ? "Pick the line or arc" : "Pick the point that goes to the middle") : "Pick a line or an arc, or the point that goes to its middle";
+        return n ? (this.picks[0].t === "pt" ? "Pick the line or arc" : "Pick the point that goes to the middle") : "Pick a line or an arc, or the point that goes to the middle";
       case "concentric":
         return n ? "Pick the circle or point that moves" : "Pick a circle, an arc of an outline, a slot end or a point";
       case "tangent":
@@ -1752,7 +1752,7 @@ export class Sketcher {
 
   /** Why a second pick does not fit the first one in the smart dimension tool, or null if it fits. */
   private dimRefusal(p: Pick, h: Pick): string | null {
-    if (h.t === "rim") return "A radius needs a click on the rim alone";
+    if (h.t === "rim") return "A radius needs a click solely on the rim";
     if (p.t === "pt" && h.t === "pt") {
       if (p.anchor.kind === "origin" && h.anchor.kind === "origin") return "Pick two different points";
       if (p.anchor.kind === "profile" && h.anchor.kind === "profile" && p.anchor.index === h.anchor.index && p.anchor.at === h.anchor.at) return "Pick two different points";

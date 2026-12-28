@@ -160,7 +160,7 @@ function applySize(el: HTMLElement): void {
  * (the box keeps its bottom and right edges). A double click goes back to the size of the conversation.
  */
 function grip(el: HTMLElement, which: "top" | "left" | "corner"): HTMLElement {
-  const g = h("div", { class: `assist-grip ${which}`, title: "Drag to size the box; double-click for the size it starts at" });
+  const g = h("div", { class: `assist-grip ${which}`, title: "Drag to size the box; double-click to restore the default size" });
   g.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0) return;
     ev.preventDefault();

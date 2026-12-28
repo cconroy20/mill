@@ -282,7 +282,7 @@ export async function openSldasm(name: string, bytes: Uint8Array, from: { path?:
   };
   await Promise.all(Array.from({ length: kernel.native ? 3 : 1 }, reader));
   if (!docs.size) {
-    const how = from.path ? "beside the assembly" : "among the files chosen with it. Choose the assembly and its part files together";
+    const how = from.path ? "beside the assembly" : "among the files chosen with the assembly. Choose the assembly and the part files together";
     return void toast(`None of the ${files.length} part files of ${name} were found ${how}`, 10000);
   }
   // The assembly: one part per file, placed once per component; a sub-assembly becomes a group the first time one of

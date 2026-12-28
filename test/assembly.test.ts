@@ -142,7 +142,7 @@ test("files: an assembly round-trips, and bad files are refused", () => {
   const back = parseAssembly(JSON.stringify(broken));
   assert.equal(back.instances.length, 1);
   assert.deepEqual(back.instances[0].quat, [0, 0, 0, 1]);
-  assert.deepEqual(readMillAssembly(JSON.stringify(broken)).notes, ["1 placement names a part the file does not hold, and was left out"]);
+  assert.deepEqual(readMillAssembly(JSON.stringify(broken)).notes, ["1 placement names a part the file does not hold. The placement was left out"]);
   // A part whose document cannot be read opens empty, with its placements, and the rest of the assembly opens.
   const bad = JSON.parse(text);
   addPart(bad, plate("Second"));

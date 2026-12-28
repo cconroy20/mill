@@ -184,7 +184,7 @@ export class Kernel {
     this.load = [];
     this.link = next();
     for (const p of waiting) p.reject(err);
-    this.onTrouble?.(`The geometry kernel stopped: ${why}. A new kernel is starting, and the next change builds the part again`);
+    this.onTrouble?.(`The geometry kernel stopped: ${why}. A new kernel is starting. The next change builds the part again`);
   }
 
   /**

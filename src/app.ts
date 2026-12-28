@@ -1454,26 +1454,26 @@ function renderToolbar(): void {
   };
   el.append(
     t("sketch", "Profile", "Draw a profile: a sketch of lines, arcs and circles on a plane or a flat face. Extrude, Revolve and the other tools make solids from profiles (S)", () => toolSketch(), { active: m.kind === "pickPlane" && !then }),
-    t("datum", "Datum", "Reference planes, axes and helixes: planes to draw a profile on or mirror across, axes to pattern around, and helixes to sweep a spring or a thread along", () => datumMenu(), { active: m.kind === "pickDatum" || guide?.title === "Helix" }),
+    t("datum", "Datum", "Reference planes, axes and helixes: planes for drawing a profile or mirroring, axes for patterns, and helixes for sweeping a spring or a thread", () => datumMenu(), { active: m.kind === "pickDatum" || guide?.title === "Helix" }),
     sep(),
     t("extrude", "Extrude", "Extrude a profile. Drag the arrow away from the part to add material, or into the part to cut (E)", () => toolExtrude("add"), { active: then === "add" || then === "cut" }),
     t("revolve", "Revolve", "Revolve a profile around an axis", () => toolRevolve(), { active: then === "revolve" }),
     t("loft", "Loft", "Loft: a solid through two or more profiles on different planes", () => toolLoft(), { active: guide?.title === "Loft" || then === "loft" }),
     t("rib", "Rib", "Rib: a line drawn in a plane through the part, extended to the part, with a thickness. Fills the space between the line and the part, as in the corner between a wall and a floor", () => toolRib(), { body: true, active: then === "rib" }),
-    t("sweep", "Sweep", "Sweep: carry the cross-section drawn in one profile along the path drawn in another", () => toolSweep(), { active: guide?.title === "Sweep" || then === "sweep" }),
-    t("sheet", "Sheet", "Sheet metal: a sheet bent along lines, flanges on its edges, hems, jogs, corners and the flat pattern", () => sheetMenu(), { active: guide?.title === "Sheet metal" || then === "sheet" || picking === "edgeflange" || picking === "miterflange" || picking === "hem" || flatView }),
+    t("sweep", "Sweep", "Sweep: move the cross-section drawn in one profile along the path drawn in another", () => toolSweep(), { active: guide?.title === "Sweep" || then === "sweep" }),
+    t("sheet", "Sheet", "Sheet metal: a sheet bent along lines, flanges on the edges, hems, jogs, corners and the flat pattern", () => sheetMenu(), { active: guide?.title === "Sheet metal" || then === "sheet" || picking === "edgeflange" || picking === "miterflange" || picking === "hem" || flatView }),
     sep(),
     t("fillet", "Fillet", "Round edges: click Fillet, then the edges (F)", () => toolEdgeFeature("fillet"), { body: true, active: picking === "fillet" }),
     t("chamfer", "Chamfer", "Bevel edges: click Chamfer, then the edges", () => toolEdgeFeature("chamfer"), { body: true, active: picking === "chamfer" }),
     t("shell", "Shell", "Hollow the part: click Shell, then the faces to leave open", () => toolShell(), { body: true, active: picking === "shell" }),
     t("hole", "Hole", "Add holes of a standard size: pick a flat face, then click the points (H)", () => toolHole(), { body: true, active: holeModeActive() }),
-    t("thread", "Thread", "Thread: click here, then the round face of a shaft or a bore. A cosmetic thread names the thread on the drawing and leaves the solid as it is; a modeled thread cuts the helical groove", () => toolThread(), { body: true, active: m.kind === "holePick" && m.then === "thread" }),
+    t("thread", "Thread", "Thread: click here, then the round face of a shaft or a bore. A cosmetic thread names the thread on the drawing and leaves the solid unchanged; a modeled thread cuts the helical groove", () => toolThread(), { body: true, active: m.kind === "holePick" && m.then === "thread" }),
     sep(),
     t("pattern", "Pattern", "Repeat a feature in a line or circle", () => toolPattern(), { body: true }),
     t("mirror", "Mirror", "Mirror the part about a plane", () => toolMirror(), { body: true }),
     t("pushpull", "Push/Pull", "Push/Pull: click here, then a flat face. Drag the arrow to move the face out or in; bevels and rounds around the face move with the face (P)", () => toolPushPull(), { body: true, active: m.kind === "holePick" && m.then === "pushpull" }),
     sep(),
-    Object.assign(t("orient", "Orient", "Orient: click here, then a flat face. The face becomes the bottom, on the XY plane, and the part is centered over the origin", () => toolOrient(), { body: true, active: m.kind === "holePick" && m.then === "orient" }), { id: "orientbtn" }),
+    Object.assign(t("orient", "Orient", "Orient: click here, then a flat face. The face becomes the bottom, on the XY plane. The part is centered over the origin", () => toolOrient(), { body: true, active: m.kind === "holePick" && m.then === "orient" }), { id: "orientbtn" }),
   );
 }
 
@@ -1618,7 +1618,7 @@ function renderBanner(): void {
       t("slot", "slot", "Slot", "O"),
       tb("text", "Text", "Text (W): click to place a line of text, then type the words in the panel", () => sketcher.setTool("text"), { active: sketcher.tool === "text" }),
       tb("poly", "Line", "Line and arc outline (L). Press A while drawing for a tangent arc; click the first point or press Enter to close; Shift+Enter ends the chain open", () => sketcher.setTool("poly"), { active: sketcher.tool === "poly" }),
-      tb("spline", "Spline", "Spline (S): click the points the curve passes through; Enter ends it open, a click on the first point closes it. Select the spline to drag its points; Delete removes the picked point", () => sketcher.setTool("spline"), { active: sketcher.tool === "spline" }),
+      tb("spline", "Spline", "Spline (S): click the points the curve passes through; Enter ends it open, a click on the first point closes the curve. Select the spline to drag its points; Delete removes the picked point", () => sketcher.setTool("spline"), { active: sketcher.tool === "spline" }),
       tb("trim", "Trim", "Trim (K): click the piece of a line or arc to remove, between the nearest crossings. The crossing shapes become one path that shares the new end points", () => sketcher.setTool("trim"), { active: sketcher.tool === "trim" }),
       ...(flat ? [] : [tb("project", "Project", "Project (Y): click an edge of the part that lies in the plane of the profile to bring the edge in as a guide that follows the part. The Dimension and constraint tools also take such an edge directly", () => sketcher.setTool("project"), { active: sketcher.tool === "project" })]),
       tb("extend", "Extend", "Extend (U): click a path segment near the free end to lengthen the segment to the next crossing", () => sketcher.setTool("extend"), { active: sketcher.tool === "extend" }),
@@ -1626,7 +1626,7 @@ function renderBanner(): void {
       tb("file", "Insert DXF", "Insert DXF: choose a DXF file and bring its lines, arcs, circles, polylines, ellipses and splines into the profile at a unit and a scale, with the origin of the file at the origin of the profile. The panel then moves the inserted shapes", () => chooseDxfToInsert()),
       t("dim", "dim", "Dimension", "D"),
       constrainMenu(),
-      ...(flat ? [tb("hatch", "Hatch", "Hatch the picked closed shape: lines or crossed lines at a spacing and an angle. The region is the shape less the shapes inside it", () => openHatchMenu())] : []),
+      ...(flat ? [tb("hatch", "Hatch", "Hatch the picked closed shape: lines or crossed lines at a spacing and an angle. The region is the shape less the inner shapes", () => openHatchMenu())] : []),
       tb("construction", "Construction", "Construction (X): a guide for dimensions and constraints that is not built. With the Select tool, changes the selected shape; with a drawing tool, changes the shapes drawn next. With the Line tool, two clicks make a centerline", () => { sketcher.toggleConstruction(); renderBanner(); renderInspector(); }, { active: sketcher.constructionOn }),
       h("div", { class: "sep" }),
       ...(flat
@@ -1637,7 +1637,7 @@ function renderBanner(): void {
           ]),
     );
   } else if (m.kind === "pickDatum") {
-    const ask = m.slot === "plane" ? "Plane: click a plane, a flat face or a reference plane to start from" : m.slot === "from" ? "Click a plane, a flat face or a reference plane" : m.slot === "axis" ? "Axis: click a straight or round edge" : "Click a straight or round edge";
+    const ask = m.slot === "plane" ? "Plane: click a plane, a flat face or a reference plane as the starting plane" : m.slot === "from" ? "Click a plane, a flat face or a reference plane" : m.slot === "axis" ? "Axis: click a straight or round edge" : "Click a straight or round edge";
     el.append(h("span", { class: "title" }, ask), tb("close", "Cancel", "Cancel (Esc)", cancelMode));
   } else if (m.kind === "holePick") {
     const ask = m.then === "thread" ? "Thread: click the round face of a shaft or a bore" : m.then === "pushpull" ? "Push/Pull: click the flat face to move" : m.then === "orient" ? "Orient: click the flat face that should be the bottom" : "Pick a flat face for the holes";
@@ -1652,7 +1652,7 @@ function renderBanner(): void {
     );
   } else if (m.kind === "pickRefs") {
     const f = featureById(m.id);
-    const what = f?.type === "shell" ? "faces to open" : f?.type === "draft" ? "faces to tilt" : f?.type === "thread" ? "the round face of the thread" : f?.type === "extrude" ? (m.slot === "along" ? "the edge to extrude along" : "the face to end on") : "edges";
+    const what = f?.type === "shell" ? "faces to open" : f?.type === "draft" ? "faces to tilt" : f?.type === "thread" ? "the round face of the thread" : f?.type === "extrude" ? (m.slot === "along" ? "the edge that sets the direction" : "the face that ends the extrusion") : "edges";
     const title = m.slot === "flip" ? `Click faces of ${f?.name ?? ""} to run the distance along the other face` : `Click ${what} for ${f?.name ?? ""}`;
     el.append(h("span", { class: "title" }, title), tb("check", "Done", "Done (Enter)", exitPickRefs, { primary: true }));
   }
@@ -2550,7 +2550,7 @@ function appearanceRows(): HTMLElement[] {
     };
   }
   const head = h("h4", {}, "Appearance");
-  if (!target) return [head, h("div", { class: "rp-note" }, asm.active ? "Select a part or a sub-assembly to set its material, finish and color." : "")];
+  if (!target) return [head, h("div", { class: "rp-note" }, asm.active ? "Select a part or a sub-assembly to set the material, finish and color." : "")];
   const { docs, apply } = target;
   // A value the parts share, or "mixed" when they differ.
   const shared = <T,>(f: (d: PartDocument) => T): T | "mixed" => (docs.every((d) => f(d) === f(docs[0])) ? f(docs[0]) : "mixed");
@@ -2558,7 +2558,7 @@ function appearanceRows(): HTMLElement[] {
   const finish = shared((d) => d.finish ?? "machined");
   const color = shared((d) => d.color ?? "");
 
-  const mat = h("select", { class: "matsel", "data-key": "render-material", title: "The material of the part: its look here, and its density for the mass" }) as HTMLSelectElement;
+  const mat = h("select", { class: "matsel", "data-key": "render-material", title: "The material of the part: the look here and the density for the mass" }) as HTMLSelectElement;
   if (matName === "mixed") mat.append(h("option", { value: "mixed", selected: true, disabled: true }, "Mixed materials"));
   mat.append(h("option", { value: "", selected: matName === "" }, "No material"), ...materialGroups((n) => matName === n));
   if (matName && matName !== "mixed" && !ALL_MATERIALS.some((m) => m.name === matName)) mat.append(h("option", { value: matName, selected: true }, matName));
@@ -2996,7 +2996,7 @@ async function showTab(t: Tab): Promise<void> {
       const theirs = owner?.asm?.asm.parts.find((q) => q.id === t.link!.part);
       if (!theirs) {
         delete t.link;
-        toast(`${p.doc.name || "The part"} is no longer in the assembly. The part is now a part of its own`, 4200);
+        toast(`${p.doc.name || "The part"} is no longer in the assembly. The part is now a separate part`, 4200);
       } else if (!owner!.pending?.has(t.link.part) && JSON.stringify({ ...p.doc, name: theirs.name }) !== JSON.stringify(theirs.doc)) {
         p.doc = JSON.parse(JSON.stringify(theirs.doc)) as PartDocument;
         p.undo = [];
@@ -4114,7 +4114,7 @@ const asm = new AssemblyUI({
     const entry = (label: string, note: string, run: () => void) => h("button", { title: note, onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
     menu.append(
       entry("From a file…", "A Mill part or a STEP file", fromFile),
-      entry("By part number…", "A McMaster-Carr or Thorlabs part: the vendor's page opens, and the STEP file downloaded there is added", () => setTimeout(partNumberMenu, 0)),
+      entry("By part number…", "A McMaster-Carr or Thorlabs part: the vendor's page opens. The STEP file downloaded there is added", () => setTimeout(partNumberMenu, 0)),
     );
     if (open.length) menu.append(h("hr"));
     for (const p of open) menu.append(entry(p.name, "A part open in a tab", () => void asm.addDocument(JSON.parse(JSON.stringify(p.doc)) as PartDocument, `${p.name} (tab)`).then(() => toast(`Added ${p.name}`))));

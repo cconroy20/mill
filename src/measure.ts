@@ -561,7 +561,7 @@ export class MeasureTool {
   /** The words of the status line for the mode. */
   hint(): string {
     if (this.mode === "ruler")
-      return this.rulerStart ? "Ruler: click where it ends · Esc to drop this ruler" : "Ruler: click where a ruler starts, on a corner or a surface · Esc to leave";
+      return this.rulerStart ? "Ruler: click where the ruler ends · Esc to drop this ruler" : "Ruler: click where a ruler starts, on a corner or a surface · Esc to leave";
     if (this.mode === "grid") return "Grid: click a flat face to lay a grid on it · Esc to leave";
     return this.picks.length === 1
       ? "Click a second face, edge or corner to measure between the two · Esc to leave"

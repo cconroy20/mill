@@ -148,7 +148,7 @@ await step("the sheet and the check take the new views; a drawing reopens with t
   assert.ok((await svgText()).includes("SECTION B-B"));
   await page.click("#dd-check");
   await page.waitForSelector("#dd-checkres", { timeout: 60000 });
-  assert.match(await page.innerText("#dd-checkres"), /not called out|Every feature/);
+  assert.match(await page.innerText("#dd-checkres"), /not called out|Each feature is called out/);
   await page.click("#dd-checkdone");
 });
 

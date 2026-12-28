@@ -23,7 +23,7 @@ await step("the Ruler mode lays a ruler between two corners, marked off and labe
   assert.equal(await page.evaluate(() => window.mill.measure.mode()), "ruler");
   assert.match(await page.textContent("#hint"), /Ruler: click where a ruler starts/);
   await clickAt([-30, -20, 20]);
-  assert.match(await page.textContent("#hint"), /click where it ends/);
+  assert.match(await page.textContent("#hint"), /click where the ruler ends/);
   // While the second end is chosen, a ruler follows the pointer.
   const [x, y] = await px([0, -20, 20]); await page.mouse.move(x, y); await settle(120);
   assert.equal(await page.locator("#measure-overlay .mruler.live").count(), 1);

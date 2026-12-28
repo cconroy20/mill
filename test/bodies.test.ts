@@ -114,7 +114,7 @@ test("Combine adds, cuts and keeps the common part of two bodies", () => {
   // The faces of the common part keep the names of the blocks they came from.
   assert.ok(common.faces.every((f) => f.name && /^(a|b)\./.test(f.name)), common.faces.map((f) => f.name).join(" "));
   const self = eng.rebuild([...A, ...B, { id: "k", type: "combine", name: "Combine 1", op: "add", target: "a", tools: ["a"] }]);
-  assert.match(self.errors.k, /itself/);
+  assert.match(self.errors.k, /also be one of the tools/);
 });
 
 test("a mirror of a body makes a body of its own", () => {

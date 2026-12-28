@@ -137,7 +137,7 @@ export function renderAsmPrint(el: HTMLElement, st: AsmPrintState, set: Settings
   el.append(number("clearance", "Hole clearance", "Added to the diameter of each hole made with the Hole tool"));
 
   el.append(h("h4", {}, "Round fits"));
-  el.append(toggle("fits", "Looser round fits", "Where a shaft sits in a hole of another part and the gap is smaller than asked for, the printed hole is cut larger (or, in a bought part, the printed shaft is turned down). Screws, nuts and pins from the library are left alone"));
+  el.append(toggle("fits", "Looser round fits", "A shaft in a hole of another part, with a gap smaller than asked for, gets a larger printed hole (or, in a bought part, a printed shaft turned down). Screws, nuts and pins from the library stay as they are"));
   if (set.fits) {
     el.append(number("gap", "Gap", "The gap between the shaft and the hole, on the radius"));
     const list = h("div", { class: "printchanges", "data-key": "aprint-fitlist" });
@@ -227,10 +227,10 @@ function renderModel(el: HTMLElement, st: AsmPrintState, set: Settings, mset: Mo
   } else el.append(h("div", { class: "note", "data-key": "aprint-planning" }, h("span", { class: "dots" }, "Planning the scaled model")));
 
   el.append(h("h4", {}, "Parts"));
-  el.append(number("minSize", "Smallest part", "mm", "The model leaves out the parts shorter than this at its scale", (v) => v > 0 && v <= 100));
-  el.append(check("thicken", "Thicken thin parts", "A part thinner than the wall at the scale of the model is stretched to that thickness, across its thin direction"));
+  el.append(number("minSize", "Smallest part", "mm", "The model leaves out the parts shorter than this at the scale of the model", (v) => v > 0 && v <= 100));
+  el.append(check("thicken", "Thicken thin parts", "A part thinner than the wall at the scale of the model is stretched to that thickness, across the thin direction"));
   if (mset.thicken) el.append(number("minWall", "Wall", "mm", "The thinnest wall that prints well", (v) => v > 0 && v <= 10));
-  el.append(check("bought", "Bought parts", "Bought parts other than hardware, such as a motor or a rail, stay in the model. Screws, nuts and other hardware stay only where they join parts"));
+  el.append(check("bought", "Bought parts", "Bought parts other than hardware, such as a motor or a rail, stay in the model. Screws, nuts and other hardware stay only if they join parts"));
   el.append(check("outline", "Outline small sub-assemblies", "A sub-assembly narrower than this at the scale of the model prints as one solid, the convex hull of its parts, if the hull is compact"));
   el.append(check("skin", "Skin only", "The parts that cannot be seen from outside their piece are left out, other than those that hold the seen parts together. The pieces look the same and print in less time"));
   if (mset.outline) el.append(number("outlineSize", "Narrower than", "mm", "The width at the scale of the model below which a sub-assembly prints as its outline", (v) => v > 0 && v <= 1000));
@@ -243,12 +243,12 @@ function renderModel(el: HTMLElement, st: AsmPrintState, set: Settings, mset: Mo
     save();
   });
   el.append(h("div", { class: "field" }, h("label", {}, "Print"), pieces));
-  el.append(check("joiners", "Keep parts that join others", "Hardware, and parts too small for the model, stay where they join parts that would otherwise print apart"));
-  el.append(check("fill", "Fill narrow gaps", "Small bars join parts that would otherwise print apart, where the gap between the parts is narrower than the width below at the scale of the model"));
+  el.append(check("joiners", "Keep parts that join others", "Hardware and parts too small for the model stay if they join parts that would otherwise print apart"));
+  el.append(check("fill", "Fill narrow gaps", "Small bars join parts that would otherwise print apart across a gap narrower than the width below at the scale of the model"));
   if (mset.fill) el.append(number("gap", "Narrower than", "mm", "The widest gap at the scale of the model that the bars cross", (v) => v > 0 && v <= 5));
-  el.append(check("tie", "Tie loose parts", "A part that would still print apart is tied to the nearest part by rods, so that the piece prints whole"));
+  el.append(check("tie", "Tie loose parts", "A part that would print apart is tied to the nearest part by rods, so that the piece prints whole"));
   if (mset.tie) el.append(number("reach", "Closer than", "mm", "The longest rod at the scale of the model", (v) => v > 0 && v <= 200));
-  el.append(check("slabs", "Flat slabs", "A piece that needs much support is cut across into two flat slabs, to be glued together after printing. The cut goes where the cut removes the most support, often just under a ceiling, a lid or a ring"));
+  el.append(check("slabs", "Flat slabs", "A piece that needs much support is cut across into two flat slabs, to be glued together after printing. The cut is placed to remove the most support, often just under a ceiling, a lid or a ring"));
   if (plan?.pieces.length) {
     const list = h("div", { class: "printchanges", "data-key": "aprint-piecelist" });
     const room = bedRoom(PRINTERS.find((p) => p.id === set.printer)!.bed, mset);
@@ -268,7 +268,7 @@ function renderModel(el: HTMLElement, st: AsmPrintState, set: Settings, mset: Mo
     el.append(h("h4", {}, "Made at the last export"));
     const list = h("div", { class: "printchanges", "data-key": "aprint-madepieces" });
     const line = (p: { name: string; size: number[]; fits: boolean }) =>
-      h("div", { class: `printchange${p.fits ? "" : " left"}` }, `${p.name}: ${p.size.map((v) => fmtNum(v, 0)).join(" × ")} mm on the bed${p.fits ? "" : ", still larger than the bed"}`);
+      h("div", { class: `printchange${p.fits ? "" : " left"}` }, `${p.name}: ${p.size.map((v) => fmtNum(v, 0)).join(" × ")} mm on the bed${p.fits ? "" : ", larger than the bed"}`);
     // Each piece, then its loose pieces: listed one by one up to LOOSE_LINES, else in one line with the largest.
     for (let k = 0; k < st.pieces.length; ) {
       const main = st.pieces[k++];
@@ -279,7 +279,7 @@ function renderModel(el: HTMLElement, st: AsmPrintState, set: Settings, mset: Mo
       else {
         const big = loose.reduce((a, p) => (p.size[0] * p.size[1] * p.size[2] > a.size[0] * a.size[1] * a.size[2] ? p : a));
         const over = loose.filter((p) => !p.fits).length;
-        list.append(h("div", { class: `printchange${over ? " left" : ""}` }, `${main.name}: ${loose.length} loose pieces, the largest ${big.size.map((v) => fmtNum(v, 0)).join(" × ")} mm${over ? `, ${over} still larger than the bed` : ""}`));
+        list.append(h("div", { class: `printchange${over ? " left" : ""}` }, `${main.name}: ${loose.length} loose pieces, the largest ${big.size.map((v) => fmtNum(v, 0)).join(" × ")} mm${over ? `, ${over} larger than the bed` : ""}`));
       }
     }
     el.append(list);
