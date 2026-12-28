@@ -23,13 +23,14 @@ import { Engine, topoOf } from "../engine.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "../engine.ts";
 import { K, R } from "../kernel/index.ts";
 import { add, baseFrame, bulgeThrough, cross, dot, frameOf, norm, projectEdge, scale, sub, toLocal, turnedFrame, unit } from "../model.ts";
-import type { BodyScope, ChamferFeature, EdgeSig, ExtrudeFeature, FaceSig, FilletPoint, Feature, Frame, HelixFeature, PathPoint, PathSegment, PlaneRef, Profile, SketchFeature, SweepFeature, V2, V3 } from "../model.ts";
+import type { BodyScope, ChamferFeature, EdgeSig, ExtrudeFeature, FaceSig, FilletPoint, Feature, Frame, HelixFeature, PathPoint, PathSegment, PlaneRef, Profile, SheetFeature, SketchFeature, SweepFeature, V2, V3 } from "../model.ts";
 import { liveConfig, readStream } from "./container.ts";
 import { solidFaces } from "./faces.ts";
 import type { NamePart, SolidFace, SolidFaces } from "./faces.ts";
 import { sldprtToStep } from "./index.ts";
 import { chainHelices } from "./helix.ts";
 import type { HelixChain, HelixPiece } from "./helix.ts";
+import { bendRadii, chainOf, planeShifts, sheetSettings } from "./sheet.ts";
 import { readTree } from "./tree.ts";
 import { axisPlanes, millSpacing, stepAngles, turnsOfPairs } from "./turn.ts";
 import type { FacePair, Turn } from "./turn.ts";
@@ -60,7 +61,7 @@ type Version = { label: string; feature: Feature; other?: boolean };
 /** `outside` and `missing` are measured only when the trial needs them (see `trial`); the other is left undefined. */
 type Trial = { wrong: number; right: number; outside?: number; missing?: number };
 
-type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "varfillet" | "chamfer" | "hole" | "lpattern" | "cpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "bodymirror" | "combine" | "deletebodies" | "splitbody" | "helix" | "composite" | "sweep" | "sweepcut" | "imported" | "skip" | "other";
+type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "varfillet" | "chamfer" | "hole" | "lpattern" | "cpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "bodymirror" | "combine" | "deletebodies" | "splitbody" | "helix" | "composite" | "sweep" | "sweepcut" | "imported" | "sheetset" | "sheetflange" | "sheetbend" | "skip" | "other";
 
 export function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
   const c = f.record.cls;
@@ -96,6 +97,12 @@ export function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: S
   }
   if (c === "moCut_c" || /^Cut-Extrude\d+$/.test(n)) return "cut";
   if (/^mo(Extrusion|ICE)_c$/.test(c) || /^(Boss-)?Extrude\d+$/.test(n)) return "extrude";
+  // Sheet metal: the settings records and the flange and bends read (see sheetFlange); the flat state, which only
+  // shows the sheet unfolded, and the derived bends that a mirror makes (the mirror replays their sources) add nothing.
+  if (c === "moTemplateSheetMetal_c" || c === "moSheetMetal_c") return "sheetset";
+  if (c === "moSMBaseFlange_c") return "sheetflange";
+  if (c === "moSketchBend_c") return "sheetbend";
+  if (c === "moOneBend_c" || c === "moTemplateFlatPattern_c" || c === "moFlatPattern_c" || c === "moUiBend_c") return "skip";
   if (c === "moLPattern_c" || /^LPattern\d+$/.test(n)) return "lpattern";
   if (c === "moCirPattern_c" || /^CirPattern\d+$/.test(n)) return "cpattern";
   // A mirror of bodies whose record says which body each copy mirrors; otherwise read as a mirror of the features whose
@@ -888,6 +895,14 @@ export class FeatureImporter {
           case "sweepcut":
             this.sweep(f, kind === "sweepcut" ? "cut" : "add");
             break;
+          case "sheetset":
+            break;
+          case "sheetflange":
+            this.sheetFlange(f);
+            break;
+          case "sheetbend":
+            this.sheetBend(f);
+            break;
           case "imported":
             throw new Fail("The part is an imported body: its stored solid is the geometry, and there are no features to rebuild");
           default:
@@ -897,6 +912,7 @@ export class FeatureImporter {
               this.revolve(f, "revolve");
               break;
             }
+            if (/SM|SheetMetal|Flange|Hem|Jog|Miter|Bend|FlatPattern/.test(f.record.cls)) throw new Fail(`${f.record.name}: Mill does not read this kind of sheet metal feature (${f.record.cls}) yet`);
             throw new Fail("Mill does not read this kind of feature yet");
         }
         this.endBodies(f);
@@ -2276,6 +2292,123 @@ export class FeatureImporter {
       this.base = null;
       this.extrude(f, kind);
     }
+  }
+
+  /** The bends of the base flange just read that the following BaseBend records still have to account for. */
+  private bendsLeft = 0;
+
+  /**
+   * The profile of a base flange as a Mill sketch: an open chain of lines as one path (the profilesOf of an extrude would
+   * close it), a closed outline as for an extrude. `shift` moves the plane along the sketch normal.
+   */
+  private sheetSketch(sk: SwSketch, feature: number, chain: { points: number[]; closed: boolean }, shift: number, tag: string): { id: string; frame: Frame } {
+    if (chain.closed) {
+      const r = this.sketch(sk, feature, undefined, tag, undefined, undefined, shift);
+      return { id: r.id, frame: this.frameOf((this.doc[this.doc.length - 1] as SketchFeature).plane) };
+    }
+    let sw = this.swFrameOf(sk);
+    if (shift) sw = { ...sw, o: add(sw.o, scale(sw.n, shift)) };
+    let plane: PlaneRef | null = null;
+    if (sk.on?.kind === "face" && !shift) {
+      const face = this.findFace(sk.on.face, sw);
+      if (face) plane = { kind: "face", sig: { c: face.c, n: face.n, ...(face.name ? { name: face.name } : {}) } };
+    }
+    plane ??= basePlaneOf(sw) ?? this.turnedPlane(sk, sw);
+    if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
+    const frame = this.frameOf(plane);
+    const off = dot(sub(sw.o, frame.o), frame.n);
+    if (Math.abs(Math.abs(dot(sw.n, frame.n)) - 1) > 1e-9 || Math.abs(off) > 1e-6 * (1 + Math.hypot(...sw.o))) throw new Fail(`${sk.name} lies off the plane chosen for the profile`);
+    const pts: PathPoint[] = [];
+    const segs: PathSegment[] = [];
+    chain.points.forEach((i, k) => {
+      const q = sk.points[i]!;
+      const l = toLocal(frame, add(sw.o, add(scale(sw.x, q[0]), scale(sw.y, q[1]))));
+      pts.push({ id: k + 1, x: l[0], y: l[1] });
+      if (k) segs.push({ id: 100 + k, a: k, b: k + 1 });
+    });
+    this.lastSw = sw;
+    let id = `sw${sk.id}${tag}`;
+    while (this.doc.some((g) => g.id === id)) id += `_${feature}`;
+    this.doc.push({ id, name: sk.name.replace(/^Sketch(\d+)$/, "Profile$1"), type: "sketch", plane, profiles: [{ type: "path", pts, segs, next: 200 }] });
+    return { id, frame };
+  }
+
+  /**
+   * A base flange: a Mill sheet from the profile sketch and the settings. The sketch is the chain of lines (one face of the
+   * sheet, each corner a bend) or a closed outline (a flat plate). Which side of the chain the thickness lies on, and how
+   * the width extends from the sketch plane, are settled against the stored solid, which lies within the whole flange (later
+   * features only take material away): the version that covers it with the least material to spare stands. The BaseBend records
+   * after the flange must be the corners of the chain.
+   */
+  private sheetFlange(f: SwFeature): void {
+    const set = sheetSettings(this.tree.features);
+    if (!set) throw new Fail(`${f.record.name}: the sheet metal settings of the part (thickness, K-factor) were not found`);
+    // The bends of the flange: the BaseBend records that follow it.
+    const at = this.index.get(f.record.id) ?? 0;
+    const bends: SwFeature[] = [];
+    for (let k = at + 1; k < this.tree.features.length && this.tree.features[k].record.cls === "moSketchBend_c"; k++) bends.push(this.tree.features[k]);
+    // In some files the D2 of the flange is stored in the record of its last bend.
+    const width = (f.params.D2 ?? bends.find((b) => b.params.D2 > 0)?.params.D2 ?? 0) * 1000;
+    if (!(width > 0)) throw new Fail(`${f.record.name}: the width of the flange was not found`);
+    const sk = this.sketchOf(f);
+    const chain = chainOf(sk);
+    if (!chain) throw new Fail(`${sk.name}: the profile of a base flange must be one chain of lines or a closed outline`);
+    const corners = chain.closed ? 0 : chain.points.length - 2;
+    if (!chain.closed && bends.length !== corners) throw new Fail(`${f.record.name}: the profile has ${corners} corners and the file ${bends.length} bends`);
+    // The bend radius: the inner radius of the cylinder pairs of the stored solid, else the default of the settings.
+    const radii = bendRadii(this.solid?.faces ?? [], set.thickness);
+    const radius = radii.length ? (radii.find((r) => Math.abs(r - set.radius) < 1e-6 * (1 + r)) ?? radii[0]) : set.radius;
+    const plate = chain.closed;
+    const extent = plate ? set.thickness : width;
+    const base = this.doc.length;
+    // Mill extrudes the profile along its own normal; the sketch normal may be the opposite one.
+    const first = this.sheetSketch(sk, f.record.id, chain, 0, "");
+    const sign: 1 | -1 = dot(first.frame.n, this.lastSw?.n ?? first.frame.n) >= 0 ? 1 : -1;
+    this.doc.length = base;
+    const tol = 1e-6 * this.vt + 1e-6;
+    let best: { made: Feature[]; label: string; missing: number; spare: number } | null = null;
+    const id = `sw${f.record.id}`;
+    for (const sh of plate ? planeShifts(extent, sign).slice(0, 1) : planeShifts(extent, sign)) {
+      for (const flip of [false, true]) {
+        this.doc.length = base;
+        try {
+          const skId = this.sheetSketch(sk, f.record.id, chain, sh.shift, sh.shift ? "s" : "").id;
+          const feature: SheetFeature = { id, name: f.record.name, type: "sheet", sketch: skId, thickness: set.thickness, radius, width: plate ? set.thickness : width, kFactor: set.kFactor, ...(flip ? { flip: true } : {}) };
+          this.doc.push(feature);
+          if (this.build().errors[id] || !this.eng.body) continue;
+          // The cuts and holes after the flange take material from it: the flange covers the stored solid, and
+          // the version that covers it with the least material to spare is the right one.
+          const missing = this.cutVolume(this.target, this.eng.body);
+          const spare = R.measureVolume(this.eng.body) - this.vt + missing;
+          const fits = (m: number): boolean => m <= tol;
+          const better = !best || (fits(missing) && !fits(best.missing)) || (fits(missing) === fits(best.missing) && (fits(missing) ? spare < best.spare - tol : missing < best.missing));
+          if (better) best = { made: this.doc.slice(base), label: `${sh.label}, thickness on the ${flip ? "right" : "left"} of the profile`, missing, spare };
+        } catch (err) {
+          if (!(err instanceof Fail)) throw err;
+        }
+      }
+    }
+    this.doc.length = base;
+    if (!best) throw new Fail(`${f.record.name}: no way to build the flange from its profile`);
+    if (best.missing > tol) throw new Fail(`${f.record.name}: the stored solid has ${best.missing.toPrecision(3)} mm3 outside the flange built from its profile`);
+    this.doc.push(...best.made);
+    this.build();
+    this.base = null;
+    this.made.set(f.record.id, { id, kind: "other" });
+    this.bendsLeft = bends.length;
+    this.notes.push(`${f.record.name}: sheet of ${set.thickness} mm, ${corners} bends of radius ${radius} mm, ${plate ? "plate" : `${width} mm wide`}, ${best.label}`);
+  }
+
+  /**
+   * A bend record. The BaseBend records after a base flange are the corners of its profile, which the flange has made. A
+   * bend of its own (a sketched bend on a panel) is not read yet.
+   */
+  private sheetBend(f: SwFeature): void {
+    if (this.bendsLeft > 0) {
+      this.bendsLeft--;
+      return;
+    }
+    throw new Fail(`${f.record.name}: a sketched bend on a panel is not read yet`);
   }
 
   /** Sketches whose frame after the face reference led to no extrude that fits (see extrudeOrAgain). */
