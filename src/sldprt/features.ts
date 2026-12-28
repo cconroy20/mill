@@ -2611,7 +2611,16 @@ export class FeatureImporter {
       this.robust = robust;
       this.garbage = false;
       this.base = null;
-      const d = this.searchDepthOnce(base, kind, dir);
+      // A depth where the part and the stored solid cannot be combined, even moved by a hair (a cut that ends on a
+      // surface the stored solid shares), spoils this measure; the next one, with its larger standoff, may still run.
+      let d = 0;
+      try {
+        d = this.searchDepthOnce(base, kind, dir);
+      } catch (err) {
+        if (!/could not be combined/.test(String((err as Error)?.message ?? err))) throw err;
+        this.garbage = true;
+        this.build(); // the trial that threw left its version in the part
+      }
       const spoiled = this.garbage;
       this.robust = false;
       this.garbage = false;
@@ -2676,6 +2685,32 @@ export class FeatureImporter {
       return (hi2 + good) / 2;
     }
     return good;
+  }
+
+  /**
+   * Where the round walls of a cut end, as a height along the normal of its profile plane: the farthest plane across
+   * the normal or cone about it that borders the walls (the profile plane itself does not count). A wall with no such
+   * face (it opens into a bore) takes the end of the others. Zero if none has one, or the ends lie on both sides.
+   */
+  private wallEnd(f: SwFeature, sketch: string): number {
+    const fr = this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+    const faces = this.solid?.faces ?? [];
+    let reach = 0;
+    for (const g of faces) {
+      if (g.type !== "CYLINDER" || !g.a || Math.abs(Math.abs(dot(g.a, fr.n)) - 1) > 1e-9 || !g.names.some((nm) => nm[0]?.feature === f.record.id)) continue;
+      let end = 0;
+      for (const id of g.nb) {
+        const q = faces.find((z) => z.id === id);
+        if (!q || !q.p || !(q.type === "CONE" ? q.a : q.type === "PLANE" ? q.n : null)) continue;
+        if (Math.abs(Math.abs(dot((q.type === "CONE" ? q.a : q.n)!, fr.n)) - 1) > 1e-9) continue;
+        const h = dot(sub(q.p, fr.o), fr.n);
+        if (Math.abs(h) > 1e-6 * (1 + Math.abs(h)) && Math.abs(h) > Math.abs(end)) end = h;
+      }
+      if (!end) continue;
+      if (reach && Math.sign(end) !== Math.sign(reach)) return 0;
+      if (Math.abs(end) > Math.abs(reach)) reach = end;
+    }
+    return reach;
   }
 
   /** The stored faces of a feature that lie on a line of its profile: the line, a point on it and the stored normal. */
@@ -3260,6 +3295,16 @@ export class FeatureImporter {
           if (found && candidates.some((face) => face.planar && Math.abs(Math.abs(dot(face.n, fr.n)) - 1) < 1e-9 && Math.abs(dot(sub(face.c, fr.o), fr.n) + (used.flip ? -1 : 1) * found) < 1e-6 * (1 + found))) both = true;
         }
         this.openCut = false;
+        // A cut whose round walls end at a face or a cone of the stored solid (the countersink of a later feature): the
+        // hole runs to that end. No search is needed, and the cut of the stored solid by a hole of its own walls is
+        // the one boolean the kernel cannot do when the two share their surfaces.
+        if (kind === "cut" && !found) {
+          const reach = this.wallEnd(f, sketch);
+          if (reach) {
+            found = Math.abs(reach);
+            used = reach > 0 ? { flip: true } : {};
+          }
+        }
         if (!found) found = this.searchDepth(base, kind, dir);
         let open = !found && this.openCut;
         // The direction in the file can disagree with the stored solid: the other way is searched when this one finds nothing.
