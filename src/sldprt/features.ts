@@ -1530,7 +1530,15 @@ export class FeatureImporter {
   private contourOrNear(sk: SwSketch, f: SwFeature): { id: string; sides: Map<number, string> } {
     // The frame stands first if a flat face of the part as rebuilt lies in its plane (the face the sketch is on), and the
     // frame puts the lines and arcs of the sketch on the walls that the feature made from them.
-    const near = sk.near;
+    // A sketch whose reference names a face but stores no frame has the model axes, at the height of that face.
+    let near = sk.near;
+    if (!near && sk.faceRef) {
+      // The reference holds one value: the number of a cap (as the caps are named, with the outline and a zero) or of a
+      // sketch entity that swept a side face.
+      const ref = sk.faceRef;
+      const face = [{ ...ref, values: [ref.values[0], 0, 0] }, ref].map((nm) => this.findFace(nm, null)).find((g) => g && Math.abs(Math.abs(g.n[2]) - 1) < 1e-9);
+      if (face) near = { ...MODEL, o: [0, 0, face.c[2]] };
+    }
     const onFace = (sw: SwFrame) => (this.last ?? this.build()).faces.some((g) => g.planar && Math.abs(Math.abs(dot(g.n, sw.n)) - 1) < 1e-9 && Math.abs(dot(sub(g.c, sw.o), sw.n)) < 1e-6 * (1 + Math.hypot(...g.c)));
     if (near && !this.farFrames.has(sk) && onFace(near)) {
       // The axes of the frame can lie a quarter turn or a half turn off the axes of the sketch (a hexagon looks the same
@@ -1578,9 +1586,11 @@ export class FeatureImporter {
             if (Math.abs(dot(sub(w, face.p), face.n)) > tol(w)) return false;
           }
           checked++;
-        } else if (g.kind === "arc" && face.type === "CYLINDER" && face.a && face.r !== undefined) {
+        } else if (g.kind === "arc" && (face.type === "CYLINDER" || face.type === "CONE") && face.a && face.r !== undefined) {
           const c = sk.points[g.c];
           if (!c || !ends[0]) continue;
+          // The radius of a cone is the one at its point, so the sketch plane has to pass through that point.
+          if (face.type === "CONE" && Math.abs(dot(sub(face.p, sw.o), sw.n)) > tol(face.p)) continue;
           const w = world(c);
           const d = sub(w, face.p);
           if (Math.hypot(...sub(d, scale(face.a, dot(d, face.a)))) > tol(w)) return false;
