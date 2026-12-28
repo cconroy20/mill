@@ -1447,6 +1447,34 @@ test("an extrude with a taper leans its walls in toward the far end", () => {
   eng.dispose();
 });
 
+test("a cut with Cut outside removes the material outside the profile, drafted or not", () => {
+  const eng = new Engine();
+  const t = Math.tan((8 * Math.PI) / 180);
+  const plate = [sketch("p", XY, [{ type: "rect", x: 0, y: 0, w: 60, h: 60 }]), extrude("pe", "p", 20)];
+  const top: PlaneRef = { kind: "base", name: "XY", offset: 20 };
+  const square = sketch("h", top, [{ type: "rect", x: 0, y: 0, w: 20, h: 20 }]);
+  // The top 8 mm of the plate keeps only the 20 mm square.
+  let r = eng.rebuild([...plate, square, extrude("c", "h", 8, "cut", { outside: true })]);
+  healthy(r, "outside cut");
+  close(r.volume, 72000 - (3600 - 400) * 8, 1e-6);
+  // With a draft of 8 degrees the kept block narrows toward the bottom of the cut: a frustum 20 mm wide at the top.
+  const b = 20 - 2 * 8 * t;
+  const frustum = (8 / 3) * (400 + 20 * b + b * b);
+  r = eng.rebuild([...plate, square, extrude("c", "h", 8, "cut", { outside: true, taper: 8 })]);
+  healthy(r, "drafted outside cut");
+  close(r.volume, 72000 - 3600 * 8 + frustum, 1e-6);
+  // Through all cuts away everything outside the square, to the bottom of the plate.
+  r = eng.rebuild([...plate, square, extrude("c", "h", 1, "cut", { outside: true, throughAll: true })]);
+  healthy(r, "outside cut through all");
+  close(r.volume, 400 * 20, 1e-6);
+  // Drafted through all, the kept square widens downward (a negative taper) and the plate keeps a frustum 20 mm deep.
+  const w = 20 + 2 * 20 * t;
+  r = eng.rebuild([...plate, square, extrude("c", "h", 1, "cut", { outside: true, throughAll: true, taper: -8 })]);
+  healthy(r, "drafted outside cut through all");
+  close(r.volume, (20 / 3) * (400 + 20 * w + w * w), 1e-6);
+  eng.dispose();
+});
+
 test("a profile on a face keeps its direction when an edit tilts the face past 2.5 degrees", () => {
   const eng = new Engine();
   // A wedge: the outline in the front plane, extruded along -y; the top face slopes about the y axis by the angle.

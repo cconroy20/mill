@@ -838,7 +838,7 @@ function readEdges(feat: SwFeature, groups: { name: SwFaceName; at: number; end:
  * first extrude of the part; later extrudes name it by class index, which is found here as the tag in front of data
  * of that shape that most extrudes share.
  */
-function readEndSpecs(b: Uint8Array, s: string, features: SwFeature[]): void {
+export function readEndSpecs(b: Uint8Array, s: string, features: SwFeature[]): void {
   const def = s.indexOf("\xff\xff\x01\x00\x0b\x00moEndSpec_c");
   if (def < 0) return;
   const loose = (q: number) =>

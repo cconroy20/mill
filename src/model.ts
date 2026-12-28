@@ -233,6 +233,12 @@ export interface ExtrudeFeature extends FeatureBase, BodyScope {
   flip?: boolean;
   throughAll?: boolean; // cuts only
   /**
+   * A cut that removes the material outside the profile instead of inside it, as far as the cut reaches (SolidWorks:
+   * Flip side to cut). The cut is the slab around the part over the depth of the extrude, less the prism of the profile,
+   * so a draft leans the walls of the profile only. Cuts only.
+   */
+  outside?: boolean;
+  /**
    * With throughAll: the cut goes through the first material the cut meets and stops where it comes out (SolidWorks: Up To Next).
    * On an add, without throughAll: the extrusion grows from its profile until it meets the part.
    */
