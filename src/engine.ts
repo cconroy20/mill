@@ -46,7 +46,7 @@ import { MISSING_GEOMETRY, patternSources, add, builtShapes, projectEdge, sweepS
 import type { Place } from "./model.ts";
 import { resolveEdges as resolveEdgeRefs, resolveFace as resolveFaceRef, resolvePlane } from "./match.ts";
 import type { Hit } from "./match.ts";
-import { holeToolProfile, teardropCaps, teardropOutline, threadSpec } from "./holes.ts";
+import { holeToolProfile, isSlot, slotSection, teardropCaps, teardropOutline, threadSpec } from "./holes.ts";
 import { across } from "./printmods.ts";
 import type { FitCut } from "./printmods.ts";
 import { threadGroove } from "./threads.ts";
@@ -1732,7 +1732,8 @@ export class Engine {
     const frame = frameOf({ kind: "face", sig });
     const through = this.bodyDiag(body) + 1;
     const pts = holeToolProfile(f, through);
-    const caps = f.teardrop ? teardropCaps(f, through) : [];
+    const caps = f.teardrop && !isSlot(f) ? teardropCaps(f, through) : [];
+    const section = slotSection(f, through);
     // The peak of a teardrop points up the print, square to the center line of the holes.
     let up: V3 | null = null;
     if (f.teardrop) {
@@ -1749,13 +1750,29 @@ export class Engine {
         tool = next;
       }
     };
+    // A slot lies along this direction of the face; its positions are the middles.
+    const along = f.slotAngle ?? 0;
+    const dir = add(scale(frame.x, Math.cos((along * Math.PI) / 180)), scale(frame.y, Math.sin((along * Math.PI) / 180)));
     for (const [u, v] of f.positions) {
-      const center = add(frame.o, add(scale(frame.x, u), scale(frame.y, v)));
-      // Local plane: x along the face x axis, y along the outward normal, so (radius, height) maps straight in.
-      const plane = new R.Plane(center, frame.x, scale(frame.y, -1));
-      let pen: any = R.draw(pts[0]);
-      for (let i = 1; i < pts.length; i++) pen = pen.lineTo(pts[i]);
-      join(pen.close().sketchOnPlane(plane).revolve(frame.n, { origin: center, angle: 360 }));
+      const middle = add(frame.o, add(scale(frame.x, u), scale(frame.y, v)));
+      const half = section ? (f.slotLength ?? 0) / 2 : 0;
+      for (const sign of section ? [-1, 1] : [0]) {
+        const center = add(middle, scale(dir, sign * half));
+        // Local plane: x along the face x axis, y along the outward normal, so (radius, height) maps straight in.
+        const plane = new R.Plane(center, frame.x, scale(frame.y, -1));
+        let pen: any = R.draw(pts[0]);
+        for (let i = 1; i < pts.length; i++) pen = pen.lineTo(pts[i]);
+        join(pen.close().sketchOnPlane(plane).revolve(frame.n, { origin: center, angle: 360 }));
+      }
+      if (section) {
+        // The straight part: the cross-section drawn square to the slot, with x across it and y along the outward normal.
+        const start = add(middle, scale(dir, -half));
+        const plane = new R.Plane(start, cross(frame.n, dir), dir);
+        let pen: any = R.draw(section[0]);
+        for (let i = 1; i < section.length; i++) pen = pen.lineTo(section[i]);
+        join(pen.close().sketchOnPlane(plane).extrude(2 * half));
+      }
+      const center = middle;
       if (!up) continue;
       // Each cap is a prism on the center line: drawn square to the line, with x across the hole and y up the print,
       // at the outer end of the bore, and pushed into the part.
@@ -2396,17 +2413,22 @@ export class Engine {
               made.shape = first;
             }
           }
-          const sections: RevSection[] = f.positions.map(([u, v], j) => ({
-            frame: {
-              o: add(made.frame.o, add(scale(made.frame.x, u), scale(made.frame.y, v))),
-              x: made.frame.x,
-              y: made.frame.n,
-              n: scale(made.frame.y, -1),
-            },
-            segs: polylineSegs(made.pts),
-            prefix: `h${j}.`,
-            axis2: [0, 1],
-          }));
+          // A slot has a section at each end: the first end carries the names h0., h1. and so on, the second h0e.
+          const slot = isSlot(f);
+          const slotDir = add(scale(made.frame.x, Math.cos(((f.slotAngle ?? 0) * Math.PI) / 180)), scale(made.frame.y, Math.sin(((f.slotAngle ?? 0) * Math.PI) / 180)));
+          const sections: RevSection[] = f.positions.flatMap(([u, v], j) =>
+            (slot ? [-1, 1] : [0]).map((end) => ({
+              frame: {
+                o: add(add(made.frame.o, add(scale(made.frame.x, u), scale(made.frame.y, v))), scale(slotDir, (end * (f.slotLength ?? 0)) / 2)),
+                x: made.frame.x,
+                y: made.frame.n,
+                n: scale(made.frame.y, -1),
+              },
+              segs: polylineSegs(made.pts),
+              prefix: end > 0 ? `h${j}e.` : `h${j}.`,
+              axis2: [0, 1] as [number, number],
+            })),
+          );
           const nameIt = (shape: any): Names =>
             this.nameTool(shape, (faces, hashes, info, size) => {
               const out: Names = new Map();
@@ -3776,7 +3798,7 @@ export class Engine {
       if (!fr) return null;
       frame = fr;
       profiles = solvedProfiles(this.cache[j].profiles ? { ...stored, profiles: this.cache[j].profiles! } : stored);
-    } else if (f.type === "hole" && f.positions.length && (f.throughAll || f.depth >= model.set.t)) {
+    } else if (f.type === "hole" && f.positions.length && !isSlot(f) && (f.throughAll || f.depth >= model.set.t)) {
       let sig: FaceSig = f.face;
       if (!f.fromPlane) {
         const hit = locateFace(prev.body, f.face, prev.names).found;

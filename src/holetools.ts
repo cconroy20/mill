@@ -604,10 +604,12 @@ export function holeInspector(el: HTMLElement, f: HoleFeature, m: Mode): void {
     });
     renderInspector();
   };
-  const num = (key: "diameter" | "depth" | "cboreDia" | "cboreDepth" | "cskDia" | "cskAngle" | "threadDepth", label: string, opts: { unit?: string; max?: number; step?: number } = {}) =>
+  const num = (key: "diameter" | "depth" | "cboreDia" | "cboreDepth" | "cskDia" | "cskAngle" | "threadDepth" | "slotLength" | "slotAngle", label: string, opts: { unit?: string; max?: number; min?: number; step?: number } = {}) =>
     numField(key, label, () => (f[key] as number) ?? 0, (v, phase) => {
-      const first = !f.custom;
-      edit(() => { (f as any)[key] = v; f.custom = true; dropExpr(f, key); }, phase);
+      // The slot numbers belong to no standard size, so they do not make the numbers custom.
+      const slotKey = key === "slotLength" || key === "slotAngle";
+      const first = !f.custom && !slotKey;
+      edit(() => { (f as any)[key] = v; if (!slotKey) f.custom = true; dropExpr(f, key); }, phase);
       if (first && phase === "commit") renderInspector(); // show the custom note and the reset button
     }, {
       min: 0.001,
@@ -615,10 +617,11 @@ export function holeInspector(el: HTMLElement, f: HoleFeature, m: Mode): void {
       expr: {
         get: () => f.exprs?.[key],
         write: (v, expr, phase) => {
-          const first = !f.custom;
+          const slotKey = key === "slotLength" || key === "slotAngle";
+          const first = !f.custom && !slotKey;
           edit(() => {
             (f as any)[key] = v;
-            f.custom = true;
+            if (!slotKey) f.custom = true;
             if (expr) (f.exprs ??= {})[key] = expr;
             else dropExpr(f, key);
           }, phase);
@@ -656,6 +659,13 @@ export function holeInspector(el: HTMLElement, f: HoleFeature, m: Mode): void {
   }
   if (f.kind === "counterbore") el.append(num("cboreDia", "Cbore diameter"), num("cboreDepth", "Cbore depth"));
   if (f.kind === "countersink") el.append(num("cskDia", "Csink diameter"), num("cskAngle", "Csink angle", { unit: "°", max: 179, step: 5 }));
+  if (f.kind !== "tapped" && f.kind !== "insert") {
+    el.append(checkField("Slot", () => (f.slotLength ?? 0) > 0, (v) => edit(() => { if (v) f.slotLength = Math.max(f.diameter, 1); else { delete f.slotLength; delete f.slotAngle; } })));
+    if ((f.slotLength ?? 0) > 0) {
+      el.append(num("slotLength", "Slot length"), num("slotAngle", "Slot angle", { unit: "°", min: -360, max: 360, step: 5 }));
+      el.append(h("div", { class: "note" }, "Length is center to center. Each position is the middle of a slot."));
+    }
+  }
   if (insert) el.append(h("div", { class: "note" }, `Inserts of this thread are ${fmtLen(insert.length[0], 2)} to ${fmtLen(insert.length[1], 2)} ${getLengthUnit()} long, with a boss of ${fmtLen(insert.boss, 2)} ${getLengthUnit()} or more.`));
   if (f.kind === "tapped") {
     if (!f.throughAll) el.append(num("threadDepth", "Thread depth"));

@@ -267,6 +267,19 @@ export function defaultHole(kind: HoleKind, standard: string, size: string, fit:
 // material on the far side of the plane stays.
 const OVERSHOOT = 1;
 
+/** True for a hole feature whose positions are the centers of slots. */
+export const isSlot = (f: HoleFeature): boolean => (f.slotLength ?? 0) > 0;
+
+/**
+ * The cross-section of the tool of a slot, square to the slot: the half profile of the round hole and its mirror image
+ * across the center line, as a closed polygon in (across, height). Null for a round hole.
+ */
+export function slotSection(f: HoleFeature, through: number): V2[] | null {
+  if (!isSlot(f)) return null;
+  const half = holeToolProfile(f, through);
+  return [...half, ...half.slice(1, -1).reverse().map(([x, y]): V2 => [-x, y])];
+}
+
 /**
  * Half cross-section of the drill tool as a closed polygon in (radius, height) with height measured
  * outward from the face (the hole runs to negative height). `through` is the depth to use for through holes.
@@ -297,8 +310,8 @@ export function holeToolProfile(f: HoleFeature, through: number): V2[] {
     pts.push([r, over]);
   }
   pts.push([r, -d]);
-  // A hole for an insert is printed, not drilled: the bottom is flat, as is the bottom of a flat-bottom hole.
-  if (!f.throughAll && f.kind !== "insert" && !f.flatBottom) pts.push([0, -d - drillPointLength(r)]);
+  // A hole for an insert is printed, not drilled: the bottom is flat, as is the bottom of a flat-bottom hole and of a slot.
+  if (!f.throughAll && f.kind !== "insert" && !f.flatBottom && !isSlot(f)) pts.push([0, -d - drillPointLength(r)]);
   else pts.push([0, -d]);
   return pts;
 }
@@ -341,7 +354,7 @@ export function holeVolume(f: HoleFeature, through: number): number {
   const r = f.diameter / 2;
   const d = f.throughAll ? through : f.depth;
   let v = Math.PI * r * r * d;
-  if (!f.throughAll && f.kind !== "insert" && !f.flatBottom) v += (Math.PI * r * r * drillPointLength(r)) / 3;
+  if (!f.throughAll && f.kind !== "insert" && !f.flatBottom && !isSlot(f)) v += (Math.PI * r * r * drillPointLength(r)) / 3;
   if (f.kind === "counterbore") {
     const R = (f.cboreDia ?? 0) / 2;
     v += Math.PI * (R * R - r * r) * (f.cboreDepth ?? 0);
@@ -350,6 +363,16 @@ export function holeVolume(f: HoleFeature, through: number): number {
     const h = (R - r) / Math.tan((((f.cskAngle ?? 90) / 2) * Math.PI) / 180);
     // frustum of height h between radius R and r, less the cylinder of radius r already counted
     v += (Math.PI * h * (R * R + R * r + r * r)) / 3 - Math.PI * r * r * h;
+  }
+  if (isSlot(f)) {
+    // The straight part between the two ends: the cross-section of the bore, the counterbore or the countersink.
+    let area = 2 * r * d;
+    if (f.kind === "counterbore") area += 2 * ((f.cboreDia ?? 0) / 2 - r) * (f.cboreDepth ?? 0);
+    else if (f.kind === "countersink") {
+      const w = (f.cskDia ?? 0) / 2 - r;
+      area += (w * w) / Math.tan((((f.cskAngle ?? 90) / 2) * Math.PI) / 180);
+    }
+    v += area * f.slotLength!;
   }
   return v;
 }
@@ -392,7 +415,7 @@ export function holeCallout(f: HoleFeature): string[] {
     if (!f.throughAll) lines.push(`${dia} ${DEPTH} ${num(f.depth)}${f.flatBottom ? " FLAT BTM" : ""}`);
     return lines;
   }
-  lines.push(`${dia} ${depth}`);
+  lines.push(isSlot(f) ? `${num(f.diameter)} X ${num(f.diameter + f.slotLength!)} SLOT ${depth}` : `${dia} ${depth}`);
   if (f.kind === "insert") lines.push(`FOR ${(f.thread ?? "HEAT-SET INSERT").toUpperCase()}`);
   if (f.kind === "counterbore") lines.push(`${COUNTERBORE} Ø${num(f.cboreDia ?? 0)} ${DEPTH} ${num(f.cboreDepth ?? 0)}`);
   if (f.kind === "countersink") lines.push(`${COUNTERSINK} Ø${num(f.cskDia ?? 0)} X ${num(f.cskAngle ?? 0)}°`);
