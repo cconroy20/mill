@@ -297,6 +297,18 @@ export function readWire(b: Uint8Array, i: number, j: number): SwWire | null {
   return null;
 }
 
+/**
+ * True if the parameter record whose name ends at `e` is written in the older layout of some SolidWorks files (the
+ * sparkfun parts of the corpus): the six bytes after the id are zero, with no FF FE FF marker and no empty string, so the
+ * double follows at e + 18, not e + 22. The double must be zero or a sensible magnitude, from a nanometer to a kilometer
+ * (meters or radians).
+ */
+export function olderParam(b: Uint8Array, e: number): boolean {
+  for (let k = 12; k < 18; k++) if (b[e + k] !== 0) return false;
+  const v = f64(b, e + 18);
+  return Number.isFinite(v) && (v === 0 || (Math.abs(v) > 1e-9 && Math.abs(v) < 1e3));
+}
+
 export function readTree(stream: Uint8Array, solid: SolidFaces | null, config: Uint8Array | null = null, keywords: Uint8Array | null = null): SwTree {
   const b = stream;
   const s = byteString(b);
@@ -328,6 +340,7 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null, config: U
       }
       let value: number | null = null;
       if (e + 30 <= b.length && b[e + 7] === 0x40 && u32(b, e + 8) === 0xffffffff && b[e + 16] === 0xff && b[e + 17] === 0xfe && b[e + 18] === 0xff) value = f64(b, e + 22);
+      else if (e + 26 <= b.length && b[e + 7] === 0x40 && u32(b, e + 8) === 0xffffffff && olderParam(b, e)) value = f64(b, e + 18);
       raw.push({ at: i, name, id: u32(b, e + 8), cls, ref: u16(b, i - 2) & 0x7fff, value, word: u16(b, e + 4) });
     }
   }
