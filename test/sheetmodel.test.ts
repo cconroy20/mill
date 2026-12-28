@@ -218,6 +218,40 @@ test("a corner where two flanges meet: both stop short of the corner, with a rel
   bad.eng.dispose();
 });
 
+test("a closed corner runs both flanges on until they meet, as a miter flange along the two edges does", () => {
+  const second = (o: object = {}): Feature => flange({ id: "ef2", name: "Edge Flange 2", edge: edge([-2, 20, 2], [1, 0, 0], 76), ...o });
+  const corner = (o: object = {}): Feature => ({ id: "co", type: "corner", name: "Corner 1", a: "ef", b: "ef2", relief: "tear", close: "closed", gap: 0, ...o }) as Feature;
+  const ref = build([...plate(), miter()]);
+  assert.deepEqual(ref.r.errors, {});
+  const { eng, r } = build([...plate(), flange(), second(), corner()]);
+  assert.deepEqual(r.errors, {});
+  assert.ok(r.valid);
+  assert.equal(checkMesh(r.mesh!).openEdges, 0);
+  near(r.volume, ref.r.volume, 1e-6);
+  near(r.bbox!.max[0], 40);
+  near(r.bbox!.max[1], 20);
+  // The flat holds the same seam as the miter flange's.
+  const flatVolume = (e: Engine): number => {
+    const flat = (e as any).buildSheetSolid((e as any).cache.at(-1).model, "x", true);
+    const v = R.measureVolume(flat.shape);
+    flat.shape.delete?.();
+    return v;
+  };
+  near(flatVolume(eng), flatVolume(ref.eng), 1e-6);
+  eng.dispose();
+  // A second flange that stops 10 short of the corner, with a bend relief there: the corner runs it on and fills the relief in.
+  const short = build([...plate(), flange(), second({ start: 10 }), corner()]);
+  assert.deepEqual(short.r.errors, {});
+  near(short.r.volume, ref.r.volume, 1e-6);
+  short.eng.dispose();
+  // A gap parts the two mitered ends: each flange loses a slab gap/2 thick at its end.
+  const gap = build([...plate(), flange(), second(), corner({ gap: 1 })]);
+  assert.deepEqual(gap.r.errors, {});
+  assert.ok(gap.r.volume < ref.r.volume - 1);
+  gap.eng.dispose();
+  ref.eng.dispose();
+});
+
 test("the sheet check: shop limits only where set, overlaps in the flat, and flanges that fold into the part", async () => {
   const hole = sketch([{ type: "circle", x: 33, y: 0, r: 1.5 }], "XY", "h");
   const cut: Feature = { id: "sc", type: "sheetcut", name: "Sheet Cut 1", sketch: "h" };

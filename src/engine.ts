@@ -3701,7 +3701,8 @@ export class Engine {
       const shapes = mb ? [flangeRect(mb)] : pn.shapes;
       let piece = named(unify(sketchDrawing(shapes).sketchOnPlane(makePlane(F)).extrude(-t)), pn.id, F, shapes);
       if (mb) for (const me of mb.miter!) piece = sub(piece, miterTool(mb, me));
-      for (const c of pn.clips) piece = sub(piece, regionTool(c, F));
+      // A clip left empty is a relief that a closed corner filled in.
+      for (const c of pn.clips) if (c.length) piece = sub(piece, regionTool(c, F));
       for (const c of model.cuts) piece = sub(piece, regionTool(c, F));
       acc = join(acc, piece);
     }

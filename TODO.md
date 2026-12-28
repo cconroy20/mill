@@ -2,10 +2,6 @@
 
 Work planned or under way on Mill, by area. An item leaves the list when the change is on main.
 
-## Sheet metal
-
-- An option on Corner that extends the two flanges until the corner closes.
-
 ## SolidWorks part import
 
 - Imported bodies. A part whose only feature is an imported body holds the geometry in a named Parasolid part. The stored solid of such a part is empty. A written design, waiting for review, reads that geometry as one exact import feature.

@@ -560,11 +560,11 @@ function cornerPanel(el: HTMLElement, f: Extract<Feature, { type: "corner" }>, m
     size.title = "The side of the square or the diameter of the circle. Zero takes the relief width of the sheet";
     el.append(size);
   }
-  const close = segField<"gap" | "overlap">("Close", [["gap", "Gap"], ["overlap", "Overlap"]], () => f.close, (v) => edit(() => (f.close = v)));
-  close.title = "Gap: both flanges stop short of the corner. Overlap: the first flange runs to the corner and the second stops short of it";
+  const close = segField<"gap" | "overlap" | "closed">("Close", [["gap", "Gap"], ["overlap", "Overlap"], ["closed", "Closed"]], () => f.close, (v) => edit(() => (f.close = v)));
+  close.title = "Gap: both flanges stop short of the corner. Overlap: the first flange runs to the corner and the second stops short of it. Closed: both flanges run on until they meet, mitered";
   el.append(close);
   const gap = numField("gap", "Gap", () => f.gap, set(f, "gap"), { min: 0, step: 0.1, slider: [0, 5] });
-  gap.title = "The clearance between the bend zones of the two flanges at the corner";
+  gap.title = f.close === "closed" ? "The clearance between the mitered ends of the two flanges" : "The clearance between the bend zones of the two flanges at the corner";
   el.append(gap);
 }
 

@@ -109,4 +109,22 @@ await step("Miter Flange on two picked edges makes both flanges and meets them a
   await shot("sheetmetal-4-miter");
 });
 
+await step("Corner set to Closed runs two edge flanges on until they meet, as the miter flange does", async () => {
+  const flange = (id, name, m, d, len) => ({ id, type: "edgeflange", name, edge: { m, d, type: "LINE", len }, angle: 90, length: 20, position: "inside" });
+  await open([...base, flange("ef", "Edge Flange 1", [40, 0, 2], [0, 1, 0], 40), flange("ef2", "Edge Flange 2", [-2, 20, 2], [1, 0, 0], 76),
+    { id: "co", type: "corner", name: "Corner 1", a: "ef", b: "ef2", relief: "tear", close: "gap", gap: 0 }]);
+  const gapVolume = await st("s.result.volume");
+  await page.evaluate(() => window.mill.actions.selectFeature("co")); await settle(300);
+  await page.locator("#inspector .seg button", { hasText: /^Closed$/ }).click();
+  await waitBuild();
+  assert.equal(await st("s.doc.features.find((f) => f.id === 'co').close"), "closed");
+  assert.deepEqual(await st("s.result.errors"), {});
+  assert.ok((await st("s.result.volume")) > gapVolume, "the flanges grow to close the corner");
+  near(await st("s.result.bbox.max[0]"), 40);
+  near(await st("s.result.bbox.max[1]"), 20);
+  // From outside the corner, where the two walls meet.
+  await page.evaluate(() => window.mill.viewer.setView({ dir: [1, 1, 0.6], target: [30, 10, 8], zoom: window.mill.viewer.camera.zoom * 1.6 }, false)); await settle(300);
+  await shot("sheetmetal-5-closed-corner");
+});
+
 await finish();

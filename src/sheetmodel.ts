@@ -62,8 +62,11 @@ export interface SBend {
   len: number;
   /** The inner radius of this bend where it is not the radius of the sheet (a hem). */
   r?: number;
-  /** For the bend of an edge flange: the straight length of the flange, the index of the clip it took from the parent, and how far in from the end of the parent the bend starts. */
-  flange?: { wall: number; clip?: number; d: number };
+  /**
+   * For the bend of an edge flange: the straight length of the flange, the index of the clip it took from the parent, how
+   * far in from the end of the parent the bend starts, and the indices of the bend reliefs it cut in the parent at its ends.
+   */
+  flange?: { wall: number; clip?: number; d: number; reliefs?: { end: "lo" | "hi"; clip: number }[] };
   /** Where the strip has material: only inside these shapes and outside these clips (a bend cut into a panel). */
   mask?: { shapes: Profile[]; clips: Profile[][] };
   /** Mitered ends of an edge flange: the flange stops at the vertical plane through the corner (see `addMiterFlange`). */
@@ -357,7 +360,7 @@ export function addEdgeFlange(m0: SheetModel, id: string, pick: { a: V3; b: V3 }
   // The probes beside each end of the flange, on the edge line just inside the panel, before the flange takes its part.
   const probe = (s: number): V2 => at2(at2(a, l, s), mm2, -tol);
   const rel = o.relief ?? m.set.relief;
-  const reliefs: Profile[][] = [];
+  const reliefs: { end: "lo" | "hi"; region: Profile[] }[] = [];
   const joinedUv = (o.joined ?? []).map((q) => planar(m.set, folds.get(pn.id)!, q)?.uv).filter((q): q is V2 => !!q);
   for (const end of [-1, 1] as const) {
     const edgeS = end < 0 ? s0 : s1;
@@ -368,9 +371,9 @@ export function addEdgeFlange(m0: SheetModel, id: string, pick: { a: V3; b: V3 }
     const sc = edgeS + (end * rel.width) / 2;
     const top = d + 1;
     if (rel.kind === "round") {
-      reliefs.push([{ type: "slot", x1: at2(at2(p, mm2, -rel.depth + rel.width / 2), l, sc)[0], y1: at2(at2(p, mm2, -rel.depth + rel.width / 2), l, sc)[1], x2: at2(at2(p, mm2, top), l, sc)[0], y2: at2(at2(p, mm2, top), l, sc)[1], r: rel.width / 2 }]);
+      reliefs.push({ end: end < 0 ? "lo" : "hi", region: [{ type: "slot", x1: at2(at2(p, mm2, -rel.depth + rel.width / 2), l, sc)[0], y1: at2(at2(p, mm2, -rel.depth + rel.width / 2), l, sc)[1], x2: at2(at2(p, mm2, top), l, sc)[0], y2: at2(at2(p, mm2, top), l, sc)[1], r: rel.width / 2 }] });
     } else {
-      reliefs.push([rectAlong(at2(at2(p, mm2, (top - rel.depth) / 2), l, sc), mm2, top + rel.depth, rel.width)]);
+      reliefs.push({ end: end < 0 ? "lo" : "hi", region: [rectAlong(at2(at2(p, mm2, (top - rel.depth) / 2), l, sc), mm2, top + rel.depth, rel.width)] });
     }
   }
   const sm = (s0 + s1) / 2;
@@ -379,10 +382,10 @@ export function addEdgeFlange(m0: SheetModel, id: string, pick: { a: V3; b: V3 }
     pn.clips.push([rectAlong(at2(at2(p, mm2, (d + 1) / 2), l, sm), mm2, d + 1, s1 - s0)]);
     clip = pn.clips.length - 1;
   }
-  for (const rg of reliefs) pn.clips.push(rg);
+  const reliefClips = reliefs.map((rg) => ({ end: rg.end, clip: pn.clips.push(rg.region) - 1 }));
   const child: SPanel = { id: `${id}.p`, shapes: [rectAlong(at2(at2(p, mm2, len + wall / 2), l, sm), mm2, wall, s1 - s0)], clips: [] };
   m.panels.push(child);
-  m.bends.push({ id: `${id}.b`, parent: pn.id, child: child.id, p, m: mm2, s0, s1, angle: alpha, up, len, ...(o.radius !== undefined ? { r: o.radius } : {}), flange: { wall, clip, d } });
+  m.bends.push({ id: `${id}.b`, parent: pn.id, child: child.id, p, m: mm2, s0, s1, angle: alpha, up, len, ...(o.radius !== undefined ? { r: o.radius } : {}), flange: { wall, clip, d, ...(reliefClips.length ? { reliefs: reliefClips } : {}) } });
   return m;
 }
 
@@ -408,17 +411,22 @@ export interface CornerOptions {
   relief: "rect" | "round" | "tear";
   /** Side of the square or diameter of the circle; the model's relief width when absent. */
   size?: number;
-  /** "gap": both flanges stop short of the corner. "overlap": the first runs to the corner, the second stops short. */
-  close: "gap" | "overlap";
-  /** The clearance (mm) between the bend zones of the two flanges at the corner. */
+  /**
+   * "gap": both flanges stop short of the corner. "overlap": the first runs to the corner, the second stops short.
+   * "closed": both flanges run on until they meet, mitered at the plane that halves the corner.
+   */
+  close: "gap" | "overlap" | "closed";
+  /** The clearance (mm) between the bend zones of the two flanges at the corner; for "closed", between the two mitered ends. */
   gap: number;
 }
 
 /**
  * A corner where two edge flanges of one panel meet. Each bend starts a distance d (see `bendInset`) in from the end of
  * its panel, so at the corner the bend zones can overlap in the flat. Each flange is shortened at the corner, if it is not
- * short enough already, so that the bend zones part by the clearance `gap`. A relief is cut in the panel where the two
- * bend lines cross.
+ * short enough already, so that the bend zones part by the clearance `gap`. A closed corner instead runs both flanges
+ * on, past the corner of the panel, until they meet at the vertical plane that halves the corner, as in a miter flange;
+ * `gap` then parts the two cut ends, and the bend reliefs at those ends of the flanges are filled in. A relief is cut in
+ * the panel where the two bend lines cross.
  */
 export function addCorner(m0: SheetModel, aId: string, bId: string, o: CornerOptions): SheetModel {
   const m = cloneModel(m0);
@@ -448,15 +456,19 @@ export function addCorner(m0: SheetModel, aId: string, bId: string, o: CornerOpt
   };
   const ea = shortOf(a, k.sa);
   const eb = shortOf(b, k.sb);
-  if (ea.e > a.flange.d + b.flange.d + 1e-6 + tolerance || eb.e > a.flange.d + b.flange.d + 1e-6 + tolerance) throw new Error("The flanges do not both reach the corner");
+  // A closed corner runs a flange that stops short on to the corner; the other closes keep the flanges as far as they reach.
+  if (o.close !== "closed" && (ea.e > a.flange.d + b.flange.d + 1e-6 + tolerance || eb.e > a.flange.d + b.flange.d + 1e-6 + tolerance)) throw new Error("The flanges do not both reach the corner");
   const trim = (bd: SBend, cur: { end: "lo" | "hi"; e: number }, need: number): void => {
     const by = Math.max(0, need - cur.e);
     if (by <= 1e-9) return;
     if (cur.end === "lo") setFlangeSpan(m, bd, bd.s0 + by, bd.s1);
     else setFlangeSpan(m, bd, bd.s0, bd.s1 - by);
   };
-  if (o.close === "gap") trim(a, ea, b.flange.d + o.gap);
-  trim(b, eb, a.flange.d + o.gap);
+  if (o.close === "closed") closeCorner(m, a, ea.end, b, eb.end, at2(edgeA, la, k.sa), o.gap);
+  else {
+    if (o.close === "gap") trim(a, ea, b.flange.d + o.gap);
+    trim(b, eb, a.flange.d + o.gap);
+  }
   const t2 = cross2(a.p, b.p);
   const tangentCorner = at2(a.p, la, t2.sa);
   const size = o.size ?? m.set.relief.width;
@@ -464,6 +476,44 @@ export function addCorner(m0: SheetModel, aId: string, bId: string, o: CornerOpt
   if (o.relief === "rect" && size > 0) pn.clips.push([rectAlong(tangentCorner, [1, 0], size, size)]);
   if (o.relief === "round" && size > 0) pn.clips.push([{ type: "circle", x: tangentCorner[0], y: tangentCorner[1], r: size / 2 }]);
   return m;
+}
+
+/**
+ * Runs the ends of two edge flanges near the corner C of their panel on until they meet at the vertical plane through C
+ * that halves the angle between the two edges, each cut back gap/2 from it. The bend reliefs at those ends are filled in.
+ */
+function closeCorner(m: SheetModel, a: SBend, endA: "lo" | "hi", b: SBend, endB: "lo" | "hi", C: V2, gap: number): void {
+  const la = left2(a.m);
+  const lb = left2(b.m);
+  // The directions along the two edges from the corner into the flanges.
+  const dirA: V2 = endA === "lo" ? la : [-la[0], -la[1]];
+  const dirB: V2 = endB === "lo" ? lb : [-lb[0], -lb[1]];
+  const sum: V2 = [dirA[0] + dirB[0], dirA[1] + dirB[1]];
+  const sl = Math.hypot(sum[0], sum[1]);
+  if (sl < 1e-6) throw new Error("The two flanges are on edges in one line, which do not meet at a corner");
+  const bis: V2 = [sum[0] / sl, sum[1] / sl];
+  const tol = 0.01 * (1 + m.set.t);
+  if (!inLoops(loopsOf(panelOf(m, a.parent).shapes), at2(C, bis, 10 * tol))) throw new Error("A closed corner needs a corner that points out of the sheet: at a reflex corner the two flanges would unfold on top of each other in the flat. Use Gap or Overlap");
+  if (a.miter?.some((e) => e.end === endA) || b.miter?.some((e) => e.end === endB)) throw new Error("A flange already ends in a miter at this corner");
+  const pv = left2(bis);
+  const nuA: V2 = dot2(pv, dirB) > 0 ? pv : [-pv[0], -pv[1]];
+  const nuB: V2 = [-nuA[0], -nuA[1]];
+  (a.miter ??= []).push({ end: endA, c: at2(C, nuA, -gap / 2), nu: nuA });
+  (b.miter ??= []).push({ end: endB, c: at2(C, nuB, -gap / 2), nu: nuB });
+  const parent = panelOf(m, a.parent);
+  // Half the angle of the corner. Past the edge line, the plane of the miter runs out of the sheet at this angle to the edge.
+  const cotHalf = 1 / Math.tan(Math.acos(Math.min(1, dot2(dirA, bis))));
+  for (const [bd, end] of [[a, endA], [b, endB]] as const) {
+    for (const rl of bd.flange!.reliefs ?? []) if (rl.end === end) parent.clips[rl.clip] = [];
+    // The folded wall and bend are cut from the span of the flange, so the span runs past the corner as far as the
+    // outer face of the flange, h out from the edge line, still lies on the near side of the plane.
+    const h = Math.max(0, planOffset(m.set, bd, bd.len), planOffset(m.set, bd, bd.len + bd.flange!.wall)) + m.set.t - bd.flange!.d;
+    const sC = dot2(sub2(C, bd.p), left2(bd.m));
+    const past = h * cotHalf + tol;
+    if (end === "lo") setFlangeSpan(m, bd, Math.min(bd.s0, sC - past), bd.s1);
+    else setFlangeSpan(m, bd, bd.s0, Math.max(bd.s1, sC + past));
+    applyMiter(m, bd, bd.s0, bd.s1);
+  }
 }
 
 // ---------- the miter flange ----------

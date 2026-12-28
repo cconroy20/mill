@@ -423,8 +423,9 @@ export interface JogFeature extends FeatureBase {
 /**
  * A corner where two edge flanges `a` and `b` (ids of edge flange features) of one panel meet. Each flange is shortened
  * at the corner so that the bend zones of the two do not overlap in the flat, `gap` apart. "gap" shortens both
- * flanges; "overlap" lets `a` run to the corner and shortens `b`. `relief` cuts a square or a circle of `size` in the
- * panel at the corner, or none (a tear).
+ * flanges; "overlap" lets `a` run to the corner and shortens `b`; "closed" runs both on until they meet, mitered at the
+ * plane that halves the corner, `gap` apart. `relief` cuts a square or a circle of `size` in the panel at the corner,
+ * or none (a tear).
  */
 export interface CornerFeature extends FeatureBase {
   type: "corner";
@@ -432,7 +433,7 @@ export interface CornerFeature extends FeatureBase {
   b: string;
   relief: "rect" | "round" | "tear";
   size?: number;
-  close: "gap" | "overlap";
+  close: "gap" | "overlap" | "closed";
   gap: number;
 }
 

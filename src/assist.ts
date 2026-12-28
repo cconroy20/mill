@@ -80,7 +80,7 @@ hem: {"id","name","type":"hem","edge":{...as for edgeflange},"kind":"closed"|"op
   The edge of a sheet folded back flat against the panel; "length" is the straight part past the bend, "gap" the room of an open hem.
 jog: {"id","name","type":"jog","sketch":sketchId,"angle":deg,"side":1|-1,"offset":mm}
   Two opposite bends along the first line of the sketch, which move the part beyond the line "offset" mm up or down.
-corner: {"id","name","type":"corner","a":edgeFlangeId,"b":edgeFlangeId,"relief":"rect"|"round"|"tear","size"?:mm,"close":"gap"|"overlap","gap":mm}
+corner: {"id","name","type":"corner","a":edgeFlangeId,"b":edgeFlangeId,"relief":"rect"|"round"|"tear","size"?:mm,"close":"gap"|"overlap"|"closed","gap":mm}
   A corner where the two edge flanges meet: each is shortened at the corner so that the bend zones do not overlap, and a relief is cut in the panel.
 sheetcut: {"id","name","type":"sheetcut","sketch":sketchId}
   The closed shapes of the sketch, drawn on a flat face of the sheet, cut through the sheet square to the face and laid on the flat sheet.
