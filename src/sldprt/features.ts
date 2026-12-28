@@ -322,6 +322,15 @@ export function profilesOf(sk: SwSketch, sw: SwFrame, mill: Frame, swept: Set<nu
       .filter((g) => g.a !== g.b && placed(g.a) && placed(g.b) && (g.kind === "line" || placed(g.c)));
     let closed = kept.length ? closeGaps(kept, others, pt) ?? closeGaps(kept, [...others, ...guides], pt) : null;
     if (!closed && kept.length) {
+      // Construction lines that close the regions the drawn lines leave open (the walls of notches drawn from the edge
+      // of the part, where the lines along the edge run on past the notch): the regions are the loops of the drawn and
+      // construction lines together, and the stubs that run on bound none.
+      const loops = prune([...kept, ...guides]);
+      if (loops.length && loops.some((g) => guides.includes(g)) && ![...degrees(loops).values()].some((d) => d > 2)) closed = loops;
+    }
+    // Lines of which none swept a face of the stored solid, in a feature that swept faces elsewhere (its circles), cut
+    // nothing, and nothing closes them.
+    if (!closed && kept.length && (!swept.size || kept.some((g) => swept.has(g.id)))) {
       // Last of all, short gaps between loose ends close with straight lines: the records of the edges there point at
       // points the sketch no longer holds. A gap may be at most a quarter of the outline.
       const len = (a: number, b: number) => Math.hypot(pt(a)[0] - pt(b)[0], pt(a)[1] - pt(b)[1]);

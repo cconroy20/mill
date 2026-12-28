@@ -389,6 +389,56 @@ test("a profile of an open notch is closed along the edge of the part", () => {
   assert.deepEqual(p.pts.map((q: any) => [q.x, q.y]).sort(), [[0, -1], [0, 1], [10, -1], [10, 1]]);
 });
 
+// Two notches drawn from the edge: the line along the edge runs on past each notch, and a construction line is the
+// wall that closes it. The notches are the loops of the drawn and construction lines; the stubs along the edge are not.
+test("construction walls close notches whose edge lines run on past them", () => {
+  const sk: SwSketch = {
+    name: "Sketch7",
+    id: 1,
+    points: [[-10, 0], [-6, 0], [-1, 0], [-1, 4], [-6, 4], [1, 0], [6, 0], [10, 0], [6, 4], [1, 4]],
+    segments: [
+      { kind: "line", id: 1, a: 0, b: 1, construction: false },
+      { kind: "line", id: 2, a: 1, b: 2, construction: false },
+      { kind: "line", id: 3, a: 2, b: 3, construction: false },
+      { kind: "line", id: 4, a: 3, b: 4, construction: false },
+      { kind: "line", id: 5, a: 1, b: 4, construction: true },
+      { kind: "line", id: 6, a: 5, b: 6, construction: false },
+      { kind: "line", id: 7, a: 6, b: 7, construction: false },
+      { kind: "line", id: 8, a: 5, b: 9, construction: false },
+      { kind: "line", id: 9, a: 9, b: 8, construction: false },
+      { kind: "line", id: 10, a: 6, b: 8, construction: true },
+    ],
+    on: null,
+  };
+  const frame = { x: [1, 0, 0], y: [0, 1, 0], n: [0, 0, 1], o: [0, 0, 0] } as any;
+  const { profiles } = profilesOf(sk, frame, frameOf({ kind: "base", name: "XY" }), new Set([2, 3, 4, 6, 8, 9]));
+  assert.equal(profiles.length, 1);
+  const p = profiles[0] as any;
+  // Two rectangles of four sides, with no side along the stubs (ids 1 and 7) and no diagonal bridge.
+  assert.equal(p.segs.length, 8);
+  assert.ok(!p.segs.some((g: any) => g.id === 1 || g.id === 7));
+  const at = (id: number) => p.pts.find((q: any) => q.id === id);
+  for (const g of p.segs) assert.ok([at(g.a).x - at(g.b).x, at(g.a).y - at(g.b).y].some((d) => Math.abs(d) < 1e-9), `side ${g.id} is not axis-aligned`);
+});
+
+// Lines that swept no face of the stored solid, in a feature whose circles did, cut nothing: no bridge closes them.
+test("open lines that swept no face are not bridged when the feature swept faces elsewhere", () => {
+  // Four L-shaped chains of two lines, and a circle at the end of each; the gap of a chain is short beside the whole.
+  const points: [number, number][] = [];
+  const segments: SwSketch["segments"] = [];
+  for (let k = 0; k < 4; k++) {
+    const x = 30 * k, i = points.length;
+    points.push([x, 0], [x, -3], [x - 8, -3], [x - 8, -3]);
+    segments.push({ kind: "line", id: 3 * k + 1, a: i, b: i + 1, construction: false }, { kind: "line", id: 3 * k + 2, a: i + 1, b: i + 2, construction: false }, { kind: "arc", id: 3 * k + 3, a: i + 3, b: i + 3, c: i + 2, ccw: true, construction: false });
+  }
+  const sk: SwSketch = { name: "Sketch15", id: 1, points, segments, on: null };
+  const frame = { x: [1, 0, 0], y: [0, 1, 0], n: [0, 0, 1], o: [0, 0, 0] } as any;
+  const bridged = profilesOf(sk, frame, frameOf({ kind: "base", name: "XY" }), new Set());
+  assert.ok(bridged.profiles.some((q) => q.type === "path"));
+  const { profiles } = profilesOf(sk, frame, frameOf({ kind: "base", name: "XY" }), new Set([3, 6, 9, 12]));
+  assert.deepEqual(profiles.map((q) => q.type), ["circle", "circle", "circle", "circle"]);
+});
+
 test("the suppressed flag is read after the objects that a feature holds", () => {
   // A node record: tag byte, 80 FF FE FF, name length and name, eight bytes, the node id and time, then a string,
   // six zero bytes, the count of objects held and the objects, a u32 and the flag.
