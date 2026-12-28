@@ -2285,13 +2285,14 @@ export class FeatureImporter {
 
   /**
    * The profile `id` as a hole in a larger rectangle (the cut of what lies outside the outline), when the one outline
-   * of the profile spans the whole section of the part in its plane; null otherwise. The new profile is added to the
+   * of the profile spans the whole section of the part in its plane (or with `within`, whatever its size, and a circle
+   * too: a chamfer of a hex nut); null otherwise. The new profile is added to the
    * document.
    */
-  private outsideOf(id: string): string | null {
+  private outsideOf(id: string, within = false): string | null {
     const sk = this.doc.find((g) => g.id === id) as SketchFeature | undefined;
     const body = this.eng.body;
-    if (!sk || !body || sk.profiles.length !== 1 || sk.profiles[0].type !== "path") return null;
+    if (!sk || !body || sk.profiles.length !== 1 || !(sk.profiles[0].type === "path" || (within && sk.profiles[0].type === "circle"))) return null;
     const fr = this.frameOf(sk.plane);
     const [lo, hi] = body.boundingBox.bounds as [V3, V3];
     const box = [Infinity, -Infinity, Infinity, -Infinity];
@@ -2303,16 +2304,50 @@ export class FeatureImporter {
           box[0] = Math.min(box[0], a); box[1] = Math.max(box[1], a); box[2] = Math.min(box[2], b); box[3] = Math.max(box[3], b);
         }
     const path = sk.profiles[0];
-    const xs = path.pts.map((q) => q.x), ys = path.pts.map((q) => q.y);
+    const xs = path.type === "circle" ? [path.x - path.r, path.x + path.r] : path.type === "path" ? path.pts.map((q) => q.x) : [];
+    const ys = path.type === "circle" ? [path.y - path.r, path.y + path.r] : path.type === "path" ? path.pts.map((q) => q.y) : [];
     const w = box[1] - box[0], h = box[3] - box[2];
     const tol = 1e-6 * (1 + Math.max(w, h));
-    if (Math.min(...xs) > box[0] + tol || Math.max(...xs) < box[1] - tol || Math.min(...ys) > box[2] + tol || Math.max(...ys) < box[3] - tol) return null;
+    if (!within && (Math.min(...xs) > box[0] + tol || Math.max(...xs) < box[1] - tol || Math.min(...ys) > box[2] + tol || Math.max(...ys) < box[3] - tol)) return null;
     const pad = 0.1 * Math.max(w, h) + 1;
     const rect: Profile = { type: "rect", x: (box[0] + box[1]) / 2, y: (box[2] + box[3]) / 2, w: w + 2 * pad, h: h + 2 * pad };
     let out = `${id}o`;
     while (this.doc.some((g) => g.id === out)) out += "o";
     this.doc.push({ ...sk, id: out, name: `${sk.name} outside`, profiles: [rect, path] });
     return out;
+  }
+
+  /**
+   * True when the one circle of sketch `id` is full of material, in the part and in the stored solid alike, next to its
+   * plane (a ring just inside the circle, a hair to either side): a cut of the inside of the circle would take what the
+   * stored solid keeps. No boolean is run, so it is cheap on a part where booleans run away.
+   */
+  private holdsMaterial(id: string): boolean {
+    const sk = this.doc.find((g) => g.id === id) as SketchFeature | undefined;
+    const c = sk?.profiles.length === 1 ? sk.profiles[0] : null;
+    if (!sk || !c || c.type !== "circle" || !this.eng.body || !this.target) return false;
+    const fr = this.frameOf(sk.plane);
+    // The distance to a solid is zero inside it; the distance to a compound of solids is not.
+    const solidsOf = (shape: any): any[] => [...R.iterTopo(shape.wrapped, "solid")].map((x: any) => R.cast(x));
+    const inPart = solidsOf(this.eng.body);
+    const inStored = solidsOf(this.target);
+    const inside = (q: V3, solids: any[]): boolean => {
+      const pt = K.vertex(q);
+      try {
+        return solids.some((s) => (K.distance(pt, s)?.distance ?? Infinity) < 1e-9);
+      } finally {
+        pt.delete?.();
+      }
+    };
+    const eps = 1e-3 * Math.max(1, c.r);
+    let held = true;
+    for (let k = 0; k < 6 && held; k++) {
+      const a = (k * Math.PI) / 3 + 0.3;
+      const base = add(fr.o, add(scale(fr.x, c.x + 0.97 * c.r * Math.cos(a)), scale(fr.y, c.y + 0.97 * c.r * Math.sin(a))));
+      held = [eps, -eps].some((d) => { const q = add(base, scale(fr.n, d)); return inside(q, inPart) && inside(q, inStored); });
+    }
+    for (const x of [...inPart, ...inStored]) x.delete?.();
+    return held;
   }
 
   /** For the log: the direction of an extrude along the normal of the SolidWorks sketch. */
@@ -2570,13 +2605,27 @@ export class FeatureImporter {
     // (a cut that says so in its end condition is built so, above).
     // The outline as read stands unless it takes a good deal from inside the stored solid.
     let outside = kind === "cut" && !isThin && !f.end?.outside && use.length === 1 && versions.length ? this.outsideOf(use[0].id) : null;
+    // An outline that does not span the part (the circle of a chamfer on a hex nut, drafted) is taken to leave what lies
+    // outside it when cutting its inside only takes from the stored solid.
+    let within = false;
+    if (!outside && kind === "cut" && !isThin && !f.end?.outside && use.length === 1 && versions.length && taper && this.holdsMaterial(use[0].id)) within = !!(outside = this.outsideOf(use[0].id, true));
     if (outside) {
-      const t = this.trial(versions[0], false);
+      const t = within ? null : this.trial(versions[0], false);
       const before = versions.length;
-      if (t && t.wrong > 1e-2 * this.vt) this.versionsOf(f, kind, outside, two, "outside the outline, ", versions);
+      if (within || (t && t.wrong > 1e-2 * this.vt)) this.versionsOf(f, kind, outside, two, "outside the outline, ", versions);
       if (versions.length === before) {
         this.doc.splice(this.doc.findIndex((g) => g.id === outside), 1);
         outside = null;
+      } else if (within) {
+        // The kept region narrows toward the far end, or widens: the faces of the part cannot be drafted afterward (see above).
+        const deg = (Math.abs(taper) * 180) / Math.PI;
+        // The inside of the circle holds material the stored solid keeps: the versions that cut it are out.
+        const made = versions.splice(0).slice(before);
+        for (const v of made) {
+          const e = v.feature as ExtrudeFeature;
+          if (e.throughAll || e.upToNext || e.upToFace || e.symmetric || e.distance2 !== undefined || e.along) versions.push(v);
+          else for (const t2 of [deg, -deg]) versions.push({ ...v, label: `${v.label}, tapered ${t2.toPrecision(6)} degrees`, feature: { ...e, taper: t2 } });
+        }
       }
     }
     for (const m of made) if (this.doc.some((g) => g.id === m.id)) sketches.push(m.id);
@@ -3795,7 +3844,8 @@ export class FeatureImporter {
       }
     // A record that names no plane (the reference is not read): each base plane is a version for the first copy, and the
     // stored solid decides; the rest follow the plane it chose.
-    let planes: ("XY" | "XZ" | "YZ")[] = f.refs.length ? [this.mirrorPlane(f)] : ["YZ", "XZ", "XY"];
+    const about = f.refs.length ? this.mirrorPlane(f) : null;
+    let planes: ("XY" | "XZ" | "YZ")[] = about ? [about.plane] : ["YZ", "XZ", "XY"];
     let plane = planes[0];
     let k = 0;
     const copies = new Map<number, string>();
@@ -3811,7 +3861,7 @@ export class FeatureImporter {
       }
       const id = k ? `sw${f.record.id}_${k}` : `sw${f.record.id}`;
       const name = k ? `${f.record.name} (${k + 1})` : f.record.name;
-      this.choose(f, "mirror", planes.map((pl) => ({ label: `${name} about ${pl}`, feature: { id, name, type: "mirror", plane: pl, source } as Feature })), "both");
+      this.choose(f, "mirror", planes.map((pl) => ({ label: `${name} about ${pl}`, feature: { id, name, type: "mirror", plane: pl, source, ...(about?.datum ? { datum: about.datum } : {}) } as Feature })), "both");
       const made = this.doc.find((g) => g.id === id) as { plane?: "XY" | "XZ" | "YZ" } | undefined;
       if (made?.plane) plane = made.plane;
       planes = [plane];
@@ -3857,15 +3907,26 @@ export class FeatureImporter {
     }
   }
 
-  /** The base plane of a mirror: one through the origin. */
-  private mirrorPlane(f: SwFeature): "XY" | "XZ" | "YZ" {
+  /**
+   * The base plane of a mirror, and for a plane that is parallel to it but not through the origin the reference plane
+   * (`datum`) that the mirror is made about, added to the document once.
+   */
+  private mirrorPlane(f: SwFeature): { plane: "XY" | "XZ" | "YZ"; datum?: string } {
     // Front Plane has the model axes and stores no frame.
     const frames = f.refs.map((r) => this.tree.planes.get(r)).map((p) => p?.frame ?? (p?.front ? { ...MODEL, o: [0, 0, 0] as V3 } : null));
     const frame = frames.find((x) => x);
     if (!frame) throw new Fail("The plane of the mirror is not read yet");
     const base = basePlaneOf(frame);
-    if (!base || base.kind !== "base" || Math.abs(base.offset ?? 0) > 1e-6) throw new Fail("A mirror in a plane that is not through the origin is not read yet");
-    return base.name;
+    if (!base || base.kind !== "base") throw new Fail("A mirror in a plane that is not square to an axis is not read yet");
+    const offset = base.offset ?? 0;
+    if (Math.abs(offset) <= 1e-6) return { plane: base.name };
+    const id = `sw${f.record.id}p`;
+    if (!this.doc.some((g) => g.id === id)) {
+      this.doc.push({ id, name: `${f.record.name} plane`, type: "plane", from: { kind: "base", name: base.name }, angle: 0, offset });
+      this.datums[id] = this.frameOf({ kind: "base", name: base.name, offset });
+      this.notes.push(`${f.record.name}: the ${base.name} plane moved ${offset.toPrecision(6)} mm`);
+    }
+    return { plane: base.name, datum: id };
   }
 
   /**
@@ -3875,14 +3936,15 @@ export class FeatureImporter {
   private bodyMirror(f: SwFeature): void {
     const L = f.bodies!;
     // A record that names no plane (the reference is not read): each base plane is a version, and the stored solid decides.
-    const planes: ("XY" | "XZ" | "YZ")[] = f.refs.length ? [this.mirrorPlane(f)] : ["YZ", "XZ", "XY"];
+    const about = f.refs.length ? this.mirrorPlane(f) : null;
+    const planes: ("XY" | "XZ" | "YZ")[] = about ? [about.plane] : ["YZ", "XZ", "XY"];
     const bodies = L.tags.map((t) => {
       const of = L.pairs!.find(([copy]) => copy === t)?.[1];
       return of === undefined ? undefined : this.swTag.get(of);
     });
     if (!bodies.every((b): b is string => !!b)) throw new Fail("The bodies that the mirror copies are not known");
     const id = `sw${f.record.id}`;
-    const versions: Version[] = planes.map((plane) => ({ label: `${bodies.length === 1 ? "a body" : `${bodies.length} bodies`} about ${plane}`, feature: { id, name: f.record.name, type: "mirror", plane, bodies } as Feature }));
+    const versions: Version[] = planes.map((plane) => ({ label: `${bodies.length === 1 ? "a body" : `${bodies.length} bodies`} about ${plane}`, feature: { id, name: f.record.name, type: "mirror", plane, bodies, ...(about?.datum ? { datum: about.datum } : {}) } as Feature }));
     this.choose(f, "mirror", versions, "both");
     this.made.set(f.record.id, { id, kind: "other", mirror: true, copies: new Map() });
   }
