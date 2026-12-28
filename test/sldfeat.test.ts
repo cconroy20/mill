@@ -479,3 +479,20 @@ test("a dowel pin made of one imported body opens as one import feature of the s
   assert.ok(Math.abs(R.measureVolume(eng.body) - r.target) < 1e-6 * r.target);
   eng.dispose();
 });
+
+test("the end condition of a cut says whether it takes the material outside the profile", async () => {
+  const { readEndSpecs } = await import("../src/sldprt/tree.ts");
+  const u32 = (v: number) => [v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255];
+  // The moEndSpec_c class name, then the data: 00 00, one flag, the outside flag, the reverse flag, a zero word, the
+  // end condition, and the tag of the next object. The data of the second cut are read by the tag the cuts share.
+  const data = (outside: number, reverse: number, end: number) => [0, 0, ...u32(1), ...u32(outside), ...u32(reverse), 0, 0, ...u32(end), ...u32(0), 0x80, 0x80];
+  const def = [...Buffer.from("\xff\xff\x01\x00\x0b\x00moEndSpec_c", "latin1")];
+  const b = new Uint8Array([...def, ...data(1, 0, 0), ...data(0, 1, 1)]);
+  const s = Buffer.from(b).toString("latin1");
+  const at = def.length + 26;
+  const first = { record: { cls: "moCut_c", name: "Cut-Extrude1" }, span: [0, at], params: {}, sketches: [], refs: [] } as any;
+  const second = { record: { cls: "moCut_c", name: "Cut-Extrude2" }, span: [at - 2, b.length], params: {}, sketches: [], refs: [] } as any;
+  readEndSpecs(b, s, [first, second]);
+  assert.deepEqual(first.end, { type: 0, reverse: false, outside: true });
+  assert.deepEqual(second.end, { type: 1, reverse: true }, "an ordinary cut does not take the outside");
+});

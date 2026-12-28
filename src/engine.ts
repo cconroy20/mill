@@ -1176,6 +1176,50 @@ export class Engine {
     return dist(a, b) || 100;
   }
 
+  /**
+   * The cut tool of a cut that removes the outside of its profile: a slab over the same depth as `prism`, wider than the
+   * part and the prism on every side, less the prism. The prism is freed.
+   */
+  private outsideOfPrism(prism: any, frame: Frame, plane: any, distance: number, dir: V3 | undefined, body: any | null): any {
+    const [pa, pb] = boundsOf(prism);
+    const [ba, bb] = body ? boundsOf(body) : [pa, pb];
+    const lo: V3 = [Math.min(pa[0], ba[0]), Math.min(pa[1], ba[1]), Math.min(pa[2], ba[2])];
+    const hi: V3 = [Math.max(pb[0], bb[0]), Math.max(pb[1], bb[1]), Math.max(pb[2], bb[2])];
+    // A margin keeps the walls of the slab clear of the part.
+    const m = 0.1 * dist(lo, hi) + 1;
+    let x0 = Infinity;
+    let x1 = -Infinity;
+    let y0 = Infinity;
+    let y1 = -Infinity;
+    for (const x of [lo[0], hi[0]]) for (const y of [lo[1], hi[1]]) for (const z of [lo[2], hi[2]]) {
+      const q = sub([x, y, z], frame.o);
+      const a = dot(q, frame.x);
+      const b = dot(q, frame.y);
+      x0 = Math.min(x0, a);
+      x1 = Math.max(x1, a);
+      y0 = Math.min(y0, b);
+      y1 = Math.max(y1, b);
+    }
+    const corners: V2[] = [[x0 - m, y0 - m], [x1 + m, y0 - m], [x1 + m, y1 + m], [x0 - m, y1 + m]];
+    const drawing = profileDrawing({ type: "poly", pts: corners });
+    const face = drawing.sketchOnPlane(plane);
+    let slab: any;
+    try {
+      slab = unify(K.extrude(face, distance, dir));
+    } finally {
+      freeSketch(null, drawing, face);
+    }
+    try {
+      const { shape, history } = K.boolean(slab, prism, "cut");
+      history.dispose();
+      if (!R.isShape3D(shape)) throw new Error("The profile does not leave a shape to cut away outside it");
+      return shape;
+    } finally {
+      slab.delete?.();
+      prism.delete?.();
+    }
+  }
+
   /** The prism of a sketch, with the numbers that name its faces. */
   private buildSketchSolid(f: ExtrudeFeature, sk: SketchFeature, frame: Frame, body: any | null, reach?: number): { shape: any; origin: V3; height: number; dir: V3 } {
     const sign = (f.op === "cut" ? -1 : 1) * (f.flip ? -1 : 1);
@@ -1222,7 +1266,9 @@ export class Engine {
     if (thin && f.taper) throw new Error("A taper does not combine with a thin wall. Turn one off");
     if (thin) shape = fusedPrism(thin, plane, sign * total, f.along ? { extrusionDirection: u } : {});
     else if (f.taper) {
-      if (f.along || f.symmetric || f.distance2 !== undefined || f.throughAll || f.upToNext || f.upToFace || reach) throw new Error("A taper needs a blind End, one direction and the direction of the profile normal");
+      // A cut of the outside of its profile can be drafted through all: the kept region leans over the length of the cut.
+      const through = f.op === "cut" && !!f.outside && !!f.throughAll && !f.upToNext;
+      if (f.along || f.symmetric || f.distance2 !== undefined || (f.throughAll && !through) || f.upToNext || f.upToFace || reach) throw new Error("A taper needs a blind End, one direction and the direction of the profile normal");
       if (!(Math.abs(f.taper) < 90)) throw new Error("The taper must be between -90 and 90 degrees");
       const parts: any[] = Array.isArray((sketch as any).sketches) ? (sketch as any).sketches : [sketch];
       const step: V3 = scale(frame.n, sign * total);
@@ -1234,6 +1280,7 @@ export class Engine {
       }
       shape = unify(out);
     } else shape = unify(K.extrude(sketch, sign * total, f.along ? u : undefined));
+    if (f.outside && f.op === "cut" && !thin) shape = this.outsideOfPrism(shape, frame, plane, sign * total, f.along ? u : undefined, body);
     freeSketch(plane, drawing, sketch);
     // The height is measured along the normal: the end cap lies that far from the start.
     return { shape, origin, height: sign * total * dot(u, frame.n), dir: scale(u, sign) };

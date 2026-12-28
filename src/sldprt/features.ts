@@ -1523,10 +1523,19 @@ export class FeatureImporter {
     // frame puts the lines and arcs of the sketch on the walls that the feature made from them.
     const near = sk.near;
     const onFace = (sw: SwFrame) => (this.last ?? this.build()).faces.some((g) => g.planar && Math.abs(Math.abs(dot(g.n, sw.n)) - 1) < 1e-9 && Math.abs(dot(sub(g.c, sw.o), sw.n)) < 1e-6 * (1 + Math.hypot(...g.c)));
-    if (near && !this.farFrames.has(sk) && onFace(near) && this.wallsFit(sk, f, near)) {
-      sk.on = { kind: "frame", frame: near };
-      this.notes.push(`${sk.name}: placed by the frame that follows the reference to a face. This puts the lines on the walls of the feature`);
-      return this.sketch(sk, f.record.id);
+    if (near && !this.farFrames.has(sk) && onFace(near)) {
+      // The axes of the frame can lie a quarter turn or a half turn off the axes of the sketch (a hexagon looks the same
+      // under a half turn, and only the walls that the features made from its lines tell the turns apart).
+      const turned = (q: number): SwFrame => {
+        const c = Math.round(Math.cos(q)), n = Math.round(Math.sin(q));
+        return { ...near, x: add(scale(near.x, c), scale(near.y, n)), y: add(scale(near.y, c), scale(near.x, -n)) };
+      };
+      const frame = [near, turned(Math.PI), turned(Math.PI / 2), turned(-Math.PI / 2)].find((fr) => this.wallsFit(sk, f, fr));
+      if (frame) {
+        sk.on = { kind: "frame", frame };
+        this.notes.push(`${sk.name}: placed by the frame that follows the reference to a face${frame === near ? "" : ", turned about the normal"}. This puts the lines on the walls of the feature`);
+        return this.sketch(sk, f.record.id);
+      }
     }
     try {
       return this.contour(sk, f);
@@ -2510,9 +2519,21 @@ export class FeatureImporter {
       sides = m.sides;
       this.versionsOf(f, kind, sketch, two, m.cand.label ? m.cand.label + ", " : "", versions);
     }
-    // A cut whose one outline spans the whole section of the part: SolidWorks can have cut what lies outside the outline.
+    // A drafted cut of the outside of its profile is tapered as it is made: the draft of its sides afterward would lean the
+    // faces of the part, not the profile. The kept region narrows toward the far end, or widens (the stored solid settles which).
+    if (kind === "cut" && f.end?.outside && taper) {
+      const deg = (Math.abs(taper) * 180) / Math.PI;
+      const blind = versions.splice(0);
+      for (const v of blind) {
+        const e = v.feature as ExtrudeFeature;
+        if ((e.throughAll && e.upToNext) || e.upToFace || e.symmetric || e.distance2 !== undefined || e.along) versions.push(v);
+        else for (const t of [deg, -deg]) versions.push({ ...v, label: `${v.label}, tapered ${t.toPrecision(6)} degrees`, feature: { ...e, taper: t } });
+      }
+    }
+    // A cut whose one outline spans the whole section of the part: SolidWorks can have cut what lies outside the outline
+    // (a cut that says so in its end condition is built so, above).
     // The outline as read stands unless it takes a good deal from inside the stored solid.
-    let outside = kind === "cut" && !isThin && use.length === 1 && versions.length ? this.outsideOf(use[0].id) : null;
+    let outside = kind === "cut" && !isThin && !f.end?.outside && use.length === 1 && versions.length ? this.outsideOf(use[0].id) : null;
     if (outside) {
       const t = this.trial(versions[0], false);
       const before = versions.length;
@@ -3021,9 +3042,12 @@ export class FeatureImporter {
     const d1 = f.params.D1 !== undefined ? f.params.D1 * 1000 : this.capDepth(f, sketch);
     const id = `sw${f.record.id}`;
     const along = this.alongOf(f);
-    const base = { id, name: f.record.name, type: "extrude" as const, sketch, op: kind === "cut" ? ("cut" as const) : ("add" as const), ...(along ? { along } : {}) };
+    const base = { id, name: f.record.name, type: "extrude" as const, sketch, op: kind === "cut" ? ("cut" as const) : ("add" as const), ...(along ? { along } : {}), ...(kind === "cut" && f.end?.outside ? { outside: true } : {}) };
     // A boss with neither a depth nor an end condition in its record (the thumb-screw heads) is a blind boss of unknown depth.
-    const end = f.end ?? (kind === "extrude" && !two && f.params.D1 === undefined ? ({ type: 0, reverse: false } as NonNullable<SwFeature["end"]>) : undefined);
+    const end0 = f.end ?? (kind === "extrude" && !two && f.params.D1 === undefined ? ({ type: 0, reverse: false } as NonNullable<SwFeature["end"]>) : undefined);
+    // The direction of a cut that takes the outside of its profile is the other way about: the valve cuts that chamfer the
+    // two ends of its hex run from each end into the hex, one with the reverse flag and one without.
+    const end = end0 && kind === "cut" && end0.outside ? { ...end0, reverse: !end0.reverse } : end0;
     let up: Version | null = null;
     if (end && !two) {
       // The direction: a boss runs along the normal of the SolidWorks sketch, a cut against it, unless reversed. Mill
@@ -3107,6 +3131,8 @@ export class FeatureImporter {
         if (end.type === 2) versions.push({ label: `${why}up to next`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, upToNext: true, ...dir } });
         if (end.type === 2 && d1 > 0) versions.push({ label: `${why}up to next, ${d1} mm`, feature: { ...base, distance: d1, ...dir } });
         versions.push({ label: `${why}through all`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, ...dir } });
+        // The stored solid settles the side if the reverse flag of a cut of the outside reads the other way about.
+        if (end.type === 1 && f.end?.outside) versions.push({ label: `${why}through all, reversed`, feature: { ...base, distance: Math.max(d1, 1), throughAll: true, ...(flip ? {} : { flip: true }) }, other: true });
       } else if (end.type >= 2 && end.type <= 7 && d1 > 0) {
         // A boss with no depth in the record whose caps lie the same distance on either side of its profile plane ran up
         // to a vertex, surface or body both ways.

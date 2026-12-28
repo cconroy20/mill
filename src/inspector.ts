@@ -239,7 +239,12 @@ function extrudePanel(el: HTMLElement, f: Extract<Feature, { type: "extrude" }>,
     if (f.distance2 !== undefined && !(f.op === "add" && f.upToNext2)) el.append(numField("distance2", "Distance 2", () => f.distance2 ?? 0, set(f, "distance2"), { min: 0.001, slider: lengthSlider(f.distance2) }));
   }
   thinFields(el, f);
-  if (blind && f.distance2 === undefined && !f.symmetric && !f.along && f.thin === undefined) {
+  if (f.op === "cut" && f.thin === undefined) {
+    const out = checkField("Cut outside", () => !!f.outside, (v) => edit(() => (f.outside = v || undefined)));
+    out.title = "Cut away the material outside the profile, as far as the cut reaches";
+    el.append(out);
+  }
+  if ((blind || (f.op === "cut" && f.outside && f.throughAll && !f.upToNext)) && f.distance2 === undefined && !f.symmetric && !f.along && f.thin === undefined) {
     const taper = numField("taper", "Taper", () => f.taper ?? 0, (v, phase) => edit(() => (f.taper = v ? v : undefined), phase), { unit: "°", min: -89, max: 89, step: 1, slider: [-15, 15] });
     taper.title = "The angle by which the walls lean inward toward the far end (0: straight walls). A negative angle leans the walls outward";
     el.append(taper);
