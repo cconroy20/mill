@@ -4,8 +4,8 @@ Work planned or under way on Mill, by area. An item leaves the list when the cha
 
 ## SolidWorks part import
 
-- Sheet-metal features. The base flange, the bends and the flat pattern of a SolidWorks sheet-metal part are not read yet. A survey of the records is written and waits for review.
-- Catalog parts that still fall back to the stored solid. A thumb screw now builds feature for feature, knurl included, but the thread runout of the screw (a cone) lies 0.26 mm from the stored solid. A valve chamfers the corners of a hex with an outside cut and draft, which Mill does not have.
+- Sheet-metal features. Base flanges and the bends made with them read as Mill sheets. Hole Wizard slots stop the two test parts that have them (under way), and one of the two also stops at a cut of an open outline. Sketched bends on a panel, edge flanges, hems, jogs, miter flanges and corners do not read yet. No part in the corpus holds one, so their records are unknown. The sparkfun parts store an older record layout that the reader does not read.
+- Catalog parts that still fall back to the stored solid. A thumb screw builds feature for feature, with a thread runout cone that matches the stored cone. The check against the stored solid fails on a stored face that OpenCASCADE measures badly. A check against the mesh of the stored solid is under way. A valve chamfers the corners of a hex with an outside cut and draft, which is under way.
 
 ## Tests
 
