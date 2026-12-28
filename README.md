@@ -1,6 +1,6 @@
 # Mill
 
-Mill is a parametric CAD program for the desktop.  A part is built from a list of features (profiles, extrudes, holes, fillets). An assembly places parts and holds the parts together with mates.  Mill is in active development and is evolving rapidly.  Use with caution.
+Mill is a parametric CAD program for the desktop.  A part is built from a list of features (profiles, extrudes, holes, fillets). An assembly places parts and holds the parts together with mates.  Mill is undergoing active development.  Use with caution.
 
 Pictures, a movie and the downloads are on the [Mill website](https://cconroy20.github.io/mill/).
 
