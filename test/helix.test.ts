@@ -133,6 +133,22 @@ test("a round wire square to the path is a true tube; kept to the axis it is a l
   assert.ok(v(sq) > v(ax));
 });
 
+test("a round wire square to a helix whose pitch changes (closed ends, active coils) keeps its full thickness", () => {
+  const r = 1;
+  const sections = [{ pitch: 2.5, turns: 1 }, { pitch: 10, turns: 3 }, { pitch: 2.5, turns: 1 }];
+  const tube = sections.reduce((t, q) => t + Math.PI * r * r * q.turns * Math.hypot(2 * Math.PI * R, q.pitch), 0);
+  const e = new Engine();
+  const res = e.rebuild([axis, helix({ pitch: sections[0].pitch, turns: sections[0].turns, more: sections.slice(1) }), wire(r), { ...sweep(), square: true } as Feature]);
+  healthy(res);
+  // One sweep along the whole chain kept the face square to the first pitch and came out half a percent thin.
+  assert.ok(Math.abs((res.volume ?? 0) - tube) < 1e-3 * tube, `${res.volume} vs tube ${tube}`);
+  // The face of the first section stays in the plane of the profile, as drawn: the wire ends at y = 0 there.
+  const ys = res.mesh!.positions;
+  let nearCap = 0;
+  for (let i = 0; i < ys.length; i += 3) if (Math.abs(ys[i + 1]) < 1e-6 && ys[i] > R - r - 1e-6 && ys[i] < R + r + 1e-6) nearCap++;
+  assert.ok(nearCap > 0, "the start cap lies in the plane of the profile");
+});
+
 test("the point check of a helix part passes a coil that matches and fails a missing turn or a pitch 2% off", () => {
   const coil = (over: Partial<HelixFeature>) => {
     const e = new Engine();

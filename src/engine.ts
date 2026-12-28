@@ -1648,6 +1648,92 @@ export class Engine {
     return { geom, shape: unify(out) };
   }
 
+  /**
+   * A face square to the start of a helix of several pitches, swept along it one section at a time. The kernel's sweep
+   * along the whole chain keeps the face square to the first pitch past a change of pitch, which thins the wire by half
+   * a percent. Each section here takes the face where the sweep would have it: turned about the radius at the start
+   * of the helix to stand square to the section, then carried along the helix to where the section begins. Where the
+   * pitch changes, the wire turns about a diameter of the face and leaves a wedge open on one side, which a prism of
+   * half the profile fills, as the stored wire of a spring with closed ends is filled. The first face stays in the plane
+   * of the profile, as drawn, so the wedge between that plane and the face square to the helix is added on one side
+   * and cut away on the other.
+   */
+  private sweepSections(g: HelixGeom, flat: any, profiles: Profile[], frame: Frame): any {
+    const normal = frame.n;
+    const start0 = add(g.c, scale(g.u, g.r0));
+    const deg = (x: number): number => (x * 180) / Math.PI;
+    // The angle about the radius at the start (right-handed) that turns the plane of the profile square to a helix.
+    const squareTo = (T: V3): number => Math.atan2(dot(cross(normal, T), g.u), dot(normal, T));
+    const base = squareTo(helixStartTangent(g));
+    const bounds = flat.boundingBox.bounds as V3[];
+    const size = norm(sub(bounds[1], bounds[0]));
+    // The profile as large as `grow` times: a wedge is made a half percent small where it is filled in and a half percent
+    // large where it is cut away, since the kernel's booleans fail where the wall of the wedge lies on the wall of the wire.
+    let grow = 1;
+    const sized = (p: Profile): Profile => {
+      if (p.type === "circle") return { ...p, r: p.r * grow };
+      if (p.type !== "poly") return p;
+      const mx = p.pts.reduce((t, q) => t + q[0], 0) / p.pts.length, my = p.pts.reduce((t, q) => t + q[1], 0) / p.pts.length;
+      return { ...p, pts: p.pts.map((q) => [mx + (q[0] - mx) * grow, my + (q[1] - my) * grow] as V2) };
+    };
+    // The half of the profile that lies on one side of the radius at the start (`side` +1 toward `normal x radius`), run
+    // along `dir` as a prism a little past the wedge that a turn of `angle` opens, at `scaled` times the profile. Only a
+    // half is used, as the wedge lies on one side of the radius that the face turns about.
+    const wedge = (side: number, dir: V3, angle: number, scaled: number): any => {
+      const h = cross(normal, g.u);
+      const at2 = (q: V3): [number, number] => [dot(sub(q, frame.o), frame.x), dot(sub(q, frame.o), frame.y)];
+      // A wedge that is cut away reaches a little past the radius, so that no edge of the cut lies on the crease of the face.
+      const lap = scaled > 1 ? 0.01 * size : 0;
+      const q0 = at2(start0);
+      const d2: [number, number] = [dot(g.u, frame.x), dot(g.u, frame.y)];
+      const h2: [number, number] = [dot(h, frame.x), dot(h, frame.y)];
+      const p0: [number, number] = [q0[0] - side * lap * h2[0], q0[1] - side * lap * h2[1]];
+      const L = 1000;
+      const corner = (a: number, b: number): [number, number] => [p0[0] + a * L * d2[0] - b * side * L * h2[0], p0[1] + a * L * d2[1] - b * side * L * h2[1]];
+      const gone = sketchDrawing([{ type: "poly", pts: [corner(-1, 0), corner(1, 0), corner(1, 1), corner(-1, 1)] }]);
+      grow = scaled;
+      const half = sketchDrawing(profiles.map(sized)).cut(gone).sketchOnPlane(makePlane(frame));
+      return half.extrude(1.1 * size * Math.abs(Math.tan(angle)) + 1e-4, { extrusionDirection: dir });
+    };
+    let out: any = null;
+    let z0 = 0;
+    let ang = 0;
+    let before = base;
+    for (const sec of g.sections) {
+      const square = squareTo(helixStartTangent({ ...g, sections: [sec] }));
+      const spun = (((g.sgn * ang) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+      // A shape made on the first section, carried along the helix to this one.
+      const carry = (shape: any): any => {
+        const turned = spun > 1e-9 && 2 * Math.PI - spun > 1e-9 ? shape.rotate(deg(spun), g.c, g.a) : shape;
+        return z0 !== 0 ? turned.translate(...scale(g.a, z0)) : turned;
+      };
+      const face = carry(Math.abs(square - base) > 1e-9 ? flat.clone().rotate(deg(square - base), start0, g.u) : flat.clone());
+      const u = add(scale(g.u, Math.cos(g.sgn * ang)), scale(g.w, Math.sin(g.sgn * ang)));
+      const part: HelixGeom = { ...g, c: add(g.c, scale(g.a, z0)), u, w: cross(g.a, u), sections: [sec] };
+      const wire: any = this.helixWire(part);
+      let piece: any;
+      try {
+        piece = K.pipeShell(wire, face, g.a, true);
+      } finally {
+        if (!K.native) wire.delete?.();
+      }
+      // The first section starts in the plane of the profile, as drawn: the wedge between that plane and the face square
+      // to the helix is added on one side and cut away on the other.
+      if (!out && Math.abs(base) > 1e-9) {
+        const T0 = helixStartTangent(g);
+        piece = piece.fuse(wedge(Math.sign(base), T0, base, 0.995));
+        piece = piece.cut(wedge(-Math.sign(base), scale(T0, -1), base, 1.005));
+      }
+      const fill = out && Math.abs(before - square) > 1e-9 ? carry(wedge(-Math.sign(before - square), scale(normal, -1), before - square, 0.995).rotate(deg(square), start0, g.u)) : null;
+      out = out ? out.fuse(piece) : piece;
+      if (fill) out = out.fuse(fill);
+      before = square;
+      z0 += sec.pitch * sec.turns;
+      ang += sec.turns * 2 * Math.PI;
+    }
+    return out;
+  }
+
   /** The solid swept by the closed shapes of one sketch along the path drawn in another, or along a helix. */
   private buildSweepSolid(f: SweepFeature, section: { sk: SketchFeature; frame: Frame }, path: { sk: SketchFeature; frame: Frame } | HelixGeom): any {
     if (f.sketch === f.path) throw new Error("The cross-section and the path of a sweep must be two different profiles");
@@ -1670,7 +1756,7 @@ export class Engine {
             const angle = (Math.atan2(sin, dot(section.frame.n, T)) * 180) / Math.PI;
             if (sin > 1e-9 && Math.abs(angle) > 1e-9) flat = face.rotate(angle, vec(face.center), scale(ax, 1 / sin));
           }
-          const piece: any = helix ? K.pipeShell(wire, flat, helix.a, !!f.square) : K.pipe(wire, face);
+          const piece: any = helix ? (f.square && !helix.k && helix.sections.length > 1 ? this.sweepSections(helix, flat, solvedProfiles(section.sk), section.frame) : K.pipeShell(wire, flat, helix.a, !!f.square)) : K.pipe(wire, face);
           if (!R.isShape3D(piece)) throw new Error("The sweep did not make a solid");
           if (!out) out = piece;
           else {
