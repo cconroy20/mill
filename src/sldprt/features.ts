@@ -33,6 +33,8 @@ import type { HelixChain, HelixPiece } from "./helix.ts";
 import { bendRadii, chainOf, planeShifts, sheetSettings } from "./sheet.ts";
 import { readTree } from "./tree.ts";
 import { axisPlanes, millSpacing, stepAngles, turnsOfPairs } from "./turn.ts";
+import { MeshTree, meshVolume } from "./meshgap.ts";
+import type { TriMesh } from "./meshgap.ts";
 import type { FacePair, Turn } from "./turn.ts";
 import type { SwEdge, SwFaceName, SwFeature, SwFrame, SwSegment, SwSketch, SwTree } from "./tree.ts";
 
@@ -6002,29 +6004,54 @@ export function circularParams(params: Record<string, number>): { count: number 
 }
 
 /**
- * The check of a part with a sweep along a helix (a spring, a thread). The walls are swept B-splines, and the volume of
- * the stored solid measures differently by about 0.1% with the precision asked of the integral, so a fixed small limit
- * on the volume cannot tell a right part from a wrong one. The part matches when (1) sample points of every face of each
- * solid, the vertices of a fine mesh with several on every face (at least eight a turn along a swept wall, and several
- * across it), lie within 0.005 mm of the surface of the other solid, so that a missing turn or a pitch 2% off fails, and
- * (2) the volumes agree to twice the spread of the stored volume between two precisions plus the usual allowance.
+ * The check of a part with a sweep along a helix (a spring, a thread). The walls are swept B-splines, and the exact
+ * measures of the stored solid are not sound: its volume differs by about 0.1% with the precision asked of the integral,
+ * and a face of its STEP translation can carry a flawed trim (the runout cone of a thread measured 0.2 mm from points
+ * that lie on it). Its triangle mesh fails the other way, lying up to 0.05 mm off a swept wall near the ends of a thread
+ * where the exact measure finds the wall. Each measure errs only toward "far", so a point lies on the other solid when
+ * either measure finds it near. The part matches when (1) sample points of every face of each solid, the vertices of a
+ * fine mesh with several on every face (at least eight a turn along a swept wall, and several across it), lie within
+ * 0.005 mm of the faces (or, failing that, of the mesh) of the other solid, so that a missing turn or a pitch 2% off
+ * fails, and (2) the volumes agree to twice the spread of the stored volume between two precisions plus the usual
+ * allowance, or the volumes of fine meshes of the two solids agree to the usual allowance.
  */
 export function helixCheck(body: any, target: any, allowed: number): { ok: boolean; reason: string; note: string; gap: number; maxDist: number } {
   const rebuilt = K.preciseVolume(body, 1e-6);
   const v6 = K.preciseVolume(target, 1e-6), v8 = K.preciseVolume(target, 1e-8);
-  const gap = Math.abs(rebuilt - v6);
+  let gap = Math.abs(rebuilt - v6);
   const tol = allowed + 2 * Math.abs(v6 - v8);
+  let how = "";
+  if (gap > tol) {
+    const mesh = Math.abs(meshVolume(helixMesh(body)) - meshVolume(helixMesh(target)));
+    if (mesh <= allowed) {
+      gap = mesh;
+      how = ", by the meshes";
+    }
+  }
   const maxDist = Math.max(surfaceGap(body, target), surfaceGap(target, body));
-  const note = `Helix part: points of the faces lie at most ${maxDist.toPrecision(2)} mm from the other solid; the volumes differ by ${((100 * gap) / v6).toPrecision(2)}% (the stored volume is good to ${((100 * Math.abs(v6 - v8)) / v6).toPrecision(2)}%)`;
+  const note = `Helix part: points of the faces lie at most ${maxDist.toPrecision(2)} mm from the other solid; the volumes differ by ${((100 * gap) / v6).toPrecision(2)}%${how} (the stored volume is good to ${((100 * Math.abs(v6 - v8)) / v6).toPrecision(2)}%)`;
   if (!(maxDist <= HELIX_POINTS)) return { ok: false, reason: `Points of the faces of the rebuilt part and of the stored solid lie up to ${maxDist.toPrecision(2)} mm from each other's surface`, note, gap, maxDist };
-  if (gap > tol) return { ok: false, reason: `The rebuilt part differs from the stored solid by ${((100 * gap) / v6).toPrecision(2)}% of the volume`, note, gap, maxDist };
+  if (gap > tol && !how) return { ok: false, reason: `The rebuilt part differs from the stored solid by ${((100 * gap) / v6).toPrecision(2)}% of the volume`, note, gap, maxDist };
   return { ok: true, reason: "", note, gap, maxDist };
 }
 
-/** The most that sample points of the faces of `a` lie from the faces of `b` (Infinity when a face cannot be sampled). */
+/** The chord error of the meshes of the helix check (mm), well below HELIX_POINTS. */
+const HELIX_CHORD = 0.0005;
+
+/** The triangle mesh of a solid at the chord error of the helix check. */
+function helixMesh(solid: any): TriMesh {
+  const m = solid.mesh({ tolerance: HELIX_CHORD, angularTolerance: 0.1 });
+  return { positions: m.vertices, indices: m.triangles };
+}
+
+/**
+ * The most that sample points of the faces of `a` lie from the faces of `b` (Infinity when a face cannot be sampled).
+ * A point that the faces put over HELIX_POINTS away is measured again against a mesh of `b`, made once when first needed.
+ */
 export function surfaceGap(a: any, b: any): number {
   // The distance to the faces of b, not to the solid, which says 0 for a point inside it.
   const shell = R.makeCompound(b.faces);
+  let tree: MeshTree | undefined;
   let worst = 0;
   try {
     const faces: any[] = a.faces;
@@ -6051,7 +6078,11 @@ export function surfaceGap(a: any, b: any): number {
       for (let i = 0; i < list.length; i += k) {
         const pt = K.vertex(list[i]);
         try {
-          const d = K.distance(pt, shell)?.distance ?? Infinity;
+          let d = K.distance(pt, shell)?.distance ?? Infinity;
+          if (d > HELIX_POINTS) {
+            tree ??= new MeshTree(helixMesh(b));
+            d = Math.min(d, tree.distance(list[i][0], list[i][1], list[i][2]));
+          }
           if (d > worst) worst = d;
         } finally {
           pt.delete?.();
