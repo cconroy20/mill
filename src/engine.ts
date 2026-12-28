@@ -1521,14 +1521,26 @@ export class Engine {
     return out.length === 1 ? out[0] : R.makeCompound(out);
   }
 
+  /** The direction of a revolve's axis and the direction its offset runs in: the sketch axis, turned by `tilt` about the profile normal. */
+  private revolveAxis(f: RevolveFeature, frame: Frame): { axis: V3; across: V3 } {
+    let axis = f.axis === "x" ? frame.x : frame.y;
+    let across = f.axis === "x" ? frame.y : frame.x;
+    if (f.tilt) {
+      const t = (f.tilt * Math.PI) / 180;
+      const turn = (v: V3): V3 => add(scale(v, Math.cos(t)), scale(cross(frame.n, v), Math.sin(t)));
+      axis = turn(axis);
+      across = turn(across);
+    }
+    return { axis, across };
+  }
+
   private buildRevolveSolid(f: RevolveFeature, sk: SketchFeature, frame: Frame): any {
     const angle = Math.max(-360, Math.min(360, f.angle));
     if (Math.abs(angle) < 1e-6) throw new Error("Angle must not be zero");
     const drawing = sketchDrawing(solvedProfiles(sk));
     const sketch = drawing.sketchOnPlane(makePlane(frame));
-    const axis = f.axis === "x" ? frame.x : frame.y;
+    const { axis, across } = this.revolveAxis(f, frame);
     // The axis moved across itself by the offset, within the plane of the profile.
-    const across = f.axis === "x" ? frame.y : frame.x;
     const origin: V3 = f.offset ? add(frame.o, scale(across, f.offset)) : frame.o;
     return unify(sketch.revolve(axis, { origin, angle }));
   }
@@ -2338,8 +2350,8 @@ export class Engine {
           const { sk, frame } = findSketch(f.sketch);
           const shape = this.buildRevolveSolid(f, sk, frame);
           const profiles = solvedProfiles(sk);
-          const axis = f.axis === "x" ? frame.x : frame.y;
-          const toolNames = this.nameTool(shape, (faces, hashes, info, size) => nameRevolution(faces, hashes, info, f.id, frame, axis, profiles, size, f.offset ?? 0));
+          const { axis, across } = this.revolveAxis(f, frame);
+          const toolNames = this.nameTool(shape, (faces, hashes, info, size) => nameRevolution(faces, hashes, info, f.id, frame, axis, profiles, size, scale(across, f.offset ?? 0)));
           const tool: Named = { shape, names: toolNames };
           entry.tool = { ...tool, op: f.op };
           applyTool(tool, f.op, f, "The revolve");

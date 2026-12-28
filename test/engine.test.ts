@@ -809,6 +809,29 @@ test("revolve: full and partial", () => {
   eng.dispose();
 });
 
+test("revolve about a tilted axis: the axis turned within the profile plane", () => {
+  const eng = new Engine();
+  // The x axis turned 90 degrees runs along profile y; its offset then runs along -x, so -5 puts the axis at x = 5.
+  const feats: Feature[] = [
+    sketch("s", { kind: "base", name: "XZ" }, [{ type: "rect", x: 15, y: 5, w: 10, h: 10 }]),
+    { id: "r", type: "revolve", name: "r", sketch: "s", axis: "x", tilt: 90, offset: -5, angle: 360, op: "add" },
+  ];
+  const r = eng.rebuild(feats);
+  healthy(r, "tilt 90");
+  close(r.volume, 2 * Math.PI * 10 * 100);
+  // A 6 x 6 square centered at (15, 5), about the line through the origin at 45 degrees: its center is 10 / sqrt(2) from it.
+  const feats2: Feature[] = [
+    sketch("s", { kind: "base", name: "XZ" }, [{ type: "rect", x: 15, y: 5, w: 6, h: 6 }]),
+    { id: "r", type: "revolve", name: "r", sketch: "s", axis: "x", tilt: 45, angle: 360, op: "add" },
+  ];
+  const r2 = eng.rebuild(feats2);
+  healthy(r2, "tilt 45");
+  close(r2.volume, 2 * Math.PI * (10 / Math.SQRT2) * 36);
+  // The side faces keep the names of the profile segments.
+  const named = new Set(r2.faces.map((f: any) => f.name).filter((n: any) => /^r\./.test(n ?? "")));
+  assert.ok(named.size >= 3, `named faces ${[...named]}`);
+});
+
 test("revolve about an offset axis: a square off the moved axis gives the volume of a ring", () => {
   const eng = new Engine();
   // A 10 x 10 square centered at (15, 5), turned about the profile y axis moved to x = 5: its center is R = 10 from the

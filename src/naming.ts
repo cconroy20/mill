@@ -505,7 +505,7 @@ export function nameRevolution(
   axis: V3,
   profiles: Profile[],
   scale: number,
-  offset = 0,
+  shift3: V3 = [0, 0, 0],
 ): Names {
   const names: Names = new Map();
   const tol = 1e-6 * (1 + scale);
@@ -516,7 +516,9 @@ export function nameRevolution(
     names.set(hashes[i], `${featureId}.${inSketch ? "start" : "end"}`);
     cap.add(i);
   });
-  const axis2: V2 = Math.abs(dot(axis, frame.x)) > 0.5 ? [1, 0] : [0, 1];
-  nameRevolvedFaces(faces, hashes, info, (i) => cap.has(i), [{ frame, segs: profileSegs(profiles), prefix: "", axis2, shift: axis2[0] > 0.5 ? [0, offset] : [offset, 0] }], scale, names, featureId);
+  // The axis and its shift as seen in the sketch's own coordinates (the axis may lie at a slant to the sketch axes).
+  const axis2: V2 = [dot(axis, frame.x), dot(axis, frame.y)];
+  const shift: V2 = [dot(shift3, frame.x), dot(shift3, frame.y)];
+  nameRevolvedFaces(faces, hashes, info, (i) => cap.has(i), [{ frame, segs: profileSegs(profiles), prefix: "", axis2, shift }], scale, names, featureId);
   return names;
 }

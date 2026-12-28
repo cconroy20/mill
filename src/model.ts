@@ -304,6 +304,8 @@ export interface RevolveFeature extends FeatureBase, BodyScope {
   axis: "x" | "y"; // sketch axis through the sketch origin
   /** The axis moved this far (mm) within the profile plane, across itself: along profile Y for axis x, along profile X for axis y. */
   offset?: number;
+  /** The axis (and its offset) turned this many degrees about the profile normal, counterclockwise seen from the normal side: an axis that lies in the plane of the profile at a slant to the sketch axes. Absent: 0. */
+  tilt?: number;
   angle: number; // degrees
   op: "add" | "cut";
 }

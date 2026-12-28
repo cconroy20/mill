@@ -5393,9 +5393,21 @@ export class FeatureImporter {
     const frame = this.frameOf(feat.plane);
     const sw = sk.on?.frame ?? { ...MODEL, o: [0, 0, 0] as V3 };
     // The axis: that of the round faces the revolve made in the stored solid, else a construction line. Mill turns a
-    // profile about the x or y axis of its plane, moved across itself by an offset, so the line must run along one.
+    // profile about the x or y axis of its plane, moved across itself by an offset and turned in the plane by a tilt.
     let axis: "x" | "y" | null = null;
     let offset = 0;
+    let tilt = 0;
+    // An axis in the plane at a slant to both sketch axes: the x axis turned by `tilt` degrees, the offset across the turned axis.
+    const slanted = (p: V3, q: V3): boolean => {
+      const a = toLocal(frame, p), b = toLocal(frame, q);
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (!(len > 1e-9)) return false;
+      const dx = (b[0] - a[0]) / len, dy = (b[1] - a[1]) / len;
+      tilt = Math.round(((Math.atan2(dy, dx) * 180) / Math.PI) * 1e9) / 1e9;
+      offset = a[0] * -dy + a[1] * dx;
+      axis = "x";
+      return true;
+    };
     const line = this.solidAxis(f.record.id);
     if (line) {
       const p = toLocal(frame, line.p);
@@ -5403,6 +5415,7 @@ export class FeatureImporter {
       if (Math.abs(off) < 1e-6 * (1 + Math.hypot(...line.p))) {
         if (Math.abs(Math.abs(dot(line.d, frame.x)) - 1) < 1e-9) [axis, offset] = ["x", p[1]];
         else if (Math.abs(Math.abs(dot(line.d, frame.y)) - 1) < 1e-9) [axis, offset] = ["y", p[0]];
+        else if (Math.abs(dot(line.d, frame.n)) < 1e-9) slanted(line.p, add(line.p, line.d));
       }
     }
     for (const g of line ? [] : sk.segments) {
@@ -5414,17 +5427,20 @@ export class FeatureImporter {
       const tol = 1e-6 * (1 + Math.hypot(...a, ...b));
       if (Math.abs(a[1] - b[1]) < tol) [axis, offset] = ["x", a[1]];
       else if (Math.abs(a[0] - b[0]) < tol) [axis, offset] = ["y", a[0]];
+      else if (Math.abs(dot(sub(w(A), frame.o), frame.n)) < tol && Math.abs(dot(sub(w(B), frame.o), frame.n)) < tol) slanted(w(A), w(B));
       if (axis) break;
     }
     if (Math.abs(offset) < 1e-9) offset = 0;
     if (!axis) throw new Fail(`The axis of ${f.record.name} does not run along an axis of the profile plane, which Mill cannot revolve about yet`);
     const angle = ((f.params.D1 ?? 2 * Math.PI) * 180) / Math.PI;
     const id = `sw${f.record.id}`;
-    const base = { id, name: f.record.name, type: "revolve" as const, sketch, axis, ...(offset ? { offset } : {}), op: kind === "revcut" ? ("cut" as const) : ("add" as const) };
+    const base = { id, name: f.record.name, type: "revolve" as const, sketch, axis, ...(offset ? { offset } : {}), ...(tilt ? { tilt } : {}), op: kind === "revcut" ? ("cut" as const) : ("add" as const) };
     this.made.set(f.record.id, { id, kind, sides });
+    // A full turn is the same solid either way round, so it has one version.
+    const full = Math.abs(angle - 360) < 1e-9;
     this.choose(f, kind, [
       { label: `${angle.toFixed(3)} degrees`, feature: { ...base, angle } },
-      { label: `${angle.toFixed(3)} degrees, reversed`, feature: { ...base, angle: -angle } },
+      ...(full ? [] : [{ label: `${angle.toFixed(3)} degrees, reversed`, feature: { ...base, angle: -angle } }]),
     ]);
   }
 

@@ -321,6 +321,9 @@ function revolvePanel(el: HTMLElement, f: Extract<Feature, { type: "revolve" }>,
   const axisOffset = numField("axisOffset", "Axis offset", () => f.offset ?? 0, (v, phase) => edit(() => (f.offset = v || undefined), phase), { min: -1e6, max: 1e6 });
   axisOffset.title = "Move the axis sideways, within the plane of the profile: along profile Y for the X axis, along profile X for the Y axis";
   el.append(axisOffset);
+  const axisTilt = numField("axisTilt", "Axis tilt", () => f.tilt ?? 0, (v, phase) => edit(() => (f.tilt = v || undefined), phase), { unit: "°", min: -180, max: 180, step: 5 });
+  axisTilt.title = "Turn the axis within the plane of the profile, counterclockwise seen from the normal side, for an axis at a slant to the sketch axes";
+  el.append(axisTilt);
   el.append(numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: -360, max: 360, step: 5, slider: [f.angle < 0 ? -360 : 0, 360] }));
   el.append(segField("Operation", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) => edit(() => (f.op = v))));
   el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile")));
