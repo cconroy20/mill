@@ -314,11 +314,14 @@ const roundHalfUp = (v: number, d: number): number => {
  * `dp` decimals at most and trailing zeros dropped.
  */
 function numText(v: number, dp: number, st: DrawingSettings): string {
-  if (st.tolStyle !== "block") return trimNum(v, dp);
+  if (st.tolStyle !== "block") return noLead(trimNum(v, dp), st.units);
   let s = roundHalfUp(v, dp).toFixed(dp);
   if (Number(s) === 0) s = s.replace("-", "");
-  return st.units === "inch" ? s.replace(/^(-?)0\./, "$1.") : s;
+  return noLead(s, st.units);
 }
+
+/** An inch value without its leading zero (ASME Y14.5: .250, -.5); millimeters keep it. */
+const noLead = (s: string, units: "mm" | "inch"): string => (units === "inch" ? s.replace(/^([+-]?)0\./, "$1.") : s);
 
 /** The decimals of a dimension: its own choice, or the sheet's. */
 const dpOf = (ov: DimOverride | undefined, st: DrawingSettings): number => ov?.dp ?? st.decimals;
@@ -739,7 +742,8 @@ function limitsOf(tol: { sym: number } | { upper: number; lower: number }, st: D
   const conv = (v: number) => (st.units === "inch" ? v / 25.4 : v);
   const vals = "sym" in tol ? [Math.abs(tol.sym)] : [tol.upper, tol.lower];
   if (st.tolStyle !== "block") {
-    return "sym" in tol ? { sym: `±${trimNum(conv(vals[0]), 4)}`, dp } : { upper: signed(conv(vals[0]), 4), lower: signed(conv(vals[1]), 4), dp };
+    const nz = (t: string) => noLead(t, st.units);
+    return "sym" in tol ? { sym: `±${nz(trimNum(conv(vals[0]), 4))}`, dp } : { upper: nz(signed(conv(vals[0]), 4)), lower: nz(signed(conv(vals[1]), 4)), dp };
   }
   const d = Math.max(dp, ...vals.map((v) => exactDecimals(conv(v), 4)));
   const fmt = (v: number) => numText(conv(v), d, st);
@@ -5361,11 +5365,13 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
         const look = AXMAP[v.name].look;
         const mine = found.filter((e) => cs.includes(e.q));
         if (mine.length && mine.every((e) => isHole(e, look))) {
-          const size = calloutLines(named ? [named] : note ? note.lines : [`Ø${k}`], st.overrides[key], st).map(plainLine).join(" ");
+          // The depth column says THRU for a through hole, so the size does not.
+          const throughAll = mine.every((e) => views.inv!.rounds.find((q) => q.kind === "hole" && q.axis === look && Math.abs(q.r - e.r) < 1e-4 * Math.max(1, q.r) && near3(q.c, e.c))?.through);
+          const size = calloutLines(named ? [named] : note ? note.lines : [`Ø${k}`], st.overrides[key], st).map(plainLine).map((t) => (throughAll ? t.replace(/\s+THRU$/, "") : t)).join(" ");
           for (const e of mine) {
             const rf = views.inv.rounds.find((q) => q.kind === "hole" && q.axis === look && Math.abs(q.r - e.r) < 1e-4 * Math.max(1, q.r) && near3(q.c, e.c));
             const end = rf?.ends?.[0];
-            const depth = rf?.through ? "THRU" : end === undefined ? "" : coordText(Math.min(Math.abs(end - views.inv.lo[look]), Math.abs(end - views.inv.hi[look])), st.units, st.decimals);
+            const depth = rf?.through ? "THRU" : end === undefined ? "" : coordText(Math.abs(end - (rf?.from ?? views.inv.hi[look])), st.units, st.decimals);
             tabled.push({ v, qc: e.q.c, qr: e.q.r, u: (e.q.c[0] - v.tu(0)) / v.s, w: (e.q.c[1] - v.tv(0)) / v.s, size, depth, dia: 2 * e.r });
             // The table gives the size, the depth and the position of the hole from the low end of each axis across it.
             cover.circles.push({ axis: look, c: e.c, r: e.r, key: "holetable", note: true });
@@ -5454,10 +5460,12 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
   }
   for (const pt of all.patterns) {
     const v = pvOf(pt.view);
-    if (!v || (pt.view === tabView && tabled.length)) continue;
+    if (!v) continue;
     const key = `bc:${pt.view}:${kn(2 * pt.R)}`;
-    const base = [`\u00d8${fmtDim(2 * pt.R)}`];
-    const desc = `${pt.view[0].toUpperCase() + pt.view.slice(1)} view: bolt circle diameter`;
+    // The bolt circle is given as a diameter, or as a radius where its override asks.
+    const asRadius = !!st.overrides[key]?.radius;
+    const base = [asRadius ? `R${fmtDim(pt.R)}` : `\u00d8${fmtDim(2 * pt.R)}`];
+    const desc = `${pt.view[0].toUpperCase() + pt.view.slice(1)} view: bolt circle ${asRadius ? "radius" : "diameter"}`;
     if (wantHide(key, desc, calloutLines(base, undefined, st)[0])) continue;
     const circ: CircleP = { t: "circle", c: [v.tu(pt.c[0]), v.tv(pt.c[1])], r: pt.R * v.s, layer: "CENTER" };
     // The diameter of a bolt circle is basic, unless it has a tolerance of its own.
@@ -5937,6 +5945,18 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     const first = [...tabled].sort((p, q) => (p.tag! < q.tag! ? -1 : p.tag! > q.tag! ? 1 : 0))[0];
     const rg = rangeOf(tabView, ext);
     const origin: V2 = st.holeTable!.origin === "center" ? [(rg.u[0] + rg.u[1]) / 2, (rg.v[0] + rg.v[1]) / 2] : st.holeTable!.origin === "first" ? [first.u, first.w] : [rg.u[0], rg.v[0]];
+    // The origin of a table from the center is marked: a center mark in the view, labeled 0,0.
+    if (st.holeTable!.origin === "center") {
+      use(pg);
+      c.grp = `view:${tabView}`;
+      const ov = tabled[0].v;
+      const ox = ov.tu(origin[0]);
+      const oy = ov.tv(origin[1]);
+      c.add({ t: "line", a: [ox - CM_CROSS, oy], b: [ox + CM_CROSS, oy], layer: "CENTER" }, false);
+      c.add({ t: "line", a: [ox, oy - CM_CROSS], b: [ox, oy + CM_CROSS], layer: "CENTER" }, false);
+      c.add({ t: "text", p: [ox + CM_CROSS + 0.8, oy - CM_CROSS - CAP * TEXT_H], h: TEXT_H, s: "0,0", align: "l", layer: dimLayer }, true);
+      c.grp = undefined;
+    }
     const tagKey = (t: string) => [t.replace(/\d+$/, ""), Number(t.replace(/^\D+/, ""))] as const;
     for (const q of [...tabled].sort((p, r) => { const a = tagKey(p.tag!); const b = tagKey(r.tag!); return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]; })) {
       rows.push({ tag: q.tag!, x: coordText(q.u - origin[0], st.units, st.decimals), y: coordText(q.w - origin[1], st.units, st.decimals), size: q.size, depth: q.depth });

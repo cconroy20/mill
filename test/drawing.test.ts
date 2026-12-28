@@ -398,10 +398,10 @@ test("inch units give inches alone, with no millimeters in brackets", () => {
   const sheet = drawingSheet(eng.body, { name: "i", date: "x", holes: [{ dia: 6, aux: [], lines: ["\u00d86 THRU"] }] }, { units: "inch", decimals: 3 });
   const byKey = new Map(sheet.dims.map((d) => [d.key, d.text]));
   assert.equal(byKey.get("overall:x"), "3.15");
-  assert.equal(byKey.get("overall:z"), "0.472");
-  assert.equal(byKey.get("pos:top:x:10"), "2X 0.394");
-  assert.equal(byKey.get("dia:top:6"), "4X \u00d80.236 THRU");
-  assert.equal(byKey.get("dia:top:12"), "\u00d80.472");
+  assert.equal(byKey.get("overall:z"), ".472");
+  assert.equal(byKey.get("pos:top:x:10"), "2X .394");
+  assert.equal(byKey.get("dia:top:6"), "4X \u00d8.236 THRU");
+  assert.equal(byKey.get("dia:top:12"), "\u00d8.472");
   assert.ok(texts(sheet.prims, "TITLE").includes("IN"));
   assert.ok(sheet.dims.every((d) => !d.text.includes("[")), "nothing in brackets");
   const d0 = drawingSheet(eng.body, { name: "i", date: "x" }, { decimals: 0 });
@@ -565,7 +565,7 @@ test("chamfer callout: one per size with a count, stable key, overrides", () => 
   const pdf = Buffer.from(sheetToPDF(sheet)).toString("latin1");
   assert.ok(pdf.includes("(4X 1.5 X 45\\260)"), "degree sign in the PDF");
   const inch = drawingSheet(eng.body, { name: "c", date: "x", chamfers }, { units: "inch", decimals: 3 });
-  assert.equal(inch.dims.find((d) => d.key === "chamfer:1.5")?.text, "4X 0.059 X 45°");
+  assert.equal(inch.dims.find((d) => d.key === "chamfer:1.5")?.text, "4X .059 X 45°");
   const ov = drawingSheet(eng.body, { name: "c", date: "x", chamfers }, { overrides: { "chamfer:1.5": { tol: { sym: 0.1 }, suffix: " TYP" } } });
   assert.equal(ov.dims.find((d) => d.key === "chamfer:1.5")?.text, "4X 1.5 ±0.1 X 45° TYP");
   const hid = drawingSheet(eng.body, { name: "c", date: "x", chamfers }, { overrides: { "chamfer:1.5": { hidden: true } } });

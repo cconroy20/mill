@@ -166,3 +166,68 @@ test("hole table: tags, coordinates, no callouts or positions for the holes, and
 test("hole table: tags run A to Z and on", () => {
   assert.deepEqual([0, 1, 25, 26, 27].map(sizeTag), ["A", "B", "Z", "AA", "AB"]);
 });
+
+/** A 88.85 mm disk, 4.7 mm thick, with tapped holes on a bolt circle: through M2.5 (six) or blind M4 (three, 3.7 mm deep). */
+async function disk(blind: boolean) {
+  const { defaultHole, holeNotes } = await import("../src/holes.ts");
+  const { inventoryOf } = await import("../src/drawcheck.ts");
+  const R = blind ? 39.9104 : 35.3336;
+  const angles = blind ? [90, 210, 330] : [90, 150, 210, 270, 330, 30];
+  const positions = angles.map((a) => [+(R * Math.cos((a * Math.PI) / 180)).toFixed(4), +(R * Math.sin((a * Math.PI) / 180)).toFixed(4)]);
+  const hole = blind
+    ? { ...defaultHole("tapped", "iso", "M4", "normal"), depth: 3.7, threadDepth: 3.7, flatBottom: true, custom: true }
+    : { ...defaultHole("tapped", "iso", "M3", "normal"), size: "M2.5", diameter: 2.05, thread: "M2.5x0.45", throughAll: true, custom: true };
+  const features: any[] = [
+    { id: "sk1", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "circle", x: 0, y: 0, r: 44.425 }] },
+    { id: "ex1", type: "extrude", name: "Extrude 1", sketch: "sk1", distance: 4.7, op: "add" },
+    { id: "h1", type: "hole", name: "Hole 1", face: { c: [0, 0, 4.7], n: [0, 0, 1], x: [1, 0, 0] }, positions, ...hole },
+  ];
+  const eng = new Engine();
+  assert.deepEqual(eng.rebuild(features).errors, {});
+  const body = eng.shownBody ?? eng.body;
+  const make = (st: Partial<DrawingSettings>) =>
+    drawingSheet(body, { name: "disk", date: "x", holes: holeNotes(features) }, { units: "inch", decimals: 3, holeTable: { view: "top", origin: "center" }, ...st } as any, inventoryOf(body, () => eng.recognizeHoles(), eng.texts));
+  return { make };
+}
+
+test("hole table: the depth of a blind hole is from its face, and a through hole says THRU once", async () => {
+  const blind = (await disk(true)).make({});
+  const tb = textsOf(blind, "holetable");
+  const dep = tb.indexOf("DEPTH");
+  assert.deepEqual(tb.slice(dep + 1, dep + 4), [".146", ".146", ".146"]);
+  const thru = (await disk(false)).make({});
+  const tt = textsOf(thru, "holetable");
+  assert.equal(tt.filter((s) => s === "THRU").length, 6);
+  assert.ok(!tt.some((s) => /THRU/.test(s) && s !== "THRU"));
+  assert.ok(tt.includes("M2.5X0.45"));
+});
+
+test("inch drawings drop the leading zero everywhere; millimeters keep it", async () => {
+  const sh = (await disk(true)).make({});
+  const all = [...textsOf(sh), ...sh.dims.map((d) => d.text)];
+  assert.ok(!all.some((s) => /(^|[^\d])0\.\d/.test(s.replace(/M\d+X0\.\d+/g, ""))), JSON.stringify(all.filter((s) => /0\.\d/.test(s))));
+  assert.ok(sh.dims.some((d) => d.key === "overall:z" && d.text === ".185"));
+  const tb = textsOf(sh, "holetable");
+  assert.ok(tb.some((s) => s.includes("Ø.13")));
+  // The sheet's decimals apply to the tap drill diameter.
+  const four = textsOf((await disk(true)).make({ decimals: 4 }), "holetable");
+  assert.ok(four.some((s) => s.includes("Ø.1299")), JSON.stringify(four));
+  const mm = (await disk(true)).make({ units: "mm" });
+  assert.ok(mm.dims.some((d) => d.key === "overall:z" && d.text === "4.7"));
+  assert.ok(textsOf(mm, "holetable").some((s) => s.includes("Ø3.3")));
+});
+
+test("hole table from the center: a center mark labeled 0,0, and the bolt circle stays dimensioned as a diameter or a radius", async () => {
+  const d = await disk(false);
+  const sh = d.make({});
+  const lab = sh.prims.find((p: any) => p.t === "text" && p.s === "0,0") as any;
+  assert.ok(lab && lab.grp === "view:top");
+  const bar = sh.prims.filter((p: any) => p.t === "line" && p.layer === "CENTER" && p.grp === "view:top" && Math.abs((p.a[0] + p.b[0]) / 2 - (lab.p[0] - 2.8)) < 0.01);
+  assert.ok(bar.length >= 2);
+  assert.ok(!d.make({ holeTable: { view: "top", origin: "corner" } }).prims.some((p: any) => p.t === "text" && p.s === "0,0"));
+  const bc = sh.dims.find((q) => q.key.startsWith("bc:top:"))!;
+  assert.equal(bc.text, "Ø2.782");
+  const rad = d.make({ overrides: { [bc.key]: { radius: true } } });
+  assert.equal(rad.dims.find((q) => q.key === bc.key)!.text, "R1.391");
+  assert.equal(d.make({ units: "mm", overrides: { [bc.key]: { radius: true } } }).dims.find((q) => q.key === bc.key)!.text, "R35.33");
+});

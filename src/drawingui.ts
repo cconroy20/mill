@@ -1063,7 +1063,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
   const overrideOf = (key: string): DimOverride => (st.overrides[key] ??= {});
   const tidy = (key: string) => {
     const o = st.overrides[key];
-    if (o && !o.hidden && !o.tol && !o.fit && !o.thread && !o.prefix && !o.suffix && !o.offset && !o.at && o.dp === undefined) delete st.overrides[key];
+    if (o && !o.hidden && !o.tol && !o.fit && !o.thread && !o.prefix && !o.suffix && !o.offset && !o.at && !o.radius && o.dp === undefined) delete st.overrides[key];
   };
   const numOf = (v: string): number | null => {
     const n = Number(v.replace(/^\+/, ""));
@@ -1131,6 +1131,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
       }, "dd-tolkind")),
       tolBox,
       row("Decimal places", select("dd-dimdp", [{ v: "", label: "Sheet" }, ...decimalOptions()], o.dp === undefined ? "" : String(o.dp), (v) => change(() => { if (v === "") delete overrideOf(key).dp; else overrideOf(key).dp = Number(v); tidy(key); }))),
+      ...(key.startsWith("bc:") ? [row("Given as", seg([{ v: "dia", label: "Diameter" }, { v: "rad", label: "Radius" }], () => (st.overrides[key]?.radius ? "rad" : "dia"), (v) => { change(() => { if (v === "rad") overrideOf(key).radius = true; else delete overrideOf(key).radius; tidy(key); }); }, "dd-bcradius"))] : []),
       ...(key.startsWith("dia:") ? [row("Thread", threadField(key, o.thread ?? ""))] : []),
       row("Prefix", text("dd-prefix", o.prefix ?? "", (v) => change(() => { if (v) overrideOf(key).prefix = v; else delete overrideOf(key).prefix; tidy(key); }), "wide")),
       row("Suffix", text("dd-suffix", o.suffix ?? "", (v) => change(() => { if (v) overrideOf(key).suffix = v; else delete overrideOf(key).suffix; tidy(key); }), "wide")),

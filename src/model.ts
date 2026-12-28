@@ -981,6 +981,8 @@ export interface DimOverride {
   dp?: number;
   /** A radius that no view shows as a visible arc: dimension it on a hidden arc. */
   hiddenArc?: boolean;
+  /** A bolt circle given by its radius (R1.391) in place of its diameter. */
+  radius?: boolean;
 }
 /** A line of the revision block. */
 export interface DrawingRevision {
