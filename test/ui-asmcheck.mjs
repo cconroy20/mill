@@ -282,7 +282,7 @@ await step("the drawing of the assembly opens in the drawing dialog: one isometr
   const words0 = await svgText();
   assert.ok(words0.includes("ALL DIMENSIONS ARE IN MILLIMETERS.") && !words0.includes("2. ALL DIMENSIONS ARE IN MILLIMETERS."), "the flagged note takes the triangle");
   await shot("asmcheck-2d-flag");
-  assert.match(await page.textContent("#dd-partnote"), /^2 made parts, each on sheets of their own after the assembly/);
+  assert.match(await page.textContent("#dd-partnote"), /^2 made parts, on separate sheets after the assembly/);
   assert.equal(await page.isVisible("#dd-check"), false, "no check of an assembly drawing");
   await page.selectOption("#dd-partpage", { label: "2. Bar" });
   await waitPreview();

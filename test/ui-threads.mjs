@@ -35,7 +35,7 @@ await step("the tool adds a cosmetic thread of the size of the face, and the sol
   assert.deepEqual(await st("s.result.errors"), {});
   assert.ok(Math.abs((await st("s.result.volume")) - volume) < 1e-9);
   assert.match(await page.textContent("#inspector h3"), /Thread/);
-  assert.match(await page.textContent("#inspector"), /cosmetic thread leaves the solid as it is/);
+  assert.match(await page.textContent("#inspector"), /cosmetic thread leaves the solid unchanged/);
 });
 
 await step("the panel sets the designation, class and length, and the drawing data follows", async () => {

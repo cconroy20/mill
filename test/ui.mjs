@@ -26,6 +26,9 @@ if (!desktop) {
   // The app always runs out of sight (a transparent window, no Dock icon) with a profile folder of its own, so a test
   // never touches the part that is open in the real app. A machine with no graphics hardware draws in software (MILL_SOFT_GL=1).
   process.env.MILL_HIDDEN = "1";
+  // Without the built kernel host the dev app falls back to the WebAssembly kernel, and the tests that expect the native
+  // kernel fail far from the cause.
+  if (!packaged && !fs.existsSync(path.join("electron", "host", "kernel-host.cjs"))) throw new Error("The kernel host is not built: run npm run build:host first");
   profile = fs.mkdtempSync(path.join(os.tmpdir(), "mill-ui-profile-"));
   const extra = process.platform === "linux" ? ["--no-sandbox"] : [];
   if (process.env.MILL_SOFT_GL) extra.push("--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist");
