@@ -1530,8 +1530,9 @@ function renderFileButtons(): void {
   const el = $("filebtns");
   el.innerHTML = "";
   // The desktop app has all of these in its menu bar (File, and View > Units), so the group is not shown there.
-  // The page on its own, which the interface tests drive, has no menu bar and keeps the group.
-  if (native) {
+  // The page on its own has no menu bar and keeps the group. The interface tests drive the group in the desktop app
+  // too: they set millPageControls before the page loads, which also keeps the question about unsaved changes in the page.
+  if (native && !(window as any).millPageControls) {
     el.parentElement!.hidden = true;
     return;
   }
@@ -3046,7 +3047,7 @@ function inNewTab(fill: () => void | Promise<void>): Promise<void> {
 /** The question asked before changes that are not saved to a file are lost: Save, Discard or Cancel. */
 async function askUnsaved(detail: string): Promise<"save" | "discard" | "cancel"> {
   const o: AskOptions = { message: "There are unsaved changes.", detail, buttons: ["Save", "Discard", "Cancel"], defaultId: 0, cancelId: 2 };
-  const k = native?.ask ? await native.ask(o) : await askBox(o);
+  const k = native?.ask && !(window as any).millPageControls ? await native.ask(o) : await askBox(o);
   return k === 0 ? "save" : k === 1 ? "discard" : "cancel";
 }
 

@@ -174,7 +174,8 @@ await step("Picture saves the rendered view with a transparent background, trimm
   assert.equal(w, 1920, "the width asked");
   assert.ok(h > 600, `picture ${w} x ${h}`);
   assert.equal(png[25], 6, "color with alpha");
-  assert.equal(await page.textContent("#toast"), "block.png saved at Downloads");
+  // The desktop app names the folder the dialog chose; the harness answers with a folder of its own.
+  assert.match(await page.textContent("#toast"), /^block\.png saved at (Downloads|\S*\/saves\/\d+)$/);
   // The picture itself: clear corners, the part in the middle, the soft shadow in between, and no grid.
   const px = await page.evaluate(async () => {
     const blob = await window.mill.viewer.picture(1600);

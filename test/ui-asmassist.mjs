@@ -1,7 +1,7 @@
 // The Claude box in an assembly: Claude sees a summary of the assembly and answers with actions from a fixed set,
 // which Mill applies as one undo step; counts and masses are worked out by Mill. Claude is replaced by set answers.
 import assert from "node:assert/strict";
-import { page, settle, browser, makeStep, makeSt, boot, finish } from "./ui.mjs";
+import { page, settle, browser, desktop, makeStep, makeSt, boot, finish } from "./ui.mjs";
 
 const step = makeStep("asmassist-", 5);
 const st = makeSt("v", "a");
@@ -235,11 +235,12 @@ await step("Mill tells which holes line up between two parts, by how much the ot
   assert.match(await ask("check everything"), /holes action needs a tolerance in millimeters/);
 });
 
-await step("in the browser, a STEP file on disk is not added, and the box says so", async () => {
+await step("in the browser, a STEP file on disk is not added, and the box says so (on the desktop, an unreadable one)", async () => {
   const n = await st("a.asm.instances.length");
   await answer({ note: "Added the bracket.", actions: [{ do: "addFile", path: "/tmp/bracket.step" }] });
   const text = await ask("add the bracket from the web");
-  assert.match(text, /works in the desktop app/);
+  // The desktop app reads the file from disk; this path has none.
+  assert.match(text, desktop ? /Mill could not read bracket\.step/ : /works in the desktop app/);
   assert.equal(await brief(), "Not done");
   assert.equal(await st("a.asm.instances.length"), n);
 });

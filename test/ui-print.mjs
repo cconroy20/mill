@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import zlib from "node:zlib";
-import { page, shot, settle, url, makeStep, makeSt, boot, finish } from "./ui.mjs";
+import { page, shot, settle, url, desktop, makeStep, makeSt, boot, finish } from "./ui.mjs";
 
 const step = makeStep("print-", 5);
 const st = makeSt("s", "v");
@@ -387,7 +387,8 @@ await step("a scaled model: hardware and parts too small are left out and drawn 
   page.off("worker", seen);
   await page.evaluate(() => { localStorage.removeItem("mill-model-helpers"); localStorage.removeItem("mill-parallel-from"); });
   assert.ok(shared === home, `the file with helpers differs: ${shared.length} and ${home.length} characters`);
-  assert.equal(helpers.length, 2, `helpers started: ${JSON.stringify(helpers)}`);
+  // The desktop app runs its helpers as processes, not as workers (electron-model.mjs covers them).
+  if (!desktop) assert.equal(helpers.length, 2, `helpers started: ${JSON.stringify(helpers)}`);
   // The settings go back to the defaults for the steps that follow.
   await page.click('#inspector [data-key="aprint-joiners"]'); await settle(300);
   await page.click('#inspector [data-key="aprint-tie"]'); await settle(300);

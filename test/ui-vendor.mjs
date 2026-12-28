@@ -1,7 +1,7 @@
 // Add Part > By part number in the browser: the form takes a vendor and a part number, refuses a part number that
 // is not one, and opens the vendor's page of the part in a new tab (the desktop app opens a window of its own).
 import assert from "node:assert/strict";
-import { page, shot, settle, browser, makeStep, boot, finish } from "./ui.mjs";
+import { page, shot, settle, browser, desktop, makeStep, boot, finish } from "./ui.mjs";
 
 const step = makeStep("vendor-");
 
@@ -29,6 +29,8 @@ await step("a part number that is not one is refused; Enter on a good one opens 
   await page.click('#menu [data-key="vendor-open"]');
   assert.ok(await page.locator('#menu input[data-key="part-number"].bad').count(), "marked");
   assert.deepEqual(await page.evaluate(() => window.__opened), []);
+  // The desktop app opens a window of its own on the vendor's site, which electron-vendor.mjs covers; a test run must show none.
+  if (desktop) return;
   await page.fill('#menu input[data-key="part-number"]', "91290A115");
   await page.press('#menu input[data-key="part-number"]', "Enter"); await settle(150);
   assert.deepEqual(await page.evaluate(() => window.__opened), ["https://www.mcmaster.com/91290A115/"]);
