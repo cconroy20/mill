@@ -2720,7 +2720,11 @@ export class FeatureImporter {
         const q = faces.find((z) => z.id === id);
         if (!q || !q.p || !(q.type === "CONE" ? q.a : q.type === "PLANE" ? q.n : null)) continue;
         if (Math.abs(Math.abs(dot((q.type === "CONE" ? q.a : q.n)!, fr.n)) - 1) > 1e-9) continue;
-        const h = dot(sub(q.p, fr.o), fr.n);
+        let h = dot(sub(q.p, fr.o), fr.n);
+        // A cone that a later chamfer of 45 degrees made on the edge of the wall: the wall ran on through the chamfer to
+        // the face beyond it, by the size of the chamfer (the cone only shows where the chamfer begins).
+        const blend = q.type === "CONE" ? this.tree.features.find((x) => x.record.id === q.names[0]?.[0]?.feature) : undefined;
+        if (blend && blend.record.cls === "Chamfer_c" && Math.abs((blend.params.D2 ?? 0) - Math.PI / 4) < 1e-6 && blend.params.D1 > 0) h += Math.sign(h) * blend.params.D1 * 1000;
         if (Math.abs(h) > 1e-6 * (1 + Math.abs(h)) && Math.abs(h) > Math.abs(end)) end = h;
       }
       if (!end) continue;
@@ -3952,7 +3956,8 @@ export class FeatureImporter {
    * The offsets of the start of a blind extrude or cut from the plane of its sketch, when the record holds no D19 and
    * the stored solid shows the offset: the flat caps the feature made square to the sketch plane, none of them on the
    * plane or at the depth from it. A cap at height h is the far end of an extrude that starts at h + depth or h - depth;
-   * a cap at the start is the far end of the same extrude run the other way, which the versions also try.
+   * a cap at the start is the far end of the same extrude run the other way, which the versions also try. A cap closer
+   * to the plane than the depth is the far end of an extrude that starts on the other side of the plane, at depth - h.
    */
   private offsetsFromCaps(f: SwFeature): number[] {
     const sw = this.lastSw;
@@ -3968,7 +3973,7 @@ export class FeatureImporter {
     const tol = 1e-6 * (1 + depth);
     if (hs.some((h) => h < tol || Math.abs(h - depth) < tol)) return [];
     const out: number[] = [];
-    for (const h of hs) for (const v of [h + depth, h - depth]) if (v > tol && !out.some((o) => Math.abs(o - v) < tol)) out.push(v);
+    for (const h of hs) for (const v of [h + depth, Math.abs(h - depth)]) if (v > tol && !out.some((o) => Math.abs(o - v) < tol)) out.push(v);
     return out.slice(0, 4);
   }
 
