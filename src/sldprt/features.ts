@@ -61,6 +61,11 @@ type Version = { label: string; feature: Feature; other?: boolean };
 /** `outside` and `missing` are measured only when the trial needs them (see `trial`); the other is left undefined. */
 type Trial = { wrong: number; right: number; outside?: number; missing?: number };
 
+/** The faces of one Hole Wizard hole or slot in the stored solid, by the number the feature gave each face. */
+type HoleInst = { wrap: NamePart[]; i: number; faces: Map<number, SolidFace> };
+/** What the stored faces of one hole say of it: the bore, the second end of a slot, the drill point or bottom, the countersink or counterbore. */
+type HoleSpec = { kind: "simple" | "counterbore" | "countersink"; bore: SolidFace; slot?: SolidFace; point?: SolidFace; csk?: SolidFace; cb?: SolidFace; floor?: SolidFace; top: SolidFace; inst: HoleInst };
+
 type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "varfillet" | "chamfer" | "hole" | "lpattern" | "cpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "bodymirror" | "combine" | "deletebodies" | "splitbody" | "helix" | "composite" | "sweep" | "sweepcut" | "imported" | "sheetset" | "sheetflange" | "sheetbend" | "skip" | "other";
 
 export function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
@@ -4587,12 +4592,14 @@ export class FeatureImporter {
       this.notes.push(`${f.record.name}: no face of this hole is in the stored solid, so it is left out`);
       return;
     }
-    type Spec = { kind: "simple" | "counterbore" | "countersink"; bore: SolidFace; point?: SolidFace; csk?: SolidFace; cb?: SolidFace; floor?: SolidFace; top: SolidFace; inst: Inst };
+    type Spec = { kind: "simple" | "counterbore" | "countersink"; bore: SolidFace; slot?: SolidFace; point?: SolidFace; csk?: SolidFace; cb?: SolidFace; floor?: SolidFace; top: SolidFace; inst: Inst };
     const specs: Spec[] = all.map((e) => {
       const seq = [...e.faces.entries()].sort((a, b) => a[0] - b[0]).map(([, g]) => g);
       const t = seq.map((g) => g.type).join(" ");
       let i = 0;
       const sp: Partial<Spec> = { kind: "simple", top: seq[0], inst: e };
+      const slot = this.slotOf(seq, e);
+      if (slot) return slot as Spec;
       if (seq[0]?.type === "CONE" && seq[1]?.type === "CYLINDER") {
         sp.kind = "countersink";
         sp.csk = seq[0];
@@ -4653,7 +4660,7 @@ export class FeatureImporter {
       const a = sp.bore.a!;
       const g = groups.find((h) => {
         const q = h[0];
-        return Math.abs(Math.abs(dot(q.bore.a!, a)) - 1) < 1e-9 && Math.abs(dot(sub(sp.top.p!, q.top.p!), a)) < 1e-6 * (1 + Math.hypot(...q.top.p!)) && (!sp.point || !q.point || dot(sub(sp.point.p!, sp.top.p!), sub(q.point.p!, q.top.p!)) > 0);
+        return Math.abs(Math.abs(dot(q.bore.a!, a)) - 1) < 1e-9 && Math.abs(dot(sub(sp.top.p!, q.top.p!), a)) < 1e-6 * (1 + Math.hypot(...q.top.p!)) && (!sp.point || !q.point || dot(sub(sp.point.p!, sp.top.p!), sub(q.point.p!, q.top.p!)) > 0) && this.sameSlot(q, sp);
       });
       if (g) g.push(sp);
       else groups.push([sp]);
@@ -4665,6 +4672,50 @@ export class FeatureImporter {
     });
     this.made.set(f.record.id, { id: `sw${f.record.id}`, kind: "hole", faces: faceNames });
     this.base = null;
+  }
+
+  /** The centers of the two ends of a slot, as points of the axes. */
+  private slotEnds(sp: HoleSpec): [V3, V3] {
+    return [sp.bore.p!, sp.slot!.p!];
+  }
+
+  /** Whether two hole specs can share a feature: both round, or both slots of one length that lie along one direction. */
+  private sameSlot(a: HoleSpec, b: HoleSpec): boolean {
+    if (!a.slot || !b.slot) return !a.slot && !b.slot;
+    const dir = (sp: HoleSpec): V3 => {
+      const [p, q] = this.slotEnds(sp);
+      return sub(q, p);
+    };
+    const u = dir(a), v = dir(b);
+    return Math.abs(norm(u) - norm(v)) < 1e-6 * (1 + norm(u)) && Math.abs(Math.abs(dot(u, v)) - norm(u) * norm(v)) < 1e-9 * (1 + norm(u) * norm(v));
+  }
+
+  /**
+   * A Hole Wizard slot, from the faces it made: two round faces of one radius on parallel axes (the ends), two flat
+   * faces along the slot (the sides), and for a countersunk slot a cone at each end and a flat chamfer along each side.
+   * A blind slot adds a flat bottom square to the axes. A slot cut by the edge of the part keeps fewer flats. Null for the faces of any other hole.
+   */
+  private slotOf(seq: SolidFace[], inst: HoleInst): HoleSpec | null {
+    const cyl = seq.filter((g) => g.type === "CYLINDER");
+    const cones = seq.filter((g) => g.type === "CONE");
+    const flats = seq.filter((g) => g.type === "PLANE");
+    if (cyl.length !== 2 || seq.length !== cyl.length + cones.length + flats.length || (cones.length !== 0 && cones.length !== 2)) return null;
+    const [c1, c2] = cyl;
+    if (!c1.p || !c1.a || c1.r === undefined || !c2.p || !c2.a || c2.r === undefined) return null;
+    if (Math.abs(Math.abs(dot(c1.a, c2.a)) - 1) > 1e-9 || Math.abs(c1.r - c2.r) > 1e-9 * (1 + c1.r)) return null;
+    const d = sub(c2.p, c1.p);
+    const across = sub(d, scale(c1.a, dot(d, c1.a)));
+    if (norm(across) < 1e-6) return null;
+    // The flats square to the axes are the bottom of a blind slot, at most one; the others lie along the slot.
+    const square = flats.filter((g) => g.n && Math.abs(Math.abs(dot(g.n, c1.a!)) - 1) < 1e-9);
+    if (square.length > 1) return null;
+    const along = flats.filter((g) => !square.includes(g));
+    // A slot at the edge of the part has lost some of its flats with the material that carried them.
+    if (along.length < 1 || along.length > (cones.length ? 4 : 2)) return null;
+    const sp: Partial<HoleSpec> = { kind: cones.length ? "countersink" : "simple", bore: c1, slot: c2, top: cones[0] ?? c1, inst };
+    if (cones.length) sp.csk = cones[0];
+    if (square[0]) sp.point = square[0];
+    return sp as HoleSpec;
   }
 
   /**
@@ -4730,7 +4781,7 @@ export class FeatureImporter {
     return ahead > 0 && behind === 0 ? 1 : behind > 0 && ahead === 0 ? -1 : 0;
   }
 
-  private holeGroup(f: SwFeature, specs: { kind: "simple" | "counterbore" | "countersink"; bore: SolidFace; point?: SolidFace; csk?: SolidFace; cb?: SolidFace; floor?: SolidFace; top: SolidFace; inst: { wrap: NamePart[]; i: number; faces: Map<number, SolidFace> } }[], id: string, name: string, faceNames: Map<string, string>): void {
+  private holeGroup(f: SwFeature, specs: { kind: "simple" | "counterbore" | "countersink"; bore: SolidFace; slot?: SolidFace; point?: SolidFace; csk?: SolidFace; cb?: SolidFace; floor?: SolidFace; top: SolidFace; inst: { wrap: NamePart[]; i: number; faces: Map<number, SolidFace> } }[], id: string, name: string, faceNames: Map<string, string>): void {
     type Spec = (typeof specs)[number];
     const s0 = specs[0];
     const a0 = s0.bore.a!;
@@ -4771,6 +4822,11 @@ export class FeatureImporter {
     const size = (sp: Spec) => {
       const out: Record<string, number | boolean> = { diameter: 2 * sp.bore.r!, throughAll: !sp.point };
       out.depth = sp.point?.p ? below(sp.point.p) : 1;
+      if (sp.slot) {
+        const [p, q] = this.slotEnds(sp);
+        const d = sub(q, p);
+        out.slotLength = norm(sub(d, scale(a0, dot(d, a0))));
+      }
       if (sp.cb && sp.floor?.p) {
         out.cboreDia = 2 * sp.cb.r!;
         out.cboreDepth = below(sp.floor.p);
@@ -4792,10 +4848,21 @@ export class FeatureImporter {
         if (typeof x === "number" ? Math.abs((y as number) - x) > 1e-6 * (1 + Math.abs(x)) : x !== y) throw new Fail("The holes of this feature differ in size or depth");
       }
     }
+    // A slot sits at the middle of its two ends and lies along the line between them in the plane of the face.
+    const onFace = (p: V3): V2 => toLocal(fr, sub(p, scale(a0, dot(sub(p, fr.o), fr.n) / dot(a0, fr.n))));
     const positions: V2[] = specs.map((sp) => {
-      const p = sp.bore.p!;
-      return toLocal(fr, sub(p, scale(a0, dot(sub(p, fr.o), fr.n) / dot(a0, fr.n))));
+      if (!sp.slot) return onFace(sp.bore.p!);
+      const [p, q] = this.slotEnds(sp), u = onFace(p), v = onFace(q);
+      return [(u[0] + v[0]) / 2, (u[1] + v[1]) / 2];
     });
+    let slotAngle = 0;
+    if (s0.slot) {
+      const [u, v] = this.slotEnds(s0).map(onFace);
+      // The direction of a slot is a line: the angle is taken from -90 to 90 degrees.
+      slotAngle = (Math.atan2(v[1] - u[1], v[0] - u[0]) * 180) / Math.PI;
+      if (slotAngle > 90 + 1e-9) slotAngle -= 180;
+      else if (slotAngle <= -90 + 1e-9) slotAngle += 180;
+    }
     const tapped = /Tapped/i.test(f.record.name) && s0.kind === "simple";
     const thread = f.record.name.match(/(M\d+(?:\.\d+)?x\d+(?:\.\d+)?|\d+\/\d+-\d+|#\d+-\d+)/)?.[1];
     const hole = {
@@ -4810,6 +4877,7 @@ export class FeatureImporter {
       size: "",
       fit: "normal",
       ...first,
+      ...(s0.slot ? { slotAngle } : {}),
       custom: true,
       ...(tapped ? { threadDepth: first.depth, ...(thread ? { thread } : {}) } : {}),
       ...(this.suppressing ? { suppressed: true } : {}),
@@ -4875,7 +4943,7 @@ export class FeatureImporter {
     this.doc.push(drilled);
     const err = this.build().errors[id];
     if (err) throw new Fail(err);
-    this.notes.push(`${name}: ${specs.length} ${s0.kind} holes, ${ends}`);
+    this.notes.push(s0.slot ? `${name}: ${specs.length} ${s0.kind} slots of ${(first.slotLength as number).toPrecision(6)} mm between centers, ${ends}` : `${name}: ${specs.length} ${s0.kind} holes, ${ends}`);
   }
 
   /**
@@ -4946,7 +5014,29 @@ export class FeatureImporter {
             pt = found;
           }
           if (stored.some((s) => (K.distance(s, pt)?.distance ?? Infinity) === 0)) wrongAll += v;
-          else wrongNext += v;
+          else {
+            // A later feature can have cut the center of the piece away while the stored solid keeps part of it (a slot
+            // that a second set of slots cut again at places a hair off). A cut through all leaves no material of the
+            // piece, so a grid of points of the piece that holds a twentieth or more in the stored solid shows that the
+            // piece is kept.
+            const [lo, hi] = piece.boundingBox.bounds as [V3, V3];
+            const N = 6;
+            let inPiece = 0, kept = 0;
+            for (let i = 0; i < N; i++)
+              for (let j = 0; j < N; j++)
+                for (let k = 0; k < N; k++) {
+                  const q = K.vertex([lo[0] + ((i + 0.5) / N) * (hi[0] - lo[0]), lo[1] + ((j + 0.5) / N) * (hi[1] - lo[1]), lo[2] + ((k + 0.5) / N) * (hi[2] - lo[2])]);
+                  try {
+                    if ((K.distance(piece, q)?.distance ?? Infinity) !== 0) continue;
+                    inPiece++;
+                    if (stored.some((s) => (K.distance(s, q)?.distance ?? Infinity) === 0)) kept++;
+                  } finally {
+                    q.delete?.();
+                  }
+                }
+            if (inPiece && kept >= 2 && kept / inPiece >= 0.05) wrongAll += v;
+            else wrongNext += v;
+          }
         } finally {
           pt?.delete?.();
         }

@@ -609,6 +609,13 @@ export interface HoleFeature extends FeatureBase, BodyScope {
   cboreDepth?: number;
   cskDia?: number;
   cskAngle?: number; // included angle, degrees
+  /**
+   * A slot in place of a round hole: each position is the center of a straight slot whose two ends are the round hole
+   * described by the other fields, this far apart (center to center, mm). The slot lies along `slotAngle` degrees from
+   * the x axis of the face. A blind slot has a flat bottom, and a counterbore or a countersink follows the whole slot.
+   */
+  slotLength?: number;
+  slotAngle?: number;
   threadDepth?: number; // tapped holes
   thread?: string; // designation shown on the drawing, e.g. "M4x0.7"
   custom?: boolean; // a number was edited away from the standard

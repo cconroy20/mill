@@ -86,6 +86,27 @@ test("countersink, through and blind", () => {
   close(run(blind, "csk blind"), BLOCK_V - v, 1e-7);
 });
 
+test("slots: straight slots with round ends, plain, countersunk and blind, at an angle", () => {
+  const r = 2.5;
+  const L = 20;
+  // Through a block 20 thick: the stadium of two half circles and a rectangle.
+  const plain = hole(TOP, [[3, -2]], { diameter: 5, throughAll: true, slotLength: L, slotAngle: 30 });
+  close(run(plain, "slot through"), BLOCK_V - 20 * (Math.PI * r * r + 2 * r * L), 1e-9);
+  close(holeVolume(plain, 20), 20 * (Math.PI * r * r + 2 * r * L), 1e-12);
+  // A flat bottom: a blind slot is no drill point and a stadium prism.
+  const blind = hole(TOP, [[3, -2]], { diameter: 5, throughAll: false, depth: 8, slotLength: L });
+  close(run(blind, "slot blind"), BLOCK_V - 8 * (Math.PI * r * r + 2 * r * L), 1e-9);
+  // A 90 degree countersink, 10 wide: the cone at each end meets the chamfer planes along the sides.
+  const R = 5;
+  const w = R - r;
+  const cone = (Math.PI * w * (R * R + R * r + r * r)) / 3 - Math.PI * r * r * w;
+  const csk = hole(TOP, [[3, -2]], { diameter: 5, throughAll: true, cskDia: 10, cskAngle: 90, slotLength: L, slotAngle: 90 }, "countersink");
+  const removed = 20 * (Math.PI * r * r + 2 * r * L) + cone + L * w * w;
+  close(run(csk, "slot csk"), BLOCK_V - removed, 1e-9);
+  close(holeVolume(csk, 20), removed, 1e-12);
+  assert.deepEqual(holeCallout(plain), ["5 X 25 SLOT THRU"]);
+});
+
 test("tapped holes are cut at the tap-drill diameter and carry the thread", () => {
   const h = hole(TOP, [[-10, 0], [10, 0]], {}, "tapped", "iso", "M6");
   assert.equal(h.diameter, 5);
