@@ -191,11 +191,11 @@ let menuMiddleRolls = false;
 // The filter of the material menus (View > Material List). A page that loads starts with all materials listed.
 let menuMagnet = "all";
 const PART_EXPORTS = [
-  ["For 3D Printing…", "print"], ["Picture PNG…", "png"], ["Movie…", "movie"], null,
+  ["Drawing…", "drawing"], null,
+  ["For 3D Printing…", "print"], ["Picture…", "png"], ["Movie…", "movie"], null,
   ["STEP…", "step"], ["IGES…", "iges"], ["STL…", "stl"], ["3MF…", "3mf"], ["OBJ…", "obj"], ["GLB…", "glb"], ["PLY…", "ply"], null,
-  ["DXF of Selected Face…", "dxf-face"], ["DXF of Selected Profile…", "dxf-sketch"], null,
-  ["DXF Top View…", "dxf-top"], ["DXF Front View…", "dxf-front"], ["DXF Right View…", "dxf-right"], null,
-  ["Drawing…", "drawing"], ["Flat Pattern…", "flat"],
+  ["DXF of Selected Face…", "dxf-face"], ["DXF of Selected Profile…", "dxf-sketch"],
+  ["DXF Top View…", "dxf-top"], ["DXF Front View…", "dxf-front"], ["DXF Right View…", "dxf-right"], ["DXF Flat Pattern…", "flat"],
 ];
 // The examples that ship with the app (public/examples): the menu label and the file. src/examples.ts keeps the same list.
 const EXAMPLES = [
@@ -204,10 +204,10 @@ const EXAMPLES = [
 ];
 const TWOD_EXPORTS = [["DXF…", "twod-dxf"], ["SVG…", "twod-svg"], ["PDF…", "twod-pdf"], ["Sheet DXF…", "twod-sheet-dxf"]];
 const ASSEMBLY_EXPORTS = [
-  ["For 3D Printing…", "print"], ["Picture PNG…", "png"], ["Movie…", "movie"], null,
-  ["STEP…", "step"], ["IGES…", "iges"], ["STL…", "stl"], ["3MF…", "3mf"], ["OBJ…", "obj"], ["GLB…", "glb"], null,
   ["Drawing…", "drawing"], null,
-  ["Parts List CSV…", "bom"], ["Parts List CSV by Sub-assembly…", "bom-tree"],
+  ["For 3D Printing…", "print"], ["Picture…", "png"], ["Movie…", "movie"], null,
+  ["STEP…", "step"], ["IGES…", "iges"], ["STL…", "stl"], ["3MF…", "3mf"], ["OBJ…", "obj"], ["GLB…", "glb"], null,
+  ["Parts List…", "bom"], ["Parts List by Sub-assembly…", "bom-tree"],
 ];
 
 /** Check for Updates: asks GitHub for the newest release and says whether this copy is behind it. */
@@ -258,7 +258,7 @@ function buildMenu() {
         { type: "separator" },
         cmd("Save", "save", "CmdOrCtrl+S"),
         cmd("Save As…", "save-as", "Shift+CmdOrCtrl+S"),
-        cmd("Save a Copy for Sharing…", "save-shared"),
+        cmd("Pack and Go…", "save-shared"),
         ...(isMac ? [] : [{ type: "separator" }, { role: "quit" }]),
       ],
     },
@@ -712,7 +712,7 @@ ipcMain.handle("mill:read-part", async (_ev, filePath) => {
 
 // A copy of an assembly for sharing, with the geometry of the parts inside (shared-copy.cjs): the path and the size, or null.
 ipcMain.handle("mill:save-shared", async (_ev, { defaultName, text, refs }) => {
-  const r = await dialog.showSaveDialog(win, { title: "Save a Copy for Sharing", defaultPath: defaultName, filters: [{ name: "Mill assembly", extensions: ["millasm"] }] });
+  const r = await dialog.showSaveDialog(win, { title: "Pack and Go", defaultPath: defaultName, filters: [{ name: "Mill assembly", extensions: ["millasm"] }] });
   if (r.canceled || !r.filePath) return null;
   const bytes = await writeShared(r.filePath, String(text), Array.isArray(refs) ? refs.map(String) : [], geometryCache());
   return { path: r.filePath, bytes };

@@ -7,10 +7,8 @@ const step = makeStep("examples-");
 const st = makeSt("s", "a");
 await boot();
 
-await step("the start card offers the examples; the bracket opens as a part with no file", async () => {
-  const labels = await page.locator("#tree .startcard button").allTextContents();
-  assert.ok(labels.includes("Example: Motor Bracket") && labels.includes("Example: Crank Engine"), labels.join(", "));
-  await page.click('#tree [data-key="start-example-bracket.mill"]');
+await step("the bracket opens as a part with no file", async () => {
+  await page.evaluate(() => window.mill.runCommand("open-example", "bracket.mill"));
   await page.waitForFunction(() => window.mill.state.doc.name === "Motor Bracket" && window.mill.state.result?.volume > 0, null, { timeout: 60000 });
   await settle(1200);
   assert.deepEqual(await st("s.result.errors"), {});

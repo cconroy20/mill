@@ -358,6 +358,7 @@ body:has(#busy.show):not(:has(.dots:not(#busy *, [hidden] *))) #toast { bottom: 
 #menu button:hover { background: var(--accent-soft); }
 #menu button:disabled { opacity: 0.4; cursor: default; background: transparent; }
 #menu button span { white-space: nowrap; }
+#menu button.lead { font-weight: 600; color: var(--accent); }
 #menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
 
 /* While a profile is drawn, the drawing tools stand in the top bar in place of the part tools. */
@@ -1022,7 +1023,7 @@ table.bom tr.total td { font-weight: 600; border-bottom: 0; }
 #inspector.pinning { padding-bottom: 0; } /* a pinned row can move no lower than the content of the panel: the row carries the padding */
 #inspector .btnrow.pinned { position: sticky; z-index: 2; bottom: 0; margin: 12px -14px 0; padding: 10px 14px 14px; background: var(--solid); border-top: 1px solid var(--line); }
 
-/* The width of a picture (Export > Picture PNG). */
+/* The width of a picture (Export > Picture). */
 #menu .picture-menu { padding: 8px 8px 6px; display: flex; flex-direction: column; gap: 8px; }
 #menu .picture-menu .check { margin: 0; }
 #menu .picture-title { font-weight: 650; }

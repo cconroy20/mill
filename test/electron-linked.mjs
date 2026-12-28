@@ -43,13 +43,13 @@ await page.waitForFunction(() => window.mill.asm.asm.parts.some((p) => p.name ==
 const barPart = "a.asm.parts.find((p) => p.name === 'Bar')";
 // The Export menu of the menu bar switches to the exports of an assembly.
 let exportLabels = [];
-for (let k = 0; k < 40 && !exportLabels.includes("Parts List CSV…"); k++) {
+for (let k = 0; k < 40 && !exportLabels.includes("Parts List…"); k++) {
   await page.waitForTimeout(100);
   exportLabels = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === "Export").submenu.items.filter((i) => i.type !== "separator").map((i) => i.label));
 }
 // IGES comes with the native kernel (the WebAssembly build has no IGES classes).
 const iges = (await page.evaluate(() => window.mill.kernel.native)) ? ["IGES…"] : [];
-assert.deepEqual(exportLabels, ["For 3D Printing…", "Picture PNG…", "Movie…", "STEP…", ...iges, "STL…", "3MF…", "OBJ…", "GLB…", "Drawing…", "Parts List CSV…", "Parts List CSV by Sub-assembly…"], "the Export menu of an assembly");
+assert.deepEqual(exportLabels, ["Drawing…", "For 3D Printing…", "Picture…", "Movie…", "STEP…", ...iges, "STL…", "3MF…", "OBJ…", "GLB…", "Parts List…", "Parts List by Sub-assembly…"], "the Export menu of an assembly");
 assert.equal(await st(`${barPart}.path`), partPath);
 
 // Save the assembly to a known path (no dialog), then change the part file on disk and open the assembly again.

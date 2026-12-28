@@ -86,7 +86,7 @@ const fileMenu = await app.evaluate(({ Menu }) => {
   return flat(Menu.getApplicationMenu().items);
 });
 if (process.env.MILL_SHOT) await page.screenshot({ path: process.env.MILL_SHOT });
-for (const want of ["New Part", "New Assembly", "Open…", "Save", "Save a Copy for Sharing…", "Show or Hide Hardware", "Parameters", "Units", "Millimeters", "Inches", "Close Tab", "Help", "Quick Tutorial"]) assert.ok(fileMenu.includes(want), `menu entry ${want}`);
+for (const want of ["New Part", "New Assembly", "Open…", "Save", "Pack and Go…", "Show or Hide Hardware", "Parameters", "Units", "Millimeters", "Inches", "Close Tab", "Help", "Quick Tutorial"]) assert.ok(fileMenu.includes(want), `menu entry ${want}`);
 // What the view row and the keys do is not repeated in the menu bar, nor are the tools of developers.
 for (const gone of ["Export…", "Isometric", "Quick Render", "Next Tab", "Reload", "Toggle Developer Tools"]) assert.ok(!fileMenu.includes(gone), `no menu entry ${gone}`);
 // The Export menu of the menu bar lists the exports of the part, between View and Window. An export that needs a
@@ -131,16 +131,16 @@ for (let k = 0; k < 40 && !draftOn; k++) {
 }
 assert.ok(draftOn, "Draft and Move/Copy are on in a part with a solid");
 const exportLabels = exportList.map((e) => e.label);
-for (const want of ["For 3D Printing…", "Picture PNG…", "Movie…", "STEP…", "STL…", "3MF…", "GLB…", "DXF Top View…", "Drawing…"]) assert.ok(exportLabels.includes(want), `Export menu entry ${want}: ${exportLabels}`);
-assert.ok(!exportLabels.includes("Parts List CSV…"), "a part has no parts list");
+for (const want of ["For 3D Printing…", "Picture…", "Movie…", "STEP…", "STL…", "3MF…", "GLB…", "DXF Top View…", "Drawing…"]) assert.ok(exportLabels.includes(want), `Export menu entry ${want}: ${exportLabels}`);
+assert.ok(!exportLabels.includes("Parts List…"), "a part has no parts list");
 assert.ok(exportList.find((e) => e.label === "STEP…").enabled && !exportList.find((e) => e.label === "DXF of Selected Face…").enabled, `entries on and off: ${JSON.stringify(exportList)}`);
 // The flat pattern needs a sheet metal feature, which the sample part has not.
-assert.equal(exportList.find((e) => e.label === "Flat Pattern…")?.enabled, false, `Flat Pattern: ${JSON.stringify(exportList)}`);
-// An entry goes straight to the export: Picture PNG… opens the panel of the picture, with no list of exports first.
-await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === "Export").submenu.items.find((i) => i.label === "Picture PNG…").click());
+assert.equal(exportList.find((e) => e.label === "DXF Flat Pattern…")?.enabled, false, `DXF Flat Pattern: ${JSON.stringify(exportList)}`);
+// An entry goes straight to the export: Picture… opens the panel of the picture, with no list of exports first.
+await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === "Export").submenu.items.find((i) => i.label === "Picture…").click());
 await page.waitForTimeout(400);
 const picturePanel = await page.evaluate(() => ({ shown: !document.getElementById("menu").hidden, title: document.querySelector("#menu .picture-title")?.textContent }));
-assert.deepEqual(picturePanel, { shown: true, title: "Picture PNG" }, "Export > Picture PNG… opens the picture panel");
+assert.deepEqual(picturePanel, { shown: true, title: "Picture" }, "Export > Picture… opens the picture panel");
 await page.keyboard.press("Escape");
 await page.evaluate(() => { document.getElementById("menu").hidden = true; });
 // A SolidWorks part is read as features on a kernel process of its own, which ends with the job.

@@ -1700,16 +1700,14 @@ let renaming: { id: string; draft: string; fresh: boolean } | null = null;
 /** The feature last scrolled into view in the list, so that the list follows a pick in the view but not every redraw. */
 let revealedFeature: string | null = null;
 
-/** The feature list of an empty part: how a part begins, with a way into each start. */
+/** The feature list of an empty part: how a part begins, with buttons to draw a profile or open a file. */
 function startCard(): HTMLElement {
   return h(
     "div",
     { class: "empty startcard" },
     h("p", {}, "No features yet. A part begins with a profile, a flat outline drawn on a plane. Extrude then turns the profile into a solid."),
     h("button", { class: "btn primary", "data-key": "start-profile", title: "Pick a plane, then draw the outline (S)", onclick: () => toolSketch() }, "Draw a Profile"),
-    h("button", { class: "btn", "data-key": "start-tour", title: "A short tutorial that makes a small part step by step", onclick: () => startTour("part") }, "Tutorial: Make a Part"),
     h("button", { class: "btn", "data-key": "start-open", title: "Open a Mill, STEP, SolidWorks, DXF or SVG file", onclick: () => $("fileinput").click() }, "Open a File…"),
-    ...EXAMPLES.map((e) => h("button", { class: "btn", "data-key": `start-example-${e.file}`, title: e.tip, onclick: () => void openExample(e.file) }, `Example: ${e.name}`)),
     h("p", { class: "note" }, "Press ? for the list of keys."),
   );
 }

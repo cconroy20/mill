@@ -154,11 +154,11 @@ await step("the finish menu changes the sheen, is stored with the part, and can 
   assert.equal(await st("v.mesh.material.roughness"), machined);
 });
 
-await step("Picture PNG saves the rendered view with a transparent background, trimmed to the model", async () => {
+await step("Picture saves the rendered view with a transparent background, trimmed to the model", async () => {
   await load({ material: { name: "Aluminum 6061-T6", density: 2.7 } });
   await page.evaluate(() => window.mill.quickRender.toggle(true)); await settle(400);
   // The entry opens a panel in the middle of the window: the width, and the shadow on the ground (Render view).
-  await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture PNG"'); await settle(200);
+  await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture"'); await settle(200);
   assert.equal(await page.inputValue('#menu [data-key="picture-width"]'), "3000");
   assert.equal(await page.isChecked('#menu [data-key="picture-shadow"]'), true, "as the Shadow button");
   const mid = await page.evaluate(() => { const r = document.querySelector("#menu").getBoundingClientRect(); return [Math.abs(r.left + r.width / 2 - innerWidth / 2), Math.abs(r.top + r.height / 2 - innerHeight / 2)]; });
@@ -194,7 +194,7 @@ await step("Picture PNG saves the rendered view with a transparent background, t
   assert.ok(px.faint > 0.01 * px.w * px.h, "the shadow is in the picture, partly clear");
   assert.ok(px.clear > 0.05 * px.w * px.h);
   // The box leaves out the shadow on the ground: the picture is the part, trimmed closer. The width is kept.
-  await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture PNG"'); await settle(200);
+  await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture"'); await settle(200);
   assert.equal(await page.inputValue('#menu [data-key="picture-width"]'), "1920");
   await page.click('#menu [data-key="picture-shadow"]');
   await page.focus('#menu [data-key="picture-width"]');
@@ -248,8 +248,8 @@ await step("Picture PNG saves the rendered view with a transparent background, t
   assert.deepEqual([off.w, off.h], [bare.w, bare.h]);
   assert.ok(off.faint < 0.1 * px.faint);
   await page.click('[data-tool="Export"]'); await settle(200);
-  assert.deepEqual(await page.locator("#menu button span", { hasText: "Picture" }).allTextContents(), ["Picture PNG"]);
-  await page.click('#menu >> text="Picture PNG"'); await settle(200);
+  assert.deepEqual(await page.locator("#menu button span", { hasText: "Picture" }).allTextContents(), ["Picture"]);
+  await page.click('#menu >> text="Picture"'); await settle(200);
   assert.equal(await page.isChecked('#menu [data-key="picture-shadow"]'), false, "the box starts as the Shadow button");
   await page.keyboard.press("Escape"); await settle(150);
   // The choice is kept for the next session; the button puts the shadow back.
@@ -276,8 +276,8 @@ await step("Picture PNG saves the rendered view with a transparent background, t
   await page.evaluate(() => window.mill.quickRender.toggle(true)); await settle(300);
 });
 
-await step("Picture PNG on a color: the box Transparent background off shows the color, and the picture is opaque", async () => {
-  await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture PNG"'); await settle(200);
+await step("Picture on a color: the box Transparent background off shows the color, and the picture is opaque", async () => {
+  await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture"'); await settle(200);
   // Transparent at first, with no color asked for.
   assert.equal(await page.isChecked('#menu [data-key="picture-transparent"]'), true);
   assert.equal(await page.isVisible('#menu [data-key="picture-background"]'), false);
@@ -300,7 +300,7 @@ await step("Picture PNG on a color: the box Transparent background off shows the
   assert.equal(px.clear, 0, "no pixel is see-through");
   assert.deepEqual(await page.evaluate(() => [localStorage.getItem("mill-picture-transparent"), localStorage.getItem("mill-picture-background")]), ["0", "#203a60"]);
   // The choice is kept for the next picture; the box on again gives a transparent picture.
-  await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture PNG"'); await settle(200);
+  await page.click('[data-tool="Export"]'); await page.click('#menu >> text="Picture"'); await settle(200);
   assert.equal(await page.isChecked('#menu [data-key="picture-transparent"]'), false);
   assert.equal(await page.inputValue('#menu [data-key="picture-background"]'), "#203a60");
   await page.click('#menu [data-key="picture-transparent"]');

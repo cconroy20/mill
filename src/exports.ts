@@ -88,7 +88,7 @@ export function openPictureMenu(shadow = viewer.groundShadowOn): void {
     h(
       "div",
       { class: "picture-menu" },
-      h("div", { class: "picture-title" }, "Picture PNG"),
+      h("div", { class: "picture-title" }, "Picture"),
       h("label", { class: "picture-row" }, h("span", {}, "Width"), field, h("span", { class: "unit" }, "px")),
       h("label", { class: "check" }, transparent, "Transparent background"),
       colorRow,
@@ -388,9 +388,13 @@ export function openExportMenu(): void {
   if (asm.active) {
     // An assembly exports as a whole: solids, a drawing of the parts as placed, or the parts list.
     const entry = (label: string, note: string, run: () => void) => h("button", { title: note, onclick: () => { closeMenu(); run(); } }, h("span", {}, label));
+    const drawing = entry("Drawing", "Views, parts list and balloons, as PDF or DXF", () => void asm.openDrawing());
+    drawing.classList.add("lead");
     menu.append(
+      drawing,
+      h("hr"),
       entry("For 3D Printing", "Printed parts on plates, changed for printing", () => asm.openPrint()),
-      entry("Picture PNG", "The view, on a clear or colored background", () => openPictureMenu()),
+      entry("Picture", "The view, on a clear or colored background", () => openPictureMenu()),
       entry("Movie", "An orbit, or a section sweeping across", () => openMovieMenu()),
       h("hr"),
       entry("STEP", "Each part as a named solid", () => void asm.exportSTEP()),
@@ -400,10 +404,8 @@ export function openExportMenu(): void {
       entry("OBJ", "One object for each placed part, for graphics programs", () => void asm.exportMesh("obj")),
       entry("GLB", "Colored mesh, for the web and slides", () => void asm.exportMesh("glb")),
       h("hr"),
-      entry("Drawing", "Views, parts list and balloons, as PDF or DXF", () => void asm.openDrawing()),
-      h("hr"),
-      entry("Parts list CSV", "Count, material and mass of each part", () => void asm.exportBom()),
-      entry("Parts list CSV by sub-assembly", "The list indented by sub-assembly, with the total of each part", () => void asm.exportBomTree()),
+      entry("Parts list", "Count, material and mass of each part", () => void asm.exportBom()),
+      entry("Parts list by sub-assembly", "The list indented by sub-assembly, with the total of each part", () => void asm.exportBomTree()),
     );
     placeExportMenu();
     return;
@@ -431,9 +433,14 @@ export function openExportMenu(): void {
         void exportFile(kind);
       },
     }, h("span", {}, label));
+  // The drawing comes first and stands out: it is the export most parts are made for. The DXF exports follow as one group.
+  const drawing = item("Drawing", "Views and dimensions, as PDF or DXF", "drawing");
+  drawing.classList.add("lead");
   menu.append(
+    drawing,
+    h("hr"),
     item("For 3D Printing", "Checks, bed face and changes for printing", "print"),
-    item("Picture PNG", "The view, on a clear or colored background", "png"),
+    item("Picture", "The view, on a clear or colored background", "png"),
     item("Movie", "An orbit, or a section sweeping across", "movie"),
     h("hr"),
     item("STEP", "Solid, for CAD and machine shops", "step"),
@@ -446,20 +453,17 @@ export function openExportMenu(): void {
     h("hr"),
     item("DXF of selected face", face ? "Outline with holes" : "Select a flat face first", "dxf-face"),
     item("DXF of selected profile", sf?.type === "sketch" ? sf.name : "Select a profile first", "dxf-sketch"),
-    h("hr"),
     item("DXF top view", "With hidden lines", "dxf-top"),
     item("DXF front view", "With hidden lines", "dxf-front"),
     item("DXF right view", "With hidden lines", "dxf-right"),
-    h("hr"),
-    item("Drawing", "Views and dimensions, as PDF or DXF", "drawing"),
-    item("Flat pattern", "Sheet metal laid flat, as DXF", "flat"),
+    item("DXF flat pattern", "Sheet metal laid flat", "flat"),
   );
   placeExportMenu();
 }
 
 // The exports of a part and of an assembly, as the Export menu of the desktop app lists them (electron/main.cjs).
-const PART_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "iges", "stl", "3mf", "obj", "glb", "ply", "dxf-face", "dxf-sketch", "dxf-top", "dxf-front", "dxf-right", "drawing", "flat"];
-const ASSEMBLY_EXPORTS: ExportKind[] = ["print", "png", "movie", "step", "iges", "stl", "3mf", "obj", "glb", "drawing", "bom", "bom-tree"];
+const PART_EXPORTS: ExportKind[] = ["drawing", "print", "png", "movie", "step", "iges", "stl", "3mf", "obj", "glb", "ply", "dxf-face", "dxf-sketch", "dxf-top", "dxf-front", "dxf-right", "flat"];
+const ASSEMBLY_EXPORTS: ExportKind[] = ["drawing", "print", "png", "movie", "step", "iges", "stl", "3mf", "obj", "glb", "bom", "bom-tree"];
 const TWOD_EXPORTS: ExportKind[] = ["twod-dxf", "twod-svg", "twod-pdf", "twod-sheet-dxf"];
 let sentExportState = "";
 /**

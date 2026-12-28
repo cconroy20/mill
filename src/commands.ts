@@ -64,7 +64,7 @@ export function runCommand(command: string, arg: any): void {
       break;
     case "save-shared":
       if (asm.open) void asm.saveShared();
-      else toast("A copy for sharing is made of an assembly. A part file holds the whole part already", 5000);
+      else toast("Pack and Go is for assemblies. A part file holds the whole part already", 5000);
       break;
     case "export":
       void exportFile(arg);

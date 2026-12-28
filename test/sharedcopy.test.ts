@@ -49,7 +49,7 @@ test("lengths larger than the file, or not plain digits, are refused before any 
     forged("2", "{}", "8", '{"a": 1}'),
     forged("2", "{}", "12", '[["x", -5]] '),
   ];
-  for (const file of cases) await assert.rejects(readShared(file, cache), /not a whole copy for sharing/);
+  for (const file of cases) await assert.rejects(readShared(file, cache), /not a whole Pack and Go file/);
   // Nothing reached the cache, not even a partial file.
   assert.equal(existsSync(join(cache, "parts")) ? readdirSync(join(cache, "parts", "0123abcd")).length : 0, 0);
 });

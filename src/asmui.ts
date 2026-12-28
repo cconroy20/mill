@@ -692,9 +692,9 @@ export class AssemblyUI {
     if (!this.asm) return;
     const name = (this.asm.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly";
     const refs = [...new Set(this.asm.parts.flatMap((p) => p.doc.features.flatMap((f) => (f.type === "import" && f.format === "ref" ? [f.data] : []))))];
-    if (!this.deps.writeShared) return void this.deps.toast("A copy for sharing is made in the desktop app. Save the assembly: the file holds the whole assembly", 5000);
+    if (!this.deps.writeShared) return void this.deps.toast("Pack and Go works in the desktop app. Save the assembly: the file holds the whole assembly", 5000);
     try {
-      this.deps.toast(`Saving a copy of ${name} for sharing`, 600000, true);
+      this.deps.toast(`Packing ${name}`, 600000, true);
       const done = await this.deps.writeShared(`${name} (shared).millasm`, this.text(true), refs);
       if (!done) return void this.deps.toast("Not saved", 1500);
       const mb = done.bytes / 1e6;

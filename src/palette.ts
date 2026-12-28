@@ -109,12 +109,12 @@ export function paletteEntries(): PaletteEntry[] {
   add({ label: "Open", group: "File", run: () => document.getElementById("fileinput")?.click() });
   file("Save", "save");
   file("Save as", "save-as");
-  if (asm.open) file("Save a copy for sharing", "save-shared");
+  if (asm.open) file("Pack and Go", "save-shared");
   file("Reopen last session", "last-session");
   for (const e of EXAMPLES) file(`Open example: ${e.name}`, "open-example", e.file, e.tip);
   const exports: [string, string][] = inAsm
-    ? [["For 3D printing", "print"], ["Picture PNG", "png"], ["Movie", "movie"], ["STEP", "step"], ["IGES", "iges"], ["STL", "stl"], ["3MF", "3mf"], ["OBJ", "obj"], ["GLB", "glb"], ["Drawing", "drawing"], ["Parts list CSV", "bom"], ["Parts list CSV by sub-assembly", "bom-tree"]]
-    : [["For 3D printing", "print"], ["Picture PNG", "png"], ["Movie", "movie"], ["STEP", "step"], ["IGES", "iges"], ["STL", "stl"], ["3MF", "3mf"], ["OBJ", "obj"], ["GLB", "glb"], ["PLY", "ply"], ["DXF of the selected face", "dxf-face"], ["DXF top view", "dxf-top"], ["DXF front view", "dxf-front"], ["DXF right view", "dxf-right"], ["Drawing", "drawing"], ["Flat pattern", "flat"]];
+    ? [["Drawing", "drawing"], ["For 3D printing", "print"], ["Picture", "png"], ["Movie", "movie"], ["STEP", "step"], ["IGES", "iges"], ["STL", "stl"], ["3MF", "3mf"], ["OBJ", "obj"], ["GLB", "glb"], ["Parts list", "bom"], ["Parts list by sub-assembly", "bom-tree"]]
+    : [["Drawing", "drawing"], ["For 3D printing", "print"], ["Picture", "png"], ["Movie", "movie"], ["STEP", "step"], ["IGES", "iges"], ["STL", "stl"], ["3MF", "3mf"], ["OBJ", "obj"], ["GLB", "glb"], ["PLY", "ply"], ["DXF of the selected face", "dxf-face"], ["DXF top view", "dxf-top"], ["DXF front view", "dxf-front"], ["DXF right view", "dxf-right"], ["DXF flat pattern", "flat"]];
   for (const [label, arg] of exports) file(`Export ${label}`, "export", arg);
   // Settings.
   add({ label: "Settings…", group: "Settings", tip: "Every setting kept on this computer, with its default", run: () => runCommand("settings", undefined) });

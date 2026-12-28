@@ -75,7 +75,7 @@ async function writeShared(target, text, refs, cache) {
   return fs.statSync(target).size;
 }
 
-const NOT_WHOLE = "The file is not a whole copy for sharing";
+const NOT_WHOLE = "The file is not a whole Pack and Go file";
 
 /** Reads a line of digits at `at`: the number, and where the next line starts. */
 async function readNumberLine(fd, at) {
