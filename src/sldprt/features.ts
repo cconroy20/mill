@@ -62,7 +62,7 @@ type Trial = { wrong: number; right: number; outside?: number; missing?: number 
 
 type Kind = "sketch" | "extrude" | "cut" | "revolve" | "revcut" | "fillet" | "varfillet" | "chamfer" | "hole" | "lpattern" | "cpattern" | "draft" | "rib" | "shell" | "moveface" | "move" | "mirror" | "bodymirror" | "combine" | "deletebodies" | "splitbody" | "helix" | "composite" | "sweep" | "sweepcut" | "imported" | "skip" | "other";
 
-function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
+export function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<number>, folded: Set<number>): Kind {
   const c = f.record.cls;
   const n = f.record.name;
   if (folded.has(f.record.id)) return "skip";
@@ -70,6 +70,8 @@ function kindOf(f: SwFeature, naming: Set<number>, tree: SwTree, holes: Set<numb
   // has a class the reader cannot name; it follows the base body and has nothing of its own.
   const at = tree.features.indexOf(f);
   if (c.startsWith("#") && at > 0 && tree.features[at - 1].record.cls === "moBaseBody_c" && !f.sketches.length && !Object.keys(f.params).length) return "imported";
+  // The base body record itself, named for the import (Imported1, Imported-1-solid1, the German Importiert).
+  if (c === "moBaseBody_c" && /^import/i.test(n)) return "imported";
   if (tree.planes.has(f.record.id) || /^Plane\d+$/.test(n)) return "skip";
   // A 3D sketch (a set of connection points or a path) adds nothing to the solid by itself.
   if (c === "moProfileFeature_c" || c === "mo3DProfileFeature_c" || /^(3D)?Sketch\d+$/.test(n)) return "sketch";
@@ -799,6 +801,16 @@ export class FeatureImporter {
     for (const [p, s] of seeds) if ([...s].every((x) => holes.has(x))) folded.add(p);
     this.folded = folded;
     this.index = new Map(this.tree.features.map((f, k) => [f.record.id, k]));
+    // A part of imported bodies alone: the stored geometry is the part, carried over as one import feature. It is not
+    // compared with the stored solid, since the two are the same solid and share every face.
+    const kinds = this.tree.features.map((f) => kindOf(f, naming, this.tree, holes, folded));
+    const first = kinds.indexOf("imported");
+    if (first >= 0 && kinds.every((k) => k === "skip" || k === "sketch" || k === "imported")) {
+      const name = this.tree.features[first].record.name;
+      this.notes.push(`${name}: an imported body, read as the stored geometry`);
+      const feature = { id: "import1", type: "import", name, format: "step", data: this.step } as Feature;
+      return { features: [feature], target: this.vt, volume: this.vt, difference: 0, ok: true, notes: this.notes };
+    }
     for (const f of this.tree.features) {
       const kind = kindOf(f, naming, this.tree, holes, folded);
       // A suppressed feature is carried over suppressed, as read; left out when it cannot be.

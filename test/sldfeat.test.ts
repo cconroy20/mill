@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { initKernel, NATIVE } from "./setup.ts";
 import { Engine } from "../src/engine.ts";
 import { R } from "../src/kernel/index.ts";
-import { importFeatures, MATCH, profilesOf } from "../src/sldprt/features.ts";
+import { importFeatures, kindOf, MATCH, profilesOf } from "../src/sldprt/features.ts";
 import { frameOf } from "../src/model.ts";
 import { suppressedAt } from "../src/sldprt/tree.ts";
 import type { SwSketch } from "../src/sldprt/tree.ts";
@@ -448,4 +448,20 @@ test("ftc_10 reads a Body-Move/Copy as a Mill move of the part", async () => {
   const [lo, hi] = eng.body.boundingBox.bounds as [number[], number[]];
   assert.ok(Math.abs(lo[0] + 70) < 1e-6 && Math.abs(hi[0] - 70) < 1e-6, `x from ${lo[0]} to ${hi[0]}`);
   eng.dispose();
+});
+
+test("an imported body is recognized by the base body record, whatever the name", () => {
+  const rec = (id: number, cls: string, name: string) => ({ record: { id, cls, name }, sketches: [], params: {} }) as any;
+  const kind = (names: string[]) => {
+    const features = names.map((n, k) => rec(k + 1, "moBaseBody_c", n));
+    const tree = { features, planes: new Set<number>() } as any;
+    return features.map((f) => kindOf(f, new Set(), tree, new Set(), new Set()));
+  };
+  assert.deepEqual(kind(["Imported1", "Imported-1-solid1", "Importiert1", "IMPORTED_2-1-solid1"]), ["imported", "imported", "imported", "imported"]);
+  assert.notEqual(kind(["Base1"])[0], "imported");
+  // The unnamed-class record that follows a base body is also part of the import.
+  const base = rec(1, "moBaseBody_c", "Imported1");
+  const next = rec(2, "#1234", "Imported2");
+  const tree = { features: [base, next], planes: new Set<number>() } as any;
+  assert.equal(kindOf(next, new Set(), tree, new Set(), new Set()), "imported");
 });
