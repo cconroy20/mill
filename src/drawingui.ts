@@ -242,7 +242,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     class: "btn",
     id: "dd-layout",
     "aria-pressed": "false",
-    title: "Move each view on its own, or all the projected views together with Shift held, and drag a corner to resize a view",
+    title: "Move each view separately, or all the projected views together with Shift held. Drag a corner to resize a view",
     onclick: () => setLayout(!layout),
   }, "Edit layout");
   const zoomBar = h("div", { class: "ddlg-zoom" },
@@ -254,7 +254,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
   // Tabs for the sheets of a drawing with more than one, a menu of the drawings of the parts of an assembly, and
   // arrows that step through the sheets of the window in the order of the PDF.
   const pageBar = h("div", { class: "seg", id: "dd-pages", hidden: true });
-  const partMenu = h("select", { id: "dd-partpage", title: "The drawing of the assembly, or the drawing of one of its made parts, which follow the assembly in the PDF", hidden: true }) as HTMLSelectElement;
+  const partMenu = h("select", { id: "dd-partpage", title: "The drawing of the assembly, or the drawing of a made part. The part drawings follow the assembly in the PDF", hidden: true }) as HTMLSelectElement;
   partMenu.addEventListener("change", () => switchTo(partMenu.value || null));
   const stepBtn = (id: string, d: 1 | -1, title: string) =>
     h("button", { type: "button", class: "btn icon", id, title, "aria-label": title, html: ICONS[d < 0 ? "prev" : "next"], onclick: () => stepPage(d) }) as HTMLButtonElement;
@@ -1034,14 +1034,14 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
         h("span", { class: "ddlg-confirm-icon", html: ICONS.warn }),
         h("span", {},
           h("b", {}, "Are you sure? "),
-          "Every setting of this drawing goes back to that of a new drawing. The drafter, part number, revisions and units are kept.",
-          nParts ? ` Reset all does the same to the assembly drawing and to ${nParts === 1 ? "the one part drawing" : `all ${nParts} part drawings`}, which are also what each part shows in its own drawing window.` : "",
+          "The settings of this drawing go back to those of a new drawing. The drafter, part number, revisions and units are kept.",
+          nParts ? ` Reset all does the same to the assembly drawing and to ${nParts === 1 ? "the one part drawing" : `all ${nParts} part drawings`}, which each part also shows in the drawing window of the part.` : "",
         ),
       ),
       h("div", { class: "ddlg-btns" },
         h("button", { type: "button", class: "btn", id: "dd-resetno", onclick: () => { ask.remove(); btn.hidden = false; btn.focus(); } }, "Cancel"),
         h("button", { type: "button", class: "btn danger", id: "dd-resetyes", onclick: () => resetDrawing() }, host === root ? "Reset drawing" : "Reset this part"),
-        nParts ? h("button", { type: "button", class: "btn danger", id: "dd-resetallyes", title: "Reset the drawing of the assembly and every drawing saved with its parts", onclick: () => resetDrawing(true) }, "Reset all") : null,
+        nParts ? h("button", { type: "button", class: "btn danger", id: "dd-resetallyes", title: "Reset the drawing of the assembly and the drawings saved with the parts", onclick: () => resetDrawing(true) }, "Reset all") : null,
       ),
     );
     btn.hidden = true;
@@ -1226,7 +1226,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
     const n = r.rows.length;
     checkBox.replaceChildren(
       h("h4", {}, "Check"),
-      h("div", { id: "dd-checkres", class: n ? "ddlg-checkres warn" : "ddlg-checkres" }, n ? `${n} ${n === 1 ? "item" : "items"} not called out` : "Every feature is called out"),
+      h("div", { id: "dd-checkres", class: n ? "ddlg-checkres warn" : "ddlg-checkres" }, n ? `${n} ${n === 1 ? "item" : "items"} not called out` : "Each feature is called out"),
       ...r.rows.map((q) => h("div", { class: "ddlg-hid", "data-check": q.id }, h("span", {}, q.text, q.hint ? h("small", { class: "check-hint" }, q.hint) : null), q.fix ? h("button", { type: "button", class: "btn", onclick: () => applyFix(q) }, q.fix.label) : null)),
       ...(r.notChecked ? [h("div", { class: "note", title: "Faces sloped to all three axes, the faces of a profile sloped many ways, and curved faces other than holes, bosses and rounded edges" }, `${r.notChecked} ${r.notChecked === 1 ? "face" : "faces"} not checked`)] : []),
       h("div", { class: "ddlg-btns" }, h("button", { type: "button", class: "btn", id: "dd-checkdone", onclick: () => closeCheck() }, "Done")),
@@ -1506,14 +1506,14 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
       : []),
   ];
   const EXPLODE_DIRS = [
-    { v: "", label: "Along its mates" },
+    { v: "", label: "Along the mates" },
     { v: "+x", label: "+X" },
     { v: "-x", label: "\u2212X" },
     { v: "+y", label: "+Y" },
     { v: "-y", label: "\u2212Y" },
     { v: "+z", label: "+Z" },
     { v: "-z", label: "\u2212Z" },
-    { v: "none", label: "Stays with its mate" },
+    { v: "none", label: "Stays with the mate" },
   ];
   /** Set by hand how an item moves in the exploded view; undefined goes back to the automatic. */
   const setExplode = (key: string, f: "dir" | "dist", v: string | number | undefined) => {
@@ -1545,7 +1545,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
       }),
       h("div", { class: "note", id: "dd-partnote" },
         n
-          ? `${n} made part${n === 1 ? "" : "s"}, each on sheets of ${n === 1 ? "its" : "their"} own after the assembly. Bought parts are left out. Pick a part in the menu over the preview to edit the drawing of the part.`
+          ? `${n} made part${n === 1 ? "" : "s"}, on separate sheets after the assembly. Bought parts are left out. Pick a part in the menu over the preview to edit the drawing of the part.`
           : "The assembly has no made parts to draw. Bought parts are left out."),
     ];
   };
@@ -1592,7 +1592,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
                     })),
                   ]
                 : []),
-              toggle(`dd-itemsheet${i}`, "Drawn again, larger, on a sheet of its own", () => (st.itemSheets ?? []).includes(it.part), (v) => change(() => {
+              toggle(`dd-itemsheet${i}`, "Drawn again, larger, on a separate sheet", () => (st.itemSheets ?? []).includes(it.part), (v) => change(() => {
                 const on = new Set(st.itemSheets ?? []);
                 if (v) on.add(it.part);
                 else on.delete(it.part);
@@ -1620,7 +1620,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
         row(`Detail ${DETAIL_LETTERS[i] ?? "?"} radius (mm)`, text(`dd-detr${i}`, String(d.r), (v) => { const n = numOf(v); if (n !== null && n > 0) change(() => (st.details[i].r = n)); }, "short")),
         row("Enlarged", select(`dd-detk${i}`, [2, 3, 4, 5, 10].map((k) => ({ v: String(k), label: `${k} times` })), String(d.k), (v) => change(() => (st.details[i].k = Number(v))))),
         ...(st.sheetCount > 1
-          ? [row("Sheet", select(`dd-dets${i}`, [{ v: "", label: "With its view" }, ...sheetChoices()], String(d.sheet ?? ""), (v) => change(() => {
+          ? [row("Sheet", select(`dd-dets${i}`, [{ v: "", label: "With the view" }, ...sheetChoices()], String(d.sheet ?? ""), (v) => change(() => {
               if (v) st.details[i].sheet = Number(v);
               else delete st.details[i].sheet;
               delete st.details[i].at;
@@ -1661,7 +1661,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
   };
   const sheetPick = (id: string, q: { sheet?: number; at?: V2 }) =>
     st.sheetCount > 1
-      ? [row("Sheet", select(id, [{ v: "", label: "With its view" }, ...sheetChoices()], String(q.sheet ?? ""), (v) => change(() => {
+      ? [row("Sheet", select(id, [{ v: "", label: "With the view" }, ...sheetChoices()], String(q.sheet ?? ""), (v) => change(() => {
           if (v) q.sheet = Number(v);
           else delete q.sheet;
           delete q.at;
@@ -1674,7 +1674,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
    * the top view; the two views are turned on for it.
    */
   const sectionRows = (asm = false) => [
-    ...(asm ? [h("div", { class: "note explain" }, "Each part is cut on its own and hatched in its own style. Hardware, pins and shafts along the plane are left whole.")] : sub("Other sections", "On a plane normal to X, Y or Z, each with its own cutting line")),
+    ...(asm ? [h("div", { class: "note explain" }, "Each part is cut and hatched separately. Hardware, pins and shafts along the plane are left whole.")] : sub("Other sections", "On a plane normal to X, Y or Z, each with a separate cutting line")),
     ...st.sections.map((q, i) =>
       h("div", { class: "ddlg-detail", "data-section": String(i) },
         row(`Section ${i + 1}: plane normal to`, seg(AXES3, () => q.axis as string, (v) => { change(() => { q.axis = v as "x" | "y" | "z"; delete q.at; }); }, `dd-sx-axis${i}`)),
@@ -1686,7 +1686,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
         ]),
         ...sheetPick(`dd-sx-sheet${i}`, q),
         h("div", { class: "ddlg-btns" },
-          h("button", { type: "button", class: "btn", id: `dd-sx-step${i}`, title: "The cutting line steps to another plane along its length: an offset section", onclick: () => { change(() => { (q.steps ??= []).push({ at: 0, offset: q.steps?.length ? q.steps[q.steps.length - 1].offset : q.offset }); }); build(); } }, "Add step"),
+          h("button", { type: "button", class: "btn", id: `dd-sx-step${i}`, title: "The cutting line steps to another plane along the line: an offset section", onclick: () => { change(() => { (q.steps ??= []).push({ at: 0, offset: q.steps?.length ? q.steps[q.steps.length - 1].offset : q.offset }); }); build(); } }, "Add step"),
           h("button", { type: "button", class: "btn", id: `dd-sx-unstep${i}`, disabled: !q.steps?.length, onclick: () => { change(() => { q.steps!.pop(); if (!q.steps!.length) delete q.steps; }); build(); } }, "Remove step"),
           h("button", { type: "button", class: "btn", id: `dd-sx-del${i}`, onclick: () => { change(() => st.sections.splice(i, 1)); build(); } }, "Delete"),
         ),
@@ -1856,7 +1856,7 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
       ...st.finishes.map(finishRows),
       ...st.gdtMarks.map(gdtRowsOf),
       h("div", { class: "ddlg-btns" },
-        addBtn("dd-finishadd", "Add finish", "A surface finish symbol: click an edge, an extension line or a dimension; drag the symbol to move it", "finish"),
+        addBtn("dd-finishadd", "Add finish", "A surface finish symbol: click an edge, an extension line or a dimension; drag the symbol to a new position", "finish"),
         addBtn("dd-datumadd", "Add datum", "Click an edge or the text of a dimension to attach a datum feature symbol", "datum"),
         addBtn("dd-frameadd", "Add frame", "Click an edge or the text of a dimension to attach a feature control frame", "frame"),
       ),
@@ -1887,8 +1887,8 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
         toggle("dd-zones", "Zones around the border", () => st.zones, (v) => change(() => (st.zones = v))),
         h("div", { class: "ddlg-btns" },
           h("button", { type: "button", class: "btn", id: "dd-sheetadd", title: "Add a sheet: the views spread over the sheets at the largest scale they allow", disabled: st.sheetCount >= MAX_SHEETS, onclick: addSheet }, "Add sheet"),
-          h("button", { type: "button", class: "btn", id: "dd-sheetdel", title: "Remove the last sheet and put its views back on the other sheets", disabled: st.sheetCount <= 1, onclick: removeSheet }, "Remove sheet"),
-          h("button", { type: "button", class: "btn", id: "dd-resetpos", title: "Put every view, dimension and note moved or resized by hand back where the sheet places it, at the sheet scale", disabled: !moved(), onclick: resetPositions }, "Reset layout"),
+          h("button", { type: "button", class: "btn", id: "dd-sheetdel", title: "Remove the last sheet and put the views back on the other sheets", disabled: st.sheetCount <= 1, onclick: removeSheet }, "Remove sheet"),
+          h("button", { type: "button", class: "btn", id: "dd-resetpos", title: "Return the views, dimensions and notes moved or resized by hand to the layout of the sheet, at the sheet scale", disabled: !moved(), onclick: resetPositions }, "Reset layout"),
           h("button", { type: "button", class: "btn", id: "dd-resetall", title: "Set the whole drawing back to a new drawing: views, sheet, scale, notes and all changes made by hand", onclick: (e: Event) => askReset(e.currentTarget as HTMLElement) }, "Reset drawing"),
         ),
       ),
@@ -1935,20 +1935,20 @@ export function openDrawingDialog(root: DrawingHost): DrawingDialog {
         ),
         h("div", { class: "ddlg-subhead" },
           h("h5", {}, "Flag notes"),
-          h("button", { type: "button", class: "btn", id: "dd-flagadd", title: "A triangle with the number of a general note: click a dimension, a balloon or an edge to place it; drag it to move it", onclick: () => startMarking(marking === "flag" ? null : "flag") }, "Add flag"),
+          h("button", { type: "button", class: "btn", id: "dd-flagadd", title: "A triangle with the number of a general note: click a dimension, a balloon or an edge to place the flag; drag the flag to a new position", onclick: () => startMarking(marking === "flag" ? null : "flag") }, "Add flag"),
         ),
         h("div", { class: "note explain" }, "A numbered triangle beside a feature, keyed to a general note."),
         flagBox,
         h("div", { class: "ddlg-subhead" },
           h("h5", {}, "Notes placed on the sheet"),
-          h("button", { type: "button", class: "btn", id: "dd-noteadd", title: "A note goes in free space near the lower left corner; drag it anywhere", onclick: () => {
+          h("button", { type: "button", class: "btn", id: "dd-noteadd", title: "A note goes in free space near the lower left corner; drag the note anywhere", onclick: () => {
             // A new note goes on the sheet shown.
             change(() => st.notes.push({ text: "", ...(pageNo > 0 ? { sheet: pageNo + 1 } : {}) }));
             build();
             (side.querySelector(`#dd-note${st.notes.length - 1}`) as HTMLTextAreaElement | null)?.focus();
           } }, "Add note"),
         ),
-        h("div", { class: "note explain" }, "Text apart from the numbered list. Drag a note on the sheet to move it."),
+        h("div", { class: "note explain" }, "Text apart from the numbered list. Drag a note on the sheet to move the note."),
         ...st.notes.map((n, i) =>
           h("div", { class: "ddlg-note ddlg-noterow", "data-note": String(i) },
             area(`dd-note${i}`, n.text, (v) => change(() => (st.notes[i].text = v)), 1, `Note ${i + 1}`, "Text of the note"),

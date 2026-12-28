@@ -135,7 +135,7 @@ const MATE_ROUND: Record<"gears" | "hinge" | "screw", string> = {
 const MATE_TYPES: [MateMode, string][] = [
   ["faces", "Two flat faces: a flat mate (together, parallel or at an angle). Two round faces: an axis mate. A round end of a slot: a slot mate. A flat and a round face: a tangent mate"],
   ["gears", "Gear: two round faces. The parts turn together by a ratio"],
-  ["hinge", "Hinge: two round faces. The parts share one center line and turn about it"],
+  ["hinge", "Hinge: two round faces. The parts turn about one shared center line"],
   ["slider", "Slider: two flat faces on each part. The parts slide along one line"],
   ["screw", "Screw: two round faces, the screw and the nut. A turn slides the nut by the pitch"],
   ["rack", "Rack and pinion: a round face (pinion) and a flat face (rack). A turn slides the rack"],
@@ -572,7 +572,7 @@ export class AssemblyUI {
         this.deps.changed();
         notes.push(`Updated from ${changed.length === 1 ? "the linked file" : "the linked files"}: ${few(changed)}`);
       }
-      if (missing.length) notes.push(`${missing.length === 1 ? "The linked file of this part was" : "The linked files of these parts were"} not found, and the assembly keeps its own ${missing.length === 1 ? "copy" : "copies"}: ${few(missing)}`);
+      if (missing.length) notes.push(`${missing.length === 1 ? "The linked file of this part was" : "The linked files of these parts were"} not found. The assembly keeps ${missing.length === 1 ? "a copy" : "copies"}: ${few(missing)}`);
       if (notes.length) this.deps.toast(notes.join(". "), missing.length ? 8000 : 5000);
     }
     await this.rebuild();
@@ -867,7 +867,7 @@ export class AssemblyUI {
         const legacy = legacyKey(key);
         let read = await this.readStep(name, 0, () => this.deps.kernel.splitSTEPFile(file, legacy)).catch(() => null);
         // The STEP file is not where the parts say: the user may know where the file is now.
-        if (!read && this.deps.chooseStep && confirm(`${lead}, and ${name} is not at ${source}. Find the STEP file?`)) {
+        if (!read && this.deps.chooseStep && confirm(`${lead}. ${name} is not at ${source}. Find the STEP file?`)) {
           const chosen = await this.deps.chooseStep(`Find ${name}`);
           if (chosen) {
             file = chosen;
@@ -880,7 +880,7 @@ export class AssemblyUI {
           continue;
         }
         if ((read.split as SplitStep & { key: string }).key !== key) {
-          this.deps.toast(`${lead}, and ${file.split(/[\\/]/).pop()} is not the same file as the one the parts were read from: the file has changed since`, 8000);
+          this.deps.toast(`${lead}. ${file.split(/[\\/]/).pop()} is not the same file as the one the parts were read from: the file has changed since`, 8000);
           continue;
         }
         // The geometry is back in the cache. The kernels forget the failed reads, and the parts are built again
@@ -1458,7 +1458,7 @@ export class AssemblyUI {
     if (!made) return void this.deps.toast("The pattern needs between 2 and 500 places");
     this.solve(false);
     void this.rebuild();
-    this.deps.toast(`${(made as AsmPattern).name}: the copies turn about the center line of the face and follow ${asm.instances.find((i) => i.id === hit.inst)?.name ?? "its part"}`, 4200);
+    this.deps.toast(`${(made as AsmPattern).name}: the copies turn about the center line of the face and follow ${asm.instances.find((i) => i.id === hit.inst)?.name ?? "the part"}`, 4200);
   }
 
   /**
@@ -2226,7 +2226,7 @@ export class AssemblyUI {
         continue;
       }
       if (once.has(part.id)) {
-        problems.push(`changePart: give one changePart for ${part.name}, with all of its changes`);
+        problems.push(`changePart: give one changePart for ${part.name}, with all the changes`);
         continue;
       }
       once.add(part.id);
@@ -2374,7 +2374,7 @@ export class AssemblyUI {
         const named = (asm.groups ?? []).filter((g) => g.name.toLowerCase() === want);
         const found = named.length ? named : (asm.groups ?? []).filter((g) => g.name.toLowerCase().includes(want));
         if (found.length !== 1) {
-          fail(found.length ? `More than one sub-assembly has ${a.group} in its name.` : `No sub-assembly is named ${a.group}.`);
+          fail(found.length ? `More than one sub-assembly has ${a.group} in the name.` : `No sub-assembly is named ${a.group}.`);
           continue;
         }
         const inside = this.membersOf(found[0].id);
@@ -2984,7 +2984,7 @@ export class AssemblyUI {
   /** Hide every placed part outside the rows selected, and show the parts inside them, as one undo step. */
   isolateSelected(): void {
     const members = this.selectionMembers();
-    if (!members.length) return void this.deps.toast("Select a part or a sub-assembly to show by itself");
+    if (!members.length) return void this.deps.toast("Select a part or a sub-assembly to show without the others");
     this.isolate(members);
   }
 
@@ -4044,7 +4044,7 @@ export class AssemblyUI {
           dropped ? `${dropped === 1 ? "One loose piece shorter than" : `${num(dropped)} loose pieces shorter than`} ${LOOSE_SIZE} mm ${dropped === 1 ? "is" : "are"} left out.` : "",
           slabbed.pieces ? `${slabbed.pieces === 1 ? "One piece is" : `${num(slabbed.pieces)} pieces are`} cut across into ${num(slabbed.slabs)} flat slabs, which need less support.` : "",
           cut.pieces ? `${cut.pieces === 1 ? "One piece larger than the bed is" : `${num(cut.pieces)} pieces larger than the bed are`} cut into ${num(cut.sections)} sections.` : "",
-          large ? `${large === 1 ? "One piece is" : `${num(large)} pieces are`} still larger than the bed.` : "",
+          large ? `${large === 1 ? "One piece is" : `${num(large)} pieces are`} larger than the bed.` : "",
           bar ? `A scale bar of ${bar.label} prints with the pieces.` : "",
         ];
         this.deps.toast(
@@ -4961,13 +4961,13 @@ export class AssemblyUI {
       this.deps.measuring()
         ? this.deps.measureHint()
         : this.tool === "axis"
-        ? "Circular pattern: click a round face. The copies turn about its center line · Esc to end"
+        ? "Circular pattern: click a round face. The copies turn about the center line of the face · Esc to end"
         : this.tool === "mirror"
-        ? "Mirror: click the flat face to mirror the part about · Esc to end"
+        ? "Mirror: click the flat face that is the mirror plane · Esc to end"
         : this.tool === "orient"
         ? "Orient: click the flat face that should be the bottom · Esc to end"
         : this.tool === "insert"
-        ? `Insert: click a hole to put ${this.hw.everyHole ? "the hardware into every hole of that kind" : "the hardware into the hole"} · Esc to end`
+        ? `Insert: click a hole to put ${this.hw.everyHole ? "the hardware into each hole of that kind" : "the hardware into the hole"} · Esc to end`
         : this.tool === "mate" && !this.firstPick && !this.slidePicks.length && this.madeNote
         ? this.madeNote
         : this.tool === "mate"
@@ -4982,7 +4982,7 @@ export class AssemblyUI {
     const mode = this.mateMode;
     const first = !!this.firstPick;
     if (mode === "gears") return first ? "Now click a round face of the gear on the other part · Esc clears the first face" : "Gear mate: click a round face of one gear, then a round face of the other gear";
-    if (mode === "hinge") return first ? "Now click the round face of the other part · Esc clears the first face" : "Hinge mate: click a round face (a pin or a hole) on each part. The parts turn about one center line";
+    if (mode === "hinge") return first ? "Now click the round face of the other part · Esc clears the first face" : "Hinge mate: click a round face (a pin or a hole) on each part. The parts turn about one shared center line";
     if (mode === "screw") return first ? "Now click the round face of the nut · Esc clears the first face" : "Screw mate: click the round face of the screw, then the round face of the nut";
     if (mode === "rack") return first ? "Now click the other face: the flat face of the rack, or the round face of the pinion · Esc clears the first face" : "Rack and pinion mate: click the round face of the pinion, then the flat face of the rack";
     if (mode === "slider") {
@@ -5244,7 +5244,7 @@ export class AssemblyUI {
           {
             class: `row group sub bought${open ? " open" : ""}${hidden ? " suppressed" : ""}${this.selectedGroup === setId ? " selected" : ""}`,
             "data-group": setId,
-            title: `${tip}: ${members.length} placed. Click to select them as a whole`,
+            title: `${tip}: ${members.length} placed. Click to select all ${members.length} together`,
             onclick: () => this.selectGroup(setId),
           },
           chev(open, (ev: Event) => {
@@ -5351,7 +5351,7 @@ export class AssemblyUI {
     listLevel(directly.get("") ?? [], "", 0);
     // The overlaps and the mates are left out while a part is being found.
     if (q) {
-      if (!el.querySelector(".row")) el.append(h("div", { class: "empty" }, `No part has “${this.find.trim()}” in its name.`));
+      if (!el.querySelector(".row")) el.append(h("div", { class: "empty" }, `No part has “${this.find.trim()}” in the name.`));
       return;
     }
     const nameOf = (id: string) => asm.instances.find((i) => i.id === id)?.name ?? "a missing part";
@@ -5508,8 +5508,8 @@ export class AssemblyUI {
     const hardware = asm.parts.filter((p) => this.isPurchased(p) && this.isHardware(p)).length;
     const other = asm.parts.filter((p) => this.isPurchased(p) && !this.isHardware(p)).length;
     const byHand = asm.parts.filter((p) => p.purchased !== undefined && p.purchasedBy === undefined).length;
-    el.append(h("div", { class: "note", "data-key": "purchase-why" }, `Distinct parts: ${hardware} hardware, ${other} other purchased${byHand ? `, ${byHand} of them marked by hand` : ""}.`));
-    const prefixes = h("input", { type: "text", class: "wide", value: purchaseRules().prefixes.join(", "), spellcheck: false, placeholder: "none", "data-key": "purchase-prefixes", title: "A part whose name begins with one of these is purchased. Separate them with commas" });
+    el.append(h("div", { class: "note", "data-key": "purchase-why" }, `Distinct parts: ${hardware} hardware, ${other} other purchased${byHand ? `, ${byHand} marked by hand` : ""}.`));
+    const prefixes = h("input", { type: "text", class: "wide", value: purchaseRules().prefixes.join(", "), spellcheck: false, placeholder: "none", "data-key": "purchase-prefixes", title: "A part whose name begins with one of these is purchased. Separate the prefixes with commas" });
     prefixes.addEventListener("keydown", (ev) => {
       ev.stopPropagation();
       if (ev.key === "Enter") this.findPurchasedAgain(prefixes.value);
@@ -5551,13 +5551,13 @@ export class AssemblyUI {
     // One material and one finish for every part inside. The menus show the present value when the parts agree.
     const mats = new Set(parts.map((q) => q.doc.material?.name ?? ""));
     const fins = new Set(parts.map((q) => q.doc.finish ?? "machined"));
-    const material = h("select", { class: "matsel", "data-key": "group-material", title: "Material of every part of the sub-assembly: sets the mass and the look in the Render view" }) as HTMLSelectElement;
+    const material = h("select", { class: "matsel", "data-key": "group-material", title: "Material of each part of the sub-assembly: sets the mass and the look in the Render view" }) as HTMLSelectElement;
     if (mats.size > 1) material.append(h("option", { value: "*", selected: true, disabled: true }, `${mats.size} materials`));
     material.append(h("option", { value: "", selected: mats.size === 1 && mats.has("") }, "No material"));
     material.append(...materialGroups((n) => mats.size === 1 && mats.has(n)));
     const custom = mats.size === 1 ? parts[0]?.doc.material : undefined;
     if (custom && !ALL_MATERIALS.some((q) => q.name === custom.name)) material.append(h("option", { value: custom.name, selected: true }, custom.name));
-    const finish = h("select", { class: "matsel", "data-key": "group-finish", title: "Surface finish of every part of the sub-assembly, shown in the Render view" }) as HTMLSelectElement;
+    const finish = h("select", { class: "matsel", "data-key": "group-finish", title: "Surface finish of each part of the sub-assembly, shown in the Render view" }) as HTMLSelectElement;
     if (fins.size > 1) finish.append(h("option", { value: "*", selected: true, disabled: true }, `${fins.size} finishes`));
     for (const f of FINISHES) finish.append(h("option", { value: f.id, selected: fins.size === 1 && fins.has(f.id), title: f.note }, `${f.label} finish`));
     material.addEventListener("change", () => {
@@ -5589,7 +5589,7 @@ export class AssemblyUI {
         });
         this.render();
       });
-      el.append(h("label", { class: "check", title: "Clear for reference parts, such as the structure the assembly mounts in, or for a second position of a moving set: the parts list, its CSV files and the parts list of a drawing leave the parts inside out" }, inBom, "In the parts list"));
+      el.append(h("label", { class: "check", title: "Clear for reference parts, such as the structure that holds the assembly, or for a second position of a moving set: the parts list, the CSV files of the list and the parts list of a drawing leave the parts inside out" }, inBom, "In the parts list"));
     }
     const hidden = members.every((i) => i.hidden);
     el.append(
@@ -5820,10 +5820,10 @@ export class AssemblyUI {
     const { source, copyOf } = patternsOf(asm, inst.id);
     if (copyOf) {
       const from = asm.instances.find((i) => i.id === copyOf.source);
-      el.append(h("div", { class: "note", "data-key": "pattern-copy" }, `A copy in ${copyOf.name}. The copy follows ${from?.name ?? "its source"}`));
+      el.append(h("div", { class: "note", "data-key": "pattern-copy" }, `A copy in ${copyOf.name}. The copy follows ${from?.name ?? "the source"}`));
       el.append(h("div", { class: "btnrow" },
         h("button", { class: "btn", "data-key": "pattern-source", title: "Select the part the copies follow", onclick: () => from && this.select(from.id) }, "Select Source"),
-        h("button", { class: "btn", "data-key": "pattern-dissolve", title: "Make the copy a part of its own: it keeps its place and no longer follows the source", onclick: () => { this.edit(() => dissolveCopy(asm, inst.id)); this.render(); } }, "Dissolve")));
+        h("button", { class: "btn", "data-key": "pattern-dissolve", title: "Make the copy an independent part: the copy keeps the place and no longer follows the source", onclick: () => { this.edit(() => dissolveCopy(asm, inst.id)); this.render(); } }, "Dissolve")));
       return;
     }
     for (const p of source) {
@@ -5836,7 +5836,7 @@ export class AssemblyUI {
         changed();
         void this.rebuild();
       };
-      if (p.axisOf) el.append(h("div", { class: "note", "data-key": `${key}-axis` }, `About the center line of a round face of ${asm.instances.find((i) => i.id === p.axisOf!.inst)?.name ?? "a part now deleted (the axis stays where it was)"}`));
+      if (p.axisOf) el.append(h("div", { class: "note", "data-key": `${key}-axis` }, `About the center line of a round face of ${asm.instances.find((i) => i.id === p.axisOf!.inst)?.name ?? "a part now deleted (the axis stays in place)"}`));
       if (p.kind !== "mirror") {
         el.append(num(`${key}-count`, p.kind === "line" ? "Count" : "Places", p.count, "", { digits: 0 }, (v) => apply({ count: Math.round(v) })));
         if (p.kind === "line") el.append(num(`${key}-spacing`, "Spacing", p.spacing, getLengthUnit(), { length: true }, (v) => apply({ spacing: v })));
@@ -5869,7 +5869,7 @@ export class AssemblyUI {
         }
       } else {
         el.append(num("pangle", "Total angle", f.angle, "°", {}, (v) => { f.angle = v; this.renderInspector(); }));
-        el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", "data-key": "pattern-pick", title: "Click a round face of a part: the copies turn about its center line and follow the part when it moves. Make Pattern turns them about a world axis through the origin", onclick: () => { this.axisSource = inst.id; this.setTool("axis"); } }, "Pick Axis")));
+        el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", "data-key": "pattern-pick", title: "Click a round face of a part: the copies turn about the center line of the face and follow the part when it moves. Make Pattern turns the copies about a world axis through the origin", onclick: () => { this.axisSource = inst.id; this.setTool("axis"); } }, "Pick Axis")));
       }
       el.append(h("div", { class: "btnrow" }, h("button", { class: "btn primary", "data-key": "pattern-go", title: "Copies that follow this part when it moves, is mated or is replaced", onclick: () => {
         const spec: PatternSpec = f.kind === "line"
@@ -5889,7 +5889,7 @@ export class AssemblyUI {
     if (this.mirrorOpen) {
       el.append(num("moffset", "Offset", this.mirrorOffset, getLengthUnit(), { length: true }, (v) => { this.mirrorOffset = v; this.renderInspector(); }));
       el.append(h("div", { class: "btnrow" },
-        ...(["YZ", "XZ", "XY"] as const).map((name) => h("button", { class: "btn", "data-key": `mirror-${name}`, title: `Mirror about the ${name} plane of the assembly, moved along its normal by the offset. The mirrored part follows this part`, onclick: () => {
+        ...(["YZ", "XZ", "XY"] as const).map((name) => h("button", { class: "btn", "data-key": `mirror-${name}`, title: `Mirror about the ${name} plane of the assembly, moved along the normal of the plane by the offset. The mirrored part follows this part`, onclick: () => {
           const n: V3 = name === "YZ" ? [1, 0, 0] : name === "XZ" ? [0, 1, 0] : [0, 0, 1];
           this.mirrorPlacement(inst.id, { o: n.map((c) => c * this.mirrorOffset) as V3, n });
         } }, name))));
@@ -6046,7 +6046,7 @@ export class AssemblyUI {
     else if (m.kind === "hinge") {
       // A gap along the line between the centers of the two faces.
       const input = numberInput(m.offset ?? 0, (v) => change(() => (m.offset = v || undefined)), { key: "offset", length: true });
-      el.append(h("div", { class: "note" }, "The parts share one center line and turn about it"));
+      el.append(h("div", { class: "note" }, "The parts turn about one shared center line"));
       el.append(fieldRow("Gap", input, getLengthUnit(), "The gap along the center line between the middles of the two faces"));
     } else if (m.kind === "slider") {
       const box = h("input", { type: "checkbox", checked: !!m.flip, "data-key": "flip" });
@@ -6425,7 +6425,7 @@ export class AssemblyUI {
       const why = part.purchasedBy === "name" ? " (by name)" : part.purchasedBy === "count" ? " (by count and size)" : "";
       el.append(
         h("label", { class: "check", title: "A bought part. Purchased parts are listed together in the parts list and left out of the export for 3D printing" }, bought, `Purchased part${bought.checked ? why : ""}`),
-        h("label", { class: "check", title: "One of the many small bought pieces: a screw, a nut, an insert. Hardware has a line of its own in the parts list, to hide all of the pieces at once" }, small, "Hardware"),
+        h("label", { class: "check", title: "One of the many small bought pieces: a screw, a nut, an insert. Hardware has a separate line in the parts list, to hide all of the pieces at once" }, small, "Hardware"),
       );
     }
     {
@@ -6438,11 +6438,11 @@ export class AssemblyUI {
         });
         this.render();
       });
-      el.append(h("label", { class: "check", title: "Clear for a reference part, such as the structure the assembly mounts in: the parts list, its CSV files and the parts list of a drawing leave the part out" }, inBom, "In the parts list"));
+      el.append(h("label", { class: "check", title: "Clear for a reference part, such as the structure that holds the assembly: the parts list, the CSV files of the list and the parts list of a drawing leave the part out" }, inBom, "In the parts list"));
       if (inBom.checked) {
         const byId = new Map(asm.parts.map((q) => [q.id, q]));
         const others = asm.parts.filter((q) => q.id !== part.id && bomHost(byId, q.id) !== part.id).sort((x, y) => x.name.localeCompare(y.name));
-        const withSel = h("select", { class: "wide", "data-key": "bom-with", title: "A piece of one item that the model splits into several solids, such as the turning ring of a rotary stage or the jacks of a circuit board: the parts list counts the piece in the line of the item and adds its mass there" }, h("option", { value: "" }, "A line of its own"), ...others.map((q) => h("option", { value: q.id }, q.name))) as HTMLSelectElement;
+        const withSel = h("select", { class: "wide", "data-key": "bom-with", title: "A piece of one item that the model splits into several solids, such as the turning ring of a rotary stage or the jacks of a circuit board: the parts list counts the piece in the line of the item and adds its mass there" }, h("option", { value: "" }, "A separate line"), ...others.map((q) => h("option", { value: q.id }, q.name))) as HTMLSelectElement;
         withSel.value = part.bomWith && byId.has(part.bomWith) ? part.bomWith : "";
         withSel.addEventListener("change", () => {
           this.edit(() => {
@@ -6526,7 +6526,7 @@ export class AssemblyUI {
     el.append(
       h("div", { class: "btnrow" },
         h("button", { class: "btn primary", "data-key": "editpart", title: "Edit the part here, with the other parts in view (double-click, or Enter)", onclick: () => this.editPart(inst.id) }, "Edit"),
-        h("button", { class: "btn", "data-key": "opentab", title: "Open the part in a tab of its own. Changes made there come back to the assembly", onclick: () => this.deps.openPartTab(part.id) }, "Open"),
+        h("button", { class: "btn", "data-key": "opentab", title: "Open the part in a separate tab. Changes made there come back to the assembly", onclick: () => this.deps.openPartTab(part.id) }, "Open"),
         h("button", { class: "btn", onclick: () => this.copySelected() }, "Copy")),
       h("div", { class: "btnrow" },
         h("button", { class: "btn", title: "Put the part back at the origin with no turn", onclick: () => { this.edit(() => { inst.pos = [0, 0, 0]; inst.quat = [0, 0, 0, 1]; }); moved(); } }, "Reset"),

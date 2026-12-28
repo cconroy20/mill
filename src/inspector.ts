@@ -229,7 +229,7 @@ function extrudePanel(el: HTMLElement, f: Extract<Feature, { type: "extrude" }>,
         dropExpr(f, "distance2");
       }),
     );
-    dir2.title = "Also extrude to the other side of the profile plane, to a second distance of its own. The first distance runs the way the arrow points";
+    dir2.title = "Also extrude to the other side of the profile plane, to a second, separate distance. The first distance runs the way the arrow points";
     el.append(dir2);
     if (f.distance2 !== undefined && f.op === "add") {
       const end2 = segField("End 2", [["blind", "Distance"], ["next", "Up to next"]], () => (f.upToNext2 ? "next" : "blind"), (v) => edit(() => (f.upToNext2 = v === "next" || undefined)));
@@ -285,15 +285,15 @@ function thinFields(el: HTMLElement, f: Extract<Feature, { type: "extrude" }>): 
       }
     }),
   );
-  on.title = "Extrude the walls of the profile, of a thickness you give, in place of the solid inside it. A line, an arc or an open chain of them gives a wall; a closed shape gives a tube. The profile holds lines and arcs only";
+  on.title = "Extrude the walls of the profile, of a thickness you give, in place of the solid inside the profile. A line, an arc or an open chain of lines and arcs gives a wall; a closed shape gives a tube. The profile holds lines and arcs only";
   el.append(on);
   if (f.thin === undefined) {
-    if (open) el.append(h("div", { class: "note" }, "The profile is open. Turn on Thin wall to extrude it."));
+    if (open) el.append(h("div", { class: "note" }, "The profile is open. Extruding an open profile needs Thin wall."));
     return;
   }
   el.append(numField("thin", "Wall thickness", () => f.thin ?? 0, set(f, "thin"), { min: 0.001, slider: lengthSlider(f.thin) }));
   const side = segField<string>("Wall side", [["one", "Side 1"], ["other", "Side 2"], ["mid", "Centered"]], () => f.thinSide ?? "one", (v) => edit(() => (f.thinSide = v === "one" ? undefined : (v as "other" | "mid"))));
-  side.title = "Side 1 is the right of an open chain, drawn from its first end, and the outside of a closed shape. Side 2 is the other side. Centered puts half of the thickness on each side";
+  side.title = "Side 1 is the right of an open chain, drawn from the first end, and the outside of a closed shape. Side 2 is the other side. Centered puts half of the thickness on each side";
   el.append(side);
 }
 
@@ -301,12 +301,12 @@ function thinFields(el: HTMLElement, f: Extract<Feature, { type: "extrude" }>): 
 function ribPanel(el: HTMLElement, f: Extract<Feature, { type: "rib" }>, m: Mode): void {
   el.append(numField("thickness", "Thickness", () => f.thickness, set(f, "thickness"), { min: 0.001, slider: lengthSlider(f.thickness) }));
   const side = segField<string>("Thickness side", [["mid", "Centered"], ["one", "Side 1"], ["other", "Side 2"]], () => f.side ?? "mid", (v) => edit(() => (f.side = v === "mid" ? undefined : (v as "one" | "other"))));
-  side.title = "Centered puts half of the thickness on each side of the profile plane. Side 1 is the side the normal of the plane points to";
+  side.title = "Centered puts half of the thickness on each side of the profile plane. Side 1 is the side toward which the normal of the plane points";
   el.append(side);
   const dir = segField<string>("Grows toward", [["auto", "Auto"], ["left", "Left"], ["right", "Right"]], () => f.direction ?? "auto", (v) => edit(() => (f.direction = v === "auto" ? undefined : (v as "left" | "right"))));
-  dir.title = "The side of the line on which the rib fills the space up to the part. Left and right are as seen along the line from its first end to its last. Auto takes the side that the part closes in, the smaller rib if both sides are closed in";
+  dir.title = "The side of the line on which the rib fills the space up to the part. Left and right are as seen along the line from the first end of the line to the last. Auto takes the side that the part encloses, the smaller rib if both sides are enclosed";
   el.append(dir);
-  el.append(h("div", { class: "note" }, "The rib grows in the plane of the profile, from the line, extended along its ends, to the part. The plane must cut through the part, so that the thickness lies inside the extent of the part. A line or an open chain of lines and arcs."));
+  el.append(h("div", { class: "note" }, "The rib grows in the plane of the profile, from the line, extended at both ends, to the part. The plane must cut through the part, so that the thickness lies inside the extent of the part. A line or an open chain of lines and arcs."));
   el.append(h("div", { class: "btnrow" }, h("button", { class: "btn", onclick: () => void editSketch(f.sketch) }, "Edit Profile")));
 }
 
@@ -314,7 +314,7 @@ function ribPanel(el: HTMLElement, f: Extract<Feature, { type: "rib" }>, m: Mode
 function revolvePanel(el: HTMLElement, f: Extract<Feature, { type: "revolve" }>, m: Mode): void {
   el.append(segField("Axis", [["x", "Profile X"], ["y", "Profile Y"]], () => f.axis, (v) => edit(() => (f.axis = v))));
   const axisOffset = numField("axisOffset", "Axis offset", () => f.offset ?? 0, (v, phase) => edit(() => (f.offset = v || undefined), phase), { min: -1e6, max: 1e6 });
-  axisOffset.title = "Move the axis across itself, within the plane of the profile: along profile Y for the X axis, along profile X for the Y axis";
+  axisOffset.title = "Move the axis sideways, within the plane of the profile: along profile Y for the X axis, along profile X for the Y axis";
   el.append(axisOffset);
   el.append(numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: -360, max: 360, step: 5, slider: [f.angle < 0 ? -360 : 0, 360] }));
   el.append(segField("Operation", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) => edit(() => (f.op = v))));
@@ -348,7 +348,7 @@ function sweepPanel(el: HTMLElement, f: Extract<Feature, { type: "sweep" }>, m: 
   el.append(segField("Result", [["add", "Add"], ["cut", "Cut"]], () => f.op, (v) => edit(() => (f.op = v))));
   if (featureById(f.path)?.type === "helix") {
     const square = checkField("Square to path", () => !!f.square, (v) => edit(() => (f.square = v || undefined)));
-    square.title = "Turn the cross-section square to the helix where it starts and keep it square, so that a round wire is a true tube. Off: the cross-section keeps its place relative to the axis of the helix, as a thread does";
+    square.title = "Square the cross-section to the helix at the start and keep the cross-section square along the helix, so that a round wire is a true tube. Off: the cross-section keeps a fixed position relative to the axis of the helix, as a thread does";
     el.append(square);
   }
   el.append(
@@ -367,7 +367,7 @@ function helixPanel(el: HTMLElement, f: Extract<Feature, { type: "helix" }>, m: 
     edit(() => (f.sketch = select.value));
     renderInspector();
   });
-  const profile = h("div", { class: "field", title: "The profile that holds the circle: its radius sets the radius of the helix, its center and the normal of its plane set the axis, and the helix starts on the circle" }, h("label", {}, "Profile"), select);
+  const profile = h("div", { class: "field", title: "The profile that holds the circle. The radius of the circle sets the radius of the helix; the center and the plane normal set the axis. The helix starts on the circle" }, h("label", {}, "Profile"), select);
   const pitch = numField("pitch", "Pitch", () => f.pitch, set(f, "pitch"), { min: 0.001, step: 0.5, slider: lengthSlider(f.pitch, 0.15) });
   pitch.title = "The rise of the helix in one full turn";
   const turns = numField("turns", "Turns", () => f.turns, set(f, "turns"), { unit: "", min: 0.01, step: 0.5, slider: [0, Math.max(10, Math.ceil(f.turns * 2))] });
@@ -375,7 +375,7 @@ function helixPanel(el: HTMLElement, f: Extract<Feature, { type: "helix" }>, m: 
   const start = numField("start", "Start angle", () => f.start ?? 0, (v, phase) => edit(() => (f.start = v ? v : undefined), phase), { unit: "°", min: -360, max: 360, step: 15, slider: [0, 360] });
   start.title = "Where the helix starts on the circle, counterclockwise from the x axis of the profile";
   const cw = checkField("Clockwise", () => !!f.clockwise, (v) => edit(() => (f.clockwise = v || undefined)));
-  cw.title = "Turn clockwise, as seen looking back along the rise from its end (a left-hand helix). Otherwise the helix turns counterclockwise (right-hand)";
+  cw.title = "Turn clockwise, as seen looking back along the rise from the end of the rise (a left-hand helix). Otherwise the helix turns counterclockwise (right-hand)";
   const rev = checkField("Reverse", () => !!f.reverse, (v) => edit(() => (f.reverse = v || undefined)));
   rev.title = "Rise against the normal of the plane of the profile";
   const taper = numField("taper", "Taper", () => f.taper ?? 0, (v, phase) => edit(() => (f.taper = v ? v : undefined), phase), { unit: "°", min: -89, max: 89, step: 1, slider: [-15, 15] });
@@ -399,7 +399,7 @@ function sheetPanel(el: HTMLElement, f: Extract<Feature, { type: "sheet" }>, m: 
   // The relief that edge flanges cut where they are narrower than their edge.
   const relief = () => f.relief ?? { kind: "rect" as const, width: f.thickness, depth: f.thickness };
   const kind = segField<"rect" | "round">("Relief", [["rect", "Rectangular"], ["round", "Round"]], () => relief().kind, (v) => edit(() => (f.relief = { ...relief(), kind: v })));
-  kind.title = "The shape of the relief cut beside an edge flange that is narrower than its edge, so that the sheet does not tear at the end of the bend";
+  kind.title = "The shape of the relief cut beside an edge flange that is narrower than the edge, so that the sheet does not tear at the end of the bend";
   el.append(kind);
   const rw = numField("reliefWidth", "Relief width", () => relief().width, (v, phase) => edit(() => (f.relief = { ...relief(), width: v }), phase), { min: 0.01, step: 0.1, slider: lengthSlider(f.thickness, 0.15) });
   rw.title = "How wide the relief is, measured along the bend, beside the flange";
@@ -450,13 +450,13 @@ function edgeflangePanel(el: HTMLElement, f: Extract<Feature, { type: "edgeflang
   pos.title = "Material inside: the outer face of the flange is flush with the end of the panel. Material outside: the inner face is. Bend outside: the bend starts at the end of the panel";
   el.append(pos);
   const start = numField("start", "Start inset", () => f.start ?? 0, (v, phase) => edit(() => (f.start = v || undefined), phase), { min: 0, slider: lengthSlider(Math.max(f.edge.len / 4, 1)) });
-  start.title = "How far the flange stops short of the first end of the edge. A relief is cut where the flange is narrower than the edge";
+  start.title = "How far the flange stops short of the first end of the edge. A relief is cut if the flange is narrower than the edge";
   el.append(start);
   const end = numField("end", "End inset", () => f.end ?? 0, (v, phase) => edit(() => (f.end = v || undefined), phase), { min: 0, slider: lengthSlider(Math.max(f.edge.len / 4, 1)) });
   end.title = "How far the flange stops short of the second end of the edge";
   el.append(end);
   const flip = checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
-  flip.title = "Turn the flange toward the other face of the sheet. At first it turns toward the face the edge was picked on";
+  flip.title = "Turn the flange toward the other face of the sheet. At first the flange turns toward the face on which the edge was picked";
   el.append(flip);
   el.append(
     h("div", { class: "btnrow" },
@@ -477,7 +477,7 @@ function miterflangePanel(el: HTMLElement, f: Extract<Feature, { type: "miterfla
   pos.title = "Material inside: the outer face of the flange is flush with the end of the panel. Material outside: the inner face is. Bend outside: the bend starts at the end of the panel";
   el.append(pos);
   const flip = checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
-  flip.title = "Turn the flanges toward the other face of the sheet. At first they turn toward the face the edges were picked on";
+  flip.title = "Turn the flanges toward the other face of the sheet. At first the flanges turn toward the face where the edges were picked";
   el.append(flip);
   el.append(
     h("div", { class: "btnrow" },
@@ -496,7 +496,7 @@ function hemPanel(el: HTMLElement, f: Extract<Feature, { type: "hem" }>, m: Mode
   el.append(length);
   if (f.kind === "open") {
     const gap = numField("gap", "Gap", () => f.gap, set(f, "gap"), { min: 0.01, step: 0.1, slider: lengthSlider(f.gap) });
-    gap.title = "The room between the flange and the panel. The inner radius of the bend is half of it";
+    gap.title = "The room between the flange and the panel. The inner radius of the bend is half of that distance";
     el.append(gap);
   }
   const flip = checkField("Flip direction", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
@@ -515,10 +515,10 @@ function jogPanel(el: HTMLElement, f: Extract<Feature, { type: "jog" }>, m: Mode
   offset.title = "How far the two flat parts are apart, along the normal of the panel";
   el.append(offset);
   const angle = numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: -179, max: 179, step: 5, slider: [-175, 175] });
-  angle.title = "The angle of both bends. A positive angle moves the part beyond the line toward the face the normal of the panel points out of, a negative angle away from it";
+  angle.title = "The angle of both bends. A positive angle moves the part beyond the line toward the face from which the normal of the panel points, a negative angle away from that face";
   el.append(angle);
   const side = segField<"1" | "-1">("Moving side", [["1", "Left"], ["-1", "Right"]], () => (f.side > 0 ? "1" : "-1"), (v) => edit(() => (f.side = v === "1" ? 1 : -1)));
-  side.title = "The part that moves: left or right of the line, going from its first end to its second, seen from the face the normal points out of";
+  side.title = "The part that moves: left or right of the line, going from the first end of the line to the second, seen from the face that the normal leaves";
   el.append(side);
   el.append(
     h("div", { class: "btnrow" },
@@ -530,10 +530,10 @@ function jogPanel(el: HTMLElement, f: Extract<Feature, { type: "jog" }>, m: Mode
 /** The fields of a sketched bend. */
 function sketchbendPanel(el: HTMLElement, f: Extract<Feature, { type: "sketchbend" }>, m: Mode): void {
   const angle = numField("angle", "Angle", () => f.angle, set(f, "angle"), { unit: "°", min: -179, max: 179, step: 5, slider: [-175, 175] });
-  angle.title = "How far the moving part turns. A positive angle turns it toward the face the normal of the panel points out of, a negative angle away from it";
+  angle.title = "How far the moving part turns. A positive angle turns the part toward the face from which the normal of the panel points, a negative angle away from that face";
   el.append(angle);
   const side = segField<"1" | "-1">("Moving side", [["1", "Left"], ["-1", "Right"]], () => (f.side > 0 ? "1" : "-1"), (v) => edit(() => (f.side = v === "1" ? 1 : -1)));
-  side.title = "The part of the panel that moves: left or right of the line, going from its first end to its second, seen from the face the normal points out of";
+  side.title = "The part of the panel that moves: left or right of the line, going from the first end of the line to the second, seen from the face that the normal leaves";
   el.append(side);
   el.append(
     h("div", { class: "btnrow" },
@@ -561,7 +561,7 @@ function cornerPanel(el: HTMLElement, f: Extract<Feature, { type: "corner" }>, m
     el.append(size);
   }
   const close = segField<"gap" | "overlap" | "closed">("Close", [["gap", "Gap"], ["overlap", "Overlap"], ["closed", "Closed"]], () => f.close, (v) => edit(() => (f.close = v)));
-  close.title = "Gap: both flanges stop short of the corner. Overlap: the first flange runs to the corner and the second stops short of it. Closed: both flanges run on until they meet, mitered";
+  close.title = "Gap: both flanges stop short of the corner. Overlap: the first flange runs to the corner; the second stops short of the corner. Closed: both flanges run on until they meet, mitered";
   el.append(close);
   const gap = numField("gap", "Gap", () => f.gap, set(f, "gap"), { min: 0, step: 0.1, slider: [0, 5] });
   gap.title = f.close === "closed" ? "The clearance between the mitered ends of the two flanges" : "The clearance between the bend zones of the two flanges at the corner";
@@ -589,11 +589,11 @@ function edgeFeaturePanel(el: HTMLElement, f: Extract<Feature, { type: "fillet" 
       // Flip side shows only for an angle other than 45 degrees.
       if (phase === "commit" && had !== angled()) renderInspector();
     }, { unit: "°", min: 1, max: 89, step: 5, slider: [5, 85] });
-    angle.title = "The angle between the chamfer and the face that the distance runs along. At 45° the two distances are equal";
+    angle.title = "The angle between the chamfer and the face along which the distance runs. At 45° the two distances are equal";
     el.append(angle);
     if (angled()) {
       const flip = checkField("Flip side", () => !!f.flip, (v) => edit(() => (f.flip = v || undefined)));
-      flip.title = "Run the distance along the other face of each edge. At first the distance runs along the face that looks most nearly up";
+      flip.title = "Run the distance along the other face of each edge. At first the distance runs along the most upward-facing face";
       el.append(flip);
       // With several edges, each can take the other face on its own.
       const turning = m.kind === "pickRefs" && m.slot === "flip";
@@ -616,7 +616,7 @@ function edgeFeaturePanel(el: HTMLElement, f: Extract<Feature, { type: "fillet" 
         clearMarkSel();
       },
     );
-    kind.title = "Variable: give the vertices of the edges radii of their own. The radius above holds where a vertex has none";
+    kind.title = "Variable: give the vertices of the edges radii of their own. The radius above holds at a vertex that has none";
     el.append(kind);
     if (f.variable) {
       const vary = f.variable;
@@ -894,7 +894,7 @@ function threadPanel(el: HTMLElement, f: Extract<Feature, { type: "thread" }>, m
     el.append(checkField("Left-hand thread", () => !!f.leftHand, (v) => edit(() => (f.leftHand = v ? true : undefined))));
     const turns = spec && geom ? Math.hypot(geom.p1[0] - geom.p0[0], geom.p1[1] - geom.p0[1], geom.p1[2] - geom.p0[2]) / spec.pitch : 0;
     el.append(h("div", { class: "note" }, `A modeled thread is slow to build${turns ? `: ${fmtNum(turns, 0)} turns take about ${fmtNum(Math.max(1, turns * 0.7), 0)} seconds` : ""}. The groove starts one pitch outside the face and has the 60° form of the thread, cut between the minor and major diameters. Leave the thread cosmetic while you design the part.`));
-  } else el.append(h("div", { class: "note" }, "A cosmetic thread leaves the solid as it is. The drawing calls out the thread and draws its minor diameter."));
+  } else el.append(h("div", { class: "note" }, "A cosmetic thread leaves the solid unchanged. The drawing calls out the thread and draws the minor diameter."));
 }
 
 /** The fields of a mirror. */

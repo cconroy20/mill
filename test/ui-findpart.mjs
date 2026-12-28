@@ -39,7 +39,7 @@ await step("a long list has the field; typed text keeps the parts whose names ho
   await page.fill("#treefind", "stage"); await settle(200);
   assert.deepEqual(await rows(), ["Stage [4 parts]"]);
   await page.fill("#treefind", "zzz"); await settle(200);
-  assert.match(await page.textContent("#tree"), /No part has “zzz” in its name/);
+  assert.match(await page.textContent("#tree"), /No part has “zzz” in the name/);
   await shot("findpart-1-none");
 });
 

@@ -60,7 +60,7 @@ export function findGmsh(): Promise<string | null> {
 }
 
 /** Where to get gmsh, for the message when none is found. */
-export const GMSH_MISSING = "The analysis needs gmsh, which was not found. On a Mac: brew install gmsh. Other systems: a package named gmsh, or the program from gmsh.info, with MILL_GMSH set to its path.";
+export const GMSH_MISSING = "The analysis needs gmsh, which was not found. On a Mac: brew install gmsh. Other systems: a package named gmsh, or the program from gmsh.info, with MILL_GMSH set to the path of the program.";
 
 /** The message when no gmsh runs: in the app, the copy that comes with the app failed to start. */
 export function gmshMissing(): string {

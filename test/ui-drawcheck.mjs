@@ -47,7 +47,7 @@ await step("Check lists the hole the front view hides; Turn On Back fixes it", a
   assert.ok(r.some((q) => q.text.includes("position not given")), JSON.stringify(r));
   await shot("drawcheck-1-gaps");
   await page.locator("#drawcheck [data-check] button").first().click();
-  await waitResult("Every feature is called out");
+  await waitResult("Each feature is called out");
   await waitPreview();
   assert.equal(await page.locator("#dd-back").isChecked(), true);
   assert.equal((await stored()).views.back, true);
@@ -66,7 +66,7 @@ await step("the list follows changes while it shows; Done closes it", async () =
   assert.equal(await result(), null, "no check after Done");
   // Escape closes the Check pane first, and the drawing only at a second press.
   await page.click("#dd-check");
-  await waitResult("Every feature is called out");
+  await waitResult("Each feature is called out");
   await page.keyboard.press("Escape"); await settle(200);
   assert.equal(await page.locator("#drawcheck").isVisible(), false);
   assert.equal(await page.locator("#dd-close").isVisible(), true, "the drawing stays open");
@@ -84,7 +84,7 @@ await step("a hidden callout shows as a gap with Show", async () => {
   assert.ok(r[0].text.includes("no size callout"), r[0].text);
   assert.equal(r[0].fix, "Show");
   await page.locator("#drawcheck [data-check] button").click();
-  await waitResult("Every feature is called out");
+  await waitResult("Each feature is called out");
   assert.equal((await stored()).overrides["dia:back:4"]?.hidden, undefined);
   await page.click("#dd-close");
 });

@@ -175,8 +175,8 @@ export function renderLayers(): void {
         name,
         h("small", { class: "count", title: "Shapes on the layer" }, String(n)),
         button("eye", l.visible ? "Hide the layer" : "Show the layer", ICONS[l.visible ? "eye" : "eyeoff"], () => edit((x) => (x.visible = !x.visible))),
-        button("lock", l.locked ? "Unlock the layer" : "Lock the layer: its shapes cannot be picked", ICONS[l.locked ? "lock" : "unlock"], () => edit((x) => (x.locked = !x.locked))),
-        button("del", "Delete the layer. Its shapes move to the layer before it", ICONS.trash, () => {
+        button("lock", l.locked ? "Unlock the layer" : "Lock the layer: the shapes of the layer cannot be picked", ICONS[l.locked ? "lock" : "unlock"], () => edit((x) => (x.locked = !x.locked))),
+        button("del", "Delete the layer. The shapes move to the layer before that layer", ICONS.trash, () => {
           let why: string | null = null;
           twodEdit((lv) => {
             why = removeLayer(lv.layers, sketcher.profiles, l.id);

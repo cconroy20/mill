@@ -53,7 +53,7 @@ test("the cross-section of an L: the chain is the outside, the bend takes θ (r 
   const straight = sheetSection([[0, 0], [10, 0], [20, 0], [20, 10]], 1, 1, 0.4, false);
   assert.ok(typeof straight !== "string" && straight.bends.length === 1);
   assert.match(sheetSection([[0, 0], [3, 0], [3, 10]], 2, 2, 0.5, false) as string, /Line 1 of the profile is 3 mm long/);
-  assert.match(sheetSection([[0, 0], [10, 0], [0, 0.0000001]], 1, 1, 0.5, false) as string, /turns back on itself/);
+  assert.match(sheetSection([[0, 0], [10, 0], [0, 0.0000001]], 1, 1, 0.5, false) as string, /reverses direction/);
 });
 
 test("a bent L: the solid has the volume of its cross-section, and the flat pattern is the developed rectangle", () => {

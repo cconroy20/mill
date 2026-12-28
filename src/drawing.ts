@@ -4339,8 +4339,8 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       return [...at.values()].sort((p, q) => p.v - q.v);
     };
     const stacks: Record<Side, Item[]> = { left: [], right: [], top: [], bottom: [] };
-    bendsAcross(0).forEach((b, i) => stacks.bottom.push({ key: `flat:x${i + 1}`, kind: "pos", desc: `Bend line ${i + 1} across the flat pattern, from its left end`, a: 0, b: b.v, value: b.v, ea: lowAt(0, 0), eb: b.low, ref: true }));
-    bendsAcross(1).forEach((b, i) => stacks.left.push({ key: `flat:y${i + 1}`, kind: "pos", desc: `Bend line ${i + 1} along the flat pattern, from its bottom end`, a: 0, b: b.v, value: b.v, ea: lowAt(1, 0), eb: b.low, ref: true }));
+    bendsAcross(0).forEach((b, i) => stacks.bottom.push({ key: `flat:x${i + 1}`, kind: "pos", desc: `Bend line ${i + 1} across the flat pattern, from the left end`, a: 0, b: b.v, value: b.v, ea: lowAt(0, 0), eb: b.low, ref: true }));
+    bendsAcross(1).forEach((b, i) => stacks.left.push({ key: `flat:y${i + 1}`, kind: "pos", desc: `Bend line ${i + 1} along the flat pattern, from the bottom end`, a: 0, b: b.v, value: b.v, ea: lowAt(1, 0), eb: b.low, ref: true }));
     stacks.bottom.push({ key: "flat:w", kind: "overall", desc: "Width of the flat pattern", a: 0, b: fp.w, value: fp.w, ea: lowAt(0, 0), eb: lowAt(0, fp.w), ref: true });
     stacks.left.push({ key: "flat:h", kind: "overall", desc: "Height of the flat pattern", a: 0, b: fp.h, value: fp.h, ea: lowAt(1, 0), eb: lowAt(1, fp.h), ref: true });
     for (const sd of SIDES) {
@@ -5020,7 +5020,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
         return at0(off);
       };
       const wKey = `gw:${id}`;
-      const wDesc = `${title} view: width of a groove at the top, in its detail`;
+      const wDesc = `${title} view: width of a groove at the top, in the detail`;
       const width = (hi - lo) / ks;
       const wl = fineLabel(width, wKey);
       if (!wantHide(wKey, wDesc, labelPlain(wl))) {
@@ -5030,7 +5030,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
         c.dims.push({ key: wKey, desc: wDesc, text: labelPlain(wl), grp: c.grp, drag: vert ? "y" : "x", out: sg });
       }
       const dKey = `gd:${id}`;
-      const dDesc = `${title} view: depth of a groove, in its detail`;
+      const dDesc = `${title} view: depth of a groove, in the detail`;
       const depth = Math.abs(top - C(root)) / ks;
       const dl = fineLabel(depth, dKey);
       if (depth > 1e-9 && !wantHide(dKey, dDesc, labelPlain(dl))) {
@@ -5044,7 +5044,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       }
       if (arc) {
         const rKey = `gr:${id}`;
-        const rDesc = `${title} view: radius of the root of a groove, in its detail`;
+        const rDesc = `${title} view: radius of the root of a groove, in the detail`;
         const rl = fineLabel(arc.r / ks, rKey);
         if (!wantHide(rKey, rDesc, `R${labelPlain(rl)}`)) callout({ name: pv.name, pg: at.pg, s: ks, tu: (u) => u, tv: (v) => v, pb: at.box, prims: [] }, [arcTarget(arc)], [`R${rl.main}`], rKey, rDesc, loopsOf([]));
       }
@@ -5167,7 +5167,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
         if (halved) {
           const hov = st.overrides[hkey];
           const hlabel: Label = { main: `${count}${hov?.prefix ?? ""}${angleText(ask.deg / 2)}°${hov?.suffix ?? ""}`, ...(gd ? { box: count.length } : {}) };
-          const hdesc = `${VIEW_TITLE[pv.name]} view: half the angle of a groove, from its center line`;
+          const hdesc = `${VIEW_TITLE[pv.name]} view: half the angle of a groove, from the center line`;
           if (!wantHide(hkey, hdesc, hlabel.main)) {
             // In a view the center line is an extension line from the apex; a detail draws the center line itself.
             const hc: AngleCand[] = vs.flatMap((q, i) =>

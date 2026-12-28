@@ -350,10 +350,10 @@ export function addEdgeFlange(m0: SheetModel, id: string, pick: { a: V3; b: V3 }
   const tn = o.hem ? 0 : Math.tan(alpha / 2);
   // A hem folds all the way back: its bend ends where the panel ends, and the length is the straight part.
   const wall = o.hem ? o.length : o.length - (r + t) * tn;
-  if (!(wall > 1e-6)) throw new Error(`The flange is too short for its bend. The length must be more than ${mm((r + t) * tn)} mm`);
+  if (!(wall > 1e-6)) throw new Error(`The flange is too short for the bend. The length must be more than ${mm((r + t) * tn)} mm`);
   const s0 = o.start ?? 0;
   const s1 = L - (o.end ?? 0);
-  if (!(s1 - s0 > 1e-6)) throw new Error("The flange has no width. Shorten the ends that it stops short of");
+  if (!(s1 - s0 > 1e-6)) throw new Error("The flange has no width. Reduce the distances the flange stops short of the ends");
   const d = o.hem ? r + t : bendInset(o.position, alpha, r, t);
   const p = at2(a, mm2, -d);
   const len = alpha * (r + k * t);
@@ -550,7 +550,7 @@ function applyMiter(m: SheetModel, b: SBend, s0: number, s1: number): void {
   const all = [...zs, b.len + fl.wall];
   // The flange, and the part of the panel it takes, reach as far as the seam needs: past the corner of a convex sheet by the wall, past a reflex corner by the bend.
   setFlangeSpan(m, b, Math.min(s0, ...(lo ? all.map(sLo) : [])), Math.max(s1, ...(hi ? all.map(sHi) : [])));
-  for (const mf of all) if (sHi(mf) - sLo(mf) < 1e-6) throw new Error("The flange is too short for its miter. Make the flange longer or the angle smaller");
+  for (const mf of all) if (sHi(mf) - sLo(mf) < 1e-6) throw new Error("The flange is too short for the miter. Make the flange longer or the angle smaller");
   const wall = (mf: number, s: number): V2 => flatAt(b, s, mf);
   const a = b.len;
   const c = b.len + fl.wall;

@@ -293,7 +293,7 @@ class Mapper {
     for (const face of this.chain(this.deref(shell, "front_face"), "next_front")) {
       if (seen.has(face.index)) continue;
       seen.add(face.index);
-      if (!open) this.warn("front_face", "front_face: shell uses a face from its front side (flipped on output)");
+      if (!open) this.warn("front_face", "front_face: shell uses a face from the front side (flipped on output)");
       faceIds.push(this.convertFace(face, true, box));
     }
     if (!faceIds.length) throw new ConvertError("unsupported_topology", `shell #${shell.index} has no faces (acorn/wire shell)`);
@@ -884,7 +884,7 @@ class Mapper {
       const circle = w.add(`CIRCLE('',#${w.axis2(add(ev.c, mul(ev.x, ev.R)), cross(ev.x, ev.a), ev.x)},${fmm(ev.rr)})`);
       const arc = w.add(`TRIMMED_CURVE('',#${circle},(PARAMETER_VALUE(${fmt(-tip)})),(PARAMETER_VALUE(${fmt(tip)})),.T.,.PARAMETER.)`);
       const sid = w.add(`SURFACE_OF_REVOLUTION('',#${arc},#${w.add(`AXIS1_PLACEMENT('',#${w.point(ev.c)},#${w.direction(ev.a)})`)})`);
-      this.warn("lemon_torus", "lemon_torus: inner self-intersecting torus written as the surface turned by its arc");
+      this.warn("lemon_torus", "lemon_torus: inner self-intersecting torus written as the surface turned by the arc");
       return info(sid, true, ev);
     }
     if (t === 124) {
@@ -1054,7 +1054,7 @@ class Mapper {
       const bad = samples.find((x) => !x[3]) ?? samples[0];
       throw new ConvertError("unsupported_surface", `blend surface id ${nid}: support foot points are not at the blend radius along the spine (${bad?.[4]} vs ${bad?.[5]} m, expected ${expect}; ${nValid} of ${samples.length} cross-sections valid); blend type ${s.f.blend_type}`);
     }
-    if (nValid < samples.length) this.warn("blend_trimmed", "blend_trimmed: rolling-ball blend spines trimmed where they overshoot a bounded support surface");
+    if (nValid < samples.length) this.warn("blend_trimmed", "blend_trimmed: rolling-ball blend spines trimmed if they overshoot a bounded support surface");
     const valid = samples.slice(run[0], run[1]);
     let maxAng = 0;
     for (const [cpt, f0, f1] of valid) maxAng = Math.max(maxAng, sectionAngle(cpt, f0, f1));

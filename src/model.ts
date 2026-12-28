@@ -1392,8 +1392,8 @@ export const DRAWING_MAX_PLACED = 500;
 /** The message for a drawing of `count` placed parts besides the hardware (over DRAWING_MAX_PARTS), or with `all`, of `count` placements in all (over DRAWING_MAX_PLACED). */
 export const drawingTooLarge = (count: number, what = "assembly", all = false): string =>
   all
-    ? `A drawing takes at most ${DRAWING_MAX_PLACED} placed parts, hardware included; this ${what} has ${count}. Draw a sub-assembly instead, with Drawing… in its menu.`
-    : `A drawing takes at most ${DRAWING_MAX_PARTS} placed parts besides the hardware; this ${what} has ${count}. Draw a sub-assembly instead, with Drawing… in its menu.`;
+    ? `A drawing takes at most ${DRAWING_MAX_PLACED} placed parts, hardware included; this ${what} has ${count}. Draw a sub-assembly instead, with Drawing… in the menu of the sub-assembly.`
+    : `A drawing takes at most ${DRAWING_MAX_PARTS} placed parts besides the hardware; this ${what} has ${count}. Draw a sub-assembly instead, with Drawing… in the menu of the sub-assembly.`;
 
 /** Corner radius of a rectangle, limited to what fits. */
 export function cornerRadius(p: { w: number; h: number; cr?: number }): number {

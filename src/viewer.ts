@@ -663,7 +663,7 @@ export class Viewer {
       // Parts are built, measured, saved and exported as usual.
       this.renderer = blindRenderer();
       this.blind = true;
-      dom.appendChild(Object.assign(document.createElement("div"), { id: "noglnote", textContent: "This computer could not start 3D graphics (WebGL), so the view stays empty. Parts are still built, saved and exported." }));
+      dom.appendChild(Object.assign(document.createElement("div"), { id: "noglnote", textContent: "This computer could not start 3D graphics (WebGL), so the view stays empty. Parts are built, saved and exported as usual." }));
     }
     this.renderer.localClippingEnabled = true;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));

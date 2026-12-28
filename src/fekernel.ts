@@ -686,7 +686,7 @@ export async function feAsmSolve(study: AsmStudy, mesher: Mesher, onStep?: (what
       if (a === b) continue; // both sides on one rigid body: the spring joins nothing
       const line = subV(sp.cb, sp.ca);
       const length = Math.hypot(...line);
-      if (!(length > 1e-9)) throw new Error(`The two sides of the spring ${P[sp.at].name} meet at one point: its direction is unknown`);
+      if (!(length > 1e-9)) throw new Error(`The two sides of the spring ${P[sp.at].name} meet at one point: the direction is unknown`);
       let axial = part.axial;
       let shear = part.shear;
       if (axial === undefined || shear === undefined) {

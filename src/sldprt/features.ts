@@ -904,7 +904,7 @@ export class FeatureImporter {
             this.sheetBend(f);
             break;
           case "imported":
-            throw new Fail("The part is an imported body: its stored solid is the geometry, and there are no features to rebuild");
+            throw new Fail("The part is an imported body: the stored solid is the geometry, and there are no features to rebuild");
           default:
             // A feature of a class the reader could not name, renamed by the user, that makes round faces about one axis
             // from one sketch with a single angle: a revolve.
@@ -1142,7 +1142,7 @@ export class FeatureImporter {
       // A feature that starts bodies: the bodies new since, in the order made.
       const fresh = now.filter((id) => !c.before.includes(id));
       ids = L.out.map((_, k) => fresh[k]);
-      if (c.before.length && fresh.length) this.notes.push(`${f.record.name}: ${fresh.length === 1 ? "a body" : `${fresh.length} bodies`} of its own`);
+      if (c.before.length && fresh.length) this.notes.push(`${f.record.name}: ${fresh.length === 1 ? "a separate body" : `${fresh.length} separate bodies`}`);
     } else {
       // A feature that works on bodies: the body that holds the result, or the one body of the part.
       const was = [...new Set(L.in.map((v) => this.swBody.get(v)))].filter((x): x is string => !!x && now.includes(x));
@@ -1470,7 +1470,7 @@ export class FeatureImporter {
     if (!plane) throw new Fail(`${sk.name} lies on a slanted plane, which is not read yet`);
     const corner = thin || rib ? null : this.cornerOf(sk, sw, feature);
     this.cornerHint = corner;
-    if (corner) this.notes.push(`${sk.name}: corner profile ${corner.opposite === null ? "spanned by its lines" : corner.opposite ? "around the corner, away from the span of its lines" : "spanned by its lines"} by the stored walls${corner.side ? `, cut toward ${corner.side > 0 ? "+" : "-"}n` : ""}`);
+    if (corner) this.notes.push(`${sk.name}: corner profile ${corner.opposite === null ? "spanned by the lines" : corner.opposite ? "around the corner, away from the span of the lines" : "spanned by the lines"} by the stored walls${corner.side ? `, cut toward ${corner.side > 0 ? "+" : "-"}n` : ""}`);
     const several = (this.tree.features[this.index.get(feature) ?? -1]?.bodies?.out.length ?? 0) > 1 && !thin && !rib;
     const { profiles, sides } = profilesOf(sk, sw, this.frameOf(plane), this.swept(feature), thin, rib, !!corner?.opposite, several, flipLines);
     this.lastSw = sw;
@@ -1518,7 +1518,7 @@ export class FeatureImporter {
     const onFace = (sw: SwFrame) => (this.last ?? this.build()).faces.some((g) => g.planar && Math.abs(Math.abs(dot(g.n, sw.n)) - 1) < 1e-9 && Math.abs(dot(sub(g.c, sw.o), sw.n)) < 1e-6 * (1 + Math.hypot(...g.c)));
     if (near && !this.farFrames.has(sk) && onFace(near) && this.wallsFit(sk, f, near)) {
       sk.on = { kind: "frame", frame: near };
-      this.notes.push(`${sk.name}: placed by the frame that follows its reference to a face, which puts its lines on the walls of the feature`);
+      this.notes.push(`${sk.name}: placed by the frame that follows the reference to a face. This puts the lines on the walls of the feature`);
       return this.sketch(sk, f.record.id);
     }
     try {
@@ -1526,7 +1526,7 @@ export class FeatureImporter {
     } catch (err) {
       if (!(err instanceof Fail) || !sk.near) throw err;
       sk.on = { kind: "frame", frame: sk.near };
-      this.notes.push(`${sk.name}: placed by the frame that follows its reference to a face`);
+      this.notes.push(`${sk.name}: placed by the frame that follows the reference to a face`);
       return this.sketch(sk, f.record.id);
     }
   }
@@ -1871,7 +1871,7 @@ export class FeatureImporter {
       const fit = versions.filter((v) => this.capsAgree(f, v.feature as ExtrudeFeature));
       // The only version read from the file does not put its caps where the stored solid has them: a misread end
       // condition or depth, better stopped here than left to fail in a later feature.
-      if (!fit.length && versions.length === 1) throw new Fail(`${versions[0].label} puts the caps of the feature where the stored solid has none`);
+      if (!fit.length && versions.length === 1) throw new Fail(`${versions[0].label} puts the caps of the feature, but the stored solid has none`);
       if (fit.length && fit.length < versions.length) versions = fit;
       if (fit.length === 1) versions = [{ ...fit[0], label: fit[0].label + " (caps)" }];
     }
@@ -1895,11 +1895,11 @@ export class FeatureImporter {
     if (this.splined || this.measureFails(adds)) {
       const v = this.onStored(versions);
       if (!v && this.noneBuilt) throw new Fail(`${f.record.name}: ${this.noneBuilt}`);
-      if (!v) throw new Fail(`${f.record.name}: ${versions.length} versions fit the caps (${versions.map((v) => v.label).join("; ")}), and a part with free-form walls cannot be measured against the stored solid to tell them apart`);
+      if (!v) throw new Fail(`${f.record.name}: ${versions.length} versions fit the caps (${versions.map((v) => v.label).join("; ")}). A part with free-form walls cannot be measured against the stored solid to tell them apart`);
       this.doc.push(v.feature);
       this.build();
       this.base = null;
-      this.notes.push(`${f.record.name}: ${v.label} (its faces lie on the stored solid)${this.swSense(v.feature)}`);
+      this.notes.push(`${f.record.name}: ${v.label} (the faces lie on the stored solid)${this.swSense(v.feature)}`);
       return;
     }
     let best: (Version & Trial) | null = null;
@@ -1915,7 +1915,7 @@ export class FeatureImporter {
           this.doc.push(v.feature);
           this.build();
           this.base = null;
-          this.notes.push(`${f.record.name}: ${v.label} (its faces lie on the stored solid)${this.swSense(v.feature)}`);
+          this.notes.push(`${f.record.name}: ${v.label} (the faces lie on the stored solid)${this.swSense(v.feature)}`);
           return;
         }
       }
@@ -1944,7 +1944,7 @@ export class FeatureImporter {
       this.doc.push(v.feature);
       this.build();
       this.base = null;
-      this.notes.push(`${f.record.name}: ${v.label} (its faces lie on the stored solid)${this.swSense(v.feature)}`);
+      this.notes.push(`${f.record.name}: ${v.label} (the faces lie on the stored solid)${this.swSense(v.feature)}`);
       return;
     }
     this.doc.push(best.feature);
@@ -2389,8 +2389,8 @@ export class FeatureImporter {
       }
     }
     this.doc.length = base;
-    if (!best) throw new Fail(`${f.record.name}: no way to build the flange from its profile`);
-    if (best.missing > tol) throw new Fail(`${f.record.name}: the stored solid has ${best.missing.toPrecision(3)} mm3 outside the flange built from its profile`);
+    if (!best) throw new Fail(`${f.record.name}: no way to build the flange from the profile`);
+    if (best.missing > tol) throw new Fail(`${f.record.name}: the stored solid has ${best.missing.toPrecision(3)} mm3 outside the flange built from the profile`);
     this.doc.push(...best.made);
     this.build();
     this.base = null;
@@ -2805,7 +2805,7 @@ export class FeatureImporter {
       if (t && (blind ? better(blind, t) : t.right > tol)) return { label, feature };
       // Later features can take away all the material of the extrude. With no blind depth to compare, the direction read
       // from the file stands when the extrude builds that way and not the other (the final check judges the part).
-      if (turn === flip && t && !blind) only = { label: `${label} (no trace of it is left in the stored solid)`, feature };
+      if (turn === flip && t && !blind) only = { label: `${label} (no trace is left in the stored solid)`, feature };
       else if (turn !== flip && t) only = null;
     }
     return only;
@@ -3039,8 +3039,8 @@ export class FeatureImporter {
         const apex = kind === "cut" && f.params.D3 ? this.coneDepth(f, sketch) : 0;
         if (apex > 0 && apex < d1) {
           const taper = (Math.abs(f.params.D3) * 180) / Math.PI;
-          versions.push({ label: `${why}cone to its apex, ${apex.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees`, feature: { ...base, distance: apex, taper, ...dir } });
-          versions.push({ label: `${why}cone to its apex, ${apex.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees, reversed`, feature: { ...base, distance: apex, taper, ...(flip ? {} : { flip: true }) }, other: true });
+          versions.push({ label: `${why}cone to the apex, ${apex.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees`, feature: { ...base, distance: apex, taper, ...dir } });
+          versions.push({ label: `${why}cone to the apex, ${apex.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees, reversed`, feature: { ...base, distance: apex, taper, ...(flip ? {} : { flip: true }) }, other: true });
         }
         // A drafted boss whose cone in the stored solid runs on past the depth of the record (the cone that fills the
         // runout of a thread under a screw head): the boss is tapered as it is made and runs to the end of the stored cone.
@@ -3086,8 +3086,8 @@ export class FeatureImporter {
         // earlier cut that the cone crosses (a hex socket under a countersink).
         const depth = this.coneDepth(f, sketch);
         const taper = (Math.abs(f.params.D3) * 180) / Math.PI;
-        versions.push({ label: `${why}cone to its apex, ${depth.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees`, feature: { ...base, distance: depth, taper, ...dir } });
-        versions.push({ label: `${why}cone to its apex, ${depth.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees, reversed`, feature: { ...base, distance: depth, taper, ...(flip ? {} : { flip: true }) }, other: true });
+        versions.push({ label: `${why}cone to the apex, ${depth.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees`, feature: { ...base, distance: depth, taper, ...dir } });
+        versions.push({ label: `${why}cone to the apex, ${depth.toPrecision(6)} mm, tapered ${taper.toPrecision(6)} degrees, reversed`, feature: { ...base, distance: depth, taper, ...(flip ? {} : { flip: true }) }, other: true });
       }
       else if (end.type === 4 && (up = this.upToSurface(f, kind, base, flip, d1, why))) versions.push(up);
       else if (end.type === 9 && kind === "cut") {
@@ -3511,9 +3511,9 @@ export class FeatureImporter {
     if (count < 2) throw new Fail("The pattern has one instance");
     const pairs: FacePair[] = [];
     for (const c of copies.values()) for (const [k, copy, source] of c.list) if (source && k >= 1) pairs.push({ k, copy, source });
-    if (!pairs.length) throw new Fail("No copy face of the pattern has a source face to turn it from");
+    if (!pairs.length) throw new Fail("No copy face of the pattern has a source face that turns into it");
     const turns = turnsOfPairs(pairs, stepAngles(angles, count));
-    if (!turns.length) throw new Fail("No turn about an axis along x, y or z carries the faces of the pattern onto its copies (the axis may be slanted, or the faces leave its place open)");
+    if (!turns.length) throw new Fail("No turn about an axis along x, y or z maps the faces of the pattern onto the copies (the axis may be slanted, or the faces do not fix the position of the axis)");
     // One axis feature for every turn that needs one; the ones not used are taken out again.
     const made = turns.map((turn) => ({ turn }));
     const axisIds: string[] = [];
@@ -3876,7 +3876,7 @@ export class FeatureImporter {
     const h0 = Math.min(...hs), h1 = Math.max(...hs);
     if (Math.abs(h1 - h0 - thick) > 1e-6 * (1 + thick)) throw new Fail("The thickness of the rib does not match the stored solid");
     const symmetric = Math.abs(h0 + h1) < 1e-6 * (1 + thick);
-    if (!symmetric && Math.min(Math.abs(h0), Math.abs(h1)) > 1e-6 * (1 + thick)) throw new Fail("A rib that starts off its profile plane is not read yet");
+    if (!symmetric && Math.min(Math.abs(h0), Math.abs(h1)) > 1e-6 * (1 + thick)) throw new Fail("A rib that starts off the profile plane is not read yet");
     // Directions in the plane: along its axes and along the normals of the lines of the profile.
     const world = (a: number, b: number): V3 => add(scale(sw.x, a), scale(sw.y, b));
     const dirs: V3[] = [world(1, 0), world(0, 1)];
@@ -4250,7 +4250,7 @@ export class FeatureImporter {
     if (ext.taper) {
       // The mirror image of an extrude already tapered: the mirror follows the taper, so the draft is done.
       if (!made.suffix || Math.abs(Math.abs(ext.taper) - (rad * 180) / Math.PI) > 1e-9) return false;
-      this.notes.push(`${f.record.name}: the mirror of ${ext.name} follows its taper`);
+      this.notes.push(`${f.record.name}: the mirror of ${ext.name} follows the taper`);
       return true;
     }
     const rebuilt = (): string[] => (this.last ?? this.build()).faces.filter((x) => x.name?.startsWith(`${made.id}.s`) && !x.name.endsWith("~m")).map((x) => x.name!);
@@ -4299,7 +4299,7 @@ export class FeatureImporter {
     ext.taper = (sc[0] <= sc[1] ? 1 : -1) * ((rad * 180) / Math.PI);
     this.build();
     this.base = null;
-    this.notes.push(`${f.record.name}: tapers ${ext.name} by ${Math.abs(ext.taper).toPrecision(6)} degrees (its walls are free-form)`);
+    this.notes.push(`${f.record.name}: tapers ${ext.name} by ${Math.abs(ext.taper).toPrecision(6)} degrees (the walls are free-form)`);
     return true;
   }
 
@@ -4385,7 +4385,7 @@ export class FeatureImporter {
       const d = dot(sub(g.p, m.c), m.n);
       if (Math.abs(d) < tol) continue;
       if (Math.abs(Math.abs(d) - dist) < tol) moved.push({ n, m, d });
-      else throw new Fail("A face of this move lies a different distance from where it was");
+      else throw new Fail("A face of this move lies at a different distance from the starting position of the face");
     }
     if (!moved.length) throw new Fail("The faces that move were not found in the stored solid");
     // The pushes and the neighbors that kept their plane, as seen from the first moved face.
@@ -4405,7 +4405,7 @@ export class FeatureImporter {
       if (!cur) throw new Fail(`A moved face of ${f.record.name} is not in the part as rebuilt`);
       const face: FaceSig = { c: cur.c, n: cur.n, ...(cur.name ? { name: cur.name } : {}) };
       const feature = { id: `sw${f.record.id}${k ? `_${k}` : ""}`, name: f.record.name, type: "pushpull" as const, face, distance: d, ...(alone ? { alone: true, extend: true } : {}) };
-      this.choose(f, "pushpull" as Kind, [{ label: `${d > 0 ? "pushed" : "pulled"} ${Math.abs(d).toPrecision(6)}${alone ? ", the face alone" : ""}`, feature }], "both");
+      this.choose(f, "pushpull" as Kind, [{ label: `${d > 0 ? "pushed" : "pulled"} ${Math.abs(d).toPrecision(6)}${alone ? ", the face by itself" : ""}`, feature }], "both");
     });
   }
 
@@ -4584,7 +4584,7 @@ export class FeatureImporter {
     if (!all.length) {
       // A hole that left no face of its own (later features removed them, or it never reached the part) does
       // not shape the finished part: it passes over, and the final volume check catches a hole that mattered.
-      this.notes.push(`${f.record.name}: no face of this hole is in the stored solid, so it is left out`);
+      this.notes.push(`${f.record.name}: no face of this hole is in the stored solid, so the hole is left out`);
       return;
     }
     type Spec = { kind: "simple" | "counterbore" | "countersink"; bore: SolidFace; point?: SolidFace; csk?: SolidFace; cb?: SolidFace; floor?: SolidFace; top: SolidFace; inst: Inst };
@@ -5002,11 +5002,11 @@ export class FeatureImporter {
     const tol = 1e-4 * (1 + r);
     const off = sub(wire.start, center);
     const rise = dot(sub(wire.end, wire.start), sw.n);
-    if (Math.abs(dot(off, sw.n)) > tol) throw new Fail(`${f.record.name} does not start on the plane of its sketch`);
+    if (Math.abs(dot(off, sw.n)) > tol) throw new Fail(`${f.record.name} does not start on the plane of the sketch`);
     const rad = sub(off, scale(sw.n, dot(off, sw.n)));
-    if (Math.abs(norm(rad) - r) > tol) throw new Fail(`${f.record.name} does not start on the circle of its sketch`);
-    if (Math.abs(rise) < 1e-6) throw new Fail(`${f.record.name} does not rise along the normal of its sketch`);
-    if ((rise < 0) !== rec.reverse) throw new Fail(`The direction of ${f.record.name} in its record disagrees with its curve`);
+    if (Math.abs(norm(rad) - r) > tol) throw new Fail(`${f.record.name} does not start on the circle of the sketch`);
+    if (Math.abs(rise) < 1e-6) throw new Fail(`${f.record.name} does not rise along the normal of the sketch`);
+    if ((rise < 0) !== rec.reverse) throw new Fail(`The direction of ${f.record.name} in the record disagrees with the curve`);
     const axis = scale(sw.n, Math.sign(rise));
     const height = Math.abs(rise);
     const pitch = 1000 * rec.pitch, turns = rec.turns;
@@ -5209,7 +5209,7 @@ export class FeatureImporter {
       if (axis) break;
     }
     if (Math.abs(offset) < 1e-9) offset = 0;
-    if (!axis) throw new Fail(`The axis of ${f.record.name} does not run along an axis of its profile plane, which Mill cannot revolve about yet`);
+    if (!axis) throw new Fail(`The axis of ${f.record.name} does not run along an axis of the profile plane, which Mill cannot revolve about yet`);
     const angle = ((f.params.D1 ?? 2 * Math.PI) * 180) / Math.PI;
     const id = `sw${f.record.id}`;
     const base = { id, name: f.record.name, type: "revolve" as const, sketch, axis, ...(offset ? { offset } : {}), op: kind === "revcut" ? ("cut" as const) : ("add" as const) };
@@ -5225,7 +5225,7 @@ export class FeatureImporter {
       // A blend that left no face of its own in the stored solid (later features cut away or replaced every face it
       // made) does not shape the finished part: it passes over. The final volume check catches a blend that mattered.
       if (this.solid && !this.solid.faces.some((g) => g.names.some((nm) => nm.some((p) => p.feature === f.record.id)))) {
-        this.notes.push(`${f.record.name}: no face of this ${kind} is in the stored solid, so it is left out`);
+        this.notes.push(`${f.record.name}: no face of this ${kind} is in the stored solid, so the ${kind} is left out`);
         return;
       }
       // A chamfer whose record lists no edge of the part: each face it made in the stored solid lies between two faces of
@@ -5299,7 +5299,7 @@ export class FeatureImporter {
         // An edge that left no face in the stored solid and is not in the part as rebuilt (a wall that Mill merged into
         // an older face, or a corner that later features took away) is left out: the final volume check catches a blend that mattered.
         if (!kept(k)) {
-          this.notes.push(`${f.record.name}: edge ${k + 1} is not in the part as rebuilt and left no face in the stored solid, so it is left out`);
+          this.notes.push(`${f.record.name}: edge ${k + 1} is not in the part as rebuilt and left no face in the stored solid, so the edge is left out`);
           return;
         }
         throw new Fail(`Edge ${k + 1} of ${f.record.name} was not found in the part as rebuilt`);
@@ -5317,7 +5317,7 @@ export class FeatureImporter {
       if (m.name) faces.set(`${f.record.id}:${k + 1}`, `${id}.f:${m.name}`);
     });
     if (!sigs.length) {
-      this.notes.push(`${f.record.name}: no edge of this ${kind} is left, so it is left out`);
+      this.notes.push(`${f.record.name}: no edge of this ${kind} is left, so the ${kind} is left out`);
       return;
     }
     this.made.set(f.record.id, { id, kind, faces });

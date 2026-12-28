@@ -291,7 +291,7 @@ export function readMillAssembly(text: string): { doc: AssemblyDocument; notes: 
     notes.push(`The part "${p.name}" cannot be read and opens empty${p.path ? " until its file is read" : ""}`);
   }
   const lost = a.instances.filter((i: AsmInstance) => !i || !ids.has(i.part)).length;
-  if (lost) notes.push(`${lost} placement${lost === 1 ? " names a part" : "s name parts"} the file does not hold, and ${lost === 1 ? "was" : "were"} left out`);
+  if (lost) notes.push(`${lost} placement${lost === 1 ? " names a part" : "s name parts"} the file does not hold. ${lost === 1 ? "The placement was" : "The placements were"} left out`);
   a.instances = a.instances.filter((i: AsmInstance) => i && ids.has(i.part));
   for (const i of a.instances as AsmInstance[]) {
     if (!Array.isArray(i.pos) || i.pos.length !== 3) i.pos = [0, 0, 0];

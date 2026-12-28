@@ -155,7 +155,7 @@ test("a shape that crosses the outline of a larger one is joined to it; a shape 
   // kernel may fail, and then says so in place of leaving the hole out.
   for (const [c, r] of [[[0, 5], 5], [[0, 0], 10]] as [[number, number], number][]) {
     const res = build([square, { type: "circle", x: c[0], y: c[1], r }]);
-    if (Object.keys(res.errors).length) assert.match(res.errors.e, /touches the outline/);
+    if (Object.keys(res.errors).length) assert.match(res.errors.e, /touches the surrounding outline/);
     else close(res.volume, 400 - Math.PI * r * r, 1e-6);
   }
 });
@@ -167,7 +167,7 @@ test("an outline that crosses itself is an error; corners and fillets that only 
     eng.dispose();
     return r;
   };
-  const crossed = /crosses itself/;
+  const crossed = /edges that cross/;
   // A bowtie, a rectangle with a corner pulled down across the bottom edge, and a half circle bowed in across the
   // opposite edge of a strip narrower than the radius.
   assert.match(build([{ type: "poly", pts: [[0, 0], [10, 10], [10, 0], [0, 10]] }]).errors.e, crossed);

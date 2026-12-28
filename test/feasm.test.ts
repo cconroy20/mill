@@ -229,7 +229,7 @@ test("heat crosses two bars of different metals bonded end to end as Fourier's l
 test("a part that nothing holds is named in the refusal", () => {
   const mesh = twoParts(boxMesh(100, W, H, 4, 1, 1), boxMesh(100, W, H, 4, 1, 1), [150, 0, 0]);
   const setup: FESetup = { ...STEEL, gravity: null, fixed: [1], loads: [{ surfaces: [12], force: [0, 0, -1] }], probes: [], parts: [STEEL, STEEL], names: { parts: ["Base", "Arm"], rigid: [] } };
-  assert.throws(() => solveFE(mesh, setup), /nothing holds Arm\. Hold a face of the part or of a part it touches, or leave the part out/);
+  assert.throws(() => solveFE(mesh, setup), /nothing holds Arm\. Hold a face of the part or of a part that touches the part, or leave the part out/);
   // With the placements given, the error names the placement of the loose part, for the remedy offered with it.
   assert.throws(() => solveFE(mesh, { ...setup, names: { ...setup.names!, places: { parts: [3, 7], rigid: [] } } }), (err: any) => err.loose?.join() === "7");
   // A rigid body that carries both ends joins the two.

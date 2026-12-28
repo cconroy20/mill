@@ -240,7 +240,7 @@ export function endField(blind: string, f: { throughAll?: boolean; upToNext?: bo
         if (v !== "blind" && !("depth" in f)) (f as { distance2?: number; upToNext2?: boolean }).distance2 = (f as { upToNext2?: boolean }).upToNext2 = undefined;
       }),
   );
-  field.title = "Up to next: for a cut, through the first material in the way, stopping where the cut comes out; for an add, from the profile until the extrusion meets the part. Up to face: to the surface of a face you pick, carried on past its edges";
+  field.title = "Up to next: for a cut, through the first material in the way, stopping where the cut comes out; for an add, from the profile until the extrusion meets the part. Up to face: to the surface of a face you pick, extended past the edges of the face";
   // Three or four choices are too wide for one row of the panel.
   if (options.length > 2) {
     field.classList.add("stack");

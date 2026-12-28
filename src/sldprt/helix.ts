@@ -70,7 +70,7 @@ export function chainHelices(pieces: HelixPiece[], near: V3 | null): HelixChain 
   }
   const near2 = (a: V3, b: V3) => len(sub(a, b)) <= tol;
   const open = ends.filter((e) => ends.filter((f) => near2(e.p, f.p)).length === 1);
-  if (open.length !== 2) return open.length === 0 && pieces.length > 0 ? "The curve is closed or loops back on itself, which Mill cannot make as a helix" : "The helices of the curve do not join into one chain";
+  if (open.length !== 2) return open.length === 0 && pieces.length > 0 ? "The curve is closed or loops back, which Mill cannot make as a helix" : "The helices of the curve do not join into one chain";
   const first = near ? (len(sub(open[0].p, near)) <= len(sub(open[1].p, near)) ? open[0] : open[1]) : open[0];
   // Walk the chain from that end.
   const order: { id: number; forward: boolean }[] = [];
@@ -105,7 +105,7 @@ export function chainHelices(pieces: HelixPiece[], near: V3 | null): HelixChain 
   const start = first.p;
   const r0 = radial(start, p0.center, axis);
   const radius = len(r0);
-  if (!(radius > 1e-9)) return "The helix starts on its axis";
+  if (!(radius > 1e-9)) return "The helix starts on the axis";
   const u = mul(r0, 1 / radius);
   const w = cross(axis, u);
   const hand = p0.hand;

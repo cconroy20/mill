@@ -423,7 +423,7 @@ export function tourSteps(): TourStep[] {
         return sectionMoved;
       },
       text() {
-        if (this.done()) return "The cut opens the view of the part, and the part does not change. Click Section again to close the cut.";
+        if (this.done()) return "The cut opens the view of the part. The part does not change. Click Section again to close the cut.";
         if (section) return "Drag the slider in the Section panel to move the cut.";
         return "Click Section to cut the view open.";
       },
@@ -466,7 +466,7 @@ export function tourSteps(): TourStep[] {
         return measured.size >= 3;
       },
       text() {
-        if (this.done()) return "A click on one edge gives the length of the edge, and two faces at an angle give the angle. Esc closes Measure.";
+        if (this.done()) return "A click on one edge gives the length of the edge. Two faces at an angle give the angle. Esc closes Measure.";
         if (!measure.active) return "Click Measure, or press M.";
         if (!measured.size) return "Click the top face, then the bottom face. Mill gives the distance between the two faces.";
         return "Now click the round wall of a hole. The click starts a new measurement, which gives the diameter of the hole.";
@@ -735,7 +735,7 @@ export function tourSteps(): TourStep[] {
       enter: () => (sawExplode = false),
       done: () => (sawExplode ||= asm.explode > 0),
       text() {
-        if (this.done()) return "The exploded view leaves the assembly as it is. The slider at 0 puts the parts back together.";
+        if (this.done()) return "The exploded view leaves the assembly unchanged. The slider at 0 puts the parts back together.";
         return "Drag the Explode slider to draw the parts apart.";
       },
       target() {

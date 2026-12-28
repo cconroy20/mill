@@ -242,7 +242,7 @@ export async function identifyAsHole(f: ExtrudeFeature): Promise<void> {
     g.at.push(at);
     groups.set(key, g);
   }
-  if (groups.size > 1 && users.some((g) => g.type === "pattern")) return void toast("A pattern repeats this cut, and the cut holds more than one diameter. Make the circles one size first", 5000);
+  if (groups.size > 1 && users.some((g) => g.type === "pattern")) return void toast("A pattern repeats this cut, which holds more than one diameter. Make the circles one size first", 5000);
   // Faces and points of the part as shown, moved back to where the features before the cut are built.
   const v = r.view ?? [];
   // Snap away the rounding noise of the turn back, and -0.
@@ -703,7 +703,7 @@ export function exitPickRefs(): void {
   }
   if (isNew && f && f.type === "miterflange" && f.edges.length < 2) {
     deleteFeature(id);
-    toast(`${f.name} was not kept: it needs two or more edges`, 3200);
+    toast(`${f.name} was not kept: the feature needs two or more edges`, 3200);
     return;
   }
   if (isNew && f && (f.type === "fillet" || f.type === "chamfer") && !f.edges.length) {

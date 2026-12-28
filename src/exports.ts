@@ -118,7 +118,7 @@ const shortFolder = (path: string): string => path.replace(/^(\/Users\/[^/]+|\/h
 async function exportPicture(shadow = true, width = pictureWidth(), background: string | null = null): Promise<void> {
   try {
     const blob = await viewer.picture(width, shadow, background);
-    if (!blob) return void toast(viewer.blind ? "A picture needs 3D graphics, which this computer could not start" : "There is nothing in view to make a picture of");
+    if (!blob) return void toast(viewer.blind ? "A picture needs 3D graphics, which this computer could not start" : "The view is empty. There is no picture to save");
     const base = asm.open ? (asm.asm!.name || "assembly").replace(/[^\w\-. ]+/g, "_").trim() || "assembly" : safeName();
     const path = await savePath(`${base}.png`, await blob.arrayBuffer(), "image/png", "PNG", "png");
     if (path === null) return;
@@ -272,7 +272,7 @@ export let printPanel: PrintPanel | null = null;
 export function togglePrint(on = !printPanel): void {
   if (!on) return void printPanel?.close();
   if (printPanel) return;
-  if (asm.active) return void toast("The 3D Print panel works on one part. Open a part of the assembly in a tab of its own, then choose Export > For 3D Printing", 5200);
+  if (asm.active) return void toast("The 3D Print panel works on one part. Open a part of the assembly in a separate tab, then choose Export > For 3D Printing", 5200);
   if (state.mode.kind !== "idle") return void toast("Finish or cancel the current step first");
   if (!state.result?.mesh) return void toast("There is no solid to print yet");
   selectFeature(null);
@@ -398,7 +398,7 @@ export function openExportMenu(): void {
       entry("Movie", "An orbit, or a section sweeping across", () => openMovieMenu()),
       h("hr"),
       entry("STEP", "Each part as a named solid", () => void asm.exportSTEP()),
-      ...(kernel.native ? [entry("IGES", "Each part as a solid in its place", () => void asm.exportIGES())] : []),
+      ...(kernel.native ? [entry("IGES", "Each part as a solid in place", () => void asm.exportIGES())] : []),
       entry("STL", "Mesh of the parts in their places, for 3D printing", () => void asm.exportMesh("stl")),
       entry("3MF", "Each part once, placed as in the assembly, in millimeters", () => void asm.exportMesh("3mf")),
       entry("OBJ", "One object for each placed part, for graphics programs", () => void asm.exportMesh("obj")),
@@ -415,7 +415,7 @@ export function openExportMenu(): void {
       h("button", { title: note, disabled: !exportAvailable(kind), onclick: () => { closeMenu(); void exportFile(kind); } }, h("span", {}, label));
     menu.append(
       entry("DXF", "Each layer as a DXF layer, in millimeters", "twod-dxf"),
-      entry("SVG", "Each layer as a group of its color, in millimeters", "twod-svg"),
+      entry("SVG", "Each layer as a group in the layer color, in millimeters", "twod-svg"),
       entry("PDF", "A sheet at a chosen scale, with a title block, the dimensions and the hatching", "twod-pdf"),
       entry("Sheet DXF", "The same sheet as DXF, in millimeters of paper", "twod-sheet-dxf"),
     );

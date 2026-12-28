@@ -103,7 +103,7 @@ function inflateCapped(data: Uint8Array, opts: { zlib: boolean; cap: number; bud
   let n = 0;
   const take = (chunk: Uint8Array) => {
     n += chunk.length;
-    if (n > room) throw new TooLarge("The stream inflates past its size");
+    if (n > room) throw new TooLarge("The stream inflates past the size limit");
     parts.push(chunk);
   };
   const z = opts.zlib ? new Unzlib(take) : new Inflate(take);

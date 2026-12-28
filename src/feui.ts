@@ -316,7 +316,7 @@ export abstract class StudyTool<K> {
     } catch (err: any) {
       if (my !== this.seq) return;
       let msg = String(err?.message ?? err);
-      if (/GB of memory and was stopped/.test(msg)) msg += ". A higher memory limit under Advanced lets a large study finish, where the computer has the memory";
+      if (/GB of memory and was stopped/.test(msg)) msg += ". A higher memory limit under Advanced lets a large study finish if the computer has the memory";
       this.error = msg.charAt(0).toUpperCase() + msg.slice(1);
     } finally {
       if (my === this.seq) {
@@ -731,7 +731,7 @@ export abstract class StudyTool<K> {
       rows.push(this.line("most solver steps", input("steps", "2000", "The solve of loads or heat gives up after this many steps. Empty: 2000")));
     }
     rows.push(this.line("threads", input("threads", "all", "The threads of the solvers, 1 to 32. Empty: one for each core of this computer")));
-    rows.push(this.line("memory limit, GB", input("memory", "auto", "The study stops if its process takes more memory than this. Empty: a third of the memory of this computer, from 4 to 12 GB. At most 80% of the memory")));
+    rows.push(this.line("memory limit, GB", input("memory", "auto", "The study stops if the process takes more memory than this. Empty: a third of the memory of this computer, from 4 to 12 GB. At most 80% of the memory")));
     return rows;
   }
 
@@ -825,7 +825,7 @@ export abstract class StudyTool<K> {
     const foot = h("tr", { class: "fesum", title: "The share of the mass along each axis in the modes found: more modes raise the sum toward 100%" }, h("td", {}, "sum"), h("td", {}), ...sum.map((v) => h("td", {}, pct(v))));
     rows.push(h("table", { class: "femodes" }, head, ...body, foot));
     rows.push(h("div", { class: "mnote" }, "Click a mode to see the shape of the mode."));
-    if (!m.converged) rows.push(h("div", { class: "mnote feerror" }, "The eigen-solver stopped before the highest modes met its tolerance: their frequencies may be off."));
+    if (!m.converged) rows.push(h("div", { class: "mnote feerror" }, "The eigen-solver stopped before the highest modes met the tolerance: the frequencies of those modes may be off."));
     const k = this.exaggeration();
     const motionSel = h(
       "select",
@@ -902,7 +902,7 @@ export abstract class StudyTool<K> {
     if (heat) {
       const watts = (x: number) => `${fmtSet([x], Math.max(Math.abs(x), heat.heatIn, 1e-9))[0]} W`;
       if (heat.heatIn) rows.push(row("heat in", watts(heat.heatIn)));
-      if (heat.heatOutFixed.length) rows.push(row("out at fixed temperature", watts(heat.heatOutFixed.reduce((a, b) => a + b, 0)), "The heat that leaves through the faces held at a temperature; negative where heat enters there"));
+      if (heat.heatOutFixed.length) rows.push(row("out at fixed temperature", watts(heat.heatOutFixed.reduce((a, b) => a + b, 0)), "The heat that leaves through the faces held at a temperature; negative if heat enters there"));
       if (heat.heatOutCooled.length) rows.push(row("out to the air", watts(heat.heatOutCooled.reduce((a, b) => a + b, 0))));
     }
     rows.push(...this.extraResultRows());

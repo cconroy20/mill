@@ -968,7 +968,7 @@ function checkConnected(mesh: FEMesh, held: Uint8Array, links: Links, names?: FE
     const sep = loose.some((n) => n.includes(",")) ? "; " : ", ";
     const list = loose.length > 4 ? `${loose.slice(0, 4).join(sep)} and ${loose.length - 4} more` : loose.join(sep);
     const one = loose.length === 1;
-    const msg = np + nr > 1 ? `nothing holds ${list}. Hold a face of ${one ? "the part" : "one of the parts"} or of a part ${one ? "it touches" : "they touch"}, or leave ${one ? "the part" : "the parts"} out` : "no face is held fixed";
+    const msg = np + nr > 1 ? `nothing holds ${list}. Hold a face of ${one ? "the part" : "one of the parts"} or of a part that touches ${one ? "the part" : "any of the parts"}, or leave ${one ? "the part" : "the parts"} out` : "no face is held fixed";
     throw Object.assign(new Error(msg), places.length ? { loose: places } : {});
   }
 }

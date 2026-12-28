@@ -27,9 +27,9 @@ export const SETTINGS: Setting[] = [
   { key: MIDDLE_ROLLS_KEY, label: "Middle button rolls the view", group: "Viewing", kind: "bool", def: false, tip: "A drag with the middle button turns the view about the line of sight; off, the middle button zooms", set: (v) => runCommand("middle-rolls", v) },
   { key: "mill-shadow", label: "Shadow on the ground in Render", group: "Viewing", kind: "bool", def: true, tip: "The soft shadow under the model in the Render view", set: (v) => toggleShadow(v) },
   { key: IDENTIFY_HOLES_KEY, label: "Identify holes on import", group: "Import", kind: "bool", def: true, tip: "Round holes of an imported STEP or SolidWorks part become holes of the Hole tool", set: (v) => runCommand("identify-holes-import", v) },
-  { key: "mill-purchased-prefixes", label: "Purchased part prefixes", group: "Import", kind: "text", def: "", tip: "Names that begin with one of these (separated by spaces or commas) are purchased parts in the next import. Find Purchased in the parts list of an assembly applies them to the parts already placed." },
+  { key: "mill-purchased-prefixes", label: "Purchased part prefixes", group: "Import", kind: "text", def: "", tip: "Names that begin with one of these (separated by spaces or commas) are purchased parts in the next import. Find Purchased in the parts list of an assembly applies the prefixes to the parts already placed." },
   { key: "mill-clearance-mm", label: "Clearance check limit", group: "Assembly", kind: "number", def: 1, unit: "mm", tip: "Parts closer than this are listed by Check clearance" },
-  { key: "mill-large-step-mb", label: "Read STEP from disk at", group: "Large files", kind: "number", def: 50, unit: "MB", advanced: true, tip: "In the desktop app, a STEP file at least this large is read by the kernel from disk, and the document keeps no geometry of its own" },
+  { key: "mill-large-step-mb", label: "Read STEP from disk at", group: "Large files", kind: "number", def: 50, unit: "MB", advanced: true, tip: "In the desktop app, a STEP file at least this large is read by the kernel from disk. The document keeps no geometry" },
   { key: "mill-choose-from", label: "Ask what to leave out from", group: "Large files", kind: "number", def: 20000, unit: "solids", advanced: true, tip: "An import with at least this many solids first asks which components to leave out" },
   { key: "mill-batch-from", label: "Draw copies as batches from", group: "Large files", kind: "number", def: 10000, unit: "parts", advanced: true, tip: "From this many placed parts on, the copies of a part are drawn together, which is faster to draw and slower to pick" },
   { key: "mill-group-triangles", label: "Draw in groups by place from", group: "Large files", kind: "number", def: 300000, unit: "triangles", advanced: true, tip: "A batch with more triangles than this is drawn in groups by place, so that the parts off screen are skipped" },
@@ -107,11 +107,11 @@ export function toggleSettings(on?: boolean): void {
     for (const [name, items] of byGroup(false)) group(name, items, panel);
     panel.append(
       h("h4", {}, "Layout"),
-      h("div", { class: "setrow" }, h("button", { class: "btn", "data-key": "reset-panels", title: "The parts list and the inspector back to their widths, and folded groups open", onclick: () => resetPanels() }, "Reset panel sizes")),
+      h("div", { class: "setrow" }, h("button", { class: "btn", "data-key": "reset-panels", title: "The parts list and the inspector back to their widths. Folded groups open", onclick: () => resetPanels() }, "Reset panel sizes")),
     );
     const more = h("details", { class: "setmore" }, h("summary", {}, "More settings"), h("div", { class: "helpnote" }, "Limits for large models. An empty field keeps the default shown."));
     for (const [name, items] of byGroup(true)) group(name, items, more);
-    panel.append(more, h("div", { class: "setfoot" }, h("button", { class: "btn", "data-key": "reset-settings", title: "Every setting and panel size back to its default", onclick: () => { resetAll(); draw(); } }, "Reset all")));
+    panel.append(more, h("div", { class: "setfoot" }, h("button", { class: "btn", "data-key": "reset-settings", title: "Settings and panel sizes back to the defaults", onclick: () => { resetAll(); draw(); } }, "Reset all")));
   };
   draw();
   document.getElementById("viewport")!.append(panel);

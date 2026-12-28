@@ -64,7 +64,7 @@ export function toolSweep(): void {
       icon: "sweep",
       title: "Sweep",
       lines: [
-        "A sweep carries a cross-section along a path.",
+        "A sweep moves a cross-section along a path.",
         path ? `The path is there (${path.name}). The cross-section is needed next.` : section ? "A cross-section is there. The path is needed next." : "This part has no path and no cross-section yet.",
         "1. Click Profile and draw the path: lines and arcs, ended with Shift+Enter, or one circle for a ring.",
         "2. Click Profile again and draw the cross-section where the path starts, on a plane that the path leaves squarely. The sweep is built when both are ready.",

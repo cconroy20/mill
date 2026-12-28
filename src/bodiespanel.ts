@@ -53,7 +53,7 @@ export function bodyFields(el: HTMLElement, f: Feature): void {
   const solidBefore = features().slice(0, k).some((g) => ["extrude", "revolve", "rib", "sweep", "loft", "sheet", "import"].includes(g.type) && (g as { op?: string }).op !== "cut");
   if (!solidBefore) return;
   const box = checkField("New body", () => !!f.newBody, (v) => edit(() => (f.newBody = v || undefined)));
-  box.title = "Keep the result as a body of its own, apart from the bodies it meets. Without it, the result joins every body it touches";
+  box.title = "Keep the result as a separate body. Without this option, the result joins each body that the result touches";
   el.append(box);
 }
 

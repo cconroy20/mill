@@ -86,7 +86,7 @@ export function sheetSection(chain: V2[], t: number, r: number, kf: number, flip
   for (let j = 1; j < n; j++) {
     const phi = Math.atan2(cross2(d[j - 1], d[j]), dot2(d[j - 1], d[j]));
     const theta = Math.abs(phi);
-    if (theta > Math.PI - 1e-6) return `The profile turns back on itself at corner ${j}. A bend must be less than 180°`;
+    if (theta > Math.PI - 1e-6) return `The profile reverses direction at corner ${j}. A bend must be less than 180°`;
     const turn: 1 | -1 = phi > 0 ? 1 : -1;
     // Side A is the inside of the bend when the sheet lies away from the center of the bend.
     const up = s * turn < 0;
@@ -101,7 +101,7 @@ export function sheetSection(chain: V2[], t: number, r: number, kf: number, flip
   let x = 0;
   for (let k = 0; k < n; k++) {
     const straight = len[k] - T[k] - T[k + 1];
-    if (straight < 1e-6) return `Line ${k + 1} of the profile is ${mm(len[k])} mm long. The bends at its ends need more than ${mm(T[k] + T[k + 1])} mm`;
+    if (straight < 1e-6) return `Line ${k + 1} of the profile is ${mm(len[k])} mm long. The bends at the ends of the line need more than ${mm(T[k] + T[k + 1])} mm`;
     walls.push({ s: step(pts[k], d[k], T[k]), u: d[k], len: straight, x });
     x += straight;
     if (k < n - 1) {
