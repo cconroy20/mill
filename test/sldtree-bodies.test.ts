@@ -63,3 +63,29 @@ test("a sketch that the base stream holds goes to the first empty sketch named a
   assert.equal(got.get("Sketch1")?.lo, at(2));
   assert.equal(got.get("Sketch2")?.lo, at(7));
 });
+
+test("the parameters of a feature are read from both layouts of the record", () => {
+  // A node record: the tag 4, 80 FF FE FF, the name in UTF-16, then eight bytes, the type byte 0x40 and the id.
+  const u32 = (v: number) => [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff];
+  const f64 = (v: number) => [...new Uint8Array(new Float64Array([v]).buffer)];
+  const cls = (c: string) => [0xff, 0xff, 1, 0, c.length, 0, ...Buffer.from(c, "latin1")];
+  const head = (s: string, id: number) => [4, 0x80, 0xff, 0xfe, 0xff, s.length, ...Buffer.from(s, "utf16le"), ...Array(7).fill(0), 0x40, ...u32(id)];
+  // Current layout: FF FE FF, an empty string, then the double. Older layout: six zero bytes, then the double.
+  const current = (s: string, v: number) => [...head(s, 0xffffffff), 0, 0, 0, 0, 0xff, 0xfe, 0xff, 0, 0, 0, ...f64(v), 0, 0, 0, 1];
+  const older = (s: string, v: number) => [...head(s, 0xffffffff), 0, 0, 0, 0, 0, 0, ...f64(v), 0, 0, 0, 1];
+  const feature = (s: string, id: number) => [...head(s, id), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const read = (p: (s: string, v: number) => number[]) => {
+    const stream = new Uint8Array([
+      ...[1, 2, 3, 4, 5, 6, 7, 8],
+      ...cls("moExtrusion_c"), ...feature("Boss-Extrude1", 7), ...p("D1", 0.012), ...p("D2", 0.5),
+      ...cls("moRefPlane_c"), ...feature("Plane1", 8),
+      ...Array(40).fill(0),
+    ]);
+    return readTree(stream, null).features.find((f) => f.record.name === "Boss-Extrude1")?.params;
+  };
+  assert.deepEqual(read(current), { D1: 0.012, D2: 0.5 });
+  assert.deepEqual(read(older), { D1: 0.012, D2: 0.5 });
+  // A double that is no sensible length or angle is no parameter in the older layout.
+  assert.deepEqual(read((s) => older(s, 1e30)), {});
+  assert.deepEqual(read((s) => older(s, NaN)), {});
+});
