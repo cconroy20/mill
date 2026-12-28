@@ -1704,6 +1704,16 @@ export class FeatureImporter {
       const q = profiles[k];
       if (q.type === "circle" && !own(q)) profiles.splice(k, 1);
     }
+    // A later blend or chamfer trims the cap of the stored solid (its circle is smaller than the wall of the feature, or
+    // gone): the round walls of the feature, about an axis normal to the cap, then give the circles of the profile.
+    if (!profiles.length && !segs.length) {
+      for (const g of walls) {
+        if (Math.abs(Math.abs(dot(g.a!, fr.n)) - 1) > 1e-9) continue;
+        const v = sub(g.p!, fr.o);
+        const q = { type: "circle" as const, x: dot(v, fr.x), y: dot(v, fr.y), r: g.r! };
+        if (!profiles.some((o) => o.type === "circle" && Math.hypot(o.x - q.x, o.y - q.y) < 1e-6 * (1 + q.r) && Math.abs(o.r - q.r) < 1e-6 * (1 + q.r))) profiles.push(q);
+      }
+    }
     if (segs.length) profiles.unshift({ type: "path", pts, segs, next });
     if (!profiles.length) throw new Fail(`The end cap of ${sk.name} has no edges`);
     if (segs.some((g) => g.spline)) this.splined = true;
@@ -1872,7 +1882,14 @@ export class FeatureImporter {
       // before it (the faces it made are named for the entities of that sketch).
       const at = this.index.get(f.record.id) ?? 0;
       const prev = this.tree.features[at - 1];
-      if (prev?.sketches.length) return this.sketchFrom(prev.sketches);
+      if (prev?.sketches.length) {
+        const sk = this.sketchFrom(prev.sketches);
+        // The walls the stored solid has for this feature are named for entities (a side face is (entity, -1, 0)). When
+        // none of those entities is in the sketch before, the feature has an outline of its own (chosen on model edges).
+        const walls = new Set<number>();
+        for (const g of this.solid?.faces ?? []) for (const nm of g.names) if (nm.length === 1 && nm[0].feature === f.record.id && nm[0].values[1] === -1) walls.add(nm[0].values[0]);
+        if (!walls.size || sk.segments.some((q) => walls.has(q.id))) return sk;
+      }
       // A feature with no sketch at all (its outline chosen on model edges): the profile is read from its end cap in the
       // stored solid, as for a sketch with no placement (see contour).
       if (this.solid?.faces.some((g) => g.names.some((nm) => nm.some((x) => x.feature === f.record.id)))) return { name: f.record.name, id: -f.record.id, points: [], segments: [], on: null };
