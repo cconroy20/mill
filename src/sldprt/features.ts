@@ -2606,8 +2606,36 @@ export class FeatureImporter {
         this.taperSides(f, id, sketch, (Math.abs(taper) * 180) / Math.PI);
       } catch (e) {
         // A round boss or cut whose extrude and draft will not build: a revolve of the trapezoid, if it lies on the stored cone.
-        if (!(e instanceof Fail) || !this.revolveTaper(f, kind, id, sketch, (Math.abs(taper) * 180) / Math.PI)) throw e;
+        const deg = (Math.abs(taper) * 180) / Math.PI;
+        if (!(e instanceof Fail)) throw e;
+        if (!this.revolveTaper(f, kind, id, sketch, deg) && !this.taperAsMade(f, kind, id, deg)) throw e;
       }
+    }
+  }
+
+  /**
+   * An extrude whose side faces the kernel cannot draft afterward (the walls are split by the part, or lean into it):
+   * the extrude is tapered as it is made instead, and the stored solid settles which way the sides lean. False (nothing changed) when no lean builds.
+   */
+  private taperAsMade(f: SwFeature, kind: "extrude" | "cut", id: string, deg: number): boolean {
+    const at = this.doc.findIndex((g) => g.id === id && g.type === "extrude");
+    if (at < 0) return false;
+    const ext = this.doc[at] as ExtrudeFeature;
+    if (ext.taper || ext.distance2 !== undefined || ext.symmetric || ext.throughAll || ext.upToNext || ext.upToFace) return false;
+    const saved = this.doc.splice(at);
+    this.build();
+    const versions: Version[] = [];
+    for (const flip of [false, true])
+      for (const t of [deg, -deg]) versions.push({ label: `blind ${ext.distance} mm, tapered ${t.toPrecision(6)} degrees${flip ? ", reversed" : ""} as it is made (the draft of its sides would not build)`, feature: { ...ext, taper: t, flip: flip ? !ext.flip : !!ext.flip }, ...(flip ? { other: true } : {}) });
+    try {
+      this.choose(f, kind, versions);
+      return true;
+    } catch (err) {
+      if (!(err instanceof Fail)) throw err;
+      this.doc.splice(at);
+      this.doc.push(...saved);
+      this.build();
+      return false;
     }
   }
 
