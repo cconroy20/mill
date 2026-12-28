@@ -220,7 +220,10 @@ await step("a build that takes over a second shows its task under the view, with
   const busy = () => page.evaluate(() => { const el = document.querySelector("#busy"); return el.classList.contains("show") ? el.textContent : null; });
   assert.equal(await busy(), null);
   // Each request reaches the kernel 2.5 s late.
-  await page.evaluate(() => { const k = window.mill.kernel; window.realLink = k.link; k.link = k.link.then((l) => ({ ...l, post: (msg) => setTimeout(() => l.post(msg), 2500) })); });
+  await page.evaluate(() => { const k = window.mill.kernel; window.realLink = k.link; k.link = k.link.then((l) => ({ ...l, post: (msg) => setTimeout(() => l.post(msg), 2500) }));
+    // The helper kernels of the desktop app build the parts of an assembly side by side, so they are late too, one more second each,
+    // which spreads the counts of "Built 1 of 4 parts" over time as the one kernel of the browser does.
+    window.realHelpers = k.helpers; k.helpers = k.helpers.map((h, i) => ({ ...h, post: (msg) => setTimeout(() => h.post(msg), 2500 + 1000 * (i + 1)) })); });
   await page.evaluate((text) => void window.mill.runCommand("open-document", { name: "plate.mill", text, path: null }), plate);
   await settle(500);
   assert.equal(await busy(), null, "nothing shows for a short wait");
@@ -252,7 +255,7 @@ await step("a build that takes over a second shows its task under the view, with
   const note = await page.evaluate(() => { const t = document.querySelector("#toast"); return { dots: t.classList.contains("dots"), anim: getComputedStyle(t, "::after").animationName, busy: document.querySelector("#busy").classList.contains("show") }; });
   assert.deepEqual(note, { dots: true, anim: "dots", busy: false }, "the count has the dots, and the task under the view stays hidden");
   await page.waitForFunction(() => window.mill.asm.built.size === 4 && !document.querySelector("#toast.show"), null, { timeout: 30000 });
-  await page.evaluate(() => { window.mill.kernel.link = window.realLink; });
+  await page.evaluate(() => { window.mill.kernel.link = window.realLink; window.mill.kernel.helpers = window.realHelpers; });
   await quiet();
 });
 

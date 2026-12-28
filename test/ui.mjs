@@ -1,15 +1,116 @@
-// Drives the app in a headless browser, takes screenshots, and reports console errors.
-// Usage: node test/ui.mjs  (starts its own dev server)
-import { chromium } from "playwright";
+// Drives the app, takes screenshots, and reports console errors. By default the app is the desktop app (Electron, native
+// kernel); MILL_UI=web drives the web version in Chromium instead. Usage: node test/ui.mjs  (starts its own dev server)
+import { chromium, _electron as electron } from "playwright";
 import { createServer } from "vite";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
-const server = await createServer({ server: { port: 5198, strictPort: false }, logLevel: "error" });
-await server.listen();
-const url = server.resolvedUrls.local[0] + "?empty"; // an empty start: the default part is covered by its own suite
-// 2D canvases are drawn on the CPU. With SwiftShader, a movie frame taken from a GPU canvas reaches the video encoder
-// only when the next frame is drawn, so the encoder held the last frames and the movie never finished (ui-movie).
-const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--disable-accelerated-2d-canvas"] });
-const page = await browser.newPage({ viewport: { width: 1400, height: 880 }, deviceScaleFactor: 2 });
+// MILL_UI picks what the tests drive. The default, "desktop", is the Electron app with the native kernel, loaded from
+// the dev server; MILL_APP=<executable> runs a packaged app instead. MILL_UI=web drives the web version in Chromium
+// with the WebAssembly kernel.
+const desktop = process.env.MILL_UI !== "web";
+const packaged = desktop ? process.env.MILL_APP : undefined;
+const viewport = { width: 1400, height: 880 };
+const server = packaged ? { close: async () => {} } : await createServer({ server: { port: 5198, strictPort: false }, logLevel: "error" });
+if (!packaged) await server.listen();
+// An empty start: the default part is covered by its own suite.
+const url = (packaged ? "app://mill/index.html" : server.resolvedUrls.local[0]) + "?empty";
+let page, browser, app, profile;
+if (!desktop) {
+  // 2D canvases are drawn on the CPU. With SwiftShader, a movie frame taken from a GPU canvas reaches the video encoder
+  // only when the next frame is drawn, so the encoder held the last frames and the movie never finished (ui-movie).
+  browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--disable-accelerated-2d-canvas"] });
+  page = await browser.newPage({ viewport, deviceScaleFactor: 2 });
+} else {
+  // The app always runs out of sight (a transparent window, no Dock icon) with a profile folder of its own, so a test
+  // never touches the part that is open in the real app. A machine with no graphics hardware draws in software (MILL_SOFT_GL=1).
+  process.env.MILL_HIDDEN = "1";
+  profile = fs.mkdtempSync(path.join(os.tmpdir(), "mill-ui-profile-"));
+  const extra = process.platform === "linux" ? ["--no-sandbox"] : [];
+  if (process.env.MILL_SOFT_GL) extra.push("--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist");
+  const env = { ...process.env, ...(packaged ? {} : { MILL_DEV_URL: server.resolvedUrls.local[0] }) };
+  app = await electron.launch({ ...(packaged ? { executablePath: packaged, args: [`--user-data-dir=${profile}`, ...extra] } : { args: [".", `--user-data-dir=${profile}`, ...extra] }), env });
+  page = await app.firstWindow();
+  // The tests click the file buttons of the page (New, Open, Save, Export, the units), which the desktop app hides for its menu bar, and answer the questions the page asks itself.
+  await page.addInitScript(() => { window.millPageControls = true; });
+  await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [viewport.width, viewport.height]);
+  // The tests close the browser; here that quits the app and removes its profile.
+  browser = { close: async () => { await app.close().catch(() => {}); fs.rmSync(profile, { recursive: true, force: true }); } };
+  // No dialog or other window of the system may appear while a test runs. Every dialog of the main process is stubbed:
+  // a message box answers with its default button, an open dialog is canceled, and a save dialog writes to a folder of
+  // the test (the file counts as a download, below). What was asked is kept in globalThis.millDialogs. Opening a link
+  // or a folder is recorded and not done.
+  const saves = path.join(profile, "saves");
+  await app.evaluate(({ dialog, shell }, saves) => {
+    const fs = process.mainModule.require("node:fs"), path = process.mainModule.require("node:path");
+    globalThis.millSaves = [];
+    globalThis.millDialogs = [];
+    const ask = (kind) => (...a) => { const opts = a.find((x) => x && typeof x === "object" && !x.isDestroyed) || {}; globalThis.millDialogs.push({ kind, opts }); return opts; };
+    const save = (...a) => {
+      const opts = ask("save")(...a);
+      const dir = path.join(saves, String(globalThis.millSaves.length));
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, path.basename(opts.defaultPath || "file"));
+      globalThis.millSaves.push(file);
+      return file;
+    };
+    const box = (...a) => { const o = ask("message")(...a); return o.defaultId ?? 0; };
+    dialog.showSaveDialog = async (...a) => ({ canceled: false, filePath: save(...a) });
+    dialog.showSaveDialogSync = (...a) => save(...a);
+    dialog.showMessageBox = async (...a) => ({ response: box(...a), checkboxChecked: false });
+    dialog.showMessageBoxSync = (...a) => box(...a);
+    dialog.showOpenDialog = async (...a) => { ask("open")(...a); return { canceled: true, filePaths: [] }; };
+    dialog.showOpenDialogSync = (...a) => { ask("open")(...a); return undefined; };
+    dialog.showErrorBox = (title, content) => { globalThis.millDialogs.push({ kind: "error", opts: { title, content } }); };
+    for (const k of ["openExternal", "openPath"]) shell[k] = async (x) => { globalThis.millDialogs.push({ kind: k, opts: { target: x } }); return k === "openPath" ? "" : undefined; };
+    shell.showItemInFolder = (x) => { globalThis.millDialogs.push({ kind: "showItemInFolder", opts: { target: x } }); };
+  }, saves);
+  // The tests of the web version wait for a browser download. Here the same call waits for the next file the app wrote
+  // through its save dialog, and gives the same path(), suggestedFilename() and saveAs().
+  let taken = 0;
+  const nextSave = async (timeout = 30000) => {
+    const t0 = Date.now();
+    for (;;) {
+      const files = await app.evaluate(() => globalThis.millSaves);
+      if (files.length > taken) {
+        const file = files[taken++];
+        // The app writes the file right after the dialog returns; wait until it is there and has stopped growing.
+        let last = -1;
+        while (Date.now() - t0 < timeout) {
+          const size = fs.existsSync(file) ? fs.statSync(file).size : -1;
+          if (size >= 0 && size === last) break;
+          last = size;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return { path: async () => file, suggestedFilename: () => path.basename(file), saveAs: async (to) => { fs.copyFileSync(file, to); } };
+      }
+      if (Date.now() - t0 > timeout) throw new Error("the app wrote no file through its save dialog");
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  };
+  // The app works out the hover in a frame after the pointer moves. A move returns after two frames, so a test that looks
+  // at the hover right away finds it set, as it does in the browser.
+  const move = page.mouse.move.bind(page.mouse);
+  page.mouse.move = async (x, y, opts) => { await move(x, y, opts); await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))); };
+  const waitForEvent = page.waitForEvent.bind(page);
+  page.waitForEvent = (name, opts) => (name === "download" ? nextSave(opts?.timeout) : waitForEvent(name, opts));
+  // A test that expects no download listens for one and checks later; here it sees a save of the dialog.
+  const once = page.once.bind(page);
+  // The alert, confirm and prompt boxes of the page also go through the stubbed message box, which has answered OK
+  // already: a test that accepts one gets a dialog whose accept() and dismiss() have nothing left to do.
+  const on = page.on.bind(page);
+  const spent = (d) => ({ message: () => d.message(), type: () => d.type(), defaultValue: () => d.defaultValue(), accept: async () => {}, dismiss: async () => {} });
+  page.on = (name, fn) => (name === "dialog" ? on(name, (d) => fn(spent(d))) : on(name, fn));
+  page.once = (name, fn) => {
+    if (name === "dialog") return once(name, (d) => fn(spent(d)));
+    if (name !== "download") return once(name, fn);
+    const n = taken;
+    const poll = setInterval(async () => { if ((await app.evaluate(() => globalThis.millSaves.length).catch(() => 0)) > n) { clearInterval(poll); fn(); } }, 100);
+    poll.unref();
+    return page;
+  };
+}
 page.setDefaultNavigationTimeout(120000); // the first load compiles the app, which is slow on a busy machine
 const errors = [];
 page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
@@ -17,7 +118,9 @@ page.on("pageerror", (e) => errors.push("PAGEERROR " + e.message));
 const shot = (name) => page.screenshot({ path: `test/shots/${name}.png` });
 const settle = async (ms = 500) => { await page.waitForTimeout(ms); };
 
-export { page, shot, settle, errors, browser, server, url };
+export { page, shot, settle, errors, browser, server, url, desktop };
+// True when the app runs the native geometry kernel; the engine tests branch on it the same way.
+export const nativeKernel = () => page.evaluate(() => !!window.mill.kernel.native);
 
 // ---------- helpers shared by the ui-*.mjs tests ----------
 // A file that needs a different timeout, settle time, or message length keeps the difference through the

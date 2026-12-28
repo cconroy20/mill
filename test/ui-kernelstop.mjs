@@ -1,6 +1,6 @@
 // A geometry kernel that stops: the app says so, starts a new kernel, and the next change builds the part again.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, server, url, results, makeStep, st, boot } from "./ui.mjs";
+import { page, shot, settle, errors, browser, server, url, results, desktop, makeStep, st, boot } from "./ui.mjs";
 
 const step = makeStep("kernelstop-");
 const height = () => st("s.result?.bbox ? +(s.result.bbox.max[2] - s.result.bbox.min[2]).toFixed(4) : null");
@@ -8,6 +8,9 @@ const doc = (d) => ({ format: "mill-part", version: 1, name: "block", units: "mm
   { id: "s", type: "sketch", name: "Profile 1", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 20, h: 10 }] },
   { id: "e", type: "extrude", name: "Extrude 1", sketch: "s", distance: d, op: "add" },
 ] });
+
+// The kernel of the desktop app is a process, not a worker; electron-log.mjs and electron-model.mjs cover a process that stops.
+if (desktop) { console.log("skipped: this test stops a web worker"); await browser.close(); await server.close(); process.exit(0); }
 
 await boot();
 await page.evaluate((d) => window.mill.setDocument(d), doc(10));

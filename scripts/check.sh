@@ -1,5 +1,5 @@
 #!/bin/sh
-# The full check before a rebuild of the app: types, engine tests, every UI suite (one at a time), the app build
+# The full check before a rebuild of the app: types, engine tests, every UI suite on the desktop app (one at a time), the app build
 # and the desktop smoke test. Prints one line per step with its real exit code, then a summary, and exits with
 # the number of failed steps. Usage: sh scripts/check.sh [--no-dist]
 cd "$(dirname "$0")/.." || exit 99

@@ -1,7 +1,7 @@
 // The Claude box in the app, with canned answers in place of Claude: open the box, send a request, see the part,
 // undo, and see a failure reported without a change to the part; the size of the box, and its edges dragged.
 import assert from "node:assert/strict";
-import { page, shot, settle, errors, browser, makeStep, st, makeWaitBuild, boot, finish } from "./ui.mjs";
+import { page, shot, settle, errors, browser, desktop, makeStep, st, makeWaitBuild, boot, finish } from "./ui.mjs";
 
 const step = makeStep("assist-");
 const waitBuild = makeWaitBuild(700);
@@ -21,7 +21,8 @@ await settle(500);
 await step("in the browser the box says where Claude is available", async () => {
   await page.click("#assistbtn"); await settle(150);
   assert.ok(await page.locator("#assist").isVisible());
-  assert.match(await page.textContent("#assist-note"), /desktop app/);
+  // The desktop app says that requests use the Claude Code sign-in; the box of the test has its own answers set below.
+  assert.match(await page.textContent("#assist-note"), desktop ? /Claude Code sign-in/ : /desktop app/);
   await page.keyboard.press("Escape"); await settle(100);
   assert.ok(!(await page.locator("#assist").isVisible()));
 });

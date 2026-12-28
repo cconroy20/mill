@@ -87,7 +87,7 @@ await step("an orbit: a movie of one turn, at the size asked, and the view as be
   assert.deepEqual(await view(), before, "the view is back");
   assert.equal(await st("v.furniture.visible"), true, "the grid is back");
   assert.equal(await page.locator("#movieblock").count(), 0);
-  assert.match(await page.textContent("#toast"), /-orbit\.(webm|mp4) saved at Downloads$/);
+  assert.match(await page.textContent("#toast"), /-orbit\.(webm|mp4) saved at (Downloads|\S*\/saves\/\d+)$/);
 });
 
 await step("a section along X: the plane sweeps from the whole part to the last slice", async () => {

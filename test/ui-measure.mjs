@@ -66,11 +66,13 @@ await step("third click starts over", async () => {
 await step("circular edges: center distance and radius", async () => {
   await page.evaluate(() => window.mill.measure.clear());
   await view("top");
-  await clickAt([-15 + 5, 0, 20]); // the hole rim
+  // The rims are clicked 45 degrees from the x axis: the native kernel puts the seam vertex of a circle on the axis, where the click would pick the vertex.
+  const c45 = Math.SQRT1_2;
+  await clickAt([-15 + 5 * c45, 5 * c45, 20]); // the hole rim
   let r = await rows();
   assert.equal(r.radius, "5 mm"); assert.equal(r.diameter, "10 mm");
   assert.equal(r.length, "31.416 mm");
-  await clickAt([15 + 8, 0, 30]); // the boss rim
+  await clickAt([15 + 8 * c45, 8 * c45, 30]); // the boss rim
   r = await rows();
   assert.equal(r["center distance"], "31.623 mm", JSON.stringify(r));
   assert.equal(await page.locator("#measure-overlay line").count(), 2, "closest-point line and center line");

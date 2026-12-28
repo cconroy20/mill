@@ -1,7 +1,7 @@
 // Assemblies, stage 3 and 4: overlap check, parts list, STEP export of the assembly, and a STEP assembly brought in as separate parts.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { page, shot, settle, url, makeStep, makeSt, boot, finish } from "./ui.mjs";
+import { page, shot, settle, url, desktop, makeStep, makeSt, boot, finish } from "./ui.mjs";
 
 const step = makeStep("asmcheck-");
 const st = makeSt("s", "a");
@@ -190,7 +190,7 @@ await step("Measure gives exact distances between faces, edges and corners of tw
 let stepText = "";
 await step("Export writes the whole assembly as one STEP file", async () => {
   await page.click('#filebtns [data-tool="Export"]'); await settle(200);
-  assert.deepEqual(await page.locator("#menu button span").allTextContents(), ["Drawing", "For 3D Printing", "Picture", "Movie", "STEP", "STL", "3MF", "OBJ", "GLB", "Parts list", "Parts list by sub-assembly"]);
+  assert.deepEqual(await page.locator("#menu button span").allTextContents(), ["Drawing", "For 3D Printing", "Picture", "Movie", "STEP", ...(desktop ? ["IGES"] : []), "STL", "3MF", "OBJ", "GLB", "Parts list", "Parts list by sub-assembly"]); // IGES comes with the native kernel
   const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 120000 }), page.locator("#menu button", { hasText: "STEP" }).click()]);
   assert.equal(dl.suggestedFilename(), "Assembly.step");
   stepText = fs.readFileSync(await dl.path(), "utf8");
@@ -576,6 +576,8 @@ await step("the drawing of a part from a STEP assembly squares the part with the
     };
     const q = sheetPage.ref.turn;
     const dot = Math.abs(q.reduce((s, x, k) => s + x * inst.quat[k], 0));
+    // The drawing window of the app has the solids on the main kernel by now (placedRefs builds them there); with helper kernels, as in the desktop app, a part is built in a helper first.
+    await a.placedRefs();
     const sheet = await window.mill.kernel.asmPartSheet(sheetPage.ref);
     return {
       types: a.asm.parts[0].doc.features.map((f) => f.type),

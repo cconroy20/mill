@@ -2,7 +2,7 @@
 // Usage: node test/ui-import.mjs [file.step]   (default: a small part written by the engine)
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
-import { page, shot, settle, errors, browser, server, url } from "./ui.mjs";
+import { page, shot, settle, errors, browser, server, url, desktop } from "./ui.mjs";
 
 const file = process.argv[2];
 const results = [];
@@ -232,8 +232,11 @@ await step("IGES: the file input takes IGES files, and the browser kernel says i
   assert.match(await page.getAttribute("#fileinput", "accept"), /\.igs,\.iges/);
   await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "Untitled", units: "mm", features: [] }));
   await settle(300);
-  await page.setInputFiles("#fileinput", { name: "bracket.igs", mimeType: "model/iges", buffer: Buffer.from(`${" ".repeat(72)}S      1\n`) });
-  await page.waitForFunction(() => /IGES files need the native kernel/.test(document.querySelector("#toast").textContent), null, { timeout: 30000 });
+  // The native kernel reads IGES (a real file is in the unit tests), so only the browser kernel refuses this one.
+  if (!desktop) {
+    await page.setInputFiles("#fileinput", { name: "bracket.igs", mimeType: "model/iges", buffer: Buffer.from(`${" ".repeat(72)}S      1\n`) });
+    await page.waitForFunction(() => /IGES files need the native kernel/.test(document.querySelector("#toast").textContent), null, { timeout: 30000 });
+  }
   // The Export menu lists IGES only where the kernel can write it.
   await page.evaluate(() => window.mill.setDocument({ format: "mill-part", version: 1, name: "src", units: "mm", features: [
     { id: "s1", name: "Sketch 1", type: "sketch", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 20, h: 20 }] },
@@ -242,7 +245,7 @@ await step("IGES: the file input takes IGES files, and the browser kernel says i
   await page.click('[data-tool="Export"]');
   const items = await page.locator("#menu button").allInnerTexts();
   assert.ok(items.some((t) => /^STEP/.test(t)), items.join(" | "));
-  assert.ok(!items.some((t) => /^IGES/.test(t)), items.join(" | "));
+  assert.equal(items.some((t) => /^IGES/.test(t)), desktop, items.join(" | "));
 });
 
 console.log(results.join("\n"));

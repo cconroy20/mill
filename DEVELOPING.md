@@ -25,11 +25,11 @@ Without the native kernel, Mill uses a WebAssembly build of OpenCASCADE, which i
 ```
 npm test               # engine tests on the WebAssembly kernel
 npm run test:native    # the same tests on the native kernel
-npm run test:ui        # interaction and rendering checks in a headless browser
+npm run test:ui        # interaction and rendering checks in the desktop app
 sh scripts/check.sh    # the three sets above, the app build and the desktop tests
 ```
 
-The browser tests are the `test/ui-*.mjs` files. `npm run test:ui` runs the files two at a time and lists each failure at the end; `node test/ui-all.mjs mates flow` runs the files whose names contain `mates` or `flow`, and `UI_JOBS` sets the number run at once. The shared setup and helpers are in `test/ui.mjs`.
+The interface tests are the `test/ui-*.mjs` files. They drive the desktop app (Electron, native kernel, out of sight, with its own profile folder) loaded from a dev server, and `MILL_APP=<executable>` runs a packaged app instead. The harness answers the save dialog of a test that waits for a download and keeps every other native dialog from appearing. `MILL_UI=web` drives the web version in Chromium with the WebAssembly kernel; a few tests branch on `desktop` where the two differ. `npm run test:ui` runs the files two at a time and lists each failure at the end; `node test/ui-all.mjs mates flow` runs the files whose names contain `mates` or `flow`, and `UI_JOBS` sets the number run at once. The shared setup and helpers are in `test/ui.mjs`.
 
 A push to GitHub runs the type check, the engine tests on both kernels, the packaging and a test of the packaged app on the four platforms (`.github/workflows/build.yml`). A version tag such as `v0.25` also publishes the downloads as a release.
 

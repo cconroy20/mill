@@ -20,6 +20,8 @@ const look = (dir, target, pxPerMm, up = [0, 0, 1]) => page.evaluate(([dir, targ
   const zoom = (px * (v.camera.top - v.camera.bottom)) / v.renderer.domElement.clientHeight;
   v.setView({ dir, target, zoom, up }, false);
 }, [dir, target, pxPerMm, up]);
+// The hover is set by a frame after the pointer or the view moves; a busy machine draws it late, so wait for the value.
+const hoverIs = (kind) => page.waitForFunction((k) => (window.mill.viewer.hover?.kind ?? null) === k, kind, { timeout: 5000 }).catch(() => {});
 const XY = { kind: "base", name: "XY" };
 
 await page.goto(url); await page.evaluate(() => { localStorage.clear(); localStorage.setItem("mill-batch-from", "4"); }); await page.reload();
@@ -55,16 +57,17 @@ await step("the hover follows a view that moves under a still pointer, and leave
   await settle(200);
   const [x, y] = await screenOf([0, 0, 5]);
   await page.mouse.move(x, y); await settle(150);
+  await hoverIs("face");
   assert.equal((await st("v.hover"))?.kind, "face");
   // The view moves 200 mm aside with the pointer still: nothing is under the pointer now.
   await look([0, 0.001, 1], [200, 0, 2.5], 4);
-  await settle(150);
+  await settle(150); await hoverIs(null);
   assert.equal(await st("v.hover"), null, "the hover of the face before the view moved stays lit");
   await look([0, 0.001, 1], [0, 0, 2.5], 4);
-  await settle(150);
+  await settle(150); await hoverIs("face");
   assert.equal((await st("v.hover"))?.kind, "face", "the face is under the pointer again");
   // Off the view.
-  await page.mouse.move(5, 400); await settle(150);
+  await page.mouse.move(5, 400); await settle(150); await hoverIs(null);
   assert.equal(await st("v.hover"), null);
 });
 
@@ -111,10 +114,13 @@ await step("the hover follows the view in an assembly, and the pointer leaving t
   await settle(400);
   const [x, y] = await screenOf([220, 0, 5]);
   await page.mouse.move(x, y); await settle(200);
+  // A busy machine draws the hover a moment late.
+  await page.waitForFunction(() => window.mill.viewer.asmHover === "p2", null, { timeout: 5000 }).catch(() => {});
   assert.equal(await st("v.asmHover"), "p2");
   // The view moves 100 mm along x under the still pointer: Plate:4 is under the pointer now.
   await look([0, -0.001, 1], [250, 0, 2.5], 1.5);
   await settle(200);
+  await page.waitForFunction(() => window.mill.viewer.asmHover === "p3", null, { timeout: 5000 }).catch(() => {});
   assert.equal(await st("v.asmHover"), "p3");
   await page.mouse.move(5, 400); await settle(150);
   assert.equal(await st("v.asmHover"), null);
