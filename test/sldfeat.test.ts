@@ -465,3 +465,17 @@ test("an imported body is recognized by the base body record, whatever the name"
   const tree = { features: [base, next], planes: new Set<number>() } as any;
   assert.equal(kindOf(next, new Set(), tree, new Set(), new Set()), "imported");
 });
+
+test("a dowel pin made of one imported body opens as one import feature of the stored geometry", async () => {
+  await initKernel();
+  const r = await importFeatures(part("cps2018_pin_dowel_1mm.sldprt"));
+  assert.ok(r.ok, JSON.stringify(r.failed));
+  assert.deepEqual(r.features.map((f) => [f.type, f.name]), [["import", "Imported1"]]);
+  assert.ok(Math.abs(r.target - 22.619) < 0.001, `target ${r.target}`);
+  const eng = new Engine();
+  await eng.prepare(r.features);
+  const b = eng.rebuild(r.features, { mesh: false });
+  assert.equal(Object.keys(b.errors).length, 0, JSON.stringify(b.errors));
+  assert.ok(Math.abs(R.measureVolume(eng.body) - r.target) < 1e-6 * r.target);
+  eng.dispose();
+});
