@@ -2713,6 +2713,23 @@ export class FeatureImporter {
     return reach;
   }
 
+  /**
+   * The height, along the normal of the profile plane, of the point that the stored solid keeps for the faces of a
+   * feature: the farthest one. Zero if the faces keep none off the plane, or if they lie on both sides of it.
+   */
+  private storedReach(f: SwFeature, sketch: string): number {
+    const fr = this.frameOf((this.doc.find((g) => g.id === sketch) as SketchFeature).plane);
+    let reach = 0;
+    for (const g of this.solid?.faces ?? []) {
+      if (!g.p || !g.names.some((nm) => nm.some((x) => x.feature === f.record.id))) continue;
+      const h = dot(sub(g.p, fr.o), fr.n);
+      if (Math.abs(h) <= 1e-6 * (1 + Math.abs(h))) continue;
+      if (reach && Math.sign(h) !== Math.sign(reach)) return 0;
+      if (Math.abs(h) > Math.abs(reach)) reach = h;
+    }
+    return reach;
+  }
+
   /** The stored faces of a feature that lie on a line of its profile: the line, a point on it and the stored normal. */
   private lineWalls(f: SwFeature, sk: SwSketch): { id: number; point: V3; n: V3 }[] {
     const sw = this.lastSw;
@@ -3300,6 +3317,15 @@ export class FeatureImporter {
         // the one boolean the kernel cannot do when the two share their surfaces.
         if (kind === "cut" && !found) {
           const reach = this.wallEnd(f, sketch);
+          if (reach) {
+            found = Math.abs(reach);
+            used = reach > 0 ? { flip: true } : {};
+          }
+        }
+        // A boss up to a vertex whose walls keep a stored point: the walls reach the far end of the boss at that point, and
+        // the search is spared (its boolean can run away when the boss shares its walls with the stored solid).
+        if (kind === "extrude" && !found && end.type === 3) {
+          const reach = this.storedReach(f, sketch);
           if (reach) {
             found = Math.abs(reach);
             used = reach > 0 ? { flip: true } : {};
