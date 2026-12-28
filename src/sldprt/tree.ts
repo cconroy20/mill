@@ -310,9 +310,22 @@ export function readWire(b: Uint8Array, i: number, j: number): SwWire | null {
  * (meters or radians).
  */
 export function olderParam(b: Uint8Array, e: number): boolean {
-  for (let k = 12; k < 18; k++) if (b[e + k] !== 0) return false;
+  return olderValue(b, e) !== null;
+}
+
+/**
+ * The value of a parameter record in the older layout, or null if the record is none. A length or angle is a double at
+ * e + 18. A count (the number of bends, say) is a four-byte integer there, with the next record's id byte right after
+ * it, so that the eight bytes read as a huge double: the three bytes at e + 22 are zero and the integer is small.
+ * Reading counts keeps the run of parameter records of a feature unbroken, so that the width that follows them is found.
+ */
+export function olderValue(b: Uint8Array, e: number): number | null {
+  for (let k = 12; k < 18; k++) if (b[e + k] !== 0) return null;
   const v = f64(b, e + 18);
-  return Number.isFinite(v) && (v === 0 || (Math.abs(v) > 1e-9 && Math.abs(v) < 1e3));
+  if (Number.isFinite(v) && (v === 0 || (Math.abs(v) > 1e-9 && Math.abs(v) < 1e3))) return v;
+  const n = u32(b, e + 18);
+  if (b[e + 22] === 0 && b[e + 23] === 0 && b[e + 24] === 0 && b[e + 25] !== 0 && n > 0 && n <= 1000) return n;
+  return null;
 }
 
 export function readTree(stream: Uint8Array, solid: SolidFaces | null, config: Uint8Array | null = null, keywords: Uint8Array | null = null): SwTree {
@@ -346,7 +359,7 @@ export function readTree(stream: Uint8Array, solid: SolidFaces | null, config: U
       }
       let value: number | null = null;
       if (e + 30 <= b.length && b[e + 7] === 0x40 && u32(b, e + 8) === 0xffffffff && b[e + 16] === 0xff && b[e + 17] === 0xfe && b[e + 18] === 0xff) value = f64(b, e + 22);
-      else if (e + 26 <= b.length && b[e + 7] === 0x40 && u32(b, e + 8) === 0xffffffff && olderParam(b, e)) value = f64(b, e + 18);
+      else if (e + 26 <= b.length && b[e + 7] === 0x40 && u32(b, e + 8) === 0xffffffff && olderParam(b, e)) value = olderValue(b, e);
       raw.push({ at: i, name, id: u32(b, e + 8), cls, ref: u16(b, i - 2) & 0x7fff, value, word: u16(b, e + 4) });
     }
   }

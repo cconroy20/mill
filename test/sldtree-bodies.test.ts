@@ -89,3 +89,22 @@ test("the parameters of a feature are read from both layouts of the record", () 
   assert.deepEqual(read((s) => older(s, 1e30)), {});
   assert.deepEqual(read((s) => older(s, NaN)), {});
 });
+
+test("a count in the older layout does not end the run of parameters, so the width after it is read", () => {
+  const u32 = (v: number) => [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff];
+  const f64 = (v: number) => [...new Uint8Array(new Float64Array([v]).buffer)];
+  const cls = (c: string) => [0xff, 0xff, 1, 0, c.length, 0, ...Buffer.from(c, "latin1")];
+  const head = (s: string, id: number) => [4, 0x80, 0xff, 0xfe, 0xff, s.length, ...Buffer.from(s, "utf16le"), ...Array(7).fill(0), 0x40, ...u32(id)];
+  const feature = (s: string, id: number) => [...head(s, id), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  // A length is a double; a count is a four-byte integer followed by three zero bytes and the id byte of the next record.
+  const length = (s: string, v: number) => [...head(s, 0xffffffff), 0, 0, 0, 0, 0, 0, ...f64(v), 0, 0, 0, 0x70];
+  const count = (s: string, n: number) => [...head(s, 0xffffffff), 0, 0, 0, 0, 0, 0, ...u32(n), 0, 0, 0, 0x71];
+  const stream = new Uint8Array([
+    ...[1, 2, 3, 4, 5, 6, 7, 8],
+    ...cls("moSketchBend_c"), ...feature("BaseBend4", 7), ...length("D1", 0.00005), ...count("D5", 2), ...length("D8", 0.00005), ...length("D2", 0.0004),
+    ...cls("moRefPlane_c"), ...feature("Plane1", 8),
+    ...Array(40).fill(0),
+  ]);
+  const got = readTree(stream, null).features.find((f) => f.record.name === "BaseBend4")?.params;
+  assert.deepEqual(got, { D1: 0.00005, D5: 2, D8: 0.00005, D2: 0.0004 });
+});
