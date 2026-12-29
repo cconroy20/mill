@@ -21,7 +21,7 @@
 // F.start and F.end, and fillet face n (72, F, n) is the face that Mill names after edge n of the fillet.
 import { Engine, topoOf } from "../engine.ts";
 import type { BuildResult, EdgeMeta, FaceMeta } from "../engine.ts";
-import { K, R } from "../kernel/index.ts";
+import { K, R, collectGarbage } from "../kernel/index.ts";
 import { add, baseFrame, bulgeThrough, cross, dot, frameOf, norm, projectEdge, scale, sub, toLocal, turnedFrame, unit } from "../model.ts";
 import type { BodyScope, ChamferFeature, EdgeSig, ExtrudeFeature, FaceSig, FilletPoint, Feature, Frame, HelixFeature, PathPoint, PathSegment, PlaneRef, Profile, SheetFeature, SketchFeature, SweepFeature, V2, V3 } from "../model.ts";
 import { liveConfig, readStream } from "./container.ts";
@@ -839,6 +839,8 @@ export class FeatureImporter {
       // A suppressed feature is carried over suppressed, as read; left out when it cannot be.
       this.suppressing = !!f.suppressed && kind !== "sketch" && kind !== "skip" && kind !== "imported";
       const n = this.doc.length;
+      // The shapes of the last feature (its trials, its booleans) are dead by now: freed here, not at the collector's leisure.
+      collectGarbage();
       this.startBodies(f, n, kind);
       try {
         switch (kind) {
@@ -2153,6 +2155,7 @@ export class FeatureImporter {
     // Each boolean against the stored solid costs seconds on a large part, so a trial measures only the side that
     // decides it: material added outside the stored solid for a feature that adds, material removed from inside it for
     // a cut. The other side is measured only for a feature that needs both ("both").
+    collectGarbage();
     this.base ??= {};
     const needOut = adds !== false, needMiss = adds !== true;
     if (needOut) this.base.outside ??= this.cutVolume(this.eng.body, this.target);
@@ -6286,7 +6289,10 @@ export function helixCheck(body: any, target: any, allowed: number): { ok: boole
       how = ", by the meshes";
     }
   }
-  const maxDist = Math.max(surfaceGap(body, target), surfaceGap(target, body));
+  collectGarbage();
+  const first = surfaceGap(body, target);
+  collectGarbage();
+  const maxDist = Math.max(first, surfaceGap(target, body));
   const note = `Helix part: points of the faces lie at most ${maxDist.toPrecision(2)} mm from the other solid; the volumes differ by ${((100 * gap) / v6).toPrecision(2)}%${how} (the stored volume is good to ${((100 * Math.abs(v6 - v8)) / v6).toPrecision(2)}%)`;
   if (!(maxDist <= HELIX_POINTS)) return { ok: false, reason: `Points of the faces of the rebuilt part and of the stored solid lie up to ${maxDist.toPrecision(2)} mm from each other's surface`, note, gap, maxDist };
   if (gap > tol && !how) return { ok: false, reason: `The rebuilt part differs from the stored solid by ${((100 * gap) / v6).toPrecision(2)}% of the volume`, note, gap, maxDist };
@@ -6296,10 +6302,37 @@ export function helixCheck(body: any, target: any, allowed: number): { ok: boole
 /** The chord error of the meshes of the helix check (mm), well below HELIX_POINTS. */
 const HELIX_CHORD = 0.0005;
 
-/** The triangle mesh of a solid at the chord error of the helix check. */
+/**
+ * The most triangles a mesh of the helix check may hold. A long thread meshed at HELIX_CHORD all over runs to millions
+ * of triangles and several gigabytes, so the faces are meshed one at a time and the chord doubles whenever the count
+ * passes the share of the budget that the faces done stand for. The check is by points to 0.005 mm and by volumes
+ * to 0.1%, which a chord of 0.01 mm still meets.
+ */
+const HELIX_TRIANGLES = 400_000;
+
+const meshes = new WeakMap<object, TriMesh>();
+
+/** The triangle mesh of a solid at the chord error of the helix check, within the budget of triangles (made once for a solid). */
 function helixMesh(solid: any): TriMesh {
-  const m = solid.mesh({ tolerance: HELIX_CHORD, angularTolerance: 0.1 });
-  return { positions: m.vertices, indices: m.triangles };
+  const have = meshes.get(solid);
+  if (have) return have;
+  const faces: any[] = solid.faces;
+  const pos: number[] = [];
+  const idx: number[] = [];
+  let chord = HELIX_CHORD;
+  faces.forEach((f, k) => {
+    const m = f.mesh({ tolerance: chord, angularTolerance: 0.1 });
+    const base = pos.length / 3;
+    const vs = m.vertices as ArrayLike<number>, ts = m.triangles as ArrayLike<number>;
+    for (let i = 0; i < vs.length; i++) pos.push(vs[i]);
+    for (let i = 0; i < ts.length; i++) idx.push(base + ts[i]);
+    // Over its share of the budget at this face: the rest is meshed coarser.
+    if (idx.length / 3 > (HELIX_TRIANGLES * (k + 1)) / faces.length) chord = Math.min(chord * 2, 0.02);
+    if (k % 16 === 15) collectGarbage();
+  });
+  const out = { positions: Float64Array.from(pos), indices: Uint32Array.from(idx) };
+  meshes.set(solid, out);
+  return out;
 }
 
 /**
