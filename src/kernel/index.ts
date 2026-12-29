@@ -1076,9 +1076,31 @@ function nativeOps(k: Addon): KernelOps {
 /** The operations of the kernel in use. */
 export let K: KernelOps = wasmOps;
 
+let collector: (() => void) | undefined;
+
+/**
+ * Free the shapes that nothing refers to any more. The native kernel keeps its shapes in memory outside the JavaScript
+ * heap, which the collector does not see fill: a long rebuild (a threaded part, with a search of depths and many
+ * booleans) can hold several gigabytes of dead shapes before the collector runs. A step that has just dropped many
+ * shapes calls this. Nothing happens on WebAssembly, which frees shapes by delete().
+ */
+export function collectGarbage(): void {
+  collector?.();
+}
+
 /** Switch the engine to the native kernel. `addon` is the loaded add-on (native/build/millkernel.node). */
 export function useNativeKernel(addon: Addon): void {
   R = makeNative(addon);
   K = nativeOps(addon);
+  try {
+    // The collector is reached through the flag that exposes it (Node 20.16 and later, Electron 32 and later).
+    const v8 = process.getBuiltinModule?.("node:v8");
+    const vm = process.getBuiltinModule?.("node:vm");
+    v8?.setFlagsFromString("--expose-gc");
+    const gc = vm?.runInNewContext("gc");
+    if (typeof gc === "function") collector = gc;
+  } catch {
+    collector = undefined;
+  }
 }
 
