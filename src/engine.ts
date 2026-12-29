@@ -1793,6 +1793,46 @@ export class Engine {
     return out;
   }
 
+  /**
+   * True if a face swept along a helix of one pitch reaches farther along the axis than one pitch, so that the sweep
+   * runs into itself from one turn to the next (a thread whose flanks are wider than its pitch). The kernel's booleans
+   * with such a solid fail or return nothing.
+   */
+  private overlaps(g: HelixGeom, flat: any): boolean {
+    if (g.sections.length !== 1) return false;
+    const [lo, hi] = flat.boundingBox.bounds as V3[];
+    const along = [0, 1].flatMap((i) => [0, 1].flatMap((j) => [0, 1].map((k) => dot([[lo, hi][i][0], [lo, hi][j][1], [lo, hi][k][2]], g.a))));
+    return Math.max(...along) - Math.min(...along) > g.sections[0].pitch * (1 + 1e-6) && g.sections[0].turns > 1;
+  }
+
+  /**
+   * A face swept along a helix of one pitch, made a turn at a time and joined, for a face that reaches past the pitch
+   * (see overlaps): each turn runs clear of the next, and the join removes the overlap. A turn starts one pitch farther
+   * along the axis (and `k` times that far from it), where the face is moved to.
+   */
+  private sweepTurns(g: HelixGeom, flat: any): any {
+    const sec = g.sections[0];
+    const parts: any[] = [];
+    for (let i = 0; i < sec.turns - 1e-9; i++) {
+      const turns = Math.min(1, sec.turns - i);
+      const z0 = i * sec.pitch;
+      const part: HelixGeom = { ...g, c: add(g.c, scale(g.a, z0)), r0: g.r0 + g.k * z0, sections: [{ pitch: sec.pitch, turns }] };
+      const face = flat.clone().translate(...add(scale(g.a, z0), scale(g.u, g.k * z0)));
+      const wire: any = this.helixWire(part);
+      try {
+        parts.push(K.pipeShell(wire, face, g.a, false));
+      } finally {
+        if (!K.native) wire.delete?.();
+        face.delete?.();
+      }
+    }
+    this.turnParts = parts;
+    return R.makeCompound(parts);
+  }
+
+  /** The turns of the last sweep that overlaps itself (see sweepTurns), cut or joined one at a time. */
+  private turnParts: any[] | null = null;
+
   /** The solid swept by the closed shapes of one sketch along the path drawn in another, or along a helix. */
   private buildSweepSolid(f: SweepFeature, section: { sk: SketchFeature; frame: Frame }, path: { sk: SketchFeature; frame: Frame } | HelixGeom): any {
     if (f.sketch === f.path) throw new Error("The cross-section and the path of a sweep must be two different profiles");
@@ -1815,7 +1855,7 @@ export class Engine {
             const angle = (Math.atan2(sin, dot(section.frame.n, T)) * 180) / Math.PI;
             if (sin > 1e-9 && Math.abs(angle) > 1e-9) flat = face.rotate(angle, vec(face.center), scale(ax, 1 / sin));
           }
-          const piece: any = helix ? (f.square && !helix.k && helix.sections.length > 1 ? this.sweepSections(helix, flat, solvedProfiles(section.sk), section.frame) : K.pipeShell(wire, flat, helix.a, !!f.square)) : K.pipe(wire, face);
+          const piece: any = helix ? (f.square && !helix.k && helix.sections.length > 1 ? this.sweepSections(helix, flat, solvedProfiles(section.sk), section.frame) : this.overlaps(helix, flat) && !f.square ? this.sweepTurns(helix, flat) : K.pipeShell(wire, flat, helix.a, !!f.square)) : K.pipe(wire, face);
           if (!R.isShape3D(piece)) throw new Error("The sweep did not make a solid");
           if (!out) out = piece;
           else {
@@ -2391,11 +2431,17 @@ export class Engine {
             if (!hx) throw new Error(this.cache[pj]?.error ?? "The helix could not be made");
             path = hx;
           } else path = findSketch(f.path);
+          this.turnParts = null;
           const shape = this.buildSweepSolid(f, findSketch(f.sketch), path);
           // The faces carry the id of the feature, so that a click on one of them opens the sweep.
           const tool: Named = { shape, names: new Map(topoOf(shape).hashes.map((hsh, k) => [hsh, `${f.id}.skin${k}`])) };
           entry.tool = { ...tool, op: f.op };
-          applyTool(tool, f.op, f, "The sweep");
+          // A sweep that runs into itself from turn to turn is cut or joined a turn at a time.
+          const turns = this.turnParts as any[] | null;
+          this.turnParts = null;
+          if (turns) {
+            for (const part of turns) applyTool({ shape: part, names: new Map(topoOf(part).hashes.map((hsh, k) => [hsh, `${f.id}.skin${k}`])) }, f.op, f, "The sweep");
+          } else applyTool(tool, f.op, f, "The sweep");
           break;
         }
         case "sheet": {

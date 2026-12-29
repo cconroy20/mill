@@ -1524,6 +1524,19 @@ export class FeatureImporter {
   }
 
   /**
+   * The frame that stands for a sketch with no placement: the frame that follows its reference to a face, or, where the
+   * reference names a flat cap that faces along z and no frame was stored, the model axes at the height of that cap.
+   */
+  private nearFrame(sk: SwSketch): SwFrame | undefined {
+    if (sk.near || !sk.faceRef) return sk.near;
+    // The reference holds one value: the number of a cap (as the caps are named, with the outline and a zero) or of a
+    // sketch entity that swept a side face.
+    const ref = sk.faceRef;
+    const face = [{ ...ref, values: [ref.values[0], 0, 0] }, ref].map((nm) => this.findFace(nm, null)).find((g) => g && Math.abs(Math.abs(g.n[2]) - 1) < 1e-9);
+    return face ? { ...MODEL, o: [0, 0, face.c[2]] } : undefined;
+  }
+
+  /**
    * The profile of a sketch with no placement: the contour that the stored solid gives (see contour), or where it gives
    * none, the sketch placed by the frame that follows its reference to a face (see SwSketch.near).
    */
@@ -1531,14 +1544,7 @@ export class FeatureImporter {
     // The frame stands first if a flat face of the part as rebuilt lies in its plane (the face the sketch is on), and the
     // frame puts the lines and arcs of the sketch on the walls that the feature made from them.
     // A sketch whose reference names a face but stores no frame has the model axes, at the height of that face.
-    let near = sk.near;
-    if (!near && sk.faceRef) {
-      // The reference holds one value: the number of a cap (as the caps are named, with the outline and a zero) or of a
-      // sketch entity that swept a side face.
-      const ref = sk.faceRef;
-      const face = [{ ...ref, values: [ref.values[0], 0, 0] }, ref].map((nm) => this.findFace(nm, null)).find((g) => g && Math.abs(Math.abs(g.n[2]) - 1) < 1e-9);
-      if (face) near = { ...MODEL, o: [0, 0, face.c[2]] };
-    }
+    const near = this.nearFrame(sk);
     const onFace = (sw: SwFrame) => (this.last ?? this.build()).faces.some((g) => g.planar && Math.abs(Math.abs(dot(g.n, sw.n)) - 1) < 1e-9 && Math.abs(dot(sub(g.c, sw.o), sw.n)) < 1e-6 * (1 + Math.hypot(...g.c)));
     if (near && !this.farFrames.has(sk) && onFace(near)) {
       // The axes of the frame can lie a quarter turn or a half turn off the axes of the sketch (a hexagon looks the same
@@ -5307,7 +5313,11 @@ export class FeatureImporter {
     }
     const sk = withCircle[withCircle.length - 1];
     if (!sk) throw new Fail(`The sketch of ${f.record.name} holds no circle`);
-    const sw = this.swFrameOf(sk);
+    // A sketch with no placement of its own: the frame that follows its reference to a face stands if the curve of the
+    // helix starts on its plane and its circle (checked below).
+    const near = sk.on ? undefined : this.nearFrame(sk);
+    const unplaced = !!near;
+    const sw = near ?? this.swFrameOf(sk);
     const all = sk.segments.filter((g) => g.kind === "arc" && g.a === g.b);
     const drawn = all.filter((g) => !g.construction);
     const circles = drawn.length ? drawn : all;
@@ -5332,6 +5342,10 @@ export class FeatureImporter {
     const pitch = 1000 * rec.pitch, turns = rec.turns;
     if (Math.abs(1000 * rec.height - height) > 1e-6 * (1 + height) || Math.abs(pitch * turns - height) > 1e-6 * (1 + height)) throw new Fail(`${f.record.name} has a pitch that varies, which is not read yet`);
     const hand = dot(cross(rad, wire.tangent), axis) > 0 ? 1 : -1;
+    if (unplaced) {
+      sk.on = { kind: "frame", frame: sw };
+      this.notes.push(`${sk.name}: placed by the frame that follows the reference to a face, which the start of ${f.record.name} confirms`);
+    }
     return { piece: { id: f.record.id, start: wire.start, end: wire.end, axis, center, hand, pitch, turns }, sk, sw };
   }
 
