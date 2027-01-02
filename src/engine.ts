@@ -4216,7 +4216,15 @@ export class Engine {
     const body = this.shownBody;
     if (!body) return [];
     const mesh = tessellate(body, this.bodyDiag(body));
-    return recognizeHoles(body, (q) => pointInMesh(mesh.positions, mesh.indices, q));
+    const names = this.namesOn(body);
+    return recognizeHoles(body, (q) => pointInMesh(mesh.positions, mesh.indices, q), (h) => names.get(h));
+  }
+
+  /** The names of the faces of the part as shown, or of a moved copy of the part: a motion keeps the order of the faces. */
+  namesOn(body: any): Names {
+    const w = this.whole;
+    if (!w) return new Map();
+    return body === w.shape ? w.names : namesFromIndex(body, namesByIndex(w.shape, w.names));
   }
 
   exportSTEP(): Blob {

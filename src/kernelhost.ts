@@ -134,7 +134,8 @@ function partToDraw(p: PartSheetRef) {
   const holes = () => {
     const [lo, hi] = body.boundingBox.bounds as [number[], number[]];
     const mesh = tessellate(body, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 100);
-    return recognizeHoles(body, (q) => pointInMesh(mesh.positions, mesh.indices, q));
+    const names = pe.namesOn(body);
+    return recognizeHoles(body, (q) => pointInMesh(mesh.positions, mesh.indices, q), (h) => names.get(h));
   };
   return { body, meta: { ...p.meta, ...(texts.length ? { texts } : {}), ...flat }, inv: inventoryOf(body, holes, texts) };
 }

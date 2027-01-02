@@ -29,8 +29,9 @@ function canon(d: V3): V3 {
 /**
  * `inside` says whether a point lies in the material of the solid. The kernel build has no point classifier, so the
  * caller answers from the triangle mesh (see pointInMesh); every probe sits on a hole axis, well away from any wall.
+ * `nameOf` gives the persistent name of a face by its hash code.
  */
-export function recognizeHoles(body: any, inside: (q: V3) => boolean): RecognizedHole[] {
+export function recognizeHoles(body: any, inside: (q: V3) => boolean, nameOf?: (hash: number) => string | undefined): RecognizedHole[] {
   const [lo, hi] = body.boundingBox.bounds as [V3, V3];
   const size = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
   const tol = 1e-6 * size;
@@ -144,6 +145,8 @@ export function recognizeHoles(body: any, inside: (q: V3) => boolean): Recognize
       through: farEnd === "open",
       faces: [...b.faces],
     };
+    const name = b.faces.map((h) => nameOf?.(h)).find((n) => n !== undefined);
+    if (name !== undefined) hole.name = name;
     if (farEnd === "point") hole.point = true;
     if (wide) {
       used.add(wide.bore);

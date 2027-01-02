@@ -8,15 +8,15 @@ import type { AuxView, DetailView, DimOverride, DrawingSettings, SectionView, Sh
 import { drawingOf, inPolygon, MAX_SHEETS, SCALES, SHEETS, scaleLabel, TOL_CLASSES } from "./model.ts";
 import type { SheetView } from "./model.ts";
 import type { ChamferNote, HoleNote } from "./holes.ts";
-import { threadSpec } from "./holes.ts";
+import { noteAt, threadSpec } from "./holes.ts";
 import type { ThreadNote } from "./threads.ts";
 import { fitDeviations } from "./fits.ts";
 import { clipToCircle, convexHull, DETAIL_LETTERS, FreeSpace, growConvex, offsetConvex, placeConvex } from "./detail.ts";
 import { textWidth, writePDFPages } from "./pdf.ts";
 import { AXIS_NAME, gapsOf, Joiner, MAX_SLOPE_DIRS, MAX_SLOPE_FACES } from "./drawcheck.ts";
-import type { Axis, Cover, Gap, Inventory, Slope, TextMark } from "./drawcheck.ts";
+import type { Axis, Cover, Gap, Inventory, RoundFeature, Slope, TextMark } from "./drawcheck.ts";
 import { isoX, isoY, shadeIso } from "./shade.ts";
-import { FLATNESS, MMC, PERPENDICULAR, POSITION, PROFILE, symbolAdvance, symbolStrokes } from "./symbols.ts";
+import { DEPTH, FLATNESS, MMC, PERPENDICULAR, POSITION, PROFILE, symbolAdvance, symbolStrokes } from "./symbols.ts";
 import { viewOffsets } from "./drawlayout.ts";
 import type { AuxData, InclinedFace } from "./drawviews.ts";
 import { auxProjection, breakLine, breakMaps, breakPrims, cutArrow, cutLine, inclinedFaces, phantomDashes, PARENT_UV, sectionPlanes, sectionProjection, squeeze, VIEW_OF_AXIS } from "./drawviews.ts";
@@ -783,7 +783,7 @@ const labelPlain = (l: Label): string => (l.upper !== undefined ? `${l.main} ${l
 
 /**
  * The numbers of a hole callout (after Ø, R, ↧ and "X ") in the chosen units and decimals, with the override
- * applied.
+ * applied. The name of an inch thread after a count (2X 1/4-20 UNC, 2X 10-32 UNF, 2X 1 1/2-6 UNC) is not a length.
  */
 function calloutLines(lines: string[], ov: DimOverride | undefined, st: DrawingSettings): string[] {
   const inch = st.units === "inch";
@@ -798,7 +798,7 @@ function calloutLines(lines: string[], ov: DimOverride | undefined, st: DrawingS
   let first = true;
   const out = lines.map((t, li) =>
     inch || st.tolStyle === "block"
-      ? t.replace(/(Ø|R|X |\u21a7 )(\d+(?:\.\d+)?)(?![\d.])(?!°)/g, (_m, p: string, v: string) => {
+      ? t.replace(/(Ø|R|X |\u21a7 )(\d+(?:\.\d+)?)(?![\d.]|°|[/-]\d| \d+\/\d)/g, (_m, p: string, v: string) => {
           const isSize = li === 0 && first && (p === "Ø" || p === "R");
           if (isSize) first = false;
           if (isSize && basic) return `${p}${v}`;
@@ -3146,6 +3146,26 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
   // Automatic dimensions, minus the ones the user hid.
   const noteKey = (d: number) => fmtDim(d);
   const holeDias = new Set((meta.holes ?? []).flatMap((n) => [noteKey(n.dia), ...n.aux.map(noteKey)]));
+  // A hole with no hole or thread feature (a circle cut by an extrusion) is called out by its diameter, and a depth
+  // stands in the view from the side. If other holes of that diameter have another depth or a callout of their own, the
+  // diameter does not tell the holes apart. The callout then says THRU or gives the depth.
+  const bored = (views.inv?.rounds ?? []).filter((q) => q.kind === "hole");
+  const plainEnd = new Map<RoundFeature, string>();
+  {
+    const noted = new Set((meta.holes ?? []).filter((n) => !n.slot).map((n) => noteKey(n.dia)));
+    const plain = new Map<string, RoundFeature[]>();
+    for (const q of bored) {
+      const k = noteKey(2 * q.r);
+      if (noteAt(meta.holes ?? [], noteKey, k, q.axis, q, bored, new Set()) < 0) plain.set(k, [...(plain.get(k) ?? []), q]);
+    }
+    const endOf = (q: RoundFeature): string => (q.through ? "THRU" : q.ends && q.from !== undefined ? `${DEPTH} ${fmtDim(Math.abs(q.ends[0] - q.from))}` : "");
+    for (const [k, qs] of plain) {
+      const mixed = noted.has(k) || new Set(qs.map(endOf)).size > 1;
+      for (const q of qs) if (mixed || (holeDias.has(k) && !q.through)) plainEnd.set(q, endOf(q));
+      // The callouts give the depths, so the view from the side does not, except for the floor of a counterbore.
+      if (mixed && qs.every((q) => !(q.ends && q.ends.length > (q.through ? 0 : 1)))) holeDias.add(k);
+    }
+  }
   const all = extract(data, ext, st, holeDias, views.inv, asm);
   const hiddenDims: DimInfo[] = [];
   const stacks = all.stacks;
@@ -5313,34 +5333,26 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       const rings = ringsAt(e);
       return holeNotes.some((n) => n.aux.some((a) => noteKey(a) === k) && rings.has(noteKey(n.dia)));
     };
-    // The hole feature a circle belongs to: of those drilled to its diameter, the one whose counterbore or
-    // countersink circle is drawn round it, else one with none. Two features of one drill size keep their own callouts.
-    const noteOf = (e: (typeof found)[number]): number => {
-      const k = keyOf(e);
-      const rings = ringsAt(e);
-      let best = -1;
-      let bestScore = -Infinity;
-      holeNotes.forEach((n, i) => {
-        if (noteKey(n.dia) !== k) return;
-        if (n.look !== undefined && n.look !== AXMAP[v.name].look) return;
-        const met = n.aux.filter((a) => rings.has(noteKey(a))).length;
-        const score = met === n.aux.length ? 10 + met : met - n.aux.length;
-        if (score > bestScore) (best = i), (bestScore = score);
-      });
-      return best;
-    };
-    const groups = new Map<string, { k: string; note?: HoleNote; cs: (typeof found)[number]["q"][] }>();
+    // The hole of the solid that a circle shows. Of two blind holes on one axis, the one drilled from the side in view.
+    const high = v.name === "top" || v.name === "right" || v.name === "back" ? 1 : -1;
+    const boreOf = (e: (typeof found)[number]): RoundFeature | undefined =>
+      bored
+        .filter((q) => q.axis === AXMAP[v.name].look && Math.abs(q.r - e.r) < 1e-4 * Math.max(1, q.r) && near3(q.c, e.c))
+        .sort((p, q) => high * ((q.from ?? 0) - (p.from ?? 0)))[0];
+    const groups = new Map<string, { k: string; note?: HoleNote; end: string; cs: (typeof found)[number]["q"][] }>();
     for (const e of found) {
       if (isAux(e)) continue;
       const k = keyOf(e);
-      const i = noteOf(e);
-      const g = groups.get(`${k}|${i}`) ?? { k, note: holeNotes[i], cs: [] };
+      const q = boreOf(e);
+      const i = noteAt(holeNotes, noteKey, k, AXMAP[v.name].look, q, bored, ringsAt(e));
+      const end = (i < 0 && q && plainEnd.get(q)) || "";
+      const g = groups.get(`${k}|${i}|${end}`) ?? { k, note: holeNotes[i], end, cs: [] };
       g.cs.push(e.q);
-      groups.set(`${k}|${i}`, g);
+      groups.set(`${k}|${i}|${end}`, g);
     }
     // The first group of a diameter keeps the plain key, so the settings saved with older drawings still apply.
     const seenKeys = new Map<string, number>();
-    for (const { k, note, cs } of groups.values()) {
+    for (const { k, note, end, cs } of groups.values()) {
       const nth = (seenKeys.get(k) ?? 0) + 1;
       seenKeys.set(k, nth);
       const count = cs.length > 1 ? `${cs.length}X ` : "";
@@ -5358,7 +5370,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
           if (Math.abs(other - d) > 1e-6) c.add({ t: "arc", c: q.c, r: (other / 2) * v.s, a0: 100, a1: 350, layer: dimLayer }, false);
         }
       }
-      const base = named ? [`${count}${named}`] : note ? note.lines.map((t, i) => (i === 0 ? count + t : t)) : [`${count}Ø${k}`];
+      const base = named ? [`${count}${named}`] : note ? note.lines.map((t, i) => (i === 0 ? count + t : t)) : [`${count}Ø${k}${end && ` ${end}`}`];
       const desc = `${v.name[0].toUpperCase() + v.name.slice(1)} view: diameter ${k}`;
       // A hole listed in the table gets a tag in the view and no callout.
       if (tabView === v.name && views.inv) {
@@ -5394,7 +5406,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       for (const e of found) {
         if (!cs.includes(e.q)) continue;
         const look = AXMAP[v.name].look;
-        cover.circles.push({ axis: look, c: e.c, r: e.r, key, note: !!named || !!note });
+        cover.circles.push({ axis: look, c: e.c, r: e.r, key, note: !!named || !!note || (!!end && boreOf(e)?.ends?.length === 1 && !boreOf(e)?.through) });
         // A diameter also places the circle's sides about its center.
         for (const ax of [0, 1, 2] as Axis[]) if (ax !== look) cover.lin.push({ axis: ax, a: e.c[ax] - e.r, b: e.c[ax], key }, { axis: ax, a: e.c[ax], b: e.c[ax] + e.r, key });
       }

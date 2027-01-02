@@ -3,7 +3,7 @@
 // source named in that block's `source` string during development; none is typed from memory.
 // Sizes without a confirmed source are left out (M2, M2.5, #0 to #3, #5, 9/16 and larger).
 
-import type { HoleFeature, HoleFit, HoleKind, V2 } from "./model.ts";
+import type { HoleFeature, HoleFit, HoleKind, V2, V3 } from "./model.ts";
 import { COUNTERBORE, COUNTERSINK, DEPTH } from "./symbols.ts";
 
 export interface HoleSize {
@@ -392,6 +392,63 @@ export interface HoleNote {
    * callouts, as a tapped hole of one depth across a part and of another down into it. Then only a view that looks
    * along this axis gives a circle of that size this callout. */
   look?: 0 | 1 | 2;
+  /** The Hole feature that drills the holes: the names of their walls begin with its id. */
+  feature?: string;
+  /** The holes are slots, drawn with no whole circle, so no circle takes the callout. */
+  slot?: boolean;
+  /** For a thread feature: two points on the axis of the thread, and whether the thread is on a shaft. */
+  line?: { p: V3; q: V3; external: boolean };
+}
+
+/** The name of the wall of a hole as the feature first made it, without the marks of copies (@1) and of split faces (#0). */
+const firstName = (name: string): string => name.replace(/[@#][\d.]+/g, "");
+
+/** The Hole feature that drilled a hole, from the name of its wall ("h1.h0.3" is made by h1); null for another wall. */
+const drilledBy = (name: string | undefined): string | null => /^([^.]+)\.h\d+\.\d+/.exec(name ?? "")?.[1] ?? null;
+
+/** What a callout needs to know of a hole found in the solid (RoundFeature of drawcheck.ts). */
+interface Bored {
+  kind: "hole" | "boss";
+  axis: 0 | 1 | 2;
+  c: V3;
+  r: number;
+  name?: string;
+}
+
+/**
+ * The note of a circle of a view: its place in `notes`, or -1 for a circle that no hole or thread feature makes. `key`
+ * writes a diameter as the drawing does. `hole` is the hole of the solid that the circle shows, `holes` all holes of
+ * the solid, and `rings` the diameters of the circles round the same center.
+ *
+ * The name of the wall tells which feature drilled the hole, also for a copy in a pattern or mirror. A diameter that
+ * matches is not enough: a plain hole may have the size of a tap drill. The diameter decides only for a solid
+ * with no such names, and then the counterbore or countersink circle tells two features of one drill size apart.
+ */
+export function noteAt(notes: HoleNote[], key: (d: number) => string, dia: string, look: 0 | 1 | 2, hole: Bored | undefined, holes: Bored[], rings: Set<string>): number {
+  const by = drilledBy(hole?.name);
+  const own = by === null ? -1 : notes.findIndex((n) => n.feature === by && key(n.dia) === dia);
+  if (own >= 0) return own;
+  const named = new Set(holes.map((h) => drilledBy(h.name)));
+  let best = -1;
+  let bestScore = -Infinity;
+  notes.forEach((n, i) => {
+    if (key(n.dia) !== dia || n.slot) return;
+    if (n.look !== undefined && n.look !== look) return;
+    // The holes of this feature are known by name, and this is not one of them.
+    if (n.feature !== undefined && named.has(n.feature)) return;
+    if (n.line && hole) {
+      if (n.line.external) return;
+      // A thread names the hole it lies in, and the copies of that hole.
+      const { p, q } = n.line;
+      const across = ([0, 1, 2] as const).filter((k) => k !== hole.axis);
+      const inThread = holes.filter((h) => h.axis === hole.axis && key(2 * h.r) === dia && across.every((k) => Math.abs(h.c[k] - p[k]) < 1e-3 && Math.abs(h.c[k] - q[k]) < 1e-3));
+      if (inThread.length && !inThread.some((h) => h === hole || (h.name !== undefined && hole.name !== undefined && firstName(h.name) === firstName(hole.name)))) return;
+    }
+    const met = n.aux.filter((a) => rings.has(key(a))).length;
+    const score = met === n.aux.length ? 10 + met : met - n.aux.length;
+    if (score > bestScore) (best = i), (bestScore = score);
+  });
+  return best;
 }
 
 const num = (v: number): string => {
@@ -462,7 +519,7 @@ export function holeNotes(features: { type: string; suppressed?: boolean }[]): H
     const aux: number[] = [];
     if (f.kind === "counterbore" && f.cboreDia) aux.push(f.cboreDia);
     if (f.kind === "countersink" && f.cskDia) aux.push(f.cskDia);
-    out.push({ dia: f.diameter, aux, lines: holeCallout(f), ...(f.kind === "tapped" && f.thread ? { thread: f.thread } : {}) });
+    out.push({ dia: f.diameter, aux, lines: holeCallout(f), ...(f.kind === "tapped" && f.thread ? { thread: f.thread } : {}), ...(f.id ? { feature: f.id } : {}), ...(isSlot(f) ? { slot: true } : {}) });
   }
   return out;
 }

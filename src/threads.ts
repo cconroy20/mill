@@ -93,7 +93,7 @@ export function threadNotes(features: { type: string; suppressed?: boolean; id?:
     if (!geom || !spec) continue;
     const length = Math.hypot(geom.p1[0] - geom.p0[0], geom.p1[1] - geom.p0[1], geom.p1[2] - geom.p0[2]);
     const name = threadCallout(f, geom.external);
-    holes.push({ dia: 2 * geom.r, aux: [], lines: [name, geom.external ? `LENGTH ${num(length)}` : `${DEPTH} ${num(length)}`], thread: f.thread.trim() });
+    holes.push({ dia: 2 * geom.r, aux: [], lines: [name, geom.external ? `LENGTH ${num(length)}` : `${DEPTH} ${num(length)}`], thread: f.thread.trim(), line: { p: geom.p0, q: geom.p1, external: geom.external } });
     threads.push({ name, major: spec.major, minor: spec.minor, pitch: spec.pitch, p0: geom.p0, p1: geom.p1, external: geom.external, full: length >= geom.span - 1e-6 });
   }
   return { holes, threads };

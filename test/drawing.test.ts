@@ -10,6 +10,7 @@ import type { Prim, SheetPrim } from "../src/dxf.ts";
 import { holeNotes, chamferNotes, defaultHole } from "../src/holes.ts";
 import { CHOOSE_LIMIT, drawingCheck, drawingSheet, fmtDim, layoutSheet, sheetToDXF, sheetToPDF, textBox } from "../src/drawing.ts";
 import { sheetToSVG } from "../src/drawingui.ts";
+import { partDrawingMeta } from "../src/partmeta.ts";
 import { drawingOf, nextRevision, scaleLabel } from "../src/model.ts";
 import type { V2 } from "../src/model.ts";
 import type { Sheet } from "../src/drawing.ts";
@@ -609,6 +610,63 @@ test("hole callouts: features of one drill size keep their own callouts; a plain
   // The sketched Ø10 hole is called out, though Ø10 is also the counterbore of the other holes.
   assert.equal(text("dia:top:10"), "Ø10.0");
   eng.dispose();
+});
+
+// The callouts in the top view of a plate 100 x 60 x 20 with the features given, built and drawn as the app does.
+const plateCallouts = (more: any[], st: any = {}): string[] => {
+  const eng = new Engine();
+  const feats: any[] = [
+    { id: "s", type: "sketch", name: "s", plane: { kind: "base", name: "XY" }, profiles: [{ type: "rect", x: 0, y: 0, w: 100, h: 60 }] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 20, op: "add" },
+    ...more,
+  ];
+  const r = eng.rebuild(feats);
+  assert.deepEqual(r.errors, {});
+  const meta = partDrawingMeta("p", undefined, feats, r.threads);
+  const sheet = drawingSheet(eng.body, meta, { tolStyle: "block", decimals: 2, ...st }, inventory(eng.body, eng.recognizeHoles()));
+  eng.dispose();
+  return sheet.dims.filter((d) => d.key.startsWith("dia:top:")).map((d) => d.text).sort();
+};
+const holeOn = (id: string, kind: string, standard: string, size: string, positions: number[][], extra: object = {}) =>
+  ({ id, type: "hole", name: id, face: { c: [0, 0, 20], n: [0, 0, 1] }, positions, ...defaultHole(kind as any, standard as any, size, "normal"), ...extra });
+// Circles cut into the top of the plate, 8 mm deep or through all.
+const cutCircles = (id: string, at: number[][], r: number, through: boolean) => [
+  { id: `s${id}`, type: "sketch", name: id, plane: { kind: "base", name: "XY", offset: 20 }, profiles: at.map(([x, y]) => ({ type: "circle", x, y, r })) },
+  { id, type: "extrude", name: id, sketch: `s${id}`, op: "cut", distance: 8, ...(through ? { throughAll: true } : {}) },
+];
+
+test("hole callouts: the name of an inch thread is not a length, with a count before it or without", () => {
+  const quarter = (at: number[][]) => [holeOn("h", "tapped", "inch", "1/4", at, { thread: "1/4-20 UNC", throughAll: true })];
+  for (const units of ["inch", "mm"]) {
+    assert.deepEqual(plateCallouts(quarter([[-20, 0], [20, 0]]), { units }), ["2X 1/4-20 UNC THRU"]);
+    assert.deepEqual(plateCallouts(quarter([[0, 0]]), { units }), ["1/4-20 UNC THRU"]);
+    for (const thread of ["10-32 UNF", "1 1/2-6 UNC", "1-8 UNC"]) assert.deepEqual(plateCallouts([holeOn("h", "tapped", "inch", "1/4", [[-20, 0], [20, 0]], { thread, throughAll: true })], { units }), [`2X ${thread} THRU`]);
+  }
+});
+
+test("hole callouts: holes of one diameter with another depth or a thread keep apart", () => {
+  const at = { throughAll: false, flatBottom: true };
+  // Two Hole features of one drill size, through and blind.
+  const clear = [holeOn("a", "simple", "iso", "M6", [[-30, 0]], { throughAll: true }), holeOn("b", "simple", "iso", "M6", [[30, 0], [30, 20]], { ...at, depth: 8 })];
+  assert.deepEqual(plateCallouts(clear), [`2X Ø6.60 ${DEPTH} 8.00 FLAT BTM`, "Ø6.60 THRU"]);
+  // A tapped hole and a plain hole of the size of its drill, made by the Hole tool or cut from a sketch.
+  const tapped = holeOn("t", "tapped", "iso", "M8", [[-30, 0]], { throughAll: true });
+  const plain = holeOn("p", "simple", "iso", "M8", [[30, 0]], { diameter: 6.8, throughAll: true });
+  for (const feats of [[tapped, plain], [plain, tapped], [tapped, ...cutCircles("c", [[30, 0]], 3.4, true)]])
+    assert.deepEqual(plateCallouts(feats), ["M8X1.25 THRU", "Ø6.80 THRU"]);
+  // Circles cut from a sketch: the callout gives the end of the hole only where the diameter does not tell them apart.
+  const through = cutCircles("c", [[-30, 0], [-30, 20]], 3, true);
+  const blind = cutCircles("d", [[30, 0]], 3, false);
+  assert.deepEqual(plateCallouts([...through, ...blind]), ["2X Ø6.00 THRU", `Ø6.00 ${DEPTH} 8.00`]);
+  assert.deepEqual(plateCallouts(through), ["2X Ø6.00"]);
+  assert.deepEqual(plateCallouts(blind), ["Ø6.00"]);
+});
+
+test("hole callouts: the copies of a pattern take the callout of the hole they copy", () => {
+  const tapped = holeOn("t", "tapped", "iso", "M8", [[-30, 0]], { throughAll: true });
+  const plain = holeOn("p", "simple", "iso", "M8", [[30, 20]], { diameter: 6.8, throughAll: true });
+  const pattern = { id: "pt", type: "pattern", name: "pt", kind: "linear", source: "t", axis: "x", count: 3, spacing: 20 };
+  assert.deepEqual(plateCallouts([tapped, pattern, plain]), ["3X M8X1.25 THRU", "Ø6.80 THRU"]);
 });
 
 test("section plane: axis and offset choose the replaced view, the cut and the cutting line", () => {

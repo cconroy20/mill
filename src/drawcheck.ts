@@ -45,6 +45,8 @@ export interface RoundFeature {
   ends?: number[];
   /** For a blind hole: the coordinate along the axis of the face it is drilled from. */
   from?: number;
+  /** For a hole: the persistent name of the wall of the bore (src/naming.ts), if the solid has names. */
+  name?: string;
 }
 /** A flat face sloped in the views along `axis`, which see it edge-on: the direction of its trace in those views. */
 export interface Slope {
@@ -176,7 +178,7 @@ export function inventory(body: any, holes: RecognizedHole[], texts: readonly Te
     const ends: number[] = [];
     if (!h.through) ends.push(h.at[axis] + h.dir[axis] * ((h.cbore?.depth ?? 0) + h.depth));
     if (h.cbore) ends.push(h.at[axis] + h.dir[axis] * h.cbore.depth);
-    inv.rounds.push({ kind: "hole", axis, c: across(h.at, axis), r: h.diameter / 2, through: h.through, ends: ends.length ? ends : undefined, ...(h.through ? {} : { from: h.at[axis] }) });
+    inv.rounds.push({ kind: "hole", axis, c: across(h.at, axis), r: h.diameter / 2, through: h.through, ends: ends.length ? ends : undefined, ...(h.through ? {} : { from: h.at[axis] }), ...(h.name === undefined ? {} : { name: h.name }) });
   });
 
   // Round faces: whole turns not in a hole are bosses, part turns are rounded edges.

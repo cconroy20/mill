@@ -16,6 +16,8 @@ export interface RecognizedHole {
   csink?: { diameter: number; angle: number };
   /** Hash codes of the faces that make the hole. */
   faces: number[];
+  /** The persistent name of the wall of the bore (src/naming.ts), if the solid has names. */
+  name?: string;
 }
 
 /** Holes with the same sizes and direction, for a list such as "4 x 3.4 through". */
