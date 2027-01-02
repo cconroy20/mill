@@ -1401,3 +1401,58 @@ test("common notes: units, filled-in values, and adding", async () => {
   const conv = convertNotes(g + "\nMY OWN NOTE.", ctx, { ...ctx, units: "inch" });
   assert.ok(conv.includes(inch["break-edges"]) && conv.endsWith("MY OWN NOTE."));
 });
+
+test("a stepped shaft with a bore gives each shoulder", () => {
+  const step = (id: string, r: number, z: number, h: number) => [
+    { id: `s${id}`, type: "sketch", name: id, plane: { ...XY, offset: z }, profiles: [{ type: "circle", x: 0, y: 0, r }] },
+    { id, type: "extrude", name: id, sketch: `s${id}`, distance: h, op: "add" },
+  ];
+  const steps = [...step("a", 15, 0, 20), ...step("b", 10, 20, 30), ...step("c", 6, 50, 12.35)];
+  const bore = (depth: number) => [
+    { id: "sbore", type: "sketch", name: "bore", plane: XY, profiles: [{ type: "circle", x: 0, y: 0, r: 4 }] },
+    { id: "bore", type: "extrude", name: "bore", sketch: "sbore", distance: depth, flip: true, op: "cut" },
+  ];
+  for (const more of [[], bore(25), bore(70)]) {
+    const eng = build([...steps, ...more]);
+    const inv = inventory(eng.body, eng.recognizeHoles());
+    const sheet = drawingSheet(eng.body, { name: "shaft", date: "x" }, { autoViews: true }, inv);
+    const given = sheet.cover.lin.filter((q) => q.axis === 2).flatMap((q) => [q.a, q.b]);
+    for (const z of [20, 50, 62.35]) assert.ok(given.some((v) => Math.abs(v - z) < 1e-6), `${more.length ? more[1].distance : "no"} bore: ${z} in ${given}`);
+    assert.deepEqual(gapsOf(inv, sheet.cover).map((g) => g.text), []);
+    eng.dispose();
+  }
+});
+
+test("a bolt circle off the axes of the view gives the angle of a hole from the nearest axis", () => {
+  const ring = (a0: number, n: number, R = 30, r = 3) => Array.from({ length: n }, (_, i) => ((a0 + (360 / n) * i) * Math.PI) / 180).map((a) => ({ type: "circle", x: R * Math.cos(a), y: R * Math.sin(a), r }));
+  const square = { type: "rect", x: 0, y: 0, w: 90, h: 90 };
+  const disk = { type: "circle", x: 0, y: 0, r: 45 };
+  const sheetOf = (profiles: any[], st: any = {}) => {
+    const eng = build([
+      { id: "s", type: "sketch", name: "s", plane: XY, profiles },
+      { id: "e", type: "extrude", name: "e", sketch: "s", distance: 8, op: "add" },
+    ]);
+    const inv = inventory(eng.body, eng.recognizeHoles());
+    const meta = { name: "f", date: "x" };
+    const sheet = drawingSheet(eng.body, meta, st, inv);
+    const out = { sheet, turn: sheet.dims.filter((d) => d.key.startsWith("bct:")).map((d) => d.text), gaps: gapsOf(inv, sheet.cover).map((g) => g.text), check: drawingCheck(eng.body, meta, st, inv) };
+    eng.dispose();
+    return out;
+  };
+  const turned = sheetOf([square, ...ring(15, 3)]);
+  assert.deepEqual(turned.turn, ["15\u00b0"]);
+  assert.deepEqual(turned.gaps, []);
+  assert.deepEqual(sheetOf([square, { type: "circle", x: 0, y: 0, r: 12 }, ...ring(45, 4)]).turn, ["45\u00b0"]);
+  // A hole on an axis needs no angle; neither does a round part with a single bolt circle.
+  assert.deepEqual(sheetOf([square, ...ring(0, 3)]).turn, []);
+  assert.deepEqual(sheetOf([square, ...ring(90, 3)]).turn, []);
+  assert.deepEqual(sheetOf([disk, ...ring(17, 3)]).turn, []);
+  // Two bolt circles on a round part: the second is turned from the first.
+  const two = sheetOf([disk, ...ring(0, 6, 36), ...ring(22.5, 3, 20, 2)]);
+  assert.deepEqual(two.turn, ["7.5\u00b0"]);
+  assert.deepEqual(two.gaps, []);
+  // Hidden, the angle is a gap, and the check offers to show the angle.
+  const hid = sheetOf([square, ...ring(15, 3)], { overrides: { "bct:top:60": { hidden: true } } });
+  assert.deepEqual(hid.gaps, ["Bolt circle \u00d860 along z: angle from the axis of the view not given"]);
+  assert.equal(hid.check.rows[0].fix?.show, "bct:top:60");
+});

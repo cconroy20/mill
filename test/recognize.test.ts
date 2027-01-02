@@ -83,3 +83,24 @@ test("a real STEP assembly: holes are found in reasonable time", { skip: !real |
   // still catches a search that has gone back to minutes.
   assert.ok(ms < 60000);
 });
+
+test("the outside of a shaft with a bore along it is not a hole", () => {
+  const eng = new Engine();
+  const step = (id: string, r: number, z: number, h: number): Feature[] => [
+    { id: `s${id}`, type: "sketch", name: id, plane: { kind: "base", name: "XY", offset: z }, profiles: [{ type: "circle", x: 0, y: 0, r }] },
+    { id, type: "extrude", name: id, sketch: `s${id}`, distance: h, op: "add" },
+  ];
+  const r = eng.rebuild([
+    ...step("a", 15, 0, 20),
+    ...step("b", 10, 20, 30),
+    ...step("c", 6, 50, 12),
+    { id: "sbore", type: "sketch", name: "bore", plane: { kind: "base", name: "XY", offset: 62 }, profiles: [{ type: "circle", x: 0, y: 0, r: 4 }] },
+    { id: "bore", type: "extrude", name: "bore", sketch: "sbore", distance: 62, op: "cut" },
+  ]);
+  assert.deepEqual(r.errors, {});
+  const found = eng.recognizeHoles();
+  assert.equal(found.length, 1, JSON.stringify(found.map((h) => h.diameter)));
+  near(found[0].diameter, 8);
+  assert.ok(found[0].through);
+  eng.dispose();
+});

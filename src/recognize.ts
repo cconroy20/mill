@@ -15,8 +15,11 @@ interface Bore {
   t0: number; // extent along the axis, as distances from p
   t1: number;
   turn: number; // angle covered, radians
+  hollow: boolean; // the wall faces the axis, as in a hole; the wall of a shaft faces away
   faces: number[];
 }
+
+const vec = (v: any): V3 => (Array.isArray(v) ? [v[0], v[1], v[2]] : [v.x, v.y, v.z]);
 
 const along = (p: V3, d: V3, t: number): V3 => [p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t];
 
@@ -49,7 +52,11 @@ export function recognizeHoles(body: any, inside: (q: V3) => boolean, nameOf?: (
         const d = canon(d0);
         const sgn = dot(d, d0) > 0 ? 1 : -1;
         const ends = [v0 * sgn, v1 * sgn].sort((a, b) => a - b);
-        bores.push({ p: p0, d, r, t0: ends[0], t1: ends[1], turn, faces: [f.hashCode] });
+        const q = s.value((u0 + u1) / 2, (v0 + v1) / 2);
+        const w = sub(q, p0);
+        const t = dot(w, d);
+        const hollow = dot(vec(f.normalAt(q)), [w[0] - d[0] * t, w[1] - d[1] * t, w[2] - d[2] * t]) < 0;
+        bores.push({ p: p0, d, r, t0: ends[0], t1: ends[1], turn, hollow, faces: [f.hashCode] });
       } else {
         // The axis and radii of a cone come from points on the face: three points on the ring at each end give
         // the center and radius of that ring.
@@ -82,7 +89,7 @@ export function recognizeHoles(body: any, inside: (q: V3) => boolean, nameOf?: (
     let shift = 0;
     for (const m of merged) {
       const t = sameAxis(m, b);
-      if (t === null || Math.abs(m.r - b.r) > 1e-6 * size) continue;
+      if (t === null || m.hollow !== b.hollow || Math.abs(m.r - b.r) > 1e-6 * size) continue;
       if (b.t0 + t > m.t1 + tol || b.t1 + t < m.t0 - tol) continue;
       host = m;
       shift = t;
@@ -99,8 +106,9 @@ export function recognizeHoles(body: any, inside: (q: V3) => boolean, nameOf?: (
     }
   }
 
-  // A hole is a full turn with nothing inside; a boss or a pin is a full turn with material inside.
-  const holes = merged.filter((b) => b.turn > 2 * Math.PI - 1e-3 && b.t1 - b.t0 > tol && !inside(along(b.p, b.d, (b.t0 + b.t1) / 2)));
+  // A hole is a full turn with nothing inside; a boss or a pin is a full turn with material inside. The outside of a
+  // shaft with a bore along it also has nothing on the axis: the side its wall faces tells it from a hole.
+  const holes = merged.filter((b) => b.hollow && b.turn > 2 * Math.PI - 1e-3 && b.t1 - b.t0 > tol && !inside(along(b.p, b.d, (b.t0 + b.t1) / 2)));
 
   /** What lies beyond an end of a bore: open (air), a flat bottom, or a cone and then a bottom. */
   const endOf = (b: Bore, t: number, sign: number): "open" | "flat" | "point" => {

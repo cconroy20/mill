@@ -4723,6 +4723,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
   // round outline about it), with the radial center lines of the two holes carried out as its extension lines. The
   // diameter comes after the hole callouts, by a leader to the center line circle.
   const polarAt = new Map<Pattern, boolean>();
+  const unturned = new Set<Pattern>(); // bolt circles off the axes of the view, until an angle gives the turn
   const bcaTaken: { pg: number; C: V2; Rd: number }[] = [];
   for (const pt of all.patterns) {
     const v = pvOf(pt.view);
@@ -4854,6 +4855,8 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       from2: number;
       /** The smallest radius of the arc: the sides of a groove with a round root start this far from the apex. */
       min?: number;
+      /** A line drawn with the angle at any radius, as the radial center line from the middle of a bolt circle to a hole. */
+      line?: Seg;
     }
     /**
      * The way to draw an angle at radius Rd: its arcs, extension lines, arrows and label box. The label stands on the
@@ -4874,6 +4877,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       a2 = a1 + sweep;
       const at = (r: number, a: number): V2 => [k.X[0] + r * Math.cos((a * Math.PI) / 180), k.X[1] + r * Math.sin((a * Math.PI) / 180)];
       const exts: Seg[] = [];
+      if (k.line) exts.push(k.line);
       if (Rd > r1) exts.push([at(f1, a1), at(Rd + EXT_OVER, a1)]);
       if (Rd > r2) exts.push([at(f2, a2), at(Rd + EXT_OVER, a2)]);
       const { w, h } = labelSize(label);
@@ -5213,6 +5217,41 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
         }
       }
     }
+
+    // The turn of a bolt circle: the spacing does not place the holes about the center unless a hole lies on an axis of
+    // the view. The angle from the nearest axis to a hole then places the circle. Round parts with nothing but the bolt
+    // circle and circles about its center need no angle, as no direction differs from another.
+    for (const pt of all.patterns) {
+      const pv = pvOf(pt.view);
+      if (!pv) continue;
+      const C: V2 = [pv.tu(pt.c[0]), pv.tv(pt.c[1])];
+      const off = (a: number) => a - 90 * Math.round(a / 90);
+      const least = Math.min(...pt.angles.map((a) => Math.abs(off(a))));
+      if (least < 0.01) continue;
+      const about = (q: V2) => [C, ...pt.centers.map((p): V2 => [pv.tu(p[0]), pv.tv(p[1])])].some((p) => meet(p, q));
+      if (pv.prims.every((p) => (p.layer !== "VISIBLE" && p.layer !== "HIDDEN") || ((p.t === "circle" || p.t === "arc") && about(p.c)))) continue;
+      unturned.add(pt);
+      use(pv.pg);
+      c.grp = `view:${pv.name}`;
+      const key = `bct:${pt.view}:${kn(2 * pt.R)}`;
+      const ov = st.overrides[key];
+      const desc = `${VIEW_TITLE[pt.view]} view: angle of a bolt circle from the axis of the view`;
+      const label: Label = { main: `${ov?.prefix ?? ""}${trimNum(least, Math.max(2, st.decimals))}\u00b0${ov?.suffix ?? ""}`, ...(gd ? { box: 0 } : {}) };
+      if (wantHide(key, desc, label.main)) continue;
+      const dir = (a: number): V2 => [Math.cos((a * Math.PI) / 180), Math.sin((a * Math.PI) / 180)];
+      // The radial center line runs from the center to the hole and past it; the axis is an extension line from the center.
+      const reach = (pt.R + pt.r) * pv.s + CM_OVER;
+      const mark = (pt.R - pt.r) * pv.s - CM_OVER;
+      const along = (r: number, a: number): V2 => [C[0] + r * dir(a)[0], C[1] + r * dir(a)[1]];
+      const cands = pt.angles
+        .filter((a) => Math.abs(off(a)) < least + 1e-3)
+        .map((a): AngleCand => ({ X: C, d1: dir(a - off(a)), d2: dir(a), reach1: 0, reach2: reach, from1: EXT_GAP, from2: reach + EXT_GAP, min: 4.5, ...(mark > EXT_GAP ? { line: [along(EXT_GAP, a), along(mark, a)] as Seg } : {}) }));
+      const best = bestAngle(pv, cands, label, ov);
+      if (!best) continue;
+      drawAngle(best.L, best.Rd, label, key);
+      c.dims.push({ key, desc, text: label.main, grp: c.grp });
+      unturned.delete(pt);
+    }
   }
 
   /** The full circles of a view, each with its center in part coordinates and its radius on the part. */
@@ -5485,7 +5524,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
     const bl = calloutLines(base, bov, st);
     if (gd && !bov?.tol && !bov?.fit) bl[0] = BASIC + bl[0];
     if (!callout(v, [circleTarget(circ)], bl, key, desc, loopsOf(v.prims.filter((p) => p.layer === "VISIBLE")))) continue;
-    if (polarAt.get(pt)) (cover.polar ??= []).push({ axis: AXMAP[pt.view].look, c: toPart(pt.view, pt.c[0], pt.c[1]), R: pt.R, key });
+    if (polarAt.get(pt)) (cover.polar ??= []).push({ axis: AXMAP[pt.view].look, c: toPart(pt.view, pt.c[0], pt.c[1]), R: pt.R, key, ...(unturned.has(pt) ? { turned: true } : {}) });
   }
   for (const [k, e] of all.radii) {
     const v = pvOf(e.view);

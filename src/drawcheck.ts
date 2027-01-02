@@ -318,8 +318,11 @@ export interface Cover {
   circles: { axis: Axis; c: V3; r: number; key: string; note: boolean }[];
   radii: { r: number; key: string }[];
   chamfers: { d: number; key: string }[];
-  /** Bolt circles given by a diameter and an angle: seen along `axis`, radius R about c. */
-  polar?: { axis: Axis; c: V3; R: number; key: string }[];
+  /**
+   * Bolt circles given by a diameter and an angle: seen along `axis`, radius R about c. `turned` marks one whose holes
+   * lie off the axes of the view with no angle on the sheet to say by how much.
+   */
+  polar?: { axis: Axis; c: V3; R: number; key: string; turned?: boolean }[];
   /** Angles seen along `axis`: the directions of the lines they measure between. */
   angles?: { axis: Axis; dirs: V3[]; key: string }[];
 }
@@ -429,6 +432,8 @@ export function gapsOf(inv: Inventory, cover: Cover): Gap[] {
     const kind = f.kind === "hole" ? (f.through ? " through" : " blind") : "";
     gaps.push({ id, text: `${noun} \u00d8${fmt(2 * f.r)}${kind} along ${AXIS_NAME[f.axis]}${n > 1 ? `, ${n} places` : ""}: ${miss}`, round: { c: f.c, axis: f.axis, r: f.r } });
   }
+
+  for (const p of cover.polar ?? []) if (p.turned) gaps.push({ id: `turned:${p.axis}:${fmt(p.R)}:${p.c.map(fmt).join(",")}`, text: `Bolt circle \u00d8${fmt(2 * p.R)} along ${AXIS_NAME[p.axis]}: angle from the axis of the view not given` });
 
   for (const r of [...new Set(inv.radii.map(fmt))]) if (!cover.radii.some((q) => Math.abs(q.r - Number(r)) < tol)) gaps.push({ id: `radius:${r}`, text: `Rounded edge R${r}: no radius callout` });
   // A sloped face is given when an angle measures from a line along it.
