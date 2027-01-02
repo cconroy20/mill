@@ -4745,24 +4745,32 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       const d = Math.abs(((a + step / 2 - 45 + 540) % 360) - 180);
       if (d < off - 1e-6) (off = d), (i0 = i);
     });
-    const t1 = pt.angles[i0];
-    const t2 = t1 + step;
     const reach = pt.r * v.s + CM_OVER;
     let rim = R + reach;
     for (const p of v.prims) if (p.t === "circle" && p.layer === "VISIBLE" && Math.hypot(p.c[0] - C[0], p.c[1] - C[1]) < 1e-3 && p.r > R) rim = Math.max(rim, p.r);
     const outlined = rim > R + reach + 1e-6;
     const at = (r: number, a: number): V2 => [C[0] + r * Math.cos((a * Math.PI) / 180), C[1] + r * Math.sin((a * Math.PI) / 180)];
     const { w, h } = labelSize(label);
-    const m = (t1 + t2) / 2;
     const arrowDeg = (r: number) => (((ARROW_L + 1) / r) * 180) / Math.PI;
     interface BcaWay {
+      t1: number;
       Rd: number;
       arcs: [number, number][];
       lc: V2;
       cost: number;
+      /** The arc crosses the border of the sheet or the title block, or lies on the arc of another bolt circle. */
+      bad: boolean;
     }
-    /** One way to draw the angle at radius Rd: the label in a break of the arc at angle `a`, or beyond the arc where there is no room. */
-    const bcaWay = (Rd: number, a: number | null, k: number): BcaWay | null => {
+    const PAGE = inflate(CALL_AREA, 2); // an arc may come closer to the border than text
+    /**
+     * One way to draw the angle from the hole at angle t1 to the next, at radius Rd: the label in a break of the arc,
+     * `turn` off the middle, or (null) in the middle, beyond the arc where there is no room. `strict` also counts the
+     * lines of the part under the label and the other views and lines under the arc.
+     */
+    const bcaWay = (t1: number, Rd: number, turn: number | null, k: number, strict = false): BcaWay | null => {
+      const t2 = t1 + step;
+      const m = (t1 + t2) / 2;
+      const a = turn === null ? null : m + turn;
       const half = (((Math.hypot(w, h) / 2 + TEXT_CLR) / Rd) * 180) / Math.PI;
       let arcs: [number, number][];
       let lc: V2;
@@ -4776,7 +4784,7 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
         lc = at(Rd, a);
       }
       // The cost of the label: farther out, off the middle, over text, off the sheet.
-      let cost = (Rd - rim) * 0.02 + k * 3 + (a === null ? 0 : 3);
+      let cost = Math.abs(Rd - rim) * 0.02 + k * 3 + (a === null ? 0 : 3);
       const box: Box = { x0: lc[0] - w / 2, y0: lc[1] - h / 2, x1: lc[0] + w / 2, y1: lc[1] + h / 2 };
       if (box.x0 < CALL_AREA.x0 || box.x1 > CALL_AREA.x1 || box.y0 < CALL_AREA.y0 || box.y1 > CALL_AREA.y1) cost += 100;
       if (BLOCK_BOXES[P.k].some((q) => boxesHit(box, q))) cost += 100;
@@ -4795,22 +4803,46 @@ function layoutOnce(views: ViewPrims, meta: PartMeta, opts?: Partial<DrawingSett
       const hit = inflate(box, 0.8);
       // Where the arc stands outside a round outline, the lines of the part keep off the label too; inside the part they
       // are all about it, and only the lines of dimensions count.
-      for (const o of c.obstacles) if ((o.text >= 14 || (outlined && a === null)) && segHitsBox(o.seg[0], o.seg[1], hit)) cost += o.text;
-      if (bcaTaken.some((q) => q.pg === P.k && Math.hypot(q.C[0] - C[0], q.C[1] - C[1]) < 1e-3 && Math.abs(q.Rd - Rd) < 4)) cost += 20;
-      return { Rd, arcs, lc, cost };
+      for (const o of c.obstacles) if ((o.text >= 14 || strict || (outlined && a === null)) && segHitsBox(o.seg[0], o.seg[1], hit)) cost += o.text;
+      const clash = bcaTaken.some((q) => q.pg === P.k && Math.hypot(q.C[0] - C[0], q.C[1] - C[1]) < 1e-3 && Math.abs(q.Rd - Rd) < 4);
+      if (clash) cost += 20;
+      const ps = Array.from({ length: 25 }, (_, i) => at(Rd, t1 + (step * i) / 24));
+      const within = (q: V2, z: Box) => q[0] > z.x0 && q[0] < z.x1 && q[1] > z.y0 && q[1] < z.y1;
+      const off = ps.some((q) => !within(q, PAGE) || BLOCK_BOXES[P.k].some((z) => within(q, z)));
+      if (off) cost += 100;
+      if (strict) {
+        if (placed.some((v2) => v2.pg === P.k && v2 !== v && ps.some((q) => within(q, v2.pb)))) cost += 25;
+        for (const o of c.obstacles) for (let i = 0; i + 1 < ps.length; i++) if (segsCross(o.seg, [ps[i], ps[i + 1]])) cost += 0.6;
+      }
+      return { t1, Rd, arcs, lc, cost, bad: off || clash };
     };
     // The first radius clear of the rim, then further out; off the middle of the arc where the middle is taken.
     let way: BcaWay | null = null;
-    if (ov?.offset !== undefined) way = bcaWay(rim + 6 + ov.offset, null, 0);
+    if (ov?.offset !== undefined) way = bcaWay(pt.angles[i0], rim + 6 + ov.offset, null, 0);
     else {
       for (let k = 0; k < 4; k++) {
-        for (const a of [null, m + step / 4, m - step / 4]) {
-          const q = bcaWay(rim + 6 + 5 * k, a, k);
+        for (const a of [null, step / 4, -step / 4]) {
+          const q = bcaWay(pt.angles[i0], rim + 6 + 5 * k, a, k);
           if (q && (!way || q.cost < way.cost)) way = q;
         }
       }
+      // No clear place there: any two neighboring holes, on an arc beyond the rim or between the bolt circle and the rim.
+      if (way?.bad) {
+        const radii = [0, 1, 2, 3].flatMap((k) => [[rim + 6 + 5 * k, k], ...(R + reach + 6 + 5 * k < rim - 3 ? [[R + reach + 6 + 5 * k, k]] : [])]);
+        way = null;
+        for (const t of pt.angles) {
+          for (const [r, k] of radii) {
+            for (const a of [null, step / 4, -step / 4]) {
+              const q = bcaWay(t, r, a, k, true);
+              if (q && t !== pt.angles[i0]) q.cost += 2;
+              if (q && (!way || q.cost < way.cost)) way = q;
+            }
+          }
+        }
+      }
     }
-    const { Rd, arcs, lc } = way!;
+    const { t1, Rd, arcs, lc } = way!;
+    const t2 = t1 + step;
     bcaTaken.push({ pg: P.k, C, Rd });
     const stand = c.texts.map((t) => inflate(t.box, 0.5));
     for (const a of [t1, t2]) for (const [p, q] of segOutside(at(R + reach, a), at(Rd + EXT_OVER, a), stand)) eline(c, p, q, key);

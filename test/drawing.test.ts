@@ -840,6 +840,28 @@ test("bolt circles sharing a rim: each angle dimension stands on an arc of its o
   eng.dispose();
 });
 
+test("the angle of a bolt circle stays on the sheet, on an arc inside the part where there is no room beyond the rim", () => {
+  const ring = (a0: number, n: number, R: number, r: number) => Array.from({ length: n }, (_, i) => ((a0 + (360 / n) * i) * Math.PI) / 180).map((a) => ({ type: "circle", x: R * Math.cos(a), y: R * Math.sin(a), r }));
+  const eng = build([
+    { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "circle", x: 0, y: 0, r: 50 }, { type: "circle", x: 0, y: 0, r: 10 }, ...ring(0, 6, 38, 3), ...ring(22.5, 3, 22, 2)] },
+    { id: "e", type: "extrude", name: "e", sketch: "s", distance: 8, op: "add" },
+  ]);
+  const sheet = drawingSheet(eng.body, { name: "f", date: "x" }, {}, inventory(eng.body, eng.recognizeHoles()));
+  const arcs = (key: string) => sheet.prims.filter((p): p is Extract<SheetPrim, { t: "arc" }> => p.t === "arc" && p.key === key);
+  for (const key of ["bca:top:76", "bca:top:44"]) {
+    assert.ok(arcs(key).length, `${key} drawn`);
+    for (const p of arcs(key)) {
+      for (let i = 0; i <= 20; i++) {
+        const a = ((p.a0 + ((p.a1 - p.a0) * i) / 20) * Math.PI) / 180;
+        const [x, y] = [p.c[0] + p.r * Math.cos(a), p.c[1] + p.r * Math.sin(a)];
+        assert.ok(x > 10 && y > 10 && x < sheet.w - 10 && y < sheet.h - 10, `${key} at ${x.toFixed(1)}, ${y.toFixed(1)} on ${sheet.w} x ${sheet.h}`);
+      }
+    }
+  }
+  assert.ok(Math.abs(arcs("bca:top:76")[0].r - arcs("bca:top:44")[0].r) >= 4, "arcs apart");
+  eng.dispose();
+});
+
 test("a new drawing draws the fewest views that call out the part; a drawing with its own views keeps them", () => {
   const meta = { name: "t", date: "x" };
   const on = (q: Sheet) => Object.entries(q.views!).filter(([, b]) => b).map(([k]) => k).join(",");
