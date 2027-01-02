@@ -86,6 +86,33 @@ test("the part laid on the bed: long side along X, lowest point on the bed, in t
   assert.equal(fitsBed([200, 200, 100], PRINTERS.find((p) => p.id === "a1mini")!.bed), false);
 });
 
+test("bed frame: a face tilted from the horizontal lies flat on the bed, and the part keeps its shape and size", async () => {
+  const mesh = (await build(tee)).mesh!;
+  const volume = (q: ArrayLike<number>) => {
+    let v = 0;
+    for (let t = 0; t < mesh.indices.length; t += 3) {
+      const [a, b, c] = [3 * mesh.indices[t], 3 * mesh.indices[t + 1], 3 * mesh.indices[t + 2]];
+      v += (q[a] * (q[b + 1] * q[c + 2] - q[b + 2] * q[c + 1]) - q[a + 1] * (q[b] * q[c + 2] - q[b + 2] * q[c]) + q[a + 2] * (q[b] * q[c + 1] - q[b + 1] * q[c])) / 6;
+    }
+    return v;
+  };
+  const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  for (const up of [1, -1])
+    for (const tilt of [0, 1, 5, 15, 25, 26, 45, 90])
+      for (const around of [0, 30, 90, 200]) {
+        const [t, a] = [(tilt * Math.PI) / 180, (around * Math.PI) / 180];
+        const frame = bedFrame(mesh, [Math.sin(t) * Math.cos(a), Math.sin(t) * Math.sin(a), up * Math.cos(t)], [256, 256]);
+        const axes = [frame.x, frame.y, frame.z];
+        const at = `tilt ${tilt}, around ${around}, up ${up}`;
+        for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) assert.ok(Math.abs(dot(axes[i], axes[j]) - (i === j ? 1 : 0)) < 1e-9, `${at}: axes ${i} and ${j}`);
+        const laid = onBed(mesh, frame).positions;
+        near(volume(laid), 40 * 40 * 5 + 10 * 10 * 20);
+        let lo = Infinity;
+        for (let i = 2; i < laid.length; i += 3) lo = Math.min(lo, laid[i]);
+        assert.ok(Math.abs(lo) < 1e-3, `${at}: the lowest point is at ${lo}`);
+      }
+});
+
 test("wall thickness: a tube with half-millimeter walls is found thin, a solid block is not", async () => {
   const tube = await build([
     { id: "s", type: "sketch", name: "s", plane: XY, profiles: [{ type: "rect", x: 0, y: 0, w: 20, h: 20 }, { type: "rect", x: 0, y: 0, w: 19, h: 19 }] },

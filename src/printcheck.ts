@@ -114,9 +114,10 @@ export function bedChoices(mesh: Mesh, faces: FlatFace[], angle: number): BedCho
  */
 export function bedFrame(mesh: Mesh, down: V3, bed: [number, number]): { o: V3; x: V3; y: V3; z: V3; size: V3 } {
   const z = unit([-down[0], -down[1], -down[2]]);
-  // Any direction square to z, kept steady for the usual cases: the world X axis, or Y if z runs along X.
+  // Any direction square to z, kept steady for the usual cases: the world X axis, or Y if z runs along X. With z near
+  // the world Z, the world X axis less its part along z: the axis as it stands is not square to a tilted z.
   let x = unit(cross(Math.abs(z[0]) > 0.9 ? [0, 1, 0] : [0, 0, 1], z));
-  if (Math.abs(z[2]) > 0.9) x = [1, 0, 0];
+  if (Math.abs(z[2]) > 0.9) x = unit([1 - z[0] * z[0], -z[0] * z[1], -z[0] * z[2]]);
   let y = cross(z, x);
   let [x0, x1] = reach(mesh, x);
   let [y0, y1] = reach(mesh, y);
